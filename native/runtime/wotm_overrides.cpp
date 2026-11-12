@@ -1871,7 +1871,8 @@ namespace
         std::fprintf(stderr, "[lockon] player %d: target to the %s (0x%x)\n", slot + 1, dir < 0 ? "left" : "right", best);
     }
 
-    void lockCameraStick(uint8_t *rdram, uint32_t owner, uint8_t *b);
+    bool lockCameraStick(uint8_t *rdram, uint32_t owner, uint8_t *b);
+    constexpr uint32_t kPadAnalog = 0x14u;   // GamePad: 1 = the direction came from the analog stick (loadPadInputs only sets it without the d-pad)
 
     void interpretInputsLockToggle(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -1907,6 +1908,7 @@ namespace
         }
         uint8_t *b = rdram + gp, saved[0x10];
         std::memcpy(saved, b, sizeof saved);
+        const uint32_t savedAnalog = FAST_READ32(gp + kPadAnalog);
         t->lockHeld = saved[kPadR1] != 0;
         b[kPadL1] = saved[kPadL2];                // strafe: L2 and R2
         b[kPadR1] = saved[kPadR2];
@@ -1926,8 +1928,12 @@ namespace
         }
         if (t->on)
         {
-            if (!t->screenRel)
-                lockCameraStick(rdram, t->owner, b);
+            // The d-pad rewritten to partial values would count as a fresh press. With GamePad +0x14 = 0 (d-pad), updateActions0 and
+            // dashDoubleTap take any value above 0 as a direction, and a "fresh press" is the frame counter above 0x80 (PadFlags
+            // +0x166C etc.) still at the threshold; an axis rotated below 0x81 never counts, and every shot (byte 9) while the
+            // character walked came out as the directional strike. Marked as analog, the analog thresholds (0xE1) apply.
+            if (!t->screenRel && lockCameraStick(rdram, t->owner, b))
+                FAST_WRITE32(gp + kPadAnalog, 1u);
             // while locked, the game strafes with left/right (PadEntry +0x16/+0x18 -> +0x1A/+0x1C) and ignores bytes 0/3
             if (saved[kPadL2])
                 b[kPadLeft] = 0xFF;
@@ -1939,6 +1945,7 @@ namespace
         if (ctx->pc == ra)   // the time slice ran out midway: the rest still reads the swapped bytes (loadPadInputs rebuilds them all)
         {
             std::memcpy(b, saved, sizeof saved);
+            FAST_WRITE32(gp + kPadAnalog, savedAnalog);
             orbit::inputLeave(rdram, orbitSlot);
         }
     }
@@ -1951,15 +1958,16 @@ namespace
     // sideways). To make the stick (and d-pad) camera-relative, as when unlocked: the direction it points on screen becomes a vector
     // on the ground via the camera axes and is rewritten into the GamePad's up/down/left/right bytes in the monster's frame (forward =
     // toward the target; right with the same handedness as the camera's right relative to its forward). The magnitude is preserved.
-    void lockCameraStick(uint8_t *rdram, uint32_t owner, uint8_t *b)
+    // Returns whether it rewrote the bytes.
+    bool lockCameraStick(uint8_t *rdram, uint32_t owner, uint8_t *b)
     {
         const float sx = (float(b[kPadRight]) - float(b[kPadLeft])) / 255.f, sy = (float(b[kPadUp]) - float(b[kPadDown])) / 255.f;
         if (std::fabs(sx) < 0.01f && std::fabs(sy) < 0.01f)
-            return;
+            return false;
         const uint32_t target = FAST_READ32(owner + kMonsterPinTarget);
         float me[3], tp[3], cr[2], cf[2];
         if (!target || !targetPos(rdram, owner, me) || !targetPos(rdram, target, tp) || !lockCameraAxes(rdram, owner, cr, cf))
-            return;
+            return false;
         auto norm = [](float v[2]) {
             const float l = std::sqrt(v[0] * v[0] + v[1] * v[1]);
             if (l < 1e-4f) return false;
@@ -1969,7 +1977,7 @@ namespace
         };
         float mf[2] = {tp[0] - me[0], tp[1] - me[1]};
         if (!norm(cr) || !norm(cf) || !norm(mf))
-            return;
+            return false;
         // perp(v) = (v.y, -v.x); the camera's right is +perp(forward) or -perp(forward) depending on the world's handedness
         const float hand = cr[0] * cf[1] - cr[1] * cf[0] >= 0.f ? 1.f : -1.f;
         const float mr[2] = {hand * mf[1], -hand * mf[0]};
@@ -1979,6 +1987,7 @@ namespace
         b[kPadLeft] = static_cast<uint8_t>(std::lround(std::max(-lx, 0.f) * 255.f));
         b[kPadUp] = static_cast<uint8_t>(std::lround(std::max(ly, 0.f) * 255.f));
         b[kPadDown] = static_cast<uint8_t>(std::lround(std::max(-ly, 0.f) * 255.f));
+        return true;
     }
 
     void padReadLockToggle(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
