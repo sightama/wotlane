@@ -1698,7 +1698,8 @@ namespace
     // (strafe), L1 -> byte 4 (block), the game's L2 stays released; physical R1 only toggles lock-on (read here, not by the game).
     // With lock-on on, d-pad left/right (read raw in scePadRead, port = player) switch the target
     // (m_pinTarget: updateLock keeps the target while it stays targetable) to the next living monster to the left or
-    // right on screen, and don't move the character; L2/R2 come in as left/right, which while locked the game already turns into
+    // right on screen, and don't move the character (only with the DpadTarget option, WOTM_DPADTARGET, on; off, the d-pad walks as in the
+    // game and switching stays on the keyboard); L2/R2 come in as left/right, which while locked the game already turns into
     // strafing (PadEntry +0x16/+0x18 -> +0x1A/+0x1C, only without the game's L2/R2, byte 4 = block). The original bytes come back on exit. Configs 1 and 2 keep the game's buttons.
     constexpr uint32_t kUpdateHistory[3] = {wotm::fn::updateHistory0__8PadFlagsR7GamePad, wotm::fn::updateHistory1__8PadFlagsR7GamePad,
                                             wotm::fn::updateHistory2__8PadFlagsR7GamePad};
@@ -1915,10 +1916,11 @@ namespace
         b[kPadR2] = saved[kPadL1] ? 0xFF : 0;     // block: L1
         b[kPadL2] = 0;
         const uint8_t dirs = slot < 4 ? g_padDir[slot] : 0;
+        const bool dpadTarget = wotm::settings::on(wotm::settings::DpadTarget);   // off: the d-pad walks as in the game
         for (int i = 0; i < 2; ++i)
         {
             const bool held = (dirs >> i) & 1u;
-            if (t->on && held)
+            if (t->on && held && dpadTarget)
             {
                 b[kPadLeft] = b[kPadRight] = 0;   // while locked, the arrows switch target and don't move
                 if (!t->dirHeld[i])
@@ -2019,9 +2021,12 @@ namespace
             t->on = false;   // when held, updateLock would move on to the nearest one; when toggled, release
             std::fprintf(stderr, "[lockon] player %d: released (target died)\n", slot + 1);
         }
-        if (held && !t->held)
+        // LockToggle 2 (HOLD): hold the button to lock and release it to let go (the mod buttons, without the toggling); 1 (TAP): one press
+        // locks, another releases. In HOLD a target that died releases the state above and, with the button still held, locks again on the nearest.
+        const bool hold = wotm::settings::get(wotm::settings::LockToggle) == 2;
+        if (hold ? held != t->on : held && !t->held)
         {
-            t->on = !t->on;
+            t->on = hold ? held : !t->on;
             if (t->on)
                 lockNearestTarget(rdram, owner);
             std::fprintf(stderr, "[lockon] player %d: %s (target 0x%x)\n", slot + 1, t->on ? "locked" : "released", FAST_READ32(owner + kMonsterPinTarget));

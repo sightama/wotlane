@@ -1211,6 +1211,33 @@ namespace
         CHECK(!m.open() && !o.neutral);
     }
 
+    // Lock-on (FEATURES tab): 0 the game's L1 + R1, 1 TAP (one press locks, another releases), 2 HOLD (locked while R1 is held); D-PAD
+    // TARGET SWITCH on by default. Both change game state (the lock), so the network profile keeps lock-on at 0 and a stored HOLD stays offline
+    TEST(lock_on_setting_has_off_tap_and_hold_and_dpad_target_switch)
+    {
+        namespace st = wotm::settings;
+        int v = -1;
+        CHECK(st::parse(st::LockToggle, "0", v) && v == 0);
+        CHECK(st::parse(st::LockToggle, "1", v) && v == 1);
+        CHECK(st::parse(st::LockToggle, "2", v) && v == 2);
+        CHECK(st::parse(st::LockToggle, "tap", v) && v == 1);
+        CHECK(st::parse(st::LockToggle, "on", v) && v == 1);
+        CHECK(st::parse(st::LockToggle, "hold", v) && v == 2);
+        CHECK(st::parse(st::LockToggle, "9", v) && v == 2);
+        CHECK(st::parse(st::LockToggle, "-3", v) && v == 0);
+        CHECK(std::string(st::kEnv[st::DpadTarget]) == "WOTM_DPADTARGET");
+        CHECK(st::kDefault[st::DpadTarget] == 1);
+        CHECK(st::parse(st::DpadTarget, "0", v) && v == 0);
+        CHECK(st::parse(st::DpadTarget, "1", v) && v == 1);
+        for (int k = 0; k < st::kKeys; ++k)
+            CHECK(st::g_val[k].load() == st::kDefault[k]);
+        st::g_val[st::LockToggle].store(2);
+        st::g_netProfile.store(true);
+        CHECK(st::get(st::LockToggle) == 0 && !st::on(st::LockToggle));
+        st::g_netProfile.store(false);
+        CHECK(st::get(st::LockToggle) == 2);
+        st::g_val[st::LockToggle].store(st::kDefault[st::LockToggle]);
+    }
     // Network match profile (wotm_settings.hpp): settings that change game state the same way for everyone take the fixed profile on
     // every PC, the player's own values are kept and come back outside network play; video settings stay free. The camera settings stay
     // the player's own: they travel with that player's input (wotm_camsettings.hpp)
