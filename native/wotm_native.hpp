@@ -1332,7 +1332,7 @@ public:
         std::vector<uint32_t> &px = dustPx_;
         double mathEnd = 0;
         RenderTexture2D &rt = dustRt_[slot];
-        const bool onGpu = gpu && gpuDust_.ready() && dustSourceTex(src1) && dustSourceTex(src2) && (rt.id || (rt = GpuDust::make()).id);
+        const bool onGpu = gpu && gpuDust_.ready() && dustSourceTex(src1) && dustSourceTex(src2) && (rt.id || (rt = OffscreenPass::target(dust::kSide)).id);
         if (onGpu) {
             gpuDust_.render(rt, dustSpr_, bg, g1, src1.tex, src2.tex);
             mathEnd = GetTime();
@@ -1877,7 +1877,7 @@ public:
         std::vector<float> xy = shadowCorners(ram, b, R, U);
         if (gpuSilOn_) {   // drawn by drawShadows with the other blockers' (GpuSilhouette::render)
             ShadowCacheEntry &e = shadowEntry(cacheable, key, b, R);
-            if (!e.rt.id) e.rt = GpuSilhouette::make(N);
+            if (!e.rt.id) e.rt = OffscreenPass::target(N);
             if (!e.rt.id) return 0;
             silJobs_.push_back({size_t(&e - shadowCache_.data()), slot, std::move(xy)});
             return e.rt.texture.id;

@@ -968,12 +968,16 @@ public:
         const uint32_t k = (ram.u16(fxaddr::textureInfo + 8 * (ram.u32(b + fxoff::texInfoIndex) & 127) + 2) + frame) & 127;
         return uint64_t(ram.u32(fxaddr::tex0 + 8 * k)) | (uint64_t(ram.u32(fxaddr::tex0 + 8 * k + 4)) << 32);
     }
-    // Some collected system draws with the composite dust texture: drawSystem's test (texFor) on the system's first texture frame
+    // Some collected system draws with the composite dust texture: drawSystem's test (texFor) on every texture frame the system can
+    // pick (texFrame: below texMask for a texSprite, frame 0 for the other types)
     bool usesDust(const Ram &ram) const {
         for (const FxSystem &s : systems) {
             const uint32_t tinfo = fxaddr::textureInfo + 8 * (ram.u32(s.base + fxoff::texInfoIndex) & 127);
-            const bool own = ram.s16(tinfo) > 0 && ram.u16(fxaddr::texId + 2 * (ram.u16(tinfo + 2) & 127)) != 0;
-            if (!own && isDustTex(systemTex0(ram, s.base))) return true;
+            const uint32_t frames = s.type == FX_TEXSPRITE ? std::min(std::max(ram.u32(s.base + fxoff::texMask), 1u), 128u) : 1u;
+            for (uint32_t f = 0; f < frames; ++f) {
+                const bool own = ram.s16(tinfo) > 0 && ram.u16(fxaddr::texId + 2 * ((ram.u16(tinfo + 2) + f) & 127)) != 0;
+                if (!own && isDustTex(systemTex0(ram, s.base, f))) return true;
+            }
         }
         return false;
     }

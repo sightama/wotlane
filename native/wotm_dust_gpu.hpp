@@ -66,13 +66,6 @@ public:
         return ok_ = listTex_.id != 0;
     }
 
-    // a target for one dust texture (64 x 64, RGBA8; drawn bilinear and clamped, like the CPU texture)
-    static RenderTexture2D make() {
-        RenderTexture2D rt = LoadRenderTexture(dust::kSide, dust::kSide);
-        if (rt.id) { SetTextureFilter(rt.texture, TEXTURE_FILTER_BILINEAR); SetTextureWrap(rt.texture, TEXTURE_WRAP_CLAMP); }
-        return rt;
-    }
-
     // Draws the sprites of dust::sprites into rt, as dust::raster would with the same arguments; src1 and src2 are the sources
     // as textures of their pixels. The caller has flushed the batch and saved the view's target (GlTarget) before making any render
     // texture, and puts it back after, with its own shader (this leaves raylib's default one on).
@@ -104,7 +97,9 @@ public:
     }
 
 private:
+    // dust::sprites stops before vi5 reaches 0x3FC, from 29 in steps of 5: at most 199 sprites, so the list never drops one
     static constexpr int kMaxSprites = 256;
+    static_assert((0x3FC - 29 + 4) / 5 <= kMaxSprites, "the sprite list holds every sprite dust::sprites makes");
     bool tried_ = false, ok_ = false;
     Shader shader_{};
     int countLoc_ = -1, bgLoc_ = -1, g1Loc_ = -1, src1Loc_ = -1, src2Loc_ = -1;

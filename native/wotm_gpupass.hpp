@@ -49,6 +49,13 @@ public:
     OffscreenPass(const OffscreenPass &) = delete;
     OffscreenPass &operator=(const OffscreenPass &) = delete;
 
+    // a w x w target the passes draw into (RGBA8; drawn bilinear and clamped, like the CPU textures it stands for)
+    static RenderTexture2D target(int w) {
+        RenderTexture2D rt = LoadRenderTexture(w, w);
+        if (rt.id) { SetTextureFilter(rt.texture, TEXTURE_FILTER_BILINEAR); SetTextureWrap(rt.texture, TEXTURE_WRAP_CLAMP); }
+        return rt;
+    }
+
     // draws into the framebuffer `fbo`, w x w texels, y up: row 0 of the texture is y = 0, as in the CPU arrays
     static void into(unsigned fbo, int w) {
         rlEnableFramebuffer(fbo);

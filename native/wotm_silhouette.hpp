@@ -38,13 +38,6 @@ public:
         return ok_ = cover_.id != 0 && pass1_.id != 0;
     }
 
-    // a target for one silhouette (n x n, RGBA8; drawn bilinear and clamped, like the CPU texture)
-    static RenderTexture2D make(int n) {
-        RenderTexture2D rt = LoadRenderTexture(n, n);
-        if (rt.id) { SetTextureFilter(rt.texture, TEXTURE_FILTER_BILINEAR); SetTextureWrap(rt.texture, TEXTURE_WRAP_CLAMP); }
-        return rt;
-    }
-
     // Draws `count` silhouettes: job(i) gives the i-th one's target and its triangles in texels (x, y per corner, 6 floats a triangle;
     // y = texture row), covering what they touch except the 1-texel border, then the two box passes. Up to kTiles^2 at a time share
     // the coverage atlas and the first pass's; only the second pass draws into each target. The caller has flushed the batch and saved

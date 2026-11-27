@@ -32,7 +32,7 @@ try {
   const log = () => page.evaluate(() => window.wotmLog || []);
   const t0 = Date.now();
   while (!(await log()).some((l) => /\[native\] frame \d+ redraws=/.test(l))) {
-    if (Date.now() - t0 > 180000) { console.error('no fight after 180 s; the log ends:\n' + (await log()).slice(-15).join('\n')); process.exit(1); }
+    if (Date.now() - t0 > 180000) throw new Error('no fight after 180 s; the log ends:\n' + (await log()).slice(-15).join('\n'));
     await page.waitForTimeout(1000);
   }
   await page.waitForTimeout(Number(secs) * 1000);
@@ -46,6 +46,9 @@ try {
   }
   console.log(`${which}: ${n} regenerations checked, worst ${worst} levels, ${over} texels over 2${failed ? `, ${failed} read backs failed` : ''}`);
   if (!n || over || failed) status = 1;
+} catch (e) {
+  console.error(e.message);
+  status = 1;
 } finally {
   await browser.close();
 }
