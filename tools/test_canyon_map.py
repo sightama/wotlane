@@ -22,18 +22,31 @@ def grid(step=20.0):
     return xs, ys, [[cm.height(x, y) for x in xs] for y in ys]
 
 
+def gradient(x, y, d=10.0):
+    """Steepness of the ground at (x, y): the length of the height gradient (rise over run), by central differences."""
+    gx = (cm.height(x + d, y) - cm.height(x - d, y)) / (2 * d)
+    gy = (cm.height(x, y + d) - cm.height(x, y - d)) / (2 * d)
+    return math.hypot(gx, gy)
+
+
 def reach(xs, ys, z, start, step=20.0):
-    """The cells a walker reaches from `start` (x, y) when no step between neighbours is steeper than WALK_SLOPE."""
+    """The cells a walker reaches from `start` (x, y): only cells whose true gradient is walkable, joined to a neighbour that is too."""
+    ok = [[gradient(x, y) <= WALK_SLOPE + 0.02 for x in xs] for y in ys]
     i0, j0 = int(round((start[0] - xs[0]) / step)), int(round((start[1] - ys[0]) / step))
     seen, todo = {(i0, j0)}, [(i0, j0)]
     while todo:
         i, j = todo.pop()
         for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             a, b = i + di, j + dj
-            if 0 <= a < len(xs) and 0 <= b < len(ys) and (a, b) not in seen and abs(z[b][a] - z[j][i]) / step <= WALK_SLOPE:
+            if 0 <= a < len(xs) and 0 <= b < len(ys) and (a, b) not in seen and ok[b][a]:
                 seen.add((a, b))
                 todo.append((a, b))
     return seen
+
+
+def link_is_walkable(p, q, step=10.0):
+    n = max(1, int(math.hypot(q[0] - p[0], q[1] - p[1]) / step))
+    return max(gradient(p[0] + (q[0] - p[0]) * k / n, p[1] + (q[1] - p[1]) * k / n) for k in range(n + 1))
 
 
 def cell(xs, ys, x, y, step=20.0):
@@ -64,6 +77,8 @@ def test_every_place_a_player_goes_is_connected():
                     ("the east ledge", cm.ledge_point(-1))):
         assert cell(xs, ys, *p) in got, "%s is not walkable from the west base" % name
     assert cell(xs, ys, 0, 1000) not in got, "the rim must not be reachable on foot"
+    highest = max(z[j][i] for i, j in got)
+    assert highest <= cm.LEDGE_TOP + 5, "a walker climbs only to the ledges (%.0f)" % highest
     assert cell(xs, ys, 0, -1000) not in got
 
 
@@ -116,6 +131,10 @@ def test_ai_net_is_one_connected_walkable_net():
         assert len(n["links"]) <= lvl.AIP_LINKS
         for l in n["links"]:
             assert any(m["to"] == k for m in nodes[l["to"]]["links"]), "link %d to %d is one way" % (k, l["to"])
+            steepest = link_is_walkable(n["pos"], nodes[l["to"]]["pos"])
+            assert steepest <= WALK_SLOPE + 0.05, "link %d to %d crosses ground of slope %.2f" % (k, l["to"], steepest)
+    a = sorted((round(n["pos"][0]), round(n["pos"][1])) for n in nodes)
+    assert a == sorted((-x, -y) for x, y in a), "the net is not point-symmetric"
     seen, todo = {0}, [0]
     while todo:
         for l in nodes[todo.pop()]["links"]:
@@ -137,6 +156,15 @@ def test_heightmap_png_round_trips_to_the_terrain():
             r, g, b, _a = px[int(round(v * (h - 1))) * w + int(round(u * (w - 1)))]
             assert r == g == b
             assert abs(r / 255.0 * cm.HEIGHT - cm.height(x, y)) < 14, (x, y, r)
+
+
+def test_destructible_sites_are_symmetric_and_on_even_ground():
+    pts = cm.sites()
+    assert sorted((round(x), round(y)) for x, y in pts) == sorted((-round(x), -round(y)) for x, y in pts)
+    for x, y in pts:
+        spread = max(cm.height(x + dx, y + dy) for dx in (-30, 30) for dy in (-30, 30)) - min(
+            cm.height(x + dx, y + dy) for dx in (-30, 30) for dy in (-30, 30))
+        assert spread < 30, "a piece at (%d, %d) would float or sink (%.0f)" % (x, y, spread)
 
 
 def test_patch_json_moves_only_listed_pieces_inside_the_footprint():

@@ -59,13 +59,13 @@ valley between end walls 3,960 long.
 | Valley floor | the whole valley, an S-curve of amplitude 200 along X | 0 | 1,240 wide (1,400 at the bases) |
 | Base plateaus | west `x < -1260`, east `x > 1260` | 180 | full height from `\|x\| = 1560`, then a 300 long ramp toward the middle (about 40 degrees at its steepest) |
 | The Anvil (central mesa) | centred on the origin, 380 x 170 body | 240 | steep sides; a 400 long ramp off each end, so the valley splits into a north lane and a south lane, each about 450 wide |
-| Ledges | north wall in the west half (`x` -1250 to -170) and, by the half turn, south wall in the east half | 300 | climb by a 500 long ramp from the floor; end in a cliff, so it is a one-way vantage you can drop from; 200 deep |
+| Ledges | north wall in the west half (`x` -1250 to -170) and, by the half turn, south wall in the east half | 300 | enter low at the west tip and climb a 500 long ramp along the wall; the east end closes against the full wall (a dead end), and the inner lip is a cliff you can drop from; 200 deep |
 | Boulders | five pairs, 80 to 120 radius | 130 to 210 | rock formations: cover and obstacles |
 | Walls and rim | around the valley | 700 | smooth-step over 140 units; the rim has a 60 high lip so nobody walks off the edge of the terrain |
 
-The max slope of every walkable surface (base ramps, mesa ramps, ledge climb) is under 45 degrees; the steep sides are over 70.
-The test builds the height grid, flood-fills with a 45 degree limit from the west base and requires the east base, the mesa top and
-both ledges to be reached and the rim not to be.
+The max slope of every walkable surface (base ramps, mesa ramps, ledge climb) is under 45 degrees; the mesa sides and the ledge lip are over 70 and the boulder flanks about 67.
+The test builds the height grid, flood-fills over cells whose true gradient is under 45 degrees from the west base, and requires the east base, the mesa top and
+both ledges to be reached, the rim not to be, and nothing above ledge height to be reached.
 
 **Not in this version:** a cave or a bridge. A height field cannot overhang. Both are a second prop (a glb with `hull_` or `coll_`
 meshes, authored in Blender) once the loader runs: a stone arch over the north lane near `x = 500`, and a tunnel through the south wall
@@ -81,12 +81,12 @@ linking the east lane to the west base's flank.
 - **Terrain prop** `IRONTERR`: 90 x 45 cells, 8,100 triangles drawn and the same as collision, vertex colors (sand floor, red rock,
   a cool stone base in the west, a warm one in the east), built by `tools/lvlterrain.py` and `tools/lvlprop.py`.
 - **Power-ups** (25): per half 12, in pairs: Health 100 and Stamina 100 at the back of each base, Stamina 25 on the base flanks,
-  Health 25 and Stamina 25 or 50 in the lanes, a Cloak and a Stamina 50 on each ledge, and one **Special weapon on the Anvil's top** at the symmetry
+  Health 25 or 50 and Stamina 25 or 50 in the lanes, a Cloak and a Stamina 50 on each ledge, and one **Special weapon on the Anvil's top** at the symmetry
   point (the contested spot).
 - **Starts**: list 2 (first life): 4 per base; list 3 (respawn): 4 per base; list 1 (players): one per base; list 0 (story): the
   Anvil. Every start faces the middle, 25 units over the ground.
-- **CPU route net**: 19 nodes, every link two-way: each base's back and front, two lane nodes per side per lane, the ledge pair, the
-  Anvil's foot and its top. A test checks that every node is on walkable ground and the net is one piece.
+- **CPU route net**: 17 nodes, every link two-way: each base's back and front, two lane nodes per side per lane, the ledge pair, the
+  Anvil's foot and its top. A test checks that every node is on walkable ground, that the whole line of every link stays under 45 degrees, and that the net is one piece.
 
 ## Data and how to rebuild it
 
@@ -109,7 +109,7 @@ python tools/lvl.py --disc <disc> patch CANYON1 <out>/levels/IRONMAW.json --mod 
 ```
 
 Result of the last command on CANYON1 (`tools/lvl.py patch` is the simulator of the hook that applies a patch at the start of
-`dbInitDb`): scenery cleared 524, deleted 49, moved 36, prop models 1, arena 337,540 bytes of 8 MB, interactives 71 of 1,024; box
+`dbInitDb`): scenery cleared 524, deleted 49, moved 36, prop models 1, arena 337,060 bytes of 8 MB, interactives 71 of 1,024; box
 rule 53 of 53 ok, cell rule 53 of 53 paths listed in exactly the cells their box covers, no shared mutable nodes. The prop's
 `.NGP` and `.PTR` are built from the user's disc (the template OBJECT is a game node), so they are not in the repo; a player's
 install must build them locally from the recipe (`heightmap.png` and the numbers).
@@ -134,3 +134,6 @@ install must build them locally from the recipe (`heightmap.png` and the numbers
 - CPUs follow the AI net only if the loader gives the custom stage its own `.AIP`; link widths (25) are the disc's typical value.
 - Destructible sites assume the picked pieces are small or medium structures; their drawn size was never looked at, so a piece may
   look odd where it stands. Swap by editing `_SITES` or the piece order.
+- Mesh resolution: the terrain prop is 90 x 45 cells, so each cell is about 49 units. Features under about 100 units (the ledge lip,
+  boulder shapes, the mesa's steep sides) are approximated by one or two cells and will look blocky. Two props (a west and an east half,
+  each 90 x 90 cells, about 24 units) would fix it at 16,200 collision triangles each; untested for cost.

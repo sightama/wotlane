@@ -42,7 +42,7 @@ MESA_TOP, MESA_RX, MESA_RY, MESA_RAMP = 240.0, 380.0, 170.0, 400.0
 LEDGE_TOP, LEDGE_RAMP, LEDGE_FROM, LEDGE_TO = 300.0, 500.0, -1250.0, -250.0   # the north ledge (west half); the south one is its half turn
 LEDGE_LIP, LEDGE_DEPTH = 60.0, 200.0
 START_LIFT = 25.0           # a start point is this high over the ground (the disc's CPU starts are 23 to 31)
-ROCKS = ((-1020, -330, 100, 190), (-640, 400, 110, 170), (-250, -420, 120, 210), (-1380, 300, 90, 150), (-880, 40, 80, 130))
+ROCKS = ((-1020, -430, 100, 190), (-640, 400, 110, 170), (-250, -420, 120, 210), (-1380, 300, 90, 150), (-960, 120, 80, 130))
 # (x, y offset from the curve, radius, height) of the west half's boulders; the east half is the half turn
 
 
@@ -115,7 +115,7 @@ def height(x, y):
             ground = max(ground, bh * smooth(1.0 - math.hypot(x - px, y - py) / br))
     # the lip of the footprint keeps a monster that reaches the rim from walking off the terrain
     edge = min(FOOT_X / 2 - abs(x), FOOT_Y / 2 - abs(y))
-    ground += (HEIGHT - WALL_HEIGHT) * smooth(1.0 - edge / 100.0) if ground > WALL_HEIGHT - 1 else 0.0
+    ground += (HEIGHT - WALL_HEIGHT) * smooth(1.0 - edge / 100.0) * smooth((ground - (WALL_HEIGHT - 60.0)) / 60.0)
     return min(ground, HEIGHT)
 
 
@@ -185,11 +185,10 @@ def power_ups():
 
 # ------------------------------------------------------------------------------------------------------------ AI net
 # west half nodes (name: x, y offset from the curve) and the links between them; the east half is the half turn of every node
-_NODES = {"base_back": (-1800, 0), "base_front": (-1450, 0), "lane_n1": (-1100, 330), "lane_s1": (-1100, -330),
-          "lane_n2": (-700, 330), "lane_s2": (-700, -330), "mesa_foot": (-700, 0), "ledge_a": (-900, 700), "ledge_b": (-600, 700)}
+_NODES = {"base_back": (-1800, 0), "base_front": (-1450, 0), "lane_n1": (-1200, 250), "lane_s1": (-1200, -250),
+          "lane_n2": (-800, 250), "lane_s2": (-800, -250), "mesa_foot": (-820, None), "ledge_a": (-1160, 650), "ledge_b": (-700, 720)}
 _EDGES = (("base_back", "base_front"), ("base_front", "lane_n1"), ("base_front", "lane_s1"), ("lane_n1", "lane_n2"),
-          ("lane_s1", "lane_s2"), ("lane_n2", "mesa_foot"), ("lane_s2", "mesa_foot"), ("lane_n1", "ledge_a"),
-          ("ledge_a", "ledge_b"))
+          ("lane_s1", "lane_s2"), ("lane_n1", "ledge_a"), ("ledge_a", "ledge_b"))
 _MESA_TOP, _LINK_WIDTH = (0.0, 0.0), 25
 
 
@@ -198,15 +197,15 @@ def ai_net():
     pos, names = [], []
     for side in (1, -1):
         for name, (x, dy) in _NODES.items():
-            p = (x * side, (centre(x) + dy) * side)
+            p = (x * side, (0.0 if dy is None else centre(x) + dy) * side)   # dy None: on the mesa axis, y = 0
             pos.append(p)
             names.append((name, side))
     pos.append(_MESA_TOP)
     names.append(("mesa_top", 0))
     index = {n: i for i, n in enumerate(names)}
     pairs = [((a, s), (b, s)) for s in (1, -1) for a, b in _EDGES]
-    pairs += [(("mesa_foot", 1), ("mesa_top", 0)), (("mesa_foot", -1), ("mesa_top", 0)),
-              (("lane_n2", 1), ("lane_s2", -1)), (("lane_s2", 1), ("lane_n2", -1))]
+    pairs += [(("mesa_foot", s), ("mesa_top", 0)) for s in (1, -1)]
+    pairs += [(("mesa_foot", s), (lane, s)) for s in (1, -1) for lane in ("lane_n2", "lane_s2")]
     nodes = [{"pos": [round(p[0], 1), round(p[1], 1), round(height(*p), 1)], "type": 0, "links": []} for p in pos]
     for a, b in pairs:
         i, j = index[a], index[b]
@@ -218,8 +217,8 @@ def ai_net():
 # ------------------------------------------------------------------------------------------------------------ destructibles
 # west half sites (x, y offset from the curve): the base's buildings, then cover along the lanes, then on the ledges
 _SITES = ((-1900, -330), (-1900, 0), (-1900, 330), (-1720, -430), (-1720, 430), (-1600, 0),
-          (-1250, -250), (-1250, 250), (-950, -430), (-950, 430), (-780, 150), (-780, -150), (-420, 260), (-420, -260),
-          (-300, 500), (-1000, 700), (-800, 700), (-600, 700))
+          (-1250, -250), (-1250, 250), (-880, -300), (-950, 430), (-780, 150), (-780, -150), (-420, 260), (-420, -260),
+          (-300, 500), (-450, 700), (-800, 700), (-600, 700))
 
 
 def sites():
