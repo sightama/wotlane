@@ -2966,6 +2966,24 @@ namespace
         CHECK(server.idle());
     }
 
+    // a player who arrives while the server sits in an idle wait is answered at once, not when the wait would have ended
+    TEST(idle_wait_wakes_on_a_new_connection)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg, RunningServer::kServerPace);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));   // inside an idle wait by now
+        int worst = 0;
+        for (int i = 0; i < 3; ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30 + 20 * i));   // somewhere else in the next idle wait
+            const auto t0 = std::chrono::steady_clock::now();
+            LineSocket a;
+            CHECK(hello(a, cfg.port) == "WELCOME 0");
+            worst = std::max(worst, static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
+        }
+        CHECK(worst < Server::kIdleWaitMs / 2);
+    }
+
     // the timers that run while the server is idle still fire, paced as wotm_server paces it: a lobby left only by a ghost lingers
     // for lingerMs, then closes
     TEST(idle_pacing_still_expires_a_lingering_lobby)
