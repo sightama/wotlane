@@ -46,10 +46,14 @@ inline void sprites(const Inputs &in, std::vector<Sprite> &spr, int bg[3]) {
     spr.clear();
     auto fbits = [](uint32_t b) { float f; std::memcpy(&f, &b, 4); return f; };
     auto fbitsOf = [](float f) { uint32_t b; std::memcpy(&b, &f, 4); return b; };
-    uint32_t rnd = 0x3F800000u | (in.seed & 0x7FFFFFu);   // the VU's RINIT / RNEXT
-    auto rnext = [&]() { const uint32_t x = rnd & 0x7FFFFFu; rnd = ((((x << 1) | (((x >> 4) ^ (x >> 22)) & 1u)) & 0x7FFFFFu) | 0x3F800000u); return fbits(rnd); };
+    // the VU's RINIT, then RNEXT for each of the four: 1 + the 23-bit state / 2^23, exact. Built with arithmetic rather than a bit
+    // cast: MSVC 19.52 (/O2) stored the last value in all four when each was bit cast from the state inside the loop.
+    uint32_t r = in.seed & 0x7FFFFFu;
     float h[4];
-    for (float &v : h) v = rnext();
+    for (float &v : h) {
+        r = ((r << 1) | (((r >> 4) ^ (r >> 22)) & 1u)) & 0x7FFFFFu;
+        v = 1.f + float(r) * (1.f / 8388608.f);
+    }
     const float hc[4] = {fbits(0x3f3659ad), fbits(0x3f1ec458), fbits(0x3eb64807), fbits(0x3f16d60a)};
     const float hb[4] = {fbits(0x3f7e2a20), fbits(0x3f7cd6ea), fbits(0x3f66b74f), fbits(0x3f7e6ea7)};
     const float sx = P[2] / ctx[5][0], sy = P[2] / ctx[5][1];
