@@ -120,10 +120,11 @@ void wotmCreatorInstall();   // wotm_mainmenu.inc (wotm_creator.inc): WOTM_CREAT
 
 // Debug cheats: the window (F1 menu, wotm_live.inc) writes, the EE thread (monsterUpdateCheats) reads. Bits in wotm_cheats.h.
 #include "wotm_cheats.h"
+#include "wotm_guestcall.h"   // finishes the calls to game code made from inside hooks
 #include "wotm_settings.hpp"   // live options ("recompiled options" panel and launcher)
 std::atomic<uint32_t> g_wotmCheats{0};
 std::atomic<bool> g_wotmCheatWin{false};
-std::atomic<uint32_t> g_wotmCheatLowHp{0};
+std::atomic<uint32_t> g_wotmCheatKill{0};
 
 // Debug free camera (F5): the window (wotm_freecam.inc) moves the pose, the EE thread puts it into view 0's _cs (freeCamWrite).
 #include "wotm_freecam.h"
@@ -350,6 +351,26 @@ namespace
     unsigned g_matchCount = 0;
     bool g_aiVsAi = false;
 
+    // WOTM_LIVES=1..9 (teste: sair sem vidas logo); 0 = sem a variavel (vidas do jogo)
+    uint32_t livesOverride()
+    {
+        static const uint32_t s_lives = [] {
+            const char *e = std::getenv("WOTM_LIVES");
+            const int n = e ? std::atoi(e) : 0;
+            return uint32_t(n >= 1 && n <= 9 ? n : 0);
+        }();
+        return s_lives;
+    }
+
+    // Shell::InitPlayerLives (folha: m_lives[0..3] = NUM_LIVES[m_mode], no comeco do jogo) com o WOTM_LIVES: grava N
+    void initPlayerLivesFixed(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        (void)runtime;
+        for (uint32_t i = 0; i < 4; ++i)
+            WRITE32(kShell + 0x2BBC + 4 * i, livesOverride());
+        ctx->pc = GPR_U32(ctx, 31);
+    }
+
     void userintMainDirect(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         // network match: after the first match the game only comes back here through QUIT (end of fight or pause, ARE YOU SURE: YES). The
@@ -405,7 +426,7 @@ namespace
         WRITE32(kShell + 0x2BB8, static_cast<uint32_t>(g_matchAIs));     // m_numAIs
         for (uint32_t i = 0; i < 4; ++i)
             if (g_matchMode != 1 || !g_matchCount)
-                WRITE32(kShell + 0x2BBC + 4 * i, 3);   // m_lives (in the adventure, only on the first match)
+                WRITE32(kShell + 0x2BBC + 4 * i, livesOverride() ? livesOverride() : 3u);   // m_lives (in the adventure, only on the first match)
         // m_mode: 1-player free for all (2) or multiplayer battle (3: TheGame::gameReestablishViews creates the two split-screen views
         // in modes 3, 6 and 7; with 2 the fight stayed in a single view and the cutscenes, which toggle the split, turned it on)
         // WOTM_MODE (with 2 or more players): elimination (6, continues in m_elimination and both m_continues, starting monsters
@@ -737,7 +758,29 @@ namespace
         ctx->f[12] = damage;
         ctx->pc = kTakeDamage;
         g_origTakeDamage(rdram, ctx, runtime);
+        wotmFinishGuestCall(rdram, ctx, runtime);
         *ctx = saved;
+    }
+
+    // Derruba o jogador i (m_monsters[i], 0..3) vivo com um takeDamage do tamanho da vida; a fonte e a primeira IA viva (ou ele mesmo).
+    // Devolve 1 se derrubou.
+    int killPlayer(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int i)
+    {
+        const int32_t players = static_cast<int32_t>(READ32(kShell + 0x2BB4));   // m_numPlayers
+        const uint32_t p = i >= 0 && i < 4 && i < std::max(players, 1) ? READ32(kGame + 0x120380 + 4 * i) & 0x1FFFFFFFu : 0u;
+        float hp;
+        const uint32_t hw = p ? READ32(p + 0x44C) : 0u;
+        std::memcpy(&hp, &hw, 4);
+        if (!p || READ8(p + 0xE8) || !(hp > 0.f))   // m_dead
+            return 0;
+        uint32_t src = p;
+        const int32_t ais = static_cast<int32_t>(READ32(kGame + 0x1203E0));   // m_numAIs
+        for (int32_t k = 0; k < ais && k < 12 && src == p; ++k)
+            if (const uint32_t ai = READ32(kGame + 0x120390 + 4 * k) & 0x1FFFFFFFu; ai && !READ8(ai + 0xE8))
+                src = ai;
+        if (g_origTakeDamage)
+            callTakeDamage(rdram, ctx, runtime, p, hp + 1000.f, src);
+        return 1;
     }
 
     void takeDamageCheat(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -907,30 +950,13 @@ namespace
                 }
                 std::fprintf(stderr, "[debug] win the fight: %d AI(s) knocked down out of %d\n", killed, ais);
             }
-            if (const uint32_t mask = g_wotmCheatLowHp.exchange(0))
-            {   // vida baixa (tecla 8 do menu F1): o primeiro jogador atualizado no quadro aplica em todos os da mascara
-                int32_t players = static_cast<int32_t>(READ32(kShell + 0x2BB4));   // m_numPlayers
-                if (players < 1 || players > 4)
-                    players = 1;
+            if (const uint32_t mask = g_wotmCheatKill.exchange(0))
+            {   // matar (tecla 8 do menu F1, WOTM_COOPKILL): o primeiro jogador atualizado no quadro aplica em todos os da mascara
                 int done = 0;
-                for (int32_t i = 0; i < players; ++i)
-                {
-                    const uint32_t p = READ32(kGame + 0x120380 + 4 * i);   // m_monsters[i]
-                    if (!(mask & (1u << i)) || !p || READ8(p + 0xE8))     // m_dead
-                        continue;
-                    float maxHp, hp;
-                    const uint32_t mw = READ32(p + 0x448), hw = READ32(p + 0x44C);   // vida maxima, vida atual
-                    std::memcpy(&maxHp, &mw, 4);
-                    std::memcpy(&hp, &hw, 4);
-                    const float low = std::max(1.0f, maxHp * 0.05f);
-                    if (!(hp > low))
-                        continue;   // ja abaixo: nao sobe a vida
-                    uint32_t lw;
-                    std::memcpy(&lw, &low, 4);
-                    WRITE32(p + 0x44C, lw);
-                    ++done;
-                }
-                std::fprintf(stderr, "[debug] vida baixa: mascara 0x%x, %d jogador(es) em 5%%\n", mask, done);
+                for (int32_t i = 0; i < 4; ++i)
+                    if (mask & (1u << i))
+                        done += killPlayer(rdram, ctx, runtime, i);
+                std::fprintf(stderr, "[debug] matar: mascara 0x%x, %d jogador(es) derrubado(s)\n", mask, done);
             }
         }
         g_origMonsterUpdate(rdram, ctx, runtime);
@@ -3018,8 +3044,24 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         else
             std::fprintf(stderr, "[wotm] invalid WOTM_MATCH (\"%s\"; use <monster>[:<costume 0-3>][,<AI>[:<costume>]...up to 7],<stage>)\n", e);
     }
-    if (std::getenv("WOTM_AIVSAI") && (g_aiInit = runtime.lookupFunction(kAiInit)) &&
-        (g_origSetAIMonster = runtime.lookupFunction(kSetAIMonster)))
+    if (const char *e = std::getenv("WOTM_AIVSAI"); e && *e && std::strcmp(e, "0") != 0)
+    {
+        g_aiVsAiMask = 0xFu;   // "1" = every player
+        if (std::strchr(e, ','))   // list: "2,3,4" = those players; "1," = only player 1
+        {
+            g_aiVsAiMask = 0;
+            for (const char *p = e; *p; ++p)
+                if (*p >= '1' && *p <= '4')
+                    g_aiVsAiMask |= 1u << (*p - '1');
+        }
+    }
+    if (livesOverride())
+    {
+        runtime.registerFunction(wotm::fn::InitPlayerLives__5Shell, &initPlayerLivesFixed);
+        std::fprintf(stderr, "[wotm] %u life/lives per player (WOTM_LIVES)\n", livesOverride());
+    }
+    if (g_aiVsAiMask && (g_aiInit = runtime.lookupFunction(kAiInit)) && (g_origSetAIMonster = runtime.lookupFunction(kSetAIMonster)) &&
+        (g_origPlayerInit = runtime.lookupFunction(kPlayerInit)))
     {
         g_aiVsAi = true;
         runtime.registerFunction(kPlayerInit, &playerInitAsAi);

@@ -13,6 +13,6 @@ constexpr uint32_t kCheatGod = 1u << 5;           // the game's own m_godMode
 
 extern std::atomic<uint32_t> g_wotmCheats;
 extern std::atomic<bool> g_wotmCheatWin;          // "win the fight" request (consumed on the next frame)
-// "Low health" request: mask of players (bit i = m_monsters[i], i 0..3; 0 = no request). Consumed on the next frame:
-// the health of each living player in the mask becomes 5% of the maximum (at least 1).
-extern std::atomic<uint32_t> g_wotmCheatLowHp;
+// "Kill" request: mask of players (bit i = m_monsters[i], i 0..3; 0 = no request). Consumed on the next frame:
+// each living player in the mask takes a takeDamage that brings them down (the normal death path: lives, respawn, leaving).
+extern std::atomic<uint32_t> g_wotmCheatKill;
