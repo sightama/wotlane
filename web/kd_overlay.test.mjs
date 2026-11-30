@@ -85,6 +85,29 @@ test('watchKd shows your numbers while a session runs and hides in menus', () =>
   stop();
 });
 
+test('a read torn by a publish in progress is repeated until two reads agree', () => {
+  const good = cells({ fighters: [[3, 4], [1, 2]], tracked: 1, deaths: [1, 0] });
+  const torn = cells({ fighters: [[3, 4], [1, 2]], tracked: 1, deaths: [1, 0] });
+  torn[KILLS] = 9;   // kills of the next frame, deaths of this one
+  let reads = 0;
+  const cell = (i) => { if (i === 0) reads++; return (reads === 1 ? torn : good)[i]; };
+  assert.equal(K.readKdStable(cell).fighters[0].kills, 4);
+});
+
+test('watchKd rebuilds the standings only when they change', () => {
+  const el = fakeRoot();
+  let builds = 0;
+  el.list.replaceChildren = (...c) => { builds++; el.list.children = c; };
+  const c = cells({ fighters: [[3, 2], [1, 1]], tracked: 1, deaths: [0, 1] });
+  let tick;
+  watchKd({ ...el, cell: (i) => c[i], names: ['Ana', 'Bia'], you: 0, setTimer: (fn) => { tick = fn; return 1; }, clearTimer() {}, makeItem: (s) => s });
+  tick(); tick(); tick();
+  assert.equal(builds, 1);
+  c[KILLS] = 3;
+  tick();
+  assert.equal(builds, 2);
+});
+
 test('watchKd lists every fighter for the expanded view', () => {
   const el = fakeRoot();
   const c = cells({ fighters: [[3, 2], [1, 1]], tracked: 1, deaths: [0, 1] });

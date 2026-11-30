@@ -77,6 +77,7 @@ let pings = {};
 let healths = {};   // each member's device health (HEALTH), by name
 let myMonster = 0;   // the monster the server last accepted
 let inWorld = false;   // the lobby this page is in is the global world: no code, owner or settings, a countdown instead
+let lastWorld = null;   // the newest WORLD line, which can arrive before the card is up
 
 // the owner picks the stage, wins and modifiers and starts; a guest sees them. The server hands the lobby on when the owner leaves
 function setOwner(isOwner) {
@@ -113,12 +114,13 @@ function showWorldCard() {
   $('guestSettings').hidden = true;
   $('start').hidden = true;
   showFreeSpecies();
-  say('Waiting for the fight to start.');
+  say(lastWorld ? worldStatusLine(lastWorld) : 'Waiting for the fight to start.');
 }
 
 // the world is one lobby that every page shares: leaving the card puts the Host and Join panel back as it was
 function resetWorldCard() {
   inWorld = false;
+  lastWorld = null;
   $('codeLabel').textContent = 'Lobby code';
   $('copyInvite').hidden = false;
   for (const o of $('monster').options) o.disabled = false;
@@ -323,8 +325,8 @@ async function connect(build) {
   client.onChat = showChat;
   client.onPings = (p) => { pings = p; showMemberStatus(); };
   client.onHealth = (h) => { healths = h; showMemberStatus(); };
-  client.onWorld = (w) => { if (inWorld) say(worldStatusLine(w)); };
-  client.onToken = ({ code, token }) => storeRejoin(tabStorage(), code, token, Date.now(), { name: myName, monster: myMonster });
+  client.onWorld = (w) => { lastWorld = w; if (inWorld) say(worldStatusLine(w)); };
+  client.onToken = ({ code, token }) => { if (code !== WORLD_CODE) storeRejoin(tabStorage(), code, token, Date.now(), { name: myName, monster: myMonster }); };
   client.onKicked = ({ seconds }) => backToChoice(`The owner removed you from the lobby. You can join it again in ${seconds} seconds.`);
   client.onSettings = (s) => {
     // a saved map shows by its name when this browser has it (Your creations), else by its id
@@ -336,7 +338,7 @@ async function connect(build) {
   client.onError = (text) => say(friendlyError(text));
   client.onClose = () => { if (!front.hidden) say('Lost the connection to the game server. Reload the page to try again.'); };
   client.onMatch = async (match) => {
-    try { sessionStorage.setItem('wotlane.lobby', client.code); } catch { /* private window: not kept */ }
+    if (client.code !== WORLD_CODE) try { sessionStorage.setItem('wotlane.lobby', client.code); } catch { /* private window: not kept */ }
     leaveFront('Starting match...');
     await settingsSaved();   // a change made a moment ago is in the file before the game reads it
     startDiag(client, ws, match, build);
@@ -445,6 +447,7 @@ async function hostOrJoin(join) {
   myMonster = monster;
   remember('monster', monster);
   const code = $('joinCode').value.trim().toUpperCase();
+  if (join && code === WORLD_CODE) return joinWorld();
   if (join && !/^[A-Z2-9]{4}$/.test(code)) return say('The code has 4 characters (letters and digits).');
   say(join ? 'Joining' : 'Creating a lobby');
   const saved = join ? peekRejoin(tabStorage(), Date.now()) : null;

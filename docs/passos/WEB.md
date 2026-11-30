@@ -421,7 +421,7 @@ After the join the card shows Tsunopolis in place of a lobby code, the members, 
 lines (`worldStatusLine`); there are no owner controls, settings, invite or chat. The monster picker greys out the species other members
 play (`takenSpecies`), since the world takes each once. The match starts through the same `MATCH` line as any lobby.
 
-**Kills and deaths** (`#kd`, top left of the stage, `web/kd_overlay.js`) shows only in a world match: `K 3  D 1` in large type for this
+**Kills and deaths** (`#kd`, top middle of the stage, `web/kd_overlay.js`) shows only in a world match: `K 3  D 1` in large type for this
 player, a press opens the standings (everyone, best first, you highlighted). The page reads cells of `Module._wotm_web_result` and writes
 nothing. Cells 21 (1 when the game counts K/D per fighter), 22 to 29 (deaths per fighter) and 30 to 37 (kills per fighter) are the
 sim's own counters; until a build publishes them the counter shows rounds won (the game keeps those for players 1 and 2 only) and no deaths.

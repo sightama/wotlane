@@ -32,6 +32,12 @@ test('the world button stays hidden until the server lists a world, with its sta
   assert.match(body, /<p id="worldStatus"[^>]*\bhidden\b[^>]*role="status"/);
 });
 
+test('on a touch screen the counter sits below the touch buttons\' top row (touch.js ZONE.top)', () => {
+  const zoneTop = Number(read('touch.js').match(/ZONE = \{ split: [\d.]+, top: ([\d.]+) \}/)[1]);
+  const pct = Math.round(zoneTop * 100);
+  assert.match(css, new RegExp(`@media \\(pointer: coarse\\), \\(any-pointer: coarse\\) \\{ #kd \\{ top: calc\\(${pct}% \\+ 4px\\); \\} \\}`));
+});
+
 test('the kills and deaths counter is a button that opens the standings, hidden until the game has a session', () => {
   assert.match(body, /<div id="kd" hidden>/);
   assert.match(body, /<button id="kdMain" type="button" aria-expanded="false" aria-controls="kdList"/);

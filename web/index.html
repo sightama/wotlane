@@ -146,14 +146,15 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #resultSave { position: absolute; z-index: 6; bottom: 12px; left: 50%; translate: -50% 0; min-height: var(--target); min-width: var(--target);
                 padding: 6px 16px; border-radius: 8px; background: rgba(11, 11, 13, .85); border-color: var(--accent); font-weight: 600; }
   #stage[inert] #resultSave { visibility: hidden; }
-  /* top left, over the game: your kills and deaths in large type (readable on a phone), the standings behind a tap. The touch buttons
-     take the lower corners and the sides; pointer-events only on the counter itself */
-  #kd { position: absolute; z-index: 6; top: 8px; left: 8px; display: grid; gap: 4px; justify-items: start; max-width: calc(100% - 16px); pointer-events: none; }
+  /* top middle, over the game: your kills and deaths in large type (readable on a phone), the standings behind a tap. The versus HUD
+     keeps the top corners (health bars), the touch buttons the lower corners and the sides; pointer-events only on the counter itself */
+  #kd { position: absolute; z-index: 6; top: 8px; left: 50%; translate: -50% 0; display: grid; gap: 4px; justify-items: center; max-width: calc(100% - 16px); pointer-events: none; }
   #kd button { pointer-events: auto; min-height: var(--target); min-width: var(--target); padding: 4px 14px; border-radius: 22px; background: rgba(11, 11, 13, .72);
                border: 1px solid var(--accent); color: #fff; font: 700 clamp(20px, 5.5vw, 30px)/1.1 system-ui, sans-serif; letter-spacing: .02em; text-shadow: 0 1px 3px #000; }
   #kdList { margin: 0; padding: 6px 12px; list-style: none; background: rgba(11, 11, 13, .8); border-radius: 10px; font-size: clamp(14px, 3.6vw, 18px); color: #fff; pointer-events: none; }
   #kdList li { display: flex; gap: 12px; justify-content: space-between; white-space: nowrap; }
   #kdList li.you { color: var(--accent); font-weight: 700; }
+  @media (pointer: coarse), (any-pointer: coarse) { #kd { top: calc(18% + 4px); } }   /* below the touch buttons' top row (touch.js ZONE.top) */
   #stage[inert] #kd { visibility: hidden; }
   #stage:fullscreen #bar { display: none; }
   #stage[inert] #bar { visibility: hidden; }

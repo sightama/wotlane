@@ -2,6 +2,7 @@
 // ABOUTME: server's WORLD line, and which species are free to pick. Run: node --test web/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { worldSummary, worldStatusLine, takenSpecies, withoutWorld } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
@@ -36,6 +37,23 @@ test('the waiting card counts down and then says the fight is on', () => {
   assert.equal(worldStatusLine({ fighting: false, seats: 1, max: 8, startIn: 1 }), 'The fight starts in 1 s. 1 of 8 seated.');
   assert.equal(worldStatusLine({ fighting: false, seats: 8, max: 8, startIn: null }), 'All 8 places are taken. Starting.');
   assert.equal(worldStatusLine({ fighting: true, seats: 3, max: 8, startIn: null }), 'The fight is on: 3 of 8.');
+});
+
+// front.js is a module with a DOM; these read its source, as the page's other structure tests do
+const front = readFileSync(new URL('./front.js', import.meta.url), 'utf8');
+
+test('the world is never remembered as a lobby to come back to', () => {
+  assert.match(front, /client\.onToken = \(\{ code, token \}\) => \{ if \(code !== WORLD_CODE\) storeRejoin\(/);
+  assert.match(front, /if \(client\.code !== WORLD_CODE\) try \{ sessionStorage\.setItem\('wotlane\.lobby'/);
+});
+
+test('a typed or listed WRLD code takes the world path, not the plain lobby view', () => {
+  assert.match(front, /if \(join && code === WORLD_CODE\) return joinWorld\(\);/);
+});
+
+test('the first WORLD line after the join is kept for the card, which shows it as soon as it opens', () => {
+  assert.match(front, /client\.onWorld = \(w\) => \{ lastWorld = w; if \(inWorld\) say\(worldStatusLine\(w\)\); \};/);
+  assert.match(front, /say\(lastWorld \? worldStatusLine\(lastWorld\) : 'Waiting for the fight to start\.'\);/);
 });
 
 test('takenSpecies lists what others play, never your own pick', () => {

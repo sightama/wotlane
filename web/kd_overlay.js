@@ -26,6 +26,17 @@ function readKd(cell) {
   };
 }
 
+// The game publishes its cells one by one, so a read can land between two of them: read until two reads in a row agree
+function readKdStable(cell, tries = 4) {
+  let last = readKd(cell);
+  for (let i = 1; i < tries; i++) {
+    const next = readKd(cell);
+    if (JSON.stringify(next) === JSON.stringify(last)) return next;
+    last = next;
+  }
+  return last;
+}
+
 // "K 3  D 1" (two no-break spaces between, so the line never wraps); kills alone while deaths are not counted
 function kdText(kills, deaths) {
   return deaths === null ? `K ${kills}` : `K ${kills}${NBSP}${NBSP}D ${deaths}`;
@@ -48,11 +59,15 @@ function standings(kd, names, you) {
 // Keeps `main` (your K/D text) and `list` (the standings) current from the cells; `root` shows while a session runs. `makeItem` turns a
 // standings row into a list element. Returns a function that stops it.
 function watchKd({ root, main, list, cell, names, you, setTimer, clearTimer, makeItem }) {
+  let shown = '';
   const id = setTimer(() => {
-    const kd = readKd(cell);
+    const kd = readKdStable(cell);
     root.hidden = !kd.session || kd.fighters.length === 0;
     if (root.hidden) return;
     const rows = standings(kd, names, you);
+    const key = JSON.stringify(rows);
+    if (key === shown) return;   // nothing changed: no DOM work four times a second
+    shown = key;
     const mine = rows.find((r) => r.you) ?? { kills: 0, deaths: kd.tracked ? 0 : null };
     main.textContent = kdText(mine.kills, mine.deaths);
     list.replaceChildren(...rows.map(makeItem));
@@ -64,10 +79,10 @@ function watchKd({ root, main, list, cell, names, you, setTimer, clearTimer, mak
 // and `focus` gives the keyboard back to the game after it. `cell` is wotm_web_result; returns the function that stops it
 function mountKd({ doc, cell, names, you, setTimer, clearTimer, focus }) {
   const root = doc.getElementById('kd'), main = doc.getElementById('kdMain'), list = doc.getElementById('kdList');
-  main.addEventListener('click', () => {
+  main.addEventListener('click', (e) => {
     list.hidden = !list.hidden;
     main.setAttribute('aria-expanded', String(!list.hidden));
-    focus?.();
+    if (e.detail > 0) focus?.();   // a press gives the keyboard back to the game; a keyboard activation keeps it on the counter
   });
   const makeItem = (s) => {
     const li = doc.createElement('li');
@@ -78,6 +93,6 @@ function mountKd({ doc, cell, names, you, setTimer, clearTimer, focus }) {
   return watchKd({ root, main, list, cell, names, you, setTimer, clearTimer, makeItem });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { TRACKED, DEATHS, KILLS, readKd, kdText, standings, watchKd, mountKd };
-else Object.assign(globalThis, { wotmKd: { TRACKED, DEATHS, KILLS, readKd, kdText, standings, watchKd, mountKd } });
+if (typeof module !== 'undefined' && module.exports) module.exports = { TRACKED, DEATHS, KILLS, readKd, readKdStable, kdText, standings, watchKd, mountKd };
+else Object.assign(globalThis, { wotmKd: { TRACKED, DEATHS, KILLS, readKd, readKdStable, kdText, standings, watchKd, mountKd } });
 })();
