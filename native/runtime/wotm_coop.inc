@@ -1,4 +1,4 @@
-// Campanha (aventura, modo 1) com 2 a 4 jogadores (NATIVO.md, "Campanha com até 4 jogadores"). Incluido pelo wotm_overrides.cpp depois
+// Campanha (aventura, modo 1) com 2 a 4 jogadores (NATIVE.md, "Campanha com até 4 jogadores"). Incluido pelo wotm_overrides.cpp depois
 // do wotm_modes4.inc, cujos ganchos (e os do wotm_split4.inc) estes embrulham. Vale com o m_mode 1 do Shell e 2 a 4 jogadores
 // (m_numPlayers), postos pela linha ADVENTURE da lista multijogador (wotm_mainmenu.inc, wotm_padsel.inc); a aventura de 1 jogador do
 // retail nunca tem m_numPlayers maior que 1, entao fica como era.
@@ -23,6 +23,10 @@
 //   - Pontos: TokenManager::grandTotal chamado pelo EvaluateOnePlayerStoryStatus (pontos da fase, battle tokens) devolve os tokens do
 //     jogador 1 vezes 1,2 (2 jogadores), 1,3 (3) ou 1,4 (4).
 //   - Shell::InitPlayers (comeco da fase, retry, etapa de chefe): todos de volta a fase.
+
+#include "wotm_lms.h"   // last monster standing: a tela com quem sobrou (viewPlayers) e a da largada no PLAY AGAIN
+
+#include "wotm_arcade.h"   // wotm_arcade::on(): o roteiro do WOTM_COOPKILL tambem vale nas lutas do arcade
 
 namespace wotm_coop
 {
@@ -77,6 +81,14 @@ int inFight(int n, int except)
 // do HUD vao junto) e o HUD v mostra a barra dele (m_viewSlot[v]). 1 jogador: tela cheia (vista 0 no viewDef[0], viewport 0);
 // 2: as metades do retail (viewDef[1] e [2], viewports 1 e 2); 3 (de 4): o layout de 3 do split4 (faixa embaixo).
 int g_views = 0, g_map[4] = {};
+// Jogadores da tela remontada: os da campanha co-op ou, com alguem fora numa luta do arcade (m_mode 2 e 3), os do arcade
+int viewPlayers(uint8_t *rdram)
+{
+    if (const int n = players(rdram))
+        return n;
+    const int32_t n = static_cast<int32_t>(rd32(rdram, kNumPlayers));
+    return g_views && (wotm_arcade::on() || wotm_lms::on()) && n >= 1 && n <= 4 ? n : 0;
+}
 uint32_t g_viewSlotSaved[4] = {};
 
 uint32_t layoutDef(int v)
@@ -252,7 +264,7 @@ void hudRestore(uint8_t *rdram)
 }
 void hudUpdateHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
-    const int n = ctx->pc == g_hudUpdate.addr && g_views ? players(rdram) : 0;
+    const int n = ctx->pc == g_hudUpdate.addr && g_views ? viewPlayers(rdram) : 0;
     if (!n)
     {
         g_hudUpdate.orig(rdram, ctx, runtime);
@@ -260,6 +272,13 @@ void hudUpdateHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     }
     hudRestore(rdram);
     const uint32_t ra = GPR_U32(ctx, 31);
+    // Na vista unificada com m_numMonsters 2 (a pose de vitoria do versus) o rtMain chama o update dos HUDs 0 e 1; com uma vista so,
+    // o HUD 1 e de quem saiu e escreveria o "WINS n" dele na tela cheia
+    if (g_views == 1 && (GPR_U32(ctx, 4) & 0x1FFFFFFFu) == kGame + kHudStride)
+    {
+        ctx->pc = ra;
+        return;
+    }
     g_hudSwap.on = true;
     g_hudSwap.numMonsters = rd32(rdram, kNumMonsters);
     for (uint32_t i = 0; i < 4; ++i)
@@ -602,12 +621,97 @@ void swapCameras(uint8_t *rdram, uint32_t v)
     std::memcpy(b, tmp, sizeof tmp);
 }
 
+// Diagnostico (WOTM_PLANTLOG=1): cada golpe que chega a uma cabeca (e por que ela o ignora) e, a cada 2 s, o estado da planta.
+// WOTM_PLANTKILL=<1 a 3>: as N primeiras cabecas morrem sozinhas, a cada uma que morde (o P1 nao precisa bater), para chegar a fase 2 ou 3
+Hook g_headHit{fn::takeHit__13PlantBossHeadP8_fvectorfi};
+void plantDiag(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    static const bool log = std::getenv("WOTM_PLANTLOG") != nullptr;
+    static const int phase = [] { const char *e = std::getenv("WOTM_PLANTKILL"); return e ? std::clamp(std::atoi(e), 0, 3) : 0; }();
+    static uint32_t n = 0;
+    const int32_t dead = static_cast<int32_t>(rd32(rdram, wotm::sym::numDeadHeads));
+    if (dead < phase && dead >= 0)
+    {
+        // a cabeca da vez, quando exposta (estados 2 a 4: mordendo), leva um golpe de 1000 do P1 pelo takeHit do jogo
+        // o atacante e o primeiro jogador vivo (com o P1 morto, o P2)
+        uint32_t p1 = 0;
+        for (int i = 0; i < 4 && !p1; ++i)
+            if (alive(rdram, i))
+                p1 = monster(rdram, i);
+        const uint32_t h = kPlantHeads + kHeadStride * uint32_t(dead), st = rd32(rdram, h + 0x18);
+        if (st >= 2u && st <= 4u && p1)
+        {
+            const float f12 = ctx->f[12];
+            ctx->f[12] = 1000.f;
+            call(rdram, ctx, runtime, fn::takeHit__13PlantBossHeadP8_fvectorfi, {h, wotm_modes4::kScratch, rd32(rdram, p1 + kId)});
+            ctx->f[12] = f12;
+            std::fprintf(stderr, "[coop] planta: teste, cabeca %d derrubada\n", dead);
+        }
+    }
+    // WOTM_PLANTKILLHELD=1: o jogador que uma cabeca esta segurando morre (uma vez), como quando o tapa ou a mordida o derruba preso
+    static const bool killHeld = std::getenv("WOTM_PLANTKILLHELD") != nullptr;
+    static bool killed = false;
+    if (killHeld && !killed && plantHolding(rdram) && plantAlive(rdram, g_plantTarget))
+    {
+        killed = true;
+        const float f12 = ctx->f[12];
+        ctx->f[12] = 1000.f;
+        call(rdram, ctx, runtime, fn::takeDamage__7MonsterfbP7Monster, {g_plantP[g_plantTarget], 1u, 0u});
+        ctx->f[12] = f12;
+        std::fprintf(stderr, "[coop] planta: teste, jogador %d morreu preso na boca de uma cabeca\n", g_plantTarget + 1);
+    }
+    if (log && (n++ % 120u) == 0u)
+    {
+        std::fprintf(stderr, "[plantlog] m_04 %d m_08 %d m_0C %u m_10 %u ciclo %u/%u base %u mortas %d alvo %d |", static_cast<int32_t>(rd32(rdram, kPlant + 4)),
+                     static_cast<int32_t>(rd32(rdram, kPlant + 8)), rd32(rdram, kPlant + 0xC), rd32(rdram, kPlant + 0x10),
+                     rd32(rdram, kPlant + 0x14), rd32(rdram, kPlant + 0x18), rd32(rdram, kPlantBase + 0x14),
+                     static_cast<int32_t>(rd32(rdram, wotm::sym::numDeadHeads)), g_plantTarget);
+        for (uint32_t h = 0; h < 3; ++h)
+        {
+            const uint32_t p = kPlantHeads + kHeadStride * h;
+            std::fprintf(stderr, " cab%u: estado %u acordada %u segurando %u flags %x vida %.1f |", h, rd32(rdram, p + 0x18), rd32(rdram, p + 0x14),
+                         rd32(rdram, p + 0x28), rd32(rdram, p + 4) & 0xFFFFu, rdF(rdram, p + 0x1C));
+            if (const uint32_t cs = p + 0x190)
+                std::fprintf(stderr, " pos %.0f,%.0f,%.0f |", rdF(rdram, cs + 0x10), rdF(rdram, cs + 0x14), rdF(rdram, cs + 0x18));
+        }
+        for (int i = 0; i < 2; ++i)
+            if (const uint32_t m = monster(rdram, i); m && (rd32(rdram, m + kCs) & 0x1FFFFFFFu))
+            {
+                const uint32_t cs = rd32(rdram, m + kCs) & 0x1FFFFFFFu;
+                std::fprintf(stderr, " J%d %.0f,%.0f,%.0f id %u %s |", i + 1, rdF(rdram, cs + 0x10), rdF(rdram, cs + 0x14), rdF(rdram, cs + 0x18),
+                             rd32(rdram, m + kId), alive(rdram, i) ? "vivo" : "morto");
+            }
+        std::fprintf(stderr, "\n");
+    }
+}
+void headHitHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    static const bool log = std::getenv("WOTM_PLANTLOG") != nullptr;
+    const uint32_t self = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
+    static int logged = 0;
+    if (log && logged < 300 && ctx->pc == g_headHit.addr && self >= kPlantHeads && self < kPlantHeads + 3 * kHeadStride)
+    {
+        ++logged;
+        const uint32_t h = (self - kPlantHeads) / kHeadStride;
+        const float before = rdF(rdram, self + 0x1C);
+        const float dmg = ctx->f[12];
+        const uint32_t attacker = GPR_U32(ctx, 6);
+        g_headHit.orig(rdram, ctx, runtime);
+        constexpr uint32_t kInfo = wotm::sym::x_8HitEvent_s_takeHitInfo;
+        std::fprintf(stderr, "[plantlog] golpe na cabeca %u: dano %.2f atacante %u tipo %u fonte %u estado %u segurando %u vida %.1f -> %.1f\n", h, dmg,
+                     attacker, rd32(rdram, kInfo + 0xC), rd32(rdram, kInfo + 0x10), rd32(rdram, self + 0x18), rd32(rdram, self + 0x28), before, rdF(rdram, self + 0x1C));
+        return;
+    }
+    g_headHit.orig(rdram, ctx, runtime);
+}
+
 void plantUpdHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const int n = ctx->pc == g_plantUpd.addr && !g_inPlant && rd32(rdram, kGameMode) == 1u && rd32(rdram, kPlant) ? players(rdram) : 0;
     if (n < 2)
     {
         g_plantUpd.orig(rdram, ctx, runtime);
+        plantDiag(rdram, ctx, runtime);
         return;
     }
     g_plantN = n;
@@ -633,6 +737,7 @@ void plantUpdHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     g_plantUpd.orig(rdram, ctx, runtime);
     g_inPlant = false;
     wr32(rdram, kMonsters, p1);
+    plantDiag(rdram, ctx, runtime);
     if (movie)
         for (int i = 1; i < n; ++i)
             if (g_plantP[i] && !g_out[i])
@@ -716,8 +821,27 @@ void baseHitHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const bool on = ctx->pc == g_baseHit.addr && (GPR_U32(ctx, 4) & 0x1FFFFFFFu) == kPlantBase;
     const uint32_t attacker = GPR_U32(ctx, 6), before = rd32(rdram, kPlantBase + 0x14);
+    // o corpo de um jogador morto fica encostado na base e a cada quadro bate nela (golpe de contato): a folha tapeava sem parar, e o
+    // tapa jogava o corpo de volta. Golpe de jogador morto ou fora nao conta (no retail o P1 morto e o fim da luta)
+    if (on)
+        for (int i = 0, n = players(rdram); i < n; ++i)
+            if (const uint32_t p = plantPlayer(rdram, i); p && rd32(rdram, p + kId) == attacker && !plantAlive(rdram, i))
+                return;
     g_baseHit.orig(rdram, ctx, runtime);
     const uint32_t after = rd32(rdram, kPlantBase + 0x14);
+    static const bool log = std::getenv("WOTM_PLANTLOG") != nullptr;
+    static int logged = 0;
+    if (log && on && logged < 400)
+    {
+        ++logged;
+        int who = -1;
+        for (int i = 0, n = players(rdram); i < n; ++i)
+            if (const uint32_t p = plantPlayer(rdram, i); p && rd32(rdram, p + kId) == attacker)
+                who = i;
+        constexpr uint32_t kInfo = wotm::sym::x_8HitEvent_s_takeHitInfo;
+        std::fprintf(stderr, "[plantlog] golpe na base: atacante %u (jogador %d, vivo %d) tipo %u fonte %u estado %u -> %u\n", attacker, who + 1,
+                     who >= 0 && plantAlive(rdram, who) ? 1 : 0, rd32(rdram, kInfo + 0xC), rd32(rdram, kInfo + 0x10), before, after);
+    }
     if (!on || after == before || (after != 8u && after != 9u))
         return;
     g_smackee = -1;
@@ -744,7 +868,7 @@ void baseUpdHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 Hook g_highlights{fn::enableHighlights__12LevelPickupsi};
 void highlightsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
-    const int n = ctx->pc == g_highlights.addr && g_views ? players(rdram) : 0;
+    const int n = ctx->pc == g_highlights.addr && g_views ? viewPlayers(rdram) : 0;
     if (!n)
     {
         g_highlights.orig(rdram, ctx, runtime);
@@ -779,13 +903,15 @@ void okToUnifyHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         dbgTick(rdram);
     // Vista 0 de volta a camera 0 (fora da vista unificada). Com todos mortos o jogo junta a tela (a vista 0 empresta o _cs da 2), e
     // um viewCreate da vista 0 nesse meio tempo (a carga do retry) grava ownCs = cs emprestado: ao sair da vista unificada, o
-    // viewGrappleConfig devolvia a vista 0 a camera 2 (parada, POV 3) e o P1 sumia da metade dele
-    // (nao com um update de HUD 2/3 pausado: a troca dele poe o _cs da camera 2 ou 3 na camera 0 ate a retomada)
-    if (ctx->pc == g_okToUnify.addr && players(rdram) > 1 && !rd32(rdram, wotm::sym::gUseUnifiedView) &&
-        !rd32(rdram, wotm::sym::moviePlaying) && !wotm_split4::g_hudPending.on)
+    // viewGrappleConfig devolvia a vista 0 a camera 2 (parada, POV 3) e o P1 sumia da metade dele. O PLAY AGAIN do last monster
+    // standing (m_mode 2 e 3, 2 a 4 jogadores) tem o mesmo caminho; la a tela junta de verdade com os dois perto (o cs emprestado
+    // com o ownCs certo), entao so o ownCs errado conta
+    const bool lmsSplit = !players(rdram) && wotm_lms::on() && static_cast<int32_t>(rd32(rdram, kNumPlayers)) > 1;
+    if (ctx->pc == g_okToUnify.addr && (players(rdram) > 1 || lmsSplit) && !rd32(rdram, wotm::sym::gUseUnifiedView) &&
+        !rd32(rdram, wotm::sym::moviePlaying))
     {
         const uint32_t vi = wotm::sym::viewInfo, cs0 = rd32(rdram, wotm_split4::camera(0) + wotm_split4::kCamCs);
-        if (cs0 && (rd32(rdram, vi + 0x10) != cs0 || rd32(rdram, vi) != cs0))
+        if (cs0 && (rd32(rdram, vi + 0x10) != cs0 || (!lmsSplit && rd32(rdram, vi) != cs0)))
         {
             std::fprintf(stderr, "[coop] vista 0: camera %x (propria %x) -> %x, a da camera 0\n", rd32(rdram, vi), rd32(rdram, vi + 0x10), cs0);
             wr32(rdram, vi + 0x10, cs0);
@@ -797,7 +923,7 @@ void okToUnifyHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t ra = GPR_U32(ctx, 31);
         g_okToUnify.orig(rdram, ctx, runtime);
-        if (n && ctx->pc == ra)
+        if ((n || viewPlayers(rdram)) && ctx->pc == ra)   // o arcade (m_mode 2 e 3) tambem remonta a tela ao sair alguem
             applyLayout(rdram, ctx, runtime);
         return;
     }
@@ -1106,6 +1232,24 @@ int cinemaLead(uint8_t *rdram, int n);
 
 void craterCountHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
+    // WOTM_PLANTSKIP=1: pula a primeira parte do 3-Mile. O jogo termina a parte da cidade quando as 4 chamines (ids 0x2715 a 0x2718)
+    // caem: o threeMileStackDestroyed mata as IAs e liga a contagem (stackCountDown, 779 quadros) que, ao acabar, leva os jogadores
+    // a cratera e acorda a planta (threeMileUpdateCountDown -> PlantBoss::wakeUp). Aqui as 4 caem 3 s depois do comeco da fase.
+    static const bool skip = std::getenv("WOTM_PLANTSKIP") != nullptr;
+    static bool skipped = false;
+    if (skip && ctx->pc == g_craterCount.addr && rd32(rdram, kGameMode) == 1u)
+    {
+        const uint32_t frame = rd32(rdram, wotm::sym::g_frame);
+        if (frame < 60u)
+            skipped = false;
+        else if (!skipped && frame > 180u)
+        {
+            skipped = true;
+            for (uint32_t id = 0x2715u; id < 0x2719u; ++id)
+                call(rdram, ctx, runtime, fn::threeMileStackDestroyed__Fi, {id});
+            std::fprintf(stderr, "[coop] planta: primeira parte pulada (4 chamines derrubadas)\n");
+        }
+    }
     const uint32_t ra = GPR_U32(ctx, 31);
     const int n = ctx->pc == g_craterCount.addr && rd32(rdram, kGameMode) == 1u ? players(rdram) : 0;
     if (!n)
@@ -1498,7 +1642,9 @@ void grandTotalHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 // escalonador (o retry no Capitolio), a retomada nao passa pelo gancho: fica pendente para o primeiro SetOkToUnify (okToUnifyHook)
 void initPlayersAfter(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, const bool was[4], bool remapped)
 {
-    const int n = players(rdram);
+    int n = players(rdram);
+    if (!n && wotm_lms::on() && (remapped || was[0] || was[1] || was[2] || was[3]))
+        n = std::clamp(static_cast<int32_t>(rd32(rdram, kNumPlayers)), 1, 4);   // o PLAY AGAIN do last monster standing (m_mode 2 e 3)
     if (!n)
         return;
     for (int i = 0; i < n; ++i)
@@ -1790,7 +1936,9 @@ void dbgSchedule(const char *tag, uint32_t frames)
 // Por quadro (comeco do rtMain, okToUnify): conta os quadros de luta fora de cinema, dispara as mortes do roteiro e os dumps
 void dbgTick(uint8_t *rdram)
 {
-    if (!g_dbgLog || !players(rdram))
+    // jogadores da campanha co-op ou, no arcade e no last monster standing, os de qualquer luta (desafio e free for all, m_mode 2 e 3)
+    const int dbgN = (wotm_arcade::on() || wotm_lms::on()) ? std::clamp(static_cast<int32_t>(rd32(rdram, kNumPlayers)), 1, 4) : players(rdram);
+    if (!g_dbgLog || !dbgN)
         return;
     const uint32_t f = rd32(rdram, wotm::sym::g_frame);
     if (f == g_lastFrame)
@@ -1801,15 +1949,14 @@ void dbgTick(uint8_t *rdram)
         return;
     if (++g_fightFrames == 60)
         dbgSchedule("comeco da luta", 0);
-    // com um update de HUD 2/3 pausado, a troca dele (indice, m_viewSlot, _cs da camera) ainda vale: o dump espera a retomada
-    if (g_dumpAt && g_fightFrames >= g_dumpAt && !wotm_split4::g_hudPending.on)
+    if (g_dumpAt && g_fightFrames >= g_dumpAt)
     {
         g_dumpAt = 0;
         dbgDump(rdram, g_dumpTag);
     }
     if (!g_killOrder.empty())
     {   // roteiro: so sai quem o roteiro derruba (a vida dos outros jogadores fica cheia; o inv nao pega toda morte)
-        const int n = players(rdram);
+        const int n = dbgN;
         for (int i = 0; i < n; ++i)
         {
             const uint32_t m = monster(rdram, i);
@@ -1817,7 +1964,7 @@ void dbgTick(uint8_t *rdram)
                 wrF(rdram, m + kHealth, rdF(rdram, m + 0x448));   // vida maxima
         }
         // e a das IAs inimigas: os bots nao terminam a fase antes do fim do roteiro
-        for (int i = 0, ais = static_cast<int32_t>(rd32(rdram, kNumAIs)); i < ais && i < 4; ++i)
+        for (int i = 0, ais = static_cast<int32_t>(rd32(rdram, kNumAIs)); i < ais && i < 12; ++i)
             if (const uint32_t m = monster(rdram, 4 + i); m && rdF(rdram, m + kHealth) > 0.f)
                 wrF(rdram, m + kHealth, rdF(rdram, m + 0x448));
     }
@@ -1833,6 +1980,31 @@ void dbgTick(uint8_t *rdram)
             dbgSchedule(tag, 150);
         }
     }
+}
+
+// WOTM_COOPRETRY=1 (teste do retry sem teclado): no dialogo de fim de jogo (o da partida direta, wotm_overrides.cpp, e a derrota do
+// arcade, wotm_arcade.inc) um X sintetico aos 4 s e aos 8 s, pelo mesmo pedido do clique do mouse nos menus (wotm_mouse.hpp,
+// requestCross; a tela vale como tela do jogo com mouse por um instante)
+bool retryTest()
+{
+    static const bool s = [] { const char *e = std::getenv("WOTM_COOPRETRY"); return e && *e == '1'; }();
+    return s;
+}
+void retryCross()
+{
+    std::thread([] {
+        for (int k = 0; k < 2; ++k)
+        {
+            std::this_thread::sleep_for(std::chrono::seconds(4));
+            for (int i = 0; i < 6; ++i)
+            {
+                wotm::mouse::gameMenu();
+                if (i == 0)
+                    wotm::mouse::requestCross(2);
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+        }
+    }).detach();
 }
 
 // Com o log: quem marca a morte de um monstro (setDead, StateDeath::transitionInto, volume de morte), com o quadro e o ra
@@ -1886,7 +2058,7 @@ void install(PS2Runtime &runtime)
         {&g_highlights, &highlightsHook}, {&g_setPlayerPos, &setPlayerPosHook}, {&g_triggerAnim, &triggerAnimHook}, {&g_bossBar, &bossBarHook}, {&g_reparent, &reparentHook}, {&g_pickups, &pickupsHook},
         {&g_assBoss, &assBossHook}, {&g_spinUpd, &spinUpdHook}, {&g_spinHit, &spinHitHook}, {&g_cannon, &cannonHook}, {&g_bossState, &bossStateHook},
         {&g_bossHit, &bossHitHook}, {&g_genesis, &genesisHook}, {&g_playMovie, &playMovieHook},
-        {&g_plantUpd, &plantUpdHook}, {&g_plantCam, &plantCamHook}, {&g_rootWake, &rootWakeHook}, {&g_rootUpd, &rootUpdHook},
+        {&g_plantUpd, &plantUpdHook}, {&g_headHit, &headHitHook}, {&g_plantCam, &plantCamHook}, {&g_rootWake, &rootWakeHook}, {&g_rootUpd, &rootUpdHook},
         {&g_baseHit, &baseHitHook}, {&g_baseUpd, &baseUpdHook}, {&g_finalUpd, &finalUpdHook}, {&g_tazerUpd, &tazerUpdHook},
         {&g_tokyoUpd, &tokyoUpdHook}, {&g_craterCount, &craterCountHook}, {&g_updCinema, &updCinemaHook}, {&g_endCinema, &endCinemaHook},
         {&g_cleanUp, &cleanUpHook}, {&g_actuator, &actuatorHook},
