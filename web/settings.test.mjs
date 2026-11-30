@@ -57,9 +57,9 @@ test('the values offered are ones the native parser accepts', () => {
 });
 
 test('what an online match fixes matches the native profile', () => {
-  const keyNames = nativeList('kNetKeys');   // LockToggle, CloseCam (enum names)
+  const keyNames = nativeList('kNetKeys');   // LockToggle, CloseCam, VersusWins (enum names)
   const values = nativeList('kNetValues');
-  const enumToEnv = { LockToggle: 'WOTM_LOCKTOGGLE', CloseCam: 'WOTM_CLOSECAM' };
+  const enumToEnv = { LockToggle: 'WOTM_LOCKTOGGLE', CloseCam: 'WOTM_CLOSECAM', VersusWins: 'WOTM_VERSUSWINS' };
   const fixed = OPTIONS.filter((o) => o.online?.fixed !== undefined);
   assert.deepEqual(fixed.map((o) => o.key).sort(), keyNames.map((k) => enumToEnv[k]).sort());
   keyNames.forEach((k, i) => assert.equal(OPTIONS.find((o) => o.key === enumToEnv[k]).online.fixed, values[i]));

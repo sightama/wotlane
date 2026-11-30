@@ -1212,6 +1212,31 @@ namespace
         CHECK(!m.open() && !o.neutral);
     }
 
+    // Hide HUD and Wins counter (FEATURES tab). HIDE HUD only clears what the scene draws, so it is per PC. The WINS counter cuts the
+    // game's own text calls, so a network match keeps it on (kNetKeys) and a stored OFF stays offline. HIDE HUD is off by default, the
+    // WINS counter on (the game's own)
+    TEST(hide_hud_and_wins_counter_are_per_pc_drawing_options)
+    {
+        namespace st = wotm::settings;
+        CHECK(std::string(st::kEnv[st::HideHud]) == "WOTM_HIDEHUD" && st::kDefault[st::HideHud] == 0);
+        CHECK(std::string(st::kEnv[st::VersusWins]) == "WOTM_VERSUSWINS" && st::kDefault[st::VersusWins] == 1);
+        for (int k = 0; k < st::kKeys; ++k)
+            CHECK(st::g_val[k].load() == st::kDefault[k]);
+        int v = -1;
+        CHECK(st::parse(st::HideHud, "1", v) && v == 1);
+        CHECK(st::parse(st::VersusWins, "0", v) && v == 0);
+        st::g_val[st::HideHud].store(1);
+        st::g_val[st::VersusWins].store(0);
+        st::g_netProfile.store(true);
+        CHECK(!st::forced(st::HideHud) && st::on(st::HideHud));
+        CHECK(st::forced(st::VersusWins) && st::on(st::VersusWins));
+        st::g_netProfile.store(false);
+        CHECK(!st::on(st::VersusWins));
+        st::g_netProfile.store(true);
+        st::g_netProfile.store(false);
+        st::g_val[st::HideHud].store(st::kDefault[st::HideHud]);
+        st::g_val[st::VersusWins].store(st::kDefault[st::VersusWins]);
+    }
     // Lock-on (FEATURES tab): 0 the game's L1 + R1, 1 TAP (one press locks, another releases), 2 HOLD (locked while R1 is held); D-PAD
     // TARGET SWITCH on by default. Both change game state (the lock), so the network profile keeps lock-on at 0 and a stored HOLD stays offline
     TEST(lock_on_setting_has_off_tap_and_hold_and_dpad_target_switch)

@@ -57,6 +57,8 @@ enum Key
     VolMusic,     // this PC's music volume, 0..100 %
     HudWide,      // the HUD at the edges of a window wider than 4:3 (Scene::drawHudAtEdges); 0 = where the game puts it, in the 4:3 middle
     DpadTarget,   // with the mod lock-on (TAP or HOLD) locked, d-pad left/right switch the target (1); 0 = the d-pad keeps walking
+    HideHud,      // hides the HUD and the game's text during the fight (like the photo mode's HIDE HUD); the pause and the menus keep theirs
+    VersusWins,   // the "WINS n" text of the HUD in versus fights; 1 = as in retail
     kKeys
 };
 
@@ -66,8 +68,8 @@ inline constexpr const char *kEnv[kKeys] = {"WOTM_RES",        "WOTM_ASPECT",   
                                             "WOTM_CAMSENS",    "WOTM_CAMINVERT",   "WOTM_RENDERSCALE", "WOTM_MSAA",      "WOTM_TEXFILTER",
                                             "WOTM_ANNOUNCER",  "WOTM_SKIPINTRO",   "WOTM_VIBRATION",   "WOTM_INTERP",
                                             "WOTM_SUPERJUMP",  "WOTM_FASTMONSTERS", "WOTM_TURBO",     "WOTM_VOL_SFX",   "WOTM_VOL_MUSIC",
-                                            "WOTM_HUDWIDE",     "WOTM_DPADTARGET"};
-inline constexpr int kDefault[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1};
+                                            "WOTM_HUDWIDE",     "WOTM_DPADTARGET",  "WOTM_HIDEHUD",    "WOTM_VERSUSWINS"};
+inline constexpr int kDefault[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1, 0, 1};
 inline constexpr const char *kPromptNames[] = {"auto", "original", "keyboard", "xbox", "playstation", "nintendo"};
 inline constexpr int kPromptStyles = 6;
 enum PromptStyle { PromptAuto, PromptOriginal, PromptKeyboard, PromptXbox, PromptPs, PromptNintendo };
@@ -83,7 +85,7 @@ inline constexpr const char *kAspectNames[] = {"dynamic", "4:3", "16:9", "16:10"
 inline constexpr float kAspectRatio[] = {0.f, 4.f / 3.f, 16.f / 9.f, 16.f / 10.f, 21.f / 9.f, 32.f / 9.f};
 inline constexpr int kAspects = 6;
 
-inline std::atomic<int> g_val[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1};
+inline std::atomic<int> g_val[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1, 0, 1};
 inline std::filesystem::path g_path;   // empty: no file (WOTM_SETTINGS=0 or before load)
 inline std::mutex g_fileMutex;
 inline bool g_pathPending = false;   // load found keys from an older layout: rewrites the file at the end of load
@@ -91,12 +93,13 @@ inline bool g_pathPending = false;   // load found keys from an older layout: re
 inline std::atomic<int> g_presentHz{0};
 
 // Network match (WOTM_NET; turned on in load): options that change game state the same way for everyone take a fixed profile, the
-// same on every PC: toggled lock-on changes what the buttons do, and the close camera unifies the shared view. The modern camera's
+// same on every PC: toggled lock-on changes what the buttons do, and the close camera unifies the shared view. The WINS counter cuts the game's own
+// text calls, so it stays on. The modern camera's
 // options (Camera, CamRecenter, CamSens, CamInvertY) stay each player's own: they travel with that player's input
 // (wotm_camsettings.hpp). The file and the panel keep the player's values (the panel shows them locked), which come back outside
 // network play.
-inline constexpr Key kNetKeys[] = {LockToggle, CloseCam};
-inline constexpr int kNetValues[] = {0, 1};
+inline constexpr Key kNetKeys[] = {LockToggle, CloseCam, VersusWins};
+inline constexpr int kNetValues[] = {0, 1, 1};
 inline std::atomic<bool> g_netProfile{false};
 // The lobby's modifiers (WOTM_MODIFIERS, wotm::modifiers bits): forced on the three modifier keys in a network match
 inline std::atomic<int> g_netMods{0};
