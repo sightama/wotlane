@@ -11,7 +11,6 @@ namespace wotm_arcade
 // a primeira sessao depois disso sorteia as 5 lutas e liga o g_on (wotm_arcade.inc). O menu principal desarma e desliga.
 inline std::atomic<bool> g_armed{false};
 inline std::atomic<bool> g_on{false};
-inline bool on() { return g_on.load(std::memory_order_relaxed); }
 inline void menuDisarm(const char *where)
 {
     const bool a = g_armed.exchange(false), o = g_on.exchange(false);

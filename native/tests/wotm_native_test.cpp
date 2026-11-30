@@ -1286,6 +1286,22 @@ namespace
         b.reset(1, 99);   // more slots than the book holds: clamped
         CHECK(b.slots() == wotm::fightbook::kMaxSlots);
     }
+    // Arcade CPUs (ARCADE CPUS on the FEATURES tab): the most CPUs in an arcade fight, 1 to 7, default 3 (the run uses the smaller of it
+    // and 8 minus the players)
+    TEST(arcade_cpus_setting_is_1_to_7_and_per_pc)
+    {
+        namespace st = wotm::settings;
+        CHECK(std::string(st::kEnv[st::ArcadeCpus]) == "WOTM_ARCADE_CPUS" && st::kDefault[st::ArcadeCpus] == 3);
+        for (int k = 0; k < st::kKeys; ++k)
+            CHECK(st::g_val[k].load() == st::kDefault[k]);
+        int v = -1;
+        CHECK(st::parse(st::ArcadeCpus, "5", v) && v == 5);
+        CHECK(st::parse(st::ArcadeCpus, "99", v) && v == 7);
+        CHECK(!st::parse(st::ArcadeCpus, "0", v) && !st::parse(st::ArcadeCpus, "x", v));
+        st::g_netProfile.store(true);
+        CHECK(!st::forced(st::ArcadeCpus));
+        st::g_netProfile.store(false);
+    }
     // Last Monster Standing respawns (LMS RESPAWNS on the FEATURES tab): 0 to 9 for every monster, default 0. Only the offline menu path
     // arms the mode, so the network profile leaves it alone
     TEST(lms_respawns_setting_is_0_to_9_and_per_pc)

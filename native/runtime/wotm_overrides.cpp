@@ -168,6 +168,8 @@ WotmFreeCamPose g_wotmFreeCamPose;
 #include "wotm_mapedit.inc"
 // Log of the AI's actions (WOTM_AILOG)
 #include "wotm_ai.inc"
+// Arcade: 5 fights in a row against CPUs, a boss at the end (the ARCADE row of the menu, WOTM_ARCADE)
+#include "wotm_arcade.inc"
 // Last Monster Standing: everyone against everyone with X respawns each (the LAST MONSTER STANDING row of the menu, WOTM_LMS)
 #include "wotm_lms.inc"
 
@@ -526,25 +528,11 @@ namespace
             ctx->pc = GPR_U32(ctx, 31);
             return;
         }
-        // WOTM_COOPRETRY=1 (teste do retry sem teclado): no fim de jogo (dialogo 1) um X sintetico aos 4 s e aos 8 s, pelo mesmo
-        // pedido do clique do mouse nos menus (wotm_mouse.hpp, requestCross; a tela vale como tela do jogo com mouse por um instante)
-        static const bool s_retry = [] { const char *e = std::getenv("WOTM_COOPRETRY"); return e && *e == '1'; }();
-        if (s_retry && ctx->pc == wotm::fn::displayDialog__Fi && GPR_U32(ctx, 4) == 1u)
+        // WOTM_COOPRETRY=1: at the game over (dialog 1) the synthetic X of wotm_coop::retryCross
+        if (wotm_coop::retryTest() && ctx->pc == wotm::fn::displayDialog__Fi && GPR_U32(ctx, 4) == 1u)
         {
-            std::fprintf(stderr, "[partida] fim de jogo: X sintetico em 4 s (WOTM_COOPRETRY)\n");
-            std::thread([] {
-                for (int k = 0; k < 2; ++k)
-                {
-                    std::this_thread::sleep_for(std::chrono::seconds(4));
-                    for (int i = 0; i < 6; ++i)
-                    {
-                        wotm::mouse::gameMenu();
-                        if (i == 0)
-                            wotm::mouse::requestCross(2);
-                        std::this_thread::sleep_for(std::chrono::milliseconds(25));
-                    }
-                }
-            }).detach();
+            std::fprintf(stderr, "[match] game over: synthetic X in 4 s (WOTM_COOPRETRY)\n");
+            wotm_coop::retryCross();
         }
         g_origDialogAdventure(rdram, ctx, runtime);
     }
@@ -980,7 +968,7 @@ namespace
                         by = pm;
                         break;
                     }
-                for (int32_t i = 0; i < ais && i < 4; ++i)
+                for (int32_t i = 0; i < ais && i < 12; ++i)   // m_monsters has 16 slots; arcade and WOTM_MATCH go up to 7 AIs
                 {
                     const uint32_t ai = READ32(kGame + 0x120390 + 4 * i);   // m_monsters[4 + i]
                     if (ai && !READ8(ai + 0xE8))                           // m_dead
@@ -2957,7 +2945,6 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     wotm_modes4::install(runtime);   // wraps split4's end-of-round and InitPlayers hooks; the cheats' takeDamage wraps its own
     wotm_ai::install(runtime);
     wotm_coop::install(runtime);     // wraps the views, the start, InitPlayers and the end of round of split4 and modes4
-    wotmLmsInstall(runtime);         // wraps the end-of-fight hooks of modes 2 and 3
     if ((g_origPolyBuild = runtime.lookupFunction(kPolyBuildPrim)))
         runtime.registerFunction(kPolyBuildPrim, &polyBuildPrimTapped);
     if ((g_origHier = runtime.lookupFunction(kHier)))
@@ -3245,6 +3232,8 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         runtime.registerFunction(wotm::fn::displayDialog__Fi, &dialogAdventure);   // after the pause's one (wotm_pausemenu.inc)
     wotmCustomInstall(runtime);  // after the skins: wraps their SetAIMonster
     wotmTrainingInstall(runtime);   // last: the outermost hook on update/takeHit/takeDamage (sees the damage the cheats let through)
+    wotmArcadeInstall(runtime);   // after everything: its userintMain is outside the WOTM_MATCH's
+    wotmLmsInstall(runtime);      // after the arcade: its end-of-fight hooks are outside the arcade's
     wotmTrigCheckInstall(runtime);
     wotm_rollback::installRedoSkips(runtime);
     if (g_minRate > 0)

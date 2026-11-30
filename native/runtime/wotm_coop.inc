@@ -26,7 +26,10 @@
 
 #include "wotm_lms.h"   // last monster standing: a tela com quem sobrou (viewPlayers) e a da largada no PLAY AGAIN
 
-#include "wotm_arcade.h"   // wotm_arcade::on(): o roteiro do WOTM_COOPKILL tambem vale nas lutas do arcade
+namespace wotm_arcade
+{
+bool on();   // wotm_arcade.inc: o roteiro do WOTM_COOPKILL tambem vale nas lutas do arcade
+}
 
 namespace wotm_coop
 {

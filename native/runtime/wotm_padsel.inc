@@ -43,6 +43,7 @@
 #include "wotm_menucpus.h"   // CPUs 4..7 from screen 12 (extraCpus)
 #include "wotm_training.h"   // TRAINING: screens 12 and 15 skipped (changeScreenHook)
 #include "wotm_lms.h"        // LAST MONSTER STANDING: disarmed at the main menu
+#include "wotm_arcade.h"     // ARCADE: screens 12, 15 and 8 skipped (changeScreenHook)
 #include <chrono>
 #include <random>
 
@@ -2170,7 +2171,28 @@ static void changeScreenHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runt
             ctx->r[5] = _mm_set_epi64x(0, 6);
             std::fprintf(stderr, "[training] flow: screen 2 -> 6 (1 CPU, endless)\n");
         }
-        else if (from == 6 && to == 2 && dir < 0 && wotm_training::g_menuArmed.load())
+        else if (from == 2 && to == 12 && wotm_arcade::g_armed.load())
+        {
+            // 1-player ARCADE (wotm_mainmenu.inc): without screens 12 and 15 and without choosing a CPU, the player's selection alone
+            // (screen 3, the adventure's, with 0 AIs, like retail's endurance: on confirming, 3 goes to 8); from it, without the stage
+            // selection, the load (below). The fights (stage, CPUs, rules) are written by wotm_arcade.inc as each session starts.
+            wr32(rdram, kNumAIs, 0);
+            wr32(rdram, kShell + 0x2A44, 0);   // m_killTarget
+            for (uint32_t a = kShell + 0x2948; a <= kShell + 0x2950; a += 4)
+                wr32(rdram, a, 0);             // m_monsterSel[4..6]
+            if (const uint32_t sw = rd32(rdram, kShell + 0x1E0))
+                callGuest(rdram, ctx, runtime, wotm::fn::hierSetSwitch__FP11_hierswitchi, sw, 0u);
+            callGuest(rdram, ctx, runtime, wotm::fn::resetSelectables__Fv, 0u);
+            ctx->r[5] = _mm_set_epi64x(0, 3);
+            std::fprintf(stderr, "[arcade] flow: screen 2 -> 3\n");
+        }
+        else if ((from == 3 || from == 6) && to == 8 && dir > 0 && wotm_arcade::g_armed.load())
+        {   // the 1-player arcade's selection goes straight to the load (the stage is the first fight's)
+            wotm_levelsel::dropMap();   // a map left active by a previous match is dropped
+            ctx->r[5] = _mm_set_epi64x(0, 0x63);
+            ctx->r[7] = _mm_set_epi64x(0, 0);
+        }
+        else if (from == 6 && to == 2 && dir < 0 && (wotm_training::g_menuArmed.load() || wotm_arcade::g_armed.load()))
             ctx->r[7] = _mm_set_epi64x(0, 2);   // back from selection to screen 2 (the prevScreen) with the camera, instead of screen 6's hard cut
         else if (from == 5 && (to == 11 || to == 13 || to == 14 || to == 15) && dir < 0)   // backing out of the list goes to the main menu
             ctx->r[5] = _mm_set_epi64x(0, 1);
@@ -2209,6 +2231,7 @@ static void mainHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         g_multi = 0;
         g_selOn = false;
         wotm_training::menuDisarm("main menu");   // the training fight is over (or the selection backed out all the way here)
+        wotm_arcade::menuDisarm("main menu");     // the arcade run is over (or the selection backed out all the way here)
         wotm_lms::menuDisarm("main menu");        // Last Monster Standing is over (or the selection backed out all the way here)
         wotm_training::restoreDifficulty(rdram, wotm::sym::shellGame + wotm_training::kDifficulty);
         g_mainRa = GPR_U32(ctx, 31);
