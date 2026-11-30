@@ -148,8 +148,9 @@ namespace wotm_net
         l.code = proto::kWorldCode;
         l.name = "World";
         resetWorld(l);
-        l.diagFile = archive_.begin(l.code, "lobby");
         log("the global world is open: lobby %s, stage %s, mods \"%s\"", l.code.c_str(), l.stage.c_str(), l.mods.c_str());
+        if (cfg_.worldBuild.empty())
+            log("warning: no --world-build: the first player to join sets the build everyone else must match");
     }
 
     // nobody left in the world: it takes the next build and the next match is a fresh stage
@@ -703,6 +704,7 @@ namespace wotm_net
         {
             if (!l.worldCounting)
             {
+                l.diagFile = archive_.begin(l.code, "lobby");
                 l.worldCounting = true;
                 l.worldStartAt = Clock::now() + std::chrono::milliseconds(cfg_.worldStartWaitMs);
             }
@@ -920,7 +922,11 @@ namespace wotm_net
         log("lobby %s: %s left", l.code.c_str(), c.name.c_str());
         capLingering(li);
         if (!closeIfEmpty(li))
+        {
             sendMembers(li);
+            if (l.world)
+                sendWorld(li);
+        }
     }
 
     // a lobby with no members and no match closes (drops off the list and frees the slot); returns whether it closed

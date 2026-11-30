@@ -3,6 +3,7 @@
 #include "wotm_confighash.hpp"
 #include "wotm_lockstep.hpp"
 #include "wotm_net_holdback.hpp"
+#include "wotm_net_load.hpp"
 #include "wotm_monsters.hpp"
 #include "wotm_lobby_client.hpp"
 #include "wotm_net_client.hpp"
@@ -3637,6 +3638,92 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         CHECK(line == "LOBBY WRLD waiting 0/8 open World - -");
+    }
+
+    // ---- the load generator (wotm_net_load.hpp) against a real server ----
+
+    TEST(load_generator_plays_private_lobbies_in_parallel_and_again_after_the_bots_leave)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        wotm_net::load::Options o;
+        o.port = cfg.port;
+        o.groups = 2;
+        o.bots = 3;
+        o.seconds = 1;
+        o.rounds = 2;
+        const wotm_net::load::Result r = wotm_net::load::run(o);
+        CHECK(r.matchesFailed == 0 && r.matchesStarted == 4);
+        CHECK(r.failures.empty());
+        CHECK(r.frames > 4u * 3u * 20u);   // 4 matches of 3 bots, about 30 frames each at 30 Hz
+        CHECK(r.waitMs.size() == r.frames && r.rttMs.size() == 12u);
+        CHECK(wotm_net::load::summary(r, o).find("4 match(es) played, 0 failed") == 0u);
+    }
+
+    TEST(load_generator_fills_the_world_and_rejoins_it_round_after_round)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 100;
+        RunningServer rs(cfg);
+        wotm_net::load::Options o;
+        o.port = cfg.port;
+        o.world = true;
+        o.bots = 4;
+        o.seconds = 1;
+        o.rounds = 2;
+        const wotm_net::load::Result r = wotm_net::load::run(o);
+        CHECK(r.matchesFailed == 0 && r.matchesStarted == 2);
+    }
+
+    TEST(load_percentile_picks_the_value_at_the_quantile)
+    {
+        CHECK(wotm_net::load::percentile({}, 0.5) == 0);
+        CHECK(wotm_net::load::percentile({5, 1, 3, 2, 4}, 0.5) == 3);
+        CHECK(wotm_net::load::percentile({5, 1, 3, 2, 4}, 1.0) == 5);
+        CHECK(wotm_net::load::percentile({7}, 0.99) == 7);
+    }
+
+    TEST(world_lives_beside_ordinary_lobbies_and_a_leaver_updates_the_seats_at_once)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600000;
+        RunningServer rs(cfg);
+        LineSocket host;
+        hello(host, cfg.port);
+        const std::string code = createLobby(host, "Lobby", "Hana", 3);
+        CHECK(code.size() == 4u && code != "WRLD");
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 1) == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bia", 2) == "JOINED WRLD");
+        CHECK(readUntil(a, "WORLD WRLD waiting seats=2/8").size() > 0u);
+        b.sendLine("LEAVE");
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        CHECK(readUntil(a, "WORLD WRLD waiting seats=1/8").size() > 0u);
+        a.sendLine("KICK Bia");
+        CHECK(readUntil(a, "ERROR").size() > 0u);
+        a.sendLine("OWNER Ana");
+        CHECK(readUntil(a, "ERROR").size() > 0u);
+    }
+
+    TEST(world_seat_count_follows_the_fighters_when_one_leaves_mid_fight)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 1) == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bia", 2) == "JOINED WRLD");
+        Member ma, mb;
+        ma.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        mb.match = p::keyValues(p::words(readUntil(b, "MATCH")));
+        MatchClient ca, cb;
+        std::string err;
+        CHECK(ca.start(clientFor(cfg.port, ma), err) && cb.start(clientFor(cfg.port, mb), err));
+        CHECK(ca.waitStarted(5000) && cb.waitStarted(5000));
+        cb.stop();   // Bia leaves the fight; Ana is still in it
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        LineSocket c;
+        const std::string reply = joinWorld(c, cfg.port, "Caio", 3);
+        CHECK(reply.rfind("ERROR world-busy", 0) == 0u && reply.find("(1/8)") != std::string::npos);
     }
 
     TEST(world_lines_go_only_to_clients_that_know_wire_two)

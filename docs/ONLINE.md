@@ -229,6 +229,9 @@ It is one never-ending fight on Tsunopolis (stage 9) with the stock roster, free
   `ERROR world-full ...` (8 fighters). Whoever leaves a fight (its match connection ends) leaves the world's lobby too (`LEFT WRLD`).
 - **Build.** `--world-build <simulation id>` pins the build the world accepts; without it the first member's build holds until the
   world empties.
+- **Sizing.** `sh tools/load_server.sh [--groups N] [--bots N] [--seconds S] [--rounds N] [--world] [--ws]` starts a local server and
+  runs `wotm_net_load` bots against it (private lobbies, or the world; `--ws` plays the matches over the WebSocket as the site
+  does). It prints matches played and failed, frame wait percentiles, round trip and the server's CPU time and peak memory.
 - **`WORLD <code> waiting|fighting seats=<n>/8 [start_in=<seconds>]`** goes to members at wire level 2 on every change and each second
   of a countdown.
 
