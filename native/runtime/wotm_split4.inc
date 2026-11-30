@@ -668,10 +668,9 @@ namespace wotm_split4
     // on-screen size goes back to the quadrant's) and 160 GS pixels times the widescreen width to the left (the 4:3 band of the whole
     // window starts 160 * (wide - 1) GS pixels after the quadrant's): it ends up where it would be in the left quadrant.
     // The bar is the same as HUD 0's (hudInitAfter), which its update rebuilds before view 0's hier; g_stripBarPos avoids adding twice
-    // if update didn't reposition it. The position lands in game state that every PC of a network match must have the same (the bar's
-    // _cs, and the transforms, packets and texture cache hier builds from it), and the widescreen width is each PC's own window: in a
-    // network match the bar is placed as on a 4:3 window (wide 1). On a wider window it then sits 160 * (wide - 1) GS pixels to the
-    // right of the left quadrant's bar, never cut off.
+    // if update didn't reposition it. In a network match wide is 1 (as on a 4:3 window): the position is game state every PC must have
+    // the same (the bar's _cs, and the transforms, packets and texture cache hier builds from it), and the window is each PC's own. On a
+    // wider window the bar sits 160 * (wide - 1) GS pixels right of the left quadrant's bar, never cut off.
     float g_stripBarPos[3] = {};
     void stripHudBar(uint8_t *rdram, uint32_t bar)
     {

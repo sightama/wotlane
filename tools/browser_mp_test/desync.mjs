@@ -48,7 +48,11 @@ const opts = {
   maxPlayers: 8, isolation: 'context', video: false, width: Number(v.width), height: Number(v.height), warmupSecs: Number(v['warmup-secs']),
   lobbyHeight: Number(v['lobby-height']), firefoxCount: Number(v.firefox), playSecs: 0, padlogFrames: 0, disc: '',
   shots: v.shots,
-  sizes: v.sizes.split(',').filter(Boolean).map((s) => { const [width, height] = s.split('x').map(Number); return { width, height }; }),
+  sizes: v.sizes.split(',').filter(Boolean).map((s) => {
+    const m = /^(\d+)x(\d+)$/.exec(s);
+    if (!m) { console.error(`--sizes: "${s}" is not WIDTHxHEIGHT (e.g. 640x360)`); process.exit(2); }
+    return { width: Number(m[1]), height: Number(m[2]) };
+  }),
 };
 
 let target;
