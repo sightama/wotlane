@@ -1237,6 +1237,32 @@ namespace
         st::g_val[st::HideHud].store(st::kDefault[st::HideHud]);
         st::g_val[st::VersusWins].store(st::kDefault[st::VersusWins]);
     }
+    // L3 + forward runs (CONTROLS tab, per player, gamepad maps): on by default, written to settings.ini as PAD_L3_DASH (PAD2_.. for
+    // players 2 to 4). It changes what the game's dash check returns, so a network match never uses it, whatever each PC stored
+    TEST(l3_dash_is_per_player_saved_and_off_in_network_matches)
+    {
+        namespace st = wotm::settings;
+        for (int p = 0; p < st::kPadPlayers; ++p)
+            CHECK(st::l3Dash(p));
+        CHECK(!st::l3Dash(-1) && !st::l3Dash(st::kPadPlayers));
+        const auto path = std::filesystem::temp_directory_path() / "wotm_l3dash_test.ini";
+        std::filesystem::remove(path);
+        st::g_path = path;
+        st::setL3Dash(1, false);
+        CHECK(st::l3Dash(0) && !st::l3Dash(1) && st::l3Dash(2) && st::l3Dash(3));
+        std::ifstream in(path);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text.find("PAD_L3_DASH=1\n") != std::string::npos);
+        CHECK(text.find("PAD2_L3_DASH=0\n") != std::string::npos);
+        CHECK(text.find("PAD4_L3_DASH=1\n") != std::string::npos);
+        st::g_netProfile.store(true);
+        CHECK(!st::l3Dash(0) && !st::l3Dash(2));
+        st::g_netProfile.store(false);
+        CHECK(st::l3Dash(0));
+        st::setL3Dash(1, true);
+        st::g_path.clear();
+        std::filesystem::remove(path);
+    }
     // Lock-on (FEATURES tab): 0 the game's L1 + R1, 1 TAP (one press locks, another releases), 2 HOLD (locked while R1 is held); D-PAD
     // TARGET SWITCH on by default. Both change game state (the lock), so the network profile keeps lock-on at 0 and a stored HOLD stays offline
     TEST(lock_on_setting_has_off_tap_and_hold_and_dpad_target_switch)
