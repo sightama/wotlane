@@ -354,13 +354,13 @@ namespace
     int g_matchMode = 0, g_matchContinues = 2;   // WOTM_MODE=<mode>[:<continues>] (6 elimination, 7 dodgeball, 8 big shot, 9 crush)
     int g_matchKillTarget = 0;                   // WOTM_KILLTARGET=<n>: wins to end the match (0: never ends)
     unsigned g_matchCount = 0;
-    // WOTM_AIVSAI: "1" = todos os jogadores sob a IA; lista "2,3,4" = so esses (bots nos slots dos jogadores, o resto humano)
+    // WOTM_AIVSAI: "1" = every player under the AI; list "2,3,4" = only those (bots in the player slots, the rest human)
     bool g_aiVsAi = false;
-    unsigned g_aiVsAiMask = 0;   // bit i: jogador i + 1 sob a IA
+    unsigned g_aiVsAiMask = 0;   // bit i: player i + 1 under the AI
     bool aiVsAiSlot(int slot) { return slot >= 0 && slot < 4 && (g_aiVsAiMask >> slot & 1u); }
     bool aiVsAiAll() { return g_aiVsAiMask == 0xFu; }
 
-    // WOTM_LIVES=1..9 (teste: sair sem vidas logo); 0 = sem a variavel (vidas do jogo)
+    // WOTM_LIVES=1..9 (test: run out of lives quickly); 0 = no variable (the game's lives)
     uint32_t livesOverride()
     {
         static const uint32_t s_lives = [] {
@@ -371,7 +371,7 @@ namespace
         return s_lives;
     }
 
-    // Shell::InitPlayerLives (folha: m_lives[0..3] = NUM_LIVES[m_mode], no comeco do jogo) com o WOTM_LIVES: grava N
+    // Shell::InitPlayerLives (leaf: m_lives[0..3] = NUM_LIVES[m_mode], at the start of the game) with WOTM_LIVES: writes N
     void initPlayerLivesFixed(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         (void)runtime;
@@ -446,15 +446,15 @@ namespace
         WRITE32(kGame + 0x1203C8, mode);                                  // TheGame::m_gameMode
         if (mode == 1u)
         {
-            // Aventura (WOTM_MODE=1; com WOTM_PLAYERS, a campanha co-op do wotm_coop.inc): a fase da WOTM_MATCH na primeira partida; nas
-            // seguintes, a que a historia deixou no m_levelNum (fase seguinte, etapa de chefe ou a mesma), com vidas e pontos dela. As
-            // IAs sao as da fase (como a saida da selecao da campanha, adventureAis do wotm_padsel.inc); as da WOTM_MATCH nao valem.
+            // Adventure (WOTM_MODE=1; with WOTM_PLAYERS, the co-op campaign of wotm_coop.inc): the WOTM_MATCH's stage on the first match;
+            // on the next ones, what the story left in m_levelNum (next stage, boss phase or the same), with its lives and points. The
+            // AIs are the stage's (like leaving the campaign's selection, adventureAis of wotm_padsel.inc); the WOTM_MATCH's don't count.
             static int s_level = -1;
             const uint32_t level = s_level < 0 ? static_cast<uint32_t>(g_matchLevel) : storyLevel;
             if (s_level < 0)
             {
-                WRITE32(kShell + 0x2B2C, 0);   // pontos acumulados
-                WRITE32(kShell + 0x2C18, 0);   // veio de um save
+                WRITE32(kShell + 0x2B2C, 0);   // accumulated points
+                WRITE32(kShell + 0x2C18, 0);   // came from a save
             }
             s_level = static_cast<int>(level);
             WRITE32(kShell + 0x2BB0, level);
@@ -515,15 +515,15 @@ namespace
 
     void uiMainSkipped(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->pc = GPR_U32(ctx, 31); }
 
-    // Aventura direta (WOTM_MODE=1): sem o "salvar?" da vitoria (displayDialog 2). O EvaluateOnePlayerStoryStatus ja passou a
-    // historia para a fase seguinte antes dele; pular equivale a "nao salvar" e a partida seguinte segue sozinha.
+    // Direct adventure (WOTM_MODE=1): without the victory's "save?" (displayDialog 2). EvaluateOnePlayerStoryStatus has already moved the
+    // story to the next stage before it; skipping equals "don't save" and the next match goes on by itself.
     PS2Runtime::RecompiledFunction g_origDialogAdventure = nullptr;
     void dialogAdventure(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         if (ctx->pc == wotm::fn::displayDialog__Fi && GPR_U32(ctx, 4) == 2u)
         {
-            std::fprintf(stderr, "[partida] aventura: sem o dialogo de salvar, a seguir a fase %u\n", READ32(kShell + 0x2BB0));
-            WRITE32(kShell + 0x2BCC, 0);   // m_inSession 0 e m_inMenus 1, como o wonLevelOverlay os deixa: o main carrega a fase seguinte
+            std::fprintf(stderr, "[match] adventure: no save dialog, going on to stage %u\n", READ32(kShell + 0x2BB0));
+            WRITE32(kShell + 0x2BCC, 0);   // m_inSession 0 and m_inMenus 1, as wonLevelOverlay leaves them: main loads the next stage
             WRITE32(kShell + 0x2BD0, 1);
             ctx->pc = GPR_U32(ctx, 31);
             return;
@@ -568,8 +568,8 @@ namespace
     constexpr uint32_t kPlayerInit = wotm::fn::playerInit__7Monster, kAiInit = wotm::fn::aiInit__7Monster, kSetAIMonster = wotm::fn::SetAIMonster__7TheGameiiii;
     PS2Runtime::RecompiledFunction g_aiInit = nullptr, g_origSetAIMonster = nullptr, g_origPlayerInit = nullptr;
 
-    // Com a lista (WOTM_AIVSAI=2,3,4) so o slot marcado vai ao aiInit: o SetPlayerMonster grava o m_monsters[i] antes do playerInit,
-    // e os renascimentos (wotm_coop.inc, wotm_split4.inc) chamam o playerInit com o monstro ja no slot
+    // With the list (WOTM_AIVSAI=2,3,4) only the marked slot goes to aiInit: SetPlayerMonster writes m_monsters[i] before playerInit,
+    // and the respawns (wotm_coop.inc, wotm_split4.inc) call playerInit with the monster already in the slot
     void playerInitAsAi(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         if (!aiVsAiAll() && ctx->pc == kPlayerInit)
@@ -792,8 +792,8 @@ namespace
         *ctx = saved;
     }
 
-    // Derruba o jogador i (m_monsters[i], 0..3) vivo com um takeDamage do tamanho da vida; a fonte e a primeira IA viva (ou ele mesmo).
-    // Devolve 1 se derrubou.
+    // Brings living player i (m_monsters[i], 0..3) down with a takeDamage the size of their health; the source is the first living AI (or
+    // themselves). Returns 1 if it brought them down.
     int killPlayer(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int i)
     {
         const int32_t players = static_cast<int32_t>(READ32(kShell + 0x2BB4));   // m_numPlayers
@@ -961,7 +961,7 @@ namespace
                 wotm_lms::cheatWin();   // Last Monster Standing: the CPUs brought down do not respawn
                 const int32_t ais = static_cast<int32_t>(READ32(kGame + 0x1203E0));   // m_numAIs
                 int killed = 0;
-                uint32_t by = m;   // o golpe vem do primeiro jogador vivo: na campanha co-op o P1 pode ter saido da fase
+                uint32_t by = m;   // the hit comes from the first living player: in the co-op campaign P1 may have left the stage
                 for (int32_t p = 0, np = std::min<int32_t>(static_cast<int32_t>(READ32(kShell + 0x2BB4)), 4); p < np; ++p)
                     if (const uint32_t pm = READ32(kGame + 0x120380 + 4 * p); pm && !READ8(pm + 0xE8))
                     {
@@ -989,12 +989,12 @@ namespace
                 std::fprintf(stderr, "[debug] win the fight: %d AI(s) knocked down out of %d\n", killed, ais);
             }
             if (const uint32_t mask = g_wotmCheatKill.exchange(0))
-            {   // matar (tecla 8 do menu F1, WOTM_COOPKILL): o primeiro jogador atualizado no quadro aplica em todos os da mascara
+            {   // kill (key 8 of the F1 menu, WOTM_COOPKILL): the first player updated in the frame applies it to all in the mask
                 int done = 0;
                 for (int32_t i = 0; i < 4; ++i)
                     if (mask & (1u << i))
                         done += killPlayer(rdram, ctx, runtime, i);
-                std::fprintf(stderr, "[debug] matar: mascara 0x%x, %d jogador(es) derrubado(s)\n", mask, done);
+                std::fprintf(stderr, "[debug] kill: mask 0x%x, %d player(s) brought down\n", mask, done);
             }
         }
         g_origMonsterUpdate(rdram, ctx, runtime);

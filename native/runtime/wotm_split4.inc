@@ -149,7 +149,7 @@ namespace wotm_split4
     void refollow(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         if (g_coopViews)
-            return;   // co-op com jogadores fora: o wotm_coop.inc poe cada camera no jogador da vista
+            return;   // co-op with players out: wotm_coop.inc puts each camera on its view's player
         for (int v = 2; v < g_views; ++v)
         {
             const uint32_t m = FAST_READ32(kMonsters + 4u * uint32_t(v));
@@ -307,7 +307,7 @@ namespace wotm_split4
         g_origGrapple(rdram, ctx, runtime);
         if (ra && ctx->pc == ra && g_views && !FAST_READ32(kUnified) && splitPlayers(rdram))
         {
-            // co-op com 2 vistas: o original ja devolveu a vista 0 a metade da viewport dela
+            // co-op with 2 views: the original already gave view 0 back half of its viewport
             if (g_cinemaFull || g_coopViews == 1)
                 applyDef(rdram, ctx, runtime, 0u, kViewDef);
             else if (g_coopViews != 2)

@@ -2228,7 +2228,7 @@ static bool wotmDrawNative(const uint8_t *rdram)
             barsMix = S.snap.screenRects;
             polysMix = S.snap.screenPolys;
         }
-        Camera3D popCam[4]{};   // camera de cada vista (numeros de dano na tela dividida)
+        Camera3D popCam[4]{};   // camera of each view (damage numbers on the split screen)
         auto drawView = [&](RenderTexture2D &vrt, const wotm::GameCamera &vc) {
             wotm::ProfScope psView(wotm::DrawProf::RView);
             const int W = viewW(static_cast<int>(&vrt - S.vrts));

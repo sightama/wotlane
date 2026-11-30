@@ -8,8 +8,8 @@
 #include <cstdint>
 #include <cstdio>
 
-// until: o ra da chamada (0 nos helpers que chamam com ra 0; o ra do chamador num gancho que troca estado durante a chamada do
-// original e o desfaz depois, para a troca valer ate o fim mesmo com a funcao pausada no meio)
+// until: the call's ra (0 in the helpers that call with ra 0; the caller's ra in a hook that swaps state during the call of the
+// original and undoes it afterwards, so the swap holds to the end even with the function paused midway)
 inline void wotmFinishGuestCall(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t until = 0u)
 {
     for (uint32_t n = 0; ctx->pc != until; ++n)

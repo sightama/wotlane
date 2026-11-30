@@ -125,7 +125,7 @@ namespace
             if (!okAddr(mon, kMonCamUnify + 4u) || !okAddr(cs, 0x70u) || !isPlayerMonster(rdram, FAST_READ32(c + kCamMonster), &slot))
                 return false;
             if (aiVsAiSlot(slot))
-                return false;   // bot no slot de jogador (WOTM_AIVSAI=<lista>): camera do jogo
+                return false;   // bot in a player slot (WOTM_AIVSAI=<list>): the game's camera
             if (!unified && static_cast<int32_t>(FAST_READ32(mon + kMonCameraView)) != v)
                 return false;   // camera 2 following the grabber outside the unified view (1P without the close one etc.): the player's view is another one
             const uint32_t mcs = FAST_READ32(mon + kMonCs) & 0x1FFFFFFFu;
