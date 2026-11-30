@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 
 #include "net/wotm_modifiers.hpp"
@@ -455,16 +456,10 @@ inline void resetBinds(int map)
     save();
 }
 
-inline void save()
+// The text of settings.ini
+inline std::string iniText()
 {
-    std::lock_guard<std::mutex> lk(g_fileMutex);
-    if (g_path.empty()) return;
-    std::ofstream f(g_path, std::ios::trunc);
-    if (!f)
-    {
-        std::fprintf(stderr, "[settings] could not write %s\n", g_path.string().c_str());
-        return;
-    }
+    std::ostringstream f;
     f << "# Recompiled options (main menu); same keys as the environment variables\n";
     for (int k = 0; k < kKeys; ++k)
         f << kEnv[k] << '=' << format(Key(k), get(Key(k))) << '\n';
@@ -479,6 +474,20 @@ inline void save()
     f << "# L3 + forward runs (1) or not (0), per player\n";
     for (int p = 0; p < kPadPlayers; ++p)
         f << padPrefix(p) << "L3_DASH=" << (g_l3Dash[p].load(std::memory_order_relaxed) != 0 ? 1 : 0) << '\n';
+    return f.str();
+}
+
+inline void save()
+{
+    std::lock_guard<std::mutex> lk(g_fileMutex);
+    if (g_path.empty()) return;
+    std::ofstream f(g_path, std::ios::trunc);
+    if (!f)
+    {
+        std::fprintf(stderr, "[settings] could not write %s\n", g_path.string().c_str());
+        return;
+    }
+    f << iniText();
 }
 
 inline void set(Key k, int v, bool write = true)
