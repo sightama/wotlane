@@ -29,3 +29,16 @@ export function worldStatusLine(w) {
 export function takenSpecies(members, myName) {
   return new Set(members.members.filter((m) => m.name !== myName).map((m) => m.monster));
 }
+
+// The world is a beta: visitors do not see its button. ?world=1 turns it on for this browser (kept), ?world=0 turns it off again.
+// `storage` is localStorage (or anything that throws where the browser refuses it)
+export function worldEnabled(search, storage) {
+  const asked = new URLSearchParams(search).get('world');
+  try {
+    if (asked === '1') storage.setItem('wotlane.world', '1');
+    else if (asked === '0') storage.removeItem('wotlane.world');
+    return asked === '1' || (asked !== '0' && storage.getItem('wotlane.world') === '1');
+  } catch {
+    return asked === '1';
+  }
+}

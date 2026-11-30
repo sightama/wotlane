@@ -31,13 +31,18 @@ try {
   const open = async (name) => {
     const page = await (await browser.newContext({ viewport: { width: 420, height: 900 } })).newPage();
     page.on('pageerror', (e) => pageErrors.push(`${name}: ${e.message}`));
-    await page.goto(`http://127.0.0.1:${web}/?server=ws://127.0.0.1:${ws}`);
+    await page.goto(`http://127.0.0.1:${web}/?world=1&server=ws://127.0.0.1:${ws}`);
     await page.fill('#name', name);
     return page;
   };
   const text = (page, sel) => page.locator(sel).innerText();
   const shot = (page, name) => shots && page.screenshot({ path: join(shots, name + '.png') });
 
+  // a visitor without ?world=1 never sees the button, even though the server lists the world
+  const visitor = await (await browser.newContext({ viewport: { width: 420, height: 900 } })).newPage();
+  await visitor.goto(`http://127.0.0.1:${web}/?server=ws://127.0.0.1:${ws}`);
+  await visitor.waitForFunction(() => !/Looking for open lobbies/.test(document.getElementById('lobbies').textContent), null, { timeout: 15000 });
+  check('a visitor without the flag does not see the world button', await visitor.locator('#joinWorld').isHidden() && await visitor.locator('#worldStatus').isHidden());
   const a = await open('Ana');
   await a.locator('#joinWorld:not([hidden])').waitFor({ timeout: 15000 });
   check('the button shows once the server lists the world', true);

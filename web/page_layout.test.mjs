@@ -21,10 +21,10 @@ test('the front panel is the page\'s main landmark', () => {
   assert.equal((body.match(/<main\b/g) ?? []).length, 1);
 });
 
-test('Join global world is the one primary button of the home choices, ahead of Single player', () => {
+test('Single player is the one primary button of the home choices; the world button (a beta) follows it', () => {
   const choose = section('<div id="choose"', '<div id="inLobby"');
-  assert.deepEqual([...choose.matchAll(/<button id="(\w+)"[^>]*class="[^"]*\bmain\b/g)].map((m) => m[1]), ['joinWorld']);
-  assert.ok(choose.indexOf('id="joinWorld"') < choose.indexOf('id="single"'));
+  assert.deepEqual([...choose.matchAll(/<button id="(\w+)"[^>]*class="[^"]*\bmain\b/g)].map((m) => m[1]), ['single']);
+  assert.ok(choose.indexOf('id="single"') < choose.indexOf('id="joinWorld"'));
 });
 
 test('the world button stays hidden until the server lists a world, with its status line beside it', () => {

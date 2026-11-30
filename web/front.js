@@ -2,7 +2,7 @@
 // ABOUTME: Join takes one). When the owner starts, every member's game loads with the match environment (boot.js wotmStart).
 import { isSubmitEnter } from './enter_key.js';
 import { LobbyClient, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, lobbySocketUrl, matchEnv } from './lobby.js';
-import { takenSpecies, withoutWorld, worldStatusLine, worldSummary } from './world.js';
+import { takenSpecies, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { lightMatchDrawing, readSettings, settingsSaved } from './settings.js';
@@ -361,10 +361,11 @@ let watching = 0;
 let refreshingFor = 0;
 
 // the Join global world button and the line under it, from the world's entry in the list (hidden where the server has no world)
+const worldOn = worldEnabled(location.search, localStorage);   // a beta: ?world=1 shows the button (kept), ?world=0 hides it again
 function showWorldButton(lobbies) {
   const world = worldSummary(lobbies);
-  $('joinWorld').hidden = !world.available;
-  $('worldStatus').hidden = !world.available;
+  $('joinWorld').hidden = !worldOn || !world.available;
+  $('worldStatus').hidden = !worldOn || !world.available;
   $('worldStatus').textContent = world.text;   // a click stays possible while the world is full: the server's answer says why it can't take you
 }
 

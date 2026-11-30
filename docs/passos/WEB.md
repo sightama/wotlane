@@ -411,8 +411,9 @@ The fighters are the human players (`m_numMonsters`); CPU opponents are not list
 rounds won for players 1 and 2 only, so players 3 and 4 show 0.
 
 ## The global world on the page
-**Join global world** (`#joinWorld`, the front panel's primary button) joins the server's world lobby (`WRLD`, `docs/ONLINE.md` "The
-global world"). It stays hidden until the open-lobby list (the front panel's watcher, every 5 s) shows `WRLD`, so a server without
+**Join global world (beta)** (`#joinWorld`, below Single player) joins the server's world lobby (`WRLD`, `docs/ONLINE.md` "The
+global world"). It is a beta: it shows only with `?world=1` in the address (kept in this browser; `?world=0` hides it again, `worldEnabled`
+in `web/world.js`), and then only once the open-lobby list (the front panel's watcher, every 5 s) shows `WRLD`, so a server without
 `--world` has no dead button. The line under it (`#worldStatus`, `web/world.js` `worldSummary`) says empty, n waiting, n fighting or full;
 the button stays pressable while a fight is on, because the server's refusal (`world-busy`, `world-full`, `web/messages.js`) is the
 explanation the player reads. The world is left out of the open-lobbies list.

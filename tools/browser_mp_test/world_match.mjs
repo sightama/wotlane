@@ -41,7 +41,7 @@ try {
     const page = await (await browser.newContext(phone ? { viewport: { width: 800, height: 360 }, hasTouch: true, isMobile: true } : { viewport: { width: 640, height: 400 } })).newPage();
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.goto(`http://127.0.0.1:${web}/?server=ws://127.0.0.1:${ws}`);
+    await page.goto(`http://127.0.0.1:${web}/?world=1&server=ws://127.0.0.1:${ws}`);
     await page.fill('#name', name);
     await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 20000 });
     await page.selectOption('#monster', monster);
