@@ -20,6 +20,26 @@ inline constexpr float kFastSpeed = 1.5f;
 inline constexpr float kFastAccel = 4.f;   // well above kFastSpeed: walk and run reach their faster speed almost at once
 inline constexpr float kFastAnim = 1.5f;   // every animation of a monster (attacks and their hit windows follow)
 
+// Glass and Grow (the global world), in integer thousandths so every PC computes the same numbers. Glass: a monster takes
+// kGlassTakenMilli/1000 times the damage. Grow: with k kills a monster deals (1000 + kGrowPowerMilli k)/1000 times the damage and is
+// drawn at (1000 + kGrowSizeMilli k)/1000 of its size, up to kGrowMaxSizeMilli; the camera distance follows the size so the camera
+// stays outside the monster. Only the drawn size grows: hit volumes and world collision keep the normal size.
+inline constexpr int kGlassTakenMilli = 3000;
+inline constexpr int kGrowPowerMilli = 80, kGrowSizeMilli = 50, kGrowMaxSizeMilli = 1500;
+inline constexpr int kGrowMaxKills = 1000;   // the count is capped here so the arithmetic never overflows
+
+inline int glassTakenMilli() { return kGlassTakenMilli; }
+// `damage` in whole units: the scaled damage, rounded down
+inline int scaleDamageMilli(int damage, int milli) { return static_cast<int>(static_cast<long long>(damage) * milli / 1000); }
+inline int growKills(int kills) { return kills < 0 ? 0 : kills > kGrowMaxKills ? kGrowMaxKills : kills; }
+inline int growPowerMilli(int kills) { return 1000 + kGrowPowerMilli * growKills(kills); }
+inline int growSizeMilli(int kills)
+{
+    const int size = 1000 + kGrowSizeMilli * growKills(kills);
+    return size > kGrowMaxSizeMilli ? kGrowMaxSizeMilli : size;
+}
+inline int growCameraMilli(int kills) { return growSizeMilli(kills); }
+
 // An animation clip's clock (_animControlNode +0x14..+0x1C): its time is startTime + fields * deltaTime, where fields is
 // now - startField while it runs and startField itself while paused. deltaTime is the signed playback speed.
 struct ClipClock

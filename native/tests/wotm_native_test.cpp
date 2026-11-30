@@ -435,6 +435,24 @@ namespace
         CHECK(md::scaledClock(5u, 0xFFFFFFF0u, 0u, 2u) == 42u);   // the host clock wrapped around
     }
 
+    // Glass and Grow (the global world): integer thousandths, so every PC computes the same numbers whatever its floating point.
+    // Glass multiplies the damage a monster takes; Grow scales the damage a monster deals by its kill count and the size it is drawn
+    // at (capped, with the camera distance following the size)
+    TEST(glass_and_grow_factors_are_integer_thousandths)
+    {
+        namespace md = wotm::modifiers;
+        CHECK(md::glassTakenMilli() == 3000);
+        CHECK(md::scaleDamageMilli(10, md::glassTakenMilli()) == 30);
+        CHECK(md::scaleDamageMilli(7, 1500) == 10);   // rounds down: 10.5 -> 10
+        CHECK(md::scaleDamageMilli(0, 3000) == 0);
+        CHECK(md::growPowerMilli(0) == 1000 && md::growPowerMilli(1) == 1080 && md::growPowerMilli(10) == 1800);
+        CHECK(md::growPowerMilli(-3) == 1000);                          // a negative count is no count
+        CHECK(md::growPowerMilli(100000) == md::growPowerMilli(1000));   // the count is capped, no overflow
+        CHECK(md::growSizeMilli(0) == 1000 && md::growSizeMilli(4) == 1200 && md::growSizeMilli(10) == 1500);
+        CHECK(md::growSizeMilli(11) == 1500 && md::growSizeMilli(100000) == 1500);   // the size stops at 1.5x
+        CHECK(md::growCameraMilli(10) == md::growSizeMilli(10) && md::growCameraMilli(0) == 1000);   // the camera stays outside the monster
+    }
+
     // Fast Monsters: full speed almost at once (acceleration well above the speed factor) and every animation of a monster at
     // kFastAnim. A clip's speed changes without a jump in its time: running, its time keeps counting from the switch at the new rate;
     // paused, it stays where it was. The inverse factor gives the original speed back.
