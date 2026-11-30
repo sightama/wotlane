@@ -174,7 +174,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
 - **Main thread profile:** `node tools/web_profile.mjs <chrome|brave> <page url> [secs]` opens a direct AI fight, prints the presented frames
   per second, the page's work per present, what the page sees (cores, WebGL renderer, timer resolution) and the functions with the most
   self time in a CPU profile. `WOTM_BRAVE` names Brave's binary, `WOTM_BROWSER_ARGS` adds browser flags (`--disable-gpu`: software WebGL).
-- **Address switches** (`web/pageenv.js`, tested in `pageenv.test.mjs`): only `WOTM_MATCH`, `WOTM_AIVSAI`, `PS2X_STATS`, `WOTM_MAPEDIT` (the Settings page's Mods tab, Your creations, has a Map editor row that opens the page with it, on a stock stage), `WOTM_VBLANK_SPIN` (a lone `0`: the vblank clock without its spin, for A/B runs; any other value keeps the spin) and `WOTM_PRESENT_PHASE` (a lone `0`: the vblank grid keeps its phase against the display), `WOTM_ROLLBACK` and `WOTM_ROLLBACK_WINDOW` (the rollback netcode for this player, `docs/ONLINE.md` "Rollback") are read from the page address; the disc, save and renderer
+- **Address switches** (`web/pageenv.js`, tested in `pageenv.test.mjs`): only `WOTM_MATCH`, `WOTM_AIVSAI`, `PS2X_STATS`, `WOTM_MAPEDIT` (the Settings page's Mods tab, Your creations, has a Map editor row that opens the page with it, on a stock stage), `WOTM_VBLANK_SPIN` (a lone `0`: the vblank clock without its spin, for A/B runs; any other value keeps the spin), `WOTM_PRESENT_PHASE` (a lone `0`: the vblank grid keeps its phase against the display), `WOTM_GPUDUST` (`1`: the composite dust texture drawn on the GPU), `WOTM_DUSTCHECK` (with it, each one checked against the CPU raster, `[dustcheck]` lines; `NATIVO.md`), `WOTM_ROLLBACK` and `WOTM_ROLLBACK_WINDOW` (the rollback netcode for this player, `docs/ONLINE.md` "Rollback") are read from the page address; the disc, save and renderer
   settings always win.
 - **Browser check:** `web/support.js` gives Safari, browsers without JSPI and iPhones and iPads (every browser there is WebKit) a plain message and disables the play buttons; the front panel says Chrome, Firefox and Edge on a computer or an Android phone work.
 - **Settings page:** the front panel's Settings button swaps the panel for a card of tabs (Online, Game, Display, Mods, Controls;
@@ -377,6 +377,38 @@ again in the same profile (warm), to the title (the front panel's Single player)
 (`?WOTM_MATCH=3,1,1&WOTM_AIVSAI=1`), on the real network and throttled (Chrome's DevTools network emulation), counting the bytes of
 each kind of request (page, mods, wasm, disc). The `[boot] disc: LSN ...` lines give each disc read's time. A load's 512 KB reads are about 19 ms apart: the stage unzip runs in
 host code (`native/wotm_zip.hpp`), so the game does not decompress between reads, in the browser and natively alike.
+
+## The loading screen and the look of the front page
+While the disc streams in, `#loading` (over the canvas, under the boot movie and the streaming note) shows a card: the headline, a
+native `<progress>` (indeterminate until the first network chunk), the bytes (`9 of 27 MB`), the time left, the first-visit sentence and a tip.
+`LoadingProgress` (`web/loading.js`) holds the numbers: `view(now)` is what the screen draws, `text(now)` the same as one line, and
+`secondsLeft()` is what remains of the expected download at the rate of the last 5 s (null under a second of samples, when the expected
+size is in, and from the cache, where it says "Later visits load faster: this is already on your device"). `web/loading_screen.js` draws
+a view into the card and picks the tip; `loadingTips` builds the control tips from `web/controls.js` so the keys cannot drift from the table.
+
+The art is one inline SVG sprite at the top of `web/index.html` (`#skyline`: a city and a monster's silhouette, drawn for this page),
+used by the loading screen, the front card's banner and the front page's backdrop. No picture file or game asset is involved.
+
+Motion is opt-in: the card's rise and the front card's fade run only under `prefers-reduced-motion: no-preference`, and play once. Nothing
+rotates by itself (the tip changes when the player presses Another tip), and the only looping animation is the progress bar's
+indeterminate state, slowed to 10 s under reduced motion. `tools/page_check.mjs` checks the screen's parts, contrast, the 44 px button,
+that no touch button covers it and the reduced-motion switch in Chrome, Brave and Firefox; `tools/page_shots.mjs` takes the screenshots.
+
+## The match result card
+A **Save result card** button (`#resultSave`, bottom middle of the stage) shows while a match has a result worth keeping: two or more
+fighters in a play session and a round won. It makes a 1200x630 PNG of the winner, how the fighters stand (monster names and rounds won,
+the wins target, rounds played) over the game's current frame, and hands it to the share sheet where the browser shares files, else downloads it.
+The card holds no player name, address or IP: the file is named `war-of-the-monsters-result.png`, and the page's code for it makes no network
+call and writes nothing to the game.
+
+The score is read from the game's own state by `native/wotm_matchresult.hpp` (rounds won per fighter, `Shell::m_killTarget`,
+`Shell::m_roundsPlayed`, the monster type) and published, from `Scene::takeSnapshot`, as cells the page reads with `Module._wotm_web_result(i)`
+(the header lists them). It only reads guest RAM. It is in `PRESENTATION` of `tools/build_id.py`, so the simulation id does not change, and builds
+from before it existed still share lobbies. The game keeps no damage, KO or best-combo counter, so the card has none; every number on it is
+simulation state, so every client of one match reads the same score once both have reached the same frame. `web/match_result.js` has the reading, the layout data and the drawing,
+`web/result_card_ui.js` the button, the frame copy (a blank WebGL buffer gives a card without a picture) and the share or download.
+The fighters are the human players (`m_numMonsters`); CPU opponents are not listed, and a match with one human has no card. The game records
+rounds won for players 1 and 2 only, so players 3 and 4 show 0.
 
 ## The public site
 The live site is https://playwotm.com/ (Cloudflare in front of Caddy on the GCP VM; the old https://35-185-58-174.sslip.io/ redirects to it with a 301).

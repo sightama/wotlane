@@ -112,7 +112,7 @@ int main(int argc, char **argv)
         return 1;
     }
     while (!g_stop)
-        server.poll(5);
+        server.poll(server.idle() ? wotm_net::Server::kIdleWaitMs : wotm_net::Server::kBusyWaitMs);
     std::printf("[server] shut down\n");
     return 0;
 }

@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 
 #include "net/wotm_modifiers.hpp"
@@ -32,7 +33,7 @@ enum Key
     Display,      // 0 windowed, 1 borderless fullscreen, 2 exclusive fullscreen
     Rate,         // presentation Hz; 0 = the monitor's
     Vsync,        // 0/1
-    LockToggle,   // QoL: lock-on toggled with R1
+    LockToggle,   // QoL: lock-on on R1 with the mod buttons: 0 off (the game's own), 1 TAP (one press locks, another releases), 2 HOLD (locked while held)
     EnemyBars,    // QoL: health and energy bars over enemies
     DamagePop,    // QoL: damage numbers
     KbSeparate,   // keyboard is a separate player
@@ -56,6 +57,9 @@ enum Key
     VolSfx,       // this PC's effects volume, 0..100 % on top of the game's own (AUDIO tab; wotm_snd.hpp setPlayerVolume)
     VolMusic,     // this PC's music volume, 0..100 %
     HudWide,      // the HUD at the edges of a window wider than 4:3 (Scene::drawHudAtEdges); 0 = where the game puts it, in the 4:3 middle
+    DpadTarget,   // with the mod lock-on (TAP or HOLD) locked, d-pad left/right switch the target (1); 0 = the d-pad keeps walking
+    HideHud,      // hides the HUD and the game's text during the fight (like the photo mode's HIDE HUD); the pause and the menus keep theirs
+    VersusWins,   // the "WINS n" text of the HUD in versus fights; 1 = as in retail
     kKeys
 };
 
@@ -65,8 +69,8 @@ inline constexpr const char *kEnv[kKeys] = {"WOTM_RES",        "WOTM_ASPECT",   
                                             "WOTM_CAMSENS",    "WOTM_CAMINVERT",   "WOTM_RENDERSCALE", "WOTM_MSAA",      "WOTM_TEXFILTER",
                                             "WOTM_ANNOUNCER",  "WOTM_SKIPINTRO",   "WOTM_VIBRATION",   "WOTM_INTERP",
                                             "WOTM_SUPERJUMP",  "WOTM_FASTMONSTERS", "WOTM_TURBO",     "WOTM_VOL_SFX",   "WOTM_VOL_MUSIC",
-                                            "WOTM_HUDWIDE"};
-inline constexpr int kDefault[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1};
+                                            "WOTM_HUDWIDE",     "WOTM_DPADTARGET",  "WOTM_HIDEHUD",    "WOTM_VERSUSWINS"};
+inline constexpr int kDefault[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1, 0, 1};
 inline constexpr const char *kPromptNames[] = {"auto", "original", "keyboard", "xbox", "playstation", "nintendo"};
 inline constexpr int kPromptStyles = 6;
 enum PromptStyle { PromptAuto, PromptOriginal, PromptKeyboard, PromptXbox, PromptPs, PromptNintendo };
@@ -82,7 +86,7 @@ inline constexpr const char *kAspectNames[] = {"dynamic", "4:3", "16:9", "16:10"
 inline constexpr float kAspectRatio[] = {0.f, 4.f / 3.f, 16.f / 9.f, 16.f / 10.f, 21.f / 9.f, 32.f / 9.f};
 inline constexpr int kAspects = 6;
 
-inline std::atomic<int> g_val[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1};
+inline std::atomic<int> g_val[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1, 0, 1};
 inline std::filesystem::path g_path;   // empty: no file (WOTM_SETTINGS=0 or before load)
 inline std::mutex g_fileMutex;
 inline bool g_pathPending = false;   // load found keys from an older layout: rewrites the file at the end of load
@@ -90,12 +94,13 @@ inline bool g_pathPending = false;   // load found keys from an older layout: re
 inline std::atomic<int> g_presentHz{0};
 
 // Network match (WOTM_NET; turned on in load): options that change game state the same way for everyone take a fixed profile, the
-// same on every PC: toggled lock-on changes what the buttons do, and the close camera unifies the shared view. The modern camera's
+// same on every PC: toggled lock-on changes what the buttons do, and the close camera unifies the shared view. The WINS counter cuts the game's own
+// text calls, so it stays on. The modern camera's
 // options (Camera, CamRecenter, CamSens, CamInvertY) stay each player's own: they travel with that player's input
 // (wotm_camsettings.hpp). The file and the panel keep the player's values (the panel shows them locked), which come back outside
 // network play.
-inline constexpr Key kNetKeys[] = {LockToggle, CloseCam};
-inline constexpr int kNetValues[] = {0, 1};
+inline constexpr Key kNetKeys[] = {LockToggle, CloseCam, VersusWins};
+inline constexpr int kNetValues[] = {0, 1, 1};
 inline std::atomic<bool> g_netProfile{false};
 // The lobby's modifiers (WOTM_MODIFIERS, wotm::modifiers bits): forced on the three modifier keys in a network match
 inline std::atomic<int> g_netMods{0};
@@ -219,6 +224,11 @@ inline bool parse(Key k, const char *s, int &out)
         return true;
     case Vsync: out = *s == '0' ? 0 : 1; return true;
     case Announcer: out = std::clamp(std::atoi(s), 0, 2); return true;
+    case LockToggle:
+        if (!std::strcmp(s, "tap") || !std::strcmp(s, "on")) { out = 1; return true; }
+        if (!std::strcmp(s, "hold")) { out = 2; return true; }
+        out = std::clamp(std::atoi(s), 0, 2);
+        return true;
     case Interp: out = std::atoi(s) > 0 || !std::strcmp(s, "on") ? 1 : 0; return true;   // "redraw" (stage-0 diagnostic) doesn't turn it on
     case KbSeparate: out = *s == '1' ? 1 : 0; return true;
     case Prompts:
@@ -351,6 +361,23 @@ inline const bool g_bindsInit = [] {
 // Prefix of player p's (0..3) gamepad map in the file
 inline std::string padPrefix(int p) { return p == 0 ? std::string("PAD_") : "PAD" + std::to_string(p + 1) + "_"; }
 
+// L3 + forward runs (the held forward-forward dash; hook on dashDoubleTap in wotm_overrides.cpp), per player; on by default. A line
+// PAD_L3_DASH= (PAD2_ to PAD4_) of settings.ini; the CONTROLS tab, on the gamepad maps. A network match never uses it: it changes what
+// the game's dash check returns, so every PC must read the same.
+inline std::atomic<int> g_l3Dash[kPadPlayers] = {1, 1, 1, 1};
+inline bool l3Dash(int player)
+{
+    return !g_netProfile.load(std::memory_order_relaxed) && player >= 0 && player < kPadPlayers &&
+           g_l3Dash[player].load(std::memory_order_relaxed) != 0;
+}
+inline void save();
+inline void setL3Dash(int player, bool on)
+{
+    if (player < 0 || player >= kPadPlayers) return;
+    g_l3Dash[player].store(on ? 1 : 0);
+    save();
+}
+
 inline uint32_t kb(Bind b) { return g_kb[b].load(std::memory_order_relaxed); }
 inline int pad(Bind b, int player = 0) { return g_pad[std::clamp(player, 0, kPadPlayers - 1)][b].load(std::memory_order_relaxed); }
 
@@ -387,7 +414,6 @@ inline int parsePad(const std::string &s)
     return 0;
 }
 
-inline void save();
 // New key for button b (the previous one is removed); if it belonged to another button, that button gets the one b had (swap)
 inline void bindKey(Bind b, int code)
 {
@@ -429,16 +455,10 @@ inline void resetBinds(int map)
     save();
 }
 
-inline void save()
+// The text of settings.ini
+inline std::string iniText()
 {
-    std::lock_guard<std::mutex> lk(g_fileMutex);
-    if (g_path.empty()) return;
-    std::ofstream f(g_path, std::ios::trunc);
-    if (!f)
-    {
-        std::fprintf(stderr, "[settings] could not write %s\n", g_path.string().c_str());
-        return;
-    }
+    std::ostringstream f;
     f << "# Recompiled options (main menu); same keys as the environment variables\n";
     for (int k = 0; k < kKeys; ++k)
         f << kEnv[k] << '=' << format(Key(k), get(Key(k))) << '\n';
@@ -450,6 +470,23 @@ inline void save()
         for (int b = 0; b < kBinds; ++b)
             if (bindOnPad(Bind(b)))
                 f << padPrefix(p) << kBindNames[b] << '=' << kPadButtonNames[std::clamp(pad(Bind(b), p), 0, kPadButtons - 1)] << '\n';
+    f << "# L3 + forward runs (1) or not (0), per player\n";
+    for (int p = 0; p < kPadPlayers; ++p)
+        f << padPrefix(p) << "L3_DASH=" << (g_l3Dash[p].load(std::memory_order_relaxed) != 0 ? 1 : 0) << '\n';
+    return f.str();
+}
+
+inline void save()
+{
+    std::lock_guard<std::mutex> lk(g_fileMutex);
+    if (g_path.empty()) return;
+    std::ofstream f(g_path, std::ios::trunc);
+    if (!f)
+    {
+        std::fprintf(stderr, "[settings] could not write %s\n", g_path.string().c_str());
+        return;
+    }
+    f << iniText();
 }
 
 inline void set(Key k, int v, bool write = true)
@@ -513,6 +550,9 @@ inline void load(const std::filesystem::path &dir)
                             g_val[k].store(v);
                             ++fromFile;
                         }
+                for (int p = 0; p < kPadPlayers; ++p)
+                    if (key == padPrefix(p) + "L3_DASH")
+                        g_l3Dash[p].store(std::atoi(val.c_str()) != 0 ? 1 : 0), ++fromFile;
                 if (key == "KB_LAYOUT")
                     kbLayout = std::atoi(val.c_str());
                 for (int b = 0; b < kBinds; ++b)

@@ -57,9 +57,9 @@ test('the values offered are ones the native parser accepts', () => {
 });
 
 test('what an online match fixes matches the native profile', () => {
-  const keyNames = nativeList('kNetKeys');   // LockToggle, CloseCam (enum names)
+  const keyNames = nativeList('kNetKeys');   // LockToggle, CloseCam, VersusWins (enum names)
   const values = nativeList('kNetValues');
-  const enumToEnv = { LockToggle: 'WOTM_LOCKTOGGLE', CloseCam: 'WOTM_CLOSECAM' };
+  const enumToEnv = { LockToggle: 'WOTM_LOCKTOGGLE', CloseCam: 'WOTM_CLOSECAM', VersusWins: 'WOTM_VERSUSWINS' };
   const fixed = OPTIONS.filter((o) => o.online?.fixed !== undefined);
   assert.deepEqual(fixed.map((o) => o.key).sort(), keyNames.map((k) => enumToEnv[k]).sort());
   keyNames.forEach((k, i) => assert.equal(OPTIONS.find((o) => o.key === enumToEnv[k]).online.fixed, values[i]));
@@ -180,4 +180,17 @@ test('lightMatchDrawing: a phone in an online match draws at 60 and at 75% scale
   // every value offered is one the Settings page has
   for (const [key, value] of Object.entries(lightMatchDrawing('')))
     assert.ok(OPTIONS.find((o) => o.key === key).choices.some(([v]) => v === value), key);
+});
+
+test('lock-on offers off, tap and hold, next to the d-pad target switch; online the lock-on stays fixed at off', () => {
+  const lock = OPTIONS.find((o) => o.key === 'WOTM_LOCKTOGGLE');
+  assert.deepEqual(lock.choices.map(([v]) => v), ['0', '1', '2']);
+  assert.deepEqual(lock.choices.map(([, label]) => label), ['Off', 'Tap', 'Hold']);
+  assert.deepEqual(lock.online, { fixed: '0' });
+  const dpad = OPTIONS.find((o) => o.key === 'WOTM_DPADTARGET');
+  assert.equal(dpad.def, '1');
+  assert.equal(dpad.tab, 'game');
+  assert.equal(dpad.online, undefined);
+  const fighting = optionsOf('game').filter((o) => o.group === 'Fighting').map((o) => o.key);
+  assert.ok(fighting.indexOf('WOTM_DPADTARGET') === fighting.indexOf('WOTM_LOCKTOGGLE') + 1);
 });

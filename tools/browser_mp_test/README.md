@@ -21,6 +21,8 @@ node --test tools/browser_mp_test/test/     # the log readers
 Use `--site <dir>` to test a `web_dist` copy and `--data <dir>` for the folder with `game.iso` and `SCUS_971.97`. Results (logs,
 screenshots, `results.md`, `results.json`) go to `<runtime>/browser_mp_test/<time>/`, or `--out`.
 
+`node tools/browser_mp_test/result_card.mjs [--browser chromium|chrome|brave|firefox] [--ai]` plays a 2-player match to a wins target of 1 on a local server (with the round-ending cheat, or with `--ai` the game's AI in every seat), reads the score the game publishes (`wotm_web_result`) on both tabs once the Save result card button shows, saves the card on both and checks it is a 1200x630 PNG with the same score on both tabs. `rounds played` reads 0 with `--ai` and with the cheat (those paths do not go through the human battle evaluation that counts rounds), so the card leaves that line out.
+
 `node tools/browser_mp_test/quit_starved.mjs --browser firefox|chromium|chrome [--hidden]` loads `web/reload.js` in a page whose `setTimeout`, `setInterval` and `requestAnimationFrame` are disabled and checks that the reload still happens (QUIT must not wait on a timer). `timer_heartbeat.mjs` prints how late `setTimeout` fires on each of several tabs under a game-like load.
 
 `run.mjs --diag-out <file>` (not `desync.mjs` or `latency.mjs`) appends every `DIAG` line each tab sends on its lobby socket (`web/diag.js`: the join report, the periodic ones, the last
@@ -68,7 +70,8 @@ logs only (the server-side DESYNC and "left the match" checks are local only).
 `node tools/browser_mp_test/desync.mjs --cases 3,4,5,8+2,5+5 --scenarios baseline,pause,personal,pause_away,away,stall,refresh,leave,mix --reps 3`
 plays full matches to the win screen (`WOTM_CHEATS=vencer`, wins 1) after a scripted trigger and compares every tab's state hashes (and
 locally the server's DESYNC lines). A case `A+B` runs lobbies of A and B at the same time on one server. `--firefox K` and `--mods
-jump,fast,turbo` apply to every lobby; `--target live` needs no password on the open site. A problem with no state difference at a host
+jump,fast,turbo` apply to every lobby; `--target live` needs no password on the open site. `--sizes 640x480,640x360,840x360` gives each player of a lobby (by position) its own
+game window, for players whose screens have different shapes; `--shots` saves every tab's screen in the fight. A problem with no state difference at a host
 load over twice the cores is `OVERLOAD` (inconclusive), not a failure. Results: `results.md` and `results.json` in `--out`, with each trial's stage and
 seed. In `away` and `pause_away` (and `mix`) the server takes the hidden player out if it held everyone back for over 3 s in the background
 (`native/net/wotm_net_holdback.hpp`): it then leaves the win screen and the comparison of the frames after it went, and otherwise it
@@ -104,6 +107,14 @@ runtime start and to the fight (the seconds count from boot.js's start), and in 
 came from a browser cache, memory or disk; Firefox's requests are not seen). `--flow probe` fetches the
 whole set from the script instead, and reports the storage quota and what `persist()` answers. The local server sends the page with
 `no-store`, so locally every visit downloads the wasm again; `--live` gives the real caching. Muted like every check here.
+
+## GPU dust check
+
+`node tools/browser_mp_test/dustcheck.mjs chrome|firefox|brave <page url> [secs] [--log <file>] [--headless]` opens an AI vs AI fight on a served
+page (`python3 tools/serve_web.py --site <dist> --data <disc folder>`) with `WOTM_GPUDUST=1 WOTM_DUSTCHECK=1` from the address and
+sums the game's `[dustcheck]` lines: each GPU dust texture read back against the CPU raster of the same sprites (`docs/passos/NATIVO.md`).
+Exit 1 when a texel is off by more than 2 levels or no line came (the GPU path did not run). The browser opens a window; `--headless`
+runs without one, where Chromium may draw with software GL instead of the GPU.
 
 ## Rollback synctest
 

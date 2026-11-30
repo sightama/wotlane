@@ -15,6 +15,8 @@
 #include "wotm_net_ws.hpp"
 #include "wotm_net_wslink.hpp"
 
+#include <enet/enet.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -941,23 +943,30 @@ namespace
         std::atomic<bool> stop{false};
         std::thread thread;
         bool ok = false;
-        // `pollMs`: how long each Server::poll may wait for something to arrive
-        explicit RunningServer(ServerConfig c, int pollMs = 1) : server(withQuiet(c))
+        static constexpr int kServerPace = -1;   // pollMs: wait as wotm_server does (kIdleWaitMs while idle, else kBusyWaitMs)
+        // `pollMs`: how long each Server::poll may wait for something to arrive; with `idleMs` > 0 it waits that long instead while
+        // the server is idle
+        explicit RunningServer(ServerConfig c, int pollMs = 1, int idleMs = 0) : server(withQuiet(c))
         {
             std::string err;
             ok = server.start(err);
             if (!ok)
                 std::printf("  server failed to start: %s\n", err.c_str());
-            thread = std::thread([this, pollMs] {
+            if (pollMs == kServerPace)
+                pollMs = Server::kBusyWaitMs, idleMs = Server::kIdleWaitMs;
+            thread = std::thread([this, pollMs, idleMs] {
                 while (!stop)
-                    server.poll(pollMs);
+                    server.poll(idleMs > 0 && server.idle() ? idleMs : pollMs);
             });
         }
-        ~RunningServer()
+        // stops polling, so the test thread may look at the server
+        void halt()
         {
             stop = true;
-            thread.join();
+            if (thread.joinable())
+                thread.join();
         }
+        ~RunningServer() { halt(); }
         static ServerConfig withQuiet(ServerConfig c)
         {
             c.log = false;
@@ -3120,6 +3129,127 @@ namespace
         CHECK(good.connect(wsUrl(cfg, "/lobby"), 2000, err));
         good.sendLine("HELLO " + std::to_string(p::kProtocol) + " b1");
         CHECK(readUntil(good, "WELCOME") == "WELCOME 0");
+    }
+
+    // idle (wotm_server then waits Server::kIdleWaitMs between ticks instead of kBusyWaitMs) only while nobody is connected: a
+    // native lobby connection, a browser's WebSocket (handshake pending or done) and an ENet peer each keep the server busy, and it
+    // is idle again once they have gone
+    TEST(server_is_idle_only_while_nobody_is_connected)
+    {
+        ServerConfig cfg = wsTestConfig();
+        cfg.log = false;
+        Server server(cfg);
+        std::string err;
+        CHECK(server.start(err));
+        auto pollFor = [&server](int ms) {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+            while (std::chrono::steady_clock::now() < until)
+                server.poll(1);
+        };
+        pollFor(50);
+        CHECK(server.idle());
+        {
+            LineSocket lobby;
+            CHECK(lobby.connect("127.0.0.1", cfg.port, 2000));
+            pollFor(100);
+            CHECK(!server.idle());
+        }
+        pollFor(200);
+        CHECK(server.idle());
+        {
+            LineSocket browser;
+            CHECK(browser.connect("127.0.0.1", cfg.wsPort, 2000));
+            pollFor(100);
+            CHECK(!server.idle());   // handshake not sent yet
+            const std::string req = wotm_net::ws::handshakeRequest("127.0.0.1", "/lobby", "dGhlIHNhbXBsZSBub25jZQ==");
+            browser.sendBytes(req.data(), req.size());
+            pollFor(100);
+            CHECK(!server.idle());   // a browser in the lobby
+        }
+        pollFor(200);
+        CHECK(server.idle());
+        {
+            ENetHost *client = enet_host_create(nullptr, 1, 2, 0, 0);
+            CHECK(client != nullptr);
+            ENetAddress addr{};
+            enet_address_set_host(&addr, "127.0.0.1");
+            addr.port = cfg.port;
+            ENetPeer *peer = client ? enet_host_connect(client, &addr, 2, 0) : nullptr;
+            CHECK(peer != nullptr);
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            bool connected = false;
+            ENetEvent ev;
+            while (!connected && std::chrono::steady_clock::now() < until)
+            {
+                server.poll(1);
+                while (client && enet_host_service(client, &ev, 0) > 0)
+                    connected = connected || ev.type == ENET_EVENT_TYPE_CONNECT;
+            }
+            CHECK(connected);
+            pollFor(50);
+            CHECK(!server.idle());
+            if (peer)
+                enet_peer_disconnect_now(peer, 0);
+            if (client)
+            {
+                enet_host_flush(client);
+                enet_host_destroy(client);
+            }
+        }
+        pollFor(300);
+        CHECK(server.idle());
+    }
+
+    // a player who arrives while the server sits in an idle wait is answered at once, not when the wait would have ended
+    // (an idle wait of 1 s here, so that a wait that ignored the sockets would show as hundreds of ms on any machine)
+    TEST(idle_wait_wakes_on_a_new_connection)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg, Server::kBusyWaitMs, 1000);
+        int worst = 0;
+        for (int i = 0; i < 3; ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));   // well inside an idle wait
+            const auto t0 = std::chrono::steady_clock::now();
+            LineSocket a;
+            CHECK(hello(a, cfg.port) == "WELCOME 0");
+            worst = std::max(worst, static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
+        }
+        CHECK(worst < 250);
+    }
+
+    // a match waiting for its players keeps the server busy (its join timeout and start ticks) even with no connection at all: here
+    // both players' pages went away (ghosts) before reaching the match
+    TEST(server_is_busy_while_a_match_waits_with_nobody_connected)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        {
+            auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1}, 1, "b1", 0, {"rejoin=1", "rejoin=1"});
+            CHECK(ms.size() == 2u && !ms[0]->match.empty());
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));   // the server sees both lobby connections close
+        rs.halt();
+        CHECK(!rs.server.idle());
+    }
+
+    // the timers that run while the server is idle still fire, paced as wotm_server paces it: a lobby left only by a ghost lingers
+    // for lingerMs, then closes
+    TEST(idle_pacing_still_expires_a_lingering_lobby)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.lingerMs = 500;
+        RunningServer rs(cfg, RunningServer::kServerPace);
+        std::string code;
+        {
+            LineSocket a;
+            hello(a, cfg.port, "b1", "rejoin=1");
+            code = createLobby(a, "Lobby", "Ana", 3);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(lobbyState(cfg.port, code) == "lingering");
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));   // lingerMs + kIdleWaitMs + margin
+        CHECK(lobbyState(cfg.port, code) == "gone");
     }
 
     // a browser whose traffic was held up (a stalled tab, a network that stopped and came back) sends everything it queued at once:

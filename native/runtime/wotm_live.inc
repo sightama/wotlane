@@ -1999,7 +1999,10 @@ static bool wotmDrawNative(const uint8_t *rdram)
     const wotm::GameCamera freeCam = S.snap.cam;
     // WOTM_NOHUD=1: never any HUD or game text, like photo mode with the HUD hidden (stage shots with WOTM_SHOTS)
     static const bool noHud = [] { const char *e = std::getenv("WOTM_NOHUD"); return e && e[0] == '1'; }();
-    const bool photoHide = (freeView.override && freeView.photo && freeView.hideHud) || noHud;
+    // HIDE HUD option (wotm_settings.hpp): the same cut, only while the fight runs; at the pause (displayDialog a moment ago) and outside
+    // the fight the text stays
+    const bool hudSetting = wotm::settings::on(wotm::settings::HideHud) && !wotm_training::windowsHidden();
+    const bool photoHide = (freeView.override && freeView.photo && freeView.hideHud) || noHud || hudSetting;
     // Redraw: only with a new game frame (or a new free-camera snapshot), a changing Shell::FadeScreen fade, a paused free camera
     // or a resized window; when stuck without a new frame (pause, loops without capture) it goes back to redrawing at ~60/s. On the other
     // presents (monitor above 60 Hz, initPresentRate) the last image is just re-presented: the cost stays at 60's and texId 0
@@ -2333,7 +2336,7 @@ static bool wotmDrawNative(const uint8_t *rdram)
             wotm_photo::applyToScene(S.scene, ram, gameCam, freeCam, freeView, S.snap.anchors, !S.snap.vctx.full());
         else if (freeView.override)
             wotm_freecam::applyToScene(S.scene, gameCam, freeView.pose);
-        if (noHud)
+        if (noHud || hudSetting)
         {
             S.scene.hud.clear();
             S.scene.hp.clear();

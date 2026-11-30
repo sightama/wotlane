@@ -1,6 +1,7 @@
 // ABOUTME: Unit tests for the pure parts of the native layer (no game, no window): frame interpolation from wotm_interp.hpp (matrices,
 // ABOUTME: camera, cuts, projection), the settings profile for network matches, the mod digest, the map creator's stagemap and lock-on target cycling, the input latency stages. Build and run: tools\test_native.bat
 #include "wotm_interp.hpp"
+#include "wotm_matchresult.hpp"
 #include "wotm_settings.hpp"
 #include "wotm_snd.hpp"
 #include "wotm_rollback.hpp"
@@ -30,6 +31,7 @@
 #include "net/wotm_camsettings.hpp"
 #include "net/wotm_inputfile.hpp"
 #include "net/wotm_confighash.hpp"
+#include "wotm_dust.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1211,6 +1213,78 @@ namespace
         CHECK(!m.open() && !o.neutral);
     }
 
+    // Hide HUD and Wins counter (FEATURES tab). HIDE HUD only clears what the scene draws, so it is per PC. The WINS counter cuts the
+    // game's own text calls, so a network match keeps it on (kNetKeys) and a stored OFF stays offline. HIDE HUD is off by default, the
+    // WINS counter on (the game's own)
+    TEST(hide_hud_and_wins_counter_are_per_pc_drawing_options)
+    {
+        namespace st = wotm::settings;
+        CHECK(std::string(st::kEnv[st::HideHud]) == "WOTM_HIDEHUD" && st::kDefault[st::HideHud] == 0);
+        CHECK(std::string(st::kEnv[st::VersusWins]) == "WOTM_VERSUSWINS" && st::kDefault[st::VersusWins] == 1);
+        for (int k = 0; k < st::kKeys; ++k)
+            CHECK(st::g_val[k].load() == st::kDefault[k]);
+        int v = -1;
+        CHECK(st::parse(st::HideHud, "1", v) && v == 1);
+        CHECK(st::parse(st::VersusWins, "0", v) && v == 0);
+        st::g_val[st::HideHud].store(1);
+        st::g_val[st::VersusWins].store(0);
+        st::g_netProfile.store(true);
+        CHECK(!st::forced(st::HideHud) && st::on(st::HideHud));
+        CHECK(st::forced(st::VersusWins) && st::on(st::VersusWins));
+        st::g_netProfile.store(false);
+        CHECK(!st::on(st::VersusWins));
+        st::g_netProfile.store(true);
+        st::g_netProfile.store(false);
+        st::g_val[st::HideHud].store(st::kDefault[st::HideHud]);
+        st::g_val[st::VersusWins].store(st::kDefault[st::VersusWins]);
+    }
+    // L3 + forward runs (CONTROLS tab, per player, gamepad maps): on by default, in the text of settings.ini as PAD_L3_DASH (PAD2_.. for
+    // players 2 to 4). It changes what the game's dash check returns, so a network match never uses it, whatever each PC stored
+    TEST(l3_dash_is_per_player_saved_and_off_in_network_matches)
+    {
+        namespace st = wotm::settings;
+        for (int p = 0; p < st::kPadPlayers; ++p)
+            CHECK(st::l3Dash(p));
+        CHECK(!st::l3Dash(-1) && !st::l3Dash(st::kPadPlayers));
+        st::setL3Dash(1, false);
+        CHECK(st::l3Dash(0) && !st::l3Dash(1) && st::l3Dash(2) && st::l3Dash(3));
+        const std::string text = st::iniText();
+        CHECK(text.find("PAD_L3_DASH=1\n") != std::string::npos);
+        CHECK(text.find("PAD2_L3_DASH=0\n") != std::string::npos);
+        CHECK(text.find("PAD4_L3_DASH=1\n") != std::string::npos);
+        st::g_netProfile.store(true);
+        CHECK(!st::l3Dash(0) && !st::l3Dash(2));
+        st::g_netProfile.store(false);
+        CHECK(st::l3Dash(0));
+        st::setL3Dash(1, true);
+    }
+    // Lock-on (FEATURES tab): 0 the game's L1 + R1, 1 TAP (one press locks, another releases), 2 HOLD (locked while R1 is held); D-PAD
+    // TARGET SWITCH on by default. Both change game state (the lock), so the network profile keeps lock-on at 0 and a stored HOLD stays offline
+    TEST(lock_on_setting_has_off_tap_and_hold_and_dpad_target_switch)
+    {
+        namespace st = wotm::settings;
+        int v = -1;
+        CHECK(st::parse(st::LockToggle, "0", v) && v == 0);
+        CHECK(st::parse(st::LockToggle, "1", v) && v == 1);
+        CHECK(st::parse(st::LockToggle, "2", v) && v == 2);
+        CHECK(st::parse(st::LockToggle, "tap", v) && v == 1);
+        CHECK(st::parse(st::LockToggle, "on", v) && v == 1);
+        CHECK(st::parse(st::LockToggle, "hold", v) && v == 2);
+        CHECK(st::parse(st::LockToggle, "9", v) && v == 2);
+        CHECK(st::parse(st::LockToggle, "-3", v) && v == 0);
+        CHECK(std::string(st::kEnv[st::DpadTarget]) == "WOTM_DPADTARGET");
+        CHECK(st::kDefault[st::DpadTarget] == 1);
+        CHECK(st::parse(st::DpadTarget, "0", v) && v == 0);
+        CHECK(st::parse(st::DpadTarget, "1", v) && v == 1);
+        for (int k = 0; k < st::kKeys; ++k)
+            CHECK(st::g_val[k].load() == st::kDefault[k]);
+        st::g_val[st::LockToggle].store(2);
+        st::g_netProfile.store(true);
+        CHECK(st::get(st::LockToggle) == 0 && !st::on(st::LockToggle));
+        st::g_netProfile.store(false);
+        CHECK(st::get(st::LockToggle) == 2);
+        st::g_val[st::LockToggle].store(st::kDefault[st::LockToggle]);
+    }
     // Network match profile (wotm_settings.hpp): settings that change game state the same way for everyone take the fixed profile on
     // every PC, the player's own values are kept and come back outside network play; video settings stay free. The camera settings stay
     // the player's own: they travel with that player's input (wotm_camsettings.hpp)
@@ -1570,6 +1644,59 @@ TEST(detmath_same_bits_on_every_machine)
         mix(dm::atan2f(b[i], b[i + 1]));
     }
     CHECK(digestIs("detmath", h, 0xa6c8104174bda8ccull));
+}
+
+// The composite dust texture's CPU math (wotm_dust.hpp) on fixed inputs shaped like a stage's (three lights, a view facing +z, the
+// packet's table of 4 sub-images x 4 mirrorings): the sprite list stays within the microprogram's 199, the alpha comes only from
+// half of pass 1's G (at most 127), and the texture's bits are the same on every machine (the SSE4.1 raster and the scalar one agree).
+// The GPU path (WOTM_GPUDUST) is checked against this raster in the game, with WOTM_DUSTCHECK.
+TEST(dust_texture_same_bits_on_every_machine)
+{
+    namespace dust = wotm::dust;
+    dust::Inputs in{};
+    const float P[8] = {4.f, 4.f, 500.f, 0.3f, 106.f, 1.20755f, -1000.f, 72.f};
+    const float L[3][4] = {{0.6f, 0.f, 0.8f, 0.f}, {-0.3f, 0.8f, 0.5f, 0.f}, {0.f, -0.5f, 0.86f, 0.f}};
+    const float C[5][3] = {{40.f, 35.f, 30.f}, {20.f, 20.f, 25.f}, {10.f, 12.f, 8.f}, {0.f, 0.f, 0.f}, {25.f, 22.f, 20.f}};
+    std::memcpy(in.P, P, sizeof P);
+    std::memcpy(in.L, L, sizeof L);
+    std::memcpy(in.C, C, sizeof C);
+    in.ctx[0][0] = 1.f; in.ctx[1][1] = 1.f; in.ctx[2][2] = 1.f; in.ctx[2][3] = 1.f;
+    in.ctx[5][0] = 500.f; in.ctx[5][1] = 500.f; in.ctx[6][0] = 0.1f; in.ctx[6][1] = -0.05f;
+    in.nloop = 280;
+    in.seed = 0x1234567u;
+    for (int k = 0; k < 16; ++k) {   // a 16-texel quadrant of the 32x32 source, in 1/16 texel, mirrored in u and v by k / 4
+        int16_t u0 = int16_t((k & 1) * 256), v0 = int16_t(((k >> 1) & 1) * 256), u1 = int16_t(u0 + 256), v1 = int16_t(v0 + 256);
+        if (k & 4) std::swap(u0, u1);
+        if (k & 8) std::swap(v0, v1);
+        in.uvtab[k][0] = u0; in.uvtab[k][1] = v0; in.uvtab[k][2] = u1; in.uvtab[k][3] = v1;
+    }
+    std::vector<uint32_t> px1(32 * 32), px2(32 * 32);   // a soft blob (raw GS alpha up to 0x80) and a tinted one
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const float d = std::sqrt(float((x - 16) * (x - 16) + (y - 16) * (y - 16))) / 16.f, f = std::max(0.f, 1.f - d);
+            const uint32_t g = uint32_t(255.f * f), a = uint32_t(128.f * f);
+            px1[size_t(y * 32 + x)] = (uint32_t(x * 8) & 255) | (g << 8) | ((uint32_t(y * 8) & 255) << 16) | (a << 24);
+            px2[size_t(y * 32 + x)] = (200u - uint32_t(x * 3)) | ((150u + uint32_t(y)) << 8) | ((uint32_t(x + y) * 4u & 255u) << 16) | (a << 24);
+        }
+    std::vector<dust::Sprite> spr;
+    int bg[3] = {0, 0, 0};
+    dust::sprites(in, spr, bg);
+    CHECK(!spr.empty() && spr.size() <= 199);
+    std::vector<uint32_t> px;
+    dust::raster(spr, bg, int(in.P[4]), dust::Source{px1.data(), 32, 32}, dust::Source{px2.data(), 32, 32}, px);
+    CHECK(px.size() == size_t(dust::kSide * dust::kSide));
+    uint32_t amax = 0;
+    for (const uint32_t p : px) amax = std::max(amax, p >> 24);
+    CHECK(amax > 0 && amax <= 127);
+    uint64_t h = 1469598103934665603ull;   // FNV-1a over the sprite count, the background and the texture
+    auto mix = [&h](uint32_t u) {
+        for (int k = 0; k < 4; ++k)
+            h = (h ^ ((u >> (8 * k)) & 0xFFu)) * 1099511628211ull;
+    };
+    mix(uint32_t(spr.size()));
+    for (const int c : bg) mix(uint32_t(c));
+    for (const uint32_t p : px) mix(p);
+    CHECK(digestIs("dust", h, 0x2eec5750c0f832dcull));
 }
 
 // The translated game's VU0 macro ops use raw SSE intrinsics (PS2Recomp's vu_translation_helpers.cpp): VMINI/VMAX as _mm_min_ps
@@ -6388,6 +6515,107 @@ TEST(zip_inflate_codes_stops_on_an_invalid_code)
     CHECK(s.bitBucket == 0x5 && s.bitCount == 3 && s.windowPos == 0x1234);
 }
 
+// the score the page's result card reads (wotm_matchresult.hpp): a RAM of zeros, then a session of two fighters
+struct FakeRam
+{
+    std::vector<uint8_t> m = std::vector<uint8_t>(0x600000, 0);
+    bool ok(uint32_t a, uint32_t n = 4) const { return a >= 0x1000 && uint64_t(a) + n <= m.size(); }
+    uint32_t u32(uint32_t a) const { uint32_t v = 0; if (ok(a)) std::memcpy(&v, &m[a], 4); return v; }
+    void set(uint32_t a, uint32_t v) { std::memcpy(&m[a], &v, 4); }
+};
+
+// the offsets are the game's (include/game/game.h and shell.h; TheGame at shellGame 0x2B35A0, Shell at shellInfo 0x414D80), written out here
+// so a slip in the constants shows up
+TEST(matchresult_addresses_are_the_games_fields)
+{
+    namespace mr = wotm::matchresult;
+    CHECK(mr::kMonsters == 0x2B35A0u + 0x120380u && mr::kNumMonsters == 0x2B35A0u + 0x1203D8u);
+    CHECK(mr::kTypeBits == 0x14u && mr::kWinsThisGame == 0x3Cu);
+    CHECK(mr::kKillTarget == 0x414D80u + 0x2A44u && mr::kRoundsPlayed == 0x414D80u + 0x2B5Cu);
+    CHECK(mr::kInSession == 0x414D80u + 0x2BCCu);
+}
+
+TEST(matchresult_reads_only_inside_a_session)
+{
+    namespace mr = wotm::matchresult;
+    FakeRam ram;
+    ram.set(mr::kNumMonsters, 2);
+    CHECK(!mr::read(ram).session);
+    CHECK(mr::read(ram).count == 0);   // menus: stale monsters are not read
+}
+
+TEST(matchresult_reads_fighters_target_and_rounds)
+{
+    namespace mr = wotm::matchresult;
+    FakeRam ram;
+    ram.set(mr::kInSession, 1);
+    ram.set(mr::kNumMonsters, 2);
+    ram.set(mr::kKillTarget, 3);
+    ram.set(mr::kRoundsPlayed, 4);
+    ram.set(mr::kMonsters, 0x80100000u);       // KSEG0 pointer, masked like the game does
+    ram.set(mr::kMonsters + 4, 0xA0200000u);   // KSEG1
+    ram.set(0x100000 + mr::kTypeBits, 5u << 5);
+    ram.set(0x100000 + mr::kWinsThisGame, 3);
+    ram.set(0x200000 + mr::kTypeBits, 1u << 5);
+    ram.set(0x200000 + mr::kWinsThisGame, 1);
+    const mr::Result r = mr::read(ram);
+    CHECK(r.session && r.count == 2 && r.target == 3 && r.rounds == 4);
+    CHECK(r.fighter[0].type == 5 && r.fighter[0].wins == 3 && r.fighter[1].type == 1 && r.fighter[1].wins == 1);
+    CHECK(r.totalWins() == 4);
+    CHECK(r.winner() == 0);
+}
+
+TEST(matchresult_winner_needs_the_target_and_a_clear_lead)
+{
+    namespace mr = wotm::matchresult;
+    mr::Result r;
+    r.count = 2;
+    r.fighter[0].wins = 2;
+    r.fighter[1].wins = 1;
+    r.target = 3;
+    CHECK(r.winner() == -1);   // nobody at the target yet
+    r.fighter[1].wins = 3;
+    CHECK(r.winner() == 1);
+    r.fighter[0].wins = 3;
+    CHECK(r.winner() == -2);   // a tie at the target is no winner
+    r.target = 0;
+    CHECK(r.winner() == -1);   // endless
+    r.target = 3;
+    r.fighter[0].wins = 3;
+    r.fighter[1].wins = 3;
+    r.count = 3;
+    r.fighter[2].wins = 4;
+    CHECK(r.winner() == 2);   // the most wins at the target, wherever the tie is in the list
+}
+
+TEST(matchresult_skips_a_slot_outside_ram_and_caps_the_fighters)
+{
+    namespace mr = wotm::matchresult;
+    FakeRam ram;
+    ram.set(mr::kInSession, 1);
+    ram.set(mr::kNumMonsters, 12);   // more slots than the card holds
+    for (uint32_t i = 0; i < 12; ++i) ram.set(mr::kMonsters + 4 * i, 0x100000 + i * 0x1000);
+    CHECK(mr::read(ram).count == mr::kMaxFighters);
+    ram.set(mr::kMonsters + 4, 0x7FFFFFF0u);   // a pointer past RAM ends the list there
+    CHECK(mr::read(ram).count == 1);
+}
+
+TEST(matchresult_publishes_the_cells_the_page_reads)
+{
+    namespace mr = wotm::matchresult;
+    mr::Result r;
+    r.session = true;
+    r.count = 2;
+    r.target = 3;
+    r.rounds = 4;
+    r.fighter[0] = {5, 3};
+    r.fighter[1] = {1, 1};
+    mr::publish(r);
+    CHECK(mr::cell(0) == 1 && mr::cell(1) == 2 && mr::cell(2) == 3 && mr::cell(3) == 4 && mr::cell(4) == 0);
+    CHECK(mr::cell(5) == 5 && mr::cell(6) == 3 && mr::cell(7) == 1 && mr::cell(8) == 1);
+    CHECK(mr::cell(9) == 0 && mr::cell(10) == 0);   // slots past the fighters read 0
+}
+
 int main()
 {
     for (const Test &t : tests())
@@ -6395,6 +6623,7 @@ int main()
         const int before = g_failures;
         t.run();
         std::printf("%s %s\n", g_failures == before ? "ok     " : "FAILED ", t.name);
+        std::fflush(stdout);   // a crash then leaves the name of the last test that passed in the log
     }
     std::printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
