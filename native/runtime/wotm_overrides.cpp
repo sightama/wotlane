@@ -350,7 +350,11 @@ namespace
     int g_matchMode = 0, g_matchContinues = 2;   // WOTM_MODE=<mode>[:<continues>] (6 elimination, 7 dodgeball, 8 big shot, 9 crush)
     int g_matchKillTarget = 0;                   // WOTM_KILLTARGET=<n>: wins to end the match (0: never ends)
     unsigned g_matchCount = 0;
+    // WOTM_AIVSAI: "1" = todos os jogadores sob a IA; lista "2,3,4" = so esses (bots nos slots dos jogadores, o resto humano)
     bool g_aiVsAi = false;
+    unsigned g_aiVsAiMask = 0;   // bit i: jogador i + 1 sob a IA
+    bool aiVsAiSlot(int slot) { return slot >= 0 && slot < 4 && (g_aiVsAiMask >> slot & 1u); }
+    bool aiVsAiAll() { return g_aiVsAiMask == 0xFu; }
 
     // WOTM_LIVES=1..9 (teste: sair sem vidas logo); 0 = sem a variavel (vidas do jogo)
     uint32_t livesOverride()
@@ -494,9 +498,9 @@ namespace
                     wotm_split4::g_extraCostume[i - 2] = 0;
             }
         }
-        std::fprintf(stderr, "[match] %u: monster %d:%d (player%s)", ++g_matchCount, g_matchMonsters[0], costumes[0], g_aiVsAi ? " under AI" : "");
+        std::fprintf(stderr, "[match] %u: monster %d:%d (player%s)", ++g_matchCount, g_matchMonsters[0], costumes[0], aiVsAiSlot(0) ? " under AI" : "");
         for (int i = 1; i < g_matchPlayers; ++i)
-            std::fprintf(stderr, " and %d:%d (player %d)", g_matchMonsters[i], costumes[i], i + 1);
+            std::fprintf(stderr, " and %d:%d (player %d%s)", g_matchMonsters[i], costumes[i], i + 1, aiVsAiSlot(i) ? " under AI" : "");
         std::fprintf(stderr, " %s", g_matchAIs ? "vs" : (g_matchPlayers > 1 ? "no AI" : "alone"));
         for (int i = g_matchPlayers; i < g_matchPlayers + g_matchAIs; ++i)
             std::fprintf(stderr, " %d:%d", g_matchMonsters[i], costumes[i]);
@@ -572,10 +576,25 @@ namespace
     // would be read past the last AI: sound banks, pickups) and, on adventure level 2, turns off every Robo-47 with m_playerNum 2 (the AI's
     // only comes in after Togera): the Robo-47 player vanished. During it the players go back to 1.
     constexpr uint32_t kPlayerInit = wotm::fn::playerInit__7Monster, kAiInit = wotm::fn::aiInit__7Monster, kSetAIMonster = wotm::fn::SetAIMonster__7TheGameiiii;
-    PS2Runtime::RecompiledFunction g_aiInit = nullptr, g_origSetAIMonster = nullptr;
+    PS2Runtime::RecompiledFunction g_aiInit = nullptr, g_origSetAIMonster = nullptr, g_origPlayerInit = nullptr;
 
+    // Com a lista (WOTM_AIVSAI=2,3,4) so o slot marcado vai ao aiInit: o SetPlayerMonster grava o m_monsters[i] antes do playerInit,
+    // e os renascimentos (wotm_coop.inc, wotm_split4.inc) chamam o playerInit com o monstro ja no slot
     void playerInitAsAi(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        if (!aiVsAiAll() && ctx->pc == kPlayerInit)
+        {
+            const uint32_t m = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
+            int slot = -1;
+            for (int i = 0; i < 4 && slot < 0; ++i)
+                if (m && (READ32(kGame + 0x120380 + 4 * i) & 0x1FFFFFFFu) == m)   // m_monsters[i]
+                    slot = i;
+            if (!aiVsAiSlot(slot))
+            {
+                g_origPlayerInit(rdram, ctx, runtime);
+                return;
+            }
+        }
         ctx->pc = kAiInit;
         g_aiInit(rdram, ctx, runtime);
     }
@@ -3091,7 +3110,11 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
             runtime.registerFunction(kGameGetStartPoint, &startPointAsHumans);
         if ((g_origCamerasUpdate = runtime.lookupFunction(kCamerasUpdate)))
             runtime.registerFunction(kCamerasUpdate, &camerasUpdateAsHumans);
-        std::fprintf(stderr, "[wotm] player controlled by the AI (WOTM_AIVSAI)\n");
+        std::fprintf(stderr, "[wotm] players under the AI (WOTM_AIVSAI):");
+        for (int i = 0; i < 4; ++i)
+            if (aiVsAiSlot(i))
+                std::fprintf(stderr, " %d", i + 1);
+        std::fprintf(stderr, "%s\n", aiVsAiAll() ? " (all)" : "");
     }
     wotm_multi::install(runtime);   // after the LoadLevelFiles hook (stage load), which it wraps
     wotm_sync::init(runtime);
