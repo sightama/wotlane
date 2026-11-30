@@ -166,6 +166,8 @@ export async function desyncTrial(run, { n, scenario, rep, tag = '', stage, mods
     row.seed = /seed (\d+)/.exec(seedLine ?? '')?.[1] ?? 'unknown (live server log not readable)';
     await Promise.all(players.map((p) => p.focusGame()));
     await sleep(run.opts.warmupSecs * 1000);
+    if (run.opts.shots)   // each tab's screen in the fight, next to its log
+      for (const p of players) await p.shot(join(run.dir(n, check), `${p.name}-fight.png`));
     await SCRIPTS[scenario]({ players, n, gone, note: (t) => notes.push(t) });
 
     const alive = players.filter((p) => !gone.has(p.name));

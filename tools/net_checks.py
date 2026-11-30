@@ -125,6 +125,9 @@ CHECKS = {
     # 3 players, player 3 (camera 2, special-cased by the orbit code) with the mouse orbit, its own sensitivity and inversion, and the pause
     'pause_3p_mouse': dict(players=3, player_env='1:WOTM_CAMERA=1|||2:WOTM_CAMERA=1|||3:WOTM_CAMERA=1;WOTM_CAMSENS=8;WOTM_CAMINVERT=1;'
                            'WOTM_ORBITMOUSE=300:900:4:1;PS2X_PAD=24:0.3:start;25:0.3:up;26:0.3:cross', secs=50, expect=r'\[dialog\] 0 opened'),
+    # 3 players whose windows have different shapes (4:3, 16:9, 21:9): the screen is each PC's own, the game state the same (the
+    # strip's HUD bar, which player 3's view moves, is placed the same way on every PC)
+    'aspect_3p': dict(players=3, player_env='1:WOTM_ASPECT=4:3|||3:WOTM_ASPECT=21:9', secs=50),
     # 3 players with Turbo (2 fields per frame on top of the 30 Hz mode) and a pause by player 1
     'turbo_3p': dict(players=3, mods='turbo', player_env='1:PS2X_PAD=24:0.3:start;25:0.3:up;26:0.3:cross', secs=45, expect=r'\[dialog\] 0 opened'),
     # a skin made by the character creator in every PC's mods folder (the same folder) does not break the mods digest or the lockstep
