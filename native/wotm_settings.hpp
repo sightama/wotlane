@@ -56,7 +56,7 @@ enum Key
     VolSfx,       // this PC's effects volume, 0..100 % on top of the game's own (AUDIO tab; wotm_snd.hpp setPlayerVolume)
     VolMusic,     // this PC's music volume, 0..100 %
     HudWide,      // the HUD at the edges of a window wider than 4:3 (Scene::drawHudAtEdges); 0 = where the game puts it, in the 4:3 middle
-    DpadTarget,   // with toggled lock-on locked, d-pad left/right switch the target (1); 0 = the d-pad keeps walking
+    DpadTarget,   // with the mod lock-on (TAP or HOLD) locked, d-pad left/right switch the target (1); 0 = the d-pad keeps walking
     kKeys
 };
 

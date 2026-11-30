@@ -1679,7 +1679,7 @@ namespace
 
 namespace
 {
-    // Toggle lock-on (mod, WOTM_LOCKTOGGLE=1; launcher's "QoL features" group). The frame's lock-on (PadEntry +0x32) is decided in
+    // Lock-on with the mod buttons (WOTM_LOCKTOGGLE=1 TAP, 2 HOLD; launcher's "QoL features" group). The frame's lock-on (PadEntry +0x32) is decided in
     // updateInput{0,1,2}Config{CR,SR} from the held-frame counters that the same config's updateHistory{0,1,2}
     // just updated (PadFlags +0x1658 and +0x165E: ++ held, 0 released). Config 0 locks with both
     // above PadFlags +0x16C4 (just one only strafes, PadEntry +0x1A/+0x1C); configs 1 and 2, with +0x1658 nonzero. The config
@@ -2937,7 +2937,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     }
     else
         std::fprintf(stderr, "[wotm] free camera unavailable: Cameras::Update, viewUpdate or scePadRead has no function in the runtime\n");
-    // Toggle lock-on (mod, WOTM_LOCKTOGGLE=1, "QoL features"): one press locks, another releases. Hooks always installed; the option
+    // Lock-on with the mod buttons (WOTM_LOCKTOGGLE, "QoL features"): TAP (1) locks on one press and releases on another, HOLD (2) while held. Hooks always installed; the option
     // (wotm_settings.hpp) applies live, and when it's off they just pass through
     {
         constexpr PS2Runtime::RecompiledFunction kHooks[3] = {&updateHistoryLockToggle<0>, &updateHistoryLockToggle<1>,
@@ -2948,7 +2948,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         {
             for (int i = 0; i < 3; i++)
                 runtime.registerFunction(kUpdateHistory[i], kHooks[i]);
-            std::fprintf(stderr, "[wotm] toggle lock-on (WOTM_LOCKTOGGLE, now %s): one press locks, another releases\n",
+            std::fprintf(stderr, "[wotm] lock-on with the mod buttons (WOTM_LOCKTOGGLE, now %s): TAP one press locks, another releases; HOLD while held\n",
                          wotm::settings::on(wotm::settings::LockToggle) ? "on" : "off");
             // mod buttons in config 0 (after the free camera: the scePadRead hook here wraps its one)
             if ((g_origInterpretInputs = runtime.lookupFunction(kInterpretInputs)) && (g_origPadReadLock = runtime.lookupFunction(kScePadRead)))
