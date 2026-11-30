@@ -178,6 +178,16 @@ CHECKS = {
     # rollback with 3 players (30 Hz), every mouse changing and player 2 pausing
     'rollback_3p': dict(**ROLLBACK, players=3, player_env=f'1:{ROLLBACK_MOUSE}|||2:{ROLLBACK_MOUSE};PS2X_PAD=24:0.3:start;25:0.3:up;'
                         f'26:0.3:cross|||3:{ROLLBACK_MOUSE}', secs=50, expect=r'\[dialog\] 0 opened|||[1-9]\d* rollbacks'),
+    # every prediction wrong with 3 players (30 Hz) and player 2 pausing: the split screen's host state (the strip HUD bar, the HUDs'
+    # animations) comes back with each restore. Whether a PC finds a wrong prediction at the pause's first frame (and restores through
+    # the runtime's unwind) depends on timing, so it isn't required (rollback_mispredict requires it at the round's end)
+    'rollback_3p_mispredict': dict(rtt=60, players=3, extra_env='WOTM_ROLLBACK=2;WOTM_ROLLBACK_WINDOW=2;WOTM_ROLLBACK_MISPREDICT=1',
+                                   player_env='2:PS2X_PAD=24:0.3:start;25:0.3:up;26:0.3:cross', secs=50,
+                                   expect=r'\[dialog\] 0 opened|||[1-9]\d* rollbacks'),
+    # the same with 4 players: HUDs 2 and 3 swap into both columns
+    'rollback_4p_mispredict': dict(rtt=60, players=4, extra_env='WOTM_ROLLBACK=2;WOTM_ROLLBACK_WINDOW=2;WOTM_ROLLBACK_MISPREDICT=1',
+                                   player_env='2:PS2X_PAD=24:0.3:start;25:0.3:up;26:0.3:cross', secs=50,
+                                   expect=r'\[dialog\] 0 opened|||[1-9]\d* rollbacks'),
     # rollback_mouse's match without rollback: today's lockstep, whose delays and stalls the rollback checks compare against
     'lockstep_mouse': dict(rtt=60, player_env=f'1:{ROLLBACK_MOUSE}|||2:{ROLLBACK_MOUSE}', secs=50),
     # rollback with mice that move on every other frame (inputs arriving between two pad reads of one frame)

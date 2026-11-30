@@ -817,6 +817,45 @@ namespace wotm_split4
             stripHudBar(rdram, own);
     }
 
+    // The host state the game's RAM depends on in a 3- or 4-player fight, as a rollback snapshot piece (wotm_rollback.inc): the
+    // cinematic and unified-view flags, which HUD's animation state is in RAM per column and the others' kept states, the strip bar's
+    // last position (stripHudBar compares the bar with it) and a HUD update paused midway. Without it a redo that restored an earlier
+    // frame ran with the host state of the frame it threw away (the strip bar moved twice)
+    wotm::rollback::Piece rollbackPiece()
+    {
+        return {"split screen",
+                [](wotm::rollback::Writer &w) {
+                    w.pod(g_cinemaFull), w.pod(g_wasUnified);
+                    w.bytes(g_hudLive, sizeof g_hudLive);
+                    w.bytes(g_stripBarPos, sizeof g_stripBarPos);
+                    w.pod(g_hudPending.on), w.pod(g_hudPending.ra), w.pod(g_hudPending.self), w.pod(g_hudPending.me);
+                    w.bytes(g_hudPending.saved, sizeof g_hudPending.saved);
+                    for (const HudAnimState &s : g_hudAnim)
+                    {
+                        w.bytes(s.ci, sizeof s.ci);
+                        w.pod(s.n);
+                        w.bytes(s.rageTime, sizeof s.rageTime);
+                        w.pod(static_cast<uint32_t>(s.data.size()));
+                        w.bytes(s.data.data(), s.data.size());
+                    }
+                },
+                [](wotm::rollback::Reader &r) {
+                    r.pod(g_cinemaFull), r.pod(g_wasUnified);
+                    r.bytes(g_hudLive, sizeof g_hudLive);
+                    r.bytes(g_stripBarPos, sizeof g_stripBarPos);
+                    r.pod(g_hudPending.on), r.pod(g_hudPending.ra), r.pod(g_hudPending.self), r.pod(g_hudPending.me);
+                    r.bytes(g_hudPending.saved, sizeof g_hudPending.saved);
+                    for (HudAnimState &s : g_hudAnim)
+                    {
+                        r.bytes(s.ci, sizeof s.ci);
+                        r.pod(s.n);
+                        r.bytes(s.rageTime, sizeof s.rageTime);
+                        s.data.resize(r.count(1));
+                        r.bytes(s.data.data(), s.data.size());
+                    }
+                }};
+    }
+
     // Hud::initAfter(i) also does nothing with i >= 2 (no bar _cs or animations; the HUD node at +0xE4 only exists in HUDs 0 and
     // 1). On exit from HUD 2's or 3's initAfter it becomes a copy of the HUD in the same column (i & 1), already initialized (main calls them from
     // 0 to 3), with its index restored: both share the bar's _cs and animations, which each view rebuilds in its Hud::update

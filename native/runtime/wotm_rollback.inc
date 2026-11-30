@@ -363,6 +363,7 @@ namespace wotm_rollback
         add(rb::memoryPiece("fixed-step: frame index", &wotm_sync::g_index, sizeof wotm_sync::g_index));
         add(rb::memoryPiece("orbit camera: cameras", orbit::g_cam, sizeof orbit::g_cam));
         add(rb::memoryPiece("orbit camera: inputs", orbit::g_in, sizeof orbit::g_in));
+        add(wotm_split4::rollbackPiece());
         add(rb::memoryPiece("modifiers: gravity", &wotm_modifiers::g_gravityWritten, sizeof wotm_modifiers::g_gravityWritten));
         add(fastClipsPiece());
         add(atomicPiece("intro skip armed", wotm_training::g_introArmed));
