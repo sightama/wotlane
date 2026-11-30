@@ -510,6 +510,7 @@ namespace wotm_rollback
             return;
         }
         g_frame = g_test->back();
+        wotm_sync::callTraceRestored();
         g_restoreEnd = clk::now();
         g_restore.add(ms(t1, g_restoreEnd));
         g_presentValid = false;
@@ -633,7 +634,7 @@ namespace wotm_rollback
             g_redoStart = clk::now();
             g_restores.push_back(ms(t0, g_redoStart));
             wotm_sync::callTraceRestored();
-            if (logged(frame))
+            if (g_logFrom <= g_logTo && frame <= g_logTo && from >= g_logFrom)   // the kept frame or one the redo runs again is logged
                 std::fprintf(stderr, "[rollback] restore frame %u at frame %u\n", frame, from);
             return true;
         }
@@ -910,7 +911,8 @@ namespace wotm_rollback
             wotm_sync::stateHash(ram, f);
             wotm_sync::netHash(ram, f);
             wotm_sync::recordInputs(f);
-            countChange(f);
+            if (!(g_lockstep && f == index))   // a dialog frame (pause, round end): inputs there don't move the window
+                countChange(f);
             g_hashed = f;
         }
         if (redo)

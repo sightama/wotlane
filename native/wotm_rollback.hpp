@@ -46,6 +46,7 @@ struct Reader {
     bool ok = true;   // false once a read ran past the end (a snapshot that doesn't match the code reading it)
 
     void bytes(void *dst, size_t n) {
+        if (n == 0) return;   // an empty vector's data() may be null, which memcpy and memset must not get
         if (ok && static_cast<size_t>(end - p) >= n) {
             std::memcpy(dst, p, n);
             p += n;
