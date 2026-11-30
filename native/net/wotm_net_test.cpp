@@ -760,23 +760,29 @@ namespace
         std::thread thread;
         bool ok = false;
         static constexpr int kServerPace = -1;   // pollMs: wait as wotm_server does (kIdleWaitMs while idle, else kBusyWaitMs)
-        // `pollMs`: how long each Server::poll may wait for something to arrive
-        explicit RunningServer(ServerConfig c, int pollMs = 1) : server(withQuiet(c))
+        // `pollMs`: how long each Server::poll may wait for something to arrive; with `idleMs` > 0 it waits that long instead while
+        // the server is idle
+        explicit RunningServer(ServerConfig c, int pollMs = 1, int idleMs = 0) : server(withQuiet(c))
         {
             std::string err;
             ok = server.start(err);
             if (!ok)
                 std::printf("  server failed to start: %s\n", err.c_str());
-            thread = std::thread([this, pollMs] {
+            if (pollMs == kServerPace)
+                pollMs = Server::kBusyWaitMs, idleMs = Server::kIdleWaitMs;
+            thread = std::thread([this, pollMs, idleMs] {
                 while (!stop)
-                    server.poll(pollMs != kServerPace ? pollMs : server.idle() ? Server::kIdleWaitMs : Server::kBusyWaitMs);
+                    server.poll(idleMs > 0 && server.idle() ? idleMs : pollMs);
             });
         }
-        ~RunningServer()
+        // stops polling, so the test thread may look at the server
+        void halt()
         {
             stop = true;
-            thread.join();
+            if (thread.joinable())
+                thread.join();
         }
+        ~RunningServer() { halt(); }
         static ServerConfig withQuiet(ServerConfig c)
         {
             c.log = false;
@@ -2967,21 +2973,36 @@ namespace
     }
 
     // a player who arrives while the server sits in an idle wait is answered at once, not when the wait would have ended
+    // (an idle wait of 1 s here, so that a wait that ignored the sockets would show as hundreds of ms on any machine)
     TEST(idle_wait_wakes_on_a_new_connection)
     {
         ServerConfig cfg = testConfig();
-        RunningServer rs(cfg, RunningServer::kServerPace);
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));   // inside an idle wait by now
+        RunningServer rs(cfg, Server::kBusyWaitMs, 1000);
         int worst = 0;
         for (int i = 0; i < 3; ++i)
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(30 + 20 * i));   // somewhere else in the next idle wait
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));   // well inside an idle wait
             const auto t0 = std::chrono::steady_clock::now();
             LineSocket a;
             CHECK(hello(a, cfg.port) == "WELCOME 0");
             worst = std::max(worst, static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
         }
-        CHECK(worst < Server::kIdleWaitMs / 2);
+        CHECK(worst < 250);
+    }
+
+    // a match waiting for its players keeps the server busy (its join timeout and start ticks) even with no connection at all: here
+    // both players' pages went away (ghosts) before reaching the match
+    TEST(server_is_busy_while_a_match_waits_with_nobody_connected)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        {
+            auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1}, 1, "b1", 0, {"rejoin=1", "rejoin=1"});
+            CHECK(ms.size() == 2u && !ms[0]->match.empty());
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));   // the server sees both lobby connections close
+        rs.halt();
+        CHECK(!rs.server.idle());
     }
 
     // the timers that run while the server is idle still fire, paced as wotm_server paces it: a lobby left only by a ghost lingers
