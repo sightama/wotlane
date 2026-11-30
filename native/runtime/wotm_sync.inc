@@ -8,7 +8,8 @@
 //     clock. Without it dt depends on how long the frame took on this machine.
 //   WOTM_STATEHASH=<file>: per frame writes {index, g_frame, total hash, 256 hashes of 128 KB blocks} of the 32 MB the game sees
 //     (tools/statediff.py compares two runs and reports the first frame and the blocks that differ).
-//   WOTM_STATEDUMP=<index>: writes the game's RAM (32 MB) at that frame to state_<index>.bin in the current folder (the discroot).
+//   WOTM_STATEDUMP=<index>[,<index>...]: writes the game's RAM (32 MB) at those frames to state_<index>.bin in the current folder (the
+//     discroot); with a rollback, the frame's final state.
 //   WOTM_CALLTRACE=<file>[,<index>]: register hashes at every guest call while frame <index> is computed (see callTraced).
 //   WOTM_CALLDUMP=<call>[,<call>...]: with WOTM_CALLTRACE, the raw VU0 and FPU registers at those calls of the trace (see dumpRegisters).
 //   WOTM_PADLOG=<frames>: logs every scePad* call the game makes in its first <frames> frames (see padLogged).
@@ -319,24 +320,28 @@ namespace wotm_sync
         ctx->pc = GPR_U32(ctx, 31);
     }
     FILE *g_hashFile = nullptr;
-    long g_dumpAt = -1;
+    std::vector<uint32_t> g_dumpAt;   // WOTM_STATEDUMP's frames
 
     // WOTM_CALLTRACE=<file>[,<index>]: while the game computes frame <index> (default 1, the first update after the frame-0 state)
     // writes one CallRecord per guest call. Registers only, no RAM: comparing two machines' files (calltrace.py in wotlane-coord),
     // the first record whose hashes differ names the function that computed the first different value (the one running since the
-    // previous record). Threads are numbered in order of first call, the same on every machine with the one-thread EE scheduler.
+    // previous record). Threads are numbered in order of first call, the same on every machine with the one-thread EE scheduler. A
+    // rollback (WOTM_ROLLBACK) may compute the frame more than once: each computation starts the file over, and it closes once the frame
+    // is final (stateHash), so it holds the computation whose state counts.
     struct CallRecord
     {
         uint32_t index, target, ra, thread;
         uint64_t gpr, fpr, vu0;
     };
     FILE *g_traceFile = nullptr;
+    std::string g_tracePath;
     uint32_t g_traceAt = 1;
     std::vector<const R5900Context *> g_traceThreads;
     // WOTM_CALLDUMP=<call>[,<call>...]: at those records of the trace, the raw VU0 and FPU registers in hex on stderr, to see which
     // register a differing vu0/fpr hash comes from (and whether it holds a NaN/infinity, which x86 and ARM encode differently)
     std::vector<uint32_t> g_dumpCalls;
     uint32_t g_traceCalls = 0;
+    bool g_traceInside = false;   // the last guest call was in the traced frame (a call outside it ends a computation)
 
     void dumpRegisters(const R5900Context *ctx, uint32_t call)
     {
@@ -366,7 +371,18 @@ namespace wotm_sync
     void callTraced(const R5900Context *ctx, uint32_t target)
     {
         if (!g_levelLoaded || g_index != g_traceAt || !g_traceFile)
+        {
+            g_traceInside = false;
             return;
+        }
+        if (!g_traceInside && g_traceCalls != 0)   // the frame is computed again (a rollback's redo): only the last computation counts
+        {
+            if (!(g_traceFile = std::freopen(g_tracePath.c_str(), "wb", g_traceFile)))
+                return (void)std::fprintf(stderr, "[sync] WOTM_CALLTRACE: cannot start %s over\n", g_tracePath.c_str());
+            g_traceThreads.clear();
+            g_traceCalls = 0;
+        }
+        g_traceInside = true;
         size_t thread = static_cast<size_t>(std::find(g_traceThreads.begin(), g_traceThreads.end(), ctx) - g_traceThreads.begin());
         if (thread == g_traceThreads.size())
             g_traceThreads.push_back(ctx);
@@ -398,6 +414,7 @@ namespace wotm_sync
             g_traceAt = static_cast<uint32_t>(std::atol(path.c_str() + comma + 1));
             path.resize(comma);
         }
+        g_tracePath = path;
         if (!(g_traceFile = std::fopen(path.c_str(), "wb")))
             return (void)std::fprintf(stderr, "[sync] WOTM_CALLTRACE: cannot write %s\n", path.c_str());
         g_wotmCallTrace = &callTraced;
@@ -411,7 +428,10 @@ namespace wotm_sync
             }
     }
 
-    // frame boundary after frame `index`: the traced frame is complete
+    // a rollback restored a state: the traced frame's computation so far doesn't count (its redo starts the file over)
+    void callTraceRestored() { g_traceInside = false; }
+
+    // frame `index` is final (stateHash): the traced frame's last computation is complete
     void callTraceFrameDone(uint32_t index)
     {
         if (!g_traceFile || !g_levelLoaded || index != g_traceAt)   // boot frames count from 0 too, before the level load
@@ -849,15 +869,21 @@ namespace wotm_sync
         if (const char *e = std::getenv("WOTM_STATEHASH"); e && *e)
             g_hashFile = std::fopen(e, "wb");
         if (const char *e = std::getenv("WOTM_STATEDUMP"); e && *e)
-            g_dumpAt = std::atol(e);
+            for (const char *d = e; *d;)
+            {
+                char *end = nullptr;
+                g_dumpAt.push_back(static_cast<uint32_t>(std::strtoul(d, &end, 10)));
+                d = *end == ',' ? end + 1 : end + std::strlen(end);
+            }
         if (const char *e = std::getenv("WOTM_STATERING"); e && *e)
             ringInit(e);
         if (const char *e = std::getenv("WOTM_CALLTRACE"); e && *e)
             callTraceInit(e);
         if (const char *e = std::getenv("WOTM_PADLOG"); e && (g_padLogFrames = static_cast<uint32_t>(std::atol(e))) > 0)
             padLogInstall(runtime, std::make_integer_sequence<int, 4>{});
-        if (g_fixedStep || g_hashFile || g_dumpAt >= 0)
-            std::fprintf(stderr, "[sync] fixed step %d field(s), hash %s, dump at frame %ld\n", g_fixedStep, g_hashFile ? "on" : "off", g_dumpAt);
+        if (g_fixedStep || g_hashFile || !g_dumpAt.empty())
+            std::fprintf(stderr, "[sync] fixed step %d field(s), hash %s, %zu frame(s) to dump\n", g_fixedStep, g_hashFile ? "on" : "off",
+                         g_dumpAt.size());
     }
 
     // Entry of Shell::LoadLevelFiles (loadLevelFilesTapped): the frame index restarts right here, before the fight's first frame
@@ -884,9 +910,21 @@ namespace wotm_sync
         sampleInputs(0);
     }
 
-    // WOTM_STATEHASH: the state of frame `index` (the game's 32 MB at `ram`: the live RAM, or a rollback's kept state)
+    // WOTM_STATEHASH and WOTM_STATEDUMP: the state of frame `index` (the game's 32 MB at `ram`: the live RAM, or a rollback's kept state
+    // once the frame is final)
     void stateHash(const uint8_t *ram, uint32_t index)
     {
+        callTraceFrameDone(index);
+        if (std::find(g_dumpAt.begin(), g_dumpAt.end(), index) != g_dumpAt.end())
+        {
+            const std::string name = "state_" + std::to_string(index) + ".bin";
+            if (FILE *f = std::fopen(name.c_str(), "wb"))
+            {
+                std::fwrite(ram, 1, kGuestRam, f);
+                std::fclose(f);
+                std::fprintf(stderr, "[sync] RAM of frame %u in %s\n", index, name.c_str());
+            }
+        }
         if (!g_hashFile)
             return;
         FrameHash fh;
@@ -946,21 +984,10 @@ namespace wotm_sync
                 wotm_rollback::netFrame(rdram, index, true);
             return;
         }
-        callTraceFrameDone(index);
         if (!(g_net && wotm_rollback::on() && g_levelLoaded && g_fixedStep))   // a rollback writes final frames only (wotm_rollback.inc netFrame)
             stateHash(rdram, index);
         if (!g_ring.empty() && g_levelLoaded)
             ringKeep(rdram, index);
-        if (g_dumpAt >= 0 && index == static_cast<uint32_t>(g_dumpAt))
-        {
-            const std::string name = "state_" + std::to_string(index) + ".bin";
-            if (FILE *f = std::fopen(name.c_str(), "wb"))
-            {
-                std::fwrite(rdram, 1, kGuestRam, f);
-                std::fclose(f);
-                std::fprintf(stderr, "[sync] RAM of frame %u in %s\n", index, name.c_str());
-            }
-        }
         if (g_net && g_levelLoaded && g_fixedStep)
         {
             if (wotm_rollback::on())   // hashes final frames only, and runs ahead of the inputs (wotm_rollback.inc netFrame)

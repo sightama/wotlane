@@ -527,12 +527,16 @@ namespace wotm_rollback
     // restored pc: the recompiled callers return and the EE resumes there). No state is kept at a lockstep point.
     //   WOTM_ROLLBACK_WINDOW=<n>: declare and run with n frames instead of what the measured costs afford (tests).
     //   WOTM_ROLLBACK_MISPREDICT=1: every prediction is wrong (a button flipped), so every predicted frame rolls back (tests).
+    //   WOTM_ROLLBACK_LOG=<from>,<to>: a [rollback] line for every save, restore and final frame hashed (live or from its slot) in those
+    //     frames (diagnostics).
     namespace hybrid
     {
         constexpr uint32_t kNone = wotm_net::PredictedInputs::kNone;
         uint32_t g_cap = 0;           // WOTM_ROLLBACK: the most frames this PC may run past its newest confirmed input (0: lockstep)
         int g_fixedWindow = -1;       // WOTM_ROLLBACK_WINDOW
         bool g_mispredict = false;    // WOTM_ROLLBACK_MISPREDICT
+        uint32_t g_logFrom = 1, g_logTo = 0;   // WOTM_ROLLBACK_LOG
+        bool logged(uint32_t frame) { return frame >= g_logFrom && frame <= g_logTo; }
         uint32_t g_window = 0;        // the frames it runs past its newest confirmed input now (declared to the server)
         wotm_net::WindowChooser g_chooser;
         wotm_net::PredictedInputs g_predicted;
@@ -603,6 +607,8 @@ namespace wotm_rollback
             g_state.save(g_slots[slot(frame)], frame);
             g_slotFrame[slot(frame)] = frame;
             g_saves.push_back(ms(t0, clk::now()));
+            if (logged(frame))
+                std::fprintf(stderr, "[rollback] save frame %u%s\n", frame, g_redo ? " (redo)" : "");
             if (g_redo)
                 g_redoSaveMs += g_saves.back();
             ++g_allSaves;
@@ -618,6 +624,7 @@ namespace wotm_rollback
                 return false;
             }
             const auto t0 = clk::now();
+            const uint32_t from = wotm_sync::g_index;
             if (!g_state.load(g_slots[slot(frame)]))
             {
                 wotm_sync::netFail("rollback: the state of frame " + std::to_string(frame) + " can't be restored (a bug: please report it)");
@@ -625,6 +632,9 @@ namespace wotm_rollback
             }
             g_redoStart = clk::now();
             g_restores.push_back(ms(t0, g_redoStart));
+            wotm_sync::callTraceRestored();
+            if (logged(frame))
+                std::fprintf(stderr, "[rollback] restore frame %u at frame %u\n", frame, from);
             return true;
         }
 
@@ -742,6 +752,12 @@ namespace wotm_rollback
             {
                 g_mispredict = true;
                 std::fprintf(stderr, "[rollback] WOTM_ROLLBACK_MISPREDICT: every prediction is wrong\n");
+            }
+            if (const char *l = std::getenv("WOTM_ROLLBACK_LOG"); l && *l)
+            {
+                char *end = nullptr;
+                g_logFrom = static_cast<uint32_t>(std::strtoul(l, &end, 10));
+                g_logTo = *end == ',' ? static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 10)) : g_logFrom;
             }
             g_slots.resize(g_cap + 2u);
             g_slotFrame.assign(g_cap + 2u, kNone);
@@ -888,6 +904,9 @@ namespace wotm_rollback
             const uint8_t *ram = f == index ? rdram : g_slotFrame[slot(f)] == f ? g_slots[slot(f)].bytes.data() : nullptr;
             if (!ram)
                 return wotm_sync::netFail("rollback: frame " + std::to_string(f) + " is final but its state was not kept (a bug: please report it)");
+            if (logged(f))
+                std::fprintf(stderr, "[rollback] frame %u final at frame %u%s, hashed from %s\n", f, index, redo ? " (redo)" : "",
+                             f == index ? "the live RAM" : "its slot");
             wotm_sync::stateHash(ram, f);
             wotm_sync::netHash(ram, f);
             wotm_sync::recordInputs(f);
