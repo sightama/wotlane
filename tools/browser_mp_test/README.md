@@ -108,6 +108,12 @@ came from a browser cache, memory or disk; Firefox's requests are not seen). `--
 whole set from the script instead, and reports the storage quota and what `persist()` answers. The local server sends the page with
 `no-store`, so locally every visit downloads the wasm again; `--live` gives the real caching. Muted like every check here.
 
+## Fight screenshot (a web dist before a deploy)
+
+`node tools/browser_mp_test/fightshot.mjs chromium|chrome|firefox|brave <page url> <png> [secs] [--log <file>]` opens an AI vs AI fight
+on a served page in a headless, muted browser, waits `secs` (default 15) after it starts and saves a screenshot: a quick look that the
+fight draws (not black, HUD only) and reaches its frames. Exit 1 when the fight does not start within 180 s or the page logs an abort.
+
 ## GPU dust check
 
 `node tools/browser_mp_test/dustcheck.mjs chrome|firefox|brave <page url> [secs] [--log <file>] [--headless]` opens an AI vs AI fight on a served

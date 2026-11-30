@@ -15,7 +15,7 @@ const USAGE = `Usage: node tools/browser_mp_test/desync.mjs [options]
   --scenarios a,b,...      ${Object.keys(SCRIPTS).join(', ')} (default baseline,pause)
   --reps K                 trials per case and scenario (default 1); the stage differs per rep
   --mods jump,fast,turbo   modifiers the owner turns on          --firefox K  the last K players of each lobby in Firefox
-  --target local|live  --url <url>  --password <pw>  --site <dir>  --data <dir>  --server <file>  --browser chromium|chrome|brave  --headed
+  --target local|live  --url <url>  --password <pw> (live: only for a site behind the password gate)  --site <dir>  --data <dir>  --server <file>  --browser chromium|chrome|brave  --headed
   --win-secs 70 (game seconds to the vencer win)  --warmup-secs 15  --width 640  --height 400  --lobby-height 900  --out <dir>
   --shots                  a screenshot of every tab after the warmup, in the fight (<out>/n<N>/<check>/<player>-fight.png)
   --sizes WxH,WxH,...      the game window of each player in lobby order (the rest: --width x --height), e.g. 640x480,640x360,840x360
@@ -57,7 +57,6 @@ const opts = {
 
 let target;
 if (v.target === 'live') {
-  if (!v.password) { console.error('live target: pass --password or set WOTM_SITE_PASSWORD'); process.exit(2); }
   target = await startLive({ url: v.url, password: v.password });
 } else {
   target = await startLocal({
