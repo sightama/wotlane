@@ -1679,7 +1679,7 @@ namespace
 
 namespace
 {
-    // Toggle lock-on (mod, WOTM_LOCKTOGGLE=1; launcher's "QoL features" group). The frame's lock-on (PadEntry +0x32) is decided in
+    // Lock-on with the mod buttons (WOTM_LOCKTOGGLE=1 TAP, 2 HOLD; launcher's "QoL features" group). The frame's lock-on (PadEntry +0x32) is decided in
     // updateInput{0,1,2}Config{CR,SR} from the held-frame counters that the same config's updateHistory{0,1,2}
     // just updated (PadFlags +0x1658 and +0x165E: ++ held, 0 released). Config 0 locks with both
     // above PadFlags +0x16C4 (just one only strafes, PadEntry +0x1A/+0x1C); configs 1 and 2, with +0x1658 nonzero. The config
@@ -1698,7 +1698,8 @@ namespace
     // (strafe), L1 -> byte 4 (block), the game's L2 stays released; physical R1 only toggles lock-on (read here, not by the game).
     // With lock-on on, d-pad left/right (read raw in scePadRead, port = player) switch the target
     // (m_pinTarget: updateLock keeps the target while it stays targetable) to the next living monster to the left or
-    // right on screen, and don't move the character; L2/R2 come in as left/right, which while locked the game already turns into
+    // right on screen, and don't move the character (only with the DpadTarget option, WOTM_DPADTARGET, on; off, the d-pad walks as in the
+    // game and switching stays on the keyboard); L2/R2 come in as left/right, which while locked the game already turns into
     // strafing (PadEntry +0x16/+0x18 -> +0x1A/+0x1C, only without the game's L2/R2, byte 4 = block). The original bytes come back on exit. Configs 1 and 2 keep the game's buttons.
     constexpr uint32_t kUpdateHistory[3] = {wotm::fn::updateHistory0__8PadFlagsR7GamePad, wotm::fn::updateHistory1__8PadFlagsR7GamePad,
                                             wotm::fn::updateHistory2__8PadFlagsR7GamePad};
@@ -1871,7 +1872,8 @@ namespace
         std::fprintf(stderr, "[lockon] player %d: target to the %s (0x%x)\n", slot + 1, dir < 0 ? "left" : "right", best);
     }
 
-    void lockCameraStick(uint8_t *rdram, uint32_t owner, uint8_t *b);
+    bool lockCameraStick(uint8_t *rdram, uint32_t owner, uint8_t *b);
+    constexpr uint32_t kPadAnalog = 0x14u;   // GamePad: 1 = the direction came from the analog stick (loadPadInputs only sets it without the d-pad)
 
     void interpretInputsLockToggle(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -1907,16 +1909,18 @@ namespace
         }
         uint8_t *b = rdram + gp, saved[0x10];
         std::memcpy(saved, b, sizeof saved);
+        const uint32_t savedAnalog = FAST_READ32(gp + kPadAnalog);
         t->lockHeld = saved[kPadR1] != 0;
         b[kPadL1] = saved[kPadL2];                // strafe: L2 and R2
         b[kPadR1] = saved[kPadR2];
         b[kPadR2] = saved[kPadL1] ? 0xFF : 0;     // block: L1
         b[kPadL2] = 0;
         const uint8_t dirs = slot < 4 ? g_padDir[slot] : 0;
+        const bool dpadTarget = wotm::settings::on(wotm::settings::DpadTarget);   // off: the d-pad walks as in the game
         for (int i = 0; i < 2; ++i)
         {
             const bool held = (dirs >> i) & 1u;
-            if (t->on && held)
+            if (t->on && held && dpadTarget)
             {
                 b[kPadLeft] = b[kPadRight] = 0;   // while locked, the arrows switch target and don't move
                 if (!t->dirHeld[i])
@@ -1926,8 +1930,12 @@ namespace
         }
         if (t->on)
         {
-            if (!t->screenRel)
-                lockCameraStick(rdram, t->owner, b);
+            // The d-pad rewritten to partial values would count as a fresh press. With GamePad +0x14 = 0 (d-pad), updateActions0 and
+            // dashDoubleTap take any value above 0 as a direction, and a "fresh press" is the frame counter above 0x80 (PadFlags
+            // +0x166C etc.) still at the threshold; an axis rotated below 0x81 never counts, and every shot (byte 9) while the
+            // character walked came out as the directional strike. Marked as analog, the analog thresholds (0xE1) apply.
+            if (!t->screenRel && lockCameraStick(rdram, t->owner, b))
+                FAST_WRITE32(gp + kPadAnalog, 1u);
             // while locked, the game strafes with left/right (PadEntry +0x16/+0x18 -> +0x1A/+0x1C) and ignores bytes 0/3
             if (saved[kPadL2])
                 b[kPadLeft] = 0xFF;
@@ -1939,6 +1947,7 @@ namespace
         if (ctx->pc == ra)   // the time slice ran out midway: the rest still reads the swapped bytes (loadPadInputs rebuilds them all)
         {
             std::memcpy(b, saved, sizeof saved);
+            FAST_WRITE32(gp + kPadAnalog, savedAnalog);
             orbit::inputLeave(rdram, orbitSlot);
         }
     }
@@ -1951,15 +1960,16 @@ namespace
     // sideways). To make the stick (and d-pad) camera-relative, as when unlocked: the direction it points on screen becomes a vector
     // on the ground via the camera axes and is rewritten into the GamePad's up/down/left/right bytes in the monster's frame (forward =
     // toward the target; right with the same handedness as the camera's right relative to its forward). The magnitude is preserved.
-    void lockCameraStick(uint8_t *rdram, uint32_t owner, uint8_t *b)
+    // Returns whether it rewrote the bytes.
+    bool lockCameraStick(uint8_t *rdram, uint32_t owner, uint8_t *b)
     {
         const float sx = (float(b[kPadRight]) - float(b[kPadLeft])) / 255.f, sy = (float(b[kPadUp]) - float(b[kPadDown])) / 255.f;
         if (std::fabs(sx) < 0.01f && std::fabs(sy) < 0.01f)
-            return;
+            return false;
         const uint32_t target = FAST_READ32(owner + kMonsterPinTarget);
         float me[3], tp[3], cr[2], cf[2];
         if (!target || !targetPos(rdram, owner, me) || !targetPos(rdram, target, tp) || !lockCameraAxes(rdram, owner, cr, cf))
-            return;
+            return false;
         auto norm = [](float v[2]) {
             const float l = std::sqrt(v[0] * v[0] + v[1] * v[1]);
             if (l < 1e-4f) return false;
@@ -1969,7 +1979,7 @@ namespace
         };
         float mf[2] = {tp[0] - me[0], tp[1] - me[1]};
         if (!norm(cr) || !norm(cf) || !norm(mf))
-            return;
+            return false;
         // perp(v) = (v.y, -v.x); the camera's right is +perp(forward) or -perp(forward) depending on the world's handedness
         const float hand = cr[0] * cf[1] - cr[1] * cf[0] >= 0.f ? 1.f : -1.f;
         const float mr[2] = {hand * mf[1], -hand * mf[0]};
@@ -1979,6 +1989,7 @@ namespace
         b[kPadLeft] = static_cast<uint8_t>(std::lround(std::max(-lx, 0.f) * 255.f));
         b[kPadUp] = static_cast<uint8_t>(std::lround(std::max(ly, 0.f) * 255.f));
         b[kPadDown] = static_cast<uint8_t>(std::lround(std::max(-ly, 0.f) * 255.f));
+        return true;
     }
 
     void padReadLockToggle(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -2010,9 +2021,12 @@ namespace
             t->on = false;   // when held, updateLock would move on to the nearest one; when toggled, release
             std::fprintf(stderr, "[lockon] player %d: released (target died)\n", slot + 1);
         }
-        if (held && !t->held)
+        // LockToggle 2 (HOLD): hold the button to lock and release it to let go (the mod buttons, without the toggling); 1 (TAP): one press
+        // locks, another releases. In HOLD a target that died releases the state above and, with the button still held, locks again on the nearest.
+        const bool hold = wotm::settings::get(wotm::settings::LockToggle) == 2;
+        if (hold ? held != t->on : held && !t->held)
         {
-            t->on = !t->on;
+            t->on = hold ? held : !t->on;
             if (t->on)
                 lockNearestTarget(rdram, owner);
             std::fprintf(stderr, "[lockon] player %d: %s (target 0x%x)\n", slot + 1, t->on ? "locked" : "released", FAST_READ32(owner + kMonsterPinTarget));
@@ -2923,7 +2937,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     }
     else
         std::fprintf(stderr, "[wotm] free camera unavailable: Cameras::Update, viewUpdate or scePadRead has no function in the runtime\n");
-    // Toggle lock-on (mod, WOTM_LOCKTOGGLE=1, "QoL features"): one press locks, another releases. Hooks always installed; the option
+    // Lock-on with the mod buttons (WOTM_LOCKTOGGLE, "QoL features"): TAP (1) locks on one press and releases on another, HOLD (2) while held. Hooks always installed; the option
     // (wotm_settings.hpp) applies live, and when it's off they just pass through
     {
         constexpr PS2Runtime::RecompiledFunction kHooks[3] = {&updateHistoryLockToggle<0>, &updateHistoryLockToggle<1>,
@@ -2934,7 +2948,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         {
             for (int i = 0; i < 3; i++)
                 runtime.registerFunction(kUpdateHistory[i], kHooks[i]);
-            std::fprintf(stderr, "[wotm] toggle lock-on (WOTM_LOCKTOGGLE, now %s): one press locks, another releases\n",
+            std::fprintf(stderr, "[wotm] lock-on with the mod buttons (WOTM_LOCKTOGGLE, now %s): TAP one press locks, another releases; HOLD while held\n",
                          wotm::settings::on(wotm::settings::LockToggle) ? "on" : "off");
             // mod buttons in config 0 (after the free camera: the scePadRead hook here wraps its one)
             if ((g_origInterpretInputs = runtime.lookupFunction(kInterpretInputs)) && (g_origPadReadLock = runtime.lookupFunction(kScePadRead)))

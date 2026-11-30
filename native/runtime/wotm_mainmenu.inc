@@ -160,8 +160,9 @@ constexpr TabDef kTabDefs[kTabs] = {
      {{st::VolSfx, "EFFECTS VOLUME", "HITS, ROARS, CRASHES AND MENU SOUNDS. ONLY ON THIS COMPUTER"},
       {st::VolMusic, "MUSIC VOLUME", "THE MUSIC OF THE MENUS AND THE LEVELS. ONLY ON THIS COMPUTER"},
       {st::Announcer, "NARRATOR", "A VOICE CALLS OUT THE MONSTER AND THE LEVEL YOU PICK, OR THE MONSTER ROARS"}}},
-    {5,
-     {{st::LockToggle, "LOCK-ON TOGGLE", "TAP R1 TO LOCK ON AND AGAIN TO LET GO. THE D-PAD PICKS ANOTHER TARGET"},
+    {6,
+     {{st::LockToggle, "LOCK-ON", "LOCKS ON WITH R1 ALONE, TAP OR HOLD. OFF KEEPS THE GAME'S L1 + R1"},
+      {st::DpadTarget, "D-PAD TARGET SWITCH", "LEFT AND RIGHT ON THE D-PAD PICK ANOTHER TARGET WHILE LOCKED ON"},
       {st::EnemyBars, "ENEMY BARS", "SHOWS THE HEALTH AND ENERGY OF EACH ENEMY ABOVE THEIR HEAD"},
       {st::DamagePop, "DAMAGE NUMBERS", "SHOWS HOW MUCH DAMAGE EACH HIT DOES"},
       {st::HudWide, "WIDE HUD", "HEALTH BARS AT THE SCREEN EDGES. OFF KEEPS THE LAYOUT OF THE ORIGINAL GAME"},
@@ -424,6 +425,7 @@ static int choices(st::Key k, int out[16])
     case st::Display: for (int i = 0; i < 3; ++i) out[i] = i; return 3;
     case st::CamSens: for (int i = 0; i < 10; ++i) out[i] = i + 1; return 10;
     case st::Announcer: for (int i = 0; i < 3; ++i) out[i] = i; return 3;
+    case st::LockToggle: for (int i = 0; i < 3; ++i) out[i] = i; return 3;
     case st::VolSfx:
     case st::VolMusic: for (int i = 0; i <= 10; ++i) out[i] = i * 10; return 11;
     case st::Prompts:   // without PLAYSTATION: same as ORIGINAL (AUTO still uses it with a PlayStation gamepad)
@@ -493,6 +495,7 @@ static void valueText(st::Key k, int v, char *buf, size_t sz)
     case st::CamSens: std::snprintf(buf, sz, "%d", v); break;
     case st::VolSfx:
     case st::VolMusic: if (v > 0) std::snprintf(buf, sz, "%d", v); else std::snprintf(buf, sz, "OFF"); break;
+    case st::LockToggle: std::snprintf(buf, sz, "%s", v == 2 ? "HOLD" : v ? "TAP" : "OFF"); break;
     case st::Announcer:   // the narrator's voice (narrator/) or the chosen monster's cry
         std::snprintf(buf, sz, "%s", v == 2 ? "MONSTER CRY" : v ? "GODZILLA SAVE THE EARTH" : "OFF");
         break;
