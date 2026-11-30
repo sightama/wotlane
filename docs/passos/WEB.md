@@ -407,6 +407,8 @@ The score is read from the game's own state by `native/wotm_matchresult.hpp` (ro
 from before it existed still share lobbies. The game keeps no damage, KO or best-combo counter, so the card has none; every number on it is
 simulation state, so every client of one match reads the same score once both have reached the same frame. `web/match_result.js` has the reading, the layout data and the drawing,
 `web/result_card_ui.js` the button, the frame copy (a blank WebGL buffer gives a card without a picture) and the share or download.
+The fighters are the human players (`m_numMonsters`); CPU opponents are not listed, and a match with one human has no card. The game records
+rounds won for players 1 and 2 only, so players 3 and 4 show 0.
 
 ## The public site
 The live site is https://playwotm.com/ (Cloudflare in front of Caddy on the GCP VM; the old https://35-185-58-174.sslip.io/ redirects to it with a 301).
