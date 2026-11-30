@@ -30,8 +30,9 @@ opponent can (below).
    1.8 x frame` (the next frame's slack absorbs it). Until q is measured it is 1, a rollback every frame. Chosen over the first rule
    (a rollback every frame, always): the native checks with mice changing every 3 frames rolled back on about 15% of the frames, and
    the every-frame rule left a fast Chrome at R = 0. A remote player moving the mouse on every frame gives q near 1 and the first
-   rule back. Costs are medians of 300-frame windows on the game thread (60 frames for a fight's first two); before the first real
-   rollback, save and restore come from a no-op save plus restore and the redo is taken as a played frame. R drops at once when a
+   rule back. Costs are medians of 300-frame windows on the game thread (60 frames for a fight's first two); a window with fewer
+   than 3 real restores adds a save plus restore of the current state, and until 10 redone frames are measured the redo is taken as
+   a played frame. R drops at once when a
    window is over budget and rises only after two windows with room. The cap is the setting's value (1 to 3).
 5. **Prediction: repeat the player's newest confirmed input.** Mouse motion included (a moving mouse keeps moving).
 6. **Correct at the top of the boundary, draw the corrected frame.** At rtMain's frame boundary, before the drawing capture, the PC

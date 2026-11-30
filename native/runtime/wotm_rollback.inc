@@ -648,13 +648,19 @@ namespace wotm_rollback
                 wotm_sync::netWaitFrame(next);
         }
 
+        // the first frame that ran on a wrong prediction, among the inputs that arrived (kNone: none); the right ones are dropped
+        uint32_t firstWrong()
+        {
+            return g_predicted.firstWrong([](int player, uint32_t frame, wotm_net::PadState &s) {
+                return wotm_sync::g_net->arrived(player, frame, s);
+            });
+        }
+
         // Checks the predictions against the inputs that arrived; on a wrong one, restores the state after the frame before it and starts
         // a redo back to `present`. True when it restored
         bool correct(uint32_t present)
         {
-            const uint32_t wrong = g_predicted.firstWrong([](int player, uint32_t frame, wotm_net::PadState &s) {
-                return wotm_sync::g_net->arrived(player, frame, s);
-            });
+            const uint32_t wrong = firstWrong();
             if (wrong == kNone)
                 return false;
             if (wrong == 0u)   // frames 0 .. delay - 1 are neutral for everyone: never predicted
@@ -746,6 +752,11 @@ namespace wotm_rollback
                 std::fprintf(stderr, "[rollback] WOTM_ROLLBACK needs a network match (WOTM_NET): off\n");
                 return;
             }
+            if (g_matchMode)   // wotm_modes4.inc keeps the modes' counters (hits, continues, wins, scores) in host state no snapshot holds
+            {
+                std::fprintf(stderr, "[rollback] WOTM_ROLLBACK with a game mode (WOTM_MODE=%d): off, today's lockstep\n", g_matchMode);
+                return;
+            }
             g_cap = static_cast<uint32_t>(std::clamp(std::atoi(e), 1, static_cast<int>(wotm_net::proto::kMaxWindow)));
             if (const char *w = std::getenv("WOTM_ROLLBACK_WINDOW"); w && *w)
                 g_fixedWindow = std::clamp(std::atoi(w), 0, static_cast<int>(g_cap));
@@ -818,14 +829,19 @@ namespace wotm_rollback
         }
         const bool redone = g_redo;
         hybrid::backAtPresent();
+        // the boundary on another guest thread's context: the states kept so far hold the old one (the "CPU context" piece points at the
+        // context it was built with) and can't come back, so every input up to now is checked here (a lockstep point); they still give the
+        // desync hash the final frames it hasn't taken yet
+        bool threadChange = false;
         if (!hybrid::g_lockstep && (g_state.size() == 0 || ctx != g_ctx))
         {
-            if (g_state.size() != 0)
-                std::fprintf(stderr, "[rollback] the boundary runs on another guest thread's context: the kept states are dropped\n");
+            threadChange = g_state.size() != 0;
+            if (threadChange)
+                std::fprintf(stderr, "[rollback] the boundary runs on another guest thread's context before frame %u: lockstep point\n", frame);
             g_ctx = ctx;
-            g_state = rb::State{};   // the "CPU context" piece points at the context it was built with
+            g_state = rb::State{};
             addPieces(rdram, ctx);
-            std::fill(hybrid::g_slotFrame.begin(), hybrid::g_slotFrame.end(), hybrid::kNone);
+            hybrid::g_lockstep = hybrid::g_lockstep || threadChange;
         }
         // a sound bank loaded or unloaded: a state kept before it can't come back (the sound engine refuses it), so every input up to now
         // is checked here; the states kept from now on have the new banks
@@ -841,6 +857,11 @@ namespace wotm_rollback
             hybrid::waitThrough(frame);
         else if (redone)
             return false;   // one rollback per frame: the next boundary checks what arrived during this redo
+        if (threadChange && hybrid::firstWrong() != hybrid::kNone)
+        {
+            wotm_sync::netFail("rollback: a guest thread change found a wrong prediction (a bug: please report it)");
+            return false;
+        }
         return hybrid::correct(frame);   // restored: the hook goes straight on from the restored boundary
     }
 
@@ -863,9 +884,7 @@ namespace wotm_rollback
         // the kept states are rtMain's thread's: a dialog on another guest thread can't unwind into them
         if (ctx != g_ctx)
         {
-            if (hybrid::g_predicted.firstWrong([](int player, uint32_t frame, wotm_net::PadState &s) {
-                    return wotm_sync::g_net->arrived(player, frame, s);
-                }) != hybrid::kNone)
+            if (hybrid::firstWrong() != hybrid::kNone)
                 wotm_sync::netFail("rollback: a dialog on another guest thread found a wrong prediction (a bug: please report it)");
             return false;
         }

@@ -915,6 +915,8 @@ namespace wotm_sync
     void stateHash(const uint8_t *ram, uint32_t index)
     {
         callTraceFrameDone(index);
+        if (!g_ring.empty() && g_levelLoaded)
+            ringKeep(ram, index);
         if (std::find(g_dumpAt.begin(), g_dumpAt.end(), index) != g_dumpAt.end())
         {
             const std::string name = "state_" + std::to_string(index) + ".bin";
@@ -986,8 +988,6 @@ namespace wotm_sync
         }
         if (!(g_net && wotm_rollback::on() && g_levelLoaded && g_fixedStep))   // a rollback writes final frames only (wotm_rollback.inc netFrame)
             stateHash(rdram, index);
-        if (!g_ring.empty() && g_levelLoaded)
-            ringKeep(rdram, index);
         if (g_net && g_levelLoaded && g_fixedStep)
         {
             if (wotm_rollback::on())   // hashes final frames only, and runs ahead of the inputs (wotm_rollback.inc netFrame)
