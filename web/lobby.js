@@ -57,7 +57,7 @@ export function lobbySocketUrl(location, path) {
 }
 
 // LOBBY <code> <waiting|playing> <n>/<max> <open|locked> <lobby> <owner> <names,... or ->
-function parseLobby(parsed) {
+export function parseLobby(parsed) {
   const [code, state, fill, lock, name, host, names = '-'] = parsed.words;
   const [count, max] = fill.split('/').map(Number);
   return { code, playing: state === 'playing', count, max, locked: lock === 'locked', name, host: host === '-' ? '' : host,
