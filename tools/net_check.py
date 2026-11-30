@@ -3,14 +3,15 @@
 # ABOUTME: through the lobby (net_lobby.py), opens one game per player with its own pad script and checks every frame's state is equal.
 """Usage: python3 tools/net_check.py [--players 2] [--monsters 3,1] [--stage 1] [--wins 0] [--mods turbo] [--secs 70] [--port 7811]
                                 [--exe a,b] [--server S] [--drop S] [--rtt 20,60] [--jitter 10] [--extra-env "A=1;B=2"] [--player-env "2:A=1|||3:B=2"]
-                                [--expect "re|||2:re"] [--reject "re"] [--expect-refused "reason"]
+                                [--expect "re|||2:re|||*:re"] [--reject "re"] [--expect-refused "reason"]
   --exe         one game executable per player (comma list; the last one covers the rest). Default: the runtime's build_dev.
   --server      the wotm_server to run. Default: native/net/build, rebuilt when its sources changed.
   --drop S      closes the last player after S seconds and checks that the others carry on.
   --rtt         simulated round trip (ms) to the server per player (comma list; the last one covers the rest), through
                 tools/net_lagproxy.py.   --jitter  spread of each one-way delay (ms), with --rtt.
   --extra-env   variables for every player.   --player-env  variables for player N only (what differs on just one PC).
-  --expect      regexes every player's log must have ("2:re": player 2's only).   --reject  regexes no log may have.
+  --expect      regexes every player's log must have ("2:re": player 2's only; "*:re": at least one player's).   --reject  regexes no log
+                may have.
   --expect-refused  the server must refuse the match with this reason: every player is told, and nobody may start it.
 Logs and hashes go to <runtime>/net/ (server.log, player<N>.err.log, player<N>.hash). Exit 0 when everything matches.
 """
@@ -130,6 +131,9 @@ def verdict(a, out, server_log):
             fails.append(f'player {i}: no input reached the game')
         reject = gamecheck.DEFAULT_REJECT + gamecheck.patterns(a.reject)
         fails += [f'player {i}: {p}' for p in gamecheck.log_problems(log, gamecheck.patterns_for(a.expect, i), reject)]
+    for p in gamecheck.any_player_patterns(a.expect):
+        if not any(re.search(p, log) for log in logs.values()):
+            fails.append(f'no player: missing {p}')
     if a.drop and not re.search(rf'J{a.players} left the match \(neutral from frame \d+\)', server_log):
         fails.append(f'server did not log player {a.players} leaving')
     (out / 'pace.json').write_text(json.dumps(paces))

@@ -49,6 +49,13 @@ class PatternsTest(unittest.TestCase):
                          ['\\[training\\] ignored', '\\[dialog\\] 0 opened'])
         self.assertEqual(gamecheck.patterns_for('1:\\[training\\] ignored|||\\[dialog\\] 0 opened', 2), ['\\[dialog\\] 0 opened'])
 
+    def test_any_player_patterns_are_kept_apart(self):
+        text = '\\[dialog\\] 5 opened|||*:through the unwind|||2:round 2'
+        self.assertEqual(gamecheck.patterns_for(text, 1), ['\\[dialog\\] 5 opened'])
+        self.assertEqual(gamecheck.patterns_for(text, 2), ['\\[dialog\\] 5 opened', 'round 2'])
+        self.assertEqual(gamecheck.any_player_patterns(text), ['through the unwind'])
+        self.assertEqual(gamecheck.any_player_patterns('a|||1:b'), [])
+
 
 class LogVerdictTest(unittest.TestCase):
     log = '[net] start: player 1 of 2, delay 4\n[dialog] 0 opened\n[sync] first non-neutral input applied at frame 963\n'

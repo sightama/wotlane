@@ -97,6 +97,9 @@ $checks = [ordered]@{
     # and inversion, and the pause: the motion travels in its input, so every PC turns that camera alike across the pause
     'pause_3p_mouse' = @{ Players = 3; PlayerEnv = '1:WOTM_CAMERA=1|||2:WOTM_CAMERA=1|||3:WOTM_CAMERA=1;WOTM_CAMSENS=8;WOTM_CAMINVERT=1;WOTM_ORBITMOUSE=300:900:4:1;PS2X_PAD=24:0.3:start;25:0.3:up;26:0.3:cross'
                           Secs = 50; Expect = '\[dialog\] 0 opened' }
+    # 3 players whose windows have different shapes (4:3, 16:9, 21:9): the screen is each PC's own, the game state the same (the
+    # strip's HUD bar, which player 3's view moves, is placed the same way on every PC)
+    'aspect_3p'     = @{ Players = 3; PlayerEnv = '1:WOTM_ASPECT=4:3|||3:WOTM_ASPECT=21:9'; Secs = 50 }
     # 3 players with Turbo (2 fields per frame on top of the 30 Hz mode) and a pause by player 1
     'turbo_3p'      = @{ Players = 3; Modifiers = 'turbo'; PlayerEnv = '1:PS2X_PAD=24:0.3:start;25:0.3:up;26:0.3:cross'; Secs = 45
                          Expect = '\[dialog\] 0 opened' }

@@ -103,11 +103,18 @@ def patterns(text):
     return [p for p in (text or '').split('|||') if p]
 
 
+def any_player_patterns(text):
+    """The patterns() written '*:<re>': at least one player's log must have them (without the prefix)."""
+    return [p[2:] for p in patterns(text) if p.startswith('*:')]
+
+
 def patterns_for(text, player):
-    """patterns() with the '<n>:' ones kept only for player n (without the prefix)."""
+    """patterns() with the '<n>:' ones kept only for player n (without the prefix); the '*:' ones are any_player_patterns()."""
     out = []
     for p in patterns(text):
         m = re.match(r'^(\d+):(.*)$', p, re.S)
+        if p.startswith('*:'):
+            continue
         if m:
             if int(m.group(1)) == player:
                 out.append(m.group(2))
