@@ -167,6 +167,17 @@ namespace wotm_net
         }
     }
 
+    bool Server::idle() const
+    {
+        if (host_ && host_->connectedPeers > 0)
+            return false;
+        if (!wsPending_.empty() || !wsPeers_.empty())
+            return false;
+        if (std::any_of(conns_.begin(), conns_.end(), [](const std::unique_ptr<Conn> &c) { return c != nullptr; }))
+            return false;
+        return std::none_of(lobbies_.begin(), lobbies_.end(), [](const Lobby &l) { return l.match != nullptr; });
+    }
+
     // ---- public listing (master server) ----
 
     void Server::updateCounts()

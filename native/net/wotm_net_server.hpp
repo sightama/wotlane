@@ -73,6 +73,11 @@ namespace wotm_net
         bool start(std::string &err);
         // services the lobby and the match; waits up to `ms` for traffic
         void poll(int ms);
+        // nobody connected (no lobby connection, native or browser; no browser on /match, handshake pending or done; no ENet peer)
+        // and no match running: only the ghosts' expiry and the archive's pruning have to run, so the loop can wait longer for traffic
+        bool idle() const;
+        // how long wotm_server lets each poll wait: kIdleWaitMs while idle (incoming traffic still wakes it at once), else kBusyWaitMs
+        static constexpr int kIdleWaitMs = 100, kBusyWaitMs = 5;
         // tests: added to every round trip measured (to move the delay during a match)
         void setTestRtt(uint32_t ms) { testRttMs_ = ms; }
 

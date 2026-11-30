@@ -58,6 +58,9 @@ the README says how).
    - **Dedicated server:** any always-on PC can run `wotm_server` the same way (the source builds with CMake on Linux too). Friends use
      that machine's address.
 
+The server is one thread that waits for traffic on all of its sockets and ticks its timers between waits: every 5 ms while anyone is
+connected or a match runs, every 100 ms when nobody is (incoming traffic still wakes it at once), so an empty server costs almost no CPU.
+
 ### Public server list (master server)
 
 A master server keeps the list of public servers, so players can find them without being told an address.
