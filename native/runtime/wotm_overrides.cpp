@@ -168,6 +168,8 @@ WotmFreeCamPose g_wotmFreeCamPose;
 #include "wotm_mapedit.inc"
 // Log of the AI's actions (WOTM_AILOG)
 #include "wotm_ai.inc"
+// Last Monster Standing: everyone against everyone with X respawns each (the LAST MONSTER STANDING row of the menu, WOTM_LMS)
+#include "wotm_lms.inc"
 
 namespace
 {
@@ -968,6 +970,7 @@ namespace
                 wotm_mapedit_rt::tick(rdram);   // map editor: commands, live preview, save
             if (slot == 0 && g_wotmCheatWin.exchange(false))
             {
+                wotm_lms::cheatWin();   // Last Monster Standing: the CPUs brought down do not respawn
                 const int32_t ais = static_cast<int32_t>(READ32(kGame + 0x1203E0));   // m_numAIs
                 int killed = 0;
                 uint32_t by = m;   // o golpe vem do primeiro jogador vivo: na campanha co-op o P1 pode ter saido da fase
@@ -2954,6 +2957,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     wotm_modes4::install(runtime);   // wraps split4's end-of-round and InitPlayers hooks; the cheats' takeDamage wraps its own
     wotm_ai::install(runtime);
     wotm_coop::install(runtime);     // wraps the views, the start, InitPlayers and the end of round of split4 and modes4
+    wotmLmsInstall(runtime);         // wraps the end-of-fight hooks of modes 2 and 3
     if ((g_origPolyBuild = runtime.lookupFunction(kPolyBuildPrim)))
         runtime.registerFunction(kPolyBuildPrim, &polyBuildPrimTapped);
     if ((g_origHier = runtime.lookupFunction(kHier)))

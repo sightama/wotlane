@@ -26,6 +26,7 @@
 // Screen 5: while the pad selection is on the big screen the list stays hidden, and appears along with the fade the selection gives the items.
 // WOTM_TEXTMENU=0: retail items (and wotm_padsel.inc's "multiplayer" label).
 #include "wotm_training.h"   // screen 2's "training" row (g_on)
+#include "wotm_lms.h"        // the LAST MONSTER STANDING row of screens 2 and 5 (g_armed)
 #include "wotm_creator.hpp"   // screen 2's "create" row: the creator's pure parts (wotm_creator.inc uses them)
 #include "wotm_tint.hpp"      // the creator preview's hue, saturation and brightness shift
 // the game's options screen (wotm_optscreen.inc, included later): called from the hooks here
@@ -45,7 +46,8 @@ namespace wotm_mainmenu
 using wotm_padsel::rd32;
 constexpr uint32_t kShell = wotm::sym::shellInfo;
 constexpr int kMaxRows = 7;
-constexpr int kOptionsRow = -1, kQuitRow = -2, kTrainingRow = -3, kCreatorRow = -4, kAdventureRow = -5;   // items that are not the game's (item < 0)
+constexpr int kOptionsRow = -1, kQuitRow = -2, kTrainingRow = -3, kCreatorRow = -4, kAdventureRow = -5,
+              kLmsRow = -6;   // items that are not the game's (item < 0)
 constexpr int kFreeForAll = 2;   // screen 2: the game item that "training" picks (and where the cursor rests while CREATE is lit)
 
 struct Row { int item; const char *label; };
@@ -60,8 +62,11 @@ constexpr ScreenDef kScreens[] = {
     {1, wotm::sym::numSelectables_2784, 7,
      {{1, "SINGLE PLAYER"}, {2, "MULTIPLAYER"}, {3, "OPTIONS"}, {kOptionsRow, "RECOMPILED OPTIONS"}, {4, "LOAD GAME"}, {5, "UNLOCKS"},
       {kQuitRow, "QUIT GAME"}}},
-    {2, 0, 5, {{1, "ADVENTURE"}, {2, "FREE-FOR-ALL"}, {3, "ENDURANCE"}, {kTrainingRow, "TRAINING"}, {kCreatorRow, "CREATE"}}},
-    {5, wotm::sym::numSelectables_2857, 4, {{kAdventureRow, "ADVENTURE"}, {1, "FREE-FOR-ALL"}, {2, "ELIMINATION"}, {3, "MINIGAMES"}}},
+        {2, 0, 6,
+     {{1, "ADVENTURE"}, {2, "FREE-FOR-ALL"}, {kLmsRow, "LAST MONSTER STANDING"}, {3, "ENDURANCE"}, {kTrainingRow, "TRAINING"},
+      {kCreatorRow, "CREATE"}}},
+    {5, wotm::sym::numSelectables_2857, 5,
+     {{kAdventureRow, "ADVENTURE"}, {1, "FREE-FOR-ALL"}, {kLmsRow, "LAST MONSTER STANDING"}, {2, "ELIMINATION"}, {3, "MINIGAMES"}}},
 };
 static const ScreenDef *screenDef(uint32_t s)
 {
@@ -160,7 +165,7 @@ constexpr TabDef kTabDefs[kTabs] = {
      {{st::VolSfx, "EFFECTS VOLUME", "HITS, ROARS, CRASHES AND MENU SOUNDS. ONLY ON THIS COMPUTER"},
       {st::VolMusic, "MUSIC VOLUME", "THE MUSIC OF THE MENUS AND THE LEVELS. ONLY ON THIS COMPUTER"},
       {st::Announcer, "NARRATOR", "A VOICE CALLS OUT THE MONSTER AND THE LEVEL YOU PICK, OR THE MONSTER ROARS"}}},
-    {8,
+    {9,
      {{st::LockToggle, "LOCK-ON", "LOCKS ON WITH R1 ALONE, TAP OR HOLD. OFF KEEPS THE GAME'S L1 + R1"},
       {st::DpadTarget, "D-PAD TARGET SWITCH", "LEFT AND RIGHT ON THE D-PAD PICK ANOTHER TARGET WHILE LOCKED ON"},
       {st::EnemyBars, "ENEMY BARS", "SHOWS THE HEALTH AND ENERGY OF EACH ENEMY ABOVE THEIR HEAD"},
@@ -168,6 +173,7 @@ constexpr TabDef kTabDefs[kTabs] = {
       {st::HudWide, "WIDE HUD", "HEALTH BARS AT THE SCREEN EDGES. OFF KEEPS THE LAYOUT OF THE ORIGINAL GAME"},
       {st::HideHud, "HIDE HUD", "HIDES THE BARS, ICONS AND TEXT DURING THE FIGHT. THE PAUSE MENU STILL SHOWS"},
       {st::VersusWins, "WINS COUNTER", "SHOWS HOW MANY FIGHTS EACH PLAYER HAS WON, AT THE BOTTOM OF THEIR SCREEN"},
+      {st::LmsRespawns, "LMS RESPAWNS", "HOW MANY TIMES EACH MONSTER COMES BACK IN LAST MONSTER STANDING"},
       {st::SkipIntro, "SKIP INTRO MOVIES", "GOES STRAIGHT TO THE TITLE SCREEN. CHANGES TAKE EFFECT ON NEXT BOOT"}}},
     {5,
      {{st::Camera, "CAMERA STYLE", "MODERN TURNS WITH THE RIGHT STICK. CLASSIC IS THE CAMERA OF THE ORIGINAL GAME"},
@@ -429,6 +435,7 @@ static int choices(st::Key k, int out[16])
     case st::CamSens: for (int i = 0; i < 10; ++i) out[i] = i + 1; return 10;
     case st::Announcer: for (int i = 0; i < 3; ++i) out[i] = i; return 3;
     case st::LockToggle: for (int i = 0; i < 3; ++i) out[i] = i; return 3;
+    case st::LmsRespawns: for (int i = 0; i < 10; ++i) out[i] = i; return 10;
     case st::VolSfx:
     case st::VolMusic: for (int i = 0; i <= 10; ++i) out[i] = i * 10; return 11;
     case st::Prompts:   // without PLAYSTATION: same as ORIGINAL (AUTO still uses it with a PlayStation gamepad)
@@ -499,6 +506,7 @@ static void valueText(st::Key k, int v, char *buf, size_t sz)
     case st::VolSfx:
     case st::VolMusic: if (v > 0) std::snprintf(buf, sz, "%d", v); else std::snprintf(buf, sz, "OFF"); break;
     case st::LockToggle: std::snprintf(buf, sz, "%s", v == 2 ? "HOLD" : v ? "TAP" : "OFF"); break;
+    case st::LmsRespawns: std::snprintf(buf, sz, "%d", v); break;
     case st::Announcer:   // the narrator's voice (narrator/) or the chosen monster's cry
         std::snprintf(buf, sz, "%s", v == 2 ? "MONSTER CRY" : v ? "GODZILLA SAVE THE EARTH" : "OFF");
         break;
@@ -1311,14 +1319,34 @@ static void getInputHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     const ScreenDef &d = *screenDef(cur);
     if (cur == 1)
     {   // back at the main menu: screen 2's "training" (or "create") and screen 5's "adventure" were left behind
-        if (g_extraRow == kTrainingRow || g_extraRow == kCreatorRow || g_extraRow == kAdventureRow)
+        if (g_extraRow == kTrainingRow || g_extraRow == kCreatorRow || g_extraRow == kAdventureRow || g_extraRow == kLmsRow)
             g_extraRow = 0;
         wotm_training::menuDisarm("main menu");
+        wotm_lms::menuDisarm("main menu");
     }
     Row row[kMaxRows];
     const int rows = buildRows(rdram, d, row);
     if (rows == 0)
         return;
+    // Our row that proceeds as a game item: "training" and "create" and "last monster standing" of screen 2 are the free-for-all (item 2
+    // of screen 2), "last monster standing" of screen 5 is item 1; 0 = none
+    const auto gameItem = [&](int item) -> int {
+        if (item == kTrainingRow || item == kCreatorRow || (d.screen == 2 && item == kLmsRow))
+            return kFreeForAll;
+        return d.screen == 5 && item == kLmsRow ? 1 : 0;
+    };
+    // X: "last monster standing" proceeds as the free-for-all (the currentSelection is already its item) with the mode armed; any other
+    // mode disarms it
+    const auto lmsPick = [&](int screen) {
+        if (g_extraRow != kLmsRow)
+        {
+            wotm_lms::menuDisarm("another mode");
+            return;
+        }
+        wotm_padsel::wr32(rdram, curSelAddr(screen), static_cast<uint32_t>(gameItem(kLmsRow)));
+        wotm_lms::g_armed = true;
+        std::fprintf(stderr, "[lms] armed by the menu (screen %d, %d respawn(s))\n", screen, wotm::settings::get(wotm::settings::LmsRespawns));
+    };
     const uint32_t raw = GPR_U32(ctx, 2);
     uint32_t code = raw & 0xFFFFu, out = raw;
     // mouse (step 9): the row under the cursor becomes the selected one when it moves; a left click on it confirms (like X)
@@ -1342,8 +1370,8 @@ static void getInputHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
                 g_extraRow = hasExtra(d.screen) && row[hv.row].item < 0 ? row[hv.row].item : 0;
                 if (row[hv.row].item > 0)
                     wotm_padsel::wr32(rdram, curSelAddr(d.screen), static_cast<uint32_t>(row[hv.row].item));
-                else if (row[hv.row].item == kTrainingRow || row[hv.row].item == kCreatorRow)
-                    wotm_padsel::wr32(rdram, curSelAddr(d.screen), static_cast<uint32_t>(kFreeForAll));
+                else if (const int gi = gameItem(row[hv.row].item))
+                    wotm_padsel::wr32(rdram, curSelAddr(d.screen), static_cast<uint32_t>(gi));
                 if (!click)
                     wotm_padsel::sfx(rdram, ctx, runtime, 4);
             }
@@ -1376,8 +1404,8 @@ static void getInputHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         g_extraRow = hasExtra(d.screen) && row[r].item < 0 ? row[r].item : 0;
         if (row[r].item > 0)
             wotm_padsel::wr32(rdram, curSelAddr(d.screen), static_cast<uint32_t>(row[r].item));
-        else if (row[r].item == kTrainingRow || row[r].item == kCreatorRow)
-            wotm_padsel::wr32(rdram, curSelAddr(d.screen), static_cast<uint32_t>(kFreeForAll));
+        else if (const int gi = gameItem(row[r].item))
+            wotm_padsel::wr32(rdram, curSelAddr(d.screen), static_cast<uint32_t>(gi));
         wotm_padsel::sfx(rdram, ctx, runtime, code == 1 ? 2 : 4);
         out = 0;
     }
@@ -1408,7 +1436,10 @@ static void getInputHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         }
         else
             wotm_training::menuDisarm("another mode");
+        lmsPick(2);
     }
+    else if (code == 6 && cur == 5)
+        lmsPick(5);
     else if (code == 6 && cur == 1 && g_extraRow == kQuitRow)
     {
         runtime->requestStop();   // the same path as the window's close button

@@ -42,6 +42,7 @@
 #include "wotm_mods.hpp"   // mod skins in the costume list
 #include "wotm_menucpus.h"   // CPUs 4..7 from screen 12 (extraCpus)
 #include "wotm_training.h"   // TRAINING: screens 12 and 15 skipped (changeScreenHook)
+#include "wotm_lms.h"        // LAST MONSTER STANDING: disarmed at the main menu
 #include <chrono>
 #include <random>
 
@@ -2208,6 +2209,7 @@ static void mainHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         g_multi = 0;
         g_selOn = false;
         wotm_training::menuDisarm("main menu");   // the training fight is over (or the selection backed out all the way here)
+        wotm_lms::menuDisarm("main menu");        // Last Monster Standing is over (or the selection backed out all the way here)
         wotm_training::restoreDifficulty(rdram, wotm::sym::shellGame + wotm_training::kDifficulty);
         g_mainRa = GPR_U32(ctx, 31);
         g_mainPending = true;
