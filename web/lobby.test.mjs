@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROTOCOL, WIRE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, LobbyClient, halfRateDevice, phoneDevice } from './lobby.js';
+import { PROTOCOL, WIRE, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseWorld, worldRefusal, LobbyClient, halfRateDevice, phoneDevice } from './lobby.js';
 
 const MATCH_LINE = 'MATCH lobby=QZXW players=2 stage=9 wins=2 mods=jump,turbo monsters=5,1 names=Ana,Bia ' +
   'seed=12345 step=1 you=1 token=00aa11bb22cc33dd port=7777';
@@ -281,6 +281,31 @@ test('parsePings reads each member\'s round trip, null where the server has none
   assert.deepEqual(parsePings(parseLine('PINGS QZXW Ana:-,Bia:23,Cy:0')), { Ana: null, Bia: 23, Cy: 0 });
 });
 
+test('parseWorld reads the world line: state, seats and the countdown', () => {
+  assert.deepEqual(parseWorld(parseLine('WORLD WRLD waiting seats=2/8 start_in=11')), { code: 'WRLD', fighting: false, seats: 2, max: 8, startIn: 11 });
+  assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=8/8')), { code: 'WRLD', fighting: true, seats: 8, max: 8, startIn: null });
+});
+
+test('worldRefusal tells a full world from a fight that takes no one in yet, and passes other errors', () => {
+  assert.equal(worldRefusal('world-full all 8 places in the world are taken'), 'full');
+  assert.equal(worldRefusal('world-busy a fight is on (3/8); joining mid-fight is not possible yet'), 'busy');
+  assert.equal(worldRefusal('build differs from the world\'s (b1)'), null);
+});
+
+test('LobbyClient hands WORLD lines to onWorld and joinWorld joins the world lobby', async () => {
+  const { ws, client } = await connected();
+  const seen = [];
+  client.onWorld = (w) => seen.push(w);
+  ws.reply('WORLD WRLD waiting seats=1/8 start_in=15');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].startIn, 15);
+  const joined = client.joinWorld('Ana', 3);
+  assert.equal(ws.sent.at(-1), 'JOIN WRLD Ana 3');
+  ws.reply('JOINED WRLD');
+  ws.reply('SETTINGS WRLD stage=9 wins=0 mods=');
+  assert.equal(await joined, 'WRLD');
+});
+
 test('LobbyClient hands PINGS lines to onPings', async () => {
   const { ws, client } = await connected();
   const seen = [];
@@ -457,4 +482,5 @@ test('the page speaks the protocol and wire level of native/net/wotm_net_proto.h
   const header = readFileSync(new URL('../native/net/wotm_net_proto.hpp', import.meta.url), 'utf8');
   assert.equal(PROTOCOL, Number(header.match(/constexpr uint16_t kProtocol = (\d+);/)[1]));
   assert.equal(WIRE, Number(header.match(/constexpr int kWire = (\d+);/)[1]));
+  assert.equal(WORLD_CODE, header.match(/kWorldCode = "(\w+)";/)[1]);
 });

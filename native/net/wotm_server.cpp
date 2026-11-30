@@ -20,6 +20,7 @@ namespace
     {
         std::printf("usage: wotm_server [--port 7777] [--lobbies 16] [--players 8] [--delay <frames>] [--announce <host>[:7778] [--name <name>]]\n"
                     "                   [--ws-port <port> [--ws-bind 127.0.0.1]] [--diag-dir <folder> [--diag-days 7] [--diag-max-mb 64]]\n"
+                    "                   [--world [--world-mods <list>] [--world-build <simulation id>] [--world-wait <seconds>]]\n"
                     "       wotm_server --master [--port 7778]\n"
                     "  --port      TCP (lobby) and UDP (match) port; forward both in the router to play over the internet\n"
                     "              (with --master: the TCP port clients and servers reach the master on)\n"
@@ -33,6 +34,10 @@ namespace
                     "  --diag-dir  write the players' diagnostics reports and the server's view of each player to one file per match in this\n"
                     "              folder (they always go to the journal/stdout as [diag] lines); old files are deleted after --diag-days\n"
                     "              days (default 7) and the oldest beyond --diag-max-mb in all (default 64)\n"
+                    "  --world     open the global world: lobby WRLD, always open, no owner, Tsunopolis, its match starts by itself\n"
+                    "              --world-wait seconds (default 15) after the first player joins, or when all seats are taken\n"
+                    "  --world-mods     the world's modifiers, as in a lobby's list (default none)\n"
+                    "  --world-build    the simulation id the world accepts (default: the first player's, until the world empties)\n"
                     "  --master    run the master server instead: the list of servers that announce themselves\n");
         return 2;
     }
@@ -81,6 +86,14 @@ int main(int argc, char **argv)
             cfg.diagKeepDays = std::max(1, std::atoi(argv[++i]));
         else if (a == "--diag-max-mb" && hasValue)
             cfg.diagMaxTotalBytes = static_cast<uint64_t>(std::max(1, std::atoi(argv[++i]))) << 20;
+        else if (a == "--world")
+            cfg.world = true;
+        else if (a == "--world-mods" && hasValue)
+            cfg.worldMods = argv[++i];
+        else if (a == "--world-build" && hasValue)
+            cfg.worldBuild = argv[++i];
+        else if (a == "--world-wait" && hasValue)
+            cfg.worldStartWaitMs = std::max(0, std::atoi(argv[++i])) * 1000;
         else if (a == "--master")
             master = true;
         else

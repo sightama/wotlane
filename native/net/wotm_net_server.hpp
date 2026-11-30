@@ -60,6 +60,13 @@ namespace wotm_net
         uint64_t diagMaxFileBytes = 2ull << 20;
         int diagEveryMs = 5000;                 // during a match, the server's view of each player is written this often (0: never)
         int kickBanMs = 60000;                  // a member the owner removed can't join that lobby again for this long
+        // the global world: one server-owned lobby (code proto::kWorldCode) that exists from the start and never closes. It has no owner and
+        // fixed settings (stage 9, no wins target, worldMods); its match starts by itself worldStartWaitMs after the first member joins
+        // (at once with every seat taken) and, with nobody left, the next one is a fresh stage
+        bool world = false;
+        std::string worldMods;                  // the world's modifiers, canonical list (wotm_modifiers.hpp)
+        std::string worldBuild;                 // the simulation id the world takes; "" = the first member's, until the world empties
+        int worldStartWaitMs = 15000;
     };
 
     class Server
@@ -183,6 +190,10 @@ namespace wotm_net
             // the lobby's ownership from passing on
             struct Ghost { std::string name, token, address; proto::Pick pick; bool owner = false; Clock::time_point until; };
             std::vector<Ghost> ghosts;
+            bool world = false;              // the server-owned global world (ServerConfig::world)
+            Clock::time_point worldStartAt{};   // when its match starts (valid while members wait and no match runs)
+            bool worldCounting = false;
+            Clock::time_point worldLastLine{};   // the last WORLD line sent
         };
 
         void log(const char *fmt, ...);
@@ -228,6 +239,14 @@ namespace wotm_net
         std::string settingsLine(const Lobby &l) const;
         void sendSettings(int lobby);
         void startMatch(int lobby);
+        // the global world (ServerConfig::world): opens its lobby, and each poll starts its countdown or match
+        void openWorld();
+        void resetWorld(Lobby &l);
+        void tickWorld();
+        // WORLD <code> waiting|fighting seats=<n>/<max> [start_in=<s>]: to the world's members at wire level 2
+        void sendWorld(int lobby);
+        // after its match, a world member whose fight is over gives its seat up (LEFT <code>)
+        void leaveWorldMember(int lobby, const std::string &name);
         // DIAG <key=value>...: a page's report, journaled and filed under its player and lobby (never answered, never relayed)
         void diagReport(int c, const std::string &line);
         // a line of the server's own diagnostics, "src=server lobby=<code> <text>", to the journal and to the lobby's file
