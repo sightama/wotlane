@@ -2090,6 +2090,7 @@ namespace
     }
 
 #include "wotm_modifiers.inc"   // gameplay modifiers: Super Jump, Fast Monsters, Turbo
+#include "wotm_growspike.inc"   // spike: WOTM_GROWSPIKE monster size
 #include "wotm_rollback.inc"   // rollback snapshots and WOTM_SYNCTEST (after the state it saves)
 }
 
@@ -2897,6 +2898,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     wotm_sync::init(runtime);
     wotm_rollback::init(runtime);   // after wotm_sync (WOTM_SYNCTEST needs its fixed step)
     wotm_modifiers::install(runtime);   // after the direct match's userintMain, which it chains
+    wotm_growspike::install(runtime);
     if ((g_origFfaOptions1P = runtime.lookupFunction(kFfaOptions1P)))
         runtime.registerFunction(kFfaOptions1P, &ffaOptions1PWithZero);
     if ((g_origFfaOptions2P = runtime.lookupFunction(kFfaOptions2P)))
