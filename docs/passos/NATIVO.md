@@ -550,7 +550,9 @@ already has `viewInfo`, `worldCtx`, `viewDb`, look-at points and the particles' 
   (`kStripFov`: the quadrants' would give ~118 degrees horizontally; the full screen's would cut the monster vertically); native drawing
   gives it a texture as wide as the window (`stripView` in `Scene`, for the bars above the enemies), and its HUD bar, attached
   to the camera for the quadrant projection, goes to depth × strip focus / quadrant focus and 160 × wide GS pixels to the
-  left (`stripHudBar`): it sits where it would in the left quadrant. The 4 `ViewDef` live at the end of the upper RAM (retail only has
+  left (`stripHudBar`): it sits where it would in the left quadrant. In a network match wide is 1 (placed as on a 4:3 window), since
+  the bar's position is game state every PC must have the same and the window is each PC's own; on a wider window the bar then sits
+  160 × (wide - 1) GS pixels right of the left quadrant's. The 4 `ViewDef` live at the end of the upper RAM (retail only has
   8, none of them a quadrant), with half the full screen's screen distance (same FOV as the 640 × 224); `viewSetFov` rebuilds planes and
   matrices.
   `viewInfo[v].viewport` stays 1/2 (the cameras use the split screen POV table). `m_numCameras` = players.

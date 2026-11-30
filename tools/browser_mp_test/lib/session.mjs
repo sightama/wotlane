@@ -45,7 +45,7 @@ export class Run {
       env,
       cookies: this.target.cookies,
       viewport: { width: this.opts.width, height: this.opts.lobbyHeight },
-      gameViewport: { width: this.opts.width, height: this.opts.height },
+      gameViewport: this.opts.sizes?.[index] ?? { width: this.opts.width, height: this.opts.height },
       videoDir: video ? this.dir(n, check) : undefined,
     });
   }
