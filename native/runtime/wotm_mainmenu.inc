@@ -193,8 +193,8 @@ static int visRows(int tab) { return tab == TabVideo ? 9 : kVisRows; }
 
 // CONTROLS tab: the tab's options (separate keyboard, icons, menu confirm, vibration), which map the list shows (keyboard or gamepads), one
 // PS2 button per row and reset to defaults
-constexpr int kCtlOpt = -10, kCtlDevice = -2, kCtlReset = -3;   // kCtlOpt - i: the tab's option i
-constexpr int kMaxCtlRows = kMaxOpts + 2 + st::kBinds;
+constexpr int kCtlOpt = -10, kCtlDevice = -2, kCtlReset = -3, kCtlL3Dash = -4;   // kCtlOpt - i: the tab's option i
+constexpr int kMaxCtlRows = kMaxOpts + 3 + st::kBinds;
 constexpr const char *kBindLabels[st::kBinds] = {"D-PAD UP", "D-PAD DOWN", "D-PAD LEFT", "D-PAD RIGHT", "CROSS",     "CIRCLE",     "SQUARE",
                                                  "TRIANGLE", "L1",         "R1",         "L2",          "R2",        "L1 AND R1",  "START",
                                                  "SELECT",   "L3",         "R3",         "STICK UP",    "STICK DOWN", "STICK LEFT", "STICK RIGHT",
@@ -205,6 +205,7 @@ static int ctlRows(bool kb, int out[kMaxCtlRows])
     int n = 0;
     for (int i = 0; i < kTabDefs[TabControls].n; ++i) out[n++] = kCtlOpt - i;
     out[n++] = kCtlDevice;
+    if (!kb) out[n++] = kCtlL3Dash;   // per player, only on the gamepad maps
     for (int b = 0; b < st::kBinds; ++b)
         if (kb || st::bindOnPad(st::Bind(b))) out[n++] = b;
     out[n++] = kCtlReset;
@@ -676,6 +677,13 @@ static void controlsInput(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime
         if (!(e[PLeft] || e[PRight] || e[POk])) return;
         g_bindMap = (g_bindMap + 1 + (e[PLeft] ? st::kPadPlayers : 1)) % (st::kPadPlayers + 1) - 1;
         sel = std::min(sel, ctlRows(g_bindMap < 0, r) - 1);
+        panelSfx(rdram, ctx, runtime, e[POk] ? 8 : (e[PLeft] ? 2 : 4));
+    }
+    else if (row == kCtlL3Dash)
+    {
+        if (!(e[PLeft] || e[PRight] || e[POk]) || g_bindMap < 0 || st::g_netProfile.load(std::memory_order_relaxed)) return;
+        st::setL3Dash(g_bindMap, !st::l3Dash(g_bindMap));
+        std::fprintf(stderr, "[settings] %sL3_DASH = %d\n", st::padPrefix(g_bindMap).c_str(), st::l3Dash(g_bindMap) ? 1 : 0);
         panelSfx(rdram, ctx, runtime, e[POk] ? 8 : (e[PLeft] ? 2 : 4));
     }
     else if (row == kCtlReset)
@@ -1737,6 +1745,12 @@ static void renderPanel(wotm::Scene &scene, const wotm::Ram &ram, uint64_t tex0,
             if (r[i] <= kCtlOpt) rows[n++] = optRow(t.opt[kCtlOpt - r[i]]);
             else if (r[i] == kCtlDevice)
                 rows[n++] = {"BUTTON MAP", kMapNames[v.bindMap + 1], "WHOSE CONTROLS TO CHANGE. EACH PLAYER HAS A GAMEPAD LAYOUT OF THEIR OWN", true, KDevice};
+            else if (r[i] == kCtlL3Dash)
+            {
+                const bool net = st::g_netProfile.load(std::memory_order_relaxed);   // online the option is off and locked
+                rows[n++] = {"L3 DASH", net ? "OFF ONLINE" : st::l3Dash(v.bindMap) ? "ON" : "OFF",
+                             net ? "NOT USED IN ONLINE MATCHES" : "HOLD L3 AND PUSH FORWARD TO RUN. FORWARD TWICE STILL WORKS", !net, KOpt, -1, net};
+            }
             else if (r[i] == kCtlReset)
                 rows[n++] = {"RESTORE DEFAULTS", "", (v.bindMap < 0) ? "PUTS EVERY KEY BACK THE WAY IT CAME" : "PUTS EVERY BUTTON BACK THE WAY IT CAME", false, KReset};
             else if (r[i] == v.capture)

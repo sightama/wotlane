@@ -2007,6 +2007,36 @@ namespace
         }
     }
 
+    // L3 + forward runs (per-player option, wotm::settings::l3Dash): PadFlags::dashDoubleTap is only called with the monster out of the
+    // run and answers whether forward came back after being released within the windows +0x16F4/+0x16F8/+0x16FC; here, with L3 (byte 2
+    // of the GamePad) held and the current entry's forward above the same threshold as the game's (0xE1 on the analog stick, 0 on the
+    // d-pad), it already answers 1. Without L3, the original: forward-forward still works. Holding forward keeps the run going without
+    // L3 (whoever keeps it doesn't pass through here).
+    constexpr uint32_t kDashDoubleTap = wotm::fn::dashDoubleTap__8PadFlagsR7GamePad;
+    constexpr uint32_t kPadL3 = 0x2u, kPadFlagsRingIndex = 0x16F0u, kPadEntrySize = 0x5Eu, kPadEntryForward = 0x12u;
+    PS2Runtime::RecompiledFunction g_origDashDoubleTap = nullptr;
+
+    void dashDoubleTapL3(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t pf = GPR_U32(ctx, 4) & 0x1FFFFFFFu, gp = GPR_U32(ctx, 5) & 0x1FFFFFFFu;
+        int slot = -1;
+        if (ramOk(pf, kPadFlagsOwner + 4u) && ramOk(gp, 0x18u) && rdram[gp + kPadL3] != 0u)
+            if (const uint32_t owner = FAST_READ32(pf + kPadFlagsOwner);
+                isPlayerMonster(rdram, owner, &slot) && slot >= 0 && slot < 4 && FAST_READ32(owner + kMonsterPlayerNum) == 1u &&
+                wotm::settings::l3Dash(slot))
+                if (const uint32_t ring = FAST_READ32(pf + kPadFlagsRingIndex); ring < 60u)
+                {
+                    const uint32_t thr = FAST_READ32(gp + kPadAnalog) ? 0xE1u : 0u;
+                    if (rd16(rdram, pf + ring * kPadEntrySize + kPadEntryForward) > thr)
+                    {
+                        ctx->r[2] = _mm_set_epi64x(0, 1);
+                        ctx->pc = GPR_U32(ctx, 31);
+                        return;
+                    }
+                }
+        g_origDashDoubleTap(rdram, ctx, runtime);
+    }
+
     void lockToggleApply(uint8_t *rdram, uint32_t pf, int config)
     {
         int slot = 0;
@@ -2964,6 +2994,12 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         }
         else
             std::fprintf(stderr, "[wotm] toggle lock-on unavailable: PadFlags::updateHistory{0,1,2} has no function in the runtime\n");
+    }
+    // L3 + forward runs (per-player option on the CONTROLS tab; off in a network match)
+    if ((g_origDashDoubleTap = runtime.lookupFunction(kDashDoubleTap)))
+    {
+        runtime.registerFunction(kDashDoubleTap, &dashDoubleTapL3);
+        std::fprintf(stderr, "[wotm] L3 + forward runs (PAD_L3_DASH..PAD4_L3_DASH, CONTROLS tab)\n");
     }
     // Modern camera (wotm_orbit.inc): Cameras::Update and interpretInputs are already wrapped above; here shakeCamera and
     // SetOkToUnify (after wotm_split4, whose hook this one wraps)

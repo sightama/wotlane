@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 
 #include "net/wotm_modifiers.hpp"
@@ -360,6 +361,23 @@ inline const bool g_bindsInit = [] {
 // Prefix of player p's (0..3) gamepad map in the file
 inline std::string padPrefix(int p) { return p == 0 ? std::string("PAD_") : "PAD" + std::to_string(p + 1) + "_"; }
 
+// L3 + forward runs (the held forward-forward dash; hook on dashDoubleTap in wotm_overrides.cpp), per player; on by default. A line
+// PAD_L3_DASH= (PAD2_ to PAD4_) of settings.ini; the CONTROLS tab, on the gamepad maps. A network match never uses it: it changes what
+// the game's dash check returns, so every PC must read the same.
+inline std::atomic<int> g_l3Dash[kPadPlayers] = {1, 1, 1, 1};
+inline bool l3Dash(int player)
+{
+    return !g_netProfile.load(std::memory_order_relaxed) && player >= 0 && player < kPadPlayers &&
+           g_l3Dash[player].load(std::memory_order_relaxed) != 0;
+}
+inline void save();
+inline void setL3Dash(int player, bool on)
+{
+    if (player < 0 || player >= kPadPlayers) return;
+    g_l3Dash[player].store(on ? 1 : 0);
+    save();
+}
+
 inline uint32_t kb(Bind b) { return g_kb[b].load(std::memory_order_relaxed); }
 inline int pad(Bind b, int player = 0) { return g_pad[std::clamp(player, 0, kPadPlayers - 1)][b].load(std::memory_order_relaxed); }
 
@@ -396,7 +414,6 @@ inline int parsePad(const std::string &s)
     return 0;
 }
 
-inline void save();
 // New key for button b (the previous one is removed); if it belonged to another button, that button gets the one b had (swap)
 inline void bindKey(Bind b, int code)
 {
@@ -438,16 +455,10 @@ inline void resetBinds(int map)
     save();
 }
 
-inline void save()
+// The text of settings.ini
+inline std::string iniText()
 {
-    std::lock_guard<std::mutex> lk(g_fileMutex);
-    if (g_path.empty()) return;
-    std::ofstream f(g_path, std::ios::trunc);
-    if (!f)
-    {
-        std::fprintf(stderr, "[settings] could not write %s\n", g_path.string().c_str());
-        return;
-    }
+    std::ostringstream f;
     f << "# Recompiled options (main menu); same keys as the environment variables\n";
     for (int k = 0; k < kKeys; ++k)
         f << kEnv[k] << '=' << format(Key(k), get(Key(k))) << '\n';
@@ -459,6 +470,23 @@ inline void save()
         for (int b = 0; b < kBinds; ++b)
             if (bindOnPad(Bind(b)))
                 f << padPrefix(p) << kBindNames[b] << '=' << kPadButtonNames[std::clamp(pad(Bind(b), p), 0, kPadButtons - 1)] << '\n';
+    f << "# L3 + forward runs (1) or not (0), per player\n";
+    for (int p = 0; p < kPadPlayers; ++p)
+        f << padPrefix(p) << "L3_DASH=" << (g_l3Dash[p].load(std::memory_order_relaxed) != 0 ? 1 : 0) << '\n';
+    return f.str();
+}
+
+inline void save()
+{
+    std::lock_guard<std::mutex> lk(g_fileMutex);
+    if (g_path.empty()) return;
+    std::ofstream f(g_path, std::ios::trunc);
+    if (!f)
+    {
+        std::fprintf(stderr, "[settings] could not write %s\n", g_path.string().c_str());
+        return;
+    }
+    f << iniText();
 }
 
 inline void set(Key k, int v, bool write = true)
@@ -522,6 +550,9 @@ inline void load(const std::filesystem::path &dir)
                             g_val[k].store(v);
                             ++fromFile;
                         }
+                for (int p = 0; p < kPadPlayers; ++p)
+                    if (key == padPrefix(p) + "L3_DASH")
+                        g_l3Dash[p].store(std::atoi(val.c_str()) != 0 ? 1 : 0), ++fromFile;
                 if (key == "KB_LAYOUT")
                     kbLayout = std::atoi(val.c_str());
                 for (int b = 0; b < kBinds; ++b)
