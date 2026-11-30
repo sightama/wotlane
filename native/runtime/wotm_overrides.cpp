@@ -908,6 +908,10 @@ namespace
                 }
                 ++g_syncVCalls;
             }
+            // every pass of the dialog loop (not only the pause, whose overlay already renews it): the end-of-fight dialog (REMATCH/QUIT)
+            // keeps its text under HIDE HUD and stays free of the training windows, instead of lasting 200 ms after displayDialog opens
+            if (ra == kDialogLoopSyncVRa)
+                wotm_training::g_dialogMs = wotm_training::nowMs();
             if (ra == kDialogLoopSyncVRa && GPR_U32(ctx, 17) == 0u)
                 wotmCaptureFrame(rdram);
             // each pass of the dialog loop is one fixed-step frame: it reads the pad (inputUpdate) and waits for vsync without going through
