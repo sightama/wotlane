@@ -100,7 +100,7 @@ desync matrix before it ships online.
 1. This inventory.
 2. Lock-on OFF/TAP/HOLD, D-PAD TARGET SWITCH, the shot fix: PR 234, merged.
 3. HIDE HUD and WINS COUNTER: PR 235, merged. The native WINS text of players 3 and 4 comes with the co-op platform.
-4. L3 dash, off online: PR 236.
+4. L3 dash, off online: PR 236, merged.
 5. Open, in this order: co-op platform, then army, LMS, Arcade. Each one: translate the Portuguese in a separate
    commit, keep upstream's logic, add the docs to `docs/passos/NATIVO.md` and `docs/FORMATOS.md` where they belong.
 6. Before anything is online: a synctest and the desync matrix with the feature off and on, in a quiet window arranged with the
