@@ -1746,8 +1746,11 @@ static void renderPanel(wotm::Scene &scene, const wotm::Ram &ram, uint64_t tex0,
             else if (r[i] == kCtlDevice)
                 rows[n++] = {"BUTTON MAP", kMapNames[v.bindMap + 1], "WHOSE CONTROLS TO CHANGE. EACH PLAYER HAS A GAMEPAD LAYOUT OF THEIR OWN", true, KDevice};
             else if (r[i] == kCtlL3Dash)
-                rows[n++] = {"L3 DASH", st::g_netProfile.load(std::memory_order_relaxed) ? "OFF ONLINE" : st::l3Dash(v.bindMap) ? "ON" : "OFF",
-                             "HOLD L3 AND PUSH FORWARD TO RUN. FORWARD TWICE STILL WORKS", true, KOpt};
+            {
+                const bool net = st::g_netProfile.load(std::memory_order_relaxed);   // online the option is off and locked
+                rows[n++] = {"L3 DASH", net ? "OFF ONLINE" : st::l3Dash(v.bindMap) ? "ON" : "OFF",
+                             net ? "NOT USED IN ONLINE MATCHES" : "HOLD L3 AND PUSH FORWARD TO RUN. FORWARD TWICE STILL WORKS", !net, KOpt, -1, net};
+            }
             else if (r[i] == kCtlReset)
                 rows[n++] = {"RESTORE DEFAULTS", "", (v.bindMap < 0) ? "PUTS EVERY KEY BACK THE WAY IT CAME" : "PUTS EVERY BUTTON BACK THE WAY IT CAME", false, KReset};
             else if (r[i] == v.capture)

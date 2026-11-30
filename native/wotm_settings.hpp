@@ -414,7 +414,6 @@ inline int parsePad(const std::string &s)
     return 0;
 }
 
-inline void save();
 // New key for button b (the previous one is removed); if it belonged to another button, that button gets the one b had (swap)
 inline void bindKey(Bind b, int code)
 {
