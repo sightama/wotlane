@@ -6575,6 +6575,7 @@ int main()
         const int before = g_failures;
         t.run();
         std::printf("%s %s\n", g_failures == before ? "ok     " : "FAILED ", t.name);
+        std::fflush(stdout);   // a crash then leaves the name of the last test that passed in the log
     }
     std::printf("%d checks, %d failure(s)\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
