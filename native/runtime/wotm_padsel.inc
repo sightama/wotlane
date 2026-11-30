@@ -2074,6 +2074,56 @@ static void extraCpus(uint8_t *rdram)
     wr32(rdram, kNumAIs, uint32_t(want));
 }
 
+// Co-op campaign (wotm_coop.inc): the Shell's m_mode 1 with 2 to 4 players
+static bool coopMenu(const uint8_t *rdram)
+{
+    const uint32_t n = rd32(rdram, kNumPlayers);
+    return rd32(rdram, kMode) == 1u && n >= 2u && n <= 4u;
+}
+
+// X on ADVENTURE in the multiplayer list (wotm_mainmenu.inc): the campaign from level 1 with the players of the controller choice. Like
+// item 1 of screen 2 (m_mode 1, level 1, points and "came from a save" zeroed) and, like the free for all, the monster selection (screen
+// 6: the retail one with 2, ours with 3 and 4) with camera animation 2; without screens 13 and 15 (CPUs and rules), what they would do
+// is done here (the CPUs' monsters and the CPU 2+ column's switch zeroed, resetSelectables). Leaving the selection goes to the load
+// (changeScreenHook).
+static bool adventureStart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    if (g_phase != Off || rd32(rdram, wotm::sym::betweenScreens) != 0)
+        return false;
+    wr32(rdram, kMode, 1u);
+    wr32(rdram, kShell + 0x2BB0, 1u);   // m_levelNum
+    wr32(rdram, kNumAIs, 0u);           // the level's AIs come in on leaving the selection
+    wr32(rdram, kShell + 0x2B2C, 0u);   // accumulated points
+    wr32(rdram, kShell + 0x2C18, 0u);   // came from a save
+    for (uint32_t i = 4; i < 12; ++i)
+        wr32(rdram, kMonsterSel + 4u * i, 0u);
+    if (const uint32_t sw = rd32(rdram, kShell + 0x1E0))
+        callGuest(rdram, ctx, runtime, wotm::fn::hierSetSwitch__FP11_hierswitchi, sw, 0u);
+    if (const uint32_t sw = rd32(rdram, kSw5CC))
+        callGuest(rdram, ctx, runtime, wotm::fn::hierSetSwitch__FP11_hierswitchi, sw, 0u);
+    callGuest(rdram, ctx, runtime, wotm::fn::resetSelectables__Fv, 0u);
+    changeScreen(rdram, ctx, runtime, 5, 6, 1, 2);
+    callGuest(rdram, ctx, runtime, wotm::fn::initSelectSwitches__Fv, 0u);
+    sfx(rdram, ctx, runtime, 8);
+    std::fprintf(stderr, "[padsel] %d-player campaign: monster selection\n", g_multi ? g_multi : 2);
+    return true;
+}
+
+// Leaving the co-op campaign's selection: the level's AIs (the 3 and 4's selectFinish zeroes m_monsterSel[N..12)), as screen 3 does
+static void adventureAis(uint8_t *rdram)
+{
+    const uint32_t level = rd32(rdram, kShell + 0x2BB0);
+    const uint32_t n = level < 17u ? rd32(rdram, kShell + 0x29E0 + 4u * level) : 0u;
+    for (uint32_t i = 0; i < n && i < 4u; ++i)
+    {
+        wr32(rdram, kMonsterSel + 4u * (4u + i), rd32(rdram, wotm::sym::levelMonsters + 48u * level + 4u * i));
+        wr32(rdram, kCostume + 4u * (2u + i), rd32(rdram, wotm::sym::levelMonsterModels + 16u * level + 4u * i));
+    }
+    wr32(rdram, kNumAIs, std::min(n, 4u));
+    wr32(rdram, wotm::sym::continueDecoding, 0u);
+    std::fprintf(stderr, "[padsel] %u-player campaign: level %u with %u AIs\n", rd32(rdram, kNumPlayers), level, std::min(n, 4u));
+}
+
 // changeScreen(from, to, direction, animation, ...): in multiplayer, backing out of screen 15 (which would go to 13, the CPUs) comes
 // to the pad selection (5), with the camera back on the big screen, and backing out of that (prevScreen 15) goes to the main menu
 static void changeScreenHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -2083,7 +2133,21 @@ static void changeScreenHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runt
         const int32_t from = static_cast<int32_t>(GPR_U32(ctx, 4)), to = static_cast<int32_t>(GPR_U32(ctx, 5)),
                       dir = static_cast<int32_t>(GPR_U32(ctx, 6));
         const uint32_t base = rd32(rdram, kMode) == 2u ? 3u : rd32(rdram, kNumPlayers) == 2u ? 2u : 0u;
-        if (to == 12 || to == 13)
+        if (from == 6 && coopMenu(rdram))
+        {
+            if (to == 8 && dir > 0)
+            {   // co-op campaign: no level selection, the load of level 1 with its AIs (like retail's screen 3)
+                adventureAis(rdram);
+                ctx->r[5] = _mm_set_epi64x(0, 0x63);
+                ctx->r[7] = _mm_set_epi64x(0, 0);
+            }
+            else if (dir < 0)
+            {   // back from the selection: the multiplayer list, with the camera back on the big screen
+                ctx->r[5] = _mm_set_epi64x(0, 5);
+                ctx->r[7] = _mm_set_epi64x(0, 2);
+            }
+        }
+        else if (to == 12 || to == 13)
             wotm_menucpus::g_want.store(0);   // screens 12 and 13 pick again
         else if ((to == 15 || to == 19) && base && !g_multi && rd32(rdram, kNumAIs) > base)
             wr32(rdram, kNumAIs, base);   // back from a fight with more CPUs: retail only knows 3 (1 player) or 2 (2) on these screens

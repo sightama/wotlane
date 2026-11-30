@@ -45,7 +45,7 @@ namespace wotm_mainmenu
 using wotm_padsel::rd32;
 constexpr uint32_t kShell = wotm::sym::shellInfo;
 constexpr int kMaxRows = 7;
-constexpr int kOptionsRow = -1, kQuitRow = -2, kTrainingRow = -3, kCreatorRow = -4;   // items that are not the game's (item < 0)
+constexpr int kOptionsRow = -1, kQuitRow = -2, kTrainingRow = -3, kCreatorRow = -4, kAdventureRow = -5;   // items that are not the game's (item < 0)
 constexpr int kFreeForAll = 2;   // screen 2: the game item that "training" picks (and where the cursor rests while CREATE is lit)
 
 struct Row { int item; const char *label; };
@@ -61,7 +61,7 @@ constexpr ScreenDef kScreens[] = {
      {{1, "SINGLE PLAYER"}, {2, "MULTIPLAYER"}, {3, "OPTIONS"}, {kOptionsRow, "RECOMPILED OPTIONS"}, {4, "LOAD GAME"}, {5, "UNLOCKS"},
       {kQuitRow, "QUIT GAME"}}},
     {2, 0, 5, {{1, "ADVENTURE"}, {2, "FREE-FOR-ALL"}, {3, "ENDURANCE"}, {kTrainingRow, "TRAINING"}, {kCreatorRow, "CREATE"}}},
-    {5, wotm::sym::numSelectables_2857, 3, {{1, "FREE-FOR-ALL"}, {2, "ELIMINATION"}, {3, "MINIGAMES"}}},
+    {5, wotm::sym::numSelectables_2857, 4, {{kAdventureRow, "ADVENTURE"}, {1, "FREE-FOR-ALL"}, {2, "ELIMINATION"}, {3, "MINIGAMES"}}},
 };
 static const ScreenDef *screenDef(uint32_t s)
 {
@@ -117,8 +117,8 @@ static Hover g_pauseHover;
 
 // EE thread
 static const bool g_enabled = [] { const char *e = std::getenv("WOTM_TEXTMENU"); return !(e && e[0] == '0'); }();
-static int g_extraRow = 0;         // screens 1 and 2: cursor on one of our items (kOptionsRow, kQuitRow, kTrainingRow, kCreatorRow) or 0 (on currentSelection)
-static bool hasExtra(int screen) { return screen == 1 || screen == 2; }
+static int g_extraRow = 0;         // screens 1, 2 and 5: cursor on one of our items (kOptionsRow, kQuitRow, kTrainingRow, kCreatorRow, kAdventureRow) or 0 (on currentSelection)
+static bool hasExtra(int screen) { return screen == 1 || screen == 2 || screen == 5; }
 static bool g_open = false;        // "recompiled options" panel open (or the creator's, with g_creatorOpen)
 // The menu panel can be the character creator's (X on screen 2's CREATE): g_open is then on with g_creatorOpen. g_creatorPanel stays
 // on after it closes, while the panel fades out, and makes screen 2 (not 1) the panel's screen; it drops when the options panel opens
@@ -1310,8 +1310,8 @@ static void getInputHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     }
     const ScreenDef &d = *screenDef(cur);
     if (cur == 1)
-    {   // back at the main menu: screen 2's "training" (or "create") was left behind
-        if (g_extraRow == kTrainingRow || g_extraRow == kCreatorRow)
+    {   // back at the main menu: screen 2's "training" (or "create") and screen 5's "adventure" were left behind
+        if (g_extraRow == kTrainingRow || g_extraRow == kCreatorRow || g_extraRow == kAdventureRow)
             g_extraRow = 0;
         wotm_training::menuDisarm("main menu");
     }
@@ -1390,6 +1390,11 @@ static void getInputHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         std::fprintf(stderr, "[creator] panel opened\n");
         wotm_padsel::sfx(rdram, ctx, runtime, 8);
         out = 0;
+    }
+    else if (code == 6 && cur == 5 && g_extraRow == kAdventureRow)
+    {   // X on "adventure" of the multiplayer list: the campaign with the chosen players (wotm_padsel.inc)
+        wotm_padsel::adventureStart(rdram, ctx, runtime);
+        out = 0;   // the game doesn't see the X (with its currentSelection it would be another mode)
     }
     else if (code == 6 && cur == 2)
     {   // X on a single-player mode: "training" proceeds as free-for-all (currentSelection is already its item) with training mode on
