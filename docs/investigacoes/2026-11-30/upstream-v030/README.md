@@ -95,15 +95,16 @@ desync matrix before it ships online.
 | `a3b50080` vblank latch (`WOTM_VSYNC_LATCH`), `157cd8ed` `emitVerts` once per strip entry | Frame pacing and drawing on our side were rewritten (presentation split, present phase). Worth measuring after the features, as its own task; not a port of the diff |
 | OGRE and Godzilla STE research notes, UX audit reports | Research, no code |
 
-## Plan
+## Plan and status
 
-1. This inventory (this commit), in English.
-2. PR 1: lock-on OFF/TAP/HOLD, D-PAD TARGET SWITCH, the shot fix, with tests for the settings parse and the net profile.
-3. PR 2: HIDE HUD and WINS COUNTER (presentation).
-4. PR 3: L3 dash, forced off online.
-5. PR 4: co-op platform. Then army (PR 5), LMS (PR 6), Arcade (PR 7). Each one: translate the Portuguese in a separate
+1. This inventory.
+2. Lock-on OFF/TAP/HOLD, D-PAD TARGET SWITCH, the shot fix: PR 234, merged.
+3. HIDE HUD and WINS COUNTER: PR 235, merged. The native WINS text of players 3 and 4 comes with the co-op platform.
+4. L3 dash, off online: PR 236.
+5. Open, in this order: co-op platform, then army, LMS, Arcade. Each one: translate the Portuguese in a separate
    commit, keep upstream's logic, add the docs to `docs/passos/NATIVO.md` and `docs/FORMATOS.md` where they belong.
-6. Before anything is online: `tools/synctest.sh` with the feature off, the same with it on, and the desync matrix in a quiet
-   window arranged with the orchestrator (headless, muted).
+6. Before anything is online: a synctest and the desync matrix with the feature off and on, in a quiet window arranged with the
+   orchestrator. Both must run headless and muted: `tools/synctest.sh` opens a game window, so use the browser runs
+   (`tools/browser_mp_test`) for these.
 
 No deploy from this work: the deploy owner ships it.
