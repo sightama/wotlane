@@ -1,15 +1,15 @@
-// wotm_lms.inc: modo Last Monster Standing (NATIVE.md, "Runtime: last monster standing"), incluido por wotm_overrides.cpp depois do
-// wotm_arcade.inc (os ganchos daqui embrulham os do arcade).
-//  - Entrada pela linha LAST MONSTER STANDING das telas 2 e 5 (wotm_mainmenu.inc arma o g_armed); o fluxo e o do free-for-all: m_mode 2
-//    (1 jogador contra CPUs) ou 3 (2 a 4 jogadores, com ou sem CPUs). O InitPlayerLives da luta liga o modo.
-//  - Todos contra todos. Cada monstro (jogador ou CPU) tem X renascimentos (tela 15 antes da escolha dos monstros, 0 a 9): jogador fora com vida
-//    renasce no lugar (wotm_coop::revive), CPU fora com renascimento volta pelo aiInit; sem mais, sai de cena (jogador: wotm_coop::eliminate,
-//    a tela com quem sobrou). O gameResolveLifeAndDeath do retail (que encerra a rodada no primeiro monstro fora) da lugar ao daqui.
-//  - Fim: sobrou um jogador (a pose de vitoria dele, como no arcade) ou nao sobrou jogador nenhum (fim na hora; vence a CPU com mais
-//    renascimentos sobrando, depois a com mais vida). O Evaluate da luta abre o dialogo 5 do free-for-all (PLAYER n WINS / AI WINS,
-//    PLAY AGAIN, QUIT) com o vencedor em m_won[0]; o PLAY AGAIN refaz a luta na mesma sessao (InitPlayers e InitPlayerLives).
-//  - O "vencer a luta" do menu de debug zera os renascimentos das CPUs antes de derruba-las (cheatWin).
-//  - WOTM_LMS=<renascimentos> liga o modo na primeira luta (teste com a WOTM_MATCH, sem menu).
+// wotm_lms.inc: Last Monster Standing mode (NATIVE.md, "Runtime: last monster standing"), included by wotm_overrides.cpp after
+// wotm_arcade.inc (the hooks here wrap the arcade's).
+//  - Entered through the LAST MONSTER STANDING row of screens 2 and 5 (wotm_mainmenu.inc arms g_armed); the flow is the free-for-all's: m_mode 2
+//    (1 player against CPUs) or 3 (2 to 4 players, with or without CPUs). The fight's InitPlayerLives turns the mode on.
+//  - Everyone against everyone. Each monster (player or CPU) has X respawns (screen 15 before the monster pick, 0 to 9): a player who is out with lives
+//    left respawns in place (wotm_coop::revive), a CPU that is out with a respawn left comes back through aiInit; with none left, it leaves the scene (player: wotm_coop::eliminate,
+//    the screen with whoever is left). The retail gameResolveLifeAndDeath (which ends the round at the first monster out) is replaced by the one here.
+//  - End: one player is left (their victory pose, as in the arcade) or no player is left (ends at once; the CPU with the most
+//    respawns left wins, then the one with the most health). The fight's Evaluate opens the free-for-all dialog 5 (PLAYER n WINS / AI WINS,
+//    PLAY AGAIN, QUIT) with the winner in m_won[0]; PLAY AGAIN redoes the fight in the same session (InitPlayers and InitPlayerLives).
+//  - The debug menu's "win the fight" zeroes the CPUs' respawns before knocking them down (cheatWin).
+//  - WOTM_LMS=<respawns> turns the mode on in the first fight (test with WOTM_MATCH, no menu).
 #include "wotm_lms.h"
 
 namespace wotm_lms
@@ -33,9 +33,9 @@ constexpr uint32_t kCs = 0xC, kPlayerNum = 0x18, kMonsterNum = 0x28, kState = 0x
 using wotm_coop::kNumSlots;
 using wotm_coop::kSlots;
 using wotm_coop::kSlotStride;
-constexpr int kMaxSlots = 16, kWinTimeout = 300;   // quadros da vitoria sem o kVictorious ate forcar a saida
+constexpr int kMaxSlots = 16, kWinTimeout = 300;   // victory frames without kVictorious before forcing the exit
 
-// estado da luta (zerado no InitPlayerLives de cada uma, inclusive no PLAY AGAIN)
+// fight state (zeroed in each fight's InitPlayerLives, including on PLAY AGAIN)
 int g_respawns = 0;
 bool g_humOut[4] = {}, g_aiOut[kMaxSlots] = {};
 int g_winFrames = 0;
@@ -51,7 +51,7 @@ struct Hook
 Hook g_lives{fn::InitPlayerLives__5Shell}, g_lifeDeath{fn::gameResolveLifeAndDeath__7TheGame},
     g_evalCh{fn::EvaluateOnePlayerChallengeStatus__5Shelli}, g_evalAi{fn::EvaluateMultiPlayerBattleStatusAI__5Shelli},
     g_evalNoAi{fn::EvaluateMultiPlayerBattleStatusNoAI__5Shelli}, g_userint{fn::userintMain__Fv}, g_viewCs{fn::viewGetViewCs__Fi};
-uint32_t g_dialogCs = 0;   // o _cs que o dialogo do fim da luta recebe no viewGetViewCs (evalFight)
+uint32_t g_dialogCs = 0;   // the _cs that the end-of-fight dialog gets in viewGetViewCs (evalFight)
 int g_dialogCsCalls = 0;
 
 int players(uint8_t *rdram) { return std::clamp(static_cast<int32_t>(rd32(rdram, kNumPlayers)), 1, 4); }
@@ -103,17 +103,17 @@ void logBook(uint8_t *rdram)
     std::fprintf(stderr, "\n");
 }
 
-// O "vencer a luta" do debug (wotm_overrides.cpp): as CPUs derrubadas ficam fora
+// The debug menu's "win the fight" (wotm_overrides.cpp): the CPUs that are knocked down stay out
 void cheatWin()
 {
     if (!on())
         return;
     for (int s = 0; s < g_book.slots(); ++s)
         g_book.clearRespawns(s);
-    std::fprintf(stderr, "[lms] vencer a luta: CPUs sem renascimentos\n");
+    std::fprintf(stderr, "[lms] win the fight: CPUs without respawns\n");
 }
 
-// Shell::InitPlayerLives (folha): X + 1 vidas por jogador, X renascimentos por CPU
+// Shell::InitPlayerLives (leaf): X + 1 lives per player, X respawns per CPU
 void livesHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const bool entry = ctx->pc == g_lives.addr;
@@ -124,21 +124,21 @@ void livesHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     const uint32_t mode = rd32(rdram, kMode);
     if (g_envRespawns >= 0 && !g_armed && !on() && (mode == 2u || mode == 3u))
     {
-        g_armed = true;   // WOTM_LMS: a primeira luta
-        std::fprintf(stderr, "[lms] armado pela WOTM_LMS (%d renascimento(s))\n", g_envRespawns);
+        g_armed = true;   // WOTM_LMS: the first fight
+        std::fprintf(stderr, "[lms] armed by WOTM_LMS (%d respawn(s))\n", g_envRespawns);
     }
     if (!g_armed || (mode != 2u && mode != 3u))
         return;
-    g_on = true;   // o g_armed continua: o PLAY AGAIN passa de novo por aqui
+    g_on = true;   // g_armed stays: PLAY AGAIN comes through here again
     g_respawns = g_envRespawns >= 0 ? g_envRespawns : wotm::settings::get(wotm::settings::LmsRespawns);
     const int n = players(rdram);
     for (int i = 0; i < 4; ++i)
         wr32(rdram, kLives + 4u * uint32_t(i), i < n ? uint32_t(g_respawns + 1) : 0u);
-    // m_killTarget (o "first to" da tela 15 do free-for-all): com ele > 0, o StateDeath::transitionInto do retail, quando as vitorias do
-    // matador chegam nele, abre a vitoria do FFA (gUseUnifiedView, camera 2 na vitima com o POV 7) que o LMS nunca encerra; a camera
-    // ficava parada na vitima. Aqui o fim e o do LMS.
+    // m_killTarget (the "first to" of free-for-all screen 15): with it > 0, retail's StateDeath::transitionInto, when the killer's wins
+    // reach it, opens the FFA victory (gUseUnifiedView, camera 2 on the victim with POV 7) that LMS never ends; the camera
+    // stayed stuck on the victim. Here the end is LMS's own.
     wr32(rdram, kShell + 0x2A44, 0u);
-    // CPUs que sairam na luta anterior (PLAY AGAIN): o aiInit ja devolveu o m_playerNum 2; o desenho e a sombra voltam aqui
+    // CPUs that went out in the previous fight (PLAY AGAIN): aiInit already gave back m_playerNum 2; the drawing and the shadow come back here
     for (int s = 0; s < kMaxSlots; ++s)
         if (g_aiOut[s] && s < slotCount(rdram))
             show(rdram, ctx, runtime, slot(s), true);
@@ -149,10 +149,10 @@ void livesHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     g_ended = false;
     g_winner = g_lastOut = 0;
     g_countLogged = false;
-    std::fprintf(stderr, "[lms] luta (m_mode %u): %d jogador(es), %d vaga(s), %d renascimento(s) cada\n", mode, n, slotCount(rdram), g_respawns);
+    std::fprintf(stderr, "[lms] fight (m_mode %u): %d player(s), %d slot(s), %d respawn(s) each\n", mode, n, slotCount(rdram), g_respawns);
 }
 
-// A pose de vitoria do jogador p (o modelo do modo 1 do retail; o StateVictory::transitionOK nos m_mode 2 e 3 pede o m_killTarget)
+// Player p's victory pose (retail's mode 1 model; StateVictory::transitionOK in m_mode 2 and 3 asks for m_killTarget)
 void tryPose(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t p)
 {
     const uint32_t st = rd32(rdram, p + kState) & 0x1FFFFFFFu;
@@ -165,11 +165,11 @@ void tryPose(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t p)
     if (ok)
     {
         call(rdram, ctx, runtime, fn::enterNewState__7MonsterP12MonsterState, {p, p + kVictoryState});
-        std::fprintf(stderr, "[lms] pose de vitoria (quadro %d)\n", g_winFrames);
+        std::fprintf(stderr, "[lms] victory pose (frame %d)\n", g_winFrames);
     }
 }
 
-// TheGame::gameResolveLifeAndDeath (m_mode 2 e 3): quem cai renasce enquanto tiver renascimentos; a luta acaba com um so de pe
+// TheGame::gameResolveLifeAndDeath (m_mode 2 and 3): whoever falls respawns while they have respawns left; the fight ends with a single one standing
 void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     if (ctx->pc != g_lifeDeath.addr || !on() || !fightMode(rdram))
@@ -183,11 +183,11 @@ void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         return;
     const int n = players(rdram);
     if (g_ended)
-    {   // o vencedor ja saiu: a pose (so jogador) e a saida em kWinTimeout quadros
+    {   // the winner already left: the pose (player only) and the exit after kWinTimeout frames
         const bool posed = rd8(rdram, g_winner + kVictorious) != 0;
         if (++g_winFrames > kWinTimeout || posed)
         {
-            std::fprintf(stderr, "[lms] fim da luta (%s, quadro %d)\n", posed ? "pose" : "sem pose", g_winFrames);
+            std::fprintf(stderr, "[lms] end of the fight (%s, frame %d)\n", posed ? "pose" : "no pose", g_winFrames);
             leave(rdram, ctx, runtime, game);
             return;
         }
@@ -216,14 +216,14 @@ void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
                 g_humOut[i] = true;
                 g_lastOut = m;
                 outList[outNow++] = i;
-                std::fprintf(stderr, "[lms] jogador %d fora da luta\n", i + 1);
+                std::fprintf(stderr, "[lms] player %d is out of the fight\n", i + 1);
                 continue;
             }
         }
         ++humans;
         lastHuman = m;
     }
-    // Monstro escondido e a tela com quem sobrou; o ultimo jogador a cair fica na tela dele ate o dialogo (como o game over do coop)
+    // The monster is hidden and the screen shows whoever is left; the last player to fall stays on their screen until the dialog (like coop's game over)
     for (int k = 0; k < outNow; ++k)
         if (humans)
             wotm_coop::eliminate(rdram, ctx, runtime, outList[k], n);
@@ -242,15 +242,15 @@ void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             if (g_book.spendRespawn(s))
             {
                 call(rdram, ctx, runtime, fn::aiInit__7Monster, {m});
-                std::fprintf(stderr, "[lms] CPU (vaga %d) renasce (%d sobrando)\n", s, g_book.respawnsLeft(s));
+                std::fprintf(stderr, "[lms] CPU (slot %d) respawns (%d left)\n", s, g_book.respawnsLeft(s));
             }
             else
             {
                 g_aiOut[s] = true;
                 g_lastOut = m;
                 show(rdram, ctx, runtime, m, false);
-                wr32(rdram, m + kPlayerNum, 0u);   // como o endurance: fora das contas de alvo e do HUD
-                std::fprintf(stderr, "[lms] CPU (vaga %d) fora da luta\n", s);
+                wr32(rdram, m + kPlayerNum, 0u);   // like endurance: out of the target counts and the HUD
+                std::fprintf(stderr, "[lms] CPU (slot %d) is out of the fight\n", s);
                 continue;
             }
         }
@@ -266,23 +266,23 @@ void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         }
     }
     if (!g_countLogged)
-        std::fprintf(stderr, "[lms] em campo: %d jogador(es), %d CPU(s) (%d vagas)\n", humans, cpus, slotCount(rdram));
+        std::fprintf(stderr, "[lms] in play: %d player(s), %d CPU(s) (%d slots)\n", humans, cpus, slotCount(rdram));
     g_countLogged = true;
     if (humans + cpus > 1 && humans)
         return;
-    // acabou: um jogador sobrou (pose), ou nenhum jogador sobrou (vence a melhor CPU, ou o ultimo a cair no empate)
+    // it is over: one player is left (pose), or no player is left (the best CPU wins, or the last one to fall on a tie)
     g_ended = true;
     g_winFrames = 0;
     g_winner = humans ? lastHuman : best ? best : g_lastOut;
-    std::fprintf(stderr, "[lms] vencedor: %s (vaga %u), %d jogador(es) e %d CPU(s) de pe\n",
-                 wotm_modes4::playerOf(rdram, g_winner, n) >= 0 ? "jogador" : "CPU", g_winner ? rd32(rdram, g_winner + kMonsterNum) : 0u,
+    std::fprintf(stderr, "[lms] winner: %s (slot %u), %d player(s) and %d CPU(s) standing\n",
+                 wotm_modes4::playerOf(rdram, g_winner, n) >= 0 ? "player" : "CPU", g_winner ? rd32(rdram, g_winner + kMonsterNum) : 0u,
                  humans, cpus);
     logBook(rdram);
     if (!humans)
-        leave(rdram, ctx, runtime, game);   // so CPUs: sem esperar a pose
+        leave(rdram, ctx, runtime, game);   // CPUs only: without waiting for the pose
 }
 
-// Fim de rodada (o codigo 0 vem do lifeDeathHook): o dialogo 5 do free-for-all com o vencedor
+// End of round (code 0 comes from lifeDeathHook): free-for-all dialog 5 with the winner
 void evalFight(const Hook &h, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     if (ctx->pc != h.addr || !on() || !g_ended || GPR_U32(ctx, 5) != 0u)
@@ -292,21 +292,21 @@ void evalFight(const Hook &h, uint8_t *rdram, R5900Context *ctx, PS2Runtime *run
     }
     const uint32_t ra = GPR_U32(ctx, 31), w = g_winner ? rd32(rdram, g_winner + kMonsterNum) : 0u;
     wr32(rdram, kWon0, w);
-    std::fprintf(stderr, "[lms] dialogo: vencedor na vaga %u (m_playerNum %u)\n", w, rd32(rdram, slot(int(w)) + kPlayerNum));
-    // O displayDialog copia para a vista unificada a camera da vista m_won[0] (viewGetViewCs), que no free-for-all e o indice do
-    // jogador; aqui m_won[0] e a vaga, e a vaga de uma CPU aponta para uma vista parada ou inexistente (fundo preto). A camera e a da
-    // vista 0: a do vencedor, ou a do ultimo jogador a cair
+    std::fprintf(stderr, "[lms] dialog: winner in slot %u (m_playerNum %u)\n", w, rd32(rdram, slot(int(w)) + kPlayerNum));
+    // displayDialog copies the camera of view m_won[0] (viewGetViewCs) into the unified view; in the free-for-all that is the player's
+    // index; here m_won[0] is the slot, and a CPU's slot points to a stopped or nonexistent view (black background). The camera is the one of
+    // view 0: the winner's, or the last player to fall's
     g_dialogCs = rd32(rdram, wotm::sym::viewInfo);
-    g_dialogCsCalls = 2;   // translacao e rotacao
+    g_dialogCsCalls = 2;   // translation and rotation
     if (wotm_coop::retryTest())
-        wotm_coop::retryCross();   // WOTM_COOPRETRY=1: PLAY AGAIN sem teclado
+        wotm_coop::retryCross();   // WOTM_COOPRETRY=1: PLAY AGAIN without a keyboard
     wotm_modes4::tailDialog(rdram, ctx, runtime, 5, ra);
 }
 void evalChHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { evalFight(g_evalCh, rdram, ctx, runtime); }
 void evalAiHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { evalFight(g_evalAi, rdram, ctx, runtime); }
 void evalNoAiHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { evalFight(g_evalNoAi, rdram, ctx, runtime); }
 
-// viewGetViewCs (folha): as duas chamadas do displayDialog depois do evalFight recebem o g_dialogCs
+// viewGetViewCs (leaf): the two displayDialog calls after evalFight get g_dialogCs
 void viewCsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     if (ctx->pc != g_viewCs.addr || g_dialogCsCalls <= 0 || !g_dialogCs)
@@ -319,14 +319,14 @@ void viewCsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     ctx->pc = GPR_U32(ctx, 31);
 }
 
-// userintMain: os menus abriram (QUIT); o modo desliga (o g_armed fica ate a proxima escolha no menu)
+// userintMain: the menus opened (QUIT); the mode turns off (g_armed stays until the next menu choice)
 void userintHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     if (ctx->pc == g_userint.addr && on())
     {
         g_on = false;
         g_envRespawns = -1;
-        std::fprintf(stderr, "[lms] de volta aos menus\n");
+        std::fprintf(stderr, "[lms] back to the menus\n");
     }
     g_userint.orig(rdram, ctx, runtime);
 }
@@ -343,7 +343,7 @@ void wotmLmsInstall(PS2Runtime &runtime)
     {
         if (!(h->orig = runtime.lookupFunction(h->addr)))
         {
-            std::fprintf(stderr, "[lms] indisponivel: funcao 0x%08X sem gancho no runtime\n", h->addr);
+            std::fprintf(stderr, "[lms] unavailable: function 0x%08X has no hook in the runtime\n", h->addr);
             return;
         }
     }
@@ -354,6 +354,6 @@ void wotmLmsInstall(PS2Runtime &runtime)
     else if (const char *e = std::getenv("WOTM_LMS"); e && *e)
     {
         g_envRespawns = std::clamp(std::atoi(e), 0, 9);
-        std::fprintf(stderr, "[lms] na primeira luta (WOTM_LMS=%d)\n", g_envRespawns);
+        std::fprintf(stderr, "[lms] in the first fight (WOTM_LMS=%d)\n", g_envRespawns);
     }
 }

@@ -1,20 +1,20 @@
-// wotm_arcade.inc: modo Arcade (NATIVE.md, "Runtime: modo arcade"), incluido por wotm_overrides.cpp depois do wotm_levelreload.inc.
-// Plano e decisoes do dono em docs/investigacoes/2026-11-13/modo_arcade_plano.md.
-//  - 5 lutas seguidas sem passar pelos menus: m_inSession 0 com m_inMenus 1 repete a sessao (o RESTART do retail). As 4 primeiras sao
-//    o desafio (m_mode 2, 1 jogador) ou o free for all com CPUs (m_mode 3, 2 a 4 jogadores) numa fase sorteada, com 1 a MAX CPUS
-//    CPUs (ARCADE CPUS nas opcoes, nunca mais que 8 - jogadores) crescendo a cada luta; a 5a e o chefe, Goliath Prime (fase 3) ou
-//    Cerebulon (fase 11), na fase dele da aventura (m_mode 1, a campanha co-op com 2 a 4).
-//  - A luta e escrita no Shell na entrada do ResolveCommandLineArguments (o main monta a fase dali com o m_levelNum); o
-//    InitPlayerLives da 2 vidas (1 renascimento) a cada jogador.
-//  - Nas 4 primeiras o gameResolveLifeAndDeath do retail (que encerra a rodada no primeiro monstro fora) da lugar ao daqui: jogador fora
-//    com vida renasce (wotm_coop::revive), sem vida sai (wotm_coop::eliminate: tela com quem sobrou); CPU fora sai de cena; todos os jogadores fora = derrota
-//    (rtReturnToShell 1), todas as CPUs fora = a vitoria do primeiro jogador de pe (rtReturnToShell 0). O EvaluateOnePlayerChallenge
-//    e o EvaluateMultiPlayerBattleStatusAI recebem esses codigos: vitoria soma os tokens e marca a proxima luta; derrota abre o
-//    dialogo de derrota da aventura (CONTINUE repete a luta, QUIT vai ao menu com os tokens ganhos).
-//  - Sem fogo amigo: jogador nao fere jogador, CPU nao fere CPU (takeDamage), e as CPUs nao se escolhem como alvo (Ai::s_attackOtherAi).
-//  - Tokens (m_tokens, Shell+0x2B24): por luta, o grandTotal do TokenManager (x 1 + 0.1 n no co-op) + dif x {200, 400, 600, 800};
-//    o chefe, dif x 1500 + 3000 + dif x 3000; dif = 10, 15 ou 20 pela dificuldade.
-//  - WOTM_ARCADE=<semente>[,<luta 1-5>] comeca a corrida na primeira sessao (teste com a WOTM_MATCH, sem menu).
+// wotm_arcade.inc: Arcade mode (NATIVE.md, "Runtime: arcade mode"), included by wotm_overrides.cpp after wotm_levelreload.inc.
+// Plan and the owner's decisions in docs/investigacoes/2026-11-13/modo_arcade_plano.md.
+//  - 5 fights in a row without going through the menus: m_inSession 0 with m_inMenus 1 repeats the session (the retail RESTART). The first 4 are
+//    the challenge (m_mode 2, 1 player) or the free for all with CPUs (m_mode 3, 2 to 4 players) on a randomly drawn stage, with 1 to MAX CPUS
+//    CPUs (ARCADE CPUS in the options, never more than 8 - players) growing with each fight; the 5th is the boss, Goliath Prime (stage 3) or
+//    Cerebulon (stage 11), on his adventure stage (m_mode 1, the co-op campaign with 2 to 4).
+//  - The fight is written into the Shell on entry to ResolveCommandLineArguments (main builds the stage from there using m_levelNum); the
+//    InitPlayerLives gives each player 2 lives (1 respawn).
+//  - In the first 4 the retail gameResolveLifeAndDeath (which ends the round at the first monster out) gives way to the one here: a player out
+//    with a life left respawns (wotm_coop::revive), without a life is out (wotm_coop::eliminate: screen showing who is left); a CPU out leaves the scene; all players out = defeat
+//    (rtReturnToShell 1), all CPUs out = the victory of the first player still standing (rtReturnToShell 0). EvaluateOnePlayerChallenge
+//    and EvaluateMultiPlayerBattleStatusAI receive these codes: victory adds the tokens and marks the next fight; defeat opens the
+//    adventure's defeat dialog (CONTINUE repeats the fight, QUIT goes to the menu with the tokens earned).
+//  - No friendly fire: a player does not hurt a player, a CPU does not hurt a CPU (takeDamage), and CPUs do not pick each other as targets (Ai::s_attackOtherAi).
+//  - Tokens (m_tokens, Shell+0x2B24): per fight, the TokenManager grandTotal (x 1 + 0.1 n in co-op) + dif x {200, 400, 600, 800};
+//    the boss, dif x 1500 + 3000 + dif x 3000; dif = 10, 15 or 20 depending on the difficulty.
+//  - WOTM_ARCADE=<seed>[,<fight 1-5>] starts the run at the first session (test with WOTM_MATCH, no menu).
 #include <random>
 #include "wotm_arcade.h"
 
@@ -40,13 +40,13 @@ constexpr uint32_t kGameMode = kGame + 0x1203C8, kDiff = kGame + 0x1203CC, kLeve
 // Monster
 constexpr uint32_t kCs = 0xC, kState = 0x34, kDead = 0xE8, kOut = 0xF6, kVictorious = 0xF7, kHealth = 0x44C, kVictoryState = 0x10E70;
 constexpr uint32_t kPlayerNum = 0x18;
-// TheGame: os monstros da luta (jogadores e CPUs) nas vagas m_slots; m_monsters[0..n) aponta os dos jogadores
+// TheGame: the fight's monsters (players and CPUs) in the m_slots slots; m_monsters[0..n) points to the players' ones
 using wotm_coop::kNumSlots;
 using wotm_coop::kSlots;
 using wotm_coop::kSlotStride;
 constexpr int kMaxSlots = 16;
-constexpr uint32_t kSlotSize = 0x2C;   // SelectSlot: taken +0, state +4; 4 trajes por coluna
-constexpr int kFights = 5, kBoss = 4, kMaxCpus = 7, kWinTimeout = 300;   // quadros da vitoria sem o kVictorious ate forcar a saida
+constexpr uint32_t kSlotSize = 0x2C;   // SelectSlot: taken +0, state +4; 4 costumes per column
+constexpr int kFights = 5, kBoss = 4, kMaxCpus = 7, kWinTimeout = 300;   // victory frames without kVictorious before the exit is forced
 
 struct Fight
 {
@@ -61,18 +61,18 @@ struct Run
 };
 Run g_run;
 bool g_envDone = false;
-// estado da sessao (zerado na entrada de cada uma)
+// session state (zeroed on entry to each one)
 bool g_humOut[4] = {}, g_aiOut[kMaxSlots] = {};
 int g_winFrames = 0;
 bool g_attackLogged = false, g_countLogged = false;
 
-// ------------------------------------------------------------------ sorteio
+// ------------------------------------------------------------------ draw
 
 bool columnOpen(uint8_t *rdram, int col)
 {
     if (col < 1 || col > 10)
         return false;
-    if (col == 1 || col == 10)   // a primeira e a ultima colunas destravam (initSelectSwitches)
+    if (col == 1 || col == 10)   // the first and last columns unlock (initSelectSwitches)
         return rd32(rdram, wotm::sym::monsterSelectMode + uint32_t((col - 1) * 4) * kSlotSize + 4) == 1u;
     return true;
 }
@@ -81,7 +81,7 @@ bool costumeUnlocked(uint8_t *rdram, int col, int c)
     return rd32(rdram, wotm::sym::monsterSelectMode + uint32_t((col - 1) * 4 + c) * kSlotSize + 4) == 1u;
 }
 int monsterOfCol(uint8_t *rdram, int col) { return int(rd32(rdram, wotm::sym::monsterNametomonsterId + 4u * uint32_t(col - 1)) >> 5); }
-// levelUnlocked do jogo (wotm_levelsel.inc): 10, 11, 14 e 15 pela tabela de destrave
+// the game's levelUnlocked (wotm_levelsel.inc): 10, 11, 14 and 15 via the unlock table
 bool levelUnlocked(uint8_t *rdram, int level)
 {
     uint32_t off = 0;
@@ -95,7 +95,7 @@ bool levelUnlocked(uint8_t *rdram, int level)
     }
     return rd32(rdram, wotm::sym::monsterSelectMode + off) != 0;
 }
-// O retail tira a METRO com mais de dois monstros (32 MB do PS2); com os monstros acima de 32 MB (padrao) ela cabe com 8
+// The retail drops METRO with more than two monsters (the PS2's 32 MB); with monsters above 32 MB (the default) it fits with 8
 // (wotm_levelsel.inc, retailSkipsMetro)
 bool metroBlocked(int mode, int cpus)
 {
@@ -137,7 +137,7 @@ void draw(uint8_t *rdram, uint32_t seed, int startFight)
                 pool.push_back(l);
         fi.level = pool.empty() ? 1 : pool[rng() % pool.size()];
         used.push_back(fi.level);
-        // CPUs: colunas abertas sem repetir monstro na luta enquanto der; traje destravado que ninguem do mesmo monstro tem
+        // CPUs: open columns without repeating a monster in the fight as long as possible; an unlocked costume that nobody with the same monster has
         std::vector<int> cols(open, open + nOpen);
         std::shuffle(cols.begin(), cols.end(), rng);
         int cm[kMaxCpus], cc[kMaxCpus];
@@ -172,17 +172,17 @@ void draw(uint8_t *rdram, uint32_t seed, int startFight)
     }
     r.f[kBoss].level = r.boss;
     g_run = r;
-    std::fprintf(stderr, "[arcade] corrida (semente %u): %d jogador(es), ate %d CPUs, chefe na fase %d\n", seed, r.players, r.maxCpus, r.boss);
+    std::fprintf(stderr, "[arcade] run (seed %u): %d player(s), up to %d CPUs, boss on stage %d\n", seed, r.players, r.maxCpus, r.boss);
     for (int f = 0; f < kBoss; ++f)
     {
-        std::fprintf(stderr, "[arcade]   luta %d: fase %d, %d CPU(s):", f + 1, r.f[f].level, r.f[f].cpus);
+        std::fprintf(stderr, "[arcade]   fight %d: stage %d, %d CPU(s):", f + 1, r.f[f].level, r.f[f].cpus);
         for (int c = 0; c < r.f[f].cpus; ++c)
             std::fprintf(stderr, " %u:%u", r.f[f].sel[c] >> 5, r.f[f].costume[c]);
         std::fprintf(stderr, "\n");
     }
 }
 
-// A luta g_run.fight no Shell, antes do ResolveCommandLineArguments e do InitRTState
+// Fight g_run.fight into the Shell, before ResolveCommandLineArguments and InitRTState
 void writeFight(uint8_t *rdram)
 {
     const Fight &fi = g_run.f[g_run.fight];
@@ -203,10 +203,10 @@ void writeFight(uint8_t *rdram)
             wr32(rdram, kCostume + 4u * uint32_t(2 + c), fi.costume[c]);
         }
         wr32(rdram, kNumAIsShell, uint32_t(fi.cpus));
-        std::fprintf(stderr, "[arcade] luta %d de %d: fase %d, %d CPU(s)\n", g_run.fight + 1, kFights, fi.level, fi.cpus);
+        std::fprintf(stderr, "[arcade] fight %d of %d: stage %d, %d CPU(s)\n", g_run.fight + 1, kFights, fi.level, fi.cpus);
         return;
     }
-    // o chefe: a fase dele na aventura (m_mode 1), com as IAs da tabela da aventura (como a tela 3 e o adventureAis do co-op)
+    // the boss: his adventure stage (m_mode 1), with the AIs from the adventure table (like screen 3 and the co-op adventureAis)
     const uint32_t level = uint32_t(fi.level), n = std::min(rd32(rdram, kAdvAIs + 4u * level), 4u);
     wr32(rdram, kMode, 1u);
     for (uint32_t i = 0; i < n; ++i)
@@ -218,10 +218,10 @@ void writeFight(uint8_t *rdram)
     wr32(rdram, kScore, 0u);
     wr32(rdram, kFromSave, 0u);
     wr32(rdram, wotm::sym::continueDecoding, 0u);
-    std::fprintf(stderr, "[arcade] luta %d de %d: o chefe na fase %u (%u IA(s))\n", kFights, kFights, level, n);
+    std::fprintf(stderr, "[arcade] fight %d of %d: the boss on stage %u (%u AI(s))\n", kFights, kFights, level, n);
 }
 
-// ------------------------------------------------------------------ fim de luta
+// ------------------------------------------------------------------ end of fight
 
 int dif(uint8_t *rdram)
 {
@@ -231,7 +231,7 @@ int dif(uint8_t *rdram)
 
 void award(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int bonus, const char *what)
 {
-    // TheGame::m_tokens[4] (stride 0x1004): cada jogador credita no seu (predios destruidos, itens usados)
+    // TheGame::m_tokens[4] (stride 0x1004): each player credits their own (buildings destroyed, items used)
     const int n = g_run.players;
     int64_t total = 0;
     for (int i = 0; i < n; ++i)
@@ -241,11 +241,11 @@ void award(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int bonus, co
     const int64_t tokens = std::min<int64_t>(int64_t(rd32(rdram, kTokens)) + sum, 0x7FFFFFFF);
     wr32(rdram, kTokens, uint32_t(tokens));
     wr32(rdram, kLastScore, uint32_t(sum));
-    std::fprintf(stderr, "[arcade] %s: %lld tokens (luta %lld + bonus %d); total %lld\n", what, (long long)sum, (long long)fromFight, bonus,
+    std::fprintf(stderr, "[arcade] %s: %lld tokens (fight %lld + bonus %d); total %lld\n", what, (long long)sum, (long long)fromFight, bonus,
                  (long long)tokens);
 }
 
-// A proxima sessao sem passar pelos menus: as escritas do RESTART da pausa (wotm_levelreload.inc)
+// The next session without going through the menus: the writes of the pause menu's RESTART (wotm_levelreload.inc)
 void nextSession(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t cont = rd32(rdram, kShell + 0x2B48);
@@ -263,7 +263,7 @@ void nextSession(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     wotm_training::g_inFight = false;
 }
 
-// A corrida acabou (vitoria sobre o chefe): de volta aos menus
+// The run is over (victory over the boss): back to the menus
 void finish(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     wr32(rdram, kInSession, 0);
@@ -274,21 +274,21 @@ void finish(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     wr32(rdram, wotm::sym::gExitDialog, 0);
     wotm_training::g_inFight = false;
     g_on = false;
-    std::fprintf(stderr, "[arcade] corrida vencida; tokens %u\n", rd32(rdram, kTokens));
+    std::fprintf(stderr, "[arcade] run won; tokens %u\n", rd32(rdram, kTokens));
 }
 
-// Os filmes do fim, como no fim da aventura: o Shell::GenesisMovie (com o genesisHook do co-op, o filme de cada parceiro) poe o
-// final do heroi do jogador 1 na fila (needOutro), que leva aos creditos; a volta dos menus os toca antes da tela 1. Heroi sem
-// filme proprio (custom, chefe) vai direto aos creditos.
+// The ending movies, as at the end of the adventure: Shell::GenesisMovie (with the co-op genesisHook, each partner's movie) puts
+// player 1's hero ending in the queue (needOutro), which leads to the credits; the return from the menus plays them before screen 1. A hero without
+// a movie of his own (custom, boss) goes straight to the credits.
 void ending(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     call(rdram, ctx, runtime, fn::GenesisMovie__5Shell, {uint32_t(kShell)});
     if (!rd32(rdram, wotm::sym::nextMovie))
         wr32(rdram, wotm::sym::nextMovie, 19u);
-    std::fprintf(stderr, "[arcade] final: filme %u e os creditos\n", rd32(rdram, wotm::sym::nextMovie));
+    std::fprintf(stderr, "[arcade] ending: movie %u and the credits\n", rd32(rdram, wotm::sym::nextMovie));
 }
 
-// ------------------------------------------------------------------ ganchos
+// ------------------------------------------------------------------ hooks
 
 struct Hook
 {
@@ -302,7 +302,7 @@ Hook g_resolveArgs{fn::ResolveCommandLineArguments__FiPPc}, g_lives{fn::InitPlay
 
 bool on() { return g_on.load(std::memory_order_relaxed); }
 
-// WOTM_ARCADE=<semente>[,<luta 1-5>]: a corrida da primeira sessao (uma vez)
+// WOTM_ARCADE=<seed>[,<fight 1-5>]: the first session's run (once)
 bool envStart(uint32_t &seed, int &fight)
 {
     if (g_envDone)
@@ -319,7 +319,7 @@ bool envStart(uint32_t &seed, int &fight)
 
 void resolveArgsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
-    // so a chamada de cada sessao; a primeira e a do boot (main, antes dos menus) e fica de fora
+    // only each session's call; the first is the boot one (main, before the menus) and is left out
     static bool booted = false;
     const bool session = booted;
     booted = true;
@@ -351,7 +351,7 @@ void resolveArgsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     g_resolveArgs.orig(rdram, ctx, runtime);
 }
 
-// Shell::InitPlayerLives (folha): 2 vidas por jogador, 1 renascimento por luta
+// Shell::InitPlayerLives (leaf): 2 lives per player, 1 respawn per fight
 void livesHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     if (ctx->pc == g_lives.addr && on())
@@ -364,7 +364,7 @@ void livesHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     g_lives.orig(rdram, ctx, runtime);
 }
 
-// Ai::globalInit: as CPUs das 4 primeiras lutas nao se escolhem como alvo (o AiSeek pula as de m_playerNum 2)
+// Ai::globalInit: the CPUs in the first 4 fights do not pick each other as targets (AiSeek skips those with m_playerNum 2)
 void aiGlobalHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const bool entry = ctx->pc == g_aiGlobal.addr;
@@ -374,7 +374,7 @@ void aiGlobalHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         wr32(rdram, wotm::sym::x_2Ai_s_attackOtherAi, 0u);
         if (!g_attackLogged)
-            std::fprintf(stderr, "[arcade] CPUs so contra os jogadores\n");
+            std::fprintf(stderr, "[arcade] CPUs only against the players\n");
         g_attackLogged = true;
     }
 }
@@ -398,7 +398,7 @@ void leave(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t game
     call(rdram, ctx, runtime, fn::fadeOut__7TheGamei, {game, 4u});
 }
 
-// TheGame::gameResolveLifeAndDeath nas 4 primeiras lutas (m_mode 2 e 3): a rodada so acaba quando um dos lados inteiro cai
+// TheGame::gameResolveLifeAndDeath in the first 4 fights (m_mode 2 and 3): the round only ends when one whole side falls
 void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const int32_t gm = static_cast<int32_t>(rd32(rdram, kGameMode));
@@ -425,11 +425,11 @@ void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
                 wotm_coop::revive(rdram, ctx, runtime, i, lives - 1);
             else
             {
-                // monstro escondido e a tela remontada com quem continua (1 em tela cheia, 2 nas metades, 3 no layout de 3), como
-                // na aventura; o Shell::InitPlayers da proxima luta volta a tela da largada
+                // monster hidden and the screen rebuilt with whoever remains (1 full screen, 2 halves, 3 in the 3-player layout), as
+                // in the adventure; the next fight's Shell::InitPlayers restores the starting screen
                 g_humOut[i] = true;
                 wotm_coop::eliminate(rdram, ctx, runtime, i, n);
-                std::fprintf(stderr, "[arcade] jogador %d fora da luta\n", i + 1);
+                std::fprintf(stderr, "[arcade] player %d out of the fight\n", i + 1);
                 continue;
             }
         }
@@ -437,7 +437,7 @@ void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     }
     if (!humans)
     {
-        std::fprintf(stderr, "[arcade] luta %d perdida\n", g_run.fight + 1);
+        std::fprintf(stderr, "[arcade] fight %d lost\n", g_run.fight + 1);
         leave(rdram, ctx, runtime, game, 1);
         return;
     }
@@ -452,36 +452,36 @@ void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             g_aiOut[s] = true;
             hide(rdram, ctx, runtime, m);
-            wr32(rdram, m + kPlayerNum, 0u);   // como o endurance: fora das contas de alvo e do HUD
-            std::fprintf(stderr, "[arcade] CPU (vaga %d) fora da luta\n", s);
+            wr32(rdram, m + kPlayerNum, 0u);   // like endurance: out of the target counts and the HUD
+            std::fprintf(stderr, "[arcade] CPU (slot %d) out of the fight\n", s);
             continue;
         }
         ++cpus;
     }
     if (!g_countLogged)
-        std::fprintf(stderr, "[arcade] em campo: %d jogador(es), %d CPU(s) (%d vagas)\n", humans, cpus, slots);
+        std::fprintf(stderr, "[arcade] on the field: %d player(s), %d CPU(s) (%d slots)\n", humans, cpus, slots);
     g_countLogged = true;
     if (cpus)
     {
         g_winFrames = 0;
         return;
     }
-    // vitoria: a pose do primeiro jogador de pe (o modelo do modo 1 do retail); sem ela em kWinTimeout quadros, sai assim mesmo
+    // victory: the pose of the first player still standing (retail mode 1's model); without it within kWinTimeout frames, exit anyway
     uint32_t p = 0;
     for (int i = 0; i < n && !p; ++i)
         if (!g_humOut[i] && standing(rdram, monster(rdram, i)))
             p = monster(rdram, i);
     if (++g_winFrames > kWinTimeout || (p && rd8(rdram, p + kVictorious)))
     {
-        std::fprintf(stderr, "[arcade] luta %d vencida (%s, quadro %d)\n", g_run.fight + 1,
-                     p && rd8(rdram, p + kVictorious) ? "pose" : "sem pose", g_winFrames);
+        std::fprintf(stderr, "[arcade] fight %d won (%s, frame %d)\n", g_run.fight + 1,
+                     p && rd8(rdram, p + kVictorious) ? "pose" : "no pose", g_winFrames);
         leave(rdram, ctx, runtime, game, 0);
         return;
     }
     if (p)
     {
-        // o StateVictory::transitionOK nos m_mode 2 e 3 so libera com o m_killTarget do Shell atingido (o arcade o deixa 0): o
-        // teste roda com o m_mode 1, o da aventura
+        // StateVictory::transitionOK in m_mode 2 and 3 only lets go once the Shell's m_killTarget is reached (arcade leaves it 0): the
+        // test runs with m_mode 1, the adventure's
         const uint32_t st = rd32(rdram, p + kState) & 0x1FFFFFFFu;
         bool ok = false;
         if (st >= 0x1000u && rd32(rdram, st) != 0x40u)
@@ -493,12 +493,12 @@ void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         if (ok)
         {
             call(rdram, ctx, runtime, fn::enterNewState__7MonsterP12MonsterState, {p, p + kVictoryState});
-            std::fprintf(stderr, "[arcade] pose de vitoria (quadro %d)\n", g_winFrames);
+            std::fprintf(stderr, "[arcade] victory pose (frame %d)\n", g_winFrames);
         }
     }
 }
 
-// Fim de rodada das 4 primeiras lutas (os codigos vem do lifeDeathHook): 0 vitoria, 1 derrota
+// End of round in the first 4 fights (the codes come from lifeDeathHook): 0 victory, 1 defeat
 void evalFight(const Hook &h, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const int32_t r = static_cast<int32_t>(GPR_U32(ctx, 5));
@@ -512,26 +512,26 @@ void evalFight(const Hook &h, uint8_t *rdram, R5900Context *ctx, PS2Runtime *run
     {
         static constexpr int kBonus[kBoss] = {200, 400, 600, 800};
         char what[32];
-        std::snprintf(what, sizeof what, "luta %d", g_run.fight + 1);
+        std::snprintf(what, sizeof what, "fight %d", g_run.fight + 1);
         award(rdram, ctx, runtime, dif(rdram) * kBonus[g_run.fight], what);
         ++g_run.fight;
         nextSession(rdram, ctx, runtime);
         ctx->pc = ra;
         return;
     }
-    // derrota: o dialogo da aventura (CONTINUE recarrega a fase 1 da aventura, que o resolveArgsHook troca por esta luta; QUIT vai ao
-    // menu, onde o userintHook encerra a corrida)
+    // defeat: the adventure dialog (CONTINUE reloads adventure stage 1, which resolveArgsHook swaps for this fight; QUIT goes to the
+    // menu, where userintHook ends the run)
     wr32(rdram, kMode, 1u);
     wr32(rdram, kLevelId, 1u);
-    std::fprintf(stderr, "[arcade] derrota na luta %d: CONTINUE ou QUIT\n", g_run.fight + 1);
+    std::fprintf(stderr, "[arcade] defeat in fight %d: CONTINUE or QUIT\n", g_run.fight + 1);
     if (wotm_coop::retryTest())
-        wotm_coop::retryCross();   // WOTM_COOPRETRY=1: CONTINUE sem teclado
+        wotm_coop::retryCross();   // WOTM_COOPRETRY=1: CONTINUE without a keyboard
     wotm_modes4::tailDialog(rdram, ctx, runtime, 1, ra);
 }
 void evalChHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { evalFight(g_evalCh, rdram, ctx, runtime); }
 void evalAiHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { evalFight(g_evalAi, rdram, ctx, runtime); }
 
-// Fim de rodada do chefe (aventura): a vitoria encerra a corrida; o resto (renascer, o dialogo de derrota) e o do retail e do co-op
+// End of round for the boss (adventure): victory ends the run; the rest (respawning, the defeat dialog) is the retail's and the co-op's
 void evalStoryHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     if (ctx->pc == g_evalStory.addr && on() && g_run.fight == kBoss)
@@ -543,7 +543,7 @@ void evalStoryHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const uint32_t ra = GPR_U32(ctx, 31);
             const int d = dif(rdram);
-            award(rdram, ctx, runtime, d * 1500 + 3000 + d * 3000, "chefe");
+            award(rdram, ctx, runtime, d * 1500 + 3000 + d * 3000, "boss");
             finish(rdram, ctx, runtime);
             ending(rdram, ctx, runtime);
             ctx->pc = ra;
@@ -553,8 +553,8 @@ void evalStoryHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     g_evalStory.orig(rdram, ctx, runtime);
 }
 
-// Monster::takeDamage(this, float, bool, Monster *src): sem fogo amigo (jogador x jogador, CPU x CPU)
-// lado do monstro m: 0 jogador, 1 CPU, -1 outro (veiculo, objeto da fase)
+// Monster::takeDamage(this, float, bool, Monster *src): no friendly fire (player x player, CPU x CPU)
+// side of monster m: 0 player, 1 CPU, -1 other (vehicle, stage object)
 int sideOf(uint8_t *rdram, uint32_t m)
 {
     if (wotm_modes4::playerOf(rdram, m, g_run.players) >= 0)
@@ -580,13 +580,13 @@ void takeDamageHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     g_takeDamage.orig(rdram, ctx, runtime);
 }
 
-// userintMain: os menus abriram (QUIT, o fim da corrida); a corrida acabou
+// userintMain: the menus opened (QUIT, the end of the run); the run is over
 void userintHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     if (ctx->pc == g_userint.addr && on())
     {
         g_on = false;
-        std::fprintf(stderr, "[arcade] de volta aos menus na luta %d; tokens %u\n", g_run.fight + 1, rd32(rdram, kTokens));
+        std::fprintf(stderr, "[arcade] back to the menus in fight %d; tokens %u\n", g_run.fight + 1, rd32(rdram, kTokens));
     }
     g_userint.orig(rdram, ctx, runtime);
 }
@@ -603,12 +603,12 @@ void wotmArcadeInstall(PS2Runtime &runtime)
     {
         if (!(h->orig = runtime.lookupFunction(h->addr)))
         {
-            std::fprintf(stderr, "[arcade] indisponivel: funcao 0x%08X sem gancho no runtime\n", h->addr);
+            std::fprintf(stderr, "[arcade] unavailable: function 0x%08X has no hook in the runtime\n", h->addr);
             return;
         }
     }
     for (const auto &[h, f] : hooks)
         runtime.registerFunction(h->addr, f);
     if (const char *e = std::getenv("WOTM_ARCADE"); e && *e)
-        std::fprintf(stderr, "[arcade] corrida na primeira sessao (WOTM_ARCADE=%s)\n", e);
+        std::fprintf(stderr, "[arcade] run at the first session (WOTM_ARCADE=%s)\n", e);
 }

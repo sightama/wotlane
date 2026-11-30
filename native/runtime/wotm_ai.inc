@@ -1,8 +1,8 @@
-// IA (wotm_overrides.cpp o inclui): log das acoes (WOTM_AILOG=1) e os oponentes do jogador sob a IA na aventura (WOTM_AIVSAI, abaixo).
-//   - "[ai] <field> m<slot> <Classe>": acao (AiActionTuple) que comeca, com a classe tirada da vtable (o m_name e vazio em todas).
-//   - "... <Classe> durou N fields": acao que termina depois de mais de 2 s.
-//   - "... counter acertou|falhou": fim de cada AiCounterReflex, pela vida do alvo no comeco e no fim.
-//   - "... oponentes: m<slot>... trava N": a cada 10 s por IA, a lista de oponentes dela e o *m_gate (0 = qualquer acao comeca).
+// AI (wotm_overrides.cpp includes it): log of the actions (WOTM_AILOG=1) and the player's opponents under the AI in adventure (WOTM_AIVSAI, below).
+//   - "[ai] <field> m<slot> <Class>": an action (AiActionTuple) that starts, with the class taken from the vtable (m_name is empty in all of them).
+//   - "... <Class> lasted N fields": an action that ends after more than 2 s.
+//   - "... counter hit|missed": end of each AiCounterReflex, judged by the target's health at the start and at the end.
+//   - "... opponents: m<slot>... gate N": every 10 s per AI, its list of opponents and the *m_gate (0 = any action starts).
 
 namespace wotm_ai
 {
@@ -15,7 +15,7 @@ constexpr uint32_t kSlots = wotm_split4::kGame + 0xB80, kSlotStride = 0x11190, k
 constexpr uint32_t kLastEnter = 0x20, kVptr = 0x44;
 // AiCounterReflex
 constexpr uint32_t kTarget = 0x48;
-// Contador de fields que o timerGetFieldCount devolve (variavel local do timer.c, sem nome no ELF)
+// Field counter that timerGetFieldCount returns (a local variable in timer.c, unnamed in the ELF)
 constexpr uint32_t kFieldCount = 0x006F8DBCu;
 
 struct Hook
@@ -38,7 +38,7 @@ const char *nameOf(uint8_t *rdram, uint32_t tuple)
 {
     const wotm::symtab::Entry *e = wotm::symtab::find(rd32(rdram, tuple + kVptr));
     const char *name = e ? e->name : "?";
-    if (std::strncmp(name, "_vt$", 4) == 0)   // _vt$<n><Classe>
+    if (std::strncmp(name, "_vt$", 4) == 0)   // _vt$<n><Class>
         for (name += 4; *name >= '0' && *name <= '9';)
             ++name;
     return name;
@@ -65,12 +65,12 @@ void deactivateHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         const uint32_t tuple = GPR_U32(ctx, 4) & 0x1FFFFFFFu, ai = GPR_U32(ctx, 5) & 0x1FFFFFFFu;
         const int32_t since = static_cast<int32_t>(rd32(rdram, tuple + kLastEnter));
         if (since >= 0 && field(rdram) - since > 120)
-            std::fprintf(stderr, "[ai] %d m%d %s durou %d fields\n", field(rdram), slotOf(rdram, ai), nameOf(rdram, tuple), field(rdram) - since);
+            std::fprintf(stderr, "[ai] %d m%d %s lasted %d fields\n", field(rdram), slotOf(rdram, ai), nameOf(rdram, tuple), field(rdram) - since);
     }
     g_deactivate.orig(rdram, ctx, runtime);
 }
 
-// A cada 600 fields por IA: oponentes (Ai::m_opponents, slots) e a trava (*m_gate; 0 = todas as acoes podem comecar)
+// Every 600 fields per AI: opponents (Ai::m_opponents, slots) and the gate (*m_gate; 0 = all actions may start)
 Hook g_brain{fn::update__7AiBrainR2Ai};
 void brainHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
@@ -95,29 +95,29 @@ void brainHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             }
             buf[k] = 0;
             const uint32_t gate = rd32(rdram, ai + 0x2E0) & 0x1FFFFFFFu;
-            std::fprintf(stderr, "[ai] %d m%d oponentes:%s trava %d\n", now, s, k ? buf : " nenhum",
+            std::fprintf(stderr, "[ai] %d m%d opponents:%s gate %d\n", now, s, k ? buf : " none",
                          gate ? static_cast<int32_t>(rd32(rdram, gate)) : -1);
         }
     }
     g_brain.orig(rdram, ctx, runtime);
 }
 
-// WOTM_AIVSAI na aventura (modo 1). Com o Ai::s_attackOtherAi desligado (aventura), a IA so ataca monstro com m_playerNum 1 (jogador):
-// o Ai::updateOpponentList e as acoes (AiSeekMonster::getBestTarget e outras) pulam os de 2, e o soco de um monstro com 2
-// (PunchSwipeConfigBase::collisTestCloseRangeAttack) nao acerta outro com 2. Sob o WOTM_AIVSAI os jogadores tambem tem 2: ninguem
-// tinha alvo e, com alvo, soco nao dava dano entre jogador e IA da fase (objeto arremessado, sim). Durante o Ai::updateInputs (a IA
-// inteira de um monstro no quadro) e o teste do soco:
-//   - de um jogador: s_attackOtherAi ligado (as IAs da fase viram alvo); na IA, os outros jogadores (aliados) saem da lista de oponentes;
-//   - de uma IA da fase: os jogadores com m_playerNum 1.
+// WOTM_AIVSAI in adventure (mode 1). With Ai::s_attackOtherAi off (adventure), the AI only attacks monsters with m_playerNum 1 (the player):
+// Ai::updateOpponentList and the actions (AiSeekMonster::getBestTarget and others) skip the ones with 2, and the punch of a monster with 2
+// (PunchSwipeConfigBase::collisTestCloseRangeAttack) does not hit another one with 2. Under WOTM_AIVSAI the players also have 2: nobody
+// had a target and, even with a target, a punch did no damage between a player and a stage AI (a thrown object did). During Ai::updateInputs (a
+// monster's whole AI in a frame) and the punch test:
+//   - for a player: s_attackOtherAi on (the stage AIs become targets); in the AI, the other players (allies) leave the opponent list;
+//   - for a stage AI: the players have m_playerNum 1.
 constexpr uint32_t kPlayerNum = 0x18, kNumPlayers = wotm_split4::kShell + 0x2BB4, kMode = wotm_split4::kShell + 0x2C10,
                    kMonsters = wotm_split4::kGame + 0x120380, kAttackOtherAi = wotm::sym::x_2Ai_s_attackOtherAi;
 Hook g_updateInputs{fn::updateInputs__2Ai}, g_opponents{fn::updateOpponentList__2Ai},
     g_punch{fn::collisTestCloseRangeAttack__20PunchSwipeConfigBaseiP7MonsterR10HitHistoryi};
 uint32_t g_allies[4] = {};
-int g_numAllies = 0;   // > 0: dentro do updateInputs de um jogador
+int g_numAllies = 0;   // > 0: inside a player's updateInputs
 bool g_inSides = false;
 
-// Chama a original com os lados da aventura vistos pelo monstro self (allies: preenche g_allies quando self e jogador)
+// Calls the original with the adventure's sides as seen by the monster self (allies: fills g_allies when self is a player)
 void runAsSides(Hook &h, uint32_t self, bool allies, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t n = std::min<uint32_t>(rd32(rdram, kNumPlayers), 4u);
@@ -167,7 +167,7 @@ void punchHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     runAsSides(g_punch, GPR_U32(ctx, 6) & 0x1FFFFFFFu, false, rdram, ctx, runtime);
 }
 
-// Lista de oponentes de um jogador (dentro do updateInputsHook): sem os aliados
+// A player's opponent list (inside updateInputsHook): without the allies
 void opponentsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t a0 = GPR_U32(ctx, 4), ai = a0 & 0x1FFFFFFFu, ra = GPR_U32(ctx, 31);
@@ -185,10 +185,10 @@ void opponentsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             FAST_WRITE32(ai + 4 + 4 * k++, o);
     }
     FAST_WRITE32(ai + 4 + 4 * k, 0u);
-    ctx->r[2] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(a0 + 4 + 4 * k)));   // fim da lista
+    ctx->r[2] = _mm_set_epi64x(0, static_cast<int64_t>(static_cast<int32_t>(a0 + 4 + 4 * k)));   // end of the list
 }
 
-// Alvo e vida dele no comeco de cada counter, por tuple (cada Ai tem o seu)
+// Target and its health at the start of each counter, per tuple (each Ai has its own)
 struct Counter
 {
     uint32_t tuple = 0, target = 0;
@@ -226,7 +226,7 @@ void counterExitHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const Counter &c = counterOf(GPR_U32(ctx, 4) & 0x1FFFFFFFu);
         const bool hit = c.target >= kSlots && rdF(rdram, c.target + kHealth) < c.health;
-        std::fprintf(stderr, "[ai] %d m%d counter %s\n", field(rdram), slotOf(rdram, GPR_U32(ctx, 5) & 0x1FFFFFFFu), hit ? "acertou" : "falhou");
+        std::fprintf(stderr, "[ai] %d m%d counter %s\n", field(rdram), slotOf(rdram, GPR_U32(ctx, 5) & 0x1FFFFFFFu), hit ? "hit" : "missed");
     }
     g_counterExit.orig(rdram, ctx, runtime);
 }
@@ -252,11 +252,11 @@ void install(PS2Runtime &runtime)
     for (const H &h : hooks)
         if (!(h.h->orig = runtime.lookupFunction(h.h->addr)))
         {
-            std::fprintf(stderr, "[ai] desligado: funcao %x sem funcao no runtime\n", h.h->addr);
+            std::fprintf(stderr, "[ai] off: function %x has no function in the runtime\n", h.h->addr);
             return;
         }
     for (const H &h : hooks)
         runtime.registerFunction(h.h->addr, h.fn);
-    std::fprintf(stderr, "[ai] log das acoes da IA\n");
+    std::fprintf(stderr, "[ai] AI action log\n");
 }
 } // namespace wotm_ai
