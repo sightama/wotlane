@@ -94,6 +94,15 @@ void leave(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t game
     call(rdram, ctx, runtime, fn::fadeOut__7TheGamei, {game, 4u});
 }
 
+// One line with the book of the fight (slot: kills/deaths/respawns left), for the monsters that are in their slots
+void logBook(uint8_t *rdram)
+{
+    std::fprintf(stderr, "[lms] book:");
+    for (int s = 0, n = slotCount(rdram); s < n; ++s)
+        std::fprintf(stderr, " %d:%d/%d/%d", s, g_book.kills(s), g_book.deaths(s), g_book.respawnsLeft(s));
+    std::fprintf(stderr, "\n");
+}
+
 // O "vencer a luta" do debug (wotm_overrides.cpp): as CPUs derrubadas ficam fora
 void cheatWin()
 {
@@ -135,7 +144,7 @@ void livesHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             show(rdram, ctx, runtime, slot(s), true);
     std::fill(std::begin(g_humOut), std::end(g_humOut), false);
     std::fill(std::begin(g_aiOut), std::end(g_aiOut), false);
-    g_book.reset(g_respawns, slotCount(rdram));
+    g_book.reset(g_respawns, kMaxSlots);   // the monsters are not in their slots yet: kNumSlots is still 0 here
     g_winFrames = 0;
     g_ended = false;
     g_winner = g_lastOut = 0;
@@ -268,6 +277,7 @@ void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     std::fprintf(stderr, "[lms] vencedor: %s (vaga %u), %d jogador(es) e %d CPU(s) de pe\n",
                  wotm_modes4::playerOf(rdram, g_winner, n) >= 0 ? "jogador" : "CPU", g_winner ? rd32(rdram, g_winner + kMonsterNum) : 0u,
                  humans, cpus);
+    logBook(rdram);
     if (!humans)
         leave(rdram, ctx, runtime, game);   // so CPUs: sem esperar a pose
 }
@@ -339,7 +349,9 @@ void wotmLmsInstall(PS2Runtime &runtime)
     }
     for (const auto &[h, f] : hooks)
         runtime.registerFunction(h->addr, f);
-    if (const char *e = std::getenv("WOTM_LMS"); e && *e)
+    if (const char *e = std::getenv("WOTM_LMS"); e && *e && wotm::settings::g_netProfile.load(std::memory_order_relaxed))
+        std::fprintf(stderr, "[lms] WOTM_LMS ignored in a network match (the mode is offline only)\n");
+    else if (const char *e = std::getenv("WOTM_LMS"); e && *e)
     {
         g_envRespawns = std::clamp(std::atoi(e), 0, 9);
         std::fprintf(stderr, "[lms] na primeira luta (WOTM_LMS=%d)\n", g_envRespawns);

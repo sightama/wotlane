@@ -2,6 +2,8 @@
 // ABOUTME: Pure data, apart from guest RAM so native/tests can drive it; Last Monster Standing fills it and other modes can read and fill it.
 #pragma once
 
+#include <type_traits>
+
 namespace wotm::fightbook
 {
 inline constexpr int kMaxSlots = 16;
@@ -57,4 +59,5 @@ private:
     Entry e_[kMaxSlots];
     int n_ = 0;
 };
+static_assert(std::is_trivially_copyable_v<Book>, "the rollback snapshot copies a Book as plain bytes");
 }

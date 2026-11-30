@@ -21,7 +21,8 @@ inline void menuDisarm(const char *where)
         std::fprintf(stderr, "[lms] disarmed (%s)\n", where);
 }
 
-// Per-monster bookkeeping of the running fight, by monster slot (players 0..3, the AIs after them): respawns left, kills and deaths.
+// Per-monster bookkeeping of the running fight, by monster slot (players 0..3, the AIs after them; all 16 slots are tracked): respawns left,
+// kills and deaths.
 // Reset at every InitPlayerLives while the mode is on (also on PLAY AGAIN); read it from anywhere (the main thread and the EE thread
 // should read it between frames). Other modes can reuse the same Book: reset() it for their fight, spendRespawn() when a monster is
 // brought back, recordDeath() when one goes down.
