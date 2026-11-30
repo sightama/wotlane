@@ -112,7 +112,8 @@ whole set from the script instead, and reports the storage quota and what `persi
 
 `node tools/browser_mp_test/fightshot.mjs chromium|chrome|firefox|brave <page url> <png> [secs] [--log <file>]` opens an AI vs AI fight
 on a served page in a headless, muted browser, waits `secs` (default 15) after it starts and saves a screenshot: a quick look that the
-fight draws (not black, HUD only) and reaches its frames. Exit 1 when the fight does not start within 180 s or the page logs an abort.
+fight draws (not black, HUD only) and reaches its frames. Exit 1 when the fight does not start within 180 s or the page stops (its
+status shows "Stopped: ...", the runtime's abort); exit 2 on bad usage.
 
 ## GPU dust check
 
