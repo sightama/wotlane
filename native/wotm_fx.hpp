@@ -964,19 +964,26 @@ public:
     // dustTrail by byte 2 of the age word (dustTrailVu).
     static constexpr uint32_t kDustTexId = 0xFFFF;
     static bool isDustTex(uint64_t tex0) { return (tex0 & 0x3FFF) == 0x3F60; }
-    static uint64_t systemTex0(const Ram &ram, uint32_t b, uint32_t frame = 0) {
-        const uint32_t k = (ram.u16(fxaddr::textureInfo + 8 * (ram.u32(b + fxoff::texInfoIndex) & 127) + 2) + frame) & 127;
-        return uint64_t(ram.u32(fxaddr::tex0 + 8 * k)) | (uint64_t(ram.u32(fxaddr::tex0 + 8 * k + 4)) << 32);
+    // Texture frame `frame` of the system at b (TextureInfo[texInfoIndex].texIndex + frame): its texId and TEX0, and whether it
+    // has its own pixels (numTextures > 0 and texId != 0). Without them drawSystem draws with the composite dust texture when the
+    // TEX0 is the dust's, else with the blob.
+    struct FrameTex { uint32_t id; uint64_t tex0; bool own; };
+    static FrameTex frameTex(const Ram &ram, uint32_t b, uint32_t frame = 0) {
+        const uint32_t tinfo = fxaddr::textureInfo + 8 * (ram.u32(b + fxoff::texInfoIndex) & 127);
+        const uint32_t k = (ram.u16(tinfo + 2) + frame) & 127;
+        const uint32_t id = ram.u16(fxaddr::texId + 2 * k);
+        const uint64_t t0 = uint64_t(ram.u32(fxaddr::tex0 + 8 * k)) | (uint64_t(ram.u32(fxaddr::tex0 + 8 * k + 4)) << 32);
+        return { id, t0, ram.s16(tinfo) > 0 && id != 0 };
     }
+    static uint64_t systemTex0(const Ram &ram, uint32_t b, uint32_t frame = 0) { return frameTex(ram, b, frame).tex0; }
     // Some collected system draws with the composite dust texture: drawSystem's test (texFor) on every texture frame the system can
     // pick (texFrame: below texMask for a texSprite, frame 0 for the other types)
     bool usesDust(const Ram &ram) const {
         for (const FxSystem &s : systems) {
-            const uint32_t tinfo = fxaddr::textureInfo + 8 * (ram.u32(s.base + fxoff::texInfoIndex) & 127);
             const uint32_t frames = s.type == FX_TEXSPRITE ? std::min(std::max(ram.u32(s.base + fxoff::texMask), 1u), 128u) : 1u;
             for (uint32_t f = 0; f < frames; ++f) {
-                const bool own = ram.s16(tinfo) > 0 && ram.u16(fxaddr::texId + 2 * ((ram.u16(tinfo + 2) + f) & 127)) != 0;
-                if (!own && isDustTex(systemTex0(ram, s.base, f))) return true;
+                const FrameTex t = frameTex(ram, s.base, f);
+                if (!t.own && isDustTex(t.tex0)) return true;
             }
         }
         return false;
@@ -2499,18 +2506,12 @@ private:
     void drawSystem(const Ram &ram, const FxSystem &s, const TexFn &texture, const FxView &view) {
         const uint32_t b = s.base;
         const uint32_t pos = ram.u32(b + fxoff::pos), vel = ram.u32(b + fxoff::vel), age = ram.u32(b + fxoff::age);
-        const uint32_t ti = ram.u32(b + fxoff::texInfoIndex) & 127;
-        const uint32_t tinfo = fxaddr::textureInfo + 8 * ti;
-        const int16_t numTex = ram.s16(tinfo);
-        const uint32_t texIndex = ram.u16(tinfo + 2);
         const bool haveVel = ram.ok(vel, 16 * uint32_t(s.n));
         const bool haveAge = ram.ok(age, 2 * uint32_t(s.n));
 
         auto texFor = [&](uint32_t frame) -> unsigned {
-            const uint32_t k = (texIndex + frame) & 127;
-            const uint32_t id = ram.u16(fxaddr::texId + 2 * k);
-            const uint64_t t0 = uint64_t(ram.u32(fxaddr::tex0 + 8 * k)) | (uint64_t(ram.u32(fxaddr::tex0 + 8 * k + 4)) << 32);
-            unsigned gl = (numTex > 0 && id) ? texture(id, t0) : isDustTex(t0) ? texture(kDustTexId, t0) : 0;
+            const FrameTex t = frameTex(ram, b, frame);
+            unsigned gl = t.own ? texture(t.id, t.tex0) : isDustTex(t.tex0) ? texture(kDustTexId, t.tex0) : 0;
             return gl ? gl : blobTexture();
         };
 

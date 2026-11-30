@@ -30,7 +30,8 @@ struct GlTarget {
 // The GL state of an offscreen pass while it lives: no depth test, no blending (the passes replace) and no culling (a silhouette takes
 // every triangle, whichever way it faces). The view's matrices are kept aside and put back as they were: rlPushMatrix on the modelview
 // only switches to rlgl's per-vertex transform, the camera's matrix stays in the modelview the batch draws with. The framebuffer is
-// the caller's (GlTarget).
+// the caller's (GlTarget). On the way out depth test, blending and culling are turned on, not read back: the passes run where a
+// view draws with all three on (the shadow silhouettes and the dust texture, before the view's particles).
 class OffscreenPass {
 public:
     OffscreenPass() : viewProj_(rlGetMatrixProjection()), viewModel_(rlGetMatrixModelview()) {

@@ -107,10 +107,11 @@ whole set from the script instead, and reports the storage quota and what `persi
 
 ## GPU dust check
 
-`node tools/browser_mp_test/dustcheck.mjs chrome|firefox|brave <page url> [secs] [--log <file>]` opens an AI vs AI fight on a served
+`node tools/browser_mp_test/dustcheck.mjs chrome|firefox|brave <page url> [secs] [--log <file>] [--headless]` opens an AI vs AI fight on a served
 page (`python3 tools/serve_web.py --site <dist> --data <disc folder>`) with `WOTM_GPUDUST=1 WOTM_DUSTCHECK=1` from the address and
 sums the game's `[dustcheck]` lines: each GPU dust texture read back against the CPU raster of the same sprites (`docs/passos/NATIVO.md`).
-Exit 1 when a texel is off by more than 2 levels or no line came (the GPU path did not run).
+Exit 1 when a texel is off by more than 2 levels or no line came (the GPU path did not run). The browser opens a window; `--headless`
+runs without one, where Chromium may draw with software GL instead of the GPU.
 
 ## Rollback synctest
 

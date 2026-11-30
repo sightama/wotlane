@@ -1286,8 +1286,9 @@ public:
     // (wotm_dust.hpp: the sprite list of microprograms 0x2E98 and 0x31C0, then both passes), redone when the parameters change (the phase
     // advances 1/256 per frame; depends on the camera). docs/passos/VU1CHECK.md, "Corrigido". Source 1 is TextureInfo[32], source 2
     // TextureInfo[33]. On METRO: color ~(57, 57, 40), alpha up to 127 (dark smoke).
-    // gpu (prepareDust, WOTM_GPUDUST=1): a regeneration is drawn on the GPU (GpuDust) instead of rasterized here; the caller has flushed
-    // the batch and saved the view's target. A regeneration while the particles draw (gpu false) is rasterized on the CPU.
+    // gpu (prepareDust, WOTM_GPUDUST=1): a regeneration is drawn on the GPU (GpuDust) instead of rasterized here, with the batch flushed
+    // and the view's target and shader put back after it; a texture found by its hash makes no GL call. A regeneration while the
+    // particles draw (gpu false) is rasterized on the CPU.
     unsigned dustTexture(const Ram &ram, bool gpu = false) {
         constexpr uint32_t kPkt = 0x0078F6E0u, kParams = 0x006F8DA4u, kNormals = 0x006F8D9Cu, kColors = 0x006F8DA0u, kCtx = 0x00256B90u;
         const uint32_t pa = ram.u32(kParams), na = ram.u32(kNormals), ca = ram.u32(kColors);
@@ -1332,17 +1333,28 @@ public:
         std::vector<uint32_t> &px = dustPx_;
         double mathEnd = 0;
         RenderTexture2D &rt = dustRt_[slot];
-        const bool onGpu = gpu && gpuDust_.ready() && dustSourceTex(src1) && dustSourceTex(src2) && (rt.id || (rt = OffscreenPass::target(dust::kSide)).id);
-        if (onGpu) {
-            gpuDust_.render(rt, dustSpr_, bg, g1, src1.tex, src2.tex);
-            mathEnd = GetTime();
-            dustId_[slot] = rt.texture.id;
-            if (lg || check) {   // diagnostics: the GPU's texture read back (on WebGL this binds the window's framebuffer; prepareDust puts the view's back)
-                Image img = LoadImageFromTexture(rt.texture);
-                ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
-                px.assign(static_cast<const uint32_t *>(img.data), static_cast<const uint32_t *>(img.data) + size_t(img.width) * size_t(img.height));
-                UnloadImage(img);
+        bool onGpu = false;
+        if (gpu && gpuDust_.ready()) {
+            rlDrawRenderBatchActive();
+            // the view's framebuffer, before any render texture is made: LoadRenderTexture ends by binding the window's
+            const GlTarget view = GlTarget::current();
+            onGpu = dustSourceTex(src1) && dustSourceTex(src2) && (rt.id || (rt = OffscreenPass::target(dust::kSide)).id);
+            if (onGpu) {
+                gpuDust_.render(rt, dustSpr_, bg, g1, src1.tex, src2.tex);
+                mathEnd = GetTime();
+                dustId_[slot] = rt.texture.id;
+                if (lg || check) {   // diagnostics: the GPU's texture read back (on WebGL this binds the window's framebuffer)
+                    Image img = LoadImageFromTexture(rt.texture);
+                    ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+                    px.assign(static_cast<const uint32_t *>(img.data), static_cast<const uint32_t *>(img.data) + size_t(img.width) * size_t(img.height));
+                    UnloadImage(img);
+                }
             }
+            view.restore();
+            // the particles draw with the scene's shader (the GPU pass left raylib's default one on)
+            if (shaderOn_) rlSetShader(alphaShader_.id, alphaShader_.locs);
+        }
+        if (onGpu) {
             if (check) {   // diagnostics: against the CPU raster of the same sprites (channels off by more than 2 levels)
                 std::vector<uint32_t> cpu;
                 dust::raster(dustSpr_, bg, g1, s1, s2, cpu);
@@ -1404,13 +1416,7 @@ public:
         static const bool want = [] { const char *v = std::getenv("WOTM_GPUDUST"); return v && v[0] == '1'; }();
         dustView_ = 0;
         if (!want || !fx.usesDust(fxRam)) return;
-        rlDrawRenderBatchActive();
-        // the view's framebuffer, before any render texture is made: LoadRenderTexture ends by binding the window's
-        const GlTarget view = GlTarget::current();
         dustView_ = dustTexture(ram, true);
-        view.restore();
-        // the particles draw with the scene's shader (the GPU pass left raylib's default one on)
-        if (shaderOn_) rlSetShader(alphaShader_.id, alphaShader_.locs);
     }
     DustSrc dustSrc_[2];   // sources 1 and 2 (TextureInfo[32] and [33]) decoded
     std::vector<dust::Sprite> dustSpr_;   // a regeneration's sprite list (dust::sprites)

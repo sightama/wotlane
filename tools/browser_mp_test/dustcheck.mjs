@@ -13,14 +13,14 @@ Prints the regenerations checked, the worst difference in levels and the texels 
 [dustcheck] line came (the GPU path did not run) or the fight did not start within 180 s.`;
 
 const args = process.argv.slice(2);
-if (args.includes('-h') || args.includes('--help') || args.length < 2) { console.log(USAGE); process.exit(args.length < 2 ? 2 : 0); }
+if (args.includes('-h') || args.includes('--help')) { console.log(USAGE); process.exit(0); }
 const li = args.indexOf('--log');
 const logFile = li >= 0 ? args.splice(li, 2)[1] : null;
 const hi = args.indexOf('--headless');
 const headed = hi < 0;
 if (!headed) args.splice(hi, 1);
 const [which, url, secs = '40'] = args;
-if (!['chrome', 'firefox', 'brave'].includes(which)) { console.error(USAGE); process.exit(2); }
+if (!['chrome', 'firefox', 'brave'].includes(which) || !url) { console.error(USAGE); process.exit(2); }
 
 const fight = new URL(url);
 for (const [k, v] of [['WOTM_MATCH', '3,1,1'], ['WOTM_AIVSAI', '1'], ['PS2X_STATS', '1'], ['WOTM_GPUDUST', '1'], ['WOTM_DUSTCHECK', '1']])
