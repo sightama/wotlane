@@ -24,11 +24,15 @@ opponent can (below).
    may send a member (`docs/ONLINE.md` "Wire versions").
 3. **Floor 1 frame.** The cut never takes a delay under 1 (a sample is always applied at least one frame later). The budget, not the
    floor, bounds how far behind the truth a PC runs.
-4. **Budget R from measured costs, steady state.** `R = max w <= cap with played + save + restore + w x redo <= 0.9 x frame`. Steady
-   state (a rollback every frame) because a remote player moving a stick or the mouse makes nearly every prediction wrong. Costs are
-   medians of 300-frame windows on the game thread; before the first real rollback, save and restore come from a no-op save plus
-   restore at the fight start and the redo is taken as a played frame. R drops at once when a window is over budget and rises only
-   after two windows with room. The cap is the setting's value (1 to 3).
+4. **Budget R from measured costs and how often inputs change.** With q the share of final frames where another player's input
+   differs from its previous frame, a window of w rolls back on about `min(1, w x q)` of the frames, so `R = max w <= cap` with
+   `played + save + min(1, w x q) x (restore + w x redo) <= 0.9 x frame` and one rollback frame `played + save + restore + w x redo <=
+   1.8 x frame` (the next frame's slack absorbs it). Until q is measured it is 1, a rollback every frame. Chosen over the first rule
+   (a rollback every frame, always): the native checks with mice changing every 3 frames rolled back on about 15% of the frames, and
+   the every-frame rule left a fast Chrome at R = 0. A remote player moving the mouse on every frame gives q near 1 and the first
+   rule back. Costs are medians of 300-frame windows on the game thread (60 frames for a fight's first two); before the first real
+   rollback, save and restore come from a no-op save plus restore and the redo is taken as a played frame. R drops at once when a
+   window is over budget and rises only after two windows with room. The cap is the setting's value (1 to 3).
 5. **Prediction: repeat the player's newest confirmed input.** Mouse motion included (a moving mouse keeps moving).
 6. **Correct at the top of the boundary, draw the corrected frame.** At rtMain's frame boundary, before the drawing capture, the PC
    compares the predictions with the inputs that arrived; on a wrong one it restores the slot at the start of that frame and redoes up to

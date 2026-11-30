@@ -636,6 +636,20 @@ namespace
         CHECK(wotm_net::affordableWindow(FrameCosts{5.8, 1.4, 1.4, 5.5}, f60, 0) == 0u);    // rollback off
     }
 
+    // With the measured rate of remote input changes q, a window of w frames rolls back on about min(1, w x q) of the frames: the mean
+    // cost must fit 90% of the frame, and one rollback frame at the worst within 1.8 frames (the next frame's slack absorbs it)
+    TEST(window_affordable_counts_how_often_inputs_change)
+    {
+        using wotm_net::FrameCosts;
+        const double f60 = 1000.0 / 60.0;
+        CHECK(wotm_net::affordableWindow(FrameCosts{5.8, 1.4, 1.4, 5.5, 0.1}, f60, 3) == 3u);   // Chrome, buttons only: mean 12.6, worst 25.1
+        CHECK(wotm_net::affordableWindow(FrameCosts{5.8, 1.4, 1.4, 5.5, 0.5}, f60, 3) == 1u);   // a moving mouse: w = 2 means 19.6
+        CHECK(wotm_net::affordableWindow(FrameCosts{5.8, 1.4, 1.4, 5.5, 0.0}, f60, 3) == 3u);   // nobody moves: the worst case decides
+        CHECK(wotm_net::affordableWindow(FrameCosts{5.8, 1.4, 1.4, 9.0, 0.0}, f60, 3) == 2u);   // worst at 3: 35.6 of 30.0
+        CHECK(wotm_net::affordableWindow(FrameCosts{11.1, 3.1, 3.0, 10.7, 0.1}, f60, 3) == 0u); // Firefox: 15.6 already at w = 1
+        CHECK(wotm_net::affordableWindow(FrameCosts{5.8, 1.4, 1.4, 5.5, 0.1}, f60, 0) == 0u);   // rollback off
+    }
+
     // The window a PC declares follows what it can afford: down at once (an over-budget PC slows the match), up only after two windows in
     // a row with room (a single quiet window doesn't move it)
     TEST(window_chooser_drops_at_once_and_rises_after_two_windows)

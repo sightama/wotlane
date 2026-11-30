@@ -549,6 +549,8 @@ namespace wotm_rollback
         uint32_t g_measured = 0;   // measuring windows since the stage load
         std::vector<double> g_played, g_saves, g_restores, g_redos;
         uint32_t g_frames = 0, g_rollbacks = 0, g_redone = 0, g_depthMax = 0;
+        double g_redoSaveMs = 0.0;   // the window's saves made inside redos (part of the redone frames' cost)
+        uint32_t g_finalFrames = 0, g_changedFrames = 0;   // the window's final frames, and those where another player's input changed
         // since the game started (never reset: the page's diagnostics take differences, wotmWebRollbackStats)
         uint32_t g_allRollbacks = 0, g_allRedone = 0, g_allSaves = 0;
         double g_allRedoMs = 0.0, g_allSaveMs = 0.0;
@@ -567,6 +569,25 @@ namespace wotm_rollback
             return v[v.size() / 2];
         }
 
+        // final frame `f` (every input up to it arrived): did another player's input change from the frame before? A prediction (the
+        // newest input repeated) goes wrong on such frames
+        void countChange(uint32_t f)
+        {
+            const wotm_net::MatchClient &net = *wotm_sync::g_net;
+            if (f == 0u)
+                return;
+            ++g_finalFrames;
+            for (int p = 0; p < net.players(); ++p)
+            {
+                wotm_net::PadState a, b;
+                if (p != net.localPlayer() && net.arrived(p, f, a) && net.arrived(p, f - 1u, b) && a != b)
+                {
+                    ++g_changedFrames;
+                    return;
+                }
+            }
+        }
+
         void declare(uint32_t window)
         {
             if (window != g_window)
@@ -581,6 +602,8 @@ namespace wotm_rollback
             g_state.save(g_slots[slot(frame)], frame);
             g_slotFrame[slot(frame)] = frame;
             g_saves.push_back(ms(t0, clk::now()));
+            if (g_redo)
+                g_redoSaveMs += g_saves.back();
             ++g_allSaves;
             g_allSaveMs += g_saves.back();
         }
@@ -686,15 +709,19 @@ namespace wotm_rollback
             c.save = median(g_saves);
             c.restore = median(g_restores);
             c.redo = g_redos.size() >= 10u ? median(g_redos) : c.played;   // until measured: a redone frame costs about a played one
+            c.changes = g_finalFrames ? static_cast<double>(g_changedFrames) / g_finalFrames : 1.0;   // until measured: every frame
             const uint32_t affordable = wotm_net::affordableWindow(c, frameMs, g_cap);
             declare(g_fixedWindow >= 0 ? static_cast<uint32_t>(g_fixedWindow) : g_chooser.update(affordable));
             std::fprintf(stderr,
-                         "[rollback] frame %u: played %.2f, save %.2f, restore %.2f, redone %.2f%s ms of %.1f; affords %u, window %u; %u "
-                         "rollbacks, %u frames redone, deepest %u\n",
-                         wotm_sync::g_index, c.played, c.save, c.restore, c.redo, g_redos.size() >= 10u ? "" : " (estimate)", frameMs,
-                         affordable, g_window, g_rollbacks, g_redone, g_depthMax);
+                         "[rollback] frame %u: played %.2f, save %.2f, restore %.2f, redone %.2f%s (saves %.2f) ms of %.1f; inputs change "
+                         "on %.0f%% of frames; affords %u, window %u; %u rollbacks, %u frames redone, deepest %u\n",
+                         wotm_sync::g_index, c.played, c.save, c.restore, c.redo, g_redos.size() >= 10u ? "" : " (estimate)",
+                         g_redone ? g_redoSaveMs / g_redone : 0.0, frameMs, 100.0 * c.changes, affordable, g_window, g_rollbacks, g_redone,
+                         g_depthMax);
             g_played.clear(), g_saves.clear(), g_restores.clear(), g_redos.clear();
             g_frames = g_rollbacks = g_redone = g_depthMax = 0;
+            g_redoSaveMs = 0.0;
+            g_finalFrames = g_changedFrames = 0;
         }
 
         void init()
@@ -863,6 +890,7 @@ namespace wotm_rollback
             wotm_sync::stateHash(ram, f);
             wotm_sync::netHash(ram, f);
             wotm_sync::recordInputs(f);
+            countChange(f);
             g_hashed = f;
         }
         if (redo)

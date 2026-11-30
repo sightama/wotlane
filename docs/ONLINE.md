@@ -210,10 +210,13 @@ has the design and its decisions).
   off each player's delay (`proto::delayCut`), never under 1 frame. A PC without rollback (or an older build) counts as 0: nobody's
   delay is cut against it, and its own delay can still be cut when every other PC has a window.
 - **The window a PC can afford:** every 300 frames (60 for the first two of a fight, so a window can start a couple of seconds
-  in) it measures a played frame, a save, a restore and a redone frame on the game thread
-  (until a rollback measured one, a redone frame counts as a played one, and a save plus restore of the current state times them) and
-  takes the most frames w with played + save + restore + w redone frames within 90% of a frame (`wotm_prediction.hpp`
-  `affordableWindow`): every frame may roll back while another player moves a stick or the mouse. The window drops at once and rises
+  in) it measures a played frame, a save, a restore and a redone frame on the game thread (until a rollback measured one, a redone
+  frame counts as a played one, and a save plus restore of the current state times them), and q, the share of final frames where
+  another player's input changed from the frame before (1 until measured). A prediction goes wrong when an input changes, so a window
+  of w rolls back on about min(1, w x q) of the frames: it takes the most frames w with played + save + that share of (restore + w
+  redone frames) within 90% of a frame, and one rollback frame (played + save + restore + w redone frames) within 1.8 frames, which
+  the next frame's slack absorbs (`wotm_prediction.hpp` `affordableWindow`). A player moving the mouse on every frame gives q near 1:
+  a rollback at every frame. The window drops at once and rises
   only after two measuring windows with room.
 - **State:** the snapshot is the synctest's (`docs/investigacoes/2026-11-18/rollback-synctest/README.md`): guest RAM in use,
   scratchpad, CPU context, VU0, the host state the game reads back (fixed-step clock, orbit camera, modifiers, intro skip, test cheats)

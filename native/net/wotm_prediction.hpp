@@ -68,26 +68,34 @@ namespace wotm_net
     };
 
     // A frame's costs on the game thread (ms): the frame as played (without its pacing wait), a snapshot saved and restored, and a
-    // frame redone by a rollback
+    // frame redone by a rollback; and `changes`, the share of frames where some other player's input differs from its previous frame
+    // (1 until measured: a rollback at every frame)
     struct FrameCosts
     {
-        double played = 0, save = 0, restore = 0, redo = 0;
+        double played = 0, save = 0, restore = 0, redo = 0, changes = 1;
     };
 
-    // The share of the frame a PC may fill: a rollback frame that runs long is absorbed by the next one's slack, but one that keeps
-    // running long slows the whole match
+    // The share of the frame a PC may fill on average: a rollback frame that runs long is absorbed by the next one's slack, but frames
+    // that keep running long slow the whole match. One rollback frame may take up to kWindowWorstShare frames (the next one's slack)
     constexpr double kWindowBudgetShare = 0.9;
+    constexpr double kWindowWorstShare = 1.8;
 
-    // The most frames w (up to `cap`) a PC can redo at every frame: played + save + restore + w redone frames within the budget. A
-    // remote player moving a stick or the mouse makes nearly every prediction wrong, so every frame may roll back
+    // The most frames w (up to `cap`) a PC can afford to run past its newest confirmed input. A prediction (the newest input repeated)
+    // goes wrong when an input changes, so with w frames predicted about min(1, w x changes) of the frames roll back: played + save +
+    // that share of (restore + w redone frames) must fit kWindowBudgetShare of the frame, and one rollback frame (played + save + restore
+    // + w redone frames) kWindowWorstShare. A remote player moving a stick or the mouse changes nearly every frame: a rollback at each
     inline uint32_t affordableWindow(const FrameCosts &c, double frameMs, uint32_t cap)
     {
-        const double room = kWindowBudgetShare * frameMs - (c.played + c.save + c.restore);
-        if (cap == 0 || room < c.redo)
-            return 0;
-        if (c.redo <= 0)
-            return cap;
-        return std::min(cap, static_cast<uint32_t>(room / c.redo));
+        uint32_t w = 0;
+        for (uint32_t n = 1; n <= cap; ++n)
+        {
+            const double rollback = c.restore + n * c.redo, base = c.played + c.save;
+            const double share = std::min(1.0, n * std::max(0.0, c.changes));
+            if (base + share * rollback > kWindowBudgetShare * frameMs || base + rollback > kWindowWorstShare * frameMs)
+                break;
+            w = n;
+        }
+        return w;
     }
 
     // The window a PC declares, from what it can afford each measuring window: down at once (a PC over budget slows the match), up only
