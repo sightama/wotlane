@@ -28,6 +28,7 @@
 #include "wotm_stagemap.hpp"
 #include "wotm_zip.hpp"
 #include "wotm_mapedit.hpp"
+#include "wotm_mouse.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
 #include "net/wotm_inputfile.hpp"
@@ -311,6 +312,19 @@ namespace
         CHECK(!ip::wanted(true, 144, false, false, true, false));   // replay
         CHECK(!ip::wanted(true, 144, false, false, false, true));   // network match
         CHECK(!ip::wanted(true, 60, true, false, false, true));
+    }
+
+    // A check run (WOTM_BACKGROUND set) never captures the real cursor: a person may be using the computer, and the checks steer the
+    // camera with WOTM_ORBITMOUSE, not the mouse. WOTM_MOUSECAM=0 turns capture off too.
+    TEST(cursor_capture_never_in_background_runs)
+    {
+        namespace ms = wotm::mouse;
+        CHECK(ms::mayCaptureCursor(nullptr, nullptr));
+        CHECK(ms::mayCaptureCursor("", nullptr));
+        CHECK(ms::mayCaptureCursor("0", "1"));
+        CHECK(!ms::mayCaptureCursor("1", nullptr));
+        CHECK(!ms::mayCaptureCursor("2", nullptr));
+        CHECK(!ms::mayCaptureCursor(nullptr, "0"));
     }
 
     // PS2X_PAD scripts count seconds from the first pad read: the browser's GetTime() is a wall-clock time (about 1.8e9 s), so

@@ -32,6 +32,14 @@ inline int64_t nowMs()
 // EE: the keyboard player's orbit is steering this frame
 inline void want() { g_wantUntil.store(nowMs() + 150, std::memory_order_relaxed); }
 inline bool wanted() { return nowMs() < g_wantUntil.load(std::memory_order_relaxed); }
+// Window: whether this run may capture the real cursor at all. Check runs (WOTM_BACKGROUND set) never do: someone may be using the
+// computer, and the checks steer the orbit with WOTM_ORBITMOUSE. WOTM_MOUSECAM=0 turns it off as well.
+inline bool mayCaptureCursor(const char *background, const char *mousecam)
+{
+    if (background && background[0] && background[0] != '0')
+        return false;
+    return !(mousecam && mousecam[0] == '0');
+}
 // Window: this frame's movement (only while the cursor is captured)
 inline void add(float dx, float dy)
 {
