@@ -325,6 +325,8 @@ namespace
         CHECK(!ms::mayCaptureCursor("1", nullptr));
         CHECK(!ms::mayCaptureCursor("2", nullptr));
         CHECK(!ms::mayCaptureCursor(nullptr, "0"));
+        CHECK(!ms::mayCaptureCursor("1", "1"));
+        CHECK(!ms::mayCaptureCursor("0", "0"));
     }
 
     // PS2X_PAD scripts count seconds from the first pad read: the browser's GetTime() is a wall-clock time (about 1.8e9 s), so
