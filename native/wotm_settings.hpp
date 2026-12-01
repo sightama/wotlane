@@ -60,6 +60,8 @@ enum Key
     DpadTarget,   // with the mod lock-on (TAP or HOLD) locked, d-pad left/right switch the target (1); 0 = the d-pad keeps walking
     HideHud,      // hides the HUD and the game's text during the fight (like the photo mode's HIDE HUD); the pause and the menus keep theirs
     VersusWins,   // the "WINS n" text of the HUD in versus fights; 1 = as in retail
+    LmsRespawns,  // Last Monster Standing (wotm_lms.inc): respawns of each monster, player or CPU (0..9)
+    ArcadeCpus,   // Arcade (wotm_arcade.inc): CPUs in the last normal fight (1..7; the run uses min(this, 8 - players))
     kKeys
 };
 
@@ -69,8 +71,8 @@ inline constexpr const char *kEnv[kKeys] = {"WOTM_RES",        "WOTM_ASPECT",   
                                             "WOTM_CAMSENS",    "WOTM_CAMINVERT",   "WOTM_RENDERSCALE", "WOTM_MSAA",      "WOTM_TEXFILTER",
                                             "WOTM_ANNOUNCER",  "WOTM_SKIPINTRO",   "WOTM_VIBRATION",   "WOTM_INTERP",
                                             "WOTM_SUPERJUMP",  "WOTM_FASTMONSTERS", "WOTM_TURBO",     "WOTM_VOL_SFX",   "WOTM_VOL_MUSIC",
-                                            "WOTM_HUDWIDE",     "WOTM_DPADTARGET",  "WOTM_HIDEHUD",    "WOTM_VERSUSWINS"};
-inline constexpr int kDefault[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1, 0, 1};
+                                            "WOTM_HUDWIDE",     "WOTM_DPADTARGET",  "WOTM_HIDEHUD",    "WOTM_VERSUSWINS", "WOTM_LMS_RESPAWNS", "WOTM_ARCADE_CPUS"};
+inline constexpr int kDefault[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1, 0, 1, 0, 3};
 inline constexpr const char *kPromptNames[] = {"auto", "original", "keyboard", "xbox", "playstation", "nintendo"};
 inline constexpr int kPromptStyles = 6;
 enum PromptStyle { PromptAuto, PromptOriginal, PromptKeyboard, PromptXbox, PromptPs, PromptNintendo };
@@ -86,7 +88,7 @@ inline constexpr const char *kAspectNames[] = {"dynamic", "4:3", "16:9", "16:10"
 inline constexpr float kAspectRatio[] = {0.f, 4.f / 3.f, 16.f / 9.f, 16.f / 10.f, 21.f / 9.f, 32.f / 9.f};
 inline constexpr int kAspects = 6;
 
-inline std::atomic<int> g_val[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1, 0, 1};
+inline std::atomic<int> g_val[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 5, 0, 100, 0, 0, 1, 0, 1, 1, 0, 0, 0, 100, 100, 1, 1, 0, 1, 0, 3};
 inline std::filesystem::path g_path;   // empty: no file (WOTM_SETTINGS=0 or before load)
 inline std::mutex g_fileMutex;
 inline bool g_pathPending = false;   // load found keys from an older layout: rewrites the file at the end of load
@@ -224,6 +226,8 @@ inline bool parse(Key k, const char *s, int &out)
         return true;
     case Vsync: out = *s == '0' ? 0 : 1; return true;
     case Announcer: out = std::clamp(std::atoi(s), 0, 2); return true;
+    case LmsRespawns: out = std::clamp(std::atoi(s), 0, 9); return true;
+    case ArcadeCpus: { const int v = std::atoi(s); if (v <= 0) return false; out = std::clamp(v, 1, 7); return true; }
     case LockToggle:
         if (!std::strcmp(s, "tap") || !std::strcmp(s, "on")) { out = 1; return true; }
         if (!std::strcmp(s, "hold")) { out = 2; return true; }

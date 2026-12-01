@@ -14,6 +14,7 @@
 #include "wotm_detmath.hpp"
 #include "wotm_freecam.h"
 #include "wotm_glsl.hpp"
+#include "wotm_fightbook.hpp"
 #include "wotm_lockon.hpp"
 #include "wotm_hudedge.hpp"
 #include "wotm_pace.hpp"
@@ -27,6 +28,7 @@
 #include "wotm_stagemap.hpp"
 #include "wotm_zip.hpp"
 #include "wotm_mapedit.hpp"
+#include "wotm_mouse.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
 #include "net/wotm_inputfile.hpp"
@@ -310,6 +312,21 @@ namespace
         CHECK(!ip::wanted(true, 144, false, false, true, false));   // replay
         CHECK(!ip::wanted(true, 144, false, false, false, true));   // network match
         CHECK(!ip::wanted(true, 60, true, false, false, true));
+    }
+
+    // A check run (WOTM_BACKGROUND set) never captures the real cursor: a person may be using the computer, and the checks steer the
+    // camera with WOTM_ORBITMOUSE, not the mouse. WOTM_MOUSECAM=0 turns capture off too.
+    TEST(cursor_capture_never_in_background_runs)
+    {
+        namespace ms = wotm::mouse;
+        CHECK(ms::mayCaptureCursor(nullptr, nullptr));
+        CHECK(ms::mayCaptureCursor("", nullptr));
+        CHECK(ms::mayCaptureCursor("0", "1"));
+        CHECK(!ms::mayCaptureCursor("1", nullptr));
+        CHECK(!ms::mayCaptureCursor("2", nullptr));
+        CHECK(!ms::mayCaptureCursor(nullptr, "0"));
+        CHECK(!ms::mayCaptureCursor("1", "1"));
+        CHECK(!ms::mayCaptureCursor("0", "0"));
     }
 
     // PS2X_PAD scripts count seconds from the first pad read: the browser's GetTime() is a wall-clock time (about 1.8e9 s), so
@@ -1257,6 +1274,65 @@ namespace
         st::g_netProfile.store(false);
         CHECK(st::l3Dash(0));
         st::setL3Dash(1, true);
+    }
+    // The per-monster bookkeeping of a fight (wotm_fightbook.hpp): respawns left, kills and deaths of each monster slot. Last Monster
+    // Standing keeps it and other modes (the world mode) can use the same one
+    TEST(fightbook_counts_respawns_kills_and_deaths_per_slot)
+    {
+        wotm::fightbook::Book b;
+        b.reset(2, 6);
+        CHECK(b.slots() == 6);
+        CHECK(b.respawnsLeft(0) == 2 && b.respawnsLeft(5) == 2 && b.respawnsLeft(6) == 0 && b.respawnsLeft(-1) == 0);
+        CHECK(b.spendRespawn(0) && b.respawnsLeft(0) == 1);
+        CHECK(b.spendRespawn(0) && !b.spendRespawn(0) && b.respawnsLeft(0) == 0);
+        b.clearRespawns(5);
+        CHECK(b.respawnsLeft(5) == 0 && b.respawnsLeft(4) == 2 && b.respawnsLeft(1) == 2);
+        b.clearRespawns(-1);
+        b.recordDeath(1, 0);   // slot 1 was brought down by slot 0
+        b.recordDeath(1, 4);
+        b.recordDeath(2, -1);  // no killer (the army, a fall)
+        b.recordDeath(3, 3);   // a monster taking itself out is a death, not a kill
+        CHECK(b.kills(0) == 1 && b.kills(4) == 1 && b.kills(3) == 0);
+        CHECK(b.deaths(1) == 2 && b.deaths(2) == 1 && b.deaths(3) == 1 && b.deaths(0) == 0);
+        b.recordDeath(9, 0);   // out of range: ignored
+        b.recordDeath(2, 9);
+        CHECK(b.kills(0) == 1 && b.deaths(2) == 2);
+        b.reset(0, 4);
+        CHECK(b.kills(0) == 0 && b.deaths(1) == 0 && b.respawnsLeft(0) == 0 && b.slots() == 4);
+        b.reset(1, 99);   // more slots than the book holds: clamped
+        CHECK(b.slots() == wotm::fightbook::kMaxSlots);
+    }
+    // Arcade CPUs (ARCADE CPUS on the FEATURES tab): the most CPUs in an arcade fight, 1 to 7, default 3 (the run uses the smaller of it
+    // and 8 minus the players)
+    TEST(arcade_cpus_setting_is_1_to_7_and_per_pc)
+    {
+        namespace st = wotm::settings;
+        CHECK(std::string(st::kEnv[st::ArcadeCpus]) == "WOTM_ARCADE_CPUS" && st::kDefault[st::ArcadeCpus] == 3);
+        for (int k = 0; k < st::kKeys; ++k)
+            CHECK(st::g_val[k].load() == st::kDefault[k]);
+        int v = -1;
+        CHECK(st::parse(st::ArcadeCpus, "5", v) && v == 5);
+        CHECK(st::parse(st::ArcadeCpus, "99", v) && v == 7);
+        CHECK(!st::parse(st::ArcadeCpus, "0", v) && !st::parse(st::ArcadeCpus, "x", v));
+        st::g_netProfile.store(true);
+        CHECK(!st::forced(st::ArcadeCpus));
+        st::g_netProfile.store(false);
+    }
+    // Last Monster Standing respawns (LMS RESPAWNS on the FEATURES tab): 0 to 9 for every monster, default 0. Only the offline menu path
+    // arms the mode, so the network profile leaves it alone
+    TEST(lms_respawns_setting_is_0_to_9_and_per_pc)
+    {
+        namespace st = wotm::settings;
+        CHECK(std::string(st::kEnv[st::LmsRespawns]) == "WOTM_LMS_RESPAWNS" && st::kDefault[st::LmsRespawns] == 0);
+        for (int k = 0; k < st::kKeys; ++k)
+            CHECK(st::g_val[k].load() == st::kDefault[k]);
+        int v = -1;
+        CHECK(st::parse(st::LmsRespawns, "4", v) && v == 4);
+        CHECK(st::parse(st::LmsRespawns, "42", v) && v == 9);
+        CHECK(st::parse(st::LmsRespawns, "-3", v) && v == 0);
+        st::g_netProfile.store(true);
+        CHECK(!st::forced(st::LmsRespawns));
+        st::g_netProfile.store(false);
     }
     // Lock-on (FEATURES tab): 0 the game's L1 + R1, 1 TAP (one press locks, another releases), 2 HOLD (locked while R1 is held); D-PAD
     // TARGET SWITCH on by default. Both change game state (the lock), so the network profile keeps lock-on at 0 and a stored HOLD stays offline

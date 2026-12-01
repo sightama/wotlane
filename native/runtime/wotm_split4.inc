@@ -72,6 +72,7 @@ namespace wotm_split4
     int g_views = 0;                // quadrant views built (0 = none: retail fullscreen or halves)
     bool g_wasUnified = false;      // the unified view (victory) was on in the previous frame
     bool g_cinemaFull = false;      // fullscreen cinematic (cinemaViews)
+    int g_coopViews = 0;            // co-op campaign with players out (wotm_coop.inc): views with whoever remains (1 to 3; 0 = the start's)
     unsigned g_hudCalls[4] = {};    // diagnostic (WOTM_SPLITLOG): Hud::update of each HUD since the last line
     unsigned g_hudPaused = 0;       // diagnostic (WOTM_SPLITLOG): HUD 2/3 updates paused midway since the last line
     int g_loadExtra = 0;            // players 3 and 4 on the AI path (from LoadLevelFiles to InitPlayers)
@@ -97,14 +98,16 @@ namespace wotm_split4
         ctx->f[13] = f13;
         ctx->pc = addr;
         fn(rdram, ctx, runtime);
+        wotmFinishGuestCall(rdram, ctx, runtime);
         *ctx = saved;
     }
 
-    // Players on the quadrant screen right now (0 = not applicable): 3 or 4 in the Shell, in one of the split-screen modes (3, 6 and 7)
+    // Players on the quadrant screen right now (0 = not applicable): 3 or 4 in the Shell, in one of the split-screen modes (3, 6 and 7) or in
+    // the co-op campaign (mode 1, wotm_coop.inc)
     int splitPlayers(uint8_t *rdram)
     {
         const int32_t n = static_cast<int32_t>(FAST_READ32(kNumPlayers)), mode = static_cast<int32_t>(FAST_READ32(kGameMode));
-        return g_players && n >= 3 && n <= 4 && (mode == 3 || mode == 6 || mode == 7) ? n : 0;
+        return g_players && n >= 3 && n <= 4 && (mode == 1 || mode == 3 || mode == 6 || mode == 7) ? n : 0;
     }
 
     constexpr float kStripFov = 2.f / 3.f;   // screen distance of the 640 x 112 strip (3 players), as a fraction of fullscreen's
@@ -145,6 +148,8 @@ namespace wotm_split4
     // Cameras 2 and 3 back to players 3 and 4, on POV 0 (the victory left them on the winner, POV 7)
     void refollow(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        if (g_coopViews)
+            return;   // co-op with players out: wotm_coop.inc puts each camera on its view's player
         for (int v = 2; v < g_views; ++v)
         {
             const uint32_t m = FAST_READ32(kMonsters + 4u * uint32_t(v));
@@ -302,9 +307,10 @@ namespace wotm_split4
         g_origGrapple(rdram, ctx, runtime);
         if (ra && ctx->pc == ra && g_views && !FAST_READ32(kUnified) && splitPlayers(rdram))
         {
-            if (g_cinemaFull)
+            // co-op with 2 views: the original already gave view 0 back half of its viewport
+            if (g_cinemaFull || g_coopViews == 1)
                 applyDef(rdram, ctx, runtime, 0u, kViewDef);
-            else
+            else if (g_coopViews != 2)
                 applyQuad(rdram, ctx, runtime, 0u);
         }
     }
@@ -816,7 +822,7 @@ namespace wotm_split4
                 FAST_WRITE8(b + 0xC, 0);
         if (own)
             FAST_WRITE8(own + 0xC, on);
-        if (me == 2u && g_views == 3 && !g_cinemaFull && !FAST_READ32(kUnified))
+        if (me == 2u && (g_coopViews ? g_coopViews : g_views) == 3 && !g_cinemaFull && !FAST_READ32(kUnified))
             stripHudBar(rdram, own);
     }
 
@@ -1050,7 +1056,9 @@ namespace wotm_split4
             if ((FAST_READ32(kMonsters + 4u * uint32_t(i)) & 0x1FFFFFFFu) == m)
                 who = i;
         const int32_t humanPoints = static_cast<int32_t>(FAST_READ32(kPointTypes + 16u + 4u));   // list 1
-        const bool asAi = ra && who >= humanPoints && who < 4 && splitPlayers(rdram) && FAST_READ32(m + kPlayerNum) == 1u;
+        // co-op campaign (mode 1): list 2 is the AIs'; wotm_coop.inc puts the players beside player 1
+        const bool coop = FAST_READ32(kGameMode) == 1u;
+        const bool asAi = ra && !coop && who >= humanPoints && who < 4 && splitPlayers(rdram) && FAST_READ32(m + kPlayerNum) == 1u;
         if (asAi)
             FAST_WRITE32(m + kPlayerNum, 2u);
         g_origStartPoint(rdram, ctx, runtime);
@@ -1060,7 +1068,7 @@ namespace wotm_split4
         // another's point (all occupied: the last one tried is kept). Two monsters in the same place: the push between them gave NaN in the position
         // (and the player's camera went along). A monster within 120 of another: again like an AI's first spawn (list 2, the
         // corners, with the same free-point test).
-        if (ra && ctx->pc == ra && who >= 0 && splitPlayers(rdram))
+        if (ra && ctx->pc == ra && who >= 0 && !coop && splitPlayers(rdram))
         {
             const uint32_t cs = FAST_READ32(m + 0xC) & 0x1FFFFFFFu;
             bool near = false;

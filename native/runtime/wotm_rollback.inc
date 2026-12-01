@@ -370,6 +370,26 @@ namespace wotm_rollback
         add(rb::memoryPiece("cheats: god mode applied", &g_godApplied, sizeof g_godApplied));   // WOTM_CHEATS (tests)
         add(rb::memoryPiece("cheats: last automatic win", &g_autoWinLast, sizeof g_autoWinLast));
         add(atomicPiece("cheats: win requested", g_wotmCheatWin));
+        // Last Monster Standing: the fight's host state (who is out, who won, the respawns, kills and deaths); a redo must find it as it was
+        add(rb::memoryPiece("lms: respawns", &wotm_lms::g_respawns, sizeof wotm_lms::g_respawns));
+        add(rb::memoryPiece("lms: players out", wotm_lms::g_humOut, sizeof wotm_lms::g_humOut));
+        add(rb::memoryPiece("lms: CPUs out", wotm_lms::g_aiOut, sizeof wotm_lms::g_aiOut));
+        add(rb::memoryPiece("lms: end of fight", &wotm_lms::g_winFrames, sizeof wotm_lms::g_winFrames));
+        add(rb::memoryPiece("lms: ended", &wotm_lms::g_ended, sizeof wotm_lms::g_ended));
+        add(rb::memoryPiece("lms: winner", &wotm_lms::g_winner, sizeof wotm_lms::g_winner));
+        add(rb::memoryPiece("lms: last out", &wotm_lms::g_lastOut, sizeof wotm_lms::g_lastOut));
+        add(rb::memoryPiece("lms: dialog camera", &wotm_lms::g_dialogCs, sizeof wotm_lms::g_dialogCs));
+        add(rb::memoryPiece("lms: dialog camera calls", &wotm_lms::g_dialogCsCalls, sizeof wotm_lms::g_dialogCsCalls));
+        add(rb::memoryPiece("lms: fight book", &wotm_lms::g_book, sizeof wotm_lms::g_book));
+        // The co-op layer that Last Monster Standing's revive and eliminate go through (also the co-op campaign's): who is out, the views
+        // with whoever remains and the temporary swaps of the HUD and of InitPlayers
+        add(rb::memoryPiece("co-op: players out", wotm_coop::g_out, sizeof wotm_coop::g_out));
+        add(rb::memoryPiece("co-op: views", &wotm_coop::g_views, sizeof wotm_coop::g_views));
+        add(rb::memoryPiece("co-op: view map", wotm_coop::g_map, sizeof wotm_coop::g_map));
+        add(rb::memoryPiece("co-op: view slots saved", wotm_coop::g_viewSlotSaved, sizeof wotm_coop::g_viewSlotSaved));
+        add(rb::memoryPiece("co-op: HUD swap", &wotm_coop::g_hudSwap, sizeof wotm_coop::g_hudSwap));
+        add(rb::memoryPiece("co-op: InitPlayers state", &wotm_coop::g_initAfter, sizeof wotm_coop::g_initAfter));
+        add(rb::memoryPiece("split4: co-op views", &wotm_split4::g_coopViews, sizeof wotm_split4::g_coopViews));
         add(wotmSoundRollbackPiece());
         std::fprintf(stderr, "[synctest] snapshot: %zu pieces:", g_state.size());
         for (size_t i = 0; i < g_state.size(); ++i)

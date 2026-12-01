@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -120,9 +121,11 @@ void wotmCreatorInstall();   // wotm_mainmenu.inc (wotm_creator.inc): WOTM_CREAT
 
 // Debug cheats: the window (F1 menu, wotm_live.inc) writes, the EE thread (monsterUpdateCheats) reads. Bits in wotm_cheats.h.
 #include "wotm_cheats.h"
+#include "wotm_guestcall.h"   // finishes the calls to game code made from inside hooks
 #include "wotm_settings.hpp"   // live options ("recompiled options" panel and launcher)
 std::atomic<uint32_t> g_wotmCheats{0};
 std::atomic<bool> g_wotmCheatWin{false};
+std::atomic<uint32_t> g_wotmCheatKill{0};
 
 // Debug free camera (F5): the window (wotm_freecam.inc) moves the pose, the EE thread puts it into view 0's _cs (freeCamWrite).
 #include "wotm_freecam.h"
@@ -146,6 +149,8 @@ WotmFreeCamPose g_wotmFreeCamPose;
 #include "wotm_split4.inc"
 // Elimination and minigames with 3 and 4 players (on top of the wotm_split4.inc hooks)
 #include "wotm_modes4.inc"
+// Campaign with 2 to 4 players (on top of the hooks of wotm_split4.inc and wotm_modes4.inc)
+#include "wotm_coop.inc"
 // mods/ folder that overrides disc files (MODS.md): fileCdSearchFile and sceCdRead.
 #include "wotm_mods.inc"
 // Mod skins in a fight (item 8): base costume's sounds and AIs randomly given a skin
@@ -161,6 +166,12 @@ WotmFreeCamPose g_wotmFreeCamPose;
 #include "wotm_stagemap.inc"
 // Map editor: a session over the stock stage on screen, its live preview and its save (WOTM_MAPEDIT)
 #include "wotm_mapedit.inc"
+// Log of the AI's actions (WOTM_AILOG)
+#include "wotm_ai.inc"
+// Arcade: 5 fights in a row against CPUs, a boss at the end (the ARCADE row of the menu, WOTM_ARCADE)
+#include "wotm_arcade.inc"
+// Last Monster Standing: everyone against everyone with X respawns each (the LAST MONSTER STANDING row of the menu, WOTM_LMS)
+#include "wotm_lms.inc"
 
 namespace
 {
@@ -343,7 +354,31 @@ namespace
     int g_matchMode = 0, g_matchContinues = 2;   // WOTM_MODE=<mode>[:<continues>] (6 elimination, 7 dodgeball, 8 big shot, 9 crush)
     int g_matchKillTarget = 0;                   // WOTM_KILLTARGET=<n>: wins to end the match (0: never ends)
     unsigned g_matchCount = 0;
+    // WOTM_AIVSAI: "1" = every player under the AI; list "2,3,4" = only those (bots in the player slots, the rest human)
     bool g_aiVsAi = false;
+    unsigned g_aiVsAiMask = 0;   // bit i: player i + 1 under the AI
+    bool aiVsAiSlot(int slot) { return slot >= 0 && slot < 4 && (g_aiVsAiMask >> slot & 1u); }
+    bool aiVsAiAll() { return g_aiVsAiMask == 0xFu; }
+
+    // WOTM_LIVES=1..9 (test: run out of lives quickly); 0 = no variable (the game's lives)
+    uint32_t livesOverride()
+    {
+        static const uint32_t s_lives = [] {
+            const char *e = std::getenv("WOTM_LIVES");
+            const int n = e && !wotm::settings::g_netProfile.load(std::memory_order_relaxed) ? std::atoi(e) : 0;   // offline only
+            return uint32_t(n >= 1 && n <= 9 ? n : 0);
+        }();
+        return s_lives;
+    }
+
+    // Shell::InitPlayerLives (leaf: m_lives[0..3] = NUM_LIVES[m_mode], at the start of the game) with WOTM_LIVES: writes N
+    void initPlayerLivesFixed(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        (void)runtime;
+        for (uint32_t i = 0; i < 4; ++i)
+            WRITE32(kShell + 0x2BBC + 4 * i, livesOverride());
+        ctx->pc = GPR_U32(ctx, 31);
+    }
 
     void userintMainDirect(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -358,6 +393,7 @@ namespace
             ctx->pc = GPR_U32(ctx, 31);
             return;
         }
+        const uint32_t storyLevel = READ32(kShell + 0x2BB0);   // the level the story left (adventure, WOTM_MODE=1)
         for (uint32_t i = 0; i < 16; ++i)
             WRITE32(kShell + 0x2938 + 4 * i, 0);                         // m_monsterSel (4 players + up to 12 AIs, up to 0x2978)
         for (uint32_t i = 0; i < 12; ++i)
@@ -398,16 +434,50 @@ namespace
         WRITE32(kShell + 0x2BB4, static_cast<uint32_t>(g_matchPlayers));  // m_numPlayers
         WRITE32(kShell + 0x2BB8, static_cast<uint32_t>(g_matchAIs));     // m_numAIs
         for (uint32_t i = 0; i < 4; ++i)
-            WRITE32(kShell + 0x2BBC + 4 * i, 3);                         // m_lives
+            if (g_matchMode != 1 || !g_matchCount)
+                WRITE32(kShell + 0x2BBC + 4 * i, livesOverride() ? livesOverride() : 3u);   // m_lives (in the adventure, only on the first match)
         // m_mode: 1-player free for all (2) or multiplayer battle (3: TheGame::gameReestablishViews creates the two split-screen views
         // in modes 3, 6 and 7; with 2 the fight stayed in a single view and the cutscenes, which toggle the split, turned it on)
         // WOTM_MODE (with 2 or more players): elimination (6, continues in m_elimination and both m_continues, starting monsters
         // marked used the way retail's select screen leaves them) or a minigame (7 dodgeball, 8 big shot, 9 crush; the stage is 25, 26 or 27)
-        const uint32_t mode = g_matchPlayers > 1 && g_matchMode ? uint32_t(g_matchMode) : g_matchPlayers > 1 ? 3u : 2u;
+        const uint32_t mode = g_matchMode == 1 || (g_matchPlayers > 1 && g_matchMode) ? uint32_t(g_matchMode) : g_matchPlayers > 1 ? 3u : 2u;
         WRITE32(kShell + 0x2C10, mode);
         WRITE32(kShell + 0x2B54, mode);                                   // m_battleMode
         WRITE32(kGame + 0x1203C8, mode);                                  // TheGame::m_gameMode
-        if (mode == 6u)
+        if (mode == 1u)
+        {
+            // Adventure (WOTM_MODE=1; with WOTM_PLAYERS, the co-op campaign of wotm_coop.inc): the WOTM_MATCH's stage on the first match;
+            // on the next ones, what the story left in m_levelNum (next stage, boss phase or the same), with its lives and points. The
+            // AIs are the stage's (like leaving the campaign's selection, adventureAis of wotm_padsel.inc); the WOTM_MATCH's don't count.
+            static int s_level = -1;
+            const uint32_t level = s_level < 0 ? static_cast<uint32_t>(g_matchLevel) : storyLevel;
+            if (s_level < 0)
+            {
+                WRITE32(kShell + 0x2B2C, 0);   // accumulated points
+                WRITE32(kShell + 0x2C18, 0);   // came from a save
+            }
+            s_level = static_cast<int>(level);
+            WRITE32(kShell + 0x2BB0, level);
+            for (uint32_t i = 4; i < 16; ++i)
+                WRITE32(kShell + 0x2938 + 4 * i, 0);
+            const uint32_t n = std::min(level < 17u ? READ32(kShell + 0x29E0 + 4 * level) : 0u, 4u);
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                WRITE32(kShell + 0x2938 + 4 * (4 + i), READ32(wotm::sym::levelMonsters + 48 * level + 4 * i));
+                WRITE32(kShell + 0x2BE0 + 4 * (2 + i), READ32(wotm::sym::levelMonsterModels + 16 * level + 4 * i));
+            }
+            WRITE32(kShell + 0x2BB8, n);
+            WRITE32(wotm::sym::continueDecoding, 0);
+            g_matchAIs = static_cast<int>(n);
+            for (int i = 0; i < static_cast<int>(n); ++i)
+            {
+                const uint32_t sel = READ32(kShell + 0x2938 + 4 * (4 + i));
+                g_matchMonsters[g_matchPlayers + i] = static_cast<int>(sel >> 5);
+                costumes[g_matchPlayers + i] = static_cast<int>(READ32(kShell + 0x2BE0 + 4 * (2 + i)));
+            }
+            g_matchLevel = static_cast<int>(level);
+        }
+        else if (mode == 6u)
         {
             WRITE32(kShell + 0x2B48, static_cast<uint32_t>(g_matchContinues));   // m_elimination
             WRITE32(kShell + 0x2B40, static_cast<uint32_t>(g_matchContinues));   // m_continues[0..1]
@@ -432,9 +502,9 @@ namespace
                     wotm_split4::g_extraCostume[i - 2] = 0;
             }
         }
-        std::fprintf(stderr, "[match] %u: monster %d:%d (player%s)", ++g_matchCount, g_matchMonsters[0], costumes[0], g_aiVsAi ? " under AI" : "");
+        std::fprintf(stderr, "[match] %u: monster %d:%d (player%s)", ++g_matchCount, g_matchMonsters[0], costumes[0], aiVsAiSlot(0) ? " under AI" : "");
         for (int i = 1; i < g_matchPlayers; ++i)
-            std::fprintf(stderr, " and %d:%d (player %d)", g_matchMonsters[i], costumes[i], i + 1);
+            std::fprintf(stderr, " and %d:%d (player %d%s)", g_matchMonsters[i], costumes[i], i + 1, aiVsAiSlot(i) ? " under AI" : "");
         std::fprintf(stderr, " %s", g_matchAIs ? "vs" : (g_matchPlayers > 1 ? "no AI" : "alone"));
         for (int i = g_matchPlayers; i < g_matchPlayers + g_matchAIs; ++i)
             std::fprintf(stderr, " %d:%d", g_matchMonsters[i], costumes[i]);
@@ -443,7 +513,38 @@ namespace
         ctx->pc = GPR_U32(ctx, 31);
     }
 
-    void uiMainSkipped(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->pc = GPR_U32(ctx, 31); }
+    // uiMain(0) is the opening movie: a no-op in a direct match. uiMain(1) (the endings, with needOutro, and the credits) plays for the
+    // adventure and the arcade, which are the only direct matches that reach it
+    PS2Runtime::RecompiledFunction g_origUiMain = nullptr;
+    void uiMainSkipped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (GPR_U32(ctx, 4) == 1u && g_origUiMain && (g_matchMode == 1 || wotm_arcade::on()))
+            g_origUiMain(rdram, ctx, runtime);
+        else
+            ctx->pc = GPR_U32(ctx, 31);
+    }
+
+    // Direct adventure (WOTM_MODE=1): without the victory's "save?" (displayDialog 2). EvaluateOnePlayerStoryStatus has already moved the
+    // story to the next stage before it; skipping equals "don't save" and the next match goes on by itself.
+    PS2Runtime::RecompiledFunction g_origDialogAdventure = nullptr;
+    void dialogAdventure(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == wotm::fn::displayDialog__Fi && GPR_U32(ctx, 4) == 2u)
+        {
+            std::fprintf(stderr, "[match] adventure: no save dialog, going on to stage %u\n", READ32(kShell + 0x2BB0));
+            WRITE32(kShell + 0x2BCC, 0);   // m_inSession 0 and m_inMenus 1, as wonLevelOverlay leaves them: main loads the next stage
+            WRITE32(kShell + 0x2BD0, 1);
+            ctx->pc = GPR_U32(ctx, 31);
+            return;
+        }
+        // WOTM_COOPRETRY=1: at the game over (dialog 1) the synthetic X of wotm_coop::retryCross
+        if (wotm_coop::retryTest() && ctx->pc == wotm::fn::displayDialog__Fi && GPR_U32(ctx, 4) == 1u)
+        {
+            std::fprintf(stderr, "[match] game over: synthetic X in 4 s (WOTM_COOPRETRY)\n");
+            wotm_coop::retryCross();
+        }
+        g_origDialogAdventure(rdram, ctx, runtime);
+    }
 
     void evaluateGameStatusLogged(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -470,32 +571,53 @@ namespace
     // WOTM_AIVSAI=1: the player is also controlled by the game's AI. Monster::playerInit (0x165F10) jumps to Monster::aiInit
     // (0x166038) with the same registers, like a `j`: m_playerNum stays 2 and Monster::update reads inputs from Ai::updateInputs.
     // Camera and HUD stay on the player (SetPlayerMonster). Resuming mid-function lands directly in aiInit (the jump doesn't come back here).
-    // TheGame::SetAIMonster (0x137B10) recomputes m_numAIs (0x1203E0) by counting slots with m_playerNum 2, which now includes the
-    // player; m_monsters[4 + i] would be read past the last AI (sound banks, pickups). After it runs, the players are subtracted from the count.
+    // TheGame::SetAIMonster (0x137B10) recomputes m_numAIs (0x1203E0) by counting slots with m_playerNum 2 (with the player, m_monsters[4 + i]
+    // would be read past the last AI: sound banks, pickups) and, on adventure level 2, turns off every Robo-47 with m_playerNum 2 (the AI's
+    // only comes in after Togera): the Robo-47 player vanished. During it the players go back to 1.
     constexpr uint32_t kPlayerInit = wotm::fn::playerInit__7Monster, kAiInit = wotm::fn::aiInit__7Monster, kSetAIMonster = wotm::fn::SetAIMonster__7TheGameiiii;
-    PS2Runtime::RecompiledFunction g_aiInit = nullptr, g_origSetAIMonster = nullptr;
+    PS2Runtime::RecompiledFunction g_aiInit = nullptr, g_origSetAIMonster = nullptr, g_origPlayerInit = nullptr;
 
+    // With the list (WOTM_AIVSAI=2,3,4) only the marked slot goes to aiInit: SetPlayerMonster writes m_monsters[i] before playerInit,
+    // and the respawns (wotm_coop.inc, wotm_split4.inc) call playerInit with the monster already in the slot
     void playerInitAsAi(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        if (!aiVsAiAll() && ctx->pc == kPlayerInit)
+        {
+            const uint32_t m = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
+            int slot = -1;
+            for (int i = 0; i < 4 && slot < 0; ++i)
+                if (m && (READ32(kGame + 0x120380 + 4 * i) & 0x1FFFFFFFu) == m)   // m_monsters[i]
+                    slot = i;
+            if (!aiVsAiSlot(slot))
+            {
+                g_origPlayerInit(rdram, ctx, runtime);
+                return;
+            }
+        }
         ctx->pc = kAiInit;
         g_aiInit(rdram, ctx, runtime);
     }
 
     void setAIMonsterCounted(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        const bool entry = ctx->pc == kSetAIMonster;
-        g_origSetAIMonster(rdram, ctx, runtime);
-        if (!entry)
-            return;
-        const int32_t players = static_cast<int32_t>(READ32(kShell + 0x2BB4));
-        int32_t n = static_cast<int32_t>(READ32(kGame + 0x1203E0));
-        for (int32_t i = 0; i < players && i < 4; ++i)
+        uint32_t flipped[4];
+        int n = 0;
+        if (ctx->pc == kSetAIMonster)
         {
-            const uint32_t m = READ32(kGame + 0x120380 + 4 * i);   // m_monsters[i]
-            if (m && READ32(m + 0x18) == 2u)                       // m_playerNum
-                --n;
+            const int32_t players = static_cast<int32_t>(READ32(kShell + 0x2BB4));
+            for (int32_t i = 0; i < players && i < 4; ++i)
+            {
+                const uint32_t m = READ32(kGame + 0x120380 + 4 * i);   // m_monsters[i]
+                if (m && READ32(m + 0x18) == 2u)                       // m_playerNum
+                {
+                    WRITE32(m + 0x18, 1u);
+                    flipped[n++] = m;
+                }
+            }
         }
-        WRITE32(kGame + 0x1203E0, static_cast<uint32_t>(n < 0 ? 0 : n));
+        g_origSetAIMonster(rdram, ctx, runtime);
+        while (n > 0)
+            WRITE32(flipped[--n] + 0x18, 2u);
     }
 
 #include "wotm_multi.inc"
@@ -675,7 +797,29 @@ namespace
         ctx->f[12] = damage;
         ctx->pc = kTakeDamage;
         g_origTakeDamage(rdram, ctx, runtime);
+        wotmFinishGuestCall(rdram, ctx, runtime);
         *ctx = saved;
+    }
+
+    // Brings living player i (m_monsters[i], 0..3) down with a takeDamage the size of their health; the source is the first living AI (or
+    // themselves). Returns 1 if it brought them down.
+    int killPlayer(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int i)
+    {
+        const int32_t players = static_cast<int32_t>(READ32(kShell + 0x2BB4));   // m_numPlayers
+        const uint32_t p = i >= 0 && i < 4 && i < std::max(players, 1) ? READ32(kGame + 0x120380 + 4 * i) & 0x1FFFFFFFu : 0u;
+        float hp;
+        const uint32_t hw = p ? READ32(p + 0x44C) : 0u;
+        std::memcpy(&hp, &hw, 4);
+        if (!p || READ8(p + 0xE8) || !(hp > 0.f))   // m_dead
+            return 0;
+        uint32_t src = p;
+        const int32_t ais = static_cast<int32_t>(READ32(kGame + 0x1203E0));   // m_numAIs
+        for (int32_t k = 0; k < ais && k < 12 && src == p; ++k)
+            if (const uint32_t ai = READ32(kGame + 0x120390 + 4 * k) & 0x1FFFFFFFu; ai && !READ8(ai + 0xE8))
+                src = ai;
+        if (g_origTakeDamage)
+            callTakeDamage(rdram, ctx, runtime, p, hp + 1000.f, src);
+        return 1;
     }
 
     void takeDamageCheat(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -823,14 +967,22 @@ namespace
                 wotm_mapedit_rt::tick(rdram);   // map editor: commands, live preview, save
             if (slot == 0 && g_wotmCheatWin.exchange(false))
             {
+                wotm_lms::cheatWin();   // Last Monster Standing: the CPUs brought down do not respawn
                 const int32_t ais = static_cast<int32_t>(READ32(kGame + 0x1203E0));   // m_numAIs
                 int killed = 0;
-                for (int32_t i = 0; i < ais && i < 4; ++i)
+                uint32_t by = m;   // the hit comes from the first living player: in the co-op campaign P1 may have left the stage
+                for (int32_t p = 0, np = std::min<int32_t>(static_cast<int32_t>(READ32(kShell + 0x2BB4)), 4); p < np; ++p)
+                    if (const uint32_t pm = READ32(kGame + 0x120380 + 4 * p); pm && !READ8(pm + 0xE8))
+                    {
+                        by = pm;
+                        break;
+                    }
+                for (int32_t i = 0; i < ais && i < 12; ++i)   // m_monsters has 16 slots; arcade and WOTM_MATCH go up to 7 AIs
                 {
                     const uint32_t ai = READ32(kGame + 0x120390 + 4 * i);   // m_monsters[4 + i]
                     if (ai && !READ8(ai + 0xE8))                           // m_dead
                     {
-                        callTakeDamage(rdram, ctx, runtime, ai, 100000.0f, m);
+                        callTakeDamage(rdram, ctx, runtime, ai, 100000.0f, by);
                         ++killed;
                     }
                 }
@@ -844,6 +996,14 @@ namespace
                     }
                 }
                 std::fprintf(stderr, "[debug] win the fight: %d AI(s) knocked down out of %d\n", killed, ais);
+            }
+            if (const uint32_t mask = g_wotmCheatKill.exchange(0))
+            {   // kill (key 8 of the F1 menu, WOTM_COOPKILL): the first player updated in the frame applies it to all in the mask
+                int done = 0;
+                for (int32_t i = 0; i < 4; ++i)
+                    if (mask & (1u << i))
+                        done += killPlayer(rdram, ctx, runtime, i);
+                std::fprintf(stderr, "[debug] kill: mask 0x%x, %d player(s) brought down\n", mask, done);
             }
         }
         g_origMonsterUpdate(rdram, ctx, runtime);
@@ -1789,8 +1949,10 @@ namespace
     LockToggle *lockToggleFor(uint8_t *rdram, uint32_t pf, int *slot)
     {
         const uint32_t owner = FAST_READ32(pf + kPadFlagsOwner);
-        if (!isPlayerMonster(rdram, owner, slot))
-            return nullptr;   // AI (its m_playerNum isn't 0 either)
+        // Human players only (m_playerNum 1). The AI (2, also the player under WOTM_AIVSAI) aims with L1+R1 (Ai::targetPin): remapped,
+        // L1 became block and R1 locked and released, and it kept blocking and countering nonstop
+        if (!isPlayerMonster(rdram, owner, slot) || FAST_READ32(owner + 0x18u) != 1u)
+            return nullptr;
         LockToggle *t = lockToggleFind(pf, true);
         if (t && t->owner != owner)
         {
@@ -2790,6 +2952,8 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     }
     wotm_split4::install(runtime);   // before the scePadRead hooks (free camera, lock-on): they wrap its hook
     wotm_modes4::install(runtime);   // wraps split4's end-of-round and InitPlayers hooks; the cheats' takeDamage wraps its own
+    wotm_ai::install(runtime);
+    wotm_coop::install(runtime);     // wraps the views, the start, InitPlayers and the end of round of split4 and modes4
     if ((g_origPolyBuild = runtime.lookupFunction(kPolyBuildPrim)))
         runtime.registerFunction(kPolyBuildPrim, &polyBuildPrimTapped);
     if ((g_origHier = runtime.lookupFunction(kHier)))
@@ -2896,7 +3060,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         if (const char *md = std::getenv("WOTM_MODE"))   // "<mode>[:<continues>]" (wotm_modes4.inc)
         {
             const int m = std::atoi(md);
-            g_matchMode = m >= 6 && m <= 9 ? m : 0;
+            g_matchMode = (m == 1 && !wotm::settings::g_netProfile.load(std::memory_order_relaxed)) || (m >= 6 && m <= 9) ? m : 0;   // the adventure is offline only
             if (const char *k = std::strchr(md, ':'))
                 g_matchContinues = std::clamp(std::atoi(k + 1), 0, 9);
         }
@@ -2918,6 +3082,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         if (g_matchLevel >= 0)
         {
             runtime.registerFunction(kUserintMain, &userintMainDirect);
+            g_origUiMain = runtime.lookupFunction(kUiMain);
             runtime.registerFunction(kUiMain, &uiMainSkipped);
             if ((g_origEvaluate = runtime.lookupFunction(kEvaluateGameStatus)))
                 runtime.registerFunction(kEvaluateGameStatus, &evaluateGameStatusLogged);
@@ -2927,8 +3092,24 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         else
             std::fprintf(stderr, "[wotm] invalid WOTM_MATCH (\"%s\"; use <monster>[:<costume 0-3>][,<AI>[:<costume>]...up to 7],<stage>)\n", e);
     }
-    if (std::getenv("WOTM_AIVSAI") && (g_aiInit = runtime.lookupFunction(kAiInit)) &&
-        (g_origSetAIMonster = runtime.lookupFunction(kSetAIMonster)))
+    if (const char *e = std::getenv("WOTM_AIVSAI"); e && *e && std::strcmp(e, "0") != 0)
+    {
+        g_aiVsAiMask = 0xFu;   // "1" = every player
+        if (std::strchr(e, ','))   // list: "2,3,4" = those players; "1," = only player 1
+        {
+            g_aiVsAiMask = 0;
+            for (const char *p = e; *p; ++p)
+                if (*p >= '1' && *p <= '4')
+                    g_aiVsAiMask |= 1u << (*p - '1');
+        }
+    }
+    if (livesOverride())
+    {
+        runtime.registerFunction(wotm::fn::InitPlayerLives__5Shell, &initPlayerLivesFixed);
+        std::fprintf(stderr, "[wotm] %u life/lives per player (WOTM_LIVES)\n", livesOverride());
+    }
+    if (g_aiVsAiMask && (g_aiInit = runtime.lookupFunction(kAiInit)) && (g_origSetAIMonster = runtime.lookupFunction(kSetAIMonster)) &&
+        (g_origPlayerInit = runtime.lookupFunction(kPlayerInit)))
     {
         g_aiVsAi = true;
         runtime.registerFunction(kPlayerInit, &playerInitAsAi);
@@ -2937,7 +3118,11 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
             runtime.registerFunction(kGameGetStartPoint, &startPointAsHumans);
         if ((g_origCamerasUpdate = runtime.lookupFunction(kCamerasUpdate)))
             runtime.registerFunction(kCamerasUpdate, &camerasUpdateAsHumans);
-        std::fprintf(stderr, "[wotm] player controlled by the AI (WOTM_AIVSAI)\n");
+        std::fprintf(stderr, "[wotm] players under the AI (WOTM_AIVSAI):");
+        for (int i = 0; i < 4; ++i)
+            if (aiVsAiSlot(i))
+                std::fprintf(stderr, " %d", i + 1);
+        std::fprintf(stderr, "%s\n", aiVsAiAll() ? " (all)" : "");
     }
     wotm_multi::install(runtime);   // after the LoadLevelFiles hook (stage load), which it wraps
     wotm_sync::init(runtime);
@@ -3053,8 +3238,12 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     extern void wotmVu0UcodeInstall(PS2Runtime &);   // wotm_live.inc: VU0 microcode without VIF0 in the game executable
     wotmVu0UcodeInstall(runtime);
     wotmSkinsInstall(runtime);   // last: wraps the SetPlayerMonster/SetAIMonster hooks (split4, WOTM_AIVSAI)
+    if (g_matchMode == 1 && g_matchLevel >= 0 && (g_origDialogAdventure = runtime.lookupFunction(wotm::fn::displayDialog__Fi)))
+        runtime.registerFunction(wotm::fn::displayDialog__Fi, &dialogAdventure);   // after the pause's one (wotm_pausemenu.inc)
     wotmCustomInstall(runtime);  // after the skins: wraps their SetAIMonster
     wotmTrainingInstall(runtime);   // last: the outermost hook on update/takeHit/takeDamage (sees the damage the cheats let through)
+    wotmArcadeInstall(runtime);   // after everything: its userintMain is outside the WOTM_MATCH's
+    wotmLmsInstall(runtime);      // after the arcade: its end-of-fight hooks are outside the arcade's
     wotmTrigCheckInstall(runtime);
     wotm_rollback::installRedoSkips(runtime);
     if (g_minRate > 0)
