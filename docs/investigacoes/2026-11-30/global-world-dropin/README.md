@@ -9,14 +9,18 @@ section 3.6 (on master, PR #238).
 `spike/latejoin-snapshot`, not for merge) shows that a tab which boots late and restores another tab's whole-state snapshot plays on
 identical to the tab that made it and to a tab that played from frame 0: Chrome and Firefox, 1 vs 1 at 60 Hz and 8 monsters at 30 Hz,
 snapshots taken up to 5 minutes into the fight, and in the longest run 90 hashed frames (3 minutes of play) after the restore, 0
-differing. Measured offline from the same snapshots, what changes between the fight's first frame (which a joiner can compute by
-itself) and the snapshot is about 0.4 MB after 1 minute and 0.6 MB after 5 minutes (brotli), or 1.2 to 1.7 MB sent as changed 4 KB
-pages, against 12 MB for the whole snapshot. **The spike restored whole snapshots; the delta encoding and its restore are not built
-yet** (plan step 1). Replay from frame 0 cannot work for a never-ending fight (the history grows without bound), and bot takeover is not
-a transport: it is how the joiner gets a seat, and it is needed with either transport.
+differing. The hash covers what the snapshot holds, so this shows that the snapshot restores across processes and engines and that
+nothing outside it diverged in these fights; it cannot see state the snapshot leaves out (see the risks). Measured offline from the same
+snapshots, what changes between an early frame (frame 1 or 60; a joiner can compute it by itself) and the snapshot is about 0.4 MB
+after 1 minute and 0.6 MB after 5 minutes (brotli), or 1.2 to 1.7 MB sent as changed 4 KB pages, against 12 MB for the whole snapshot;
+how it grows over a long fight (30 to 60 minutes; its bound is the whole 49 MB) is not measured. **The spike restored whole snapshots;
+the delta encoding and its restore are not built yet** (plan step 1). Replay from frame 0 cannot work for a never-ending fight (the
+history grows without bound), and bot takeover is not a transport: it is how the joiner gets a seat, and it is needed with either
+transport.
 
-What the spike does **not** show: a fight with human inputs, the world mode (#245's last-monster-standing, respawns, fight book), a
-native client against a browser, and the delta restore. Each is a step of the plan below.
+What the spike does **not** show: a fight with human inputs (offline, the net input queue and delay are not in play), the world mode
+(#245's last-monster-standing, respawns, fight book), rollback (#248) on, a native client against a browser, a phone, and the delta
+restore. Each is a step of the plan below.
 
 ## The three options
 
@@ -24,7 +28,7 @@ native client against a browser, and the delta restore. Each is a step of the pl
 |---|---|---|---|
 | What it is | A member's client serializes the whole state at an agreed frame F; the joiner restores it and plays on with the inputs from F | The joiner boots the stage and replays every input since frame 0 faster than real time | All seats hold a monster from the start; empty ones are bots; a joiner takes a bot's seat at a recorded frame and a leaver hands it back |
 | Role | state transport | state transport | seat model (needed with either transport: monsters are fixed at the stage load) |
-| Size | whole state 49.2 MB plus 12.1 MB of music samples (61.3 MB raw, 22 MB gzip). Delta from the fight's first frame, measured offline: 408 KB after 1 min, 575 KB after 5 min (8 monsters, brotli); 1.2 to 1.7 MB as changed 4 KB pages | inputs from frame 0: 8 players x 30 Hz x a few bytes, under 1 MB per 5 minutes | none of its own |
+| Size | whole state 49.2 MB plus 12.1 MB of music samples (61.3 MB raw, 22 MB gzip). Delta from an early frame, measured offline: 408 to 412 KB after 1 min, 575 KB after 5 min (8 monsters, brotli); 1.2 to 1.7 MB as changed 4 KB pages | inputs from frame 0: 8 players x 30 Hz x a few bytes, under 1 MB per 5 minutes | none of its own |
 | Time to be live | boot + transfer + restore + catch-up of the time F to live (table below) | T / (s - 1) for a fight T seconds old at s times real time. After 10 minutes: 8 minutes at s = 2.2 (Chrome, 8 monsters), 31 at s = 1.32 (Firefox); never on a device near s = 1 | n/a |
 | Never-ending fight | unaffected (the delta grows slowly with the wreckage) | unworkable: the history and the catch-up grow forever | n/a |
 | Server's role | asks a member for the snapshot at frame F, relays it (one 0.4 to 2 MB transfer), keeps the inputs from F, runs the takeover handshake | keeps every input since frame 0 for as long as the fight lives | records the takeover as an event at a frame in the input stream |
@@ -38,7 +42,7 @@ shared machine). Phones are unmeasured and probably below 1.3.
 ## Spike
 
 Code (branch `spike/latejoin-snapshot`, throwaway): `native/runtime/wotm_rollback.inc` gets a late-join mode next to the synctest
-(`WOTM_LATEJOIN_SAVE=<frame>`, `WOTM_LATEJOIN_LOAD=<frame>`, `WOTM_STATEHASH=<k>`) that serializes rollback's existing snapshot (the
+(`WOTM_LATEJOIN_SAVE=<frame>`, `WOTM_LATEJOIN_LOAD=<frame>`, `WOTM_LATEJOIN_HASH=<k>`) that serializes rollback's existing snapshot (the
 pieces `WOTM_SYNCTEST` restores: guest RAM, upper RAM in use, scratchpad, CPU context, VU0, the runtime's host state, fixed-step
 counters, orbit camera, modifiers, intro flag, sound engine) with its blobs as content, and hands it to the page through
 `MAIN_THREAD_EM_ASM`. `tools/browser_mp_test/latejoin_spike.mjs` runs three headless, muted tabs, each in its own browser context and so
@@ -56,6 +60,11 @@ measures what changed between two saved snapshots.
 | r4 | 8 monsters, 30 Hz | 1800 | Chrome | 2 of 2 (too short for the pass rule added later) | 33 / 0 |
 | r5 | 8 monsters, 30 Hz | 3600 | Firefox | 90 of 90 (3660 to 9000, 3 min) | 151 / 0 |
 
+r1 to r5 ran with the spike's hash switch named `WOTM_STATEHASH`, which `wotm_sync` also reads (a per-frame RAM hash file), so those
+tabs also hashed 32 MB a frame into a file named "60"; it does not touch the comparison but slows the tabs. The switch is now
+`WOTM_LATEJOIN_HASH`. Their `report.json` also carries a flat-offset delta (11 MB) that the size-changing sound piece misaligns;
+`latejoin_churn.mjs` gives the right figures, and the harness no longer writes the old ones.
+
 Costs, on a machine shared with other workers: restore 2.2 to 5.4 ms; decode 15 to 42 ms (232 ms once under load); save 8 to 10 ms
 (18 and 29 ms for the very first save in a tab); serialize and hand out 17 to 26 ms (91 ms and 1.2 s for the first one in a tab).
 
@@ -71,23 +80,32 @@ frame 0, so a joiner can read them from its own disc data instead of receiving t
    back at a frame. Seats 5 to 8 can switch between the game's AI and a pad today (`padAI` in `wotm_multi.inc`); seats 1 to 4 need the
    upstream `WOTM_AIVSAI=<list>` (bots in player seats). The seat's AI-only settings (damage factor, special weapon rules, air
    acceleration) switch at T. `WOTM_AIVSAI` is in the config hash, so the changing seat list must travel as events, never through it.
-   K/D is per seat in the guest (#245); the page shows it per person from frame T.
+   K/D is per seat in the guest (#245); the page shows it per person from frame T. The joiner plays the bot's species: picking a species
+   means picking among the free bot seats.
 2. **Baseline.** The joiner boots the world's stage with the world's configuration (stage, monsters, seed, modifiers, mods digest: what
    the config hash covers) and stops at the fight's first boundary (`g_index` 0, before any input applies: the lockstep's first frames
    are neutral). That state depends on the configuration only, so it equals every member's: nothing has to be sent for it.
-3. **Snapshot at an agreed frame.** The server picks a donor (a member on a desktop with a good link; another one if it fails) and sends
-   it "snapshot at frame F", a little ahead of live. At F the donor saves (8 to 10 ms on the game thread) and, off the game thread, sends
+3. **Snapshot at an agreed frame.** The server picks a donor (the member with the best measured frame headroom, desktops first; another
+   member if it fails; never the joiner) and sends it "snapshot at frame F", a little ahead of live. F must be a confirmed frame: with
+   rollback (#248) on, a frame every member's input for has arrived, saved outside a resimulation (`resimulating()`), so the snapshot is
+   never speculative. At F the donor saves (8 to 10 ms on the game thread) and, off the game thread, sends
    what differs from the first frame, compressed, with music blobs as (stream, offset) references: either changed 4 KB pages (it keeps
    12 000 page hashes of its own first frame, 100 KB; 1.2 to 1.7 MB) or the XOR form if it keeps a whole first-frame copy (49 MB; 0.4
    to 0.6 MB; desktops only).
 4. **Relay, catch-up, takeover (the handshake).** The server relays the delta in chunks and keeps the room's inputs from F. Seat k stays
    a bot the whole time, so the room never waits for the joiner. The joiner applies the delta at its boundary, restores, and runs the
-   inputs from F unpaced, outside the lockstep barrier, holdback and pace. When it is within a few frames of live it says READY; the
-   server then picks T = live + margin (the input delay plus a few frames), sends the takeover event to everyone, and the joiner's input
-   for seat k counts from T. A joiner that does not reach READY within a time limit (or drops) is forgotten and seat k simply stays a bot.
+   inputs from F unpaced, outside the lockstep barrier, holdback and pace. Its input timeline is built only from the server's retained
+   inputs (every member's, frames F onward, including the ones queued for F to F + delay before the snapshot); its own sampling, delay
+   schedule and sends start at T. When it is within a few frames of live it says READY; the server then picks T = live + margin (the input
+   delay plus a few frames), sends the takeover event to everyone, and the joiner's input for seat k counts from T. A joiner that does
+   not reach READY within a time limit (or drops) is forgotten, seat k simply stays a bot, and the joiner waits as a spectator and
+   retries.
 5. **Trust and checking.** The existing RAM hash (every 32 frames, guest RAM only, as 256 hashes of 128 KB blocks, server-compared)
-   covers the joiner's guest RAM from its first live window: a bad snapshot shows as a joiner-only desync, and the joiner retries from
-   another donor. Upper RAM and host state are not in that hash; a joiner-only divergence there surfaces when it reaches guest RAM.
+   checks the joiner, but the server keeps it out of the room's compare until it has passed: its hashes for the frames it caught up
+   through are checked against the ones the room already sent (the server keeps them with the retained inputs), and a joiner-only
+   mismatch drops the joiner (who retries from another donor), never ends the room. Upper RAM and host state are not in that hash; a
+   joiner-only divergence there surfaces when it reaches guest RAM. The decoder bounds every count and size it reads (a snapshot comes
+   from another player's machine).
 6. **Join gate.** The catch-up window W is the time from F to live: donor pick, save, upload, relay, apply and restore, about 2 to 5 s
    estimated. Catch-up then takes W / (s - 1):
 
@@ -98,10 +116,14 @@ frame 0, so a joiner can read them from its own disc data instead of receiving t
    | 1.32 (Firefox, 8 monsters) | 6.3 s | 9.4 s | 16 s |
    | 1.1 | 20 s | 30 s | 50 s |
 
-   The page measures s during the joiner's own boot (the cost of its frames up to the first boundary) and offers the join only above a
-   floor (about 1.3); below it, the device could not keep up with the room anyway (the holdback would drop it). Time from Join to playing
-   on a phone, estimated: cold boot 6 to 15 s (Chrome 6.1 to 10.8, Firefox 6.4 to 14.6 on fast fiber, 17 to 30 s on 20 Mbit/s:
-   `docs/investigacoes/2026-11-23/online-experience.md`, before the whole-game prefetch) plus W plus the catch-up: about 15 to 35 s.
+   The joiner estimates s from its own frames after its first seconds (the first frames carry the browser's compile warm-up; the spike
+   saw a 1.2 s first hand-out), keeps measuring it during the catch-up, and gives up on the seat (spectator, retry later) when the
+   catch-up will not end within the gate; it is offered the join only above a floor (about 1.3), below which it could not keep up with
+   the room anyway (the holdback would drop it). Time from Join to playing on a desktop, estimated: cold boot 6 to 15 s (Chrome 6.1 to
+   10.8, Firefox 6.4 to 14.6 on fast fiber, 17 to 30 s on 20 Mbit/s: `docs/investigacoes/2026-11-23/online-experience.md`, before the
+   whole-game prefetch) plus W plus the catch-up: about 10 to 25 s on fast fiber, up to about 50 s on 20 Mbit/s in Firefox. **Phones
+   are unmeasured** (s, boot time, and the memory for a 61 MB snapshot, which the delta form avoids): many are likely below the floor
+   and could only watch as spectators (which need a full simulation too, so even that is unproven on a phone).
 
 ## Determinism risks
 
@@ -133,11 +155,11 @@ frame 0, so a joiner can read them from its own disc data instead of receiving t
 | step | what | lines (estimate) |
 |---|---|---|
 | 1 | Portable snapshot: the encoder (blobs as disc references, load end, sound bank list), the page-hash delta and its restore on a baseline (the spike did not run this), a size check of every piece, a native vs wasm check (a native save restored in a tab and the reverse; needs a native run with a window or a hidden-window switch); tests in `wotm_native_test.cpp` for the encoder and the delta | 450 |
-| 2 | Protocol and server: JOIN of a running world, donor choice and fallback, snapshot request at frame F, chunked relay (WebSocket binary and ENet), input retention from F (a flat buffer, not the `std::map` the section 3.6 note sized), the READY and takeover handshake with its time limit, hand-back on leave, the joiner outside the barrier and holdback until T; tests in `wotm_net_test.cpp` with a fake donor | 750 |
+| 2 | Protocol and server: JOIN of a running world, donor choice and fallback, snapshot request at frame F, chunked relay (WebSocket binary and ENet), input and hash retention from F (a flat buffer, not the `std::map` the section 3.6 note sized), the READY and takeover handshake with its time limit, hand-back on leave, the joiner outside the barrier, holdback and the room's hash compare until it passes its own check, a joiner-only mismatch that drops the joiner and never the room, the confirmed-frame rule with rollback (#248); tests in `wotm_net_test.cpp` with a fake donor | 900 |
 | 3 | Game: seat switch between AI and pad at a frame for seats 5 to 8 (and 1 to 4 with upstream `WOTM_AIVSAI=<list>`), AI-only settings switched with it, K/D per seat from T, every new host state of the world mode in the snapshot | 300 |
 | 4 | Joiner client and page: boot the world's configuration to frame 0, measure s, receive and apply the delta, unpaced catch-up, READY; the waiting card shows progress and the join gate | 400 |
-| 5 | Checks: headless e2e (3 to 8 tabs with the world mode on, a joiner mid-fight, mixed browsers and aspect ratios, a joiner from a bad donor, a joiner that drops during catch-up), a desync matrix scenario "join", the live smoke | 400 |
-| | **total** | **about 2 300** |
+| 5 | Checks: headless e2e (3 to 8 tabs with the world mode on, a joiner mid-fight, mixed browsers and aspect ratios, a joiner from a bad donor, a joiner that drops during catch-up, human-driven seats), a desync matrix scenario "join", the delta's growth over a 30 to 60 minute fight, s and boot time on a real phone, the live smoke | 450 |
+| | **total** | **about 2 500** |
 
 Shared with section 3.6's replay plan: the barrier and holdback exclusion and the input retention (part of roadmap A3's 750 lines), here
 inside steps 2 and 4. Not needed: replay from frame 0 (A1, about 950 lines). Spectators reuse steps 1, 2 and 4 (a joiner without a seat).

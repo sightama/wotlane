@@ -371,7 +371,7 @@ namespace wotm_rollback
     //     globalThis.wotmLateJoinOut; native: latejoin.snap in the working folder)
     //   WOTM_LATEJOIN_LOAD=<frame>: from that local fight frame on, the first boundary that finds a snapshot handed in (browser:
     //     globalThis.wotmLateJoinIn; native: latejoin.snap) restores it; the game then runs on from the snapshot's frame
-    //   WOTM_STATEHASH=<k>: every k fight frames a line with the hash of the whole state and of each piece
+    //   WOTM_LATEJOIN_HASH=<k>: every k fight frames a line with the hash of the whole state and of each piece
     struct LateJoin
     {
         uint32_t saveAt = 0, loadFrom = 0, hashEvery = 0;
@@ -513,6 +513,7 @@ namespace wotm_rollback
         if (g_lj.loadFrom && !g_lj.loaded && wotm_sync::g_index >= g_lj.loadFrom)
         {
             const auto t0 = clk::now();
+            const uint32_t local = wotm_sync::g_index;   // this tab's frame before the restore
             const std::vector<uint8_t> in = ljFetch();
             if (in.empty())
                 return;   // not handed in yet
@@ -528,7 +529,7 @@ namespace wotm_rollback
             }
             g_lj.loaded = true;
             std::fprintf(stderr, "[latejoin] loaded the snapshot of frame %u at local frame %u: %zu bytes, decode %.1f ms, restore %.1f ms\n",
-                         s.frame, g_frame, in.size(), ms(t0, t1), ms(t1, clk::now()));
+                         s.frame, local, in.size(), ms(t0, t1), ms(t1, clk::now()));
         }
         const uint32_t frame = wotm_sync::g_index;
         g_frame = frame;
@@ -555,7 +556,7 @@ namespace wotm_rollback
             auto num = [](const char *name) { const char *v = std::getenv(name); return v ? static_cast<uint32_t>(std::max(0L, std::atol(v))) : 0u; };
             g_lj.saveAt = num("WOTM_LATEJOIN_SAVE");
             g_lj.loadFrom = num("WOTM_LATEJOIN_LOAD");
-            g_lj.hashEvery = num("WOTM_STATEHASH");
+            g_lj.hashEvery = num("WOTM_LATEJOIN_HASH");
             if (g_lj.on())
             {
                 g_runtime = &runtime;

@@ -95,7 +95,7 @@ async function main() {
   const joinBrowser = o.joiner === o.browser ? host
     : o.joiner === 'firefox' ? await launchFirefox(pw, { headed: false })
       : (await launchBrowsers(pw, { n: 1, browser: o.joiner, headed: false, unlockFrames: true }))[0];
-  const common = { WOTM_FIXEDSTEP: String(o.step), WOTM_SEED: '7', WOTM_MUTE: '1', WOTM_STATEHASH: String(o.hash) };
+  const common = { WOTM_FIXEDSTEP: String(o.step), WOTM_SEED: '7', WOTM_MUTE: '1', WOTM_LATEJOIN_HASH: String(o.hash) };
   const url = `http://127.0.0.1:${port}/?WOTM_MATCH=${o.match}&WOTM_AIVSAI=1`;
   async function open(browser, name, env) {
     const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
