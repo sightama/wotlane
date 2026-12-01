@@ -149,6 +149,17 @@
     });
   }
 
+  // the global world's kills and deaths counter (web/kd_overlay.js): "K 3  D 1" over the game, the standings behind a tap. It reads the
+  // cells the game publishes and writes nothing, so every client shows what the game state says
+  function watchKills(names, you) {
+    window.wotmKd.mountKd({
+      doc: document, names, you,
+      cell: (i) => window.Module?._wotm_web_result?.(i),
+      setTimer: setInterval, clearTimer: clearInterval,
+      focus: () => canvas.focus(),
+    });
+  }
+
   // after a long wait for another player, the page offers to keep waiting or leave the match (back to the front panel)
   function watchStalls() {
     const prompt = new StallPrompt(60000);
@@ -219,7 +230,7 @@
   // loads the game once (front.js calls it for single player, or with a lobby's match environment); `build` is version.json's
   // simulation id (sim), which the server compares with the lobby's
   let started = false;
-  window.wotmStart = function (matchEnv, build, { otherNames = [] } = {}) {
+  window.wotmStart = function (matchEnv, build, { otherNames = [], world = false, names = [], you = 0 } = {}) {
     if (started) return;
     started = true;
     wotmInstallGameInput({ win: window, canvas, running: () => started });   // Tab is the game's; the idle mouse cursor hides
@@ -246,6 +257,7 @@
         // the game's code is down and running: from here its disc reads are what the background prefetch makes way for
         window.wotmGamePrefetch?.release();
         watchResultCard();
+        if (world) watchKills(names, you);
       },
     };
     const finishLoading = showLoading(isOnline ? 57 << 20 : 27 << 20, bootStatus.text);   // a first visit's download to a fight, or to the title

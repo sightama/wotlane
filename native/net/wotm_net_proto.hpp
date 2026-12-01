@@ -20,8 +20,10 @@ namespace wotm_net::proto
                                         // 5: the lobby carries saved map ids (stage) and skin ids (<monster>:<skin>)
     // The additive wire level (docs/ONLINE.md "Wire versions"): it moves when a message or an optional field is added, and kProtocol
     // only when a format changes. A client says its level in HELLO (wire=<n>; none: 0) and the server sends it only what that level
-    // knows, so older retained builds keep playing on the newest server. 1: WELCOME carries the server's level (wire=<n>)
-    constexpr int kWire = 1;
+    // knows, so older retained builds keep playing on the newest server. 1: WELCOME carries the server's level (wire=<n>);
+    // 2: the global world's members get WORLD lines
+    constexpr int kWire = 2;
+    constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kMaxPlayers = 8;   // 4 in the game's player slots and 4 in AI slots driven by the network (wotm_multi.inc)
     constexpr uint16_t kDefaultPort = 7777;
     constexpr uint16_t kDefaultMasterPort = 7778;   // the master server (list of public servers, wotm_net_master.hpp)

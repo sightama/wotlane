@@ -15,7 +15,7 @@ const USAGE = `Usage: node tools/browser_mp_test/desync.mjs [options]
   --scenarios a,b,...      ${Object.keys(SCRIPTS).join(', ')} (default baseline,pause)
   --reps K                 trials per case and scenario (default 1); the stage differs per rep
   --mods jump,fast,turbo   modifiers the owner turns on          --firefox K  the last K players of each lobby in Firefox
-  --target local|live  --url <url>  --password <pw>  --site <dir>  --data <dir>  --server <file>  --browser chromium|chrome|brave  --headed
+  --target local|live  --url <url>  --password <pw> (live: only for a site behind the password gate)  --site <dir>  --data <dir>  --server <file>  --browser chromium|chrome|brave  --headed
   --win-secs 70 (game seconds to the vencer win)  --warmup-secs 15  --width 640  --height 400  --lobby-height 900  --out <dir>
   --env NAME=VALUE         a game environment variable for every tab (repeatable; e.g. WOTM_ROLLBACK=2 for the rollback netcode)
   --rtt MS  --jitter MS    local target: every tab reaches the server through tools/net_lagproxy.py with this round trip (default 0:
@@ -63,7 +63,6 @@ const opts = {
 
 let target;
 if (v.target === 'live') {
-  if (!v.password) { console.error('live target: pass --password or set WOTM_SITE_PASSWORD'); process.exit(2); }
   target = await startLive({ url: v.url, password: v.password });
 } else {
   target = await startLocal({

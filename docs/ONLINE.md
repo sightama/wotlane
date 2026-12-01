@@ -256,7 +256,8 @@ from before it), so the wire changes only by adding, and every addition is negot
 - The server never sends a member what its level does not know: a new message or field is sent only to members at or above the level
   that added it. The first addition that goes to a whole lobby at once also picks, per lobby, the lowest level among its members
   and uses only that (no such line exists yet). Level 1 adds the server's own
-  level to `WELCOME` (`WELCOME <lobbies> wire=<n>`); a level 0 client gets `WELCOME <lobbies>` as always.
+  level to `WELCOME` (`WELCOME <lobbies> wire=<n>`); a level 0 client gets `WELCOME <lobbies>` as always. Level 2 adds the global
+  world's `WORLD` line (see "The global world").
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -265,6 +266,26 @@ from before it), so the wire changes only by adding, and every addition is negot
 - A message only clients send needs no level: a server that does not know it ignores it. `Window` (a PC's rollback budget, "Rollback"
   below) is one.
 - Lobbies compare the simulation id (`tools/build_id.py`): builds that compute alike play together whatever their wire level.
+
+## The global world
+
+`wotm_server --world` opens one server-owned lobby, code `WRLD`, that exists from the start, is listed like any lobby and never closes.
+It is one never-ending fight on Tsunopolis (stage 9) with the stock roster, free for all.
+
+- **No owner, fixed settings.** `SET`, `START`, `KICK` and `OWNER` are refused. Stage 9, wins 0 and the modifiers come from
+  `--world-mods` (a lobby's list, default none).
+- **Seats.** 8. Each of the ten playable species once, no created skins. A page reload gives the seat up (the world keeps no ghosts).
+- **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
+  all 8 seats are taken. With no member left the world starts over: the next fight is a fresh stage.
+- **Joining a fight in progress** is refused with `ERROR world-busy ...` (seats free, but joining mid-fight does not exist yet) or
+  `ERROR world-full ...` (8 fighters). Whoever leaves a fight (its match connection ends) leaves the world's lobby too (`LEFT WRLD`).
+- **Build.** `--world-build <simulation id>` pins the build the world accepts; without it the first member's build holds until the
+  world empties.
+- **Sizing.** `sh tools/load_server.sh [--groups N] [--bots N] [--seconds S] [--rounds N] [--world] [--ws]` starts a local server and
+  runs `wotm_net_load` bots against it (private lobbies, or the world; `--ws` plays the matches over the WebSocket as the site
+  does). It prints matches played and failed, frame wait percentiles, round trip and the server's CPU time and peak memory.
+- **`WORLD <code> waiting|fighting seats=<n>/8 [start_in=<seconds>]`** goes to members at wire level 2 on every change and each second
+  of a countdown.
 
 ## Diagnostics
 

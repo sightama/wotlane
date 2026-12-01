@@ -46,10 +46,18 @@ test('every module front.js loads, directly or not, is preloaded', () => {
   assert.deepEqual([...preloaded].filter((f) => !seen.has(f)).sort(), [], 'preloaded modules nothing imports');
 });
 
-test('Single player, Host and Join start disabled and front.js enables them once its handlers are attached', () => {
-  for (const id of ['single', 'host', 'join']) assert.match(html, new RegExp(`<button id="${id}"[^>]*\\bdisabled\\b`), `#${id} must not be pressable before front.js runs`);
+test('the lobby watcher knows the build id before it opens its socket, so a fast open is never missed', () => {
+  // `new LobbyClient(new WebSocket(...), await buildId())` creates the socket first: if it opens while buildId() is fetched, the
+  // client attaches onopen too late and never says HELLO
+  const watcher = read('front.js').match(/async function refreshLobbies\(\) \{[\s\S]*?\n\}\n/)[0];
+  assert.doesNotMatch(watcher, /new WebSocket\([^)]*\)[^\n]*await /);
+  assert.ok(watcher.indexOf('await buildId()') < watcher.indexOf('new WebSocket('));
+});
+
+test('Join global world, Single player, Host and Join start disabled and front.js enables them once its handlers are attached', () => {
+  for (const id of ['joinWorld', 'single', 'host', 'join']) assert.match(html, new RegExp(`<button id="${id}"[^>]*\\bdisabled\\b`), `#${id} must not be pressable before front.js runs`);
   // after the last handler, and not while a rejoin has them off for itself
-  assert.match(read('front.js'), /\$\('leave'\)\.addEventListener\('click'[\s\S]*?\n  \}\);\n[^\n]*\n  if \(!entering\) for \(const id of \['single', 'host', 'join'\]\) \$\(id\)\.disabled = false;\n/);
+  assert.match(read('front.js'), /\$\('leave'\)\.addEventListener\('click'[\s\S]*?\n  \}\);\n[^\n]*\n  if \(!entering\) for \(const id of \['joinWorld', 'single', 'host', 'join'\]\) \$\(id\)\.disabled = false;\n/);
 });
 
 // ---- nothing moves

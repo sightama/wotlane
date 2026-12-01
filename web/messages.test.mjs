@@ -46,6 +46,16 @@ test('"lobby is in a match; change monster" and "wait for it to end" are told ap
   assert.match(friendlyError('lobby is in a match; wait for it to end'), /Wait for it to end/);
 });
 
+test('the global world\'s refusals read as plain sentences', () => {
+  assert.match(friendlyError('world-full all 8 places in the world are taken'), /world is full/i);
+  assert.match(friendlyError('world-busy a fight is on (3/8); joining mid-fight is not possible yet'), /fight is on/i);
+  assert.match(friendlyError('that monster is taken in the world (pick another)'), /another monster/i);
+  assert.match(friendlyError('the world has the stock monsters only'), /stock monsters/i);
+  assert.match(friendlyError('that monster is not playable in the world'), /isn't available/i);
+  assert.match(friendlyError('build differs from the world\'s (b1); reload the page for the current wotlane'), /Reload the page/);
+  assert.match(friendlyError('the world\'s stage, wins and modifiers are fixed'), /world/i);
+});
+
 test('an unknown text passes through unchanged', () => {
   assert.equal(friendlyError('something new the server says'), 'something new the server says');
   assert.equal(friendlyError(''), '');

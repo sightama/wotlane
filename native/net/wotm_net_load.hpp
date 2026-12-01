@@ -1,0 +1,208 @@
+// ABOUTME: Load generator for wotm_server: groups of bots that form lobbies (or join the global world), play real lockstep input at the
+// ABOUTME: match's rate, leave and come back. Collects how long each frame waited, so a server's capacity can be sized before players come.
+#pragma once
+
+#include "wotm_net_client.hpp"
+#include "wotm_net_proto.hpp"
+#include "wotm_net_socket.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace wotm_net::load
+{
+    struct Options
+    {
+        std::string host = "127.0.0.1";
+        uint16_t port = proto::kDefaultPort;
+        std::string matchUrl;     // "": the match over ENet on host:port; else this ws:// or wss:// URL (what a browser uses)
+        int groups = 1;           // lobbies at the same time (with `world`: bots in the world, one group of at most 8)
+        int bots = 8;             // bots per group
+        double seconds = 10;      // each match lasts this long once it started
+        int rounds = 1;           // matches each group plays one after the other (bots leave and join again between them)
+        bool world = false;       // join the global world (wotm_server --world) instead of forming private lobbies
+        std::string build = "load";
+    };
+
+    struct Result
+    {
+        int matchesStarted = 0, matchesFailed = 0;
+        uint64_t frames = 0;               // frames played, summed over bots
+        std::vector<double> waitMs;        // per frame per bot: how long waitFrame blocked (the lockstep stall)
+        std::vector<uint32_t> rttMs;       // each bot's round trip at the end of its match
+        std::vector<std::string> failures;
+    };
+
+    inline double percentile(std::vector<double> v, double q)
+    {
+        if (v.empty())
+            return 0;
+        std::sort(v.begin(), v.end());
+        return v[std::min(v.size() - 1, static_cast<size_t>(q * static_cast<double>(v.size())))];
+    }
+
+    namespace detail
+    {
+        constexpr int kMonsters[8] = {1, 2, 3, 4, 5, 7, 8, 9};   // eight playable species (wotm_monsters.hpp)
+
+        inline std::string readUntil(LineSocket &s, const std::string &prefix, int ms)
+        {
+            std::string line;
+            while (s.readLine(line, ms))
+                if (line.rfind(prefix, 0) == 0 || line.rfind("ERROR", 0) == 0)
+                    return line;
+            return {};
+        }
+
+        struct Bot
+        {
+            LineSocket lobby;
+            std::string name;
+            std::map<std::string, std::string> match;
+        };
+
+        // every bot says HELLO and ends up with its MATCH line; returns "" or why it failed
+        inline std::string formMatch(const Options &o, std::vector<std::unique_ptr<Bot>> &bots, int group, int round)
+        {
+            std::string code;
+            for (size_t i = 0; i < bots.size(); ++i)
+            {
+                Bot &b = *bots[i];
+                b.name = "L" + std::to_string(group) + "r" + std::to_string(round) + "n" + std::to_string(i);
+                if (!b.lobby.connect(o.host, o.port, 5000))
+                    return "can't connect to " + o.host + ":" + std::to_string(o.port);
+                b.lobby.sendLine("HELLO " + std::to_string(proto::kProtocol) + " " + o.build + (o.world ? " wire=" + std::to_string(proto::kWire) : ""));
+                if (readUntil(b.lobby, "WELCOME", 5000).rfind("WELCOME", 0) != 0)
+                    return b.name + ": no WELCOME";
+                const int monster = detail::kMonsters[i % 8];
+                if (o.world)
+                    b.lobby.sendLine("JOIN " + std::string(proto::kWorldCode) + " " + b.name + " " + std::to_string(monster));
+                else if (i == 0)
+                    b.lobby.sendLine("CREATE Load " + b.name + " " + std::to_string(monster));
+                else
+                    b.lobby.sendLine("JOIN " + code + " " + b.name + " " + std::to_string(monster));
+                std::string reply = readUntil(b.lobby, i == 0 && !o.world ? "CREATED" : "JOINED", 5000);
+                // the world still holds the last round's fight until it notices every bot left
+                for (int retry = 0; o.world && reply.rfind("ERROR world-busy", 0) == 0 && retry < 50; ++retry)
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    b.lobby.sendLine("JOIN " + std::string(proto::kWorldCode) + " " + b.name + " " + std::to_string(monster));
+                    reply = readUntil(b.lobby, "JOINED", 5000);
+                }
+                if (reply.rfind("CREATED ", 0) == 0)
+                    code = reply.substr(8);
+                else if (reply.rfind("JOINED", 0) != 0)
+                    return b.name + ": " + (reply.empty() ? "no answer to its join" : reply);
+            }
+            if (!o.world)
+                bots[0]->lobby.sendLine("START");
+            for (auto &b : bots)
+            {
+                const std::string line = readUntil(b->lobby, "MATCH", o.world ? 60000 : 5000);
+                if (line.rfind("MATCH", 0) != 0)
+                    return b->name + ": no MATCH line" + (line.empty() ? "" : " (" + line + ")");
+                b->match = proto::keyValues(proto::words(line));
+            }
+            return {};
+        }
+
+        // plays one match of `seconds` with every bot of the group, driven by this thread at the match's frame rate
+        inline void playGroup(const Options &o, int group, int round, Result &r, std::mutex &mu)
+        {
+            std::vector<std::unique_ptr<Bot>> bots;
+            for (int i = 0; i < o.bots; ++i)
+                bots.push_back(std::make_unique<Bot>());
+            auto fail = [&](const std::string &why) {
+                std::lock_guard<std::mutex> lk(mu);
+                ++r.matchesFailed;
+                r.failures.push_back("group " + std::to_string(group) + " round " + std::to_string(round) + ": " + why);
+            };
+            if (const std::string why = formMatch(o, bots, group, round); !why.empty())
+                return fail(why);
+            std::vector<std::unique_ptr<MatchClient>> clients;
+            for (auto &b : bots)
+            {
+                clients.push_back(std::make_unique<MatchClient>());
+                ClientConfig c;
+                c.host = o.matchUrl.empty() ? o.host : o.matchUrl;
+                c.port = o.port;
+                c.token = b->match["token"];
+                c.buildId = o.build;
+                c.configHash = "load";
+                c.name = b->name;
+                std::string err;
+                if (!clients.back()->start(c, err))
+                    return fail(b->name + ": " + err);
+            }
+            for (auto &c : clients)
+                if (!c->waitStarted(20000))
+                    return fail("the match did not start: " + c->message());
+            const int step = std::max(1, std::atoi(bots[0]->match["step"].c_str()));
+            const auto frame = std::chrono::microseconds(static_cast<long long>(proto::frameMs(step) * 1000));
+            const uint32_t frames = static_cast<uint32_t>(o.seconds * 1000.0 / proto::frameMs(step));
+            std::vector<double> waits;
+            const auto t0 = std::chrono::steady_clock::now();
+            uint32_t played = 0;
+            for (uint32_t f = 0; f < frames; ++f)
+            {
+                std::this_thread::sleep_until(t0 + frame * f);
+                PadState s;
+                s.buttons = static_cast<uint16_t>(0xFFFFu & ~(f * 2654435761u >> 8));   // varied, so the server relays real changes
+                for (auto &c : clients)
+                    c->pushSample(s);
+                for (auto &c : clients)
+                {
+                    const auto w0 = std::chrono::steady_clock::now();
+                    if (!c->waitFrame(f, 5000))
+                        return fail("frame " + std::to_string(f) + " never arrived (" + c->message() + ")");
+                    waits.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count());
+                }
+                ++played;
+            }
+            std::lock_guard<std::mutex> lk(mu);
+            ++r.matchesStarted;
+            r.frames += static_cast<uint64_t>(played) * clients.size();
+            r.waitMs.insert(r.waitMs.end(), waits.begin(), waits.end());
+            for (auto &c : clients)
+                r.rttMs.push_back(c->rttMs());
+        }
+    }
+
+    // groups play in parallel (one thread each); each plays `rounds` matches, its bots leaving between them
+    inline Result run(const Options &o)
+    {
+        Result r;
+        std::mutex mu;
+        std::vector<std::thread> threads;
+        for (int g = 0; g < o.groups; ++g)
+            threads.emplace_back([&, g] {
+                for (int round = 0; round < o.rounds; ++round)
+                    detail::playGroup(o, g, round, r, mu);
+            });
+        for (std::thread &t : threads)
+            t.join();
+        return r;
+    }
+
+    inline std::string summary(const Result &r, const Options &o)
+    {
+        char buf[512];
+        std::snprintf(buf, sizeof buf,
+                      "%d match(es) played, %d failed; %llu bot-frames; frame wait ms p50 %.1f p95 %.1f p99 %.1f max %.1f; "
+                      "round trip ms p50 %.0f max %.0f (%d group(s) x %d bot(s), %.0f s, %s)",
+                      r.matchesStarted, r.matchesFailed, static_cast<unsigned long long>(r.frames), percentile(r.waitMs, 0.50),
+                      percentile(r.waitMs, 0.95), percentile(r.waitMs, 0.99), percentile(r.waitMs, 1.0),
+                      percentile(std::vector<double>(r.rttMs.begin(), r.rttMs.end()), 0.50),
+                      percentile(std::vector<double>(r.rttMs.begin(), r.rttMs.end()), 1.0), o.groups, o.bots, o.seconds,
+                      o.world ? "world" : "private lobbies");
+        return buf;
+    }
+}

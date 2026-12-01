@@ -135,7 +135,39 @@ namespace wotm_net
                 cfg_.announceEveryMs / 1000);
             announcer_ = std::thread([this] { announceLoop(); });
         }
+        if (cfg_.world)
+            openWorld();
         return true;
+    }
+
+    void Server::openWorld()
+    {
+        Lobby &l = lobbies_.front();
+        l.open = true;
+        l.world = true;
+        l.code = proto::kWorldCode;
+        l.name = "World";
+        resetWorld(l);
+        log("the global world is open: lobby %s, stage %s, mods \"%s\"", l.code.c_str(), l.stage.c_str(), l.mods.c_str());
+        if (cfg_.worldBuild.empty())
+            log("warning: no --world-build: the first player to join sets the build everyone else must match");
+    }
+
+    // nobody left in the world: it takes the next build and the next match is a fresh stage
+    void Server::resetWorld(Lobby &l)
+    {
+        int mods = 0;
+        wotm::modifiers::parse(cfg_.worldMods, mods);
+        l.stage = "9";
+        l.wins = 0;
+        l.mods = wotm::modifiers::format(mods);
+        l.build = cfg_.worldBuild;
+        l.host = -1;
+        l.password.clear();
+        l.members.clear();
+        l.ghosts.clear();
+        l.bans.clear();
+        l.worldCounting = false;
     }
 
     void Server::poll(int ms)
@@ -156,6 +188,7 @@ namespace wotm_net
         serviceWebSockets();
         serviceEnet(0);
         tickMatches();
+        tickWorld();
         tickLobbyPings();
         expireGhosts();
         enet_host_flush(host_);   // what those queued for ENet (the relays) goes out now, not after the next poll's wait
@@ -372,6 +405,8 @@ namespace wotm_net
         {
             if (c.lobby < 0)
                 return void(c.link->sendLine("ERROR join a lobby first"));
+            if (lobbies_[static_cast<size_t>(c.lobby)].world)
+                return void(c.link->sendLine("ERROR the world starts its own fights"));
             if (lobbies_[static_cast<size_t>(c.lobby)].host != ci)
                 return void(c.link->sendLine("ERROR only the lobby owner can start the match"));
             startMatch(c.lobby);
@@ -389,6 +424,26 @@ namespace wotm_net
         {
             err = "invalid monster (no files on the disc)";
             return false;
+        }
+        if (l.world)   // the world's players must all have the same stock files: no created skins, and each species once
+        {
+            if (!wotm_monsters::playable(monster))
+            {
+                err = "that monster is not playable in the world";
+                return false;
+            }
+            if (!pick.skin.empty())
+            {
+                err = "the world has the stock monsters only";
+                return false;
+            }
+            for (int m : l.members)
+                if (m != except && conns_[static_cast<size_t>(m)]->pick.monster == monster)
+                {
+                    err = "that monster is taken in the world (pick another)";
+                    return false;
+                }
+            return true;
         }
         if (!pick.skin.empty())
         {
@@ -499,6 +554,21 @@ namespace wotm_net
             if (b.name == name || (!b.address.empty() && b.address == c.address))
                 return "ERROR you were removed from this lobby; try again in " +
                        std::to_string((std::chrono::duration_cast<std::chrono::milliseconds>(b.until - now).count() + 999) / 1000) + " s";
+        if (l.world)
+        {
+            // the codes after ERROR are what the page tells apart: a full world and a fight that takes no one in yet
+            int fighters = static_cast<int>(l.members.size());
+            if (l.match)
+                fighters = static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; }));
+            if (fighters >= cfg_.maxPlayers)
+                return "ERROR world-full all " + std::to_string(cfg_.maxPlayers) + " places in the world are taken";
+            if (l.match)
+                return "ERROR world-busy a fight is on (" + std::to_string(fighters) + "/" + std::to_string(cfg_.maxPlayers) +
+                       "); joining mid-fight is not possible yet";
+            if (!l.build.empty() && l.build != c.build)
+                return "ERROR build differs from the world's (" + l.build + "); reload the page for the current wotlane";
+            return {};
+        }
         if (l.match)
             return "ERROR lobby is in a match; wait for it to end";
         if (static_cast<int>(seats) >= cfg_.maxPlayers)
@@ -552,7 +622,7 @@ namespace wotm_net
     void Server::dropMember(int ci)
     {
         Conn &c = *conns_[static_cast<size_t>(ci)];
-        if (c.lobby < 0 || !c.rejoin || c.token.empty())
+        if (c.lobby < 0 || !c.rejoin || c.token.empty() || lobbies_[static_cast<size_t>(c.lobby)].world)   // the world keeps no ghosts
             return leaveLobby(ci);
         const int li = c.lobby;
         Lobby &l = lobbies_[static_cast<size_t>(li)];
@@ -628,8 +698,10 @@ namespace wotm_net
         Conn &c = *conns_[static_cast<size_t>(ci)];
         Lobby &l = lobbies_[static_cast<size_t>(li)];
         l.members.push_back(ci);
+        if (l.world && l.build.empty())   // the world adopts the first member's build until it empties
+            l.build = c.build;
         const bool ownerAway = std::any_of(l.ghosts.begin(), l.ghosts.end(), [](const Lobby::Ghost &g) { return g.owner; });
-        if (l.host < 0 && !ownerAway)   // an owner's ghost keeps the lobby until it rejoins or expires
+        if (l.host < 0 && !ownerAway && !l.world)   // an owner's ghost keeps the lobby until it rejoins or expires
             l.host = ci;
         c.lobby = li, c.name = name, c.pick = pick;
         c.link->sendLine("JOINED " + l.code);
@@ -639,11 +711,69 @@ namespace wotm_net
                          " half_rate=" + (c.halfRate ? "1" : "0") + " country=" + (c.country.empty() ? "-" : c.country) +
                          " members=" + std::to_string(l.members.size()));
         sendMembers(li);
-        if (c.rejoin)
+        if (l.world)
+        {
+            if (!l.worldCounting)
+            {
+                l.diagFile = archive_.begin(l.code, "lobby");
+                l.worldCounting = true;
+                l.worldStartAt = Clock::now() + std::chrono::milliseconds(cfg_.worldStartWaitMs);
+            }
+            sendWorld(li);
+        }
+        else if (c.rejoin)
         {
             c.token = newToken();
             c.link->sendLine("TOKEN " + c.token);   // REJOIN <code> <token> brings this member back after its page reloads
         }
+    }
+
+    void Server::tickWorld()
+    {
+        const auto now = Clock::now();
+        for (size_t li = 0; li < lobbies_.size(); ++li)
+        {
+            Lobby &l = lobbies_[li];
+            if (!l.open || !l.world || l.match || l.members.empty() || !l.worldCounting)
+                continue;
+            if (static_cast<int>(l.members.size()) >= cfg_.maxPlayers || now >= l.worldStartAt)
+            {
+                l.worldCounting = false;
+                startMatch(static_cast<int>(li));
+                sendWorld(static_cast<int>(li));
+            }
+            else if (now - l.worldLastLine >= std::chrono::seconds(1))
+                sendWorld(static_cast<int>(li));
+        }
+    }
+
+    void Server::sendWorld(int li)
+    {
+        Lobby &l = lobbies_[static_cast<size_t>(li)];
+        l.worldLastLine = Clock::now();
+        std::string line = "WORLD " + l.code + (l.match ? " fighting" : " waiting");
+        const int seats = l.match ? static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; }))
+                                  : static_cast<int>(l.members.size());
+        line += " seats=" + std::to_string(seats) + "/" + std::to_string(cfg_.maxPlayers);
+        if (!l.match && l.worldCounting)
+        {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(l.worldStartAt - l.worldLastLine).count();
+            line += " start_in=" + std::to_string(std::max<long long>(0, (left + 999) / 1000));
+        }
+        for (int m : l.members)
+            if (conns_[static_cast<size_t>(m)]->wire >= 2)
+                conns_[static_cast<size_t>(m)]->link->sendLine(line);
+    }
+
+    void Server::leaveWorldMember(int li, const std::string &name)
+    {
+        const Lobby &l = lobbies_[static_cast<size_t>(li)];
+        const int ci = memberNamed(l, name);
+        if (ci < 0)
+            return;
+        const std::string code = l.code;
+        conns_[static_cast<size_t>(ci)]->link->sendLine("LEFT " + code);
+        leaveLobby(ci);
     }
 
     // SET [stage=<stage number or map id>] [wins=<wins>] [mods=<list>]: owner only; an unknown modifier or a bad stage changes nothing
@@ -653,6 +783,8 @@ namespace wotm_net
         if (c.lobby < 0)
             return void(c.link->sendLine("ERROR join a lobby first"));
         Lobby &l = lobbies_[static_cast<size_t>(c.lobby)];
+        if (l.world)
+            return void(c.link->sendLine("ERROR the world's stage, wins and modifiers are fixed"));
         if (l.host != ci)
             return void(c.link->sendLine("ERROR only the lobby owner can change the stage, wins and modifiers"));
         const std::map<std::string, std::string> kv = proto::keyValues(w);
@@ -801,7 +933,11 @@ namespace wotm_net
         log("lobby %s: %s left", l.code.c_str(), c.name.c_str());
         capLingering(li);
         if (!closeIfEmpty(li))
+        {
             sendMembers(li);
+            if (l.world)
+                sendWorld(li);
+        }
     }
 
     // a lobby with no members and no match closes (drops off the list and frees the slot); returns whether it closed
@@ -810,6 +946,11 @@ namespace wotm_net
         Lobby &l = lobbies_[static_cast<size_t>(li)];
         if (!l.open || !l.members.empty() || !l.ghosts.empty() || l.match)
             return false;
+        if (l.world)   // never closes: it starts over
+        {
+            resetWorld(l);
+            return false;
+        }
         log("lobby %s: empty, closed", l.code.c_str());
         l.open = false;
         l.code.clear(), l.name.clear(), l.password.clear(), l.build.clear(), l.diagFile.clear();
@@ -1516,6 +1657,11 @@ namespace wotm_net
             m.hashes.clear();
         log("lobby %s: %s left the match (neutral from frame %u)", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), s.name.c_str(), frame);
         diagEvent(lobbies_[static_cast<size_t>(m.lobby)], "event=left player=" + s.name + " frame=" + std::to_string(frame));
+        if (lobbies_[static_cast<size_t>(m.lobby)].world)
+        {
+            leaveWorldMember(m.lobby, s.name);
+            sendWorld(m.lobby);
+        }
         checkHashes(m);
     }
 
@@ -1554,7 +1700,13 @@ namespace wotm_net
                         refuse(s.peer, "the match did not start: " + m->refusal);
                     }
                 const int li = m->lobby;
+                std::vector<std::string> seated;
+                for (const Slot &s : m->slots)
+                    seated.push_back(s.name);
                 l.match.reset();
+                if (l.world)   // its players were told; the world starts over rather than retrying with the same seats
+                    for (const std::string &name : seated)
+                        leaveWorldMember(li, name);
                 if (!closeIfEmpty(li))
                     sendMembers(li);
                 continue;

@@ -3,6 +3,7 @@
 #include "wotm_confighash.hpp"
 #include "wotm_lockstep.hpp"
 #include "wotm_net_holdback.hpp"
+#include "wotm_net_load.hpp"
 #include "wotm_prediction.hpp"
 #include "wotm_monsters.hpp"
 #include "wotm_lobby_client.hpp"
@@ -3820,6 +3821,284 @@ namespace
         for (const auto &e : fs::directory_iterator(dir))
             files += e.path().filename().string().find("-match.log") != std::string::npos ? 1 : 0;
         CHECK(files == 1u);
+    }
+
+    // ---- the global world: a server-owned room that is always joinable (docs/investigacoes/2026-11-30/global-world) ----
+
+    ServerConfig worldConfig()
+    {
+        ServerConfig c = testConfig();
+        c.world = true;
+        c.worldStartWaitMs = 300;
+        c.worldMods = "jump";
+        return c;
+    }
+
+    constexpr int kWorldPicks[8] = {1, 2, 3, 4, 5, 7, 8, 9};   // eight of the ten playable species
+
+    // connects and sends JOIN WRLD; returns the first reply line (JOINED or ERROR)
+    std::string joinWorld(LineSocket &s, uint16_t port, const std::string &name, int monster, const std::string &build = "b1")
+    {
+        hello(s, port, build, "wire=" + std::to_string(p::kWire));
+        s.sendLine("JOIN WRLD " + name + " " + std::to_string(monster));
+        return readUntil(s, "");
+    }
+
+    TEST(world_room_is_listed_from_the_start_with_fixed_settings_and_no_owner)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket watcher;
+        hello(watcher, cfg.port);
+        watcher.sendLine("LIST");
+        CHECK(readUntil(watcher, "LOBBY") == "LOBBY WRLD waiting 0/8 open World - -");
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        CHECK(readUntil(a, "MEMBERS") == "MEMBERS WRLD - Ana:3");   // nobody owns it
+        a.sendLine("SET stage=2");
+        CHECK(readUntil(a, "ERROR").find("world") != std::string::npos);
+        a.sendLine("START");
+        CHECK(readUntil(a, "ERROR").find("world") != std::string::npos);
+    }
+
+    TEST(world_first_member_starts_a_countdown_and_the_match_starts_on_its_own)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "WORLD ").rfind("WORLD WRLD waiting seats=1/8 start_in=", 0) == 0u);
+        const std::map<std::string, std::string> m = p::keyValues(p::words(readUntil(a, "MATCH")));
+        CHECK(m.count("lobby") && m.at("lobby") == "WRLD");
+        CHECK(m.at("players") == "1" && m.at("stage") == "9" && m.at("wins") == "0" && m.at("mods") == "jump");
+    }
+
+    TEST(world_with_eight_seated_starts_without_waiting_for_the_countdown)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> ms;
+        for (int i = 0; i < 8; ++i)
+        {
+            ms.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorld(*ms.back(), cfg.port, "P" + std::to_string(i), kWorldPicks[i]) == "JOINED WRLD");
+        }
+        for (auto &s : ms)
+            CHECK(p::keyValues(p::words(readUntil(*s, "MATCH"))).at("players") == "8");
+    }
+
+    TEST(world_in_a_fight_says_busy_while_seats_are_free_and_full_when_they_are_not)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "MATCH").size() > 0u);
+        LineSocket b;
+        CHECK(joinWorld(b, cfg.port, "Bia", 1).rfind("ERROR world-busy", 0) == 0u);
+
+        ServerConfig full = worldConfig();
+        full.worldStartWaitMs = 600000;
+        RunningServer rf(full);
+        std::vector<std::unique_ptr<LineSocket>> ms;
+        for (int i = 0; i < 8; ++i)
+        {
+            ms.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorld(*ms.back(), full.port, "P" + std::to_string(i), kWorldPicks[i]) == "JOINED WRLD");
+        }
+        LineSocket nine;
+        CHECK(joinWorld(nine, full.port, "Nina", 10).rfind("ERROR world-full", 0) == 0u);
+    }
+
+    TEST(world_takes_each_species_once_and_stock_monsters_only)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600000;
+        RunningServer rs(cfg);
+        LineSocket a, b, c, d;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bia", 3).rfind("ERROR", 0) == 0u);   // that species is taken
+        CHECK(joinWorld(c, cfg.port, "Caio", 1) == "JOINED WRLD");
+        c.sendLine("MONSTER 3");
+        CHECK(readUntil(c, "ERROR").size() > 0u);
+        c.sendLine("MONSTER 2");
+        CHECK(readUntil(c, "MEMBERS WRLD - Ana:3,Caio:2").size() > 0u);
+        hello(d, cfg.port);
+        d.sendLine("JOIN WRLD Duda 4:somemap");   // a created skin: not in the world
+        CHECK(readUntil(d, "").find("stock") != std::string::npos);
+        LineSocket e;
+        CHECK(joinWorld(e, cfg.port, "Edu", 15).find("playable") != std::string::npos);   // a boss is not a species to pick
+    }
+
+    TEST(world_builds_must_agree_and_a_pinned_build_is_enforced)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600000;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1") == "JOINED WRLD");   // the first one in sets the build until the world empties
+        CHECK(joinWorld(b, cfg.port, "Bia", 1, "b2").rfind("ERROR build differs", 0) == 0u);
+
+        ServerConfig pinned = worldConfig();
+        pinned.worldBuild = "live9";
+        RunningServer rp(pinned);
+        LineSocket c, d;
+        CHECK(joinWorld(c, pinned.port, "Caio", 1, "stale").rfind("ERROR build differs", 0) == 0u);
+        CHECK(joinWorld(d, pinned.port, "Duda", 1, "live9") == "JOINED WRLD");
+    }
+
+    TEST(world_resets_and_takes_new_players_once_everyone_has_left)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1") == "JOINED WRLD");
+        auto m = p::keyValues(p::words(readUntil(a, "MATCH")));
+        {
+            Member fake;
+            fake.match = m;
+            MatchClient mc;
+            std::string err;
+            CHECK(mc.start(clientFor(cfg.port, fake), err));
+            CHECK(mc.waitStarted(5000));
+            mc.stop();   // Ana leaves the fight
+        }
+        CHECK(readUntil(a, "LEFT WRLD").size() > 0u);   // and the world lets go of her seat
+        LineSocket watcher;
+        hello(watcher, cfg.port);
+        watcher.sendLine("LIST");
+        CHECK(readUntil(watcher, "LOBBY") == "LOBBY WRLD waiting 0/8 open World - -");
+        LineSocket b;
+        CHECK(joinWorld(b, cfg.port, "Bia", 1, "b2") == "JOINED WRLD");   // a new build is fine in the emptied world
+        CHECK(readUntil(b, "MATCH").size() > 0u);
+    }
+
+    TEST(world_does_not_keep_a_ghost_when_a_page_drops)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600000;
+        RunningServer rs(cfg);
+        {
+            LineSocket a;
+            hello(a, cfg.port, "b1", "rejoin=1 wire=" + std::to_string(p::kWire));
+            a.sendLine("JOIN WRLD Ana 3");
+            CHECK(readUntil(a, "JOINED") == "JOINED WRLD");
+        }
+        LineSocket watcher;
+        hello(watcher, cfg.port);
+        std::string line;
+        for (int i = 0; i < 50 && line != "LOBBY WRLD waiting 0/8 open World - -"; ++i)
+        {
+            watcher.sendLine("LIST");
+            line = readUntil(watcher, "LOBBY");
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(line == "LOBBY WRLD waiting 0/8 open World - -");
+    }
+
+    // ---- the load generator (wotm_net_load.hpp) against a real server ----
+
+    TEST(load_generator_plays_private_lobbies_in_parallel_and_again_after_the_bots_leave)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        wotm_net::load::Options o;
+        o.port = cfg.port;
+        o.groups = 2;
+        o.bots = 3;
+        o.seconds = 1;
+        o.rounds = 2;
+        const wotm_net::load::Result r = wotm_net::load::run(o);
+        CHECK(r.matchesFailed == 0 && r.matchesStarted == 4);
+        CHECK(r.failures.empty());
+        CHECK(r.frames > 4u * 3u * 20u);   // 4 matches of 3 bots, about 30 frames each at 30 Hz
+        CHECK(r.waitMs.size() == r.frames && r.rttMs.size() == 12u);
+        CHECK(wotm_net::load::summary(r, o).find("4 match(es) played, 0 failed") == 0u);
+    }
+
+    TEST(load_generator_fills_the_world_and_rejoins_it_round_after_round)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 100;
+        RunningServer rs(cfg);
+        wotm_net::load::Options o;
+        o.port = cfg.port;
+        o.world = true;
+        o.bots = 4;
+        o.seconds = 1;
+        o.rounds = 2;
+        const wotm_net::load::Result r = wotm_net::load::run(o);
+        CHECK(r.matchesFailed == 0 && r.matchesStarted == 2);
+    }
+
+    TEST(load_percentile_picks_the_value_at_the_quantile)
+    {
+        CHECK(wotm_net::load::percentile({}, 0.5) == 0);
+        CHECK(wotm_net::load::percentile({5, 1, 3, 2, 4}, 0.5) == 3);
+        CHECK(wotm_net::load::percentile({5, 1, 3, 2, 4}, 1.0) == 5);
+        CHECK(wotm_net::load::percentile({7}, 0.99) == 7);
+    }
+
+    TEST(world_lives_beside_ordinary_lobbies_and_a_leaver_updates_the_seats_at_once)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600000;
+        RunningServer rs(cfg);
+        LineSocket host;
+        hello(host, cfg.port);
+        const std::string code = createLobby(host, "Lobby", "Hana", 3);
+        CHECK(code.size() == 4u && code != "WRLD");
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 1) == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bia", 2) == "JOINED WRLD");
+        CHECK(readUntil(a, "WORLD WRLD waiting seats=2/8").size() > 0u);
+        b.sendLine("LEAVE");
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        CHECK(readUntil(a, "WORLD WRLD waiting seats=1/8").size() > 0u);
+        a.sendLine("KICK Bia");
+        CHECK(readUntil(a, "ERROR").size() > 0u);
+        a.sendLine("OWNER Ana");
+        CHECK(readUntil(a, "ERROR").size() > 0u);
+    }
+
+    TEST(world_seat_count_follows_the_fighters_when_one_leaves_mid_fight)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 1) == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bia", 2) == "JOINED WRLD");
+        Member ma, mb;
+        ma.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        mb.match = p::keyValues(p::words(readUntil(b, "MATCH")));
+        MatchClient ca, cb;
+        std::string err;
+        CHECK(ca.start(clientFor(cfg.port, ma), err) && cb.start(clientFor(cfg.port, mb), err));
+        CHECK(ca.waitStarted(5000) && cb.waitStarted(5000));
+        cb.stop();   // Bia leaves the fight; Ana is still in it
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        LineSocket c;
+        const std::string reply = joinWorld(c, cfg.port, "Caio", 3);
+        CHECK(reply.rfind("ERROR world-busy", 0) == 0u && reply.find("(1/8)") != std::string::npos);
+    }
+
+    TEST(world_lines_go_only_to_clients_that_know_wire_two)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a;
+        hello(a, cfg.port);   // wire 0
+        a.sendLine("JOIN WRLD Ana 3");
+        std::string all, line;
+        do
+        {
+            line = readUntil(a, "");
+            all += line + "\n";
+        } while (!line.empty() && line.rfind("MATCH", 0) != 0u);
+        CHECK(all.find("MATCH ") != std::string::npos);
+        CHECK(all.find("WORLD ") == std::string::npos);
     }
 }
 
