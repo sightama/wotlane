@@ -6,6 +6,28 @@ The game-specific code that runs inside the runtime **is not in the patch**: it 
 
 Left out: `ps2xRuntime/src/runner/register_functions.cpp` (the function registry generated from the game: game code, so it does not go into the repo). Generate it with PS2Recomp from your ELF.
 
+**Written-page flags** (the rollback snapshot's seam, `docs/ONLINE.md` "Rollback"): `g_ps2WrittenPages`, one byte per 4 KB page of
+RDRAM, set by every write into RDRAM; nothing in the runtime reads or clears them (`native/wotm_rollback.hpp`, `State::addPaged`, does).
+It changes no behavior of the recompiler or the runtime. The pieces, all greppable by `ps2MarkWritten`, `g_ps2WrittenPages` or
+`PS2_PAGE_`:
+- `include/runtime/ps2_memory.h`: the flags, `ps2MarkWritten(offset, bytes)`, and `getMemPtr` marking the first 4 KB of every pointer it
+  hands out (the stubs' small writes).
+- `include/ps2_runtime_macros.h`: `Ps2FastWriteT`, `Ps2FastWrite8` and `Ps2FastWriteWrapped` (every recompiled store) set their pages.
+- `include/ps2_runtime.h`: upstream's no-op `ps2TraceGuestRangeWrite`, which the host range writers already call (memcpy, memset, the
+  string stubs, sprintf, SIF and RPC copies, pad, fio reads, the IOP host), marks the range. Upstream marks it for deletion: if a
+  rebase finds it gone, those call sites need `ps2MarkWritten` instead.
+- `src/lib/ps2_memory.cpp`: the RDRAM branches of `PS2Memory::write8..128` and the scratchpad-to-RAM DMA.
+- Host writers that go around both: `Stubs/CD.cpp` (disc reads), `Stubs/LibC.cpp` (fread, strcat, strncat), `Stubs/MemoryCard.cpp`
+  (sceMcRead), `Stubs/GS.cpp` (the LoadImage packet), `ps2_iop_host.cpp` (the sound RPC's reply buffer), `ps2_runtime.cpp` (ELF load,
+  guest calloc/realloc, the syscall table mirror), `Syscalls/Helpers/Loader.h` (ELF load), `EeScheduler.cpp` and
+  `EeSchedulerGame.cpp` (vsync tick and the words they clear).
+
+Rebasing onto a newer upstream: apply the patch, resolve conflicts keeping upstream's code with the marks added, then look for host
+code that writes RDRAM without them: `grep -rnE "memcpy\(|memset\(|memmove\(|fread\(|\.read\(" ps2xRuntime/src` for destinations in
+RDRAM (`rdram +`, `m_rdram +`, a `getMemPtr` pointer written past 4 KB) and add `ps2MarkWritten` or `ps2TraceGuestRangeWrite`. Then
+run the synctest with `WOTM_ROLLBACK_VERIFY=1` (`tools/synctest.sh`): a `[rollback] VERIFY` line names the address of a write that set no
+flag.
+
 Applying: `git apply --whitespace=nowarn tools/runtime_patch/wotm-runtime.patch` inside the PS2Recomp clone. Regenerating (in the clone, with the same file list as the current patch): `git diff HEAD -- <files>`; never include the ones from `native/runtime/`.
 
 `wotm-fmv.patch`: native movies (`PS2X_FMV=1`, `native/wotm_fmv.hpp`). Base: the fork's `wotm` branch (`yanm1103/PS2Recomp`, 79a7c7e, the submodule). It touches `wotm_live.inc` (hooks and `wotmFmvInstall`/`wotmFmvPresent`), `ps2_runtime.cpp` (the call at presentation) and `main.cpp` (installation). It needs `-DWOTM_NATIVE_DIR=<WoTM>/native` and FFmpeg (`PS2X_ENABLE_FFMPEG`, default on Windows); without them, `PS2X_FMV` only warns. Applying: `git apply --whitespace=nowarn tools/runtime_patch/wotm-fmv.patch` inside `third_party/PS2Recomp`.

@@ -230,6 +230,14 @@ has the design and its decisions).
   `tools/net_checks.py`) redoes them with other inputs and shows it. A state is kept only when a rollback could come back to it (the next frame runs on a prediction, or this one did
   and its inputs are not all in). It keeps cap + 2 states plus one for timing, each about 40 MB (47 MB with 8 monsters): about
   200 MB at cap 2, 240 MB at cap 3.
+- **Pages written:** the RAM in a kept state is copied in 4 KB pages, and a save or a restore copies only the pages written since
+  that state was last saved (`wotm_rollback.hpp`, `State::addPaged`). Every write into guest RAM marks its page in the runtime's
+  written-page flags: the recompiled code's stores, the runtime's host writers (memcpy and the other C library stubs, file and disc
+  reads, SIF and sound RPC replies, the EE scheduler's words; `tools/runtime_patch/README.md`) and the hooks in `native/`, which write
+  guest RAM only through `wotm::guestmem` (`native/wotm_guestmem.hpp`; `tools/guest_write_lint.py`, run by the pre-commit hook,
+  rejects a raw write). A write that marks nothing is a desync that shows only when a rollback restores that page:
+  `WOTM_ROLLBACK_VERIFY=1` compares every save with the live RAM and names the address. A stage load builds new pieces, so the first
+  save after it copies everything.
 - **Lockstep points:** a dialog loop's frame (pause, round end) and a frame boundary outside the fight loop wait for every input up to
   them. A wrong prediction found there restores the last fight frame's state through the runtime's unwind (the hook returns with the
   restored pc and the recompiled callers return); a redo that reaches a dialog earlier than the frame it started from ends there.
