@@ -706,6 +706,110 @@ namespace
         CHECK(!three.load(s));
     }
 
+    // Paged memory (guest RAM): the RAM, its written-page flags (what the runtime's stores set) and the ranges in use
+    struct PagedRam
+    {
+        static constexpr uint32_t kPages = 8;
+        std::vector<uint8_t> ram = std::vector<uint8_t>(kPages * rb::kPageBytes, 0);
+        uint8_t flags[kPages] = {};
+        std::vector<std::pair<uint32_t, uint32_t>> ranges = {{0u, kPages * rb::kPageBytes}};
+        void write(uint32_t at, uint8_t v)   // a guest store: the byte and its page's flag
+        {
+            ram[at] = v;
+            flags[at / rb::kPageBytes] = 1;
+        }
+        void add(rb::State &st) { st.addPaged("ram", ram.data(), flags, [this] { return ranges; }, 0x100u); }
+    };
+
+    // A paged region's first save copies every page; later saves copy only the pages written since that snapshot's last save
+    TEST(rollback_paged_saves_copy_only_written_pages)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        rb::Snapshot s;
+        st.save(s, 1);
+        CHECK(s.pagedCopied == PagedRam::kPages && s.paged.size() == m.ram.size());
+        m.write(3 * rb::kPageBytes + 7, 5);
+        st.save(s, 2);
+        CHECK(s.pagedCopied == 1 && s.paged[3 * rb::kPageBytes + 7] == 5);
+        st.save(s, 3);
+        CHECK(s.pagedCopied == 0);
+    }
+
+    // A load copies back only the pages written since the snapshot, and leaves memory as it was at the save
+    TEST(rollback_paged_load_restores_the_written_pages)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        m.write(10, 1);
+        rb::Snapshot s;
+        st.save(s, 1);
+        m.write(10, 2);
+        m.write(5 * rb::kPageBytes, 9);
+        CHECK(st.load(s));
+        CHECK(s.pagedCopied == 2 && m.ram[10] == 1 && m.ram[5 * rb::kPageBytes] == 0);
+    }
+
+    // Slots saved at different frames stay right across loads: a page a load brings back counts as written for every other snapshot
+    TEST(rollback_paged_slots_stay_right_across_loads)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        rb::Snapshot a, b;
+        st.save(a, 1);   // page 2 holds 0
+        m.write(2 * rb::kPageBytes, 7);
+        st.save(b, 2);   // page 2 holds 7
+        CHECK(st.load(a) && m.ram[2 * rb::kPageBytes] == 0);
+        st.save(b, 3);   // b now holds the restored 0, although nothing stored into page 2 since b's last save
+        CHECK(b.paged[2 * rb::kPageBytes] == 0);
+        CHECK(st.load(b) && m.ram[2 * rb::kPageBytes] == 0);
+        m.write(2 * rb::kPageBytes, 8);
+        st.save(a, 4);
+        CHECK(a.paged[2 * rb::kPageBytes] == 8);
+    }
+
+    // Other ranges (a stage load moved the end of the upper RAM) or another State (the pieces rebuilt) copy everything again
+    TEST(rollback_paged_new_ranges_or_state_copy_everything)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        rb::Snapshot s;
+        st.save(s, 1);
+        m.ranges = {{0u, 2 * rb::kPageBytes}, {4 * rb::kPageBytes, 8 * rb::kPageBytes}};
+        st.save(s, 2);
+        CHECK(s.pagedCopied == 6 && s.paged.size() == 6 * rb::kPageBytes);
+        rb::State again;
+        m.add(again);
+        again.save(s, 3);
+        CHECK(s.pagedCopied == 6);
+    }
+
+    // A comparison names the paged region and the offset of its first differing byte; verify finds a page written without its flag
+    TEST(rollback_paged_compare_and_verify)
+    {
+        PagedRam m;
+        rb::State st;
+        uint32_t seed = 1;
+        st.add(rb::memoryPiece("seed", &seed, sizeof seed));
+        m.add(st);
+        rb::Snapshot a, b;
+        st.save(a, 1);
+        st.save(b, 1);
+        CHECK(st.compare(a, b).equal);
+        m.write(4 * rb::kPageBytes + 1, 3);
+        st.save(b, 2);
+        const rb::State::Diff d = st.compare(a, b);
+        CHECK(!d.equal && d.piece == 1 && d.offset == 4 * rb::kPageBytes + 1 && d.bytes == 1);
+        CHECK(st.verify(b) == rb::State::kVerified);
+        m.ram[6 * rb::kPageBytes + 2] = 4;   // a host write that set no flag
+        st.save(b, 3);
+        CHECK(st.verify(b) == 6 * rb::kPageBytes + 2);
+    }
+
     // The synctest schedule with n = 2: two frames of history, then every frame saves, goes 2 frames back, runs them again and
     // compares at the frame where it started
     TEST(rollback_synctest_goes_back_n_frames_every_frame)
