@@ -31,11 +31,25 @@ namespace wotm_rollback
     PS2Runtime *g_runtime = nullptr;
     R5900Context *g_ctx = nullptr;   // the context the boundary saw (the fight's thread)
 
-    bool resimulating() { return g_test && g_test->resimulating(); }
+    // the hybrid netcode (WOTM_ROLLBACK, below): a redo is running, back to the present frame
+    bool g_redo = false;
+    uint32_t g_presentFrame = 0;
+    namespace hybrid
+    {
+        void init();
+        void barrier();
+    }
 
-    // the frame the game runs after the last boundary; a redone frame before the last one of a redo is never shown
+    bool resimulating() { return (g_test && g_test->resimulating()) || g_redo; }
+
+    // the frame the game runs after the last boundary (synctest); a redone frame before the last one of a redo is never shown
     uint32_t g_frame = 0;
-    bool hiddenRedo() { return resimulating() && g_frame + 1u < g_test->target(); }
+    bool hidden()
+    {
+        if (g_redo)
+            return wotm_sync::g_index < g_presentFrame;
+        return resimulating() && g_frame + 1u < g_test->target();
+    }
 
     // ---- WOTM_SYNCTEST_REDO_SKIP=<guest address>[,...]: those functions return at once in the hidden redone frames, to find what a
     // redo can leave out without changing the state (a function whose work only feeds the drawing). The hook goes on last, over
@@ -47,7 +61,7 @@ namespace wotm_rollback
 
     template <int I> void redoSkippable(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        if (ctx->pc == g_redoSkipAddr[I] && hiddenRedo())
+        if (ctx->pc == g_redoSkipAddr[I] && hidden())
         {
             ++g_redoSkipped[I];
             ctx->pc = GPR_U32(ctx, 31);
@@ -349,9 +363,13 @@ namespace wotm_rollback
         add(rb::memoryPiece("fixed-step: frame index", &wotm_sync::g_index, sizeof wotm_sync::g_index));
         add(rb::memoryPiece("orbit camera: cameras", orbit::g_cam, sizeof orbit::g_cam));
         add(rb::memoryPiece("orbit camera: inputs", orbit::g_in, sizeof orbit::g_in));
+        add(wotm_split4::rollbackPiece());
         add(rb::memoryPiece("modifiers: gravity", &wotm_modifiers::g_gravityWritten, sizeof wotm_modifiers::g_gravityWritten));
         add(fastClipsPiece());
         add(atomicPiece("intro skip armed", wotm_training::g_introArmed));
+        add(rb::memoryPiece("cheats: god mode applied", &g_godApplied, sizeof g_godApplied));   // WOTM_CHEATS (tests)
+        add(rb::memoryPiece("cheats: last automatic win", &g_autoWinLast, sizeof g_autoWinLast));
+        add(atomicPiece("cheats: win requested", g_wotmCheatWin));
         add(wotmSoundRollbackPiece());
         std::fprintf(stderr, "[synctest] snapshot: %zu pieces:", g_state.size());
         for (size_t i = 0; i < g_state.size(); ++i)
@@ -368,6 +386,8 @@ namespace wotm_rollback
 
     void init(PS2Runtime &runtime)
     {
+        g_runtime = &runtime;
+        hybrid::init();
         const char *e = std::getenv("WOTM_SYNCTEST");
         if (!e || std::atoi(e) <= 0)   // unset or 0: off
             return;
@@ -392,6 +412,7 @@ namespace wotm_rollback
     // A point the state can't be rolled back across (a stage load, a dialog loop's frame)
     void barrier(const char *why)
     {
+        hybrid::barrier();
         if (!g_test)
             return;
         ++g_barriers;
@@ -489,8 +510,461 @@ namespace wotm_rollback
             return;
         }
         g_frame = g_test->back();
+        wotm_sync::callTraceRestored();
         g_restoreEnd = clk::now();
         g_restore.add(ms(t1, g_restoreEnd));
         g_presentValid = false;
+    }
+
+    // ---- The hybrid netcode (WOTM_ROLLBACK=<cap>, a network match; docs/ONLINE.md "Rollback") ----
+    // This PC runs up to g_window frames past its newest confirmed input, predicting the inputs that haven't arrived (the player's newest
+    // one), and tells the server g_window (MatchClient::setBudget): the server cuts the other players' delays by the smallest budget among
+    // the PCs that receive them (proto::delayCut). At rtMain's frame boundary, before the drawing capture, the predictions are checked
+    // against the inputs that arrived; on a wrong one the state saved after the frame before it comes back and the frames up to the present
+    // run again (hidden: no capture, sound output, pacing or sampling), then the corrected present frame is drawn. A frame is final once
+    // every input up to it arrived and was checked: only final frames go into the desync hash, from the live RAM or from their slot.
+    // A dialog loop's frame (pause, round end) and a frame boundary outside rtMain are lockstep points (lockstepBoundary): they wait for
+    // every input up to them, and a wrong prediction found there restores an rtMain slot through the unwind (the hook returns with the
+    // restored pc: the recompiled callers return and the EE resumes there). No state is kept at a lockstep point.
+    //   WOTM_ROLLBACK_WINDOW=<n>: declare and run with n frames instead of what the measured costs afford (tests).
+    //   WOTM_ROLLBACK_MISPREDICT=1: every prediction is wrong (a button flipped), so every predicted frame rolls back (tests).
+    //   WOTM_ROLLBACK_LOG=<from>,<to>: a [rollback] line for every save, restore and final frame hashed (live or from its slot) in those
+    //     frames (diagnostics).
+    namespace hybrid
+    {
+        constexpr uint32_t kNone = wotm_net::PredictedInputs::kNone;
+        uint32_t g_cap = 0;           // WOTM_ROLLBACK: the most frames this PC may run past its newest confirmed input (0: lockstep)
+        int g_fixedWindow = -1;       // WOTM_ROLLBACK_WINDOW
+        bool g_mispredict = false;    // WOTM_ROLLBACK_MISPREDICT
+        uint32_t g_logFrom = 1, g_logTo = 0;   // WOTM_ROLLBACK_LOG
+        bool logged(uint32_t frame) { return frame >= g_logFrom && frame <= g_logTo; }
+        uint32_t g_window = 0;        // the frames it runs past its newest confirmed input now (declared to the server)
+        wotm_net::WindowChooser g_chooser;
+        wotm_net::PredictedInputs g_predicted;
+        std::vector<uint32_t> g_slotFrame;   // the frame whose state each slot holds (kNone: none)
+        uint32_t g_hashed = kNone;           // the newest frame that went into the desync hash
+        bool g_resume = false;               // a slot was just restored: the next boundary entry resumes right after it
+        bool g_lockstep = false;             // this boundary is a lockstep point (a dialog frame, or outside rtMain)
+        uint32_t g_skipSamples = 0;          // a redo that ended early (at a dialog) gave back these frames: their samples are skipped
+        uint32_t g_soundBanks = kNone;       // the sound engine's bank generation at the last present boundary (a change is a lockstep point)
+
+        // costs of the current measuring window (ms), and the window's counts
+        constexpr uint32_t kWindowFrames = 300u;
+        // a fight's first two measuring windows are short, so the window can rise (after two windows with room) a few seconds in
+        constexpr uint32_t kFirstWindowFrames = 60u;
+        uint32_t g_measured = 0;   // measuring windows since the stage load
+        std::vector<double> g_played, g_saves, g_restores, g_redos;
+        uint32_t g_frames = 0, g_rollbacks = 0, g_redone = 0, g_depthMax = 0;
+        double g_redoSaveMs = 0.0;   // the window's saves made inside redos (part of the redone frames' cost)
+        uint32_t g_finalFrames = 0, g_changedFrames = 0;   // the window's final frames, and those where another player's input changed
+        // since the game started (never reset: the page's diagnostics take differences, wotmWebRollbackStats)
+        uint32_t g_allRollbacks = 0, g_allRedone = 0, g_allSaves = 0;
+        double g_allRedoMs = 0.0, g_allSaveMs = 0.0;
+        clk::time_point g_frameBegin, g_redoStart;
+        uint32_t g_redoFrom = 0;     // the first frame the running redo runs again
+        bool g_frameValid = false;   // g_frameBegin marks a present frame's start with no rollback since
+
+        bool on() { return g_cap > 0 && wotm_sync::g_net; }
+        uint32_t slot(uint32_t frame) { return frame % static_cast<uint32_t>(g_slotFrame.size()); }
+
+        double median(std::vector<double> &v)
+        {
+            if (v.empty())
+                return 0.0;
+            std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+            return v[v.size() / 2];
+        }
+
+        // final frame `f` (every input up to it arrived): did another player's input change from the frame before? A prediction (the
+        // newest input repeated) goes wrong on such frames
+        void countChange(uint32_t f)
+        {
+            const wotm_net::MatchClient &net = *wotm_sync::g_net;
+            if (f == 0u)
+                return;
+            ++g_finalFrames;
+            for (int p = 0; p < net.players(); ++p)
+            {
+                wotm_net::PadState a, b;
+                if (p != net.localPlayer() && net.arrived(p, f, a) && net.arrived(p, f - 1u, b) && a != b)
+                {
+                    ++g_changedFrames;
+                    return;
+                }
+            }
+        }
+
+        void declare(uint32_t window)
+        {
+            if (window != g_window)
+                std::fprintf(stderr, "[rollback] window %u -> %u frame(s) at frame %u\n", g_window, window, wotm_sync::g_index);
+            g_window = window;
+            wotm_sync::g_net->setBudget(window);
+        }
+
+        void save(uint32_t frame)
+        {
+            const auto t0 = clk::now();
+            g_state.save(g_slots[slot(frame)], frame);
+            g_slotFrame[slot(frame)] = frame;
+            g_saves.push_back(ms(t0, clk::now()));
+            if (logged(frame))
+                std::fprintf(stderr, "[rollback] save frame %u%s\n", frame, g_redo ? " (redo)" : "");
+            if (g_redo)
+                g_redoSaveMs += g_saves.back();
+            ++g_allSaves;
+            g_allSaveMs += g_saves.back();
+        }
+
+        // the state after `frame`'s boundary comes back; false (and the match stops) when it isn't kept
+        bool restore(uint32_t frame)
+        {
+            if (g_slotFrame.empty() || g_slotFrame[slot(frame)] != frame)
+            {
+                wotm_sync::netFail("rollback: the state of frame " + std::to_string(frame) + " is not kept (a bug: please report it)");
+                return false;
+            }
+            const auto t0 = clk::now();
+            const uint32_t from = wotm_sync::g_index;
+            if (!g_state.load(g_slots[slot(frame)]))
+            {
+                wotm_sync::netFail("rollback: the state of frame " + std::to_string(frame) + " can't be restored (a bug: please report it)");
+                return false;
+            }
+            g_redoStart = clk::now();
+            g_restores.push_back(ms(t0, g_redoStart));
+            wotm_sync::callTraceRestored();
+            if (g_logFrom <= g_logTo && frame <= g_logTo && from >= g_logFrom)   // the kept frame or one the redo runs again is logged
+                std::fprintf(stderr, "[rollback] restore frame %u at frame %u\n", frame, from);
+            return true;
+        }
+
+        // every input up to `frame` (a lockstep point)
+        void waitThrough(uint32_t frame)
+        {
+            using Status = wotm_net::MatchClient::Status;
+            for (uint32_t next; (next = wotm_sync::g_net->firstMissing()) <= frame && !wotm_sync::stopRequested() &&
+                                wotm_sync::g_net->status() == Status::Running;)
+                wotm_sync::netWaitFrame(next);
+        }
+
+        // the first frame that ran on a wrong prediction, among the inputs that arrived (kNone: none); the right ones are dropped
+        uint32_t firstWrong()
+        {
+            return g_predicted.firstWrong([](int player, uint32_t frame, wotm_net::PadState &s) {
+                return wotm_sync::g_net->arrived(player, frame, s);
+            });
+        }
+
+        // Checks the predictions against the inputs that arrived; on a wrong one, restores the state after the frame before it and starts
+        // a redo back to `present`. True when it restored
+        bool correct(uint32_t present)
+        {
+            const uint32_t wrong = firstWrong();
+            if (wrong == kNone)
+                return false;
+            if (wrong == 0u)   // frames 0 .. delay - 1 are neutral for everyone: never predicted
+            {
+                wotm_sync::netFail("rollback: frame 0 ran on a wrong prediction (a bug: please report it)");
+                return false;
+            }
+            if (!restore(wrong - 1u))
+                return false;
+            wotmCaptureDrop();
+            g_redo = true;
+            g_presentFrame = present;
+            g_redoFrom = wrong;
+            g_frameValid = false;
+            ++g_rollbacks;
+            ++g_allRollbacks;
+            return true;
+        }
+
+        // the redo is back at the present (or ended early at a lockstep point: the frames it gave back are not sampled again)
+        void backAtPresent()
+        {
+            if (!g_redo)
+                return;
+            const uint32_t frame = wotm_sync::g_index;
+            if (frame < g_presentFrame)
+            {
+                g_skipSamples += g_presentFrame - frame;
+                std::fprintf(stderr, "[rollback] the redo from frame %u reached a lockstep point at frame %u, %u frame(s) before frame %u: it ends there\n",
+                             g_redoFrom, frame, g_presentFrame - frame, g_presentFrame);
+            }
+            g_redo = false;
+            if (frame < g_redoFrom)
+                return;
+            const uint32_t frames = frame - g_redoFrom + 1u;
+            const double spent = ms(g_redoStart, clk::now());
+            g_redos.push_back(spent / frames);
+            g_redone += frames;
+            g_depthMax = std::max(g_depthMax, frames);
+            g_allRedone += frames;
+            g_allRedoMs += spent;
+        }
+
+        // Every kWindowFrames present frames (kFirstWindowFrames for a fight's first two): the costs measured (a save and a restore of the
+        // same state now and then when no rollback measured them) give the window this PC can afford
+        void measure()
+        {
+            if (++g_frames < (g_measured < 2u ? kFirstWindowFrames : kWindowFrames))
+                return;
+            ++g_measured;
+            if (g_restores.size() < 3u)   // calibration: save and restore the state of now (unchanged: the game carries on the same)
+            {
+                const auto t0 = clk::now();
+                g_state.save(g_live, wotm_sync::g_index);
+                const auto t1 = clk::now();
+                if (!g_state.load(g_live))
+                    return wotm_sync::netFail("rollback: the calibration restore failed (a bug: please report it)");
+                g_saves.push_back(ms(t0, t1));
+                g_restores.push_back(ms(t1, clk::now()));
+            }
+            const double frameMs = 1000.0 / 60.0 * wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods);
+            wotm_net::FrameCosts c;
+            c.played = median(g_played);
+            c.save = median(g_saves);
+            c.restore = median(g_restores);
+            c.redo = g_redos.size() >= 10u ? median(g_redos) : c.played;   // until measured: a redone frame costs about a played one
+            c.changes = g_finalFrames ? static_cast<double>(g_changedFrames) / g_finalFrames : 1.0;   // until measured: every frame
+            const uint32_t affordable = wotm_net::affordableWindow(c, frameMs, g_cap);
+            declare(g_fixedWindow >= 0 ? static_cast<uint32_t>(g_fixedWindow) : g_chooser.update(affordable));
+            std::fprintf(stderr,
+                         "[rollback] frame %u: played %.2f, save %.2f, restore %.2f, redone %.2f%s (saves %.2f) ms of %.1f; inputs change "
+                         "on %.0f%% of frames; affords %u, window %u; %u rollbacks, %u frames redone, deepest %u\n",
+                         wotm_sync::g_index, c.played, c.save, c.restore, c.redo, g_redos.size() >= 10u ? "" : " (estimate)",
+                         g_redone ? g_redoSaveMs / g_redone : 0.0, frameMs, 100.0 * c.changes, affordable, g_window, g_rollbacks, g_redone,
+                         g_depthMax);
+            g_played.clear(), g_saves.clear(), g_restores.clear(), g_redos.clear();
+            g_frames = g_rollbacks = g_redone = g_depthMax = 0;
+            g_redoSaveMs = 0.0;
+            g_finalFrames = g_changedFrames = 0;
+        }
+
+        void init()
+        {
+            const char *e = std::getenv("WOTM_ROLLBACK");
+            if (!e || std::atoi(e) <= 0)
+                return;
+            if (!wotm_sync::g_net)
+            {
+                std::fprintf(stderr, "[rollback] WOTM_ROLLBACK needs a network match (WOTM_NET): off\n");
+                return;
+            }
+            if (g_matchMode && g_matchPlayers >= 3)   // wotm_modes4.inc keeps the modes' counters (hits, continues, wins, scores) in host state no snapshot holds
+            {
+                std::fprintf(stderr, "[rollback] WOTM_ROLLBACK with a game mode (WOTM_MODE=%d): off, today's lockstep\n", g_matchMode);
+                return;
+            }
+            g_cap = static_cast<uint32_t>(std::clamp(std::atoi(e), 1, static_cast<int>(wotm_net::proto::kMaxWindow)));
+            if (const char *w = std::getenv("WOTM_ROLLBACK_WINDOW"); w && *w)
+                g_fixedWindow = std::clamp(std::atoi(w), 0, static_cast<int>(g_cap));
+            if (const char *m = std::getenv("WOTM_ROLLBACK_MISPREDICT"); m && std::atoi(m) > 0)
+            {
+                g_mispredict = true;
+                std::fprintf(stderr, "[rollback] WOTM_ROLLBACK_MISPREDICT: every prediction is wrong\n");
+            }
+            if (const char *l = std::getenv("WOTM_ROLLBACK_LOG"); l && *l)
+            {
+                char *end = nullptr;
+                g_logFrom = static_cast<uint32_t>(std::strtoul(l, &end, 10));
+                g_logTo = *end == ',' ? static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 10)) : g_logFrom;
+            }
+            g_slots.resize(g_cap + 2u);
+            g_slotFrame.assign(g_cap + 2u, kNone);
+            std::fprintf(stderr, "[rollback] on: up to %u frame(s) past the newest confirmed input%s\n", g_cap,
+                         g_fixedWindow >= 0 ? (", fixed at " + std::to_string(g_fixedWindow)).c_str() : "");
+        }
+
+        // a stage load: nothing before it can be rolled back, and the new match's frames are hashed from frame 0
+        void barrier()
+        {
+            if (on())   // the next stage's fight builds its pieces on the context its rtMain runs on
+                g_state = rb::State{};
+            g_predicted.clear();
+            std::fill(g_slotFrame.begin(), g_slotFrame.end(), kNone);
+            g_redo = g_resume = false;
+            g_hashed = kNone;
+            g_skipSamples = 0;
+            g_soundBanks = kNone;
+            g_measured = 0;
+            g_frameValid = false;
+        }
+    }
+
+    bool on() { return hybrid::on(); }
+
+    // the input a frame runs with: the player's when it has arrived, else a prediction (the newest that arrived), recorded for the check.
+    // A frame that already ran on a prediction keeps it for its later pad reads, even when the real input arrives in between: the check
+    // compares the recorded prediction, so the frame must not mix it with another input
+    wotm_net::PadState input(int controller, uint32_t frame)
+    {
+        wotm_net::PadState s;
+        if (hybrid::g_predicted.used(frame, controller, s) || wotm_sync::g_net->arrived(controller, frame, s))
+            return s;
+        s = wotm_sync::g_net->prediction(controller);
+        if (hybrid::g_mispredict)
+            s.buttons ^= 0x0001u;   // L2 (active low): pressed or released the other way
+        hybrid::g_predicted.predicted(frame, controller, s);
+        return s;
+    }
+
+    // The entry of timerWaitForMinUpdateRate, before anything else: true when this boundary resumes a restored state (the hook goes
+    // straight to the game's function). Ends a redo back at the present; at the present, corrects the wrong predictions (which restores and
+    // returns true); outside rtMain it is a lockstep point.
+    bool resume(uint8_t *rdram, R5900Context *ctx)
+    {
+        if (!hybrid::on() || !wotm_sync::g_levelLoaded)
+            return false;
+        if (hybrid::g_resume)
+        {
+            hybrid::g_resume = false;
+            return true;
+        }
+        const uint32_t frame = wotm_sync::g_index;
+        hybrid::g_lockstep = GPR_U32(ctx, 31) - kFightLoop >= kFightLoopSize;
+        if (g_redo && frame < g_presentFrame && !hybrid::g_lockstep)
+        {
+            wotmCaptureDrop();   // a hidden redone frame: what its hooks queued is never drawn
+            return false;
+        }
+        const bool redone = g_redo;
+        hybrid::backAtPresent();
+        // the boundary on another guest thread's context (in the fight loop or outside it): the states kept so far hold the old one (the
+        // "CPU context" piece points at the context it was built with) and can't come back, so every input up to now is checked here (a
+        // lockstep point) and none is restored; they still give the desync hash the final frames it hasn't taken yet
+        const bool otherContext = g_state.size() != 0 && ctx != g_ctx;
+        if (otherContext)
+        {
+            std::fprintf(stderr, "[rollback] the boundary runs on another guest thread's context before frame %u: lockstep point\n", frame);
+            hybrid::g_lockstep = true;
+        }
+        if (!hybrid::g_lockstep && g_state.size() == 0)
+        {
+            g_ctx = ctx;
+            addPieces(rdram, ctx);
+        }
+        // a sound bank loaded or unloaded: a state kept before it can't come back (the sound engine refuses it), so every input up to now
+        // is checked here; the states kept from now on have the new banks
+        if (const uint32_t banks = wotmSoundBankGeneration(); banks != hybrid::g_soundBanks)
+        {
+            if (hybrid::g_soundBanks != hybrid::kNone)   // not the fight's first boundary: a bank changed during the fight
+                std::fprintf(stderr, "[rollback] a sound bank changed before frame %u: lockstep point%s\n", frame,
+                             hybrid::g_predicted.empty() ? "" : " (a wrong prediction from before it would stop the match)");
+            hybrid::g_soundBanks = banks;
+            hybrid::g_lockstep = true;
+        }
+        if (hybrid::g_lockstep)
+            hybrid::waitThrough(frame);
+        else if (redone)
+            return false;   // one rollback per frame: the next boundary checks what arrived during this redo
+        if (otherContext)
+        {
+            if (hybrid::firstWrong() != hybrid::kNone)
+                wotm_sync::netFail("rollback: a boundary on another guest thread found a wrong prediction (a bug: please report it)");
+            else if (GPR_U32(ctx, 31) - kFightLoop < kFightLoopSize)
+            {   // rtMain's loop runs on this context now: the states kept from here on are this context's
+                g_ctx = ctx;
+                g_state = rb::State{};
+                addPieces(rdram, ctx);
+            }
+            return false;
+        }
+        return hybrid::correct(frame);   // restored: the hook goes straight on from the restored boundary
+    }
+
+    // A dialog loop's frame boundary (wotm_overrides.cpp syncVTapped, before wotm_sync::frame): a lockstep point. True when it restored a
+    // fight frame: the hook returns without calling sceGsSyncV, the recompiled callers unwind and the EE resumes at the restored pc (the
+    // entry of timerWaitForMinUpdateRate, where resume() goes straight on)
+    bool lockstepBoundary(uint8_t *rdram, R5900Context *ctx)
+    {
+        (void)rdram;
+        if (!hybrid::on())
+        {
+            barrier("dialog loop");
+            return false;
+        }
+        if (!wotm_sync::g_levelLoaded)
+            return false;
+        hybrid::g_lockstep = true;
+        hybrid::backAtPresent();
+        hybrid::waitThrough(wotm_sync::g_index);
+        // the kept states are rtMain's thread's: a dialog on another guest thread can't unwind into them
+        if (ctx != g_ctx)
+        {
+            if (hybrid::firstWrong() != hybrid::kNone)
+                wotm_sync::netFail("rollback: a dialog on another guest thread found a wrong prediction (a bug: please report it)");
+            return false;
+        }
+        // restored: the unwind reaches the entry of timerWaitForMinUpdateRate, where resume() goes straight on
+        hybrid::g_resume = hybrid::correct(wotm_sync::g_index);
+        if (hybrid::g_resume)
+            std::fprintf(stderr, "[rollback] dialog frame %u: back to frame %u through the unwind\n", g_presentFrame, hybrid::g_redoFrom);
+        return hybrid::g_resume;
+    }
+
+    // a sample the next present boundary skips (a redo that ended early at a dialog gave back its frames)
+    bool skipSample()
+    {
+        if (hybrid::g_skipSamples == 0u)
+            return false;
+        --hybrid::g_skipSamples;
+        return true;
+    }
+
+    // wotm_sync::frame, right after the frame's index advanced (`index`: the frame that just ended; the state now is the one a slot keeps):
+    // keeps the state when a rollback could need it and puts the final frames into the desync hash; at the present, waits for the inputs
+    // the next frame needs (all of them at a lockstep point, else up to g_window frames fewer)
+    void netFrame(uint8_t *rdram, uint32_t index, bool redo)
+    {
+        using namespace hybrid;
+        wotm_net::MatchClient &net = *wotm_sync::g_net;
+        // a rollback may come back to this state: the next frame runs on a prediction, or this one did and isn't final yet (in a redo too:
+        // a redone frame whose inputs have all arrived is final at once)
+        if (!g_lockstep && g_state.size() != 0 && (net.firstMissing() <= index + 1u || g_predicted.oldest() <= index))
+            save(index);
+        // final: every input up to it arrived (frame 0 is always complete: the first frames are neutral) and no prediction is left unchecked
+        const uint32_t first = net.firstMissing(), oldest = g_predicted.oldest();
+        const uint32_t finalUpTo = std::min({first == 0u ? 0u : first - 1u, oldest == 0u ? 0u : oldest - 1u, index});
+        for (uint32_t f = g_hashed == kNone ? 0u : g_hashed + 1u; f <= finalUpTo; ++f)
+        {
+            // the live RAM, or the kept state's (the guest RAM is a snapshot's first piece)
+            const uint8_t *ram = f == index ? rdram : g_slotFrame[slot(f)] == f ? g_slots[slot(f)].bytes.data() : nullptr;
+            if (!ram)
+                return wotm_sync::netFail("rollback: frame " + std::to_string(f) + " is final but its state was not kept (a bug: please report it)");
+            if (logged(f))
+                std::fprintf(stderr, "[rollback] frame %u final at frame %u%s, hashed from %s\n", f, index, redo ? " (redo)" : "",
+                             f == index ? "the live RAM" : "its slot");
+            wotm_sync::stateHash(ram, f);
+            wotm_sync::netHash(ram, f);
+            wotm_sync::recordInputs(f);
+            if (!(g_lockstep && f == index))   // a dialog frame (pause, round end): inputs there don't move the window
+                countChange(f);
+            g_hashed = f;
+        }
+        if (redo)
+            return;
+        if (!g_lockstep && g_state.size() != 0)
+            measure();
+#ifdef __EMSCRIPTEN__
+        wotmWebRollbackStats(g_window, g_allRollbacks, g_allRedone, g_allRedoMs, g_allSaves, g_allSaveMs);
+#endif
+        const uint32_t next = wotm_sync::g_index, ahead = g_lockstep ? 0u : g_window;
+        if (next >= ahead)
+            waitThrough(next - ahead);
+        if (g_fixedWindow >= 0 && g_window != static_cast<uint32_t>(g_fixedWindow))
+            declare(static_cast<uint32_t>(g_fixedWindow));
+        g_lockstep = false;
+        g_frameBegin = clk::now();
+        g_frameValid = true;
+    }
+
+    // after the pacing wait of a present rtMain frame (boundary): its played cost, without the wait
+    void played()
+    {
+        if (!hybrid::on() || !hybrid::g_frameValid || hybrid::g_lockstep || g_redo)
+            return;
+        hybrid::g_played.push_back(ms(hybrid::g_frameBegin, clk::now()) - g_paceWaitMs);
     }
 }

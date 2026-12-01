@@ -88,6 +88,19 @@ def same_copy_dumps():
 
 # Entry keys: net_check.py's options, setup (optional: a function run before the match; an error fails the entry) and after
 # (optional: a function run after a passing match; a false result or an error fails the entry)
+def wobbling_mouse(first, frames, every=3):
+    """WOTM_ORBITMOUSE steps whose motion changes every `every` frames: a prediction (the newest input repeated) keeps failing."""
+    return ';'.join(f'{f}:{every}:{1 + (f // every) % 6}:{(f // every) % 3 - 1}' for f in range(first, first + frames, every))
+
+
+# rollback (WOTM_ROLLBACK): both PCs run 2 frames past their newest confirmed input, so the server cuts each delay by 2; the round trip
+# gives a delay to cut
+ROLLBACK = dict(rtt=60, extra_env='WOTM_ROLLBACK=2;WOTM_ROLLBACK_WINDOW=2')
+ROLLBACK_MOUSE = 'WOTM_CAMERA=1;WOTM_ORBITMOUSE=' + wobbling_mouse(300, 1800)
+# the mouse moves on every other frame only: the newest input that arrived flips between two values from one frame to the next, so an
+# input arriving between two pad reads of a predicted frame changes the prediction (a frame keeps the one it first ran on)
+ROLLBACK_TAPS = 'WOTM_CAMERA=1;WOTM_ORBITMOUSE=' + ';'.join(f'{f}:1:{3 * (f % 2)}:0' for f in range(300, 2100))
+
 CHECKS = {
     # mouse on one PC only (WOTM_ORBITMOUSE: mouse-like movement from input frame 300 on), modern camera on both: the motion travels in
     # player 2's input with player 2's own sensitivity and inversion, so both PCs turn that camera alike
@@ -145,6 +158,44 @@ CHECKS = {
     # the second PC without the map's folder: the mods digest differs and the server refuses the match (as different_mods)
     'map_online_missing': dict(setup=make_map, extra_env=f'WOTM_MODS={MAP_MODS}', player_env=f'2:WOTM_MODS={NO_MAP}', stage='t1',
                                secs=30, expect_refused='game configuration differs'),
+    # rollback: every player's mouse camera changes every 3 frames, so whichever PC runs ahead rolls back all the time; the final frames
+    # match
+    'rollback_mouse': dict(**ROLLBACK, player_env=f'1:{ROLLBACK_MOUSE}|||2:{ROLLBACK_MOUSE}', secs=50,
+                           expect=r'\[rollback\] window 0 -> 2|||[1-9]\d* rollbacks'),
+    # rollback with the pause dialog (a lockstep point): player 1 pauses while the mice keep the predictions failing
+    'rollback_pause': dict(**ROLLBACK, player_env=f'1:{ROLLBACK_MOUSE};PS2X_PAD=24:0.3:start;25:0.3:up;26:0.3:cross|||2:{ROLLBACK_MOUSE}',
+                           secs=45, expect=r'\[dialog\] 0 opened|||[1-9]\d* rollbacks'),
+    # rollback through a round's end (dialog 5) and PLAY AGAIN
+    'rollback_wins': dict(rtt=60, wins=1, extra_env='WOTM_ROLLBACK=2;WOTM_ROLLBACK_WINDOW=2;WOTM_CHEATS=vencer=8',
+                          player_env=f'1:{ROLLBACK_MOUSE};PS2X_PAD=34:0.3:cross|||2:{ROLLBACK_MOUSE};PS2X_PAD=12:0.3:square', secs=60,
+                          expect=r'\[dialog\] 5 opened|||round 2 ended|||[1-9]\d* rollbacks'),
+    # rollback on player 1 only: player 2 runs today's lockstep and its delay is the one cut (player 1 absorbs it)
+    'rollback_mixed': dict(rtt=60, player_env=f'1:WOTM_ROLLBACK=3;WOTM_ROLLBACK_WINDOW=3;{ROLLBACK_MOUSE}|||2:{ROLLBACK_MOUSE}', secs=50,
+                           expect=r'1:\[rollback\] window 0 -> 3|||1:[1-9]\d* rollbacks|||2:\[net\] delay \d+ -> \d+'),
+    # every prediction wrong (WOTM_ROLLBACK_MISPREDICT) and a cut of 3 frames, so both PCs predict: every predicted frame rolls back,
+    # the round's end (dialog 5) included, which opens on a predicted frame and restores through the runtime's unwind (on at least one
+    # PC: which one finds the wrong prediction there depends on timing); then PLAY AGAIN and round 2 the same on both
+    'rollback_mispredict': dict(rtt=60, wins=1, extra_env='WOTM_ROLLBACK=3;WOTM_ROLLBACK_WINDOW=3;WOTM_ROLLBACK_MISPREDICT=1;'
+                                'WOTM_CHEATS=vencer=8', player_env='1:PS2X_PAD=34:0.3:cross|||2:PS2X_PAD=12:0.3:square', secs=60,
+                                expect=r'\[dialog\] 5 opened|||round 2 ended|||[1-9]\d* rollbacks|||*:through the unwind'),
+    # rollback with 3 players (30 Hz), every mouse changing and player 2 pausing
+    'rollback_3p': dict(**ROLLBACK, players=3, player_env=f'1:{ROLLBACK_MOUSE}|||2:{ROLLBACK_MOUSE};PS2X_PAD=24:0.3:start;25:0.3:up;'
+                        f'26:0.3:cross|||3:{ROLLBACK_MOUSE}', secs=50, expect=r'\[dialog\] 0 opened|||[1-9]\d* rollbacks'),
+    # every prediction wrong with 3 players (30 Hz) and player 2 pausing: the split screen's host state (the strip HUD bar, the HUDs'
+    # animations) comes back with each restore, and the pause opens on a predicted frame and restores through the runtime's unwind on
+    # at least one PC (which one depends on timing)
+    'rollback_3p_mispredict': dict(rtt=60, players=3, extra_env='WOTM_ROLLBACK=2;WOTM_ROLLBACK_WINDOW=2;WOTM_ROLLBACK_MISPREDICT=1',
+                                   player_env='2:PS2X_PAD=24:0.3:start;25:0.3:up;26:0.3:cross', secs=50,
+                                   expect=r'\[dialog\] 0 opened|||[1-9]\d* rollbacks|||*:through the unwind'),
+    # the same with 4 players: HUDs 2 and 3 swap into both columns
+    'rollback_4p_mispredict': dict(rtt=60, players=4, extra_env='WOTM_ROLLBACK=2;WOTM_ROLLBACK_WINDOW=2;WOTM_ROLLBACK_MISPREDICT=1',
+                                   player_env='2:PS2X_PAD=24:0.3:start;25:0.3:up;26:0.3:cross', secs=50,
+                                   expect=r'\[dialog\] 0 opened|||[1-9]\d* rollbacks|||*:through the unwind'),
+    # rollback_mouse's match without rollback: today's lockstep, whose delays and stalls the rollback checks compare against
+    'lockstep_mouse': dict(rtt=60, player_env=f'1:{ROLLBACK_MOUSE}|||2:{ROLLBACK_MOUSE}', secs=50),
+    # rollback with mice that move on every other frame (inputs arriving between two pad reads of one frame)
+    'rollback_taps': dict(**ROLLBACK, player_env=f'1:{ROLLBACK_TAPS}|||2:{ROLLBACK_TAPS}', secs=50,
+                          expect=r'\[rollback\] window 0 -> 2|||[1-9]\d* rollbacks'),
     # map copies online: c1 plus 50 lattice copies applied on both PCs, same state on every frame. The per-frame state hash covers
     # only the low 32 MB of guest RAM and the copies' nodes live in the map reserve above it, so each PC also dumps its stage image
     # and reserve (WOTM_STAGE_DUMP) and both pairs must match byte for byte

@@ -198,6 +198,53 @@ to the console) and starts once that many players are in; `--code <code> --name 
   blocks that differ. Please report it with the message and everyone's `runtime\live.err.log` (each one has that PC's block hashes
   of the moment, so two logs are enough to name what diverged).
 
+## Rollback
+
+Off by default; `WOTM_ROLLBACK=<n>` (n = 1 to 3; in the browser `?WOTM_ROLLBACK=<n>` in the page address) turns it on for one PC (`docs/superpowers/specs/2026-11-25-rollback-hybrid-design.md`
+has the design and its decisions).
+
+- **What it changes:** a PC with rollback runs up to its **window** of frames past the newest input that arrived from the others,
+  predicting each missing input as that player's newest one. A frame keeps the prediction it first ran on for all its pad reads, even when
+  the real input arrives between two of them. When the real input arrives and differs, it restores the state saved after
+  the frame before the wrong one and runs the frames up to the present again (no drawing, sound or pacing in between), then draws the
+  corrected frame. The other players see that PC's own inputs as today.
+- **Who gets less delay:** a player's input applied k frames sooner reaches every other PC k frames late, and those PCs redo the frames.
+  So each PC tells the server its window (match message `Window`), and the server takes the smallest window among the *other* players
+  off each player's delay (`proto::delayCut`), never under 1 frame. A PC without rollback (or an older build) counts as 0: nobody's
+  delay is cut against it, and its own delay can still be cut when every other PC has a window.
+- **The window a PC can afford:** every 300 frames (60 for the first two of a fight, so a window can start a couple of seconds
+  in) it measures a played frame, a save, a restore and a redone frame on the game thread (until 10 redone frames are measured one
+  counts as a played one, and a window with fewer than 3 real restores times a save plus restore of the current state), and q, the share of final frames where
+  another player's input changed from the frame before (1 until measured). A prediction goes wrong when an input changes, so a window
+  of w rolls back on about min(1, w x q) of the frames: it takes the most frames w with played + save + that share of (restore + w
+  redone frames) within 90% of a frame, and one rollback frame (played + save + restore + w redone frames) within 1.8 frames, which
+  the next frame's slack absorbs (`wotm_prediction.hpp` `affordableWindow`). A player moving the mouse on every frame gives q near 1:
+  a rollback at every frame. The window drops at once and rises
+  only after two measuring windows with room.
+- **State:** the snapshot is the synctest's (`docs/investigacoes/2026-11-18/rollback-synctest/README.md`): guest RAM in use,
+  scratchpad, CPU context, VU0, the host state the game reads back (fixed-step clock, orbit camera, modifiers, intro skip, test cheats,
+  and with 3 or 4 players the split screen's: the HUDs' animation states, the strip HUD bar's position, the cinematic view) and the
+  sound engine. The 3 and 4 player game modes (`WOTM_MODE`: elimination, dodgeball, big shot, crush; `wotm_modes4.inc`) keep their
+  counters in host state no piece holds, so rollback stays off in them with 3 or 4 players (today's lockstep). The synctest redoes frames with the same inputs, so host state left out of the snapshot that the redo rewrites the same
+  way goes unseen there; `WOTM_ROLLBACK_MISPREDICT` with 3 and 4 players (`rollback_3p_mispredict`, `rollback_4p_mispredict` in
+  `tools/net_checks.py`) redoes them with other inputs and shows it. A state is kept only when a rollback could come back to it (the next frame runs on a prediction, or this one did
+  and its inputs are not all in). It keeps cap + 2 states plus one for timing, each about 40 MB (47 MB with 8 monsters): about
+  200 MB at cap 2, 240 MB at cap 3.
+- **Lockstep points:** a dialog loop's frame (pause, round end) and a frame boundary outside the fight loop wait for every input up to
+  them. A wrong prediction found there restores the last fight frame's state through the runtime's unwind (the hook returns with the
+  restored pc and the recompiled callers return); a redo that reaches a dialog earlier than the frame it started from ends there.
+  A frame boundary on another guest thread's context is a lockstep point that never restores (the kept states hold the old context): a
+  wrong prediction found there stops the match with an error, and when it is rtMain's fight loop the states kept from then on are the new context's; no game path is known to do it. A sound bank loaded or unloaded is a
+  lockstep point too: a state kept before it cannot come back (the sound engine refuses it), so a wrong
+  prediction from before the change stops the match with an error.
+- **Desync check:** only final frames (every input up to them arrived and was checked) go into the hash the server compares, from the
+  live RAM or from the frame's kept state, so PCs with and without rollback compare the same frames. `WOTM_STATEHASH` writes final frames
+  only too, and `WOTM_INPUTREC` records the inputs of final frames only (never a prediction).
+- **Checks:** `python3 tools/net_checks.py --only rollback_mouse` (and `rollback_pause`, `rollback_wins`, `rollback_mixed`, `rollback_mispredict`,
+  `rollback_3p`, `rollback_taps`): two or three native PCs behind a 60 ms round trip, mice that change every 3 frames (every other
+  frame in `rollback_taps`), state compared on every final
+  frame.
+
 ## Wire versions
 
 Older builds keep playing on the newest `wotm_server` (a deploy during a game night must not refuse a player whose page or package is
@@ -216,6 +263,8 @@ from before it), so the wire changes only by adding, and every addition is negot
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
 - Match messages travel on the match connection (ENet or `/match`), which does not carry a level today: the first change that adds a
   match message also maps each match connection to its member's lobby level, and sends the new message only at or above it.
+- A message only clients send needs no level: a server that does not know it ignores it. `Window` (a PC's rollback budget, "Rollback"
+  below) is one.
 - Lobbies compare the simulation id (`tools/build_id.py`): builds that compute alike play together whatever their wire level.
 
 ## The global world
@@ -287,6 +336,8 @@ cause can be read afterwards without asking anyone to copy logs.
   `ee_busy_ms`, `fr_len`, `raf_p95_ms`, `lat_ms` and the server's `behind_avg`), to compare runs before and after a pacing change;
   `sh tools/timesync_sim/run.sh` simulates the lockstep's waits between a fast and a slow device, with and without a frame-advantage
   stretch.
+  With rollback on ("Rollback"): `rb_win` (the frames this PC runs past its newest confirmed input), `rb_n` and `rb_frames` (the
+  window's rollbacks and frames redone), `rb_redo_ms` (a redone frame, with the state it keeps) and `rb_save_ms` (a state kept).
   `disc_net_mb` and `disc_hit_mb`: the disc megabytes the game and the page's prefetch got in the window over the network and from the
   browser's disc cache (`web/diag.js` DiscWatch; Firefox's synchronous reads through the helper worker are not counted). A match
   start whose first frames came late with a large `disc_net_mb` waited on its download.
