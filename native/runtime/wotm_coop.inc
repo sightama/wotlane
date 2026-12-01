@@ -1,4 +1,4 @@
-// Campaign (adventure, mode 1) with 2 to 4 players (NATIVE.md, "Campaign with up to 4 players"). Included by wotm_overrides.cpp after
+// Campaign (adventure, mode 1) with 2 to 4 players (NATIVO.md, "Co-op campaign for 2 to 4 players"). Included by wotm_overrides.cpp after
 // wotm_modes4.inc, whose hooks (and those of wotm_split4.inc) these wrap. Applies with the Shell's m_mode 1 and 2 to 4 players
 // (m_numPlayers), set by the ADVENTURE row of the multiplayer list (wotm_mainmenu.inc, wotm_padsel.inc); the retail 1-player adventure
 // never has m_numPlayers above 1, so it stays as it was.

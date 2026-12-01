@@ -1,4 +1,4 @@
-// Arcade mode (NATIVE.md, "Runtime: arcade mode"): state shared between the menu (wotm_mainmenu.inc and wotm_padsel.inc, which arm and
+// Arcade mode (NATIVO.md, "Arcade"): state shared between the menu (wotm_mainmenu.inc and wotm_padsel.inc, which arm and
 // disarm it) and the fight hooks (native/runtime/wotm_arcade.inc, included by wotm_overrides.cpp). Plan and the owner's decisions in
 // upstream 35f620e9:docs/investigacoes/2026-11-13/modo_arcade_plano.md.
 #pragma once

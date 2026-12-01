@@ -1,8 +1,8 @@
-// wotm_lms.inc: Last Monster Standing mode (NATIVE.md, "Runtime: last monster standing"), included by wotm_overrides.cpp after
+// wotm_lms.inc: Last Monster Standing mode (NATIVO.md, "Last Monster Standing"), included by wotm_overrides.cpp after
 // wotm_arcade.inc (the hooks here wrap the arcade's).
 //  - Entered through the LAST MONSTER STANDING row of screens 2 and 5 (wotm_mainmenu.inc arms g_armed); the flow is the free-for-all's: m_mode 2
 //    (1 player against CPUs) or 3 (2 to 4 players, with or without CPUs). The fight's InitPlayerLives turns the mode on.
-//  - Everyone against everyone. Each monster (player or CPU) has X respawns (screen 15 before the monster pick, 0 to 9): a player who is out with lives
+//  - Everyone against everyone. Each monster (player or CPU) has X respawns (the LMS RESPAWNS option, 0 to 9): a player who is out with lives
 //    left respawns in place (wotm_coop::revive), a CPU that is out with a respawn left comes back through aiInit; with none left, it leaves the scene (player: wotm_coop::eliminate,
 //    the screen with whoever is left). The retail gameResolveLifeAndDeath (which ends the round at the first monster out) is replaced by the one here.
 //  - End: one player is left (their victory pose, as in the arcade) or no player is left (ends at once; the CPU with the most

@@ -1,4 +1,4 @@
-// Last Monster Standing mode (NATIVE.md, "Runtime: last monster standing"): state shared between the menu (wotm_mainmenu.inc,
+// Last Monster Standing mode (NATIVO.md, "Last Monster Standing"): state shared between the menu (wotm_mainmenu.inc,
 // which arms, and wotm_padsel.inc, which disarms at the main menu), the co-op (the screen with whoever remains) and the fight hooks
 // (native/runtime/wotm_lms.inc, included by wotm_overrides.cpp).
 #pragma once

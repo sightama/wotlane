@@ -1,4 +1,4 @@
-// wotm_arcade.inc: Arcade mode (NATIVE.md, "Runtime: arcade mode"), included by wotm_overrides.cpp after wotm_levelreload.inc.
+// wotm_arcade.inc: Arcade mode (NATIVO.md, "Arcade"), included by wotm_overrides.cpp before wotm_lms.inc.
 // Plan and the owner's decisions in docs/investigacoes/2026-11-13/modo_arcade_plano.md.
 //  - 5 fights in a row without going through the menus: m_inSession 0 with m_inMenus 1 repeats the session (the retail RESTART). The first 4 are
 //    the challenge (m_mode 2, 1 player) or the free for all with CPUs (m_mode 3, 2 to 4 players) on a randomly drawn stage, with 1 to MAX CPUS

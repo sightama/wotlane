@@ -513,7 +513,16 @@ namespace
         ctx->pc = GPR_U32(ctx, 31);
     }
 
-    void uiMainSkipped(uint8_t *, R5900Context *ctx, PS2Runtime *) { ctx->pc = GPR_U32(ctx, 31); }
+    // uiMain(0) is the opening movie: a no-op in a direct match. uiMain(1) (the endings, with needOutro, and the credits) plays for the
+    // adventure and the arcade, which are the only direct matches that reach it
+    PS2Runtime::RecompiledFunction g_origUiMain = nullptr;
+    void uiMainSkipped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (GPR_U32(ctx, 4) == 1u && g_origUiMain && (g_matchMode == 1 || wotm_arcade::on()))
+            g_origUiMain(rdram, ctx, runtime);
+        else
+            ctx->pc = GPR_U32(ctx, 31);
+    }
 
     // Direct adventure (WOTM_MODE=1): without the victory's "save?" (displayDialog 2). EvaluateOnePlayerStoryStatus has already moved the
     // story to the next stage before it; skipping equals "don't save" and the next match goes on by itself.
@@ -3073,6 +3082,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         if (g_matchLevel >= 0)
         {
             runtime.registerFunction(kUserintMain, &userintMainDirect);
+            g_origUiMain = runtime.lookupFunction(kUiMain);
             runtime.registerFunction(kUiMain, &uiMainSkipped);
             if ((g_origEvaluate = runtime.lookupFunction(kEvaluateGameStatus)))
                 runtime.registerFunction(kEvaluateGameStatus, &evaluateGameStatusLogged);
