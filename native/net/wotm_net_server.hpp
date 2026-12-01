@@ -64,7 +64,7 @@ namespace wotm_net
         // fixed settings (stage 9, no wins target, worldMods); its match starts by itself worldStartWaitMs after the first member joins
         // (at once with every seat taken) and, with nobody left, the next one is a fresh stage
         bool world = false;
-        std::string worldMods;                  // the world's modifiers, canonical list (wotm_modifiers.hpp)
+        std::string worldMods = "glass,grow,kills";   // the world's modifiers, canonical list (wotm_modifiers.hpp): low health, growth per kill, kills and deaths counted
         std::string worldBuild;                 // the simulation id the world takes; "" = the first member's, until the world empties
         int worldStartWaitMs = 15000;
     };

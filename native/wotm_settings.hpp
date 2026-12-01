@@ -106,12 +106,17 @@ inline constexpr int kNetValues[] = {0, 1, 1};
 inline std::atomic<bool> g_netProfile{false};
 // The lobby's modifiers (WOTM_MODIFIERS, wotm::modifiers bits): forced on the three modifier keys in a network match
 inline std::atomic<int> g_netMods{0};
-inline constexpr Key kModKeys[wotm::modifiers::kCount] = {SuperJump, FastMonsters, Turbo};   // bit i = kModKeys[i]
+// The first kSettingMods modifiers (jump, fast, turbo) have a setting each; the global world's (glass, grow, kills) have none: offline they
+// come from WOTM_MODIFIERS only (g_envMods, never saved), in a network match from the lobby's list
+inline constexpr int kSettingMods = 3;
+inline constexpr int kSettingModBits = (1 << kSettingMods) - 1;
+inline constexpr Key kModKeys[kSettingMods] = {SuperJump, FastMonsters, Turbo};   // bit i = kModKeys[i]
+inline std::atomic<int> g_envMods{0};
 
 // Network profile value for `k`, or -1 if the option is free
 inline int netValue(Key k)
 {
-    for (int i = 0; i < wotm::modifiers::kCount; ++i)
+    for (int i = 0; i < kSettingMods; ++i)
         if (kModKeys[i] == k)
             return (g_netMods.load(std::memory_order_relaxed) >> i) & 1;
     for (size_t i = 0; i < sizeof kNetKeys / sizeof kNetKeys[0]; ++i)
@@ -128,19 +133,21 @@ inline bool on(Key k) { return get(k) != 0; }
 inline int modifiers()
 {
     int bits = 0;
-    for (int i = 0; i < wotm::modifiers::kCount; ++i)
+    for (int i = 0; i < kSettingMods; ++i)
         bits |= on(kModKeys[i]) ? 1 << i : 0;
-    return bits;
+    const int others = g_netProfile.load(std::memory_order_relaxed) ? g_netMods.load(std::memory_order_relaxed) : g_envMods.load(std::memory_order_relaxed);
+    return bits | (others & ~kSettingModBits);
 }
 
-// WOTM_MODIFIERS=<list> (launcher, lobby): sets the three keys; false (nothing changes) on an unknown name
+// WOTM_MODIFIERS=<list> (launcher, lobby): sets the three keys, and the world's modifiers for this run; false (nothing changes) on an unknown name
 inline bool applyModifierList(const char *list)
 {
     int bits = 0;
     if (!wotm::modifiers::parse(list ? list : "", bits))
         return false;
-    for (int i = 0; i < wotm::modifiers::kCount; ++i)
+    for (int i = 0; i < kSettingMods; ++i)
         g_val[kModKeys[i]].store((bits >> i) & 1);
+    g_envMods.store(bits & ~kSettingModBits);
     return true;
 }
 
@@ -602,12 +609,12 @@ inline void load(const std::filesystem::path &dir)
         const char *net = std::getenv("WOTM_NET");
         const bool netMatch = net && *net;
         if (modList && !netMatch && !applyModifierList(modList))
-            std::fprintf(stderr, "[settings] WOTM_MODIFIERS=%s: unknown modifier (known: jump, fast, turbo); ignored\n", modList);
+            std::fprintf(stderr, "[settings] WOTM_MODIFIERS=%s: unknown modifier (known: jump, fast, turbo, glass, grow, kills); ignored\n", modList);
         if (netMatch)
         {
             // the lobby's list, unset = none (never this PC's own choice: every PC must play the same modifiers)
             if (!setNetModifiers(modList))
-                std::fprintf(stderr, "[settings] network match: WOTM_MODIFIERS=%s: unknown modifier (known: jump, fast, turbo); playing none\n",
+                std::fprintf(stderr, "[settings] network match: WOTM_MODIFIERS=%s: unknown modifier (known: jump, fast, turbo, glass, grow, kills); playing none\n",
                              modList);
             std::fprintf(stderr, "[settings] network match: modifiers \"%s\"\n", wotm::modifiers::format(g_netMods.load()).c_str());
             g_netProfile.store(true);

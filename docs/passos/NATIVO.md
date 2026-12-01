@@ -646,6 +646,27 @@ The per-monster bookkeeping is `wotm::fightbook::Book` (`native/wotm_fightbook.h
 - The fight's state (`g_respawns`, who is out, the winner, the book) is in the rollback snapshot as the `lms:` pieces (`wotm_rollback.inc`), so a redone frame finds it as it was; a mode that adds host state must add its own pieces, or synctest reports a mismatch at the first death. The mode stays offline only (`WOTM_LMS` is ignored in a network match) until the lobby carries it.
 - Debug: the `[lms]` log lines, with a `book:` line (`slot:kills/deaths/respawns left`) when the fight is decided.
 
+## The global world's rules (`wotm_world.inc`)
+
+Three modifier bits (`native/net/wotm_modifiers.hpp`: `glass` 8, `grow` 16, `kills` 32) carry the world's rules; the server's world room sets them
+(`--world-mods`, default `glass,grow,kills`) and any lobby or `WOTM_MODIFIERS` can too. They have no setting of their own (`wotm_settings.hpp`:
+`g_envMods` offline, `g_netMods` in a match), so they are never saved. All of it is computed from guest memory and the fight book, with integer
+thousandths (`growPowerMilli`, `growSizeMilli`, `growCameraMilli`, `glassTakenMilli`) and one float multiply per use, the same on every PC.
+- **Kills:** `wotm_world::fightStart` (from `wotm_modifiers::fightStart`) resets `wotm_lms::g_book`. A death is counted in the hook on
+  `StateDeath::transitionInto` (owner at state +0xC, killer at +0x1C) with `g_book.recordDeath(victimSlot, killerSlot)`; no killer or the monster itself
+  is a death and no kill. `g_state.counted[slot]` keeps a death from counting twice until `Monster::update` sees the monster standing again. Off while
+  Last Monster Standing runs (its own hook counts there). `g_state` (kill streak per slot, counted flags) is a rollback snapshot piece next to the
+  `lms:` book piece, so a redone frame finds both as they were; the synctest runs with `WOTM_MODIFIERS=kills,glass,grow` stay at 0 mismatches.
+- **Publishing:** `wotm_matchresult.hpp` `publishKillsAndDeaths` writes cell 21 (1 while counting), deaths in 22 to 29 and kills in 30 to 37 of
+  `Module._wotm_web_result`, when a death is counted and at the fight's start; `web/kd_overlay.js` reads them.
+- **Glass:** every positive `Monster::takeDamage` amount is x3 (`$f12` on entry).
+- **Grow:** the damage a monster deals (the attacker is `$a2`) is x `growPowerMilli(streak)` (1 + 0.08 per kill since its last death); on entry to
+  `Monster::update` its `_cs` scale is written from `growSizeMilli(streak)` (1 + 0.05 per kill, at most 1.5), and the orbit camera's distance is x the same
+  factor (`wotm_world::cameraScale` in `wotm_orbit.inc`). Hit volumes, climbing and world collision keep the normal size (spike S1).
+  Pad-driven slots 5 to 8 use the game's chase camera, which is not scaled.
+- **Logs:** `[world] fight: ...`, `[world] slot n down (killer slot k): kills, deaths, streak`, the first six changed damages and each size change.
+  Test: `sh tools/synctest.sh --match 3,1,1 WOTM_KILLTARGET=0 WOTM_MODIFIERS=kills,glass,grow WOTM_CHEATS=vencer=4`.
+
 ## Arcade (`wotm_arcade.inc`, `wotm_arcade.h`)
 
 The ARCADE row of screens 2 and 5 arms a run of 5 fights without going back to the menus: four fights on random stages (the challenge for 1 player, the free-for-all for 2 to 4) with 1 to ARCADE CPUS CPUs (FEATURES tab, `WOTM_ARCADE_CPUS`, 1 to 7, never more than 8 monsters in all) growing with each fight, then the boss, Goliath Prime (stage 3) or Cerebulon (stage 11), on its own stage. A defeat opens the adventure's dialog (CONTINUE repeats the fight, QUIT goes to the menu with the tokens earned); tokens (per fight the token manager's total plus 200 to 800 times the difficulty, the boss 1500 times the difficulty plus 3000 plus 3000 times the difficulty, with 10, 15 or 20 for the difficulty), the victory pose and no friendly fire (player does not hurt player, CPU does not hurt CPU); bots in an arcade fight (`WOTM_AIVSAI`) take the adventure's sides. 1 player picks their monster alone (screen 3, no CPU choice), 2 to 4 share the adventure's selection. `WOTM_ARCADE=<seed>[,<fight 1-5>]` starts a run for a `WOTM_MATCH` fight. Offline only (`WOTM_ARCADE` is ignored in a network match; its state is not in the rollback snapshot).

@@ -1,4 +1,4 @@
-// ABOUTME: Gameplay modifiers (Super Jump, Fast Monsters, Turbo): names, bits, the list text the lobby, launcher and WOTM_MODIFIERS
+// ABOUTME: Gameplay modifiers (Super Jump, Fast Monsters, Turbo, Glass, Grow, Kills): names, bits, the list text the lobby, launcher and WOTM_MODIFIERS
 // ABOUTME: use, their fixed strengths, and turbo's frame and clock math. Shared by the runtime, the settings and wotm_server.
 #pragma once
 
@@ -12,9 +12,12 @@ enum Bit
     Jump = 1,    // Super Jump: moon gravity (TheGame::m_gravity x kJumpGravity)
     Fast = 2,    // Fast Monsters: walk, run, dash and ram x kFastSpeed, foot acceleration x kFastAccel, animations x kFastAnim
     Turbo = 4,   // the whole fight at 2x: 2 fields per frame, each frame paced at 1 vsync
+    Glass = 8,   // the global world: a monster takes kGlassTakenMilli/1000 times the damage
+    Grow = 16,   // the global world: a monster's damage dealt and drawn size grow with its kill streak (growPowerMilli, growSizeMilli)
+    Kills = 32,  // the fight counts kills and deaths per monster (wotm_lms::g_book) and publishes them to the page
 };
-inline constexpr int kCount = 3;
-inline constexpr const char *kNames[kCount] = {"jump", "fast", "turbo"};   // canonical order: bit i = 1 << i
+inline constexpr int kCount = 6;
+inline constexpr const char *kNames[kCount] = {"jump", "fast", "turbo", "glass", "grow", "kills"};   // canonical order: bit i = 1 << i
 inline constexpr float kJumpGravity = 0.45f;
 inline constexpr float kFastSpeed = 1.5f;
 inline constexpr float kFastAccel = 4.f;   // well above kFastSpeed: walk and run reach their faster speed almost at once

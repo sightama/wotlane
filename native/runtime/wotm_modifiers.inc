@@ -65,6 +65,7 @@ namespace wotm_modifiers
         if (!wotm_sync::g_fixedStep)
             setGameClockScale(on(md::Turbo) ? 2u : 1u);
         std::fprintf(stderr, "[modifiers] fight: \"%s\"\n", md::format(wotm_sync::g_mods).c_str());
+        wotm_world::fightStart();
     }
 
     void userintMainModsOff(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

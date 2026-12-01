@@ -429,6 +429,14 @@ namespace
         bits = 7;
         CHECK(!md::parse("moon", bits) && bits == 7);
         CHECK(!md::parse("jump,", bits));
+        // the world's rules: Glass (damage taken x3), Grow (power and drawn size by the kill streak), Kills (the fight counts kills
+        // and deaths per monster); canonical order after turbo
+        CHECK(md::Glass == 8 && md::Grow == 16 && md::Kills == 32 && md::kCount == 6);
+        CHECK(md::parse("kills,grow,glass", bits) && bits == (md::Glass | md::Grow | md::Kills));
+        CHECK(md::format(bits) == "glass,grow,kills");
+        CHECK(md::parse("jump,fast,turbo,glass,grow,kills", bits) && bits == 63 && md::format(bits) == "jump,fast,turbo,glass,grow,kills");
+        bits = 5;
+        CHECK(!md::parse("glass,grwo", bits) && bits == 5);
         CHECK(md::fieldsPerFrame(1, md::Turbo) == 2 && md::fieldsPerFrame(2, 0) == 2 && md::fieldsPerFrame(1, md::Jump) == 1);
         CHECK(md::vsyncsPerFrame(2, md::Turbo) == 1 && md::vsyncsPerFrame(2, 0) == 2 && md::vsyncsPerFrame(1, md::Turbo) == 1);
         CHECK(md::scaledClock(110u, 100u, 500u, 2u) == 520u);
@@ -470,6 +478,29 @@ namespace
         CHECK(md::clipTime(paused, false, 999u) == -15.f && paused.deltaTime == -1.5f);
         md::rescaleClip(run, true, 140u, 1.f / md::kFastAnim);
         CHECK(md::clipTime(run, true, 150u) == 60.f && run.deltaTime == 1.f);
+    }
+
+    // The world's bits (glass, grow, kills) have no setting of their own: offline they come from WOTM_MODIFIERS only (never saved), in a
+    // network match from the lobby's list, and the three keys stay as they were
+    TEST(world_modifier_bits_have_no_setting)
+    {
+        namespace st = wotm::settings;
+        namespace md = wotm::modifiers;
+        st::g_netProfile.store(false);
+        st::g_netMods.store(0);
+        st::g_val[st::SuperJump].store(0), st::g_val[st::FastMonsters].store(0), st::g_val[st::Turbo].store(0);
+        CHECK(st::modifiers() == 0);
+        CHECK(st::applyModifierList("glass,grow,kills,jump"));
+        CHECK(st::modifiers() == (md::Glass | md::Grow | md::Kills | md::Jump));
+        CHECK(st::g_val[st::SuperJump].load() == 1 && st::g_val[st::FastMonsters].load() == 0 && st::g_val[st::Turbo].load() == 0);
+        CHECK(st::applyModifierList("fast"));   // a new list replaces the whole set
+        CHECK(st::modifiers() == md::Fast);
+        st::g_netProfile.store(true);
+        st::g_netMods.store(md::Glass | md::Kills);
+        CHECK(st::modifiers() == (md::Glass | md::Kills));   // the lobby's list, not the player's keys
+        st::g_netProfile.store(false);
+        st::g_netMods.store(0);
+        st::applyModifierList("");
     }
 
     // Modifier options (wotm_settings.hpp): three on/off keys offline; WOTM_MODIFIERS sets all three; in a network match the lobby's
@@ -6611,6 +6642,22 @@ TEST(matchresult_addresses_are_the_games_fields)
     CHECK(mr::kTypeBits == 0x14u && mr::kWinsThisGame == 0x3Cu);
     CHECK(mr::kKillTarget == 0x414D80u + 0x2A44u && mr::kRoundsPlayed == 0x414D80u + 0x2B5Cu);
     CHECK(mr::kInSession == 0x414D80u + 0x2BCCu);
+}
+
+// kills and deaths per monster slot (the global world): cell 21 says the game counts them, 22 to 29 are deaths, 30 to 37 kills; web/kd_overlay.js
+// reads these indices
+TEST(matchresult_publishes_kills_and_deaths_in_cells_21_to_37)
+{
+    namespace mr = wotm::matchresult;
+    CHECK(mr::kKdTracked == 21 && mr::kKdDeaths == 22 && mr::kKdKills == 30 && mr::kCells == 38);
+    const int kills[16] = {3, 0, 1, 0, 0, 0, 0, 7, 9, 9};   // slots past 8 are not published
+    const int deaths[16] = {1, 2, 0, 0, 0, 0, 0, 5, 9, 9};
+    mr::publishKillsAndDeaths(true, kills, deaths, 16);
+    CHECK(mr::cell(mr::kKdTracked).load() == 1);
+    CHECK(mr::cell(mr::kKdKills + 0).load() == 3 && mr::cell(mr::kKdKills + 7).load() == 7);
+    CHECK(mr::cell(mr::kKdDeaths + 1).load() == 2 && mr::cell(mr::kKdDeaths + 7).load() == 5);
+    mr::publishKillsAndDeaths(false, kills, deaths, 16);   // not counting: tracked 0 and no numbers
+    CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 7).load() == 0);
 }
 
 TEST(matchresult_reads_only_inside_a_session)
