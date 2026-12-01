@@ -969,7 +969,7 @@ void wotmThreeMileFlash(const uint8_t *rdram)
     // retail draws only in the current view (at 0: threeMileUpdateCountDown runs once per frame); here in every view
     const int views = std::clamp(int32_t(ram.u32(wotm::sym::viewNumViews)), 1, 4);
     for (int v = 0; v < views && a; ++v)
-        if (wotm::ScreenRect r{}; wotm::viewFadeRect(ram, v, 0xFF, 0xFF, 0xFF, a, r))
+        if (wotm::ScreenRect r{}; wotm::viewFadeRect(ram, v, 0xFF, 0xFF, 0xFF, a, r) && viewRectToLocal(ram, v, r))
             wotm_live::pushRect(r, 1);
 }
 // Exit of TheGame::updateFadeOut / updateFadeOutAndIn: the fade level (+0x120450, already updated) in each view; from view 1

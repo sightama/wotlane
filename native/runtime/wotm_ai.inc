@@ -4,6 +4,8 @@
 //   - "... counter hit|missed": end of each AiCounterReflex, judged by the target's health at the start and at the end.
 //   - "... opponents: m<slot>... gate N": every 10 s per AI, its list of opponents and the *m_gate (0 = any action starts).
 
+#include "wotm_arcade.h"   // arcade fights 1 to 4 (m_mode 2 and 3) have the sides too (runAsSides)
+
 namespace wotm_ai
 {
 using wotm_modes4::rd32;
@@ -121,7 +123,11 @@ bool g_inSides = false;
 void runAsSides(Hook &h, uint32_t self, bool allies, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t n = std::min<uint32_t>(rd32(rdram, kNumPlayers), 4u);
-    if (ctx->pc != h.addr || rd32(rdram, kMode) != 1u || !n || g_inSides)
+    const uint32_t mode = rd32(rdram, kMode);
+    // the same in arcade fights 1 to 4 (m_mode 2 and 3, with s_attackOtherAi off as in the adventure): without it the bot went for the other
+    // players (m_playerNum 1) and could not hit the CPUs, and the CPUs did not see the bots
+    const bool sides = mode == 1u || ((mode == 2u || mode == 3u) && wotm_arcade::g_on.load(std::memory_order_relaxed));
+    if (ctx->pc != h.addr || !sides || !n || g_inSides)
     {
         h.orig(rdram, ctx, runtime);
         return;

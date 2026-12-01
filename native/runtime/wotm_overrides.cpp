@@ -365,7 +365,7 @@ namespace
     {
         static const uint32_t s_lives = [] {
             const char *e = std::getenv("WOTM_LIVES");
-            const int n = e ? std::atoi(e) : 0;
+            const int n = e && !wotm::settings::g_netProfile.load(std::memory_order_relaxed) ? std::atoi(e) : 0;   // offline only
             return uint32_t(n >= 1 && n <= 9 ? n : 0);
         }();
         return s_lives;
@@ -3060,7 +3060,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         if (const char *md = std::getenv("WOTM_MODE"))   // "<mode>[:<continues>]" (wotm_modes4.inc)
         {
             const int m = std::atoi(md);
-            g_matchMode = m == 1 || (m >= 6 && m <= 9) ? m : 0;
+            g_matchMode = (m == 1 && !wotm::settings::g_netProfile.load(std::memory_order_relaxed)) || (m >= 6 && m <= 9) ? m : 0;   // the adventure is offline only
             if (const char *k = std::strchr(md, ':'))
                 g_matchContinues = std::clamp(std::atoi(k + 1), 0, 9);
         }
