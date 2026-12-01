@@ -234,7 +234,7 @@ has the design and its decisions).
   them. A wrong prediction found there restores the last fight frame's state through the runtime's unwind (the hook returns with the
   restored pc and the recompiled callers return); a redo that reaches a dialog earlier than the frame it started from ends there.
   A frame boundary on another guest thread's context is a lockstep point that never restores (the kept states hold the old context): a
-  wrong prediction found there stops the match with an error; no game path is known to do it. A sound bank loaded or unloaded is a
+  wrong prediction found there stops the match with an error, and when it is rtMain's fight loop the states kept from then on are the new context's; no game path is known to do it. A sound bank loaded or unloaded is a
   lockstep point too: a state kept before it cannot come back (the sound engine refuses it), so a wrong
   prediction from before the change stops the match with an error.
 - **Desync check:** only final frames (every input up to them arrived and was checked) go into the hash the server compares, from the
