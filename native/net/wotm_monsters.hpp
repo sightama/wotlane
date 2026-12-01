@@ -13,6 +13,9 @@ namespace wotm_monsters
 
     inline int costumes(int monster) { return monster >= 0 && monster < kCount ? kCostumes[monster] : 0; }
 
+    // The ten species a player picks (not the bosses: assboss, jelly, final)
+    inline bool playable(int monster) { return costumes(monster) == 4; }
+
     // First automatic costume: assboss (Goliath) costume 0 is a prototype (wotm_custom.inc)
     inline int firstCostume(int monster) { return monster == 13 ? 1 : 0; }
 

@@ -6,7 +6,8 @@ import { siteRoot } from './builds.js';
 
 export const PROTOCOL = 5;   // native/net/wotm_net_proto.hpp kProtocol (5: map ids as the stage, <monster>:<skin> members)
 // the additive wire level this page knows (kWire, docs/ONLINE.md "Wire versions"): the server sends it nothing newer
-export const WIRE = 1;
+export const WIRE = 2;
+export const WORLD_CODE = 'WRLD';   // kWorldCode in wotm_net_proto.hpp
 
 // one lobby line: the command, its words, and its key=value words as fields (MATCH, SETTINGS); `rest` is everything after the command
 export function parseLine(line) {
@@ -93,6 +94,20 @@ export function parseHealth(parsed) {
   return out;
 }
 
+// WORLD <code> <waiting|fighting> seats=<n>/<max> [start_in=<seconds>]: the global world's state, to its members (wire level 2)
+export function parseWorld(parsed) {
+  const [seats, max] = (parsed.fields.seats ?? '0/0').split('/').map(Number);
+  return { code: parsed.words[0], fighting: parsed.words[1] === 'fighting', seats, max,
+    startIn: parsed.fields.start_in === undefined ? null : Number(parsed.fields.start_in) };
+}
+
+// the server's reason for refusing a JOIN of the world: 'full' (every place taken), 'busy' (a fight is on and takes no one in yet), or
+// null for any other error
+export function worldRefusal(message) {
+  const m = /^world-(full|busy)\b/.exec(String(message));
+  return m ? m[1] : null;
+}
+
 // CHAT <code> <name> <text...>: the text keeps its spaces
 export function parseChat(parsed) {
   const [, name] = parsed.words;
@@ -139,6 +154,7 @@ export class LobbyClient {
     this.onMatch = null;
     this.onPings = null;
     this.onHealth = null;
+    this.onWorld = null;    // the global world's state: { code, fighting, seats, max, startIn }
     this.onKicked = null;   // the owner removed this member: { code, seconds (before it can join that lobby again) }
     this.onToken = null;    // the rejoin token for this lobby: { code, token } (quick rematch, web/rematch.js keeps it)
     this.onChat = null;
@@ -187,6 +203,8 @@ export class LobbyClient {
       this.onPings?.(parsePings(p));
     } else if (p.cmd === 'HEALTH') {
       this.onHealth?.(parseHealth(p));
+    } else if (p.cmd === 'WORLD') {
+      this.onWorld?.(parseWorld(p));
     } else if (p.cmd === 'KICKED') {
       this.code = '';
       this.onKicked?.({ code: p.words[0], seconds: Number(p.words[1]) });
@@ -237,6 +255,10 @@ export class LobbyClient {
     const joined = await this.request(`JOIN ${code} ${name} ${monster}`, ['JOINED', 'SETTINGS']);
     return joined.words[0];
   }
+
+  // the global world is the lobby with a fixed code that nobody owns; resolves with its code, or rejects with the server's reason
+  // (worldRefusal tells a full world from a fight in progress)
+  joinWorld(name, monster) { return this.join(WORLD_CODE, name, monster); }
 
   // back into lobby `code` after this page reloaded, with the token the server gave (TOKEN); resolves with the code once onMembers has
   // had the members list, which says whether this player owns the lobby again
