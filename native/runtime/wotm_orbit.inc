@@ -100,9 +100,10 @@ namespace
             const uint16_t packed = wotm_sync::inputFor(slot, wotm_sync::g_index).cam;
             return wotm::camsettings::resolve(packed, wotm_sync::g_net ? wotm::camsettings::Settings{} : local);
         }
-        bool orbitAllowed() { return !g_aiVsAi && !g_wotmFreeCam.load(std::memory_order_relaxed); }
-        // the modern camera drives player `slot`'s view (game state: the same answer on every PC); players 5..8 keep the classic one
-        bool enabled(int slot) { return slot >= 0 && slot <= 3 && camSettingsFor(slot).modern && orbitAllowed(); }
+        bool orbitAllowed() { return !aiVsAiAll() && !g_wotmFreeCam.load(std::memory_order_relaxed); }
+        // the modern camera drives player `slot`'s view (game state: the same answer on every PC); players 5..8 keep the classic one; a bot in
+        // a player slot (WOTM_AIVSAI=<list>) keeps the game's camera
+        bool enabled(int slot) { return slot >= 0 && slot <= 3 && !aiVsAiSlot(slot) && camSettingsFor(slot).modern && orbitAllowed(); }
         // this PC's player uses the modern camera: only for capturing this PC's cursor
         bool enabledHere() { return wotm::settings::on(wotm::settings::Camera) && orbitAllowed(); }
 
@@ -123,6 +124,8 @@ namespace
             const uint32_t cs = FAST_READ32(c + kCamCs) & 0x1FFFFFFFu;
             if (!okAddr(mon, kMonCamUnify + 4u) || !okAddr(cs, 0x70u) || !isPlayerMonster(rdram, FAST_READ32(c + kCamMonster), &slot))
                 return false;
+            if (aiVsAiSlot(slot))
+                return false;   // bot in a player slot (WOTM_AIVSAI=<list>): the game's camera
             if (!unified && static_cast<int32_t>(FAST_READ32(mon + kMonCameraView)) != v)
                 return false;   // camera 2 following the grabber outside the unified view (1P without the close one etc.): the player's view is another one
             const uint32_t mcs = FAST_READ32(mon + kMonCs) & 0x1FFFFFFFu;
@@ -211,6 +214,7 @@ namespace
                 ctx->r[31] = _mm_set_epi64x(0, 0);
                 ctx->pc = fn;
                 fp(rdram, ctx, rt);
+                wotmFinishGuestCall(rdram, ctx, rt);
                 const bool back = ctx->pc == 0u;
                 v0 = GPR_U32(ctx, 2);
                 f0 = ctx->f[0];
@@ -822,7 +826,7 @@ namespace
                          wotm::settings::on(wotm::settings::CamRecenter) ? "on" : "off",
                          wotm::settings::on(wotm::settings::CloseCam) ? "on" : "off",
                          wotm::settings::get(wotm::settings::CamSens), wotm::settings::on(wotm::settings::CamInvertY) ? "inverted" : "normal",
-                         g_aiVsAi ? "; with WOTM_AIVSAI it stays classic" : "");
+                         aiVsAiAll() ? "; with WOTM_AIVSAI it stays classic" : (g_aiVsAi ? "; classic on the WOTM_AIVSAI bots" : ""));
         }
     }
 }

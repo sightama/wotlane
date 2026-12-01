@@ -42,6 +42,8 @@
 #include "wotm_mods.hpp"   // mod skins in the costume list
 #include "wotm_menucpus.h"   // CPUs 4..7 from screen 12 (extraCpus)
 #include "wotm_training.h"   // TRAINING: screens 12 and 15 skipped (changeScreenHook)
+#include "wotm_lms.h"        // LAST MONSTER STANDING: disarmed at the main menu
+#include "wotm_arcade.h"     // ARCADE: screens 12, 15 and 8 skipped (changeScreenHook)
 #include <chrono>
 #include <random>
 
@@ -279,6 +281,7 @@ static void callGuest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_
     ctx->r[31] = _mm_set_epi64x(0, 0);
     ctx->pc = fn;
     f(rdram, ctx, rt);
+    wotmFinishGuestCall(rdram, ctx, rt);
     *ctx = saved;
 }
 static void sfx(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, int sound)   // ShellSound::playShellSFXSound (2/4 cursor, 6 back, 8 ok)
@@ -1716,6 +1719,7 @@ static float transitionProgress(uint8_t *rdram, R5900Context *ctx, PS2Runtime *r
         ctx->r[31] = _mm_set_epi64x(0, 0);
         ctx->pc = fn;
         f(rdram, ctx, rt);
+        wotmFinishGuestCall(rdram, ctx, rt);
     };
     call(wotm::fn::animationGetCurrentPercent__FG11_animHandle, fp);
     const float pct = ctx->f[0];
@@ -2074,6 +2078,56 @@ static void extraCpus(uint8_t *rdram)
     wr32(rdram, kNumAIs, uint32_t(want));
 }
 
+// Co-op campaign (wotm_coop.inc): the Shell's m_mode 1 with 2 to 4 players
+static bool coopMenu(const uint8_t *rdram)
+{
+    const uint32_t n = rd32(rdram, kNumPlayers);
+    return rd32(rdram, kMode) == 1u && n >= 2u && n <= 4u;
+}
+
+// X on ADVENTURE in the multiplayer list (wotm_mainmenu.inc): the campaign from level 1 with the players of the controller choice. Like
+// item 1 of screen 2 (m_mode 1, level 1, points and "came from a save" zeroed) and, like the free for all, the monster selection (screen
+// 6: the retail one with 2, ours with 3 and 4) with camera animation 2; without screens 13 and 15 (CPUs and rules), what they would do
+// is done here (the CPUs' monsters and the CPU 2+ column's switch zeroed, resetSelectables). Leaving the selection goes to the load
+// (changeScreenHook).
+static bool adventureStart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    if (g_phase != Off || rd32(rdram, wotm::sym::betweenScreens) != 0)
+        return false;
+    wr32(rdram, kMode, 1u);
+    wr32(rdram, kShell + 0x2BB0, 1u);   // m_levelNum
+    wr32(rdram, kNumAIs, 0u);           // the level's AIs come in on leaving the selection
+    wr32(rdram, kShell + 0x2B2C, 0u);   // accumulated points
+    wr32(rdram, kShell + 0x2C18, 0u);   // came from a save
+    for (uint32_t i = 4; i < 12; ++i)
+        wr32(rdram, kMonsterSel + 4u * i, 0u);
+    if (const uint32_t sw = rd32(rdram, kShell + 0x1E0))
+        callGuest(rdram, ctx, runtime, wotm::fn::hierSetSwitch__FP11_hierswitchi, sw, 0u);
+    if (const uint32_t sw = rd32(rdram, kSw5CC))
+        callGuest(rdram, ctx, runtime, wotm::fn::hierSetSwitch__FP11_hierswitchi, sw, 0u);
+    callGuest(rdram, ctx, runtime, wotm::fn::resetSelectables__Fv, 0u);
+    changeScreen(rdram, ctx, runtime, 5, 6, 1, 2);
+    callGuest(rdram, ctx, runtime, wotm::fn::initSelectSwitches__Fv, 0u);
+    sfx(rdram, ctx, runtime, 8);
+    std::fprintf(stderr, "[padsel] %d-player campaign: monster selection\n", g_multi ? g_multi : 2);
+    return true;
+}
+
+// Leaving the co-op campaign's selection: the level's AIs (the 3 and 4's selectFinish zeroes m_monsterSel[N..12)), as screen 3 does
+static void adventureAis(uint8_t *rdram)
+{
+    const uint32_t level = rd32(rdram, kShell + 0x2BB0);
+    const uint32_t n = level < 17u ? rd32(rdram, kShell + 0x29E0 + 4u * level) : 0u;
+    for (uint32_t i = 0; i < n && i < 4u; ++i)
+    {
+        wr32(rdram, kMonsterSel + 4u * (4u + i), rd32(rdram, wotm::sym::levelMonsters + 48u * level + 4u * i));
+        wr32(rdram, kCostume + 4u * (2u + i), rd32(rdram, wotm::sym::levelMonsterModels + 16u * level + 4u * i));
+    }
+    wr32(rdram, kNumAIs, std::min(n, 4u));
+    wr32(rdram, wotm::sym::continueDecoding, 0u);
+    std::fprintf(stderr, "[padsel] %u-player campaign: level %u with %u AIs\n", rd32(rdram, kNumPlayers), level, std::min(n, 4u));
+}
+
 // changeScreen(from, to, direction, animation, ...): in multiplayer, backing out of screen 15 (which would go to 13, the CPUs) comes
 // to the pad selection (5), with the camera back on the big screen, and backing out of that (prevScreen 15) goes to the main menu
 static void changeScreenHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -2083,7 +2137,21 @@ static void changeScreenHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runt
         const int32_t from = static_cast<int32_t>(GPR_U32(ctx, 4)), to = static_cast<int32_t>(GPR_U32(ctx, 5)),
                       dir = static_cast<int32_t>(GPR_U32(ctx, 6));
         const uint32_t base = rd32(rdram, kMode) == 2u ? 3u : rd32(rdram, kNumPlayers) == 2u ? 2u : 0u;
-        if (to == 12 || to == 13)
+        if (from == 6 && coopMenu(rdram))
+        {
+            if (to == 8 && dir > 0)
+            {   // co-op campaign: no level selection, the load of level 1 with its AIs (like retail's screen 3)
+                adventureAis(rdram);
+                ctx->r[5] = _mm_set_epi64x(0, 0x63);
+                ctx->r[7] = _mm_set_epi64x(0, 0);
+            }
+            else if (dir < 0)
+            {   // back from the selection: the multiplayer list, with the camera back on the big screen
+                ctx->r[5] = _mm_set_epi64x(0, 5);
+                ctx->r[7] = _mm_set_epi64x(0, 2);
+            }
+        }
+        else if (to == 12 || to == 13)
             wotm_menucpus::g_want.store(0);   // screens 12 and 13 pick again
         else if ((to == 15 || to == 19) && base && !g_multi && rd32(rdram, kNumAIs) > base)
             wr32(rdram, kNumAIs, base);   // back from a fight with more CPUs: retail only knows 3 (1 player) or 2 (2) on these screens
@@ -2103,7 +2171,28 @@ static void changeScreenHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runt
             ctx->r[5] = _mm_set_epi64x(0, 6);
             std::fprintf(stderr, "[training] flow: screen 2 -> 6 (1 CPU, endless)\n");
         }
-        else if (from == 6 && to == 2 && dir < 0 && wotm_training::g_menuArmed.load())
+        else if (from == 2 && to == 12 && wotm_arcade::g_armed.load())
+        {
+            // 1-player ARCADE (wotm_mainmenu.inc): without screens 12 and 15 and without choosing a CPU, the player's selection alone
+            // (screen 3, the adventure's, with 0 AIs, like retail's endurance: on confirming, 3 goes to 8); from it, without the stage
+            // selection, the load (below). The fights (stage, CPUs, rules) are written by wotm_arcade.inc as each session starts.
+            wr32(rdram, kNumAIs, 0);
+            wr32(rdram, kShell + 0x2A44, 0);   // m_killTarget
+            for (uint32_t a = kShell + 0x2948; a <= kShell + 0x2950; a += 4)
+                wr32(rdram, a, 0);             // m_monsterSel[4..6]
+            if (const uint32_t sw = rd32(rdram, kShell + 0x1E0))
+                callGuest(rdram, ctx, runtime, wotm::fn::hierSetSwitch__FP11_hierswitchi, sw, 0u);
+            callGuest(rdram, ctx, runtime, wotm::fn::resetSelectables__Fv, 0u);
+            ctx->r[5] = _mm_set_epi64x(0, 3);
+            std::fprintf(stderr, "[arcade] flow: screen 2 -> 3\n");
+        }
+        else if ((from == 3 || from == 6) && to == 8 && dir > 0 && wotm_arcade::g_armed.load())
+        {   // the 1-player arcade's selection goes straight to the load (the stage is the first fight's)
+            wotm_levelsel::dropMap();   // a map left active by a previous match is dropped
+            ctx->r[5] = _mm_set_epi64x(0, 0x63);
+            ctx->r[7] = _mm_set_epi64x(0, 0);
+        }
+        else if (from == 6 && to == 2 && dir < 0 && (wotm_training::g_menuArmed.load() || wotm_arcade::g_armed.load()))
             ctx->r[7] = _mm_set_epi64x(0, 2);   // back from selection to screen 2 (the prevScreen) with the camera, instead of screen 6's hard cut
         else if (from == 5 && (to == 11 || to == 13 || to == 14 || to == 15) && dir < 0)   // backing out of the list goes to the main menu
             ctx->r[5] = _mm_set_epi64x(0, 1);
@@ -2142,6 +2231,8 @@ static void mainHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         g_multi = 0;
         g_selOn = false;
         wotm_training::menuDisarm("main menu");   // the training fight is over (or the selection backed out all the way here)
+        wotm_arcade::menuDisarm("main menu");     // the arcade run is over (or the selection backed out all the way here)
+        wotm_lms::menuDisarm("main menu");        // Last Monster Standing is over (or the selection backed out all the way here)
         wotm_training::restoreDifficulty(rdram, wotm::sym::shellGame + wotm_training::kDifficulty);
         g_mainRa = GPR_U32(ctx, 31);
         g_mainPending = true;

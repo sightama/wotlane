@@ -220,6 +220,9 @@ bool resolveMap(uint8_t *rdram)
     return true;
 }
 
+// A fight whose stage the code picks (the arcade) does not come from the stage select: a map left active by an earlier match is dropped
+void dropMap() { wotm_stagemap::setActive(""); }
+
 // ------------------------------------------------------------------ window: own picture over the borrowed one
 
 static const char *picName(int level)
