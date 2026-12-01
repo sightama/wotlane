@@ -410,6 +410,25 @@ simulation state, so every client of one match reads the same score once both ha
 The fighters are the human players (`m_numMonsters`); CPU opponents are not listed, and a match with one human has no card. The game records
 rounds won for players 1 and 2 only, so players 3 and 4 show 0.
 
+## The global world on the page
+**Join global world (beta)** (`#joinWorld`, below Single player) joins the server's world lobby (`WRLD`, `docs/ONLINE.md` "The
+global world"). It is a beta: it shows only with `?world=1` in the address (kept in this browser; `?world=0` hides it again, `worldEnabled`
+in `web/world.js`), and then only once the open-lobby list (the front panel's watcher, every 5 s) shows `WRLD`, so a server without
+`--world` has no dead button. The line under it (`#worldStatus`, `web/world.js` `worldSummary`) says empty, n waiting, n fighting or full;
+the button stays pressable while a fight is on, because the server's refusal (`world-busy`, `world-full`, `web/messages.js`) is the
+explanation the player reads. The world is left out of the open-lobbies list.
+
+After the join the card shows Tsunopolis in place of a lobby code, the members, Leave and the countdown line from the server's `WORLD`
+lines (`worldStatusLine`); there are no owner controls, settings, invite or chat. The monster picker greys out the species other members
+play (`takenSpecies`), since the world takes each once. The match starts through the same `MATCH` line as any lobby.
+
+**Kills and deaths** (`#kd`, top middle of the stage, `web/kd_overlay.js`) shows only in a world match: `K 3  D 1` in large type for this
+player, a press opens the standings (everyone, best first, you highlighted). The page reads cells of `Module._wotm_web_result` and writes
+nothing. Cells 21 (1 when the game counts K/D per fighter), 22 to 29 (deaths per fighter) and 30 to 37 (kills per fighter) are the
+sim's own counters; until a build publishes them the counter shows rounds won (the game keeps those for players 1 and 2 only) and no deaths.
+
+`node tools/browser_mp_test/world_panel.mjs` checks all of it on a local server in headless, muted pages without the game.
+
 ## The public site
 The live site is https://playwotm.com/ (Cloudflare in front of Caddy on the GCP VM; the old https://35-185-58-174.sslip.io/ redirects to it with a 301).
 Everything that serves and deploys it lives in the private coord repo (`scripts/deploy_web.sh`, `web/Caddyfile`, notes in its README).

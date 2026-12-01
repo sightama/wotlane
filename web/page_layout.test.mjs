@@ -21,9 +21,29 @@ test('the front panel is the page\'s main landmark', () => {
   assert.equal((body.match(/<main\b/g) ?? []).length, 1);
 });
 
-test('Single player is the one primary button of the home choices', () => {
+test('Single player is the one primary button of the home choices; the world button (a beta) follows it', () => {
   const choose = section('<div id="choose"', '<div id="inLobby"');
   assert.deepEqual([...choose.matchAll(/<button id="(\w+)"[^>]*class="[^"]*\bmain\b/g)].map((m) => m[1]), ['single']);
+  assert.ok(choose.indexOf('id="single"') < choose.indexOf('id="joinWorld"'));
+});
+
+test('the world button stays hidden until the server lists a world, with its status line beside it', () => {
+  assert.match(body, /<button id="joinWorld"[^>]*\bhidden\b/);
+  assert.match(body, /<p id="worldStatus"[^>]*\bhidden\b[^>]*role="status"/);
+});
+
+test('on a touch screen the counter sits below the touch buttons\' top row (touch.js ZONE.top)', () => {
+  const zoneTop = Number(read('touch.js').match(/ZONE = \{ split: [\d.]+, top: ([\d.]+) \}/)[1]);
+  const pct = Math.round(zoneTop * 100);
+  assert.match(css, new RegExp(`@media \\(pointer: coarse\\), \\(any-pointer: coarse\\) \\{ #kd \\{ top: calc\\(${pct}% \\+ 4px\\); \\} \\}`));
+});
+
+test('the kills and deaths counter is a button that opens the standings, hidden until the game has a session', () => {
+  assert.match(body, /<div id="kd" hidden>/);
+  assert.match(body, /<button id="kdMain" type="button" aria-expanded="false" aria-controls="kdList"/);
+  assert.match(body, /<ol id="kdList" hidden/);
+  assert.match(css, /#kdMain|#kd button/);
+  assert.match(css, /#stage\[inert\] #kd \{ visibility: hidden; \}/);
 });
 
 test('the online choices sit together under a Play online heading', () => {
