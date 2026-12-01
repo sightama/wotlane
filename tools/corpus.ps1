@@ -4,7 +4,9 @@
 #       writes to <runtime>\corpus (default): menus.vu1snap (one frame per menu screen; menus.txt holds g_frame=screen),
 #       luta_centro.vu1snap (1 player + 1 AI, stage 1, g_frame 300), luta_3ia.vu1snap (3 AIs, stage 2), luta_hud.vu1snap (like luta_centro, g_frame 1200, with the HUD on screen), destrocos.vu1snap
 #       (first debris system drawn, fx:13, 6-frame burst; the electric arc already shows up in the fights). Each session is one run of the
-#       runtime (build_dev) of up to -Secs seconds; one that never triggers gets no file (the script warns).
+#       runtime (build_dev) of up to -Secs seconds; one that never triggers gets no file (the script warns). menus needs the runtime
+#       folder's pad_script.ps1 and is skipped with a warning without it. The ISO comes from PS2X_CD_IMAGE, else <runtime>\.wotm_iso,
+#       else run_live.ps1's $setupIso, else the first .iso in ISO\; -Check alone needs no ISO.
 #   tools\corpus.ps1 -Check [-Dir <folder>] [-Baseline <resumo.csv>] [-NoPng]
 #       runs vu1cmp on every .vu1snap in the folder and writes <Dir>\resumo_<date_time>.csv (one row per frame: matched, missing,
 #       extra, texture, particles, inventory and differing pixels). With -Baseline, compares against that CSV and lists what got worse.
@@ -29,9 +31,13 @@ if (-not $Capture -and -not $Check) { Write-Host "Use -Capture and/or -Check (se
 # The game reads raw disc sectors from the ISO (PS2X_CD_IMAGE): the caller's, else the one setup used (<runtime>\.wotm_iso, or the
 # $setupIso line that setup_runtime.ps1 writes into run_live.ps1), else the first .iso in ISO\ (as gamecheck.py and run_live)
 function Find-Iso {
-    if ($env:PS2X_CD_IMAGE) { return $env:PS2X_CD_IMAGE }
-    $saved = Join-Path $runtime '.wotm_iso'
-    if (Test-Path $saved) { $p = (Get-Content $saved -TotalCount 1).Trim(); if (Test-Path -LiteralPath $p) { return $p } }
+    # absolute: the runtime starts in discroot, where a relative path would point elsewhere
+    if ($env:PS2X_CD_IMAGE) { return (Resolve-Path -LiteralPath $env:PS2X_CD_IMAGE).Path }
+    $saved = Join-Path $runtime '.wotm_iso'   # written by setup_runtime.sh; the .ps1 setup writes $setupIso instead
+    if (Test-Path $saved) {
+        $line = Get-Content $saved -TotalCount 1
+        if ($line -and $line.Trim() -and (Test-Path -LiteralPath $line.Trim())) { return $line.Trim() }
+    }
     $live = Join-Path $runtime 'run_live.ps1'
     if ((Test-Path $live) -and ((Get-Content $live -Raw) -match "(?m)^\`$setupIso = '((?:[^']|'')+)'")) {
         $p = $Matches[1].Replace("''", "'"); if (Test-Path -LiteralPath $p) { return $p }
@@ -40,7 +46,6 @@ function Find-Iso {
     if ($iso) { return $iso.FullName }
     throw "No ISO found: set PS2X_CD_IMAGE or put the .iso in $repo\ISO"
 }
-$isoPath = Find-Iso
 
 # One runtime session with the given variables; writes <name>.vu1snap (+ <name>.txt with g_frame=screen) to $Dir.
 function Run-Session([string]$name, [hashtable]$vars, [int]$secs) {
@@ -83,6 +88,8 @@ function Run-Session([string]$name, [hashtable]$vars, [int]$secs) {
 }
 
 if ($Capture) {
+    # only a capture runs the game, so only it needs the ISO (before Run-Session, which clears PS2X_CD_IMAGE to set its own)
+    $isoPath = Find-Iso
     # pad_script.ps1 (run_live's pad script, Get-PadScript) lives in the runtime folder only on some setups; without it the menus
     # session is skipped and the fights are still captured
     $padScript = Join-Path $runtime 'pad_script.ps1'
@@ -97,6 +104,7 @@ if ($Capture) {
         destrocos   = @{ WOTM_MATCH = '1,2,1'; WOTM_AIVSAI = '1'; WOTM_VU1CHECK_WHEN = 'fx:13'; WOTM_VU1CHECK_SHOTS = '1'; WOTM_VU1CHECK_BURST = '6' }
     }
     $wanted = if ($Only) { @($Only -split ',' | ForEach-Object { $_.Trim() }) } else { @($sessions.Keys) }
+    if (-not $hasPad -and @($wanted | Where-Object { $_ -ne 'menus' }).Count -eq 0) { throw "-Only menus needs $padScript (run_live's pad script)" }
     foreach ($name in $sessions.Keys) {
         if ($wanted -notcontains $name) { continue }
         if ($name -eq 'menus' -and -not $hasPad) { Write-Host "[menus] skipped: $padScript does not exist" -ForegroundColor Yellow; continue }

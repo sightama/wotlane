@@ -31,6 +31,9 @@ foreach ($pair in ($Env -split ';' | Where-Object { $_.Trim() })) {
     if ($i -lt 1) { throw "Invalid pair in -Env: $pair" }
     [Environment]::SetEnvironmentVariable($pair.Substring(0, $i).Trim(), $pair.Substring($i + 1))
 }
+# a resolution set through -Env also caps the window, unless -Env sets the cap too (gamecheck.py derives both from one value);
+# an empty WOTM_RES= (the default resolution) keeps the 720-line cap
+if ($Env -match '(^|;)\s*WOTM_RES=' -and $Env -notmatch '(^|;)\s*WOTM_WINDOW=' -and $env:WOTM_RES) { $env:WOTM_WINDOW = $env:WOTM_RES }
 $env:WOTM_REPO = $repo
 
 $log = Join-Path $runtime 'live.err.log'
