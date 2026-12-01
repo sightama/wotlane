@@ -293,11 +293,12 @@ inline int keyboardPlayer()
 }
 
 // Mouse on the modern camera (wotm_mouse.hpp), on every present on the window thread: cursor captured while the keyboard player's
-// orbit is steering (signaled by the EE thread) and the window has focus; when captured, motion goes to the orbit. WOTM_MOUSECAM=0 turns it off.
+// orbit is steering (signaled by the EE thread) and the window has focus; when captured, motion goes to the orbit. WOTM_MOUSECAM=0 and
+// check runs (WOTM_BACKGROUND) turn it off.
 static void mouseFrame()
 {
     namespace ms = wotm::mouse;
-    static const bool off = [] { const char *e = std::getenv("WOTM_MOUSECAM"); return e && e[0] == '0'; }();
+    static const bool off = !ms::mayCaptureCursor(std::getenv("WOTM_BACKGROUND"), std::getenv("WOTM_MOUSECAM"));
     ms::g_kbPlayer.store(keyboardPlayer(), std::memory_order_relaxed);
     const bool want = !off && ms::wanted() && !ms::inGameMenu() && IsWindowFocused();   // in-game menu during a stage (pause, "save?"): released
     static bool captured = false;
