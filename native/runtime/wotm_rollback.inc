@@ -366,8 +366,203 @@ namespace wotm_rollback
         std::fprintf(stderr, "; %zu semaphores, %zu event flags\n", k.semaphores.size(), k.eventFlags.size());
     }
 
+    // ---- SPIKE (not for merge): late join by snapshot. With WOTM_FIXEDSTEP, offline:
+    //   WOTM_LATEJOIN_SAVE=<frame>: at that fight frame the whole snapshot is serialized and handed out (browser: the page's
+    //     globalThis.wotmLateJoinOut; native: latejoin.snap in the working folder)
+    //   WOTM_LATEJOIN_LOAD=<frame>: from that local fight frame on, the first boundary that finds a snapshot handed in (browser:
+    //     globalThis.wotmLateJoinIn; native: latejoin.snap) restores it; the game then runs on from the snapshot's frame
+    //   WOTM_STATEHASH=<k>: every k fight frames a line with the hash of the whole state and of each piece
+    struct LateJoin
+    {
+        uint32_t saveAt = 0, loadFrom = 0, hashEvery = 0;
+        bool saved = false, loaded = false;
+        bool on() const { return saveAt || loadFrom || hashEvery; }
+    };
+    LateJoin g_lj;
+
+    uint64_t fnv(const uint8_t *p, size_t n, uint64_t h = 1469598103934665603ull)
+    {
+        for (size_t i = 0; i < n; ++i)
+            h = (h ^ p[i]) * 1099511628211ull;
+        return h;
+    }
+
+    // "WLJ1", frame, piece count, piece ends, the bytes, then each blob's size and content
+    std::vector<uint8_t> ljEncode(const rb::Snapshot &s)
+    {
+        std::vector<uint8_t> out{'W', 'L', 'J', '1'};
+        auto u64 = [&out](uint64_t v) { out.insert(out.end(), reinterpret_cast<uint8_t *>(&v), reinterpret_cast<uint8_t *>(&v) + 8); };
+        u64(s.frame);
+        u64(s.ends.size());
+        for (size_t e : s.ends)
+            u64(e);
+        u64(s.bytes.size());
+        out.insert(out.end(), s.bytes.begin(), s.bytes.end());
+        u64(s.blobs.size());
+        for (const rb::Blob &b : s.blobs)
+        {
+            u64(b->size());
+            out.insert(out.end(), b->begin(), b->end());
+        }
+        return out;
+    }
+
+    bool ljDecode(const std::vector<uint8_t> &in, rb::Snapshot &s)
+    {
+        size_t at = 4;
+        bool ok = in.size() >= 4 && std::memcmp(in.data(), "WLJ1", 4) == 0;
+        auto u64 = [&]() -> uint64_t {
+            uint64_t v = 0;
+            if (at + 8 > in.size()) { ok = false; return 0; }
+            std::memcpy(&v, in.data() + at, 8);
+            at += 8;
+            return v;
+        };
+        auto take = [&](size_t n) -> const uint8_t * {
+            if (n > in.size() - std::min(at, in.size())) { ok = false; return nullptr; }
+            const uint8_t *p = in.data() + at;
+            at += n;
+            return p;
+        };
+        s.frame = static_cast<uint32_t>(u64());
+        s.ends.assign(ok ? u64() : 0, 0);
+        for (size_t &e : s.ends)
+            e = u64();
+        const size_t nb = ok ? u64() : 0;
+        if (const uint8_t *p = take(nb))
+            s.bytes.assign(p, p + nb);
+        s.blobs.clear();
+        for (uint64_t n = ok ? u64() : 0; n > 0 && ok; --n)
+        {
+            const size_t sz = u64();
+            if (const uint8_t *p = take(sz))
+                s.blobs.push_back(std::make_shared<const std::vector<uint8_t>>(p, p + sz));
+        }
+        return ok && at == in.size();
+    }
+
+#ifdef __EMSCRIPTEN__
+    void ljPublish(const std::vector<uint8_t> &v)
+    {
+        MAIN_THREAD_EM_ASM({ globalThis.wotmLateJoinOut = HEAPU8.slice($0, $0 + $1); }, v.data(), v.size());
+    }
+    std::vector<uint8_t> ljFetch()
+    {
+        const int n = MAIN_THREAD_EM_ASM_INT({ return globalThis.wotmLateJoinIn ? globalThis.wotmLateJoinIn.length : 0; });
+        std::vector<uint8_t> v(static_cast<size_t>(std::max(n, 0)));
+        if (n > 0)
+            MAIN_THREAD_EM_ASM({ HEAPU8.set(globalThis.wotmLateJoinIn, $0); }, v.data());
+        return v;
+    }
+#else
+    void ljPublish(const std::vector<uint8_t> &v)
+    {
+        if (FILE *f = std::fopen("latejoin.snap", "wb"))
+        {
+            std::fwrite(v.data(), 1, v.size(), f);
+            std::fclose(f);
+        }
+    }
+    std::vector<uint8_t> ljFetch()
+    {
+        std::vector<uint8_t> v;
+        if (FILE *f = std::fopen("latejoin.snap", "rb"))
+        {
+            std::fseek(f, 0, SEEK_END);
+            v.resize(static_cast<size_t>(std::ftell(f)));
+            std::fseek(f, 0, SEEK_SET);
+            v.resize(std::fread(v.data(), 1, v.size(), f));
+            std::fclose(f);
+        }
+        return v;
+    }
+#endif
+
+    void ljHash(uint32_t frame)
+    {
+        g_state.save(g_live, frame);
+        std::string pieces;
+        size_t at = 0;
+        uint64_t all = 1469598103934665603ull;
+        for (size_t i = 0; i < g_live.ends.size(); ++i)
+        {
+            const uint64_t h = fnv(g_live.bytes.data() + at, g_live.ends[i] - at);
+            all = fnv(reinterpret_cast<const uint8_t *>(&h), 8, all);
+            char buf[40];
+            std::snprintf(buf, sizeof buf, " %zu:%08x", i, static_cast<uint32_t>(h));
+            pieces += buf;
+            at = g_live.ends[i];
+        }
+        uint64_t blobs = 1469598103934665603ull;
+        for (const rb::Blob &b : g_live.blobs)
+            blobs = fnv(b->data(), b->size(), blobs);
+        all = fnv(reinterpret_cast<const uint8_t *>(&blobs), 8, all);
+        std::fprintf(stderr, "[latejoin] hash frame %u %016llx blobs %08x pieces%s\n", frame, static_cast<unsigned long long>(all),
+                     static_cast<uint32_t>(blobs), pieces.c_str());
+    }
+
+    void ljBoundary(uint8_t *rdram, R5900Context *ctx)
+    {
+        if (!wotm_sync::g_levelLoaded || GPR_U32(ctx, 31) - kFightLoop >= kFightLoopSize)
+            return;
+        if (g_state.size() == 0)
+        {
+            g_ctx = ctx;
+            addPieces(rdram, ctx);
+        }
+        if (g_lj.loadFrom && !g_lj.loaded && wotm_sync::g_index >= g_lj.loadFrom)
+        {
+            const auto t0 = clk::now();
+            const std::vector<uint8_t> in = ljFetch();
+            if (in.empty())
+                return;   // not handed in yet
+            rb::Snapshot s;
+            const bool decoded = ljDecode(in, s);
+            const auto t1 = clk::now();
+            if (!decoded || !g_state.load(s))
+            {
+                std::fprintf(stderr, "[latejoin] the snapshot (%zu bytes) can't be %s: the game stops\n", in.size(), decoded ? "restored" : "read");
+                g_runtime->requestStop();
+                g_lj = LateJoin{};
+                return;
+            }
+            g_lj.loaded = true;
+            std::fprintf(stderr, "[latejoin] loaded the snapshot of frame %u at local frame %u: %zu bytes, decode %.1f ms, restore %.1f ms\n",
+                         s.frame, g_frame, in.size(), ms(t0, t1), ms(t1, clk::now()));
+        }
+        const uint32_t frame = wotm_sync::g_index;
+        g_frame = frame;
+        if (g_lj.saveAt && !g_lj.saved && frame >= g_lj.saveAt)
+        {
+            const auto t0 = clk::now();
+            rb::Snapshot s;
+            g_state.save(s, frame);
+            const auto t1 = clk::now();
+            const std::vector<uint8_t> out = ljEncode(s);
+            ljPublish(out);
+            g_lj.saved = true;
+            std::fprintf(stderr, "[latejoin] saved the snapshot of frame %u: %zu bytes (%zu blobs), save %.1f ms, encode and hand out %.1f ms\n",
+                         frame, out.size(), s.blobs.size(), ms(t0, t1), ms(t1, clk::now()));
+        }
+        if (g_lj.hashEvery && frame % g_lj.hashEvery == 0)
+            ljHash(frame);
+    }
+
     void init(PS2Runtime &runtime)
     {
+        if (wotm_sync::g_fixedStep && !wotm_sync::g_net)
+        {
+            auto num = [](const char *name) { const char *v = std::getenv(name); return v ? static_cast<uint32_t>(std::max(0L, std::atol(v))) : 0u; };
+            g_lj.saveAt = num("WOTM_LATEJOIN_SAVE");
+            g_lj.loadFrom = num("WOTM_LATEJOIN_LOAD");
+            g_lj.hashEvery = num("WOTM_STATEHASH");
+            if (g_lj.on())
+            {
+                g_runtime = &runtime;
+                std::fprintf(stderr, "[latejoin] spike on: save at %u, load from %u, hash every %u\n", g_lj.saveAt, g_lj.loadFrom, g_lj.hashEvery);
+                return;
+            }
+        }
         const char *e = std::getenv("WOTM_SYNCTEST");
         if (!e || std::atoi(e) <= 0)   // unset or 0: off
             return;
@@ -403,6 +598,8 @@ namespace wotm_rollback
     // rtMain's frame boundary (waitMinRateByVblanks, right before wotm_sync::frame), in a fight
     void boundary(uint8_t *rdram, R5900Context *ctx)
     {
+        if (g_lj.on())
+            return ljBoundary(rdram, ctx);
         if (!g_test || !wotm_sync::g_levelLoaded)
             return;
         // timerWaitForMinUpdateRate is also called by the menus (uiMain) and the shell's loop: only rtMain's call is a fight frame, and a
