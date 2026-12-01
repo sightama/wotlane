@@ -142,9 +142,9 @@ frame 0, so a joiner can read them from its own disc data instead of receiving t
 Shared with section 3.6's replay plan: the barrier and holdback exclusion and the input retention (part of roadmap A3's 750 lines), here
 inside steps 2 and 4. Not needed: replay from frame 0 (A1, about 950 lines). Spectators reuse steps 1, 2 and 4 (a joiner without a seat).
 
-## Questions for Lane
+## Decisions (coordinator, 2026-11-30, for Lane's review)
 
-1. Does a joiner wait for a bot seat among 5 to 8 (until upstream `WOTM_AIVSAI=<list>` lands for seats 1 to 4)?
-2. Catch-up on the joiner only (a few seconds of fast-forward, nobody else waits; needs s above about 1.3), or should the room stall
-   for 1 to 2 s instead so slower devices can join too?
-3. Donor: desktops only (the smaller XOR delta, 49 MB of memory) or any member (the page delta)?
+1. Bot takeover on seats 5 to 8 for now; all 8 once upstream `WOTM_AIVSAI=<list>` lands.
+2. Catch-up on the joiner only; the room never stalls for a newcomer. A joiner that cannot catch up within the join gate waits as a
+   spectator and retries.
+3. Donor: the member with the best measured frame headroom (desktops first), any member as a fallback, never the joiner.
