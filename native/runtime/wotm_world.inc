@@ -16,7 +16,7 @@ namespace wotm_world
     constexpr uint32_t kDeathInto = wotm::fn::transitionInto__10StateDeath, kUpdate = wotm::fn::update__7Monster,
                        kTakeDamage = wotm::fn::takeDamage__7MonsterfbP7Monster;
     constexpr uint32_t kStateOwner = 0xCu, kDeathKiller = 0x1Cu;     // MonsterState: owner; StateDeath: killer
-    constexpr uint32_t kMonCs = 0xCu, kMonDead = 0xE8u, kMonHealth = 0x44Cu;   // Monster
+    constexpr uint32_t kMonCs = 0xCu, kMonDead = 0xE8u, kMonOut = 0xF6u, kMonHealth = 0x44Cu;   // Monster: m_dead (32 bits), m_out (byte), m_health
     constexpr uint32_t kCsScaleMe = 0xFu, kCsScale = 0x80u;          // _cs (include/hieri_types.h): scaleMe, scale (x, y, z)
     constexpr int kSlots = wotm::fightbook::kMaxSlots;
 
@@ -24,6 +24,7 @@ namespace wotm_world
     {
         int32_t streak[kSlots];    // kills since the slot's last death
         uint8_t counted[kSlots];   // 1 from the slot's death being counted until it stands again
+        uint8_t scaled[kSlots];    // 1 once Grow has written the slot's _cs scale: the size is left alone until it first differs from the game's
     };
     static_assert(std::is_trivially_copyable_v<State>, "the rollback snapshot copies the state as plain bytes");
     State g_state{};
@@ -41,7 +42,8 @@ namespace wotm_world
         return s >= 0 && s < kSlots ? s : -1;
     }
 
-    // the book's numbers for the page: the cells only change when a death is counted (and at the fight's start)
+    // the book's numbers for the page: on a counted death, at the fight's start, and once a frame from slot 0's update (a rollback that
+    // takes a predicted death back must not leave it on the page)
     void publish()
     {
         int kills[kSlots], deaths[kSlots];
@@ -54,8 +56,11 @@ namespace wotm_world
     void fightStart()
     {
         g_state = State{};
-        if (!counting())
+        if (!on(md::Kills))
+        {
+            publish();   // not counting: the page's cells say so
             return;
+        }
         wotm_lms::g_book.reset(0, kSlots);
         publish();
         std::fprintf(stderr, "[world] fight: counting kills and deaths%s%s\n", on(md::Glass) ? ", glass" : "", on(md::Grow) ? ", grow" : "");
@@ -93,13 +98,16 @@ namespace wotm_world
             const int s = slotOf(rdram, m);
             if (s >= 0)
             {
-                if (g_state.counted[s] && !FAST_READ8(m + kMonDead) && rdFloat(rdram, m + kMonHealth) > 0.f)
+                if (g_state.counted[s] && !FAST_READ32(m + kMonDead) && !FAST_READ8(m + kMonOut) && rdFloat(rdram, m + kMonHealth) > 0.f)
                     g_state.counted[s] = 0;
-                if (on(md::Grow))
+                if (s == 0 && counting())
+                    publish();
+                const int milli = md::growSizeMilli(g_state.streak[s]);
+                if (on(md::Grow) && (milli != 1000 || g_state.scaled[s]))   // at the game's own size nothing is written
                     if (const uint32_t cs = FAST_READ32(m + kMonCs) & 0x1FFFFFFFu)
                     {
-                        const int milli = md::growSizeMilli(g_state.streak[s]);
                         const float size = thousandths(milli);
+                        g_state.scaled[s] = 1;
                         rdram[cs + kCsScaleMe] = 1;
                         for (uint32_t i = 0; i < 3; ++i)
                             std::memcpy(rdram + cs + kCsScale + 4u * i, &size, 4);
