@@ -269,9 +269,10 @@ void applyActive(uint8_t *rdram)
         return;
     }
     wotm::guestmem::fill(rdram, sm::kReserve, 0, sm::kReserveSize);
-    sm::Mem mem;
+    sm::Mem mem;   // sm::apply writes guest RAM through these views: the stage image is marked here, the reserve by the fill above
     mem.r.push_back({sm::kBase, rdram + sm::kBase, g_size});
     mem.r.push_back({sm::kReserve, rdram + sm::kReserve, sm::kReserveSize});
+    wotm::guestmem::markWritten(sm::kBase, g_size);
     sm::Reserve res{sm::kReserve, sm::kReserve + sm::kReserveSize};
     // pickup room for copies: MemoryStack::global's free room now (the level's pickups are allocated from it during this
     // dbInitDb), minus what the rest of the load takes from it (sm::kGlobalKeep, spec 2g)
@@ -326,8 +327,9 @@ void exportPointsTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             const bool first = g_pupStock == kNoStock;
             if (first)
                 g_pupStock = n;
-            sm::Mem mem;
+            sm::Mem mem;   // applyPointEdits writes the points through this view (also mid-fight: sanFranUpdate, threeMileUpdateCountDown)
             mem.r.push_back({kPowerUpTool, rdram + kPowerUpTool, sm::kMaxPoints * sm::kPointSize});
+            wotm::guestmem::markWritten(kPowerUpTool, sm::kMaxPoints * sm::kPointSize);
             static const std::vector<sm::PowerUpEdit> kNone;
             uint32_t count = n;
             const sm::PointEditsResult r = sm::applyPointEdits(mem, kPowerUpTool, n, g_pupStock, first ? g_adds : kNone, g_pups, count);

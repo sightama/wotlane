@@ -136,7 +136,7 @@ namespace wotm_rollback
                      "mismatches (%u in all), %u barriers\n",
                      frame, g_test->frames(), g_reported, g_save.sum / n, g_save.max, g_restore.sum / n, g_restore.max,
                      g_compare.sum / n, g_compare.max, g_resim.sum / n / back, g_resim.max / back, g_present.sum / n, g_present.max,
-                     g_slots[0].bytes.size() / 1048576.0, g_checks, g_mismatches, g_mismatchesTotal, g_barriers);
+                     (g_slots[0].bytes.size() + g_slots[0].paged.size()) / 1048576.0, g_checks, g_mismatches, g_mismatchesTotal, g_barriers);
         for (int i = 0; i < kRedoSkips && g_redoSkipAddr[i]; ++i)
         {
             std::fprintf(stderr, "[synctest]   0x%06x skipped %llu times in hidden redone frames\n", g_redoSkipAddr[i],
@@ -491,6 +491,7 @@ namespace wotm_rollback
         if (!g_test)
             return;
         ++g_barriers;
+        g_state.forgetPaged();   // the history starts over: its first saves copy all of the RAM
         if (g_test->barrier())
             std::fprintf(stderr, "[synctest] MISMATCH: %s in the middle of a resimulation (the original frames had none there)\n", why);
         g_presentValid = false;
@@ -567,9 +568,9 @@ namespace wotm_rollback
         if (frame == g_traceFrame)
             g_traceDone[0] = true;
         g_state.save(g_slots[g_test->slot(frame)], frame);
-        const auto t1 = clk::now();
-        g_save.add(ms(t0, t1));
+        g_save.add(ms(t0, clk::now()));
         verifySaved(g_slots[g_test->slot(frame)]);
+        const auto t1 = clk::now();   // after the check: the restore's time leaves it out
         if (frame % 3000u == 0u)   // the pieces' sizes now and then (the sound engine's and the upper RAM's vary)
             logSizes(g_slots[g_test->slot(frame)]);
         if (!g_test->resimulating())
@@ -786,14 +787,21 @@ namespace wotm_rollback
         // same state now and then when no rollback measured them) give the window this PC can afford
         void measure()
         {
-            if (++g_frames < (g_measured < 2u ? kFirstWindowFrames : kWindowFrames))
+            const uint32_t frames = g_measured < 2u ? kFirstWindowFrames : kWindowFrames;
+            // the calibration below copies the pages written in as many frames as the slots hold, like a slot's save: its state is
+            // brought up to date that many frames before the window ends
+            if (++g_frames + static_cast<uint32_t>(g_slotFrame.size()) == frames)
+                g_state.save(g_live, wotm_sync::g_index);
+            if (g_frames < frames)
                 return;
             ++g_measured;
             if (g_restores.size() < 3u)   // calibration: save and restore the state of now (unchanged: the game carries on the same)
             {
+                const uint64_t through = g_live.pagedThrough;
                 const auto t0 = clk::now();
                 g_state.save(g_live, wotm_sync::g_index);
                 const auto t1 = clk::now();
+                g_live.pagedThrough = through;   // the restore copies back the pages that save copied (they hold the RAM of now)
                 if (!g_state.load(g_live))
                     return wotm_sync::netFail("rollback: the calibration restore failed (a bug: please report it)");
                 g_saves.push_back(ms(t0, t1));

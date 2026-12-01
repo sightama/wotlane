@@ -651,7 +651,7 @@ index 4b9242c..3fe7771 100644
 +
  #endif // PS2_RUNTIME_H
 diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
-index 0f19c9f..e0f5c22 100644
+index 0f19c9f..f4c3a33 100644
 --- a/ps2xRuntime/include/ps2_runtime_macros.h
 +++ b/ps2xRuntime/include/ps2_runtime_macros.h
 @@ -14,7 +14,17 @@
@@ -826,7 +826,8 @@ index 0f19c9f..e0f5c22 100644
  {
      const uint32_t offset = addr & PS2_RAM_MASK;
 -    if (!Ps2FastRangeIsContiguous(offset, sizeof(__m128i)))
-+    if (!Ps2FastRangeIsContiguous(offset, sizeof(T)))
++    // within one written-page flag's page (so also before the end of RAM, a whole number of pages); else the byte-by-byte path
++    if ((offset & ((1u << PS2_PAGE_SHIFT) - 1u)) > (1u << PS2_PAGE_SHIFT) - sizeof(T))
      {
 -        alignas(16) uint8_t wrapped[sizeof(__m128i)];
 -        for (uint32_t i = 0; i < sizeof(__m128i); ++i)
@@ -864,7 +865,6 @@ index 0f19c9f..e0f5c22 100644
      }
      std::memcpy(rdram + offset, &value, sizeof(value));
 +    g_ps2WrittenPages[offset >> PS2_PAGE_SHIFT] = 1u;
-+    g_ps2WrittenPages[(offset + sizeof(T) - 1u) >> PS2_PAGE_SHIFT] = 1u;
  }
  
 -static inline void Ps2FastWrite32(uint8_t *rdram, uint32_t addr, uint32_t value)
@@ -1408,7 +1408,7 @@ index f7689e0..2376b51 100644
      if (Ps2IsKseg23Address(addr))
          return true;
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
-index ea86a9c..aa13371 100644
+index ea86a9c..a0535c8 100644
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
 +++ b/ps2xRuntime/include/runtime/ps2_memory.h
 @@ -23,8 +23,30 @@
@@ -1454,7 +1454,7 @@ index ea86a9c..aa13371 100644
 +// only the pages written since a save (native/wotm_rollback.hpp, State::addPaged).
 +constexpr uint32_t PS2_PAGE_SHIFT = 12u;
 +constexpr uint32_t PS2_PAGE_COUNT = PS2_RAM_SIZE >> PS2_PAGE_SHIFT;
-+inline uint8_t g_ps2WrittenPages[PS2_PAGE_COUNT] = {};
++extern uint8_t g_ps2WrittenPages[PS2_PAGE_COUNT];   // defined in ps2_memory.cpp
 +// `bytes` from RDRAM offset `offset` (wrapping at the end of RAM, like the stores)
 +inline void ps2MarkWritten(uint32_t offset, uint64_t bytes)
 +{
@@ -3728,7 +3728,7 @@ index b1bb6d8..837a5e2 100644
  
      static void seedGsDrawEnv1(GsDrawEnv1Mem &env,
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp
-index d467c4b..394dbf1 100644
+index d467c4b..68ce5d9 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp
 @@ -2,6 +2,8 @@
@@ -3740,7 +3740,31 @@ index d467c4b..394dbf1 100644
  namespace ps2_stubs
  {
      namespace
-@@ -336,6 +338,19 @@ namespace ps2_stubs
+@@ -115,6 +117,7 @@ namespace ps2_stubs
+             }
+ 
+             ::memcpy(hostDest, hostSrc, chunk);
++            ps2TraceGuestRangeWrite(rdram, curDst, chunk, "memcpy", ctx);   // WotM: each chunk (one may cross from the scratchpad into RDRAM)
+             copied += chunk;
+             curDst += chunk;
+             curSrc += chunk;
+@@ -154,6 +157,7 @@ namespace ps2_stubs
+             }
+ 
+             ::memset(hostDest, value, chunk);
++            ps2TraceGuestRangeWrite(rdram, curDst, chunk, "memset", ctx);   // WotM: each chunk (one may cross from the scratchpad into RDRAM)
+             written += chunk;
+             curDst += chunk;
+         }
+@@ -191,6 +195,7 @@ namespace ps2_stubs
+             }
+ 
+             ::memset(hostDest, 0, chunk);
++            ps2TraceGuestRangeWrite(rdram, curDst, chunk, "memclr", ctx);   // WotM: each chunk (one may cross from the scratchpad into RDRAM)
+             written += chunk;
+             curDst += chunk;
+         }
+@@ -336,6 +341,19 @@ namespace ps2_stubs
          setReturnU32(ctx, (uint32_t)len);
      }
  
@@ -3760,7 +3784,7 @@ index d467c4b..394dbf1 100644
      void strcmp(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
      {
          uint32_t str1Addr = getRegU32(ctx, 4); // $a0
-@@ -347,7 +362,7 @@ namespace ps2_stubs
+@@ -347,7 +365,7 @@ namespace ps2_stubs
  
          if (hostStr1 && hostStr2)
          {
@@ -3769,7 +3793,7 @@ index d467c4b..394dbf1 100644
          }
          else
          {
-@@ -375,7 +390,7 @@ namespace ps2_stubs
+@@ -375,7 +393,7 @@ namespace ps2_stubs
  
          if (hostStr1 && hostStr2)
          {
@@ -3778,7 +3802,7 @@ index d467c4b..394dbf1 100644
          }
          else
          {
-@@ -401,6 +416,7 @@ namespace ps2_stubs
+@@ -401,6 +419,7 @@ namespace ps2_stubs
          if (hostDest && hostSrc)
          {
              ::strcat(hostDest, hostSrc);
@@ -3786,7 +3810,7 @@ index d467c4b..394dbf1 100644
          }
          else
          {
-@@ -426,6 +442,7 @@ namespace ps2_stubs
+@@ -426,6 +445,7 @@ namespace ps2_stubs
          if (hostDest && hostSrc)
          {
              ::strncat(hostDest, hostSrc, size);
@@ -3794,15 +3818,15 @@ index d467c4b..394dbf1 100644
          }
          else
          {
-@@ -770,6 +787,7 @@ namespace ps2_stubs
+@@ -770,6 +790,7 @@ namespace ps2_stubs
          if (hostPtr && fp && size > 0 && count > 0)
          {
              items_read = ::fread(hostPtr, size, count, fp);
-+            ps2TraceGuestRangeWrite(rdram, ptrAddr, static_cast<uint32_t>(items_read * size), "fread", ctx);
++            ps2TraceGuestRangeWrite(rdram, ptrAddr, static_cast<uint32_t>(uint64_t(size) * count), "fread", ctx);   // a short read may still have written past the items it returns
          }
          else
          {
-@@ -1080,17 +1098,30 @@ namespace ps2_stubs
+@@ -1080,17 +1101,30 @@ namespace ps2_stubs
          setReturnU32(ctx, 0u);
      }
  
@@ -3836,10 +3860,18 @@ index d467c4b..394dbf1 100644
      {
          const uint32_t lhsAddr = getRegU32(ctx, 4);
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
-index 564d873..7dcc094 100644
+index 564d873..9a0639c 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
-@@ -1069,6 +1069,7 @@ namespace ps2_stubs
+@@ -830,6 +830,7 @@ namespace ps2_stubs
+                         else if (uint8_t *dst = getMemPtr(rdram, tableAddr))
+                         {
+                             std::memcpy(dst, entries.data(), entryCount * sizeof(SceMcTblGetDir));
++                            ps2TraceGuestRangeWrite(rdram, tableAddr, static_cast<uint32_t>(entryCount * sizeof(SceMcTblGetDir)), "sceMcGetDir", ctx);
+                             result = static_cast<int32_t>(entryCount);
+                         }
+                         else
+@@ -1069,6 +1070,7 @@ namespace ps2_stubs
              else
              {
                  const size_t bytesRead = std::fread(dst, 1u, static_cast<size_t>(size), it->second.file);
@@ -3910,6 +3942,32 @@ index b50a4cf..6751c8e 100644
 +        out.push_back({"pad frame count", &g_padFrameCount, sizeof g_padFrameCount});
 +    }
  }
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Common.h b/ps2xRuntime/src/lib/Kernel/Syscalls/Common.h
+index c0b13bf..6217223 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/Common.h
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Common.h
+@@ -82,5 +82,8 @@ inline const T *getEeGuestStruct(const uint8_t *rdram, uint32_t address)
+ template <typename T>
+ inline T *getEeGuestStruct(uint8_t *rdram, uint32_t address)
+ {
+-    return const_cast<T *>(getEeGuestStruct<T>(static_cast<const uint8_t *>(rdram), address));
++    T *p = const_cast<T *>(getEeGuestStruct<T>(static_cast<const uint8_t *>(rdram), address));
++    if (p && reinterpret_cast<uint8_t *>(p) >= rdram && reinterpret_cast<uint8_t *>(p) < rdram + PS2_RAM_SIZE)
++        ps2MarkWritten(static_cast<uint32_t>(reinterpret_cast<uint8_t *>(p) - rdram), sizeof(T));   // WotM: the syscall writes it
++    return p;
+ }
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp
+index ccfca5e..4d5cb65 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp
+@@ -114,6 +114,7 @@ namespace ps2_syscalls
+             return;
+         }
+ 
++        ps2TraceGuestRangeWrite(rdram, bufAddr, static_cast<uint32_t>(size), "fioRead", ctx);   // WotM: a failed read may have written some
+         const int64_t readResult = runtime->vfs().read(ps2Fd, hostBuf, size);
+         if (readResult < 0)
+         {
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/Loader.h b/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/Loader.h
 index db46c5d..eff4873 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Helpers/Loader.h
@@ -4453,10 +4511,10 @@ index 8d46e03..4e89802 100644
      if (level == ps2x::iop::LogLevel::Warning)
      {
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 37b6a4d..46c8db8 100644
+index 37b6a4d..1d2e31f 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -9,7 +9,19 @@
+@@ -9,7 +9,20 @@
  #include <algorithm>
  #include <string>
  #include <vector>
@@ -4474,10 +4532,11 @@ index 37b6a4d..46c8db8 100644
 +uint32_t (*g_wotmMscalTap)(const uint32_t *, uint32_t, uint32_t, const uint8_t *) = nullptr;
 +void (*g_wotmChainTap)(const std::pair<uint32_t, uint32_t> *, size_t, const uint8_t *, uint32_t) = nullptr;
 +uint32_t g_wotmVif1Bad = 0;
++uint8_t g_ps2WrittenPages[PS2_PAGE_COUNT] = {};
  namespace
  {
      inline void inRange(uint32_t offset, size_t bytes, size_t regionSize, const char *op, uint32_t address)
-@@ -347,11 +359,13 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -347,11 +360,13 @@ bool PS2Memory::initialize(size_t ramSize)
          // Initialize EE TLB entries (R5900 has 48 entries).
          m_tlbEntries.assign(48, TLBEntry{0, 0, 0, false});
  
@@ -4491,7 +4550,7 @@ index 37b6a4d..46c8db8 100644
  
          // Initialize I/O registers
          m_ioRegisters.clear();
-@@ -875,6 +889,7 @@ void PS2Memory::write8(uint32_t address, uint8_t value)
+@@ -875,6 +890,7 @@ void PS2Memory::write8(uint32_t address, uint8_t value)
      else if (physAddr < PS2_RAM_SIZE)
      {
          m_rdram[physAddr] = value;
@@ -4499,7 +4558,7 @@ index 37b6a4d..46c8db8 100644
      }
      else
      {
-@@ -919,6 +934,7 @@ void PS2Memory::write16(uint32_t address, uint16_t value)
+@@ -919,6 +935,7 @@ void PS2Memory::write16(uint32_t address, uint16_t value)
      else if (physAddr < PS2_RAM_SIZE)
      {
          storeScalar<uint16_t>(m_rdram, physAddr, PS2_RAM_SIZE, value, "write16 rdram", address);
@@ -4507,7 +4566,7 @@ index 37b6a4d..46c8db8 100644
      }
      else
      {
-@@ -983,6 +999,7 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
+@@ -983,6 +1000,7 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
          markModified(address, 4);
  
          storeScalar<uint32_t>(m_rdram, physAddr, PS2_RAM_SIZE, value, "write32 rdram", address);
@@ -4515,7 +4574,7 @@ index 37b6a4d..46c8db8 100644
      }
      else
      {
-@@ -1038,6 +1055,7 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
+@@ -1038,6 +1056,7 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
      {
          markModified(address, 8);
          storeScalar<uint64_t>(m_rdram, physAddr, PS2_RAM_SIZE, value, "write64 rdram", address);
@@ -4523,7 +4582,7 @@ index 37b6a4d..46c8db8 100644
      }
      else
      {
-@@ -1095,6 +1113,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+@@ -1095,6 +1114,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
          markModified(address, 16);
          inRange(physAddr, sizeof(__m128i), PS2_RAM_SIZE, "write128 rdram", address);
          _mm_storeu_si128(reinterpret_cast<__m128i *>(&m_rdram[physAddr]), value);
@@ -4531,7 +4590,7 @@ index 37b6a4d..46c8db8 100644
      }
      else
      {
-@@ -1346,9 +1365,23 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1346,9 +1366,23 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                      const bool tieEnabled = (chcr & (1u << 7)) != 0u;
                      const int kMaxChainTags = 4096;
                      std::vector<uint8_t> chainBuf;
@@ -4555,7 +4614,7 @@ index 37b6a4d..46c8db8 100644
                          const uint64_t bytes64 = static_cast<uint64_t>(qwCount) * 16ull;
                          uint32_t bytes = (bytes64 > 0xFFFFFFFFull) ? 0xFFFFFFFFu : static_cast<uint32_t>(bytes64);
                          const bool scratch = isScratchpad(srcAddr);
-@@ -1392,9 +1425,16 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1392,9 +1426,16 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                          const uint32_t localMax = tagScratch ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
                          if (tagPhys + 16u > localMax)
                              return;
@@ -4572,7 +4631,7 @@ index 37b6a4d..46c8db8 100644
                          chainBuf.insert(chainBuf.end(), localBase + tagPhys + 8u, localBase + tagPhys + 16u);
                      };
  
-@@ -1446,6 +1486,43 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1446,6 +1487,43 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                          bool hasPayload = (tagQwc > 0);
                          bool endChain = false;
  
@@ -4616,7 +4675,7 @@ index 37b6a4d..46c8db8 100644
                          switch (id)
                          {
                          case 0:
-@@ -1528,6 +1605,8 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1528,6 +1606,8 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                      chcr = (chcr & 0x0000FFFFu) | (lastTagUpper << 16);
                      m_ioRegisters[channelBase + 0x00] = chcr;
  
@@ -4625,7 +4684,7 @@ index 37b6a4d..46c8db8 100644
                      if (!chainBuf.empty())
                      {
                          PendingTransfer pt;
-@@ -1535,6 +1614,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1535,6 +1615,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                          pt.srcAddr = 0;
                          pt.qwc = 0;
                          pt.chainData = std::move(chainBuf);
@@ -4633,7 +4692,7 @@ index 37b6a4d..46c8db8 100644
                          if (channelBase == 0x1000A000)
                          {
                              m_pendingGifTransfers.push_back(std::move(pt));
-@@ -1625,6 +1705,7 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
+@@ -1625,6 +1706,7 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
          {
              std::memcpy(m_rdram + mainOffset + copied, m_scratchpad + scratchOffset, chunk);
              markModified(mainOffset + copied, chunk);
@@ -4641,7 +4700,7 @@ index 37b6a4d..46c8db8 100644
          }
          else
          {
-@@ -1671,7 +1752,8 @@ void PS2Memory::processPendingTransfers()
+@@ -1671,7 +1753,8 @@ void PS2Memory::processPendingTransfers()
                                           : transfer.qwc;
          observedGifQwc = static_cast<uint32_t>(std::min<uint64_t>(16u, static_cast<uint64_t>(observedGifQwc) + transferQwc));
      }
@@ -4651,7 +4710,7 @@ index 37b6a4d..46c8db8 100644
      {
          constexpr uint32_t kGifStat = 0x10003020u;
          constexpr uint32_t kGifFqcMask = 0x1F000000u;
-@@ -1802,11 +1884,19 @@ void PS2Memory::processPendingTransfers()
+@@ -1802,11 +1885,19 @@ void PS2Memory::processPendingTransfers()
      m_pendingVif0Transfers.clear();
  
      const bool hadVif1 = !m_pendingVif1Transfers.empty();
@@ -4671,7 +4730,7 @@ index 37b6a4d..46c8db8 100644
          }
          else if (p.qwc > 0)
          {
-@@ -1909,6 +1999,7 @@ void PS2Memory::queueCompletedDmacCause(uint32_t cause)
+@@ -1909,6 +2000,7 @@ void PS2Memory::queueCompletedDmacCause(uint32_t cause)
  {
      std::lock_guard<std::mutex> lock(m_completedDmacMutex);
      m_completedDmacCauses.push_back(cause);
@@ -4679,7 +4738,7 @@ index 37b6a4d..46c8db8 100644
  }
  
  std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
-@@ -1916,6 +2007,7 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
+@@ -1916,6 +2008,7 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
      std::lock_guard<std::mutex> lock(m_completedDmacMutex);
      std::vector<uint32_t> causes;
      causes.swap(m_completedDmacCauses);
@@ -4687,7 +4746,7 @@ index 37b6a4d..46c8db8 100644
      return causes;
  }
  
-@@ -1956,6 +2048,8 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
+@@ -1956,6 +2049,8 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
              return;
          }
          flushMaskedPath3Packets(false);
@@ -4696,7 +4755,7 @@ index 37b6a4d..46c8db8 100644
      }
  
      if (m_gifArbiter)
-@@ -2001,6 +2095,7 @@ void PS2Memory::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -2001,6 +2096,7 @@ void PS2Memory::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
          m_gifPacketCallback(data, sizeBytes);
  }
  
@@ -4704,7 +4763,7 @@ index 37b6a4d..46c8db8 100644
  bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint32_t chcr)
  {
      static constexpr uint32_t GIF_CHANNEL = 0x1000A000u;
-@@ -2272,6 +2367,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
+@@ -2272,6 +2368,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
      queueCompletedDmacCause(2u);
      return true;
  }

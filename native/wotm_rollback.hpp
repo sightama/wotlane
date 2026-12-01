@@ -107,7 +107,7 @@ struct Snapshot {
     // pages written since this snapshot's last one
     std::vector<uint8_t> paged;
     Ranges pagedRanges;
-    uint32_t pagedThrough = 0;          // pages with an epoch below this one hold what they held at the last save
+    uint64_t pagedThrough = 0;          // pages with an epoch below this one hold what they held at the last save
     uint64_t pagedOwner = 0;            // the State that saved it (another one copies everything)
     mutable size_t pagedCopied = 0;     // pages the last save or load of this snapshot copied
 };
@@ -129,6 +129,10 @@ public:
         p.paged = true;
         pieces_.push_back(std::move(p));
     }
+
+    // Every snapshot copies all of the paged memory at its next save and load (after a barrier, where host code may have written it
+    // in ways nothing else here sees)
+    void forgetPaged() { id_ = nextId(); }
 
     void save(Snapshot &s, uint32_t frame) const {
         s.frame = frame;
@@ -296,8 +300,8 @@ private:
     std::vector<Piece> pieces_;
     uint64_t id_;
     Paged paged_;
-    mutable std::vector<uint32_t> epochs_;   // per page: the epoch of its last write seen by a sweep or a load
-    mutable uint32_t epoch_ = 1;
+    mutable std::vector<uint64_t> epochs_;   // per page: the epoch of its last write seen by a sweep or a load
+    mutable uint64_t epoch_ = 1;   // 64 bits: never wraps
 };
 
 // GGPO's synctest, single player: at every frame boundary after n frames of history, the state is saved, the one from n frames

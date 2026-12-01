@@ -94,6 +94,7 @@ void cdRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     }
     const uint32_t sectors = getRegU32(ctx, 5), offset = getRegU32(ctx, 6) & PS2_RAM_MASK;
     const size_t bytes = size_t(std::min<uint64_t>(uint64_t(sectors) * 2048, uint64_t(PS2_RAM_SIZE) - offset));
+    wotm::guestmem::markWritten(offset, bytes);   // Registry::read writes the sectors straight into guest RAM
     if (!Registry::get().read(lsn, sectors, rdram + offset, bytes))
     {
         static int warned = 0;

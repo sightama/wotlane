@@ -10,17 +10,23 @@ Left out: `ps2xRuntime/src/runner/register_functions.cpp` (the function registry
 RDRAM, set by every write into RDRAM; nothing in the runtime reads or clears them (`native/wotm_rollback.hpp`, `State::addPaged`, does).
 It changes no behavior of the recompiler or the runtime. The pieces, all greppable by `ps2MarkWritten`, `g_ps2WrittenPages` or
 `PS2_PAGE_`:
-- `include/runtime/ps2_memory.h`: the flags, `ps2MarkWritten(offset, bytes)`, and `getMemPtr` marking the first 4 KB of every pointer it
-  hands out (the stubs' small writes).
-- `include/ps2_runtime_macros.h`: `Ps2FastWriteT`, `Ps2FastWrite8` and `Ps2FastWriteWrapped` (every recompiled store) set their pages.
+- `include/runtime/ps2_memory.h`: the flags (defined in `src/lib/ps2_memory.cpp`), `ps2MarkWritten(offset, bytes)`, and `getMemPtr`
+  marking the first 4 KB of every pointer it hands out (the stubs' small writes).
+- `include/ps2_runtime_macros.h`: `Ps2FastWriteT`, `Ps2FastWrite8` and `Ps2FastWriteWrapped` (every recompiled store) set their pages:
+  one flag store on the fast path, which now takes only writes inside one 4 KB page (a page-crossing write goes byte by byte).
+- `Syscalls/Common.h`: the writable `getEeGuestStruct` (ReferThreadStatus, ReferSemaStatus, PollEventFlag, ReferEventFlagStatus).
 - `include/ps2_runtime.h`: upstream's no-op `ps2TraceGuestRangeWrite`, which the host range writers already call (memcpy, memset, the
   string stubs, sprintf, SIF and RPC copies, pad, fio reads, the IOP host), marks the range. Upstream marks it for deletion: if a
   rebase finds it gone, those call sites need `ps2MarkWritten` instead.
 - `src/lib/ps2_memory.cpp`: the RDRAM branches of `PS2Memory::write8..128` and the scratchpad-to-RAM DMA.
-- Host writers that go around both: `Stubs/CD.cpp` (disc reads), `Stubs/LibC.cpp` (fread, strcat, strncat), `Stubs/MemoryCard.cpp`
-  (sceMcRead), `Stubs/GS.cpp` (the LoadImage packet), `ps2_iop_host.cpp` (the sound RPC's reply buffer), `ps2_runtime.cpp` (ELF load,
+- Host writers that go around both: `Stubs/CD.cpp` (disc reads), `Stubs/LibC.cpp` (each chunk of memcpy/memset/memclr, fread's whole
+  request, strcat, strncat), `Syscalls/FileIO.cpp` (fioRead's whole request, before the read), `Stubs/MemoryCard.cpp` (sceMcRead,
+  sceMcGetDir), `Stubs/GS.cpp` (the LoadImage packet), `ps2_iop_host.cpp` (the sound RPC's reply buffer), `ps2_runtime.cpp` (ELF load,
   guest calloc/realloc, the syscall table mirror), `Syscalls/Helpers/Loader.h` (ELF load), `EeScheduler.cpp` and
   `EeSchedulerGame.cpp` (vsync tick and the words they clear).
+- Left unmarked: stubs this game never binds (`Stubs/Font.cpp`, which copies more than 4 KB through `getMemPtr`; check
+  `register_functions.cpp` before relying on any other stub) and the desktop debug panel (`ps2_debug_panel.cpp`, which marks pages it
+  only reads, from the render thread; `PS2X_ENABLE_DEBUG_UI` is off in the game's builds).
 
 Rebasing onto a newer upstream: apply the patch, resolve conflicts keeping upstream's code with the marks added, then look for host
 code that writes RDRAM without them: `grep -rnE "memcpy\(|memset\(|memmove\(|fread\(|\.read\(" ps2xRuntime/src` for destinations in

@@ -17,7 +17,7 @@ usage: sh tools/synctest.sh [--back <n>] [--match <spec>] [--step 1|2] [--second
   VAR=value  more environment for the game (WOTM_SYNCTEST_SKIP=sound, WOTM_SYNCTEST_TRACE=<frame>, WOTM_FRAMESPIN=<ms>...)
 The run uses WOTM_SEED=7 and no sound output. Prints the synctest's lines (cost every 300 frames, mismatches) and a
 summary; exit status 1 when a mismatch was logged or no cost line came (checks are counted from the cost lines, one per 300
-fight frames). Needs a display (the game opens a window).
+fight frames). The window opens hidden (WOTM_BACKGROUND=2 unless given) and never takes the mouse.
 EOF
 }
 
@@ -54,6 +54,7 @@ need timeout caffeinate
 
 export PS2X_CD_IMAGE PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X_FMV=1
 export WOTM_MATCH=$match WOTM_FIXEDSTEP=$step WOTM_SEED=7 WOTM_SYNCTEST=$back WOTM_MUTE=1
+export WOTM_BACKGROUND="${WOTM_BACKGROUND:-2}"
 if [ "$ai" -eq 1 ]; then export WOTM_AIVSAI=1; else unset WOTM_AIVSAI; fi
 echo "synctest: $back back, match $match, step $step, ${seconds}s; log $log"
 (cd "$rt/discroot" && caffeinate -d -u timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true

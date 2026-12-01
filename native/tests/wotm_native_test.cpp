@@ -805,6 +805,40 @@ namespace
         CHECK(s.pagedCopied == 6);
     }
 
+    // After forgetPaged (a barrier: a stage load, a dialog) every snapshot copies all of the paged memory at its next save, even a page
+    // written without its flag
+    TEST(rollback_paged_forget_copies_everything)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        rb::Snapshot s;
+        st.save(s, 1);
+        m.ram[2 * rb::kPageBytes] = 6;   // a write that set no flag
+        st.forgetPaged();
+        st.save(s, 2);
+        CHECK(s.pagedCopied == PagedRam::kPages && s.paged[2 * rb::kPageBytes] == 6);
+    }
+
+    // The hybrid's cost calibration: a save, then a load with the save's pagedThrough rewound, copies back the same pages the save
+    // copied and leaves memory as it is
+    TEST(rollback_paged_calibration_restore_copies_the_saved_pages)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        rb::Snapshot s;
+        st.save(s, 1);
+        m.write(1 * rb::kPageBytes, 3);
+        m.write(6 * rb::kPageBytes + 9, 4);
+        const uint64_t through = s.pagedThrough;
+        st.save(s, 2);
+        CHECK(s.pagedCopied == 2);
+        const std::vector<uint8_t> before = m.ram;
+        s.pagedThrough = through;
+        CHECK(st.load(s) && s.pagedCopied == 2 && m.ram == before);
+    }
+
     // A comparison names the paged region and the offset of its first differing byte; verify finds a page written without its flag
     TEST(rollback_paged_compare_and_verify)
     {
