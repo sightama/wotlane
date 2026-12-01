@@ -15,6 +15,10 @@
 #include "wotm_syms.h"   // wotm::sym / wotm::fn: ELF addresses by name (tools/native_syms.py --gen)
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
+#include "../wotm_guestmem.hpp"   // host writes into guest RAM (marked for the rollback snapshot)
+#ifndef WOTM_GUESTMEM_MARKS
+#error "wotm_guestmem.hpp doesn't see the runtime's ps2_memory.h: host writes into guest RAM would not be marked"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -1714,7 +1718,7 @@ namespace
         }
         if (d2 > kJump * kJump || !std::isfinite(d2))
         {
-            std::memcpy(rdram + e + kEmitPrevVec, rdram + e + kEmitVec, 16);
+            wotm::guestmem::copy(rdram, e + kEmitPrevVec, rdram + e + kEmitVec, 16);
             if (g_emitFixes < 8 && ++g_emitFixes)
                 std::fprintf(stderr, "[wotm] particle emitter fxId %u jumped %.3g units: counted as standing still\n", FAST_READ32(e + kEmitFxId),
                              std::sqrt(d2));
@@ -1732,7 +1736,7 @@ namespace
             if (badCum)
             {
                 const float zero = 0.f;
-                std::memcpy(rdram + p + kPtEmit + kEmitCumRate, &zero, 4);
+                wotm::guestmem::copy(rdram, p + kPtEmit + kEmitCumRate, &zero, 4);
             }
             if (badNum)
                 FAST_WRITE32(p + kPtNum, static_cast<uint32_t>(num < 0 ? 0 : mx));
@@ -1794,7 +1798,7 @@ namespace
     constexpr uint32_t kViewInfo = wotm::sym::viewInfo;   // 5 x 0x14: [0] = the view's _cs*
     PS2Runtime::RecompiledFunction g_origViewUpdate = nullptr, g_origCamerasUpdateFree = nullptr, g_origPadRead = nullptr;
 
-    void putF(uint8_t *rdram, uint32_t a, float v) { std::memcpy(rdram + a, &v, 4); }
+    void putF(uint8_t *rdram, uint32_t a, float v) { wotm::guestmem::copy(rdram, a, &v, 4); }
 
     void freeCamWrite(uint8_t *rdram)
     {
@@ -1850,7 +1854,8 @@ namespace
             return;
         if (GPR_U32(ctx, 2) == 0u || data < 0x1000u || data + 32u > PS2_RAM_SIZE)
             return;
-        uint8_t *d = rdram + data;
+        uint8_t *d = rdram + data;   // guest-write: the 32-byte pad block (marked here)
+        wotm::guestmem::markWritten(data, 32);
         d[2] = d[3] = 0xFF;                // buttons (active low)
         std::memset(d + 4, 0x80, 4);       // sticks centered
         std::memset(d + 8, 0, 12);         // button pressure
@@ -1913,7 +1918,7 @@ namespace
 
     bool ramOk(uint32_t a, uint32_t n) { return a >= 0x1000u && a + n <= PS2_RAM_SIZE; }
     uint16_t rd16(uint8_t *rdram, uint32_t a) { uint16_t v; std::memcpy(&v, rdram + a, 2); return v; }
-    void wr16(uint8_t *rdram, uint32_t a, uint16_t v) { std::memcpy(rdram + a, &v, 2); }
+    void wr16(uint8_t *rdram, uint32_t a, uint16_t v) { wotm::guestmem::copy(rdram, a, &v, 2); }
 
     LockToggle *lockToggleFind(uint32_t pf, bool create)
     {
@@ -2089,7 +2094,8 @@ namespace
                 orbit::inputLeave(rdram, orbitSlot);
             return;
         }
-        uint8_t *b = rdram + gp, saved[0x10];
+        uint8_t *b = rdram + gp, saved[0x10];   // guest-write: the GamePad's first 0x10 bytes, here and in lockCameraStick (marked here)
+        wotm::guestmem::markWritten(gp, sizeof saved);
         std::memcpy(saved, b, sizeof saved);
         const uint32_t savedAnalog = FAST_READ32(gp + kPadAnalog);
         t->lockHeld = saved[kPadR1] != 0;
@@ -2779,8 +2785,8 @@ namespace
 {
     uint32_t zipRead32(const uint8_t *rdram, uint32_t addr) { uint32_t v; std::memcpy(&v, rdram + addr, 4); return v; }
     uint64_t zipRead64(const uint8_t *rdram, uint32_t addr) { uint64_t v; std::memcpy(&v, rdram + addr, 8); return v; }
-    void zipWrite32(uint8_t *rdram, uint32_t addr, uint32_t v) { std::memcpy(rdram + addr, &v, 4); }
-    void zipWrite64(uint8_t *rdram, uint32_t addr, uint64_t v) { std::memcpy(rdram + addr, &v, 8); }
+    void zipWrite32(uint8_t *rdram, uint32_t addr, uint32_t v) { wotm::guestmem::copy(rdram, addr, &v, 4); }
+    void zipWrite64(uint8_t *rdram, uint32_t addr, uint64_t v) { wotm::guestmem::copy(rdram, addr, &v, 8); }
     const uint64_t *zipCrcTable(const uint8_t *rdram) { return reinterpret_cast<const uint64_t *>(rdram + wotm::sym::crc_32_tab); }
 
     // unsigned long zipCrc32(unsigned long crc, const unsigned char *buf, long len)

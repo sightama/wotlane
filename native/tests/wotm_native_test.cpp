@@ -27,6 +27,7 @@
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
 #include "wotm_zip.hpp"
+#include "wotm_guestmem.hpp"
 #include "wotm_mapedit.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
@@ -808,6 +809,56 @@ namespace
         m.ram[6 * rb::kPageBytes + 2] = 4;   // a host write that set no flag
         st.save(b, 3);
         CHECK(st.verify(b) == 6 * rb::kPageBytes + 2);
+    }
+
+    // The way the hybrid netcode uses a ring of slots (saves every frame, restores to a slot a few frames back, saves again during the
+    // redo), with random flagged writes: every load leaves memory exactly as a full copy taken at that save would, and every slot's
+    // paged bytes equal that full copy
+    TEST(rollback_paged_ring_matches_full_copies)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        constexpr uint32_t kSlots = 4;
+        std::vector<rb::Snapshot> slots(kSlots);
+        std::vector<std::vector<uint8_t>> full(kSlots);
+        std::vector<bool> kept(kSlots, false);
+        uint32_t rng = 12345;
+        auto next = [&rng] { return rng = rng * 1664525u + 1013904223u; };
+        bool ok = true;
+        for (uint32_t frame = 0; frame < 3000 && ok; ++frame)
+        {
+            for (uint32_t n = next() % 6; n > 0; --n)
+                m.write(next() % m.ram.size(), static_cast<uint8_t>(next() >> 24));
+            const uint32_t slot = frame % kSlots;
+            st.save(slots[slot], frame);
+            full[slot] = m.ram;
+            kept[slot] = true;
+            ok = slots[slot].paged == full[slot];
+            if (ok && next() % 3 == 0)
+            {
+                const uint32_t back = (slot + kSlots - 1 - next() % (kSlots - 1)) % kSlots;
+                if (kept[back])
+                    ok = st.load(slots[back]) && m.ram == full[back];
+            }
+        }
+        CHECK(ok);
+    }
+
+    // Host writes into guest RAM (wotm::guestmem): the same bytes as the raw memcpy/memmove/memset/store they replace
+    TEST(guestmem_writes_the_same_bytes)
+    {
+        std::vector<uint8_t> ram(64, 0);
+        const uint8_t src[4] = {1, 2, 3, 4};
+        wotm::guestmem::copy(ram.data(), 8, src, sizeof src);
+        CHECK(ram[8] == 1 && ram[11] == 4 && ram[12] == 0);
+        wotm::guestmem::move(ram.data(), 9, 8, 4);   // overlapping, like memmove
+        CHECK(ram[9] == 1 && ram[10] == 2 && ram[12] == 4);
+        wotm::guestmem::fill(ram.data(), 20, 0x80, 3);
+        CHECK(ram[19] == 0 && ram[20] == 0x80 && ram[22] == 0x80 && ram[23] == 0);
+        wotm::guestmem::put<uint32_t>(ram.data(), 32, 0x11223344u);
+        wotm::guestmem::put<uint8_t>(ram.data(), 40, 7);
+        CHECK(ram[32] == 0x44 && ram[35] == 0x11 && ram[40] == 7);
     }
 
     // The synctest schedule with n = 2: two frames of history, then every frame saves, goes 2 frames back, runs them again and

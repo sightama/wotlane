@@ -21,7 +21,7 @@ using wotm::mods::Registry;
 PS2Runtime::RecompiledFunction g_origSearch = nullptr, g_origCdRead = nullptr;
 
 inline uint32_t rd32(const uint8_t *rdram, uint32_t a) { uint32_t v; std::memcpy(&v, rdram + (a & PS2_RAM_MASK), 4); return v; }
-inline void wr32(uint8_t *rdram, uint32_t a, uint32_t v) { std::memcpy(rdram + (a & PS2_RAM_MASK), &v, 4); }
+inline void wr32(uint8_t *rdram, uint32_t a, uint32_t v) { wotm::guestmem::copy(rdram, (a & PS2_RAM_MASK), &v, 4); }
 
 // int fileCdSearchFile(sceCdlFILE *f, char *path); sceCdlFILE = {u32 lsn, u32 size, char name[16], u8 date[8]}
 void searchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
@@ -35,7 +35,8 @@ void searchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     {
         // Mod costume without this file in the skin folder: looks up the base costume's ("LIZARD4" -> "LIZARD1"), swapping the name
         // in the game's own string during the call (the base name is never longer: the base costume number has one digit)
-        char *s = reinterpret_cast<char *>(rdram + (pAddr & PS2_RAM_MASK));
+        const uint32_t sAddr = pAddr & PS2_RAM_MASK;
+        const char *s = reinterpret_cast<const char *>(rdram + sAddr);
         const size_t len = strnlen(s, 256);
         const std::string saved(s, len + 1);
         const std::string from = rel.substr(rel.find_last_of('/') + 1), to = target.substr(target.find_last_of('/') + 1);
@@ -44,10 +45,10 @@ void searchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         if (const size_t at = up.find(from); at != std::string::npos && to.size() <= from.size())
         {
             std::string repl = saved.substr(0, at) + to + saved.substr(at + from.size());
-            std::memcpy(s, repl.c_str(), repl.size() + 1);
+            wotm::guestmem::copy(rdram, sAddr, repl.c_str(), repl.size() + 1);
         }
         g_origSearch(rdram, ctx, rt);
-        std::memcpy(s, saved.data(), saved.size());
+        wotm::guestmem::copy(rdram, sAddr, saved.data(), saved.size());
         static std::set<std::string> logged;
         if (logged.insert(rel).second)
             std::fprintf(stderr, "[mods] %s = %s (skin: base costume's file)%s\n", rel.c_str(), target.c_str(), getRegU32(ctx, 2) ? "" : " NOT FOUND");
@@ -64,8 +65,8 @@ void searchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     {
         std::string base = m->rel.substr(m->rel.find_last_of('/') + 1);
         base.resize(std::min<size_t>(base.size(), 15));
-        std::memset(rdram + ((fAddr + 8) & PS2_RAM_MASK), 0, 16 + 8);
-        std::memcpy(rdram + ((fAddr + 8) & PS2_RAM_MASK), base.data(), base.size());
+        wotm::guestmem::fill(rdram, ((fAddr + 8) & PS2_RAM_MASK), 0, 16 + 8);
+        wotm::guestmem::copy(rdram, ((fAddr + 8) & PS2_RAM_MASK), base.data(), base.size());
     }
     setReturnS32(ctx, 1);
     if (!m->logged)
@@ -98,7 +99,7 @@ void cdRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         static int warned = 0;
         if (warned++ < 16)
             std::fprintf(stderr, "[mods] sceCdRead: LSN %#x (%u sectors) doesn't belong to any mod file; returning zeros\n", lsn, sectors);
-        std::memset(rdram + offset, 0, bytes);
+        wotm::guestmem::fill(rdram, offset, 0, bytes);
     }
     setReturnS32(ctx, 1);   // the stub also reads synchronously: sceCdSync returns "done"
 }

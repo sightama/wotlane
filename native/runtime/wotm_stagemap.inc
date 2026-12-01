@@ -268,7 +268,7 @@ void applyActive(uint8_t *rdram)
                      end ? "the loaded files reach the map reserve" : "fileStatus does not say where the load ends", end, sm::kReserve);
         return;
     }
-    std::memset(rdram + sm::kReserve, 0, sm::kReserveSize);
+    wotm::guestmem::fill(rdram, sm::kReserve, 0, sm::kReserveSize);
     sm::Mem mem;
     mem.r.push_back({sm::kBase, rdram + sm::kBase, g_size});
     mem.r.push_back({sm::kReserve, rdram + sm::kReserve, sm::kReserveSize});
@@ -332,7 +332,7 @@ void exportPointsTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             uint32_t count = n;
             const sm::PointEditsResult r = sm::applyPointEdits(mem, kPowerUpTool, n, g_pupStock, first ? g_adds : kNone, g_pups, count);
             if (count != n)
-                std::memcpy(rdram + kPowerUpTool + kNumPointsOff, &count, 4);
+                wotm::guestmem::copy(rdram, kPowerUpTool + kNumPointsOff, &count, 4);
             if (first)
             {
                 g_pupTotal = count;
