@@ -4,7 +4,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
-import { gzipSync, gunzipSync, brotliCompressSync, constants as zc } from 'node:zlib';
+import { gunzipSync, brotliCompressSync, constants as zc } from 'node:zlib';
 import { REPO, freePort, loadPlaywright, launchBrowsers, launchFirefox } from './lib/infra.mjs';
 
 const USAGE = `Usage: node tools/browser_mp_test/latejoin_spike.mjs [options]
@@ -126,21 +126,8 @@ async function main() {
     report.snapshotBytes = snap.length;
     report.gzipBytes = Buffer.from(snapB64, 'base64').length;
     report.brotliBytes = brotliCompressSync(snap, { params: { [zc.BROTLI_PARAM_QUALITY]: 5 } }).length;
-    if (baseB64) {
-      const base = gunzipSync(Buffer.from(baseB64, 'base64'));
-      const n = Math.min(base.length, snap.length);
-      const x = Buffer.alloc(snap.length);
-      for (let i = 0; i < snap.length; i++) x[i] = snap[i] ^ (i < n ? base[i] : 0);
-      let changed = 0;
-      for (let i = 0; i < snap.length; i++) changed += x[i] ? 1 : 0;
-      report.baseFrame = o.base;
-      report.sameLayoutAsBase = base.length === snap.length;
-      report.bytesChangedSinceBase = changed;
-      report.deltaGzipBytes = gzipSync(x).length;
-      report.deltaBrotliBytes = brotliCompressSync(x, { params: { [zc.BROTLI_PARAM_QUALITY]: 5 } }).length;
-    }
-    console.log(`  snapshot ${snap.length} B, gzip ${report.gzipBytes}, brotli ${report.brotliBytes}` +
-      (baseB64 ? `; vs frame ${o.base}: ${report.bytesChangedSinceBase} B changed, delta gzip ${report.deltaGzipBytes}, brotli ${report.deltaBrotliBytes}` : ''));
+    console.log(`  snapshot ${snap.length} B, gzip ${report.gzipBytes}, brotli ${report.brotliBytes} (the delta against the reference's early` +
+      ` snapshot: latejoin_churn.mjs on the two .snap.gz files)`);
     const J = await open(joinBrowser, 'joiner', { WOTM_LATEJOIN_LOAD: '60' });
     const joinStart = Date.now();
     await handIn(J.page, snapB64);
@@ -168,10 +155,10 @@ async function main() {
       console.log(`  ${an} vs ${bn}: ${same} frames equal, ${diff} differ${first ? `; first at ${first.frame}` : ''}`);
       bad += diff;
     }
-    const joinedFrames = [...J.hashes.keys()].filter((f) => f >= o.save);
-    report.joinerFramesFromSnapshot = joinedFrames.length;
-    report.joinerFirstFrame = Math.min(...J.hashes.keys());
-    status = bad === 0 && report.restoredAfterMs && joinedFrames.length > 0 && J.hashes.has(o.save) ? 0 : 1;
+    // frames the joiner computed itself after the restore (frame N is the restored state, not computed)
+    const afterRestore = [...J.hashes.keys()].filter((f) => f > o.save && A.hashes.has(f));
+    report.joinerFramesAfterRestore = afterRestore.length;
+    status = bad === 0 && report.restoredAfterMs && afterRestore.length >= 5 ? 0 : 1;
     for (const t of tabs) writeFileSync(join(o.out, `${t.name}.log`), t.lines.join('\n') + '\n');
   } catch (e) {
     console.error(e.message);
