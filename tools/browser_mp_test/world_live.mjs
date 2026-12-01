@@ -4,7 +4,8 @@
 import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
 
 const arg = (name, d) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : d);
-const base = arg('--url', 'https://playwotm.com/').replace(/\/$/, '');
+const worldUrl = new URL(arg('--url', 'https://playwotm.com/'));   // the site, with ?world=1 added to whatever query it has
+worldUrl.searchParams.set('world', '1');
 const FRAMES = Number(arg('--frames', '400'));
 if (!(FRAMES > 0)) { console.log('usage: node tools/browser_mp_test/world_live.mjs [--url <site>] [--frames <n>]'); process.exit(2); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -21,7 +22,7 @@ try {
     const page = await (await browser.newContext({ viewport: { width: 640, height: 400 } })).newPage();
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.goto(`${base}/?world=1`);
+    await page.goto(worldUrl.href);
     await page.fill('#name', name);
     await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
     await page.selectOption('#monster', monster);
@@ -46,8 +47,11 @@ try {
   console.log(`  ${shared.length} shared hash frame(s); world line: ${(texts[0].match(/WORLD WRLD [^\n]*/g) || []).slice(-1)[0] ?? 'none seen'}`);
   check('no desync message on either page', texts.every((t) => !/state differs|desync/i.test(t)));
   for (const p of players) await p.page.locator('#kd:not([hidden])').waitFor({ timeout: 20000 }).catch(() => {});
+  // each page's counter is its own player's; the standings (everyone's K/D, the list behind the counter) are the same on both
   const kd = await Promise.all(players.map((p) => p.page.locator('#kdMain').textContent().catch(() => '')));
-  check('both pages show the K/D counter with the same numbers', kd[0] === kd[1] && /^K \d+/.test(kd[0]), JSON.stringify(kd));
+  const tables = await Promise.all(players.map((p) => p.page.locator('#kdList li').allTextContents().catch(() => [])));
+  check('both pages show their K/D counter', kd.every((t) => /^K \d+/.test(t)), JSON.stringify(kd));
+  check('both pages show the same standings', tables[0].length > 0 && JSON.stringify(tables[0]) === JSON.stringify(tables[1]), JSON.stringify(tables));
   check('no page errors', players.every((p) => p.errors.length === 0), players.map((p) => p.errors.slice(0, 2).join(' | ')).join(' || '));
   console.log(`  players ${players.map((p) => p.name).join(', ')}; counter ${JSON.stringify(kd)}`);
 } finally {

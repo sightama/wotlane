@@ -351,7 +351,10 @@ function wireLobby(client, build, state) {
     warmLobbyMatch(s.stage);
   };
   client.onError = (text) => say(friendlyError(text));
-  client.onClose = () => { if (state.welcomed && !front.hidden) say('Lost the connection to the game server. Reload the page to try again.'); };
+  client.onClose = ({ code, clean }) => {
+    window.wotmOut?.(`[lobby] the lobby connection closed: code ${code}${clean ? '' : ', not clean'}`);
+    if (state.welcomed && !front.hidden) say('Lost the connection to the game server. Reload the page to try again.');
+  };
   client.onMatch = async (match) => {
     if (client.code !== WORLD_CODE) try { sessionStorage.setItem('wotlane.lobby', client.code); } catch { /* private window: not kept */ }
     leaveFront('Starting match...');
