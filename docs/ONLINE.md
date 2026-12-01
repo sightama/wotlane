@@ -225,7 +225,7 @@ has the design and its decisions).
   scratchpad, CPU context, VU0, the host state the game reads back (fixed-step clock, orbit camera, modifiers, intro skip, test cheats,
   and with 3 or 4 players the split screen's: the HUDs' animation states, the strip HUD bar's position, the cinematic view) and the
   sound engine. The 3 and 4 player game modes (`WOTM_MODE`: elimination, dodgeball, big shot, crush; `wotm_modes4.inc`) keep their
-  counters in host state no piece holds, so rollback stays off in them (today's lockstep). The synctest redoes frames with the same inputs, so host state left out of the snapshot that the redo rewrites the same
+  counters in host state no piece holds, so rollback stays off in them with 3 or 4 players (today's lockstep). The synctest redoes frames with the same inputs, so host state left out of the snapshot that the redo rewrites the same
   way goes unseen there; `WOTM_ROLLBACK_MISPREDICT` with 3 and 4 players (`rollback_3p_mispredict`, `rollback_4p_mispredict` in
   `tools/net_checks.py`) redoes them with other inputs and shows it. A state is kept only when a rollback could come back to it (the next frame runs on a prediction, or this one did
   and its inputs are not all in). It keeps cap + 2 states plus one for timing, each about 40 MB (47 MB with 8 monsters): about
@@ -233,7 +233,9 @@ has the design and its decisions).
 - **Lockstep points:** a dialog loop's frame (pause, round end) and a frame boundary outside the fight loop wait for every input up to
   them. A wrong prediction found there restores the last fight frame's state through the runtime's unwind (the hook returns with the
   restored pc and the recompiled callers return); a redo that reaches a dialog earlier than the frame it started from ends there.
-  A sound bank loaded or unloaded is a lockstep point too: a state kept before it cannot come back (the sound engine refuses it), so a wrong
+  A frame boundary on another guest thread's context is a lockstep point that never restores (the kept states hold the old context): a
+  wrong prediction found there stops the match with an error; no game path is known to do it. A sound bank loaded or unloaded is a
+  lockstep point too: a state kept before it cannot come back (the sound engine refuses it), so a wrong
   prediction from before the change stops the match with an error.
 - **Desync check:** only final frames (every input up to them arrived and was checked) go into the hash the server compares, from the
   live RAM or from the frame's kept state, so PCs with and without rollback compare the same frames. `WOTM_STATEHASH` writes final frames

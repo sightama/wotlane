@@ -752,7 +752,7 @@ namespace wotm_rollback
                 std::fprintf(stderr, "[rollback] WOTM_ROLLBACK needs a network match (WOTM_NET): off\n");
                 return;
             }
-            if (g_matchMode)   // wotm_modes4.inc keeps the modes' counters (hits, continues, wins, scores) in host state no snapshot holds
+            if (g_matchMode && g_matchPlayers >= 3)   // wotm_modes4.inc keeps the modes' counters (hits, continues, wins, scores) in host state no snapshot holds
             {
                 std::fprintf(stderr, "[rollback] WOTM_ROLLBACK with a game mode (WOTM_MODE=%d): off, today's lockstep\n", g_matchMode);
                 return;
@@ -780,6 +780,8 @@ namespace wotm_rollback
         // a stage load: nothing before it can be rolled back, and the new match's frames are hashed from frame 0
         void barrier()
         {
+            if (on())   // the next stage's fight builds its pieces on the context its rtMain runs on
+                g_state = rb::State{};
             g_predicted.clear();
             std::fill(g_slotFrame.begin(), g_slotFrame.end(), kNone);
             g_redo = g_resume = false;
@@ -829,19 +831,19 @@ namespace wotm_rollback
         }
         const bool redone = g_redo;
         hybrid::backAtPresent();
-        // the boundary on another guest thread's context: the states kept so far hold the old one (the "CPU context" piece points at the
-        // context it was built with) and can't come back, so every input up to now is checked here (a lockstep point); they still give the
-        // desync hash the final frames it hasn't taken yet
-        bool threadChange = false;
-        if (!hybrid::g_lockstep && (g_state.size() == 0 || ctx != g_ctx))
+        // the boundary on another guest thread's context (in the fight loop or outside it): the states kept so far hold the old one (the
+        // "CPU context" piece points at the context it was built with) and can't come back, so every input up to now is checked here (a
+        // lockstep point) and none is restored; they still give the desync hash the final frames it hasn't taken yet
+        const bool otherContext = g_state.size() != 0 && ctx != g_ctx;
+        if (otherContext)
         {
-            threadChange = g_state.size() != 0;
-            if (threadChange)
-                std::fprintf(stderr, "[rollback] the boundary runs on another guest thread's context before frame %u: lockstep point\n", frame);
+            std::fprintf(stderr, "[rollback] the boundary runs on another guest thread's context before frame %u: lockstep point\n", frame);
+            hybrid::g_lockstep = true;
+        }
+        if (!hybrid::g_lockstep && g_state.size() == 0)
+        {
             g_ctx = ctx;
-            g_state = rb::State{};
             addPieces(rdram, ctx);
-            hybrid::g_lockstep = hybrid::g_lockstep || threadChange;
         }
         // a sound bank loaded or unloaded: a state kept before it can't come back (the sound engine refuses it), so every input up to now
         // is checked here; the states kept from now on have the new banks
@@ -857,9 +859,16 @@ namespace wotm_rollback
             hybrid::waitThrough(frame);
         else if (redone)
             return false;   // one rollback per frame: the next boundary checks what arrived during this redo
-        if (threadChange && hybrid::firstWrong() != hybrid::kNone)
+        if (otherContext)
         {
-            wotm_sync::netFail("rollback: a guest thread change found a wrong prediction (a bug: please report it)");
+            if (hybrid::firstWrong() != hybrid::kNone)
+                wotm_sync::netFail("rollback: a boundary on another guest thread found a wrong prediction (a bug: please report it)");
+            else if (GPR_U32(ctx, 31) - kFightLoop < kFightLoopSize)
+            {   // rtMain's loop runs on this context now: the states kept from here on are this context's
+                g_ctx = ctx;
+                g_state = rb::State{};
+                addPieces(rdram, ctx);
+            }
             return false;
         }
         return hybrid::correct(frame);   // restored: the hook goes straight on from the restored boundary
