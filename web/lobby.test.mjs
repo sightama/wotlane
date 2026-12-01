@@ -135,6 +135,15 @@ test('LobbyClient fails pending requests when the connection closes', async () =
   assert.ok(closed);
 });
 
+test('LobbyClient passes the close code and whether the close was clean to onClose', async () => {
+  const { ws, client } = await connected();
+  let got = null;
+  client.onClose = (why) => { got = why; };
+  ws.readyState = 3;
+  ws.onclose({ code: 1006, wasClean: false });
+  assert.deepEqual(got, { code: 1006, clean: false });
+});
+
 test('LobbyClient: a refused START rejects the start itself', async () => {
   const { ws, client } = await connected();
   const start = client.start();

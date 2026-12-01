@@ -75,7 +75,8 @@ namespace wotm_net
             };
             let closed = false;
             const gone = () => { if (!closed) { closed = true; delete globalThis.wotmSockets[id]; _wotm_net_web_event(id, 2, 0, 0); } };
-            ws.onclose = gone;
+            // the close code (1006: dropped with no close frame) goes to the log: with the server's own line it tells who closed it
+            ws.onclose = (e) => { err('[net] the match connection closed: code ' + e.code + (e.wasClean ? '' : ', not clean')); gone(); };
             ws.onerror = gone;
         });
 
