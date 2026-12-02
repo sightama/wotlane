@@ -3361,9 +3361,10 @@ public:
         };
         const Cmp noise = compare(px[0], px[1], false), g = compare(px[0], px[2], true);
         static long n = 0;
-        std::fprintf(stderr, "[meshcheck] view %ld: %dx%d, GPU mesh vertices %ld; GPU vs CPU: worst %d levels, pixels over 2: %ld, over 8: %ld (box %d,%d-%d,%d); "
-                     "CPU vs CPU: worst %d, over 2: %ld, over 8: %ld\n", n, w, h, gpuVerts, g.worst, g.over2, g.over8, g.box[0], g.box[1], g.box[2], g.box[3],
-                     noise.worst, noise.over2, noise.over8);
+        char box[64] = "-";
+        if (g.over8) std::snprintf(box, sizeof box, "%d,%d-%d,%d", g.box[0], g.box[1], g.box[2], g.box[3]);
+        std::fprintf(stderr, "[meshcheck] view %ld: %dx%d, GPU mesh vertices %ld; GPU vs CPU: worst %d levels, pixels over 2: %ld, over 8: %ld (box %s); "
+                     "CPU vs CPU: worst %d, over 2: %ld, over 8: %ld\n", n, w, h, gpuVerts, g.worst, g.over2, g.over8, box, noise.worst, noise.over2, noise.over8);
         if (const char *dir = std::getenv("WOTM_MESHCHECK_PNG")) {
             const char *names[3] = {"cpu", "gpu", "diff"};
             const std::vector<uint8_t> *imgs[3] = {&px[0], &px[2], &diff};
@@ -4012,16 +4013,18 @@ public:
             EmitIn in{&it, md, slot, multi, pm, skinM, fudge, fzScale, {rowLen[0], rowLen[1], rowLen[2]}, ol, fade, fogBurn, tid, gsA,
                       forceOpaque, curPremul, curMode, wire};
             // Static geometry (no bones, environment map, zBufferFudge or sprites; the same key as a previous
-            // redraw): the vertices stay in the GPU arena and the following views and frames only draw the range (residentDraw)
-            if (stream && !pm && !md->skinned && !fudge && !it.env && md->sprites.empty() && gsA && tid != screenId_ &&
+            // redraw): the vertices stay in the GPU arena and the following views and frames only draw the range (residentDraw).
+            // With WOTM_GPUMESH=2 the GPU meshes take these too.
+            const bool meshAll = gpuMeshAll() && meshShader_.id > 0 && !meshOff_;
+            if (stream && !meshAll && !pm && !md->skinned && !fudge && !it.env && md->sprites.empty() && gsA && tid != screenId_ &&
                 mdKeep.get() == md && residentDraw(in, mdKeep))
                 continue;
             // Skinned and moving geometry: the vertex math on the GPU (meshDraw), only the uniforms go out
             static const bool meshDiag = std::getenv("WOTM_IDCOLOR") || std::getenv("WOTM_NOVCOL") || std::getenv("WOTM_SUBPKT") ||
                                          std::getenv("WOTM_UVNEG") || std::getenv("WOTM_SHOWADC");
-            if (stream && !meshDiag && !it.env && md->sprites.empty() && gsA && tid != screenId_ && mdKeep.get() == md &&
+            if (stream && !meshDiag && md->sprites.empty() && gsA && tid != screenId_ && mdKeep.get() == md &&
                 vs_.shader() == alphaShader_.id && alphaShader_.id > 0 &&
-                meshDraw(in, mdKeep, pm ? (pmTmp.empty() ? it.pal->size() : pmTmp.size()) : 0, tid ? tid : white))
+                meshDraw(in, mdKeep, pm ? (pmTmp.empty() ? it.pal->size() : pmTmp.size()) : 0, tid ? tid : white, envV))
                 continue;
             if (deferVerts && mdKeep.get() == md) {   // this chunk's vertices go out on the helper threads (below), in its place in the VtxStream
                 if (nJobs_ == jobs_.size()) jobs_.emplace_back();
@@ -4869,6 +4872,10 @@ private:
         static const bool on = [] { const char *e = std::getenv("WOTM_GPUMESH"); return e && std::atoi(e) != 0; }();
         return on;
     }
+    static bool gpuMeshAll() {   // WOTM_GPUMESH=2: static geometry too, instead of the resident arena
+        static const bool all = [] { const char *e = std::getenv("WOTM_GPUMESH"); return e && std::atoi(e) == 2; }();
+        return all;
+    }
     Shader meshShader_{};
     int meshUniLoc_ = -1, meshPalLoc_ = -1, meshAlphaRefLoc_ = -1;
     int meshFogLoc_[5] = {-1, -1, -1, -1, -1};   // fogEye, fogRow3, fogParams, fogColor, fogSplit (as fogLoc_)
@@ -4933,8 +4940,8 @@ private:
         glad_glBindBuffer(0x8892, 0);
     }
     // Queues the chunk as a GPU mesh draw (true), or leaves it to emitVerts (false: no program, arena full). pal: the palette's matrices
-    // (in.pm) that exist; tex: the texture the chunk's batch binds.
-    bool meshDraw(const EmitIn &in, const std::shared_ptr<const MeshData> &keep, size_t palN, unsigned tex) {
+    // (in.pm) that exist; tex: the texture the chunk's batch binds; envV: the list's environment map camera.
+    bool meshDraw(const EmitIn &in, const std::shared_ptr<const MeshData> &keep, size_t palN, unsigned tex, const EnvView &envV) {
         if (meshShader_.id == 0 || meshOff_) return false;
         const DrawItem &it = *in.it;
         const MeshData *md = in.md;
@@ -4982,6 +4989,12 @@ private:
                 U.row(16 + k, ol.pt->ptRel[k][0], ol.pt->ptRel[k][1], ol.pt->ptRel[k][2], ol.pt->ptFall[k]);
                 U.row(19 + k, ol.pt->ptCol[k][0], ol.pt->ptCol[k][1], ol.pt->ptCol[k][2], 0.f);
             }
+        if (it.env && in.tid && envV.ok) {   // the environment map's camera (emitVerts: envUv)
+            for (int r = 0; r < 4; ++r) U.row(22 + r, envV.W[r][0], envV.W[r][1], envV.W[r][2], envV.W[r][3]);
+            U.row(26, envV.right[0], envV.right[1], envV.right[2], it.envK);
+            U.row(27, envV.down[0], envV.down[1], envV.down[2], float(it.env));
+            U.row(28, envV.offX, envV.offY, envV.w, envV.h);
+        }
         if (in.pm) {
             rec->pal.assign(size_t(gpumesh::kPalVec4s) * 4, 0.f);
             for (size_t b = 0; b < std::min<size_t>(palN, 32); ++b)

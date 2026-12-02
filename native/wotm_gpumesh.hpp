@@ -50,8 +50,12 @@ template <class V> void pack(const std::vector<V> &tris, uint32_t slot, bool mul
 //   U[13..15] the three light colors
 //   U[16..18] point lights: xyz ptRel, w falloff
 //   U[19..21] point lights: rgb color
+//   U[22..25] environment map (Scene::envUv): rows of the view's worldToScreenMat
+//   U[26]     xyz the eye's right axis, w the normal's weight (DrawItem::envK)
+//   U[27]     xyz the eye's down axis, w the map (DrawItem::env; 0 = the packet UV)
+//   U[28]     the ViewDef's offX, offY, w, h
 enum : int { kLightNone = 0, kLightWorld = 1, kLightOwn = 2, kLightPoint = 3 };
-constexpr int kVec4s = 22;
+constexpr int kVec4s = 29;
 constexpr int kPalVec4s = 128;   // 32 matrices of the palette (slot = (code & 0x7F) / 4)
 
 struct Uniforms {
@@ -68,7 +72,7 @@ inline const char *vertexShader() {
            // mNrm: the raw normal and FGE (bytes); mCol: the raw GS color; mBones: the bone codes
            "layout(location = 3) in vec4 mNrm; layout(location = 4) in vec4 mCol; layout(location = 5) in vec4 mBones;\n"
            "uniform mat4 mvp; uniform vec3 fogEye; uniform vec4 fogRow3; uniform vec3 fogParams;\n"
-           "uniform vec4 U[22]; uniform vec4 Pal[128];\n"
+           "uniform vec4 U[29]; uniform vec4 Pal[128];\n"
            "out vec2 fragTexCoord; out vec4 fragColor; out float fragFog; out float fragGsA; out float fragPm; out float fragMode; out float fragFge;\n"
            "vec3 xf(int r, vec3 p) { return p.x * U[r].xyz + p.y * U[r + 1].xyz + p.z * U[r + 2].xyz + U[r + 3].xyz; }\n"
            "vec3 bxf(int b, vec3 p) { return p.x * Pal[b].xyz + p.y * Pal[b + 1].xyz + p.z * Pal[b + 2].xyz + Pal[b + 3].xyz; }\n"
@@ -87,7 +91,10 @@ inline const char *vertexShader() {
            "  if (U[6].w != 1.0) p = fogEye + (p - fogEye) * U[6].w;\n"
            // vertex color in GS units (Scene::vertexRgb)
            "  vec3 vc = mCol.rgb * U[4].rgb; vec3 c;\n"
-           "  int light = int(U[7].x + 0.5);\n"
+           "  int light = int(U[7].x + 0.5), env = int(U[27].w + 0.5);\n"
+           // the normal rotated by bone x and truncated, as VU1's skinning loop writes it (vertexRgb, envNormal)
+           "  vec3 nb = mNrm.xyz;\n"
+           "  if (skinned) { int b = bone(mBones.x); nb = trunc(nb.x * Pal[b].xyz + nb.y * Pal[b + 1].xyz + nb.z * Pal[b + 2].xyz); }\n"
            "  if (light == 3) {\n"
            "    vec3 n = mNrm.xyz / 128.0; vec3 acc = vc;\n"
            "    for (int k = 0; k < 3; ++k) {\n"
@@ -101,8 +108,7 @@ inline const char *vertexShader() {
            "    c = acc;\n"
            "  } else if (light == 0) c = vc;\n"
            "  else {\n"
-           "    vec3 n = mNrm.xyz;\n"
-           "    if (skinned) { int b = bone(mBones.x); n = trunc(n.x * Pal[b].xyz + n.y * Pal[b + 1].xyz + n.z * Pal[b + 2].xyz); }\n"
+           "    vec3 n = nb;\n"
            "    vec4 d;\n"
            "    if (light == 2) {\n"
            "      for (int i = 0; i < 4; ++i) d[i] = max(0.0, (n.x * U[9 + i].x + n.y * U[9 + i].y + n.z * U[9 + i].z) / 4096.0);\n"
@@ -121,6 +127,20 @@ inline const char *vertexShader() {
            "  float a = U[7].w > 0.5 ? 255.0 : floor(min(255.0, mCol.a * U[5].w * (gs ? 1.0 : 4.0)));\n"
            "  fragColor = vec4(c, a) / 255.0;\n"
            "  fragTexCoord = mUv + U[6].xy;\n"
+           // environment map UV (Scene::envUv); behind the camera the packet UV stays
+           "  if (env != 0) {\n"
+           "    vec3 nw = (nb.x * U[0].xyz + nb.y * U[1].xyz + nb.z * U[2].xyz) / 4096.0;\n"
+           "    vec3 d = p - fogEye;\n"
+           "    float q = U[25].x * d.x + U[25].y * d.y + U[25].z * d.z + U[25].w;\n"
+           "    if (q > 1e-3) {\n"
+           "      float X = (U[22].x * d.x + U[22].y * d.y + U[22].z * d.z + U[22].w) / q;\n"
+           "      float Y = (U[23].x * d.x + U[23].y * d.y + U[23].z * d.z + U[23].w) / q;\n"
+           "      float k = U[26].w;\n"
+           "      float ex = k * (U[26].x * nw.x + U[26].y * nw.y + U[26].z * nw.z), ey = k * (U[27].x * nw.x + U[27].y * nw.y + U[27].z * nw.z);\n"
+           "      if (env == 1) { float f = 1.0 - 0.05 * abs(k); fragTexCoord = vec2(0.5 + ex + f * (X - U[28].x) / U[28].z, 0.5 - ey - f * (Y - U[28].y) / U[28].w); }\n"
+           "      else fragTexCoord = vec2(ex + (X - U[28].x + U[28].z * 0.5) / 1024.0, ey + (Y - U[28].y + U[28].w * 0.5) / 256.0);\n"
+           "    }\n"
+           "  }\n"
            "  fragGsA = gs ? 1.0 : 0.0; fragPm = U[8].x; fragMode = U[8].y; fragFge = mNrm.w > 0.5 ? 1.0 : 0.0;\n"
            "  float w = dot(fogRow3.xyz, p - fogEye) + fogRow3.w;\n"
            "  float f = 255.0;\n"
