@@ -7,6 +7,9 @@
 // for the rounding: IEEE round to nearest, which every build does in hardware, where the PS2 and the interpreter round toward zero.
 // So results can differ from the PS2's in the last bit, and every PC in a match (native x86, ARM, the browser) gets the same bits;
 // tools/vu0bench.sh checks the native and wasm builds against each other on recorded calls.
+// The programs are compiled twice: vu0fast, which runs, takes each operation's flags from its float result wherever that provably
+// gives the exact value's flags and falls back to the double for the rest (addFast4 and friends); vu0exact always classifies in
+// double. Their results are the same bits by construction; WOTM_VU0AB checks it on every call of a game.
 // A program only runs if the hash of its bytes in VU0 code memory matches the generator's.
 #include "wotm_vu0_native.h"
 
@@ -219,12 +222,68 @@ namespace
         return _mm_castsi128_ps(bits);
     }
 
+    // ---- Flags from the float result alone, where they can't differ from the exact value's (the operands are normalized: no
+    // subnormal, no infinity). A float result whose magnitude is strictly between FLT_MIN and FLT_MAX has an exact value of the same
+    // sign inside the same range (rounding moved it half an ulp at most), so no zero, underflow or overflow, and the sign is the
+    // float's. A zero sum or difference is an exact zero (two normal floats' exact sum is a multiple of 2^-149, so a nonzero one is
+    // at least the smallest subnormal and doesn't round to zero), with the same sign in float as in double; so is a zero product with a
+    // zero operand. In both cases the result is the float itself, as fin4 would return it. Any other lane (tiny, huge, or a product
+    // that underflowed) sends the whole operation down the exact path in double.
+
+    // lanes (x = bit 0) whose magnitude is strictly between FLT_MIN and FLT_MAX
+    WOTM_VU0_FI int inRange(__m128 v)
+    {
+        const __m128i m = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7FFFFFFF));
+        return _mm_movemask_ps(_mm_castsi128_ps(
+            _mm_and_si128(_mm_cmpgt_epi32(m, _mm_set1_epi32(0x00800000)), _mm_cmplt_epi32(m, _mm_set1_epi32(0x7F7FFFFF)))));
+    }
+    WOTM_VU0_FI int zeros(__m128 v) { return _mm_movemask_ps(_mm_cmpeq_ps(v, _mm_setzero_ps())); }
+
+    // the flags of a result whose lanes in D are all in range or exact zeros (z: the exact zeros), as fin4 would set them
     template <int D>
-    WOTM_VU0_FI __m128 ADD4(__m128 a, __m128 b, Fm &f) { return fin4<D>(_mm_add_ps(a, b), dAdd(W(a), W(b)), f); }
+    WOTM_VU0_FI void flagsFast(__m128 r, int z, Fm &f)
+    {
+        const int zd = z & D, s = _mm_movemask_ps(r) & D;
+        f.cur |= (zd ? 1u : 0u) | (s ? 2u : 0u);
+        f.mac |= kRev[zd] | (kRev[s] << 4);
+    }
+
     template <int D>
-    WOTM_VU0_FI __m128 SUB4(__m128 a, __m128 b, Fm &f) { return fin4<D>(_mm_sub_ps(a, b), dSub(W(a), W(b)), f); }
+    WOTM_VU0_FI __m128 addFast4(__m128 a, __m128 b, Fm &f)
+    {
+        const __m128 r = _mm_add_ps(a, b);
+        const int z = zeros(r);
+        if (((inRange(r) | z) & D) == D)
+        {
+            flagsFast<D>(r, z, f);
+            return r;
+        }
+        return fin4<D>(r, dAdd(W(a), W(b)), f);
+    }
     template <int D>
-    WOTM_VU0_FI __m128 MUL4(__m128 a, __m128 b, Fm &f) { return fin4<D>(_mm_mul_ps(a, b), dMul(W(a), W(b)), f); }
+    WOTM_VU0_FI __m128 subFast4(__m128 a, __m128 b, Fm &f)
+    {
+        const __m128 r = _mm_sub_ps(a, b);
+        const int z = zeros(r);
+        if (((inRange(r) | z) & D) == D)
+        {
+            flagsFast<D>(r, z, f);
+            return r;
+        }
+        return fin4<D>(r, dSub(W(a), W(b)), f);
+    }
+    template <int D>
+    WOTM_VU0_FI __m128 mulFast4(__m128 a, __m128 b, Fm &f)
+    {
+        const __m128 r = _mm_mul_ps(a, b);
+        const int z = zeros(r) & (zeros(a) | zeros(b));
+        if (((inRange(r) | z) & D) == D)
+        {
+            flagsFast<D>(r, z, f);
+            return r;
+        }
+        return fin4<D>(r, dMul(W(a), W(b)), f);
+    }
 
     // an infinity becomes the largest float of its sign (the VU has no infinity). Rounding to nearest can carry a madd's float
     // product, or its sum, past the largest float while the exact value fin4 classifies stays at or below it (a product that ties up
@@ -236,9 +295,10 @@ namespace
         return _mm_castsi128_ps(_mm_sub_epi32(b, _mm_and_si128(inf, _mm_set1_epi32(1))));   // inf - 1 ulp = the largest float
     }
 
-    // madd/msub: acc +- a*b (two roundings in float), plus the product's sticky flags (calculateFmacProductSticky)
+    // madd/msub: acc +- a*b (two roundings in float), plus the product's sticky flags (calculateFmacProductSticky), from the exact
+    // values in double
     template <int D>
-    WOTM_VU0_FI __m128 MADD4(__m128 c, __m128 a, __m128 b, Fm &f, bool sub)
+    WOTM_VU0_FI __m128 madd4Exact(__m128 c, __m128 a, __m128 b, Fm &f, bool sub)
     {
         const D4 p = dMul(W(a), W(b));
         const __m128 pf = saturate(_mm_mul_ps(a, b));
@@ -246,6 +306,38 @@ namespace
         const D4 e = sub ? dSub(W(c), p) : dAdd(W(c), p);
         f.ext |= flagsOf(classify4<D>(p));
         return fin4<D>(r, e, f);
+    }
+
+    // The same, without the exact path when the product (the float, in range or an exact zero) and the sum allow it. A lane whose product is
+    // an exact zero has the sum c +- 0, which is c exactly in float and in double (zero signs alike), so it goes as an add. A lane
+    // with a nonzero product needs the sum well inside the range and at least 2^-22 of the product: then the exact sum differs from
+    // the float sum by under a quarter of it (the product's rounding, 2^-24 of the product, plus the sum's own), so it has the same
+    // sign and stays between FLT_MIN and FLT_MAX.
+    template <int D>
+    WOTM_VU0_FI __m128 maddFast4(__m128 c, __m128 a, __m128 b, Fm &f, bool sub)
+    {
+        const __m128 pf = saturate(_mm_mul_ps(a, b));
+        const __m128 r = saturate(sub ? _mm_sub_ps(c, pf) : _mm_add_ps(c, pf));
+        const int pz = zeros(pf) & (zeros(a) | zeros(b));
+        if (((inRange(pf) | pz) & D) == D)
+        {
+            const int rz = zeros(r);
+            const __m128i absR = _mm_and_si128(_mm_castps_si128(r), _mm_set1_epi32(0x7FFFFFFF));
+            const __m128i expR = _mm_srli_epi32(absR, 23);
+            const __m128i expP = _mm_srli_epi32(_mm_and_si128(_mm_castps_si128(pf), _mm_set1_epi32(0x7FFFFFFF)), 23);
+            const __m128i wide = _mm_and_si128(_mm_cmpgt_epi32(absR, _mm_set1_epi32(0x017FFFFF)),     // >= 2^-124
+                                               _mm_cmplt_epi32(absR, _mm_set1_epi32(0x7E800000)));   // < 2^126
+            const __m128i near = _mm_andnot_si128(_mm_cmpgt_epi32(expP, _mm_add_epi32(expR, _mm_set1_epi32(21))), wide);
+            const int ok = (pz & (inRange(r) | rz)) | (~pz & _mm_movemask_ps(_mm_castsi128_ps(near)));
+            if ((ok & D) == D)
+            {
+                const int pzd = pz & D;
+                f.ext |= (pzd ? 1u : 0u) | ((_mm_movemask_ps(pf) & D) ? 2u : 0u);
+                flagsFast<D>(r, rz & pz, f);
+                return r;
+            }
+        }
+        return madd4Exact<D>(c, a, b, f, sub);
     }
 
     // ITOF0
@@ -281,16 +373,48 @@ namespace
 }
 
 #if __has_include("wotm_vu0_native.gen.inc")
+// The programs as they run: flags from the float results where that gives the exact values' flags (addFast4 and friends)
+namespace vu0fast
+{
+    template <int D>
+    WOTM_VU0_FI __m128 ADD4(__m128 a, __m128 b, Fm &f) { return addFast4<D>(a, b, f); }
+    template <int D>
+    WOTM_VU0_FI __m128 SUB4(__m128 a, __m128 b, Fm &f) { return subFast4<D>(a, b, f); }
+    template <int D>
+    WOTM_VU0_FI __m128 MUL4(__m128 a, __m128 b, Fm &f) { return mulFast4<D>(a, b, f); }
+    template <int D>
+    WOTM_VU0_FI __m128 MADD4(__m128 c, __m128 a, __m128 b, Fm &f, bool sub) { return maddFast4<D>(c, a, b, f, sub); }
 #include "wotm_vu0_native.gen.inc"
+}
+// The same programs with every operation's flags from the exact values in double (no float-only path): what WOTM_VU0AB checks the
+// programs above against, call by call
+namespace vu0exact
+{
+    template <int D>
+    WOTM_VU0_FI __m128 ADD4(__m128 a, __m128 b, Fm &f) { return fin4<D>(_mm_add_ps(a, b), dAdd(W(a), W(b)), f); }
+    template <int D>
+    WOTM_VU0_FI __m128 SUB4(__m128 a, __m128 b, Fm &f) { return fin4<D>(_mm_sub_ps(a, b), dSub(W(a), W(b)), f); }
+    template <int D>
+    WOTM_VU0_FI __m128 MUL4(__m128 a, __m128 b, Fm &f) { return fin4<D>(_mm_mul_ps(a, b), dMul(W(a), W(b)), f); }
+    template <int D>
+    WOTM_VU0_FI __m128 MADD4(__m128 c, __m128 a, __m128 b, Fm &f, bool sub) { return madd4Exact<D>(c, a, b, f, sub); }
+#include "wotm_vu0_native.gen.inc"
+}
+#define WOTM_VU0_HAVE_EXACT 1
 #else
-static const WotmVu0Program kPrograms[] = {{0, 0, 0, 0, nullptr}};
-static constexpr size_t kProgramCount = 0;
+namespace vu0fast
+{
+    static const WotmVu0Program kPrograms[] = {{0, 0, 0, 0, nullptr}};
+    static constexpr size_t kProgramCount = 0;
+}
 #endif
+using vu0fast::kPrograms;
+using vu0fast::kProgramCount;
 
 const uint8_t *wotmVu0CodeImage()
 {
 #ifdef WOTM_VU0_HAVE_IMAGE
-    return kVu0CodeImage;
+    return vu0fast::kVu0CodeImage;
 #else
     return nullptr;
 #endif
@@ -370,7 +494,61 @@ WotmVu0Fn wotmVu0NativeLookup(const uint8_t *vu0Code, uint32_t codeSize, uint64_
     return s_byPc[(pc >> 3) & 511u];
 }
 
+namespace
+{
+#ifdef WOTM_VU0_HAVE_EXACT
+    // The exact-flags copy of a program (vu0exact), by its place in the table
+    WotmVu0Fn exactOf(WotmVu0Fn fn)
+    {
+        for (size_t k = 0; k < kProgramCount; ++k)
+            if (kPrograms[k].fn == fn)
+                return vu0exact::kPrograms[k].fn;
+        return nullptr;
+    }
+
+    // The parts of a call's result that are guest state: registers, flags, pc and cycles (VU0 data memory is compared apart)
+    bool sameResult(const VU1State &a, const VU1State &b)
+    {
+        return std::memcmp(a.vf, b.vf, sizeof a.vf) == 0 && std::memcmp(a.vi, b.vi, sizeof a.vi) == 0 &&
+               std::memcmp(a.acc, b.acc, sizeof a.acc) == 0 && std::memcmp(&a.q, &b.q, 4) == 0 && std::memcmp(&a.p, &b.p, 4) == 0 &&
+               std::memcmp(&a.i, &b.i, 4) == 0 && a.r == b.r && a.pc == b.pc && a.mac == b.mac && a.clip == b.clip &&
+               a.status == b.status && a.cycles == b.cycles;
+    }
+
+    // WOTM_VU0AB: every call also runs the exact-flags copy on the same input and the two results are compared
+    void runChecked(WotmVu0Fn fn, VU1State &state, uint8_t *vu0Data)
+    {
+        static uint64_t s_calls = 0, s_mismatches = 0;
+        static uint8_t s_data[4096];
+        const WotmVu0Fn exact = exactOf(fn);
+        VU1State ref = state;
+        std::memcpy(s_data, vu0Data, sizeof s_data);
+        if (exact)
+            exact(ref, s_data);
+        const uint32_t pc = state.pc;
+        fn(state, vu0Data);
+        ++s_calls;
+        if (exact && !(sameResult(state, ref) && std::memcmp(s_data, vu0Data, sizeof s_data) == 0) && ++s_mismatches <= 10)
+            std::fprintf(stderr, "[vu0ab] MISMATCH call %llu at pc=0x%x: mac %x/%x status %x/%x clip %x/%x (float path/exact)\n",
+                         (unsigned long long)s_calls, pc, state.mac, ref.mac, state.status, ref.status, state.clip, ref.clip);
+        if (s_calls % 1000000 == 0)
+            std::fprintf(stderr, "[vu0ab] %llu calls, %llu mismatches\n", (unsigned long long)s_calls, (unsigned long long)s_mismatches);
+    }
+#endif
+}
+
+// Called on the EE thread only. WOTM_VU0_EXACT=1 runs the exact-flags copies instead (to tell a float-path problem from anything
+// else); WOTM_VU0AB=1 runs both on every call and logs a difference.
 void wotmVu0NativeRun(WotmVu0Fn fn, VU1State &state, uint8_t *vu0Data)
 {
+#ifdef WOTM_VU0_HAVE_EXACT
+    static const bool s_check = std::getenv("WOTM_VU0AB") != nullptr;
+    static const bool s_exact = std::getenv("WOTM_VU0_EXACT") != nullptr;
+    if (s_check)
+        return runChecked(fn, state, vu0Data);
+    if (s_exact)
+        if (const WotmVu0Fn exact = exactOf(fn))
+            return exact(state, vu0Data);
+#endif
     fn(state, vu0Data);
 }

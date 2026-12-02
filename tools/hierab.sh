@@ -45,15 +45,15 @@ if [ -z "${PS2X_CD_IMAGE:-}" ]; then
 fi
 [ -n "$log" ] || log=$rt/hierab_$$.err.log
 case $log in /*) ;; *) log=$PWD/$log ;; esac   # the game runs in discroot
-need timeout
+need timeout caffeinate
 
 export PS2X_CD_IMAGE PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X_FMV=1
 export WOTM_MATCH=$match WOTM_FIXEDSTEP=$step WOTM_SEED=7 WOTM_MUTE=1 WOTM_AIVSAI=1 WOTM_BACKGROUND=2 WOTM_HIERAB=1
 echo "hierab: match $match, step $step, ${seconds}s; log $log"
-(cd "$rt/discroot" && timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
+(cd "$rt/discroot" && caffeinate -d -u timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true   # display awake: a sleeping one fails the window
 
-grep -E '^\[(hierab|hierfast)\]' "$log" | cut -c1-300 || true
+grep -E '^\[(hierab|hierfast|vu0ab)\]' "$log" | cut -c1-300 || true
 calls=$(sed -n 's/^\[hierab\] \([0-9][0-9]*\) calls,.*/\1/p' "$log" | tail -1)
-mismatches=$(grep -c '^\[hierab\] MISMATCH' "$log" || true)
+mismatches=$(grep -c -E '^\[(hierab|vu0ab)\] MISMATCH' "$log" || true)
 echo "summary: ${calls:-0} calls checked, $mismatches mismatch line(s)"
 [ "${calls:-0}" -gt 0 ] && [ "$mismatches" -eq 0 ]
