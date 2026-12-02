@@ -365,6 +365,14 @@ cause can be read afterwards without asking anyone to copy logs.
   lobby's file.
 - **Send report.** A player flags a bad match from the page (front panel after a match, or Settings, Online tab): the last match's
   numbers, this device and a note of up to 200 characters (`why=report`, `note="..."`). The page says what it sends.
+- **Match summaries.** When a started match ends, the server writes one `event=summary` line per player: `slot`, `country` (Cloudflare's
+  `CF-IPCountry`, `-` for none), `transport`, `hz`, `players`, `secs`, the server's round trips (`rtt_med_ms`, `rtt_p95_ms`, `rtt_max_ms`),
+  `delay_min` and `delay_max` (frames), `reports` (the page's periodic reports it got) and, from them, `lag_med_ms`, `lag_max_ms`,
+  `waits` and `wait_ms` (the page's totals at its last report) and `ua`. The line goes into the match's file with `player=<name>`, and into
+  `summary-<date>.log`, one file per UTC day, without any name (the lobby code and slot only). Those files are kept for 60 days
+  (`Limits::summaryKeepDays`) and the size cap never removes them; they hold a few hundred bytes per player and match.
+  `python3 tools/diag_summary.py <folder> [--days 14]` sums a copy of them up per country: players, median and 90th percentile ping,
+  worst ping, delay, the share of players whose main thread lagged over 5 ms, the share of play time spent waiting, and the browser.
 - **Reading it.** `sh scripts/match_diag.sh <lobby code>|latest` in the private coord repo pulls the files over `gcloud compute ssh`
   and prints, per player, the device, the numbers, what looks wrong (a game that computes fewer frames than the match needs, time blocked
   waiting, high ping or jitter, bursts of input packets, late frames, long tasks, dropped audio buffers, a hidden tab), who likely held the

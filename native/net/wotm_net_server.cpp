@@ -1093,6 +1093,10 @@ namespace wotm_net
         if (c.lobby >= 0)
         {
             const Lobby &l = lobbies_[static_cast<size_t>(c.lobby)];
+            if (l.match && l.match->started)
+                for (Slot &s : l.match->slots)
+                    if (s.name == c.name)
+                        s.stats.addReport(r);
             diagLine(l.diagFile, "src=client lobby=" + l.code + " player=" + c.name + " " + diag::format(r), false);
             return;
         }
@@ -1253,6 +1257,7 @@ namespace wotm_net
             Slot s;
             s.token = hex64(rng_());
             s.name = c.name;
+            s.country = c.country;
             s.need.assign(static_cast<size_t>(players), 0u);
             s.sent.assign(static_cast<size_t>(players), 0u);
             m->slots.push_back(std::move(s));
@@ -1355,7 +1360,10 @@ namespace wotm_net
         }
         for (Slot &s : m.slots)
             if (s.peer && !s.gone)
-                s.rtt.add(rttHighOf(s.peer));
+                {
+                    s.rtt.add(rttHighOf(s.peer));
+                    s.stats.addRtt(rttOf(s.peer));
+                }
         const std::vector<uint32_t> levels = rttLevels(m), fallLevels = rttLevels(m, true);
         const double frame = proto::frameMs(m.step);
         std::vector<uint32_t> budgets;
@@ -1377,6 +1385,7 @@ namespace wotm_net
             diagEvent(l, "event=delay player=" + s.name + " from=" + std::to_string(s.advised) + " to=" + std::to_string(d) +
                              " rtt_level_ms=" + std::to_string(levels[i]) + " cut=" + std::to_string(cut));
             s.advised = d;
+            s.stats.addDelay(d);
             send(s.peer, proto::kControl, proto::encode(proto::Pace{d}), true);
         }
     }
@@ -1553,6 +1562,7 @@ namespace wotm_net
                     m->config = j.configHash;
                 s.joined = true;
                 s.peer = peer;
+                s.viaWebSocket = static_cast<bool>(peer.ws);
                 dataOf(peer) = peerTag(static_cast<int>(li), static_cast<int>(si));
                 send(peer, proto::kControl, proto::encode(proto::Welcome{static_cast<uint8_t>(si), static_cast<uint8_t>(m->slots.size())}), true);
                 log("lobby %zu: %s reached the match (player %zu)", li, s.name.c_str(), si + 1);
@@ -1644,6 +1654,7 @@ namespace wotm_net
         if (s.gone)
             return;
         s.gone = true;
+        s.endedAt = Clock::now();
         const uint32_t frame = m.started ? m.inputs.nextMissing(si) : 0u;
         if (m.started)
             m.inputs.drop(si, frame);
@@ -1665,6 +1676,26 @@ namespace wotm_net
         checkHashes(m);
     }
 
+    // One line per player of a started match: into the lobby's file with their name, and into the day's summary file without it
+    // (where players are and how their link and page behaved: docs/ONLINE.md "Diagnostics", tools/diag_summary.py)
+    void Server::writeSummaries(const Match &m, const Lobby &l)
+    {
+        if (!m.started)
+            return;
+        const Clock::time_point now = Clock::now();
+        for (size_t i = 0; i < m.slots.size(); ++i)
+        {
+            const Slot &s = m.slots[i];
+            const auto end = s.endedAt == Clock::time_point{} ? now : s.endedAt;
+            const long secs = std::chrono::duration_cast<std::chrono::seconds>(end - m.created).count();
+            const std::string body = "slot=" + std::to_string(i) + " country=" + (s.country.empty() ? "-" : s.country) + " transport=" +
+                                     (s.viaWebSocket ? "ws" : "enet") + " hz=" + std::to_string(60 / m.step) + " players=" +
+                                     std::to_string(m.slots.size()) + " secs=" + std::to_string(secs) + " " + s.stats.format();
+            diagEvent(l, "event=summary player=" + s.name + " " + body);
+            diagLine(archive_.summaryFile(), "src=server lobby=" + l.code + " event=summary " + body);
+        }
+    }
+
     bool Server::finishMatchIfEveryoneGone(int li)
     {
         Lobby &l = lobbies_[static_cast<size_t>(li)];
@@ -1674,6 +1705,7 @@ namespace wotm_net
             if (!s.gone)
                 return false;
         log("lobby %s: match over; lobby waiting again with %zu member(s)", l.code.c_str(), l.members.size());
+        writeSummaries(*l.match, l);
         diagEvent(l, "event=match_over members=" + std::to_string(l.members.size()));
         l.match.reset();
         if (!closeIfEmpty(li))
@@ -1733,7 +1765,10 @@ namespace wotm_net
                     }
                     st.delay = cfg_.forcedDelay ? cfg_.forcedDelay : proto::startDelay(rtt, proto::frameMs(m->step));
                     for (Slot &s : m->slots)
+                    {
                         s.advised = s.path = st.delay;
+                        s.stats.addDelay(st.delay);
+                    }
                     m->lastPace = now;
                     m->delay = st.delay;
                     m->inputs = InputTimeline(static_cast<int>(m->slots.size()), st.delay);

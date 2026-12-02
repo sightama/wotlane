@@ -157,6 +157,10 @@ namespace wotm_net
                 double gapSumMs = 0, gapMaxMs = 0, behindSum = 0;
             } window;
             Clock::time_point lastInput{};
+            std::string country;               // the member's country (Conn::country), for the match summary
+            bool viaWebSocket = false;         // how it reached the match, kept after the peer is gone
+            Clock::time_point endedAt{};       // when it left the started match
+            diag::PlayerSummary stats;         // its match in numbers, written when the match ends (Server::writeSummaries)
             // per player, the first frame to send next: what the client lacks, except that a WebSocket (reliable and ordered) delivers
             // everything sent, so nothing goes twice (a silent browser isn't sent the same frames every tick until its buffers fill)
             uint32_t sendFrom(size_t player) const { return peer.ws ? std::max(need[player], sent[player]) : need[player]; }
@@ -284,6 +288,7 @@ namespace wotm_net
         void onJoin(PeerRef peer, const proto::Join &j);
         void dropSlot(Match &m, int slot);
         // ends the lobby's match if every slot has left, returning true when the match closed
+        void writeSummaries(const Match &m, const Lobby &l);
         bool finishMatchIfEveryoneGone(int lobby);
         void tickMatches();
         void sendInputs(Match &m, int slot);

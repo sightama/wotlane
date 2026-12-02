@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -146,9 +148,86 @@ namespace wotm_net::diag
         return b;
     }
 
+    // One player's match in numbers: the server's own round trips and delays, and what the page's periodic reports said about its main
+    // thread (lag_ms) and its waits for the other players. Only numbers and the browser's name: nothing that identifies the player.
+    class PlayerSummary
+    {
+    public:
+        void addRtt(uint32_t ms)
+        {
+            if (rtt_.size() < kMaxSamples)
+                rtt_.push_back(static_cast<double>(ms));
+        }
+        void addDelay(uint32_t frames)
+        {
+            delayMin_ = delaySeen_ ? std::min(delayMin_, frames) : frames;
+            delayMax_ = std::max(delayMax_, frames);
+            delaySeen_ = true;
+        }
+        void addReport(const Report &r)
+        {
+            ++reports_;
+            double v = 0;
+            if (number(r.get("lag_ms"), v) && lag_.size() < kMaxSamples)
+                lag_.push_back(v);
+            if (number(r.get("lag_max_ms"), v))
+                lagMax_ = std::max(lagMax_, v);
+            if (number(r.get("waits_tot"), v))
+                waits_ = v;
+            if (number(r.get("wait_tot_ms"), v))
+                waitMs_ = v;
+            if (!r.get("ua").empty())
+                ua_ = r.get("ua");
+        }
+        // key=value words, in a fixed order; the lag and wait fields appear once a report brought them
+        std::string format() const
+        {
+            char b[200];
+            std::snprintf(b, sizeof b, "rtt_med_ms=%.0f rtt_p95_ms=%.0f rtt_max_ms=%.0f delay_min=%u delay_max=%u reports=%u", at(rtt_, 50), at(rtt_, 95),
+                          at(rtt_, 100), delayMin_, delayMax_, reports_);
+            std::string out = b;
+            if (!lag_.empty())
+            {
+                std::snprintf(b, sizeof b, " lag_med_ms=%.1f lag_max_ms=%.0f", at(lag_, 50), lagMax_);
+                out += b;
+            }
+            if (waits_ >= 0)
+            {
+                std::snprintf(b, sizeof b, " waits=%.0f wait_ms=%.0f", waits_, std::max(waitMs_, 0.0));
+                out += b;
+            }
+            return ua_.empty() ? out : out + " ua=" + ua_;
+        }
+
+    private:
+        static constexpr size_t kMaxSamples = 4096;   // about 34 minutes of round trips; later ones are not kept
+        static bool number(const std::string &s, double &out)
+        {
+            if (s.empty())
+                return false;
+            char *end = nullptr;
+            out = std::strtod(s.c_str(), &end);
+            return end && *end == '\0';
+        }
+        // the sample at percentile `pct` (0 with none)
+        static double at(std::vector<double> v, int pct)
+        {
+            if (v.empty())
+                return 0;
+            std::sort(v.begin(), v.end());
+            return v[std::min(v.size() - 1, v.size() * static_cast<size_t>(pct) / 100)];
+        }
+        std::vector<double> rtt_, lag_;
+        uint32_t delayMin_ = 0, delayMax_ = 0, reports_ = 0;
+        bool delaySeen_ = false;
+        double lagMax_ = 0, waits_ = -1, waitMs_ = -1;
+        std::string ua_;
+    };
+
     struct Limits
     {
         int keepDays = 7;                           // files untouched for longer than this are deleted
+        int summaryKeepDays = 60;                   // the same for the per-day summary files, which the size cap never removes
         uint64_t maxTotalBytes = 64ull << 20;       // above this the oldest files are deleted (the newest stays)
         uint64_t maxFileBytes = 2ull << 20;         // a file stops growing here (one "truncated" line says so)
     };
@@ -193,6 +272,9 @@ namespace wotm_net::diag
 
         // the loose file for reports that name a lobby but can't be tied to one: one per UTC day
         std::string reportsFile() const { return "reports-" + utcNow(true).substr(0, 8) + ".log"; }
+
+        // the day's file of per-player match summaries (no names), kept for limits_.summaryKeepDays: one UTC day each
+        std::string summaryFile() const { return "summary-" + utcNow(true).substr(0, 8) + ".log"; }
 
         // One line (a newline is added) to `file`, created when missing. Past the file's cap lines are dropped after one "truncated"
         // line. Lines that come from players (`fromServer` false) only get three quarters of the cap, so a player's reports can't
@@ -253,19 +335,23 @@ namespace wotm_net::diag
             }
             std::sort(files.begin(), files.end(), [](const Entry &a, const Entry &b) { return a.time < b.time; });
             const auto oldest = fs::file_time_type::clock::now() - std::chrono::hours(24 * limits_.keepDays);
+            const auto oldestSummary = fs::file_time_type::clock::now() - std::chrono::hours(24 * limits_.summaryKeepDays);
+            const auto isSummary = [](const Entry &f) { return f.path.filename().string().rfind("summary-", 0) == 0; };
             uint64_t total = 0;
             for (const Entry &f : files)
-                total += f.size;
+                total += isSummary(f) ? 0 : f.size;
             for (size_t i = 0; i < files.size(); ++i)
             {
-                const bool stale = files[i].time < oldest, over = total > limits_.maxTotalBytes && i + 1 < files.size();
+                const bool summary = isSummary(files[i]);
+                const bool stale = files[i].time < (summary ? oldestSummary : oldest);
+                const bool over = !summary && total > limits_.maxTotalBytes && i + 1 < files.size();
                 if (!stale && !over)
                     continue;
                 std::error_code e;
                 fs::remove(files[i].path, e);
                 if (!e)
                 {
-                    total -= files[i].size;
+                    total -= summary ? 0 : files[i].size;
                     files_.erase(files[i].path.filename().string());
                 }
             }

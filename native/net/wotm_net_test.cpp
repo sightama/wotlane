@@ -3823,6 +3823,79 @@ namespace
         CHECK(files == 1u);
     }
 
+    // a player's whole match in one line: the server's round trips and delays, what the page said about its main thread and waits
+    TEST(player_summary_reports_ping_delay_and_the_pages_lag_and_waits)
+    {
+        diag::PlayerSummary s;
+        CHECK(s.format() == "rtt_med_ms=0 rtt_p95_ms=0 rtt_max_ms=0 delay_min=0 delay_max=0 reports=0");
+        for (uint32_t ms : {40u, 50u, 60u, 70u, 80u, 90u, 100u, 110u, 120u, 500u})
+            s.addRtt(ms);
+        for (uint32_t d : {3u, 5u, 4u})
+            s.addDelay(d);
+        diag::Report r1, r2, bad;
+        CHECK(diag::parse(p::words("DIAG lag_ms=1.5 lag_max_ms=9 waits_tot=4 wait_tot_ms=120 ua=Chrome-131"), r1));
+        CHECK(diag::parse(p::words("DIAG lag_ms=0.5 lag_max_ms=30 waits_tot=9 wait_tot_ms=300 ua=Chrome-131"), r2));
+        CHECK(diag::parse(p::words("DIAG lag_ms=x lag_max_ms= fps=3"), bad));
+        s.addReport(r1), s.addReport(r2), s.addReport(bad);   // a report without usable numbers still counts as a report
+        CHECK(s.format() ==
+              "rtt_med_ms=90 rtt_p95_ms=500 rtt_max_ms=500 delay_min=3 delay_max=5 reports=3 lag_med_ms=1.5 lag_max_ms=30 waits=9 wait_ms=300 ua=Chrome-131");
+    }
+
+    // the summary files outlive the match files (summaryKeepDays), and the size cap never removes them
+    TEST(diag_archive_keeps_summary_files_longer_than_match_files)
+    {
+        const fs::path dir = tempDir("summarykeep");
+        diag::Limits lim;
+        lim.keepDays = 7;
+        lim.summaryKeepDays = 60;
+        lim.maxTotalBytes = 50;
+        diag::Archive a(dir.string(), lim);
+        const std::string recent = "summary-20261101.log", old = "summary-20260101.log", match = a.begin("AB2C", "match");
+        CHECK(a.summaryFile().rfind("summary-", 0) == 0u && a.summaryFile().size() == std::string("summary-20261101.log").size());
+        a.append(recent, std::string(40, 'a'));
+        a.append(old, std::string(40, 'b'));
+        a.append(match, std::string(40, 'c'));
+        fs::last_write_time(dir / recent, fs::file_time_type::clock::now() - std::chrono::hours(24 * 30));
+        fs::last_write_time(dir / old, fs::file_time_type::clock::now() - std::chrono::hours(24 * 61));
+        fs::last_write_time(dir / match, fs::file_time_type::clock::now() - std::chrono::hours(24 * 8));
+        a.prune();
+        CHECK(fs::exists(dir / recent));
+        CHECK(!fs::exists(dir / old));
+        CHECK(!fs::exists(dir / match));
+    }
+
+    // when a match ends the server writes each player's summary: into the match's file with their name, and into the day's summary file
+    // without it (their country as Cloudflare saw it, a slot number, the transport and the numbers above)
+    TEST(diag_match_end_writes_each_players_summary_without_their_name)
+    {
+        const fs::path dir = tempDir("summary");
+        ServerConfig cfg = wsTestConfig();
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        ClientConfig ca = clientFor(cfg.port, *ms[0]), cb = clientFor(cfg.port, *ms[1]);
+        cb.host = wsUrl(cfg, "/match");
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(ca, err) && b.start(cb, err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        ms[0]->socket.sendLine("DIAG v=1 why=periodic lag_ms=2.5 lag_max_ms=9 waits_tot=4 wait_tot_ms=120 ua=Chrome-131");
+        exchange(a, b, 120);
+        a.stop();
+        b.stop();
+        const std::string all = waitForDiag(dir, "event=match_over");
+        CHECK(all.find("event=summary player=Ana slot=0 country=- transport=enet hz=60 players=2") != std::string::npos);
+        CHECK(all.find("event=summary player=Bia slot=1 country=- transport=ws hz=60 players=2") != std::string::npos);
+        CHECK(all.find("lag_med_ms=2.5 lag_max_ms=9 waits=4 wait_ms=120 ua=Chrome-131") != std::string::npos);
+        std::string day;
+        for (const auto &e : fs::directory_iterator(dir))
+            if (e.path().filename().string().rfind("summary-", 0) == 0)
+                day += readFile(e.path());
+        CHECK(countOf(day, "src=server lobby=") == 2u);
+        CHECK(day.find("slot=0 country=- transport=enet hz=60 players=2 secs=") != std::string::npos);
+        CHECK(day.find("Ana") == std::string::npos && day.find("Bia") == std::string::npos && day.find("player=") == std::string::npos);
+    }
+
     // ---- the global world: a server-owned room that is always joinable (docs/investigacoes/2026-11-30/global-world) ----
 
     ServerConfig worldConfig()
