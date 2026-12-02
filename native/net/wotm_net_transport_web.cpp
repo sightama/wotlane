@@ -78,7 +78,7 @@ namespace wotm_net
             // the close code (1006: dropped with no close frame) goes to the log: with the server's own line it tells who closed it
             ws.onclose = (e) => {
                 gone();
-                try { err('[net] the match connection closed: code ' + e.code + (e.wasClean ? ', clean' : ', not clean')); } catch (_) { }
+                try { (Module['printErr'] || console.error)('[net] the match connection closed: code ' + e.code + (e.wasClean ? ', clean' : ', not clean')); } catch (_) { }
             };
             ws.onerror = gone;
         });
