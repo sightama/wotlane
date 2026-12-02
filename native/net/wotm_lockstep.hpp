@@ -12,9 +12,20 @@ namespace wotm_net
 {
     // Pad state as the runtime stores it (PadInputState in Pad.cpp): buttons are active-low, analog sticks centered at 0x80. mouseX/Y:
     // the mouse motion (pixels) of the keyboard's player on this frame, which turns that player's modern camera (wotm_orbit.inc). cam:
-    // that player's camera settings (wotm_camsettings.hpp; 0 = not carried), which every PC uses to turn that player's camera
+    // that player's camera settings (wotm_camsettings.hpp; 0 = not carried), which every PC uses to turn that player's camera. Bit 15
+    // of cam, which the settings leave zero, is the bot mark: on that frame the seat is under the game's AI (a world's bot seat, whose
+    // inputs the server makes), so a join or a leave changes who drives a seat at a frame that travels with the inputs themselves
     struct PadState
     {
+        static constexpr uint16_t kBotMark = 0x8000u;
+        static PadState botInput()
+        {
+            PadState s;
+            s.cam = kBotMark;
+            return s;
+        }
+        bool bot() const { return (cam & kBotMark) != 0u; }
+
         uint16_t buttons = 0xFFFFu;
         uint8_t rx = 0x80u, ry = 0x80u, lx = 0x80u, ly = 0x80u;
         int16_t mouseX = 0, mouseY = 0;
@@ -30,17 +41,32 @@ namespace wotm_net
     // Frame F (counted from the stage load) only runs once every player has input for F. Local input sampled on frame F applies on
     // frame F + delay; frames 0 .. delay - 1 are neutral for everyone (nobody could have sent them in time). A player who dropped is
     // neutral from the drop frame onward. Each (player, frame) gets exactly one value: the first one to arrive (packets resend
-    // inputs that were already sent).
+    // inputs that were already sent). `bots`: the seats the AI holds from the start, whose neutral frames are bot inputs.
     class InputTimeline
     {
     public:
-        InputTimeline(int players, uint32_t delay) : delay_(delay), players_(static_cast<size_t>(std::max(players, 0)))
+        InputTimeline(int players, uint32_t delay, const std::vector<bool> &bots = {})
+            : delay_(delay), players_(static_cast<size_t>(std::max(players, 0)))
+        {
+            for (size_t i = 0; i < players_.size(); ++i)
+            {
+                const PadState neutral = i < bots.size() && bots[i] ? PadState::botInput() : PadState{};
+                for (uint32_t f = 0; f < delay; ++f)
+                    players_[i].frames[f] = neutral;
+                advance(players_[i]);
+            }
+        }
+
+        // a late joiner's timeline, from the frame its snapshot holds: every earlier frame counts as present
+        void startAt(uint32_t frame)
         {
             for (Player &p : players_)
-                for (uint32_t f = 0; f < delay; ++f)
-                    p.frames[f] = PadState{};
-            for (size_t i = 0; i < players_.size(); ++i)
-                advance(players_[i]);
+            {
+                p.frames.erase(p.frames.begin(), p.frames.lower_bound(frame));
+                p.base = std::max(p.base, frame);
+                p.contiguous = std::max(p.contiguous, frame);
+                advance(p);
+            }
         }
 
         uint32_t delay() const { return delay_; }

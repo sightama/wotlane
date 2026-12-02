@@ -1,5 +1,6 @@
 // ABOUTME: Netcode tests without the game: the input timeline (lockstep), message encoding, and a real ENet server and client
 // ABOUTME: on localhost. Exits with 0 if everything passes; each failure prints the file, line and expression.
+#include "wotm_camsettings.hpp"
 #include "wotm_confighash.hpp"
 #include "wotm_lockstep.hpp"
 #include "wotm_net_holdback.hpp"
@@ -716,6 +717,43 @@ namespace
         t.set(0, 0, pressed(0x4000));
         t.set(0, 0, pressed(0x8000));   // a repeat (redundant packet) never replaces what already arrived
         CHECK(t.get(0, 0) == pressed(0x4000));
+    }
+
+    // a seat under the game's AI (a world's bot) carries the bot mark in its input; a player's own camera settings never set it
+    TEST(bot_input_is_marked_and_a_players_input_is_not)
+    {
+        CHECK(PadState::botInput().bot());
+        CHECK(!PadState{}.bot());
+        PadState s = pressed(0x10);
+        s.cam = wotm::camsettings::pack({true, true, true, 10});
+        CHECK(!s.bot());
+        CHECK(PadState::botInput().buttons == PadState{}.buttons && PadState::botInput().lx == 0x80u);
+    }
+
+    // the neutral frames before the first delay are bot inputs for the seats the AI holds from the start
+    TEST(timeline_bot_seats_start_with_bot_inputs)
+    {
+        InputTimeline t(3, 2, {false, true, false});
+        CHECK(t.get(1, 0).bot() && t.get(1, 1).bot());
+        CHECK(!t.get(0, 0).bot() && !t.get(2, 1).bot());
+        CHECK(t.ready(1) && !t.ready(2));
+    }
+
+    // a late joiner's timeline starts at the snapshot's frame: everything before it counts as present (the snapshot holds its effect),
+    // inputs that arrived ahead of it count from there on
+    TEST(timeline_started_late_counts_earlier_frames_as_present)
+    {
+        InputTimeline t(2, 2);
+        t.set(0, 100, pressed(1));
+        t.set(1, 100, pressed(2));
+        t.set(1, 101, pressed(3));
+        CHECK(!t.ready(50) && t.nextMissing(0) == 2u);
+        t.startAt(100);
+        CHECK(t.ready(99) && t.ready(100) && !t.ready(101));
+        CHECK(t.nextMissing(0) == 101u && t.nextMissing(1) == 102u && t.firstMissing() == 101u);
+        CHECK(t.get(1, 101) == pressed(3));
+        t.set(0, 40, pressed(9));   // before the start: ignored
+        CHECK(t.get(0, 40) == PadState{});
     }
 
     TEST(timeline_discard_drops_old_frames_but_keeps_progress)
