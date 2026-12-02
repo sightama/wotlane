@@ -19,6 +19,7 @@ const USAGE = `Usage: node tools/browser_mp_test/run.mjs [options]
   --data <dir>             local: a folder with game.iso and SCUS_971.97 (default <runtime>/web_data)
   --server <file>          local: the wotm_server binary (default native/net/build/wotm_server)
   --rtt MS  --jitter MS    local: every tab reaches the server through tools/net_lagproxy.py with this round trip and jitter
+  --spike EVERY:MS:LEN     with --rtt: every EVERY s the round trip grows by MS for LEN ms (a home link's queue; net_lagproxy.py --spike)
   --disc <dir>            extracted disc folder, for the created map (default <repo>/disc if present)
   --url <url>              live: the site (default https://playwotm.com/)   --password <pw>  live: only for a site behind the password gate
   --browser chromium|chrome|brave  chromium: headless shell with software GL (default); chrome: the installed Chrome (real GPU); brave: Brave (WOTM_BRAVE)
@@ -41,7 +42,7 @@ const { values: v } = parseArgs({
     browser: { type: 'string', default: 'chromium' }, headed: { type: 'boolean', default: false }, isolation: { type: 'string', default: 'context' }, 'unlock-frames': { type: 'boolean', default: false }, ai: { type: 'boolean', default: false },
     'play-secs': { type: 'string', default: '45' }, 'warmup-secs': { type: 'string', default: '20' }, 'padlog-frames': { type: 'string', default: '480' },
     width: { type: 'string', default: '640' }, height: { type: 'string', default: '400' }, 'lobby-height': { type: 'string', default: '900' }, firefox: { type: 'string', default: '0' }, video: { type: 'boolean', default: false }, 'diag-out': { type: 'string' },
-    rtt: { type: 'string', default: '0' }, jitter: { type: 'string', default: '0' },
+    rtt: { type: 'string', default: '0' }, jitter: { type: 'string', default: '0' }, spike: { type: 'string' },
     out: { type: 'string' }, help: { type: 'boolean', default: false },
   },
 });
@@ -75,7 +76,7 @@ if (v.target === 'live') {
 let proxy = null;
 if (Number(v.rtt) > 0) {
   if (target.kind !== 'local') { console.error('--rtt needs the local target'); process.exit(2); }
-  proxy = await startLagProxy({ wsPort: target.wsPort, links: [{ rtt: Number(v.rtt), jitter: Number(v.jitter) }], logPath: join(outDir, 'proxy.log') });
+  proxy = await startLagProxy({ wsPort: target.wsPort, links: [{ rtt: Number(v.rtt), jitter: Number(v.jitter) }], spikes: v.spike ? [`1:${v.spike}`] : [], logPath: join(outDir, 'proxy.log') });
   target = { ...target, pageUrl: `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[0]}` };
 }
 // the game's AI plays every seat, so a match runs to a result unattended (the inputs row then sees no held button)

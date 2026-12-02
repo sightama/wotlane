@@ -733,7 +733,10 @@ static void fullscreenKey()
     applyVideoSettings();
     wotmApplyAudioSettings();
     if (!g_localCollect)
+    {
         wotm_pad::mouseFrame();   // mouse for the modern camera (wotm_mouse.hpp)
+        wotm_pad::keyFrame();     // key taps between two pad reads (wotm_keylatch.hpp)
+    }
 }
 
 // Captures the game frame on the EE thread (wotmCaptureFrame, called by wotm_overrides.cpp on entry to

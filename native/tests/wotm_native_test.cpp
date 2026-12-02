@@ -19,6 +19,7 @@
 #include "wotm_hudedge.hpp"
 #include "wotm_pace.hpp"
 #include "wotm_pad_clock.hpp"
+#include "wotm_keylatch.hpp"
 #include "wotm_latency.hpp"
 #include "wotm_framephase.hpp"
 #include "wotm_trig_goldens.hpp"
@@ -343,6 +344,22 @@ namespace
         wotm::padclock::SinceFirstCall clock;
         CHECK(clock.seconds(3.0) == 0.0);
         CHECK(clock.seconds(5.5) == 2.5);
+    }
+
+    // A key tap the game never read (it went down and up while the game waited for the network, so no pad read saw it) still reaches
+    // the next read, once; a held key is the live state's; nothing seen leaves the read as it is. Buttons are active low, as the pad's
+    TEST(key_tap_between_two_pad_reads_reaches_the_next_read_once)
+    {
+        constexpr uint16_t kNone = 0xFFFF, kDown = 0x0040, kCross = 0x4000;
+        wotm::keylatch::Taps taps;
+        taps.saw(kDown);   // a present saw DOWN held; it was released before the game read the pad
+        taps.saw(0);
+        CHECK(taps.apply(kNone) == static_cast<uint16_t>(~kDown));
+        CHECK(taps.apply(kNone) == kNone);   // once: the next read is the live state again
+        taps.saw(kDown);
+        taps.saw(kCross);   // two taps in one wait: both reach the read
+        CHECK(taps.apply(kNone) == static_cast<uint16_t>(~(kDown | kCross)));
+        CHECK(taps.apply(static_cast<uint16_t>(~kCross)) == static_cast<uint16_t>(~kCross));   // held: the live state carries it
     }
 
     // The browser's blending guard (PaceGuard): judged by the present interval actually reached, since the drawing's cost is in
