@@ -89,7 +89,10 @@ export async function startLagProxy({ wsPort, links, spikes = [], logPath }) {
   proc.stderr.on('data', (d) => { log += d; });
   const end = Date.now() + 10000;
   while ((log.match(/listening/g) ?? []).length < links.length) {
-    if (Date.now() > end) throw new Error(`latency proxy did not start:\n${log}`);
+    if (Date.now() > end) {
+      proc.kill('SIGTERM');   // a proxy that never got ready does not stay behind holding its ports
+      throw new Error(`latency proxy did not start:\n${log}`);
+    }
     await sleep(100);
   }
   return { ports, stop: () => { writeFileSync(logPath, log); proc.kill('SIGTERM'); } };
