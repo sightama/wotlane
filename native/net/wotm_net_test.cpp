@@ -3823,6 +3823,184 @@ namespace
         CHECK(files == 1u);
     }
 
+    // a player's whole match in one line: the server's round trips and delays, what the page said about its main thread and waits
+    TEST(player_summary_reports_ping_delay_and_the_pages_lag_and_waits)
+    {
+        diag::PlayerSummary s;
+        CHECK(s.format() == "delay_min=0 delay_max=0 reports=0");   // no round trip was sampled: no ping is claimed
+        for (uint32_t ms : {40u, 50u, 60u, 70u, 80u, 90u, 100u, 110u, 120u, 500u})
+            s.addRtt(ms);
+        for (uint32_t d : {3u, 5u, 4u})
+            s.addDelay(d);
+        diag::Report r1, r2, bad;
+        CHECK(diag::parse(p::words("DIAG lag_ms=1.5 lag_max_ms=9 waits_tot=4 wait_tot_ms=120 ua=Chrome-131"), r1));
+        CHECK(diag::parse(p::words("DIAG lag_ms=0.5 lag_max_ms=30 waits_tot=9 wait_tot_ms=300 ua=Chrome-131"), r2));
+        CHECK(diag::parse(p::words("DIAG lag_ms=x lag_max_ms= fps=3"), bad));
+        s.addReport(r1), s.addReport(r2), s.addReport(bad);   // a report without usable numbers still counts as a report
+        CHECK(s.format() ==
+              "rtt_med_ms=90 rtt_p95_ms=500 rtt_max_ms=500 delay_min=3 delay_max=5 reports=3 lag_med_ms=1.5 lag_max_ms=30 waits=9 wait_ms=300 ua=Chrome-131");
+    }
+
+    // a page's numbers are its own claims: values that are not plain non-negative decimals in a sane range are dropped (a NaN would break
+    // the sort of the lag samples, an exponent could overflow a line), a later zero report cannot wipe the totals, and the browser name is a short token
+    TEST(player_summary_drops_hostile_numbers_and_keeps_the_totals)
+    {
+        diag::PlayerSummary s;
+        const auto report = [&](const std::string &line) {
+            diag::Report r;
+            diag::parse(p::words("DIAG " + line), r);
+            s.addReport(r);
+        };
+        for (const char *bad : {"nan", "NaN", "inf", "-inf", "infinity", "-1", "1e300", "1e5", "0x10", "+5", "1.5.2", "99999999", ".", "1,5"})
+        {
+            report(std::string("lag_ms=") + bad + " lag_max_ms=" + bad + " waits_tot=" + bad + " wait_tot_ms=" + bad);
+            report(std::string("lag_ms=2 lag_max_ms=20 waits_tot=3 wait_tot_ms=90"));
+        }
+        const std::string text = s.format();
+        CHECK(text.find("nan") == std::string::npos && text.find("inf") == std::string::npos && text.find("e+") == std::string::npos);
+        CHECK(text.find("lag_med_ms=2.0 lag_max_ms=20 waits=3 wait_ms=90") != std::string::npos);
+        report("waits_tot=1 wait_tot_ms=1");   // an older or smaller total never lowers the one already seen
+        CHECK(s.format().find("waits=3 wait_ms=90") != std::string::npos);
+        diag::PlayerSummary u;
+        diag::Report r;
+        for (const char *ua : {"Chrome-131", "198.51.100.7", "Ana:Bia", "averyveryveryverylongbrowsernamethatgoesonandon"})
+        {
+            diag::parse(p::words(std::string("DIAG ua=") + ua), r);
+            u.addReport(r);
+        }
+        CHECK(u.format().find("ua=Chrome-131") != std::string::npos);
+        CHECK(u.format().find("198.51") == std::string::npos && u.format().find("Ana") == std::string::npos && u.format().find("averyvery") == std::string::npos);
+    }
+
+    // the newest match file is never pruned for size, even when a summary file is the newest of all; summary files have their own total
+    TEST(diag_archive_prune_spares_the_newest_match_file_and_caps_the_summaries)
+    {
+        const fs::path dir = tempDir("pruneguard");
+        diag::Limits lim;
+        lim.maxTotalBytes = 100;
+        lim.maxSummaryBytes = 100;
+        diag::Archive a(dir.string(), lim);
+        const std::string m1 = a.begin("AAAA", "match"), m2 = a.begin("BBBB", "match");
+        a.append(m1, std::string(80, 'a'));
+        a.append(m2, std::string(80, 'b'));
+        fs::last_write_time(dir / m1, fs::file_time_type::clock::now() - std::chrono::hours(3));
+        fs::last_write_time(dir / m2, fs::file_time_type::clock::now() - std::chrono::hours(2));
+        std::vector<std::string> sums;
+        for (int i = 0; i < 4; ++i)
+        {
+            sums.push_back("summary-2026110" + std::to_string(i + 1) + ".log");
+            a.append(sums.back(), std::string(60, 's'));
+            fs::last_write_time(dir / sums.back(), fs::file_time_type::clock::now() - std::chrono::hours(1 + (3 - i)));
+        }
+        a.prune();
+        CHECK(!fs::exists(dir / m1));
+        CHECK(fs::exists(dir / m2));   // the newest match file stays although a summary file is newer
+        uint64_t summaryTotal = 0;
+        for (const auto &e : fs::directory_iterator(dir))
+            if (e.path().filename().string().rfind("summary-", 0) == 0)
+                summaryTotal += fs::file_size(e.path());
+        CHECK(summaryTotal <= lim.maxSummaryBytes + 61u);   // the newest summary file stays even over the cap
+        CHECK(fs::exists(dir / sums[3]) && !fs::exists(dir / sums[0]));
+    }
+
+    // a summary file stops growing at its own cap, apart from the match files' cap
+    TEST(diag_archive_summary_files_have_their_own_size_cap)
+    {
+        const fs::path dir = tempDir("summarycap");
+        diag::Limits lim;
+        lim.maxFileBytes = 50;
+        lim.maxSummaryFileBytes = 200;
+        diag::Archive a(dir.string(), lim);
+        for (int i = 0; i < 10; ++i)
+        {
+            a.append("summary-20261101.log", std::string(30, 'x'));
+            a.append("x-match.log", std::string(30, 'y'));
+        }
+        const std::string sum = readFile(dir / "summary-20261101.log"), match = readFile(dir / "x-match.log");
+        CHECK(sum.size() > 150u && sum.size() < 300u && countOf(sum, "truncated") == 1u);
+        CHECK(match.size() < 120u && countOf(match, "truncated") == 1u);
+    }
+
+    // the summary files outlive the match files (summaryKeepDays), and the size cap never removes them
+    TEST(diag_archive_keeps_summary_files_longer_than_match_files)
+    {
+        const fs::path dir = tempDir("summarykeep");
+        diag::Limits lim;
+        lim.keepDays = 7;
+        lim.summaryKeepDays = 60;
+        lim.maxTotalBytes = 50;
+        diag::Archive a(dir.string(), lim);
+        const std::string recent = "summary-20261101.log", old = "summary-20260101.log", match = a.begin("AB2C", "match");
+        CHECK(a.summaryFile().rfind("summary-", 0) == 0u && a.summaryFile().size() == std::string("summary-20261101.log").size());
+        a.append(recent, std::string(40, 'a'));
+        a.append(old, std::string(40, 'b'));
+        a.append(match, std::string(40, 'c'));
+        fs::last_write_time(dir / recent, fs::file_time_type::clock::now() - std::chrono::hours(24 * 30));
+        fs::last_write_time(dir / old, fs::file_time_type::clock::now() - std::chrono::hours(24 * 61));
+        fs::last_write_time(dir / match, fs::file_time_type::clock::now() - std::chrono::hours(24 * 8));
+        a.prune();
+        CHECK(fs::exists(dir / recent));
+        CHECK(!fs::exists(dir / old));
+        CHECK(!fs::exists(dir / match));
+    }
+
+    // when a match ends the server writes each player's summary: into the match's file with their name, and into the day's summary file
+    // without it (their country as Cloudflare saw it, a slot number, the transport and the numbers above)
+    TEST(diag_match_end_writes_each_players_summary_without_their_name)
+    {
+        const fs::path dir = tempDir("summary");
+        ServerConfig cfg = wsTestConfig();
+        cfg.diagDir = dir.string();
+        cfg.summaryMinSecs = 0;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        ClientConfig ca = clientFor(cfg.port, *ms[0]), cb = clientFor(cfg.port, *ms[1]);
+        cb.host = wsUrl(cfg, "/match");
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(ca, err) && b.start(cb, err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        ms[0]->socket.sendLine("DIAG v=1 why=periodic lag_ms=2.5 lag_max_ms=9 waits_tot=4 wait_tot_ms=120 ua=Chrome-131");
+        exchange(a, b, 120);
+        a.stop();
+        b.stop();
+        const std::string all = waitForDiag(dir, "event=match_over");
+        CHECK(all.find("event=summary player=Ana slot=0 country=- transport=enet hz=60 players=2") != std::string::npos);
+        CHECK(all.find("event=summary player=Bia slot=1 country=- transport=ws hz=60 players=2") != std::string::npos);
+        CHECK(all.find("lag_med_ms=2.5 lag_max_ms=9 waits=4 wait_ms=120 ua=Chrome-131") != std::string::npos);
+        std::string day;
+        for (const auto &e : fs::directory_iterator(dir))
+            if (e.path().filename().string().rfind("summary-", 0) == 0)
+                day += readFile(e.path());
+        CHECK(countOf(day, "src=server lobby=") == 2u);
+        CHECK(day.find("slot=0 country=- transport=enet hz=60 players=2 secs=") != std::string::npos);
+        CHECK(day.find("Ana") == std::string::npos && day.find("Bia") == std::string::npos && day.find("player=") == std::string::npos);
+    }
+
+    // a match that lasts under summaryMinSecs (a lobby opened and closed to fill the day's file) leaves no summary line
+    TEST(diag_short_matches_write_no_summary)
+    {
+        const fs::path dir = tempDir("shortsummary");
+        ServerConfig cfg = wsTestConfig();
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        ClientConfig ca = clientFor(cfg.port, *ms[0]), cb = clientFor(cfg.port, *ms[1]);
+        cb.host = wsUrl(cfg, "/match");
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(ca, err) && b.start(cb, err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        exchange(a, b, 30);
+        a.stop();
+        b.stop();
+        const std::string all = waitForDiag(dir, "event=match_over");
+        CHECK(all.find("event=match_over") != std::string::npos);
+        CHECK(all.find("event=summary") == std::string::npos);
+        for (const auto &e : fs::directory_iterator(dir))
+            CHECK(e.path().filename().string().rfind("summary-", 0) != 0u);
+    }
+
     // ---- the global world: a server-owned room that is always joinable (docs/investigacoes/2026-11-30/global-world) ----
 
     ServerConfig worldConfig()
