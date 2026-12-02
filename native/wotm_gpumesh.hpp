@@ -1,0 +1,132 @@
+// ABOUTME: Meshes whose vertex math runs on the GPU (WOTM_GPUMESH): the object-space vertex layout kept on the GPU, the packing of a
+// ABOUTME: slot's triangles into it, the per-draw uniform block and the vertex shader that skins, transforms and lights like Scene::emitVerts.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace wotm::gpumesh {
+
+// One vertex in object space, as the mesh decoder left it (wotm::Vtx): position, UV, the weight of bone x, the raw normal, the raw
+// GS color, the three bone codes and the section's FGE
+struct MVtx {
+    float x, y, z, u, v, w;
+    int8_t nx, ny, nz;
+    uint8_t fge;
+    uint8_t r, g, b, a;
+    uint8_t cx, cy, cz, pad;
+};
+static_assert(sizeof(MVtx) == 36, "attribute offsets in Scene's mesh arena");
+
+// Consecutive vertices whose faces cull (GL_CULL_FACE, the VU1's back face test) or don't
+struct Run { uint32_t start, n; bool cull; };
+
+// The triangles of `slot` (all of them unless the mesh uses several slots: `multi`), in Scene::emitVerts's order, into `out`, with
+// the runs of culled and unculled faces in `runs`. V is wotm::Vtx (a template so the unit tests don't need raylib).
+template <class V> void pack(const std::vector<V> &tris, uint32_t slot, bool multi, std::vector<MVtx> &out, std::vector<Run> &runs) {
+    out.clear();
+    runs.clear();
+    for (size_t k = 0; k + 2 < tris.size(); k += 3) {
+        if (multi && tris[k].slot != slot) continue;
+        const bool cull = tris[k].cull != 0;
+        if (runs.empty() || runs.back().cull != cull) runs.push_back({uint32_t(out.size()), 0, cull});
+        runs.back().n += 3;
+        for (int c = 0; c < 3; ++c) {
+            const V &s = tris[k + c];
+            out.push_back(MVtx{s.x, s.y, s.z, s.u, s.v, s.w, s.nx, s.ny, s.nz, s.fge, s.r, s.g, s.b, s.a, s.cx, s.cy, s.cz, 0});
+        }
+    }
+}
+
+// Per-draw uniforms (`uniform vec4 U[kVec4s]` in the vertex shader), what Scene::emitVerts reads for a chunk:
+//   U[0..3]   rows of the object matrix (the skinned items' skinM), row 3 = translation (wotm::xform)
+//   U[4]      the vertex color multiplier (DrawItem::color)
+//   U[5]      xyz the lengths of the matrix rows (Scene::rowLengths), w the alpha fade
+//   U[6]      xy the UV offset, z fogBurnThru (clamped like shaderNormalVals), w the zBufferFudge scale (1 = none)
+//   U[7]      x the light (kLight*), y the specular, z GS mode (1/0), w forced opaque (1/0)
+//   U[8]      x premultiplied (1/0), y the shader mode, z skinned (1/0), w the number of point lights
+//   U[9..12]  the four light directions: in object space (kLightOwn) or in the world (kLightWorld), x4096
+//   U[13..15] the three light colors
+//   U[16..18] point lights: xyz ptRel, w falloff
+//   U[19..21] point lights: rgb color
+enum : int { kLightNone = 0, kLightWorld = 1, kLightOwn = 2, kLightPoint = 3 };
+constexpr int kVec4s = 22;
+constexpr int kPalVec4s = 128;   // 32 matrices of the palette (slot = (code & 0x7F) / 4)
+
+struct Uniforms {
+    float u[kVec4s][4] = {};
+    void row(int i, float x, float y, float z, float w) { u[i][0] = x; u[i][1] = y; u[i][2] = z; u[i][3] = w; }
+};
+
+// The vertex shader (GLSL 330; wotm_glsl::forTarget makes it ES 3.00). Its outputs and fog are those of Scene's draw shader, so it pairs
+// with that fragment shader. Every step follows Scene::emitVerts: skinVertexPM, xform, the fudge, vertexRgb (pointRgb, unlit, parallel
+// lights with the bone-rotated normal truncated to integers), the GS color and alpha, then the shaderNormal flags.
+inline const char *vertexShader() {
+    return "#version 330\n"
+           "layout(location = 0) in vec3 mPos; layout(location = 1) in vec2 mUv; layout(location = 2) in float mW;\n"
+           "layout(location = 3) in vec4 mNrm; layout(location = 4) in vec4 mCol; layout(location = 5) in vec4 mBones;\n"
+           "uniform mat4 mvp; uniform vec3 fogEye; uniform vec4 fogRow3; uniform vec3 fogParams;\n"
+           "uniform vec4 U[22]; uniform vec4 Pal[128];\n"
+           "out vec2 fragTexCoord; out vec4 fragColor; out float fragFog; out float fragGsA; out float fragPm; out float fragMode; out float fragFge;\n"
+           "vec3 xf(int r, vec3 p) { return p.x * U[r].xyz + p.y * U[r + 1].xyz + p.z * U[r + 2].xyz + U[r + 3].xyz; }\n"
+           "vec3 bxf(int b, vec3 p) { return p.x * Pal[b].xyz + p.y * Pal[b + 1].xyz + p.z * Pal[b + 2].xyz + Pal[b + 3].xyz; }\n"
+           "int bone(float code) { return (int(code) & 127) / 4 * 4; }\n"
+           "void main() {\n"
+           "  bool skinned = U[8].z > 0.5;\n"
+           "  vec3 p;\n"
+           "  if (skinned) {\n"   // three bones: w1 = w, w2 = frac(w * 2048), w3 = 1 - w1 - w2
+           "    float s = mW * 2048.0; float w2 = s - trunc(s); float w3 = 1.0 - mW - w2;\n"
+           "    vec3 q = vec3(0.0);\n"
+           "    if (mW != 0.0) q += bxf(bone(mBones.x), mPos) * mW;\n"
+           "    if (w2 != 0.0) q += bxf(bone(mBones.y), mPos) * w2;\n"
+           "    if (w3 != 0.0) q += bxf(bone(mBones.z), mPos) * w3;\n"
+           "    p = xf(0, q);\n"
+           "  } else p = xf(0, mPos);\n"
+           "  if (U[6].w != 1.0) p = fogEye + (p - fogEye) * U[6].w;\n"
+           // vertex color in GS units (Scene::vertexRgb)
+           "  vec3 vc = mCol.rgb * U[4].rgb; vec3 c;\n"
+           "  int light = int(U[7].x + 0.5);\n"
+           "  if (light == 3) {\n"
+           "    vec3 n = mNrm.xyz / 128.0; vec3 acc = vc;\n"
+           "    for (int k = 0; k < 3; ++k) {\n"
+           "      if (float(k) >= U[8].w) break;\n"
+           "      vec3 d = mPos + U[16 + k].xyz;\n"
+           "      float d2 = d.x * d.x + d.y * d.y + d.z * d.z;\n"
+           "      float dt = -(d.x * n.x) - d.y * n.y - d.z * n.z;\n"
+           "      if (!(d2 > 0.0)) continue;\n"
+           "      acc += U[19 + k].rgb * min(0.5, max(0.0, dt) * U[16 + k].w / d2);\n"
+           "    }\n"
+           "    c = acc;\n"
+           "  } else if (light == 0) c = vc;\n"
+           "  else {\n"
+           "    vec3 n = mNrm.xyz;\n"
+           "    if (skinned) { int b = bone(mBones.x); n = trunc(n.x * Pal[b].xyz + n.y * Pal[b + 1].xyz + n.z * Pal[b + 2].xyz); }\n"
+           "    vec4 d;\n"
+           "    if (light == 2) {\n"
+           "      for (int i = 0; i < 4; ++i) d[i] = max(0.0, (n.x * U[9 + i].x + n.y * U[9 + i].y + n.z * U[9 + i].z) / 4096.0);\n"
+           "    } else {\n"
+           "      vec3 w = vec3(0.0);\n"
+           "      for (int r = 0; r < 3; ++r) if (U[5][r] > 1e-6) w += n[r] * U[r].xyz / U[5][r];\n"
+           "      for (int i = 0; i < 4; ++i) d[i] = max(0.0, (w.x * U[9 + i].x + w.y * U[9 + i].y + w.z * U[9 + i].z) / 4096.0);\n"
+           "    }\n"
+           "    float s = d.w; s *= s; s *= s; s *= s; s *= s;\n"
+           "    c = vc * (U[13].rgb * d.x + U[14].rgb * d.y + U[15].rgb * d.z) + U[7].y * s;\n"
+           "  }\n"
+           "  c = floor(clamp(c, 0.0, 255.0));\n"
+           // raw GS color and alpha in GS mode; otherwise the color doubled and alpha x4 (Scene::emitVerts)
+           "  bool gs = U[7].z > 0.5;\n"
+           "  c = min(vec3(255.0), c * (gs ? 1.0 : 2.0));\n"
+           "  float a = U[7].w > 0.5 ? 255.0 : floor(min(255.0, mCol.a * U[5].w * (gs ? 1.0 : 4.0)));\n"
+           "  fragColor = vec4(c, a) / 255.0;\n"
+           "  fragTexCoord = mUv + U[6].xy;\n"
+           "  fragGsA = gs ? 1.0 : 0.0; fragPm = U[8].x; fragMode = U[8].y; fragFge = mBones.w > 0.5 ? 1.0 : 0.0;\n"
+           "  float w = dot(fogRow3.xyz, p - fogEye) + fogRow3.w;\n"
+           "  float f = 255.0;\n"
+           "  if (fragFge > 0.5 && w > 0.001) f = clamp(U[6].z + fogParams.x + fogParams.z / w, 0.0, fogParams.y);\n"
+           "  fragFog = f / 255.0;\n"
+           "  gl_Position = mvp * vec4(p, 1.0);\n"
+           "}\n";
+}
+
+}  // namespace wotm::gpumesh

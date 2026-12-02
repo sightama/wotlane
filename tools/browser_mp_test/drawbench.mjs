@@ -1,0 +1,165 @@
+// ABOUTME: Measures the page's main-thread work per frame (wotmFrames.workMs) in an offline AI vs AI direct fight, headless and muted,
+// ABOUTME: alternating builds or settings round by round (A/B), in Chrome (optionally with a CPU throttle on the page) or Firefox.
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { REPO, freePort, loadPlaywright, launchBrowsers, firefoxOptions } from './lib/infra.mjs';
+
+const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
+  --browser chrome|firefox   default chrome (the installed one, headless, its GPU); firefox is Playwright's, headless
+  --match SPEC    direct fight (WOTM_MATCH, default 3,1,1; 8 monsters: 3,1,2,4,5,7,8,9,1)
+  --step 1|2      fixed step in fields (WOTM_FIXEDSTEP, default 1 = 60 Hz; 2 = 30 Hz)
+  --warmup S      seconds of fight before measuring (default 20)
+  --seconds S     seconds measured per round (default 20)
+  --rounds N      rounds per variant, variants alternating (default 3)
+  --throttle K    Chrome only: the page's main thread K times slower (CDP Emulation.setCPUThrottlingRate; 4 = the phone profile)
+  --variant NAME:SITE[:K=V,K=V...]   a build (SITE, a web_dist folder) with extra game environment; repeatable, the A/B alternates
+                  them. Default: one variant "base" on <runtime>/web_dist
+  --data DIR      the disc (default <runtime>/web_data)
+  --env K=V       game environment for every variant (repeatable)
+  --json FILE     the results as JSON too
+Each round is a fresh page: page load, warm-up, then the measured window. Prints one line per round and a median per variant.
+Timing runs belong under heavy-run --exclusive, in pieces of 15 minutes or less.`;
+
+function args() {
+  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '' };
+  const a = process.argv.slice(2);
+  for (let i = 0; i < a.length; i++) {
+    const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
+    if (k === '-h' || k === '--help') { console.log(USAGE); process.exit(0); }
+    else if (k === '--browser') o.browser = v();
+    else if (k === '--match') o.match = v();
+    else if (k === '--step') o.step = Number(v());
+    else if (k === '--warmup') o.warmup = Number(v());
+    else if (k === '--seconds') o.seconds = Number(v());
+    else if (k === '--rounds') o.rounds = Number(v());
+    else if (k === '--throttle') o.throttle = Number(v());
+    else if (k === '--data') o.data = v();
+    else if (k === '--json') o.json = resolve(v());
+    else if (k === '--env') { const [n, ...rest] = v().split('='); o.env[n] = rest.join('='); }
+    else if (k === '--variant') {
+      const [name, site, envs = ''] = v().split(':');
+      const env = {};
+      for (const kv of envs.split(',').filter(Boolean)) { const [n, ...rest] = kv.split('='); env[n] = rest.join('='); }
+      o.variants.push({ name, site: resolve(site), env });
+    } else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
+  }
+  if (!['chrome', 'firefox'].includes(o.browser)) { console.error(USAGE); process.exit(2); }
+  if (o.throttle !== 1 && o.browser !== 'chrome') { console.error('--throttle needs --browser chrome'); process.exit(2); }
+  const rt = join(REPO, 'runtime');
+  if (!o.variants.length) o.variants.push({ name: 'base', site: join(rt, 'web_dist'), env: {} });
+  for (const vr of o.variants)
+    if (!existsSync(join(vr.site, 'wotm.wasm'))) { console.error(`no wotm.wasm in ${vr.site}`); process.exit(2); }
+  o.data = resolve(o.data || join(rt, 'web_data'));
+  return o;
+}
+
+// the game's environment before boot.js runs it (as in profile_chrome.mjs)
+function envInit(env) {
+  let module;
+  Object.defineProperty(window, 'Module', {
+    configurable: true,
+    get() { return module; },
+    set(v) {
+      module = v;
+      if (v && Array.isArray(v.preRun)) v.preRun.push(() => Object.assign(v.ENV, env));
+    },
+  });
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const median = (xs) => { const s = [...xs].sort((p, q) => p - q); return s.length ? s[Math.floor(s.length / 2)] : NaN; };
+
+// [native] frame <n> redraws=<r> ...: the game's redraws so far
+const redrawsIn = (lines) => {
+  const l = lines.filter((x) => /\[native\] frame \d+ redraws=/.test(x)).at(-1);
+  return l ? Number(l.match(/redraws=(\d+)/)[1]) : NaN;
+};
+
+async function round(o, vr, port, browser) {
+  const context = await browser.newContext({ viewport: { width: 960, height: 540 } });
+  try {
+    await context.addInitScript(envInit, { WOTM_FIXEDSTEP: String(o.step), WOTM_SEED: '7', WOTM_MUTE: '1', PS2X_STATS: '1', ...o.env, ...vr.env });
+    const page = await context.newPage();
+    for (let t = 0; t < 60; t++) {   // the page server takes a moment
+      try { await page.goto(`http://127.0.0.1:${port}/?WOTM_MATCH=${o.match}&WOTM_AIVSAI=1`); break; } catch { await sleep(500); }
+    }
+    const log = () => page.evaluate(() => window.wotmLog || []);
+    const t0 = Date.now();
+    while (!(await log()).some((l) => /\[native\] frame \d+ redraws=/.test(l))) {
+      if (Date.now() - t0 > 180000) throw new Error('no fight after 180 s; the log ends:\n' + (await log()).slice(-10).join('\n'));
+      await sleep(1000);
+    }
+    const renderer = await page.evaluate(() => {
+      const gl = document.createElement('canvas').getContext('webgl2');
+      const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+      const r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER);
+      gl?.getExtension('WEBGL_lose_context')?.loseContext();
+      return r;
+    });
+    if (o.throttle !== 1) {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: o.throttle });
+    }
+    await sleep(o.warmup * 1000);
+    const read = async () => {
+      const [f, lines] = await Promise.all([page.evaluate(() => ({ t: performance.now(), ...(window.wotmFrames || {}) })), log()]);
+      return { t: f.t, frames: f.frames ?? 0, workMs: f.workMs ?? 0, redraws: redrawsIn(lines) };
+    };
+    const a = await read();
+    await sleep(o.seconds * 1000);
+    const b = await read();
+    const lines = await log();
+    const frames = b.frames - a.frames, redraws = b.redraws - a.redraws, work = b.workMs - a.workMs;
+    return {
+      variant: vr.name, renderer,
+      fps: frames / ((b.t - a.t) / 1000),
+      workPerFrame: work / Math.max(1, frames),
+      redrawsPerSec: redraws / ((b.t - a.t) / 1000),
+      workPerRedraw: work / Math.max(1, redraws),
+      redrawLine: lines.filter((l) => l.includes('[native] redraw:')).at(-1) ?? '',
+    };
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+async function main() {
+  const o = args();
+  const pw = await loadPlaywright();
+  const servers = new Map();   // one page server per site
+  for (const vr of o.variants) {
+    if (servers.has(vr.site)) continue;
+    const port = await freePort();
+    servers.set(vr.site, { port, proc: spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(port), '--site', vr.site, '--data', o.data], { stdio: 'ignore' }) });
+  }
+  process.on('exit', () => { for (const s of servers.values()) s.proc.kill(); });
+  const browser = o.browser === 'firefox' ? await pw.firefox.launch(firefoxOptions({}))
+    : (await launchBrowsers(pw, { n: 1, browser: 'chrome', unlockFrames: true }))[0];
+  console.log(`drawbench ${o.browser}${o.throttle !== 1 ? ` throttle ${o.throttle}x` : ''}: match ${o.match}, step ${o.step}, ${o.rounds} rounds x ${o.variants.map((v) => v.name).join('/')}, ${o.warmup} s warm-up, ${o.seconds} s measured`);
+  const results = [];
+  try {
+    for (let r = 0; r < o.rounds; r++)
+      for (const vr of (r % 2 ? [...o.variants].reverse() : o.variants)) {   // ABBA: drift over the run hits both variants alike
+        const res = await round(o, vr, servers.get(vr.site).port, browser);
+        results.push(res);
+        console.log(`  ${res.variant.padEnd(12)} ${res.fps.toFixed(1)} fps, work ${res.workPerFrame.toFixed(2)} ms/frame, ${res.redrawsPerSec.toFixed(1)} redraws/s, ` +
+          `${res.workPerRedraw.toFixed(2)} ms/redraw | ${res.redrawLine.replace('[native] redraw:', '').trim()}`);
+      }
+  } finally {
+    await browser.close().catch(() => {});
+    for (const s of servers.values()) s.proc.kill();
+  }
+  console.log(`renderer: ${results[0]?.renderer}`);
+  const summary = o.variants.map((vr) => {
+    const rs = results.filter((x) => x.variant === vr.name);
+    return { variant: vr.name, rounds: rs.length, workPerFrame: median(rs.map((x) => x.workPerFrame)), workPerRedraw: median(rs.map((x) => x.workPerRedraw)), fps: median(rs.map((x) => x.fps)) };
+  });
+  for (const s of summary) console.log(`median ${s.variant.padEnd(12)} work ${s.workPerFrame.toFixed(2)} ms/frame, ${s.workPerRedraw.toFixed(2)} ms/redraw, ${s.fps.toFixed(1)} fps (${s.rounds} rounds)`);
+  if (o.json) {
+    mkdirSync(dirname(o.json), { recursive: true });
+    writeFileSync(o.json, JSON.stringify({ options: { ...o, variants: o.variants }, results, summary }, null, 2));
+  }
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

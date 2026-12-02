@@ -35,6 +35,7 @@
 #include "net/wotm_inputfile.hpp"
 #include "net/wotm_confighash.hpp"
 #include "wotm_dust.hpp"
+#include "wotm_gpumesh.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1977,6 +1978,47 @@ TEST(dust_texture_same_bits_on_every_machine)
     for (const int c : bg) mix(uint32_t(c));
     for (const uint32_t p : px) mix(p);
     CHECK(digestIs("dust", h, 0x2eec5750c0f832dcull));
+}
+
+// The GPU mesh path keeps a slot's triangles in object space, in the order the CPU path emits them (Scene::emitVerts), with the
+// faces that cull and those that don't in separate runs, so the GPU culls exactly the sections the VU1 culls
+TEST(gpumesh_pack_keeps_the_slot_triangles_in_order_with_cull_runs)
+{
+    namespace gm = wotm::gpumesh;
+    struct V {   // the fields of wotm::Vtx the packing reads
+        float x, y, z, u, v;
+        uint8_t r, g, b, a;
+        float w;
+        uint8_t cx, cy, cz, slot, cull;
+        int8_t nx, ny, nz;
+        uint8_t fge;
+    };
+    auto tri = [](float base, uint8_t slot, uint8_t cull) {
+        std::vector<V> t;
+        for (int c = 0; c < 3; ++c)
+            t.push_back(V{base + c, base + 10 * c, -base, 0.25f * c, 0.5f, uint8_t(c), 0x80, 0x40, 0x7F, 0.75f, 4, 8, 12, slot, cull,
+                          int8_t(-c), 127, int8_t(c), uint8_t(c & 1)});
+        return t;
+    };
+    std::vector<V> tris;
+    for (const auto &[base, slot, cull] : std::vector<std::tuple<float, uint8_t, uint8_t>>{{1, 0, 1}, {2, 1, 1}, {3, 0, 1}, {4, 0, 0}, {5, 0, 1}})
+        for (const V &v : tri(base, slot, cull)) tris.push_back(v);
+    std::vector<gm::MVtx> out;
+    std::vector<gm::Run> runs;
+    gm::pack(tris, 0, true, out, runs);   // slot 0 of a multi-slot mesh: triangles 1, 3, 4 and 5
+    CHECK(out.size() == 12);
+    CHECK(runs.size() == 3);
+    CHECK(runs.size() == 3 && runs[0].start == 0 && runs[0].n == 6 && runs[0].cull);
+    CHECK(runs.size() == 3 && runs[1].start == 6 && runs[1].n == 3 && !runs[1].cull);
+    CHECK(runs.size() == 3 && runs[2].start == 9 && runs[2].n == 3 && runs[2].cull);
+    CHECK(out.size() == 12 && out[3].x == 3.f && out[4].y == 13.f && out[5].z == -3.f && out[9].x == 5.f);
+    const gm::MVtx &m = out[1];
+    CHECK(m.u == 0.25f && m.v == 0.5f && m.w == 0.75f);
+    CHECK(m.r == 1 && m.g == 0x80 && m.b == 0x40 && m.a == 0x7F);
+    CHECK(m.nx == -1 && m.ny == 127 && m.nz == 1 && m.fge == 1);
+    CHECK(m.cx == 4 && m.cy == 8 && m.cz == 12);
+    gm::pack(tris, 1, false, out, runs);   // a single-slot mesh: every triangle, whatever its slot byte
+    CHECK(out.size() == 15 && runs.size() == 3);
 }
 
 // The translated game's VU0 macro ops use raw SSE intrinsics (PS2Recomp's vu_translation_helpers.cpp): VMINI/VMAX as _mm_min_ps
