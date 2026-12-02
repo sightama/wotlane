@@ -571,7 +571,7 @@ namespace wotm_net::proto
     // next member becomes owner. The lobby has a 4-letter code (to join without the list) and may have a password. Members stay in it
     // during the match and, when the match ends (everyone has left it: QUIT closes the game), it goes back to waiting with the same
     // members. An empty lobby closes.
-    // client: HELLO <protocol> <build> [hz=30] [rejoin=1] [wire=<n>] [path=direct|proxied] [country=<XX>] | LIST | CREATE <lobby> <name> <monster> [password] | JOIN <code> <name> <monster> [password] |
+    // client: HELLO <protocol> <build> [hz=30] [rejoin=1] [wire=<n>] [path=direct|proxied|fallback] [country=<XX>] | LIST | CREATE <lobby> <name> <monster> [password] | JOIN <code> <name> <monster> [password] |
     //         SET [stage=<stage>] [wins=<wins>] [mods=<list>] | MONSTER <monster> (any member, while the lobby waits) | START | LEAVE |
     //         CHAT <text> (printable text up to kMaxChatBytes, kChatBurst lines per kChatWindowMs, only while the lobby waits) |
     //         KICK <name> | OWNER <name> (owner only, while the lobby waits: remove a member, who can't join this lobby again for a while;
@@ -620,14 +620,14 @@ namespace wotm_net::proto
     }
 
     // The path a connection took to the server, "direct" (the hostname that skips Cloudflare), "proxied" (through it) or "fallback" (a page that
-    // meant the direct one and arrived through Cloudflare), "" when unknown. The connection is the evidence: the hostname it asked for
-    // (`host`, first label "ws") or Cloudflare's country header (`cfCountry`); the page's claim (HELLO path=) only fills in when there is none
+    // meant the direct one and arrived through Cloudflare), "" when unknown. The connection is the evidence: Cloudflare's country header (`cfCountry`),
+    // then the hostname it asked for (`host`, first label "ws"); the page's claim (HELLO path=) only fills in when there is neither (a local test)
     inline std::string resolveVia(const std::string &claim, const std::string &host, const std::string &cfCountry)
     {
+        if (!cfCountry.empty())   // Cloudflare's header proves the proxy, whatever hostname it was asked for
+            return claim == "direct" || claim == "fallback" ? "fallback" : "proxied";
         if (host.rfind("ws.", 0) == 0)
             return "direct";
-        if (!cfCountry.empty())
-            return claim == "direct" || claim == "fallback" ? "fallback" : "proxied";
         return claim == "direct" || claim == "proxied" || claim == "fallback" ? claim : std::string();
     }
 

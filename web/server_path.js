@@ -33,20 +33,22 @@ export function countryFromTrace(text) {
   return m ? m[1].toUpperCase() : '';
 }
 
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 // A timeout that does not count a stall of this page's own thread against the network. The game's page can keep its main thread busy for seconds as it
 // loads, and a socket's open event waits in the same queue, so a plain timer would blame the hostname for it: this one ticks, adds up only the ticks
-// that came on time (a late one counts as one tick) and fires `fn` after `ms` of that. Returns the cancel function
+// that came on time (a late one counts as one tick) and fires `fn` after `ms` of that, or after four times `ms` (at least 10 s) of any kind. A hidden
+// tab's ticks are late because the browser throttles them, so there they count in full. Returns the cancel function
+const clock = () => globalThis.performance?.now?.() ?? Date.now();
 function patientTimeout(fn, ms) {
-  const tick = Math.min(100, ms / 3);
-  let last = Date.now();
+  const tick = Math.max(1, Math.min(100, ms / 3));
+  const started = clock();
+  let last = started;
   let waited = 0;
   const id = setInterval(() => {
-    const now = Date.now();
-    waited += now - last > 2 * tick ? tick : now - last;
+    const now = clock();
+    const gap = Math.max(0, now - last);
     last = now;
-    if (waited >= ms) {
+    waited += globalThis.document?.hidden || gap <= 2 * tick ? gap : tick;
+    if (waited >= ms || now - started >= Math.max(4 * ms, 10000)) {
       clearInterval(id);
       fn();
     }
@@ -86,8 +88,12 @@ export class ServerPath {
 
   async settle() {
     if (this.arm !== 'direct') return;
-    const answered = this.probe(), country = this.readCountry();
-    if (!(await answered)) return this.markFailed();   // the country is only for the direct path
+    const controller = new AbortController();
+    const answered = this.probe(), country = this.readCountry(controller);
+    if (!(await answered)) {   // the country is only for the direct path
+      controller.abort();
+      return this.markFailed();
+    }
     this.country = await country;
   }
 
@@ -116,15 +122,24 @@ export class ServerPath {
   }
 
   // the page's country from Cloudflare's trace (same-origin, answered by the edge: no address is read or kept), '' when unknown
-  async readCountry() {
+  async readCountry(controller) {
     const read = async () => {
-      const reply = await this.fetchFn('/cdn-cgi/trace', { cache: 'no-store' });
+      const reply = await this.fetchFn('/cdn-cgi/trace', { cache: 'no-store', signal: controller.signal });
       return reply?.ok ? countryFromTrace(await reply.text()) : '';   // the body is part of what the timeout bounds
     };
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        resolve('');
+      }, this.timeoutMs);
+    });
     try {
-      return await Promise.race([read(), wait(this.timeoutMs).then(() => '')]);   // only a convenience: a stall may cost it
+      return await Promise.race([read(), late]);
     } catch {
       return '';
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -165,12 +180,28 @@ export async function openLobby(path, open, urlPath) {
 }
 
 async function attempt(path, open, urlPath, timed) {
-  const lobby = open(path.url(urlPath), path.hello());
-  // closing a silent connection makes its `ready` reject as lost
-  const cancel = timed ? patientTimeout(() => lobby.socket.close(), path.timeoutMs) : () => {};
+  let lobby;
   try {
+    lobby = open(path.url(urlPath), path.hello());
+  } catch (e) {
+    throw timed ? new Error(LOST_CONNECTION) : e;   // a socket that cannot be made on the direct path is a path that does not work
+  }
+  if (!timed) {
     await lobby.ready;
     return lobby;
+  }
+  // the page closes a connection that stays silent itself: waiting for the socket to say it closed can take minutes, and a welcome that was
+  // already on its way is not read once the client is closed
+  let cancel = () => {};
+  const silent = new Promise((resolve, reject) => {
+    cancel = patientTimeout(() => reject(new Error(LOST_CONNECTION)), path.timeoutMs);
+  });
+  try {
+    await Promise.race([lobby.ready, silent]);
+    return lobby;
+  } catch (e) {
+    if (e.message === LOST_CONNECTION) (lobby.close ? lobby.close() : lobby.socket.close());
+    throw e;
   } finally {
     cancel();
   }

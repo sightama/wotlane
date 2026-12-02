@@ -68,10 +68,10 @@ def percentile(values, pct):
 
 
 def by_country(rows, split_path=False):
-    """Groups by country, or by (country, via) with split_path: via is the path the page said it took (direct, proxied, - for none)."""
+    """Groups by country, or by (country, via) with split_path: via is the path the connection took (direct, proxied, fallback, - for none)."""
     groups = collections.defaultdict(list)
     for r in rows:
-        groups[(r['country'], r.get('via', '-') if split_path else None)].append(r)
+        groups[(r['country'], (r.get('via') or '-') if split_path else None)].append(r)
     out = []
     for (country, via), rs in groups.items():
         rtts = [r['rtt_med_ms'] for r in rs if 'rtt_med_ms' in r]
@@ -100,7 +100,7 @@ def table(groups):
     if not groups:
         return 'no summaries in range'
     cell = lambda v, f='{:g}': '-' if v is None else f.format(v)
-    split = any(g.get('via') for g in groups)
+    split = any('via' in g for g in groups)
     head = ['country'] + (['via'] if split else []) + ['players', 'ping med', 'ping p90', 'ping worst', 'delay fr', 'lag>5ms %', 'wait %', 'browser']
     rows = [[g['country']] + ([g['via']] if split else []) + [str(g['players']), cell(g['rtt_med_ms']), cell(g['rtt_p90_ms']), cell(g['rtt_worst_ms']), cell(g['delay_frames']),
              cell(g['lag_over_5ms_pct']), cell(g['wait_pct'], '{:.1f}'), g['ua']] for g in groups]

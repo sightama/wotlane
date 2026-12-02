@@ -262,7 +262,7 @@ function startDiag(client, socket, match, build) {
   const rate = new RateMemory({ get: (k) => localStorage.getItem(k), set: (k, v) => localStorage.setItem(k, v) });
   diagReporter = new DiagReporter({
     send: (line) => { try { client.diag(line); } catch { /* the connection is gone: the report is lost, the match goes on */ } },
-    base: [['build', build], ...(fullBuild ? [['full', fullBuild]] : []), ['lobby', match.lobby], ['name', myName], ['hz', 60 / Number(match.step)], ['players', match.players], ['path', serverPath.arm]],
+    base: [['build', build], ...(fullBuild ? [['full', fullBuild]] : []), ['lobby', match.lobby], ['name', myName], ['hz', 60 / Number(match.step)], ['players', match.players], ['path', serverPath.hello().path]],
     now: () => performance.now(),
     setTimer: (fn, ms) => setInterval(fn, ms),
     clearTimer: (id) => clearInterval(id),
@@ -356,13 +356,12 @@ function wireLobby(client, build, state) {
     if (client.code !== WORLD_CODE) try { sessionStorage.setItem('wotlane.lobby', client.code); } catch { /* private window: not kept */ }
     leaveFront('Starting match...');
     await settingsSaved();   // a change made a moment ago is in the file before the game reads it
+    await serverPath.recheck();   // the direct hostname still answers on /match, or the match goes the proxied way (and its diagnostics say so)
     startDiag(client, client.socket, match, build);
     const you = Number(match.you);
     const otherNames = (match.names ?? '').split(',').filter((n, i) => n && i !== you);
     const names = (match.names ?? '').split(',');
-    const light = await lightDrawing();
-    await serverPath.recheck();   // the direct hostname still answers on /match, or the match goes the proxied way
-    window.wotmStart({ ...matchEnv(match, serverUrl('/match')), ...light }, build,
+    window.wotmStart({ ...matchEnv(match, serverUrl('/match')), ...(await lightDrawing()) }, build,
       { otherNames, world: match.lobby === WORLD_CODE, names, you });
   };
 }

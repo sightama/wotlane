@@ -95,11 +95,12 @@ namespace wotm_net::ws
         if (b == std::string_view::npos)
             return std::string();
         s = s.substr(b, s.find(':', b) == std::string_view::npos ? std::string_view::npos : s.find(':', b) - b);
+        s = s.substr(0, s.find_last_not_of(" \t") + 1);
         std::string out;
         for (char ch : s)
             if (std::isalnum(static_cast<unsigned char>(ch)) || ch == '.' || ch == '-')
                 out += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            else if (ch != ' ' && ch != '\t')
+            else
                 return std::string();
         return out;
     }

@@ -94,6 +94,14 @@ class SummarizeTest(unittest.TestCase):
         self.assertIn('direct', diag_summary.table(list(out.values())))
 
 
+class EmptyViaTest(unittest.TestCase):
+    def test_a_row_with_an_empty_via_counts_as_no_path_and_the_table_still_splits(self):
+        rows = [diag_summary.parse(line(1, 'US', extra=' via=')), diag_summary.parse(line(2, 'US', extra=' via=direct'))]
+        groups = diag_summary.by_country(rows, split_path=True)
+        self.assertEqual({g['via'] for g in groups}, {'-', 'direct'})
+        self.assertIn('via', diag_summary.table(groups).split('\n')[0])
+
+
 class FilesTest(unittest.TestCase):
     def test_reads_summary_files_only_and_prints_a_table(self):
         with tempfile.TemporaryDirectory() as d:

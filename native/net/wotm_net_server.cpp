@@ -359,12 +359,12 @@ namespace wotm_net
             c.halfRate = c.halfRate || proto::keyValues(w)["hz"] == "30";   // HELLO <protocol> <build> [hz=30], or a phone's User-Agent
             c.rejoin = proto::keyValues(w)["rejoin"] == "1";                // [rejoin=1]: TOKEN on join, a ghost when it drops
             c.wire = proto::wireOf(proto::keyValues(w));                    // [wire=<n>]: what this client knows
-            // [country=<XX>] [path=direct|proxied]: a page on the direct hostname has no Cloudflare header, so it says its own country
+            // [country=<XX>] [path=direct|proxied|fallback]: a page on the direct hostname has no Cloudflare header, so it says its own country
             // (Cloudflare's cdn-cgi/trace) and which path it took; the header wins over the claim
             if (c.country.empty())
                 c.country = ws::cleanCountry(proto::keyValues(w)["country"]);
             const WsLink *wsLink = dynamic_cast<WsLink *>(c.link.get());
-            c.path = proto::resolveVia(proto::keyValues(w)["path"], wsLink ? wsLink->host() : std::string(), wsLink ? wsLink->country() : std::string());
+            c.path = wsLink ? proto::resolveVia(proto::keyValues(w)["path"], wsLink->host(), wsLink->country()) : std::string();   // only a browser has a path
             c.link->sendLine("WELCOME " + std::to_string(openLobbies()) + (c.wire >= 1 ? " wire=" + std::to_string(proto::kWire) : ""));
             return;
         }
@@ -1572,7 +1572,11 @@ namespace wotm_net
                 s.peer = peer;
                 s.viaWebSocket = static_cast<bool>(peer.ws);
                 if (peer.ws)   // the match socket's own path: the lobby's may have been the direct one while this one fell back
+                {
                     s.via = proto::resolveVia(s.via, peer.ws->link->host(), peer.ws->link->country());
+                    if (s.country.empty())   // the country the page could not read comes with Cloudflare's header when the match went through it
+                        s.country = peer.ws->link->country();
+                }
                 dataOf(peer) = peerTag(static_cast<int>(li), static_cast<int>(si));
                 send(peer, proto::kControl, proto::encode(proto::Welcome{static_cast<uint8_t>(si), static_cast<uint8_t>(m->slots.size())}), true);
                 log("lobby %zu: %s reached the match (player %zu)", li, s.name.c_str(), si + 1);
@@ -1686,8 +1690,9 @@ namespace wotm_net
         checkHashes(m);
     }
 
-    // One line per player of a started match: into the lobby's file with their name, and into the day's summary file without it
-    // (where players are and how their link and page behaved: docs/ONLINE.md "Diagnostics", tools/diag_summary.py)
+    // One line per player who played of a started match: into the lobby's file with their name, always (a player who dropped within seconds is the one to
+    // look at), and into the day's summary file without it, only for a match of two or more players that lasted summaryMinSecs (the file has a size cap,
+    // and a lobby opened and closed over and over could otherwise fill it; docs/ONLINE.md "Diagnostics", tools/diag_summary.py)
     void Server::writeSummaries(const Match &m, const Lobby &l)
     {
         if (!m.started)
@@ -1696,18 +1701,16 @@ namespace wotm_net
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
             const Slot &s = m.slots[i];
-            if (!s.joined)   // a seat nobody reached played nothing
+            const bool left = s.endedAt != Clock::time_point{};
+            if (!s.joined || (left && s.endedAt < m.startedAt))   // a seat nobody reached, or one that went before the first frame, played nothing
                 continue;
-            const auto end = s.endedAt == Clock::time_point{} ? now : s.endedAt;
-            const long secs = std::max<long>(0, std::chrono::duration_cast<std::chrono::seconds>(end - m.startedAt).count());
-            if (secs < cfg_.summaryMinSecs)
-                continue;
+            const long secs = std::max<long>(0, std::chrono::duration_cast<std::chrono::seconds>((left ? s.endedAt : now) - m.startedAt).count());
             const std::string body = "slot=" + std::to_string(i) + " country=" + (s.country.empty() ? "-" : s.country) + " via=" + (s.via.empty() ? "-" : s.via) + " transport=" +
                                      (s.viaWebSocket ? "ws" : "enet") + " hz=" + std::to_string(60 / m.step) + " players=" +
                                      std::to_string(m.slots.size()) + " secs=" + std::to_string(secs) + " " + s.stats.format();
             diagEvent(l, "event=summary player=" + s.name + " " + body);
-            // the day's file only: the journal already has the line above, and this one has no name
-            archive_.append(archive_.summaryFile(), diag::utcNow() + " src=server lobby=" + l.code + " event=summary " + body);
+            if (m.slots.size() >= 2 && secs >= cfg_.summaryMinSecs)   // the journal has the line above, and this one has no name
+                archive_.append(archive_.summaryFile(), diag::utcNow() + " src=server lobby=" + l.code + " event=summary " + body);
         }
     }
 

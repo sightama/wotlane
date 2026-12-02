@@ -300,3 +300,63 @@ test('a stall of the page\'s own thread is not counted against the direct hostna
   assert.equal(path.arm, 'direct');
   assert.equal(path.fellBack, false);
 });
+
+test('openLobby: a direct connection that stays silent is closed by the page and a welcome that arrives just after is ignored', async () => {
+  const { path } = make({ timeoutMs: 30 });
+  const firsts = [];
+  const open = (url) => {
+    let welcome;
+    const lobby = { socket: { close() {} }, closed: false, ready: new Promise((resolve) => { welcome = resolve; }) };
+    lobby.close = () => { lobby.closed = true; welcome(lobby);   /* the welcome was already on its way */ };
+    firsts.push(lobby);
+    if (firsts.length === 2) { lobby.ready = Promise.resolve(lobby); lobby.close = () => {}; }
+    return lobby;
+  };
+  const got = await openLobby(path, open, '/lobby');
+  assert.equal(firsts.length, 2);
+  assert.ok(firsts[0].closed, 'the silent connection is closed through the client');
+  assert.equal(got, firsts[1]);
+  assert.equal(path.arm, 'proxied');
+});
+
+test('openLobby: a socket that cannot even be made on the direct path falls back, on the proxied one the error stands', async () => {
+  const direct = make();
+  const calls = [];
+  const open = (url) => {
+    calls.push(url);
+    if (url.includes('ws.playwotm.com')) throw new Error('SecurityError');
+    return { socket: { close() {} }, ready: Promise.resolve() };
+  };
+  await openLobby(direct.path, open, '/lobby');
+  assert.deepEqual(calls, ['wss://ws.playwotm.com/lobby', 'wss://playwotm.com/lobby']);
+  const proxied = make({ random: () => 0.99 });
+  await assert.rejects(openLobby(proxied.path, () => { throw new Error('SecurityError'); }, '/lobby'), /SecurityError/);
+});
+
+test('a hidden tab\'s throttled timers are not a stall: its time counts in full', async () => {
+  class SlowThreadSocket {
+    constructor() {
+      const end = Date.now() + 120;   // late ticks, as a background tab's timers are
+      while (Date.now() < end);
+      setTimeout(() => this.onopen?.({}), 5);
+    }
+    close() {}
+  }
+  globalThis.document = { hidden: true };
+  try {
+    const path = new ServerPath({ location: PROD, WebSocketCtor: SlowThreadSocket, fetchFn: trace('DE'), storage: memoryStorage(), random: () => 0, timeoutMs: 30 });
+    await path.ready();
+    assert.equal(path.fellBack, true);
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('the country request is aborted when it takes too long', async () => {
+  let signal;
+  const fetchFn = (url, init) => { signal = init.signal; return new Promise(() => {}); };
+  const { path } = make({ fetchFn, timeoutMs: 30 });
+  await path.ready();
+  assert.equal(signal.aborted, true);
+  assert.equal(path.hello().country, '');
+});

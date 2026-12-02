@@ -13,7 +13,7 @@ so the Free plan cannot remove it any other way. Whether the direct path is bett
   keeps its remembered arm untouched meanwhile, so going back to 0.5 restores the same groups. `?path=direct` or `?path=proxied` in the page address forces one
   for that load. A host with no direct hostname (a local page, the old sslip.io address, `www.`) is always `proxied`.
 - A `direct` page opens the direct hostname's `/lobby` once when it loads (it must open within 3 s of the page's thread being free: a busy main thread while the
-  page loads does not count against the hostname) and reads its country from `/cdn-cgi/trace` (answered by the Cloudflare edge for the page's own host; the
+  page loads does not count against the hostname, a hidden tab's throttled timers count in full, and the wait never passes ten seconds) and reads its country from `/cdn-cgi/trace` (answered by the Cloudflare edge for the page's own host; the
   address in that text is never read). If the probe fails the page uses the proxied site for the rest of the session, and the stored arm is left as it was so the
   A/B groups stay what they were.
 - Every lobby connection (the open-lobbies list, Host and Join, the report) goes through one helper: a direct connection that is lost before the server welcomes
@@ -28,9 +28,9 @@ so the Free plan cannot remove it any other way. Whether the direct path is bett
 
 ## What the server does
 
-- `via=` in the join event and the match summary is what the connection shows, not what the page says: a request for the `ws.` hostname is `direct`, one that carries
-  Cloudflare's `CF-IPCountry` header came through Cloudflare (`proxied`, or `fallback` when the page said direct or fallback), and only without either (a local test)
-  does the page's `HELLO path=` count. The match WebSocket decides its own `via=` when it joins, so a match that fell back after the lobby was direct is not
+- `via=` in the join event and the match summary is what the connection shows, not what the page says: one that carries Cloudflare's `CF-IPCountry` header came
+  through Cloudflare (`proxied`, or `fallback` when the page said direct or fallback), else a request for the `ws.` hostname is `direct`, and only without either (a
+  local test, where `?direct=` and `?server=` are the same host) does the page's `HELLO path=` count. A native client has no path. The match WebSocket decides its own `via=` when it joins, so a match that fell back after the lobby was direct is not
   counted as direct.
 - `HELLO ... country=<XX>`: used only when the connection carries no `CF-IPCountry` header (Cloudflare's header wins). Anything else in those two fields is dropped.
 - `tools/diag_summary.py <folder> --split-path` compares `direct`, `proxied` and `fallback` within each country: median ping, delay, lag and waits. A rising
@@ -44,7 +44,7 @@ so the Free plan cannot remove it any other way. Whether the direct path is bett
    `scripts/cloudflare_site.sh` uses): `POST /zones/<zone>/dns_records` with `{"type":"A","name":"ws","content":"35.185.58.174","proxied":false,"ttl":1}`.
 2. **Caddy** (`web/Caddyfile` of the coord repo, next to the `{$WOTLANE_HOST}` block). Caddy gets the hostname's certificate from Let's Encrypt on
    its own once the record resolves; it needs port 443 (TLS-ALPN-01) or 80 (HTTP-01) reachable from the internet, the way the apex's certificate
-needs them (check the VM's firewall rule if issuance fails: `journalctl -u caddy` names the challenge). The page is at `https://playwotm.com`, so
+   needs them (check the VM's firewall rule if issuance fails: `journalctl -u caddy` names the challenge). The page is at `https://playwotm.com`, so
    first look at the `{$WOTLANE_HOST}` block for a `Content-Security-Policy` header: if it has `connect-src` (or `default-src`) without `wss://ws.playwotm.com`, add
    it there, or every direct connection is blocked by the browser and the pages fall back silently:
 
@@ -74,7 +74,7 @@ needs them (check the VM's firewall rule if issuance fails: `journalctl -u caddy
    Apply it with `scripts/deploy_caddy.sh` (a reload leaves open lobbies and matches alone for `stream_close_delay`).
 3. **Check**, from any machine: `curl -sI https://ws.playwotm.com/` answers 404 with a valid certificate;
    `python3 tools/ws_ping.py wss://ws.playwotm.com/lobby --secs 20` and the same for `wss://playwotm.com/lobby` give the two round trips, and the same for `/match`
-   (an answer is a closed connection after the handshake: the route exists). Then open `https://playwotm.com/?path=direct` in a real browser with the developer
+   (the connection opens and stays open until you stop it: the route exists). Then open `https://playwotm.com/?path=direct` in a real browser with the developer
    console open: no blocked-by-CSP or certificate error, and the lobby list appears. Do this before the page with `DIRECT_SHARE` 0.5 ships.
 4. **Order of deploys.** The server first (it knows the new HELLO fields; an older server ignores unknown HELLO keys), then the page. Until the page ships nobody uses the hostname.
 5. **Reading it.** After a few days: `python3 tools/diag_summary.py <copy of /var/log/wotlane> --days 14 --split-path`. The direct path pays when its ping median is lower

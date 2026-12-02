@@ -236,15 +236,14 @@ export class LobbyClient {
   }
 
   closed() {
-    const byPage = this.isClosed;
     this.isClosed = true;
-    for (const w of this.waiting.splice(0)) w.reject(new Error(byPage ? CLOSED_BY_PAGE : LOST_CONNECTION));
+    for (const w of this.waiting.splice(0)) w.reject(new Error(this.closedByPage ? CLOSED_BY_PAGE : LOST_CONNECTION));
     this.onClose?.();
   }
 
   // sends a line and resolves with the first of `replies` once all of them arrived, in order
   request(line, replies) {
-    if (this.isClosed || this.socket.readyState > 1) return Promise.reject(new Error(LOST_CONNECTION));
+    if (this.isClosed || this.socket.readyState > 1) return Promise.reject(new Error(this.closedByPage ? CLOSED_BY_PAGE : LOST_CONNECTION));
     const done = this.expect(replies);
     this.socket.send(line);
     return done;
@@ -334,9 +333,13 @@ export class LobbyClient {
   }
 
   // the page's own close: it is not a lost connection, so onClose stays quiet
+  // the page ends the connection: what waits is refused at once, and a line already on its way is not read
   close() {
     this.isClosed = true;
+    this.closedByPage = true;
     this.onClose = null;
+    this.socket.onmessage = null;
+    for (const w of this.waiting.splice(0)) w.reject(new Error(CLOSED_BY_PAGE));
     this.socket.close();
   }
 }

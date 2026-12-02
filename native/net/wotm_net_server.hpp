@@ -59,7 +59,7 @@ namespace wotm_net
         uint64_t diagMaxTotalBytes = 64ull << 20;
         uint64_t diagMaxFileBytes = 2ull << 20;
         int diagEveryMs = 5000;                 // during a match, the server's view of each player is written this often (0: never)
-        int summaryMinSecs = 10;                // a started match shorter than this leaves no summary lines (a lobby opened and closed to fill the day's file)
+        int summaryMinSecs = 10;                // a match of two or more players that lasted this long gets lines in the day's summary file (the match's own file always has them)
         int kickBanMs = 60000;                  // a member the owner removed can't join that lobby again for this long
         // the global world: one server-owned lobby (code proto::kWorldCode) that exists from the start and never closes. It has no owner and
         // fixed settings (stage 9, no wins target, worldMods); its match starts by itself worldStartWaitMs after the first member joins
@@ -106,7 +106,7 @@ namespace wotm_net
             std::string name;
             std::string address;   // where it connects from (proto::clientAddress), "" if unknown; never logged or sent
             std::string country;   // its country as Cloudflare says it (a browser's CF-IPCountry), "" if unknown; logged in the diag's join
-            std::string path;      // HELLO path=: "direct" (the page's own hostname for the WebSocket) or "proxied" (through Cloudflare), "" if it said neither
+            std::string path;      // how the connection reached the server (proto::resolveVia): "direct" (the hostname that skips Cloudflare), "proxied", "fallback" (meant direct, came through Cloudflare), "" if unknown
             proto::Pick pick;   // monster and skin for the next match
             Clock::time_point chatWindow{};   // start of the current chat window and the lines sent in it
             int chatLines = 0;

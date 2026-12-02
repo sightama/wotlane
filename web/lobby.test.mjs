@@ -512,3 +512,16 @@ test('LobbyClient: a request the page itself closes under is refused as closed b
   lost.close();
   await assert.rejects(other.ready, new RegExp(LOST_CONNECTION));
 });
+
+test('LobbyClient: close() refuses what is waiting at once and nothing more is taken in, even when the socket takes its time to close', async () => {
+  const ws = new FakeSocket();
+  ws.close = () => {};   // a socket in CLOSING: onclose comes later
+  const client = new LobbyClient(ws, 'wl-1');
+  const ready = client.ready;
+  ws.open();
+  client.close();
+  await assert.rejects(ready, new RegExp(CLOSED_BY_PAGE));
+  ws.reply('WELCOME 0');   // a welcome already on its way changes nothing
+  assert.equal(ws.onmessage, null);
+  await assert.rejects(client.list(), new RegExp(CLOSED_BY_PAGE));
+});

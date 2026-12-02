@@ -167,3 +167,11 @@ test('Refresh is off until the handlers are attached, like the main buttons', ()
   assert.match(html, /<button id="refreshLobbies" disabled>/);
   assert.match(read('front.js'), /\n  \$\('refreshLobbies'\)\.disabled = false;\n\}/);
 });
+
+test('a match\'s diagnostics start after the direct path is rechecked and say the path the match really took', () => {
+  const front = read('front.js');
+  const onMatch = front.match(/client\.onMatch = async \(match\) => \{[\s\S]*?\n  \};\n/)[0];
+  assert.ok(onMatch.indexOf('serverPath.recheck()') < onMatch.indexOf('startDiag('), 'recheck before startDiag');
+  assert.ok(onMatch.indexOf('serverPath.recheck()') < onMatch.indexOf('window.wotmStart('), 'recheck before the game gets its address');
+  assert.match(front, /\['path', serverPath\.hello\(\)\.path\]/);
+});
