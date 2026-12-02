@@ -71,6 +71,48 @@ namespace wotm_net::load
             std::map<std::string, std::string> match;
         };
 
+        // The group joins the world all at once. The world may still hold the last round's fight until it notices every bot left: then
+        // it is busy, or it seats bots as mid-fight joiners (MATCH ... join=1), which a load bot doesn't play; either way the whole group
+        // leaves and tries again shortly. Returns "" or why it failed
+        inline std::string joinWorld(std::vector<std::unique_ptr<Bot>> &bots)
+        {
+            for (int attempt = 0; attempt < 50; ++attempt)
+            {
+                for (size_t i = 0; i < bots.size(); ++i)
+                    bots[i]->lobby.sendLine("JOIN " + std::string(proto::kWorldCode) + " " + bots[i]->name + " " + std::to_string(detail::kMonsters[i % 8]));
+                std::vector<bool> joined(bots.size(), false);
+                bool again = false;
+                for (size_t i = 0; i < bots.size(); ++i)
+                {
+                    const std::string reply = readUntil(bots[i]->lobby, "JOINED", 5000);
+                    joined[i] = reply.rfind("JOINED", 0) == 0;
+                    if (reply.rfind("ERROR world-busy", 0) == 0)
+                        again = true;
+                    else if (!joined[i])
+                        return bots[i]->name + ": " + (reply.empty() ? "no answer to its join" : reply);
+                }
+                for (size_t i = 0; i < bots.size() && !again; ++i)
+                {
+                    const std::string line = readUntil(bots[i]->lobby, "MATCH", 60000);
+                    if (line.rfind("MATCH", 0) != 0)
+                        return bots[i]->name + ": no MATCH line" + (line.empty() ? "" : " (" + line + ")");
+                    bots[i]->match = proto::keyValues(proto::words(line));
+                    again = bots[i]->match.count("join") != 0;
+                }
+                if (!again)
+                    return {};
+                for (size_t i = 0; i < bots.size(); ++i)
+                    if (joined[i])
+                    {
+                        bots[i]->match.clear();
+                        bots[i]->lobby.sendLine("LEAVE");
+                        readUntil(bots[i]->lobby, "LEFT", 5000);
+                    }
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+            return "the world stayed busy";
+        }
+
         // every bot says HELLO and ends up with its MATCH line; returns "" or why it failed
         inline std::string formMatch(const Options &o, std::vector<std::unique_ptr<Bot>> &bots, int group, int round)
         {
@@ -84,31 +126,25 @@ namespace wotm_net::load
                 b.lobby.sendLine("HELLO " + std::to_string(proto::kProtocol) + " " + o.build + (o.world ? " wire=" + std::to_string(proto::kWire) : ""));
                 if (readUntil(b.lobby, "WELCOME", 5000).rfind("WELCOME", 0) != 0)
                     return b.name + ": no WELCOME";
-                const int monster = detail::kMonsters[i % 8];
                 if (o.world)
-                    b.lobby.sendLine("JOIN " + std::string(proto::kWorldCode) + " " + b.name + " " + std::to_string(monster));
-                else if (i == 0)
+                    continue;
+                const int monster = detail::kMonsters[i % 8];
+                if (i == 0)
                     b.lobby.sendLine("CREATE Load " + b.name + " " + std::to_string(monster));
                 else
                     b.lobby.sendLine("JOIN " + code + " " + b.name + " " + std::to_string(monster));
-                std::string reply = readUntil(b.lobby, i == 0 && !o.world ? "CREATED" : "JOINED", 5000);
-                // the world still holds the last round's fight until it notices every bot left
-                for (int retry = 0; o.world && reply.rfind("ERROR world-busy", 0) == 0 && retry < 50; ++retry)
-                {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                    b.lobby.sendLine("JOIN " + std::string(proto::kWorldCode) + " " + b.name + " " + std::to_string(monster));
-                    reply = readUntil(b.lobby, "JOINED", 5000);
-                }
+                const std::string reply = readUntil(b.lobby, i == 0 ? "CREATED" : "JOINED", 5000);
                 if (reply.rfind("CREATED ", 0) == 0)
                     code = reply.substr(8);
                 else if (reply.rfind("JOINED", 0) != 0)
                     return b.name + ": " + (reply.empty() ? "no answer to its join" : reply);
             }
-            if (!o.world)
-                bots[0]->lobby.sendLine("START");
+            if (o.world)
+                return joinWorld(bots);
+            bots[0]->lobby.sendLine("START");
             for (auto &b : bots)
             {
-                const std::string line = readUntil(b->lobby, "MATCH", o.world ? 60000 : 5000);
+                const std::string line = readUntil(b->lobby, "MATCH", 5000);
                 if (line.rfind("MATCH", 0) != 0)
                     return b->name + ": no MATCH line" + (line.empty() ? "" : " (" + line + ")");
                 b->match = proto::keyValues(proto::words(line));
@@ -140,6 +176,7 @@ namespace wotm_net::load
                 c.buildId = o.build;
                 c.configHash = "load";
                 c.name = b->name;
+                c.bots = proto::seatList(b->match["bots"], std::atoi(b->match["players"].c_str()));
                 std::string err;
                 if (!clients.back()->start(c, err))
                     return fail(b->name + ": " + err);

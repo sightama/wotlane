@@ -5982,6 +5982,34 @@ namespace
         CHECK(r.matchesFailed == 0 && r.matchesStarted == 2);
     }
 
+    // a load group that arrives while a world fight is still on (busy, or seated as mid-fight joiners, which a load bot doesn't play)
+    // leaves and tries again until the fight is over, then plays a fresh one
+    TEST(load_generator_waits_out_a_world_fight_that_is_still_on)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 100;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        std::thread leave([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            ana->halt();
+            ana->client.stop();
+        });
+        wotm_net::load::Options o;
+        o.port = cfg.port;
+        o.world = true;
+        o.bots = 2;
+        o.seconds = 1;
+        o.build = "b1";   // the fight's
+        const wotm_net::load::Result r = wotm_net::load::run(o);
+        leave.join();
+        CHECK(r.matchesFailed == 0 && r.matchesStarted == 1);
+        for (const std::string &f : r.failures)
+            std::printf("  %s\n", f.c_str());
+    }
+
     TEST(load_percentile_picks_the_value_at_the_quantile)
     {
         CHECK(wotm_net::load::percentile({}, 0.5) == 0);
