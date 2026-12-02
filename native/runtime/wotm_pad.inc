@@ -141,7 +141,7 @@ static void keyFrame()
         if (st::kBindMask[b] && ((a < st::kMouseBase && inputDown(a)) || (c < st::kMouseBase && inputDown(c))))
             held |= st::kBindMask[b];
     }
-    g_taps.saw(held);
+    g_taps.saw(held, static_cast<double>(wotm::mouse::nowMs()));
 }
 // Player (0..3) that gamepad `pad` feeds, by devicesOf's rule: under manual selection, the column it joined; otherwise, the order
 // of connected pads. Anything else (or no gamepad): player 1. Picks that player's button map (wotm_settings.hpp, one per player).
@@ -199,7 +199,7 @@ static void keyboard(uint16_t &btns, uint8_t *data)
         {
             btns &= static_cast<uint16_t>(~st::kBindMask[b]);
         }
-    btns = g_taps.apply(btns);   // a tap that came and went since the last read (an online wait) counts in this one
+    btns = g_taps.apply(btns, static_cast<double>(wotm::mouse::nowMs()));   // a tap no read saw (an online wait) counts in this one
     if (IsKeyDown(KEY_ESCAPE))
     {
         if (menus) btns &= static_cast<uint16_t>(~0x1000u);   // triangle (back)
