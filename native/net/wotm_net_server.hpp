@@ -156,6 +156,10 @@ namespace wotm_net
             bool joined = false, gone = false;
             // a world seat under the game's AI: nobody's (gone), and the server makes its inputs (bot inputs) up to the room's newest
             bool bot = false;
+            // a late joiner's seat, from the reservation until it has taken the seat over and its state has passed the check against
+            // the room's: it waits on nobody's account, and nothing it does reaches the room (a failure drops the joiner alone)
+            bool joiner = false;
+            Clock::time_point reservedAt{};
             bool away = false;               // the game is in the background (Away); only changes are passed on
             std::vector<uint32_t> need;   // per player, the first frame this client doesn't have yet
             std::vector<uint32_t> sent;   // per player, the first frame not sent to this client yet
@@ -296,6 +300,15 @@ namespace wotm_net
         void sendWorld(int lobby);
         // after its match, a world member whose fight is over gives its seat up (LEFT <code>)
         void leaveWorldMember(int lobby, const std::string &name);
+        // mid-fight drop-in: seats 1 to 4 are the game's player seats, which stay with whoever has them for the whole fight; a bot of
+        // seats 5 to 8 is taken by a late joiner
+        static constexpr size_t kFirstTakeableSeat = 4;
+        // a bot's seat a joiner who picked `monster` can take: the one with that species, else the lowest free one; -1 when none is free
+        static int takeableSeat(const Match &m, int monster);
+        // the joiner (a member of the world's lobby) gets seat `seat` and the fight's MATCH line with join=1
+        void reserveSeat(int ci, Lobby &l, int seat);
+        // a joiner's seat goes back to its bot (the joiner never took it over, or it left)
+        void releaseSeat(Match &m, Slot &s);
         // DIAG <key=value>...: a page's report, journaled and filed under its player and lobby (never answered, never relayed)
         void diagReport(int c, const std::string &line);
         // a line of the server's own diagnostics, "src=server lobby=<code> <text>", to the journal and to the lobby's file

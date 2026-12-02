@@ -5313,16 +5313,8 @@ namespace
             CHECK(p::keyValues(p::words(readUntil(*s, "MATCH"))).at("players") == "8");
     }
 
-    TEST(world_in_a_fight_says_busy_while_seats_are_free_and_full_when_they_are_not)
+    TEST(world_with_every_seat_held_by_a_human_is_full)
     {
-        ServerConfig cfg = worldConfig();
-        RunningServer rs(cfg);
-        LineSocket a;
-        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
-        CHECK(readUntil(a, "MATCH").size() > 0u);
-        LineSocket b;
-        CHECK(joinWorld(b, cfg.port, "Bia", 1).rfind("ERROR world-busy", 0) == 0u);
-
         ServerConfig full = worldConfig();
         full.worldStartWaitMs = 600000;
         RunningServer rf(full);
@@ -5397,6 +5389,52 @@ namespace
         a.pushLocal(d, pressed(0x40));
         CHECK(a.waitFrame(d, 3000));
         CHECK(!a.input(1, d).bot() && a.input(1, d).buttons == sneaky.buttons);
+    }
+
+    // a mid-fight joiner takes a bot's seat among 5 to 8 (the one whose species it picked, else the lowest free one) and boots the
+    // fight's own MATCH line (same seed, monsters and bots) with join=1, its seat and a token of its own; once 5 to 8 are all taken
+    // the world is busy (seats 1 to 4 are the game's player seats, which can't change hands in a fight)
+    TEST(world_mid_fight_joiner_reserves_a_bot_seat_with_the_fights_match_line)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto fight = p::keyValues(p::words(readUntil(a, "MATCH")));
+        const std::vector<std::string> species = splitList(fight.at("monsters"));
+        CHECK(species.size() == 8u);
+        LineSocket b, c, d, e, f;
+        CHECK(joinWorld(b, cfg.port, "Bia", std::atoi(species[6].c_str())) == "JOINED WRLD");
+        const auto mb = p::keyValues(p::words(readUntil(b, "MATCH")));
+        CHECK(mb.count("join") && mb.at("join") == "1" && mb.at("you") == "6");
+        CHECK(mb.at("seed") == fight.at("seed") && mb.at("monsters") == fight.at("monsters") && mb.at("bots") == fight.at("bots"));
+        CHECK(mb.at("stage") == "9" && mb.at("step") == fight.at("step") && mb.at("players") == "8");
+        CHECK(!mb.at("token").empty() && mb.at("token") != fight.at("token"));
+        CHECK(splitList(mb.at("names"))[6] == "Bia");
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(joinWorld(d, cfg.port, "Duda", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(d, "MATCH"))).at("you") == "5");
+        CHECK(joinWorld(e, cfg.port, "Edu", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(e, "MATCH"))).at("you") == "7");
+        CHECK(joinWorld(f, cfg.port, "Fabi", 10).rfind("ERROR world-busy", 0) == 0u);
+    }
+
+    // a joiner that leaves the world before it reached the fight gives the seat back: the next joiner gets it
+    TEST(world_joiner_that_leaves_before_reaching_the_fight_frees_its_seat)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "MATCH").size() > 0u);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(b, "MATCH"))).at("you") == "4");
+        b.sendLine("LEAVE");
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        const auto mc = p::keyValues(p::words(readUntil(c, "MATCH")));
+        CHECK(mc.at("you") == "4" && splitList(mc.at("names"))[4] == "Caio");
     }
 
     TEST(world_takes_up_to_four_of_a_species_and_stock_monsters_only)
@@ -5601,8 +5639,8 @@ namespace
         cb.stop();   // Bia leaves the fight; Ana is still in it
         CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
         LineSocket c;
-        const std::string reply = joinWorld(c, cfg.port, "Caio", 3);
-        CHECK(reply.rfind("ERROR world-busy", 0) == 0u && reply.find("(1/8)") != std::string::npos);
+        CHECK(joinWorld(c, cfg.port, "Caio", 3) == "JOINED WRLD");
+        CHECK(readUntil(c, "WORLD WRLD fighting seats=1/8").size() > 0u);
     }
 
     TEST(world_lines_go_only_to_clients_that_know_wire_two)

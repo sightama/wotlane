@@ -602,10 +602,54 @@ namespace wotm_net
             if (g.name == name)
                 return void(c.link->sendLine("ERROR name already taken in the lobby"));
         std::string err;
-        if (!monsterFits(l, pick, err))
+        const bool midFight = l.world && l.match;   // a mid-fight joiner plays the species of the bot whose seat it takes
+        if (!midFight && !monsterFits(l, pick, err))
             return void(c.link->sendLine("ERROR " + err));
         leaveLobby(ci);
         addMember(ci, li, name, pick);
+        if (midFight)
+            reserveSeat(ci, l, takeableSeat(*l.match, pick.monster));
+    }
+
+    int Server::takeableSeat(const Match &m, int monster)
+    {
+        int lowest = -1;
+        for (size_t k = kFirstTakeableSeat; k < m.slots.size(); ++k)
+        {
+            if (!m.slots[k].bot || m.slots[k].joiner)
+                continue;
+            if (m.monsters[k] == std::to_string(monster))
+                return static_cast<int>(k);
+            if (lowest < 0)
+                lowest = static_cast<int>(k);
+        }
+        return lowest;
+    }
+
+    void Server::reserveSeat(int ci, Lobby &l, int seat)
+    {
+        Conn &c = *conns_[static_cast<size_t>(ci)];
+        Match &m = *l.match;
+        Slot &s = m.slots[static_cast<size_t>(seat)];
+        s.joiner = true;
+        s.token = hex64(rng_());
+        s.name = c.name;
+        s.reservedAt = Clock::now();
+        proto::parsePick(m.monsters[static_cast<size_t>(seat)], c.pick);
+        sendMembers(c.lobby);
+        c.link->sendLine(matchLine(l, m, static_cast<size_t>(seat)) + " join=1");
+        log("lobby %s: %s joins the fight in seat %d (a bot's, monster %s)", l.code.c_str(), c.name.c_str(), seat + 1,
+            m.monsters[static_cast<size_t>(seat)].c_str());
+        diagEvent(l, "event=drop_in_reserved player=" + c.name + " seat=" + std::to_string(seat));
+    }
+
+    void Server::releaseSeat(Match &m, Slot &s)
+    {
+        const size_t k = static_cast<size_t>(&s - m.slots.data());
+        s.joiner = false;
+        s.joined = false;
+        s.token.clear();
+        s.name = "CPU" + std::to_string(k + 1);
     }
 
     std::string Server::admitError(Lobby &l, const Conn &c, const std::string &name, size_t seats)
@@ -624,9 +668,9 @@ namespace wotm_net
                 fighters = static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; }));
             if (fighters >= cfg_.maxPlayers)
                 return "ERROR world-full all " + std::to_string(cfg_.maxPlayers) + " places in the world are taken";
-            if (l.match)
+            if (l.match && takeableSeat(*l.match, 0) < 0)
                 return "ERROR world-busy a fight is on (" + std::to_string(fighters) + "/" + std::to_string(cfg_.maxPlayers) +
-                       "); joining mid-fight is not possible yet";
+                       ") and the seats a joiner can take are all held; try again soon";
             if (!l.build.empty() && l.build != c.build)
                 return "ERROR build differs from the world's (" + l.build + "); reload the page for the current wotlane";
             return {};
@@ -776,7 +820,7 @@ namespace wotm_net
         sendMembers(li);
         if (l.world)
         {
-            if (!l.worldCounting)
+            if (!l.worldCounting && !l.match)
             {
                 l.diagFile = archive_.begin(l.code, "lobby");
                 l.worldCounting = true;
@@ -1082,6 +1126,10 @@ namespace wotm_net
             return;
         Lobby &l = lobbies_[static_cast<size_t>(c.lobby)];
         const int li = c.lobby;
+        if (l.world && l.match)   // a joiner that leaves before it reached the fight gives its seat back to the bot
+            for (Slot &s : l.match->slots)
+                if (s.joiner && !s.peer && s.name == c.name)
+                    releaseSeat(*l.match, s);
         l.members.erase(std::remove(l.members.begin(), l.members.end(), ci), l.members.end());
         if (l.world)
             l.worldVote.drop(ci);   // the next connection to take this index must not inherit the vote
