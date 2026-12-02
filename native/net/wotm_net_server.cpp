@@ -136,7 +136,14 @@ namespace wotm_net
             announcer_ = std::thread([this] { announceLoop(); });
         }
         if (cfg_.world)
+        {
+            if (!wotm::worldstages::parseList(cfg_.worldStages, worldList_))
+            {
+                err = "--world-stages \"" + cfg_.worldStages + "\": a list of at least two different stock stage numbers, like 1,4,9";
+                return false;
+            }
             openWorld();
+        }
         return true;
     }
 
@@ -147,18 +154,21 @@ namespace wotm_net
         l.world = true;
         l.code = proto::kWorldCode;
         l.name = "World";
+        l.stage = wotm::worldstages::indexOf(worldList_, "9") >= 0 ? "9" : worldList_.front();
         resetWorld(l);
         log("the global world is open: lobby %s, stage %s, mods \"%s\"", l.code.c_str(), l.stage.c_str(), l.mods.c_str());
+        if (cfg_.worldRotateMs > 0)
+            log("the world rotates every %d s through %s, the vote open for the last %d s", cfg_.worldRotateMs / 1000, cfg_.worldStages.c_str(),
+                std::min(cfg_.worldVoteMs, cfg_.worldRotateMs) / 1000);
         if (cfg_.worldBuild.empty())
             log("warning: no --world-build: the first player to join sets the build everyone else must match");
     }
 
-    // nobody left in the world: it takes the next build and the next match is a fresh stage
+    // nobody left in the world: it takes the next build; the next match is on the stage the rotation reached
     void Server::resetWorld(Lobby &l)
     {
         int mods = 0;
         wotm::modifiers::parse(cfg_.worldMods, mods);
-        l.stage = "9";
         l.wins = 0;
         l.mods = wotm::modifiers::format(mods);
         l.build = cfg_.worldBuild;
@@ -168,6 +178,8 @@ namespace wotm_net
         l.ghosts.clear();
         l.bans.clear();
         l.worldCounting = false;
+        l.worldEndsAt = {};
+        l.worldVote.clear();
     }
 
     void Server::poll(int ms)
@@ -189,6 +201,7 @@ namespace wotm_net
         serviceEnet(0);
         tickMatches();
         tickWorld();
+        tickWorldRotation();
         tickLobbyPings();
         expireGhosts();
         enet_host_flush(host_);   // what those queued for ENet (the relays) goes out now, not after the next poll's wait
@@ -394,6 +407,8 @@ namespace wotm_net
             handOver(ci, w[1]);
         else if (cmd == "HEALTH")
             setHealth(ci, w);
+        else if (cmd == "VOTE")
+            castVote(ci, w);
         else if (cmd == "LEAVE")
         {
             const std::string code = c.lobby >= 0 ? lobbies_[static_cast<size_t>(c.lobby)].code : "";
@@ -755,6 +770,23 @@ namespace wotm_net
         const int seats = l.match ? static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; }))
                                   : static_cast<int>(l.members.size());
         line += " seats=" + std::to_string(seats) + "/" + std::to_string(cfg_.maxPlayers);
+        if (cfg_.worldRotateMs > 0)
+            line += " stage=" + l.stage;
+        if (l.match && cfg_.worldRotateMs > 0)
+        {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(l.worldEndsAt - l.worldLastLine).count();
+            line += " ends_in=" + std::to_string(std::max<long long>(0, (left + 999) / 1000));
+            if (voteOpen(l))
+            {
+                wotm::worldstages::Vote votes = l.worldVote;
+                votes.retain([&](int ci) { return std::find(l.members.begin(), l.members.end(), ci) != l.members.end(); });
+                std::string tally;
+                for (const auto &[stage, n] : votes.tally(worldList_, l.stage))
+                    if (stage != l.stage)
+                        tally += (tally.empty() ? "" : ",") + stage + ":" + std::to_string(n);
+                line += " vote=1 tally=" + tally + " next=" + votes.winner(worldList_, l.stage);
+            }
+        }
         if (!l.match && l.worldCounting)
         {
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(l.worldStartAt - l.worldLastLine).count();
@@ -763,6 +795,74 @@ namespace wotm_net
         for (int m : l.members)
             if (conns_[static_cast<size_t>(m)]->wire >= 2)
                 conns_[static_cast<size_t>(m)]->link->sendLine(line);
+    }
+
+    // the last worldVoteMs of a world fight that rotates
+    bool Server::voteOpen(const Lobby &l) const
+    {
+        return l.world && l.match && cfg_.worldRotateMs > 0 &&
+               Clock::now() >= l.worldEndsAt - std::chrono::milliseconds(std::min(cfg_.worldVoteMs, cfg_.worldRotateMs));
+    }
+
+    // each poll: opens the vote (a WORLD line each second while it is open) and, when a world fight's time is up, rotates it
+    void Server::tickWorldRotation()
+    {
+        const auto now = Clock::now();
+        for (size_t li = 0; li < lobbies_.size(); ++li)
+        {
+            Lobby &l = lobbies_[li];
+            if (!l.open || !l.world || !l.match || cfg_.worldRotateMs <= 0)
+                continue;
+            if (now >= l.worldEndsAt)
+                rotateWorld(static_cast<int>(li));
+            else if (voteOpen(l) && now - l.worldLastLine >= std::chrono::seconds(1))
+                sendWorld(static_cast<int>(li));
+        }
+    }
+
+    // the fight is over: the stage is the vote's winner (the rotation's next with no votes), everyone is told and taken out of the match,
+    // and the world, empty, starts over on that stage; the pages come back by themselves
+    void Server::rotateWorld(int li)
+    {
+        Lobby &l = lobbies_[static_cast<size_t>(li)];
+        wotm::worldstages::Vote votes = l.worldVote;
+        votes.retain([&](int ci) { return std::find(l.members.begin(), l.members.end(), ci) != l.members.end(); });
+        const std::string next = votes.winner(worldList_, l.stage);
+        const std::string line = "WORLD " + l.code + " rotating stage=" + l.stage + " next=" + next;
+        for (int m : l.members)
+            if (conns_[static_cast<size_t>(m)]->wire >= 2)
+                conns_[static_cast<size_t>(m)]->link->sendLine(line);
+        log("lobby %s: the fight on stage %s is over; the world moves to stage %s", l.code.c_str(), l.stage.c_str(), next.c_str());
+        diagEvent(l, "event=world_rotate stage=" + l.stage + " next=" + next);
+        l.stage = next;
+        Match &m = *l.match;
+        for (size_t si = 0; si < m.slots.size(); ++si)
+        {
+            Slot &s = m.slots[si];
+            if (s.gone)
+                continue;
+            if (s.peer)
+            {
+                dataOf(s.peer) = nullptr;
+                refuse(s.peer, "world-rotating next=" + next + " the world moves to the next city");
+            }
+            dropSlot(m, static_cast<int>(si));
+        }
+        finishMatchIfEveryoneGone(li);
+    }
+
+    // VOTE <stage>: a world member's choice of the next city while the vote is open; voting again moves the vote
+    void Server::castVote(int ci, const std::vector<std::string> &w)
+    {
+        Conn &c = *conns_[static_cast<size_t>(ci)];
+        if (c.lobby < 0 || !lobbies_[static_cast<size_t>(c.lobby)].world)
+            return void(c.link->sendLine("ERROR join the world first: the vote is its"));
+        Lobby &l = lobbies_[static_cast<size_t>(c.lobby)];
+        if (w.size() < 2 || !voteOpen(l))
+            return void(c.link->sendLine("ERROR no vote is open (it opens for the last " + std::to_string(cfg_.worldVoteMs / 1000) + " s of a fight)"));
+        if (!l.worldVote.cast(worldList_, l.stage, ci, w[1]))
+            return void(c.link->sendLine("ERROR that city is not a choice (the cities are " + cfg_.worldStages + "; the fight's own city can't follow itself)"));
+        sendWorld(c.lobby);
     }
 
     void Server::leaveWorldMember(int li, const std::string &name)
@@ -1269,6 +1369,11 @@ namespace wotm_net
         log("lobby %s: match with %d player(s) (%s), stage %s, %d win(s), seed %u, %d Hz%s", l.code.c_str(), players, join(names, ",").c_str(),
             l.stage.c_str(), l.wins, seed, 60 / step, halfRate ? (" (30 Hz device: " + join(halfRateNames, ",") + ")").c_str() : "");
         l.match = std::move(m);
+        if (l.world)
+        {
+            l.worldEndsAt = Clock::now() + std::chrono::milliseconds(cfg_.worldRotateMs);
+            l.worldVote.clear();
+        }
         l.diagFile = archive_.begin(l.code, "match");
         diagEvent(l, "event=match_start players=" + std::to_string(players) + " hz=" + std::to_string(60 / step) + " half_rate_member=" +
                          (halfRate ? "1" : "0") + " stage=" + l.stage + " wins=" + std::to_string(l.wins) + " mods=" + (l.mods.empty() ? "none" : l.mods));

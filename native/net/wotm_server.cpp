@@ -20,7 +20,8 @@ namespace
     {
         std::printf("usage: wotm_server [--port 7777] [--lobbies 16] [--players 8] [--delay <frames>] [--announce <host>[:7778] [--name <name>]]\n"
                     "                   [--ws-port <port> [--ws-bind 127.0.0.1]] [--diag-dir <folder> [--diag-days 7] [--diag-max-mb 64]]\n"
-                    "                   [--world [--world-mods <list>] [--world-build <simulation id>] [--world-wait <seconds>]]\n"
+                    "                   [--world [--world-mods <list>] [--world-build <simulation id>] [--world-wait <seconds>]\n"
+                    "                    [--world-rotate <seconds>] [--world-vote <seconds>] [--world-stages <list>]]\n"
                     "       wotm_server --master [--port 7778]\n"
                     "  --port      TCP (lobby) and UDP (match) port; forward both in the router to play over the internet\n"
                     "              (with --master: the TCP port clients and servers reach the master on)\n"
@@ -38,6 +39,10 @@ namespace
                     "              --world-wait seconds (default 15) after the first player joins, or when all seats are taken\n"
                     "  --world-mods     the world's modifiers, as in a lobby's list (default glass,grow,kills)\n"
                     "  --world-build    the simulation id the world accepts (default: the first player's, until the world empties)\n"
+                    "  --world-rotate   seconds a fight lasts before the world moves to the next city (default 600; 0: never, it stays on Tsunopolis)\n"
+                    "  --world-vote     seconds at the end of a fight in which the players vote for the next city (default 60)\n"
+                    "  --world-stages   the cities in rotation order, stock stage numbers (default 1,2,4,7,9,11: Midtown Park, Gamblers Gulch,\n"
+                    "                   Metro City, Baytown, Tsunopolis, Capitol); the first fight is on Tsunopolis (9)\n"
                     "  --master    run the master server instead: the list of servers that announce themselves\n");
         return 2;
     }
@@ -94,6 +99,12 @@ int main(int argc, char **argv)
             cfg.worldBuild = argv[++i];
         else if (a == "--world-wait" && hasValue)
             cfg.worldStartWaitMs = std::max(0, std::atoi(argv[++i])) * 1000;
+        else if (a == "--world-rotate" && hasValue)
+            cfg.worldRotateMs = std::max(0, std::atoi(argv[++i])) * 1000;
+        else if (a == "--world-vote" && hasValue)
+            cfg.worldVoteMs = std::max(0, std::atoi(argv[++i])) * 1000;
+        else if (a == "--world-stages" && hasValue)
+            cfg.worldStages = argv[++i];
         else if (a == "--master")
             master = true;
         else
