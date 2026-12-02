@@ -193,6 +193,7 @@ namespace wotm_net
         expireGhosts();
         enet_host_flush(host_);   // what those queued for ENet (the relays) goes out now, not after the next poll's wait
         updateCounts();
+        logVisitors();
         if (archive_.enabled() && Clock::now() - lastPrune_ >= std::chrono::hours(1))
         {
             archive_.prune();
@@ -291,6 +292,29 @@ namespace wotm_net
             *free = std::move(c);
         else
             conns_.push_back(std::move(c));
+    }
+
+    static int64_t utcDay()
+    {
+        return std::chrono::duration_cast<std::chrono::hours>(std::chrono::system_clock::now().time_since_epoch()).count() / 24;
+    }
+
+    void Server::countVisitor(const std::string &address, const std::string &country)
+    {
+        logVisitors();
+        visitors_.record(address, country);
+    }
+
+    void Server::logVisitors()
+    {
+        const std::string finished = visitors_.rollTo(utcDay());
+        if (!finished.empty())
+            log("visitors (day ended) %s", finished.c_str());
+        if (Clock::now() - lastVisitorLog_ >= std::chrono::hours(1))
+        {
+            lastVisitorLog_ = Clock::now();
+            log("visitors %s", visitors_.summary().c_str());
+        }
     }
 
     int Server::openLobbies() const
@@ -1625,6 +1649,7 @@ namespace wotm_net
             {
                 const bool phone = proto::halfRateUserAgent(link->userAgent());
                 const std::string address = proto::clientAddress(link->peerIp(), link->forwardedAddress()), country = link->country();
+                countVisitor(address, country);
                 addConn(std::move(link), phone, address, country);   // lines that arrived with the handshake wait in the link for acceptAndReadLobby
             }
             else if (link->path() == "/match")

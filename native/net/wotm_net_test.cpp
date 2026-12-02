@@ -13,6 +13,7 @@
 #include "wotm_net_proto.hpp"
 #include "wotm_net_server.hpp"
 #include "wotm_net_socket.hpp"
+#include "wotm_net_visitors.hpp"
 #include "wotm_net_ws.hpp"
 #include "wotm_net_wslink.hpp"
 
@@ -2630,6 +2631,46 @@ namespace
         CHECK(country("CF-IPCountry: USA\r\n") == "");
         CHECK(country("CF-IPCountry: <s>\r\n") == "");
         CHECK(country("CF-IPCountry: \r\n") == "");
+    }
+
+    // the daily visitor count: connections and distinct clients per UTC day by country, kept as salted hashes whose salt is dropped at the
+    // end of the day, so no address is stored or logged
+    TEST(visitor_counter_counts_connections_and_distinct_clients_by_country)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; });
+        v.rollTo(20000);
+        CHECK(v.summary() == "day=2024-10-04 connections=0 visitors=0 countries=-");
+        v.record("198.51.100.7", "BR");
+        v.record("198.51.100.7", "BR");   // a reload or a second socket of the same page visit
+        v.record("198.51.100.8", "US");
+        v.record("198.51.100.9", "US");
+        v.record("", "");                 // no address: a connection, but nobody to tell apart
+        CHECK(v.summary() == "day=2024-10-04 connections=5 visitors=3 countries=BR:1,US:2");
+        v.record("198.51.100.10", "");
+        CHECK(v.summary() == "day=2024-10-04 connections=6 visitors=4 countries=-:1,BR:1,US:2");
+    }
+
+    TEST(visitor_counter_starts_a_fresh_day_with_a_fresh_salt)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; });
+        CHECK(v.rollTo(20000).empty());   // the first day has no finished day before it
+        v.record("198.51.100.7", "BR");
+        CHECK(v.rollTo(20000).empty());   // same day: nothing finished
+        CHECK(v.rollTo(20001) == "day=2024-10-04 connections=1 visitors=1 countries=BR:1");
+        v.record("198.51.100.7", "BR");   // the same client counts again on the new day
+        CHECK(v.summary() == "day=2024-10-05 connections=1 visitors=1 countries=BR:1");
+        CHECK(salts == 2);
+    }
+
+    TEST(visitor_counter_summary_has_no_address)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; });
+        v.rollTo(20000);
+        v.record("198.51.100.7", "BR");
+        CHECK(v.summary().find("198") == std::string::npos);
     }
 
     // a phone or tablet's browser (its lobby WebSocket's User-Agent) plays online at 30 Hz, whatever its page says

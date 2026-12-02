@@ -7,6 +7,7 @@
 #include "wotm_net_diag.hpp"
 #include "wotm_net_proto.hpp"
 #include "wotm_net_socket.hpp"
+#include "wotm_net_visitors.hpp"
 #include "wotm_net_wslink.hpp"
 
 #include <atomic>
@@ -281,6 +282,9 @@ namespace wotm_net
         std::string lobbyLine(int i) const;
 
         void updateCounts();
+        // the day's visitor count: a browser's lobby connection is counted, and the journal gets the count every hour and when the UTC day ends
+        void countVisitor(const std::string &address, const std::string &country);
+        void logVisitors();
         void announceLoop();
 
         void serviceEnet(int ms);
@@ -314,6 +318,11 @@ namespace wotm_net
         std::vector<Lobby> lobbies_;
         diag::Archive archive_;
         Clock::time_point lastPrune_{};
+        VisitorCounter visitors_{[] {
+            std::random_device rd;
+            return (static_cast<uint64_t>(rd()) << 32) | rd();
+        }};
+        Clock::time_point lastVisitorLog_ = Clock::now();
         _ENetHost *host_ = nullptr;
         bool enetUp_ = false;
         std::mt19937_64 rng_;
