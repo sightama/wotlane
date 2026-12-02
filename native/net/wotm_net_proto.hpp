@@ -619,6 +619,18 @@ namespace wotm_net::proto
         return kv;
     }
 
+    // The path a connection took to the server, "direct" (the hostname that skips Cloudflare), "proxied" (through it) or "fallback" (a page that
+    // meant the direct one and arrived through Cloudflare), "" when unknown. The connection is the evidence: the hostname it asked for
+    // (`host`, first label "ws") or Cloudflare's country header (`cfCountry`); the page's claim (HELLO path=) only fills in when there is none
+    inline std::string resolveVia(const std::string &claim, const std::string &host, const std::string &cfCountry)
+    {
+        if (host.rfind("ws.", 0) == 0)
+            return "direct";
+        if (!cfCountry.empty())
+            return claim == "direct" || claim == "fallback" ? "fallback" : "proxied";
+        return claim == "direct" || claim == "proxied" || claim == "fallback" ? claim : std::string();
+    }
+
     // a HELLO's wire level (its key=values): 0 when it says none or something that is not a level (a build from before levels)
     inline int wireOf(const std::map<std::string, std::string> &kv)
     {

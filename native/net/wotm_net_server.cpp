@@ -363,8 +363,8 @@ namespace wotm_net
             // (Cloudflare's cdn-cgi/trace) and which path it took; the header wins over the claim
             if (c.country.empty())
                 c.country = ws::cleanCountry(proto::keyValues(w)["country"]);
-            const std::string path = proto::keyValues(w)["path"];
-            c.path = path == "direct" || path == "proxied" ? path : std::string();
+            const WsLink *wsLink = dynamic_cast<WsLink *>(c.link.get());
+            c.path = proto::resolveVia(proto::keyValues(w)["path"], wsLink ? wsLink->host() : std::string(), wsLink ? wsLink->country() : std::string());
             c.link->sendLine("WELCOME " + std::to_string(openLobbies()) + (c.wire >= 1 ? " wire=" + std::to_string(proto::kWire) : ""));
             return;
         }
@@ -1571,6 +1571,8 @@ namespace wotm_net
                 s.joined = true;
                 s.peer = peer;
                 s.viaWebSocket = static_cast<bool>(peer.ws);
+                if (peer.ws)   // the match socket's own path: the lobby's may have been the direct one while this one fell back
+                    s.via = proto::resolveVia(s.via, peer.ws->link->host(), peer.ws->link->country());
                 dataOf(peer) = peerTag(static_cast<int>(li), static_cast<int>(si));
                 send(peer, proto::kControl, proto::encode(proto::Welcome{static_cast<uint8_t>(si), static_cast<uint8_t>(m->slots.size())}), true);
                 log("lobby %zu: %s reached the match (player %zu)", li, s.name.c_str(), si + 1);

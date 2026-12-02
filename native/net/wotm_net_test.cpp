@@ -2583,6 +2583,37 @@ namespace
         CHECK(p::clientAddress("203.0.113.5", "") == "203.0.113.5");
     }
 
+    // the Host a request was sent to (lower case, without a port): which hostname the client reached
+    TEST(handshake_reads_the_host_the_client_asked_for)
+    {
+        const auto host = [](const std::string &headers) {
+            const auto h = wotm_net::ws::parseHandshake("GET /lobby HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: k\r\n" + headers + "\r\n");
+            return h ? h->host : std::string("<refused>");
+        };
+        CHECK(host("") == "");
+        CHECK(host("Host: ws.playwotm.com\r\n") == "ws.playwotm.com");
+        CHECK(host("host: WS.PlayWotm.com:443\r\n") == "ws.playwotm.com");
+        CHECK(host("Host: 127.0.0.1:7780\r\n") == "127.0.0.1");
+        CHECK(host("Host: <s>\r\n") == "");
+    }
+
+    // which path a connection really took: the hostname it reached and Cloudflare's header are evidence, the page's claim only fills in
+    // when there is none; a page that said direct but arrived through Cloudflare fell back
+    TEST(resolve_via_trusts_the_connection_over_the_claim)
+    {
+        CHECK(p::resolveVia("direct", "ws.playwotm.com", "") == "direct");
+        CHECK(p::resolveVia("proxied", "ws.playwotm.com", "") == "direct");
+        CHECK(p::resolveVia("", "ws.playwotm.com", "") == "direct");
+        CHECK(p::resolveVia("direct", "playwotm.com", "BR") == "fallback");
+        CHECK(p::resolveVia("fallback", "playwotm.com", "BR") == "fallback");
+        CHECK(p::resolveVia("proxied", "playwotm.com", "BR") == "proxied");
+        CHECK(p::resolveVia("", "playwotm.com", "BR") == "proxied");
+        CHECK(p::resolveVia("direct", "127.0.0.1", "") == "direct");
+        CHECK(p::resolveVia("fallback", "127.0.0.1", "") == "fallback");
+        CHECK(p::resolveVia("sideways", "127.0.0.1", "") == "");
+        CHECK(p::resolveVia("", "", "") == "");
+    }
+
     // Cloudflare's country of the client (CF-IPCountry: two letters, or XX and T1): kept upper case, anything else is no country
     TEST(handshake_reads_the_clients_country_from_cloudflare)
     {
@@ -3690,7 +3721,7 @@ namespace
         CHECK(readUntil(b, "JOINED") == "JOINED " + code);
         const std::string all = waitForDiag(dir, "player=Bia");
         CHECK(all.find("event=join player=Ana transport=tcp half_rate=0 country=- via=- members=1") != std::string::npos);
-        CHECK(all.find("event=join player=Bia transport=ws half_rate=0 country=BR via=- members=2") != std::string::npos);
+        CHECK(all.find("event=join player=Bia transport=ws half_rate=0 country=BR via=proxied members=2") != std::string::npos);
         CHECK(all.find("198.51.100.7") == std::string::npos);
     }
 
@@ -3720,11 +3751,13 @@ namespace
         auto bia = join("CF-IPCountry: JP\r\n", "country=BR path=proxied", "Bia", code);
         auto cy = join("", "country=<s> path=sideways", "Cy", code);
         auto di = join("", "country=T1", "Di", code);
-        const std::string all = waitForDiag(dir, "player=Di");
+        auto eve = join("CF-IPCountry: DE\r\n", "path=direct", "Eve", code);   // said direct, arrived through Cloudflare
+        const std::string all = waitForDiag(dir, "player=Eve");
         CHECK(all.find("event=join player=Ana transport=ws half_rate=0 country=BR via=direct members=1") != std::string::npos);
         CHECK(all.find("event=join player=Bia transport=ws half_rate=0 country=JP via=proxied members=2") != std::string::npos);
         CHECK(all.find("event=join player=Cy transport=ws half_rate=0 country=- via=- members=3") != std::string::npos);
         CHECK(all.find("event=join player=Di transport=ws half_rate=0 country=T1 via=- members=4") != std::string::npos);
+        CHECK(all.find("event=join player=Eve transport=ws half_rate=0 country=DE via=fallback members=5") != std::string::npos);
     }
 
     // After a match the page is back on its front panel, with no lobby connection: its report says which lobby and who it was. Nothing
