@@ -201,8 +201,10 @@ inline std::vector<uint8_t> encode(const rb::State &st, const rb::Snapshot &s, c
 }
 
 // Rebuilds the donor's snapshot over `base` (this PC's own snapshot of the fight's first frame, saved by `st`) into `out`, for st.load.
-// False, with `why`, for a state another build wrote or one that is damaged: every count, size, index and address is checked
-inline bool decode(const rb::State &st, const rb::Snapshot &base, const uint8_t *data, size_t n, rb::Snapshot &out, std::string &why)
+// False, with `why`, for a state another build wrote or one that is damaged: every count, size, index and address is checked, and the
+// paged ranges (where st.load writes the paged memory) start at 0 and end within `pagedLimit`, the bytes of this PC's paged memory
+inline bool decode(const rb::State &st, const rb::Snapshot &base, uint32_t pagedLimit, const uint8_t *data, size_t n, rb::Snapshot &out,
+                   std::string &why)
 {
     auto fail = [&why](const char *w) {
         why = w;
@@ -230,8 +232,9 @@ inline bool decode(const rb::State &st, const rb::Snapshot &base, const uint8_t 
             for (uint32_t r = 0; r < ranges; ++r)
             {
                 const uint32_t from = in.pod<uint32_t>(), to = in.pod<uint32_t>();
-                if (!in.ok || from >= to || from % kChunkBytes || to % kChunkBytes || (!out.pagedRanges.empty() && from < out.pagedRanges.back().second) ||
-                    (total += to - from) > kMaxPagedBytes)
+                const bool first = out.pagedRanges.empty();
+                if (!in.ok || from >= to || from % kChunkBytes || to % kChunkBytes || to > pagedLimit || (first && from != 0u) ||
+                    (!first && from < out.pagedRanges.back().second) || (total += to - from) > kMaxPagedBytes)
                     return fail("bad paged ranges");
                 out.pagedRanges.push_back({from, to});
             }

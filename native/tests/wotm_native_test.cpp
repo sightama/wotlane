@@ -1342,6 +1342,8 @@ namespace
 
     // ---- mid-fight drop-in: the room's state, from a donor's PC to a joiner's (wotm_dropin.hpp) ----
 
+    constexpr uint32_t kDropInRam = PagedRam::kPages * rb::kPageBytes;   // the paged memory a joiner's restore may write
+
     // One PC's state: paged RAM, a fixed piece, a piece whose size changes and a stream's samples (a blob). Two PCs that booted the same
     // fight start equal: a joiner's baseline (its own fight's first frame) is the donor's
     struct DropInPc
@@ -1391,7 +1393,7 @@ namespace
         const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
         rb::Snapshot got;
         std::string why;
-        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, data.data(), data.size(), got, why));
+        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, data.data(), data.size(), got, why));
         CHECK(why.empty() && got.frame == 900u);
         CHECK(!p.joiner.sameAs(p.donor));
         CHECK(p.joiner.st.load(got));
@@ -1427,7 +1429,7 @@ namespace
         CHECK(data.size() < 2u * rb::kPageBytes + 600u);   // page 6 (outside the first frame's ranges) and the one written
         rb::Snapshot got;
         std::string why;
-        CHECK(wotm::dropin::decode(joiner.st, joinerBase, data.data(), data.size(), got, why));
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, data.data(), data.size(), got, why));
         CHECK(got.pagedRanges == now.pagedRanges && got.paged == now.paged);
     }
 
@@ -1443,22 +1445,31 @@ namespace
         rb::State other;
         p.joiner.ram.add(other);
         other.add(rb::memoryPiece("something else", &extra, sizeof extra));
-        CHECK(!wotm::dropin::decode(other, p.joinerBase, data.data(), data.size(), got, why) && !why.empty());
+        CHECK(!wotm::dropin::decode(other, p.joinerBase, kDropInRam, data.data(), data.size(), got, why) && !why.empty());
         for (size_t n = 0; n < data.size(); n += 7)
-            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, data.data(), n, got, why));
+            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, data.data(), n, got, why));
         // a paged range whose end is not a page boundary (the snapshot's ranges always are)
         std::vector<uint8_t> unaligned = data;
         const size_t rangeEnd = 4 + 4 + 8 + 4 + 4 + 4;   // magic, frame, layout, piece count, range count, the first range's start
         const uint32_t odd = 8u * rb::kPageBytes - 100u;
         std::memcpy(unaligned.data() + rangeEnd, &odd, sizeof odd);
-        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, unaligned.data(), unaligned.size(), got, why) && why == "bad paged ranges");
+        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, unaligned.data(), unaligned.size(), got, why) && why == "bad paged ranges");
+        // a range past this PC's paged memory (its restore would write beyond the RAM), or a first range that doesn't start at 0
+        std::vector<uint8_t> past = data;
+        const uint32_t far = kDropInRam + rb::kPageBytes;
+        std::memcpy(past.data() + rangeEnd, &far, sizeof far);
+        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, past.data(), past.size(), got, why) && why == "bad paged ranges");
+        std::vector<uint8_t> offset = data;
+        const uint32_t page = rb::kPageBytes;
+        std::memcpy(offset.data() + rangeEnd - 4, &page, sizeof page);
+        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, offset.data(), offset.size(), got, why) && why == "bad paged ranges");
         std::mt19937 rng(5);
         for (int i = 0; i < 300; ++i)
         {
             std::vector<uint8_t> bad = data;
             for (int k = 0; k < 3; ++k)
                 bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
-            wotm::dropin::decode(p.joiner.st, p.joinerBase, bad.data(), bad.size(), got, why);
+            wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, bad.data(), bad.size(), got, why);
         }
     }
 
