@@ -62,6 +62,17 @@ class SummarizeTest(unittest.TestCase):
         self.assertAlmostEqual(diag_summary.by_country(rows)[0]['wait_pct'], 1.0)
 
 
+    def test_split_path_compares_direct_and_proxied_inside_a_country(self):
+        rows = self.rows([line(1, 'US', rtt=30, extra=' via=direct'), line(2, 'US', rtt=40, extra=' via=direct'), line(3, 'US', rtt=48, extra=' via=proxied'),
+                          line(1, 'US', rtt=52)])
+        out = {(g['country'], g['via']): g for g in diag_summary.by_country(rows, split_path=True)}
+        self.assertEqual(out[('US', 'direct')]['players'], 2)
+        self.assertEqual(out[('US', 'direct')]['rtt_med_ms'], 35)
+        self.assertEqual(out[('US', 'proxied')]['rtt_med_ms'], 48)
+        self.assertEqual(out[('US', '-')]['rtt_med_ms'], 52)
+        self.assertIn('direct', diag_summary.table(list(out.values())))
+
+
 class FilesTest(unittest.TestCase):
     def test_reads_summary_files_only_and_prints_a_table(self):
         with tempfile.TemporaryDirectory() as d:

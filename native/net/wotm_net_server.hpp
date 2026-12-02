@@ -105,6 +105,7 @@ namespace wotm_net
             std::string name;
             std::string address;   // where it connects from (proto::clientAddress), "" if unknown; never logged or sent
             std::string country;   // its country as Cloudflare says it (a browser's CF-IPCountry), "" if unknown; logged in the diag's join
+            std::string path;      // HELLO path=: "direct" (the page's own hostname for the WebSocket) or "proxied" (through Cloudflare), "" if it said neither
             proto::Pick pick;   // monster and skin for the next match
             Clock::time_point chatWindow{};   // start of the current chat window and the lines sent in it
             int chatLines = 0;
@@ -158,6 +159,7 @@ namespace wotm_net
             } window;
             Clock::time_point lastInput{};
             std::string country;               // the member's country (Conn::country), for the match summary
+            std::string via;                   // Conn::path
             bool viaWebSocket = false;         // how it reached the match, kept after the peer is gone
             Clock::time_point endedAt{};       // when it left the started match
             diag::PlayerSummary stats;         // its match in numbers, written when the match ends (Server::writeSummaries)

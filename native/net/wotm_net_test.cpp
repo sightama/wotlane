@@ -3689,9 +3689,42 @@ namespace
         b.sendLine("JOIN " + code + " Bia 1");
         CHECK(readUntil(b, "JOINED") == "JOINED " + code);
         const std::string all = waitForDiag(dir, "player=Bia");
-        CHECK(all.find("event=join player=Ana transport=tcp half_rate=0 country=- members=1") != std::string::npos);
-        CHECK(all.find("event=join player=Bia transport=ws half_rate=0 country=BR members=2") != std::string::npos);
+        CHECK(all.find("event=join player=Ana transport=tcp half_rate=0 country=- via=- members=1") != std::string::npos);
+        CHECK(all.find("event=join player=Bia transport=ws half_rate=0 country=BR via=- members=2") != std::string::npos);
         CHECK(all.find("198.51.100.7") == std::string::npos);
+    }
+
+    // A page on the direct hostname has no Cloudflare in front, so it says its own country (from Cloudflare's /cdn-cgi/trace, which
+    // keeps no address here) and which path it took (HELLO country=<XX> path=direct|proxied). Cloudflare's header wins over the claim,
+    // and anything that is not a country code or a known path is left out
+    TEST(hello_country_and_path_reach_the_join_event_and_the_summary)
+    {
+        const fs::path dir = tempDir("hellopath");
+        ServerConfig cfg = wsTestConfig();
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        const auto join = [&](const std::string &headers, const std::string &hello, const std::string &name, std::string &code) {
+            wotm_net::WsLink l;
+            std::string err;
+            CHECK(l.connect(wsUrl(cfg, "/lobby"), 2000, err, headers));
+            l.sendLine("HELLO " + std::to_string(p::kProtocol) + " b1 " + hello);
+            CHECK(readUntil(l, "WELCOME").rfind("WELCOME", 0) == 0u);
+            l.sendLine(code.empty() ? "CREATE Lobby " + name + " 3" : "JOIN " + code + " " + name + " 1");
+            const std::string r = readUntil(l, code.empty() ? "CREATED" : "JOINED");
+            if (code.empty())
+                code = r.substr(8, 4);
+            return l;
+        };
+        std::string code;
+        auto ana = join("", "country=br path=direct", "Ana", code);
+        auto bia = join("CF-IPCountry: JP\r\n", "country=BR path=proxied", "Bia", code);
+        auto cy = join("", "country=<s> path=sideways", "Cy", code);
+        auto di = join("", "country=T1", "Di", code);
+        const std::string all = waitForDiag(dir, "player=Di");
+        CHECK(all.find("event=join player=Ana transport=ws half_rate=0 country=BR via=direct members=1") != std::string::npos);
+        CHECK(all.find("event=join player=Bia transport=ws half_rate=0 country=JP via=proxied members=2") != std::string::npos);
+        CHECK(all.find("event=join player=Cy transport=ws half_rate=0 country=- via=- members=3") != std::string::npos);
+        CHECK(all.find("event=join player=Di transport=ws half_rate=0 country=T1 via=- members=4") != std::string::npos);
     }
 
     // After a match the page is back on its front panel, with no lobby connection: its report says which lobby and who it was. Nothing
@@ -3884,15 +3917,15 @@ namespace
         a.stop();
         b.stop();
         const std::string all = waitForDiag(dir, "event=match_over");
-        CHECK(all.find("event=summary player=Ana slot=0 country=- transport=enet hz=60 players=2") != std::string::npos);
-        CHECK(all.find("event=summary player=Bia slot=1 country=- transport=ws hz=60 players=2") != std::string::npos);
+        CHECK(all.find("event=summary player=Ana slot=0 country=- via=- transport=enet hz=60 players=2") != std::string::npos);
+        CHECK(all.find("event=summary player=Bia slot=1 country=- via=- transport=ws hz=60 players=2") != std::string::npos);
         CHECK(all.find("lag_med_ms=2.5 lag_max_ms=9 waits=4 wait_ms=120 ua=Chrome-131") != std::string::npos);
         std::string day;
         for (const auto &e : fs::directory_iterator(dir))
             if (e.path().filename().string().rfind("summary-", 0) == 0)
                 day += readFile(e.path());
         CHECK(countOf(day, "src=server lobby=") == 2u);
-        CHECK(day.find("slot=0 country=- transport=enet hz=60 players=2 secs=") != std::string::npos);
+        CHECK(day.find("slot=0 country=- via=- transport=enet hz=60 players=2 secs=") != std::string::npos);
         CHECK(day.find("Ana") == std::string::npos && day.find("Bia") == std::string::npos && day.find("player=") == std::string::npos);
     }
 

@@ -373,6 +373,8 @@ cause can be read afterwards without asking anyone to copy logs.
   (`Limits::summaryKeepDays`) and the size cap never removes them; they hold a few hundred bytes per player and match.
   `python3 tools/diag_summary.py <folder> [--days 14]` sums a copy of them up per country: players, median and 90th percentile ping,
   worst ping, delay, the share of players whose main thread lagged over 5 ms, the share of play time spent waiting, and the browser.
+  `via` is the path the page said it took (`direct`: the hostname that skips Cloudflare, `proxied`, `-` for none; `docs/passos/DIRECT_WEBSOCKET.md`, HELLO
+  `path=` and `country=`); `--split-path` compares the two within each country.
 - **Reading it.** `sh scripts/match_diag.sh <lobby code>|latest` in the private coord repo pulls the files over `gcloud compute ssh`
   and prints, per player, the device, the numbers, what looks wrong (a game that computes fewer frames than the match needs, time blocked
   waiting, high ping or jitter, bursts of input packets, late frames, long tasks, dropped audio buffers, a hidden tab), who likely held the

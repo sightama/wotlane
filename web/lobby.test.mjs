@@ -484,3 +484,17 @@ test('the page speaks the protocol and wire level of native/net/wotm_net_proto.h
   assert.equal(WIRE, Number(header.match(/constexpr int kWire = (\d+);/)[1]));
   assert.equal(WORLD_CODE, header.match(/kWorldCode = "(\w+)";/)[1]);
 });
+
+test('LobbyClient names the path it took and its own country in its HELLO, when it knows them', async () => {
+  const ws = new FakeSocket();
+  const client = new LobbyClient(ws, 'wl-1', { path: 'direct', country: 'DE' });
+  const ready = client.ready;
+  ws.open();
+  assert.equal(ws.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} path=direct country=DE`);
+  ws.reply('WELCOME 0');
+  await ready;
+  const proxied = new FakeSocket();
+  new LobbyClient(proxied, 'wl-1', { path: 'proxied' });
+  proxied.open();
+  assert.equal(proxied.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} path=proxied`);
+});

@@ -359,6 +359,12 @@ namespace wotm_net
             c.halfRate = c.halfRate || proto::keyValues(w)["hz"] == "30";   // HELLO <protocol> <build> [hz=30], or a phone's User-Agent
             c.rejoin = proto::keyValues(w)["rejoin"] == "1";                // [rejoin=1]: TOKEN on join, a ghost when it drops
             c.wire = proto::wireOf(proto::keyValues(w));                    // [wire=<n>]: what this client knows
+            // [country=<XX>] [path=direct|proxied]: a page on the direct hostname has no Cloudflare header, so it says its own country
+            // (Cloudflare's cdn-cgi/trace) and which path it took; the header wins over the claim
+            if (c.country.empty())
+                c.country = ws::cleanCountry(proto::keyValues(w)["country"]);
+            const std::string path = proto::keyValues(w)["path"];
+            c.path = path == "direct" || path == "proxied" ? path : std::string();
             c.link->sendLine("WELCOME " + std::to_string(openLobbies()) + (c.wire >= 1 ? " wire=" + std::to_string(proto::kWire) : ""));
             return;
         }
@@ -709,6 +715,7 @@ namespace wotm_net
         log("lobby %s: %s joined (monster %s), %zu player(s)", l.code.c_str(), name.c_str(), pick.text().c_str(), l.members.size());
         diagEvent(l, "event=join player=" + name + " transport=" + (dynamic_cast<WsLink *>(c.link.get()) ? "ws" : "tcp") +
                          " half_rate=" + (c.halfRate ? "1" : "0") + " country=" + (c.country.empty() ? "-" : c.country) +
+                         " via=" + (c.path.empty() ? "-" : c.path) +
                          " members=" + std::to_string(l.members.size()));
         sendMembers(li);
         if (l.world)
@@ -1258,6 +1265,7 @@ namespace wotm_net
             s.token = hex64(rng_());
             s.name = c.name;
             s.country = c.country;
+            s.via = c.path;
             s.need.assign(static_cast<size_t>(players), 0u);
             s.sent.assign(static_cast<size_t>(players), 0u);
             m->slots.push_back(std::move(s));
@@ -1688,7 +1696,7 @@ namespace wotm_net
             const Slot &s = m.slots[i];
             const auto end = s.endedAt == Clock::time_point{} ? now : s.endedAt;
             const long secs = std::chrono::duration_cast<std::chrono::seconds>(end - m.created).count();
-            const std::string body = "slot=" + std::to_string(i) + " country=" + (s.country.empty() ? "-" : s.country) + " transport=" +
+            const std::string body = "slot=" + std::to_string(i) + " country=" + (s.country.empty() ? "-" : s.country) + " via=" + (s.via.empty() ? "-" : s.via) + " transport=" +
                                      (s.viaWebSocket ? "ws" : "enet") + " hz=" + std::to_string(60 / m.step) + " players=" +
                                      std::to_string(m.slots.size()) + " secs=" + std::to_string(secs) + " " + s.stats.format();
             diagEvent(l, "event=summary player=" + s.name + " " + body);

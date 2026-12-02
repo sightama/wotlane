@@ -144,8 +144,11 @@ export function phoneDevice(win) {
 // One lobby connection. Requests wait for their reply (or the ERROR that refuses them), in order; MEMBERS, SETTINGS and MATCH can
 // arrive at any time and go to onMembers, onSettings and onMatch. `socket` is a WebSocket (or anything with send, close and the
 // on* handlers). `halfRate`: this device's matches run at 30 Hz (halfRateDevice).
+// what a request is refused with when the socket closes under it
+export const LOST_CONNECTION = 'lost the connection to the game server';
+
 export class LobbyClient {
-  constructor(socket, build, { halfRate = false } = {}) {
+  constructor(socket, build, { halfRate = false, path = '', country = '' } = {}) {
     this.socket = socket;
     this.settings = {};
     this.code = '';
@@ -170,7 +173,7 @@ export class LobbyClient {
     this.ready = this.expect(['WELCOME']);
     this.ready.catch(() => this.close());   // a refused HELLO leaves nothing to keep open
     // rejoin=1: a token after the join, so the page that reloads after a match can come back to the same lobby (REJOIN, quick rematch)
-    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}`);
+    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}`);
   }
 
   expect(replies) {
@@ -232,7 +235,7 @@ export class LobbyClient {
 
   closed() {
     this.isClosed = true;
-    for (const w of this.waiting.splice(0)) w.reject(new Error('lost the connection to the game server'));
+    for (const w of this.waiting.splice(0)) w.reject(new Error(LOST_CONNECTION));
     this.onClose?.();
   }
 

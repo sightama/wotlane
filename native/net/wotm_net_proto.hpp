@@ -571,7 +571,7 @@ namespace wotm_net::proto
     // next member becomes owner. The lobby has a 4-letter code (to join without the list) and may have a password. Members stay in it
     // during the match and, when the match ends (everyone has left it: QUIT closes the game), it goes back to waiting with the same
     // members. An empty lobby closes.
-    // client: HELLO <protocol> <build> [hz=30] [rejoin=1] [wire=<n>] | LIST | CREATE <lobby> <name> <monster> [password] | JOIN <code> <name> <monster> [password] |
+    // client: HELLO <protocol> <build> [hz=30] [rejoin=1] [wire=<n>] [path=direct|proxied] [country=<XX>] | LIST | CREATE <lobby> <name> <monster> [password] | JOIN <code> <name> <monster> [password] |
     //         SET [stage=<stage>] [wins=<wins>] [mods=<list>] | MONSTER <monster> (any member, while the lobby waits) | START | LEAVE |
     //         CHAT <text> (printable text up to kMaxChatBytes, kChatBurst lines per kChatWindowMs, only while the lobby waits) |
     //         KICK <name> | OWNER <name> (owner only, while the lobby waits: remove a member, who can't join this lobby again for a while;
