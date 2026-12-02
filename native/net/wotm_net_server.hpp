@@ -193,6 +193,7 @@ namespace wotm_net
             std::string via;                   // Conn::path
             bool viaWebSocket = false;         // how it reached the match, kept after the peer is gone
             Clock::time_point endedAt{};       // when it left the started match
+            Clock::time_point seatedAt{};      // a joiner: when its seat became its own (its summary counts from there)
             diag::PlayerSummary stats;         // its match in numbers, written when the match ends (Server::writeSummaries)
             // per player, the first frame to send next: what the client lacks, except that a WebSocket (reliable and ordered) delivers
             // everything sent, so nothing goes twice (a silent browser isn't sent the same frames every tick until its buffers fill)
@@ -392,6 +393,8 @@ namespace wotm_net
         void dropSlot(Match &m, int slot, bool recheck = true);
         // ends the lobby's match if every slot has left, returning true when the match closed
         void writeSummaries(const Match &m, const Lobby &l);
+        // one seat's: a seat nobody reached, a joiner never seated, or one that went before the first frame played nothing
+        void writeSummary(const Match &m, const Lobby &l, size_t slot);
         bool finishMatchIfEveryoneGone(int lobby);
         void tickMatches();
         // the bot seats' inputs (bot-marked), up to the newest frame any member has sent: nobody ever waits for a bot

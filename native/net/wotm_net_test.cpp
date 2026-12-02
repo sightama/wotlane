@@ -5828,6 +5828,38 @@ namespace
         }));
     }
 
+    // a seat changes hands in a world fight: a joiner that took its seat over and left has its summary written when it leaves, counted
+    // from its takeover; one refused before its takeover played nothing and has none, and neither do the bots
+    TEST(world_joiner_summaries_follow_who_held_the_seat)
+    {
+        const fs::path dir = tempDir("joinersummary");
+        ServerConfig cfg = worldConfig();
+        cfg.diagDir = dir.string();
+        cfg.summaryMinSecs = 0;
+        cfg.dropInLimitMs = 2000;
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame && bia->frame > bia->client.takeoverFrame() + 10; }));
+        bia->halt();
+        bia->client.stop();
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        MatchClient caio;   // gets the state and never says ready: refused before its takeover
+        std::string err;
+        CHECK(caio.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(c, "MATCH")))), err) && caio.waitStarted(5000));
+        CHECK(waitFor([&] { return caio.status() == Status::Rejected; }));
+        ana->halt();
+        ana->client.stop();
+        const std::string all = waitForDiag(dir, "event=match_over");
+        CHECK(countOf(all, "event=summary player=Ana slot=0") == 1u);
+        CHECK(countOf(all, "event=summary player=Bia slot=4") == 1u);
+        CHECK(countOf(all, "event=summary player=Caio") == 0u);
+        CHECK(countOf(all, "event=summary player=CPU") == 0u);
+    }
+
     TEST(world_takes_up_to_four_of_a_species_and_stock_monsters_only)
     {
         ServerConfig cfg = worldConfig();

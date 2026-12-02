@@ -631,6 +631,9 @@ namespace wotm_net
         s.name = c.name;
         s.reservedAt = Clock::now();
         s.ownFrom = s.hashFrom = kNoFrame;
+        s.country = c.country, s.via = c.path, s.viaWebSocket = false;
+        s.stats = {};
+        s.endedAt = s.seatedAt = {};
         s.halfRate = c.halfRate;
         proto::parsePick(m.monsters[static_cast<size_t>(seat)], c.pick);
         sendMembers(c.lobby);
@@ -666,6 +669,7 @@ namespace wotm_net
         for (uint32_t f = m.inputs.nextMissing(si); f < t; ++f)
             m.inputs.set(si, f, PadState::botInput());
         s.bot = false;
+        s.seatedAt = Clock::now();
         s.ownFrom = t;
         for (Slot &o : m.slots)
             o.dirty = true;
@@ -2251,6 +2255,7 @@ namespace wotm_net
         const bool handBack = world && m.started && static_cast<size_t>(si) >= kFirstTakeableSeat;
         if (handBack)
         {
+            writeSummary(m, lobbies_[static_cast<size_t>(m.lobby)], static_cast<size_t>(si));   // the seat's next holder starts its own
             s.bot = true;
             s.peer = {};
             releaseSeat(m, s);
@@ -2288,21 +2293,24 @@ namespace wotm_net
     {
         if (!m.started)
             return;
-        const Clock::time_point now = Clock::now();
         for (size_t i = 0; i < m.slots.size(); ++i)
-        {
-            const Slot &s = m.slots[i];
-            const bool left = s.endedAt != Clock::time_point{};
-            if (!s.joined || (left && s.endedAt < m.startedAt))   // a seat nobody reached, or one that went before the first frame, played nothing
-                continue;
-            const long secs = std::max<long>(0, std::chrono::duration_cast<std::chrono::seconds>((left ? s.endedAt : now) - m.startedAt).count());
-            const std::string body = "slot=" + std::to_string(i) + " country=" + (s.country.empty() ? "-" : s.country) + " via=" + (s.via.empty() ? "-" : s.via) + " transport=" +
-                                     (s.viaWebSocket ? "ws" : "enet") + " hz=" + std::to_string(60 / m.step) + " players=" +
-                                     std::to_string(m.slots.size()) + " secs=" + std::to_string(secs) + " " + s.stats.format();
-            diagEvent(l, "event=summary player=" + s.name + " " + body);
-            if (m.slots.size() >= 2 && secs >= cfg_.summaryMinSecs)   // the journal has the line above, and this one has no name
-                archive_.append(archive_.summaryFile(), diag::utcNow() + " src=server lobby=" + l.code + " event=summary " + body);
-        }
+            writeSummary(m, l, i);
+    }
+
+    void Server::writeSummary(const Match &m, const Lobby &l, size_t i)
+    {
+        const Slot &s = m.slots[i];
+        const bool left = s.endedAt != Clock::time_point{};
+        const Clock::time_point from = s.seatedAt != Clock::time_point{} ? s.seatedAt : m.startedAt;
+        if (!s.joined || (s.joiner && s.bot) || (left && s.endedAt < from))
+            return;
+        const long secs = std::max<long>(0, std::chrono::duration_cast<std::chrono::seconds>((left ? s.endedAt : Clock::now()) - from).count());
+        const std::string body = "slot=" + std::to_string(i) + " country=" + (s.country.empty() ? "-" : s.country) + " via=" + (s.via.empty() ? "-" : s.via) + " transport=" +
+                                 (s.viaWebSocket ? "ws" : "enet") + " hz=" + std::to_string(60 / m.step) + " players=" +
+                                 std::to_string(m.slots.size()) + " secs=" + std::to_string(secs) + " " + s.stats.format();
+        diagEvent(l, "event=summary player=" + s.name + " " + body);
+        if (m.slots.size() >= 2 && secs >= cfg_.summaryMinSecs)   // the journal has the line above, and this one has no name
+            archive_.append(archive_.summaryFile(), diag::utcNow() + " src=server lobby=" + l.code + " event=summary " + body);
     }
 
     bool Server::finishMatchIfEveryoneGone(int li)
