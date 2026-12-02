@@ -129,10 +129,8 @@ export class ServerPath {
     };
     let timer;
     const late = new Promise((resolve) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        resolve('');
-      }, this.timeoutMs);
+      timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      controller.signal.addEventListener('abort', () => resolve(''));   // the timeout, or settle() giving up on the country
     });
     try {
       return await Promise.race([read(), late]);
