@@ -537,16 +537,25 @@ namespace
 #endif
 }
 
+namespace
+{
+    bool g_useExact = std::getenv("WOTM_VU0_EXACT") != nullptr;
+}
+
+void wotmVu0UseExact(bool exact)
+{
+    g_useExact = exact;
+}
+
 // Called on the EE thread only. WOTM_VU0_EXACT=1 runs the exact-flags copies instead (to tell a float-path problem from anything
 // else); WOTM_VU0AB=1 runs both on every call and logs a difference.
 void wotmVu0NativeRun(WotmVu0Fn fn, VU1State &state, uint8_t *vu0Data)
 {
 #ifdef WOTM_VU0_HAVE_EXACT
     static const bool s_check = std::getenv("WOTM_VU0AB") != nullptr;
-    static const bool s_exact = std::getenv("WOTM_VU0_EXACT") != nullptr;
     if (s_check)
         return runChecked(fn, state, vu0Data);
-    if (s_exact)
+    if (g_useExact)
         if (const WotmVu0Fn exact = exactOf(fn))
             return exact(state, vu0Data);
 #endif

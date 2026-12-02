@@ -136,6 +136,7 @@ std::atomic<uint32_t> g_wotmCheatKill{0};
 #include "wotm_detmath.hpp"   // trig with the same bits on every machine, for results that reach guest RAM (wotm_orbit.inc, lock-on)
 #include "wotm_zip.hpp"   // the stages' .TEX/.RTX unzip on the host (zipInflateCodesNative)
 #include "ps2_stubs.h"   // the runtime's host state the game reads back (wotm_rollback.inc)
+#include "wotm_vu0_native.h"   // wotmVu0UseExact, for WOTM_SIMAB (wotm_hierfast.inc)
 std::atomic<bool> g_wotmFreeCam{false};
 std::atomic<bool> g_wotmFreeCamPad{false};
 std::mutex g_wotmFreeCamM;
@@ -1223,6 +1224,8 @@ namespace
         g_origTimerInit(rdram, ctx, runtime);
     }
 
+#include "wotm_hierfast.inc"   // the hierarchy walk with host registers (WOTM_HIERFAST, WOTM_HIERAB) and WOTM_SIMAB
+
     void waitMinRateByVblanks(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         // only on entry: resuming mid-function (after a sceGsSyncV in the loop) already has D_006F8DC0 updated. A rollback (WOTM_ROLLBACK)
@@ -1231,6 +1234,7 @@ namespace
         {
             // a frame run again by a rollback was drawn, logged, paced and stopped on the first time: only its state is redone
             const bool redo = wotm_rollback::resimulating();
+            wotm_simab::frameEnd(redo);   // the frame just computed, timed (WOTM_SIMAB)
             // [field] for the previous frame: this runs every frame (timerGetUpdateRate doesn't: in the menu and at the start of a stage
             // there are frames with no call, and the line added up two frames)
             if (g_fieldLog && !redo)
@@ -1282,6 +1286,7 @@ namespace
             wotm_rollback::played();               // the hybrid netcode's frame cost (WOTM_ROLLBACK)
             wotm_rollback::boundary(rdram, ctx);   // snapshot, synctest (WOTM_SYNCTEST)
             wotm_sync::frame(rdram, kFieldCounter, kFieldCounterAtStart, kFieldsForAverage);   // fixed step and state hash (WOTM_FIXEDSTEP, WOTM_STATEHASH)
+            wotm_simab::frameStart();   // the next frame's variant and start time (WOTM_SIMAB)
         }
         g_origWaitMinRate(rdram, ctx, runtime);
     }
@@ -2299,7 +2304,6 @@ namespace
 
 #include "wotm_modifiers.inc"   // gameplay modifiers: Super Jump, Fast Monsters, Turbo
 #include "wotm_rollback.inc"   // rollback snapshots and WOTM_SYNCTEST (after the state it saves)
-#include "wotm_hierfast.inc"   // the hierarchy walk with host registers (WOTM_HIERFAST, WOTM_HIERAB)
 }
 
 namespace

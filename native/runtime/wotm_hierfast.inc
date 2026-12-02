@@ -10,6 +10,12 @@
 // once with the originals and once with these, alternating which goes first, and compares guest RAM, the scratchpad, VU0 data memory
 // and the CPU context byte for byte; the second run's result is kept. Every 300 calls it logs the mismatches and the thread CPU time
 // of each variant.
+//
+// WOTM_SIMAB=vu0|walk (fixed step, a timing): every frame alternates between the old and the new way of one part, which give the
+// same bits, and the game thread's CPU time of each frame is logged by variant every 600 frames, with the mean difference of
+// consecutive old/new pairs of played frames and its spread. vu0: VU0 flags in double for every operation (old) or from the float
+// result where possible (new); walk: the original walk functions (old) or these (new).
+
 
 namespace
 {
@@ -55,6 +61,18 @@ namespace
         return runtime->eeCheckpointDue();
     }
 
+    // the game thread's CPU time, so other load on the machine doesn't count (wall time where there is no per-thread clock)
+    double threadCpuMs()
+    {
+#if defined(CLOCK_THREAD_CPUTIME_ID) && !defined(__EMSCRIPTEN__)
+        timespec ts{};
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+#else
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+    }
+
     struct WotmHnFunction
     {
         uint32_t address;
@@ -80,18 +98,6 @@ namespace wotm_hierfast
     {
         for (size_t k = 0; k < kCount; ++k)
             g_runtime->registerFunction(kWotmHnFunctions[k].address, native ? kWotmHnFunctions[k].fn : g_original[k]);
-    }
-
-    // the game thread's CPU time, so other load on the machine doesn't count (wall time where there is no per-thread clock)
-    double threadCpuMs()
-    {
-#if defined(CLOCK_THREAD_CPUTIME_ID) && !defined(__EMSCRIPTEN__)
-        timespec ts{};
-        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-        return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
-#else
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
-#endif
     }
 
     // The guest state one run of hier() leaves: RAM, scratchpad, VU0 data memory and the CPU context
@@ -177,7 +183,7 @@ namespace wotm_hierfast
 
     struct AbStats
     {
-        uint64_t calls = 0, mismatches = 0, skipped = 0;
+        uint64_t calls = 0, mismatches = 0, skipped = 0, nativeFirstMismatches = 0;
         double ms[2] = {0, 0};   // thread CPU time: original, native
     } g_ab;
 
@@ -245,6 +251,7 @@ namespace wotm_hierfast
         }
         if (ramSame && sprSame && vu0Same && ctxDiff.empty())
             return;
+        g_ab.nativeFirstMismatches += nativeFirst ? 1 : 0;
         const bool log = ++g_ab.mismatches <= 5;
         if (log)
         {
@@ -263,8 +270,8 @@ namespace wotm_hierfast
         const double compared = (double)std::max<uint64_t>(1, g_ab.calls - g_ab.skipped);
         static uint64_t s_logged = 0;
         if (g_ab.calls % 300 == 0 && g_ab.calls != s_logged && (s_logged = g_ab.calls))
-            std::fprintf(stderr, "[hierab] %llu calls, %llu mismatches, %llu skipped; per call: original %.3f ms, native %.3f ms (thread CPU)\n",
-                         (unsigned long long)g_ab.calls, (unsigned long long)g_ab.mismatches, (unsigned long long)g_ab.skipped,
+            std::fprintf(stderr, "[hierab] %llu calls, %llu mismatches (%llu with the native walk first), %llu skipped; per call: original %.3f ms, native %.3f ms (thread CPU)\n",
+                         (unsigned long long)g_ab.calls, (unsigned long long)g_ab.mismatches, (unsigned long long)g_ab.nativeFirstMismatches, (unsigned long long)g_ab.skipped,
                          g_ab.ms[0] / compared, g_ab.ms[1] / compared);
     }
 #endif
@@ -272,8 +279,9 @@ namespace wotm_hierfast
     void install(PS2Runtime &runtime)
     {
         const char *fast = std::getenv("WOTM_HIERFAST");
+        const char *simab = std::getenv("WOTM_SIMAB");
         const bool ab = std::getenv("WOTM_HIERAB") != nullptr;
-        if (!ab && !(fast && std::strcmp(fast, "0") != 0))
+        if (!ab && !(fast && std::strcmp(fast, "0") != 0) && !(simab && std::strcmp(simab, "walk") == 0))
             return;
 #ifdef WOTM_HN_HAVE_FUNCTIONS
         g_runtime = &runtime;
@@ -290,5 +298,103 @@ namespace wotm_hierfast
         (void)runtime;
         std::fprintf(stderr, "[hierfast] this build has no wotm_hier_native.gen.inc (tools/hiernative.py): WOTM_HIERFAST/WOTM_HIERAB ignored\n");
 #endif
+    }
+}
+
+namespace wotm_simab
+{
+    enum class Part
+    {
+        None,
+        Vu0,
+        Walk
+    };
+
+    Part part()
+    {
+        static const Part s_part = [] {
+            const char *e = std::getenv("WOTM_SIMAB");
+            if (!e)
+                return Part::None;
+            if (std::strcmp(e, "vu0") == 0)
+                return Part::Vu0;
+            if (std::strcmp(e, "walk") == 0)
+                return Part::Walk;
+            std::fprintf(stderr, "[simab] WOTM_SIMAB=%s: expected vu0 or walk; off\n", e);
+            return Part::None;
+        }();
+        return s_part;
+    }
+
+    struct Stats
+    {
+        uint64_t frames[2][2] = {};   // [redone][new]
+        double ms[2][2] = {};
+        uint64_t pairs = 0;
+        double sumDiff = 0, sumDiff2 = 0;
+    } g_stats;
+    bool g_new = false;       // the variant the frame being computed runs
+    double g_start = -1.0;    // thread CPU time when it started
+    double g_oldPlayed = -1.0;   // the last played frame's time, when it ran the old variant and waits for its pair
+    uint64_t g_played = 0;
+
+    void select(bool useNew)
+    {
+        g_new = useNew;
+        if (part() == Part::Vu0)
+            wotmVu0UseExact(!useNew);
+#ifdef WOTM_HN_HAVE_FUNCTIONS
+        else if (part() == Part::Walk && wotm_hierfast::g_runtime)
+            wotm_hierfast::use(useNew);
+#endif
+    }
+
+    void log()
+    {
+        const Stats &s = g_stats;
+        const auto mean = [&](int redone, int v) { return s.frames[redone][v] ? s.ms[redone][v] / s.frames[redone][v] : 0.0; };
+        const double n = (double)s.pairs, meanDiff = n > 0 ? s.sumDiff / n : 0.0;
+        const double sd = n > 1 ? std::sqrt(std::max(0.0, (s.sumDiff2 - n * meanDiff * meanDiff) / (n - 1))) : 0.0;
+        std::fprintf(stderr, "[simab] %s, %llu played frames: old %.3f ms, new %.3f ms; %llu pairs, new - old %.3f ms (sd %.3f, se %.4f); "
+                             "redone frames: old %.3f ms (%llu), new %.3f ms (%llu) (thread CPU per frame)\n",
+                     part() == Part::Vu0 ? "vu0" : "walk", (unsigned long long)g_played, mean(0, 0), mean(0, 1), (unsigned long long)s.pairs,
+                     meanDiff, sd, n > 0 ? sd / std::sqrt(n) : 0.0, mean(1, 0), (unsigned long long)s.frames[1][0], mean(1, 1),
+                     (unsigned long long)s.frames[1][1]);
+    }
+
+    // At the frame boundary, before anything else of it: the frame just computed ends
+    void frameEnd(bool redone)
+    {
+        if (part() == Part::None || g_start < 0)
+            return;
+        const double ms = threadCpuMs() - g_start;
+        g_start = -1.0;
+        const int r = redone ? 1 : 0, v = g_new ? 1 : 0;
+        ++g_stats.frames[r][v];
+        g_stats.ms[r][v] += ms;
+        if (redone)
+            return;
+        if (!g_new)
+            g_oldPlayed = ms;
+        else if (g_oldPlayed >= 0)
+        {
+            const double d = ms - g_oldPlayed;
+            ++g_stats.pairs;
+            g_stats.sumDiff += d;
+            g_stats.sumDiff2 += d * d;
+            g_oldPlayed = -1.0;
+        }
+        if (++g_played % 600 == 0)
+            log();
+    }
+
+    // At the frame boundary, after everything else of it: the next frame starts, with the variant its played-frame count gives (a
+    // rollback's redone frames run the variant of the played frame that follows them)
+    void frameStart()
+    {
+        if (part() == Part::None)
+            return;
+        select((g_played & 1u) != 0);
+        g_start = threadCpuMs();
     }
 }
