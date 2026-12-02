@@ -13,7 +13,6 @@
 // Keys and buttons for each PS2 button: the map from wotm_settings.hpp (CONTROLS tab of the panel), installed into the fork's
 // ps2_pad.cpp (g_ps2PadKeyboard, g_ps2PadGamepadButtons); gamepad axes stay fixed.
 #include "../wotm_pad_clock.hpp"
-#include "../wotm_keylatch.hpp"
 namespace wotm_pad
 {
 static std::atomic<bool> g_manual{false};
@@ -128,21 +127,6 @@ inline bool kbDown(st::Bind b)
     const uint32_t v = st::kb(b);
     return inputDown(int(v & 0xFFFF)) || inputDown(int(v >> 16));
 }
-// Taps the game read none of (wotm_keylatch.hpp): the window notes the mapped keys on every present (keyFrame), keyboard applies them
-static wotm::keylatch::Taps g_taps;
-static void keyFrame()
-{
-    uint16_t held = 0;
-    for (int b = 0; b < st::kBinds; ++b)
-    {
-        const uint32_t v = st::kb(st::Bind(b));
-        const int a = int(v & 0xFFFF), c = int(v >> 16);
-        // keys only: mouse buttons and wheel notches are the menus' and are read as they are (keyboard)
-        if (st::kBindMask[b] && ((a < st::kMouseBase && inputDown(a)) || (c < st::kMouseBase && inputDown(c))))
-            held |= st::kBindMask[b];
-    }
-    g_taps.saw(held, static_cast<double>(wotm::mouse::nowMs()));
-}
 // Player (0..3) that gamepad `pad` feeds, by devicesOf's rule: under manual selection, the column it joined; otherwise, the order
 // of connected pads. Anything else (or no gamepad): player 1. Picks that player's button map (wotm_settings.hpp, one per player).
 inline int playerOfPad(int pad)
@@ -199,7 +183,6 @@ static void keyboard(uint16_t &btns, uint8_t *data)
         {
             btns &= static_cast<uint16_t>(~st::kBindMask[b]);
         }
-    btns = g_taps.apply(btns, static_cast<double>(wotm::mouse::nowMs()));   // a tap no read saw (an online wait) counts in this one
     if (IsKeyDown(KEY_ESCAPE))
     {
         if (menus) btns &= static_cast<uint16_t>(~0x1000u);   // triangle (back)

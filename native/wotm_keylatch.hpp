@@ -1,63 +1,86 @@
-// ABOUTME: Key taps between two pad reads: the window thread notes the keyboard's buttons on every present, and the reads of the
-// ABOUTME: keyboard player's pad (wotm_pad.inc keyboard) get the presses they missed, one per read and in order. Pure; tested in native/tests.
+// ABOUTME: Pad presses during an online wait: the game thread polls this PC's pad while it waits for the network, and the per-frame
+// ABOUTME: samples it sends carry the presses it found, one per sample and in order. Pure; tested in native/tests.
 #pragma once
 
 #include <cstdint>
 #include <deque>
-#include <mutex>
 
 namespace wotm::keylatch
 {
-// The game reads the pad only when it computes a frame. In an online match it can wait for the network for a second or more, and a
-// tap that goes down and up inside that wait was never read: a menu press or an attack lost. The presents keep running meanwhile
-// (window thread), so each key press they saw reaches a later read: one press per read, each followed by a read without it, so two
-// taps of the same key stay two presses and their order holds.
+// Online, the game samples this PC's pad once per frame (wotm_sync.inc sampleInputs) and may then wait a second or more for the other
+// players' inputs. A tap that goes down and up inside that wait was never sampled: a menu press or an attack lost. netWaitFrame polls
+// the pad during the wait (poll) and each sample (sample) delivers the oldest press no sample has carried yet, then a sample without it,
+// so two taps of one button stay two presses and the order of different buttons holds. A press waiting its turn is kept out of the
+// samples before it; a button still held when its press is delivered goes on as the live state (no made-up release). Buttons are
+// active low, as the pad sends them. Game thread only.
 class Taps
 {
 public:
-    static constexpr double kMaxAgeMs = 3000.0;   // longer than the network waits a match lives through; older taps are dropped
+    static constexpr double kMaxAgeMs = 3000.0;   // longer than the network waits a match lives through; older presses are dropped
     static constexpr size_t kMaxTaps = 8;
 
-    // window thread, every present: the PS2 buttons the keyboard holds right now (active high: a set bit is a held button)
-    void saw(uint16_t held, double nowMs)
-    {
-        std::lock_guard<std::mutex> lk(m_);
-        const uint16_t pressed = static_cast<uint16_t>(held & ~held_);
-        held_ = held;
-        if (pressed && taps_.size() < kMaxTaps)
-            taps_.push_back({pressed, nowMs});
-    }
+    // the pad during a network wait
+    void poll(uint16_t btns, double nowMs) { note(btns, nowMs); }
 
-    // a read of the keyboard player's pad: `btns` (active low, the keys held now) with the oldest press no read has seen yet
-    uint16_t apply(uint16_t btns, double nowMs)
+    // the frame's sample: `btns` as the pad has them now, returned as the sample to send
+    uint16_t sample(uint16_t btns, double nowMs)
     {
-        std::lock_guard<std::mutex> lk(m_);
-        if (gap_)   // the read after a delivered press goes without it: the game sees it go up
+        note(btns, nowMs);
+        const uint16_t live = static_cast<uint16_t>(~btns);
+        if (release_)   // the sample after a delivered press goes without it
         {
-            gap_ = false;
-            return btns;
+            const uint16_t out = static_cast<uint16_t>(btns | release_ | waiting());
+            release_ = 0;
+            return out;
         }
-        while (!taps_.empty() && nowMs - taps_.front().atMs > kMaxAgeMs)
-            taps_.pop_front();
         if (taps_.empty())
             return btns;
-        const uint16_t missed = static_cast<uint16_t>(taps_.front().buttons & btns);   // pressed then, and not held now
+        const uint16_t press = taps_.front().buttons;
         taps_.pop_front();
-        if (!missed)
-            return btns;   // still held: this read sees it as it is
-        gap_ = true;
-        return static_cast<uint16_t>(btns & ~missed);
+        const uint16_t later = waiting();
+        // a press whose button is still held, with no later press of it queued, goes on as the live hold
+        release_ = static_cast<uint16_t>(press & ~(live & ~later));
+        return static_cast<uint16_t>((btns | later) & ~press);
+    }
+
+    // a new match: nothing queued, nothing held
+    void clear()
+    {
+        taps_.clear();
+        held_ = 0;
+        release_ = 0;
     }
 
 private:
     struct Tap
     {
-        uint16_t buttons;
+        uint16_t buttons;   // active high: the buttons that went down
         double atMs;
     };
-    std::mutex m_;
+
+    // records the buttons that went down since the last poll or sample, after dropping presses too old to deliver
+    void note(uint16_t btns, double nowMs)
+    {
+        while (!taps_.empty() && nowMs - taps_.front().atMs > kMaxAgeMs)
+            taps_.pop_front();
+        const uint16_t live = static_cast<uint16_t>(~btns);
+        const uint16_t down = static_cast<uint16_t>(live & ~held_);
+        held_ = live;
+        if (down && taps_.size() < kMaxTaps)
+            taps_.push_back({down, nowMs});
+    }
+
+    // the buttons of the presses still queued (active high)
+    uint16_t waiting() const
+    {
+        uint16_t b = 0;
+        for (const Tap &t : taps_)
+            b |= t.buttons;
+        return b;
+    }
+
     std::deque<Tap> taps_;
-    uint16_t held_ = 0;
-    bool gap_ = false;
+    uint16_t held_ = 0;      // active high: the buttons down at the last poll or sample
+    uint16_t release_ = 0;   // active high: buttons the next sample shows released
 };
 }

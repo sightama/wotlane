@@ -346,63 +346,115 @@ namespace
         CHECK(clock.seconds(5.5) == 2.5);
     }
 
-    // A key tap the game never read (it went down and up while the game waited for the network, so no pad read saw it) still reaches
-    // the next read, once; a held key is the live state's; nothing seen leaves the read as it is. Buttons are active low, as the pad's
-    TEST(key_tap_between_two_pad_reads_reaches_the_next_read_once)
+    // Online, the game samples this PC's pad once per frame and may then wait a second or more for the network; the pad is polled during
+    // the wait (wotm_sync.inc netWaitFrame) so a press that came and went in it still reaches a sample. Buttons are active low, as the
+    // pad's. `pressed(b)`: only b down
+    constexpr uint16_t kTapNone = 0xFFFF, kTapUp = 0x0010, kTapDown = 0x0040, kTapCross = 0x4000;
+    uint16_t pressed(uint16_t b) { return static_cast<uint16_t>(~b); }
+
+    // a tap during a wait reaches the next sample, then a sample without it
+    TEST(pad_tap_during_a_wait_reaches_the_next_sample_once)
     {
-        constexpr uint16_t kNone = 0xFFFF, kDown = 0x0040;
-        constexpr uint16_t pressed = static_cast<uint16_t>(~kDown);
         wotm::keylatch::Taps taps;
-        taps.saw(kDown, 0.0);   // a present saw DOWN held; it was released before the game read the pad
-        taps.saw(0, 0.0);
-        CHECK(taps.apply(kNone, 10.0) == pressed);
-        CHECK(taps.apply(kNone, 10.0) == kNone);   // once: the next read is the live state again
-        CHECK(taps.apply(kNone, 10.0) == kNone);
+        taps.poll(pressed(kTapDown), 0.0);
+        taps.poll(kTapNone, 10.0);
+        CHECK(taps.sample(kTapNone, 20.0) == pressed(kTapDown));
+        CHECK(taps.sample(kTapNone, 36.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 52.0) == kTapNone);
     }
 
-    // Taps during one wait reach the reads one at a time and in order, each followed by a read without it, so the game sees every
-    // press as its own (DOWN, DOWN moves a menu two rows; UP then X moves, then confirms)
-    TEST(key_taps_in_one_wait_reach_the_reads_one_by_one_in_order)
+    // taps in one wait reach the samples one at a time and in order, each followed by a sample without it (DOWN, DOWN moves a menu two
+    // rows; UP then X moves, then confirms)
+    TEST(pad_taps_in_one_wait_reach_the_samples_one_by_one_in_order)
     {
-        constexpr uint16_t kNone = 0xFFFF, kUp = 0x0010, kDown = 0x0040, kCross = 0x4000;
-        const auto pressed = [](uint16_t b) { return static_cast<uint16_t>(~b); };
         wotm::keylatch::Taps taps;
-        for (uint16_t b : {kDown, uint16_t(0), kDown, uint16_t(0), kUp, uint16_t(0), kCross, uint16_t(0)})
-            taps.saw(b, 0.0);
-        CHECK(taps.apply(kNone, 10.0) == pressed(kDown));
-        CHECK(taps.apply(kNone, 10.0) == kNone);
-        CHECK(taps.apply(kNone, 10.0) == pressed(kDown));
-        CHECK(taps.apply(kNone, 10.0) == kNone);
-        CHECK(taps.apply(kNone, 10.0) == pressed(kUp));
-        CHECK(taps.apply(kNone, 10.0) == kNone);
-        CHECK(taps.apply(kNone, 10.0) == pressed(kCross));
-        CHECK(taps.apply(kNone, 10.0) == kNone);
-        CHECK(taps.apply(kNone, 10.0) == kNone);
+        double t = 0.0;
+        for (uint16_t b : {kTapDown, kTapNone, kTapDown, kTapNone, kTapUp, kTapNone, kTapCross, kTapNone})
+            taps.poll(b == kTapNone ? kTapNone : pressed(b), t += 10.0);
+        for (uint16_t want : {kTapDown, kTapNone, kTapDown, kTapNone, kTapUp, kTapNone, kTapCross, kTapNone, kTapNone})
+            CHECK(taps.sample(kTapNone, t += 16.0) == (want == kTapNone ? kTapNone : pressed(want)));
     }
 
-    // A key the read finds held is the live state's: its press is not delivered again after it
-    TEST(key_held_at_the_read_is_not_pressed_again_later)
+    // a button held through the samples is one press: no release is made up in the middle of it
+    TEST(pad_button_held_through_the_samples_stays_one_press)
     {
-        constexpr uint16_t kNone = 0xFFFF, kCross = 0x4000;
-        const uint16_t held = static_cast<uint16_t>(~kCross);
         wotm::keylatch::Taps taps;
-        taps.saw(kCross, 0.0);
-        CHECK(taps.apply(held, 10.0) == held);
-        CHECK(taps.apply(held, 10.0) == held);
-        taps.saw(0, 0.0);
-        CHECK(taps.apply(kNone, 10.0) == kNone);
-        CHECK(taps.apply(kNone, 10.0) == kNone);
+        taps.poll(pressed(kTapCross), 0.0);
+        CHECK(taps.sample(pressed(kTapCross), 16.0) == pressed(kTapCross));
+        CHECK(taps.sample(pressed(kTapCross), 32.0) == pressed(kTapCross));
+        CHECK(taps.sample(kTapNone, 48.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 64.0) == kTapNone);
     }
 
-    // Taps nobody read for longer than any network wait (a loading screen, the keyboard on no player) are dropped, not played later
-    TEST(key_taps_older_than_the_longest_wait_are_dropped)
+    // DOWN tapped, then DOWN pressed again and still held at the sample: two presses, with a release between them
+    TEST(pad_tap_then_hold_of_the_same_button_is_two_presses)
     {
-        constexpr uint16_t kNone = 0xFFFF, kCross = 0x4000;
         wotm::keylatch::Taps taps;
-        taps.saw(kCross, 1000.0);
-        taps.saw(0, 1050.0);
-        CHECK(taps.apply(kNone, 1000.0 + wotm::keylatch::Taps::kMaxAgeMs + 1.0) == kNone);
-        CHECK(taps.apply(kNone, 1000.0 + wotm::keylatch::Taps::kMaxAgeMs + 2.0) == kNone);
+        taps.poll(pressed(kTapDown), 0.0);
+        taps.poll(kTapNone, 250.0);
+        taps.poll(pressed(kTapDown), 700.0);
+        CHECK(taps.sample(pressed(kTapDown), 750.0) == pressed(kTapDown));
+        CHECK(taps.sample(pressed(kTapDown), 766.0) == kTapNone);
+        CHECK(taps.sample(pressed(kTapDown), 782.0) == pressed(kTapDown));
+        CHECK(taps.sample(pressed(kTapDown), 798.0) == pressed(kTapDown));
+    }
+
+    // DOWN tapped, then X pressed and still held at the sample: DOWN first, X after it and only once
+    TEST(pad_tap_then_hold_of_another_button_keeps_their_order)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapDown), 0.0);
+        taps.poll(kTapNone, 16.0);
+        taps.poll(pressed(kTapCross), 100.0);
+        CHECK(taps.sample(pressed(kTapCross), 110.0) == pressed(kTapDown));
+        CHECK(taps.sample(pressed(kTapCross), 126.0) == kTapNone);
+        CHECK(taps.sample(pressed(kTapCross), 142.0) == pressed(kTapCross));
+        CHECK(taps.sample(pressed(kTapCross), 158.0) == pressed(kTapCross));
+        CHECK(taps.sample(kTapNone, 174.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 190.0) == kTapNone);
+    }
+
+    // a button held before the wait (walking, blocking) stays held while a tap of another one goes through
+    TEST(pad_tap_during_a_hold_keeps_the_hold)
+    {
+        const uint16_t down = pressed(kTapDown), both = static_cast<uint16_t>(~(kTapDown | kTapCross));
+        wotm::keylatch::Taps taps;
+        CHECK(taps.sample(down, 0.0) == down);
+        taps.poll(both, 10.0);
+        taps.poll(down, 20.0);
+        CHECK(taps.sample(down, 30.0) == both);
+        CHECK(taps.sample(down, 46.0) == down);
+        CHECK(taps.sample(down, 62.0) == down);
+    }
+
+    // presses older than any network wait are dropped, and they never keep a newer one out of the queue
+    TEST(pad_taps_older_than_the_longest_wait_are_dropped)
+    {
+        constexpr double kOld = wotm::keylatch::Taps::kMaxAgeMs;
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 0.0);
+        taps.poll(kTapNone, 50.0);
+        CHECK(taps.sample(kTapNone, kOld + 1.0) == kTapNone);
+        double t = 1000.0;
+        for (size_t i = 0; i < wotm::keylatch::Taps::kMaxTaps; ++i)
+        {
+            taps.poll(pressed(kTapUp), t += 10.0);
+            taps.poll(kTapNone, t += 10.0);
+        }
+        t += kOld + 1.0;
+        taps.poll(pressed(kTapDown), t);
+        taps.poll(kTapNone, t + 10.0);
+        CHECK(taps.sample(kTapNone, t + 20.0) == pressed(kTapDown));
+    }
+
+    // a new match starts with nothing queued
+    TEST(pad_taps_clear_forgets_what_was_queued)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 0.0);
+        taps.poll(kTapNone, 10.0);
+        taps.clear();
+        CHECK(taps.sample(kTapNone, 20.0) == kTapNone);
     }
 
     // The browser's blending guard (PaceGuard): judged by the present interval actually reached, since the drawing's cost is in

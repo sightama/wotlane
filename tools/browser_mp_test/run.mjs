@@ -74,9 +74,16 @@ if (v.target === 'live') {
   });
 }
 let proxy = null;
+if (!(Number(v.rtt) > 0) && (Number(v.jitter) > 0 || v.spike)) { console.error('--jitter and --spike need --rtt'); await target.stop(); process.exit(2); }
 if (Number(v.rtt) > 0) {
   if (target.kind !== 'local') { console.error('--rtt needs the local target'); process.exit(2); }
-  proxy = await startLagProxy({ wsPort: target.wsPort, links: [{ rtt: Number(v.rtt), jitter: Number(v.jitter) }], spikes: v.spike ? [`1:${v.spike}`] : [], logPath: join(outDir, 'proxy.log') });
+  try {
+    proxy = await startLagProxy({ wsPort: target.wsPort, links: [{ rtt: Number(v.rtt), jitter: Number(v.jitter) }], spikes: v.spike ? [`1:${v.spike}`] : [], logPath: join(outDir, 'proxy.log') });
+  } catch (e) {   // a bad --spike: the local server and web server stop with it
+    console.error(e.message);
+    await target.stop();
+    process.exit(2);
+  }
   target = { ...target, pageUrl: `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[0]}` };
 }
 // the game's AI plays every seat, so a match runs to a result unattended (the inputs row then sees no held button)

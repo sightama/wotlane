@@ -169,6 +169,10 @@ namespace wotm_sync
         return s;
     }
 
+    // presses this PC's pad made while the match waited for the network (wotm_keylatch.hpp): netWaitFrame polls, sampleInputs delivers
+    wotm::keylatch::Taps g_taps;
+    double tapClockMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
     uint32_t g_netStalls = 0;    // waits for the other players' input in the match (netWaitFrame)
     double g_netStallMs = 0.0;
 
@@ -213,6 +217,7 @@ namespace wotm_sync
             if (!g_levelLoaded || g_net->status() != wotm_net::MatchClient::Status::Running || wotm_rollback::skipSample())
                 return;
             wotm_net::PadState s = sampleLocal(0);
+            s.buttons = g_taps.sample(s.buttons, tapClockMs());   // a press made during the last network wait comes first
             sampleMouse(s, index);   // the mouse is this PC's player's, like game pad 0
             // personal pause (#16): with this player's own menu open (and until its buttons are released) the monster gets neutral
             // input, the camera settings still travel; PAUSE MATCH FOR EVERYONE sends one frame of Start alone
@@ -620,8 +625,10 @@ namespace wotm_sync
         const auto t0 = std::chrono::steady_clock::now();
         wotm_netstatus::g_waiting = true;
         bool shown = false;
-        while (!g_net->waitFrame(frame, 50) && !stopRequested())
+        // every 10 ms the pad is polled: a tap shorter than the wait still reaches the next sample (g_taps)
+        while (!g_net->waitFrame(frame, 10) && !stopRequested())
         {
+            g_taps.poll(sampleLocal(0).buttons, tapClockMs());
             netAwayUpdate();
             if (g_net->status() != wotm_net::MatchClient::Status::Running)
                 return netFail(g_net->message());
@@ -901,6 +908,7 @@ namespace wotm_sync
         {
             netStart();
             latencyReset();
+            g_taps.clear();   // presses from before this match never reach it
             std::fill(std::begin(g_framePeriods), std::end(g_framePeriods), 0u);
             g_framePeriodAt = 0.0;
         }
