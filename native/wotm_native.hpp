@@ -3307,9 +3307,10 @@ public:
         drawPass(ram, wire);
     }
 
-    // The view drawn with emitVerts (meshOff_), read back, cleared, drawn again with the GPU meshes and read back: one [meshcheck] line
-    // with the worst channel difference and the pixels over 2 and over 8 levels. WOTM_MESHCHECK_PNG=<dir> also writes both pictures and
-    // their difference (x8). A multisample target can't be read: the check needs MSAA off.
+    // The view drawn with emitVerts (meshOff_) twice and then with the GPU meshes, each read back: one [meshcheck] line with the worst
+    // channel difference, the pixels over 2 and over 8 levels and the box of the latter, GPU against CPU and CPU against CPU (the
+    // check's own noise). WOTM_MESHCHECK_PNG=<dir> also writes the CPU and GPU pictures and their difference (x8). A multisample target
+    // can't be read: the check needs MSAA off.
     void meshCheck(const Ram &ram) {
         const GlTarget t = GlTarget::current();
         int samples = 0;
@@ -3322,39 +3323,50 @@ public:
             drawPass(ram, false);
             return;
         }
-        std::vector<uint8_t> px[2];
+        // CPU, CPU again (what the window thread reads live from the RAM between two passes, such as the dust, also moves: the
+        // check's own noise), then the GPU meshes
+        std::vector<uint8_t> px[3];
         long gpuVerts = 0;
-        for (int pass = 0; pass < 2; ++pass) {
+        for (int pass = 0; pass < 3; ++pass) {
             if (pass) ClearBackground(BLACK);
-            meshOff_ = pass == 0;
+            meshOff_ = pass < 2;
             const long before = meshVertsDrawn_;
             drawPass(ram, false);
-            if (pass) gpuVerts = meshVertsDrawn_ - before;
+            if (pass == 2) gpuVerts = meshVertsDrawn_ - before;
             rlDrawRenderBatchActive();
             px[pass].resize(size_t(w) * size_t(h) * 4);
             glReadPixels(t.vp[0], t.vp[1], w, h, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, px[pass].data());
         }
         meshOff_ = false;
-        int worst = 0;
-        long over2 = 0, over8 = 0;
+        struct Cmp { int worst = 0; long over2 = 0, over8 = 0; int box[4] = {1 << 30, 1 << 30, -1, -1}; };   // box: pixels over 8 (x0, y0 from the top, x1, y1)
         std::vector<uint8_t> diff(px[0].size(), 255);
-        for (size_t p = 0; p < px[0].size(); p += 4) {
-            int d = 0;
-            for (int c = 0; c < 3; ++c) {
-                const int e = std::abs(int(px[0][p + size_t(c)]) - int(px[1][p + size_t(c)]));
-                d = std::max(d, e);
-                diff[p + size_t(c)] = uint8_t(std::min(255, e * 8));
+        auto compare = [&](const std::vector<uint8_t> &a, const std::vector<uint8_t> &b, bool keep) {
+            Cmp r;
+            for (size_t p = 0; p < a.size(); p += 4) {
+                int d = 0;
+                for (int c = 0; c < 3; ++c) {
+                    const int e = std::abs(int(a[p + size_t(c)]) - int(b[p + size_t(c)]));
+                    d = std::max(d, e);
+                    if (keep) diff[p + size_t(c)] = uint8_t(std::min(255, e * 8));
+                }
+                r.worst = std::max(r.worst, d);
+                r.over2 += d > 2;
+                if (d > 8) {
+                    ++r.over8;
+                    const int x = int(p / 4 % size_t(w)), y = h - 1 - int(p / 4 / size_t(w));
+                    r.box[0] = std::min(r.box[0], x); r.box[1] = std::min(r.box[1], y); r.box[2] = std::max(r.box[2], x); r.box[3] = std::max(r.box[3], y);
+                }
             }
-            worst = std::max(worst, d);
-            over2 += d > 2;
-            over8 += d > 8;
-        }
+            return r;
+        };
+        const Cmp noise = compare(px[0], px[1], false), g = compare(px[0], px[2], true);
         static long n = 0;
-        std::fprintf(stderr, "[meshcheck] view %ld: %dx%d, GPU mesh vertices %ld, worst %d levels, pixels over 2: %ld (%.3f%%), over 8: %ld (%.3f%%)\n", n, w, h,
-                     gpuVerts, worst, over2, 100.0 * double(over2) / double(w * h), over8, 100.0 * double(over8) / double(w * h));
+        std::fprintf(stderr, "[meshcheck] view %ld: %dx%d, GPU mesh vertices %ld; GPU vs CPU: worst %d levels, pixels over 2: %ld, over 8: %ld (box %d,%d-%d,%d); "
+                     "CPU vs CPU: worst %d, over 2: %ld, over 8: %ld\n", n, w, h, gpuVerts, g.worst, g.over2, g.over8, g.box[0], g.box[1], g.box[2], g.box[3],
+                     noise.worst, noise.over2, noise.over8);
         if (const char *dir = std::getenv("WOTM_MESHCHECK_PNG")) {
             const char *names[3] = {"cpu", "gpu", "diff"};
-            const std::vector<uint8_t> *imgs[3] = {&px[0], &px[1], &diff};
+            const std::vector<uint8_t> *imgs[3] = {&px[0], &px[2], &diff};
             for (int k = 0; k < 3; ++k) {
                 std::vector<uint8_t> rows(imgs[k]->size());   // GL's rows bottom to top
                 for (int y = 0; y < h; ++y)
