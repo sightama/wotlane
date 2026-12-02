@@ -5801,6 +5801,22 @@ namespace
         CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }));
     }
 
+    // in a slow room (here 4 frames a second) a donor reaches the frame asked after snapshotTimeoutMs: the time it has counts from
+    // when the room's inputs reach that frame, so it is not taken for one that failed
+    TEST(world_donor_in_a_slow_room_gets_its_time_from_the_frame_asked)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.snapshotTimeoutMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        ana->pace = std::chrono::milliseconds(250);   // the frame asked is 5 or more ahead: over 1.25 s from the ask
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->snapshotFrame != MatchClient::kNoFrame; }, 10000));
+        CHECK(bia->client.status() == Status::Running && ana->answered == 1);
+    }
+
     // a world fight of `states.size()` members (Ana, Bia, ...) playing on their own threads, each answering an ask with its state
     struct WorldRoom
     {

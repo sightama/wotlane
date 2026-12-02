@@ -828,6 +828,7 @@ namespace wotm_net
         t.asked = m.inputs.firstMissing() + kTransferLead;
         t.frame = t.total = 0;
         t.askedAt = Clock::now();
+        t.reachedAt = {};
         for (size_t i : waiting)
         {
             Slot &s = m.slots[i];
@@ -911,7 +912,10 @@ namespace wotm_net
             return;
         if (!t.complete)
         {
-            const bool late = Clock::now() - t.askedAt > std::chrono::milliseconds(cfg_.snapshotTimeoutMs);
+            const Clock::time_point now = Clock::now();
+            if (t.reachedAt == Clock::time_point{} && m.inputs.firstMissing() > t.asked)
+                t.reachedAt = now;
+            const bool late = t.reachedAt != Clock::time_point{} && now - t.reachedAt > std::chrono::milliseconds(cfg_.snapshotTimeoutMs);
             bool failed = false;
             for (const auto &c : t.copies)
             {

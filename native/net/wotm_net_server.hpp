@@ -244,6 +244,7 @@ namespace wotm_net
                 uint32_t asked = 0, frame = 0, total = 0;
                 std::vector<uint8_t> bytes;   // the state agreed on
                 Clock::time_point askedAt{};
+                Clock::time_point reachedAt{};   // when the room's inputs reached `asked` (every donor could run it): a donor's time counts from there
                 std::vector<int> tried;    // donors that failed this joiner set, not asked again
             } transfer;
             std::map<uint32_t, uint64_t> agreed;   // the state hash every member sent for a frame (the last few hundred), for joiners
