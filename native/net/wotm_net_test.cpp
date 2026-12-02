@@ -1653,7 +1653,7 @@ namespace
         CHECK(ma.at("step") == "1" && ma.at("names") == "Ana,Bia");
         CHECK(ma.count("mods") && ma.at("mods") == "jump,turbo" && mb.count("mods") && mb.at("mods") == "jump,turbo");
         CHECK(ma.at("you") == "0" && mb.at("you") == "1");
-        CHECK(ma.at("token") != mb.at("token") && ma.at("token").size() == 16u);
+        CHECK(ma.at("token") != mb.at("token") && ma.at("token").size() == 32u);   // unguessable (newToken)
 
         watcher.sendLine("LIST");
         CHECK(readUntil(watcher, "LOBBY") == "LOBBY " + code + " playing 2/8 open Lobby_1 Ana Ana,Bia");
@@ -5422,15 +5422,16 @@ namespace
         CHECK(joinWorld(f, cfg.port, "Fabi", 10).rfind("ERROR world-busy", 0) == 0u);
     }
 
-    // drop-in is wire level 3 (docs/ONLINE.md "Wire versions"): a world fight with a member below it is seated as before (the humans
-    // only, no bots= or join= for a client that doesn't know them) and takes nobody mid-fight; a joiner below it is not taken either
-    TEST(world_drop_in_needs_wire_level_three)
+    // drop-in is wire level 4 (docs/ONLINE.md "Wire versions"): a world fight with a member below it (level 3, which knows HOLD lines
+    // and nothing newer) is seated as before (the humans only, no bots= or join= for a client that doesn't know them) and takes
+    // nobody mid-fight; a joiner below it is not taken either
+    TEST(world_drop_in_needs_wire_level_four)
     {
-        CHECK(p::kWire >= 3);
+        CHECK(p::kWireDropIn == 4 && p::kWire >= p::kWireDropIn);
         ServerConfig cfg = worldConfig();
         RunningServer rs(cfg);
         LineSocket a, b;
-        hello(a, cfg.port, "b1", "wire=2");
+        hello(a, cfg.port, "b1", "wire=3");
         a.sendLine("JOIN WRLD Ana 3");
         CHECK(readUntil(a, "JOINED") == "JOINED WRLD");
         const auto old = p::keyValues(p::words(readUntil(a, "MATCH")));
@@ -5442,7 +5443,7 @@ namespace
         LineSocket c, d;
         CHECK(joinWorld(c, cfg2.port, "Caio", 3) == "JOINED WRLD");
         CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("players") == "8");
-        hello(d, cfg2.port, "b1", "wire=2");
+        hello(d, cfg2.port, "b1", "wire=3");
         d.sendLine("JOIN WRLD Duda 10");
         CHECK(readUntil(d, "").rfind("ERROR world-busy", 0) == 0u);
     }

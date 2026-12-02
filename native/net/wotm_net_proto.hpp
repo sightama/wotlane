@@ -24,7 +24,8 @@ namespace wotm_net::proto
     // 2: the global world's members get WORLD lines; 3: a match's members get HOLD lines (who holds the match back, and why);
     // 4: world drop-in (MATCH bots= and join=1, and the SnapshotAsk, SnapshotPart, Ready and Takeover match messages), only in a
     // world fight whose members are all at 4
-    constexpr int kWire = 3;
+    constexpr int kWire = 4;
+    constexpr int kWireDropIn = 4;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kMaxPlayers = 8;   // 4 in the game's player slots and 4 in AI slots driven by the network (wotm_multi.inc)
     constexpr uint16_t kDefaultPort = 7777;

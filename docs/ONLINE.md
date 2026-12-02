@@ -315,7 +315,7 @@ from before it), so the wire changes only by adding, and every addition is negot
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
 - Match messages travel on the match connection (ENet or `/match`), which does not carry a level: a new match message goes only in a
-  match whose members were all at its level when it started (the world's drop-in messages: a world fight with every member at 3),
+  match whose members were all at its level when it started (the world's drop-in messages: a world fight with every member at 4),
   and only to members of that match.
 - A message only clients send needs no level: a server that does not know it ignores it. `Window` (a PC's rollback budget, "Rollback"
   below) is one.
@@ -329,7 +329,7 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 - **No owner, fixed settings.** `SET`, `START`, `KICK` and `OWNER` are refused. Wins 0 and the modifiers come from
   `--world-mods` (a lobby's list, default `glass,grow,kills`); the stage is the rotation's (below).
 - **Seats.** 8. Up to four of each of the ten playable species (one per stock costume), no created skins. A page reload gives the seat up (the world keeps no ghosts).
-  A fight always seats all 8 (its members all at wire level 3, see "Wire versions"; otherwise only its humans): the humans take
+  A fight always seats all 8 (its members all at wire level 4, see "Wire versions"; otherwise only its humans): the humans take
   seats 1 to 4 first, then 5 to 8, and every seat nobody took is a bot with the lowest free stock species (`MATCH ... bots=<seats>`,
   0-based like `you=`). So a world fight with 3 or more seats runs at 30 Hz from its first player on.
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
@@ -349,7 +349,7 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   Seats 1 to 4 are the game's player seats and stay as they started for the whole fight; a bot of seats 5 to 8 can be taken.
 - **Joining a fight in progress** (drop-in). A joiner gets a bot's seat among 5 to 8 (the one with the species it picked, else the
   lowest free one) and the fight's own `MATCH` line with `join=1`, its seat and its own token; it plays the bot's species. With all
-  four taken (or a member below level 3) it gets `ERROR world-busy ...`, and with 8 human fighters `ERROR world-full ...`. Then:
+  four taken (or a member below level 4) it gets `ERROR world-busy ...`, and with 8 human fighters `ERROR world-full ...`. Then:
   1. Its match connection arrives: `Welcome`, `Start` (the room's current delay), and the server asks one member, the donor, for the
      state (`SnapshotAsk <frame>`, the room's first frame some input is missing for). The donor is a desktop before a phone, then the
      member trailing least, then the shortest round trip; never a joiner or a member that is away.
