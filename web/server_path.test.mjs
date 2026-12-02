@@ -2,7 +2,8 @@
 // ABOUTME: direct hostname), the fallback when the direct one does not answer, and the country read from Cloudflare's trace. Run: node --test web/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DIRECT_SHARE, ServerPath, chooseArm, countryFromTrace, directHost } from './server_path.js';
+import { DIRECT_SHARE, ServerPath, chooseArm, countryFromTrace, directHost, openLobby } from './server_path.js';
+import { CLOSED_BY_PAGE, LOST_CONNECTION } from './lobby.js';
 
 const PROD = { protocol: 'https:', hostname: 'playwotm.com', host: 'playwotm.com', search: '' };
 
@@ -79,7 +80,7 @@ test('a direct arm whose probe fails or hangs falls back to the proxied site', a
     assert.equal(path.arm, 'proxied');
     assert.equal(path.fellBack, true);
     assert.equal(path.url('/lobby'), 'wss://playwotm.com/lobby');
-    assert.deepEqual(path.hello(), { path: 'proxied', country: '' });
+    assert.deepEqual(path.hello(), { path: 'fallback', country: '' });
   }
 });
 
@@ -126,7 +127,7 @@ test('markFailed drops to the proxied site for the rest of the session', async (
   path.markFailed();
   assert.equal(path.arm, 'proxied');
   assert.equal(path.url('/match'), 'wss://playwotm.com/match');
-  assert.equal(path.hello().path, 'proxied');
+  assert.equal(path.hello().path, 'fallback');
 });
 
 test('recheck before a match probes the direct hostname again and falls back when it no longer answers', async () => {
@@ -159,4 +160,143 @@ test('on a local page ?server= is the proxied base and ?direct= the direct one; 
   await plain.path.ready();
   assert.equal(plain.path.arm, 'proxied');
   assert.equal(plain.path.url('/lobby'), 'ws://localhost:8080/lobby');
+});
+
+test('chooseArm: DIRECT_SHARE 0 and 1 are kill and all-in switches that beat a remembered arm', () => {
+  const base = { direct: 'ws.playwotm.com', stored: null, random: () => 0.1, search: '' };
+  assert.equal(chooseArm({ ...base, share: 0, stored: 'direct' }), 'proxied');
+  assert.equal(chooseArm({ ...base, share: 0, random: () => 0 }), 'proxied');
+  assert.equal(chooseArm({ ...base, share: 1, stored: 'proxied', random: () => 0.99 }), 'direct');
+  assert.equal(chooseArm({ ...base, share: 0, search: '?path=direct' }), 'direct');   // a forced load still tests the path
+  assert.equal(chooseArm({ ...base, share: 0.5, stored: 'direct' }), 'direct');
+});
+
+test('a share of 0 or 1 does not overwrite the arm a browser was given', async () => {
+  for (const share of [0, 1]) {
+    const storage = memoryStorage({ 'wotlane.path': 'direct' });
+    const s = fakeSockets(() => 'open');
+    const path = new ServerPath({ location: PROD, WebSocketCtor: s.FakeWebSocket, fetchFn: trace('DE'), storage, random: () => 0.7, timeoutMs: 30, share });
+    await path.ready();
+    assert.equal(path.arm, share === 0 ? 'proxied' : 'direct');
+    assert.equal(storage.data['wotlane.path'], 'direct');
+  }
+});
+
+test('the HELLO says fallback when the direct hostname failed, so the fallback rate is visible', async () => {
+  const { path } = make({ mode: 'error' });
+  await path.ready();
+  assert.deepEqual(path.hello(), { path: 'fallback', country: '' });
+});
+
+test('a failed probe settles at once, without waiting for the country, and a stalled trace body is bounded by the timeout', async () => {
+  const quick = make({ mode: 'error', fetchFn: () => new Promise(() => {}), timeoutMs: 5000 });
+  const t0 = Date.now();
+  await quick.path.ready();
+  assert.ok(Date.now() - t0 < 1000, 'ready waited for the trace');
+  assert.equal(quick.path.arm, 'proxied');
+  const stalled = make({ fetchFn: async () => ({ ok: true, text: () => new Promise(() => {}) }), timeoutMs: 40 });
+  const t1 = Date.now();
+  await stalled.path.ready();
+  assert.ok(Date.now() - t1 < 1000);
+  assert.equal(stalled.path.arm, 'direct');
+  assert.equal(stalled.path.hello().country, '');
+});
+
+test('recheck probes the match socket path, the one the game is about to use', async () => {
+  const { path, sockets } = make();
+  await path.ready();
+  await path.recheck();
+  assert.equal(sockets.at(-1).url, 'wss://ws.playwotm.com/match');
+});
+
+// a lobby client as the page makes one: a socket and the promise of its welcome
+function fakeLobby(behaviour) {
+  const lobby = { socket: { closed: false }, ready: null };
+  lobby.ready = new Promise((resolve, reject) => {
+    lobby.socket.close = () => { lobby.socket.closed = true; reject(new Error(LOST_CONNECTION)); };
+    if (behaviour === 'welcome') resolve(lobby);
+    else if (behaviour === 'lost') reject(new Error(LOST_CONNECTION));
+    else if (behaviour === 'refused') reject(new Error('different build'));
+  });
+  lobby.ready.catch(() => {});
+  return lobby;
+}
+
+function opener(behaviours) {
+  const calls = [];
+  const open = (url, hello) => {
+    calls.push({ url, hello });
+    return fakeLobby(behaviours.shift());
+  };
+  return { open, calls };
+}
+
+test('openLobby: a direct connection that is welcomed is used as it is', async () => {
+  const { path } = make();
+  const { open, calls } = opener(['welcome']);
+  await openLobby(path, open, '/lobby');
+  assert.deepEqual(calls.map((c) => c.url), ['wss://ws.playwotm.com/lobby']);
+  assert.equal(calls[0].hello.path, 'direct');
+});
+
+test('openLobby: a direct connection lost before the welcome, or silent past the timeout, is retried once on the proxied site', async () => {
+  for (const first of ['lost', 'silent']) {
+    const { path } = make({ timeoutMs: 30 });
+    const { open, calls } = opener([first, 'welcome']);
+    await openLobby(path, open, '/lobby');
+    assert.deepEqual(calls.map((c) => c.url), ['wss://ws.playwotm.com/lobby', 'wss://playwotm.com/lobby']);
+    assert.equal(calls[1].hello.path, 'fallback');
+    assert.equal(path.arm, 'proxied');
+  }
+});
+
+test('openLobby: a refusal from the server is not a path problem and is not retried; a proxied loss is not retried either', async () => {
+  const refused = make();
+  const a = opener(['refused', 'welcome']);
+  await assert.rejects(openLobby(refused.path, a.open, '/lobby'), /different build/);
+  assert.equal(a.calls.length, 1);
+  assert.equal(refused.path.arm, 'direct');
+  const proxied = make({ random: () => 0.99 });
+  const b = opener(['lost', 'welcome']);
+  await assert.rejects(openLobby(proxied.path, b.open, '/lobby'), new RegExp(LOST_CONNECTION));
+  assert.equal(b.calls.length, 1);
+});
+
+test('openLobby: when the proxied retry is lost too the loss is reported', async () => {
+  const { path } = make();
+  const { open, calls } = opener(['lost', 'lost']);
+  await assert.rejects(openLobby(path, open, '/lobby'), new RegExp(LOST_CONNECTION));
+  assert.equal(calls.length, 2);
+});
+
+test('openLobby: a connection the page closed itself (the panel moved on) says nothing about the path', async () => {
+  const { path } = make();
+  const calls = [];
+  const open = (url) => {
+    calls.push(url);
+    const lobby = { socket: { close() {} }, ready: Promise.reject(new Error(CLOSED_BY_PAGE)) };
+    lobby.ready.catch(() => {});
+    return lobby;
+  };
+  await assert.rejects(openLobby(path, open, '/lobby'), new RegExp(CLOSED_BY_PAGE));
+  assert.equal(calls.length, 1);
+  assert.equal(path.arm, 'direct');
+  assert.equal(path.fellBack, false);
+});
+
+test('a stall of the page\'s own thread is not counted against the direct hostname: a probe that was due while the thread was busy gets its time again', async () => {
+  // the browser runs a due timer before the network event that arrived meanwhile; the open that arrived during the stall is handled right after the thread frees
+  class SlowThreadSocket {
+    constructor(url) {
+      this.url = url;
+      const end = Date.now() + 120;   // the thread is busy for four times the timeout right after the socket is made
+      while (Date.now() < end);
+      setTimeout(() => this.onopen?.({}), 5);
+    }
+    close() {}
+  }
+  const path = new ServerPath({ location: PROD, WebSocketCtor: SlowThreadSocket, fetchFn: trace('DE'), storage: memoryStorage(), random: () => 0, timeoutMs: 30 });
+  await path.ready();
+  assert.equal(path.arm, 'direct');
+  assert.equal(path.fellBack, false);
 });

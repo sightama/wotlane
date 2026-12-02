@@ -48,6 +48,13 @@ class HostileValuesTest(unittest.TestCase):
         self.assertIsNone(g['rtt_worst_ms'])
 
 
+class JsonShapeTest(unittest.TestCase):
+    def test_via_is_only_in_the_groups_when_the_paths_are_split(self):
+        rows = [diag_summary.parse(line(1))]
+        self.assertNotIn('via', diag_summary.by_country(rows)[0])
+        self.assertIn('via', diag_summary.by_country(rows, split_path=True)[0])
+
+
 class SummarizeTest(unittest.TestCase):
     def rows(self, lines):
         return [diag_summary.parse(x) for x in lines]

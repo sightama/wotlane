@@ -79,9 +79,8 @@ def by_country(rows, split_path=False):
         waits = [100.0 * r['wait_ms'] / (r['secs'] * 1000) for r in rs if 'wait_ms' in r and r.get('secs', 0) > 0]
         delays = [r['delay_max'] for r in rs if 'delay_max' in r]
         browsers = collections.Counter(r['ua'] for r in rs if 'ua' in r)
-        out.append({
+        group = {
             'country': country,
-            'via': via,
             'players': len(rs),
             'rtt_med_ms': statistics.median(rtts) if rtts else None,
             'rtt_p90_ms': percentile(rtts, 90) if rtts else None,
@@ -90,8 +89,11 @@ def by_country(rows, split_path=False):
             'lag_over_5ms_pct': round(100.0 * sum(1 for v in lags if v > 5) / len(lags)) if lags else None,
             'wait_pct': statistics.median(waits) if waits else None,
             'ua': browsers.most_common(1)[0][0] if browsers else '-',
-        })
-    return sorted(out, key=lambda g: (-g['players'], g['country'], g['via'] or ''))
+        }
+        if split_path:
+            group['via'] = via
+        out.append(group)
+    return sorted(out, key=lambda g: (-g['players'], g['country'], g.get('via') or ''))
 
 
 def table(groups):

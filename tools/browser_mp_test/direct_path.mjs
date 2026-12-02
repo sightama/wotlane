@@ -8,7 +8,7 @@ import { Player } from './lib/player.mjs';
 const USAGE = `Usage: node tools/browser_mp_test/direct_path.mjs --site <web_dist> --data <folder with game.iso> [--server <wotm_server>] [--out <dir>]
 Starts a local wotm_server and site, then opens the page three times (headless Chromium, muted): ?path=direct with the direct host
 pointing at the server, ?path=direct with it pointing at a closed port (the page must fall back), and ?path=proxied. Each hosts a lobby;
-the server's join diagnostics must say via=direct, via=proxied and via=proxied. Exit 1 on any mismatch.`;
+the server's join diagnostics must say via=direct, via=fallback and via=proxied. Exit 1 on any mismatch.`;
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
@@ -28,7 +28,7 @@ const base = local.pageUrl;   // .../?server=ws://127.0.0.1:<ws>
 const wsBase = `ws://127.0.0.1:${local.wsPort}`;
 const cases = [
   { name: 'Direct', query: `&path=direct&direct=${wsBase}`, via: 'direct' },
-  { name: 'Fallback', query: `&path=direct&direct=ws://127.0.0.1:${deadPort}`, via: 'proxied' },
+  { name: 'Fallback', query: `&path=direct&direct=ws://127.0.0.1:${deadPort}`, via: 'fallback' },
   { name: 'Proxied', query: '&path=proxied', via: 'proxied' },
 ];
 let failed = false;

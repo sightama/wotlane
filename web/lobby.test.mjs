@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROTOCOL, WIRE, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseWorld, worldRefusal, LobbyClient, halfRateDevice, phoneDevice } from './lobby.js';
+import { PROTOCOL, WIRE, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseWorld, worldRefusal, LobbyClient, halfRateDevice, phoneDevice, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
 
 const MATCH_LINE = 'MATCH lobby=QZXW players=2 stage=9 wins=2 mods=jump,turbo monsters=5,1 names=Ana,Bia ' +
   'seed=12345 step=1 you=1 token=00aa11bb22cc33dd port=7777';
@@ -497,4 +497,18 @@ test('LobbyClient names the path it took and its own country in its HELLO, when 
   new LobbyClient(proxied, 'wl-1', { path: 'proxied' });
   proxied.open();
   assert.equal(proxied.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} path=proxied`);
+});
+
+test('LobbyClient: a request the page itself closes under is refused as closed by the page, not as a lost connection', async () => {
+  const ws = new FakeSocket();
+  const client = new LobbyClient(ws, 'wl-1');
+  const ready = client.ready;
+  ws.open();
+  client.close();
+  await assert.rejects(ready, new RegExp(CLOSED_BY_PAGE));
+  const lost = new FakeSocket();
+  const other = new LobbyClient(lost, 'wl-1');
+  lost.open();
+  lost.close();
+  await assert.rejects(other.ready, new RegExp(LOST_CONNECTION));
 });

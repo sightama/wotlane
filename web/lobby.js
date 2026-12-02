@@ -146,6 +146,8 @@ export function phoneDevice(win) {
 // on* handlers). `halfRate`: this device's matches run at 30 Hz (halfRateDevice).
 // what a request is refused with when the socket closes under it
 export const LOST_CONNECTION = 'lost the connection to the game server';
+// and when the page closes the client itself (the panel moved on): not a sign that the path is bad
+export const CLOSED_BY_PAGE = 'the page closed the connection';
 
 export class LobbyClient {
   constructor(socket, build, { halfRate = false, path = '', country = '' } = {}) {
@@ -234,14 +236,15 @@ export class LobbyClient {
   }
 
   closed() {
+    const byPage = this.isClosed;
     this.isClosed = true;
-    for (const w of this.waiting.splice(0)) w.reject(new Error(LOST_CONNECTION));
+    for (const w of this.waiting.splice(0)) w.reject(new Error(byPage ? CLOSED_BY_PAGE : LOST_CONNECTION));
     this.onClose?.();
   }
 
   // sends a line and resolves with the first of `replies` once all of them arrived, in order
   request(line, replies) {
-    if (this.isClosed || this.socket.readyState > 1) return Promise.reject(new Error('lost the connection to the game server'));
+    if (this.isClosed || this.socket.readyState > 1) return Promise.reject(new Error(LOST_CONNECTION));
     const done = this.expect(replies);
     this.socket.send(line);
     return done;
