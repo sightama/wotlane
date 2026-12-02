@@ -24,6 +24,7 @@ namespace wotm_net
         uint16_t port = proto::kDefaultPort;
         std::string token, buildId, configHash, name;
         std::vector<bool> bots;     // the seats the AI holds from the start (MATCH bots=, proto::seatList): their first frames are bot inputs
+        bool lateJoin = false;      // MATCH join=1: this PC takes a bot's seat in a running fight (snapshot, catch-up, takeover)
         int dropInputPercent = 0;   // test: discards this percentage of the input packets sent
     };
 
@@ -89,6 +90,18 @@ namespace wotm_net
         // "Waiting for <names>" for the players with no input for the frame, noting the ones whose game is in the background
         std::string waitingText(uint32_t frame) const;
 
+        // Mid-fight drop-in (proto::SnapshotAsk and the rest). A member the server picked as the donor: the frame its state is wanted
+        // at or after (kNoFrame: none), and the state saved at `frame` (at or after the one asked), sent in parts
+        uint32_t snapshotAsked() const;
+        void sendSnapshot(uint32_t frame, const std::vector<uint8_t> &state);
+        // A late joiner (ClientConfig::lateJoin): true once the whole state has arrived, with the frame it was saved at; its timeline
+        // then starts at that frame (InputTimeline::startAt) and its inputs come in from there. ready() tells the server it has run
+        // up to about the room's frame; takeoverFrame() is the frame its seat becomes its own (kNoFrame until the server says), and
+        // from it on pushSample fills its seat
+        bool snapshot(std::vector<uint8_t> &state, uint32_t &frame) const;
+        void ready(uint32_t frame);
+        uint32_t takeoverFrame() const;
+
     private:
         using Clock = std::chrono::steady_clock;
         void run();
@@ -123,6 +136,12 @@ namespace wotm_net
         std::vector<proto::Hash> hashQueue_;
         std::vector<proto::Away> awayQueue_;
         std::vector<proto::Window> windowQueue_;
+        std::vector<std::vector<uint8_t>> controlQueue_;   // encoded control messages from the game's thread (snapshot parts, ready)
+        uint32_t snapshotAsked_ = kNoFrame;
+        uint32_t snapshotFrame_ = kNoFrame, snapshotTotal_ = 0;   // the state arriving (late joiner)
+        std::vector<uint8_t> snapshot_;
+        bool snapshotDone_ = false;
+        uint32_t takeover_ = kNoFrame;
         uint32_t budget_ = 0;
         std::vector<bool> away_;                        // per player, from the server's Away messages
         bool dirty_ = false;

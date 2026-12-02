@@ -197,6 +197,8 @@ namespace wotm_net
 
         uint32_t delay() const { return delay_; }
         uint32_t target() const { return target_; }
+        // a late joiner's first sample fills its takeover frame
+        void startAt(uint32_t frame) { next_ = frame; }
         void setTarget(uint32_t t)
         {
             if (t != target_)

@@ -25,6 +25,11 @@ namespace wotm_net
             std::lock_guard<std::mutex> lk(mu_);
             status_ = Status::Connecting;
             message_ = "connecting to " + where;
+            controlQueue_.clear();
+            snapshotAsked_ = snapshotFrame_ = takeover_ = kNoFrame;
+            snapshotTotal_ = 0;
+            snapshot_.clear();
+            snapshotDone_ = false;
         }
         stop_ = false;
         thread_ = std::thread([this] { run(); });
@@ -192,6 +197,44 @@ namespace wotm_net
                 serverRtt_ = r.ms, haveServerRtt_ = true;
             break;
         }
+        case proto::Type::SnapshotAsk:
+        {
+            proto::SnapshotAsk a;
+            if (proto::decode(data, a))
+                snapshotAsked_ = a.frame;
+            break;
+        }
+        case proto::Type::SnapshotPart:
+        {
+            proto::SnapshotPart p;
+            if (!cfg_.lateJoin || snapshotDone_ || !proto::decode(data, p))
+                break;
+            if (p.offset == 0 || p.frame != snapshotFrame_)   // a new transfer (another donor): start over
+            {
+                snapshot_.clear();
+                snapshotFrame_ = p.frame, snapshotTotal_ = p.total;
+            }
+            if (p.offset != snapshot_.size() || p.total != snapshotTotal_)
+                break;
+            snapshot_.insert(snapshot_.end(), p.data.begin(), p.data.end());
+            if (snapshot_.size() == snapshotTotal_)
+            {
+                snapshotDone_ = true;
+                inputs_.startAt(snapshotFrame_);
+                cv_.notify_all();
+            }
+            break;
+        }
+        case proto::Type::Takeover:
+        {
+            proto::Takeover t;
+            if (!cfg_.lateJoin || !proto::decode(data, t))
+                break;
+            takeover_ = t.frame;
+            schedule_.startAt(t.frame);
+            serverAck_ = std::max(serverAck_, t.frame);
+            break;
+        }
         case proto::Type::Desync:
         {
             proto::Desync d;
@@ -215,14 +258,18 @@ namespace wotm_net
         std::vector<proto::Away> aways;
         std::vector<proto::Hash> hashes;
         std::vector<proto::Window> windows;
+        std::vector<std::vector<uint8_t>> controls;
         {
             std::lock_guard<std::mutex> lk(mu_);
             hashes.swap(hashQueue_);
             aways.swap(awayQueue_);
             windows.swap(windowQueue_);
+            controls.swap(controlQueue_);
             if (status_ == Status::Running && local_ >= 0)
             {
-                const uint32_t have = inputs_.nextMissing(local_);
+                // a late joiner's seat is the bot's until its takeover frame: nothing of its own goes out before
+                const bool own = !cfg_.lateJoin || takeover_ != kNoFrame;
+                const uint32_t have = own ? inputs_.nextMissing(local_) : serverAck_;
                 std::vector<uint32_t> acks(static_cast<size_t>(players_));
                 for (int q = 0; q < players_; ++q)
                     acks[static_cast<size_t>(q)] = inputs_.nextMissing(q);
@@ -251,6 +298,8 @@ namespace wotm_net
             net_->send(proto::kControl, proto::encode(a), true);
         for (const proto::Window &w : windows)
             net_->send(proto::kControl, proto::encode(w), true);
+        for (const std::vector<uint8_t> &c : controls)
+            net_->send(proto::kControl, c, true);
         if (!packet.empty() && !(cfg_.dropInputPercent > 0 && static_cast<int>(rng_() % 100u) < cfg_.dropInputPercent))
             net_->send(proto::kInputs, packet, false);
     }
@@ -311,7 +360,7 @@ namespace wotm_net
     uint32_t MatchClient::pushSample(const PadState &s)
     {
         std::lock_guard<std::mutex> lk(mu_);
-        if (status_ != Status::Running || local_ < 0)
+        if (status_ != Status::Running || local_ < 0 || (cfg_.lateJoin && takeover_ == kNoFrame))
             return kNoFrame;
         const auto fills = schedule_.push(s);
         for (const auto &f : fills)
@@ -425,6 +474,50 @@ namespace wotm_net
                 return false;
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
+    }
+
+    uint32_t MatchClient::snapshotAsked() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return snapshotAsked_;
+    }
+
+    void MatchClient::sendSnapshot(uint32_t frame, const std::vector<uint8_t> &state)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        snapshotAsked_ = kNoFrame;
+        const uint32_t total = static_cast<uint32_t>(std::min<size_t>(state.size(), proto::kMaxSnapshot));
+        uint32_t at = 0;
+        do   // an empty state is still one part, so the joiner hears it is complete
+        {
+            proto::SnapshotPart p;
+            p.frame = frame, p.total = total, p.offset = at;
+            p.data.assign(state.begin() + at, state.begin() + std::min(total, at + proto::kSnapshotPartBytes));
+            controlQueue_.push_back(proto::encode(p));
+            at += proto::kSnapshotPartBytes;
+        } while (at < total);
+    }
+
+    bool MatchClient::snapshot(std::vector<uint8_t> &state, uint32_t &frame) const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!snapshotDone_)
+            return false;
+        state = snapshot_;
+        frame = snapshotFrame_;
+        return true;
+    }
+
+    void MatchClient::ready(uint32_t frame)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        controlQueue_.push_back(proto::encode(proto::Ready{frame}));
+    }
+
+    uint32_t MatchClient::takeoverFrame() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return takeover_;
     }
 
     uint32_t MatchClient::dropFrame(int player) const

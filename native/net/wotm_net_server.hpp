@@ -77,6 +77,7 @@ namespace wotm_net
         std::string worldStages = wotm::worldstages::kDefaultCities;
         int worldRotateMs = 600000;
         int worldVoteMs = 60000;
+        int snapshotTimeoutMs = 15000;          // a donor that hasn't sent the whole state in this time is replaced by another member
     };
 
     class Server
@@ -104,6 +105,7 @@ namespace wotm_net
 
     private:
         using Clock = std::chrono::steady_clock;
+        static constexpr uint32_t kNoFrame = 0xFFFFFFFFu;
 
         struct Conn
         {
@@ -160,6 +162,10 @@ namespace wotm_net
             // the room's: it waits on nobody's account, and nothing it does reaches the room (a failure drops the joiner alone)
             bool joiner = false;
             Clock::time_point reservedAt{};
+            uint32_t ownFrom = 0;            // the frame its own seat's inputs become its own (frames before it are sent to it: a joiner's)
+            uint32_t stateSent = 0;          // a joiner: bytes of the room's state sent to it (Match::Transfer)
+            bool hasState = false;           // a joiner: the whole state was sent to it
+            bool halfRate = false;           // the device can't compute 60 frames a second (a phone): the last pick as a donor
             bool away = false;               // the game is in the background (Away); only changes are passed on
             std::vector<uint32_t> need;   // per player, the first frame this client doesn't have yet
             std::vector<uint32_t> sent;   // per player, the first frame not sent to this client yet
@@ -212,6 +218,17 @@ namespace wotm_net
             PaceWatch paceWatch;           // who holds the match back right now, for a note on the pages (never changes the match)
             PaceWatch::Note held;          // what the pages were last told
             bool allJoinedSet = false;
+            // the room's state on its way to the joiners: one member (the donor) saves it at a frame at or after `asked` and sends it in
+            // parts, which go on to every joiner waiting for it; the inputs from `asked` on are kept until the joiners have them
+            struct Transfer
+            {
+                bool active = false, complete = false;
+                int donor = -1;
+                uint32_t asked = 0, frame = 0, total = 0;
+                std::vector<uint8_t> bytes;
+                Clock::time_point askedAt{};
+                std::vector<int> tried;    // donors that failed this joiner set, not asked again
+            } transfer;
         };
 
         struct Lobby
@@ -309,6 +326,17 @@ namespace wotm_net
         void reserveSeat(int ci, Lobby &l, int seat);
         // a joiner's seat goes back to its bot (the joiner never took it over, or it left)
         void releaseSeat(Match &m, Slot &s);
+        // the member to save the room's state: a desktop before a phone, then the one trailing least, then the shortest round trip;
+        // never a joiner, a bot, one away, or one in `tried`. -1: nobody
+        int pickDonor(const Match &m) const;
+        // asks a donor for the state (at the room's first incomplete frame) for every joiner waiting; with nobody to ask, those
+        // joiners are refused
+        void beginTransfer(Match &m);
+        // a joiner that reached the fight: from the transfer's frame its inputs come in, and the state's parts as they arrive
+        void attachJoiner(Match &m, Slot &s);
+        void onSnapshotPart(Match &m, int si, const proto::SnapshotPart &part);
+        // the state's parts not yet sent to each joiner; a donor that is gone or too slow is replaced
+        void tickTransfer(Match &m);
         // DIAG <key=value>...: a page's report, journaled and filed under its player and lobby (never answered, never relayed)
         void diagReport(int c, const std::string &line);
         // a line of the server's own diagnostics, "src=server lobby=<code> <text>", to the journal and to the lobby's file
@@ -352,6 +380,13 @@ namespace wotm_net
         // the bot seats' inputs (bot-marked), up to the newest frame any member has sent: nobody ever waits for a bot
         void fillBots(Match &m);
         void sendInputs(Match &m, int slot);
+        // the first frame of player q's inputs not to send to `slot`: what has arrived, and of its own seat only what came before its
+        // own inputs (a joiner's seat before its takeover: the bot's)
+        static uint32_t relayEnd(const Match &m, size_t slot, size_t q)
+        {
+            const uint32_t have = m.inputs.nextMissing(static_cast<int>(q));
+            return q != slot ? have : std::min(have, m.slots[slot].ownFrom);
+        }
         void checkHashes(Match &m);
         // a member whose state differs from the majority's on `frame` (quorum): told so, then out of the match as if they left
         void takeOutOnDesync(Match &m, int slot, uint32_t frame, const std::string &blocks);
@@ -361,6 +396,7 @@ namespace wotm_net
         // a round trip at its high end: ENet's smoothed one plus twice its variation (a WebSocket's is a single ping)
         uint32_t rttHighOf(PeerRef peer) const;
         uint32_t rttOf(PeerRef peer) const;   // the plain round trip (what a player is told: proto::Rtt)
+        // each player's round trip as the delay sees it for a rise, or with `fall` for a fall (0 for one that left or is not seated yet)
         std::vector<uint32_t> rttLevels(Match &m, bool fall = false);
         void pace(Match &m, const Lobby &l);
 

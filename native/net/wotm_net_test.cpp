@@ -33,6 +33,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <functional>
 #include <string>
@@ -5435,6 +5436,158 @@ namespace
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
         const auto mc = p::keyValues(p::words(readUntil(c, "MATCH")));
         CHECK(mc.at("you") == "4" && splitList(mc.at("names"))[4] == "Caio");
+    }
+
+    // A member of a world fight playing on its own thread: a sample a frame (`pace` apart), and when the server asks it for the state it
+    // sends `state` as saved at the first frame it reaches at or after the one asked. `waits` collects how long each frame waited for
+    // its inputs (ms), which is how long the room was held up
+    struct WorldMember
+    {
+        MatchClient client;
+        std::vector<uint8_t> state;
+        std::chrono::milliseconds pace{5};
+        std::atomic<uint32_t> frame{0};
+        std::atomic<bool> stop{false}, failed{false};
+        std::atomic<uint32_t> snapshotFrame{MatchClient::kNoFrame};
+        std::vector<double> waits;
+        std::mutex mu;
+        std::map<uint32_t, std::vector<PadState>> ran;   // every seat's input of each frame it ran
+        std::thread thread;
+
+        // waits up to 3 s for the member to have run the frame (empty if it never does)
+        std::vector<PadState> inputsOf(uint32_t f)
+        {
+            for (int i = 0; i < 600; ++i)
+            {
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    if (const auto it = ran.find(f); it != ran.end())
+                        return it->second;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            return {};
+        }
+
+        void play()
+        {
+            thread = std::thread([this] {
+                while (!stop)
+                {
+                    client.pushSample(pressed(static_cast<uint16_t>(frame.load() & 0xFF)));
+                    const uint32_t asked = client.snapshotAsked();
+                    if (asked != MatchClient::kNoFrame && frame >= asked)
+                    {
+                        client.sendSnapshot(frame, state);
+                        snapshotFrame = frame.load();
+                    }
+                    const auto t0 = std::chrono::steady_clock::now();
+                    if (!client.waitFrame(frame, 3000))
+                    {
+                        failed = true;
+                        return;
+                    }
+                    waits.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                    {
+                        std::lock_guard<std::mutex> lk(mu);
+                        auto &v = ran[frame];
+                        for (int k = 0; k < client.players(); ++k)
+                            v.push_back(client.input(k, frame));
+                    }
+                    ++frame;
+                    std::this_thread::sleep_for(pace);
+                }
+            });
+        }
+        ~WorldMember()
+        {
+            stop = true;
+            if (thread.joinable())
+                thread.join();
+        }
+    };
+
+    // starts a world fight with one member, Ana, playing on its own thread; `a` is her lobby connection
+    std::unique_ptr<WorldMember> startWorldFight(const ServerConfig &cfg, LineSocket &a, std::map<std::string, std::string> &fight)
+    {
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        fight = p::keyValues(p::words(readUntil(a, "MATCH")));
+        Member ana;
+        ana.match = fight;
+        ClientConfig c = clientFor(cfg.port, ana);
+        c.bots = p::seatList(fight.at("bots"), 8);
+        auto m = std::make_unique<WorldMember>();
+        m->state.resize(100000);
+        for (size_t i = 0; i < m->state.size(); ++i)
+            m->state[i] = static_cast<uint8_t>(i * 7 + 3);
+        std::string err;
+        CHECK(m->client.start(c, err) && m->client.waitStarted(5000));
+        m->play();
+        return m;
+    }
+
+    // the late joiner's client for the MATCH line it got
+    ClientConfig joinerConfig(const ServerConfig &cfg, const std::map<std::string, std::string> &match)
+    {
+        Member j;
+        j.match = match;
+        ClientConfig c = clientFor(cfg.port, j);
+        c.bots = p::seatList(match.at("bots"), 8);
+        c.lateJoin = match.count("join") && match.at("join") == "1";
+        return c;
+    }
+
+    // waits up to `ms` for the joiner's whole snapshot
+    bool waitSnapshot(MatchClient &c, std::vector<uint8_t> &bytes, uint32_t &frame, int ms = 5000)
+    {
+        for (int i = 0; i < ms / 5; ++i)
+        {
+            if (c.snapshot(bytes, frame))
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return false;
+    }
+
+    // the joiner reaches the fight: a member saves its state at the frame the server asks for, the server relays it, and the joiner
+    // gets every seat's inputs from that frame on (its own seat's are still the bot's) and runs the same frames as the member
+    TEST(world_joiner_gets_a_members_state_and_the_inputs_from_its_frame)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        const auto mb = p::keyValues(p::words(readUntil(b, "MATCH")));
+        MatchClient j;
+        std::string err;
+        CHECK(j.start(joinerConfig(cfg, mb), err) && j.waitStarted(5000));
+        CHECK(j.localPlayer() == 4);
+        std::vector<uint8_t> got;
+        uint32_t from = 0;
+        CHECK(waitSnapshot(j, got, from));
+        CHECK(got == ana->state && from == ana->snapshotFrame.load() && from > 0u);
+        bool all = true, same = true, ownIsBot = true;
+        for (uint32_t f = from; f < from + 40 && all; ++f)
+        {
+            all = j.waitFrame(f, 3000);
+            ownIsBot = ownIsBot && j.input(4, f).bot();
+            const std::vector<PadState> want = ana->inputsOf(f);
+            for (int k = 0; k < 8 && all; ++k)
+                if (same && (want.size() != 8u || j.input(k, f) != want[static_cast<size_t>(k)]))
+                {
+                    same = false;
+                    std::printf("  first difference: frame %u (from %u) seat %d: joiner %04x/%04x, member %zu %04x/%04x\n", f, from, k, j.input(k, f).buttons,
+                                j.input(k, f).cam, want.size(), want.empty() ? 0 : want[static_cast<size_t>(k)].buttons,
+                                want.empty() ? 0 : want[static_cast<size_t>(k)].cam);
+                }
+        }
+        CHECK(all);
+        CHECK(same);
+        CHECK(ownIsBot);
+        CHECK(!ana->failed);
     }
 
     TEST(world_takes_up_to_four_of_a_species_and_stock_monsters_only)
