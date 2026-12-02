@@ -48,6 +48,13 @@ class HostileValuesTest(unittest.TestCase):
         self.assertIsNone(g['rtt_worst_ms'])
 
 
+class JsonShapeTest(unittest.TestCase):
+    def test_via_is_only_in_the_groups_when_the_paths_are_split(self):
+        rows = [diag_summary.parse(line(1))]
+        self.assertNotIn('via', diag_summary.by_country(rows)[0])
+        self.assertIn('via', diag_summary.by_country(rows, split_path=True)[0])
+
+
 class SummarizeTest(unittest.TestCase):
     def rows(self, lines):
         return [diag_summary.parse(x) for x in lines]
@@ -74,6 +81,25 @@ class SummarizeTest(unittest.TestCase):
     def test_a_row_without_a_wait_count_does_not_count_in_wait_share(self):
         rows = self.rows([line(1, 'US', waits_ms=1000), '2026-12-14T12:00:00Z src=server lobby=ABCD event=summary slot=1 country=US transport=ws secs=100 rtt_med_ms=10'])
         self.assertAlmostEqual(diag_summary.by_country(rows)[0]['wait_pct'], 1.0)
+
+
+    def test_split_path_compares_direct_and_proxied_inside_a_country(self):
+        rows = self.rows([line(1, 'US', rtt=30, extra=' via=direct'), line(2, 'US', rtt=40, extra=' via=direct'), line(3, 'US', rtt=48, extra=' via=proxied'),
+                          line(1, 'US', rtt=52)])
+        out = {(g['country'], g['via']): g for g in diag_summary.by_country(rows, split_path=True)}
+        self.assertEqual(out[('US', 'direct')]['players'], 2)
+        self.assertEqual(out[('US', 'direct')]['rtt_med_ms'], 35)
+        self.assertEqual(out[('US', 'proxied')]['rtt_med_ms'], 48)
+        self.assertEqual(out[('US', '-')]['rtt_med_ms'], 52)
+        self.assertIn('direct', diag_summary.table(list(out.values())))
+
+
+class EmptyViaTest(unittest.TestCase):
+    def test_a_row_with_an_empty_via_counts_as_no_path_and_the_table_still_splits(self):
+        rows = [diag_summary.parse(line(1, 'US', extra=' via=')), diag_summary.parse(line(2, 'US', extra=' via=direct'))]
+        groups = diag_summary.by_country(rows, split_path=True)
+        self.assertEqual({g['via'] for g in groups}, {'-', 'direct'})
+        self.assertIn('via', diag_summary.table(groups).split('\n')[0])
 
 
 class FilesTest(unittest.TestCase):

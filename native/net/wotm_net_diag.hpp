@@ -169,7 +169,10 @@ namespace wotm_net::diag
             ++reports_;
             double v = 0;
             if (number(r.get("lag_ms"), kMaxLagMs, v) && lag_.size() < kMaxSamples)
+            {
                 lag_.push_back(v);
+                lagMax_ = std::max(lagMax_, v);   // the typical lag never reads above the largest
+            }
             if (number(r.get("lag_max_ms"), kMaxLagMs, v))
                 lagMax_ = std::max(lagMax_, v);
             if (number(r.get("waits_tot"), kMaxWaits, v))   // totals since the start: an older or smaller one never lowers what was seen
@@ -211,7 +214,7 @@ namespace wotm_net::diag
         // a plain decimal (digits and at most one point) no larger than `max`: no sign, exponent, hex, NaN or infinity
         static bool number(const std::string &s, double max, double &out)
         {
-            if (s.empty() || s.size() > 12 || s.find_first_not_of("0123456789.") != std::string::npos || std::count(s.begin(), s.end(), '.') > 1 ||
+            if (s.empty() || s.find_first_not_of("0123456789.") != std::string::npos || std::count(s.begin(), s.end(), '.') > 1 ||
                 s.find_first_of("0123456789") == std::string::npos)
                 return false;
             out = std::strtod(s.c_str(), nullptr);
@@ -244,7 +247,6 @@ namespace wotm_net::diag
         uint64_t maxTotalBytes = 64ull << 20;       // above this the oldest files are deleted (the newest stays)
         uint64_t maxFileBytes = 2ull << 20;         // a file stops growing here (one "truncated" line says so)
         uint64_t maxSummaryBytes = 32ull << 20;     // above this the oldest summary files are deleted (the newest stays), apart from maxTotalBytes
-        uint64_t maxSummaryFileBytes = 8ull << 20;  // a summary file (one UTC day) stops growing here
     };
 
     // The files of one folder: one per match (and one per lobby before its match), named <UTC time>-<code>-<kind>.log, plus a loose
@@ -308,8 +310,7 @@ namespace wotm_net::diag
             }
             FileState &st = it->second;
             bool &closed = fromServer ? st.serverClosed : st.clientClosed;
-            const uint64_t fileCap = file.rfind("summary-", 0) == 0 ? limits_.maxSummaryFileBytes : limits_.maxFileBytes;
-            const uint64_t cap = fromServer ? fileCap : fileCap - fileCap / 4;
+            const uint64_t cap = fromServer ? limits_.maxFileBytes : limits_.maxFileBytes - limits_.maxFileBytes / 4;
             if (closed)
                 return;
             std::string text = line + "\n";
@@ -349,7 +350,7 @@ namespace wotm_net::diag
                 if (!e)
                     files.push_back({it->path(), time, static_cast<uint64_t>(size)});
             }
-            std::sort(files.begin(), files.end(), [](const Entry &a, const Entry &b) { return a.time < b.time; });
+            std::sort(files.begin(), files.end(), [](const Entry &a, const Entry &b) { return a.time != b.time ? a.time < b.time : a.path < b.path; });
             const auto oldest = fs::file_time_type::clock::now() - std::chrono::hours(24 * limits_.keepDays);
             const auto oldestSummary = fs::file_time_type::clock::now() - std::chrono::hours(24 * limits_.summaryKeepDays);
             const auto isSummary = [](const Entry &f) { return f.path.filename().string().rfind("summary-", 0) == 0; };

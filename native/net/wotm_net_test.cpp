@@ -2583,6 +2583,39 @@ namespace
         CHECK(p::clientAddress("203.0.113.5", "") == "203.0.113.5");
     }
 
+    // the Host a request was sent to (lower case, without a port): which hostname the client reached
+    TEST(handshake_reads_the_host_the_client_asked_for)
+    {
+        const auto host = [](const std::string &headers) {
+            const auto h = wotm_net::ws::parseHandshake("GET /lobby HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: k\r\n" + headers + "\r\n");
+            return h ? h->host : std::string("<refused>");
+        };
+        CHECK(host("") == "");
+        CHECK(host("Host: ws.playwotm.com\r\n") == "ws.playwotm.com");
+        CHECK(host("host: WS.PlayWotm.com:443\r\n") == "ws.playwotm.com");
+        CHECK(host("Host: 127.0.0.1:7780\r\n") == "127.0.0.1");
+        CHECK(host("Host: <s>\r\n") == "");
+        CHECK(host("Host: w s.playwotm.com\r\n") == "");   // blanks only around the name
+    }
+
+    // which path a connection really took: the hostname it reached and Cloudflare's header are evidence, the page's claim only fills in
+    // when there is none; a page that said direct but arrived through Cloudflare fell back
+    TEST(resolve_via_trusts_the_connection_over_the_claim)
+    {
+        CHECK(p::resolveVia("direct", "ws.playwotm.com", "BR") == "fallback");   // Cloudflare's header proves the proxy, whatever host it was asked for
+        CHECK(p::resolveVia("direct", "ws.playwotm.com", "") == "direct");
+        CHECK(p::resolveVia("proxied", "ws.playwotm.com", "") == "direct");
+        CHECK(p::resolveVia("", "ws.playwotm.com", "") == "direct");
+        CHECK(p::resolveVia("direct", "playwotm.com", "BR") == "fallback");
+        CHECK(p::resolveVia("fallback", "playwotm.com", "BR") == "fallback");
+        CHECK(p::resolveVia("proxied", "playwotm.com", "BR") == "proxied");
+        CHECK(p::resolveVia("", "playwotm.com", "BR") == "proxied");
+        CHECK(p::resolveVia("direct", "127.0.0.1", "") == "direct");
+        CHECK(p::resolveVia("fallback", "127.0.0.1", "") == "fallback");
+        CHECK(p::resolveVia("sideways", "127.0.0.1", "") == "");
+        CHECK(p::resolveVia("", "", "") == "");
+    }
+
     // Cloudflare's country of the client (CF-IPCountry: two letters, or XX and T1): kept upper case, anything else is no country
     TEST(handshake_reads_the_clients_country_from_cloudflare)
     {
@@ -3689,9 +3722,44 @@ namespace
         b.sendLine("JOIN " + code + " Bia 1");
         CHECK(readUntil(b, "JOINED") == "JOINED " + code);
         const std::string all = waitForDiag(dir, "player=Bia");
-        CHECK(all.find("event=join player=Ana transport=tcp half_rate=0 country=- members=1") != std::string::npos);
-        CHECK(all.find("event=join player=Bia transport=ws half_rate=0 country=BR members=2") != std::string::npos);
+        CHECK(all.find("event=join player=Ana transport=tcp half_rate=0 country=- via=- members=1") != std::string::npos);
+        CHECK(all.find("event=join player=Bia transport=ws half_rate=0 country=BR via=proxied members=2") != std::string::npos);
         CHECK(all.find("198.51.100.7") == std::string::npos);
+    }
+
+    // A page on the direct hostname has no Cloudflare in front, so it says its own country (from Cloudflare's /cdn-cgi/trace, which
+    // keeps no address here) and which path it took (HELLO country=<XX> path=direct|proxied|fallback). Cloudflare's header wins over the claim,
+    // and anything that is not a country code or a known path is left out
+    TEST(hello_country_and_path_reach_the_join_event_and_the_summary)
+    {
+        const fs::path dir = tempDir("hellopath");
+        ServerConfig cfg = wsTestConfig();
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        const auto join = [&](const std::string &headers, const std::string &hello, const std::string &name, std::string &code) {
+            wotm_net::WsLink l;
+            std::string err;
+            CHECK(l.connect(wsUrl(cfg, "/lobby"), 2000, err, headers));
+            l.sendLine("HELLO " + std::to_string(p::kProtocol) + " b1 " + hello);
+            CHECK(readUntil(l, "WELCOME").rfind("WELCOME", 0) == 0u);
+            l.sendLine(code.empty() ? "CREATE Lobby " + name + " 3" : "JOIN " + code + " " + name + " 1");
+            const std::string r = readUntil(l, code.empty() ? "CREATED" : "JOINED");
+            if (code.empty())
+                code = r.substr(8, 4);
+            return l;
+        };
+        std::string code;
+        auto ana = join("", "country=br path=direct", "Ana", code);
+        auto bia = join("CF-IPCountry: JP\r\n", "country=BR path=proxied", "Bia", code);
+        auto cy = join("", "country=<s> path=sideways", "Cy", code);
+        auto di = join("", "country=T1", "Di", code);
+        auto eve = join("CF-IPCountry: DE\r\n", "path=direct", "Eve", code);   // said direct, arrived through Cloudflare
+        const std::string all = waitForDiag(dir, "player=Eve");
+        CHECK(all.find("event=join player=Ana transport=ws half_rate=0 country=BR via=direct members=1") != std::string::npos);
+        CHECK(all.find("event=join player=Bia transport=ws half_rate=0 country=JP via=proxied members=2") != std::string::npos);
+        CHECK(all.find("event=join player=Cy transport=ws half_rate=0 country=- via=- members=3") != std::string::npos);
+        CHECK(all.find("event=join player=Di transport=ws half_rate=0 country=T1 via=- members=4") != std::string::npos);
+        CHECK(all.find("event=join player=Eve transport=ws half_rate=0 country=DE via=fallback members=5") != std::string::npos);
     }
 
     // After a match the page is back on its front panel, with no lobby connection: its report says which lobby and who it was. Nothing
@@ -3861,6 +3929,13 @@ namespace
         CHECK(text.find("lag_med_ms=2.0 lag_max_ms=20 waits=3 wait_ms=90") != std::string::npos);
         report("waits_tot=1 wait_tot_ms=1");   // an older or smaller total never lowers the one already seen
         CHECK(s.format().find("waits=3 wait_ms=90") != std::string::npos);
+        diag::PlayerSummary w;
+        {
+            diag::Report only;
+            diag::parse(p::words("DIAG lag_ms=7.5"), only);   // a typical lag never reads above the largest one
+            w.addReport(only);
+            CHECK(w.format().find("lag_med_ms=7.5 lag_max_ms=8") != std::string::npos);
+        }
         diag::PlayerSummary u;
         diag::Report r;
         for (const char *ua : {"Chrome-131", "198.51.100.7", "Ana:Bia", "averyveryveryverylongbrowsernamethatgoesonandon"})
@@ -3903,25 +3978,25 @@ namespace
         CHECK(fs::exists(dir / sums[3]) && !fs::exists(dir / sums[0]));
     }
 
-    // a summary file stops growing at its own cap, apart from the match files' cap
-    TEST(diag_archive_summary_files_have_their_own_size_cap)
+
+    // two files with the same modification time (a coarse clock, a restored backup): the later name counts as the newer, so which one stays is not left to chance
+    TEST(diag_archive_prune_breaks_modification_time_ties_by_name)
     {
-        const fs::path dir = tempDir("summarycap");
+        const fs::path dir = tempDir("prunetie");
         diag::Limits lim;
-        lim.maxFileBytes = 50;
-        lim.maxSummaryFileBytes = 200;
+        lim.maxTotalBytes = 100;
         diag::Archive a(dir.string(), lim);
-        for (int i = 0; i < 10; ++i)
+        const auto when = fs::file_time_type::clock::now() - std::chrono::hours(1);
+        for (const char *name : {"20261101-100000-BBBB-match.log", "20261101-100000-AAAA-match.log"})
         {
-            a.append("summary-20261101.log", std::string(30, 'x'));
-            a.append("x-match.log", std::string(30, 'y'));
+            a.append(name, std::string(80, 'x'));
+            fs::last_write_time(dir / name, when);
         }
-        const std::string sum = readFile(dir / "summary-20261101.log"), match = readFile(dir / "x-match.log");
-        CHECK(sum.size() > 150u && sum.size() < 300u && countOf(sum, "truncated") == 1u);
-        CHECK(match.size() < 120u && countOf(match, "truncated") == 1u);
+        a.prune();
+        CHECK(fs::exists(dir / "20261101-100000-BBBB-match.log") && !fs::exists(dir / "20261101-100000-AAAA-match.log"));
     }
 
-    // the summary files outlive the match files (summaryKeepDays), and the size cap never removes them
+    // the summary files outlive the match files (summaryKeepDays), and the match files' size total does not count them
     TEST(diag_archive_keeps_summary_files_longer_than_match_files)
     {
         const fs::path dir = tempDir("summarykeep");
@@ -3965,20 +4040,21 @@ namespace
         a.stop();
         b.stop();
         const std::string all = waitForDiag(dir, "event=match_over");
-        CHECK(all.find("event=summary player=Ana slot=0 country=- transport=enet hz=60 players=2") != std::string::npos);
-        CHECK(all.find("event=summary player=Bia slot=1 country=- transport=ws hz=60 players=2") != std::string::npos);
+        CHECK(all.find("event=summary player=Ana slot=0 country=- via=- transport=enet hz=60 players=2") != std::string::npos);
+        CHECK(all.find("event=summary player=Bia slot=1 country=- via=- transport=ws hz=60 players=2") != std::string::npos);
         CHECK(all.find("lag_med_ms=2.5 lag_max_ms=9 waits=4 wait_ms=120 ua=Chrome-131") != std::string::npos);
         std::string day;
         for (const auto &e : fs::directory_iterator(dir))
             if (e.path().filename().string().rfind("summary-", 0) == 0)
                 day += readFile(e.path());
         CHECK(countOf(day, "src=server lobby=") == 2u);
-        CHECK(day.find("slot=0 country=- transport=enet hz=60 players=2 secs=") != std::string::npos);
+        CHECK(day.find("slot=0 country=- via=- transport=enet hz=60 players=2 secs=") != std::string::npos);
         CHECK(day.find("Ana") == std::string::npos && day.find("Bia") == std::string::npos && day.find("player=") == std::string::npos);
     }
 
-    // a match that lasts under summaryMinSecs (a lobby opened and closed to fill the day's file) leaves no summary line
-    TEST(diag_short_matches_write_no_summary)
+    // the match's own file always has each player's summary (a player who dropped early is the interesting one); the day's file, which a lobby opened
+    // and closed over and over could fill, only gets matches of two or more players that lasted summaryMinSecs
+    TEST(diag_short_matches_keep_their_summary_in_the_match_file_only)
     {
         const fs::path dir = tempDir("shortsummary");
         ServerConfig cfg = wsTestConfig();
@@ -3996,7 +4072,27 @@ namespace
         b.stop();
         const std::string all = waitForDiag(dir, "event=match_over");
         CHECK(all.find("event=match_over") != std::string::npos);
-        CHECK(all.find("event=summary") == std::string::npos);
+        CHECK(countOf(all, "event=summary player=") == 2u);
+        for (const auto &e : fs::directory_iterator(dir))
+            CHECK(e.path().filename().string().rfind("summary-", 0) != 0u);
+    }
+
+    TEST(diag_one_player_matches_write_no_day_summary)
+    {
+        const fs::path dir = tempDir("oneplayer");
+        ServerConfig cfg = wsTestConfig();
+        cfg.diagDir = dir.string();
+        cfg.summaryMinSecs = 0;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana"}, {3});
+        ClientConfig ca = clientFor(cfg.port, *ms[0]);
+        MatchClient a;
+        std::string err;
+        CHECK(a.start(ca, err));
+        CHECK(a.waitStarted(5000));
+        a.stop();
+        const std::string all = waitForDiag(dir, "event=match_over");
+        CHECK(countOf(all, "event=summary player=Ana") == 1u);
         for (const auto &e : fs::directory_iterator(dir))
             CHECK(e.path().filename().string().rfind("summary-", 0) != 0u);
     }

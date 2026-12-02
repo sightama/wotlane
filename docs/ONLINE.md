@@ -370,12 +370,16 @@ cause can be read afterwards without asking anyone to copy logs.
   `delay_min` and `delay_max` (frames), `reports` (the page's periodic reports it got) and, from them, `lag_med_ms`, `lag_max_ms`,
   `waits` and `wait_ms` (the page's totals at its last report) and `ua`. The line goes into the match's file with `player=<name>`, and into
   `summary-<date>.log`, one file per UTC day, without any name (the lobby code and slot only). Those files are kept for 60 days
-  (`Limits::summaryKeepDays`), outside the match files' size total; they have their own caps (`maxSummaryFileBytes` per day, `maxSummaryBytes` all
-  together, the newest file always stays). `secs` counts from the first frame; a seat nobody reached and a match under `summaryMinSecs` (10 s) write nothing, and a
-  player with no round-trip sample has no `rtt_` fields. The page's numbers are its own claims: only plain non-negative decimals in a sane range are kept
+  (`Limits::summaryKeepDays`), outside the match files' size total; a day's file stops growing at `maxFileBytes` (2 MiB) and all of them together stay under
+  `maxSummaryBytes` (the newest file always stays). `secs` counts from the first frame. The match's file has the line of every player who played a frame (one
+  that dropped within seconds included); the day's file only has matches of two or more players that lasted `summaryMinSecs` (10 s), so a lobby opened and closed over
+  and over cannot fill it. A seat nobody reached writes nothing, and a player with no round-trip sample has no `rtt_` fields. The page's numbers are its own claims: only plain non-negative decimals in a sane range are kept
   (`lag_ms` and `lag_max_ms` up to 600000, `waits_tot` up to 1e7, `wait_tot_ms` up to 8.64e7), the totals never go down, and `ua` is a short token.
   `python3 tools/diag_summary.py <folder> [--days 14]` sums a copy of them up per country: players, median and 90th percentile ping,
   worst ping, delay, the share of players whose main thread lagged over 5 ms, the share of play time spent waiting, and the browser.
+  `via` is the path the connection took (`direct`: the hostname that skips Cloudflare, `proxied`, `fallback`: the page meant the direct one and came through Cloudflare,
+  `-` for none; the hostname and Cloudflare's header decide, the page's HELLO `path=` only fills in; `docs/passos/DIRECT_WEBSOCKET.md`); `--split-path` compares the
+  paths within each country.
 - **Reading it.** `sh scripts/match_diag.sh <lobby code>|latest` in the private coord repo pulls the files over `gcloud compute ssh`
   and prints, per player, the device, the numbers, what looks wrong (a game that computes fewer frames than the match needs, time blocked
   waiting, high ping or jitter, bursts of input packets, late frames, long tasks, dropped audio buffers, a hidden tab), who likely held the
