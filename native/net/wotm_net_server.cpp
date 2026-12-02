@@ -761,7 +761,7 @@ namespace wotm_net
             beginTransfer(m);
     }
 
-    int Server::pickDonor(const Match &m) const
+    int Server::pickDonor(const Match &m, const std::vector<int> &skip) const
     {
         int best = -1;
         auto trail = [](const Slot &s) { return s.window.behindSamples ? s.window.behindSum / s.window.behindSamples : 0.0; };
@@ -769,22 +769,36 @@ namespace wotm_net
         {
             const Slot &s = m.slots[i];
             const auto &tried = m.transfer.tried;
-            if (!s.peer || s.gone || s.bot || s.joiner || s.away || std::find(tried.begin(), tried.end(), static_cast<int>(i)) != tried.end())
+            const int si = static_cast<int>(i);
+            if (!s.peer || s.gone || s.bot || s.joiner || s.away || std::find(tried.begin(), tried.end(), si) != tried.end() ||
+                std::find(skip.begin(), skip.end(), si) != skip.end())
                 continue;
             if (best < 0)
             {
-                best = static_cast<int>(i);
+                best = si;
                 continue;
             }
             const Slot &b = m.slots[static_cast<size_t>(best)];
             const auto key = [&](const Slot &x) { return std::make_tuple(x.halfRate, trail(x), rttOf(x.peer)); };
             if (key(s) < key(b))
-                best = static_cast<int>(i);
+                best = si;
         }
         return best;
     }
 
-    void Server::beginTransfer(Match &m)
+    void Server::refuseWaitingJoiners(Match &m, const std::string &why)
+    {
+        Match::Transfer &t = m.transfer;
+        t = Match::Transfer{};
+        for (size_t i = 0; i < m.slots.size(); ++i)
+            if (m.slots[i].joiner && m.slots[i].peer && !m.slots[i].gone && !m.slots[i].hasState)
+            {
+                refuse(m.slots[i].peer, why);
+                dropSlot(m, static_cast<int>(i));
+            }
+    }
+
+    void Server::beginTransfer(Match &m, size_t donors)
     {
         Match::Transfer &t = m.transfer;
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
@@ -794,25 +808,24 @@ namespace wotm_net
                 waiting.push_back(i);
         t.active = t.complete = false;
         t.bytes.clear();
+        t.copies.clear();
         if (waiting.empty())
         {
             t.tried.clear();
             return;
         }
-        t.donor = pickDonor(m);
-        if (t.donor < 0)
+        std::vector<int> picked;
+        for (int d; picked.size() < donors && (d = pickDonor(m, picked)) >= 0;)
+            picked.push_back(d);
+        if (picked.empty())
         {
             log("lobby %s: no member can send the fight's state to %zu joiner(s)", l.code.c_str(), waiting.size());
-            t.tried.clear();
-            for (size_t i : waiting)
-            {
-                refuse(m.slots[i].peer, "no player in the fight could send its state; try again");
-                dropSlot(m, static_cast<int>(i));
-            }
-            return;
+            return refuseWaitingJoiners(m, "no player in the fight could send its state; try again");
         }
         t.active = true;
-        t.asked = m.inputs.firstMissing();
+        // a few frames ahead of the newest every input has reached, so that no donor (one with a rollback runs ahead) is past it yet:
+        // every donor saves that very frame, and their encoded states (each relative to the same first frame) come out byte for byte
+        t.asked = m.inputs.firstMissing() + kTransferLead;
         t.frame = t.total = 0;
         t.askedAt = Clock::now();
         for (size_t i : waiting)
@@ -822,30 +835,73 @@ namespace wotm_net
             s.sent = s.need;
             s.stateSent = 0;
         }
-        send(m.slots[static_cast<size_t>(t.donor)].peer, proto::kControl, proto::encode(proto::SnapshotAsk{t.asked}), true);
-        log("lobby %s: %s sends the fight's state at frame %u to %zu joiner(s)", l.code.c_str(), m.slots[static_cast<size_t>(t.donor)].name.c_str(),
+        std::string names;
+        for (int d : picked)
+        {
+            t.copies.push_back({d, 0, {}, false});
+            send(m.slots[static_cast<size_t>(d)].peer, proto::kControl, proto::encode(proto::SnapshotAsk{t.asked}), true);
+            names += (names.empty() ? "" : ",") + m.slots[static_cast<size_t>(d)].name;
+        }
+        log("lobby %s: %s send%s the fight's state at frame %u for %zu joiner(s)", l.code.c_str(), names.c_str(), picked.size() > 1 ? "" : "s",
             t.asked, waiting.size());
-        diagEvent(l, "event=drop_in_state_asked donor=" + m.slots[static_cast<size_t>(t.donor)].name + " frame=" + std::to_string(t.asked));
+        diagEvent(l, "event=drop_in_state_asked donors=" + names + " frame=" + std::to_string(t.asked));
     }
 
     void Server::onSnapshotPart(Match &m, int si, const proto::SnapshotPart &part)
     {
         Match::Transfer &t = m.transfer;
-        if (!t.active || t.complete || si != t.donor || part.frame < t.asked)
+        const auto copy = std::find_if(t.copies.begin(), t.copies.end(), [si](const Match::Transfer::Copy &c) { return c.donor == si; });
+        if (!t.active || t.complete || copy == t.copies.end() || copy->complete || part.frame != t.asked)
             return;
-        if (t.bytes.empty() && part.offset == 0)
-            t.frame = part.frame, t.total = part.total;
-        if (part.frame != t.frame || part.total != t.total || part.offset != t.bytes.size())
+        if (copy->bytes.empty() && part.offset == 0)
+            copy->total = part.total;
+        if (part.total != copy->total || part.offset != copy->bytes.size())
             return;
-        t.bytes.insert(t.bytes.end(), part.data.begin(), part.data.end());
-        if (t.bytes.size() < t.total)
+        copy->bytes.insert(copy->bytes.end(), part.data.begin(), part.data.end());
+        if (copy->bytes.size() < copy->total)
             return;
-        t.complete = true;
+        copy->complete = true;
+        settleTransfer(m);
+    }
+
+    void Server::settleTransfer(Match &m)
+    {
+        Match::Transfer &t = m.transfer;
+        if (std::any_of(t.copies.begin(), t.copies.end(), [](const Match::Transfer::Copy &c) { return !c.complete; }))
+            return;
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+        // the state two donors sent alike (a lone member's when it was the only one that could send it)
+        const Match::Transfer::Copy *agreed = t.copies.size() == 1 ? &t.copies[0] : nullptr;
+        size_t alike = 1;
+        for (size_t i = 0; i < t.copies.size() && !agreed; ++i)
+        {
+            alike = static_cast<size_t>(std::count_if(t.copies.begin(), t.copies.end(),
+                                                      [&](const Match::Transfer::Copy &c) { return c.bytes == t.copies[i].bytes; }));
+            if (alike >= 2)
+                agreed = &t.copies[i];
+        }
+        if (!agreed)
+        {
+            std::vector<int> asked;
+            for (const auto &c : t.copies)
+                asked.push_back(c.donor);
+            const bool another = pickDonor(m, asked) >= 0;
+            log("lobby %s: the %zu donors' states at frame %u disagree%s", l.code.c_str(), t.copies.size(), t.asked,
+                another ? "; asking one more" : "");
+            diagEvent(l, "event=drop_in_state_disagree frame=" + std::to_string(t.asked) + " donors=" + std::to_string(t.copies.size()));
+            if (another && t.copies.size() < kMaxDonors)
+                return beginTransfer(m, t.copies.size() + 1);
+            return refuseWaitingJoiners(m, "the players in the fight disagree on its state; try again later");
+        }
+        t.bytes = agreed->bytes;
+        t.frame = t.asked;
+        t.total = agreed->total;
+        t.complete = true;
         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t.askedAt).count();
-        log("lobby %s: the fight's state at frame %u arrived (%u bytes, %.0f ms)", l.code.c_str(), t.frame, t.total, ms);
+        log("lobby %s: the fight's state at frame %u arrived (%u bytes, %.0f ms, %zu of %zu donor(s) alike)", l.code.c_str(), t.frame, t.total, ms,
+            alike, t.copies.size());
         diagEvent(l, "event=drop_in_state frame=" + std::to_string(t.frame) + " bytes=" + std::to_string(t.total) + " ms=" +
-                         std::to_string(static_cast<long>(ms)));
+                         std::to_string(static_cast<long>(ms)) + " alike=" + std::to_string(alike) + "/" + std::to_string(t.copies.size()));
     }
 
     void Server::tickTransfer(Match &m)
@@ -855,15 +911,21 @@ namespace wotm_net
             return;
         if (!t.complete)
         {
-            const Slot &d = m.slots[static_cast<size_t>(t.donor)];
-            if (!d.peer || d.gone || Clock::now() - t.askedAt > std::chrono::milliseconds(cfg_.snapshotTimeoutMs))
+            const bool late = Clock::now() - t.askedAt > std::chrono::milliseconds(cfg_.snapshotTimeoutMs);
+            bool failed = false;
+            for (const auto &c : t.copies)
             {
-                log("lobby %s: %s did not send the fight's state; asking another player", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(),
+                const Slot &d = m.slots[static_cast<size_t>(c.donor)];
+                if (c.complete || (d.peer && !d.gone && !late))
+                    continue;
+                log("lobby %s: %s did not send the fight's state; asking again without it", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(),
                     d.name.c_str());
-                t.tried.push_back(t.donor);
-                beginTransfer(m);
-                return;
+                t.tried.push_back(c.donor);
+                failed = true;
             }
+            if (failed)
+                return beginTransfer(m, t.copies.size());
+            return;
         }
         bool waiting = false;
         for (Slot &s : m.slots)

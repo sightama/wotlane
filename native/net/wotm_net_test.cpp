@@ -5497,6 +5497,7 @@ namespace
         uint64_t hashSalt = 0;
         std::atomic<uint32_t> frame{0};
         std::atomic<bool> stop{false}, failed{false}, saidReady{false};
+        std::atomic<int> answered{0};   // asks it sent its state for
         std::atomic<uint32_t> snapshotFrame{MatchClient::kNoFrame};
         std::vector<double> waits;
         std::mutex mu;
@@ -5537,10 +5538,11 @@ namespace
                 {
                     client.pushSample(pressed(static_cast<uint16_t>(frame.load() & 0xFF)));
                     const uint32_t asked = client.snapshotAsked();
-                    if (answerAsks && asked != MatchClient::kNoFrame && frame >= asked)
+                    if (answerAsks && asked != MatchClient::kNoFrame && frame == asked)
                     {
                         client.sendSnapshot(frame, state);
                         snapshotFrame = frame.load();
+                        ++answered;
                     }
                     const auto t0 = std::chrono::steady_clock::now();
                     if (!client.waitFrame(frame, 3000))
@@ -5768,7 +5770,7 @@ namespace
         CHECK(ana->inputsOf(after + 60)[4].bot());
     }
 
-    // a donor that never sends the state is replaced by another member after snapshotTimeoutMs; a desktop is asked before a phone
+    // a donor that never sends the state is left out after snapshotTimeoutMs, and the transfer starts over with the members left
     TEST(world_donor_that_never_sends_the_state_is_replaced)
     {
         ServerConfig cfg = worldConfig();
@@ -5782,7 +5784,7 @@ namespace
         ana.match = p::keyValues(p::words(readUntil(a, "MATCH")));
         caio.match = p::keyValues(p::words(readUntil(c, "MATCH")));
         WorldMember am, cm;
-        am.answerAsks = false;   // the desktop, asked first, never answers
+        am.answerAsks = false;   // asked with the other, never answers: the transfer starts over without it
         cm.state.assign(5000, 0x42);
         ClientConfig ca = clientFor(cfg.port, ana), cc = clientFor(cfg.port, caio);
         ca.bots = cc.bots = p::seatList(ana.match.at("bots"), 8);
@@ -5797,6 +5799,100 @@ namespace
         uint32_t frame = 0;
         CHECK(bia->client.snapshot(got, frame) && got == cm.state && frame == cm.snapshotFrame.load());
         CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }));
+    }
+
+    // a world fight of `states.size()` members (Ana, Bia, ...) playing on their own threads, each answering an ask with its state
+    struct WorldRoom
+    {
+        std::vector<std::unique_ptr<LineSocket>> lobby;
+        std::vector<std::unique_ptr<WorldMember>> members;
+    };
+    // `phones`: members whose HELLO says hz=30 (a phone: picked as a donor after the desktops)
+    std::unique_ptr<WorldRoom> startWorldRoom(const ServerConfig &cfg, const std::vector<std::vector<uint8_t>> &states, const std::vector<bool> &phones = {})
+    {
+        static const char *const kNames[] = {"Ana", "Bia", "Caio", "Duda"};
+        auto r = std::make_unique<WorldRoom>();
+        std::vector<std::map<std::string, std::string>> matches;
+        for (size_t i = 0; i < states.size(); ++i)
+        {
+            r->lobby.push_back(std::make_unique<LineSocket>());
+            const bool phone = i < phones.size() && phones[i];
+            CHECK(joinWorld(*r->lobby.back(), cfg.port, kNames[i], kWorldPicks[i], "b1", phone ? "hz=30" : "") == "JOINED WRLD");
+        }
+        for (size_t i = 0; i < states.size(); ++i)
+        {
+            Member m;
+            m.match = p::keyValues(p::words(readUntil(*r->lobby[i], "MATCH")));
+            ClientConfig c = clientFor(cfg.port, m);
+            c.bots = p::seatList(m.match.at("bots"), 8);
+            r->members.push_back(std::make_unique<WorldMember>());
+            r->members.back()->state = states[i];
+            std::string err;
+            CHECK(r->members.back()->client.start(c, err));
+        }
+        for (auto &m : r->members)
+            CHECK(m->client.waitStarted(5000));
+        for (auto &m : r->members)
+            m->play();
+        return r;
+    }
+
+    // with two members, both are asked for the state at the same frame and the joiner gets it only when their bytes agree
+    TEST(world_two_members_agree_on_the_state_before_a_joiner_gets_it)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        const std::vector<uint8_t> state(70000, 0x37);
+        auto room = startWorldRoom(cfg, {state, state});
+        LineSocket b;
+        auto joiner = startJoiner(cfg, b, "Eva");
+        CHECK(waitFor([&] { return joiner->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        std::vector<uint8_t> got;
+        uint32_t frame = 0;
+        CHECK(joiner->client.snapshot(got, frame) && got == state);
+        CHECK(room->members[0]->answered == 1 && room->members[1]->answered == 1);
+        CHECK(room->members[0]->snapshotFrame.load() == frame && room->members[1]->snapshotFrame.load() == frame);
+    }
+
+    // two members whose states differ: nobody can tell which is right, so the joiner is refused (the room plays on)
+    TEST(world_two_members_that_disagree_refuse_the_joiner)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        std::vector<uint8_t> bad(70000, 0x37);
+        bad[40000] = 0;
+        auto room = startWorldRoom(cfg, {std::vector<uint8_t>(70000, 0x37), bad});
+        LineSocket b;
+        auto joiner = startJoiner(cfg, b, "Eva");
+        CHECK(waitFor([&] { return joiner->client.status() == Status::Rejected; }));
+        CHECK(joiner->client.message().find("disagree") != std::string::npos);
+        std::vector<uint8_t> got;
+        uint32_t frame = 0;
+        CHECK(!joiner->client.snapshot(got, frame));
+        const uint32_t now = room->members[0]->frame;
+        CHECK(waitFor([&] { return room->members[0]->frame > now + 30 && room->members[1]->frame > now + 30; }));
+        CHECK(!room->members[0]->failed && !room->members[1]->failed);
+    }
+
+    // three members, one whose state differs: the two that disagree are asked again with the third, and the joiner gets what two agree on
+    TEST(world_majority_of_three_members_gives_the_joiner_its_state)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        const std::vector<uint8_t> good(70000, 0x37);
+        std::vector<uint8_t> bad = good;
+        bad[100] = 1;
+        auto room = startWorldRoom(cfg, {good, bad, good}, {false, false, true});   // the two desktops are asked first
+        LineSocket b;
+        auto joiner = startJoiner(cfg, b, "Eva");
+        CHECK(waitFor([&] { return joiner->client.takeoverFrame() != MatchClient::kNoFrame; }, 10000));
+        std::vector<uint8_t> got;
+        uint32_t frame = 0;
+        CHECK(joiner->client.snapshot(got, frame) && got == good);
+        CHECK(room->members[2]->answered >= 1);   // the third was asked once the first two disagreed
     }
 
     // a joiner that has not taken its seat over within dropInLimitMs is refused and the seat is the bot's for the next joiner

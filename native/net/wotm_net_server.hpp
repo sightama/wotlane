@@ -226,14 +226,23 @@ namespace wotm_net
             PaceWatch paceWatch;           // who holds the match back right now, for a note on the pages (never changes the match)
             PaceWatch::Note held;          // what the pages were last told
             bool allJoinedSet = false;
-            // the room's state on its way to the joiners: one member (the donor) saves it at a frame at or after `asked` and sends it in
-            // parts, which go on to every joiner waiting for it; the inputs from `asked` on are kept until the joiners have them
+            // the room's state on its way to the joiners: two members (the donors; one when only one can) save it at frame `asked` and
+            // send it in parts, and the bytes two of them sent alike go on to every joiner waiting for it (a state comes from another
+            // player's machine: one member's word alone is taken only when nobody else can give it); the inputs from `asked` on are kept
+            // until the joiners have them
             struct Transfer
             {
+                struct Copy
+                {
+                    int donor = -1;
+                    uint32_t total = 0;
+                    std::vector<uint8_t> bytes;
+                    bool complete = false;
+                };
                 bool active = false, complete = false;
-                int donor = -1;
+                std::vector<Copy> copies;  // what each donor asked has sent
                 uint32_t asked = 0, frame = 0, total = 0;
-                std::vector<uint8_t> bytes;
+                std::vector<uint8_t> bytes;   // the state agreed on
                 Clock::time_point askedAt{};
                 std::vector<int> tried;    // donors that failed this joiner set, not asked again
             } transfer;
@@ -336,11 +345,17 @@ namespace wotm_net
         // a joiner's seat goes back to its bot (the joiner never took it over, or it left)
         void releaseSeat(Match &m, Slot &s);
         // the member to save the room's state: a desktop before a phone, then the one trailing least, then the shortest round trip;
-        // never a joiner, a bot, one away, or one in `tried`. -1: nobody
-        int pickDonor(const Match &m) const;
-        // asks a donor for the state (at the room's first incomplete frame) for every joiner waiting; with nobody to ask, those
-        // joiners are refused
-        void beginTransfer(Match &m);
+        // never a joiner, a bot, one away, one in `tried` or one in `skip`. -1: nobody
+        int pickDonor(const Match &m, const std::vector<int> &skip = {}) const;
+        // asks `donors` members for the state at a frame kTransferLead past the room's first incomplete one, for every joiner waiting;
+        // with nobody to ask, those joiners are refused. When the states disagree, one more donor is asked (up to kMaxDonors), and the
+        // joiners are refused when none is left
+        static constexpr uint32_t kTransferLead = proto::kMaxWindow + 2u;
+        static constexpr size_t kMaxDonors = 3;
+        void beginTransfer(Match &m, size_t donors = 2);
+        // every donor has sent its state: the one two sent alike goes to the joiners
+        void settleTransfer(Match &m);
+        void refuseWaitingJoiners(Match &m, const std::string &why);
         // a joiner that reached the fight: from the transfer's frame its inputs come in, and the state's parts as they arrive
         void attachJoiner(Match &m, Slot &s);
         void onSnapshotPart(Match &m, int si, const proto::SnapshotPart &part);

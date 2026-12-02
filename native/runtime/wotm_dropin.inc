@@ -7,7 +7,7 @@
 //   one of the neutral frames before the fight's starting delay. There a member keeps the hashes of that state (the base of what it
 //   sends) and a joiner keeps the whole state (the base it rebuilds on); the joiner gets there without anyone's inputs and waits there
 //   for the room's state.
-//   A member asked for the state (MatchClient::snapshotAsked) saves it at its first confirmed boundary at or after the frame asked (with
+//   A member asked for the state (MatchClient::snapshotAsked) saves it at the frame asked, once confirmed (with
 //   WOTM_ROLLBACK: every input up to it arrived and no prediction is left unchecked) and encodes and sends it on another thread.
 //   A joiner restores it and runs the frames since without the pacing wait, the drawing capture or sound output, its seat still the
 //   bot's; near the newest frame its inputs allow it says ready, and its seat becomes its own at the takeover frame the server picks.
@@ -185,10 +185,13 @@ namespace wotm_dropin
         const uint32_t asked = wotm_sync::g_net->snapshotAsked();
         const bool confirmed = !wotm_rollback::on() ||
                                (wotm_sync::g_net->firstMissing() > frame && wotm_rollback::hybrid::g_predicted.oldest() > frame);
-        if (asked != wotm_net::MatchClient::kNoFrame && asked != g_answered && frame >= asked && confirmed)
-        {
-            g_answered = asked;   // the ask stays up until the encoder thread hands the state over
+        if (asked == wotm_net::MatchClient::kNoFrame || asked == g_answered || frame < asked)
+            return;
+        g_answered = asked;   // the ask stays up until the encoder thread hands the state over
+        if (frame == asked && confirmed)
             sendState(frame);
-        }
+        else   // the server compares two members' states of that very frame: a later one (or a predicted one) can't be among them
+            std::fprintf(stderr, "[dropin] asked for the state of frame %u at frame %u%s: can't send it\n", asked, frame,
+                         frame == asked ? " before every input for it arrived" : "");
     }
 }

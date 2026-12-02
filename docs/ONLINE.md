@@ -350,13 +350,17 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 - **Joining a fight in progress** (drop-in). A joiner gets a bot's seat among 5 to 8 (the one with the species it picked, else the
   lowest free one) and the fight's own `MATCH` line with `join=1`, its seat and its own token; it plays the bot's species. With all
   four taken (or a member below level 4) it gets `ERROR world-busy ...`, and with 8 human fighters `ERROR world-full ...`. Then:
-  1. Its match connection arrives: `Welcome`, `Start` (the room's current delay), and the server asks one member, the donor, for the
-     state (`SnapshotAsk <frame>`, the room's first frame some input is missing for). The donor is a desktop before a phone, then the
-     member trailing least, then the shortest round trip; never a joiner or a member that is away.
-  2. The donor saves its state at the first confirmed frame at or after the one asked and sends it in parts of 32 KB
-     (`SnapshotPart`: frame, total, offset, bytes; at most 64 MB, bounds checked when read). The server keeps the parts and relays
-     them to every joiner waiting for that state; a donor that drops or has not sent everything in `snapshotTimeoutMs` (15 s) is
-     replaced by another member, and with nobody left to ask the joiners are refused.
+  1. Its match connection arrives: `Welcome`, `Start` (the room's current delay), and the server asks two members, the donors, for
+     the state (`SnapshotAsk <frame>`: the room's first frame some input is missing for, plus 5, so that no member, one with a
+     rollback included, has passed it). Donors are desktops before phones, then the members trailing least, then the shortest round
+     trips; never a joiner or a member that is away.
+  2. Each donor saves its state at exactly that frame, once every input up to it has arrived, and sends it in parts of 32 KB
+     (`SnapshotPart`: frame, total, offset, bytes; at most 64 MB, bounds checked when read). The state is encoded as what changed
+     since the fight's first frame, which every member holds alike, so two members' states of one frame are the same bytes. The
+     server relays only bytes two donors sent alike: a state comes from another player's machine, and the joiner's game would load
+     it. When they differ, one more member is asked with them at a new frame and two of three must agree; with nobody left to ask,
+     the joiners are refused. A world with a single member takes that member's state alone. A donor that drops or has not sent
+     everything in `snapshotTimeoutMs` (15 s) is left out, and the transfer starts over with the others.
   3. The server keeps every seat's inputs from that frame until the joiner has them and sends them to it, its own seat's too (still
      the bot's). The joiner's timeline starts at the state's frame (`InputTimeline::startAt`) and it runs the frames as fast as it can.
      While it catches up it is out of everyone else's delay, the hold-back and the state-hash check, and nobody waits for it.
