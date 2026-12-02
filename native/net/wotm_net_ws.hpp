@@ -85,7 +85,25 @@ namespace wotm_net::ws
         std::string userAgent;   // the browser's User-Agent (empty when it sent none)
         std::string clientAddress;   // the client's address as a proxy says it (CF-Connecting-IP, else X-Forwarded-For's first hop); empty if none
         std::string country;         // the client's country as Cloudflare says it (CF-IPCountry, upper case); empty if none
+        std::string host;            // the hostname the client asked for (Host, lower case, no port); empty if none or odd
     };
+
+    // a Host header value: lower case, the port cut off, letters, digits, dots and hyphens only; empty otherwise
+    inline std::string cleanHost(std::string_view s)
+    {
+        const size_t b = s.find_first_not_of(" \t");
+        if (b == std::string_view::npos)
+            return std::string();
+        s = s.substr(b, s.find(':', b) == std::string_view::npos ? std::string_view::npos : s.find(':', b) - b);
+        s = s.substr(0, s.find_last_not_of(" \t") + 1);
+        std::string out;
+        for (char ch : s)
+            if (std::isalnum(static_cast<unsigned char>(ch)) || ch == '.' || ch == '-')
+                out += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            else
+                return std::string();
+        return out;
+    }
 
     // a CF-IPCountry value: two letters or digits (a country code, XX for unknown, T1 for Tor), upper case; empty otherwise
     inline std::string cleanCountry(std::string_view s)
@@ -169,9 +187,9 @@ namespace wotm_net::ws
             address = cleanAddress(*cf);   // present: it is the answer, valid or not (X-Forwarded-For would be Cloudflare's own edge)
         else if (const auto xff = header(request, "X-Forwarded-For"))
             address = cleanAddress(xff->substr(0, xff->find(',')));
-        const auto country = header(request, "CF-IPCountry");
+        const auto country = header(request, "CF-IPCountry"), host = header(request, "Host");
         return Handshake{std::string(request.substr(4, pathEnd - 4)), *key, ua ? *ua : std::string(), address,
-                         country ? cleanCountry(*country) : std::string()};
+                         country ? cleanCountry(*country) : std::string(), host ? cleanHost(*host) : std::string()};
     }
 
     inline std::string handshakeAnswer(std::string_view clientKey)

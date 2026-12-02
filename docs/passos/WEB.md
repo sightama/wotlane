@@ -430,7 +430,7 @@ sim's own counters; until a build publishes them the counter shows rounds won (t
 `node tools/browser_mp_test/world_panel.mjs` checks all of it on a local server in headless, muted pages without the game.
 
 ## The public site
-The live site is https://playwotm.com/ (Cloudflare in front of Caddy on the GCP VM; the old https://35-185-58-174.sslip.io/ redirects to it with a 301).
+The live site is https://playwotm.com/ (Cloudflare in front of Caddy on the GCP VM; the lobby and match WebSockets may use a direct hostname that skips Cloudflare, `docs/passos/DIRECT_WEBSOCKET.md`; the old https://35-185-58-174.sslip.io/ redirects to it with a 301).
 Everything that serves and deploys it lives in the private coord repo (`scripts/deploy_web.sh`, `web/Caddyfile`, notes in its README).
 The page carries the not-affiliated disclaimer and the rights-holder address (`legal@playwotm.com`) in its footer, a description,
 OpenGraph and Twitter tags and JSON-LD (`web/index.html`, tested by `web/legal.test.mjs`). `robots.txt`, `sitemap.xml`, `llms.txt`,

@@ -1,7 +1,8 @@
 // ABOUTME: The browser version's front panel: single player, or an online lobby on the game server (Host shows a 4-letter code,
 // ABOUTME: Join takes one). When the owner starts, every member's game loads with the match environment (boot.js wotmStart).
 import { isSubmitEnter } from './enter_key.js';
-import { LobbyClient, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, lobbySocketUrl, matchEnv } from './lobby.js';
+import { LobbyClient, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv } from './lobby.js';
+import { ServerPath, openLobby } from './server_path.js';
 import { takenSpecies, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
@@ -41,12 +42,15 @@ function fill(select, items, chosen) {
   for (const [id, label] of items) select.add(new Option(label, String(id), false, String(id) === String(chosen)));
 }
 
-// the game server's WebSocket: the page's own host; on a page served from this computer, ?server=ws://host:port can point elsewhere
-// (local tests). A link someone sends can't move a public page's players to another server
-function serverUrl(path) {
-  const local = ['localhost', '127.0.0.1'].includes(location.hostname);
-  const override = local && new URLSearchParams(location.search).get('server');
-  return override ? override.replace(/\/$/, '') + path : lobbySocketUrl(location, path);
+// the game server's WebSocket: through the page's own host (Cloudflare) or the direct hostname that skips it (web/server_path.js picks
+// one per browser and falls back when the direct one does not answer); a page served from this computer can point elsewhere with
+// ?server= and ?direct= (local tests)
+const serverPath = new ServerPath({ location, WebSocketCtor: WebSocket, fetchFn: (url, init) => fetch(url, init), storage: safeLocalStorage() });
+serverPath.ready();
+const serverUrl = (path) => serverPath.url(path);
+
+function safeLocalStorage() {
+  try { return localStorage; } catch { return null; }   // blocked site data
 }
 
 // the full id of this page's build (version.json's build), which diagnostics carry next to the simulation id; set by buildId()
@@ -258,7 +262,7 @@ function startDiag(client, socket, match, build) {
   const rate = new RateMemory({ get: (k) => localStorage.getItem(k), set: (k, v) => localStorage.setItem(k, v) });
   diagReporter = new DiagReporter({
     send: (line) => { try { client.diag(line); } catch { /* the connection is gone: the report is lost, the match goes on */ } },
-    base: [['build', build], ...(fullBuild ? [['full', fullBuild]] : []), ['lobby', match.lobby], ['name', myName], ['hz', 60 / Number(match.step)], ['players', match.players]],
+    base: [['build', build], ...(fullBuild ? [['full', fullBuild]] : []), ['lobby', match.lobby], ['name', myName], ['hz', 60 / Number(match.step)], ['players', match.players], ['path', serverPath.hello().path]],
     now: () => performance.now(),
     setTimer: (fn, ms) => setInterval(fn, ms),
     clearTimer: (id) => clearInterval(id),
@@ -299,11 +303,7 @@ async function sendReport(note) {
   const line = diagLine(reportFields({ saved: lastDiag(), device: deviceFields(window), lobby: lobby?.code ?? '', name: cleanName($('name').value), build, full: fullBuild }), note);
   return deliverReport({
     line, lobby,
-    connect: async () => {
-      const client = new LobbyClient(new WebSocket(serverUrl('/lobby')), build);
-      await client.ready;
-      return client;
-    },
+    connect: () => openLobbyClient(build),
   });
 }
 
@@ -318,9 +318,24 @@ async function lightDrawing() {
   }
 }
 
+// a lobby connection on the settled path (web/server_path.js openLobby: a direct one that is lost or silent before the welcome is tried again once on
+// the proxied site); `setup` gets the client before it is welcomed, so its handlers are in place for the first line
+function openLobbyClient(build, options = {}, setup = () => {}) {
+  return openLobby(serverPath, (url, hello) => {
+    const client = new LobbyClient(new WebSocket(url), build, { ...options, ...hello });
+    setup(client);
+    return client;
+  }, '/lobby');
+}
+
 async function connect(build) {
-  const ws = new WebSocket(serverUrl('/lobby'));
-  const client = new LobbyClient(ws, build, { halfRate: halfRateDevice(window) });
+  const state = { welcomed: false };   // a connection lost before the welcome is the caller's to retry or report
+  const client = await openLobbyClient(build, { halfRate: halfRateDevice(window) }, (c) => wireLobby(c, build, state));
+  state.welcomed = true;
+  return client;
+}
+
+function wireLobby(client, build, state) {
   client.onMembers = showMembers;
   client.onChat = showChat;
   client.onPings = (p) => { pings = p; showMemberStatus(); };
@@ -336,20 +351,19 @@ async function connect(build) {
     warmLobbyMatch(s.stage);
   };
   client.onError = (text) => say(friendlyError(text));
-  client.onClose = () => { if (!front.hidden) say('Lost the connection to the game server. Reload the page to try again.'); };
+  client.onClose = () => { if (state.welcomed && !front.hidden) say('Lost the connection to the game server. Reload the page to try again.'); };
   client.onMatch = async (match) => {
     if (client.code !== WORLD_CODE) try { sessionStorage.setItem('wotlane.lobby', client.code); } catch { /* private window: not kept */ }
     leaveFront('Starting match...');
     await settingsSaved();   // a change made a moment ago is in the file before the game reads it
-    startDiag(client, ws, match, build);
+    await serverPath.recheck();   // the direct hostname still answers on /match, or the match goes the proxied way (and its diagnostics say so)
+    startDiag(client, client.socket, match, build);
     const you = Number(match.you);
     const otherNames = (match.names ?? '').split(',').filter((n, i) => n && i !== you);
     const names = (match.names ?? '').split(',');
     window.wotmStart({ ...matchEnv(match, serverUrl('/match')), ...(await lightDrawing()) }, build,
       { otherNames, world: match.lobby === WORLD_CODE, names, you });
   };
-  await client.ready;
-  return client;
 }
 
 // the open lobbies on the front panel: one connection that asks the server's LIST every few seconds while the panel is showing the
@@ -397,9 +411,7 @@ async function refreshLobbies() {
   try {
     if (!watcher) {
       const build = await buildId();   // before the socket exists: one that opens meanwhile would be missed by the client's onopen
-      client = new LobbyClient(new WebSocket(serverUrl('/lobby')), build);
-      client.onClose = () => { if (watcher === client) watcher = null; };
-      await client.ready;
+      client = await openLobbyClient(build, {}, (c) => { c.onClose = () => { if (watcher === c) watcher = null; }; });
       if (mine !== watching) return client.close();   // the panel moved on while it connected
       watcher = client;
     }
@@ -622,8 +634,7 @@ async function offerLastLobby() {
   let probe;
   try {
     const build = await buildId();
-    probe = new LobbyClient(new WebSocket(serverUrl('/lobby')), build);
-    await probe.ready;
+    probe = await openLobbyClient(build);
     const notice = lastLobbyNotice(code, await probe.list());
     // the player may have started typing or clicked meanwhile: their message and code stay
     if (notice && !$('frontMsg').textContent && !$('joinCode').value) {
