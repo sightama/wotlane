@@ -2299,6 +2299,7 @@ namespace
 
 #include "wotm_modifiers.inc"   // gameplay modifiers: Super Jump, Fast Monsters, Turbo
 #include "wotm_rollback.inc"   // rollback snapshots and WOTM_SYNCTEST (after the state it saves)
+#include "wotm_hierfast.inc"   // the hierarchy walk with host registers (WOTM_HIERFAST, WOTM_HIERAB)
 }
 
 namespace
@@ -2845,6 +2846,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         return;
 
     wotmModsInstall(runtime, elfPath);
+    wotm_hierfast::install(runtime);
     wotmCreatorInstall();   // after the scan: registers the skin it saves (IoPaths are set by now: loadELF runs this)
     runtime.registerFunction(wotm::fn::zipInflateCodes__FP4huftT0ii, &zipInflateCodesNative);   // the stages' unzip on the host (#80)
     runtime.registerFunction(wotm::fn::zipCrc32__FUlPCUcl, &zipCrc32Native);

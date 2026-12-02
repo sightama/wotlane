@@ -47,6 +47,16 @@ case " $targets " in
     *" wotm "*) [ -f "$vu0" ] || fail "no VU0 microprograms ($vu0): put the game's SCUS_971.97 in $REPO/disc/ (sh tools/setup_runtime.sh extracts the disc there)" ;;
 esac
 
+# the hierarchy walk with host registers (native/runtime/wotm_hierfast.inc), from PS2Recomp's translation in recomp/retail;
+# wotm_overrides.cpp includes it through __has_include, so ninja misses a change: drop that object when the .inc changes
+hier=$gen/wotm_hier_native.gen.inc
+if [ -d "$REPO/recomp/retail" ]; then
+    before=$(cksum <"$hier" 2>/dev/null || echo none)
+    python3 "$REPO/tools/hiernative.py" "$REPO/recomp/retail" "$hier" >"$rt/logs/hiernative.log" 2>&1 ||
+        fail "hiernative.py failed (see $rt/logs/hiernative.log)"
+    [ "$before" = "$(cksum <"$hier")" ] || find "$bdir" -name 'wotm_overrides.cpp.o' -delete
+fi
+
 # button atlas and font from native/wotm.rc as byte arrays (Windows reads them from the .exe resources; native/wotm_embedded.hpp)
 python3 "$REPO/tools/embed_resources.py" "$REPO/native/wotm.rc" "$gen/wotm_resources.gen.h" || fail "embed_resources.py failed"
 
