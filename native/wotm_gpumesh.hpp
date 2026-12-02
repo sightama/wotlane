@@ -65,6 +65,7 @@ struct Uniforms {
 inline const char *vertexShader() {
     return "#version 330\n"
            "layout(location = 0) in vec3 mPos; layout(location = 1) in vec2 mUv; layout(location = 2) in float mW;\n"
+           // mNrm: the raw normal and FGE (bytes); mCol: the raw GS color; mBones: the bone codes
            "layout(location = 3) in vec4 mNrm; layout(location = 4) in vec4 mCol; layout(location = 5) in vec4 mBones;\n"
            "uniform mat4 mvp; uniform vec3 fogEye; uniform vec4 fogRow3; uniform vec3 fogParams;\n"
            "uniform vec4 U[22]; uniform vec4 Pal[128];\n"
@@ -120,7 +121,7 @@ inline const char *vertexShader() {
            "  float a = U[7].w > 0.5 ? 255.0 : floor(min(255.0, mCol.a * U[5].w * (gs ? 1.0 : 4.0)));\n"
            "  fragColor = vec4(c, a) / 255.0;\n"
            "  fragTexCoord = mUv + U[6].xy;\n"
-           "  fragGsA = gs ? 1.0 : 0.0; fragPm = U[8].x; fragMode = U[8].y; fragFge = mBones.w > 0.5 ? 1.0 : 0.0;\n"
+           "  fragGsA = gs ? 1.0 : 0.0; fragPm = U[8].x; fragMode = U[8].y; fragFge = mNrm.w > 0.5 ? 1.0 : 0.0;\n"
            "  float w = dot(fogRow3.xyz, p - fogEye) + fogRow3.w;\n"
            "  float f = 255.0;\n"
            "  if (fragFge > 0.5 && w > 0.001) f = clamp(U[6].z + fogParams.x + fogParams.z / w, 0.0, fogParams.y);\n"

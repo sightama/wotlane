@@ -17,12 +17,14 @@ const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
                   them. Default: one variant "base" on <runtime>/web_dist
   --data DIR      the disc (default <runtime>/web_data)
   --env K=V       game environment for every variant (repeatable)
+  --profile       Chrome only: a CPU profile of the page's main thread over each measured window, top functions by self time
+                  (a page built with wasm names, --profiling-funcs, shows the game's functions)
   --json FILE     the results as JSON too
 Each round is a fresh page: page load, warm-up, then the measured window. Prints one line per round and a median per variant.
 Timing runs belong under heavy-run --exclusive, in pieces of 15 minutes or less.`;
 
 function args() {
-  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '' };
+  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -36,6 +38,7 @@ function args() {
     else if (k === '--throttle') o.throttle = Number(v());
     else if (k === '--data') o.data = v();
     else if (k === '--json') o.json = resolve(v());
+    else if (k === '--profile') o.profile = true;
     else if (k === '--env') { const [n, ...rest] = v().split('='); o.env[n] = rest.join('='); }
     else if (k === '--variant') {
       const [name, site, envs = ''] = v().split(':');
@@ -45,7 +48,7 @@ function args() {
     } else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
   if (!['chrome', 'firefox'].includes(o.browser)) { console.error(USAGE); process.exit(2); }
-  if (o.throttle !== 1 && o.browser !== 'chrome') { console.error('--throttle needs --browser chrome'); process.exit(2); }
+  if ((o.throttle !== 1 || o.profile) && o.browser !== 'chrome') { console.error('--throttle and --profile need --browser chrome'); process.exit(2); }
   const rt = join(REPO, 'runtime');
   if (!o.variants.length) o.variants.push({ name: 'base', site: join(rt, 'web_dist'), env: {} });
   for (const vr of o.variants)
@@ -69,6 +72,19 @@ function envInit(env) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const median = (xs) => { const s = [...xs].sort((p, q) => p - q); return s.length ? s[Math.floor(s.length / 2)] : NaN; };
+
+// a CDP CPU profile's functions by self time: [{fn, ms, share}], the 20 largest, idle and program time included in the total
+function selfTop(profile) {
+  const self = new Map();
+  const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+  profile.samples.forEach((id, i) => {
+    const f = byId.get(id).callFrame;
+    const key = f.functionName || `(anonymous) ${f.url.split('/').pop()}:${f.lineNumber + 1}`;
+    self.set(key, (self.get(key) ?? 0) + (profile.timeDeltas[i] ?? 0) / 1000);
+  });
+  const total = [...self.values()].reduce((s, x) => s + x, 0);
+  return [...self].sort((x, y) => y[1] - x[1]).slice(0, 20).map(([fn, ms]) => ({ fn, ms, share: ms / total }));
+}
 
 // [native] frame <n> redraws=<r> ...: the game's redraws so far
 const redrawsIn = (lines) => {
@@ -97,18 +113,18 @@ async function round(o, vr, port, browser) {
       gl?.getExtension('WEBGL_lose_context')?.loseContext();
       return r;
     });
-    if (o.throttle !== 1) {
-      const cdp = await context.newCDPSession(page);
-      await cdp.send('Emulation.setCPUThrottlingRate', { rate: o.throttle });
-    }
+    const cdp = o.browser === 'chrome' ? await context.newCDPSession(page) : null;
+    if (o.throttle !== 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: o.throttle });
     await sleep(o.warmup * 1000);
     const read = async () => {
       const [f, lines] = await Promise.all([page.evaluate(() => ({ t: performance.now(), ...(window.wotmFrames || {}) })), log()]);
       return { t: f.t, frames: f.frames ?? 0, workMs: f.workMs ?? 0, redraws: redrawsIn(lines) };
     };
+    if (o.profile) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.start'); }
     const a = await read();
     await sleep(o.seconds * 1000);
     const b = await read();
+    const top = o.profile ? selfTop((await cdp.send('Profiler.stop')).profile) : null;
     const lines = await log();
     const frames = b.frames - a.frames, redraws = b.redraws - a.redraws, work = b.workMs - a.workMs;
     return {
@@ -118,6 +134,7 @@ async function round(o, vr, port, browser) {
       redrawsPerSec: redraws / ((b.t - a.t) / 1000),
       workPerRedraw: work / Math.max(1, redraws),
       redrawLine: lines.filter((l) => l.includes('[native] redraw:')).at(-1) ?? '',
+      top,
     };
   } finally {
     await context.close().catch(() => {});
@@ -145,6 +162,7 @@ async function main() {
         results.push(res);
         console.log(`  ${res.variant.padEnd(12)} ${res.fps.toFixed(1)} fps, work ${res.workPerFrame.toFixed(2)} ms/frame, ${res.redrawsPerSec.toFixed(1)} redraws/s, ` +
           `${res.workPerRedraw.toFixed(2)} ms/redraw | ${res.redrawLine.replace('[native] redraw:', '').trim()}`);
+        for (const t of res.top ?? []) console.log(`      ${(100 * t.share).toFixed(1).padStart(5)}% ${t.ms.toFixed(0).padStart(6)} ms  ${t.fn}`);
       }
   } finally {
     await browser.close().catch(() => {});
