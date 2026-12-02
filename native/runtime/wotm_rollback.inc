@@ -783,6 +783,15 @@ namespace wotm_rollback
             g_allRedoMs += spent;
         }
 
+        // a measuring window starts with no frames and no costs
+        void startWindow()
+        {
+            g_played.clear(), g_saves.clear(), g_restores.clear(), g_redos.clear();
+            g_frames = g_rollbacks = g_redone = g_depthMax = 0;
+            g_redoSaveMs = 0.0;
+            g_finalFrames = g_changedFrames = 0;
+        }
+
         // Every kWindowFrames present frames (kFirstWindowFrames for a fight's first two): the costs measured (a save and a restore of the
         // same state now and then when no rollback measured them) give the window this PC can afford
         void measure()
@@ -790,18 +799,21 @@ namespace wotm_rollback
             const uint32_t frames = g_measured < 2u ? kFirstWindowFrames : kWindowFrames;
             // the calibration below copies the pages written in as many frames as the slots hold, like a slot's save: its state is
             // brought up to date that many frames before the window ends
-            if (++g_frames + static_cast<uint32_t>(g_slotFrame.size()) == frames)
+            if (++g_frames + static_cast<uint32_t>(g_slotFrame.size()) == frames && g_restores.size() < 3u && pagedRam())
                 g_state.save(g_live, wotm_sync::g_index);
             if (g_frames < frames)
                 return;
             ++g_measured;
             if (g_restores.size() < 3u)   // calibration: save and restore the state of now (unchanged: the game carries on the same)
             {
+                const bool primed = g_state.owns(g_live);
+                const rb::Ranges ranges = g_live.pagedRanges;
                 const uint64_t through = g_live.pagedThrough;
                 const auto t0 = clk::now();
                 g_state.save(g_live, wotm_sync::g_index);
                 const auto t1 = clk::now();
-                g_live.pagedThrough = through;   // the restore copies back the pages that save copied (they hold the RAM of now)
+                // the restore copies back the pages that save copied (they hold the RAM of now): all of them when it copied everything
+                g_live.pagedThrough = primed && g_live.pagedRanges == ranges ? through : 0u;
                 if (!g_state.load(g_live))
                     return wotm_sync::netFail("rollback: the calibration restore failed (a bug: please report it)");
                 g_saves.push_back(ms(t0, t1));
@@ -822,10 +834,7 @@ namespace wotm_rollback
                          wotm_sync::g_index, c.played, c.save, c.restore, c.redo, g_redos.size() >= 10u ? "" : " (estimate)",
                          g_redone ? g_redoSaveMs / g_redone : 0.0, frameMs, 100.0 * c.changes, affordable, g_window, g_rollbacks, g_redone,
                          g_depthMax);
-            g_played.clear(), g_saves.clear(), g_restores.clear(), g_redos.clear();
-            g_frames = g_rollbacks = g_redone = g_depthMax = 0;
-            g_redoSaveMs = 0.0;
-            g_finalFrames = g_changedFrames = 0;
+            startWindow();
         }
 
         void init()
@@ -875,6 +884,7 @@ namespace wotm_rollback
             g_skipSamples = 0;
             g_soundBanks = kNone;
             g_measured = 0;
+            startWindow();
             g_frameValid = false;
         }
     }

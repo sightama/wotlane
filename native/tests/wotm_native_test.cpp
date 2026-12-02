@@ -839,6 +839,21 @@ namespace
         CHECK(st.load(s) && s.pagedCopied == 2 && m.ram == before);
     }
 
+    // owns: a snapshot this State saved (its pages can be copied in part); not one from another State or after forgetPaged
+    TEST(rollback_paged_owns)
+    {
+        PagedRam m;
+        rb::State st, other;
+        m.add(st);
+        m.add(other);
+        rb::Snapshot s;
+        CHECK(!st.owns(s));
+        st.save(s, 1);
+        CHECK(st.owns(s) && !other.owns(s));
+        st.forgetPaged();
+        CHECK(!st.owns(s));
+    }
+
     // A comparison names the paged region and the offset of its first differing byte; verify finds a page written without its flag
     TEST(rollback_paged_compare_and_verify)
     {

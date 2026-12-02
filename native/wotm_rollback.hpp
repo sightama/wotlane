@@ -133,6 +133,8 @@ public:
     // Every snapshot copies all of the paged memory at its next save and load (after a barrier, where host code may have written it
     // in ways nothing else here sees)
     void forgetPaged() { id_ = nextId(); }
+    // the snapshot was saved by this State since its last forgetPaged (a save or load of it can copy only some pages)
+    bool owns(const Snapshot &s) const { return s.pagedOwner == id_; }
 
     void save(Snapshot &s, uint32_t frame) const {
         s.frame = frame;

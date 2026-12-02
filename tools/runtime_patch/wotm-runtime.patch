@@ -3728,7 +3728,7 @@ index b1bb6d8..837a5e2 100644
  
      static void seedGsDrawEnv1(GsDrawEnv1Mem &env,
 diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp
-index d467c4b..68ce5d9 100644
+index d467c4b..4d2fe52 100644
 --- a/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp
 +++ b/ps2xRuntime/src/lib/Kernel/Stubs/LibC.cpp
 @@ -2,6 +2,8 @@
@@ -3822,7 +3822,7 @@ index d467c4b..68ce5d9 100644
          if (hostPtr && fp && size > 0 && count > 0)
          {
              items_read = ::fread(hostPtr, size, count, fp);
-+            ps2TraceGuestRangeWrite(rdram, ptrAddr, static_cast<uint32_t>(uint64_t(size) * count), "fread", ctx);   // a short read may still have written past the items it returns
++            ps2TraceGuestRangeWrite(rdram, ptrAddr, static_cast<uint32_t>(std::min<uint64_t>(uint64_t(size) * count, PS2_RAM_SIZE)), "fread", ctx);   // a short read may still have written past the items it returns
          }
          else
          {
@@ -3943,17 +3943,19 @@ index b50a4cf..6751c8e 100644
 +    }
  }
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/Common.h b/ps2xRuntime/src/lib/Kernel/Syscalls/Common.h
-index c0b13bf..6217223 100644
+index c0b13bf..3d5d527 100644
 --- a/ps2xRuntime/src/lib/Kernel/Syscalls/Common.h
 +++ b/ps2xRuntime/src/lib/Kernel/Syscalls/Common.h
-@@ -82,5 +82,8 @@ inline const T *getEeGuestStruct(const uint8_t *rdram, uint32_t address)
+@@ -82,5 +82,10 @@ inline const T *getEeGuestStruct(const uint8_t *rdram, uint32_t address)
  template <typename T>
  inline T *getEeGuestStruct(uint8_t *rdram, uint32_t address)
  {
 -    return const_cast<T *>(getEeGuestStruct<T>(static_cast<const uint8_t *>(rdram), address));
 +    T *p = const_cast<T *>(getEeGuestStruct<T>(static_cast<const uint8_t *>(rdram), address));
-+    if (p && reinterpret_cast<uint8_t *>(p) >= rdram && reinterpret_cast<uint8_t *>(p) < rdram + PS2_RAM_SIZE)
-+        ps2MarkWritten(static_cast<uint32_t>(reinterpret_cast<uint8_t *>(p) - rdram), sizeof(T));   // WotM: the syscall writes it
++    uint32_t offset = 0;
++    bool scratch = false;
++    if (p && resolveEeGuestRange(address, sizeof(T), offset, scratch) && !scratch)
++        ps2MarkWritten(offset, sizeof(T));   // WotM: the syscall writes it
 +    return p;
  }
 diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/FileIO.cpp
