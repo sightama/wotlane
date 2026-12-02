@@ -38,6 +38,16 @@ test('once the game counts K/D, kills come from its own cells (the game keeps ro
   assert.deepEqual(read(c).fighters.map((f) => f.kills), [0, 0, 4]);
 });
 
+test('TRACKED carries the slots counted, so fighters past the score\'s own (players 5 to 8) are read too', () => {
+  const c = cells({ fighters: [[3, 0], [1, 0], [5, 0], [2, 0]], tracked: 6, deaths: [0, 0, 0, 0, 2, 3] });
+  c[KILLS + 4] = 1; c[KILLS + 5] = 7;
+  const r = read(c);
+  assert.equal(r.tracked, true);
+  assert.equal(r.fighters.length, 6);
+  assert.deepEqual(r.fighters[5], { type: -1, kills: 7, deaths: 3 });
+  assert.equal(standings(r, ['A', 'B', 'C', 'D', 'E', 'F'], 5).find((s) => s.you).kills, 7);
+});
+
 test('menus and a missing export read as no session', () => {
   assert.equal(readKd(undefined).session, false);
   assert.equal(read(cells({ session: 0, fighters: [] })).session, false);

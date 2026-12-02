@@ -5,7 +5,7 @@
 // a classic script shares the page's global scope with the other scripts (result_card_ui.js has its own POLL_MS): everything stays in here
 (function () {
 const Score = typeof module !== 'undefined' && module.exports ? require('./match_result.js') : globalThis.wotmResult;
-// cells after the score's own (native/wotm_matchresult.hpp): TRACKED is 1 once the game counts kills and deaths per fighter, and each
+// cells after the score's own (native/wotm_matchresult.hpp): TRACKED is the number of fighters once the game counts kills and deaths, and each
 // fighter's deaths follow from DEATHS and its kills from KILLS. The game keeps rounds won for players 1 and 2 only, so before TRACKED the
 // kills shown are those (a game that publishes fewer cells reads 0 for these cells: kills alone, without deaths).
 const TRACKED = 21;
@@ -18,11 +18,14 @@ const NBSP = ' ';
 function readKd(cell) {
   const score = Score.readResult(cell);
   const n = (i) => { const v = Number(cell?.(i)); return Number.isFinite(v) ? v : 0; };
-  const tracked = score.session && n(TRACKED) === 1;
+  const counted = score.session ? Math.max(0, Math.min(8, n(TRACKED))) : 0;
+  const tracked = counted >= 1;
+  // the score lists the monsters the game calls players (at most 4); the other seats of a bigger match are counted too, with no type
+  const fighters = Array.from({ length: tracked ? Math.max(counted, score.fighters.length) : score.fighters.length }, (_, i) => score.fighters[i] ?? { type: -1, wins: 0 });
   return {
     session: score.session,
     tracked,
-    fighters: score.fighters.map((f, i) => ({ type: f.type, kills: tracked ? n(KILLS + i) : f.wins, deaths: tracked ? n(DEATHS + i) : null })),
+    fighters: fighters.map((f, i) => ({ type: f.type, kills: tracked ? n(KILLS + i) : f.wins, deaths: tracked ? n(DEATHS + i) : null })),
   };
 }
 

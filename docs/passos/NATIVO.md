@@ -657,13 +657,13 @@ thousandths (`growPowerMilli`, `growSizeMilli`, `growCameraMilli`, `glassTakenMi
   is a death and no kill. `g_state.counted[slot]` keeps a death from counting twice until `Monster::update` sees the monster standing again. Off while
   Last Monster Standing runs (its own hook counts there). `g_state` (kill streak per slot, counted flags) is a rollback snapshot piece next to the
   `lms:` book piece, so a redone frame finds both as they were; the synctest runs with `WOTM_MODIFIERS=kills,glass,grow` stay at 0 mismatches.
-- **Publishing:** `wotm_matchresult.hpp` `publishKillsAndDeaths` writes cell 21 (1 while counting), deaths in 22 to 29 and kills in 30 to 37 of
-  `Module._wotm_web_result`, when a death is counted and at the fight's start; `web/kd_overlay.js` reads them.
+- **Publishing:** `wotm_matchresult.hpp` `publishKillsAndDeaths` writes cell 21 (the number of slots counted, 0 when not counting), deaths in 22 to 29 and kills in 30 to 37 of
+  `Module._wotm_web_result`, when a death is counted, at the fight's start and once a frame; `web/kd_overlay.js` reads them (the score's fighters stop at the 4 monsters the game calls players, so cell 21 says how many seats there are).
 - **Glass:** every positive `Monster::takeDamage` amount is x3 (`$f12` on entry).
 - **Grow:** the damage a monster deals (the attacker is `$a2`) is x `growPowerMilli(streak)` (1 + 0.08 per kill since its last death); on entry to
   `Monster::update` its `_cs` scale is written from `growSizeMilli(streak)` (1 + 0.05 per kill, at most 1.5), and the orbit camera's distance is x the same
   factor (`wotm_world::cameraScale` in `wotm_orbit.inc`). Hit volumes, climbing and world collision keep the normal size (spike S1).
-  Pad-driven slots 5 to 8 use the game's chase camera, which is not scaled.
+  Pad-driven slots 5 to 8 use the game's chase camera, which is not scaled. Grow needs `kills` (the streak comes from the counted deaths), and it is off in Last Monster Standing.
 - **Logs:** `[world] fight: ...`, `[world] slot n down (killer slot k): kills, deaths, streak`, the first six changed damages and each size change.
   Test: `sh tools/synctest.sh --match 3,1,1 WOTM_KILLTARGET=0 WOTM_MODIFIERS=kills,glass,grow WOTM_CHEATS=vencer=4`.
 

@@ -6669,7 +6669,10 @@ TEST(matchresult_publishes_kills_and_deaths_in_cells_21_to_37)
     const int kills[16] = {3, 0, 1, 0, 0, 0, 0, 7, 9, 9};   // slots past 8 are not published
     const int deaths[16] = {1, 2, 0, 0, 0, 0, 0, 5, 9, 9};
     mr::publishKillsAndDeaths(true, kills, deaths, 16);
-    CHECK(mr::cell(mr::kKdTracked).load() == 1);
+    CHECK(mr::cell(mr::kKdTracked).load() == 8);   // the slots counted, at most 8
+    mr::publishKillsAndDeaths(true, kills, deaths, 3);
+    CHECK(mr::cell(mr::kKdTracked).load() == 3);
+    mr::publishKillsAndDeaths(true, kills, deaths, 16);
     CHECK(mr::cell(mr::kKdKills + 0).load() == 3 && mr::cell(mr::kKdKills + 7).load() == 7);
     CHECK(mr::cell(mr::kKdDeaths + 1).load() == 2 && mr::cell(mr::kKdDeaths + 7).load() == 5);
     mr::publishKillsAndDeaths(false, kills, deaths, 16);   // not counting: tracked 0 and no numbers

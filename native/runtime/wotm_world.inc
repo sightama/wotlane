@@ -16,7 +16,7 @@ namespace wotm_world
     constexpr uint32_t kDeathInto = wotm::fn::transitionInto__10StateDeath, kUpdate = wotm::fn::update__7Monster,
                        kTakeDamage = wotm::fn::takeDamage__7MonsterfbP7Monster;
     constexpr uint32_t kStateOwner = 0xCu, kDeathKiller = 0x1Cu;     // MonsterState: owner; StateDeath: killer
-    constexpr uint32_t kMonCs = 0xCu, kMonDead = 0xE8u, kMonOut = 0xF6u, kMonHealth = 0x44Cu;   // Monster: m_dead (32 bits), m_out (byte), m_health
+    constexpr uint32_t kMonCs = 0xCu, kMonDead = 0xE8u, kMonOut = 0xF6u, kMonHealth = 0x44Cu;   // Monster: m_dead (byte), m_out (byte), m_health
     constexpr uint32_t kCsScaleMe = 0xFu, kCsScale = 0x80u;          // _cs (include/hieri_types.h): scaleMe, scale (x, y, z)
     constexpr int kSlots = wotm::fightbook::kMaxSlots;
 
@@ -49,14 +49,14 @@ namespace wotm_world
         int kills[kSlots], deaths[kSlots];
         for (int s = 0; s < kSlots; ++s)
             kills[s] = wotm_lms::g_book.kills(s), deaths[s] = wotm_lms::g_book.deaths(s);
-        wotm::matchresult::publishKillsAndDeaths(counting(), kills, deaths, kSlots);
+        wotm::matchresult::publishKillsAndDeaths(counting(), kills, deaths, g_matchPlayers + g_padAIs + g_matchAIs);
     }
 
     // Shell::LoadLevelFiles entry (wotm_modifiers::fightStart, once the fight's modifiers are latched)
     void fightStart()
     {
         g_state = State{};
-        if (!on(md::Kills))
+        if (!counting())
         {
             publish();   // not counting: the page's cells say so
             return;
@@ -83,7 +83,8 @@ namespace wotm_world
                     ++g_state.streak[killer];
                 publish();
                 std::fprintf(stderr, "[world] slot %d down (killer slot %d): kills %d deaths %d streak %d\n", victim, killer,
-                             killer >= 0 ? wotm_lms::g_book.kills(killer) : -1, wotm_lms::g_book.deaths(victim), killer >= 0 ? g_state.streak[killer] : 0);
+                             killer >= 0 && killer != victim ? wotm_lms::g_book.kills(killer) : -1, wotm_lms::g_book.deaths(victim),
+                             killer >= 0 && killer != victim ? g_state.streak[killer] : 0);
             }
         }
         g_origDeathInto(rdram, ctx, runtime);
@@ -98,13 +99,13 @@ namespace wotm_world
             const int s = slotOf(rdram, m);
             if (s >= 0)
             {
-                if (g_state.counted[s] && !FAST_READ32(m + kMonDead) && !FAST_READ8(m + kMonOut) && rdFloat(rdram, m + kMonHealth) > 0.f)
+                if (g_state.counted[s] && !FAST_READ8(m + kMonDead) && !FAST_READ8(m + kMonOut) && rdFloat(rdram, m + kMonHealth) > 0.f)
                     g_state.counted[s] = 0;
                 if (s == 0 && counting())
                     publish();
                 const int milli = md::growSizeMilli(g_state.streak[s]);
                 if (on(md::Grow) && (milli != 1000 || g_state.scaled[s]))   // at the game's own size nothing is written
-                    if (const uint32_t cs = FAST_READ32(m + kMonCs) & 0x1FFFFFFFu)
+                    if (const uint32_t cs = FAST_READ32(m + kMonCs) & 0x1FFFFFFFu; cs >= 0x1000u && cs + kCsScale + 12u <= PS2_RAM_SIZE)
                     {
                         const float size = thousandths(milli);
                         g_state.scaled[s] = 1;
@@ -130,7 +131,7 @@ namespace wotm_world
             if (on(md::Glass))
                 damage *= thousandths(md::glassTakenMilli());
             const int attacker = on(md::Grow) ? slotOf(rdram, GPR_U32(ctx, 6)) : -1;
-            if (attacker >= 0)
+            if (attacker >= 0 && attacker != slotOf(rdram, GPR_U32(ctx, 4)))   // a monster hurting itself is not helped by its streak
                 damage *= thousandths(md::growPowerMilli(g_state.streak[attacker]));
             ctx->f[12] = damage;
             static int logged = 0;   // the log only: the first few hits of a run

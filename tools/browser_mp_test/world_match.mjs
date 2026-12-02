@@ -70,7 +70,8 @@ try {
   check('the server started the world match on Tsunopolis (stage 9) with both players', /lobby WRLD: match with 2 player\(s\) \(Ana,Bia\), stage 9, 0 win\(s\)/.test(serverLog), serverLog.slice(-300));
   for (const p of players) await p.page.locator('#kd:not([hidden])').waitFor({ timeout: 20000 }).catch(() => {});
   const kd = await Promise.all(players.map((p) => p.page.locator('#kdMain').textContent()));
-  check('both pages show the counter with the same numbers', kd[0] === kd[1] && /^K \d+\u00a0\u00a0D \d+$/.test(kd[0]), JSON.stringify(kd));
+  // each page shows its own player's numbers: they differ once one player beats the other, so only their form is compared
+  check('both pages show the counter, "K n  D n"', kd.every((t) => /^K \d+\u00a0\u00a0D \d+$/.test(t)), JSON.stringify(kd));
   console.log(`  counter: ${JSON.stringify(kd)}`);
   if (touch) {   // the phone's counter must not sit on any touch button
     const boxes = await players[0].page.evaluate(() => {
