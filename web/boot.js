@@ -204,9 +204,26 @@
         out(`[web] display ${r.raw.toFixed(1)} Hz, read as ${r.hz}`);
       });
 
-  // also from the page's load: the game's wasm into the browser's HTTP cache, so that wotm.js's own request is only a revalidation
-  // (the server sends it with an ETag and no-cache). The game starts once this is done; a failure only means wotm.js downloads it
-  const wasmWarm = fetch('wotm.wasm').then((r) => r.arrayBuffer()).catch(() => {});
+  // also from the page's load: the game's wasm. A copy kept under its content hash (web/wasm_cache.js) is used by the game's own load
+  // (wasmFromCache, below), so a deploy that left the wasm alone downloads nothing; without one the wasm comes down into the browser's
+  // HTTP cache, from which wotm.js's own request is served. The game starts once this is done; a failure only means wotm.js
+  // downloads it
+  let wasmFromCache = null;
+  const wasmWarm = (async () => {
+    const download = () => fetch('wotm.wasm').then((r) => r.arrayBuffer());
+    try {
+      const sha = (await (await fetch('version.json')).json()).wasm;
+      const storage = navigator.storage;
+      const got = await window.wotmWasmCache.loadWasm({
+        caches: window.caches, fetchWasm: () => fetch('wotm.wasm'), sha, subtle: window.crypto?.subtle,
+        estimate: storage?.estimate ? () => storage.estimate() : null,
+      });
+      if (got.source === 'cache') { wasmFromCache = got.response; out('[web] wasm from the cache'); }
+      else await got.response.arrayBuffer();
+    } catch (e) {
+      await download().catch(() => {});
+    }
+  })();
 
   // from the page's load on, while the player is on the front panel: the disc chunks every boot reads (boot_chunks.json, from
   // tools/web_boot_chunks.py) come down in parallel into the disc cache (disc_cache.js), whose other versions are dropped first.
@@ -251,6 +268,17 @@
         if (next) statusEl.textContent = next;
       },
       preRun: [() => Object.assign(window.Module.ENV, env)],
+      ...(wasmFromCache && {
+        instantiateWasm: (imports, done) => {
+          WebAssembly.instantiateStreaming(wasmFromCache, imports)
+            .catch((e) => {   // a copy the browser will not run: the build's own wasm instead
+              out('[web] the cached wasm did not load (' + e.message + '), downloading it');
+              return WebAssembly.instantiateStreaming(fetch('wotm.wasm'), imports);
+            })
+            .then((r) => done(r.instance, r.module));
+          return {};
+        },
+      }),
       onAbort: (what) => { statusEl.textContent = bootStatus.onAbort(what); logEl.classList.add('open'); },
       onRuntimeInitialized: () => {
         tellHidden();
