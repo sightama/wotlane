@@ -23,6 +23,7 @@ namespace wotm_net
         std::string host;   // a host name or address (ENet, with port), or a ws:// or wss:// URL (WebSocket: the browser version)
         uint16_t port = proto::kDefaultPort;
         std::string token, buildId, configHash, name;
+        std::vector<bool> bots;     // the seats the AI holds from the start (MATCH bots=, proto::seatList): their first frames are bot inputs
         int dropInputPercent = 0;   // test: discards this percentage of the input packets sent
     };
 

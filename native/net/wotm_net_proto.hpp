@@ -733,6 +733,26 @@ namespace wotm_net::proto
         return claim == "direct" || claim == "proxied" || claim == "fallback" ? claim : std::string();
     }
 
+    // a MATCH line's seat list (bots=1,5,7: 0-based seats) as one flag per seat; a number out of range or not a number is left out
+    inline std::vector<bool> seatList(const std::string &s, int players)
+    {
+        std::vector<bool> out(static_cast<size_t>(std::max(players, 0)), false);
+        size_t at = 0;
+        while (at <= s.size())
+        {
+            const size_t comma = std::min(s.find(',', at), s.size());
+            const std::string item = s.substr(at, comma - at);
+            if (!item.empty() && item.size() <= 2 && std::all_of(item.begin(), item.end(), [](char c) { return c >= '0' && c <= '9'; }))
+            {
+                const int k = std::atoi(item.c_str());
+                if (k < players)
+                    out[static_cast<size_t>(k)] = true;
+            }
+            at = comma + 1;
+        }
+        return out;
+    }
+
     // a HELLO's wire level (its key=values): 0 when it says none or something that is not a level (a build from before levels)
     inline int wireOf(const std::map<std::string, std::string> &kv)
     {

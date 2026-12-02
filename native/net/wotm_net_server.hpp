@@ -154,6 +154,8 @@ namespace wotm_net
             std::string token, name;
             PeerRef peer;
             bool joined = false, gone = false;
+            // a world seat under the game's AI: nobody's (gone), and the server makes its inputs (bot inputs) up to the room's newest
+            bool bot = false;
             bool away = false;               // the game is in the background (Away); only changes are passed on
             std::vector<uint32_t> need;   // per player, the first frame this client doesn't have yet
             std::vector<uint32_t> sent;   // per player, the first frame not sent to this client yet
@@ -190,6 +192,11 @@ namespace wotm_net
             bool started = false, desynced = false, paceWarmedUp = false;
             uint32_t delay = 0;
             int step = 1;                  // fields per game frame (proto::matchStep): a frame lasts proto::frameMs(step)
+            // what the MATCH line said, per seat and for all: a late joiner boots with the same (its own seat and token aside)
+            std::vector<std::string> monsters;
+            uint32_t seed = 0;
+            std::string bots;              // the seats the AI held at the start, "" for none
+            bool halfRate = false;
             InputTimeline inputs{0, 0};
             // blocks: the 256 block hashes of the lower 32 MB, when sent, then (newer builds) the 256 of the RAM above it in use
             struct SlotHash { uint64_t hash = 0; std::vector<uint64_t> blocks; };
@@ -274,6 +281,8 @@ namespace wotm_net
         std::string settingsLine(const Lobby &l) const;
         void sendSettings(int lobby);
         void startMatch(int lobby);
+        // MATCH lobby=<code> players=<n> stage= wins= mods= monsters= names= seed= step= [bots=<seats>] you=<seat> token= port=
+        std::string matchLine(const Lobby &l, const Match &m, size_t seat) const;
         // the global world (ServerConfig::world): opens its lobby, and each poll starts its countdown or match
         void openWorld();
         void resetWorld(Lobby &l);
@@ -327,6 +336,8 @@ namespace wotm_net
         void writeSummaries(const Match &m, const Lobby &l);
         bool finishMatchIfEveryoneGone(int lobby);
         void tickMatches();
+        // the bot seats' inputs (bot-marked), up to the newest frame any member has sent: nobody ever waits for a bot
+        void fillBots(Match &m);
         void sendInputs(Match &m, int slot);
         void checkHashes(Match &m);
         // a member whose state differs from the majority's on `frame` (quorum): told so, then out of the match as if they left

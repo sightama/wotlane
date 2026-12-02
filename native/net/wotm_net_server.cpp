@@ -1445,7 +1445,10 @@ namespace wotm_net
         auto m = std::make_unique<Match>();
         m->lobby = li;
         m->created = Clock::now();
-        const int players = static_cast<int>(l.members.size());
+        const int humans = static_cast<int>(l.members.size());
+        // a world fight seats every place so that a late joiner has a bot's seat to take: the humans take seats 1 to 4 first (the
+        // game's player seats), then 5 to 8; the rest are bots
+        const int players = l.world ? cfg_.maxPlayers : humans;
         const uint32_t seed = static_cast<uint32_t>(rng_() % 0x7FFFFFFEull) + 1u;
         std::vector<std::string> halfRateNames;   // members whose device asked for 30 Hz
         for (int ci : l.members)
@@ -1454,30 +1457,45 @@ namespace wotm_net
         const bool halfRate = !halfRateNames.empty();
         const int step = proto::matchStep(players, halfRate);
         m->step = step;
-        std::vector<std::string> monsters, names;
-        for (int ci : l.members)
+        m->seed = seed;
+        m->halfRate = halfRate;
+        m->slots.resize(static_cast<size_t>(players));
+        m->monsters.resize(static_cast<size_t>(players));
+        for (int i = 0; i < humans; ++i)
         {
-            const Conn &c = *conns_[static_cast<size_t>(ci)];
-            monsters.push_back(c.pick.text());
-            names.push_back(c.name);
-            Slot s;
+            const Conn &c = *conns_[static_cast<size_t>(l.members[static_cast<size_t>(i)])];
+            Slot &s = m->slots[static_cast<size_t>(i)];
             s.token = hex64(rng_());
             s.name = c.name;
             s.country = c.country;
             s.via = c.path;
+            m->monsters[static_cast<size_t>(i)] = c.pick.text();
+        }
+        std::vector<std::string> botSeats;
+        for (size_t k = static_cast<size_t>(humans); k < m->slots.size(); ++k)
+        {
+            Slot &s = m->slots[k];
+            s.bot = s.gone = true;
+            s.name = "CPU" + std::to_string(k + 1);
+            int species = 1;   // the lowest stock species nobody holds
+            while (species < 16 && (!wotm_monsters::playable(species) ||
+                                    std::find(m->monsters.begin(), m->monsters.end(), std::to_string(species)) != m->monsters.end()))
+                ++species;
+            m->monsters[k] = std::to_string(species);
+            botSeats.push_back(std::to_string(k));
+        }
+        m->bots = join(botSeats, ",");
+        for (Slot &s : m->slots)
+        {
             s.need.assign(static_cast<size_t>(players), 0u);
             s.sent.assign(static_cast<size_t>(players), 0u);
-            m->slots.push_back(std::move(s));
         }
-        for (int i = 0; i < players; ++i)
-        {
-            Conn &c = *conns_[static_cast<size_t>(l.members[static_cast<size_t>(i)])];
-            c.link->sendLine("MATCH lobby=" + l.code + " players=" + std::to_string(players) + " stage=" + l.stage +
-                              " wins=" + std::to_string(l.wins) + " mods=" + l.mods + " monsters=" + join(monsters, ",") +
-                              " names=" + join(names, ",") +
-                              " seed=" + std::to_string(seed) + " step=" + std::to_string(step) + " you=" + std::to_string(i) +
-                              " token=" + m->slots[static_cast<size_t>(i)].token + " port=" + std::to_string(cfg_.port));
-        }
+        for (int i = 0; i < humans; ++i)
+            conns_[static_cast<size_t>(l.members[static_cast<size_t>(i)])]->link->sendLine(
+                matchLine(l, *m, static_cast<size_t>(i)));
+        std::vector<std::string> names;
+        for (const Slot &s : m->slots)
+            names.push_back(s.name);
         log("lobby %s: match with %d player(s) (%s), stage %s, %d win(s), seed %u, %d Hz%s", l.code.c_str(), players, join(names, ",").c_str(),
             l.stage.c_str(), l.wins, seed, 60 / step, halfRate ? (" (30 Hz device: " + join(halfRateNames, ",") + ")").c_str() : "");
         l.match = std::move(m);
@@ -1489,6 +1507,17 @@ namespace wotm_net
         l.diagFile = archive_.begin(l.code, "match");
         diagEvent(l, "event=match_start players=" + std::to_string(players) + " hz=" + std::to_string(60 / step) + " half_rate_member=" +
                          (halfRate ? "1" : "0") + " stage=" + l.stage + " wins=" + std::to_string(l.wins) + " mods=" + (l.mods.empty() ? "none" : l.mods));
+    }
+
+    std::string Server::matchLine(const Lobby &l, const Match &m, size_t seat) const
+    {
+        std::vector<std::string> names;
+        for (const Slot &s : m.slots)
+            names.push_back(s.name);
+        return "MATCH lobby=" + l.code + " players=" + std::to_string(m.slots.size()) + " stage=" + l.stage + " wins=" + std::to_string(l.wins) +
+               " mods=" + l.mods + " monsters=" + join(m.monsters, ",") + " names=" + join(names, ",") + " seed=" + std::to_string(m.seed) +
+               " step=" + std::to_string(m.step) + (m.bots.empty() ? "" : " bots=" + m.bots) + " you=" + std::to_string(seat) +
+               " token=" + m.slots[seat].token + " port=" + std::to_string(cfg_.port);
     }
 
     // ---- match ----
@@ -1678,7 +1707,11 @@ namespace wotm_net
                 s.need[q] = std::max(s.need[q], in.acks[q]);
             const uint32_t before = m->inputs.nextMissing(si);
             for (size_t k = 0; k < in.own.states.size(); ++k)
-                m->inputs.set(si, in.own.first + static_cast<uint32_t>(k), in.own.states[k]);
+            {
+                PadState state = in.own.states[k];
+                state.cam = static_cast<uint16_t>(state.cam & ~PadState::kBotMark);   // only the server marks a seat as the AI's
+                m->inputs.set(si, in.own.first + static_cast<uint32_t>(k), state);
+            }
             if (m->inputs.nextMissing(si) != before)
                 for (Slot &o : m->slots)
                     o.dirty = true;
@@ -2005,9 +2038,12 @@ namespace wotm_net
                     }
                     m->lastPace = now;
                     m->delay = st.delay;
-                    m->inputs = InputTimeline(static_cast<int>(m->slots.size()), st.delay);
+                    std::vector<bool> bots;
+                    for (const Slot &s : m->slots)
+                        bots.push_back(s.bot);
+                    m->inputs = InputTimeline(static_cast<int>(m->slots.size()), st.delay, bots);
                     for (size_t i = 0; i < m->slots.size(); ++i)
-                        if (m->slots[i].gone)
+                        if (m->slots[i].gone && !m->slots[i].bot)
                             m->inputs.drop(static_cast<int>(i), 0);
                     m->started = true;
                     m->startedAt = now;
@@ -2022,7 +2058,7 @@ namespace wotm_net
                         {
                             send(s.peer, proto::kControl, proto::encode(st), true);
                             for (size_t q = 0; q < m->slots.size(); ++q)
-                                if (m->slots[q].gone)
+                                if (m->slots[q].gone && !m->slots[q].bot)
                                     send(s.peer, proto::kControl, proto::encode(proto::Drop{static_cast<uint8_t>(q), 0}), true);
                         }
                 }
@@ -2032,6 +2068,7 @@ namespace wotm_net
                 pace(*m, l);
                 diagTick(*m, l);
                 holdbackTick(*m, l);
+                fillBots(*m);
                 for (size_t i = 0; i < m->slots.size(); ++i)
                 {
                     Slot &s = m->slots[i];
@@ -2053,6 +2090,25 @@ namespace wotm_net
             }
             finishMatchIfEveryoneGone(m->lobby);
         }
+    }
+
+    void Server::fillBots(Match &m)
+    {
+        uint32_t newest = 0;
+        for (size_t i = 0; i < m.slots.size(); ++i)
+            if (!m.slots[i].gone)
+                newest = std::max(newest, m.inputs.nextMissing(static_cast<int>(i)));
+        bool filled = false;
+        for (size_t k = 0; k < m.slots.size(); ++k)
+        {
+            if (!m.slots[k].bot)
+                continue;
+            for (uint32_t f = m.inputs.nextMissing(static_cast<int>(k)); f < newest; ++f)
+                m.inputs.set(static_cast<int>(k), f, PadState::botInput()), filled = true;
+        }
+        if (filled)
+            for (Slot &s : m.slots)
+                s.dirty = true;
     }
 
     void Server::sendInputs(Match &m, int si)

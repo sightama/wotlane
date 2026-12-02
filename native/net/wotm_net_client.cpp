@@ -123,7 +123,7 @@ namespace wotm_net
             {
                 schedule_ = LocalSchedule(s.delay);
                 names_ = s.names;
-                inputs_ = InputTimeline(players_, s.delay);
+                inputs_ = InputTimeline(players_, s.delay, cfg_.bots);
                 for (const auto &d : drops_)
                     inputs_.drop(d.first, d.second);
                 serverAck_ = s.delay;

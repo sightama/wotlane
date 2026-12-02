@@ -5018,6 +5018,17 @@ namespace
 
     constexpr int kWorldPicks[8] = {1, 2, 3, 4, 5, 7, 8, 9};   // eight of the ten playable species
 
+    // a MATCH line's comma list ("3,1,7")
+    std::vector<std::string> splitList(const std::string &s)
+    {
+        std::vector<std::string> out;
+        size_t at = 0;
+        for (size_t comma; (comma = s.find(',', at)) != std::string::npos; at = comma + 1)
+            out.push_back(s.substr(at, comma - at));
+        out.push_back(s.substr(at));
+        return out;
+    }
+
     // connects and sends JOIN WRLD; returns the first reply line (JOINED or ERROR)
     std::string joinWorld(LineSocket &s, uint16_t port, const std::string &name, int monster, const std::string &build = "b1")
     {
@@ -5246,7 +5257,45 @@ namespace
         CHECK(readUntil(a, "WORLD ").rfind("WORLD WRLD waiting seats=1/8 stage=9 start_in=", 0) == 0u);
         const std::map<std::string, std::string> m = p::keyValues(p::words(readUntil(a, "MATCH")));
         CHECK(m.count("lobby") && m.at("lobby") == "WRLD");
-        CHECK(m.at("players") == "1" && m.at("stage") == "9" && m.at("wins") == "0" && m.at("mods") == "jump");
+        CHECK(m.at("players") == "8" && m.at("stage") == "9" && m.at("wins") == "0" && m.at("mods") == "jump");
+    }
+
+    // a world fight always seats 8 so that a late joiner has a seat to take: the humans take seats 1 to 4 first, then 5 to 8, and
+    // every seat nobody took is a bot (bots=<seats>, 0-based like you=) with a free stock species
+    TEST(world_fight_seats_eight_with_bots_in_the_seats_nobody_took)
+    {
+        auto seating = [](int humans) {
+            ServerConfig cfg = worldConfig();
+            cfg.worldStartWaitMs = 200;
+            RunningServer rs(cfg);
+            std::vector<std::unique_ptr<LineSocket>> ms;
+            for (int i = 0; i < humans; ++i)
+            {
+                ms.push_back(std::make_unique<LineSocket>());
+                CHECK(joinWorld(*ms.back(), cfg.port, "P" + std::to_string(i), kWorldPicks[i]) == "JOINED WRLD");
+            }
+            std::vector<std::map<std::string, std::string>> out;
+            for (auto &s : ms)
+                out.push_back(p::keyValues(p::words(readUntil(*s, "MATCH"))));
+            return out;
+        };
+        const auto one = seating(1);
+        CHECK(one.size() == 1u && one[0].at("players") == "8" && one[0].at("you") == "0");
+        CHECK(one[0].at("bots") == "1,2,3,4,5,6,7");
+        const std::vector<std::string> monsters = splitList(one[0].at("monsters"));
+        CHECK(monsters.size() == 8u && monsters[0] == "1");
+        for (size_t i = 0; i < monsters.size(); ++i)
+        {
+            CHECK(wotm_monsters::playable(std::atoi(monsters[i].c_str())));
+            for (size_t j = 0; j < i; ++j)
+                CHECK(monsters[i] != monsters[j]);
+        }
+        CHECK(splitList(one[0].at("names")).size() == 8u);
+
+        const auto six = seating(6);
+        CHECK(six.size() == 6u);
+        for (size_t i = 0; i < six.size(); ++i)
+            CHECK(six[i].at("you") == std::to_string(i) && six[i].at("bots") == "6,7" && six[i].at("players") == "8");
     }
 
     TEST(world_with_eight_seated_starts_without_waiting_for_the_countdown)
@@ -5285,6 +5334,69 @@ namespace
         }
         LineSocket nine;
         CHECK(joinWorld(nine, full.port, "Nina", 10).rfind("ERROR world-full", 0) == 0u);
+    }
+
+    TEST(proto_seat_list_reads_the_bots_field)
+    {
+        CHECK(p::seatList("1,3,7", 8) == std::vector<bool>({false, true, false, true, false, false, false, true}));
+        CHECK(p::seatList("", 3) == std::vector<bool>(3, false));
+        CHECK(p::seatList("0,9,x,-1,2", 3) == std::vector<bool>({true, false, true}));   // out of range or not a number: left out
+    }
+
+    // a member that starts a world fight alone runs on: the server makes the bot seats' inputs (bot-marked), never drops them, and
+    // never makes anyone wait for them
+    TEST(world_bot_seats_get_bot_inputs_and_never_hold_the_fight)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        Member ana;
+        CHECK(joinWorld(ana.socket, cfg.port, "Ana", 3) == "JOINED WRLD");
+        ana.match = p::keyValues(p::words(readUntil(ana.socket, "MATCH")));
+        ClientConfig c = clientFor(cfg.port, ana);
+        c.bots = p::seatList(ana.match.at("bots"), 8);
+        MatchClient a;
+        std::string err;
+        CHECK(a.start(c, err) && a.waitStarted(5000));
+        const uint32_t d = a.delay();
+        for (uint32_t f = 0; f < 90; ++f)
+            a.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+        bool all = true, bots = true, own = true;
+        for (uint32_t f = 0; f < 90 + d && all; ++f)
+        {
+            all = a.waitFrame(f, 3000);
+            own = own && !a.input(0, f).bot();
+            for (int k = 1; k < 8; ++k)
+                bots = bots && a.input(k, f).bot();
+        }
+        CHECK(all && bots && own);
+        for (int k = 1; k < 8; ++k)
+            CHECK(a.dropFrame(k) == 0xFFFFFFFFu);
+    }
+
+    // a player can't make its own seat look like a bot: the server takes the mark off a member's inputs
+    TEST(world_a_members_inputs_never_carry_the_bot_mark)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        Member ana, bia;
+        CHECK(joinWorld(ana.socket, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(joinWorld(bia.socket, cfg.port, "Bia", 1) == "JOINED WRLD");
+        ana.match = p::keyValues(p::words(readUntil(ana.socket, "MATCH")));
+        bia.match = p::keyValues(p::words(readUntil(bia.socket, "MATCH")));
+        ClientConfig ca = clientFor(cfg.port, ana), cb = clientFor(cfg.port, bia);
+        ca.bots = cb.bots = p::seatList(ana.match.at("bots"), 8);
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(ca, err) && b.start(cb, err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        const uint32_t d = b.delay();
+        PadState sneaky = pressed(0x20);
+        sneaky.cam = PadState::kBotMark | 1u;
+        b.pushLocal(d, sneaky);
+        a.pushLocal(d, pressed(0x40));
+        CHECK(a.waitFrame(d, 3000));
+        CHECK(!a.input(1, d).bot() && a.input(1, d).buttons == sneaky.buttons);
     }
 
     TEST(world_takes_up_to_four_of_a_species_and_stock_monsters_only)
