@@ -303,6 +303,8 @@ namespace wotm_net
         void tickMatches();
         void sendInputs(Match &m, int slot);
         void checkHashes(Match &m);
+        // a member whose state differs from the majority's on `frame` (quorum): told so, then out of the match as if they left
+        void takeOutOnDesync(Match &m, int slot, uint32_t frame, const std::string &blocks);
         void send(PeerRef peer, uint8_t channel, const std::vector<uint8_t> &data, bool reliable);
         Match *matchOf(PeerRef peer, int &slot);
         static void *&dataOf(PeerRef peer);

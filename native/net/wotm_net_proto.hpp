@@ -97,6 +97,7 @@ namespace wotm_net::proto
         uint32_t ackOwn = 0;          // first frame of this client's own input the server doesn't have yet
         std::vector<InputRun> runs;
     };
+    constexpr size_t kHashBlocks = 256;   // the 128 KB blocks of the lower 32 MB the total covers
     struct Hash
     {
         uint32_t frame = 0;

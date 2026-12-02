@@ -196,9 +196,12 @@ to the console) and starts once that many players are in; `--code <code> --name 
 - 12 players are not possible: the game has exactly 8 controller inputs, the level loader has room for 12 monster files and no more,
   and the per-pair monster checks grow with the square of the count.
 - If a player leaves, their monster stands still for the rest of the match (same frame on every PC).
-- If the server sees two PCs with different game state ("desync"), the match stops on every PC with a message that names the memory
-  blocks that differ. Please report it with the message and everyone's `runtime\live.err.log` (each one has that PC's block hashes
-  of the moment, so two logs are enough to name what diverged).
+- If the server sees PCs with different game state ("desync") and more than half of the members agree, the others are taken out of
+  the match (as if they left; their monster stands still) with a message that their game went out of sync, and the rest play on; a
+  player taken out joins again by hand. With no majority (two players who disagree, two against two, no state shared by more than
+  half) the match stops on every PC with a message that names the memory blocks that differ
+  (`native/net/wotm_net_quorum.hpp`). Please report it with the message and everyone's `runtime\live.err.log` (each one has that
+  PC's block hashes of the moment, so two logs are enough to name what diverged).
 
 ## Rollback
 
@@ -357,7 +360,7 @@ cause can be read afterwards without asking anyone to copy logs.
   `behind_max` and `behind_avg` (frames the player's inputs trailed the player furthest ahead, sampled every 100 ms; in lockstep this
   is who the others wait for) and `away`. Events: `join` (with `half_rate`, and `country`: a browser's country as Cloudflare's
   `CF-IPCountry` gives it, `-` for none; never an address), `match_start`, `start`, `delay` (each
-  delay change, with the `rtt_level_ms` it covers), `away`, `left`, `desync`, `match_over`.
+  delay change, with the `rtt_level_ms` it covers), `away`, `left`, `desync` (the match stopped), `desync_out` (one member taken out by the majority), `match_over`.
 - **Where it goes.** Every line is journaled (`journalctl -u wotlane-server`, lines starting `[diag]`). With `--diag-dir <folder>`
   (the live server uses `/var/log/wotlane`) each line is also appended, with a UTC time, to that lobby's file: `<UTC time>-<code>-lobby.log`
   until the match starts, then `<UTC time>-<code>-match.log`. Files older than `--diag-days` (default 7) are deleted, and the oldest go
