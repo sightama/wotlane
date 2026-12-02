@@ -13,7 +13,7 @@ so the Free plan cannot remove it any other way. Whether the direct path is bett
   keeps its remembered arm untouched meanwhile, so going back to 0.5 restores the same groups. `?path=direct` or `?path=proxied` in the page address forces one
   for that load. A host with no direct hostname (a local page, the old sslip.io address, `www.`) is always `proxied`.
 - A `direct` page opens the direct hostname's `/lobby` once when it loads (it must open within 3 s of the page's thread being free: a busy main thread while the
-  page loads does not count against the hostname, a hidden tab's throttled timers count in full, and the wait never passes ten seconds) and reads its country from `/cdn-cgi/trace` (answered by the Cloudflare edge for the page's own host; the
+  page loads does not count against the hostname, a hidden tab's throttled timers count in full, and the wait never passes four times the timeout, ten seconds at least) and reads its country from `/cdn-cgi/trace` (answered by the Cloudflare edge for the page's own host; the
   address in that text is never read). If the probe fails the page uses the proxied site for the rest of the session, and the stored arm is left as it was so the
   A/B groups stay what they were.
 - Every lobby connection (the open-lobbies list, Host and Join, the report) goes through one helper: a direct connection that is lost before the server welcomes

@@ -4077,6 +4077,47 @@ namespace
             CHECK(e.path().filename().string().rfind("summary-", 0) != 0u);
     }
 
+    // the day's file takes a match that lasted summaryMinSecs with all its players, one that left within seconds included: its length is the match's
+    TEST(diag_day_summary_counts_the_match_length_not_each_players)
+    {
+        const fs::path dir = tempDir("matchlength");
+        ServerConfig cfg = wsTestConfig();
+        cfg.diagDir = dir.string();
+        cfg.summaryMinSecs = 1;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        ClientConfig ca = clientFor(cfg.port, *ms[0]), cb = clientFor(cfg.port, *ms[1]);
+        cb.host = wsUrl(cfg, "/match");
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(ca, err) && b.start(cb, err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        exchange(a, b, 10);
+        b.stop();   // Bia leaves at once; Ana plays on past the minimum
+        std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+        a.stop();
+        waitForDiag(dir, "event=match_over");
+        std::string day;
+        for (const auto &e : fs::directory_iterator(dir))
+            if (e.path().filename().string().rfind("summary-", 0) == 0)
+                day += readFile(e.path());
+        CHECK(countOf(day, "event=summary") == 2u);
+    }
+
+    // only a browser says a country: a native client's HELLO country= is not taken
+    TEST(hello_country_is_taken_from_browsers_only)
+    {
+        const fs::path dir = tempDir("tcpcountry");
+        ServerConfig cfg = testConfig();
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(hello(a, cfg.port, "b1", "country=BR path=direct") == "WELCOME 0");
+        createLobby(a, "Lobby", "Ana", 3);
+        const std::string all = waitForDiag(dir, "player=Ana");
+        CHECK(all.find("event=join player=Ana transport=tcp half_rate=0 country=- via=- members=1") != std::string::npos);
+    }
+
     TEST(diag_one_player_matches_write_no_day_summary)
     {
         const fs::path dir = tempDir("oneplayer");

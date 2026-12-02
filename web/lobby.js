@@ -335,8 +335,8 @@ export class LobbyClient {
   // the page's own close: it is not a lost connection, so onClose stays quiet
   // the page ends the connection: what waits is refused at once, and a line already on its way is not read
   close() {
+    if (!this.isClosed) this.closedByPage = true;   // one the network already dropped stays lost
     this.isClosed = true;
-    this.closedByPage = true;
     this.onClose = null;
     this.socket.onmessage = null;
     for (const w of this.waiting.splice(0)) w.reject(new Error(CLOSED_BY_PAGE));

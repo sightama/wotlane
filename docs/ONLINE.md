@@ -372,7 +372,7 @@ cause can be read afterwards without asking anyone to copy logs.
   `summary-<date>.log`, one file per UTC day, without any name (the lobby code and slot only). Those files are kept for 60 days
   (`Limits::summaryKeepDays`), outside the match files' size total; a day's file stops growing at `maxFileBytes` (2 MiB) and all of them together stay under
   `maxSummaryBytes` (the newest file always stays). `secs` counts from the first frame. The match's file has the line of every player who played a frame (one
-  that dropped within seconds included); the day's file only has matches of two or more players that lasted `summaryMinSecs` (10 s), so a lobby opened and closed over
+  that dropped within seconds included); the day's file only has matches of two or more players that lasted `summaryMinSecs` (10 s, the match's length, so a player who left early still has a line), so a lobby opened and closed over
   and over cannot fill it. A seat nobody reached writes nothing, and a player with no round-trip sample has no `rtt_` fields. The page's numbers are its own claims: only plain non-negative decimals in a sane range are kept
   (`lag_ms` and `lag_max_ms` up to 600000, `waits_tot` up to 1e7, `wait_tot_ms` up to 8.64e7), the totals never go down, and `ua` is a short token.
   `python3 tools/diag_summary.py <folder> [--days 14]` sums a copy of them up per country: players, median and 90th percentile ping,
