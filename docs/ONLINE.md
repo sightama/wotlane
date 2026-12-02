@@ -308,12 +308,15 @@ from before it), so the wire changes only by adding, and every addition is negot
   that added it. The first addition that goes to a whole lobby at once also picks, per lobby, the lowest level among its members
   and uses only that (no such line exists yet). Level 1 adds the server's own
   level to `WELCOME` (`WELCOME <lobbies> wire=<n>`); a level 0 client gets `WELCOME <lobbies>` as always. Level 2 adds the global
-  world's `WORLD` line (see "The global world"). Level 3 adds the `HOLD` line (see "Who holds the match back").
+  world's `WORLD` line (see "The global world"). Level 3 adds the `HOLD` line (see "Who holds the match back"). Level 4 adds the
+  world's drop-in: the `MATCH` fields `bots=` and `join=1` and the match messages `SnapshotAsk`, `SnapshotPart`, `Ready` and
+  `Takeover`, used only in a world fight whose members are all at level 4.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
-- Match messages travel on the match connection (ENet or `/match`), which does not carry a level today: the first change that adds a
-  match message also maps each match connection to its member's lobby level, and sends the new message only at or above it.
+- Match messages travel on the match connection (ENet or `/match`), which does not carry a level: a new match message goes only in a
+  match whose members were all at its level when it started (the world's drop-in messages: a world fight with every member at 3),
+  and only to members of that match.
 - A message only clients send needs no level: a server that does not know it ignores it. `Window` (a PC's rollback budget, "Rollback"
   below) is one.
 - Lobbies compare the simulation id (`tools/build_id.py`): builds that compute alike play together whatever their wire level.
@@ -326,6 +329,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 - **No owner, fixed settings.** `SET`, `START`, `KICK` and `OWNER` are refused. Wins 0 and the modifiers come from
   `--world-mods` (a lobby's list, default `glass,grow,kills`); the stage is the rotation's (below).
 - **Seats.** 8. Up to four of each of the ten playable species (one per stock costume), no created skins. A page reload gives the seat up (the world keeps no ghosts).
+  A fight always seats all 8 (its members all at wire level 3, see "Wire versions"; otherwise only its humans): the humans take
+  seats 1 to 4 first, then 5 to 8, and every seat nobody took is a bot with the lowest free stock species (`MATCH ... bots=<seats>`,
+  0-based like `you=`). So a world fight with 3 or more seats runs at 30 Hz from its first player on.
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken. With no member left the world starts over: the next fight is on the stage the rotation reached.
 - **Rotation.** The first fight is on Tsunopolis (9). A fight lasts `--world-rotate` seconds (default 600; 0: it never rotates) from its
@@ -338,8 +344,32 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   being fought; voting again moves the vote; `ERROR no vote is open`, `ERROR that city is not a choice`). The city with most votes is next;
   a tie goes to the first tied city after the current one in the list's order, and no votes to the list's next. A member who leaves takes their
   vote back. The tally is `native/net/wotm_world_stages.hpp` `Vote`.
-- **Joining a fight in progress** is refused with `ERROR world-busy ...` (seats free, but joining mid-fight does not exist yet) or
-  `ERROR world-full ...` (8 fighters). Whoever leaves a fight (its match connection ends) leaves the world's lobby too (`LEFT WRLD`).
+- **Bots.** The server makes a bot seat's inputs: neutral, with the bot mark (bit 15 of the camera settings, `PadState::kBotMark`,
+  which no player's input carries: the server clears it), up to the newest frame any member has sent, so nobody waits for a bot.
+  Seats 1 to 4 are the game's player seats and stay as they started for the whole fight; a bot of seats 5 to 8 can be taken.
+- **Joining a fight in progress** (drop-in). A joiner gets a bot's seat among 5 to 8 (the one with the species it picked, else the
+  lowest free one) and the fight's own `MATCH` line with `join=1`, its seat and its own token; it plays the bot's species. With all
+  four taken (or a member below level 3) it gets `ERROR world-busy ...`, and with 8 human fighters `ERROR world-full ...`. Then:
+  1. Its match connection arrives: `Welcome`, `Start` (the room's current delay), and the server asks one member, the donor, for the
+     state (`SnapshotAsk <frame>`, the room's first frame some input is missing for). The donor is a desktop before a phone, then the
+     member trailing least, then the shortest round trip; never a joiner or a member that is away.
+  2. The donor saves its state at the first confirmed frame at or after the one asked and sends it in parts of 32 KB
+     (`SnapshotPart`: frame, total, offset, bytes; at most 64 MB, bounds checked when read). The server keeps the parts and relays
+     them to every joiner waiting for that state; a donor that drops or has not sent everything in `snapshotTimeoutMs` (15 s) is
+     replaced by another member, and with nobody left to ask the joiners are refused.
+  3. The server keeps every seat's inputs from that frame until the joiner has them and sends them to it, its own seat's too (still
+     the bot's). The joiner's timeline starts at the state's frame (`InputTimeline::startAt`) and it runs the frames as fast as it can.
+     While it catches up it is out of everyone else's delay, the hold-back and the state-hash check, and nobody waits for it.
+  4. Near the newest frame it says `Ready`. The server picks the takeover frame T (the newest frame any seat has, plus the joiner's
+     delay, plus 2), fills the seat's bot inputs up to T and tells the joiner (`Takeover T`): its own inputs fill the seat from T.
+     The members learn of it from the inputs themselves, which carry no bot mark from T, so every PC switches the seat at the same
+     frame.
+  5. The joiner's state hashes are checked against the ones the room agreed on (the server keeps the last 512): one that differs
+     refuses the joiner alone, and 2 equal ones after T make it a member whose hashes join the room's check.
+  A joiner not seated within `dropInLimitMs` (120 s), or whose fight has no seated player left, is refused; its seat stays the
+  bot's. A player leaving seats 5 to 8 hands the seat back to the bot: the bot's inputs carry on from the first frame the server
+  lacks from that player, and no member hears of a drop. One leaving seats 1 to 4 is neutral from there, as in any match. Whoever
+  leaves a fight (its match connection ends) leaves the world's lobby too (`LEFT WRLD`).
 - **Build.** `--world-build <simulation id>` pins the build the world accepts; without it the first member's build holds until the
   world empties.
 - **Sizing.** `sh tools/load_server.sh [--groups N] [--bots N] [--seconds S] [--rounds N] [--world] [--ws]` starts a local server and
