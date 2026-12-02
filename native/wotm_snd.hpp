@@ -246,7 +246,7 @@ struct AdpcmReader {
     // Decodes one block (28 samples). Returns false with nothing when it's finished.
     bool block(s16 out[28]) {
         static constexpr s32 k[5][2] = {{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}};
-        if (ended || pos + 16 > size) { ended = true; return false; }
+        if (ended || pos > size || size - pos < 16) { ended = true; return false; }   // no wrap: pos and size come from a snapshot too
         const u8 *b = data + pos;
         const int shift = b[0] & 15, filt = std::min(b[0] >> 4, 4), fl = honorFlags ? b[1] : 0;
         if (fl & 4) loop = pos;

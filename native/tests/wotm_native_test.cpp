@@ -1786,6 +1786,15 @@ namespace
         CHECK(wotm::snd::groupInRange(0) && wotm::snd::groupInRange(31) && !wotm::snd::groupInRange(32) && !wotm::snd::groupInRange(-1));
         CHECK(wotm::snd::nextGrainInRange(false, 0, 3) && wotm::snd::nextGrainInRange(false, 2, 3) && !wotm::snd::nextGrainInRange(false, 3, 3));
         CHECK(!wotm::snd::nextGrainInRange(false, -1, 3) && wotm::snd::nextGrainInRange(true, 77, 3));   // a finished one plays no grain
+        // a reader whose position is near the end of size_t (where pos + 16 wraps) reads nothing, with or without samples
+        const uint8_t one[16] = {};
+        wotm::snd::AdpcmReader far;
+        far.data = one, far.size = 16, far.pos = static_cast<size_t>(-16);
+        int16_t out[28];
+        CHECK(!far.block(out) && far.ended);
+        wotm::snd::AdpcmReader none;
+        none.pos = static_cast<size_t>(-16);
+        CHECK(!none.block(out) && none.ended);
     }
 
     // A playing stream's snapshot with one value forged out of range (a voice reading past its samples, or a group past the 32 master
