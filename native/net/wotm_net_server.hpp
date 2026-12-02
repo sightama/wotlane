@@ -78,6 +78,7 @@ namespace wotm_net
         int worldRotateMs = 600000;
         int worldVoteMs = 60000;
         int snapshotTimeoutMs = 15000;          // a donor that hasn't sent the whole state in this time is replaced by another member
+        int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
     };
 
     class Server
@@ -165,6 +166,11 @@ namespace wotm_net
             uint32_t ownFrom = 0;            // the frame its own seat's inputs become its own (frames before it are sent to it: a joiner's)
             uint32_t stateSent = 0;          // a joiner: bytes of the room's state sent to it (Match::Transfer)
             bool hasState = false;           // a joiner: the whole state was sent to it
+            // its state hashes for frames before this go to the joiner's check (checkJoiner), not the room's (kNoFrame: all of them)
+            uint32_t hashFrom = 0;
+            std::map<uint32_t, uint64_t> joinerHashes;   // a joiner's hashes waiting for the room's
+            int hashesMatched = 0;
+            uint32_t lastHash = 0;           // the frame of its last hash
             bool halfRate = false;           // the device can't compute 60 frames a second (a phone): the last pick as a donor
             bool away = false;               // the game is in the background (Away); only changes are passed on
             std::vector<uint32_t> need;   // per player, the first frame this client doesn't have yet
@@ -229,6 +235,7 @@ namespace wotm_net
                 Clock::time_point askedAt{};
                 std::vector<int> tried;    // donors that failed this joiner set, not asked again
             } transfer;
+            std::map<uint32_t, uint64_t> agreed;   // the state hash every member sent for a frame (the last few hundred), for joiners
         };
 
         struct Lobby
@@ -337,6 +344,15 @@ namespace wotm_net
         void onSnapshotPart(Match &m, int si, const proto::SnapshotPart &part);
         // the state's parts not yet sent to each joiner; a donor that is gone or too slow is replaced
         void tickTransfer(Match &m);
+        // READY from a joiner that has the state: its seat becomes its own at a frame far enough ahead that its first input arrives in
+        // time (the bot's inputs fill up to it), and the joiner hears it (Takeover)
+        void onReady(Match &m, int si);
+        // a joiner's state hashes against the ones the room agreed on: one that differs refuses the joiner alone; kJoinerChecks equal
+        // ones after its takeover make it a member like the others (its later hashes join the room's check)
+        static constexpr int kJoinerChecks = 2;
+        void checkJoiner(Match &m, int si);
+        // a joiner not seated within dropInLimitMs, or left with no seated player to catch up with, is refused (the seat is the bot's)
+        void tickJoiners(Match &m);
         // DIAG <key=value>...: a page's report, journaled and filed under its player and lobby (never answered, never relayed)
         void diagReport(int c, const std::string &line);
         // a line of the server's own diagnostics, "src=server lobby=<code> <text>", to the journal and to the lobby's file

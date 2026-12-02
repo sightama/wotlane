@@ -630,7 +630,7 @@ namespace wotm_net
         s.token = newToken();
         s.name = c.name;
         s.reservedAt = Clock::now();
-        s.ownFrom = kNoFrame;
+        s.ownFrom = s.hashFrom = kNoFrame;
         s.halfRate = c.halfRate;
         proto::parsePick(m.monsters[static_cast<size_t>(seat)], c.pick);
         sendMembers(c.lobby);
@@ -645,10 +645,97 @@ namespace wotm_net
         const size_t k = static_cast<size_t>(&s - m.slots.data());
         s.joiner = false;
         s.joined = false;
-        s.ownFrom = s.stateSent = 0;
+        s.ownFrom = s.stateSent = s.hashFrom = s.lastHash = 0;
         s.hasState = false;
+        s.joinerHashes.clear();
+        s.hashesMatched = 0;
         s.token.clear();
         s.name = "CPU" + std::to_string(k + 1);
+    }
+
+    void Server::onReady(Match &m, int si)
+    {
+        Slot &s = m.slots[static_cast<size_t>(si)];
+        if (!s.joiner || !s.bot || !s.hasState || s.gone)
+            return;
+        uint32_t newest = 0;
+        for (size_t i = 0; i < m.slots.size(); ++i)
+            if (!m.slots[i].gone || m.slots[i].bot)
+                newest = std::max(newest, m.inputs.nextMissing(static_cast<int>(i)));
+        const uint32_t t = newest + s.advised + 2u;
+        for (uint32_t f = m.inputs.nextMissing(si); f < t; ++f)
+            m.inputs.set(si, f, PadState::botInput());
+        s.bot = false;
+        s.ownFrom = t;
+        for (Slot &o : m.slots)
+            o.dirty = true;
+        send(s.peer, proto::kControl, proto::encode(proto::Takeover{t}), true);
+        const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+        const long ms = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - s.reservedAt).count());
+        log("lobby %s: %s takes seat %d over from frame %u (%ld ms after joining)", l.code.c_str(), s.name.c_str(), si + 1, t, ms);
+        diagEvent(l, "event=drop_in_takeover player=" + s.name + " seat=" + std::to_string(si) + " frame=" + std::to_string(t) +
+                         " ms=" + std::to_string(ms));
+    }
+
+    void Server::checkJoiner(Match &m, int si)
+    {
+        Slot &s = m.slots[static_cast<size_t>(si)];
+        for (auto it = s.joinerHashes.begin(); it != s.joinerHashes.end();)
+        {
+            const auto room = m.agreed.find(it->first);
+            if (room == m.agreed.end())
+            {
+                // the room's hash for it is gone (older than what is kept) or not in yet
+                it = !m.agreed.empty() && it->first < m.agreed.begin()->first ? s.joinerHashes.erase(it) : std::next(it);
+                continue;
+            }
+            if (room->second != it->second)
+            {
+                const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+                log("lobby %s: %s's state differs from the fight's on frame %u: refused", l.code.c_str(), s.name.c_str(), it->first);
+                diagEvent(l, "event=drop_in_state_differs player=" + s.name + " frame=" + std::to_string(it->first));
+                refuse(s.peer, "your game's state differs from the fight's (frame " + std::to_string(it->first) + "); join again to get it anew");
+                dropSlot(m, si);
+                return;
+            }
+            ++s.hashesMatched;
+            it = s.joinerHashes.erase(it);
+        }
+        if (s.hashesMatched >= kJoinerChecks && !s.bot)
+        {
+            s.joiner = false;
+            s.hashFrom = s.lastHash + 1u;
+            log("lobby %s: %s's state matches the fight's: a member like the others", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(),
+                s.name.c_str());
+        }
+    }
+
+    void Server::tickJoiners(Match &m)
+    {
+        const Clock::time_point now = Clock::now();
+        const bool seated = std::any_of(m.slots.begin(), m.slots.end(), [](const Slot &s) { return !s.gone && !s.bot; });
+        for (size_t i = 0; i < m.slots.size(); ++i)
+        {
+            Slot &s = m.slots[i];
+            if (!s.joiner || !s.bot)
+                continue;
+            const bool late = now - s.reservedAt > std::chrono::milliseconds(cfg_.dropInLimitMs);
+            if (!late && seated)
+                continue;
+            const std::string why = late ? "you could not catch up with the fight in time; try joining again"
+                                          : "everyone in the fight left; the world starts over";
+            log("lobby %s: %s refused (%s)", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), s.name.c_str(), why.c_str());
+            if (s.peer)
+                refuse(s.peer, why);
+            if (!s.gone)
+                dropSlot(m, static_cast<int>(i));
+            else   // reserved, never reached the fight
+            {
+                const std::string name = s.name;
+                releaseSeat(m, s);
+                leaveWorldMember(m.lobby, name);
+            }
+        }
     }
 
     void Server::attachJoiner(Match &m, Slot &s)
@@ -715,7 +802,7 @@ namespace wotm_net
             t.tried.clear();
             for (size_t i : waiting)
             {
-                send(m.slots[i].peer, proto::kControl, proto::encode(proto::Reject{"no player in the fight could send its state; try again"}), true);
+                refuse(m.slots[i].peer, "no player in the fight could send its state; try again");
                 dropSlot(m, static_cast<int>(i));
             }
             return;
@@ -1926,6 +2013,15 @@ namespace wotm_net
             proto::Hash h;
             if (!m || !m->started || !proto::decode(data, h))
                 break;
+            Slot &s = m->slots[static_cast<size_t>(si)];
+            if (h.frame < s.hashFrom)   // a joiner's: checked against the room's, never part of it
+            {
+                s.lastHash = std::max(s.lastHash, h.frame);
+                if (s.joinerHashes.size() < 256u)
+                    s.joinerHashes[h.frame] = h.hash;
+                checkJoiner(*m, si);
+                break;
+            }
             auto &v = m->hashes[h.frame];
             v.resize(m->slots.size());
             v[static_cast<size_t>(si)] = Match::SlotHash{h.hash, std::move(h.blocks)};
@@ -1937,6 +2033,13 @@ namespace wotm_net
             proto::SnapshotPart part;
             if (m && m->started && proto::decode(data, part))
                 onSnapshotPart(*m, si, part);
+            break;
+        }
+        case proto::Type::Ready:
+        {
+            proto::Ready r;
+            if (m && m->started && proto::decode(data, r))
+                onReady(*m, si);
             break;
         }
         case proto::Type::Window:
@@ -2312,6 +2415,7 @@ namespace wotm_net
                 holdbackTick(*m, l);
                 fillBots(*m);
                 tickTransfer(*m);
+                tickJoiners(*m);
                 for (size_t i = 0; i < m->slots.size(); ++i)
                 {
                     Slot &s = m->slots[i];
@@ -2412,7 +2516,7 @@ namespace wotm_net
             std::vector<quorum::Vote> votes;   // the members still in the match on this frame
             for (size_t i = 0; i < v.size(); ++i)
             {
-                if (m.slots[i].gone || m.inputs.dropped(static_cast<int>(i), frame))
+                if (m.slots[i].gone || frame < m.slots[i].hashFrom || m.inputs.dropped(static_cast<int>(i), frame))
                     continue;
                 if (!v[i])
                 {
@@ -2427,6 +2531,12 @@ namespace wotm_net
                 continue;
             }
             const quorum::Verdict q = quorum::judge(votes);
+            if (q.hasMajority)   // what the joiners' states are checked against
+            {
+                m.agreed[frame] = q.majority;
+                if (m.agreed.size() > 512u)
+                    m.agreed.erase(m.agreed.begin());
+            }
             // the RAM above 32 MB (the block hashes after the first 256, from builds that send them): report-only, among the members
             // whose total agrees with the majority's; the first few differences of a match are logged
             if (!q.endAll && !m.desynced && m.stateReports < kStateReports)
@@ -2515,6 +2625,9 @@ namespace wotm_net
             takeOutOnDesync(m, t.slot, t.frame, t.blocks);
         if (!out.empty())
             checkHashes(m);
+        for (size_t i = 0; i < m.slots.size(); ++i)   // the joiners' hashes against the states the room agreed on
+            if (m.slots[i].joiner && !m.slots[i].joinerHashes.empty())
+                checkJoiner(m, static_cast<int>(i));
     }
 
     void Server::takeOutOnDesync(Match &m, int si, uint32_t frame, const std::string &blocks)
