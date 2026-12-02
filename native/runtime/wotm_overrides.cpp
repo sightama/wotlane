@@ -48,6 +48,7 @@
 #include "wotm_netstatus.h"          // on-screen network message and disabled debug keys (wotm_live.inc)
 #include "wotm_latency.hpp"          // input latency probes for the page's diagnostics report (wotm_sync.inc, wotm_live.inc)
 #include "wotm_rollback.hpp"         // snapshots of the game state and the synctest schedule (wotm_rollback.inc)
+#include "wotm_memhash.hpp"          // the desync check's block hashes (wotm_sync.inc netHash)
 #ifdef __EMSCRIPTEN__
 #include "wotm_web.h"                 // browser: the tab is hidden (Away), a long network wait for the page to offer leaving (wotm_sync.inc)
 #endif
@@ -271,6 +272,7 @@ namespace
         void netFrame(uint8_t *rdram, uint32_t index, bool redo);
         void played();
         void barrier(const char *why);   // a point the state can't be rolled back across
+        wotm::memhash::Ranges ramRanges();   // the guest's 32 MB and the RAM above it in use (also hashed for the desync check)
         void init(PS2Runtime &runtime);
         void installRedoSkips(PS2Runtime &runtime);   // WOTM_SYNCTEST_REDO_SKIP: after every other hook
         double g_paceWaitMs = 0.0;   // the pacing wait in this boundary (waitMinRateByVblanks): not the game's time

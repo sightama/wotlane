@@ -3965,6 +3965,32 @@ namespace
         CHECK(s.find("198") == std::string::npos);
     }
 
+    // The block hashes after the first 256 (the RAM above 32 MB in use) are compared report-only: a difference goes to the server's
+    // log and diagnostics and the match plays on; a member that sends only the 256 (an older build) is left out of that comparison
+    TEST(match_reports_upper_memory_differences_without_ending_the_match)
+    {
+        const fs::path dir = tempDir("upper");
+        ServerConfig cfg = testConfig();
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio"}, {3, 1, 2});
+        MatchClient a, b, c;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000));
+        std::vector<uint64_t> upperA(512, 7), upperB(512, 7), lowerOnly(256, 7);
+        upperB[256 + 3] = 8;   // guest 0x2060000
+        a.sendHash(31, 500, upperA);
+        b.sendHash(31, 500, upperB);
+        c.sendHash(31, 500, lowerOnly);
+        const std::string all = waitForDiag(dir, "event=state_report");
+        CHECK(all.find("event=state_report frame=31 differ=Bia blocks=1") != std::string::npos);
+        CHECK(countOf(all, "event=state_report") == 1u);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        for (MatchClient *x : {&a, &b, &c})
+            CHECK(x->status() == Status::Running);
+    }
+
     // A page on the direct hostname has no Cloudflare in front, so it says its own country (from Cloudflare's /cdn-cgi/trace, which
     // keeps no address here) and which path it took (HELLO country=<XX> path=direct|proxied|fallback). Cloudflare's header wins over the claim,
     // and anything that is not a country code or a known path is left out

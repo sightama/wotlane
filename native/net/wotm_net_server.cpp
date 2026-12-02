@@ -1948,6 +1948,46 @@ namespace wotm_net
                 continue;
             }
             const quorum::Verdict q = quorum::judge(votes);
+            // the RAM above 32 MB (the block hashes after the first 256, from builds that send them): report-only, among the members
+            // whose total agrees with the majority's; the first few differences of a match are logged
+            if (!q.endAll && m.stateReports < kStateReports)
+            {
+                const Match::SlotHash *ref = nullptr;
+                std::vector<std::string> differ;
+                std::vector<size_t> blocks;
+                for (const quorum::Vote &o : votes)
+                {
+                    const Match::SlotHash &h = *v[static_cast<size_t>(o.slot)];
+                    if (h.blocks.size() <= proto::kHashBlocks || std::find(q.out.begin(), q.out.end(), o.slot) != q.out.end())
+                        continue;
+                    if (!ref)
+                    {
+                        ref = &h;
+                        continue;
+                    }
+                    bool d = false;
+                    for (size_t k = proto::kHashBlocks; k < h.blocks.size() && k < ref->blocks.size(); ++k)
+                        if (h.blocks[k] != ref->blocks[k])
+                        {
+                            d = true;
+                            if (std::find(blocks.begin(), blocks.end(), k) == blocks.end())
+                                blocks.push_back(k);
+                        }
+                    if (d)
+                        differ.push_back(m.slots[static_cast<size_t>(o.slot)].name);
+                }
+                if (!differ.empty())
+                {
+                    ++m.stateReports;
+                    std::sort(blocks.begin(), blocks.end());
+                    std::string shown, all;
+                    blockList(blocks, shown, all);
+                    log("lobby %s: memory above 32 MB differs on frame %u (report only): %s; blocks %s", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(),
+                        frame, join(differ, ",").c_str(), all.c_str());
+                    diagEvent(lobbies_[static_cast<size_t>(m.lobby)], "event=state_report frame=" + std::to_string(frame) + " differ=" +
+                                                                       join(differ, ",") + " blocks=" + std::to_string(blocks.size()));
+                }
+            }
             if (q.endAll && !m.desynced)
             {
                 const int first = votes.front().slot;
