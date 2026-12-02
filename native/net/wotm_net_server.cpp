@@ -1146,36 +1146,51 @@ namespace wotm_net
                 lead = std::max(lead, reach(m, i));
                 frame = std::min(frame, m.inputs.nextMissing(static_cast<int>(i)));
             }
-        // each member's trail, less what its longer path to the server alone accounts for
-        uint32_t minRtt = 0xFFFFFFFFu;
-        for (const Slot &s : m.slots)
-            if (!s.gone && s.peer)
-                minRtt = std::min(minRtt, rttHighOf(s.peer));
+        // each member's trail, less what its longer path to the server alone accounts for (the holdback: one way, at most 2 frames; the
+        // note: its usual round trip, one way, and its shorter input delay)
+        const size_t n = m.slots.size();
+        std::vector<uint32_t> rtt(n, 0), usual(n, 0);
+        uint32_t minRtt = 0xFFFFFFFFu, minUsual = 0xFFFFFFFFu, maxAdvised = 0;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const Slot &s = m.slots[i];
+            if (s.gone || !s.peer)
+                continue;
+            rtt[i] = rttHighOf(s.peer);
+            const uint32_t middle = s.rtt.usualMs();
+            usual[i] = middle ? middle : rtt[i];
+            minRtt = std::min(minRtt, rtt[i]);
+            minUsual = std::min(minUsual, usual[i]);
+            maxAdvised = std::max(maxAdvised, s.advised);
+        }
+        const double frameMs = proto::frameMs(m.step);
         std::vector<Holdback::Member> members;
         std::vector<PaceWatch::Member> watched;
-        for (size_t i = 0; i < m.slots.size(); ++i)
+        for (size_t i = 0; i < n; ++i)
         {
             const Slot &s = m.slots[i];
             const bool active = !s.gone && s.peer;
-            uint32_t behind = 0, trail = 0, excess = 0, jitter = 0;
+            uint32_t behind = 0, trail = 0;
             if (active)
             {
-                trail = behind = lead - reach(m, i);
-                const uint32_t path = Holdback::latencyFrames(rttHighOf(s.peer), minRtt, proto::frameMs(m.step));
+                behind = lead - reach(m, i);
+                trail = PaceWatch::compensate(behind, usual[i], minUsual, s.advised, maxAdvised, frameMs);
+                const uint32_t path = Holdback::latencyFrames(rtt[i], minRtt, frameMs);
                 behind = behind > path ? behind - path : 0u;
-                excess = rttHighOf(s.peer) - minRtt;
-                jitter = s.rtt.fallLevel() - s.rtt.riseLevel();   // how far its worst round trips rise above its usual one
             }
             members.push_back({behind, s.away, active});
-            watched.push_back({trail, s.away, active, excess, jitter});
+            watched.push_back({trail, s.away, active, active ? s.rtt.spreadMs() : 0u, active && usual[i] >= 30.0 * frameMs});
         }
         const double t = std::chrono::duration<double>(now.time_since_epoch()).count();
         const int hz = 60 / std::max(1, m.step);
-        const PaceWatch::Note note = m.paceWatch.update(t, frame == 0xFFFFFFFFu ? 0u : frame, hz, watched);
-        if (note.slot != m.held.slot || note.cause != m.held.cause)
+        if (frame != 0xFFFFFFFFu)
         {
-            m.held = note;
-            sendHold(l, note);
+            const PaceWatch::Note note = m.paceWatch.update(t, frame, hz, watched);
+            if (note.slot != m.held.slot || note.cause != m.held.cause)
+            {
+                m.held = note;
+                sendHold(l, note);
+            }
         }
         const Holdback::Decision d = m.holdback.update(t, frame == 0xFFFFFFFFu ? 0u : frame, hz, members);
         if (d.slot < 0)
@@ -1207,6 +1222,14 @@ namespace wotm_net
         for (int c : l.members)
             if (conns_[static_cast<size_t>(c)]->wire >= 3)
                 conns_[static_cast<size_t>(c)]->link->sendLine(line);
+    }
+
+    void Server::clearHold(Match &m)
+    {
+        if (m.held.slot < 0)
+            return;
+        m.held = {};
+        sendHold(lobbies_[static_cast<size_t>(m.lobby)], m.held);
     }
 
     void Server::diagTick(Match &m, const Lobby &l)
@@ -1666,6 +1689,8 @@ namespace wotm_net
         if (s.gone)
             return;
         s.gone = true;
+        if (m.held.slot == si)
+            clearHold(m);
         const uint32_t frame = m.started ? m.inputs.nextMissing(si) : 0u;
         if (m.started)
             m.inputs.drop(si, frame);
@@ -1697,6 +1722,7 @@ namespace wotm_net
                 return false;
         log("lobby %s: match over; lobby waiting again with %zu member(s)", l.code.c_str(), l.members.size());
         diagEvent(l, "event=match_over members=" + std::to_string(l.members.size()));
+        clearHold(*l.match);
         l.match.reset();
         if (!closeIfEmpty(li))
             sendMembers(li);   // tells the members (each one's launcher) the lobby is waiting again
@@ -1872,6 +1898,7 @@ namespace wotm_net
             if (!differ.empty() && !m.desynced)
             {
                 m.desynced = true;
+                clearHold(m);
                 std::sort(blocks.begin(), blocks.end());
                 std::string detail = "state differs on frame " + std::to_string(frame) + ": " + firstName + " vs " + join(differ, ",");
                 // the differing 128 KB blocks (index and guest address: python tools/statediff.py --blocks <list> names the symbols);

@@ -158,8 +158,8 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   @media (pointer: coarse), (any-pointer: coarse) { #kd { top: calc(18% + 4px); } }   /* below the touch buttons' top row (touch.js ZONE.top) */
   #stage[inert] #kd { visibility: hidden; }
   /* bottom middle, over the game: who holds an online match back and what it looks like (web/hold_note.js). Small, never takes a press
-     (the touch buttons keep the lower corners and sides); the tooltip only where a pointer can hover */
-  #hold { position: absolute; z-index: 6; bottom: 56px; left: 50%; translate: -50% 0; display: flex; gap: 8px; align-items: center; max-width: calc(100% - 32px); padding: 4px 12px 4px 8px;
+     (the touch buttons keep the lower corners and sides) */
+  #hold { user-select: none; position: absolute; z-index: 6; bottom: 56px; left: 50%; translate: -50% 0; display: flex; gap: 8px; align-items: center; max-width: calc(100% - 32px); padding: 4px 12px 4px 8px;
           border-radius: 12px; background: rgba(11, 11, 13, .78); border: 1px solid var(--warn); color: #fff; pointer-events: none; text-shadow: 0 1px 2px #000; }
   #hold::before { content: "!"; flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--warn); color: #0b0b0d; font: 800 15px/1 system-ui, sans-serif; text-shadow: none; }
   #hold.you { border-color: var(--accent); }
@@ -167,7 +167,6 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #hold p { margin: 0; }
   #holdHead { font: 700 clamp(13px, 3.4vw, 16px)/1.2 system-ui, sans-serif; overflow-wrap: anywhere; }
   #holdDetail { font: 400 clamp(12px, 3vw, 14px)/1.2 system-ui, sans-serif; color: #d8d8dc; }
-  @media (hover: hover) { #hold { pointer-events: auto; } }
   #stage[inert] #hold { visibility: hidden; }
   #stage:fullscreen #bar { display: none; }
   #stage[inert] #bar { visibility: hidden; }

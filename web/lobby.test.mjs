@@ -493,3 +493,9 @@ test('LobbyClient hands HOLD lines to onHold', async () => {
   ws.reply('HOLD QZXW -');
   assert.deepEqual(seen, [{ code: 'QZXW', slot: 1, cause: 'device' }, { code: 'QZXW', slot: null, cause: null }]);
 });
+
+test('LobbyClient starts with no onHold handler and ignores a HOLD line until one is set', async () => {
+  const { ws, client } = await connected();
+  assert.equal(client.onHold, null);
+  ws.reply('HOLD QZXW 1 device');
+});

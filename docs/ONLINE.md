@@ -203,23 +203,32 @@ to the console) and starts once that many players are in; `--code <code> --name 
 The page shows who is slowing an online match, so a player who feels lag knows whose it is. It is a note only: nothing in the
 simulation, the sim id or the guest state reads it, and nobody is dropped by it (that is the holdback above).
 
-- **Server** (`native/net/wotm_net_pacewatch.hpp`, fed every 100 ms from `Server::holdbackTick`). It names the member alone at the back
-  (the only one whose inputs trail the most, above 0) in at least 60% of the last 5 s, once the match's pace over those 5 s is under 75%
-  of its rate and over the last 2 s under 92% of it. Nobody in the first 10 s of play, so a freeze of about a second (one second of five)
-  is not shown; a member in the background is the holdback's. It works in a 2-player match too (it drops no one). The note goes when the
-  last 2 s are back at 92% of the rate or the member is no longer at the back in 30% of the window.
-- **Cause.** `connection` when the member's round trip is 40 ms or more above the best member's, or its recent round trips spread by
-  40 ms or more (the level it holds at against the one all but its worst samples stay under); otherwise `device`: its path is as good as
-  the others' and it still trails, so its game runs behind. A first verdict takes the larger half of the window; a shown cause changes
-  only when 80% of the window leans the other way. It is a guess from what the server sees (a device so busy that its pongs run late
-  looks like a connection for a moment), which is why the note says "looks like".
+- **Server** (`native/net/wotm_net_pacewatch.hpp`, fed every 100 ms from `Server::holdbackTick`). A member's trail is how far its inputs
+  are behind the one furthest ahead, less what its steady path and its input delay account for: its usual round trip (the middle one
+  of the 8 s window, which a spike does not move) against the shortest one, one way, and its delay against the longest, so a healthy far player is not at the back.
+  The note names the member alone at the back (the only one with the largest trail, above 0) in at least 60% of the last 5 s, once the
+  match's pace over those 5 s is under 75% of its rate and over the last 2 s under 92% of it. Only samples taken while the last second
+  ran under 92% of the rate count towards who is at the back, so someone who trails a frame in healthy play is not blamed for another
+  member's short freeze. There is no note in the first 10 s of play. A freeze of about a second (one second of five) does not show. A
+  member in the background is the holdback's: it hides everyone else's trail and is never named. Two members that trail alike are not
+  told apart. It works in a 2-player match too (it drops no one). The note goes when the last 2 s are back at 92% of the rate, or the
+  member is no longer at the back in 30% of the window, or it left or went to the background. The server also sends `-` when the named
+  member is dropped or leaves, when the match stops on a desync and when it ends.
+- **Cause.** `connection` when the member's round trips spread by 40 ms or more (`RttWindow::spreadMs`: the second highest of the 8 s
+  window against the middle one, so a spike of a couple of seconds counts and a steady high round trip does not) or its usual round
+  trip is longer than the input delay can cover (30 frames of the match's rate); otherwise `device`: its path is steady and it still
+  trails, so its game runs behind. A first verdict takes the larger half of the window; a shown cause changes only when 80% of the
+  window leans the other way. It is a guess from what the server sees (a device so busy that its pongs run late looks like a connection
+  for a moment), which is why the note says "looks like". With `--delay` the server takes no round trip samples, so the cause
+  is always `device`.
 - **Line.** `HOLD <code> <slot|-> [connection|device]`, to the lobby's members at wire level 3, on every change (`-`: nobody). The slot is
   the match's seat, the same order as the `MATCH` line's names.
 - **Page** (`web/hold_note.js`, `#hold` at the bottom middle of the stage): "Bia holds the match back" with "looks like their device
-  (low game fps)" or "looks like their connection (late inputs, high ping)"; "You hold the match back" when it is this player. The
-  whole note is the tooltip. It takes no press and hides with the line `HOLD <code> -`.
+  (low game fps)" or "looks like their connection (late inputs, high ping)"; "You hold the match back" when it is this player. It takes
+  no press and hides with the line `HOLD <code> -` or when the lobby connection closes.
 - **Check:** `node tools/browser_mp_test/slow_note.mjs` plays a fair match, one with a slow device (`WOTM_FRAMESPIN` on the second tab)
-  and one with a spiking connection (`net_lagproxy` spikes) on a local server, headless and muted, and reads both pages' notes.
+  and one with a spiking connection (`net_lagproxy` spikes) on a local server with links of different round trips, headless and muted,
+  and reads both pages' notes: every note must name the right member and cause.
 
 ## Rollback
 

@@ -156,6 +156,7 @@ export class LobbyClient {
     this.onPings = null;
     this.onHealth = null;
     this.onWorld = null;    // the global world's state: { code, fighting, seats, max, startIn }
+    this.onHold = null;     // who holds the match back: { code, slot, cause } (slot null: nobody)
     this.onKicked = null;   // the owner removed this member: { code, seconds (before it can join that lobby again) }
     this.onToken = null;    // the rejoin token for this lobby: { code, token } (quick rematch, web/rematch.js keeps it)
     this.onChat = null;

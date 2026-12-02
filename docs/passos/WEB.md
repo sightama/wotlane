@@ -429,7 +429,7 @@ sim's own counters; until a build publishes them the counter shows rounds won (t
 
 **Who holds the match back** (`#hold`, bottom middle of the stage, `web/hold_note.js`) shows in any online match while the server's `HOLD`
 line names a member (wire level 3, `docs/ONLINE.md` "Who holds the match back"): two lines, who and whether it looks like their device or
-their connection, the same text as the tooltip. It takes no press (pointer events only where the pointer can hover) and writes nothing to
+their connection. It takes no press on any device, hides when the lobby connection closes and writes nothing to
 the game. `node tools/browser_mp_test/slow_note.mjs` checks a fair match, a slow device and a spiking connection.
 
 `node tools/browser_mp_test/world_panel.mjs` checks the world's panel and counter on a local server in headless, muted pages without the game.

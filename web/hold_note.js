@@ -18,7 +18,7 @@ const DETAIL = {
 // The two lines the note shows for a HOLD (`hold`: parseHold's slot and cause), or null when there is nothing to show; `names` are the
 // match's names in slot order and `you` is this player's slot
 export function holdNote(hold, names, you) {
-  if (hold?.slot == null || !DETAIL[hold.cause] || !names[hold.slot]) return null;
+  if (hold?.slot == null || !Object.hasOwn(DETAIL, hold.cause) || !names[hold.slot]) return null;
   const you_ = hold.slot === you;
   return {
     headline: you_ ? 'You hold the match back' : `${names[hold.slot]} holds the match back`,
@@ -38,7 +38,6 @@ export function mountHold({ doc, names, you }) {
       if (!note) return;
       head.textContent = note.headline;
       detail.textContent = note.detail;
-      root.title = `${note.headline}: ${note.detail}`;
       root.classList.toggle('you', note.you);
     },
   };

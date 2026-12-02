@@ -56,7 +56,7 @@ test('holdNote uses no dashes in what it says', () => {
 // a stand-in for the note's element
 const fakeEl = () => {
   const on = new Set();
-  return { hidden: true, title: '', textContent: '', classList: { toggle: (c, force) => (force ? on.add(c) : on.delete(c)), contains: (c) => on.has(c) } };
+  return { hidden: true, textContent: '', classList: { toggle: (c, force) => (force ? on.add(c) : on.delete(c)), contains: (c) => on.has(c) } };
 };
 const fakeDoc = () => {
   const els = { hold: fakeEl(), holdHead: fakeEl(), holdDetail: fakeEl() };
@@ -71,7 +71,6 @@ test('mountHold shows the note on a HOLD and hides it when it clears', () => {
   assert.equal(els.hold.hidden, false);
   assert.equal(els.holdHead.textContent, 'Bia holds the match back');
   assert.match(els.holdDetail.textContent, /connection/);
-  assert.equal(els.hold.title, `${els.holdHead.textContent}: ${els.holdDetail.textContent}`);
   hold.show({ slot: 0, cause: 'device' });
   assert.equal(els.holdHead.textContent, 'You hold the match back');
   assert.equal(els.hold.classList.contains('you'), true);
@@ -86,4 +85,17 @@ test('mountHold ignores a bad line without throwing and keeps what it showed off
   assert.equal(els.hold.hidden, true);
   hold.show(undefined);
   assert.equal(els.hold.hidden, true);
+});
+
+test('holdNote takes only the two causes the server sends, not names that every object has', () => {
+  for (const cause of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) assert.equal(holdNote({ slot: 0, cause }, ['Ana'], 0), null);
+});
+
+test('mountHold drops the "you" look when the note moves from you to another player', () => {
+  const { els, doc } = fakeDoc();
+  const hold = mountHold({ doc, names: ['Ana', 'Bia'], you: 0 });
+  hold.show({ slot: 0, cause: 'device' });
+  assert.equal(els.hold.classList.contains('you'), true);
+  hold.show({ slot: 1, cause: 'device' });
+  assert.equal(els.hold.classList.contains('you'), false);
 });

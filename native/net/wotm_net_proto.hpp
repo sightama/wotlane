@@ -549,6 +549,11 @@ namespace wotm_net::proto
         }
         uint32_t riseLevel() const { return highestBut(n_ * 3 / kSamples); }
         uint32_t fallLevel() const { return highestBut(n_ / kSamples); }
+        // how far the worst round trips (all but the highest one) rise above the middle one: a spike that lasts for seconds shows, a
+        // round trip that sits high does not (the input delay covers that); 0 with no samples
+        uint32_t spreadMs() const { return n_ == 0 ? 0u : fallLevel() - usualMs(); }
+        // the middle round trip: what the path usually costs, which a spike in under half of the window does not move; 0 with no samples
+        uint32_t usualMs() const { return highestBut(n_ / 2); }
 
     private:
         // the highest sample once the `skip` highest are left out
@@ -585,6 +590,8 @@ namespace wotm_net::proto
     //         KICKED <code> <seconds> (this member was removed; the seconds are the ban) |
     //         HEALTH <code> <name:fps:work_ms:hz[:sw],...> (every second with PINGS, for the members that sent one; "-" for numbers not
     //         measured yet) |
+    //         HOLD <code> <slot|-> [connection|device] (to a client at level 3, in a match: the seat the others keep waiting on and what it
+    //         looks like; - when nobody) |
     //         PINGS <code> <name:ms|name:->,... (every second while the lobby waits; - for a member the server can't measure, a TCP one) | MATCH <key=value>... | ERROR <text>
     // <monster> is "<number>" or "<number>:<skin id>" (Pick); <stage> is a stage number or a saved map's id (validStage)
     constexpr int kMaxWins = 99;

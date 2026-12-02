@@ -52,7 +52,6 @@ test('the hold-back note is a hidden status that takes no press, does not cover 
   const rule = css.match(/#hold \{[^}]*\}/)[0];
   assert.match(rule, /pointer-events: none/);
   assert.match(rule, /max-width: calc\(100% - 32px\)/);   // a side gutter at phone width
-  assert.match(css, /@media \(hover: hover\) \{ #hold \{ pointer-events: auto; \} \}/);
   assert.match(css, /#stage\[inert\] #hold \{ visibility: hidden; \}/);
 });
 
@@ -140,4 +139,12 @@ test('the roomy button look belongs to the front panel; the game bar, the stall 
 
 test('the lobby keeps two lines for its status line from the moment it opens, so a longer notice moves nothing', () => {
   assert.match(css, /#inLobby:not\(\[hidden\]\) ~ #frontMsg \{ min-height: 2\.8em; \}/);
+});
+
+test('the hold-back note takes no press on any device and is cleared when the lobby connection closes mid-match', () => {
+  assert.doesNotMatch(css, /#hold \{ pointer-events: auto; \}/);
+  assert.match(css, /#hold \{[^}]*user-select: none/);
+  const front = read('front.js');
+  assert.match(front, /const hold = mountHold\(/);
+  assert.match(front, /client\.onClose = \(\) => \{ hold\.show\(null\);/);
 });

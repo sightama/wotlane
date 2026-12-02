@@ -269,6 +269,8 @@ namespace wotm_net
         void holdbackTick(Match &m, const Lobby &l);
         // who holds the match back and why changed: a HOLD line to the lobby's members at wire level 3 (a note for the page, nothing else)
         void sendHold(const Lobby &l, const PaceWatch::Note &note);
+        // nobody holds the match back any more (a member left, the match stopped or ended): the pages hear it if they were told someone did
+        void clearHold(Match &m);
         // the first frame a member's inputs lack, counted as if its delay were not cut by the rollback (a cut of c frames sends inputs for
         // frames c lower, which is not trailing)
         static uint32_t reach(const Match &m, size_t slot);
