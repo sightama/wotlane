@@ -18,8 +18,15 @@ test('Firefox with JSPI runs it (on range reads); without JSPI it asks to update
   assert.match(supportProblem({ ...firefox, jspi: false }), /update Firefox/);
 });
 
-test('an unsupported browser (Safari): says which browsers work', () => {
-  assert.match(supportProblem(safari), /Chrome, Firefox or Edge on a computer or an Android phone/);
+test('an unsupported browser: says which browsers work', () => {
+  assert.match(supportProblem({ ...safari, jspi: false }), /Chrome, Firefox or Edge on a computer or an Android phone/);
+});
+
+test('Safari on a computer with JSPI runs it on range reads; without JSPI it asks for Safari 27', () => {
+  const desktopSafari = { ...safari, safari: true };
+  assert.equal(supportProblem(desktopSafari), null);
+  assert.equal(mainThreadFiles(desktopSafari), true);
+  assert.match(supportProblem({ ...desktopSafari, jspi: false }), /Safari 27/);
 });
 
 test('the disc and saves read on the main thread everywhere but Chromium (which keeps its proven worker backends)', () => {
