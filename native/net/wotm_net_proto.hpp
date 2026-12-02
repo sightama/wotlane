@@ -61,6 +61,11 @@ namespace wotm_net::proto
                       // pings itself), sent with every pace check. Older peers ignore it
         Window,       // client -> server: this PC's rollback budget, the frames it can run past its newest confirmed input (WOTM_ROLLBACK);
                       // the server cuts the others' delays by it (delayCut). An older server ignores it, so nobody's delay is cut
+        // mid-fight drop-in (a world's bot seat taken by a late joiner; docs/investigacoes/2026-11-30/global-world-dropin):
+        SnapshotAsk,  // server -> a member (the donor): save the state at the first confirmed frame at or after `frame` and send it
+        SnapshotPart, // donor -> server -> joiner: one part of that saved state, in order
+        Ready,        // joiner -> server: it has restored the snapshot and run the inputs since, to about the room's live frame
+        Takeover,     // server -> joiner: its seat's inputs are its own from this frame (before it, the server's bot inputs)
     };
 
     struct Join
@@ -133,6 +138,28 @@ namespace wotm_net::proto
     struct Window
     {
         uint8_t frames = 0;
+    };
+    struct SnapshotAsk
+    {
+        uint32_t frame = 0;
+    };
+    // a saved state travels in parts of at most kSnapshotPartBytes, the whole at most kMaxSnapshot (it comes from another player's
+    // machine, so the reader refuses anything past those bounds)
+    constexpr uint32_t kSnapshotPartBytes = 32u * 1024u, kMaxSnapshot = 64u * 1024u * 1024u;
+    struct SnapshotPart
+    {
+        uint32_t frame = 0;    // the frame the state was saved at
+        uint32_t total = 0;    // bytes in the whole snapshot
+        uint32_t offset = 0;   // where this part's bytes go
+        std::vector<uint8_t> data;
+    };
+    struct Ready
+    {
+        uint32_t frame = 0;   // the joiner's frame when it says so
+    };
+    struct Takeover
+    {
+        uint32_t frame = 0;
     };
 
     class Writer
@@ -217,6 +244,17 @@ namespace wotm_net::proto
             std::string s(reinterpret_cast<const char *>(p_), n);
             p_ += n;
             return s;
+        }
+        std::vector<uint8_t> bytes(size_t n)
+        {
+            if (static_cast<size_t>(e_ - p_) < n)
+            {
+                ok_ = false;
+                return {};
+            }
+            std::vector<uint8_t> v(p_, p_ + n);
+            p_ += n;
+            return v;
         }
         PadState pad()
         {
@@ -446,6 +484,45 @@ namespace wotm_net::proto
     {
         Reader r(b, Type::Window);
         m.frames = std::min(r.u8(), kMaxWindow);   // a bigger one would cut everyone else's delay to 1 frame
+        return r.done();
+    }
+
+    // the drop-in messages that carry one frame number
+    template <class M, Type T> std::vector<uint8_t> encodeFrame(const M &m)
+    {
+        Writer w(T);
+        w.u32(m.frame);
+        return w.take();
+    }
+    template <class M, Type T> bool decodeFrame(const std::vector<uint8_t> &b, M &m)
+    {
+        Reader r(b, T);
+        m.frame = r.u32();
+        return r.done();
+    }
+    inline std::vector<uint8_t> encode(const SnapshotAsk &m) { return encodeFrame<SnapshotAsk, Type::SnapshotAsk>(m); }
+    inline bool decode(const std::vector<uint8_t> &b, SnapshotAsk &m) { return decodeFrame<SnapshotAsk, Type::SnapshotAsk>(b, m); }
+    inline std::vector<uint8_t> encode(const Ready &m) { return encodeFrame<Ready, Type::Ready>(m); }
+    inline bool decode(const std::vector<uint8_t> &b, Ready &m) { return decodeFrame<Ready, Type::Ready>(b, m); }
+    inline std::vector<uint8_t> encode(const Takeover &m) { return encodeFrame<Takeover, Type::Takeover>(m); }
+    inline bool decode(const std::vector<uint8_t> &b, Takeover &m) { return decodeFrame<Takeover, Type::Takeover>(b, m); }
+
+    inline std::vector<uint8_t> encode(const SnapshotPart &m)
+    {
+        Writer w(Type::SnapshotPart);
+        w.u32(m.frame), w.u32(m.total), w.u32(m.offset), w.u32(static_cast<uint32_t>(m.data.size()));
+        std::vector<uint8_t> out = w.take();
+        out.insert(out.end(), m.data.begin(), m.data.end());
+        return out;
+    }
+    inline bool decode(const std::vector<uint8_t> &b, SnapshotPart &m)
+    {
+        Reader r(b, Type::SnapshotPart);
+        m.frame = r.u32(), m.total = r.u32(), m.offset = r.u32();
+        const uint32_t n = r.u32();
+        if (!r.ok() || m.total > kMaxSnapshot || n > kSnapshotPartBytes || m.offset > m.total || n > m.total - m.offset)
+            return false;
+        m.data = r.bytes(n);
         return r.done();
     }
 

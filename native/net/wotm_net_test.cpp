@@ -1320,6 +1320,39 @@ namespace
         CHECK(p::cutDelay(4, 0) == 4u);
     }
 
+    // ---- mid-fight drop-in messages: snapshot ask, snapshot parts, ready, takeover ----
+
+    TEST(proto_drop_in_messages_roundtrip)
+    {
+        p::SnapshotAsk ask{4321}, ask2;
+        CHECK(p::decode(p::encode(ask), ask2) && ask2.frame == 4321u && p::typeOf(p::encode(ask)) == p::Type::SnapshotAsk);
+        p::Ready ready{900}, ready2;
+        CHECK(p::decode(p::encode(ready), ready2) && ready2.frame == 900u && p::typeOf(p::encode(ready)) == p::Type::Ready);
+        p::Takeover take{950}, take2;
+        CHECK(p::decode(p::encode(take), take2) && take2.frame == 950u && p::typeOf(p::encode(take)) == p::Type::Takeover);
+        p::SnapshotPart part{4330, 70000, 65536, {}}, part2;
+        part.data.assign(4464, 0x5A);
+        CHECK(p::decode(p::encode(part), part2) && p::typeOf(p::encode(part)) == p::Type::SnapshotPart);
+        CHECK(part2.frame == 4330u && part2.total == 70000u && part2.offset == 65536u && part2.data == part.data);
+    }
+
+    // a snapshot comes from another player's machine: a part past its total, a total over the limit or a part over its size is refused
+    TEST(proto_snapshot_part_bounds_are_checked_when_read)
+    {
+        p::SnapshotPart out;
+        p::SnapshotPart past{1, 1000, 900, std::vector<uint8_t>(200, 1)};
+        CHECK(!p::decode(p::encode(past), out));
+        p::SnapshotPart huge{1, p::kMaxSnapshot + 1u, 0, std::vector<uint8_t>(10, 1)};
+        CHECK(!p::decode(p::encode(huge), out));
+        p::SnapshotPart big{1, p::kMaxSnapshot, 0, std::vector<uint8_t>(p::kSnapshotPartBytes + 1u, 1)};
+        CHECK(!p::decode(p::encode(big), out));
+        p::SnapshotPart last{1, 1000, 900, std::vector<uint8_t>(100, 1)};
+        CHECK(p::decode(p::encode(last), out) && out.data.size() == 100u);
+        std::vector<uint8_t> cut = p::encode(last);
+        cut.pop_back();
+        CHECK(!p::decode(cut, out));
+    }
+
     TEST(proto_rtt_roundtrip)
     {
         p::Rtt a{187};
