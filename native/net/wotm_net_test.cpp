@@ -5440,11 +5440,15 @@ namespace
     }
 }
 
-int main()
+// wotm_net_test [part of a name]: runs every test, or only the ones whose name contains that text
+int main(int argc, char **argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // every line goes out immediately: a hung test shows where it stopped
+    const std::string only = argc > 1 ? argv[1] : "";
     for (const Test &t : tests())
     {
+        if (!only.empty() && std::string(t.name).find(only) == std::string::npos)
+            continue;
         const int before = g_failures;
         try
         {
