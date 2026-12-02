@@ -4014,12 +4014,13 @@ public:
                       forceOpaque, curPremul, curMode, wire};
             // Static geometry (no bones, environment map, zBufferFudge or sprites; the same key as a previous
             // redraw): the vertices stay in the GPU arena and the following views and frames only draw the range (residentDraw).
-            // With WOTM_GPUMESH=2 the GPU meshes take these too.
-            const bool meshAll = gpuMeshAll() && meshShader_.id > 0 && !meshOff_;
-            if (stream && !meshAll && !pm && !md->skinned && !fudge && !it.env && md->sprites.empty() && gsA && tid != screenId_ &&
+            // With the GPU meshes the shader takes these too: coplanar layers (a facade and its glass) must come out of the same math,
+            // or rounding decides their depth test.
+            const bool meshOn = meshShader_.id > 0 && !meshOff_;
+            if (stream && !meshOn && !pm && !md->skinned && !fudge && !it.env && md->sprites.empty() && gsA && tid != screenId_ &&
                 mdKeep.get() == md && residentDraw(in, mdKeep))
                 continue;
-            // Skinned and moving geometry: the vertex math on the GPU (meshDraw), only the uniforms go out
+            // The vertex math on the GPU (meshDraw): only the uniforms go out
             static const bool meshDiag = std::getenv("WOTM_IDCOLOR") || std::getenv("WOTM_NOVCOL") || std::getenv("WOTM_SUBPKT") ||
                                          std::getenv("WOTM_UVNEG") || std::getenv("WOTM_SHOWADC");
             if (stream && !meshDiag && md->sprites.empty() && gsA && tid != screenId_ && mdKeep.get() == md &&
@@ -4866,15 +4867,11 @@ private:
         return true;
     }
     // ---- GPU meshes (WOTM_GPUMESH, wotm_gpumesh.hpp): a slot's triangles stay in object space in their own arena and the vertex
-    // shader does emitVerts's math (skinning, the object matrix, the fudge, vertexRgb), so a skinned or moving chunk sends only its
-    // uniforms. The environment map, sprites, the previous frame's texture, the movie, wireframe and the vertex diagnostics keep emitVerts.
+    // shader does emitVerts's math (skinning, the object matrix, the fudge, vertexRgb, the environment map), so a piece sends only
+    // its uniforms. Sprites, the previous frame's texture, the movie, wireframe and the vertex diagnostics keep emitVerts.
     static bool gpuMeshOn() {
         static const bool on = [] { const char *e = std::getenv("WOTM_GPUMESH"); return e && std::atoi(e) != 0; }();
         return on;
-    }
-    static bool gpuMeshAll() {   // WOTM_GPUMESH=2: static geometry too, instead of the resident arena
-        static const bool all = [] { const char *e = std::getenv("WOTM_GPUMESH"); return e && std::atoi(e) == 2; }();
-        return all;
     }
     Shader meshShader_{};
     int meshUniLoc_ = -1, meshPalLoc_ = -1, meshAlphaRefLoc_ = -1;
