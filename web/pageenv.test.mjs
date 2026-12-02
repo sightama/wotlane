@@ -34,6 +34,11 @@ test('WOTM_GPUDUST and WOTM_DUSTCHECK from the address reach an online match too
   assert.equal(env.WOTM_DUSTCHECK, '1');
 });
 
+test('WOTM_GPUMESH from the address reaches an online match too (drawing only: the players may differ)', () => {
+  const env = pageEnv(params('WOTM_GPUMESH=1'), fixed, { WOTM_NET: 'wss://x/match', WOTM_FIXEDSTEP: '1' }, 'wl-x');
+  assert.equal(env.WOTM_GPUMESH, '1');
+});
+
 test('any other WOTM_ or PS2X_ key in the address is ignored', () => {
   const env = pageEnv(params('WOTM_NETSERVER=evil:1&PS2X_ELF=/x&WOTM_CHEATS=1&WOTM_PADLOG=1&WOTM_BUILDID=wl-x&other=1'), fixed, null, null);
   assert.deepEqual(env, fixed);
@@ -68,8 +73,8 @@ test('WOTM_ROLLBACK from the address reaches an online match (timing only: PCs w
   assert.equal(env.WOTM_ROLLBACK_WINDOW, '1');
 });
 
-test('the allowlist is the ten test switches', () => {
-  assert.deepEqual([...FROM_ADDRESS].sort(), ['PS2X_STATS', 'WOTM_AIVSAI', 'WOTM_DUSTCHECK', 'WOTM_GPUDUST', 'WOTM_MAPEDIT', 'WOTM_MATCH',
+test('the allowlist is the eleven test switches', () => {
+  assert.deepEqual([...FROM_ADDRESS].sort(), ['PS2X_STATS', 'WOTM_AIVSAI', 'WOTM_DUSTCHECK', 'WOTM_GPUDUST', 'WOTM_GPUMESH', 'WOTM_MAPEDIT', 'WOTM_MATCH',
                                               'WOTM_PRESENT_PHASE', 'WOTM_ROLLBACK', 'WOTM_ROLLBACK_WINDOW', 'WOTM_VBLANK_SPIN']);
 });
 
