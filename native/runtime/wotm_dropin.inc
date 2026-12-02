@@ -1,0 +1,194 @@
+// ABOUTME: Mid-fight drop-in in the game (a world fight, MATCH bots=): every member keeps its first frame's hashes and sends its state when
+// ABOUTME: the server asks; a late joiner (WOTM_NETJOIN=1) restores the state it gets, runs the frames since unpaced, then says ready.
+//
+// The server side and the messages are in docs/ONLINE.md ("The global world"); the encoding in native/wotm_dropin.hpp. The state is the
+// rollback snapshot (wotm_rollback.inc, its pieces), saved and restored at rtMain's frame boundary, right before wotm_sync::frame.
+//   The first frame: two PCs that booted the same fight hold the same state at its first fight-loop boundary while every input so far is
+//   one of the neutral frames before the fight's starting delay. There a member keeps the hashes of that state (the base of what it
+//   sends) and a joiner keeps the whole state (the base it rebuilds on); the joiner gets there without anyone's inputs and waits there
+//   for the room's state.
+//   A member asked for the state (MatchClient::snapshotAsked) saves it at its first confirmed boundary at or after the frame asked (with
+//   WOTM_ROLLBACK: every input up to it arrived and no prediction is left unchecked) and encodes and sends it on another thread.
+//   A joiner restores it and runs the frames since without the pacing wait, the drawing capture or sound output, its seat still the
+//   bot's; near the newest frame its inputs allow it says ready, and its seat becomes its own at the takeover frame the server picks.
+//   One that falls further behind for kGiveUpSec gives up (the page tries again later).
+namespace wotm_dropin
+{
+    namespace rb = wotm::rollback;
+    using clk = std::chrono::steady_clock;
+
+    enum class Phase
+    {
+        Off,          // not a drop-in fight
+        FirstFrame,   // before the first frame's state is kept
+        Waiting,      // a joiner at its first frame, waiting for the room's state
+        CatchingUp,   // a joiner running the frames since the state, unpaced
+        Ready,        // a joiner that said ready, waiting for its takeover frame
+        Playing,      // a member (a joiner from its takeover frame on)
+    };
+    Phase g_phase = Phase::Off;
+    bool g_joiner = false;
+    uint32_t g_firstFrameMax = 0;            // the fight's starting delay: the frames before it are neutral for everyone
+    wotm::dropin::Baseline g_baseline;       // a member's: the first frame's hashes
+    rb::Snapshot g_firstFrame;               // a joiner's: the whole first frame, until it rebuilt the room's state on it
+    std::thread g_encoder;                   // a member's state on its way out
+    uint32_t g_answered = wotm_net::MatchClient::kNoFrame;   // the frame of the last ask it answered
+    clk::time_point g_restoredAt;
+    uint32_t g_restoredFrame = 0;
+    constexpr uint32_t kReadyWithin = 6;     // a joiner this close to the newest frame its inputs allow says ready
+    constexpr double kGiveUpSec = 15.0;      // a joiner whose gap to that frame hasn't shrunk in this long gives up
+    struct GapMark { clk::time_point at; uint32_t gap = 0; } g_gapMark;
+
+    bool catchingUp() { return g_phase == Phase::CatchingUp; }
+
+    void init()
+    {
+        const char *bots = std::getenv("WOTM_NETBOTS"), *join = std::getenv("WOTM_NETJOIN");
+        if (!wotm_sync::g_net || !bots || !*bots)
+            return;
+        g_joiner = join && std::strcmp(join, "1") == 0;
+        g_phase = Phase::FirstFrame;
+        std::fprintf(stderr, "[dropin] on: %s (bots %s)\n", g_joiner ? "joining a fight in progress" : "a member", bots);
+    }
+
+    // at netStart: the fight's starting delay (a joiner gets the room's in its Start)
+    void started(uint32_t delay) { g_firstFrameMax = delay; }
+
+    double ms(clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
+
+    // the room's state is wanted: saved now, encoded and sent on another thread (one at a time)
+    void sendState(uint32_t frame)
+    {
+        const auto t0 = clk::now();
+        auto s = std::make_shared<rb::Snapshot>();
+        wotm_rollback::g_state.save(*s, frame);
+        const double saveMs = ms(t0, clk::now());
+        if (g_encoder.joinable())
+            g_encoder.join();
+        g_encoder = std::thread([s, saveMs] {
+            const auto t1 = clk::now();
+            const std::vector<uint8_t> bytes = wotm::dropin::encode(wotm_rollback::g_state, *s, g_baseline);
+            wotm_sync::g_net->sendSnapshot(s->frame, bytes);
+            std::fprintf(stderr, "[dropin] sent the state of frame %u: %zu bytes (save %.1f ms, encode %.1f ms)\n", s->frame, bytes.size(),
+                         saveMs, ms(t1, clk::now()));
+        });
+    }
+
+    // a joiner at its first frame: waits for the room's state, rebuilds it on that frame and restores it
+    void restoreRoomState()
+    {
+        using Status = wotm_net::MatchClient::Status;
+        wotm_netstatus::g_waiting = true;
+        wotm_netstatus::setMessage("Joining the fight: getting its state");
+        std::vector<uint8_t> bytes;
+        uint32_t frame = 0;
+        const auto t0 = clk::now();
+        while (!wotm_sync::g_net->snapshot(bytes, frame))
+        {
+            if (wotm_sync::stopRequested())
+                return;
+            if (wotm_sync::g_net->status() != Status::Running)
+                return wotm_sync::netFail(wotm_sync::g_net->message());
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        const auto t1 = clk::now();
+        rb::Snapshot s;
+        std::string why;
+        if (!wotm::dropin::decode(wotm_rollback::g_state, g_firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, why))
+            return wotm_sync::netFail("the fight's state can't be read (" + why + "); join again");
+        const auto t2 = clk::now();
+        g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, g_firstFrame);   // once seated, it can send the state too
+        if (!wotm_rollback::g_state.load(s))
+            return wotm_sync::netFail("the fight's state can't be restored on this PC; join again");
+        g_firstFrame = rb::Snapshot{};   // 49 MB no longer needed
+        g_restoredAt = clk::now();
+        g_restoredFrame = s.frame;
+        wotm_rollback::droppedIn(s.frame);
+        wotm_sync::g_netHashFrom = (s.frame / wotm_sync::kNetHashFrames + 1u) * wotm_sync::kNetHashFrames;
+        g_gapMark = {g_restoredAt, 0xFFFFFFFFu};
+        g_phase = Phase::CatchingUp;
+        wotm_netstatus::g_waiting = false;
+        std::fprintf(stderr, "[dropin] restored the state of frame %u: %zu bytes, waited %.0f ms, decode %.1f ms, restore %.1f ms\n", s.frame,
+                     bytes.size(), ms(t0, t1), ms(t1, t2), ms(t2, g_restoredAt));
+    }
+
+    // a joiner catching up, at each boundary: ready once close to the newest frame its inputs allow; gives up when the gap keeps growing
+    void catchUp(uint32_t frame)
+    {
+        const uint32_t newest = wotm_sync::g_net->firstMissing(), gap = newest > frame ? newest - frame : 0u;
+        wotm_netstatus::setMessage("Joining the fight: catching up (" + std::to_string(gap) + " frames to go)");
+        if (gap <= kReadyWithin + wotm_sync::g_net->delay())
+        {
+            wotm_sync::g_net->ready(frame);
+            g_phase = Phase::Ready;
+            wotm_netstatus::setMessage("Joining the fight: taking your seat");
+            const double secs = ms(g_restoredAt, clk::now()) / 1000.0;
+            std::fprintf(stderr, "[dropin] caught up at frame %u: %u frames in %.1f s (%.2f frames a second), ready\n", frame,
+                         frame - g_restoredFrame, secs, secs > 0 ? (frame - g_restoredFrame) / secs : 0.0);
+            return;
+        }
+        const auto now = clk::now();
+        if (gap < g_gapMark.gap)
+            g_gapMark = {now, gap};
+        else if (ms(g_gapMark.at, now) > kGiveUpSec * 1000.0)
+            wotm_sync::netFail("this device can't catch up with the fight (it falls further behind); try again later");
+    }
+
+    // rtMain's frame boundary, right after wotm_rollback::boundary and before wotm_sync::frame
+    void boundary(uint8_t *rdram, R5900Context *ctx)
+    {
+        if (g_phase == Phase::Off || !wotm_sync::g_levelLoaded || wotm_rollback::resimulating() ||
+            GPR_U32(ctx, 31) - kFightLoop >= kFightLoopSize)
+            return;
+        if (wotm_rollback::g_state.size() == 0)
+        {
+            wotm_rollback::g_ctx = ctx;
+            wotm_rollback::addPieces(rdram, ctx);
+        }
+        const uint32_t frame = wotm_sync::g_index;
+        if (g_phase == Phase::FirstFrame)
+        {
+            if (frame >= g_firstFrameMax)
+            {
+                std::fprintf(stderr, "[dropin] the fight's first boundary came at frame %u, past its neutral frames (%u): drop-in off\n", frame,
+                             g_firstFrameMax);
+                g_phase = Phase::Off;
+                if (g_joiner)
+                    wotm_sync::netFail("this PC can't join the fight in progress (its first frame came too late); join again");
+                return;
+            }
+            const auto t0 = clk::now();
+            rb::Snapshot s;
+            wotm_rollback::g_state.save(s, frame);
+            if (g_joiner)
+                g_firstFrame = std::move(s);
+            else
+                g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, s);
+            std::fprintf(stderr, "[dropin] first frame %u kept (%.1f ms)\n", frame, ms(t0, clk::now()));
+            g_phase = g_joiner ? Phase::Waiting : Phase::Playing;
+        }
+        if (g_phase == Phase::Waiting)
+            return restoreRoomState();
+        if (g_phase == Phase::CatchingUp)
+            return catchUp(frame);
+        if (g_phase == Phase::Ready)
+        {
+            const uint32_t t = wotm_sync::g_net->takeoverFrame();
+            if (t == wotm_net::MatchClient::kNoFrame || frame + 1u < t)
+                return;
+            g_phase = Phase::Playing;
+            wotm_netstatus::setMessage("");
+            std::fprintf(stderr, "[dropin] seat %d is this player's from frame %u (%.1f s after the restore)\n",
+                         wotm_sync::g_net->localPlayer() + 1, t, ms(g_restoredAt, clk::now()) / 1000.0);
+        }
+        // a member's state for a joiner: at a confirmed frame (with a rollback, every input up to it arrived and was checked)
+        const uint32_t asked = wotm_sync::g_net->snapshotAsked();
+        const bool confirmed = !wotm_rollback::on() ||
+                               (wotm_sync::g_net->firstMissing() > frame && wotm_rollback::hybrid::g_predicted.oldest() > frame);
+        if (asked != wotm_net::MatchClient::kNoFrame && asked != g_answered && frame >= asked && confirmed)
+        {
+            g_answered = asked;   // the ask stays up until the encoder thread hands the state over
+            sendState(frame);
+        }
+    }
+}
