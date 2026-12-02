@@ -38,6 +38,7 @@ namespace wotm_dropin
     constexpr uint32_t kReadyWithin = 6;     // a joiner this close to the newest frame its inputs allow says ready
     constexpr double kGiveUpSec = 15.0;      // a joiner whose gap to that frame hasn't shrunk in this long gives up
     struct GapMark { clk::time_point at; uint32_t gap = 0; } g_gapMark;
+    bool g_selfTest = false;                 // WOTM_DROPIN_SELFTEST (selfTest, below)
 
     bool catchingUp() { return g_phase == Phase::CatchingUp; }
 
@@ -104,7 +105,6 @@ namespace wotm_dropin
     // WOTM_DROPIN_SELFTEST=1 (an offline direct fight; tools/dropin_selftest.sh): at a fight boundary, for each value outOfRange checks,
     // a hostile state (the game's own, saved with that one value out of range) is restored and must be refused, and the game's own
     // must pass; one line per case, then the game stops
-    bool g_selfTest = false;
 
     void selfTest(R5900Context *ctx, uint32_t frame)
     {
