@@ -10,14 +10,14 @@ const USAGE = `Usage: node tools/browser_mp_test/slow_note.mjs [options]
   --cases fair,device,connection   which matches to play (each one is a fresh server and two tabs; default: all three)
   --secs 70                        seconds of play watched per match once both tabs have started
   --spin 25                        device case: P2's game thread burns this many ms at the end of every frame (WOTM_FRAMESPIN)
-  --spike 2:2:400:1200             connection case: link 2 gets +400 ms for 1200 ms every 2 s (net_lagproxy spike spec)
+  --spike 2:6:1500:2500             connection case: link 2 gets +1500 ms for 2500 ms every 6 s (net_lagproxy spike spec)
   --rtt 40                         every link's round trip, ms
   --site <dir>  --data <dir>  --server <file>   as in latency.mjs (default <repo>/runtime/web_dist, runtime/web_data, native/net/build/wotm_server)
   --out <dir>                      results (default <repo>/runtime/slow_note/<time>): results.json, one screenshot per case, logs
 The game's AI plays both seats (WOTM_AIVSAI=1). Headless and muted: nothing opens on screen and no sound plays. Exit code 1 when a case fails.`;
 
 function parseArgs(argv) {
-  const o = { cases: ['fair', 'device', 'connection'], secs: 70, spin: 25, spike: '2:2:400:1200', rtt: 40, site: join(REPO, 'runtime/web_dist'),
+  const o = { cases: ['fair', 'device', 'connection'], secs: 70, spin: 25, spike: '2:6:1500:2500', rtt: 40, site: join(REPO, 'runtime/web_dist'),
     data: join(REPO, 'runtime/web_data'), server: join(REPO, 'native/net/build/wotm_server'),
     out: join(REPO, 'runtime/slow_note', new Date().toISOString().replace(/[:.]/g, '-')) };
   for (let i = 2; i < argv.length; i++) {
