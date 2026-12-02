@@ -4,6 +4,10 @@
 // Replaces CMovie::Play/Update/End and playMpegMovieWithDB/updateMpegMovieDecoding (the game's decoder waits on the IPU, which the
 // runtime doesn't emulate) and plays the disc's .PSS (the cdRoot folder or the PS2X_CD_IMAGE ISO) with FFmpeg. Without the header or
 // FFmpeg, PS2X_FMV only prints a warning.
+#include "../wotm_guestmem.hpp"   // host writes into guest RAM (marked for the rollback snapshot)
+#ifndef WOTM_GUESTMEM_MARKS
+#error "wotm_guestmem.hpp doesn't see the runtime's ps2_memory.h: host writes into guest RAM would not be marked"
+#endif
 #if __has_include("wotm_fmv.hpp") && __has_include(<libavcodec/avcodec.h>)
 #include "wotm_fmv.hpp"
 #include "wotm_syms.h"   // wotm::sym / wotm::fn: ELF addresses by name (tools/native_syms.py --gen)

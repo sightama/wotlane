@@ -85,7 +85,13 @@ struct Piece {
     std::function<void(Writer &)> save;
     std::function<void(Reader &)> load;
     uint32_t address = kNoAddress;
+    bool paged = false;   // the State's paged memory (State::addPaged): its bytes live in Snapshot::paged
 };
+
+// Paged memory (State::addPaged) is copied in pages of this size; a store marks its page in the written-page flags
+constexpr uint32_t kPageBytes = 4096;
+// [from, to) byte offsets of the paged memory in use, page-aligned, in order; the first range starts at 0
+using Ranges = std::vector<std::pair<uint32_t, uint32_t>>;
 
 // A piece over a fixed block of memory (guest RAM, the CPU context, a host static)
 inline Piece memoryPiece(std::string name, void *data, size_t size, uint32_t address = Piece::kNoAddress) {
@@ -97,13 +103,38 @@ struct Snapshot {
     std::vector<uint8_t> bytes;
     std::vector<Blob> blobs;
     std::vector<size_t> ends;   // where each piece's bytes end
+    // the paged memory's ranges, one after the other (the first range at offset 0), kept between saves: a save rewrites only the
+    // pages written since this snapshot's last one
+    std::vector<uint8_t> paged;
+    Ranges pagedRanges;
+    uint64_t pagedThrough = 0;          // pages with an epoch below this one hold what they held at the last save
+    uint64_t pagedOwner = 0;            // the State that saved it (another one copies everything)
+    mutable size_t pagedCopied = 0;     // pages the last save or load of this snapshot copied
 };
 
 class State {
 public:
+    State() : id_(nextId()) {}
+
     void add(Piece p) { pieces_.push_back(std::move(p)); }
     size_t size() const { return pieces_.size(); }
     const Piece &piece(size_t i) const { return pieces_[i]; }
+
+    // Paged memory (guest RAM; one per State): `base` is the memory, `flags` one byte per page of it that every store sets to nonzero
+    // (the runtime's written-page flags), `ranges` the parts in use at each save. A save copies the pages written since that
+    // snapshot's last save; a load copies back the pages written since the snapshot was saved
+    void addPaged(std::string name, uint8_t *base, uint8_t *flags, std::function<Ranges()> ranges, uint32_t address = 0) {
+        paged_ = {base, flags, std::move(ranges)};
+        Piece p{std::move(name), [](Writer &) {}, [](Reader &) {}, address};
+        p.paged = true;
+        pieces_.push_back(std::move(p));
+    }
+
+    // Every snapshot copies all of the paged memory at its next save and load (after a barrier, where host code may have written it
+    // in ways nothing else here sees)
+    void forgetPaged() { id_ = nextId(); }
+    // the snapshot was saved by this State since its last forgetPaged (a save or load of it can copy only some pages)
+    bool owns(const Snapshot &s) const { return s.pagedOwner == id_; }
 
     void save(Snapshot &s, uint32_t frame) const {
         s.frame = frame;
@@ -112,6 +143,7 @@ public:
         s.ends.clear();
         Writer w{s.bytes, s.blobs};
         for (const Piece &p : pieces_) {
+            if (p.paged) savePaged(s);
             p.save(w);
             s.ends.push_back(s.bytes.size());
         }
@@ -123,11 +155,34 @@ public:
         size_t at = 0;
         for (size_t i = 0; i < pieces_.size(); ++i) {
             Reader r{s.bytes.data() + at, s.bytes.data() + s.ends[i], s.blobs};
+            if (pieces_[i].paged) loadPaged(s);
             pieces_[i].load(r);
             if (!r.ok || r.p != r.end) return false;
             at = s.ends[i];
         }
         return true;
+    }
+
+    // The paged memory's address for byte `offset` of a snapshot's paged bytes
+    static uint32_t pagedAddress(const Snapshot &s, size_t offset) {
+        for (const auto &[from, to] : s.pagedRanges) {
+            if (offset < to - from) return from + static_cast<uint32_t>(offset);
+            offset -= to - from;
+        }
+        return Piece::kNoAddress;
+    }
+
+    // The first byte of a snapshot's paged bytes that differs from the memory now (kVerified: none), right after a save: a page written
+    // without its flag (a host write the runtime's flags miss)
+    static constexpr size_t kVerified = static_cast<size_t>(-1);
+    size_t verify(const Snapshot &s) const {
+        size_t at = 0;
+        for (const auto &[from, to] : s.pagedRanges) {
+            const uint8_t *live = paged_.base + from, *kept = s.paged.data() + at;
+            if (std::memcmp(live, kept, to - from) != 0) return at + static_cast<size_t>(std::mismatch(kept, kept + (to - from), live).first - kept);
+            at += to - from;
+        }
+        return kVerified;
     }
 
     struct Diff {
@@ -143,6 +198,13 @@ public:
         if (a.ends.size() != b.ends.size())
             return {false, std::min(a.ends.size(), b.ends.size()), 0, 0};
         for (size_t i = 0; i < pieces_.size() && i < a.ends.size() && i < b.ends.size(); ++i) {
+            if (pieces_[i].paged && (a.pagedRanges != b.pagedRanges || a.paged != b.paged)) {
+                if (a.paged.size() != b.paged.size()) return {false, i, 0, std::max(a.paged.size(), b.paged.size())};
+                const uint8_t *pa = a.paged.data(), *pb = b.paged.data();
+                d = {false, i, static_cast<size_t>(std::mismatch(pa, pa + a.paged.size(), pb).first - pa), 0};
+                for (size_t k = d.offset; k < a.paged.size(); ++k) d.bytes += pa[k] != pb[k];
+                return d;
+            }
             const size_t atA = i ? a.ends[i - 1] : 0, atB = i ? b.ends[i - 1] : 0;
             const size_t na = a.ends[i] - atA, nb = b.ends[i] - atB;
             const uint8_t *pa = a.bytes.data() + atA, *pb = b.bytes.data() + atB;
@@ -166,7 +228,82 @@ public:
     }
 
 private:
+    struct Paged {
+        uint8_t *base = nullptr;
+        uint8_t *flags = nullptr;
+        std::function<Ranges()> ranges;
+    };
+
+    static uint64_t nextId() {
+        static uint64_t n = 0;
+        return ++n;
+    }
+
+    static size_t bytes(const Ranges &r) {
+        size_t n = 0;
+        for (const auto &[from, to] : r) n += to - from;
+        return n;
+    }
+
+    // the written-page flags of those ranges become the current epoch, and the epoch moves on: every page written since the last sweep
+    // now has an epoch below the new one
+    void sweep(const Ranges &r) const {
+        for (const auto &[from, to] : r) {
+            if (to / kPageBytes + 1 > epochs_.size()) epochs_.resize(to / kPageBytes + 1, 0);
+            for (uint32_t pg = from / kPageBytes; pg * kPageBytes < to; ++pg)
+                if (paged_.flags[pg]) {
+                    paged_.flags[pg] = 0;
+                    epochs_[pg] = epoch_;
+                }
+        }
+        ++epoch_;
+    }
+
+    void savePaged(Snapshot &s) const {
+        const Ranges r = paged_.ranges();
+        if (s.pagedOwner != id_ || s.pagedRanges != r) {   // nothing in it can be trusted: everything is copied
+            s.pagedOwner = id_;
+            s.pagedRanges = r;
+            s.paged.resize(bytes(r));
+            s.pagedThrough = 0;
+        }
+        sweep(r);
+        size_t at = 0, n = 0;
+        for (const auto &[from, to] : r) {
+            for (uint32_t a = from; a < to; a += kPageBytes)
+                if (epochs_[a / kPageBytes] >= s.pagedThrough) {
+                    std::memcpy(s.paged.data() + at + (a - from), paged_.base + a, std::min<uint32_t>(kPageBytes, to - a));
+                    ++n;
+                }
+            at += to - from;
+        }
+        s.pagedThrough = epoch_;
+        s.pagedCopied = n;
+    }
+
+    // the pages written since the snapshot come back, and count as written now for every other snapshot
+    void loadPaged(const Snapshot &s) const {
+        const bool all = s.pagedOwner != id_;
+        sweep(s.pagedRanges);
+        size_t at = 0, n = 0;
+        for (const auto &[from, to] : s.pagedRanges) {
+            for (uint32_t a = from; a < to; a += kPageBytes)
+                if (all || epochs_[a / kPageBytes] >= s.pagedThrough) {
+                    std::memcpy(paged_.base + a, s.paged.data() + at + (a - from), std::min<uint32_t>(kPageBytes, to - a));
+                    epochs_[a / kPageBytes] = epoch_;
+                    ++n;
+                }
+            at += to - from;
+        }
+        ++epoch_;
+        s.pagedCopied = n;
+    }
+
     std::vector<Piece> pieces_;
+    uint64_t id_;
+    Paged paged_;
+    mutable std::vector<uint64_t> epochs_;   // per page: the epoch of its last write seen by a sweep or a load
+    mutable uint64_t epoch_ = 1;   // 64 bits: never wraps
 };
 
 // GGPO's synctest, single player: at every frame boundary after n frames of history, the state is saved, the one from n frames

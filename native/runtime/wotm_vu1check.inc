@@ -2905,7 +2905,7 @@ static int vu1cmpBody(PS2Runtime &runtime, const char *path, const char *dump, u
             // The recorded VRAM is kept separately (vramRec): the 'a' delta only carries the pages the game changed, and during capture (no GS) the
             // framebuffer and Z barely change; applied straight to the GS's VRAM, it left in them what the replay drew in the previous frame,
             // and the stale Z hid the world (black reference image from the file's 2nd frame on; with --frame it came out right).
-            if (ok && type == 'A' && h.ramSize < PS2_RAM_SIZE) std::memset(ram + h.ramSize, 0, PS2_RAM_SIZE - h.ramSize);
+            if (ok && type == 'A' && h.ramSize < PS2_RAM_SIZE) wotm::guestmem::fill(ram, h.ramSize, 0, PS2_RAM_SIZE - h.ramSize);
             if (ok) ok = type == 'A' ? (get(ram, h.ramSize) && get(vramRec.data(), PS2_GS_VRAM_SIZE))
                                      : (applyDelta(ram, PS2_RAM_SIZE) && applyDelta(vramRec.data(), PS2_GS_VRAM_SIZE));
             if (ok) std::memcpy(mem.getGSVRAM(), vramRec.data(), PS2_GS_VRAM_SIZE);

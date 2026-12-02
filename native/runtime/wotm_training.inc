@@ -115,7 +115,7 @@ namespace wotm_train
     inline bool ok(uint32_t a, uint32_t n) { return a >= 0x1000u && a + n <= PS2_RAM_SIZE; }
     inline uint32_t rd32(const uint8_t *rdram, uint32_t a) { uint32_t v; std::memcpy(&v, rdram + a, 4); return v; }
     inline float rdf(const uint8_t *rdram, uint32_t a) { float v; std::memcpy(&v, rdram + a, 4); return v; }
-    inline void wrf(uint8_t *rdram, uint32_t a, float v) { std::memcpy(rdram + a, &v, 4); }
+    inline void wrf(uint8_t *rdram, uint32_t a, float v) { wotm::guestmem::copy(rdram, a, &v, 4); }
     inline uint32_t frameNow(const uint8_t *rdram) { return rd32(rdram, wotm::sym::g_frame); }
 
     int slotOf(const uint8_t *rdram, uint32_t m)
@@ -1265,12 +1265,12 @@ namespace wotm_train
             const bool still = on && isDummy && g_dummy.load(std::memory_order_relaxed) == DStand;
             if (still)
             {
-                rdram[m + kPadEnabled] = 0;   // no inputs: the AI doesn't act; states (recoil, fall, grab) still run
+                wotm::guestmem::put<uint8_t>(rdram, m + kPadEnabled, 0);   // no inputs: the AI doesn't act; states (recoil, fall, grab) still run
                 g_padOff |= bit;
             }
             else if (g_padOff & bit)
             {
-                rdram[m + kPadEnabled] = 1;
+                wotm::guestmem::put<uint8_t>(rdram, m + kPadEnabled, 1);
                 g_padOff &= ~bit;
             }
             const uint32_t opts = g_opts.load(std::memory_order_relaxed);
@@ -1285,10 +1285,10 @@ namespace wotm_train
             }
             if (const int meters = g_meters.load(std::memory_order_relaxed); on && meters != MOff)
             {   // like the F1 cheats (wotm_overrides.cpp, monsterUpdateCheats), on everyone: stamina full or in rage, special available
-                std::memcpy(rdram + m + 0x470, rdram + m + (meters == MRage ? 0x468 : 0x460), 4);   // StaminaMeter: cur = max or maxLevel
-                std::memset(rdram + m + 0x474, 0, 8);                    // recoverPool, exhaustTimer
-                std::memset(rdram + m + 0x480, 0, 4);                    // exhausted
-                rdram[m + 0xF3] = 1;                                     // m_specialWeapon
+                wotm::guestmem::copy(rdram, m + 0x470, rdram + m + (meters == MRage ? 0x468 : 0x460), 4);   // StaminaMeter: cur = max or maxLevel
+                wotm::guestmem::fill(rdram, m + 0x474, 0, 8);                    // recoverPool, exhaustTimer
+                wotm::guestmem::fill(rdram, m + 0x480, 0, 4);                    // exhausted
+                wotm::guestmem::put<uint8_t>(rdram, m + 0xF3, 1);                                     // m_specialWeapon
             }
         }
         const uint32_t saved = g_curMonster, ra = GPR_U32(ctx, 31);
@@ -1342,7 +1342,7 @@ namespace wotm_train
             return;   // the same guard as START: try again on the next intro frame
         g_introArmed = false;
         const uint32_t one = 1;
-        std::memcpy(rdram + wotm::sym::movieAborted, &one, 4);
+        wotm::guestmem::copy(rdram, wotm::sym::movieAborted, &one, 4);
         callFn(rdram, ctx, runtime, wotm::fn::fadeOutAndIn__7TheGamei, kGameObj, 4u, 0u);
         callFn(rdram, ctx, runtime, wotm::fn::add__11TaskManagerPFv_Uii, wotm::sym::x_11TaskManager_global,
                wotm::fn::stopAllActiveActions__14ActionDispatchv, 10u);
@@ -1401,12 +1401,12 @@ namespace wotm_train
             std::fprintf(stderr, "[training] dummy slot %d mode %d: state %s, holding block %d\n", slot, mode, sn ? sn->name : "?", int(block));
         }
         if (mode == DJump && (f % kJumpPeriod) < kJumpHold)
-            rdram[m + kGamePad + 6] = 0xFF;   // X: jump
+            wotm::guestmem::put<uint8_t>(rdram, m + kGamePad + 6, 0xFF);   // X: jump
         if (block)
         {
-            rdram[m + kGamePad + 0] = 0xFF;   // L1
-            rdram[m + kGamePad + 3] = 0xFF;   // R1
-            rdram[m + kGamePad + 4] = 0xFF;   // R2
+            wotm::guestmem::put<uint8_t>(rdram, m + kGamePad + 0, 0xFF);   // L1
+            wotm::guestmem::put<uint8_t>(rdram, m + kGamePad + 3, 0xFF);   // R1
+            wotm::guestmem::put<uint8_t>(rdram, m + kGamePad + 4, 0xFF);   // R2
         }
         ctx->pc = GPR_U32(ctx, 31);
     }

@@ -27,6 +27,7 @@
 #include "wotm_syms.h"   // wotm::sym / wotm::fn: ELF addresses by name (tools/native_syms.py --gen)
 #include "wotm_disc.hpp"
 #include "wotm_settings.hpp"   // SkipIntro
+#include "wotm_guestmem.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -627,8 +628,8 @@ constexpr uint32_t inputPadData = 0x00779D00u;     // D_00779D00 (common/input):
 }
 
 inline uint32_t rd(const uint8_t *ram, uint32_t a) { uint32_t v; std::memcpy(&v, ram + (a & 0x01FFFFFFu), 4); return v; }
-inline void wr(uint8_t *ram, uint32_t a, uint32_t v) { std::memcpy(ram + (a & 0x01FFFFFFu), &v, 4); }
-inline void wr16(uint8_t *ram, uint32_t a, uint16_t v) { std::memcpy(ram + (a & 0x01FFFFFFu), &v, 2); }
+inline void wr(uint8_t *ram, uint32_t a, uint32_t v) { wotm::guestmem::copy(ram, (a & 0x01FFFFFFu), &v, 4); }
+inline void wr16(uint8_t *ram, uint32_t a, uint16_t v) { wotm::guestmem::copy(ram, (a & 0x01FFFFFFu), &v, 2); }
 inline std::string str(const uint8_t *ram, uint32_t a) {
     std::string s;
     for (uint32_t i = 0; i < 256; ++i) { const char c = char(ram[(a + i) & 0x01FFFFFFu]); if (!c) break; s.push_back(c); }
@@ -705,13 +706,13 @@ inline uint32_t moviesSetScreenObject(uint8_t *ram) {
     if (!o) return 1;
     const uint64_t tex0 = (uint64_t(rd(ram, ga::gMovWid)) << 26) | (uint64_t(rd(ram, ga::gMovHei)) << 30) | 0x17BA0u;
     wr(ram, ga::originalTexId, ram[(o + 0x50) & 0x01FFFFFFu] | (ram[(o + 0x51) & 0x01FFFFFFu] << 8));
-    std::memcpy(ram + ga::originalTexZero, ram + ((o + 0x70) & 0x01FFFFFFu), 16);
+    wotm::guestmem::copy(ram, ga::originalTexZero, ram + ((o + 0x70) & 0x01FFFFFFu), 16);
     wr(ram, ga::originalNumTextures, ram[(o + 0x5A) & 0x01FFFFFFu] | (ram[(o + 0x5B) & 0x01FFFFFFu] << 8));
     wr(ram, ga::gO, o);
     Player::get().setScreenTexSize(1u << (rd(ram, ga::gMovWid) & 15), 1u << (rd(ram, ga::gMovHei) & 15));
     wr16(ram, o + 0x50, uint16_t(ga::movieTexId));
     wr16(ram, o + 0x5A, 1);
-    std::memcpy(ram + ((o + 0x70) & 0x01FFFFFFu), &tex0, 8);
+    wotm::guestmem::copy(ram, ((o + 0x70) & 0x01FFFFFFu), &tex0, 8);
     wr(ram, ga::CurrentMovieScreen, o);
     return 0;
 }

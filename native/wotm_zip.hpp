@@ -6,6 +6,8 @@
 #include <cstring>
 #include <functional>
 
+#include "wotm_guestmem.hpp"
+
 namespace wotm::zip
 {
 constexpr uint32_t kReadBuf = 0x01F7F840u;   // ZIP_BUF: the 512 KB read window at the top of RAM
@@ -42,6 +44,7 @@ inline void flush(const uint8_t *ram, const uint64_t *table, State &s, uint32_t 
     s.crc = crc32(table, s.crc, ram, s.outBuf, w);
     s.outBuf += w;
     s.outSize -= w;
+    wotm::guestmem::markWritten(s.outBuf & kRamMask, kWindow);   // the next window inflateCodes writes
 }
 
 // zipInflateCodes(tl, td, bl, bd): decodes one deflate block with the Huffman tables at guest addresses tl/td (struct huft, 8 bytes: e, b,
@@ -65,6 +68,8 @@ inline int inflateCodes(uint8_t *ram, const uint64_t *crcTable, uint32_t maskBit
         return u8(s.fileBuf++);
     };
 
+    // every write below lands in the output window at outBuf (flush marks the next one): marked once here instead of per byte
+    wotm::guestmem::markWritten(s.outBuf & kRamMask, kWindow);
     uint64_t b = s.bitBucket;
     uint32_t k = s.bitCount, w = s.windowPos;
     auto needBits = [&](uint32_t n) {
@@ -103,7 +108,7 @@ inline int inflateCodes(uint8_t *ram, const uint64_t *crcTable, uint32_t maskBit
             return 1;
         if (e == 16)   // a literal
         {
-            ram[(s.outBuf + w++) & kRamMask] = static_cast<uint8_t>(u16(t + 4));
+            ram[(s.outBuf + w++) & kRamMask] = static_cast<uint8_t>(u16(t + 4));   // guest-write: in the window marked on entry
             if (w == kWindow)
             {
                 flush(ram, crcTable, s, w);
@@ -136,14 +141,14 @@ inline int inflateCodes(uint8_t *ram, const uint64_t *crcTable, uint32_t maskBit
             const uint32_t to = (s.outBuf + w) & kRamMask, from = (s.outWindow + d) & kRamMask;
             if (w - d >= e && to + e <= kRamMask + 1 && from + e <= kRamMask + 1)   // no overlap, and neither range wraps
             {
-                std::memmove(ram + to, ram + from, e);
+                std::memmove(ram + to, ram + from, e);   // guest-write: in the window marked on entry
                 w += e;
                 d += e;
             }
             else
             {
                 do
-                    ram[(s.outBuf + w++) & kRamMask] = ram[(s.outWindow + d++) & kRamMask];
+                    ram[(s.outBuf + w++) & kRamMask] = ram[(s.outWindow + d++) & kRamMask];   // guest-write: in the window marked on entry
                 while (--e);
             }
             if (w == kWindow)
