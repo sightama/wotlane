@@ -53,13 +53,13 @@ export function ensureBrotli(dataDir, wanted) {
 
 // the Caddyfile for this Mac: the deploy owner's, with the site on a plain-HTTP port of any host (the throttle proxy's Host header is
 // its own) and without the www and old-host redirects. Every edit must match or this throws, so a changed Caddyfile is noticed.
-function localCaddyfile(port) {
+export function localCaddyfile(port) {
   let text = readFileSync(join(COORD, 'web/Caddyfile'), 'utf8');
   const edit = (from, to) => { if (!text.includes(from)) throw new Error(`the coord Caddyfile no longer has: ${from.trim().split('\n')[0]}`); text = text.replace(from, to); };
   edit('{\n\tservers {', '{\n\tauto_https off\n\tservers {');
   edit('\n{$WOTLANE_HOST} {', `\n:${port} {`);
-  edit(/\nwww\.\{\$WOTLANE_HOST\} \{[^}]*\}\n/.exec(text)?.[0] ?? 'www-block-missing', '\n');
-  edit(/\n\{\$WOTLANE_OLD_HOST\} \{[^}]*\}\n/.exec(text)?.[0] ?? 'old-block-missing', '\n');
+  edit(/\nwww\.\{\$WOTLANE_HOST\} \{[\s\S]*?\n\}\n/.exec(text)?.[0] ?? 'www-block-missing', '\n');
+  edit(/\n\{\$WOTLANE_OLD_HOST\} \{[\s\S]*?\n\}\n/.exec(text)?.[0] ?? 'old-block-missing', '\n');
   return text;
 }
 
