@@ -43,6 +43,8 @@ namespace wotm_dropin
 
     void init()
     {
+        if (const char *t = std::getenv("WOTM_DROPIN_SELFTEST"); t && std::atoi(t) > 0 && !wotm_sync::g_net && wotm_sync::g_fixedStep)
+            g_selfTest = true;
         const char *bots = std::getenv("WOTM_NETBOTS"), *join = std::getenv("WOTM_NETJOIN");
         if (!wotm_sync::g_net || !bots || !*bots)
             return;
@@ -74,6 +76,78 @@ namespace wotm_dropin
         });
     }
 
+    // The host state a restore wrote that host code later uses as an array index or a length: in a state from another player's machine
+    // every such value must be in range (else the restore is undone). The name of the first piece out of range, or "" when all are in.
+    // `pc`: this PC's own at the boundary the state was saved at, which the restored CPU context must hold too
+    std::string outOfRange(uint32_t pc)
+    {
+        if (wotm_rollback::g_ctx && wotm_rollback::g_ctx->pc != pc)
+            return "CPU context";
+        for (const uint32_t live : wotm_split4::g_hudLive)   // indexes g_hudAnim[4]
+            if (live >= 4u)
+                return "split screen";
+        if (wotm_split4::g_hudPending.on)   // a HUD update paused midway: never at a frame boundary
+            return "split screen";
+        if (wotm_lms::g_book.slots() < 0 || wotm_lms::g_book.slots() > wotm::fightbook::kMaxSlots)
+            return "lms: fight book";
+        if (wotm_coop::g_views < 0 || wotm_coop::g_views > 4)   // views over the 4-entry view tables
+            return "co-op: views";
+        for (const int v : wotm_coop::g_map)   // indexes the 4-entry HUD swap and saved monster tables
+            if (v < 0 || v > 3)
+                return "co-op: view map";
+        for (const wotm::seats::Seat &s : wotm_multi::g_seats)
+            if (s.ai > 1u || s.haveAiDamage > 1u)
+                return "seats 5 to 8: AI or player";
+        return {};
+    }
+
+    // WOTM_DROPIN_SELFTEST=1 (an offline direct fight; tools/dropin_selftest.sh): at a fight boundary, for each value outOfRange checks,
+    // a hostile state (the game's own, saved with that one value out of range) is restored and must be refused, and the game's own
+    // must pass; one line per case, then the game stops
+    bool g_selfTest = false;
+
+    void selfTest(R5900Context *ctx, uint32_t frame)
+    {
+        rb::State &st = wotm_rollback::g_state;
+        rb::Snapshot good;
+        st.save(good, frame);
+        const uint32_t pc = ctx->pc;
+        int passed = 0, cases = 0;
+        auto refused = [&](const char *name, const std::function<void(rb::Snapshot &)> &hostile, const std::string &expect) {
+            rb::Snapshot bad;
+            hostile(bad);
+            st.load(good);   // the game's own values again
+            const bool loaded = st.load(bad);
+            const std::string got = loaded ? outOfRange(pc) : "(not loaded)";
+            st.load(good);
+            const bool ok = got == expect;
+            passed += ok;
+            ++cases;
+            std::fprintf(stderr, "[dropin] self-test: %s: %s%s\n", name, got.empty() ? "in range" : ("refused (" + got + ")").c_str(),
+                         ok ? "" : (": FAILED, expected " + (expect.empty() ? std::string("in range") : expect)).c_str());
+        };
+        // a value set out of range in the live state, then saved as a whole state
+        auto saved = [&](const std::function<void()> &set) { return [&, set](rb::Snapshot &bad) { set(); st.save(bad, frame); }; };
+        refused("the game's own state", [&](rb::Snapshot &bad) { st.save(bad, frame); }, "");
+        refused("CPU context pc", saved([&] { ctx->pc = pc + 4u; }), "CPU context");
+        refused("split screen: HUD in RAM", saved([] { wotm_split4::g_hudLive[1] = 7u; }), "split screen");
+        refused("split screen: HUD update paused", saved([] { wotm_split4::g_hudPending.on = true; }), "split screen");
+        refused("co-op: views", saved([] { wotm_coop::g_views = 9; }), "co-op: views");
+        refused("co-op: view map", saved([] { wotm_coop::g_map[2] = -1; }), "co-op: view map");
+        refused("seats 5 to 8", saved([] { wotm_multi::g_seats[3].ai = 2; }), "seats 5 to 8: AI or player");
+        refused("lms: fight book count", [&](rb::Snapshot &bad) {   // its count is private: written over the saved bytes (the last field)
+            bad = good;
+            for (size_t i = 0; i < st.size(); ++i)
+                if (st.piece(i).name == "lms: fight book")
+                {
+                    const int32_t n = 99;
+                    std::memcpy(bad.bytes.data() + bad.ends[i] - sizeof n, &n, sizeof n);
+                }
+        }, "lms: fight book");
+        std::fprintf(stderr, "[dropin] self-test: %d of %d cases right\n", passed, cases);
+        wotm_rollback::g_runtime->requestStop();
+    }
+
     // a joiner at its first frame: waits for the room's state, rebuilds it on that frame and restores it
     void restoreRoomState()
     {
@@ -98,8 +172,14 @@ namespace wotm_dropin
             return wotm_sync::netFail("the fight's state can't be read (" + why + "); join again");
         const auto t2 = clk::now();
         g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, g_firstFrame);   // once seated, it can send the state too
+        const uint32_t pc = wotm_rollback::g_ctx->pc;
         if (!wotm_rollback::g_state.load(s))
             return wotm_sync::netFail("the fight's state can't be restored on this PC; join again");
+        if (const std::string bad = outOfRange(pc); !bad.empty())
+        {   // nothing has used it yet: this PC's own first frame comes back before it stops
+            wotm_rollback::g_state.load(g_firstFrame);
+            return wotm_sync::netFail("the fight's state has values this game can't use (" + bad + "); join again");
+        }
         g_firstFrame = rb::Snapshot{};   // 49 MB no longer needed
         g_restoredAt = clk::now();
         g_restoredFrame = s.frame;
@@ -137,6 +217,16 @@ namespace wotm_dropin
     // rtMain's frame boundary, right after wotm_rollback::boundary and before wotm_sync::frame
     void boundary(uint8_t *rdram, R5900Context *ctx)
     {
+        if (g_selfTest && wotm_sync::g_levelLoaded && wotm_sync::g_index >= 60u && GPR_U32(ctx, 31) - kFightLoop < kFightLoopSize)
+        {
+            if (wotm_rollback::g_state.size() == 0)
+            {
+                wotm_rollback::g_ctx = ctx;
+                wotm_rollback::addPieces(rdram, ctx);
+            }
+            g_selfTest = false;
+            return selfTest(ctx, wotm_sync::g_index);
+        }
         if (g_phase == Phase::Off || !wotm_sync::g_levelLoaded || wotm_rollback::resimulating() ||
             GPR_U32(ctx, 31) - kFightLoop >= kFightLoopSize)
             return;

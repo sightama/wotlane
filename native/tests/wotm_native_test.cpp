@@ -879,7 +879,7 @@ namespace
         const std::vector<std::string> want = {"WOTM_MATCH",     "WOTM_PLAYERS", "WOTM_AIVSAI", "WOTM_RATEMIN",    "WOTM_FIXEDSTEP",
                                                "WOTM_SEED",      "WOTM_HIGHRAM", "WOTM_ENEMYBARS", "WOTM_CHEATS",  "WOTM_CLOAK",
                                                "WOTM_SAVEJSON",  "WOTM_FREECAM", "WOTM_KILLTARGET", "WOTM_30HZ",   "WOTM_MODE",
-                                               "PS2X_NOOP"};
+                                               "WOTM_NETBOTS",   "PS2X_NOOP"};
         const std::vector<std::string> got(std::begin(wotm_net::confighash::kVars), std::end(wotm_net::confighash::kVars));
         CHECK(got == want);
     }
@@ -1768,6 +1768,82 @@ namespace
         CHECK(st.load(before));
         frames(4, out4);
         CHECK(out3 == out4 && std::any_of(out3.begin(), out3.end(), [](int16_t s) { return s != 0; }));
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // The values the mixer uses as positions, lengths or indexes (a snapshot can come from another player's machine, for a drop-in)
+    TEST(sound_engine_ranges_of_a_restored_state)
+    {
+        wotm::snd::AdpcmReader a;
+        a.size = 160, a.pos = 160, a.loop = 32;
+        CHECK(wotm::snd::readerInRange(a, 160) && !wotm::snd::readerInRange(a, 159));
+        a.pos = 161;
+        CHECK(!wotm::snd::readerInRange(a, 1000));
+        a.pos = 0, a.loop = 161;
+        CHECK(!wotm::snd::readerInRange(a, 1000));
+        CHECK(wotm::snd::groupInRange(0) && wotm::snd::groupInRange(31) && !wotm::snd::groupInRange(32) && !wotm::snd::groupInRange(-1));
+        CHECK(wotm::snd::nextGrainInRange(false, 0, 3) && wotm::snd::nextGrainInRange(false, 2, 3) && !wotm::snd::nextGrainInRange(false, 3, 3));
+        CHECK(!wotm::snd::nextGrainInRange(false, -1, 3) && wotm::snd::nextGrainInRange(true, 77, 3));   // a finished one plays no grain
+    }
+
+    // A playing stream's snapshot with one value forged out of range (a voice reading past its samples, or a group past the 32 master
+    // volumes) is refused, and the engine stays exactly as it was
+    TEST(sound_engine_refuses_a_hostile_snapshot)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream();
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 500 || sectors * 2048u > file.size())
+                return false;
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        const uint32_t music = e.playStream(500, 0x400, 0, 29);
+        CHECK(music != 0);
+        e.advanceFrame(1);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot good, after;
+        st.save(good, 0);
+        CHECK(good.blobs.size() == 1u && st.load(good));
+        auto find = [](const std::vector<uint8_t> &b, const std::vector<uint8_t> &pattern) {
+            return std::search(b.begin(), b.end(), pattern.begin(), pattern.end()) - b.begin();
+        };
+        auto refusedUnchanged = [&](const rb::Snapshot &bad) {
+            const bool refused = !st.load(bad);
+            st.save(after, 0);
+            return refused && st.compare(good, after).equal;
+        };
+        // the stream's first voice: kind 2 (a stream), blob 0, then its reader's size and position (size_t)
+        const std::vector<uint8_t> voice = {2, 0, 0, 0, 0};
+        const size_t at = static_cast<size_t>(find(good.bytes, voice)) + voice.size();
+        CHECK(at + 16 <= good.bytes.size());
+        size_t size = 0;
+        std::memcpy(&size, good.bytes.data() + at, sizeof size);
+        CHECK(size > 0 && size <= good.blobs[0]->size());
+        rb::Snapshot pastSamples = good;
+        const size_t tooBig = good.blobs[0]->size() + 4096;
+        std::memcpy(pastSamples.bytes.data() + at, &tooBig, sizeof tooBig);
+        CHECK(refusedUnchanged(pastSamples));
+        rb::Snapshot pastSize = good;
+        const size_t pos = size + 16;
+        std::memcpy(pastSize.bytes.data() + at + sizeof size, &pos, sizeof pos);
+        CHECK(refusedUnchanged(pastSize));
+        // the stream's own record: its handle, its kind (2: a stream), then its group (29 here)
+        uint32_t group = 29;
+        std::vector<uint8_t> sound(sizeof music + 1 + sizeof group);
+        std::memcpy(sound.data(), &music, sizeof music);
+        sound[sizeof music] = 2;   // a stream
+        std::memcpy(sound.data() + sizeof music + 1, &group, sizeof group);
+        const size_t g = static_cast<size_t>(find(good.bytes, sound));
+        CHECK(g < good.bytes.size());
+        rb::Snapshot pastGroups = good;
+        group = 40;
+        std::memcpy(pastGroups.bytes.data() + g + sizeof music + 1, &group, sizeof group);
+        CHECK(refusedUnchanged(pastGroups));
         e.stopAll();
         e.setFrameLocked(false);
         e.setReader(nullptr);

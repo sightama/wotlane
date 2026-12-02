@@ -267,6 +267,13 @@ struct AdpcmReader {
     }
 };
 
+// A restored state (Engine::loadState) keeps only values the mixer can use: a snapshot may come from another player's machine (a
+// drop-in), and these are positions, lengths and indexes. A voice reads within its samples (`dataBytes` of them), a sound's group is one
+// of the 32 master volumes, and a block sound still playing has its next grain in its list
+inline bool readerInRange(const AdpcmReader &a, size_t dataBytes) { return a.size <= dataBytes && a.pos <= a.size && a.loop <= a.size; }
+inline bool groupInRange(int group) { return group >= 0 && group < 32; }
+inline bool nextGrainInRange(bool done, int nextGrain, size_t grains) { return done || (nextGrain >= 0 && size_t(nextGrain) < grains); }
+
 // One SPU2 voice: ADPCM -> resampling by pitch -> envelope -> left/right volume
 struct Voice {
     AdpcmReader src;
@@ -1101,18 +1108,22 @@ inline void Engine::loadState(rollback::Reader &r) {
     for (auto &v : voices) {
         v = std::make_shared<Voice>();
         const u8 kind = r.pod<u8>();
+        size_t dataBytes = 0;
         if (kind == 1) {
             const auto b = banks_.find(r.pod<u32>());
             if (b == banks_.end()) { r.ok = false; return; }
             v->src.data = b->second->samples.data();
+            dataBytes = b->second->samples.size();
         } else if (kind == 2) {
             held.push_back(r.blob());
             if (!held.back()) return;
             v->src.data = held.back()->data();
+            dataBytes = held.back()->size();
         }
         AdpcmReader &a = v->src;
         r.pod(a.size), r.pod(a.pos), r.pod(a.loop), r.pod(a.h1), r.pod(a.h2), r.pod(a.ended), r.pod(a.honorFlags);
         if (!a.data) a.size = 0;   // no samples (a dead voice): nothing to read
+        if (a.data && !readerInRange(a, dataBytes)) { r.ok = false; return; }
         r.pod(v->adsr);
         r.pod(v->fifo);
         r.pod(v->head), r.pod(v->count), r.pod(v->counter), r.pod(v->pitch), r.pod(v->volL), r.pod(v->volR);
@@ -1130,6 +1141,7 @@ inline void Engine::loadState(rollback::Reader &r) {
         auto st = std::make_unique<Stream>(*this);
         st->handle = h;
         r.pod(st->group), r.pod(st->paused), r.pod(st->vol), r.pod(st->pan);
+        if (!groupInRange(st->group)) { r.ok = false; return; }
         st->ch.resize(r.count(3 * sizeof(u32)));
         for (auto &c : st->ch) {
             const u32 vi = r.pod<u32>();
@@ -1166,6 +1178,7 @@ inline std::unique_ptr<BlockSound> Engine::loadBlock(rollback::Reader &r, const 
     r.pod(b->lfoVol), r.pod(b->lfoPan), r.pod(b->lfoPm), r.pod(b->lfoPb);
     r.pod(b->note), r.pod(b->fine), r.pod(b->regs), r.pod(b->lfo);
     r.pod(b->nextGrain), r.pod(b->countdown), r.pod(b->done), r.pod(b->skipGrains), r.pod(b->grainsToPlay), r.pod(b->grainsToSkip);
+    if (!groupInRange(b->group) || !nextGrainInRange(b->done, b->nextGrain, b->sfx->grains.size())) { r.ok = false; return nullptr; }
     b->voices.resize(r.count(sizeof(u32) + sizeof(Tone)));
     for (auto &v : b->voices) {
         const u32 vi = r.pod<u32>();
