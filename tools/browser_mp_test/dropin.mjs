@@ -34,6 +34,7 @@ const results = [];
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'ok     ' : 'FAILED '} ${name}${detail ? ': ' + detail : ''}`); };
 
 const work = v.out ?? mkdtempSync(join(os.tmpdir(), 'dropin-'));
+const loadAtStart = os.loadavg().map((l) => l.toFixed(1));   // the machine's load (1, 5, 15 min) around the proof: timings mean little on a busy one
 mkdirSync(work, { recursive: true });
 const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
 const serverLogPath = join(work, 'servers.log');
@@ -136,7 +137,8 @@ try {
   const caught = /\[dropin\] caught up at frame (\d+): (\d+) frames in ([\d.]+) s \(([\d.]+) frames a second\)/.exec(joinerLog);
   const sent = [...(await Promise.all(players.map((p) => p.gameLog()))).join('\n').matchAll(/\[dropin\] sent the state of frame (\d+): (\d+) bytes \(save ([\d.]+) ms, encode ([\d.]+) ms\)/g)].map((m) => m[0]);
   check('no page threw', [...players, joiner].every((p) => p.errors.length === 0), [...players, joiner].flatMap((p) => p.errors).join('; '));
-  const summary = { members, firefoxMembers, joiner: v.joiner, joinAfter, takeover: t?.slice(1), state: state?.slice(1), restored: restored?.slice(1),
+  const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), members, firefoxMembers, joiner: v.joiner, joinAfter,
+    takeover: t?.slice(1), state: state?.slice(1), restored: restored?.slice(1),
     caught: caught?.slice(1), sent, waits, joinS: Math.round((takenAt - joinedAt) / 1000), foughtS: Math.round((joinedAt - ranFrom) / 1000) };
   console.log(JSON.stringify(summary));
   writeFileSync(join(work, 'results.json'), JSON.stringify({ summary, checks: results }, null, 2));
