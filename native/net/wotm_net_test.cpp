@@ -1321,6 +1321,23 @@ namespace
         CHECK(p::cutDelay(4, 0) == 4u);
     }
 
+    // a world fight's bot seats change the game (who the AI drives), so they are in the config hash; a mid-fight join is one PC's own
+    // and is not (the joiner and the members run the same fight)
+    TEST(confighash_covers_a_world_fights_bot_seats_and_not_a_join)
+    {
+        auto text = [](const char *bots, const char *join) {
+            return wotm_net::confighash::envText([&](const char *name) -> const char * {
+                if (std::string(name) == "WOTM_NETBOTS")
+                    return bots;
+                if (std::string(name) == "WOTM_NETJOIN")
+                    return join;
+                return nullptr;
+            });
+        };
+        CHECK(text("1,2,3", nullptr) != text("1,2,4", nullptr));
+        CHECK(text("1,2,3", nullptr) == text("1,2,3", "1"));
+    }
+
     // ---- mid-fight drop-in messages: snapshot ask, snapshot parts, ready, takeover ----
 
     TEST(proto_drop_in_messages_roundtrip)

@@ -6,6 +6,7 @@
 #include "wotm_snd.hpp"
 #include "wotm_rollback.hpp"
 #include "wotm_dropin.hpp"
+#include "wotm_seats.hpp"
 #include "wotm_windowfit.hpp"
 #include "wotm_discchunks.hpp"
 #include "wotm_savemirror.hpp"
@@ -1471,6 +1472,45 @@ namespace
                 bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
             wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, bad.data(), bad.size(), got, why);
         }
+    }
+
+    // ---- a world fight's seats 5 to 8 change hands between the game's AI and a player at a frame (wotm_seats.hpp) ----
+
+    // the seat follows its input's bot mark: the AI while it carries it, the pad from the frame it doesn't; an unchanged seat writes nothing
+    TEST(seat_follows_the_bot_mark_of_its_input)
+    {
+        wotm::seats::Seat s = wotm::seats::Seat::bot();
+        const auto stay = wotm::seats::update(s, true, 0x3F000000u);
+        CHECK(stay.ai && !stay.write);
+        const auto taken = wotm::seats::update(s, false, 0x3F000000u);   // a joiner's frame: the pad, damage factor 1
+        CHECK(!taken.ai && taken.write && taken.damage == wotm::seats::kOne);
+        const auto again = wotm::seats::update(s, false, wotm::seats::kOne);
+        CHECK(!again.ai && !again.write);
+    }
+
+    // handed back, the seat gets the AI's own damage factor again (the one it had when the player took it over)
+    TEST(seat_handed_back_gets_the_ais_damage_factor_again)
+    {
+        wotm::seats::Seat s = wotm::seats::Seat::bot();
+        wotm::seats::update(s, false, 0x3F400000u);   // 0.75, the AI's
+        const auto back = wotm::seats::update(s, true, wotm::seats::kOne);
+        CHECK(back.ai && back.write && back.damage == 0x3F400000u);
+    }
+
+    // a seat a player held from the start, handed to the AI: no AI factor was ever seen, so the current one stays (its next spawn sets the AI's)
+    TEST(seat_held_from_the_start_keeps_its_factor_when_handed_back)
+    {
+        wotm::seats::Seat s = wotm::seats::Seat::player();
+        const auto back = wotm::seats::update(s, true, wotm::seats::kOne);
+        CHECK(back.ai && !back.write);
+        const auto taken = wotm::seats::update(s, false, 0x3F200000u);
+        CHECK(!taken.ai && taken.write && taken.damage == wotm::seats::kOne);
+    }
+
+    // the seats are host state a snapshot holds: plain bytes with no padding
+    TEST(seat_is_plain_bytes)
+    {
+        CHECK(std::is_trivially_copyable_v<wotm::seats::Seat> && std::has_unique_object_representations_v<wotm::seats::Seat>);
     }
 
     // A count read from a snapshot can't ask for more items than the bytes left could hold (a damaged snapshot fails, it doesn't allocate)
