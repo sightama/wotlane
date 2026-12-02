@@ -110,13 +110,19 @@ inline void publish(const Result &r)
 // by the drawing: the numbers are the fight's, the same on every PC).
 inline void publishKillsAndDeaths(bool tracked, const int *kills, const int *deaths, int n)
 {
-    n = n < 1 ? 1 : n > kMaxFighters ? kMaxFighters : n;
-    cell(kKdTracked) = tracked ? n : 0;
+    if (n > kMaxFighters)
+        n = kMaxFighters;
+    tracked = tracked && n > 0;   // no slot known: nothing to count
+    if (!tracked)
+        cell(kKdTracked) = 0;
     for (int i = 0; i < kMaxFighters; ++i)
     {
         cell(kKdDeaths + i) = tracked && i < n ? deaths[i] : 0;
         cell(kKdKills + i) = tracked && i < n ? kills[i] : 0;
     }
+    if (tracked)
+        cell(kKdTracked) = n;   // last: a read that sees the fight tracked sees its numbers
+
 }
 }
 

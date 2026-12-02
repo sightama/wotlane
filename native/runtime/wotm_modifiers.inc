@@ -56,7 +56,7 @@ namespace wotm_modifiers
 
     // Shell::LoadLevelFiles entry (wotm_sync::levelLoad): latch the panel's (or the lobby's) set for this fight; an offline replay
     // (WOTM_INPUTPLAY) plays the set its recording was made with
-    void fightStart()
+    void fightStart(uint8_t *rdram)
     {
         const bool recorded = !wotm_sync::g_net && wotm_sync::g_inputPlayMods >= 0;
         wotm_sync::g_mods = recorded ? wotm_sync::g_inputPlayMods : wotm::settings::modifiers();
@@ -65,7 +65,7 @@ namespace wotm_modifiers
         if (!wotm_sync::g_fixedStep)
             setGameClockScale(on(md::Turbo) ? 2u : 1u);
         std::fprintf(stderr, "[modifiers] fight: \"%s\"\n", md::format(wotm_sync::g_mods).c_str());
-        wotm_world::fightStart();
+        wotm_world::fightStart(rdram);
     }
 
     void userintMainModsOff(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -76,6 +76,7 @@ namespace wotm_modifiers
             if (!wotm_sync::g_fixedStep)
                 setGameClockScale(1u);
             std::fprintf(stderr, "[modifiers] off (back to the menus)\n");
+            wotm_world::fightEnd(rdram);
         }
         g_origUserintMain(rdram, ctx, runtime);
     }

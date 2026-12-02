@@ -46,6 +46,8 @@ test('TRACKED carries the slots counted, so fighters past the score\'s own (play
   assert.equal(r.fighters.length, 6);
   assert.deepEqual(r.fighters[5], { type: -1, kills: 7, deaths: 3 });
   assert.equal(standings(r, ['A', 'B', 'C', 'D', 'E', 'F'], 5).find((s) => s.you).kills, 7);
+  // a seat with no name and no type is "Player n", not a made-up monster
+  assert.equal(standings(r, [], 5).find((s) => s.slot === 5).name, 'Player 6');
 });
 
 test('menus and a missing export read as no session', () => {

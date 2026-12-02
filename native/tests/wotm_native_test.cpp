@@ -466,9 +466,6 @@ namespace
     {
         namespace md = wotm::modifiers;
         CHECK(md::glassTakenMilli() == 3000);
-        CHECK(md::scaleDamageMilli(10, md::glassTakenMilli()) == 30);
-        CHECK(md::scaleDamageMilli(7, 1500) == 10);   // rounds down: 10.5 -> 10
-        CHECK(md::scaleDamageMilli(0, 3000) == 0);
         CHECK(md::growPowerMilli(0) == 1000 && md::growPowerMilli(1) == 1080 && md::growPowerMilli(10) == 1800);
         CHECK(md::growPowerMilli(-3) == 1000);                          // a negative count is no count
         CHECK(md::growPowerMilli(100000) == md::growPowerMilli(1000));   // the count is capped, no overflow
@@ -6675,6 +6672,9 @@ TEST(matchresult_publishes_kills_and_deaths_in_cells_21_to_37)
     mr::publishKillsAndDeaths(true, kills, deaths, 16);
     CHECK(mr::cell(mr::kKdKills + 0).load() == 3 && mr::cell(mr::kKdKills + 7).load() == 7);
     CHECK(mr::cell(mr::kKdDeaths + 1).load() == 2 && mr::cell(mr::kKdDeaths + 7).load() == 5);
+    mr::publishKillsAndDeaths(true, kills, deaths, 0);   // no slots known: untracked, never a read of the arrays
+    CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 1).load() == 0);
+    mr::publishKillsAndDeaths(true, kills, deaths, 16);
     mr::publishKillsAndDeaths(false, kills, deaths, 16);   // not counting: tracked 0 and no numbers
     CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 7).load() == 0);
 }

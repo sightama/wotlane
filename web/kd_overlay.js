@@ -48,7 +48,7 @@ function kdText(kills, deaths) {
 // Every fighter by kills, then fewer deaths, then slot; fighters with the same kills and deaths share a rank. `names`: the match's
 // names in slot order; `you`: this player's slot
 function standings(kd, names, you) {
-  const rows = kd.fighters.map((f, slot) => ({ slot, name: names[slot] || Score.monsterName(f.type), kills: f.kills, deaths: f.deaths, you: slot === you }));
+  const rows = kd.fighters.map((f, slot) => ({ slot, name: names[slot] || (f.type < 0 ? `Player ${slot + 1}` : Score.monsterName(f.type)), kills: f.kills, deaths: f.deaths, you: slot === you }));
   rows.sort((a, b) => b.kills - a.kills || (a.deaths ?? 0) - (b.deaths ?? 0) || a.slot - b.slot);
   let rank = 0;
   rows.forEach((r, i) => {

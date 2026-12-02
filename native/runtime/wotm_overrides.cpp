@@ -274,7 +274,7 @@ namespace
 #include "wotm_sync.inc"
     namespace wotm_modifiers   // wotm_modifiers.inc (below, after the RAM helpers it uses)
     {
-        void fightStart();
+        void fightStart(uint8_t *rdram);
         void statsFrame(uint8_t *rdram);
     }
 
@@ -1450,7 +1450,7 @@ namespace
             wotmLoadFreeze(true);
             ++g_loadGen;
             wotm_sync::levelLoad();
-            wotm_modifiers::fightStart();
+            wotm_modifiers::fightStart(rdram);
         }
         g_origLoadLevelFiles(rdram, ctx, runtime);
     }

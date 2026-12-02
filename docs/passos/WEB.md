@@ -424,7 +424,7 @@ play (`takenSpecies`), since the world takes each once. The match starts through
 
 **Kills and deaths** (`#kd`, top middle of the stage, `web/kd_overlay.js`) shows only in a world match: `K 3  D 1` in large type for this
 player, a press opens the standings (everyone, best first, you highlighted). The page reads cells of `Module._wotm_web_result` and writes
-nothing. Cells 21 (1 when the game counts K/D per fighter), 22 to 29 (deaths per fighter) and 30 to 37 (kills per fighter) are the
+nothing. Cells 21 (the number of fighters the game counts K/D for, 0 when it does not), 22 to 29 (deaths per fighter) and 30 to 37 (kills per fighter) are the
 fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), published once a fight runs with the `kills` modifier; without it the counter shows rounds won (the game keeps those for players 1 and 2 only) and no deaths.
 
 `node tools/browser_mp_test/world_panel.mjs` checks all of it on a local server in headless, muted pages without the game.

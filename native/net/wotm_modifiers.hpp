@@ -32,8 +32,6 @@ inline constexpr int kGrowPowerMilli = 80, kGrowSizeMilli = 50, kGrowMaxSizeMill
 inline constexpr int kGrowMaxKills = 1000;   // the count is capped here so the arithmetic never overflows
 
 inline int glassTakenMilli() { return kGlassTakenMilli; }
-// `damage` in whole units: the scaled damage, rounded down
-inline int scaleDamageMilli(int damage, int milli) { return static_cast<int>(static_cast<long long>(damage) * milli / 1000); }
 inline int growKills(int kills) { return kills < 0 ? 0 : kills > kGrowMaxKills ? kGrowMaxKills : kills; }
 inline int growPowerMilli(int kills) { return 1000 + kGrowPowerMilli * growKills(kills); }
 inline int growSizeMilli(int kills)
