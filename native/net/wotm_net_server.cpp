@@ -1694,13 +1694,18 @@ namespace wotm_net
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
             const Slot &s = m.slots[i];
+            if (!s.joined)   // a seat nobody reached played nothing
+                continue;
             const auto end = s.endedAt == Clock::time_point{} ? now : s.endedAt;
-            const long secs = std::chrono::duration_cast<std::chrono::seconds>(end - m.created).count();
+            const long secs = std::max<long>(0, std::chrono::duration_cast<std::chrono::seconds>(end - m.startedAt).count());
+            if (secs < cfg_.summaryMinSecs)
+                continue;
             const std::string body = "slot=" + std::to_string(i) + " country=" + (s.country.empty() ? "-" : s.country) + " via=" + (s.via.empty() ? "-" : s.via) + " transport=" +
                                      (s.viaWebSocket ? "ws" : "enet") + " hz=" + std::to_string(60 / m.step) + " players=" +
                                      std::to_string(m.slots.size()) + " secs=" + std::to_string(secs) + " " + s.stats.format();
             diagEvent(l, "event=summary player=" + s.name + " " + body);
-            diagLine(archive_.summaryFile(), "src=server lobby=" + l.code + " event=summary " + body);
+            // the day's file only: the journal already has the line above, and this one has no name
+            archive_.append(archive_.summaryFile(), diag::utcNow() + " src=server lobby=" + l.code + " event=summary " + body);
         }
     }
 
@@ -1775,7 +1780,8 @@ namespace wotm_net
                     for (Slot &s : m->slots)
                     {
                         s.advised = s.path = st.delay;
-                        s.stats.addDelay(st.delay);
+                        if (s.joined && !s.gone)
+                            s.stats.addDelay(st.delay);
                     }
                     m->lastPace = now;
                     m->delay = st.delay;
@@ -1784,6 +1790,7 @@ namespace wotm_net
                         if (m->slots[i].gone)
                             m->inputs.drop(static_cast<int>(i), 0);
                     m->started = true;
+                    m->startedAt = now;
                     std::string pings;
                     for (uint32_t r : rtt)
                         pings += (pings.empty() ? "" : ",") + std::to_string(r);

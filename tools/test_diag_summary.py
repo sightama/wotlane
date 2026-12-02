@@ -34,6 +34,20 @@ class ParseTest(unittest.TestCase):
         self.assertNotIn('lag_med_ms', row)
 
 
+class HostileValuesTest(unittest.TestCase):
+    def test_non_finite_and_negative_numbers_are_dropped(self):
+        row = diag_summary.parse('2026-12-15T12:00:00Z src=server lobby=ABCD event=summary slot=0 country=US secs=nan rtt_med_ms=inf lag_med_ms=-3 wait_ms=1e999 hz=60')
+        self.assertEqual(row['hz'], 60.0)
+        for key in ('secs', 'rtt_med_ms', 'lag_med_ms', 'wait_ms'):
+            self.assertNotIn(key, row)
+
+    def test_rows_without_a_ping_are_not_counted_as_zero_ms(self):
+        rows = [diag_summary.parse('2026-12-14T12:00:00Z src=server lobby=ABCD event=summary slot=0 country=US secs=100 delay_min=2 delay_max=2')]
+        g = diag_summary.by_country(rows)[0]
+        self.assertIsNone(g['rtt_med_ms'])
+        self.assertIsNone(g['rtt_worst_ms'])
+
+
 class SummarizeTest(unittest.TestCase):
     def rows(self, lines):
         return [diag_summary.parse(x) for x in lines]

@@ -168,24 +168,29 @@ namespace wotm_net::diag
         {
             ++reports_;
             double v = 0;
-            if (number(r.get("lag_ms"), v) && lag_.size() < kMaxSamples)
+            if (number(r.get("lag_ms"), kMaxLagMs, v) && lag_.size() < kMaxSamples)
                 lag_.push_back(v);
-            if (number(r.get("lag_max_ms"), v))
+            if (number(r.get("lag_max_ms"), kMaxLagMs, v))
                 lagMax_ = std::max(lagMax_, v);
-            if (number(r.get("waits_tot"), v))
-                waits_ = v;
-            if (number(r.get("wait_tot_ms"), v))
-                waitMs_ = v;
-            if (!r.get("ua").empty())
+            if (number(r.get("waits_tot"), kMaxWaits, v))   // totals since the start: an older or smaller one never lowers what was seen
+                waits_ = std::max(waits_, v);
+            if (number(r.get("wait_tot_ms"), kMaxWaitMs, v))
+                waitMs_ = std::max(waitMs_, v);
+            if (browserToken(r.get("ua")))
                 ua_ = r.get("ua");
         }
         // key=value words, in a fixed order; the lag and wait fields appear once a report brought them
         std::string format() const
         {
             char b[200];
-            std::snprintf(b, sizeof b, "rtt_med_ms=%.0f rtt_p95_ms=%.0f rtt_max_ms=%.0f delay_min=%u delay_max=%u reports=%u", at(rtt_, 50), at(rtt_, 95),
-                          at(rtt_, 100), delayMin_, delayMax_, reports_);
-            std::string out = b;
+            std::string out;
+            if (!rtt_.empty())   // no sample, no ping claimed (a match that ended before the first pace check)
+            {
+                std::snprintf(b, sizeof b, "rtt_med_ms=%.0f rtt_p95_ms=%.0f rtt_max_ms=%.0f ", at(rtt_, 50), at(rtt_, 95), at(rtt_, 100));
+                out = b;
+            }
+            std::snprintf(b, sizeof b, "delay_min=%u delay_max=%u reports=%u", delayMin_, delayMax_, reports_);
+            out += b;
             if (!lag_.empty())
             {
                 std::snprintf(b, sizeof b, " lag_med_ms=%.1f lag_max_ms=%.0f", at(lag_, 50), lagMax_);
@@ -201,13 +206,21 @@ namespace wotm_net::diag
 
     private:
         static constexpr size_t kMaxSamples = 4096;   // about 34 minutes of round trips; later ones are not kept
-        static bool number(const std::string &s, double &out)
+        // the bounds of what a page may claim; a value outside them, or not a plain non-negative decimal, is left out
+        static constexpr double kMaxLagMs = 600000, kMaxWaits = 1e7, kMaxWaitMs = 8.64e7;
+        // a plain decimal (digits and at most one point) no larger than `max`: no sign, exponent, hex, NaN or infinity
+        static bool number(const std::string &s, double max, double &out)
         {
-            if (s.empty())
+            if (s.empty() || s.size() > 12 || s.find_first_not_of("0123456789.") != std::string::npos || std::count(s.begin(), s.end(), '.') > 1 ||
+                s.find_first_of("0123456789") == std::string::npos)
                 return false;
-            char *end = nullptr;
-            out = std::strtod(s.c_str(), &end);
-            return end && *end == '\0';
+            out = std::strtod(s.c_str(), nullptr);
+            return out <= max;
+        }
+        // a browser name as the page sends it (Chrome-131): letters, digits and hyphens, up to 24 characters
+        static bool browserToken(const std::string &s)
+        {
+            return !s.empty() && s.size() <= 24 && s.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos;
         }
         // the sample at percentile `pct` (0 with none)
         static double at(std::vector<double> v, int pct)
@@ -227,9 +240,11 @@ namespace wotm_net::diag
     struct Limits
     {
         int keepDays = 7;                           // files untouched for longer than this are deleted
-        int summaryKeepDays = 60;                   // the same for the per-day summary files, which the size cap never removes
+        int summaryKeepDays = 60;                   // the same for the per-day summary files, which maxTotalBytes does not count
         uint64_t maxTotalBytes = 64ull << 20;       // above this the oldest files are deleted (the newest stays)
         uint64_t maxFileBytes = 2ull << 20;         // a file stops growing here (one "truncated" line says so)
+        uint64_t maxSummaryBytes = 32ull << 20;     // above this the oldest summary files are deleted (the newest stays), apart from maxTotalBytes
+        uint64_t maxSummaryFileBytes = 8ull << 20;  // a summary file (one UTC day) stops growing here
     };
 
     // The files of one folder: one per match (and one per lobby before its match), named <UTC time>-<code>-<kind>.log, plus a loose
@@ -293,7 +308,8 @@ namespace wotm_net::diag
             }
             FileState &st = it->second;
             bool &closed = fromServer ? st.serverClosed : st.clientClosed;
-            const uint64_t cap = fromServer ? limits_.maxFileBytes : limits_.maxFileBytes - limits_.maxFileBytes / 4;
+            const uint64_t fileCap = file.rfind("summary-", 0) == 0 ? limits_.maxSummaryFileBytes : limits_.maxFileBytes;
+            const uint64_t cap = fromServer ? fileCap : fileCap - fileCap / 4;
             if (closed)
                 return;
             std::string text = line + "\n";
@@ -337,21 +353,26 @@ namespace wotm_net::diag
             const auto oldest = fs::file_time_type::clock::now() - std::chrono::hours(24 * limits_.keepDays);
             const auto oldestSummary = fs::file_time_type::clock::now() - std::chrono::hours(24 * limits_.summaryKeepDays);
             const auto isSummary = [](const Entry &f) { return f.path.filename().string().rfind("summary-", 0) == 0; };
-            uint64_t total = 0;
-            for (const Entry &f : files)
-                total += isSummary(f) ? 0 : f.size;
+            // match files and summary files each have a total; the newest file of each kind stays whatever the total
+            uint64_t total = 0, summaryTotal = 0;
+            size_t newest = 0, newestSummary = 0;
+            for (size_t i = 0; i < files.size(); ++i)
+            {
+                (isSummary(files[i]) ? summaryTotal : total) += files[i].size;
+                (isSummary(files[i]) ? newestSummary : newest) = i;
+            }
             for (size_t i = 0; i < files.size(); ++i)
             {
                 const bool summary = isSummary(files[i]);
                 const bool stale = files[i].time < (summary ? oldestSummary : oldest);
-                const bool over = !summary && total > limits_.maxTotalBytes && i + 1 < files.size();
+                const bool over = summary ? summaryTotal > limits_.maxSummaryBytes && i != newestSummary : total > limits_.maxTotalBytes && i != newest;
                 if (!stale && !over)
                     continue;
                 std::error_code e;
                 fs::remove(files[i].path, e);
                 if (!e)
                 {
-                    total -= summary ? 0 : files[i].size;
+                    (summary ? summaryTotal : total) -= files[i].size;
                     files_.erase(files[i].path.filename().string());
                 }
             }

@@ -59,6 +59,7 @@ namespace wotm_net
         uint64_t diagMaxTotalBytes = 64ull << 20;
         uint64_t diagMaxFileBytes = 2ull << 20;
         int diagEveryMs = 5000;                 // during a match, the server's view of each player is written this often (0: never)
+        int summaryMinSecs = 10;                // a started match shorter than this leaves no summary lines (a lobby opened and closed to fill the day's file)
         int kickBanMs = 60000;                  // a member the owner removed can't join that lobby again for this long
         // the global world: one server-owned lobby (code proto::kWorldCode) that exists from the start and never closes. It has no owner and
         // fixed settings (stage 9, no wins target, worldMods); its match starts by itself worldStartWaitMs after the first member joins
@@ -181,6 +182,7 @@ namespace wotm_net
             struct SlotHash { uint64_t hash = 0; std::vector<uint64_t> blocks; };   // blocks: the 256 block hashes, when sent
             std::map<uint32_t, std::vector<std::optional<SlotHash>>> hashes;
             Clock::time_point created{}, allJoined{}, lastPace{}, lastDiag{}, lastBehind{}, lastHoldback{};
+            Clock::time_point startedAt{};   // when the match started (the frames began), for its summaries
             Holdback holdback;             // takes out a member who holds the started match back (away, or the one everyone waits on)
             bool allJoinedSet = false;
         };

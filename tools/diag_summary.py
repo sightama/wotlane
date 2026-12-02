@@ -13,6 +13,7 @@ queue), the median share of play time spent waiting for the other players (wait_
 import collections
 import glob
 import json
+import math
 import os
 import statistics
 import sys
@@ -37,9 +38,11 @@ def parse(text):
             continue
         if key in NUMBERS:
             try:
-                row[key] = float(value)
+                number = float(value)
             except ValueError:
-                pass
+                continue
+            if math.isfinite(number) and number >= 0:   # nan, inf and negatives are noise, never a measurement
+                row[key] = number
         else:
             row[key] = value
     row.setdefault('country', '-')
@@ -82,7 +85,7 @@ def by_country(rows, split_path=False):
             'players': len(rs),
             'rtt_med_ms': statistics.median(rtts) if rtts else None,
             'rtt_p90_ms': percentile(rtts, 90) if rtts else None,
-            'rtt_worst_ms': max((r.get('rtt_max_ms', 0) for r in rs), default=None),
+            'rtt_worst_ms': max((r['rtt_max_ms'] for r in rs if 'rtt_max_ms' in r), default=None),
             'delay_frames': statistics.median(delays) if delays else None,
             'lag_over_5ms_pct': round(100.0 * sum(1 for v in lags if v > 5) / len(lags)) if lags else None,
             'wait_pct': statistics.median(waits) if waits else None,
