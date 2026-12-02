@@ -157,6 +157,11 @@ def match_env(match, host):
         'WOTM_MODIFIERS': match.get('mods', ''),
         'WOTM_LOCALPLAYER': str(int(match['you']) + 1),
     }
+    # a world fight: the seats the AI holds from the start, and a join of the fight in progress (docs/ONLINE.md "The global world")
+    if match.get('bots'):
+        env['WOTM_NETBOTS'] = match['bots']
+    if match.get('join') == '1':
+        env['WOTM_NETJOIN'] = '1'
     return env
 
 

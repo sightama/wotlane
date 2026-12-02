@@ -43,6 +43,17 @@ test('matchEnv equals the Python mapping, with the match WebSocket as WOTM_NET',
   });
 });
 
+test('matchEnv passes a world fight\'s bot seats and a mid-fight join to the game', () => {
+  const line = 'MATCH lobby=WRLD players=8 stage=9 wins=0 mods= monsters=3,1,2,4,5,7,8,9 names=Ana,CPU2,CPU3,CPU4,Bia,CPU6,CPU7,CPU8 '
+    + 'seed=5 step=2 bots=1,2,3,5,6,7 you=4 token=t port=7777 join=1';
+  const env = matchEnv(parseLine(line).fields, 'wss://example.org/match');
+  assert.equal(env.WOTM_NETBOTS, '1,2,3,5,6,7');
+  assert.equal(env.WOTM_NETJOIN, '1');
+  assert.equal(env.WOTM_LOCALPLAYER, '5');
+  const plain = matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match');
+  assert.equal('WOTM_NETBOTS' in plain || 'WOTM_NETJOIN' in plain, false);
+});
+
 test('lobbySocketUrl follows the page: wss on https, ws on http, same host', () => {
   assert.equal(lobbySocketUrl({ protocol: 'https:', host: 'example.org' }, '/lobby'), 'wss://example.org/lobby');
   assert.equal(lobbySocketUrl({ protocol: 'http:', host: '127.0.0.1:8080' }, '/match'), 'ws://127.0.0.1:8080/match');
