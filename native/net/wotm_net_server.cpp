@@ -901,7 +901,7 @@ namespace wotm_net
                 fighters = static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; }));
             if (fighters >= cfg_.maxPlayers)
                 return "ERROR world-full all " + std::to_string(cfg_.maxPlayers) + " places in the world are taken";
-            if (l.match && takeableSeat(*l.match, 0) < 0)
+            if (l.match && (!l.match->dropIn || c.wire < 3 || takeableSeat(*l.match, 0) < 0))
                 return "ERROR world-busy a fight is on (" + std::to_string(fighters) + "/" + std::to_string(cfg_.maxPlayers) +
                        ") and the seats a joiner can take are all held; try again soon";
             if (!l.build.empty() && l.build != c.build)
@@ -1727,9 +1727,10 @@ namespace wotm_net
         m->lobby = li;
         m->created = Clock::now();
         const int humans = static_cast<int>(l.members.size());
-        // a world fight seats every place so that a late joiner has a bot's seat to take: the humans take seats 1 to 4 first (the
-        // game's player seats), then 5 to 8; the rest are bots
-        const int players = l.world ? cfg_.maxPlayers : humans;
+        // a world fight whose members all know drop-in (wire 3) seats every place so that a late joiner has a bot's seat to take: the
+        // humans take seats 1 to 4 first (the game's player seats), then 5 to 8; the rest are bots
+        m->dropIn = l.world && std::all_of(l.members.begin(), l.members.end(), [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= 3; });
+        const int players = m->dropIn ? cfg_.maxPlayers : humans;
         const uint32_t seed = static_cast<uint32_t>(rng_() % 0x7FFFFFFEull) + 1u;
         std::vector<std::string> halfRateNames;   // members whose device asked for 30 Hz
         for (int ci : l.members)

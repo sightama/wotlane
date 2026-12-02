@@ -212,6 +212,7 @@ namespace wotm_net
             std::vector<std::string> monsters;
             uint32_t seed = 0;
             std::string bots;              // the seats the AI held at the start, "" for none
+            bool dropIn = false;           // a world fight whose members all know wire level 3: 8 seats, bots, mid-fight joiners
             bool halfRate = false;
             InputTimeline inputs{0, 0};
             // blocks: the 256 block hashes of the lower 32 MB, when sent, then (newer builds) the 256 of the RAM above it in use

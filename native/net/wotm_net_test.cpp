@@ -5422,6 +5422,31 @@ namespace
         CHECK(joinWorld(f, cfg.port, "Fabi", 10).rfind("ERROR world-busy", 0) == 0u);
     }
 
+    // drop-in is wire level 3 (docs/ONLINE.md "Wire versions"): a world fight with a member below it is seated as before (the humans
+    // only, no bots= or join= for a client that doesn't know them) and takes nobody mid-fight; a joiner below it is not taken either
+    TEST(world_drop_in_needs_wire_level_three)
+    {
+        CHECK(p::kWire >= 3);
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        hello(a, cfg.port, "b1", "wire=2");
+        a.sendLine("JOIN WRLD Ana 3");
+        CHECK(readUntil(a, "JOINED") == "JOINED WRLD");
+        const auto old = p::keyValues(p::words(readUntil(a, "MATCH")));
+        CHECK(old.at("players") == "1" && old.count("bots") == 0u);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10).rfind("ERROR world-busy", 0) == 0u);
+
+        ServerConfig cfg2 = worldConfig();
+        RunningServer rs2(cfg2);
+        LineSocket c, d;
+        CHECK(joinWorld(c, cfg2.port, "Caio", 3) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("players") == "8");
+        hello(d, cfg2.port, "b1", "wire=2");
+        d.sendLine("JOIN WRLD Duda 10");
+        CHECK(readUntil(d, "").rfind("ERROR world-busy", 0) == 0u);
+    }
+
     // a joiner that leaves the world before it reached the fight gives the seat back: the next joiner gets it
     TEST(world_joiner_that_leaves_before_reaching_the_fight_frees_its_seat)
     {
