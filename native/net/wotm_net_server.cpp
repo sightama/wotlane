@@ -1152,21 +1152,31 @@ namespace wotm_net
             if (!s.gone && s.peer)
                 minRtt = std::min(minRtt, rttHighOf(s.peer));
         std::vector<Holdback::Member> members;
+        std::vector<PaceWatch::Member> watched;
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
             const Slot &s = m.slots[i];
             const bool active = !s.gone && s.peer;
-            uint32_t behind = 0;
+            uint32_t behind = 0, trail = 0, excess = 0, jitter = 0;
             if (active)
             {
-                behind = lead - reach(m, i);
+                trail = behind = lead - reach(m, i);
                 const uint32_t path = Holdback::latencyFrames(rttHighOf(s.peer), minRtt, proto::frameMs(m.step));
                 behind = behind > path ? behind - path : 0u;
+                excess = rttHighOf(s.peer) - minRtt;
+                jitter = s.rtt.fallLevel() - s.rtt.riseLevel();   // how far its worst round trips rise above its usual one
             }
             members.push_back({behind, s.away, active});
+            watched.push_back({trail, s.away, active, excess, jitter});
         }
         const double t = std::chrono::duration<double>(now.time_since_epoch()).count();
         const int hz = 60 / std::max(1, m.step);
+        const PaceWatch::Note note = m.paceWatch.update(t, frame == 0xFFFFFFFFu ? 0u : frame, hz, watched);
+        if (note.slot != m.held.slot || note.cause != m.held.cause)
+        {
+            m.held = note;
+            sendHold(l, note);
+        }
         const Holdback::Decision d = m.holdback.update(t, frame == 0xFFFFFFFFu ? 0u : frame, hz, members);
         if (d.slot < 0)
             return;
@@ -1185,6 +1195,18 @@ namespace wotm_net
         std::snprintf(ev, sizeof ev, " reason=%s pace=%.1f hz=%d", reason, d.pace, hz);
         diagEvent(l, "event=dropped player=" + s.name + ev);
         dropSlot(m, d.slot);
+    }
+
+    void Server::sendHold(const Lobby &l, const PaceWatch::Note &note)
+    {
+        std::string line = "HOLD " + l.code + " ";
+        if (note.slot < 0)
+            line += "-";
+        else
+            line += std::to_string(note.slot) + (note.cause == PaceWatch::Cause::Connection ? " connection" : " device");
+        for (int c : l.members)
+            if (conns_[static_cast<size_t>(c)]->wire >= 3)
+                conns_[static_cast<size_t>(c)]->link->sendLine(line);
     }
 
     void Server::diagTick(Match &m, const Lobby &l)

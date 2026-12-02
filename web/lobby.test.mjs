@@ -484,3 +484,12 @@ test('the page speaks the protocol and wire level of native/net/wotm_net_proto.h
   assert.equal(WIRE, Number(header.match(/constexpr int kWire = (\d+);/)[1]));
   assert.equal(WORLD_CODE, header.match(/kWorldCode = "(\w+)";/)[1]);
 });
+
+test('LobbyClient hands HOLD lines to onHold', async () => {
+  const { ws, client } = await connected();
+  const seen = [];
+  client.onHold = (h) => seen.push(h);
+  ws.reply('HOLD QZXW 1 device');
+  ws.reply('HOLD QZXW -');
+  assert.deepEqual(seen, [{ code: 'QZXW', slot: 1, cause: 'device' }, { code: 'QZXW', slot: null, cause: null }]);
+});

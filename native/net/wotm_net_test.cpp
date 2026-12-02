@@ -4,6 +4,7 @@
 #include "wotm_lockstep.hpp"
 #include "wotm_net_holdback.hpp"
 #include "wotm_net_load.hpp"
+#include "wotm_net_pacewatch.hpp"
 #include "wotm_prediction.hpp"
 #include "wotm_monsters.hpp"
 #include "wotm_lobby_client.hpp"
@@ -300,6 +301,176 @@ namespace
         double t = 0;
         uint32_t frame = 0;
         CHECK(runHoldback(h, t, frame, 60, 20, {0, 4}, {false, true}).slot < 0);
+    }
+
+    // ---- showing who holds the match back (wotm_net_pacewatch.hpp) ----
+
+    // feeds `secs` of 100 ms samples (the match frame advances `fps` a second; `behind[i]`, `excess[i]` and `jitter[i]` per member) and
+    // returns the note after the last one
+    wotm_net::PaceWatch::Note runPaceWatch(wotm_net::PaceWatch &w, double &t, uint32_t &frame, double secs, double fps,
+                                           const std::vector<uint32_t> &behind, const std::vector<uint32_t> &excess = {},
+                                           const std::vector<uint32_t> &jitter = {}, int hz = 30)
+    {
+        double carry = 0;
+        wotm_net::PaceWatch::Note n;
+        for (double end = t + secs; t < end - 1e-9; t += 0.1)
+        {
+            carry += fps * 0.1;
+            frame += static_cast<uint32_t>(carry);
+            carry -= static_cast<uint32_t>(carry);
+            std::vector<wotm_net::PaceWatch::Member> ms;
+            for (size_t i = 0; i < behind.size(); ++i)
+                ms.push_back({behind[i], false, true, i < excess.size() ? excess[i] : 0u, i < jitter.size() ? jitter[i] : 0u});
+            n = w.update(t, frame, hz, ms);
+        }
+        return n;
+    }
+
+    // a member alone at the back while the match runs at two thirds of its rate, for over 6 s after the first 10 s: its device is slow
+    TEST(pacewatch_names_a_slow_device)
+    {
+        wotm_net::PaceWatch w;
+        double t = 0;
+        uint32_t frame = 0;
+        CHECK(runPaceWatch(w, t, frame, 10, 30, {0, 0, 0}).slot < 0);              // the first 10 s don't count
+        CHECK(runPaceWatch(w, t, frame, 4, 20, {0, 0, 1}).slot < 0);               // 4 s of slow pace: not sustained yet
+        const auto n = runPaceWatch(w, t, frame, 3, 20, {0, 0, 1});
+        CHECK(n.slot == 2 && n.cause == wotm_net::PaceWatch::Cause::Device);
+    }
+
+    // the same trail, with a round trip well above the best one: it is the connection
+    TEST(pacewatch_calls_a_long_path_or_a_jittery_one_the_connection)
+    {
+        {
+            wotm_net::PaceWatch w;
+            double t = 0;
+            uint32_t frame = 0;
+            runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+            const auto n = runPaceWatch(w, t, frame, 8, 20, {0, 0, 1}, {0, 0, 120});
+            CHECK(n.slot == 2 && n.cause == wotm_net::PaceWatch::Cause::Connection);
+        }
+        {
+            wotm_net::PaceWatch w;
+            double t = 0;
+            uint32_t frame = 0;
+            runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+            const auto n = runPaceWatch(w, t, frame, 8, 20, {0, 1, 0}, {}, {0, 90, 0});
+            CHECK(n.slot == 1 && n.cause == wotm_net::PaceWatch::Cause::Connection);
+        }
+    }
+
+    // a slow device's round trips wobble now and then (its pongs wait for its busy thread): a few seconds of that do not turn the note
+    // into "connection", and a connection that stays bad for the whole window does
+    TEST(pacewatch_keeps_its_cause_through_a_short_wobble)
+    {
+        wotm_net::PaceWatch w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+        auto n = runPaceWatch(w, t, frame, 8, 20, {0, 0, 1}, {0, 0, 5});
+        CHECK(n.slot == 2 && n.cause == wotm_net::PaceWatch::Cause::Device);
+        for (int i = 0; i < 20; ++i)   // 2 s of a wobbling round trip
+        {
+            n = runPaceWatch(w, t, frame, 0.1, 20, {0, 0, 1}, {0, 0, 5}, {0, 0, 80});
+            CHECK(n.slot == 2 && n.cause == wotm_net::PaceWatch::Cause::Device);
+        }
+        for (int i = 0; i < 60; ++i)
+            n = runPaceWatch(w, t, frame, 0.1, 20, {0, 0, 1}, {0, 0, 130}, {0, 0, 80});
+        CHECK(n.slot == 2 && n.cause == wotm_net::PaceWatch::Cause::Connection);
+        for (int i = 0; i < 20; ++i)   // and back: a short calm is not enough, a whole window is
+        {
+            n = runPaceWatch(w, t, frame, 0.1, 20, {0, 0, 1}, {0, 0, 5});
+            CHECK(n.slot == 2 && n.cause == wotm_net::PaceWatch::Cause::Connection);
+        }
+        for (int i = 0; i < 40; ++i)
+            n = runPaceWatch(w, t, frame, 0.1, 20, {0, 0, 1}, {0, 0, 5});
+        CHECK(n.slot == 2 && n.cause == wotm_net::PaceWatch::Cause::Device);
+    }
+
+    // a match that keeps its rate shows nobody, even when someone trails by a frame now and then
+    TEST(pacewatch_shows_nobody_in_a_fair_match)
+    {
+        wotm_net::PaceWatch w;
+        double t = 0;
+        uint32_t frame = 0;
+        CHECK(runPaceWatch(w, t, frame, 60, 30, {0, 1, 0}).slot < 0);
+        CHECK(runPaceWatch(w, t, frame, 30, 29, {0, 1, 0}, {0, 150, 0}).slot < 0);   // a far player on a healthy pace: nobody
+    }
+
+    // a freeze of about a second is an outage, not slowness: it is not shown
+    TEST(pacewatch_ignores_a_one_second_freeze)
+    {
+        wotm_net::PaceWatch w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 20, 30, {0, 0, 0});
+        wotm_net::PaceWatch::Note n = runPaceWatch(w, t, frame, 1, 0, {0, 0, 3});
+        CHECK(n.slot < 0);
+        for (int i = 0; i < 100; ++i)
+        {
+            n = runPaceWatch(w, t, frame, 0.1, 30, {0, 0, 0});
+            CHECK(n.slot < 0);
+        }
+    }
+
+    // two members take turns at the back: nobody is alone at the back for most of the window, so nobody is shown
+    TEST(pacewatch_shows_nobody_when_two_members_take_turns)
+    {
+        wotm_net::PaceWatch w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+        for (int i = 0; i < 100; ++i)
+            CHECK(runPaceWatch(w, t, frame, 0.5, 20, i % 2 ? std::vector<uint32_t>{0, 1, 0} : std::vector<uint32_t>{0, 0, 1}).slot < 0);
+    }
+
+    // the note goes once the match is back at its rate, within a couple of seconds
+    TEST(pacewatch_clears_when_the_match_recovers)
+    {
+        wotm_net::PaceWatch w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+        CHECK(runPaceWatch(w, t, frame, 10, 20, {0, 0, 1}).slot == 2);
+        CHECK(runPaceWatch(w, t, frame, 1, 30, {0, 0, 0}).slot == 2);   // one good second is not enough
+        CHECK(runPaceWatch(w, t, frame, 2, 30, {0, 0, 0}).slot < 0);
+    }
+
+    // nobody is shown in the first seconds (a page still loading the stage holds every frame back), nor while the match has not moved
+    TEST(pacewatch_waits_for_the_match_to_move)
+    {
+        wotm_net::PaceWatch w;
+        double t = 0;
+        uint32_t frame = 0;
+        CHECK(runPaceWatch(w, t, frame, 30, 0, {0, 0, 2}).slot < 0);   // 30 s without a frame
+        CHECK(runPaceWatch(w, t, frame, 9, 15, {0, 0, 2}).slot < 0);   // the grace counts from the first frame
+    }
+
+    // a member in the background is the holdback's business (it is dropped after 3 s), and a member who left is never shown
+    TEST(pacewatch_skips_members_who_are_away_or_gone)
+    {
+        wotm_net::PaceWatch w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+        wotm_net::PaceWatch::Note n;
+        for (int i = 0; i < 100; ++i)
+        {
+            frame += 2;
+            n = w.update(t += 0.1, frame, 30, {{0, false, true}, {0, false, false, 0, 0}, {3, true, true}});
+        }
+        CHECK(n.slot < 0);
+    }
+
+    // with two members left it still shows: nothing is dropped here, so the usual floor of two players does not apply
+    TEST(pacewatch_shows_in_a_two_player_match)
+    {
+        wotm_net::PaceWatch w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 10, 30, {0, 0});
+        const auto n = runPaceWatch(w, t, frame, 8, 20, {0, 1});
+        CHECK(n.slot == 1 && n.cause == wotm_net::PaceWatch::Cause::Device);
     }
 
     // A config hash is "<settings hash>:<mods digest>": a refusal says which part differs, so a player knows whether to import the
@@ -2345,6 +2516,36 @@ namespace
             going = a.waitFrame(f, 3000) && b.waitFrame(f, 3000);
         }
         CHECK(going);
+        CHECK(a.status() == Status::Running && b.status() == Status::Running);
+    }
+
+    // a member whose inputs keep arriving late slows a 2-player match to half its rate: after the first 10 s and a window of play the
+    // page at wire level 3 hears who and that it looks like the device (a round trip like the other's); a member at level 0 hears
+    // nothing. Nobody is dropped (a 2-player match is never cut) and the match goes on (about 20 s)
+    TEST(match_tells_wire_level_3_pages_who_holds_it_back)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.forcedDelay = 2;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1}, 1, "b1", 0, {"wire=" + std::to_string(p::kWire), "wire=0"});
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        const uint32_t d = a.delay();
+        uint32_t f = 0;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (std::chrono::steady_clock::now() < until)
+        {
+            a.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+            std::this_thread::sleep_for(std::chrono::milliseconds(33));   // Bia's input comes a frame of trail later, every frame
+            b.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+            a.waitFrame(f, 50), b.waitFrame(f, 50);
+            ++f;
+        }
+        const std::string code = ms[0]->match.at("lobby");
+        CHECK(readUntil(ms[0]->socket, "HOLD", 1000) == "HOLD " + code + " 1 device");
+        CHECK(readUntil(ms[1]->socket, "HOLD", 300).empty());
         CHECK(a.status() == Status::Running && b.status() == Status::Running);
     }
 

@@ -427,7 +427,12 @@ player, a press opens the standings (everyone, best first, you highlighted). The
 nothing. Cells 21 (1 when the game counts K/D per fighter), 22 to 29 (deaths per fighter) and 30 to 37 (kills per fighter) are the
 sim's own counters; until a build publishes them the counter shows rounds won (the game keeps those for players 1 and 2 only) and no deaths.
 
-`node tools/browser_mp_test/world_panel.mjs` checks all of it on a local server in headless, muted pages without the game.
+**Who holds the match back** (`#hold`, bottom middle of the stage, `web/hold_note.js`) shows in any online match while the server's `HOLD`
+line names a member (wire level 3, `docs/ONLINE.md` "Who holds the match back"): two lines, who and whether it looks like their device or
+their connection, the same text as the tooltip. It takes no press (pointer events only where the pointer can hover) and writes nothing to
+the game. `node tools/browser_mp_test/slow_note.mjs` checks a fair match, a slow device and a spiking connection.
+
+`node tools/browser_mp_test/world_panel.mjs` checks the world's panel and counter on a local server in headless, muted pages without the game.
 
 ## The public site
 The live site is https://playwotm.com/ (Cloudflare in front of Caddy on the GCP VM; the old https://35-185-58-174.sslip.io/ redirects to it with a 301).

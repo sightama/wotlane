@@ -21,8 +21,8 @@ namespace wotm_net::proto
     // The additive wire level (docs/ONLINE.md "Wire versions"): it moves when a message or an optional field is added, and kProtocol
     // only when a format changes. A client says its level in HELLO (wire=<n>; none: 0) and the server sends it only what that level
     // knows, so older retained builds keep playing on the newest server. 1: WELCOME carries the server's level (wire=<n>);
-    // 2: the global world's members get WORLD lines
-    constexpr int kWire = 2;
+    // 2: the global world's members get WORLD lines; 3: a match's members get HOLD lines (who holds the match back, and why)
+    constexpr int kWire = 3;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kMaxPlayers = 8;   // 4 in the game's player slots and 4 in AI slots driven by the network (wotm_multi.inc)
     constexpr uint16_t kDefaultPort = 7777;

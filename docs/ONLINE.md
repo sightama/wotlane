@@ -198,6 +198,29 @@ to the console) and starts once that many players are in; `--code <code> --name 
   blocks that differ. Please report it with the message and everyone's `runtime\live.err.log` (each one has that PC's block hashes
   of the moment, so two logs are enough to name what diverged).
 
+## Who holds the match back
+
+The page shows who is slowing an online match, so a player who feels lag knows whose it is. It is a note only: nothing in the
+simulation, the sim id or the guest state reads it, and nobody is dropped by it (that is the holdback above).
+
+- **Server** (`native/net/wotm_net_pacewatch.hpp`, fed every 100 ms from `Server::holdbackTick`). It names the member alone at the back
+  (the only one whose inputs trail the most, above 0) in at least 60% of the last 5 s, once the match's pace over those 5 s is under 75%
+  of its rate and over the last 2 s under 92% of it. Nobody in the first 10 s of play, so a freeze of about a second (one second of five)
+  is not shown; a member in the background is the holdback's. It works in a 2-player match too (it drops no one). The note goes when the
+  last 2 s are back at 92% of the rate or the member is no longer at the back in 30% of the window.
+- **Cause.** `connection` when the member's round trip is 40 ms or more above the best member's, or its recent round trips spread by
+  40 ms or more (the level it holds at against the one all but its worst samples stay under); otherwise `device`: its path is as good as
+  the others' and it still trails, so its game runs behind. A first verdict takes the larger half of the window; a shown cause changes
+  only when 80% of the window leans the other way. It is a guess from what the server sees (a device so busy that its pongs run late
+  looks like a connection for a moment), which is why the note says "looks like".
+- **Line.** `HOLD <code> <slot|-> [connection|device]`, to the lobby's members at wire level 3, on every change (`-`: nobody). The slot is
+  the match's seat, the same order as the `MATCH` line's names.
+- **Page** (`web/hold_note.js`, `#hold` at the bottom middle of the stage): "Bia holds the match back" with "looks like their device
+  (low game fps)" or "looks like their connection (late inputs, high ping)"; "You hold the match back" when it is this player. The
+  whole note is the tooltip. It takes no press and hides with the line `HOLD <code> -`.
+- **Check:** `node tools/browser_mp_test/slow_note.mjs` plays a fair match, one with a slow device (`WOTM_FRAMESPIN` on the second tab)
+  and one with a spiking connection (`net_lagproxy` spikes) on a local server, headless and muted, and reads both pages' notes.
+
 ## Rollback
 
 Off by default; `WOTM_ROLLBACK=<n>` (n = 1 to 3; in the browser `?WOTM_ROLLBACK=<n>` in the page address) turns it on for one PC (`docs/superpowers/specs/2026-11-25-rollback-hybrid-design.md`
@@ -257,7 +280,7 @@ from before it), so the wire changes only by adding, and every addition is negot
   that added it. The first addition that goes to a whole lobby at once also picks, per lobby, the lowest level among its members
   and uses only that (no such line exists yet). Level 1 adds the server's own
   level to `WELCOME` (`WELCOME <lobbies> wire=<n>`); a level 0 client gets `WELCOME <lobbies>` as always. Level 2 adds the global
-  world's `WORLD` line (see "The global world").
+  world's `WORLD` line (see "The global world"). Level 3 adds the `HOLD` line (see "Who holds the match back").
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.

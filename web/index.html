@@ -47,6 +47,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <link rel="modulepreload" href="front.js">
 <link rel="modulepreload" href="enter_key.js">
 <link rel="modulepreload" href="lobby.js">
+<link rel="modulepreload" href="hold_note.js">
 <link rel="modulepreload" href="world.js">
 <link rel="modulepreload" href="rate.js">
 <link rel="modulepreload" href="creations_ui.js">
@@ -156,6 +157,18 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #kdList li.you { color: var(--accent); font-weight: 700; }
   @media (pointer: coarse), (any-pointer: coarse) { #kd { top: calc(18% + 4px); } }   /* below the touch buttons' top row (touch.js ZONE.top) */
   #stage[inert] #kd { visibility: hidden; }
+  /* bottom middle, over the game: who holds an online match back and what it looks like (web/hold_note.js). Small, never takes a press
+     (the touch buttons keep the lower corners and sides); the tooltip only where a pointer can hover */
+  #hold { position: absolute; z-index: 6; bottom: 56px; left: 50%; translate: -50% 0; display: flex; gap: 8px; align-items: center; max-width: calc(100% - 32px); padding: 4px 12px 4px 8px;
+          border-radius: 12px; background: rgba(11, 11, 13, .78); border: 1px solid var(--warn); color: #fff; pointer-events: none; text-shadow: 0 1px 2px #000; }
+  #hold::before { content: "!"; flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--warn); color: #0b0b0d; font: 800 15px/1 system-ui, sans-serif; text-shadow: none; }
+  #hold.you { border-color: var(--accent); }
+  #hold.you::before { background: var(--accent); }
+  #hold p { margin: 0; }
+  #holdHead { font: 700 clamp(13px, 3.4vw, 16px)/1.2 system-ui, sans-serif; overflow-wrap: anywhere; }
+  #holdDetail { font: 400 clamp(12px, 3vw, 14px)/1.2 system-ui, sans-serif; color: #d8d8dc; }
+  @media (hover: hover) { #hold { pointer-events: auto; } }
+  #stage[inert] #hold { visibility: hidden; }
   #stage:fullscreen #bar { display: none; }
   #stage[inert] #bar { visibility: hidden; }
   #bar { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 12px; align-items: center; color: #b4b4bc; font-size: 12px;
@@ -311,6 +324,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <div class="row"><button id="keepWaiting" class="main">Keep waiting</button><button id="leaveMatch">Leave the match</button></div></div></div>
   <div id="kd" hidden><button id="kdMain" type="button" aria-expanded="false" aria-controls="kdList" aria-label="Your kills and deaths. Press for the standings."></button>
     <ol id="kdList" hidden aria-label="Standings"></ol></div>
+  <div id="hold" hidden role="status" aria-live="polite"><div><p id="holdHead"></p><p id="holdDetail"></p></div></div>
   <button id="resultSave" type="button" hidden>Save result card</button>
   <div id="bar"><span id="status">Choose how to play</span><button id="fullscreen" title="Fullscreen">Fullscreen</button>
     <button id="logToggle" title="Show the log">L</button></div>
