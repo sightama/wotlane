@@ -44,6 +44,12 @@ export function voteView(w, mine) {
   };
 }
 
+// The line as a press on `to` shows it before the server answers: the pick `from` (null: none) loses a vote and `to` gains one; the rest is the line's
+export function withVote(w, from, to) {
+  if (from === to) return w;
+  return { ...w, tally: w.tally.map((t) => ({ ...t, votes: t.votes + (t.stage === to ? 1 : 0) - (t.stage === from ? 1 : 0) })) };
+}
+
 export function voteLine(view) {
   const top = Math.max(0, ...view.choices.map((c) => c.votes));
   return top > 0 ? `Next city in ${view.endsIn} s: ${view.nextName} leads.` : `Next city in ${view.endsIn} s. Vote below; with no votes it is ${view.nextName}.`;

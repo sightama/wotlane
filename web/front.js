@@ -3,7 +3,7 @@
 import { isSubmitEnter } from './enter_key.js';
 import { LobbyClient, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
-import { cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, voteLine, voteView, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
+import { cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { lightMatchDrawing, readSettings, settingsSaved } from './settings.js';
@@ -124,9 +124,14 @@ function showWorldCard() {
 // The vote on the next city, over the game while the server says it is open: one button per city with its votes, the one this player
 // picked marked; a press sends the vote (the server takes it again to move it) and gives the keyboard back to the game
 let myVote = null;
+let newestWorld = null;   // the newest WORLD line: a press shows its vote on this, not on the line the buttons were built from
 let drawnVote = '';   // what the panel's buttons show now: they are rebuilt only when it changes, so a press and the focus are not lost each second
 function showVote(w, client) {
-  const view = voteView(w, myVote);
+  newestWorld = w;
+  drawVote(voteView(w, myVote), client);
+}
+
+function drawVote(view, client) {
   $('vote').hidden = !view;
   if (!view) {
     myVote = null;   // the next fight's vote starts empty
@@ -144,9 +149,10 @@ function showVote(w, client) {
     b.className = (c.mine ? 'mine ' : '') + (c.leading ? 'leading' : '');
     b.setAttribute('aria-pressed', String(c.mine));
     b.addEventListener('click', (e) => {
+      const before = myVote;
       myVote = c.stage;
       client.vote(c.stage);
-      showVote({ ...w, tally: w.tally.map((t) => ({ ...t, votes: t.votes + (t.stage === c.stage ? 1 : 0) - (t.stage === view.choices.find((o) => o.mine)?.stage ? 1 : 0) })) }, client);
+      drawVote(voteView(withVote(newestWorld, before, c.stage), myVote), client);
       if (e.detail > 0) document.getElementById('canvas')?.focus();
     });
     return b;
@@ -165,11 +171,12 @@ function leaveForNextCity(w) {
 // the reloaded page of a player the rotation moved: the same name and monster in the world again; the world is still emptying for a moment,
 // so a refusal is tried again a few times
 async function rejoinWorld(who) {
-  $('name').value = who.name;
-  $('monster').value = who.monster;
   for (let tries = 1; ; tries++) {
     if (front.hidden || lobby || entering) return;   // the player has chosen something else
-    lastEnterError = '';
+    if (tries === 1) {
+      $('name').value = who.name;
+      $('monster').value = who.monster;
+    }
     if (await joinWorld()) return;
     await new Promise((r) => setTimeout(r, 1500));
     if (!retryWorldJoin({ frontHidden: front.hidden, inLobby: !!lobby, entering, tries, error: lastEnterError })) return;
@@ -413,7 +420,10 @@ function wireLobby(client, build, state) {
       (s.mods ? `, modifiers: ${s.mods}` : '');
     warmLobbyMatch(s.stage);
   };
-  client.onError = (text) => say(friendlyError(text));
+  client.onError = (text) => {
+    if (/^(no vote is open|that city is not a choice)/.test(text)) myVote = null;   // the vote was not taken: the next WORLD line shows it as it stands
+    say(friendlyError(text));
+  };
   client.onClose = ({ code, clean }) => {
     window.wotmOut?.(`[lobby] the lobby connection closed: code ${code}${clean ? '' : ', not clean'}`);
     if (state.welcomed && !front.hidden) say('Lost the connection to the game server. Reload the page to try again.');
@@ -602,6 +612,7 @@ async function enterLobby(enter, rematch = false, joinCode = '', world = false) 
   $('chatLog').replaceChildren();
   stopWatchingLobbies();
   const buttons = ['joinWorld', 'single', 'host', 'join'].map($);
+  lastEnterError = '';   // a refusal of an earlier try says nothing about this one
   for (const b of buttons) b.disabled = true;   // one connection per click
   entering = true;
   try {
@@ -614,6 +625,7 @@ async function enterLobby(enter, rematch = false, joinCode = '', world = false) 
     // what the last match showed of this device, and whether it draws in software, for the other members
     const health = healthLine(rememberedHealth(localStorage), readSoftwareGl(window) === 1);
     if (health) lobby.health(health);
+    lastEnterError = '';
     lobby.diag(diagLine(joinFields([['build', build], ...(fullBuild ? [['full', fullBuild]] : []), ['lobby', lobby.code], ['name', myName]],
       deviceFields(window))));
     return true;

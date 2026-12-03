@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, storeWorldRejoin, takeWorldRejoin, retryWorldJoin } from './world.js';
+import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -139,4 +139,13 @@ test('a page moved by the rotation tries the world again only while the world is
   assert.equal(retryWorldJoin({ ...idle, inLobby: true }), false);      // another lobby joined meanwhile
   assert.equal(retryWorldJoin({ ...idle, entering: true }), false);     // a join is under way
   assert.equal(retryWorldJoin({ ...idle, tries: 10 }), false);          // enough
+});
+
+test('a press shows its vote at once: the old pick loses one, the new one gains one, and the rest of the line is the server\'s', () => {
+  const w = { fighting: true, vote: true, stage: '9', endsIn: 40, next: '4', tally: [{ stage: '1', votes: 0 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }] };
+  assert.deepEqual(withVote(w, null, '1').tally, [{ stage: '1', votes: 1 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }]);
+  assert.deepEqual(withVote(w, '4', '11').tally, [{ stage: '1', votes: 0 }, { stage: '4', votes: 1 }, { stage: '11', votes: 2 }]);
+  assert.equal(withVote(w, '4', '11').endsIn, 40);   // the time left is whatever the newest line said
+  assert.deepEqual(withVote(w, '11', '11').tally, w.tally);   // the same city again changes nothing
+  assert.deepEqual(w.tally[0], { stage: '1', votes: 0 });   // the line itself is not touched
 });
