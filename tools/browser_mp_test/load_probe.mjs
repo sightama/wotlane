@@ -20,6 +20,7 @@ const HELP = `Usage: node tools/browser_mp_test/load_probe.mjs [options]
   --visits LIST    comma list of: cold (fresh profile), warm (same build again), deploy (a later deploy, same wasm), (default all three)
   --later <dist>   the build the deploy visit opens (default: --dist with another page id and the same wasm); use the build of a
                    change under test, as long as its wasm is the one of --dist
+  --timeout S      give up on a visit after S seconds (default 240)
   --out <dir>      where the site and the profiles are made (default <repo>/runtime/load_probe)
 A visit's time runs from the navigation to the game log's "[boot] ... ready:" (title) or the first "[native] frame" (fight).
 The site is Caddy with the deploy owner's Caddyfile (WOTLANE_COORD, default ~/projects/wotlane-coord), reached through a throttling
@@ -83,7 +84,7 @@ async function visit(label, path) {
   const done = kind === 'fight' ? /\[native\] frame \d+ redraws=/ : /\[boot\].*ready:/;
   let clicked = false;
   for (;;) {
-    if (Date.now() - t0 > 240000) { marks.timeout = true; break; }
+    if (Date.now() - t0 > (Number(opt("timeout", "240")) * 1000)) { marks.timeout = true; lines.push(`  log tail (${label}): ` + (await page.evaluate(() => (window.wotmLog || []).slice(-8).join(" | ")).catch(() => "unreadable")) + ` state clicked=${clicked}`); break; }
     const state = await page.evaluate(({ done, title }) => {
       const log = window.wotmLog || [];
       const single = document.getElementById('single');

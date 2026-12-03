@@ -78,7 +78,7 @@ export async function startProdSite({ dists, data, outDir }) {
     const wasm = JSON.parse(readFileSync(join(dist, 'version.json'), 'utf8')).wasm;
     if (!brCache.has(wasm)) {
       const br = join(outDir, `wotm.${wasm.slice(0, 12)}.wasm.br`);
-      if (!existsSync(br)) sh('brotli', ['-f', '-q', '11', '-o', br, join(dist, 'wotm.wasm')]);
+      if (!existsSync(br)) { sh('brotli', ['-f', '-q', '11', '-o', `${br}.tmp`, join(dist, 'wotm.wasm')]); sh('mv', [`${br}.tmp`, br]); }
       brCache.set(wasm, br);
     }
     copyFileSync(brCache.get(wasm), join(root, 'web/b', page, 'wotm.wasm.br'));
