@@ -222,6 +222,14 @@ namespace
         return _mm_castsi128_ps(bits);
     }
 
+    // add, sub, mul with the result classified by its exact value in double
+    template <int D>
+    WOTM_VU0_FI __m128 addExact4(__m128 a, __m128 b, Fm &f) { return fin4<D>(_mm_add_ps(a, b), dAdd(W(a), W(b)), f); }
+    template <int D>
+    WOTM_VU0_FI __m128 subExact4(__m128 a, __m128 b, Fm &f) { return fin4<D>(_mm_sub_ps(a, b), dSub(W(a), W(b)), f); }
+    template <int D>
+    WOTM_VU0_FI __m128 mulExact4(__m128 a, __m128 b, Fm &f) { return fin4<D>(_mm_mul_ps(a, b), dMul(W(a), W(b)), f); }
+
     // ---- Flags from the float result alone, where they can't differ from the exact value's (the operands are normalized: no
     // subnormal, no infinity). A float result whose magnitude is strictly between FLT_MIN and FLT_MAX has an exact value of the same
     // sign inside the same range (rounding moved it half an ulp at most), so no zero, underflow or overflow, and the sign is the
@@ -258,7 +266,7 @@ namespace
             flagsFast<D>(r, z, f);
             return r;
         }
-        return fin4<D>(r, dAdd(W(a), W(b)), f);
+        return addExact4<D>(a, b, f);
     }
     template <int D>
     WOTM_VU0_FI __m128 subFast4(__m128 a, __m128 b, Fm &f)
@@ -270,7 +278,7 @@ namespace
             flagsFast<D>(r, z, f);
             return r;
         }
-        return fin4<D>(r, dSub(W(a), W(b)), f);
+        return subExact4<D>(a, b, f);
     }
     template <int D>
     WOTM_VU0_FI __m128 mulFast4(__m128 a, __m128 b, Fm &f)
@@ -282,7 +290,7 @@ namespace
             flagsFast<D>(r, z, f);
             return r;
         }
-        return fin4<D>(r, dMul(W(a), W(b)), f);
+        return mulExact4<D>(a, b, f);
     }
 
     // an infinity becomes the largest float of its sign (the VU has no infinity). Rounding to nearest can carry a madd's float
@@ -391,11 +399,11 @@ namespace vu0fast
 namespace vu0exact
 {
     template <int D>
-    WOTM_VU0_FI __m128 ADD4(__m128 a, __m128 b, Fm &f) { return fin4<D>(_mm_add_ps(a, b), dAdd(W(a), W(b)), f); }
+    WOTM_VU0_FI __m128 ADD4(__m128 a, __m128 b, Fm &f) { return addExact4<D>(a, b, f); }
     template <int D>
-    WOTM_VU0_FI __m128 SUB4(__m128 a, __m128 b, Fm &f) { return fin4<D>(_mm_sub_ps(a, b), dSub(W(a), W(b)), f); }
+    WOTM_VU0_FI __m128 SUB4(__m128 a, __m128 b, Fm &f) { return subExact4<D>(a, b, f); }
     template <int D>
-    WOTM_VU0_FI __m128 MUL4(__m128 a, __m128 b, Fm &f) { return fin4<D>(_mm_mul_ps(a, b), dMul(W(a), W(b)), f); }
+    WOTM_VU0_FI __m128 MUL4(__m128 a, __m128 b, Fm &f) { return mulExact4<D>(a, b, f); }
     template <int D>
     WOTM_VU0_FI __m128 MADD4(__m128 c, __m128 a, __m128 b, Fm &f, bool sub) { return madd4Exact<D>(c, a, b, f, sub); }
 #include "wotm_vu0_native.gen.inc"

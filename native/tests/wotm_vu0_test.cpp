@@ -1,5 +1,5 @@
 // ABOUTME: Unit tests of the native VU0 arithmetic's edge cases that recorded calls rarely reach (a madd past the largest float
-// ABOUTME: saturates, as the VU does) and of the floating-point mode guard. Built with wotm_vu0_native.cpp by native/tests/CMakeLists.txt.
+// ABOUTME: saturates, as the VU does; the float-path flags equal the exact ones) and of the floating-point mode guard. Built with wotm_vu0_native.cpp by native/tests/CMakeLists.txt.
 #include "wotm_vu0_native.cpp"
 #include <cfenv>
 #include <cstdio>
@@ -24,7 +24,7 @@ namespace
     {
         Fm f;
         float out[4];
-        _mm_storeu_ps(out, MADD4<15>(_mm_set1_ps(c), _mm_set1_ps(a), _mm_set1_ps(b), f, sub));
+        _mm_storeu_ps(out, maddFast4<15>(_mm_set1_ps(c), _mm_set1_ps(a), _mm_set1_ps(b), f, sub));
         const bool bad = bitsOf(out[0]) != bitsOf(want);
         std::printf("%s %s: %a, want %a (mac %x status %x)\n", bad ? "FAIL" : "ok  ", what, out[0], want, f.mac, f.cur);
         return bad;
@@ -56,15 +56,15 @@ namespace
             for (size_t j = 0; j < n; ++j)
             {
                 const __m128 a = vec(i), b = vec(j);
-                { Fm f; out(ADD4<15>(a, b, f), f); }
-                { Fm f; out(SUB4<15>(a, b, f), f); }
-                { Fm f; out(MUL4<15>(a, b, f), f); }
-                { Fm f; out(ADD4<5>(a, b, f), f); }
-                { Fm f; out(MUL4<10>(a, b, f), f); }
+                { Fm f; out(addFast4<15>(a, b, f), f); }
+                { Fm f; out(subFast4<15>(a, b, f), f); }
+                { Fm f; out(mulFast4<15>(a, b, f), f); }
+                { Fm f; out(addFast4<5>(a, b, f), f); }
+                { Fm f; out(mulFast4<10>(a, b, f), f); }
                 for (size_t k = 0; k < n; k += 3)
                 {
-                    { Fm f; out(MADD4<15>(vec(k), a, b, f, false), f); }
-                    { Fm f; out(MADD4<15>(vec(k), a, b, f, true), f); }
+                    { Fm f; out(maddFast4<15>(vec(k), a, b, f, false), f); }
+                    { Fm f; out(maddFast4<15>(vec(k), a, b, f, true), f); }
                 }
             }
         for (int32_t v : {0, 1, -1, 16777217, -16777219, 2147483647, static_cast<int32_t>(0x80000000u), 123456789})
@@ -74,6 +74,72 @@ namespace
         return h;
     }
     constexpr uint64_t kSweepDigest = 0x0dd7492b4fc44e33ull;   // the Mac (ARM through sse2neon), wasm and x86 AVX2 (Rosetta) agree
+
+    // The float-path helpers (addFast4 and friends) against the exact ones in double, operation by operation: the same result bits and
+    // the same flags. The grid adds values at the float path's limits to the sweep's: around FLT_MIN and FLT_MAX, the madd margins
+    // (2^-124, 2^126), products that underflow or overflow, and sums that cancel down to tiny values
+    int fastEqualsExact()
+    {
+        const float g[] = {0.0f, -0.0f, FLT_MIN, -FLT_MIN, 0x1.000002p-126f, 0x1.000004p-126f, 0x1p-125f, 0x1.fffffep-125f, 0x1p-124f,
+                           -0x1p-124f, 0x1p-63f, -0x1p-64f, 0x1p-62f, 1e-20f, 1.0f, -1.0f, 0x1.000002p+0f, -0x1.000002p+0f,
+                           0x1.fffffep-1f, 0x1.000004p+0f, 0.1f, -0.75f, 3.0f, 1.5f, 0x1p63f, -0x1p64f, 0x1p64f, 0x1.fffffep125f,
+                           0x1p126f, -0x1p126f, 0x1p103f, 0x1.fffffcp+127f, FLT_MAX, -FLT_MAX, 12345.678f, -1e30f};
+        const size_t n = sizeof g / sizeof g[0];
+        auto vec = [&](size_t k) { return _mm_setr_ps(g[k % n], g[(k + 5) % n], g[(k + 11) % n], g[(k + 17) % n]); };
+        uint64_t ops = 0, bad = 0;
+        auto same = [&](__m128 x, const Fm &fx, __m128 y, const Fm &fy, const char *what, size_t i, size_t j, size_t k) {
+            ++ops;
+            if (std::memcmp(&x, &y, 16) == 0 && fx.mac == fy.mac && fx.cur == fy.cur && fx.ext == fy.ext)
+                return;
+            if (++bad <= 5)
+                std::printf("     %s differs at grid %zu, %zu, %zu: mac %x/%x cur %x/%x ext %x/%x (float path/exact)\n", what, i, j, k, fx.mac,
+                            fy.mac, fx.cur, fy.cur, fx.ext, fy.ext);
+        };
+#define WOTM_VU0_TEST_BOTH(fast, exact, what, ...)                                                                                     \
+    {                                                                                                                                  \
+        Fm fx, fy;                                                                                                                     \
+        const __m128 x = fast(__VA_ARGS__, fx), y = exact(__VA_ARGS__, fy);                                                            \
+        same(x, fx, y, fy, what, i, j, k);                                                                                             \
+    }
+#define WOTM_VU0_TEST_MADD(fast, exact, what, c, a, b, sub)                                                                           \
+    {                                                                                                                                  \
+        Fm fx, fy;                                                                                                                     \
+        const __m128 x = fast(c, a, b, fx, sub), y = exact(c, a, b, fy, sub);                                                          \
+        same(x, fx, y, fy, what, i, j, k);                                                                                             \
+    }
+        for (size_t i = 0; i < n; ++i)
+            for (size_t j = 0; j < n; ++j)
+            {
+                const __m128 a = vec(i), b = vec(j);
+                const size_t k = 0;
+                WOTM_VU0_TEST_BOTH(addFast4<15>, addExact4<15>, "add", a, b)
+                WOTM_VU0_TEST_BOTH(subFast4<15>, subExact4<15>, "sub", a, b)
+                WOTM_VU0_TEST_BOTH(mulFast4<15>, mulExact4<15>, "mul", a, b)
+                WOTM_VU0_TEST_BOTH(addFast4<1>, addExact4<1>, "add.x", a, b)
+                WOTM_VU0_TEST_BOTH(mulFast4<6>, mulExact4<6>, "mul.yz", a, b)
+                for (size_t k = 0; k < n; ++k)
+                {
+                    const __m128 c = vec(k);
+                    WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "madd", c, a, b, false)
+                    WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "msub", c, a, b, true)
+                    WOTM_VU0_TEST_MADD(maddFast4<9>, madd4Exact<9>, "madd.xw", c, a, b, false)
+                }
+            }
+        // sums that cancel: c = -(a*b) rounded, so the exact sum is the product's rounding error (tiny, or zero)
+        for (size_t i = 0; i < n; ++i)
+            for (size_t j = 0; j < n; ++j)
+            {
+                const size_t k = 0;
+                const __m128 a = vec(i), b = vec(j), c = _mm_sub_ps(_mm_setzero_ps(), _mm_mul_ps(a, b));
+                WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "madd cancelling", c, a, b, false)
+                WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "msub cancelling", _mm_sub_ps(_mm_setzero_ps(), c), a, b, true)
+            }
+#undef WOTM_VU0_TEST_BOTH
+#undef WOTM_VU0_TEST_MADD
+        std::printf("%s the float-path flags give the exact path's result and flags (%llu operations, %llu differ)\n", bad ? "FAIL" : "ok  ",
+                    static_cast<unsigned long long>(ops), static_cast<unsigned long long>(bad));
+        return bad ? 1 : 0;
+    }
 
 #if !defined(__EMSCRIPTEN__)
     // the C runtime's descriptor calls, by their Windows or POSIX names
@@ -173,6 +239,7 @@ int main()
                  "product ties up, then the sum ties up past the largest float while the exact sum is the largest float");
     bad += check(FLT_MAX, std::nextafter(FLT_MAX, 0.f), 1.0f + 0x1p-23f, false, FLT_MAX, "product and sum past the largest float");
     bad += check(-FLT_MAX, std::nextafter(FLT_MAX, 0.f), 1.0f + 0x1p-23f, true, -FLT_MAX, "msub: product and sum past -largest");
+    bad += fastEqualsExact();
     {
         const uint64_t digest = sweepDigest();
         const bool ok = digest == kSweepDigest;
