@@ -552,11 +552,12 @@ namespace wotm_net::proto
         }
         uint32_t riseLevel() const { return highestBut(n_ * 3 / kSamples); }
         uint32_t fallLevel() const { return highestBut(n_ / kSamples); }
-        // how far the worst round trips (all but the highest one) rise above the middle one: a spike that lasts for seconds shows, a
+        // how far the worst round trips (all but the highest one) rise above the base one: a spike that lasts for seconds shows, a
         // round trip that sits high does not (the input delay covers that); 0 with no samples
-        uint32_t spreadMs() const { return n_ == 0 ? 0u : fallLevel() - usualMs(); }
-        // the middle round trip: what the path usually costs, which a spike in under half of the window does not move; 0 with no samples
-        uint32_t usualMs() const { return highestBut(n_ / 2); }
+        uint32_t spreadMs() const { return n_ == 0 ? 0u : fallLevel() - baseMs(); }
+        // the base round trip: what the path costs when it is not spiking, the fourth lowest of 16 samples, which spikes in up to three
+        // quarters of the window do not move; 0 with no samples
+        uint32_t baseMs() const { return highestBut(n_ * 3 / 4); }
 
     private:
         // the highest sample once the `skip` highest are left out

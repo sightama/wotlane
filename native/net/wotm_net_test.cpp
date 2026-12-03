@@ -602,23 +602,26 @@ namespace
         CHECK(PW::compensate(2, 100, 20, 7, 7, 0.0) == 2u);        // no frame length: nothing to take off
     }
 
-    // how far the worst round trips rise above the usual one (RttWindow::spreadMs): a spike that lasts for seconds counts, a steady
+    // how far the worst round trips rise above the base one (RttWindow::spreadMs): a spike that lasts for seconds counts, a steady
     // high round trip does not
     TEST(rtt_window_spread_is_the_worst_above_the_usual)
     {
-        wotm_net::proto::RttWindow steady, spiking, high;
+        wotm_net::proto::RttWindow steady, spiking, high, mostlySpiking;
         for (int i = 0; i < 16; ++i)
         {
             steady.add(20);
             high.add(160);
             spiking.add(i % 16 < 5 ? 140 : 20);   // 5 of the last 16 samples are high: a spike of 2.5 s in 8 s
+            mostlySpiking.add(i % 16 < 11 ? 140 : 20);   // 11 of 16: a duty cycle of 69%, and the base level is still the low one
         }
         CHECK(steady.spreadMs() == 0u);
         CHECK(high.spreadMs() == 0u);
         CHECK(spiking.spreadMs() == 120u);
         CHECK(wotm_net::proto::RttWindow().spreadMs() == 0u);
-        // the usual level is the middle one: a spike in under half the window leaves it, a steady level is it
-        CHECK(steady.usualMs() == 20u && high.usualMs() == 160u && spiking.usualMs() == 20u && wotm_net::proto::RttWindow().usualMs() == 0u);
+        // the base level is a low one (the fourth lowest of 16): spikes in up to three quarters of the window leave it, a steady level is it
+        CHECK(steady.baseMs() == 20u && high.baseMs() == 160u && spiking.baseMs() == 20u && mostlySpiking.baseMs() == 20u &&
+              wotm_net::proto::RttWindow().baseMs() == 0u);
+        CHECK(mostlySpiking.spreadMs() == 120u);
     }
 
     // A config hash is "<settings hash>:<mods digest>": a refusal says which part differs, so a player knows whether to import the
@@ -2685,7 +2688,6 @@ namespace
     TEST(match_tells_wire_level_3_pages_who_holds_it_back)
     {
         ServerConfig cfg = testConfig();
-        cfg.forcedDelay = 2;
         RunningServer rs(cfg);
         auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1}, 1, "b1", 0, {"wire=" + std::to_string(p::kWire), "wire=2"});
         MatchClient a, b;
@@ -2726,7 +2728,6 @@ namespace
     TEST(match_clears_the_hold_note_when_the_named_member_leaves)
     {
         ServerConfig cfg = testConfig();
-        cfg.forcedDelay = 2;
         RunningServer rs(cfg);
         auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1}, 1, "b1", 0, {"wire=" + std::to_string(p::kWire), "wire=" + std::to_string(p::kWire)});
         MatchClient a, b;

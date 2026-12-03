@@ -213,10 +213,11 @@ The page shows who is slowing an online match, so a player who feels lag knows w
 simulation, the sim id or the guest state reads it, and nobody is dropped by it (that is the holdback above).
 
 - **Server** (`native/net/wotm_net_pacewatch.hpp`, fed every 100 ms from `Server::holdbackTick`). A member's trail is how far its inputs
-  are behind the one furthest ahead, less what its steady path and its input delay account for: its usual round trip (the middle one
-  of the 8 s window, which a spike does not move) against the shortest one, one way, and its delay against the longest, so a healthy far player is not at the back.
+  are behind the one furthest ahead, less what its steady path and its input delay account for: its base round trip (the fourth
+  lowest of 16 in the 8 s window, which spikes in up to three quarters of it do not move) against the shortest one, one way, and its
+  delay (what its round trips call for, before a rollback cut) against the longest, so a healthy far player is not at the back.
   The note names the member alone at the back (the only one with the largest trail, above 0) in at least 60% of the last 5 s, once the
-  match's pace over those 5 s is under 75% of its rate and over the last 2 s under 92% of it. Only samples taken while the last second
+  match's pace over those 5 s is under 75% of its rate and over the last 2 s under 92% of it. Only samples taken while the last half second
   ran under 92% of the rate count towards who is at the back, so someone who trails a frame in healthy play is not blamed for another
   member's short freeze. There is no note in the first 10 s of play. A freeze of about a second (one second of five) does not show. A
   member in the background is the holdback's: it hides everyone else's trail and is never named. Two members that trail alike are not
@@ -224,8 +225,8 @@ simulation, the sim id or the guest state reads it, and nobody is dropped by it 
   member is no longer at the back in 30% of the window, or it left or went to the background. The server also sends `-` when the named
   member is dropped or leaves, when the match stops on a desync and when it ends.
 - **Cause.** `connection` when the member's round trips spread by 40 ms or more (`RttWindow::spreadMs`: the second highest of the 8 s
-  window against the middle one, so a spike of a couple of seconds counts and a steady high round trip does not) or its usual round
-  trip is longer than the input delay can cover (30 frames of the match's rate); otherwise `device`: its path is steady and it still
+  window against the base one, so a spike of a couple of seconds counts and a steady high round trip does not) or its base round
+  trip needs more than the 15 frames the input delay is capped at (`proto::pathFrames`); otherwise `device`: its path is steady and it still
   trails, so its game runs behind. A first verdict takes the larger half of the window; a shown cause changes only when 80% of the
   window leans the other way. It is a guess from what the server sees (a device so busy that its pongs run late looks like a connection
   for a moment), which is why the note says "looks like". With `--delay` the server takes no round trip samples, so the cause

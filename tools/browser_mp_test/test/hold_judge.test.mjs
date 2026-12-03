@@ -34,7 +34,14 @@ test('the slow member can be the first one: the second page is the observer', ()
 
 test('mustHide wants the observer\'s note to go again after it showed', () => {
   const always = [[ev(15, other(2, 'connection'))], [ev(16, self('connection'))]];
-  assert.equal(judge({ slow: 1, cause: 'connection', mustHide: true }, always).length, 1);
-  const hides = [[ev(15, other(2, 'connection')), ev(22, null), ev(26, other(2, 'connection'))], [ev(16, self('connection'))]];
+  assert.equal(judge({ slow: 1, cause: 'connection', mustHide: true }, always).length, 2);   // neither page's note went again
+  const hides = [[ev(15, other(2, 'connection')), ev(22, null), ev(26, other(2, 'connection'))], [ev(16, self('connection')), ev(22, null), ev(27, self('connection'))]];
   assert.deepEqual(judge({ slow: 1, cause: 'connection', mustHide: true }, hides), []);
+});
+
+test('mustHide wants the slow member\'s own note to go again too, so a note stuck on its page fails', () => {
+  const stuckSelf = [[ev(15, other(2, 'connection')), ev(22, null), ev(26, other(2, 'connection'))], [ev(16, self('connection'))]];
+  assert.equal(judge({ slow: 1, cause: 'connection', mustHide: true }, stuckSelf).length, 1);
+  const both = [[ev(15, other(2, 'connection')), ev(22, null)], [ev(16, self('connection')), ev(22, null)]];
+  assert.deepEqual(judge({ slow: 1, cause: 'connection', mustHide: true }, both), []);
 });
