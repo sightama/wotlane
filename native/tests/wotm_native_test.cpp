@@ -710,6 +710,90 @@ namespace
         CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0xFFFFFFF0u, 2.f));          // no wrap around
     }
 
+    // Grow makes the hit volumes as big as the monster is drawn by scaling its body dimensions (m_bodyHeight 0xB4, m_heightAboveCOG 0xB8,
+    // m_rearOffset 0xC0, m_width 0xC4 and the reach at 0x2BC) for one stretch of game code. BodyScope scales the monsters it is given, once: a scope
+    // inside another does nothing; it puts the saved bits back by the addresses it was given, whatever happened in between, also when an exception
+    // leaves the stretch
+    TEST(grow_scales_the_body_for_one_stretch_and_puts_the_exact_bits_back)
+    {
+        namespace md = wotm::modifiers;
+        std::vector<uint8_t> ram(0x4000, 0);
+        const uint32_t m0 = 0x1000, m1 = 0x2000;
+        const float base[md::kBodyDims] = {10.f, 20.f, 3.f, 40.f, 7.f};
+        for (uint32_t m : {m0, m1})
+            for (uint32_t i = 0; i < md::kBodyDims; ++i)
+                std::memcpy(&ram[m + md::kBodyDimOffsets[i]], &base[i], 4);
+        const std::vector<uint8_t> before = ram;
+        auto at = [&](uint32_t m, uint32_t off) { float f; std::memcpy(&f, &ram[m + off], 4); return f; };
+        const uint32_t size = static_cast<uint32_t>(ram.size());
+        int depth = 0;
+
+        {   // both monsters scaled by their own factor; the exact bits come back at the end
+            const uint32_t addrs[2] = {m0, m1};
+            const int milli[2] = {1500, 1250};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 2);
+            CHECK(depth == 1 && scope.active());
+            for (uint32_t i = 0; i < md::kBodyDims; ++i)
+                CHECK(at(m0, md::kBodyDimOffsets[i]) == base[i] * 1.5f && at(m1, md::kBodyDimOffsets[i]) == base[i] * 1.25f);
+        }
+        CHECK(ram == before && depth == 0);
+
+        {   // the game's own size (1000) and a monster that is no monster (null-ish, or ending past the RAM) are left alone
+            const uint32_t addrs[3] = {m0, 0x10, 0x4000 - 8};
+            const int milli[3] = {1000, 1500, 1500};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 3);
+            CHECK(ram == before);
+        }
+        CHECK(ram == before && depth == 0);
+
+        {   // a scope inside a scope does nothing: the size is applied once, and only the outer one puts the bits back
+            const uint32_t addrs[1] = {m0};
+            const int milli[1] = {1500};
+            md::BodyScope outer(ram.data(), size, depth, addrs, milli, 1);
+            {
+                md::BodyScope inner(ram.data(), size, depth, addrs, milli, 1);
+                CHECK(!inner.active() && depth == 1);
+                CHECK(at(m0, 0xC4) == 40.f * 1.5f);   // not 40 * 1.5 * 1.5
+            }
+            CHECK(at(m0, 0xC4) == 40.f * 1.5f && depth == 1);
+        }
+        CHECK(ram == before && depth == 0);
+
+#ifndef __EMSCRIPTEN__   // the browser build has no C++ exceptions, so nothing unwinds through a stretch there
+        try   // an exception leaving the stretch (an unwind) still puts the bits back
+        {
+            const uint32_t addrs[1] = {m1};
+            const int milli[1] = {2000};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 1);
+            CHECK(at(m1, 0xB8) == 40.f);
+            throw 1;
+        }
+        catch (int) {}
+        CHECK(ram == before && depth == 0);
+#endif
+
+        {   // the addresses are copied when the scope opens: changing the caller's table afterwards does not move the restore
+            uint32_t addrs[1] = {m0};
+            const int milli[1] = {1500};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 1);
+            addrs[0] = m1;
+            (void)scope;
+        }
+        CHECK(ram == before);
+
+        {   // the game rewrote a dimension inside the stretch (nothing is known to: initDynamics only runs at the level's load): the base still goes back, and it is counted
+            const uint32_t addrs[1] = {m0};
+            const int milli[1] = {1500};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 1);
+            const float fresh = 99.f;
+            std::memcpy(&ram[m0 + 0xC4], &fresh, 4);
+            CHECK(scope.restore() == 1);
+            CHECK(at(m0, 0xC4) == 40.f && depth == 0);
+            CHECK(scope.restore() == 0);   // restoring twice does nothing more
+        }
+        CHECK(ram == before);
+    }
+
     // Fast Monsters: full speed almost at once (acceleration well above the speed factor) and every animation of a monster at
     // kFastAnim. A clip's speed changes without a jump in its time: running, its time keeps counting from the switch at the new rate;
     // paused, it stays where it was. The inverse factor gives the original speed back.
