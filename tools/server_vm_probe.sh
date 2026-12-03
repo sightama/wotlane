@@ -31,7 +31,8 @@ while [ $# -gt 0 ]; do
         *) usage >&2; echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
-case $seconds in ''|*[!0-9]*|0) usage >&2; echo "--seconds must be a whole number from 1" >&2; exit 2 ;; esac
+case $seconds in ''|*[!0-9]*) seconds=0 ;; esac
+[ "$seconds" -ge 1 ] || { usage >&2; echo "--seconds must be a whole number from 1" >&2; exit 2; }
 [ -r /proc/stat ] || { echo "this script needs Linux (/proc/stat)" >&2; exit 2; }
 
 hz=$(getconf CLK_TCK)
@@ -97,8 +98,8 @@ else
     echo "no systemctl"
 fi
 if command -v journalctl >/dev/null 2>&1; then
-    journal=$(journalctl -u "$unit" --no-pager --since "24 hours ago" 2>/dev/null) || journal=
-    lines=$(printf '%s\n' "$journal" | grep -E '\[server\] visitors( \((day ended|shutdown)\))? day=' | tail -30)
+    lines=$(journalctl -u "$unit" --no-pager --since "24 hours ago" 2>/dev/null |
+        grep -E '\[server\] visitors( \((day ended|shutdown)\))? day=' | tail -30)
     if [ -n "$lines" ]; then
         printf '%s\n' "$lines"
     else

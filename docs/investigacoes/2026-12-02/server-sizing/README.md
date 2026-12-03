@@ -12,8 +12,12 @@ Base: `origin/wip/browser` (tip `0bb77c7f`) plus the branch `sightama/wotlane-se
   `Server::tickMatches` calls `InputTimeline::discardBefore` with the oldest frame every member has acknowledged, so the map holds
   seconds of input, not minutes. Item 3 closes with no code change.
 - **Visitor counts** now reach the journal (this branch). Nothing changes for players.
-- **The idle VM CPU (28 to 34%) is not explained from here.** `tools/server_vm_probe.sh` is a read-only probe for the deploy owner; the
-  hypotheses and what each reading would show are below.
+- **On the VM, Caddy costs more than the server.** The deploy owner's run of the first probe version (upper bounds) shows a 2-player match
+  at Caddy 4.5% and `wotm_server` 3.2% of one vCPU, so the loopback numbers understate the VM's cost per match; plan for 3 simultaneous
+  matches on the e2-micro until an 8-player match is probed.
+- **The idle VM is idle inside.** The same run shows 99.5% idle and `wotm_server` at 0.14% of a vCPU with no players, so the 28 to 34% in
+  Cloud Monitoring is not in-guest CPU work (hypothesis 4 below). `tools/server_vm_probe.sh` stays as the read-only check, and the
+  reference for an 8-player match.
 
 ## 1. Server load measurements
 
@@ -59,10 +63,12 @@ available during a 2-browser match plus 1 GB swap, Caddy and Cloudflare in front
 
 - **Memory:** the server uses 3 MB for 8 rooms. Memory is not what fills the VM; Caddy, the guest agent and the page's static files are.
   Not a limit before 100 rooms.
-- **CPU:** at 3.4% of a core per room (loopback) the server alone would use the whole quarter-vCPU sustained share at about 7 rooms (7 x 3.4% is 24% of a core). That also treats a Mac core and an e2-micro vCPU as equally fast, which they are not, so the real figure is lower. Before the
-  deploy owner reports Caddy's cost and the VM's real baseline, plan for **about 4 simultaneous 8-player rooms (32 players)** on an
-  e2-micro without touching its burst budget, and treat 6 or more as untested. This is an estimate with the Caddy cost left out, not a
-  measurement.
+- **CPU:** on loopback the server costs 3.4% of a core per 8-player room, but the VM says more (section 5, old probe): a 2-player match
+  cost Caddy 4.5% and the server 3.2% of one vCPU, at most (the old probe's own spawn cost is in those numbers). Caddy costs more than the
+  server, and the VM's cost per match is above what loopback predicts for a bigger room, so the loopback numbers do not carry over
+  directly. A 2-player match is therefore already about 7.7% of a vCPU, and the quarter-vCPU sustained share would be used by about 3 such
+  matches. Treat **3 simultaneous matches** as the proven ceiling on an e2-micro until the new probe is run during an 8-player match, and
+  anything above that as untested. The cost of one 8-player room on the VM is the number to get next.
 - **The server's own caps:** 16 open lobbies (`--lobbies`), 8 players each. The cap is not what limits the VM.
 - **Egress:** the cost grows with players, not rooms, and is not measured here. Using the doc's 10 to 25 KB/s per player, 32 players is
   0.3 to 0.8 MB/s. Check the current egress price on the GCP pricing page for the exact cost; I could not read a price in this session and do
@@ -71,7 +77,7 @@ available during a 2-browser match plus 1 GB swap, Caddy and Cloudflare in front
 When to upgrade (each is a reading the probe or Cloud Monitoring gives):
 1. The probe's `steal` or CPU `some` pressure is above a few percent while players are in matches, or the VM's CPU stays above its sustained
    share for a whole match. Move to a machine with a dedicated vCPU (an e2-standard-2 or similar). Read its price from the GCP calculator.
-2. More than about 4 rooms at once is a normal peak (the journal's `visitors` lines and the match counts show it).
+2. More than about 3 matches at once is a normal peak (the journal's `visitors` lines and the match counts show it).
 3. The latency to the players is the problem rather than the load: a second VM in another region helps there (limitation 3.6), a bigger
    VM does not.
 A bigger VM does not make the single server process faster; the first scaling step is one process per few rooms (each process takes its own
@@ -114,7 +120,15 @@ shows nothing using it (load average 0.04); `wotm_server` itself used 2 h 35 min
 here: an idle server costs 0.05% of a core on this Mac, which shows the polling is not the cause on that scale (the VM's 2.1% was measured
 before `wotm_server` started waiting 100 ms instead of 5 ms while nobody is connected, commit `3e5b5c59`; once that is deployed the figure should fall).
 
-I cannot read the prod VM, so the cause is unproven. The hypotheses, in the order I would check them:
+**What the VM showed.** The deploy owner ran the first version of the probe on the VM. Those numbers are upper bounds: that version
+started hundreds of short processes inside its sample and counted them (the current version does not). Idle (no players): 99.5% of all
+vCPU time idle, `wotm_server` at 0.14% of one vCPU. A 2-player match: 95.3% idle, Caddy 4.5% and `wotm_server` 3.2% of one vCPU. So in the
+guest almost nothing runs when idle, and Cloud Monitoring's 28 to 34% is a number the guest does not see: hypothesis 4 below, probably
+how the metric treats a fractional-core machine. It is not a sign of work to remove, and not a number to size by. What is still open is
+why a 2-player match costs the VM this much (Caddy's share included) compared with loopback; the new probe, run during an 8-player match,
+gives the figure without its own cost.
+
+I cannot read the prod VM myself, so the cause of the Monitoring number is still unproven. The hypotheses, in the order I would check them:
 
 1. **The metric is relative to something other than what `top` sees.** On a shared-core machine the hypervisor can charge the guest for
    time the guest does not see as busy, and `steal` in `/proc/stat` shows part of it. Reading: the probe's section 1 shows steal above a
