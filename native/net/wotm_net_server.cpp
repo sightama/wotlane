@@ -182,6 +182,7 @@ namespace wotm_net
         l.worldCounting = false;
         l.worldEndsAt = {};
         l.worldVote.clear();
+        l.worldRotating = false;
     }
 
     void Server::poll(int ms)
@@ -800,6 +801,8 @@ namespace wotm_net
     void Server::sendWorld(int li)
     {
         Lobby &l = lobbies_[static_cast<size_t>(li)];
+        if (l.worldRotating)
+            return;
         l.worldLastLine = Clock::now();
         std::string line = "WORLD " + l.code + (l.match ? " fighting" : " waiting");
         const int seats = l.match ? static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; }))
@@ -835,7 +838,7 @@ namespace wotm_net
     // the last worldVoteMs of a world fight that rotates
     bool Server::voteOpen(const Lobby &l) const
     {
-        return l.world && l.match && cfg_.worldRotateMs > 0 &&
+        return l.world && l.match && !l.worldRotating && cfg_.worldRotateMs > 0 && cfg_.worldVoteMs > 0 &&
                Clock::now() >= l.worldEndsAt - std::chrono::milliseconds(std::min(cfg_.worldVoteMs, cfg_.worldRotateMs));
     }
 
@@ -870,6 +873,7 @@ namespace wotm_net
         log("lobby %s: the fight on stage %s is over; the world moves to stage %s", l.code.c_str(), l.stage.c_str(), next.c_str());
         diagEvent(l, "event=world_rotate stage=" + l.stage + " next=" + next);
         l.stage = next;
+        l.worldRotating = true;   // from here the members only hear that it is over (the line above) and LEFT
         Match &m = *l.match;
         for (size_t si = 0; si < m.slots.size(); ++si)
         {
@@ -881,7 +885,15 @@ namespace wotm_net
                 dataOf(s.peer) = nullptr;
                 refuse(s.peer, "world-rotating next=" + next + " the world moves to the next city");
             }
-            dropSlot(m, static_cast<int>(si));
+            dropSlot(m, static_cast<int>(si), false);
+        }
+        // a member with no slot in the match (one still on its way into the fight) is taken out too: the world must always get to an empty
+        // lobby, or it waits for a join or a leave that nobody is going to make
+        const std::vector<int> rest = l.members;
+        for (int ci : rest)
+        {
+            conns_[static_cast<size_t>(ci)]->link->sendLine("LEFT " + l.code);
+            leaveLobby(ci);
         }
         finishMatchIfEveryoneGone(li);
     }
@@ -1059,6 +1071,8 @@ namespace wotm_net
         Lobby &l = lobbies_[static_cast<size_t>(c.lobby)];
         const int li = c.lobby;
         l.members.erase(std::remove(l.members.begin(), l.members.end(), ci), l.members.end());
+        if (l.world)
+            l.worldVote.drop(ci);   // the next connection to take this index must not inherit the vote
         c.lobby = -1;
         c.token.clear();   // leaving on purpose gives the rejoin up
         c.hasHealth = false;

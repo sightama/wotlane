@@ -4694,6 +4694,24 @@ namespace
         CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=1 wins=0 mods=jump");
     }
 
+    TEST(world_rotation_sends_one_rotating_line_and_no_fight_state_while_it_empties_the_match)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 900;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        readUntil(b, "MATCH");
+        // what the second member hears from the move to its own LEFT: the rotating line, and no WORLD fighting line after it (the vote
+        // would open again for the city that comes next)
+        const std::string lines = linesUntil(b, "LEFT WRLD");
+        const size_t rotating = lines.find("WORLD WRLD rotating");
+        CHECK(rotating != std::string::npos);
+        CHECK(rotating != std::string::npos && lines.find("WORLD WRLD fighting", rotating) == std::string::npos);
+        CHECK(lines.find("vote=1", rotating == std::string::npos ? 0 : rotating) == std::string::npos);
+    }
+
     TEST(world_without_a_vote_goes_by_the_rotation_and_a_vote_outside_the_world_is_refused)
     {
         ServerConfig cfg = rotatingWorldConfig();

@@ -190,6 +190,10 @@ export class LobbyClient {
 
   receive(line) {
     const p = parseLine(line);
+    if (p.cmd === 'ERROR' && /^(no vote is open|that city is not a choice|join the world first)/.test(p.rest)) {
+      this.onError?.(p.rest);   // the refusal of a VOTE, which nothing waits for: not the answer to a request that does
+      return;
+    }
     if (p.cmd === 'ERROR' && /^unknown command: DIAG$/.test(p.rest)) {
       this.diagUnsupported = true;   // a server from before diagnostics: not an answer to any request that waits
       return;

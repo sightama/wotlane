@@ -3,7 +3,7 @@
 import { isSubmitEnter } from './enter_key.js';
 import { LobbyClient, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
-import { storeWorldRejoin, takeWorldRejoin, takenSpecies, voteLine, voteView, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
+import { cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, voteLine, voteView, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { lightMatchDrawing, readSettings, settingsSaved } from './settings.js';
@@ -113,7 +113,7 @@ function showWorldCard() {
   $('inLobby').hidden = false;
   $('chat').hidden = true;
   $('codeLabel').textContent = 'Global world';
-  $('code').textContent = 'Tsunopolis';
+  $('code').textContent = cityName(lobby?.settings?.stage ?? lastWorld?.stage ?? '9');
   $('copyInvite').hidden = true;
   $('guestSettings').hidden = true;
   $('start').hidden = true;
@@ -124,14 +124,19 @@ function showWorldCard() {
 // The vote on the next city, over the game while the server says it is open: one button per city with its votes, the one this player
 // picked marked; a press sends the vote (the server takes it again to move it) and gives the keyboard back to the game
 let myVote = null;
+let drawnVote = '';   // what the panel's buttons show now: they are rebuilt only when it changes, so a press and the focus are not lost each second
 function showVote(w, client) {
   const view = voteView(w, myVote);
   $('vote').hidden = !view;
   if (!view) {
     myVote = null;   // the next fight's vote starts empty
+    drawnVote = '';
     return;
   }
   $('voteLine').textContent = voteLine(view);
+  const key = JSON.stringify(view.choices);
+  if (key === drawnVote) return;
+  drawnVote = key;
   $('voteChoices').replaceChildren(...view.choices.map((c) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -162,9 +167,12 @@ function leaveForNextCity(w) {
 async function rejoinWorld(who) {
   $('name').value = who.name;
   $('monster').value = who.monster;
-  for (let tries = 0; tries < 10; tries++) {
+  for (let tries = 1; ; tries++) {
+    if (front.hidden || lobby || entering) return;   // the player has chosen something else
+    lastEnterError = '';
     if (await joinWorld()) return;
     await new Promise((r) => setTimeout(r, 1500));
+    if (!retryWorldJoin({ frontHidden: front.hidden, inLobby: !!lobby, entering, tries, error: lastEnterError })) return;
   }
 }
 
@@ -389,7 +397,10 @@ function wireLobby(client, build, state) {
   client.onHealth = (h) => { healths = h; showMemberStatus(); };
   client.onWorld = (w) => {
     lastWorld = w;
-    if (inWorld) say(worldStatusLine(w));
+    if (inWorld) {
+      say(worldStatusLine(w));
+      if (w.stage) $('code').textContent = cityName(w.stage);
+    }
     showVote(w, client);
     if (w.rotating) leaveForNextCity(w);
   };
@@ -584,6 +595,7 @@ async function followLobbyBuild(message, code) {
 // connects and runs `enter` (create, join or rejoin, resolving with the lobby's code and whether this player owns it), then shows
 // the lobby; `rematch` as in showLobby; `joinCode`: the code a join asks for (a refusal for another build follows it there). False,
 // with the Host/Join choice back and the server's reason on the panel, when it fails
+let lastEnterError = '';   // the server's reason the last enterLobby failed (rejoinWorld decides on a retry from it)
 async function enterLobby(enter, rematch = false, joinCode = '', world = false) {
   pings = {};
   healths = {};
@@ -608,6 +620,7 @@ async function enterLobby(enter, rematch = false, joinCode = '', world = false) 
   } catch (e) {
     lobby?.close();
     lobby = null;
+    lastEnterError = e.message;
     if (await followLobbyBuild(e.message, joinCode)) return false;   // the page leaves for the lobby's build
     say(friendlyError(e.message));
     for (const b of buttons) b.disabled = false;

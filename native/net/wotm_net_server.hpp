@@ -224,7 +224,8 @@ namespace wotm_net
             bool worldCounting = false;
             Clock::time_point worldLastLine{};   // the last WORLD line sent
             Clock::time_point worldEndsAt{};     // when the fight rotates (set when its match is made; valid while a match runs)
-            wotm::worldstages::Vote worldVote;   // the members' votes for the next stage, by connection index
+            wotm::worldstages::Vote worldVote;   // the members' votes for the next stage, by connection index (leaveLobby takes a leaver's back)
+            bool worldRotating = false;          // the fight is being taken apart: no WORLD line says anything about it until the world starts over
         };
 
         void log(const char *fmt, ...);

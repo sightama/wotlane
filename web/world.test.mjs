@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, storeWorldRejoin, takeWorldRejoin } from './world.js';
+import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, storeWorldRejoin, takeWorldRejoin, retryWorldJoin } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -52,7 +52,7 @@ test('a typed or listed WRLD code takes the world path, not the plain lobby view
 });
 
 test('the first WORLD line after the join is kept for the card, which shows it as soon as it opens', () => {
-  assert.match(front, /client\.onWorld = \(w\) => \{\n    lastWorld = w;\n    if \(inWorld\) say\(worldStatusLine\(w\)\);/);
+  assert.match(front, /client\.onWorld = \(w\) => \{\n    lastWorld = w;\n    if \(inWorld\) \{\n      say\(worldStatusLine\(w\)\);/);
   assert.match(front, /say\(lastWorld \? worldStatusLine\(lastWorld\) : 'Waiting for the fight to start\.'\);/);
 });
 
@@ -126,4 +126,17 @@ test('a page sent away by a rotation rejoins the world once, for a minute, with 
   storeWorldRejoin(storage, { name: 'Ana<script>', monster: '3' }, 1000);
   assert.equal(takeWorldRejoin(storage, 2000), null);   // not a name the server takes
   assert.equal(takeWorldRejoin({ getItem() { throw new Error('private window'); }, removeItem() {} }, 2000), null);
+});
+
+test('a page moved by the rotation tries the world again only while the world is still emptying and the player has done nothing else', () => {
+  const idle = { frontHidden: false, inLobby: false, entering: false, tries: 1, error: 'world-busy a fight is on (1/8); joining mid-fight is not possible yet' };
+  assert.equal(retryWorldJoin(idle), true);
+  assert.equal(retryWorldJoin({ ...idle, error: 'world-full all 8 places in the world are taken' }), false);
+  assert.equal(retryWorldJoin({ ...idle, error: 'that monster is taken in the world (pick another)' }), false);
+  assert.equal(retryWorldJoin({ ...idle, error: 'build differs from the world\'s (b1); reload the page for the current wotlane' }), false);
+  assert.equal(retryWorldJoin({ ...idle, error: '' }), false);
+  assert.equal(retryWorldJoin({ ...idle, frontHidden: true }), false);   // Single player started meanwhile
+  assert.equal(retryWorldJoin({ ...idle, inLobby: true }), false);      // another lobby joined meanwhile
+  assert.equal(retryWorldJoin({ ...idle, entering: true }), false);     // a join is under way
+  assert.equal(retryWorldJoin({ ...idle, tries: 10 }), false);          // enough
 });

@@ -327,6 +327,26 @@ test('LobbyClient.vote sends the vote and the server\'s refusal reaches onError'
   assert.deepEqual(errors, ['no vote is open (it opens for the last 60 s of a fight)']);
 });
 
+test('a vote\'s refusal is not the answer to a request that waits at the same time', async () => {
+  const { ws, client } = await connected();
+  const errors = [];
+  client.onError = (t) => errors.push(t);
+  let rejected = null;
+  const monster = client.monster(7);
+  monster.catch((e) => { rejected = e; });
+  client.vote('4');
+  ws.reply('ERROR no vote is open (it opens for the last 60 s of a fight)');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(rejected, null);   // the MONSTER request still waits for its MEMBERS
+  assert.deepEqual(errors, ['no vote is open (it opens for the last 60 s of a fight)']);
+  ws.reply('MEMBERS QZXW Ana Ana:7');
+  await monster;
+  client.vote('4');
+  ws.reply('ERROR that city is not a choice (the cities are 9,4,1)');
+  ws.reply('ERROR join the world first: the vote is its');
+  assert.equal(errors.length, 3);
+});
+
 test('LobbyClient hands WORLD lines to onWorld and joinWorld joins the world lobby', async () => {
   const { ws, client } = await connected();
   const seen = [];

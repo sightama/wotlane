@@ -51,6 +51,14 @@ export function voteLine(view) {
 
 // The rotation takes everyone out of the fight and the page reloads: it keeps who it was for a minute, so the reloaded page joins the world
 // again by itself (the world keeps no place for a page that goes away)
+export const REJOIN_TRIES = 10;
+// After a failed try to join the world again: whether to try once more. Only while the world is still emptying (world-busy), up to REJOIN_TRIES,
+// and only while the player has done nothing else (the front panel is showing, no lobby, no join under way)
+export function retryWorldJoin({ frontHidden, inLobby, entering, tries, error }) {
+  if (frontHidden || inLobby || entering || tries >= REJOIN_TRIES) return false;
+  return /^world-busy\b/.test(String(error));
+}
+
 const REJOIN_KEY = 'wotlane.worldRejoin';
 const REJOIN_MS = 60000;
 export function storeWorldRejoin(storage, who, now) {
