@@ -71,8 +71,10 @@ namespace wotm_world
 
     // a fight's counting starts from nothing (the load, and PLAY AGAIN); the page learns of it at once. `monstersLive`: the monsters of the
     // fight that just ended are still there (PLAY AGAIN keeps them), so those Grow made bigger get their size back
+    void readTestEnv();
     void reset(uint8_t *rdram, int slots, bool monstersLive = false)
     {
+        readTestEnv();
         if (monstersLive)
             for (int s = 0; s < kSlots; ++s)
                 if (g_state.scaled[s])
@@ -199,27 +201,83 @@ namespace wotm_world
         return s < 0 ? 1.f : thousandths(md::growCameraMilli(streakOf(s)));
     }
 
-    // Grow makes the hit volumes as big as the drawn model: the body dimensions of every monster are scaled by its size for the length of one
-    // call (TheGame::Update: the monsters' updates, their moves, the fights; Update2: the collisions) and put back as they were when it returns
-    // (modifiers.hpp scaleBody), so what a snapshot or a joiner sees is never scaled. The base is read from guest memory at each call.
+    // Grow makes the hit volumes as big as the drawn model. The translated game reads the body dimensions in about seventy places (the getters
+    // Monster::getHeight, getHeightAboveCOG, getWidth, getRearOffset, the climb's probes, the collision tests, the AI...) and the runtime can wrap
+    // a function but not one load inside it, so the dimensions of every fighting monster are scaled by its size for one stretch of game code
+    // (md::BodyScope, wotm_modifiers.hpp: TheGame::Update, the monsters' updates, moves and fights, and Update2, the collisions) and put back by
+    // address when it returns. Nothing in the game writes them during a fight (only Monster::initDynamics and collisInitPoints do, from the
+    // level's load), and the rollback snapshot is taken from rtMain's fight loop only, never inside a stretch (boundary checks g_scopeDepth).
+    int g_scopeDepth = 0;   // above 0 while a BodyScope is open
+    bool fighting(uint8_t *rdram, uint32_t m) { return FAST_READ32(m + wotm_lms::kPlayerNum) != 0 && wotm_lms::fightMode(rdram); }
     void withGrownBodies(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t entry, PS2Runtime::RecompiledFunction orig)
     {
-        md::BodyScale saved[kSlots];
-        const int n = ctx->pc == entry && on(md::Grow) ? std::min(wotm_lms::slotCount(rdram), kSlots) : 0;
-        for (int s = 0; s < n; ++s)
-        {
-            md::scaleBody(rdram, PS2_RAM_SIZE, wotm_lms::slot(s) & 0x1FFFFFFFu, md::growSizeMilli(streakOf(s)), saved[s]);
-            const int milli = saved[s].on ? md::growSizeMilli(streakOf(s)) : 1000;
-            if (g_logged.body[s] != milli)
-                std::fprintf(stderr, "[world] slot %d hit volumes at %d/1000 (body %.1f x %.1f)\n", s, g_logged.body[s] = milli, saved[s].on ? saved[s].base[3] : 0.f,
-                             saved[s].on ? saved[s].scaled[3] : 0.f);
-        }
+        uint32_t addrs[kSlots];
+        int milli[kSlots], slotOfEntry[kSlots], n = 0;
+        if (ctx->pc == entry && on(md::Grow))
+            for (int s = 0, count = std::min(wotm_lms::slotCount(rdram), kSlots); s < count; ++s)
+                if (const uint32_t m = wotm_lms::slot(s) & 0x1FFFFFFFu; fighting(rdram, m))
+                    addrs[n] = m, milli[n] = sizeMilliOf(s), slotOfEntry[n++] = s;
+        md::BodyScope scope(rdram, PS2_RAM_SIZE, g_scopeDepth, addrs, milli, n);
+        for (int i = 0; i < n && scope.active(); ++i)
+            if (g_logged.body[slotOfEntry[i]] != milli[i])
+                std::fprintf(stderr, "[world] slot %d hit volumes at %d/1000\n", slotOfEntry[i], g_logged.body[slotOfEntry[i]] = milli[i]);
         orig(rdram, ctx, runtime);
-        for (int s = n - 1; s >= 0; --s)
-            md::restoreBody(rdram, PS2_RAM_SIZE, wotm_lms::slot(s) & 0x1FFFFFFFu, saved[s]);
+        if (const int changed = scope.restore(); changed > 0)   // not expected: the game wrote a body dimension during the stretch
+            std::fprintf(stderr, "[world] %d body dimension(s) were rewritten during the game's update: the base went back\n", changed);
     }
     void gameUpdate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { withGrownBodies(rdram, ctx, runtime, kGameUpdate, g_origGameUpdate); }
     void gameUpdate2(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { withGrownBodies(rdram, ctx, runtime, kGameUpdate2, g_origGameUpdate2); }
+
+    // The four getters, when something outside a stretch asks (inside one the fields are scaled already): the grown monster's value, from the
+    // guest's own fields, as the original computes it (a sum for getHeight: m_bodyHeight + m_heightAboveCOG).
+    PS2Runtime::RecompiledFunction g_origGetHeight = nullptr, g_origGetHeightAboveCOG = nullptr, g_origGetWidth = nullptr, g_origGetRearOffset = nullptr;
+    bool grownGetter(uint8_t *rdram, R5900Context *ctx, uint32_t entry, uint32_t first, uint32_t second)
+    {
+        if (ctx->pc != entry || g_scopeDepth != 0 || !on(md::Grow))
+            return false;
+        const uint32_t m = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
+        const int s = slotOf(rdram, m);
+        if (s < 0 || !fighting(rdram, m) || sizeMilliOf(s) == 1000)
+            return false;
+        const float factor = thousandths(sizeMilliOf(s));
+        float value = rdFloat(rdram, m + first) * factor;
+        if (second)
+            value = FPU_ADD_S(value, rdFloat(rdram, m + second) * factor);
+        ctx->f[0] = value;
+        ctx->pc = GPR_U32(ctx, 31);
+        return true;
+    }
+    void getHeight(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (!grownGetter(rdram, ctx, wotm::fn::getHeight__C7Monster, 0xB4u, 0xB8u))
+            g_origGetHeight(rdram, ctx, runtime);
+    }
+    void getHeightAboveCOG(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (!grownGetter(rdram, ctx, wotm::fn::getHeightAboveCOG__C7Monster, 0xB8u, 0u))
+            g_origGetHeightAboveCOG(rdram, ctx, runtime);
+    }
+    void getWidth(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (!grownGetter(rdram, ctx, wotm::fn::getWidth__C7Monster, 0xC4u, 0u))
+            g_origGetWidth(rdram, ctx, runtime);
+    }
+    void getRearOffset(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (!grownGetter(rdram, ctx, wotm::fn::getRearOffset__C7Monster, 0xC0u, 0u))
+            g_origGetRearOffset(rdram, ctx, runtime);
+    }
+
+    // WOTM_GROW_STREAK is read for each fight (the load, PLAY AGAIN), and never in a network match
+    void readTestEnv()
+    {
+        g_testStreak = -1;
+        if (const char *e = std::getenv("WOTM_GROW_STREAK"); e && *e && !wotm::settings::g_netProfile.load(std::memory_order_relaxed))
+        {
+            g_testStreak = std::clamp(std::atoi(e), 0, md::kGrowMaxKills);
+            std::fprintf(stderr, "[world] WOTM_GROW_STREAK=%d: every monster plays as if on that streak (offline test)\n", g_testStreak);
+        }
+    }
 
     PS2Runtime::RecompiledFunction hookOf(PS2Runtime &runtime, uint32_t addr, PS2Runtime::RecompiledFunction hook)
     {
@@ -237,11 +295,10 @@ namespace wotm_world
         g_origTakeDamage = hookOf(runtime, kTakeDamage, &takeDamage);
         g_origGameUpdate = hookOf(runtime, kGameUpdate, &gameUpdate);
         g_origGameUpdate2 = hookOf(runtime, kGameUpdate2, &gameUpdate2);
-        if (const char *e = std::getenv("WOTM_GROW_STREAK"); e && *e && !wotm::settings::g_netProfile.load(std::memory_order_relaxed))
-        {
-            g_testStreak = std::clamp(std::atoi(e), 0, md::kGrowMaxKills);
-            std::fprintf(stderr, "[world] WOTM_GROW_STREAK=%d: every monster plays as if on that streak (offline test)\n", g_testStreak);
-        }
+        g_origGetHeight = hookOf(runtime, wotm::fn::getHeight__C7Monster, &getHeight);
+        g_origGetHeightAboveCOG = hookOf(runtime, wotm::fn::getHeightAboveCOG__C7Monster, &getHeightAboveCOG);
+        g_origGetWidth = hookOf(runtime, wotm::fn::getWidth__C7Monster, &getWidth);
+        g_origGetRearOffset = hookOf(runtime, wotm::fn::getRearOffset__C7Monster, &getRearOffset);
         g_origInitPlayerLives = hookOf(runtime, wotm::fn::InitPlayerLives__5Shell, &initPlayerLives);
     }
 }
