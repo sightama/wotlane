@@ -16,6 +16,32 @@ inline float shift(float half43, bool right)
     return (right ? 1.f : -1.f) * (1.f - half43);
 }
 
+// Where the 3-player strip's HUD bar goes in the game (view 2, 640 x 112). Hud::update puts the bar `p` in front of the camera with
+// the camera at `t` and `ax` its right, forward and up axes, for the quadrant projection (screen distance `fq`); the strip's is `fs`.
+// The bar moves to depth * fs / fq (its on-screen size goes back to the quadrant's) and 160 GS pixels to the left (where it would be
+// in the left quadrant of a 4:3 window). No window width goes in: the result is game state every PC must have the same, and a wider
+// window adds its offset when drawing (stripBarShift). False if the bar isn't in front of the camera.
+inline bool stripBarPosition(const float p[3], const float t[3], const float ax[3][3], float fq, float fs, float out[3])
+{
+    float l[3] = {};   // right, forward, up
+    for (int r = 0; r < 3; ++r)
+        for (int i = 0; i < 3; ++i)
+            l[r] += ax[r][i] * (p[i] - t[i]);
+    if (!(l[1] > 0.f))
+        return false;
+    const float right = l[0] - 160.f / fq * l[1], depth = l[1] * fs / fq;
+    for (int i = 0; i < 3; ++i)
+        out[i] = t[i] + ax[0][i] * right + ax[1][i] * depth + ax[2][i] * l[2];
+    return true;
+}
+
+// The strip's bar on a window wider than 4:3 (`half43` as in shift): the extra offset the bar's left quadrant would have there, in NDC.
+// Half of what the HUD's left side moves to reach the edge; 0 for a 4:3 or narrower view.
+inline float stripBarShift(float half43)
+{
+    return shift(half43, false) * 0.5f;
+}
+
 // The text that goes to the edge: Hud::update sprintfs "WINS n" into two buffers in Hud's .rodata (no symbol in the ELF: the left one
 // and the right one) and passes them to fontSpritePrint(Right)XY as the string
 inline bool isWinsText(uint32_t str)

@@ -6060,6 +6060,38 @@ TEST(hud_edge_shift_reaches_the_window_edge)
     CHECK(!he::isWinsText(0x006EA924u) && !he::isWinsText(0));
 }
 
+// 3-player strip HUD bar (view 2, 640 x 112): its guest position is the one a 4:3 window needs, whatever the window; a wide window's
+// extra offset is a drawing shift
+TEST(strip_bar_position_ignores_the_window_and_the_shift_restores_wide_placement)
+{
+    namespace he = wotm::hudedge;
+    CHECK(he::stripBarShift(1.f) == 0.f);
+    CHECK(he::stripBarShift(1.2f) == 0.f);   // narrower than 4:3: as placed
+    const float half43 = (4.f / 3.f) / (16.f / 9.f);
+    CHECK(he::stripBarShift(half43) == he::shift(half43, false) * 0.5f);
+    const float t[3] = {10.f, 20.f, 30.f}, ax[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, p[3] = {110.f, 520.f, 80.f};
+    const float fq = 300.f, fs = 400.f;
+    float out[3];
+    CHECK(he::stripBarPosition(p, t, ax, fq, fs, out));
+    // right = the bar's right minus 160 GS px at its depth; depth scaled by fs / fq; height kept
+    CHECK(std::fabs(out[0] - (t[0] + 100.f - 160.f / fq * 500.f)) < 1e-3f);
+    CHECK(std::fabs(out[1] - (t[1] + 500.f * fs / fq)) < 1e-3f);
+    CHECK(std::fabs(out[2] - 80.f) < 1e-3f);
+    const float behind[3] = {110.f, 10.f, 80.f};   // not in front of the camera
+    CHECK(!he::stripBarPosition(behind, t, ax, fq, fs, out));
+    // the strip's projection on a window `wide` times wider than 4:3 spans 320 * wide GS px on each side of the center; the bar's NDC x
+    // with the 4:3 placement plus the drawing shift is where a placement made for that window put it (-160 GS px)
+    for (const float wide : {1.f, 1.25f, 4.f / 3.f, 16.f / 9.f / (4.f / 3.f), 2.f})
+    {
+        float state[3];
+        CHECK(he::stripBarPosition(p, t, ax, fq, fs, state));
+        const float depth = state[1] - t[1], right = state[0] - t[0];
+        const float ndcState = right * fs / depth / (320.f * wide);
+        const float ndcWide = (100.f * fq / 500.f - 160.f * wide) / (320.f * wide);   // the quadrant's 60 GS px, minus 160 * wide: as placed for that window
+        CHECK(std::fabs(ndcState + he::stripBarShift(1.f / wide) - ndcWide) < 1e-4f);
+    }
+}
+
 // Watchdog pace window (ps2_runtime.cpp): game frames per second over a 2 s window, and whether the window counts toward SLOW
 TEST(watchdog_pace_window_rate_and_counting)
 {

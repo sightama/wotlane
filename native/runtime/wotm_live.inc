@@ -1236,11 +1236,6 @@ void wotmBarTex(float x0, float y0, float x1, float y1, uint64_t tex0, float u0,
 // Bars over the enemy: Hud::drawHealthIcon clamps the projected x (rx, GS pixels) between center - w/2 + 8 and center + w/2 - 16 of
 // the view, its 4:3 width; in widescreen the bar stopped short of the edge (photos 2026-10-19_132149). Returns how much x changes
 // with the same limit at the window's width (w/2 * wide) and records the current view for the rectangles that follow.
-// Window width over the game's 4:3 screen width (1 at 4:3; ~1.33 at 16:9)
-float wotmScreenWide()
-{
-    return std::max(1.f, wotm_live::capture().wide.load(std::memory_order_relaxed));
-}
 float wotmHealthIconShift(const uint8_t *rdram, float rx)
 {
     const wotm::Ram ram{rdram, PS2_RAM_SIZE};

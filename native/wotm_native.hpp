@@ -3507,27 +3507,34 @@ public:
     // The HUD (portrait, health and energy bars) at the window's edges: the game places it in front of the camera for a 4:3 picture,
     // so in a wider window it sits inside. Each element moves out by the extra width, the ones left of center to the left edge and the
     // others to the right. Drawing only: the game's state is untouched, so every PC of a network match stays identical whatever its
-    // window. A 4:3 or narrower view (split-screen halves) draws as the game placed it.
+    // window. A 4:3 or narrower view (split-screen halves) draws as the game placed it. The 3-player strip's bar (stripView) goes
+    // further left by what a placement made for this window would add (hudedge::stripBarShift), with or without WIDE HUD: the game
+    // places it for a 4:3 window on every PC.
     void drawHudAtEdges(const Ram &ram, bool wire) {
         const Matrix proj = rlGetMatrixProjection(), mv = rlGetMatrixModelview();
         const float half43 = proj.m5 != 0.f ? proj.m0 * (4.f / 3.f) / proj.m5 : 1.f;   // half-width of the 4:3 picture, in NDC
-        if (!hudWide || half43 >= 0.999f || hud.empty()) { drawList(ram, hud, wire, -1); return; }
+        const float strip = stripView >= 0 && curView().view == stripView ? hudedge::stripBarShift(half43) : 0.f;
+        auto drawShifted = [&](const std::vector<DrawItem> &list, float dx) {   // NDC x + dx: clip x gains dx * clip w (row 0 += dx * row 3)
+            Matrix shifted = proj;
+            shifted.m0 += dx * proj.m3, shifted.m4 += dx * proj.m7, shifted.m8 += dx * proj.m11, shifted.m12 += dx * proj.m15;
+            rlDrawRenderBatchActive();
+            rlSetMatrixProjection(shifted);
+            drawList(ram, list, wire, -1);
+            rlDrawRenderBatchActive();
+            rlSetMatrixProjection(proj);
+        };
+        if (!hudWide || half43 >= 0.999f || hud.empty()) {
+            if (strip == 0.f) drawList(ram, hud, wire, -1);
+            else drawShifted(hud, strip);
+            return;
+        }
         std::vector<DrawItem> sides[2];
         for (const DrawItem &it : hud) {
             const float *t = it.m.m[3];
             sides[mv.m0 * t[0] + mv.m4 * t[1] + mv.m8 * t[2] + mv.m12 > 0.f ? 1 : 0].push_back(it);   // camera-space x
         }
-        for (int side = 0; side < 2; ++side) {
-            if (sides[side].empty()) continue;
-            const float dx = hudedge::shift(half43, side == 1);
-            Matrix shifted = proj;   // NDC x + dx: clip x gains dx * clip w (row 0 += dx * row 3)
-            shifted.m0 += dx * proj.m3, shifted.m4 += dx * proj.m7, shifted.m8 += dx * proj.m11, shifted.m12 += dx * proj.m15;
-            rlDrawRenderBatchActive();
-            rlSetMatrixProjection(shifted);
-            drawList(ram, sides[side], wire, -1);
-            rlDrawRenderBatchActive();
-        }
-        rlSetMatrixProjection(proj);
+        for (int side = 0; side < 2; ++side)
+            if (!sides[side].empty()) drawShifted(sides[side], hudedge::shift(half43, side == 1) + strip);
     }
 
     void drawList(const Ram &ram, const std::vector<DrawItem> &list, bool wire, int pass = -1, bool fadeByNode = false) {
