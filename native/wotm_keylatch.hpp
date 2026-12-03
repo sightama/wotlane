@@ -28,6 +28,7 @@ public:
     {
         note(btns, nowMs);
         pressAt_ = 0.0;
+        live_ = false;
         const uint16_t out = next(btns, nowMs);
         shown_ = static_cast<uint16_t>(~out);
         return out;
@@ -36,8 +37,9 @@ public:
     // when the press the last sample delivered was first seen (the latency stats' start) if it waited in the queue; 0 for a press seen
     // and delivered by the same sample (a live one: the page's own press time counts) or none
     double pressAt() const { return pressAt_; }
-    // the samples are not the live pad: a press waits in the queue, or a delivered one's release is due
-    bool deferring() const { return !taps_.empty() || release_ != 0; }
+    // the last sample was the live pad: nothing late shaped it (no late press, release or held-back press), so the page's own press
+    // time is the one for the latency stats
+    bool live() const { return live_; }
 
     // a menu that reads the devices itself took the presses: the queue goes, what is held stays held (no new press from it)
     void drop()
@@ -53,6 +55,7 @@ public:
         held_ = 0;
         shown_ = 0;
         pressAt_ = 0.0;
+        live_ = true;
     }
 
 private:
@@ -72,7 +75,10 @@ private:
             return out;
         }
         if (taps_.empty())
+        {
+            live_ = true;
             return btns;
+        }
         if (taps_.front().buttons & shown_)   // its button was down in the last sample: a sample without it first, so it is a new press
             return static_cast<uint16_t>(btns | waiting());
         const Tap tap = taps_.front();
@@ -82,6 +88,8 @@ private:
         release_ = static_cast<uint16_t>(tap.buttons & ~(live & ~later));
         if (tap.atMs != nowMs)   // it waited in the queue: timed from when it was seen, not as a live press
             pressAt_ = tap.atMs;
+        else
+            live_ = later == 0 && release_ == 0;   // seen and delivered by this sample with nothing behind it: the pad as it is
         return static_cast<uint16_t>((btns | later) & ~tap.buttons);
     }
 
@@ -93,8 +101,12 @@ private:
         const uint16_t live = static_cast<uint16_t>(~btns);
         const uint16_t down = static_cast<uint16_t>(live & ~held_);
         held_ = live;
-        if (down && taps_.size() < kMaxTaps)
+        if (!down)
+            return;
+        if (taps_.size() < kMaxTaps)
             taps_.push_back({down, nowMs});
+        else   // the queue is full: the press joins its last one, behind the others, instead of reaching a sample ahead of them
+            taps_.back().buttons |= down;
     }
 
     // the buttons of the presses still queued (active high)
@@ -111,6 +123,7 @@ private:
     uint16_t release_ = 0;   // active high: buttons the next sample shows released
     uint16_t shown_ = 0;     // active high: the buttons the last sample showed down
     double pressAt_ = 0.0;   // pressAt()
+    bool live_ = true;       // live()
 };
 
 // What the pad reads of a network wait (Taps::poll) see of the frame's state: the menu modes the wait began in (a menu screen and the
@@ -125,7 +138,17 @@ struct WaitModes
         gameMenu.store(gameMenuNow, std::memory_order_relaxed);
         polling.store(true, std::memory_order_release);
     }
-    void end() { polling.store(false, std::memory_order_release); }
+    // the modes a wait began in: when it ends they are stamped again (the frames that refresh them were held back, so the first sample
+    // after a long wait would read them lapsed)
+    struct Modes
+    {
+        bool menus = false, gameMenu = false;
+    };
+    Modes end()
+    {
+        polling.store(false, std::memory_order_release);
+        return {menus.load(std::memory_order_relaxed), gameMenu.load(std::memory_order_relaxed)};
+    }
     bool inMenus(bool now) const { return polling.load(std::memory_order_acquire) ? menus.load(std::memory_order_relaxed) : now; }
     bool inGameMenu(bool now) const { return polling.load(std::memory_order_acquire) ? gameMenu.load(std::memory_order_relaxed) : now; }
     bool stepsWheel() const { return !polling.load(std::memory_order_acquire); }

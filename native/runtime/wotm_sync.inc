@@ -180,18 +180,20 @@ namespace wotm_sync
 #endif
     }
 
-    // `lateAt`: when a press that waited in the queue (wotm_keylatch.hpp) was first seen, 0 for a live sample. A late press is timed from
-    // then, and the page's press time (which belongs to the presses of the wait) is taken with it
-    void latencyProbe(const wotm_net::PadState &s, uint32_t frame, double lateAt)
+    // `lateAt`: when a press that waited in the queue (wotm_keylatch.hpp) was first seen, else 0; `live`: the sample is the pad as it is.
+    // A late press is timed from then and takes the page's press time with it (set during its wait); a live sample is timed from the
+    // page's; a sample a late press shaped otherwise (its release, a press held back behind it) leaves the page's for the press it belongs to
+    void latencyProbe(const wotm_net::PadState &s, uint32_t frame, double lateAt, bool live)
     {
         const double now = wotm::latency::nowMs();
         const bool pressed = (g_latencyButtons & static_cast<uint16_t>(~s.buttons)) != 0u;   // active low: a bit that went 1 -> 0
         g_latencyButtons = s.buttons;
 #ifdef __EMSCRIPTEN__
-        const double pageAt = wotmWebTakeInputAt();
+        const double pageAt = live || lateAt > 0.0 ? wotmWebTakeInputAt() : 0.0;
         const double pressAt = lateAt > 0.0 ? lateAt : pageAt;
 #else
         const double pressAt = lateAt;
+        (void)live;
 #endif
         if (pressed && frame != wotm_net::MatchClient::kNoFrame)
             wotm::latency::tracker().sampled(frame, pressAt, now, g_netStallMs);
@@ -210,14 +212,16 @@ namespace wotm_sync
             if (!g_levelLoaded || g_net->status() != wotm_net::MatchClient::Status::Running || wotm_rollback::skipSample())
                 return;
             wotm_net::PadState s = sampleLocal(0);
+            // RECOMPILED OPTIONS (personal pause) reads the devices itself: the presses queued while it is open are its own
+            if (wotmPersonalOptions())
+                g_taps.drop();
             s.buttons = g_taps.sample(s.buttons, tapClockMs());   // a press made during the last network wait comes first
             sampleMouse(s, index);   // the mouse is this PC's player's, like game pad 0
             // personal pause (#16): with this player's own menu open (and until its buttons are released) the monster gets neutral
             // input, the camera settings still travel; PAUSE MATCH FOR EVERYONE sends one frame of Start alone
             bool start = false;
-            const bool options = wotmPersonalOptions();
             const bool neutral = wotmPersonalPause(s.buttons, s.ly, start);
-            if (options || wotmPersonalOptions())   // RECOMPILED OPTIONS reads the devices itself: the presses queued meanwhile are its own
+            if (wotmPersonalOptions())   // opened by this sample: what the wait queued is its own too
                 g_taps.drop();
             if (neutral)
             {
@@ -228,7 +232,7 @@ namespace wotm_sync
                     s.buttons &= static_cast<uint16_t>(~wotm::personalpause::kStart);
             }
             const uint32_t at = g_net->pushSample(s);   // fills frame index + this player's current delay (the delay may step: LocalSchedule)
-            latencyProbe(s, at, g_taps.pressAt());
+            latencyProbe(s, at, g_taps.pressAt(), g_taps.live());
             if (!g_loggedLocal && !idle(s))
             {
                 g_loggedLocal = true;

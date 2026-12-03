@@ -486,21 +486,48 @@ namespace
         CHECK(taps.pressAt() == 0.0);
     }
 
-    // while samples are held back (a late press or its release under way), the page's press time is not the sample's: deferring() says so
-    TEST(pad_taps_say_when_a_sample_is_not_the_live_pad)
+    // a sample is the live pad (the page's press time is its own, for the latency stats) only when nothing late shaped it: not while a
+    // late press, its release or a held-back press is under way
+    TEST(pad_taps_say_when_a_sample_is_the_live_pad)
     {
         wotm::keylatch::Taps taps;
-        CHECK(!taps.deferring());
-        taps.poll(pressed(kTapDown), 0.0);
-        taps.poll(kTapNone, 10.0);
-        taps.poll(pressed(kTapUp), 20.0);
-        taps.poll(kTapNone, 30.0);
-        CHECK(taps.deferring());
-        taps.sample(kTapNone, 40.0);   // DOWN
-        taps.sample(kTapNone, 56.0);   // release
-        taps.sample(kTapNone, 72.0);   // UP
-        taps.sample(kTapNone, 88.0);   // release
-        CHECK(!taps.deferring());
+        taps.sample(kTapNone, 0.0);
+        CHECK(taps.live());
+        taps.poll(pressed(kTapDown), 10.0);
+        taps.poll(kTapNone, 20.0);
+        taps.poll(pressed(kTapUp), 30.0);
+        taps.poll(kTapNone, 40.0);
+        taps.sample(kTapNone, 50.0);   // DOWN, late
+        CHECK(!taps.live());
+        taps.sample(kTapNone, 66.0);   // its release
+        CHECK(!taps.live());
+        taps.sample(kTapNone, 82.0);   // UP, late
+        taps.sample(kTapNone, 98.0);   // its release
+        CHECK(!taps.live());
+        taps.sample(kTapNone, 114.0);
+        CHECK(taps.live());
+        CHECK(taps.sample(pressed(kTapCross), 130.0) == pressed(kTapCross));   // pressed and held at the sample: live
+        CHECK(taps.live());
+    }
+
+    // more presses in one wait than the queue holds: the extra ones join the last queued press (in order behind the others) instead of
+    // reaching a sample ahead of them
+    TEST(pad_taps_beyond_the_queue_join_its_last_press)
+    {
+        wotm::keylatch::Taps taps;
+        double t = 0.0;
+        for (size_t i = 0; i < wotm::keylatch::Taps::kMaxTaps; ++i)
+        {
+            taps.poll(pressed(kTapUp), t += 10.0);
+            taps.poll(kTapNone, t += 10.0);
+        }
+        taps.poll(pressed(kTapCross), t += 10.0);   // a ninth press, still held at the sample
+        for (size_t i = 0; i + 1 < wotm::keylatch::Taps::kMaxTaps; ++i)
+        {
+            CHECK(taps.sample(pressed(kTapCross), t += 16.0) == pressed(kTapUp));
+            CHECK(taps.sample(pressed(kTapCross), t += 16.0) == kTapNone);
+        }
+        CHECK(taps.sample(pressed(kTapCross), t += 16.0) == pressed(static_cast<uint16_t>(kTapUp | kTapCross)));
     }
 
     // the pad reads of a network wait see the menu modes the wait began in (the menus refresh them once per frame, and the wait holds the
@@ -511,10 +538,14 @@ namespace
         CHECK(w.inMenus(true) && !w.inMenus(false) && w.inGameMenu(true) && w.stepsWheel());
         w.begin(true, false);   // a wait in a menu screen
         CHECK(w.inMenus(false) && !w.inGameMenu(true) && !w.stepsWheel());
-        w.end();
+        // the wait ends: the modes it began in are stamped again, or the first sample after a long stall would read them lapsed
+        const wotm::keylatch::WaitModes::Modes renew = w.end();
+        CHECK(renew.menus && !renew.gameMenu);
         CHECK(!w.inMenus(false) && w.inGameMenu(true) && w.stepsWheel());
         w.begin(false, true);   // a wait in the pause (the game's mouse menu)
         CHECK(!w.inMenus(true) && w.inGameMenu(false));
+        const wotm::keylatch::WaitModes::Modes renew2 = w.end();
+        CHECK(!renew2.menus && renew2.gameMenu);
     }
 
     // a menu that reads the devices itself (RECOMPILED OPTIONS) takes the presses: drop() forgets the queue but not what is held, so a
@@ -526,7 +557,7 @@ namespace
         taps.poll(pressed(static_cast<uint16_t>(kTapCross | kTapUp)), 10.0);
         taps.drop();
         CHECK(taps.sample(pressed(static_cast<uint16_t>(kTapCross | kTapUp)), 20.0) == pressed(static_cast<uint16_t>(kTapCross | kTapUp)));
-        CHECK(!taps.deferring());
+        CHECK(taps.live());
     }
 
     // The browser's blending guard (PaceGuard): judged by the present interval actually reached, since the drawing's cost is in

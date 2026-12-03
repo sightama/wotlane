@@ -395,7 +395,15 @@ static const bool s_installed = (g_ps2PadDeviceMap = &devicesOf, g_ps2PadKeyboar
 void wotmPadWaitPoll(bool on)
 {
     if (on)
+    {
         wotm_pad::g_waitModes.begin(wotm_pad::inMenus(), wotm::mouse::inGameMenu());
-    else
-        wotm_pad::g_waitModes.end();
+        return;
+    }
+    // the menus stamp their modes once per frame and the wait held the frames back: stamped again here, the first sample after a long
+    // wait reads the modes the wait kept
+    const wotm::keylatch::WaitModes::Modes renew = wotm_pad::g_waitModes.end();
+    if (renew.menus)
+        wotm_pad::markMenuFrame();
+    if (renew.gameMenu)
+        wotm::mouse::gameMenu();
 }
