@@ -403,9 +403,9 @@ namespace wotm_net
             c.wire = proto::wireOf(proto::keyValues(w));                    // [wire=<n>]: what this client knows
             // [country=<XX>] [path=direct|proxied|fallback]: a page on the direct hostname has no Cloudflare header, so it says its own country
             // (Cloudflare's cdn-cgi/trace) and which path it took; the header wins over the claim
-            if (c.country.empty())
-                c.country = ws::cleanCountry(proto::keyValues(w)["country"]);
             const WsLink *wsLink = dynamic_cast<WsLink *>(c.link.get());
+            if (wsLink && c.country.empty())   // only a browser says a country
+                c.country = ws::cleanCountry(proto::keyValues(w)["country"]);
             c.path = wsLink ? proto::resolveVia(proto::keyValues(w)["path"], wsLink->host(), wsLink->country()) : std::string();   // only a browser has a path
             c.link->sendLine("WELCOME " + std::to_string(openLobbies()) + (c.wire >= 1 ? " wire=" + std::to_string(proto::kWire) : ""));
             return;
@@ -1768,7 +1768,7 @@ namespace wotm_net
                 if (peer.ws)   // the match socket's own path: the lobby's may have been the direct one while this one fell back
                 {
                     s.via = proto::resolveVia(s.via, peer.ws->link->host(), peer.ws->link->country());
-                    if (s.country.empty())   // the country the page could not read comes with Cloudflare's header when the match went through it
+                    if (!peer.ws->link->country().empty())   // Cloudflare's header, when the match went through it, beats what the page said
                         s.country = peer.ws->link->country();
                 }
                 dataOf(peer) = peerTag(static_cast<int>(li), static_cast<int>(si));
@@ -1893,13 +1893,14 @@ namespace wotm_net
     }
 
     // One line per player who played of a started match: into the lobby's file with their name, always (a player who dropped within seconds is the one to
-    // look at), and into the day's summary file without it, only for a match of two or more players that lasted summaryMinSecs (the file has a size cap,
+    // look at), and into the day's summary file without it, only for a match of two or more players that lasted summaryMinSecs (the match's length, not each player's; the file has a size cap,
     // and a lobby opened and closed over and over could otherwise fill it; docs/ONLINE.md "Diagnostics", tools/diag_summary.py)
     void Server::writeSummaries(const Match &m, const Lobby &l)
     {
         if (!m.started)
             return;
         const Clock::time_point now = Clock::now();
+        const long matchSecs = std::max<long>(0, std::chrono::duration_cast<std::chrono::seconds>(now - m.startedAt).count());
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
             const Slot &s = m.slots[i];
@@ -1911,7 +1912,7 @@ namespace wotm_net
                                      (s.viaWebSocket ? "ws" : "enet") + " hz=" + std::to_string(60 / m.step) + " players=" +
                                      std::to_string(m.slots.size()) + " secs=" + std::to_string(secs) + " " + s.stats.format();
             diagEvent(l, "event=summary player=" + s.name + " " + body);
-            if (m.slots.size() >= 2 && secs >= cfg_.summaryMinSecs)   // the journal has the line above, and this one has no name
+            if (m.slots.size() >= 2 && matchSecs >= cfg_.summaryMinSecs)   // the journal has the line above, and this one has no name
                 archive_.append(archive_.summaryFile(), diag::utcNow() + " src=server lobby=" + l.code + " event=summary " + body);
         }
     }

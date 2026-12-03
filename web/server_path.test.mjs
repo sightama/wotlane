@@ -360,3 +360,13 @@ test('the country request is aborted when it takes too long', async () => {
   assert.equal(signal.aborted, true);
   assert.equal(path.hello().country, '');
 });
+
+test('the country read ends at once when it is aborted, even if the fetch ignores the signal', async () => {
+  const { path } = make({ fetchFn: () => new Promise(() => {}), timeoutMs: 5000 });
+  const controller = new AbortController();
+  const read = path.readCountry(controller);
+  controller.abort();
+  const t0 = Date.now();
+  assert.equal(await read, '');
+  assert.ok(Date.now() - t0 < 1000);
+});
