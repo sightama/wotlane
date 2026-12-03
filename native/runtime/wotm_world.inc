@@ -40,6 +40,7 @@ namespace wotm_world
 
     bool on(int bit) { return (wotm_sync::g_mods & bit) != 0; }
     int streakOf(int slot) { return g_testStreak >= 0 ? g_testStreak : g_state.streak[slot]; }
+    int sizeMilliOf(int slot) { return md::growSizeMilli(streakOf(slot)); }
     // the fight is one the book counts: Kills is on, Last Monster Standing is not (it counts there), and every monster fights for itself
     bool wanted() { return on(md::Kills) && !wotm_lms::on(); }
     bool counting(uint8_t *rdram) { return wanted() && wotm_lms::fightMode(rdram); }
@@ -151,7 +152,7 @@ namespace wotm_world
                     g_state.counted[s] = 0;
                 if (counting(rdram) && !wotm_rollback::hidden())
                     publish(rdram);
-                const int milli = md::growSizeMilli(streakOf(s));
+                const int milli = sizeMilliOf(s);
                 if (on(md::Grow) && (milli != 1000 || g_state.scaled[s]))   // at the game's own size nothing is written
                     if (md::writeCsScale(rdram, PS2_RAM_SIZE, FAST_READ32(m + kMonCs) & 0x1FFFFFFFu, thousandths(milli)))
                     {
