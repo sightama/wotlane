@@ -3,7 +3,7 @@
 
 const shown = (events) => events.filter((e) => e.note);
 
-// `expect`: { slow: index of the slow player or null, cause: 'device' | 'connection', mustHide: the other page's note must go again after
+// `expect`: { slow: index of the slow player or null, cause: 'device' | 'connection', mustHide: both pages' notes must go again after
 // it showed }; `seen`: per page, the events { s, note } (note null: hidden). Returns the problems, [] when the case passes
 export function judge(expect, seen) {
   const bad = [];

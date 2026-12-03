@@ -484,7 +484,19 @@ namespace wotm_net::proto
             return 0.0;
         return ((rttMs[player] + other) / 2.0 + kDelayMarginMs) / frameMs;
     }
-    inline uint32_t framesFor(double frames) { return static_cast<uint32_t>(std::clamp(std::ceil(frames - 1e-9), 1.0, 15.0)); }
+    constexpr double kMaxDelayFrames = 15.0;
+    inline uint32_t framesFor(double frames) { return static_cast<uint32_t>(std::clamp(std::ceil(frames - 1e-9), 1.0, kMaxDelayFrames)); }
+    // True when the path to the others is longer than the delay can cover (kMaxDelayFrames) and this member's round trip is the longest one
+    // (or tied), so the long path is its doing: a near member next to a far one shares the path but not the blame
+    inline bool overDelayCap(const std::vector<uint32_t> &rttMs, size_t player, double frameMs)
+    {
+        if (player >= rttMs.size() || pathFrames(rttMs, player, frameMs) <= kMaxDelayFrames)
+            return false;
+        for (size_t q = 0; q < rttMs.size(); ++q)
+            if (q != player && rttMs[q] > rttMs[player])
+                return false;
+        return true;
+    }
     inline uint32_t playerDelay(const std::vector<uint32_t> &rttMs, size_t player, double frameMs)
     {
         return framesFor(pathFrames(rttMs, player, frameMs));
@@ -558,6 +570,8 @@ namespace wotm_net::proto
         // the base round trip: what the path costs when it is not spiking, the fourth lowest of 16 samples, which spikes in up to three
         // quarters of the window do not move; 0 with no samples
         uint32_t baseMs() const { return highestBut(n_ * 3 / 4); }
+        // no round trip has been sampled yet (baseMs is then 0, as it is on a path that really costs nothing)
+        bool empty() const { return n_ == 0; }
 
     private:
         // the highest sample once the `skip` highest are left out

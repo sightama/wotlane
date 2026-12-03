@@ -226,7 +226,8 @@ simulation, the sim id or the guest state reads it, and nobody is dropped by it 
   member is dropped or leaves, when the match stops on a desync and when it ends.
 - **Cause.** `connection` when the member's round trips spread by 40 ms or more (`RttWindow::spreadMs`: the second highest of the 8 s
   window against the base one, so a spike of a couple of seconds counts and a steady high round trip does not) or its base round
-  trip needs more than the 15 frames the input delay is capped at (`proto::pathFrames`); otherwise `device`: its path is steady and it still
+  trip is the longest one and the path it makes is more than the 15 frames the input delay is capped at (`proto::overDelayCap`; a near
+  member next to a far one shares the path but not the blame); otherwise `device`: its path is steady and it still
   trails, so its game runs behind. A first verdict takes the larger half of the window; a shown cause changes only when 80% of the
   window leans the other way. It is a guess from what the server sees (a device so busy that its pongs run late looks like a connection
   for a moment), which is why the note says "looks like". With `--delay` the server takes no round trip samples, so the cause

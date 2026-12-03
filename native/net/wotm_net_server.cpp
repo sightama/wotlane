@@ -1311,7 +1311,7 @@ namespace wotm_net
                 continue;
             rtt[i] = rttHighOf(s.peer);
             const uint32_t base = s.rtt.baseMs();
-            usual[i] = base ? base : rtt[i];
+            usual[i] = s.rtt.empty() ? rtt[i] : base;
             minRtt = std::min(minRtt, rtt[i]);
             minUsual = std::min(minUsual, usual[i]);
             maxPath = std::max(maxPath, s.path);
@@ -1332,7 +1332,7 @@ namespace wotm_net
                 behind = behind > path ? behind - path : 0u;
             }
             members.push_back({behind, s.away, active});
-            watched.push_back({trail, s.away, active, active ? s.rtt.spreadMs() : 0u, active && proto::pathFrames(usual, i, frameMs) > 15.0});
+            watched.push_back({trail, s.away, active, active ? s.rtt.spreadMs() : 0u, active && proto::overDelayCap(usual, i, frameMs)});
         }
         const double t = std::chrono::duration<double>(now.time_since_epoch()).count();
         const int hz = 60 / std::max(1, m.step);

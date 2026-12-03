@@ -625,6 +625,47 @@ namespace
         CHECK(mostlySpiking.spreadMs() == 120u);
     }
 
+    // a window with no samples has no base round trip at all: that is not the same as a path that really costs 0 ms (loopback, a LAN),
+    // whose spikes must still count
+    TEST(rtt_window_empty_is_not_a_zero_base)
+    {
+        wotm_net::proto::RttWindow w;
+        CHECK(w.empty());
+        for (int i = 0; i < 16; ++i)
+            w.add(0);
+        CHECK(!w.empty() && w.baseMs() == 0u);
+        for (int i = 0; i < 4; ++i)
+            w.add(150);   // a spike of 2 s on a 0 ms path: the base stays 0 and the spread shows it
+        CHECK(w.baseMs() == 0u && w.spreadMs() == 150u);
+    }
+
+    // The input delay is capped at 15 frames. A path past that cap is a connection problem of the member whose round trip makes it, not of
+    // a near member whose device is slow: only the member with the longest round trip is over the cap
+    TEST(proto_over_delay_cap_names_only_the_member_whose_round_trip_makes_it)
+    {
+        namespace pr = wotm_net::proto;
+        const double frameMs = 1000.0 / 60;
+        CHECK(pr::overDelayCap({520, 20}, 0, frameMs));        // 16.4 frames of path: the far member
+        CHECK(!pr::overDelayCap({520, 20}, 1, frameMs));       // the near member shares the path but not the blame
+        CHECK(!pr::overDelayCap({20, 20}, 0, frameMs) && !pr::overDelayCap({20, 20}, 1, frameMs));
+        CHECK(!pr::overDelayCap({250, 20}, 0, frameMs));       // 8.2 frames: the delay covers it
+        CHECK(pr::overDelayCap({300, 300}, 0, frameMs) && pr::overDelayCap({300, 300}, 1, frameMs));   // both make it
+        const std::vector<uint32_t> three = {520, 300, 20};    // in 3 or more players the far member alone is over the cap
+        CHECK(pr::overDelayCap(three, 0, frameMs) && !pr::overDelayCap(three, 1, frameMs) && !pr::overDelayCap(three, 2, frameMs));
+        CHECK(!pr::overDelayCap({900}, 0, frameMs));           // nobody else to reach
+        CHECK(!pr::overDelayCap({0, 0, 0}, 7, frameMs));       // not a member
+    }
+
+    // the trail that counts uses the delay the round trips call for (s.path), not the advised one: a rollback cut lowers the advised delay
+    // by the budget and reach() already adds that back, so subtracting the advised gap too would take the cut off twice
+    TEST(pacewatch_compensates_with_the_delay_the_path_calls_for)
+    {
+        const double frameMs = 1000.0 / 60;
+        // two members whose paths call for the same 7 frames, one of them cut by 3 for rollback (advised 4): no delay gap between them
+        CHECK(PW::compensate(2, 20, 20, 7, 7, frameMs) == 2u);
+        CHECK(PW::compensate(2, 20, 20, 4, 7, frameMs) == 0u);   // the advised delay would have excused it, wrongly
+    }
+
     // A config hash is "<settings hash>:<mods digest>": a refusal says which part differs, so a player knows whether to import the
     // host's creations or to check the match settings
     TEST(config_mismatch_names_the_part_that_differs)
