@@ -346,9 +346,9 @@ void bossBarHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     }
     if (bar != own)
     {
-        std::memcpy(rdram + bar + 0x20, rdram + own + 0x20, 0x40);   // mat
-        rdram[bar + 0xC] = rdram[own + 0xC];                          // drawMe
-        rdram[own + 0xC] = 0;
+        wotm::guestmem::copy(rdram, bar + 0x20, rdram + own + 0x20, 0x40);   // mat
+        wotm::guestmem::put<uint8_t>(rdram, bar + 0xC, rdram[own + 0xC]);                          // drawMe
+        wotm::guestmem::put<uint8_t>(rdram, own + 0xC, 0);
     }
 }
 
@@ -618,10 +618,10 @@ bool plantHolding(uint8_t *rdram)
 void swapCameras(uint8_t *rdram, uint32_t v)
 {
     static uint8_t tmp[wotm_split4::kCamStride];
-    uint8_t *a = rdram + wotm_split4::camera(0), *b = rdram + wotm_split4::camera(int(v));
-    std::memcpy(tmp, a, sizeof tmp);
-    std::memcpy(a, b, sizeof tmp);
-    std::memcpy(b, tmp, sizeof tmp);
+    const uint32_t a = wotm_split4::camera(0), b = wotm_split4::camera(int(v));
+    std::memcpy(tmp, rdram + a, sizeof tmp);
+    wotm::guestmem::copy(rdram, a, rdram + b, sizeof tmp);
+    wotm::guestmem::copy(rdram, b, tmp, sizeof tmp);
 }
 
 // Diagnostics (WOTM_PLANTLOG=1): every hit that reaches a head (and why it ignores it) and, every 2 s, the plant's state.
@@ -1461,7 +1461,7 @@ void triggerAnimHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             const uint32_t h = m + kAnims + 0x10u * slot;
             if (!rd32(rdram, h))   // no _animCharInstance
                 continue;
-            std::memcpy(rdram + kHandle, rdram + h, 0x10);
+            wotm::guestmem::copy(rdram, kHandle, rdram + h, 0x10);
             callF(rdram, ctx, runtime, fn::animationSetSpeed__FG11_animHandlef, {kHandle}, {1.f});
             callF(rdram, ctx, runtime, fn::animationTransitionInto__FR11_animHandlefii, {h, 1u, 1u}, {200.f});
             std::fprintf(stderr, "[coop] cutscene: animation %u of player %d also on %d\n", slot, lead + 1, k + 1);

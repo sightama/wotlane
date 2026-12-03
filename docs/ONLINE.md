@@ -230,6 +230,14 @@ has the design and its decisions).
   `tools/net_checks.py`) redoes them with other inputs and shows it. A state is kept only when a rollback could come back to it (the next frame runs on a prediction, or this one did
   and its inputs are not all in). It keeps cap + 2 states plus one for timing, each about 40 MB (47 MB with 8 monsters): about
   200 MB at cap 2, 240 MB at cap 3.
+- **Pages written:** the RAM in a kept state is copied in 4 KB pages, and a save or a restore copies only the pages written since
+  that state was last saved (`wotm_rollback.hpp`, `State::addPaged`). Every write into guest RAM marks its page in the runtime's
+  written-page flags: the recompiled code's stores, the runtime's host writers (memcpy and the other C library stubs, file and disc
+  reads, SIF and sound RPC replies, the EE scheduler's words; `tools/runtime_patch/README.md`) and the hooks in `native/`, which write
+  guest RAM only through `wotm::guestmem` (`native/wotm_guestmem.hpp`; `tools/guest_write_lint.py`, run by the pre-commit hook,
+  rejects a raw write). A write that marks nothing is a desync that shows only when a rollback restores that page:
+  `WOTM_ROLLBACK_VERIFY=1` compares every save with the live RAM and names the address. A stage load builds new pieces, so the first
+  save after it copies everything.
 - **Lockstep points:** a dialog loop's frame (pause, round end) and a frame boundary outside the fight loop wait for every input up to
   them. A wrong prediction found there restores the last fight frame's state through the runtime's unwind (the hook returns with the
   restored pc and the recompiled callers return); a redo that reaches a dialog earlier than the frame it started from ends there.
@@ -365,6 +373,21 @@ cause can be read afterwards without asking anyone to copy logs.
   lobby's file.
 - **Send report.** A player flags a bad match from the page (front panel after a match, or Settings, Online tab): the last match's
   numbers, this device and a note of up to 200 characters (`why=report`, `note="..."`). The page says what it sends.
+- **Match summaries.** When a started match ends, the server writes one `event=summary` line per player: `slot`, `country` (Cloudflare's
+  `CF-IPCountry`, `-` for none), `transport`, `hz`, `players`, `secs`, the server's round trips (`rtt_med_ms`, `rtt_p95_ms`, `rtt_max_ms`),
+  `delay_min` and `delay_max` (frames), `reports` (the page's periodic reports it got) and, from them, `lag_med_ms`, `lag_max_ms`,
+  `waits` and `wait_ms` (the page's totals at its last report) and `ua`. The line goes into the match's file with `player=<name>`, and into
+  `summary-<date>.log`, one file per UTC day, without any name (the lobby code and slot only). Those files are kept for 60 days
+  (`Limits::summaryKeepDays`), outside the match files' size total; a day's file stops growing at `maxFileBytes` (2 MiB) and all of them together stay under
+  `maxSummaryBytes` (the newest file always stays). `secs` counts from the first frame. The match's file has the line of every player who played a frame (one
+  that dropped within seconds included); the day's file only has matches of two or more players that lasted `summaryMinSecs` (10 s), so a lobby opened and closed over
+  and over cannot fill it. A seat nobody reached writes nothing, and a player with no round-trip sample has no `rtt_` fields. The page's numbers are its own claims: only plain non-negative decimals in a sane range are kept
+  (`lag_ms` and `lag_max_ms` up to 600000, `waits_tot` up to 1e7, `wait_tot_ms` up to 8.64e7), the totals never go down, and `ua` is a short token.
+  `python3 tools/diag_summary.py <folder> [--days 14]` sums a copy of them up per country: players, median and 90th percentile ping,
+  worst ping, delay, the share of players whose main thread lagged over 5 ms, the share of play time spent waiting, and the browser.
+  `via` is the path the connection took (`direct`: the hostname that skips Cloudflare, `proxied`, `fallback`: the page meant the direct one and came through Cloudflare,
+  `-` for none; the hostname and Cloudflare's header decide, the page's HELLO `path=` only fills in; `docs/passos/DIRECT_WEBSOCKET.md`); `--split-path` compares the
+  paths within each country.
 - **Reading it.** `sh scripts/match_diag.sh <lobby code>|latest` in the private coord repo pulls the files over `gcloud compute ssh`
   and prints, per player, the device, the numbers, what looks wrong (a game that computes fewer frames than the match needs, time blocked
   waiting, high ping or jitter, bursts of input packets, late frames, long tasks, dropped audio buffers, a hidden tab), who likely held the

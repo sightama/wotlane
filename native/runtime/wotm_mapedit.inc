@@ -93,7 +93,7 @@ static void writePlace(uint8_t *rdram, uint32_t node, const float pos[3])
     std::memcpy(&op, rdram + node, 4);
     const uint32_t at = (op & 63) == sm::kOpRotate ? node + 0x40 : node + 0x10;
     for (uint32_t k = 0; k < 3; ++k)
-        std::memcpy(rdram + at + 4 * k, &pos[k], 4);
+        wotm::guestmem::copy(rdram, at + 4 * k, &pos[k], 4);
 }
 
 // Every fight frame, slot 0 (the Monster::update hook): builds the session once per load, runs the commands, writes the preview

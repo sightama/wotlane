@@ -84,6 +84,8 @@ namespace wotm_net
         const std::string &forwardedAddress() const { return forwardedAddress_; }
         // the client's country from the handshake (Cloudflare's CF-IPCountry; empty when there is none)
         const std::string &country() const { return country_; }
+        // the hostname the client asked for (Host, lower case, no port; empty when there is none)
+        const std::string &host() const { return host_; }
         // server side: the TCP peer's address, kept for the server's own use
         void setPeerIp(std::string ip) { peerIp_ = std::move(ip); }
         const std::string &peerIp() const { return peerIp_; }
@@ -101,7 +103,7 @@ namespace wotm_net
                 if (end == std::string::npos)
                 {
                     if (head_.size() > kMaxHead)
-                        return fail();
+                        return fail("a handshake over 8 KB");
                     return alive;
                 }
                 const auto h = ws::parseHandshake(std::string_view(head_).substr(0, end + 2));
@@ -109,15 +111,16 @@ namespace wotm_net
                 {
                     const std::string no = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
                     sock_.sendBytes(no.data(), no.size());
-                    return fail();
+                    return fail("a malformed handshake");
                 }
                 const std::string answer = ws::handshakeAnswer(h->key);
                 if (!sock_.sendBytes(answer.data(), answer.size()))
-                    return fail();
+                    return fail("its handshake answer could not be sent");
                 path_ = h->path;
                 userAgent_ = h->userAgent;
                 forwardedAddress_ = h->clientAddress;
                 country_ = h->country;
+                host_ = h->host;
                 ready_ = true;
                 const std::string rest = head_.substr(end + 4);
                 head_.clear();
@@ -132,7 +135,7 @@ namespace wotm_net
                 if (r == ws::FrameParser::Result::NeedMore)
                     break;
                 if (r == ws::FrameParser::Result::Error)
-                    return fail();
+                    return fail("a malformed frame");
                 switch (f.opcode)
                 {
                 case ws::kText:
@@ -159,6 +162,8 @@ namespace wotm_net
                     }
                     break;
                 case ws::kClose:
+                    noteClose(f.payload.size() >= 2 ? "the page closed it (code " + std::to_string(f.payload[0] << 8 | f.payload[1]) + ")"
+                                                    : std::string("the page closed it (no code)"));
                     sendFrame(ws::kClose, nullptr, 0);
                     sock_.close();
                     return false;
@@ -166,6 +171,8 @@ namespace wotm_net
                     break;
                 }
             }
+            if (!alive)
+                noteClose("the connection ended without a close frame");
             return alive && sock_.open();
         }
 
@@ -210,10 +217,13 @@ namespace wotm_net
 
         void close()
         {
+            noteClose("this side closed it");
             if (sock_.open() && ready_)
                 sendFrame(ws::kClose, nullptr, 0);
             sock_.close();
         }
+        // why the link closed, once it has (empty while it is open): the server logs it with the player's name
+        std::string closeWhy() const override { return closeWhy_; }
 
     private:
         static constexpr size_t kMaxHead = 8192;
@@ -227,11 +237,24 @@ namespace wotm_net
         bool sendFrame(uint8_t opcode, const uint8_t *data, size_t n)
         {
             const std::vector<uint8_t> f = ws::encode(opcode, data, n, !server_);
-            return sock_.sendBytes(f.data(), f.size());
+            const bool open = sock_.open();
+            if (sock_.sendBytes(f.data(), f.size()))
+                return true;
+            if (open)   // LineSocket::sendBytes gives up after 2 s of a full send buffer, or on a socket error
+                noteClose("a send failed (the other side read nothing for 2 s, or the connection broke)");
+            return false;
         }
 
-        bool fail()
+        // the first reason sticks: what follows it (the answering close frame, the socket's end) is its consequence
+        void noteClose(std::string why)
         {
+            if (closeWhy_.empty())
+                closeWhy_ = std::move(why);
+        }
+
+        bool fail(const char *why)
+        {
+            noteClose(why);
             sock_.close();
             return false;
         }
@@ -239,9 +262,10 @@ namespace wotm_net
         LineSocket sock_;
         bool server_ = false, ready_ = false;
         ws::FrameParser parser_{false};
-        std::string head_, path_, userAgent_, forwardedAddress_, country_, peerIp_;
+        std::string head_, path_, userAgent_, forwardedAddress_, country_, host_, peerIp_;
         std::deque<std::string> lines_;
         std::deque<std::vector<uint8_t>> packets_;
+        std::string closeWhy_;
         uint32_t rttMs_ = 0;
         bool measured_ = false;
     };

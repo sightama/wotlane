@@ -580,7 +580,7 @@ namespace wotm_save
     // (updateStoryModeSave/Load) still uses the pages and the binaries (item 5). Tokens the game adds outside these saves (end of a
     // story stage, in Shell::EvaluateOnePlayerStoryStatus) are caught by the per-frame watch (poll).
 
-    void w32(uint8_t *rdram, uint32_t a, uint32_t v) { std::memcpy(rdram + (a & 0x1FFFFFFu), &v, 4); }
+    void w32(uint8_t *rdram, uint32_t a, uint32_t v) { wotm::guestmem::copy(rdram, (a & 0x1FFFFFFu), &v, 4); }
     constexpr uint32_t kSelStride = 0x2C, kSelState = 4, kSelCost = 8;   // SelectSlot (12 groups of 4, 0xB0 per group)
     constexpr uint32_t kGameMatchMode = 0x1203CC, kGameUnk = 0x1204B0;
     constexpr uint32_t kShellSfx = 0x2A30, kShellMusic = 0x2A34, kShell2A40 = 0x2A40, kShellMono = 0x2C20, kShellCtl = 0x2B8C,
@@ -934,8 +934,8 @@ namespace wotm_save
         // In a fixed RAM buffer, not on the stack: during a stage the EE stack lives in the scratchpad (0x70000000), outside rdram
         const uint32_t str = kStrBuf;
         const size_t n = std::min<size_t>(s.size(), 0x3F);
-        std::memcpy(rdram + (str & 0x1FFFFFFu), s.data(), n);
-        rdram[(str + n) & 0x1FFFFFFu] = 0;
+        wotm::guestmem::copy(rdram, (str & 0x1FFFFFFu), s.data(), n);
+        wotm::guestmem::put<uint8_t>(rdram, (str + n) & 0x1FFFFFFu, 0);
         guestCall(rdram, ctx, rt, wotm::fn::addTextString__9McTextBoxPciibPQ26McPage8FontInfo,
                   {kTextBox, str, static_cast<uint32_t>(x), static_cast<uint32_t>(y), centered ? 1u : 0u, font});
     }
@@ -971,7 +971,7 @@ namespace wotm_save
         {
             // After the fight (wonLevelOverlay) timerGetFieldsLastFrame doesn't advance: the frame never grows to its new size on its
             // own, and McPageMgr::update only reads the pad and runs the page once it does. Set it directly (McBackground +0xC/+0x10 = +0x14/+0x18).
-            std::memcpy(rdram + ((kBackground + 0xC) & 0x1FFFFFFu), rdram + ((kBackground + 0x14) & 0x1FFFFFFu), 8);
+            wotm::guestmem::copy(rdram, ((kBackground + 0xC) & 0x1FFFFFFu), rdram + ((kBackground + 0x14) & 0x1FFFFFFu), 8);
         }
         std::fprintf(stderr, "[wotm] save: save list opened (%s, %zu rows, stack 0x%08X)\n", saving ? "save" : "load",
                      m.rows.size(), GPR_U32(ctx, 29));
@@ -995,7 +995,7 @@ namespace wotm_save
         auto Y = [&](int y) { return inLevel ? static_cast<int>(std::lround(58 + (y - 25) * 0.7f)) : y; };
         auto scaled = [&](int idx, uint32_t src, float k) {
             const uint32_t dst = kFontsBuf + static_cast<uint32_t>(idx) * 0x28;
-            std::memcpy(rdram + (dst & 0x1FFFFFFu), rdram + (src & 0x1FFFFFFu), 0x28);
+            wotm::guestmem::copy(rdram, (dst & 0x1FFFFFFu), rdram + (src & 0x1FFFFFFu), 0x28);
             for (uint32_t o : {0u, 4u, 8u, 0xCu})
                 w32(rdram, dst + o, static_cast<uint32_t>(static_cast<int32_t>(std::lround(static_cast<int32_t>(ramU32(rdram, src + o)) * k * fk))));
             return dst;
@@ -1088,7 +1088,7 @@ namespace wotm_save
     // Loading: the chosen slot becomes slot 0 of an in-memory savegame.dat and MonsterMc::setSaveData applies it.
     void loadRow(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, const Row &r)
     {
-        std::memset(rdram + (kSlotBuf & 0x1FFFFFFu), 0, kAdvSlot0 + kAdvStride);
+        wotm::guestmem::fill(rdram, (kSlotBuf & 0x1FFFFFFu), 0, kAdvSlot0 + kAdvStride);
         w32(rdram, kSlotBuf, 1);
         w32(rdram, kSlotBuf + kAdvSlot0 + 0, r.level);
         w32(rdram, kSlotBuf + kAdvSlot0 + 4, r.sel);

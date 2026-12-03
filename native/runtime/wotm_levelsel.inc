@@ -167,9 +167,9 @@ static void levelSelectHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runti
         else if (cur == kList && g_src && rd32(rdram, wotm::sym::screenFirstPass))
             extend(rdram, g_src);   // entering the screen again: the mode and CPU count may have changed since
         static const char kName[] = "Random";
-        std::memcpy(rdram + ((kLongNames + 18u * kRandom) & 0x1FFFFFFFu), kName, sizeof kName);
+        wotm::guestmem::copy(rdram, ((kLongNames + 18u * kRandom) & 0x1FFFFFFFu), kName, sizeof kName);
         for (int i = 0; i < g_mapCount; ++i)
-            std::memcpy(rdram + ((kLongNames + 18u * uint32_t(kFirstMap + i)) & 0x1FFFFFFFu), g_maps[i].name, sizeof g_maps[i].name);
+            wotm::guestmem::copy(rdram, ((kLongNames + 18u * uint32_t(kFirstMap + i)) & 0x1FFFFFFFu), g_maps[i].name, sizeof g_maps[i].name);
     }
     g_origLevelSelect(rdram, ctx, runtime);
 }
