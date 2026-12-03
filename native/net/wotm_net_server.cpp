@@ -1429,10 +1429,18 @@ namespace wotm_net
             return;
         Lobby &l = lobbies_[static_cast<size_t>(c.lobby)];
         const int li = c.lobby;
-        if (l.world && l.match)   // a joiner that leaves before it reached the fight gives its seat back to the bot
+        if (l.world && l.match)   // a joiner that leaves before its seat is its own gives the seat back to the bot
             for (Slot &s : l.match->slots)
-                if (s.joiner && !s.peer && s.name == c.name)
+                if (s.joiner && s.bot && s.name == c.name)
+                {
+                    if (s.peer)   // its match connection, reached or catching up, goes too
+                    {
+                        refuse(s.peer, "you left the world before your seat was yours");
+                        s.peer = {};
+                    }
+                    s.gone = true;
                     releaseSeat(*l.match, s);
+                }
         l.members.erase(std::remove(l.members.begin(), l.members.end(), ci), l.members.end());
         if (l.world)
             l.worldVote.drop(ci);   // the next connection to take this index must not inherit the vote
