@@ -1431,6 +1431,159 @@ namespace
         e.setReader(nullptr);
     }
 
+    // A snapshot can come from another player's machine (a drop-in), so a restore refuses what the engine can't run, and changes nothing
+    TEST(sound_engine_refuses_snapshots_it_cannot_run)
+    {
+        namespace snd = wotm::snd;
+        auto &e = snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        e.play(bank, 0, 0x400, 0, 0, 0);
+        e.advanceFrame(1);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot good, now, after;
+        st.save(good, 0);
+        e.unloadBank(bank);   // kept by the engine: the good snapshot can still come back
+        st.save(now, 0);
+        const size_t state = snd::kStateHeaderBytes;
+        size_t slot = 0, voice = 0;
+        while (slot < snd::kGameBanks && std::memcmp(&good.bytes[state + offsetof(snd::EngineState, bankHandle) + 4 * slot], &bank, 4) != 0)
+            ++slot;
+        while (voice < snd::kMaxVoices && !good.bytes[state + offsetof(snd::EngineState, voices) + sizeof(snd::VoiceState) * voice + offsetof(snd::VoiceState, used)])
+            ++voice;
+        CHECK(slot < snd::kGameBanks && voice < snd::kMaxVoices);
+        const size_t voiceAt = state + offsetof(snd::EngineState, voices) + sizeof(snd::VoiceState) * voice;
+        auto refused = [&](const rb::Snapshot &s) {   // refused, and the engine is exactly as it was
+            const bool no = !st.load(s);
+            st.save(after, 0);
+            return no && st.compare(now, after).equal;
+        };
+        rb::Snapshot s = good;
+        s.bytes[0] ^= 1;   // not this engine's state
+        CHECK(refused(s));
+        s = good;
+        s.bytes[4] ^= 1;   // a state of another size
+        CHECK(refused(s));
+        s = good;   // the same bank in two table slots
+        std::memcpy(&s.bytes[state + offsetof(snd::EngineState, bankHandle) + 4 * ((slot + 1) % snd::kGameBanks)],
+                    &s.bytes[state + offsetof(snd::EngineState, bankHandle) + 4 * slot], 4);
+        CHECK(refused(s));
+        s = good;   // an envelope shift the mixer would shift a 32-bit value by (past its width)
+        s.bytes[voiceAt + offsetof(snd::VoiceState, adsr) + offsetof(snd::Adsr, shift)] = 200;
+        CHECK(refused(s));
+        s = good;   // a read position past the bank's samples
+        const uint32_t far = 0x00ffffff;
+        std::memcpy(&s.bytes[voiceAt + offsetof(snd::VoiceState, src) + offsetof(snd::AdpcmPos, pos)], &far, 4);
+        CHECK(refused(s));
+        CHECK(st.load(good) && e.bank(bank) != nullptr);   // the real one still comes back
+        e.stopAll();
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // The port's own sounds (the pause panel's, the narrator's cry) play in the same engine, but the game must not feel them: the handles
+    // it gets, the random draws of its sounds (when they end) and the free SRAM it reads are the same with or without them
+    TEST(sound_engine_ports_own_sounds_do_not_change_what_the_game_sees)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        const int32_t sram = e.sramFree();
+        const uint32_t own = e.loadBankData(testSoundBank());
+        CHECK(e.sramFree() == sram);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before;
+        st.save(before, 0);
+        auto game = [&](bool withOwn) {
+            std::vector<uint32_t> seen;
+            if (withOwn)
+                e.play(own, 0, 0x400, 0, 0, 0);
+            const uint32_t a = e.play(bank, 0, 0x400, 0, 0, 0), b = e.play(bank, 2, 0x400, 0, 0, 0);
+            seen.push_back(a);
+            seen.push_back(b);
+            for (int f = 0; f < 90; ++f)
+            {
+                e.advanceFrame(1);
+                seen.push_back(e.playing(a) ? 1u : 0u);
+                seen.push_back(e.playing(b) ? 1u : 0u);
+            }
+            return seen;
+        };
+        const std::vector<uint32_t> plain = game(false);
+        CHECK(st.load(before));
+        CHECK(game(true) == plain);
+        e.stopAll();
+        e.unloadBank(own);
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // This PC's volume and the playback mode: a restore brings back the game's state, then the voices are set to this PC's volume now
+    TEST(sound_engine_restore_applies_this_pcs_volume)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        e.setPlayerVolume(0, 50);
+        e.play(bank, 1, 0x400, 30, 0, 0);
+        e.advanceFrame(1);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot s50;
+        st.save(s50, 0);
+        auto loudness = [&](int percent) {
+            e.setPlayerVolume(0, percent);
+            CHECK(st.load(s50));
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);
+            double sum = 0;
+            for (int16_t v : buf)
+                sum += double(v) * v;
+            return std::sqrt(sum);
+        };
+        const double quiet = loudness(50), loud = loudness(100);
+        CHECK(quiet > 0 && loud > 2 * quiet);
+        e.setMono(true);
+        rb::Snapshot mono;
+        st.save(mono, 0);
+        e.setMono(false);
+        CHECK(e.makeVolume(127, 0, 127, 90, 127, 0).left != e.makeVolume(127, 0, 127, 90, 127, 0).right);
+        CHECK(st.load(mono) && e.makeVolume(127, 0, 127, 90, 127, 0).left == e.makeVolume(127, 0, 127, 90, 127, 0).right);
+        e.setPlayerVolume(0, 100);
+        e.stopAll();
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // The engine keeps an unloaded bank for frames the game played, not for frames a rollback ran again: a deep synctest redoes many
+    TEST(sound_engine_keeps_unloaded_banks_through_redone_frames)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot s;
+        st.save(s, 0);
+        e.unloadBank(bank);
+        for (uint32_t f = 0; f < 2 * wotm::snd::kRetireFrames; ++f)
+            e.advanceFrame(1, false);
+        CHECK(st.load(s) && e.bank(bank) != nullptr);
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     // A frame run again by a rollback advances the engine but queues nothing to hear
     TEST(sound_engine_silent_frames_advance_but_queue_nothing)
     {

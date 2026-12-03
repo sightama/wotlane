@@ -14,10 +14,13 @@ constexpr u32 kRingFrames = 16384;    // 0.34 s; a power of two (the counters wr
 constexpr u32 kPrebuffer = 1024;      // frames the game thread is ahead before the worklet starts playing (21 ms)
 constexpr u32 kHeader = 64;           // where the frames start in the ring (web/snd_worklet.js RING_HEADER)
 
-// Two counters that only go up (frames written by the game thread, frames read by the worklet), then the frames: stereo s16
+// Two counters that only go up (frames written by the game thread, frames read by the worklet), a status the page sets (0 starting, 1
+// the worklet plays, 2 it could not start), then the frames: stereo s16. The game thread never waits for the worklet: when the worklet
+// stops reading (a suspended context, a hidden tab) the writer goes round the ring, and the worklet notices it was lapped and drops
+// what it read (snd_worklet.js).
 struct Ring {
-    std::atomic<u32> written{0}, read{0};
-    u8 pad[kHeader - 2 * sizeof(u32)] = {};
+    std::atomic<u32> written{0}, read{0}, status{0};
+    u8 pad[kHeader - 3 * sizeof(u32)] = {};
     s16 pcm[kRingFrames * 2] = {};
 
     void push(const s16 *frames, size_t n) {
@@ -28,12 +31,14 @@ struct Ring {
         }
         written.store(w, std::memory_order_release);
     }
+    bool failed() const { return status.load(std::memory_order_acquire) == 2; }
     // Frames written and not read yet (at most the ring: a worklet that fell behind catches up on its own)
     size_t queued() const {
         const u32 n = written.load(std::memory_order_acquire) - read.load(std::memory_order_acquire);
         return std::min<size_t>(n, kRingFrames);
     }
 };
+static_assert(offsetof(Ring, status) == 8, "the page sets the status at ring + 8");
 static_assert(offsetof(Ring, pcm) == kHeader, "web/snd_worklet.js reads the frames from RING_HEADER on");
 static_assert(std::atomic<u32>::is_always_lock_free, "the worklet reads the counters with Atomics");
 
@@ -43,12 +48,19 @@ static_assert(std::atomic<u32>::is_always_lock_free, "the worklet reads the coun
 EM_JS(int, wotm_snd_worklet_start, (int ring, int frames, int prebuffer), {
     if (typeof AudioWorkletNode === 'undefined' || typeof SharedArrayBuffer === 'undefined' || !(HEAPU8.buffer instanceof SharedArrayBuffer)) return 0;
     const Context = typeof AudioContext !== 'undefined' ? AudioContext : webkitAudioContext;
+    const status = (v) => Atomics.store(HEAP32, (ring + 8) >> 2, v);   // the ring's status word: the game thread reads it
     const ctx = new Context({ sampleRate: 48000, latencyHint: 'interactive' });
+    if (ctx.sampleRate !== 48000) {   // the engine mixes at 48 kHz and the worklet does not resample: raylib's audio does
+        console.warn('[snd] the audio context runs at', ctx.sampleRate, 'Hz, not 48000: using the fallback');
+        ctx.close().catch(() => {});
+        return 0;
+    }
     const a = Module.wotmAudio = { state: 'loading', ctx, buffers: 0, underruns: 0, overruns: 0, sumSquares: 0, frames: 0, peak: 0, maxQueued: 0 };
     const gain = ctx.createGain();
     gain.connect(ctx.destination);
     a.gain = gain;
-    const unlock = () => { if (ctx.state === 'suspended') ctx.resume().catch(() => {}); };
+    const unlock = () => { if (ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => {}); };   // suspended, or Safari's interrupted
+    ctx.onstatechange = () => { a.state = ctx.state; };
     for (const type of ['pointerdown', 'keydown', 'touchend']) document.addEventListener(type, unlock, { passive: true });
     ctx.audioWorklet.addModule(new URL('snd_worklet.js', document.baseURI).href).then(() => {
         const node = new AudioWorkletNode(ctx, 'wotm-sound', {
@@ -62,9 +74,10 @@ EM_JS(int, wotm_snd_worklet_start, (int ring, int frames, int prebuffer), {
         };
         node.connect(gain);
         a.node = node;
-        a.state = 'running';
+        a.state = ctx.state;
+        status(1);
         unlock();
-    }).catch((e) => { a.state = 'failed'; console.error('[snd] the audio worklet did not start:', e); });
+    }).catch((e) => { a.state = 'failed'; status(2); console.error('[snd] the audio worklet did not start:', e); });
     return 1;
 });
 EM_JS(void, wotm_snd_worklet_gain, (int milli), { if (Module.wotmAudio && Module.wotmAudio.gain) Module.wotmAudio.gain.gain.value = milli / 1000; });
@@ -75,7 +88,8 @@ inline Ring &ring() { static Ring r; return r; }
 
 inline bool startWorklet(Engine &e) {
     if (!emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_IIII, wotm_snd_worklet_start, int(reinterpret_cast<size_t>(&ring())), int(kRingFrames), int(kPrebuffer))) return false;
-    e.setSink([](const s16 *frames, size_t n) { ring().push(frames, n); }, [] { return ring().queued(); });
+    e.setSink([](const s16 *frames, size_t n) { ring().push(frames, n); }, [] { return ring().queued(); }, [] { return ring().failed(); },
+              [&e] { std::fprintf(stderr, "[snd] the audio worklet did not start: raylib's audio\n"); e.startRaylibOutput(); });
     return true;
 }
 

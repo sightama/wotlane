@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <deque>
 #include <cstdint>
@@ -57,6 +58,8 @@ constexpr int kHostBanks = 8;         // banks the port loads for itself (the pa
 constexpr int kBankSlots = kGameBanks + kHostBanks;
 constexpr int kMaxCycle = 16;         // RAND_PLAY and PLAY_CYCLE grains of one bank (the game's banks have at most 12)
 constexpr u32 kGameBankBase = 0x10000, kHostBankBase = 0x40000000;
+constexpr size_t kStateHeaderBytes = 8;   // what a saved state starts with: a tag and the state's size, so another version's is refused
+constexpr u32 kStateTag = 0x31444e53;       // "SND1"
 constexpr u32 kRetireFrames = 128;    // game frames the engine keeps a bank the game unloaded (a rollback can go back to before that)
 
 inline u16 rd16(const u8 *p) { return u16(p[0] | (p[1] << 8)); }
@@ -391,7 +394,9 @@ struct SoundState {
 // Free table slots are all zero, so equal states are equal bytes.
 struct EngineState {
     u32 nextHandle = 0, nextBank = 1, tick = 0, rng = 0x989u;
+    u32 hostRng = 0x989u;   // the generator of the port's own sounds (not the game's: see Engine::rnd)
     s32 tickPhase = 0;
+    u32 mono = 0;   // snd_SetPlaybackMode
     std::array<s32, 32> master{};
     std::array<s8, 32> blockReg{};   // global grain registers (negative)
     std::array<u32, kGameBanks> bankHandle{};   // the game's banks loaded now (0: slot free)
@@ -468,7 +473,7 @@ public:
         if (slotOf(bankHandle) < 0) return 0;
         const int s = newBlock(bankHandle, sound, -1, -1, vol, pan, pm, pb, nullptr);
         if (s < 0) return 0;
-        const u32 h = newHandle();
+        const u32 h = bankHandle >= kHostBankBase ? kHostBankBase + ++hostHandle_ : newHandle();   // the game's count is not the port's to use
         st_.sounds[size_t(s)].handle = h;
         st_.root[st_.nRoots++] = u16(s);
         return h;
@@ -536,11 +541,11 @@ public:
             if (volumeKind(st_.sounds[st_.root[i]].group) == kind) soundRefreshVolume(st_.root[i]);
     }
     int playerVolume(int group) const { return player_[size_t(volumeKind(group))].load(); }
-    void setMono(bool m) { std::lock_guard<std::mutex> g(m_); mono_ = m; }
+    void setMono(bool m) { std::lock_guard<std::mutex> g(m_); st_.mono = m; }
     s32 sramFree() const {   // the SPU2's 2 MB minus what's "loaded" (informational only; the game prints it)
         size_t used = 0;
-        for (const BankSlot &b : slots_)
-            if (b.bank) used += b.bank->samples.size();
+        for (int i = 0; i < kGameBanks; ++i)   // the game reads this: the port's own banks are not in it
+            if (slots_[size_t(i)].bank) used += slots_[size_t(i)].bank->samples.size();
         return s32(std::max<long long>(0, 0x1f0000ll - static_cast<long long>(used)));
     }
 
@@ -568,31 +573,47 @@ public:
         if (!frameLocked_) return;
         {
             std::lock_guard<std::mutex> g(m_);
-            ++frames_;
+            if (queue) ++frames_;   // frames a rollback runs again are not new
             retired_.erase(std::remove_if(retired_.begin(), retired_.end(), [&](const Retired &r) { return frames_ - r.frame > kRetireFrames; }),
                            retired_.end());
         }
-        std::vector<s16> buf(size_t(2) * 800u * fields);
+        std::vector<s16> &buf = frameBuf_;
+        buf.resize(size_t(2) * 800u * fields);
         render(buf.data(), 800u * fields);
         if (!queue) return;
+        if (sink_ && sinkFailed_ && sinkFailed_()) useFallback();
         if (sink_) { sink_(buf.data(), buf.size() / 2); return; }
         std::lock_guard<std::mutex> g(ringM_);
         for (size_t i = 0; i < buf.size(); i += 2) ring_.push_back({buf[i], buf[i + 1]});
         while (ring_.size() > size_t(kRate / 4)) ring_.pop_front();
     }
 
-    bool startOutput();   // raylib AudioStream (needs InitAudioDevice first)
+    bool startOutput();         // the browser's worklet where there is one, else raylib's
+    bool startRaylibOutput();   // raylib AudioStream (needs InitAudioDevice first)
     // An output the game thread feeds (the browser's AudioWorklet, native/wotm_snd_web.hpp): frames mixed by advanceFrame (a locked
     // engine) or pumpOutput go to `push`, and `queued` says how many it still holds
-    void setSink(std::function<void(const s16 *, size_t)> push, std::function<size_t()> queued) { sink_ = std::move(push); sinkQueued_ = std::move(queued); }
-    // An engine that is not locked to the game frame mixes for its sink here, on the game thread, once per presented frame: up to
-    // `targetFrames` ahead of what the sink has played
+    // `failed` says the sink can't play (the browser's worklet did not start): the engine then goes to `fallback`, another output
+    void setSink(std::function<void(const s16 *, size_t)> push, std::function<size_t()> queued, std::function<bool()> failed, std::function<void()> fallback) {
+        sink_ = std::move(push); sinkQueued_ = std::move(queued); sinkFailed_ = std::move(failed); fallback_ = std::move(fallback);
+    }
+    // An engine that is not locked to the game frame mixes for its sink here, on the game thread, once per presented frame: the time that
+    // went by since the last call (so the sounds' time goes on whether or not the sink plays: a suspended audio context does not freeze
+    // the game's sounds) and, when the sink holds less than `targetFrames`, enough to be that far ahead of it
     void pumpOutput(size_t targetFrames) {
         if (!sink_ || frameLocked_) return;
-        std::vector<s16> buf(2 * 400);
-        for (int chunks = 0; chunks < 64 && sinkQueued_() < targetFrames; ++chunks) {
-            render(buf.data(), 400);
-            sink_(buf.data(), 400);
+        if (sinkFailed_ && sinkFailed_()) { useFallback(); return; }
+        const auto now = std::chrono::steady_clock::now();
+        const size_t due = pumped_ ? size_t(std::min<double>(std::chrono::duration<double>(now - lastPump_).count() * kRate, 4800)) : 0;
+        pumped_ = true;
+        lastPump_ = now;
+        const size_t queued = sinkQueued_();
+        size_t n = std::max(due, queued < targetFrames ? targetFrames - queued : 0);
+        frameBuf_.resize(2 * 400);
+        for (n = std::min<size_t>(n, 4800); n > 0;) {
+            const size_t chunk = std::min<size_t>(n, 400);
+            render(frameBuf_.data(), unsigned(chunk));
+            sink_(frameBuf_.data(), chunk);
+            n -= chunk;
         }
     }
 
@@ -623,6 +644,10 @@ private:
     };
 
     Engine() { st_.master.fill(0x400); }
+    void useFallback() {
+        sink_ = nullptr; sinkQueued_ = nullptr; sinkFailed_ = nullptr;
+        if (fallback_) { auto f = std::move(fallback_); fallback_ = nullptr; f(); }
+    }
 
     // ---- banks
     int slotOf(u32 h) const {
@@ -773,14 +798,25 @@ private:
     }
 
     // ---- volume
-    u32 rnd() { st_.rng = st_.rng * 1103515245u + 12345u; return (st_.rng >> 16) & 0x7fff; }
+    u32 rnd() {
+        u32 &r = hostSound_ ? st_.hostRng : st_.rng;   // the port's own sounds draw from their own generator: the game's sounds never feel them
+        r = r * 1103515245u + 12345u;
+        return (r >> 16) & 0x7fff;
+    }
+    // Whether the sound being run plays a bank of the port's own
+    struct HostScope {
+        Engine &e;
+        bool prev;
+        HostScope(Engine &eng, u32 bankHandle) : e(eng), prev(eng.hostSound_) { eng.hostSound_ = bankHandle >= kHostBankBase; }
+        ~HostScope() { e.hostSound_ = prev; }
+    };
 public:
     VolPair makeVolume(int vol1, int pan1, int vol2, int pan2, int vol3, int pan3) const {
         s32 vol = vol1 * 258;
         vol = vol * vol2 / 0x7f;
         vol = vol * vol3 / 0x7f;
         if (vol == 0) return {};
-        if (mono_) return {s16(vol), s16(vol)};
+        if (st_.mono) return {s16(vol), s16(vol)};
         int p = (pan1 + pan2 + pan3) % 360;
         if (p < 0) p += 360;
         p = p >= 270 ? p - 270 : p + 90;
@@ -810,6 +846,7 @@ private:
     // ---- bank sounds: run the grains
     // A sound for sound `sound` of the bank, started with those parameters. Its slot, or -1 (no such sound, tables full)
     int newBlock(u32 bankHandle, int sound, s32 vol, s32 pan, s32 appVol, s32 appPan, s32 pm, s32 pb, const std::array<s8, 4> *regs) {
+        HostScope host(*this, bankHandle);
         const int slot = slotOf(bankHandle);
         if (slot < 0 || sound < 0 || sound >= int(slots_[size_t(slot)].bank->sounds.size())) return -1;
         const int s = allocSound();
@@ -853,6 +890,7 @@ private:
     }
     bool blockTick(int s) {
         SoundState &ss = st_.sounds[size_t(s)];
+        HostScope host(*this, ss.bankHandle);
         cleanVoices(ss);
         for (auto &l : ss.lfo) tickLfo(s, l);
         for (int i = 0; i < ss.nChildren;) {
@@ -923,6 +961,12 @@ private:
         updatePitch(ss);
     }
 
+    // A random LFO level: the draws one after the other, so every compiler takes them in the same order
+    s32 randomHold() {
+        const s32 level = s32(rnd() & 0x7fff);
+        const s32 sign = s32(rnd() & 1);
+        return -level * sign;
+    }
     s32 regValue(const SoundState &ss, s32 v, bool asPan) {   // negative parameters: -1..-4 the sound's registers, -5 random, -6.. globals
         if (v >= 0) return v;
         s32 r;
@@ -1054,7 +1098,10 @@ private:
 
     // ---- rollback state
     void saveState(rollback::Writer &w) const {
+        w.pod(kStateTag);
+        w.pod(u32(sizeof st_));
         w.bytes(&st_, sizeof st_);
+        w.pod(u8(player_[0].load())), w.pod(u8(player_[1].load()));   // this PC's volume the voices' volumes were made under
         for (int s = 0; s < kMaxSounds; ++s)
             if (st_.sounds[size_t(s)].kind == 2)
                 for (int c = 0; c < st_.sounds[size_t(s)].nch; ++c) w.blob(streamData_[size_t(2 * s + c)]);
@@ -1074,7 +1121,10 @@ private:
     std::array<const u8 *, kMaxVoices> voiceData_{};            // where each used voice's samples are (found again after a restore)
     int voiceHigh_ = 0;   // every used voice is below this index
     std::array<std::atomic<int>, 2> player_{{100, 100}};   // setPlayerVolume: this PC's effects and music percent
-    bool mono_ = false;
+    bool hostSound_ = false;
+    u32 hostHandle_ = 0;   // the handles of the port's own sounds
+    std::vector<s16> frameBuf_;
+    std::unique_ptr<EngineState> restoreBuf_;
     u32 hostBanks_ = 0, frames_ = 0, refused_ = 0, peakSounds_ = 0, peakVoices_ = 0;
     s16 scratch_ = 0;
     std::atomic<bool> frameLocked_{false};
@@ -1082,6 +1132,10 @@ private:
     std::deque<std::array<s16, 2>> ring_;   // frame-locked sound: mixed on the game thread, drained by the audio thread
     std::function<void(const s16 *, size_t)> sink_;   // setSink (game thread only)
     std::function<size_t()> sinkQueued_;
+    std::function<bool()> sinkFailed_;
+    std::function<void()> fallback_;
+    std::chrono::steady_clock::time_point lastPump_;
+    bool pumped_ = false;
 };
 
 // ---------------------------------------------------------------- bank sounds: the grains
@@ -1149,7 +1203,7 @@ inline s32 Engine::runGrain(int s, const Grain &g) {
         l.stepSize = s32(rd32(g.raw + 12));
         if (l.type == Lfo::Square) l.hold1 = rd16(g.raw + 4);
         l.nextStep = (l.setupFlags & 2) ? s32((rnd() & 0x7ff) << 16) : s32(rd16(g.raw + 10)) << 16;
-        if (l.type == Lfo::Rand) { l.hold1 = -s32(rnd() & 0x7fff) * s32(rnd() & 1); l.hold2 = 1; }
+        if (l.type == Lfo::Rand) { l.hold1 = randomHold(); l.hold2 = 1; }
         switch (l.target) {
         case Lfo::Volume: l.range = (sfxOf(ss).vol * l.depth) >> 10; break;
         case Lfo::Pan: l.range = (180 * l.depth) >> 10; break;
@@ -1270,7 +1324,7 @@ inline void Engine::tickLfo(int s, Lfo &l) {
     if (l.type == Lfo::Rand) {
         const s32 step = (l.nextStep >> 16) & 2047;
         if (step >= 1024 && l.hold2 == 1) { l.hold2 = 0; l.hold1 = 2 * (s32(rnd() & 0x7fff) - 0x3fff); }
-        else if (step < 1024 && l.hold2 == 0) { l.hold2 = 1; l.hold1 = -s32(rnd() & 0x7fff) * s32(rnd() & 1); }
+        else if (step < 1024 && l.hold2 == 0) { l.hold2 = 1; l.hold1 = randomHold(); }
     }
     const s32 v = l.get(2);
     switch (l.target) {
@@ -1291,7 +1345,13 @@ inline bool Engine::valid(const EngineState &want, const std::array<std::shared_
             if (handleAt[size_t(i)] == h) return bankAt[size_t(i)].get();
         return nullptr;
     };
-    if (want.tickPhase < 0 || want.tickPhase >= kTickSamples || want.nRoots > u32(kMaxSounds)) return false;
+    if (want.tickPhase < 0 || want.tickPhase >= kTickSamples || want.nRoots > u32(kMaxSounds) || want.mono > 1) return false;
+    for (int i = 0; i < kGameBanks; ++i) {   // the game's banks: a handle of the game's counter, in one slot only
+        const u32 h = want.bankHandle[size_t(i)];
+        if (h && (h < kGameBankBase || h >= kHostBankBase)) return false;
+        for (int j = 0; h && j < i; ++j)
+            if (want.bankHandle[size_t(j)] == h) return false;
+    }
     for (s32 m : want.master)
         if (m < 0 || m > 0x400) return false;
     std::array<u8, kMaxVoices> owned{};
@@ -1299,6 +1359,7 @@ inline bool Engine::valid(const EngineState &want, const std::array<std::shared_
         const VoiceState &v = want.voices[size_t(i)];
         if (!v.used) continue;
         if (v.head < 0 || v.head > 63 || v.count < 0 || v.count > 64 || v.adsr.phase > Adsr::Stopped) return false;
+        if (v.adsr.shift > 31 || v.adsr.step < -8 || v.adsr.step > 7 || v.adsr.exp > 1 || v.adsr.decrease > 1) return false;   // a shift is by less than a word
         size_t dataBytes = 0;
         if (v.srcKind == 1) {
             const Bank *b = bankFor(v.srcId);
@@ -1357,8 +1418,12 @@ inline bool Engine::valid(const EngineState &want, const std::array<std::shared_
 inline void Engine::loadState(rollback::Reader &r) {
     // everything is read and checked first and applied only once the whole piece is known good: a snapshot that doesn't fit (a bank the
     // engine no longer has, cut short, values the engine can't run) leaves the engine as it was
-    auto want = std::make_unique<EngineState>();
-    r.bytes(want.get(), sizeof *want);
+    const u32 tag = r.pod<u32>(), size = r.pod<u32>();
+    if (!r.ok || tag != kStateTag || size != sizeof(EngineState)) { r.ok = false; return; }   // another version's state
+    if (!restoreBuf_) restoreBuf_ = std::make_unique<EngineState>();
+    EngineState *want = restoreBuf_.get();
+    r.bytes(want, sizeof *want);
+    const u8 savedSfx = r.pod<u8>(), savedMusic = r.pod<u8>();
     std::vector<rollback::Blob> blobs(size_t(2 * kMaxSounds));
     for (int s = 0; s < kMaxSounds && r.ok; ++s)
         if (want->sounds[size_t(s)].kind == 2 && want->sounds[size_t(s)].nch <= 2)
@@ -1408,6 +1473,10 @@ inline void Engine::loadState(rollback::Reader &r) {
         if (v.srcKind == 1) voiceData_[size_t(i)] = bank(v.srcId)->samples.data();
         else if (v.srcKind == 2) voiceData_[size_t(i)] = streamData_[v.srcId]->data();
     }
+    // the voices' volumes follow this PC's volume now, not the one the state was saved under (when they differ: a voice the game keyed
+    // off with its volume at zero gets its volume back for its release)
+    if (savedSfx != player_[0].load() || savedMusic != player_[1].load())
+        for (u32 i = 0; i < st_.nRoots; ++i) soundRefreshVolume(st_.root[i]);
 }
 
 }  // namespace wotm::snd
@@ -1420,6 +1489,9 @@ inline bool Engine::startOutput() {
 #ifdef __EMSCRIPTEN__
     if (web::startWorklet(*this)) return true;   // the browser plays it on the audio thread; raylib's audio is the fallback
 #endif
+    return startRaylibOutput();
+}
+inline bool Engine::startRaylibOutput() {
     if (!IsAudioDeviceReady()) return false;
     static AudioStream stream{};
     SetAudioStreamBufferSizeDefault(1024);   // ~21 ms

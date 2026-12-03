@@ -104,11 +104,24 @@ int main(int argc, char **argv) {
         Hash h;
         const u32 m = e.playStream(500, 0x400, 0, 1);
         if (!m) { std::fprintf(stderr, "FAILED stream %s\n", path.string().c_str()); return 1; }
-        for (int f = 0; f < 120; ++f) {
+        auto step = [&](int f, Hash &out) {
             if (f == 40) e.setVolPan(m, 0x200, 90);
             if (f == 60) e.pause(m, true);
             if (f == 70) e.pause(m, false);
-            frame(e, h);
+            frame(e, out);
+        };
+        wotm::rollback::Snapshot snap;
+        Hash tail;
+        for (int f = 0; f < 120; ++f) {
+            if (rollback && f == 50) st.save(snap, 0);
+            step(f, f >= 50 ? tail : h);
+        }
+        h.add(tail.h);
+        if (rollback) {   // the frames from 50 on again, from the snapshot
+            Hash redone;
+            if (!st.load(snap)) { ++mismatches; std::printf("MISMATCH %s: the snapshot was refused\n", path.filename().string().c_str()); }
+            for (int f = 50; f < 120; ++f) step(f, redone);
+            if (redone.h != tail.h) { ++mismatches; std::printf("MISMATCH %s: the redone frames mix other samples\n", path.filename().string().c_str()); }
         }
         std::printf("%-14s stream hash %016llx tick %u playing %d\n", path.filename().string().c_str(), (unsigned long long)h.h,
                     e.tickCount(), e.playing(m) ? 1 : 0);

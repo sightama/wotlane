@@ -17,21 +17,19 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
     this.resync = o.prebuffer * 2;   // where a game thread that lapped the ring is caught up to: this many frames behind the newest
     this.read = Atomics.load(this.ctl, 1);
     this.playing = false;
-    this.gain = 1;
     this.sinceReport = 0;
     this.stats = { buffers: 0, frames: 0, underruns: 0, overruns: 0, peak: 0, sumSquares: 0, maxQueued: 0 };
-    this.port.onmessage = (e) => {
-      if (e.data && e.data.gain !== undefined) this.gain = e.data.gain;
-    };
   }
+
+  loadWritten() { return Atomics.load(this.ctl, 0); }
 
   process(inputs, outputs) {
     const out = outputs[0];
     const left = out[0];
-    const right = out[1] || out[0];
+    const right = out[1];   // none on a mono output: the two channels are mixed into the one
     const n = left.length;
     const s = this.stats;
-    const written = Atomics.load(this.ctl, 0);
+    const written = this.loadWritten();
     let read = this.read;
     let avail = (written - read) >>> 0;
     if (avail > this.cap) {   // the ring was lapped: what was in it is gone
@@ -44,24 +42,31 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
     let take = 0;
     if (this.playing) {
       take = Math.min(n, avail);
-      const g = this.gain / 32768;
       for (let i = 0; i < take; ++i) {
         const at = (((read + i) >>> 0) % this.cap) * 2;
         const l = this.pcm[at] / 32768;
         const r = this.pcm[at + 1] / 32768;
-        left[i] = this.pcm[at] * g;
-        right[i] = this.pcm[at + 1] * g;
+        if (right) { left[i] = l; right[i] = r; } else left[i] = (l + r) / 2;
         s.sumSquares += l * l + r * r;
         s.peak = Math.max(s.peak, Math.abs(l), Math.abs(r));
       }
       s.frames += take;
-      read = (read + take) >>> 0;
-      if (take < n) {   // ran dry: wait for a head start again
+      // the game thread may have lapped the ring while this read it: those frames are torn, so this quantum is not played
+      if (((this.loadWritten() - read) >>> 0) > this.cap) {
+        left.fill(0);
+        if (right) right.fill(0);
+        read = (this.loadWritten() - this.resync) >>> 0;
+        ++s.overruns;
+        take = n;
+      } else if (take < n) {   // ran dry: wait for a head start again
         ++s.underruns;
         this.playing = false;
+        read = (read + take) >>> 0;
+      } else {
+        read = (read + take) >>> 0;
       }
     }
-    for (let i = take; i < n; ++i) left[i] = right[i] = 0;
+    for (let i = take; i < n; ++i) { left[i] = 0; if (right) right[i] = 0; }
     this.read = read;
     Atomics.store(this.ctl, 1, read);
     ++s.buffers;

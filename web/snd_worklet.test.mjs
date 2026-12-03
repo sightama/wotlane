@@ -92,15 +92,6 @@ test('the counters wrap at 2^32 without a glitch', () => {
   assert.equal(Math.round(c[0][0] * 32768), 256);
 });
 
-test('gain scales what plays, not the loudness it reports (a muted test run still sees the game\'s sound)', () => {
-  const r = makeRing();
-  r.processor.port.onmessage({ data: { gain: 0 } });
-  r.push(ramp(PREBUFFER + 128, 1000));
-  const out = r.quantum();
-  assert.ok(out[0].every((s) => s === 0));
-  assert.ok(r.processor.stats.peak > 0.03 && r.processor.stats.sumSquares > 0);
-});
-
 test('about every 250 ms of sound it posts its counters to the page and starts counting again', () => {
   const r = makeRing();
   r.push(ramp(PREBUFFER));
@@ -116,4 +107,28 @@ test('about every 250 ms of sound it posts its counters to the page and starts c
   assert.equal(m.buffers, quanta);
   assert.equal(m.underruns, 0);
   assert.equal(r.processor.stats.buffers, 0, 'the next report starts from zero');
+});
+
+test('a game thread that laps the ring while a quantum is being read: that quantum is silence, the ring is caught up to, one overrun', () => {
+  const r = makeRing();
+  r.push(ramp(PREBUFFER + 128));
+  const real = r.processor.loadWritten.bind(r.processor);
+  let calls = 0;
+  r.processor.loadWritten = () => (++calls === 1 ? real() : (real() + FRAMES + 10) >>> 0);   // the counter jumped past the ring after the copy
+  const out = r.quantum();
+  assert.ok(out[0].every((s) => s === 0) && out[1].every((s) => s === 0), 'what was copied may be torn: not played');
+  assert.equal(r.processor.stats.overruns, 1);
+});
+
+test('a mono output gets the two channels mixed, not the right channel written over the left', () => {
+  const r = makeRing();
+  r.push(ramp(PREBUFFER + 128, 1000));   // left 1000.., right -1000..
+  const out = [new Float32Array(128)];
+  r.processor.process([], [out]);
+  assert.ok(out[0].every((s) => s === 0), 'left and right cancel');
+  const r2 = makeRing();
+  r2.push(Array.from({ length: PREBUFFER + 128 }, () => [4000, 2000]));
+  const out2 = [new Float32Array(128)];
+  r2.processor.process([], [out2]);
+  assert.equal(Math.round(out2[0][0] * 32768), 3000);
 });

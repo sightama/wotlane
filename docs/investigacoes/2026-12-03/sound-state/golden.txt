@@ -41,10 +41,10 @@ SPACE_S.BNK    sounds   8 hash 745a38e57f184870 tick 24372 playing 3
 TOKYO_S.BNK    sounds   6 hash 3b04306e78971d1d tick 24804 playing 4
 VEGAS_S.BNK    sounds   8 hash 2f00584d39f9d680 tick 25260 playing 3
 VOLCNO_S.BNK   sounds   6 hash 809b99d3b7e664a0 tick 25692 playing 5
-AGAMOMI.VPK    stream hash 41345b484a1daece tick 26172 playing 1
-ALIENAMB.VPK   stream hash 3d85617074ce861a tick 26652 playing 1
-ALIENBAT.VPK   stream hash 4df1f02f6daabb26 tick 27132 playing 1
-ANTI.VPK       stream hash 7fd1595b7c80f5bc tick 27612 playing 1
-ASSBOSSD.VPK   stream hash 2e2366190cf838f3 tick 28092 playing 1
-ASSBOSSI.VPK   stream hash 5561bc001d65eb12 tick 28572 playing 1
-ALL 0b0401798632b850
+AGAMOMI.VPK    stream hash f9f01ef23d3a0a50 tick 26172 playing 1
+ALIENAMB.VPK   stream hash 2ff39f302635f1bf tick 26652 playing 1
+ALIENBAT.VPK   stream hash 8f638b92b00e4d50 tick 27132 playing 1
+ANTI.VPK       stream hash be6957e3d90f8176 tick 27612 playing 1
+ASSBOSSD.VPK   stream hash a73c535023037ae2 tick 28092 playing 1
+ASSBOSSI.VPK   stream hash 1399fe9c5cbbb785 tick 28572 playing 1
+ALL 69f9b0be0cc0b803
