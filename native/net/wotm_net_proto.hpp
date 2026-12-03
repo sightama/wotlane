@@ -97,6 +97,7 @@ namespace wotm_net::proto
         uint32_t ackOwn = 0;          // first frame of this client's own input the server doesn't have yet
         std::vector<InputRun> runs;
     };
+    constexpr size_t kHashBlocks = 256;   // the 128 KB blocks of the lower 32 MB the total covers
     struct Hash
     {
         uint32_t frame = 0;
@@ -362,6 +363,8 @@ namespace wotm_net::proto
         Reader r(b, Type::Hash);
         m.frame = r.u32(), m.hash = r.u64();
         const size_t n = r.u16();
+        if (n > 2 * kHashBlocks)   // the lower 32 MB and the RAM above it: the server compares the blocks pairwise
+            return false;
         m.blocks.clear();
         for (size_t i = 0; i < n && r.ok(); ++i)
             m.blocks.push_back(r.u64());

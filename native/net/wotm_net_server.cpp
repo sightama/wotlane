@@ -1,6 +1,7 @@
 // ABOUTME: Netcode server implementation: lobby (text lines over TCP or WebSocket) and lockstep matches over ENet or WebSocket
 // ABOUTME: (input relay, delay from ping, state hashes, drops). No game code; runs in wotm_server and in the tests.
 #include "wotm_net_server.hpp"
+#include "wotm_net_quorum.hpp"
 #include "wotm_confighash.hpp"
 #include "wotm_modifiers.hpp"
 #include "wotm_monsters.hpp"
@@ -1471,6 +1472,8 @@ namespace wotm_net
     {
         int si = 0;
         Match *m = matchOf(peer, si);
+        if (m && m->slots[static_cast<size_t>(si)].gone)
+            return;   // out of the match but still connected (taken out): nothing it sends is heard, a Join included
         switch (proto::typeOf(data))
         {
         case proto::Type::Join:
@@ -1694,7 +1697,7 @@ namespace wotm_net
     }
 
     // player gone: neutral from the first frame of theirs the server doesn't have (everyone gets the earlier ones)
-    void Server::dropSlot(Match &m, int si)
+    void Server::dropSlot(Match &m, int si, bool recheck)
     {
         Slot &s = m.slots[static_cast<size_t>(si)];
         if (s.gone)
@@ -1719,7 +1722,8 @@ namespace wotm_net
             leaveWorldMember(m.lobby, s.name);
             sendWorld(m.lobby);
         }
-        checkHashes(m);
+        if (recheck)
+            checkHashes(m);
     }
 
     // One line per player who played of a started match: into the lobby's file with their name, always (a player who dropped within seconds is the one to
@@ -1900,16 +1904,36 @@ namespace wotm_net
 
     void Server::checkHashes(Match &m)
     {
+        // the 128 KB blocks of the lower 32 MB whose hashes differ between two members' reports (added to `blocks` once each, sorted)
+        auto differingBlocks = [](const Match::SlotHash &a, const Match::SlotHash &b, std::vector<size_t> &blocks) {
+            for (size_t k = 0; k < a.blocks.size() && k < b.blocks.size() && k < proto::kHashBlocks; ++k)
+                if (a.blocks[k] != b.blocks[k] && std::find(blocks.begin(), blocks.end(), k) == blocks.end())
+                    blocks.push_back(k);
+            std::sort(blocks.begin(), blocks.end());
+        };
+        // those blocks with their guest addresses (python tools/statediff.py --blocks <list> names the symbols): the first few for the
+        // players, all of them for the server log
+        auto blockList = [](const std::vector<size_t> &blocks, std::string &shown, std::string &all) {
+            for (size_t k = 0; k < blocks.size(); ++k)
+            {
+                char b[48];
+                std::snprintf(b, sizeof b, "%zu (0x%07zx)", blocks[k], blocks[k] * (32u * 1024u * 1024u / proto::kHashBlocks));
+                all += (k ? ", " : "") + std::string(b);
+                if (k < 4)
+                    shown += (k ? ", " : "") + std::string(b);
+                else if (k == 4)
+                    shown += " +" + std::to_string(blocks.size() - 4) + " more";
+            }
+        };
+        struct TakeOut { int slot; uint32_t frame; std::string blocks; };
+        std::vector<TakeOut> out;   // members outside the majority on a frame (quorum), taken out once the loop is done
         for (auto it = m.hashes.begin(); it != m.hashes.end();)
         {
             const uint32_t frame = it->first;
             auto &v = it->second;
             v.resize(m.slots.size());
             bool complete = true;
-            const Match::SlotHash *first = nullptr;
-            std::string firstName;
-            std::vector<std::string> differ;
-            std::vector<size_t> blocks;   // 128 KB blocks whose hash differs from the first player's, in any differing player
+            std::vector<quorum::Vote> votes;   // the members still in the match on this frame
             for (size_t i = 0; i < v.size(); ++i)
             {
                 if (m.slots[i].gone || m.inputs.dropped(static_cast<int>(i), frame))
@@ -1919,39 +1943,70 @@ namespace wotm_net
                     complete = false;
                     break;
                 }
-                if (!first)
-                    first = &*v[i], firstName = m.slots[i].name;
-                else if (v[i]->hash != first->hash)
-                {
-                    differ.push_back(m.slots[i].name);
-                    for (size_t k = 0; k < v[i]->blocks.size() && k < first->blocks.size(); ++k)
-                        if (v[i]->blocks[k] != first->blocks[k] && std::find(blocks.begin(), blocks.end(), k) == blocks.end())
-                            blocks.push_back(k);
-                }
+                votes.push_back({static_cast<int>(i), v[i]->hash});
             }
             if (!complete)
             {
                 ++it;
                 continue;
             }
-            if (!differ.empty() && !m.desynced)
+            const quorum::Verdict q = quorum::judge(votes);
+            // the RAM above 32 MB (the block hashes after the first 256, from builds that send them): report-only, among the members
+            // whose total agrees with the majority's; the first few differences of a match are logged
+            if (!q.endAll && !m.desynced && m.stateReports < kStateReports)
             {
-                m.desynced = true;
-                std::sort(blocks.begin(), blocks.end());
-                std::string detail = "state differs on frame " + std::to_string(frame) + ": " + firstName + " vs " + join(differ, ",");
-                // the differing 128 KB blocks (index and guest address: python tools/statediff.py --blocks <list> names the symbols);
-                // the players see the first few, the server log all of them
-                std::string shown, all;
-                for (size_t k = 0; k < blocks.size(); ++k)
+                const Match::SlotHash *ref = nullptr;
+                std::vector<std::string> differ;
+                std::vector<size_t> blocks;
+                for (const quorum::Vote &o : votes)
                 {
-                    char b[48];
-                    std::snprintf(b, sizeof b, "%zu (0x%07zx)", blocks[k], blocks[k] * (32u * 1024u * 1024u / 256u));
-                    all += (k ? ", " : "") + std::string(b);
-                    if (k < 4)
-                        shown += (k ? ", " : "") + std::string(b);
-                    else if (k == 4)
-                        shown += " +" + std::to_string(blocks.size() - 4) + " more";
+                    const Match::SlotHash &h = *v[static_cast<size_t>(o.slot)];
+                    if (h.blocks.size() <= proto::kHashBlocks || std::find(q.out.begin(), q.out.end(), o.slot) != q.out.end())
+                        continue;
+                    if (!ref)
+                    {
+                        ref = &h;
+                        continue;
+                    }
+                    bool d = false;
+                    for (size_t k = proto::kHashBlocks; k < h.blocks.size() && k < ref->blocks.size(); ++k)
+                        if (h.blocks[k] != ref->blocks[k])
+                        {
+                            d = true;
+                            if (std::find(blocks.begin(), blocks.end(), k) == blocks.end())
+                                blocks.push_back(k);
+                        }
+                    if (d)
+                        differ.push_back(m.slots[static_cast<size_t>(o.slot)].name);
                 }
+                if (!differ.empty())
+                {
+                    ++m.stateReports;
+                    std::sort(blocks.begin(), blocks.end());
+                    std::string shown, all;
+                    blockList(blocks, shown, all);
+                    log("lobby %s: memory above 32 MB differs on frame %u (report only): %s; blocks %s", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(),
+                        frame, join(differ, ",").c_str(), all.c_str());
+                    diagEvent(lobbies_[static_cast<size_t>(m.lobby)], "event=state_report frame=" + std::to_string(frame) + " differ=" +
+                                                                       join(differ, ",") + " blocks=" + std::to_string(blocks.size()));
+                }
+            }
+            if (q.endAll && !m.desynced)
+            {
+                const int first = votes.front().slot;
+                std::vector<std::string> differ;
+                std::vector<size_t> blocks;   // 128 KB blocks whose hash differs from the first player's, in any differing player
+                for (const quorum::Vote &o : votes)
+                    if (o.hash != votes.front().hash)
+                    {
+                        differ.push_back(m.slots[static_cast<size_t>(o.slot)].name);
+                        differingBlocks(*v[static_cast<size_t>(first)], *v[static_cast<size_t>(o.slot)], blocks);
+                    }
+                m.desynced = true;
+                std::string detail = "state differs on frame " + std::to_string(frame) + ": " + m.slots[static_cast<size_t>(first)].name + " vs " +
+                                     join(differ, ",");
+                std::string shown, all;
+                blockList(blocks, shown, all);
                 log("lobby %s: DESYNC %s%s%s", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), detail.c_str(), blocks.empty() ? "" : "; blocks ",
                     all.c_str());
                 diagEvent(lobbies_[static_cast<size_t>(m.lobby)], "event=desync frame=" + std::to_string(frame) + " differ=" + join(differ, ",") +
@@ -1962,7 +2017,44 @@ namespace wotm_net
                     if (s.peer && !s.gone)
                         send(s.peer, proto::kControl, proto::encode(proto::Desync{frame, detail}), true);
             }
+            else if (!q.out.empty() && !m.desynced)
+            {
+                // taken out after the loop: dropSlot checks the hashes again
+                for (const int o : q.out)
+                {
+                    std::vector<size_t> blocks;
+                    differingBlocks(*v[static_cast<size_t>(q.reference)], *v[static_cast<size_t>(o)], blocks);
+                    std::string shown, all;
+                    blockList(blocks, shown, all);
+                    out.push_back({o, frame, all});
+                }
+                m.hashes.erase(it);
+                break;
+            }
             it = m.hashes.erase(it);
         }
+        // every member outside the majority leaves before the later frames are judged, so none of them votes on those frames
+        for (const TakeOut &t : out)
+            takeOutOnDesync(m, t.slot, t.frame, t.blocks);
+        if (!out.empty())
+            checkHashes(m);
+    }
+
+    void Server::takeOutOnDesync(Match &m, int si, uint32_t frame, const std::string &blocks)
+    {
+        Slot &s = m.slots[static_cast<size_t>(si)];
+        if (s.gone)
+            return;
+        const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+        if (s.peer)
+            send(s.peer, proto::kControl,
+                 proto::encode(proto::Desync{frame, "you were taken out of the match: your game went out of sync with the others on frame " +
+                                                                std::to_string(frame) + " (the others play on; join again to play)"}),
+                 true);
+        log("lobby %s: DESYNC frame %u: %s's state differs from the others': taken out%s%s", l.code.c_str(), frame, s.name.c_str(),
+            blocks.empty() ? "" : "; blocks ", blocks.c_str());
+        diagEvent(l, "event=desync_out player=" + s.name + " frame=" + std::to_string(frame));
+        // the one place an automatic way back in (drop-in) would be offered
+        dropSlot(m, si, false);
     }
 }
