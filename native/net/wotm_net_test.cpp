@@ -140,6 +140,18 @@ namespace
         CHECK(!wotm_net::quorum::judge({}).endAll);
     }
 
+    // the hash a strict majority holds is named (drop-in compares a joiner's state with it); a tie or no members names none
+    TEST(quorum_names_the_majority_hash)
+    {
+        const auto all = wotm_net::quorum::judge({{0, 7}, {1, 7}, {2, 7}});
+        CHECK(all.hasMajority && all.majority == 7);
+        const auto most = wotm_net::quorum::judge({{0, 5}, {1, 9}, {2, 5}});
+        CHECK(most.hasMajority && most.majority == 5);
+        CHECK(wotm_net::quorum::judge({{0, 4}}).hasMajority);
+        CHECK(!wotm_net::quorum::judge({{0, 7}, {1, 8}}).hasMajority);
+        CHECK(!wotm_net::quorum::judge({}).hasMajority);
+    }
+
     // the one everyone waits on, with the match's pace under 80% of its rate for 15 s after the first 10 s, is named
     TEST(holdback_names_the_member_everyone_waits_on)
     {

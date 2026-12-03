@@ -20,6 +20,8 @@ namespace wotm_net::quorum
         bool endAll = false;     // no hash is held by more than half of the members: nothing says who is right
         std::vector<int> out;    // the members whose state differs from the majority's, in slot order
         int reference = -1;      // a member of the majority (the out members' differing blocks are named against it)
+        bool hasMajority = false; // a hash is held by more than half of the members (all of them when they agree)
+        uint64_t majority = 0;    // that hash: the state drop-in compares a joiner's with
     };
 
     // With three or more members, one bad or hostile PC no longer ends the match for everyone: the members outside the strict majority
@@ -28,7 +30,7 @@ namespace wotm_net::quorum
     inline Verdict judge(const std::vector<Vote> &votes)
     {
         Verdict v;
-        if (votes.size() < 2)
+        if (votes.empty())
             return v;
         const Vote *best = nullptr;
         size_t bestCount = 0;
@@ -38,13 +40,15 @@ namespace wotm_net::quorum
             if (n > bestCount)
                 best = &a, bestCount = n;
         }
-        if (bestCount == votes.size())
-            return v;
         if (bestCount * 2 <= votes.size())
         {
             v.endAll = true;
             return v;
         }
+        v.hasMajority = true;
+        v.majority = best->hash;
+        if (bestCount == votes.size())
+            return v;
         v.reference = best->slot;
         for (const Vote &a : votes)
             if (a.hash != best->hash)
