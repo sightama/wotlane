@@ -26,9 +26,10 @@ const HELP = `Usage: node tools/browser_mp_test/load_probe.mjs [options]
   --settle S       with --fights: how long the first (title) visit stays on the title after it is ready, the whole-game prefetch running (default 30)
   --fights LIST    ';'-separated WOTM_MATCH specs (e.g. '3,1,1;7,9,8'): a title visit that settles, then each fight in a copy of that profile,
                    timed to the first fight frame: the wait of a player who reads the menus first (replaces --visits)
+  --log-dir <dir>  write each visit's page log (the game's [boot] lines with their times) to <dir>/<label>.log
   --timeout S      give up on a visit after S seconds (default 240)
   --out <dir>      where the site and the profiles are made (default <repo>/runtime/load_probe)
-A visit's time runs from the navigation to the game log's "[boot] ... ready:" (title) or the first "[native] frame" (fight).
+A visit's time runs from the navigation to the game log's "[boot] ... ready:" (title) or "[boot] ... ready: stage on screen" (fight: the stage is loaded; the frame counter lines come seconds later).
 The site is Caddy with the deploy owner's Caddyfile (WOTLANE_COORD, default ~/projects/wotlane-coord), reached through a throttling
 proxy, so Chrome and Firefox see the same line. Local only, headless and muted.`;
 
@@ -43,6 +44,8 @@ const delayMs = Number(opt('delay', '15'));
 const kind = opt('kind', 'title');
 const fightSpec = opt('fight', '3,1,1');
 const expectWasmCache = args.includes('--expect-wasm-cache');
+const logDir = opt('log-dir', '');
+if (logDir) mkdirSync(logDir, { recursive: true });
 const fights = opt('fights', '') ? opt('fights', '').split(';') : [];
 const settleSecs = Number(opt('settle', '30'));
 const visits = opt('visits', 'cold,warm,deploy').split(',');
@@ -97,7 +100,7 @@ async function visit(label, path, { k = kind, dir = profile, settle = 0 } = {}) 
   const t0 = Date.now();
   await page.goto(`${base}${path}`);
   const marks = {};
-  const done = k === 'fight' ? /\[native\] frame \d+ redraws=/ : /\[boot\].*ready:/;
+  const done = k === 'fight' ? /\[boot\].*ready: stage on screen/ : /\[boot\].*ready:/;
   let clicked = false;
   for (;;) {
     if (Date.now() - t0 > (Number(opt("timeout", "240")) * 1000)) { marks.timeout = true; lines.push(`  log tail (${label}): ` + (await page.evaluate(() => (window.wotmLog || []).slice(-8).join(" | ")).catch(() => "unreadable")) + ` state clicked=${clicked}`); break; }
@@ -118,6 +121,7 @@ async function visit(label, path, { k = kind, dir = profile, settle = 0 } = {}) 
     await new Promise((r) => setTimeout(r, 100));
   }
   if (settle && marks.ready !== undefined) await new Promise((r) => setTimeout(r, settle * 1000));
+  if (logDir) writeFileSync(join(logDir, `${label.replace(/[^a-z0-9,+-]+/gi, '_')}.log`), (await page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '')) + '\n');
   const disc = await page.evaluate(() => window.__disc).catch(() => ({ game: 0, background: 0 }));
   const bytes = proxy.stats().bytesDown - before;
   await context.close();
