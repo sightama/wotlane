@@ -1472,6 +1472,8 @@ namespace wotm_net
     {
         int si = 0;
         Match *m = matchOf(peer, si);
+        if (m && m->slots[static_cast<size_t>(si)].gone)
+            m = nullptr;   // out of the match but still connected (taken out): nothing it sends reaches the match
         switch (proto::typeOf(data))
         {
         case proto::Type::Join:
@@ -1695,7 +1697,7 @@ namespace wotm_net
     }
 
     // player gone: neutral from the first frame of theirs the server doesn't have (everyone gets the earlier ones)
-    void Server::dropSlot(Match &m, int si)
+    void Server::dropSlot(Match &m, int si, bool recheck)
     {
         Slot &s = m.slots[static_cast<size_t>(si)];
         if (s.gone)
@@ -1720,7 +1722,8 @@ namespace wotm_net
             leaveWorldMember(m.lobby, s.name);
             sendWorld(m.lobby);
         }
-        checkHashes(m);
+        if (recheck)
+            checkHashes(m);
     }
 
     // One line per player who played of a started match: into the lobby's file with their name, always (a player who dropped within seconds is the one to
@@ -1950,7 +1953,7 @@ namespace wotm_net
             const quorum::Verdict q = quorum::judge(votes);
             // the RAM above 32 MB (the block hashes after the first 256, from builds that send them): report-only, among the members
             // whose total agrees with the majority's; the first few differences of a match are logged
-            if (!q.endAll && m.stateReports < kStateReports)
+            if (!q.endAll && !m.desynced && m.stateReports < kStateReports)
             {
                 const Match::SlotHash *ref = nullptr;
                 std::vector<std::string> differ;
@@ -2030,8 +2033,11 @@ namespace wotm_net
             }
             it = m.hashes.erase(it);
         }
+        // every member outside the majority leaves before the later frames are judged, so none of them votes on those frames
         for (const TakeOut &t : out)
             takeOutOnDesync(m, t.slot, t.frame, t.blocks);
+        if (!out.empty())
+            checkHashes(m);
     }
 
     void Server::takeOutOnDesync(Match &m, int si, uint32_t frame, const std::string &blocks)
@@ -2042,13 +2048,13 @@ namespace wotm_net
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
         if (s.peer)
             send(s.peer, proto::kControl,
-                 proto::encode(proto::Reject{"you were taken out of the match: your game went out of sync with the others on frame " +
-                                             std::to_string(frame) + " (the others play on; join again to play)"}),
+                 proto::encode(proto::Desync{frame, "you were taken out of the match: your game went out of sync with the others on frame " +
+                                                                std::to_string(frame) + " (the others play on; join again to play)"}),
                  true);
         log("lobby %s: DESYNC frame %u: %s's state differs from the others': taken out%s%s", l.code.c_str(), frame, s.name.c_str(),
             blocks.empty() ? "" : "; blocks ", blocks.c_str());
         diagEvent(l, "event=desync_out player=" + s.name + " frame=" + std::to_string(frame));
         // the one place an automatic way back in (drop-in) would be offered
-        dropSlot(m, si);
+        dropSlot(m, si, false);
     }
 }

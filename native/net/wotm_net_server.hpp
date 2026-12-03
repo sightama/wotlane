@@ -299,7 +299,8 @@ namespace wotm_net
         void onDisconnect(PeerRef peer);
         void refuse(PeerRef peer, const std::string &why);   // sends Reject{why} and closes the connection
         void onJoin(PeerRef peer, const proto::Join &j);
-        void dropSlot(Match &m, int slot);
+        // out of the match as if it left; `recheck` false leaves the state hash check to the caller (several members taken out at once)
+        void dropSlot(Match &m, int slot, bool recheck = true);
         // ends the lobby's match if every slot has left, returning true when the match closed
         void writeSummaries(const Match &m, const Lobby &l);
         bool finishMatchIfEveryoneGone(int lobby);

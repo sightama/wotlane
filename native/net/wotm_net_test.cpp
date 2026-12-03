@@ -739,6 +739,17 @@ namespace
               back.name == j.name);
     }
 
+    // a Hash carries at most the 256 lower and 256 upper block hashes: one with more is refused (the server compares them pairwise)
+    TEST(proto_hash_refuses_more_blocks_than_the_ram_has)
+    {
+        p::Hash h;
+        h.frame = 31, h.hash = 7, h.blocks.assign(2 * p::kHashBlocks, 9);
+        p::Hash back;
+        CHECK(p::decode(p::encode(h), back) && back.blocks.size() == 2 * p::kHashBlocks);
+        h.blocks.push_back(9);
+        CHECK(!p::decode(p::encode(h), back));
+    }
+
     TEST(proto_inputs_roundtrip_with_repeated_states)
     {
         p::Inputs m;
@@ -2583,10 +2594,15 @@ namespace
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         while (c.status() == Status::Running && std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        CHECK(c.status() == Status::Rejected);
+        CHECK(c.status() == Status::Desynced);   // its game logs its differing blocks, as on any desync
+        CHECK(c.desyncFrame() == 31u);
         CHECK(c.message().find("out of sync") != std::string::npos);
         CHECK(c.message().find("frame 31") != std::string::npos);
         CHECK(a.status() == Status::Running && b.status() == Status::Running);
+        // the member taken out is not heard any more: its Away reaches nobody
+        c.setAway(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(!a.away(2) && !b.away(2));
         // the two left keep going (Caio neutral from the frame he was taken out at)
         const uint32_t d = a.delay();
         bool going = true;
@@ -2597,6 +2613,55 @@ namespace
             going = a.waitFrame(f, 3000) && b.waitFrame(f, 3000);
         }
         CHECK(going);
+        CHECK(a.status() == Status::Running && b.status() == Status::Running);
+    }
+
+    // Two members differ from a majority of three on frame 31, and frame 63 is complete in the same pass (the sixth player, whose
+    // hashes both frames waited on, leaves): both are taken out on frame 31, the first frame they differed on
+    TEST(match_takes_out_every_differing_member_on_the_same_frame)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.forcedDelay = 2;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio", "Duda", "Edu", "Fabi"}, {3, 1, 2, 5, 4, 7});
+        MatchClient c[6];
+        std::string err;
+        bool started = true;
+        for (int i = 0; i < 6; ++i)
+            started = started && c[i].start(clientFor(cfg.port, *ms[static_cast<size_t>(i)]), err);
+        for (MatchClient &x : c)
+            started = started && x.waitStarted(5000);
+        CHECK(started);
+        for (int i = 0; i < 5; ++i)
+        {
+            c[i].sendHash(31, i < 3 ? 500u : 501u + static_cast<uint64_t>(i));
+            c[i].sendHash(63, i < 3 ? 600u : 601u + static_cast<uint64_t>(i));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        c[5].stop();
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while ((c[3].status() == Status::Running || c[4].status() == Status::Running) && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(c[3].status() == Status::Desynced && c[4].status() == Status::Desynced);
+        CHECK(c[3].desyncFrame() == 31u && c[4].desyncFrame() == 31u);
+        for (int i = 0; i < 3; ++i)
+            CHECK(c[i].status() == Status::Running);
+    }
+
+    // a member who leaves before sending a frame's hash is left out of that frame's vote: the two who agree play on
+    TEST(match_plays_on_when_a_member_leaves_mid_vote)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio"}, {3, 1, 2});
+        MatchClient a, b, c;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000));
+        a.sendHash(31, 500);
+        b.sendHash(31, 500);
+        c.stop();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(a.status() == Status::Running && b.status() == Status::Running);
     }
 
@@ -4001,6 +4066,38 @@ namespace
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         for (MatchClient *x : {&a, &b, &c})
             CHECK(x->status() == Status::Running);
+        // a difference that stays is logged kStateReports (5) times per match, not on every frame
+        for (uint32_t f = 63; f < 63 + 32 * 8; f += 32)
+        {
+            a.sendHash(f, 500, upperA);
+            b.sendHash(f, 500, upperB);
+            c.sendHash(f, 500, lowerOnly);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(countOf(waitForDiag(dir, "event=state_report"), "event=state_report") == 5u);
+    }
+
+    // once the match has stopped on a desync, later frames' upper memory is not reported
+    TEST(match_reports_no_upper_memory_difference_after_a_desync)
+    {
+        const fs::path dir = tempDir("upperdesync");
+        ServerConfig cfg = testConfig();
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        std::vector<uint64_t> upperA(512, 7), upperB(512, 7);
+        upperB[256 + 3] = 8;
+        a.sendHash(31, 500);
+        b.sendHash(31, 501);
+        waitForDiag(dir, "event=desync ");
+        a.sendHash(63, 600, upperA);   // a later frame that arrives after the match stopped
+        b.sendHash(63, 600, upperB);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(countOf(waitForDiag(dir, "event=desync "), "event=state_report") == 0u);
     }
 
     // A page on the direct hostname has no Cloudflare in front, so it says its own country (from Cloudflare's /cdn-cgi/trace, which

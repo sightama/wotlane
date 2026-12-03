@@ -363,6 +363,8 @@ namespace wotm_net::proto
         Reader r(b, Type::Hash);
         m.frame = r.u32(), m.hash = r.u64();
         const size_t n = r.u16();
+        if (n > 2 * kHashBlocks)   // the lower 32 MB and the RAM above it: the server compares the blocks pairwise
+            return false;
         m.blocks.clear();
         for (size_t i = 0; i < n && r.ok(); ++i)
             m.blocks.push_back(r.u64());

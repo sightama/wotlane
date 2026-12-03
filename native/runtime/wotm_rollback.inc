@@ -1021,13 +1021,16 @@ namespace wotm_rollback
         // final: every input up to it arrived (frame 0 is always complete: the first frames are neutral) and no prediction is left unchecked
         const uint32_t first = net.firstMissing(), oldest = g_predicted.oldest();
         const uint32_t finalUpTo = std::min({first == 0u ? 0u : first - 1u, oldest == 0u ? 0u : oldest - 1u, index});
-        const wotm::memhash::Ranges liveRanges = ramRanges();
+        wotm::memhash::Ranges liveRanges;   // filled only when the live frame is hashed (not on every call, redos included)
         for (uint32_t f = g_hashed == kNone ? 0u : g_hashed + 1u; f <= finalUpTo; ++f)
         {
             // the live RAM, or the kept state's (the guest RAM is a snapshot's first piece; a paged one also has the RAM above it in use)
             wotm::memhash::Ram ram;
             if (f == index)
+            {
+                liveRanges = ramRanges();
                 ram = {rdram, &liveRanges, false};
+            }
             else if (g_slotFrame[slot(f)] == f)
             {
                 const rb::Snapshot &s = g_slots[slot(f)];

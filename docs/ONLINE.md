@@ -197,8 +197,8 @@ to the console) and starts once that many players are in; `--code <code> --name 
   and the per-pair monster checks grow with the square of the count.
 - If a player leaves, their monster stands still for the rest of the match (same frame on every PC).
 - If the server sees PCs with different game state ("desync") and more than half of the members agree, the others are taken out of
-  the match (as if they left; their monster stands still) with a message that their game went out of sync, and the rest play on; a
-  player taken out joins again by hand. With no majority (two players who disagree, two against two, no state shared by more than
+  the match (as if they left; their monster stands still) with a message that their game went out of sync (their log keeps the block hashes, as on any desync; nothing they send after
+  that reaches the match), and the rest play on; a player taken out joins again by hand. With no majority (two players who disagree, two against two, no state shared by more than
   half) the match stops on every PC with a message that names the memory blocks that differ
   (`native/net/wotm_net_quorum.hpp`). Please report it with the message and everyone's `runtime\live.err.log` (each one has that
   PC's block hashes of the moment, so two logs are enough to name what diverged). The hash the server enforces covers the lower
