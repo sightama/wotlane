@@ -108,7 +108,7 @@ void startSoundSystem(uint8_t *, R5900Context *ctx, PS2Runtime *)
     {
         SetMasterVolume(0.0f);
 #ifdef __EMSCRIPTEN__
-        wotm::snd::web::wotm_snd_worklet_gain(0.0f);   // the worklet output is not raylib's
+        wotm::snd::web::setGain(0.0f);   // the worklet output is not raylib's
 #endif
         std::fprintf(stderr, "[snd] muted (WOTM_MUTE)\n");
     }

@@ -6,6 +6,7 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <emscripten/threading.h>
 
 namespace wotm::snd::web {
 
@@ -39,7 +40,7 @@ static_assert(std::atomic<u32>::is_always_lock_free, "the worklet reads the coun
 // Makes the audio context and the worklet node (both asynchronous: the ring is written meanwhile, and the worklet plays from where it
 // finds it). 0 when this browser can't run the worklet on the game's memory. The page's `Module.wotmAudio` collects what the worklet
 // reports (web/diag.js reads it): buffers it made, underruns, overruns, the loudness it played, the most frames it had queued.
-EM_JS(int, wotm_snd_worklet_start, (void *ring, int frames, int prebuffer), {
+EM_JS(int, wotm_snd_worklet_start, (int ring, int frames, int prebuffer), {
     if (typeof AudioWorkletNode === 'undefined' || typeof SharedArrayBuffer === 'undefined' || !(HEAPU8.buffer instanceof SharedArrayBuffer)) return 0;
     const Context = typeof AudioContext !== 'undefined' ? AudioContext : webkitAudioContext;
     const ctx = new Context({ sampleRate: 48000, latencyHint: 'interactive' });
@@ -66,12 +67,14 @@ EM_JS(int, wotm_snd_worklet_start, (void *ring, int frames, int prebuffer), {
     }).catch((e) => { a.state = 'failed'; console.error('[snd] the audio worklet did not start:', e); });
     return 1;
 });
-EM_JS(void, wotm_snd_worklet_gain, (float g), { if (Module.wotmAudio && Module.wotmAudio.gain) Module.wotmAudio.gain.gain.value = g; });
+EM_JS(void, wotm_snd_worklet_gain, (int milli), { if (Module.wotmAudio && Module.wotmAudio.gain) Module.wotmAudio.gain.gain.value = milli / 1000; });
+// the game runs on a worker thread, where there is no AudioContext: both run on the page's main thread
+inline void setGain(float g) { emscripten_async_run_in_main_runtime_thread(EM_FUNC_SIG_VI, wotm_snd_worklet_gain, int(g * 1000)); }
 
 inline Ring &ring() { static Ring r; return r; }
 
 inline bool startWorklet(Engine &e) {
-    if (!wotm_snd_worklet_start(&ring(), int(kRingFrames), int(kPrebuffer))) return false;
+    if (!emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_IIII, wotm_snd_worklet_start, int(reinterpret_cast<size_t>(&ring())), int(kRingFrames), int(kPrebuffer))) return false;
     e.setSink([](const s16 *frames, size_t n) { ring().push(frames, n); }, [] { return ring().queued(); });
     return true;
 }

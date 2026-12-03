@@ -8,6 +8,7 @@
 
 #include <emscripten.h>
 #include <emscripten/wasmfs.h>
+#include <emscripten/threading.h>
 
 #include <atomic>
 #include <cstdio>
@@ -48,7 +49,7 @@ EM_ASYNC_JS(double, wotm_web_wait_frame, (), {
 EM_JS(int, wotm_web_worklet_usable, (), {
     return typeof AudioWorkletNode !== 'undefined' && typeof SharedArrayBuffer !== 'undefined' && HEAPU8.buffer instanceof SharedArrayBuffer ? 1 : 0;
 });
-bool wotmWebAudioWorkletUsable() { return wotm_web_worklet_usable() != 0; }
+bool wotmWebAudioWorkletUsable() { return emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_I, wotm_web_worklet_usable) != 0; }   // the game may run on a worker: AudioWorklet is a main-thread API
 
 void wotmWebPresent()
 {
