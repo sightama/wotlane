@@ -192,6 +192,8 @@ export class Player {
   async focusGame() { await this.page.focus('#canvas').catch(() => {}); }
 
   async hold(key, ms) {
+    // the page's log gets the press with its time, next to the game's own lines (what a check reads to see when a press landed)
+    await this.page.evaluate(([k, held]) => window.wotmOut?.(`[test] press ${k} for ${held} ms`), [key, ms]).catch(() => {});
     await this.page.keyboard.down(KEYS[key] ?? key);
     await sleep(ms);
     await this.page.keyboard.up(KEYS[key] ?? key);
