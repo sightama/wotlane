@@ -1,3 +1,5 @@
 identical for 1538 frames (A has 3233, B has 1538)
 PASSED  identical state on every compared frame
 exit 0
+note: run B's log (det_B.log) has "[wotm] save icon: ICON.ICO from the disc, 1158 vertices" (wotm_saveicon.hpp load()), so the forced icon loaded and drew; run A's log has no such line.
+note: B compared 1538 frames against A's 3233 because run B is the slow-frame run (determinism_check.py adds up to 40 ms of delay per frame) and both runs last 60 s; the tool compares the frames both reached.
