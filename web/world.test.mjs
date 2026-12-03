@@ -63,23 +63,23 @@ test('takenSpecies lists what others play, never your own pick', () => {
 
 const memory = (init = {}) => { const m = { ...init }; return { getItem: (k) => m[k] ?? null, setItem: (k, v) => { m[k] = String(v); }, removeItem: (k) => { delete m[k]; }, m }; };
 
-test('the world is off for visitors, on with ?world=1 (and then remembered), off again with ?world=0', () => {
+test('the world is on for everyone, off with ?world=0 (and then remembered), on again with ?world=1', () => {
   const s = memory();
-  assert.equal(worldEnabled('', s), false);
-  assert.equal(worldEnabled('?world=1', s), true);
-  assert.equal(worldEnabled('', s), true);   // remembered in this browser
+  assert.equal(worldEnabled('', s), true);
   assert.equal(worldEnabled('?world=0', s), false);
-  assert.equal(worldEnabled('', s), false);
-  assert.equal(worldEnabled('?world=yes', memory()), false);   // only 1 turns it on
+  assert.equal(worldEnabled('', s), false);   // remembered in this browser
+  assert.equal(worldEnabled('?world=1', s), true);
+  assert.equal(worldEnabled('', s), true);
+  assert.equal(worldEnabled('?world=no', memory()), true);   // only 0 turns it off
 });
 
-test('a browser that refuses storage still gets the world for the page that asked', () => {
+test('a browser that refuses storage gets the world, or not for the page that turned it off', () => {
   const broken = { getItem() { throw new Error('off'); }, setItem() { throw new Error('off'); }, removeItem() { throw new Error('off'); } };
-  assert.equal(worldEnabled('?world=1', broken), true);
-  assert.equal(worldEnabled('', broken), false);
+  assert.equal(worldEnabled('?world=0', broken), false);
+  assert.equal(worldEnabled('', broken), true);
 });
 
-test('the front panel shows the world button only behind the flag', () => {
+test('the front panel shows the world button unless this browser turned it off', () => {
   assert.match(front, /const worldOn = worldEnabled\(location\.search, localStorage\)/);
   assert.match(front, /\$\('joinWorld'\)\.hidden = !worldOn \|\| !world\.available;/);
 });

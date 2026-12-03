@@ -456,7 +456,7 @@ let watching = 0;
 let refreshingFor = 0;
 
 // the Join global world button and the line under it, from the world's entry in the list (hidden where the server has no world)
-const worldOn = worldEnabled(location.search, localStorage);   // a beta: ?world=1 shows the button (kept), ?world=0 hides it again
+const worldOn = worldEnabled(location.search, localStorage);   // on for everyone; ?world=0 hides the button (kept), ?world=1 shows it again
 function showWorldButton(lobbies) {
   const world = worldSummary(lobbies);
   $('joinWorld').hidden = !worldOn || !world.available;
