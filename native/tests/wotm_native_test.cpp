@@ -759,6 +759,7 @@ namespace
         }
         CHECK(ram == before && depth == 0);
 
+#ifndef __EMSCRIPTEN__   // the browser build has no C++ exceptions, so nothing unwinds through a stretch there
         try   // an exception leaving the stretch (an unwind) still puts the bits back
         {
             const uint32_t addrs[1] = {m1};
@@ -769,6 +770,7 @@ namespace
         }
         catch (int) {}
         CHECK(ram == before && depth == 0);
+#endif
 
         {   // the addresses are copied when the scope opens: changing the caller's table afterwards does not move the restore
             uint32_t addrs[1] = {m0};
