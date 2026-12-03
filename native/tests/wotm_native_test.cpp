@@ -19,6 +19,7 @@
 #include "wotm_hudedge.hpp"
 #include "wotm_pace.hpp"
 #include "wotm_pad_clock.hpp"
+#include "wotm_keylatch.hpp"
 #include "wotm_latency.hpp"
 #include "wotm_framephase.hpp"
 #include "wotm_trig_goldens.hpp"
@@ -27,6 +28,7 @@
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
 #include "wotm_zip.hpp"
+#include "wotm_memhash.hpp"
 #include "wotm_guestmem.hpp"
 #include "wotm_mapedit.hpp"
 #include "wotm_mouse.hpp"
@@ -346,6 +348,218 @@ namespace
         CHECK(clock.seconds(5.5) == 2.5);
     }
 
+    // Online, the game samples this PC's pad once per frame and may then wait a second or more for the network; the pad is polled during
+    // the wait (wotm_sync.inc netWaitFrame) so a press that came and went in it still reaches a sample. Buttons are active low, as the
+    // pad's. `pressed(b)`: only b down
+    constexpr uint16_t kTapNone = 0xFFFF, kTapUp = 0x0010, kTapDown = 0x0040, kTapCross = 0x4000;
+    uint16_t pressed(uint16_t b) { return static_cast<uint16_t>(~b); }
+
+    // a tap during a wait reaches the next sample, then a sample without it
+    TEST(pad_tap_during_a_wait_reaches_the_next_sample_once)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapDown), 0.0);
+        taps.poll(kTapNone, 10.0);
+        CHECK(taps.sample(kTapNone, 20.0) == pressed(kTapDown));
+        CHECK(taps.sample(kTapNone, 36.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 52.0) == kTapNone);
+    }
+
+    // taps in one wait reach the samples one at a time and in order, each followed by a sample without it (DOWN, DOWN moves a menu two
+    // rows; UP then X moves, then confirms)
+    TEST(pad_taps_in_one_wait_reach_the_samples_one_by_one_in_order)
+    {
+        wotm::keylatch::Taps taps;
+        double t = 0.0;
+        for (uint16_t b : {kTapDown, kTapNone, kTapDown, kTapNone, kTapUp, kTapNone, kTapCross, kTapNone})
+            taps.poll(b == kTapNone ? kTapNone : pressed(b), t += 10.0);
+        for (uint16_t want : {kTapDown, kTapNone, kTapDown, kTapNone, kTapUp, kTapNone, kTapCross, kTapNone, kTapNone})
+            CHECK(taps.sample(kTapNone, t += 16.0) == (want == kTapNone ? kTapNone : pressed(want)));
+    }
+
+    // a button held through the samples is one press: no release is made up in the middle of it
+    TEST(pad_button_held_through_the_samples_stays_one_press)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 0.0);
+        CHECK(taps.sample(pressed(kTapCross), 16.0) == pressed(kTapCross));
+        CHECK(taps.sample(pressed(kTapCross), 32.0) == pressed(kTapCross));
+        CHECK(taps.sample(kTapNone, 48.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 64.0) == kTapNone);
+    }
+
+    // DOWN tapped, then DOWN pressed again and still held at the sample: two presses, with a release between them
+    TEST(pad_tap_then_hold_of_the_same_button_is_two_presses)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapDown), 0.0);
+        taps.poll(kTapNone, 250.0);
+        taps.poll(pressed(kTapDown), 700.0);
+        CHECK(taps.sample(pressed(kTapDown), 750.0) == pressed(kTapDown));
+        CHECK(taps.sample(pressed(kTapDown), 766.0) == kTapNone);
+        CHECK(taps.sample(pressed(kTapDown), 782.0) == pressed(kTapDown));
+        CHECK(taps.sample(pressed(kTapDown), 798.0) == pressed(kTapDown));
+    }
+
+    // DOWN tapped, then X pressed and still held at the sample: DOWN first, X after it and only once
+    TEST(pad_tap_then_hold_of_another_button_keeps_their_order)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapDown), 0.0);
+        taps.poll(kTapNone, 16.0);
+        taps.poll(pressed(kTapCross), 100.0);
+        CHECK(taps.sample(pressed(kTapCross), 110.0) == pressed(kTapDown));
+        CHECK(taps.sample(pressed(kTapCross), 126.0) == kTapNone);
+        CHECK(taps.sample(pressed(kTapCross), 142.0) == pressed(kTapCross));
+        CHECK(taps.sample(pressed(kTapCross), 158.0) == pressed(kTapCross));
+        CHECK(taps.sample(kTapNone, 174.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 190.0) == kTapNone);
+    }
+
+    // a button held before the wait (walking, blocking) stays held while a tap of another one goes through
+    TEST(pad_tap_during_a_hold_keeps_the_hold)
+    {
+        const uint16_t down = pressed(kTapDown), both = static_cast<uint16_t>(~(kTapDown | kTapCross));
+        wotm::keylatch::Taps taps;
+        CHECK(taps.sample(down, 0.0) == down);
+        taps.poll(both, 10.0);
+        taps.poll(down, 20.0);
+        CHECK(taps.sample(down, 30.0) == both);
+        CHECK(taps.sample(down, 46.0) == down);
+        CHECK(taps.sample(down, 62.0) == down);
+    }
+
+    // presses older than any network wait are dropped, and they never keep a newer one out of the queue
+    TEST(pad_taps_older_than_the_longest_wait_are_dropped)
+    {
+        constexpr double kOld = wotm::keylatch::Taps::kMaxAgeMs;
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 0.0);
+        taps.poll(kTapNone, 50.0);
+        CHECK(taps.sample(kTapNone, kOld + 1.0) == kTapNone);
+        double t = 1000.0;
+        for (size_t i = 0; i < wotm::keylatch::Taps::kMaxTaps; ++i)
+        {
+            taps.poll(pressed(kTapUp), t += 10.0);
+            taps.poll(kTapNone, t += 10.0);
+        }
+        t += kOld + 1.0;
+        taps.poll(pressed(kTapDown), t);
+        taps.poll(kTapNone, t + 10.0);
+        CHECK(taps.sample(kTapNone, t + 20.0) == pressed(kTapDown));
+    }
+
+    // a new match starts with nothing queued
+    TEST(pad_taps_clear_forgets_what_was_queued)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 0.0);
+        taps.poll(kTapNone, 10.0);
+        taps.clear();
+        CHECK(taps.sample(kTapNone, 20.0) == kTapNone);
+    }
+
+    // DOWN held at one sample, released and pressed again during the wait: the next samples show it go up, then down (two presses)
+    TEST(pad_press_again_of_a_button_the_last_sample_held_gets_its_release_first)
+    {
+        wotm::keylatch::Taps taps;
+        CHECK(taps.sample(pressed(kTapDown), 0.0) == pressed(kTapDown));
+        taps.poll(kTapNone, 50.0);
+        taps.poll(pressed(kTapDown), 120.0);
+        taps.poll(kTapNone, 180.0);
+        CHECK(taps.sample(kTapNone, 250.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 266.0) == pressed(kTapDown));
+        CHECK(taps.sample(kTapNone, 282.0) == kTapNone);
+    }
+
+    // the latency stats time a late press from when the wait's poll saw it go down; a live press has no such time (the page's own)
+    TEST(pad_late_press_carries_the_time_the_poll_saw_it)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 40.0);
+        taps.poll(kTapNone, 50.0);
+        CHECK(taps.sample(kTapNone, 100.0) == pressed(kTapCross));
+        CHECK(taps.pressAt() == 40.0);
+        CHECK(taps.sample(kTapNone, 116.0) == kTapNone);
+        CHECK(taps.pressAt() == 0.0);
+        CHECK(taps.sample(pressed(kTapUp), 132.0) == pressed(kTapUp));   // pressed and still held at the sample: a live press
+        CHECK(taps.pressAt() == 0.0);
+    }
+
+    // a sample is the live pad (the page's press time is its own, for the latency stats) only when nothing late shaped it: not while a
+    // late press, its release or a held-back press is under way
+    TEST(pad_taps_say_when_a_sample_is_the_live_pad)
+    {
+        wotm::keylatch::Taps taps;
+        taps.sample(kTapNone, 0.0);
+        CHECK(taps.live());
+        taps.poll(pressed(kTapDown), 10.0);
+        taps.poll(kTapNone, 20.0);
+        taps.poll(pressed(kTapUp), 30.0);
+        taps.poll(kTapNone, 40.0);
+        taps.sample(kTapNone, 50.0);   // DOWN, late
+        CHECK(!taps.live());
+        taps.sample(kTapNone, 66.0);   // its release
+        CHECK(!taps.live());
+        taps.sample(kTapNone, 82.0);   // UP, late
+        taps.sample(kTapNone, 98.0);   // its release
+        CHECK(!taps.live());
+        taps.sample(kTapNone, 114.0);
+        CHECK(taps.live());
+        CHECK(taps.sample(pressed(kTapCross), 130.0) == pressed(kTapCross));   // pressed and held at the sample: live
+        CHECK(taps.live());
+    }
+
+    // more presses in one wait than the queue holds: the extra ones join the last queued press (in order behind the others) instead of
+    // reaching a sample ahead of them
+    TEST(pad_taps_beyond_the_queue_join_its_last_press)
+    {
+        wotm::keylatch::Taps taps;
+        double t = 0.0;
+        for (size_t i = 0; i < wotm::keylatch::Taps::kMaxTaps; ++i)
+        {
+            taps.poll(pressed(kTapUp), t += 10.0);
+            taps.poll(kTapNone, t += 10.0);
+        }
+        taps.poll(pressed(kTapCross), t += 10.0);   // a ninth press, still held at the sample
+        for (size_t i = 0; i + 1 < wotm::keylatch::Taps::kMaxTaps; ++i)
+        {
+            CHECK(taps.sample(pressed(kTapCross), t += 16.0) == pressed(kTapUp));
+            CHECK(taps.sample(pressed(kTapCross), t += 16.0) == kTapNone);
+        }
+        CHECK(taps.sample(pressed(kTapCross), t += 16.0) == pressed(static_cast<uint16_t>(kTapUp | kTapCross)));
+    }
+
+    // the pad reads of a network wait see the menu modes the wait began in (the menus refresh them once per frame, and the wait holds the
+    // frames back) and leave the wheel's notches to the frame's own reads; outside a wait, the reads see the modes as they are
+    TEST(pad_wait_polls_keep_the_menu_modes_and_leave_the_wheel)
+    {
+        wotm::keylatch::WaitModes w;
+        CHECK(w.inMenus(true) && !w.inMenus(false) && w.inGameMenu(true) && w.stepsWheel());
+        w.begin(true, false);   // a wait in a menu screen
+        CHECK(w.inMenus(false) && !w.inGameMenu(true) && !w.stepsWheel());
+        // the wait ends: the modes it began in are stamped again, or the first sample after a long stall would read them lapsed
+        const wotm::keylatch::WaitModes::Modes renew = w.end();
+        CHECK(renew.menus && !renew.gameMenu);
+        CHECK(!w.inMenus(false) && w.inGameMenu(true) && w.stepsWheel());
+        w.begin(false, true);   // a wait in the pause (the game's mouse menu)
+        CHECK(!w.inMenus(true) && w.inGameMenu(false));
+        const wotm::keylatch::WaitModes::Modes renew2 = w.end();
+        CHECK(!renew2.menus && renew2.gameMenu);
+    }
+
+    // a menu that reads the devices itself (RECOMPILED OPTIONS) takes the presses: drop() forgets the queue but not what is held, so a
+    // button still down is no new press afterwards
+    TEST(pad_taps_drop_keeps_what_is_held)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 0.0);
+        taps.poll(pressed(static_cast<uint16_t>(kTapCross | kTapUp)), 10.0);
+        taps.drop();
+        CHECK(taps.sample(pressed(static_cast<uint16_t>(kTapCross | kTapUp)), 20.0) == pressed(static_cast<uint16_t>(kTapCross | kTapUp)));
+        CHECK(taps.live());
+    }
+
     // The browser's blending guard (PaceGuard): judged by the present interval actually reached, since the drawing's cost is in
     // the browser's GPU process, out of sight of this thread
     TEST(pace_guard_keeps_blending_while_frames_keep_the_period)
@@ -446,10 +660,52 @@ namespace
         bits = 7;
         CHECK(!md::parse("moon", bits) && bits == 7);
         CHECK(!md::parse("jump,", bits));
+        // the world's rules: Glass (damage taken x3), Grow (power and drawn size by the kill streak), Kills (the fight counts kills
+        // and deaths per monster); canonical order after turbo
+        CHECK(md::Glass == 8 && md::Grow == 16 && md::Kills == 32 && md::kCount == 6);
+        CHECK(md::parse("kills,grow,glass", bits) && bits == (md::Glass | md::Grow | md::Kills));
+        CHECK(md::format(bits) == "glass,grow,kills");
+        CHECK(md::parse("jump,fast,turbo,glass,grow,kills", bits) && bits == 63 && md::format(bits) == "jump,fast,turbo,glass,grow,kills");
+        bits = 5;
+        CHECK(!md::parse("glass,grwo", bits) && bits == 5);
         CHECK(md::fieldsPerFrame(1, md::Turbo) == 2 && md::fieldsPerFrame(2, 0) == 2 && md::fieldsPerFrame(1, md::Jump) == 1);
         CHECK(md::vsyncsPerFrame(2, md::Turbo) == 1 && md::vsyncsPerFrame(2, 0) == 2 && md::vsyncsPerFrame(1, md::Turbo) == 1);
         CHECK(md::scaledClock(110u, 100u, 500u, 2u) == 520u);
         CHECK(md::scaledClock(5u, 0xFFFFFFF0u, 0u, 2u) == 42u);   // the host clock wrapped around
+    }
+
+    // Glass and Grow (the global world): integer thousandths, so every PC computes the same numbers whatever its floating point.
+    // Glass multiplies the damage a monster takes; Grow scales the damage a monster deals by its kill count and the size it is drawn
+    // at (capped, with the camera distance following the size)
+    TEST(glass_and_grow_factors_are_integer_thousandths)
+    {
+        namespace md = wotm::modifiers;
+        CHECK(md::glassTakenMilli() == 3000);
+        CHECK(md::growPowerMilli(0) == 1000 && md::growPowerMilli(1) == 1080 && md::growPowerMilli(10) == 1800);
+        CHECK(md::growPowerMilli(-3) == 1000);                          // a negative count is no count
+        CHECK(md::growPowerMilli(100000) == md::growPowerMilli(1000));   // the count is capped, no overflow
+        CHECK(md::growSizeMilli(0) == 1000 && md::growSizeMilli(4) == 1200 && md::growSizeMilli(10) == 1500);
+        CHECK(md::growSizeMilli(11) == 1500 && md::growSizeMilli(100000) == 1500);   // the size stops at 1.5x
+        CHECK(md::growCameraMilli(10) == md::growSizeMilli(10) && md::growCameraMilli(0) == 1000);   // the camera stays outside the monster
+    }
+
+    // Grow writes a monster's drawn size into its _cs (scaleMe at +0xF, scale x, y, z at +0x80); a _cs outside the RAM is left alone, so a stale
+    // pointer never writes past the guest's memory. PLAY AGAIN gives the normal size back through the same writer.
+    TEST(grow_writes_the_cs_scale_only_inside_the_ram)
+    {
+        namespace md = wotm::modifiers;
+        std::vector<uint8_t> ram(0x4000, 0xAA);
+        CHECK(md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0x2000, 1.25f));
+        float s[3];
+        std::memcpy(s, &ram[0x2000 + 0x80], sizeof s);
+        CHECK(s[0] == 1.25f && s[1] == 1.25f && s[2] == 1.25f && ram[0x2000 + 0xF] == 1);
+        CHECK(ram[0x2000 + 0x80 + 12] == 0xAA && ram[0x2000 + 0x7F] == 0xAA);   // nothing else is touched
+        CHECK(md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0x2000, 1.f));
+        std::memcpy(s, &ram[0x2000 + 0x80], sizeof s);
+        CHECK(s[0] == 1.f && s[1] == 1.f && s[2] == 1.f);
+        CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0x4000 - 0x8C + 1, 2.f));   // the last float would end past the RAM
+        CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0, 2.f) && !md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0xFFF, 2.f));                     // a null pointer, and a low one
+        CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0xFFFFFFF0u, 2.f));          // no wrap around
     }
 
     // Fast Monsters: full speed almost at once (acceleration well above the speed factor) and every animation of a monster at
@@ -469,6 +725,29 @@ namespace
         CHECK(md::clipTime(paused, false, 999u) == -15.f && paused.deltaTime == -1.5f);
         md::rescaleClip(run, true, 140u, 1.f / md::kFastAnim);
         CHECK(md::clipTime(run, true, 150u) == 60.f && run.deltaTime == 1.f);
+    }
+
+    // The world's bits (glass, grow, kills) have no setting of their own: offline they come from WOTM_MODIFIERS only (never saved), in a
+    // network match from the lobby's list, and the three keys stay as they were
+    TEST(world_modifier_bits_have_no_setting)
+    {
+        namespace st = wotm::settings;
+        namespace md = wotm::modifiers;
+        st::g_netProfile.store(false);
+        st::g_netMods.store(0);
+        st::g_val[st::SuperJump].store(0), st::g_val[st::FastMonsters].store(0), st::g_val[st::Turbo].store(0);
+        CHECK(st::modifiers() == 0);
+        CHECK(st::applyModifierList("glass,grow,kills,jump"));
+        CHECK(st::modifiers() == (md::Glass | md::Grow | md::Kills | md::Jump));
+        CHECK(st::g_val[st::SuperJump].load() == 1 && st::g_val[st::FastMonsters].load() == 0 && st::g_val[st::Turbo].load() == 0);
+        CHECK(st::applyModifierList("fast"));   // a new list replaces the whole set
+        CHECK(st::modifiers() == md::Fast);
+        st::g_netProfile.store(true);
+        st::g_netMods.store(md::Glass | md::Kills);
+        CHECK(st::modifiers() == (md::Glass | md::Kills));   // the lobby's list, not the player's keys
+        st::g_netProfile.store(false);
+        st::g_netMods.store(0);
+        st::applyModifierList("");
     }
 
     // Modifier options (wotm_settings.hpp): three on/off keys offline; WOTM_MODIFIERS sets all three; in a network match the lobby's
@@ -1418,6 +1697,16 @@ namespace
         CHECK(pp::listKeys(0xFFFF & ~0x1000).back && pp::listKeys(0xFFFF & ~0x2000).back);
         const pp::ListKeys start = pp::listKeys(0xFFFF & ~pp::kStart);   // Start has its own edge (it closes the menu)
         CHECK(!start.up && !start.down && !start.ok && !start.back);
+    }
+
+    // the left stick moves the list too (a gamepad's, and the keyboard's arrows, which drive the stick): past 60% of its travel
+    TEST(personal_pause_list_follows_the_sampled_stick)
+    {
+        namespace pp = wotm::personalpause;
+        CHECK(pp::listKeys(0xFFFF, 0x00).up && !pp::listKeys(0xFFFF, 0x00).down);
+        CHECK(pp::listKeys(0xFFFF, 0xFF).down && !pp::listKeys(0xFFFF, 0xFF).up);
+        const pp::ListKeys centered = pp::listKeys(0xFFFF, 0x80), slight = pp::listKeys(0xFFFF, 0x60);
+        CHECK(!centered.up && !centered.down && !slight.up && !slight.down);
     }
 
     // A game dialog appearing while the menu is open (the match ends, someone else pauses for everyone) closes it: the game's own
@@ -6657,6 +6946,60 @@ namespace zipt
     }
 }
 
+// The desync check's upper blocks: 128 KB blocks above 32 MB, hashed only over the ranges in use; the same bytes give the same hash from
+// the live RAM (addressed) and from a kept state's paged bytes (the ranges one after the other, the lower 32 MB first)
+namespace
+{
+    namespace mh = wotm::memhash;
+    struct Guest
+    {
+        std::vector<uint8_t> ram = std::vector<uint8_t>(64u << 20, 0);
+        mh::Ranges ranges = {{0u, 32u << 20}, {32u << 20, (32u << 20) + 0x31000u}, {0x3BFF000u, 64u << 20}};
+        std::vector<uint8_t> paged() const   // what a kept state holds
+        {
+            std::vector<uint8_t> p;
+            for (const auto &[from, to] : ranges)
+                p.insert(p.end(), ram.begin() + from, ram.begin() + to);
+            return p;
+        }
+    };
+}
+
+TEST(memhash_upper_blocks_cover_only_the_ranges_in_use)
+{
+    Guest g;
+    const mh::Ram live{g.ram.data(), &g.ranges, false};
+    const uint64_t before = mh::upperBlock(live, 0), unused = mh::upperBlock(live, 100);
+    CHECK(unused == 0u);   // no range in use in block 100 (0x2C80000)
+    g.ram[(32u << 20) + 0x31000u + 8u] = 1;   // just past the end of the load: not in use
+    g.ram[(32u << 20) + 100u * mh::kBlockSize] = 1;
+    CHECK(mh::upperBlock(live, 0) == before && mh::upperBlock(live, 100) == 0u);
+    g.ram[(32u << 20) + 16u] = 9;   // inside the load
+    CHECK(mh::upperBlock(live, 0) != before);
+    const uint32_t reserveBlock = (0x3BFF000u - (32u << 20)) / mh::kBlockSize;
+    const uint64_t r = mh::upperBlock(live, reserveBlock);
+    g.ram[0x3BFF000u + 24u] = 5;   // the map reserve
+    CHECK(mh::upperBlock(live, reserveBlock) != r);
+    g.ram[(64u << 20) - 8u] = 3;   // the slots at the top of RAM
+    CHECK(mh::upperBlock(live, mh::kUpperBlocks - 1u) != 0u);
+}
+
+TEST(memhash_kept_state_hashes_like_the_live_ram)
+{
+    Guest g;
+    for (uint32_t a = 32u << 20; a < (32u << 20) + 0x31000u; a += 4093u)
+        g.ram[a] = static_cast<uint8_t>(a);
+    g.ram[0x3BFF000u + 0x1234u] = 0x77;
+    g.ram[(64u << 20) - 1u] = 0x42;
+    const std::vector<uint8_t> p = g.paged();
+    const mh::Ram live{g.ram.data(), &g.ranges, false}, kept{p.data(), &g.ranges, true};
+    bool same = true;
+    for (uint32_t j = 0; j < mh::kUpperBlocks; ++j)
+        same = same && mh::upperBlock(live, j) == mh::upperBlock(kept, j);
+    CHECK(same);
+    CHECK(mh::bytes(g.ram.data(), mh::kBlockSize) == mh::bytes(p.data(), mh::kBlockSize));   // the lower blocks come first in both
+}
+
 TEST(zip_crc32_is_zlibs)
 {
     zipt::Ram ram;
@@ -6813,6 +7156,28 @@ TEST(matchresult_addresses_are_the_games_fields)
     CHECK(mr::kTypeBits == 0x14u && mr::kWinsThisGame == 0x3Cu);
     CHECK(mr::kKillTarget == 0x414D80u + 0x2A44u && mr::kRoundsPlayed == 0x414D80u + 0x2B5Cu);
     CHECK(mr::kInSession == 0x414D80u + 0x2BCCu);
+}
+
+// kills and deaths per monster slot (the global world): cell 21 says the game counts them, 22 to 29 are deaths, 30 to 37 kills; web/kd_overlay.js
+// reads these indices
+TEST(matchresult_publishes_kills_and_deaths_in_cells_21_to_37)
+{
+    namespace mr = wotm::matchresult;
+    CHECK(mr::kKdTracked == 21 && mr::kKdDeaths == 22 && mr::kKdKills == 30 && mr::kCells == 38);
+    const int kills[16] = {3, 0, 1, 0, 0, 0, 0, 7, 9, 9};   // slots past 8 are not published
+    const int deaths[16] = {1, 2, 0, 0, 0, 0, 0, 5, 9, 9};
+    mr::publishKillsAndDeaths(true, kills, deaths, 16);
+    CHECK(mr::cell(mr::kKdTracked).load() == 8);   // the slots counted, at most 8
+    mr::publishKillsAndDeaths(true, kills, deaths, 3);
+    CHECK(mr::cell(mr::kKdTracked).load() == 3);
+    mr::publishKillsAndDeaths(true, kills, deaths, 16);
+    CHECK(mr::cell(mr::kKdKills + 0).load() == 3 && mr::cell(mr::kKdKills + 7).load() == 7);
+    CHECK(mr::cell(mr::kKdDeaths + 1).load() == 2 && mr::cell(mr::kKdDeaths + 7).load() == 5);
+    mr::publishKillsAndDeaths(true, kills, deaths, 0);   // no slots known: untracked, never a read of the arrays
+    CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 1).load() == 0);
+    mr::publishKillsAndDeaths(true, kills, deaths, 16);
+    mr::publishKillsAndDeaths(false, kills, deaths, 16);   // not counting: tracked 0 and no numbers
+    CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 7).load() == 0);
 }
 
 TEST(matchresult_reads_only_inside_a_session)
