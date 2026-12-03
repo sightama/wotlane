@@ -47,7 +47,7 @@ export PS2X_CD_IMAGE PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X
 export WOTM_MATCH=$match WOTM_FIXEDSTEP=$step WOTM_SEED=7 WOTM_AIVSAI=1 WOTM_MUTE=1 WOTM_BACKGROUND=2
 for v in $vars; do export "$v"; done
 echo "drawcheck: match $match, step $step, ${seconds}s,$vars; log $log"
-(cd "$rt/discroot" && caffeinate -d -u timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
+(cd "$rt/discroot" && caffeinate -d timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
 
 for tag in meshcheck dustcheck silcheck; do
     n=$(grep -c "^\[$tag\] view\|^\[$tag\]" "$log" || true)
