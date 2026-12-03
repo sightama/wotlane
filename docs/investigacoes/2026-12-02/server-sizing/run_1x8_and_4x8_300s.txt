@@ -1,0 +1,10 @@
+heavy-run: waiting for a free slot (60 s)
+heavy-run: waiting for a free slot (120 s)
+heavy-run: waiting for a free slot (180 s)
+heavy-run: waiting for a free slot (240 s)
+heavy-run: waiting for a free slot (300 s)
+heavy-run: waiting for a free slot (360 s)
+PASS  1 match(es) played, 0 failed; 72000 bot-frames; frame wait ms p50 0.0 p95 0.0 p99 0.2 max 17.8; round trip ms p50 1 max 1 (1 group(s) x 8 bot(s), 300 s, private lobbies)
+server: cpu time 0:10.29, peak resident memory 2 MB
+PASS  4 match(es) played, 0 failed; 288000 bot-frames; frame wait ms p50 0.0 p95 0.0 p99 0.1 max 16.8; round trip ms p50 1 max 2 (4 group(s) x 8 bot(s), 300 s, private lobbies)
+server: cpu time 0:28.69, peak resident memory 3 MB

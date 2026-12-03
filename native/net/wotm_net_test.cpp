@@ -3,7 +3,9 @@
 #include "wotm_confighash.hpp"
 #include "wotm_lockstep.hpp"
 #include "wotm_net_holdback.hpp"
+#include "wotm_net_quorum.hpp"
 #include "wotm_net_load.hpp"
+#include "wotm_net_pacewatch.hpp"
 #include "wotm_prediction.hpp"
 #include "wotm_monsters.hpp"
 #include "wotm_lobby_client.hpp"
@@ -13,7 +15,9 @@
 #include "wotm_net_proto.hpp"
 #include "wotm_net_server.hpp"
 #include "wotm_net_socket.hpp"
+#include "wotm_net_visitors.hpp"
 #include "wotm_net_ws.hpp"
+#include "wotm_world_stages.hpp"
 #include "wotm_net_wslink.hpp"
 
 #include <enet/enet.h>
@@ -98,6 +102,56 @@ namespace
                 return d;
         }
         return {};
+    }
+
+    // ---- Quorum on a state hash mismatch ----
+
+    using Vote = wotm_net::quorum::Vote;
+
+    // every member's state agrees: nothing happens
+    TEST(quorum_agreement_ends_nothing_and_takes_nobody_out)
+    {
+        const auto v = wotm_net::quorum::judge({{0, 7}, {1, 7}, {2, 7}});
+        CHECK(!v.endAll && v.out.empty());
+    }
+
+    // one member differs from a strict majority: only that one is taken out; the reference is a member of the majority
+    TEST(quorum_takes_out_the_one_whose_state_differs_from_the_majority)
+    {
+        const auto v = wotm_net::quorum::judge({{0, 7}, {1, 8}, {2, 7}});
+        CHECK(!v.endAll && v.out == std::vector<int>{1});
+        CHECK(v.reference == 0 || v.reference == 2);
+        const auto v4 = wotm_net::quorum::judge({{0, 5}, {1, 5}, {2, 5}, {3, 9}});
+        CHECK(!v4.endAll && v4.out == std::vector<int>{3});
+        // two members that each differ from a majority of three are both taken out
+        const auto v5 = wotm_net::quorum::judge({{0, 1}, {1, 2}, {2, 1}, {3, 3}, {4, 1}});
+        CHECK(!v5.endAll && v5.out == (std::vector<int>{1, 3}));
+        CHECK(v5.reference == 0 || v5.reference == 2 || v5.reference == 4);
+    }
+
+    // Ties end the match for everyone, as before: two players who disagree (nothing says which one is right), two against two, or no
+    // hash held by more than half of the members
+    TEST(quorum_ends_the_match_for_everyone_on_a_tie)
+    {
+        const auto two = wotm_net::quorum::judge({{0, 7}, {1, 8}});
+        CHECK(two.endAll && two.out.empty());
+        CHECK(wotm_net::quorum::judge({{0, 1}, {1, 1}, {2, 2}, {3, 2}}).endAll);
+        CHECK(wotm_net::quorum::judge({{0, 1}, {1, 2}, {2, 3}}).endAll);
+        CHECK(wotm_net::quorum::judge({{0, 1}, {1, 1}, {2, 2}, {3, 3}}).endAll);   // 2 of 4 is not more than half
+        CHECK(!wotm_net::quorum::judge({{0, 4}}).endAll);   // one member left: nothing to compare
+        CHECK(!wotm_net::quorum::judge({}).endAll);
+    }
+
+    // the hash a strict majority holds is named (drop-in compares a joiner's state with it); a tie or no members names none
+    TEST(quorum_names_the_majority_hash)
+    {
+        const auto all = wotm_net::quorum::judge({{0, 7}, {1, 7}, {2, 7}});
+        CHECK(all.hasMajority && all.majority == 7);
+        const auto most = wotm_net::quorum::judge({{0, 5}, {1, 9}, {2, 5}});
+        CHECK(most.hasMajority && most.majority == 5);
+        CHECK(wotm_net::quorum::judge({{0, 4}}).hasMajority);
+        CHECK(!wotm_net::quorum::judge({{0, 7}, {1, 8}}).hasMajority);
+        CHECK(!wotm_net::quorum::judge({}).hasMajority);
     }
 
     // the one everyone waits on, with the match's pace under 80% of its rate for 15 s after the first 10 s, is named
@@ -300,6 +354,316 @@ namespace
         double t = 0;
         uint32_t frame = 0;
         CHECK(runHoldback(h, t, frame, 60, 20, {0, 4}, {false, true}).slot < 0);
+    }
+
+    // ---- showing who holds the match back (wotm_net_pacewatch.hpp) ----
+
+    // feeds `secs` of 100 ms samples (the match frame advances `fps` a second; `behind[i]`, `spread[i]` ms and `capped[i]` (1: its round
+    // trip is past what the input delay can cover) per member) and returns the note after the last one
+    wotm_net::PaceWatch::Note runPaceWatch(wotm_net::PaceWatch &w, double &t, uint32_t &frame, double secs, double fps,
+                                           const std::vector<uint32_t> &behind, const std::vector<uint32_t> &spread = {},
+                                           const std::vector<uint32_t> &capped = {}, int hz = 30)
+    {
+        double carry = 0;
+        wotm_net::PaceWatch::Note n;
+        for (double end = t + secs; t < end - 1e-9; t += 0.1)
+        {
+            carry += fps * 0.1;
+            frame += static_cast<uint32_t>(carry);
+            carry -= static_cast<uint32_t>(carry);
+            std::vector<wotm_net::PaceWatch::Member> ms;
+            for (size_t i = 0; i < behind.size(); ++i)
+                ms.push_back({behind[i], false, true, i < spread.size() ? spread[i] : 0u, i < capped.size() && capped[i] != 0});
+            n = w.update(t, frame, hz, ms);
+        }
+        return n;
+    }
+
+    using PW = wotm_net::PaceWatch;
+
+    // a member alone at the back while the match runs at two thirds of its rate, for over 5 s after the first 10 s: its device is slow
+    TEST(pacewatch_names_a_slow_device)
+    {
+        PW w;
+        double t = 0;
+        uint32_t frame = 0;
+        CHECK(runPaceWatch(w, t, frame, 10, 30, {0, 0, 0}).slot < 0);              // the first 10 s don't count
+        CHECK(runPaceWatch(w, t, frame, 4, 20, {0, 0, 1}).slot < 0);               // 4 s of slow pace: not sustained yet
+        const auto n = runPaceWatch(w, t, frame, 3, 20, {0, 0, 1});
+        CHECK(n.slot == 2 && n.cause == PW::Cause::Device);
+    }
+
+    // the same trail, with round trips that spread widely or a path past what the input delay covers: it is the connection
+    TEST(pacewatch_calls_an_unsteady_or_over_long_path_the_connection)
+    {
+        {
+            PW w;
+            double t = 0;
+            uint32_t frame = 0;
+            runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+            const auto n = runPaceWatch(w, t, frame, 8, 20, {0, 0, 1}, {0, 0, 120});
+            CHECK(n.slot == 2 && n.cause == PW::Cause::Connection);
+        }
+        {
+            PW w;
+            double t = 0;
+            uint32_t frame = 0;
+            runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+            const auto n = runPaceWatch(w, t, frame, 8, 20, {0, 1, 0}, {}, {0, 1, 0});
+            CHECK(n.slot == 1 && n.cause == PW::Cause::Connection);
+        }
+    }
+
+    // a match that keeps its rate shows nobody, even when someone trails by a frame all the time
+    TEST(pacewatch_shows_nobody_in_a_fair_match)
+    {
+        PW w;
+        double t = 0;
+        uint32_t frame = 0;
+        CHECK(runPaceWatch(w, t, frame, 60, 30, {0, 1, 0}).slot < 0);
+        CHECK(runPaceWatch(w, t, frame, 30, 29, {0, 1, 0}, {0, 150, 0}).slot < 0);
+    }
+
+    // a freeze of about a second is an outage, not slowness: it is not shown
+    TEST(pacewatch_ignores_a_one_second_freeze)
+    {
+        PW w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 20, 30, {0, 0, 0});
+        PW::Note n = runPaceWatch(w, t, frame, 1, 0, {0, 0, 3});
+        CHECK(n.slot < 0);
+        for (int i = 0; i < 100; ++i)
+        {
+            n = runPaceWatch(w, t, frame, 0.1, 30, {0, 0, 0});
+            CHECK(n.slot < 0);
+        }
+    }
+
+    // someone who trails by a frame in healthy play is not blamed for another member's short freeze: only samples taken while the match
+    // runs slow count towards who is at the back
+    TEST(pacewatch_blames_nobody_for_a_short_freeze_of_someone_else)
+    {
+        PW w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 30, 30, {0, 1, 0});
+        PW::Note n = runPaceWatch(w, t, frame, 1.4, 0, {3, 1, 0});
+        CHECK(n.slot < 0);
+        for (int i = 0; i < 100; ++i)
+        {
+            n = runPaceWatch(w, t, frame, 0.1, 30, {0, 1, 0});
+            CHECK(n.slot < 0);
+        }
+    }
+
+    // two members take turns at the back: nobody is alone at the back for most of the window, so nobody is shown; two that trail
+    // alike are not told apart either
+    TEST(pacewatch_shows_nobody_when_two_members_take_turns_or_tie)
+    {
+        PW w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+        for (int i = 0; i < 100; ++i)
+            CHECK(runPaceWatch(w, t, frame, 0.5, 20, i % 2 ? std::vector<uint32_t>{0, 1, 0} : std::vector<uint32_t>{0, 0, 1}).slot < 0);
+        PW tied;
+        t = 0, frame = 0;
+        runPaceWatch(tied, t, frame, 10, 30, {0, 0, 0});
+        CHECK(runPaceWatch(tied, t, frame, 20, 20, {0, 1, 1}).slot < 0);
+    }
+
+    // the note goes once the match is back at its rate, within a couple of seconds
+    TEST(pacewatch_clears_when_the_match_recovers)
+    {
+        PW w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+        CHECK(runPaceWatch(w, t, frame, 10, 20, {0, 0, 1}).slot == 2);
+        CHECK(runPaceWatch(w, t, frame, 1, 30, {0, 0, 0}).slot == 2);   // one good second is not enough
+        CHECK(runPaceWatch(w, t, frame, 2, 30, {0, 0, 0}).slot < 0);
+    }
+
+    // it also goes when the match stays slow but the member is no longer the one at the back for most of the window
+    TEST(pacewatch_clears_when_the_member_is_no_longer_at_the_back)
+    {
+        PW w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+        CHECK(runPaceWatch(w, t, frame, 10, 20, {0, 0, 1}).slot == 2);
+        CHECK(runPaceWatch(w, t, frame, 2, 20, {0, 0, 0}).slot == 2);
+        CHECK(runPaceWatch(w, t, frame, 2, 20, {0, 0, 0}).slot < 0);
+    }
+
+    // nobody is shown in the first seconds (a page still loading the stage holds every frame back), nor while the match has not moved;
+    // a match that never moves is judged after a minute and the grace
+    TEST(pacewatch_waits_for_the_match_to_move)
+    {
+        {
+            PW w;
+            double t = 0;
+            uint32_t frame = 0;
+            CHECK(runPaceWatch(w, t, frame, 30, 0, {0, 0, 2}).slot < 0);   // 30 s without a frame
+            CHECK(runPaceWatch(w, t, frame, 9, 15, {0, 0, 2}).slot < 0);   // the grace counts from the first frame
+        }
+        {
+            PW w;
+            double t = 0;
+            uint32_t frame = 0;
+            CHECK(runPaceWatch(w, t, frame, 70, 0, {0, 0, 2}).slot < 0);   // 60 s of nothing, then the 10 s grace
+            const auto n = runPaceWatch(w, t, frame, 7, 0, {0, 0, 2});
+            CHECK(n.slot == 2);
+        }
+    }
+
+    // a member in the background is the holdback's business: it never takes the blame from the active member who trails by a frame, even
+    // when it trails by more
+    TEST(pacewatch_does_not_blame_an_active_member_for_one_in_the_background)
+    {
+        PW w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+        PW::Note n;
+        for (int i = 0; i < 100; ++i)
+        {
+            frame += 2;
+            n = w.update(t += 0.1, frame, 30, {{0, false, true}, {1, false, true}, {5, true, true}});
+        }
+        CHECK(n.slot < 0);
+    }
+
+    // a shown member who leaves, is dropped or goes to the background is not named on the next sample
+    TEST(pacewatch_stops_naming_a_member_who_left_or_went_away)
+    {
+        for (int how = 0; how < 2; ++how)
+        {
+            PW w;
+            double t = 0;
+            uint32_t frame = 0;
+            runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+            CHECK(runPaceWatch(w, t, frame, 8, 20, {0, 0, 1}).slot == 2);
+            frame += 2;
+            const PW::Member gone = how == 0 ? PW::Member{1, false, false} : PW::Member{1, true, true};
+            CHECK(w.update(t += 0.1, frame, 30, {{0, false, true}, {0, false, true}, gone}).slot < 0);
+        }
+    }
+
+    // with two members left it still shows: nothing is dropped here, so the usual floor of two players does not apply
+    TEST(pacewatch_shows_in_a_two_player_match)
+    {
+        PW w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 10, 30, {0, 0});
+        const auto n = runPaceWatch(w, t, frame, 8, 20, {0, 1});
+        CHECK(n.slot == 1 && n.cause == PW::Cause::Device);
+    }
+
+    // a slow device's round trips wobble now and then (its pongs wait for its busy thread): a few seconds of that do not turn the note
+    // into "connection", and a connection that stays bad for the whole window does
+    TEST(pacewatch_keeps_its_cause_through_a_short_wobble)
+    {
+        PW w;
+        double t = 0;
+        uint32_t frame = 0;
+        runPaceWatch(w, t, frame, 10, 30, {0, 0, 0});
+        auto n = runPaceWatch(w, t, frame, 8, 20, {0, 0, 1}, {0, 0, 5});
+        CHECK(n.slot == 2 && n.cause == PW::Cause::Device);
+        for (int i = 0; i < 20; ++i)   // 2 s of a wobbling round trip
+        {
+            n = runPaceWatch(w, t, frame, 0.1, 20, {0, 0, 1}, {0, 0, 80});
+            CHECK(n.slot == 2 && n.cause == PW::Cause::Device);
+        }
+        for (int i = 0; i < 60; ++i)
+            n = runPaceWatch(w, t, frame, 0.1, 20, {0, 0, 1}, {0, 0, 80});
+        CHECK(n.slot == 2 && n.cause == PW::Cause::Connection);
+        for (int i = 0; i < 20; ++i)   // and back: a short calm is not enough, a whole window is
+        {
+            n = runPaceWatch(w, t, frame, 0.1, 20, {0, 0, 1}, {0, 0, 5});
+            CHECK(n.slot == 2 && n.cause == PW::Cause::Connection);
+        }
+        for (int i = 0; i < 40; ++i)
+            n = runPaceWatch(w, t, frame, 0.1, 20, {0, 0, 1}, {0, 0, 5});
+        CHECK(n.slot == 2 && n.cause == PW::Cause::Device);
+    }
+
+    // the trail that counts is what a member's inputs trail beyond what its steady path and its shorter input delay account for: a healthy
+    // far player is not the one at the back, one that trails by more than that still is
+    TEST(pacewatch_compensates_a_trail_for_the_path_and_the_delay)
+    {
+        const double frameMs = 1000.0 / 60;
+        CHECK(PW::compensate(1, 20, 20, 7, 7, frameMs) == 1u);     // the best path, the longest delay: as it is
+        CHECK(PW::compensate(3, 120, 20, 5, 5, frameMs) == 0u);    // 100 ms more round trip: 3 frames of one-way time
+        CHECK(PW::compensate(8, 120, 20, 5, 5, frameMs) == 5u);    // and it still trails beyond that
+        CHECK(PW::compensate(3, 20, 20, 4, 7, frameMs) == 0u);     // a delay 3 frames shorter than the longest
+        CHECK(PW::compensate(2, 10, 20, 7, 7, frameMs) == 2u);     // no negative path
+        CHECK(PW::compensate(2, 100, 20, 7, 7, 0.0) == 2u);        // no frame length: nothing to take off
+    }
+
+    // how far the worst round trips rise above the base one (RttWindow::spreadMs): a spike that lasts for seconds counts, a steady
+    // high round trip does not
+    TEST(rtt_window_spread_is_the_worst_above_the_usual)
+    {
+        wotm_net::proto::RttWindow steady, spiking, high, mostlySpiking;
+        for (int i = 0; i < 16; ++i)
+        {
+            steady.add(20);
+            high.add(160);
+            spiking.add(i % 16 < 5 ? 140 : 20);   // 5 of the last 16 samples are high: a spike of 2.5 s in 8 s
+            mostlySpiking.add(i % 16 < 11 ? 140 : 20);   // 11 of 16: a duty cycle of 69%, and the base level is still the low one
+        }
+        CHECK(steady.spreadMs() == 0u);
+        CHECK(high.spreadMs() == 0u);
+        CHECK(spiking.spreadMs() == 120u);
+        CHECK(wotm_net::proto::RttWindow().spreadMs() == 0u);
+        // the base level is a low one (the fourth lowest of 16): spikes in up to three quarters of the window leave it, a steady level is it
+        CHECK(steady.baseMs() == 20u && high.baseMs() == 160u && spiking.baseMs() == 20u && mostlySpiking.baseMs() == 20u &&
+              wotm_net::proto::RttWindow().baseMs() == 0u);
+        CHECK(mostlySpiking.spreadMs() == 120u);
+    }
+
+    // a window with no samples has no base round trip at all: that is not the same as a path that really costs 0 ms (loopback, a LAN),
+    // whose spikes must still count
+    TEST(rtt_window_empty_is_not_a_zero_base)
+    {
+        wotm_net::proto::RttWindow w;
+        CHECK(w.empty());
+        for (int i = 0; i < 16; ++i)
+            w.add(0);
+        CHECK(!w.empty() && w.baseMs() == 0u);
+        for (int i = 0; i < 4; ++i)
+            w.add(150);   // a spike of 2 s on a 0 ms path: the base stays 0 and the spread shows it
+        CHECK(w.baseMs() == 0u && w.spreadMs() == 150u);
+    }
+
+    // The input delay is capped at 15 frames. A path past that cap is a connection problem of the member whose round trip makes it, not of
+    // a near member whose device is slow: only the member with the longest round trip is over the cap
+    TEST(proto_over_delay_cap_names_only_the_member_whose_round_trip_makes_it)
+    {
+        namespace pr = wotm_net::proto;
+        const double frameMs = 1000.0 / 60;
+        CHECK(pr::overDelayCap({520, 20}, 0, frameMs));        // 16.4 frames of path: the far member
+        CHECK(!pr::overDelayCap({520, 20}, 1, frameMs));       // the near member shares the path but not the blame
+        CHECK(!pr::overDelayCap({20, 20}, 0, frameMs) && !pr::overDelayCap({20, 20}, 1, frameMs));
+        CHECK(!pr::overDelayCap({250, 20}, 0, frameMs));       // 8.2 frames: the delay covers it
+        CHECK(pr::overDelayCap({300, 300}, 0, frameMs) && pr::overDelayCap({300, 300}, 1, frameMs));   // both make it
+        const std::vector<uint32_t> three = {520, 300, 20};    // in 3 or more players the far member alone is over the cap
+        CHECK(pr::overDelayCap(three, 0, frameMs) && !pr::overDelayCap(three, 1, frameMs) && !pr::overDelayCap(three, 2, frameMs));
+        CHECK(!pr::overDelayCap({900}, 0, frameMs));           // nobody else to reach
+        CHECK(!pr::overDelayCap({0, 0, 0}, 7, frameMs));       // not a member
+    }
+
+    // the trail that counts uses the delay the round trips call for (s.path), not the advised one: a rollback cut lowers the advised delay
+    // by the budget and reach() already adds that back, so subtracting the advised gap too would take the cut off twice
+    TEST(pacewatch_compensates_with_the_delay_the_path_calls_for)
+    {
+        const double frameMs = 1000.0 / 60;
+        // two members whose paths call for the same 7 frames, one of them cut by 3 for rollback (advised 4): no delay gap between them
+        CHECK(PW::compensate(2, 20, 20, 7, 7, frameMs) == 2u);
+        CHECK(PW::compensate(2, 20, 20, 4, 7, frameMs) == 0u);   // the advised delay would have excused it, wrongly
     }
 
     // A config hash is "<settings hash>:<mods digest>": a refusal says which part differs, so a player knows whether to import the
@@ -685,6 +1049,17 @@ namespace
         CHECK(p::decode(bytes, back));
         CHECK(back.protocol == p::kProtocol && back.token == j.token && back.buildId == j.buildId && back.configHash == j.configHash &&
               back.name == j.name);
+    }
+
+    // a Hash carries at most the 256 lower and 256 upper block hashes: one with more is refused (the server compares them pairwise)
+    TEST(proto_hash_refuses_more_blocks_than_the_ram_has)
+    {
+        p::Hash h;
+        h.frame = 31, h.hash = 7, h.blocks.assign(2 * p::kHashBlocks, 9);
+        p::Hash back;
+        CHECK(p::decode(p::encode(h), back) && back.blocks.size() == 2 * p::kHashBlocks);
+        h.blocks.push_back(9);
+        CHECK(!p::decode(p::encode(h), back));
     }
 
     TEST(proto_inputs_roundtrip_with_repeated_states)
@@ -2348,6 +2723,78 @@ namespace
         CHECK(a.status() == Status::Running && b.status() == Status::Running);
     }
 
+    // a member whose inputs keep arriving late slows a 2-player match to half its rate: after the first 10 s and a window of play the
+    // page at wire level 3 hears who and that it looks like the device (a round trip like the other's); a member at level 2 (the level
+    // below) hears nothing. When the member catches up the same page hears that nobody holds the match back. Nobody is dropped (a
+    // 2-player match is never cut) and the match goes on (about 26 s)
+    TEST(match_tells_wire_level_3_pages_who_holds_it_back)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1}, 1, "b1", 0, {"wire=" + std::to_string(p::kWire), "wire=2"});
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        const uint32_t d = a.delay();
+        uint32_t f = 0;
+        const auto slowUntil = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (std::chrono::steady_clock::now() < slowUntil)
+        {
+            a.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+            std::this_thread::sleep_for(std::chrono::milliseconds(33));   // Bia's input comes a frame of trail later, every frame
+            b.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+            a.waitFrame(f, 50), b.waitFrame(f, 50);
+            ++f;
+        }
+        const auto fastUntil = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+        while (std::chrono::steady_clock::now() < fastUntil)
+        {
+            a.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+            b.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+            a.waitFrame(f, 50), b.waitFrame(f, 50);
+            ++f;
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+        const std::string code = ms[0]->match.at("lobby");
+        std::vector<std::string> seen;
+        for (std::string line = readUntil(ms[0]->socket, "HOLD", 1000); !line.empty(); line = readUntil(ms[0]->socket, "HOLD", 300))
+            seen.push_back(line);
+        CHECK(!seen.empty() && seen.front() == "HOLD " + code + " 1 device");
+        CHECK(!seen.empty() && seen.back() == "HOLD " + code + " -");
+        CHECK(readUntil(ms[1]->socket, "HOLD", 300).empty());
+        CHECK(a.status() == Status::Running && b.status() == Status::Running);
+    }
+
+    // the note goes with the member it names: when that member leaves the match the others hear that nobody holds it back
+    TEST(match_clears_the_hold_note_when_the_named_member_leaves)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1}, 1, "b1", 0, {"wire=" + std::to_string(p::kWire), "wire=" + std::to_string(p::kWire)});
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        const uint32_t d = a.delay();
+        const std::string code = ms[0]->match.at("lobby");
+        uint32_t f = 0;
+        std::string line;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+        while (line.empty() && std::chrono::steady_clock::now() < until)
+        {
+            a.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+            std::this_thread::sleep_for(std::chrono::milliseconds(33));
+            b.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+            a.waitFrame(f, 50), b.waitFrame(f, 50);
+            ++f;
+            line = readUntil(ms[0]->socket, "HOLD", 1);
+        }
+        CHECK(line == "HOLD " + code + " 1 device");
+        b.stop();
+        CHECK(readUntil(ms[0]->socket, "HOLD", 3000) == "HOLD " + code + " -");
+    }
+
     TEST(match_survives_lost_input_packets)
     {
         ServerConfig cfg = testConfig();
@@ -2512,6 +2959,152 @@ namespace
         CHECK(!a.waitFrame(a.delay(), 200));   // desynced: no new frame runs
     }
 
+    // three players, one whose state differs: only that one is taken out (told their game went out of sync), the other two play on
+    TEST(match_takes_out_only_the_member_whose_state_differs)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.forcedDelay = 2;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio"}, {3, 1, 2});
+        MatchClient a, b, c;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000));
+        std::vector<uint64_t> same(256, 7), odd(256, 7);
+        odd[9] = 8;
+        a.sendHash(31, 500, same);
+        b.sendHash(31, 500, same);
+        c.sendHash(31, 501, odd);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (c.status() == Status::Running && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(c.status() == Status::Desynced);   // its game logs its differing blocks, as on any desync
+        CHECK(c.desyncFrame() == 31u);
+        CHECK(c.message().find("out of sync") != std::string::npos);
+        CHECK(c.message().find("frame 31") != std::string::npos);
+        CHECK(a.status() == Status::Running && b.status() == Status::Running);
+        // the member taken out is not heard any more: its Away reaches nobody
+        c.setAway(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(!a.away(2) && !b.away(2));
+        // the two left keep going (Caio neutral from the frame he was taken out at)
+        const uint32_t d = a.delay();
+        bool going = true;
+        for (uint32_t f = 0; f < 60 && going; ++f)
+        {
+            a.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+            b.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+            going = a.waitFrame(f, 3000) && b.waitFrame(f, 3000);
+        }
+        CHECK(going);
+        CHECK(a.status() == Status::Running && b.status() == Status::Running);
+    }
+
+    // Two members differ from a majority of three on frame 31, and frame 63 is complete in the same pass (the sixth player, whose
+    // hashes both frames waited on, leaves): both are taken out on frame 31, the first frame they differed on
+    TEST(match_takes_out_every_differing_member_on_the_same_frame)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.forcedDelay = 2;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio", "Duda", "Edu", "Fabi"}, {3, 1, 2, 5, 4, 7});
+        MatchClient c[6];
+        std::string err;
+        bool started = true;
+        for (int i = 0; i < 6; ++i)
+            started = started && c[i].start(clientFor(cfg.port, *ms[static_cast<size_t>(i)]), err);
+        for (MatchClient &x : c)
+            started = started && x.waitStarted(5000);
+        CHECK(started);
+        for (int i = 0; i < 5; ++i)
+        {
+            c[i].sendHash(31, i < 3 ? 500u : 501u + static_cast<uint64_t>(i));
+            c[i].sendHash(63, i < 3 ? 600u : 601u + static_cast<uint64_t>(i));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        c[5].stop();
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while ((c[3].status() == Status::Running || c[4].status() == Status::Running) && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(c[3].status() == Status::Desynced && c[4].status() == Status::Desynced);
+        CHECK(c[3].desyncFrame() == 31u && c[4].desyncFrame() == 31u);
+        for (int i = 0; i < 3; ++i)
+            CHECK(c[i].status() == Status::Running);
+    }
+
+    // The same, with a third member who differs only on the later frame 63: Ana and Bia 600, Caio 601, Duda and Edu (out on 31) 603
+    // and 604. Had Edu still voted on 63 when Duda left, 2 of 4 would be no majority and the match would stop for everyone; with both
+    // out first, 2 of 3 is a majority and only Caio is taken out, on 63
+    TEST(match_judges_a_later_frame_without_the_members_already_taken_out)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.forcedDelay = 2;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio", "Duda", "Edu", "Fabi"}, {3, 1, 2, 5, 4, 7});
+        MatchClient c[6];
+        std::string err;
+        bool started = true;
+        for (int i = 0; i < 6; ++i)
+            started = started && c[i].start(clientFor(cfg.port, *ms[static_cast<size_t>(i)]), err);
+        for (MatchClient &x : c)
+            started = started && x.waitStarted(5000);
+        CHECK(started);
+        const uint64_t f31[5] = {500, 500, 500, 501, 502}, f63[5] = {600, 600, 601, 603, 604};
+        for (int i = 0; i < 5; ++i)
+        {
+            c[i].sendHash(31, f31[i]);
+            c[i].sendHash(63, f63[i]);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        c[5].stop();
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (c[2].status() == Status::Running && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(c[3].desyncFrame() == 31u && c[4].desyncFrame() == 31u);
+        CHECK(c[2].status() == Status::Desynced && c[2].desyncFrame() == 63u);
+        CHECK(c[2].message().find("taken out") != std::string::npos);
+        CHECK(c[0].status() == Status::Running && c[1].status() == Status::Running);
+    }
+
+    // a member who leaves before sending a frame's hash is left out of that frame's vote: the two who agree play on
+    TEST(match_plays_on_when_a_member_leaves_mid_vote)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio"}, {3, 1, 2});
+        MatchClient a, b, c;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000));
+        a.sendHash(31, 500);
+        b.sendHash(31, 500);
+        c.stop();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(a.status() == Status::Running && b.status() == Status::Running);
+    }
+
+    // two against two: nothing says which half is right, so the match ends for everyone
+    TEST(match_stops_everyone_on_a_two_against_two_mismatch)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio", "Duda"}, {3, 1, 2, 4});
+        MatchClient a, b, c, d;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err) &&
+              d.start(clientFor(cfg.port, *ms[3]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000) && d.waitStarted(5000));
+        a.sendHash(31, 500);
+        b.sendHash(31, 500);
+        c.sendHash(31, 501);
+        d.sendHash(31, 501);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while ((a.status() != Status::Desynced || d.status() != Status::Desynced) && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        for (MatchClient *x : {&a, &b, &c, &d})
+            CHECK(x->status() == Status::Desynced);
+    }
+
     // ---- WebSocket (the browser version's transport) ----
 
     std::vector<uint8_t> bytesOf(const std::string &s) { return std::vector<uint8_t>(s.begin(), s.end()); }
@@ -2630,6 +3223,83 @@ namespace
         CHECK(country("CF-IPCountry: USA\r\n") == "");
         CHECK(country("CF-IPCountry: <s>\r\n") == "");
         CHECK(country("CF-IPCountry: \r\n") == "");
+    }
+
+    // the daily visitor count: connections and distinct clients per UTC day by country, kept as salted hashes whose salt is dropped at the
+    // end of the day, so no address is stored or logged
+    TEST(visitor_counter_counts_connections_and_distinct_clients_by_country)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; });
+        v.rollTo(20000);
+        CHECK(v.summary() == "day=2024-10-04 connections=0 visitors=0 countries=-");
+        v.record("198.51.100.7", "BR");
+        v.record("198.51.100.7", "BR");   // a reload or a second socket of the same page visit
+        v.record("198.51.100.8", "US");
+        v.record("198.51.100.9", "US");
+        v.record("", "");                 // no address: a connection, but nobody to tell apart
+        CHECK(v.summary() == "day=2024-10-04 connections=5 visitors=3 countries=BR:1,US:2");
+        v.record("198.51.100.10", "");
+        CHECK(v.summary() == "day=2024-10-04 connections=6 visitors=4 countries=-:1,BR:1,US:2");
+    }
+
+    TEST(visitor_counter_starts_a_fresh_day_with_a_fresh_salt)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; });
+        CHECK(v.rollTo(20000).empty());   // the first day has no finished day before it
+        v.record("198.51.100.7", "BR");
+        CHECK(v.rollTo(20000).empty());   // same day: nothing finished
+        CHECK(v.rollTo(20001) == "day=2024-10-04 connections=1 visitors=1 countries=BR:1");
+        v.record("198.51.100.7", "BR");   // the same client counts again on the new day
+        CHECK(v.summary() == "day=2024-10-05 connections=1 visitors=1 countries=BR:1");
+        CHECK(salts == 2);
+    }
+
+    // a clock stepped back across midnight is not a new day, and a client is hashed with a salt even before the first day is set
+    TEST(visitor_counter_ignores_a_clock_that_steps_back)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; });
+        v.record("198.51.100.7", "BR");
+        CHECK(salts == 1);
+        v.rollTo(20001);
+        v.record("198.51.100.8", "US");
+        CHECK(v.rollTo(20000).empty());
+        CHECK(v.summary() == "day=2024-10-05 connections=1 visitors=1 countries=US:1");
+        CHECK(salts == 1);
+    }
+
+    // only a two-character upper case country code (or T1) becomes a country; anything else is "-", so the log line and the number of
+    // countries stay bounded whatever a caller passes
+    TEST(visitor_counter_accepts_only_country_codes)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; });
+        v.rollTo(20000);
+        v.record("198.51.100.1", "T1");
+        v.record("198.51.100.2", "br");
+        v.record("198.51.100.3", "USA");
+        v.record("198.51.100.4", "B,");
+        v.record("198.51.100.5", "A\nB");
+        v.record("2001:db8::1", "DE");
+        v.record("2001:db8::2", "DE");
+        CHECK(v.summary() == "day=2024-10-04 connections=7 visitors=7 countries=-:4,DE:2,T1:1");
+    }
+
+    // past the limit a connection is only counted: the set of clients (memory on a small VM) stays bounded, and a new day frees it
+    TEST(visitor_counter_stops_tracking_clients_at_its_limit)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; }, 3);
+        v.rollTo(20000);
+        for (int i = 0; i < 5; ++i)
+            v.record("198.51.100." + std::to_string(i), "BR");
+        v.record("198.51.100.0", "BR");   // already tracked: still not a new visitor
+        CHECK(v.summary() == "day=2024-10-04 connections=6 visitors=3 countries=BR:3 untracked=2");
+        v.rollTo(20001);
+        v.record("198.51.100.4", "BR");
+        CHECK(v.summary() == "day=2024-10-05 connections=1 visitors=1 countries=BR:1");
     }
 
     // a phone or tablet's browser (its lobby WebSocket's User-Agent) plays online at 30 Hz, whatever its page says
@@ -3762,6 +4432,92 @@ namespace
         CHECK(all.find("198.51.100.7") == std::string::npos);
     }
 
+    // the visitor count takes a browser's /lobby socket (once per distinct address, countries from Cloudflare's header) and nothing else:
+    // not a /match socket and not a native client's TCP lobby
+    TEST(server_counts_browser_lobby_connections_as_visitors)
+    {
+        ServerConfig cfg = wsTestConfig();
+        RunningServer rs(cfg);
+        CHECK(rs.ok);
+        const auto lobbySocket = [&](wotm_net::WsLink &l, const std::string &headers) {
+            std::string err;
+            CHECK(l.connect(wsUrl(cfg, "/lobby"), 2000, err, headers));
+            l.sendLine("HELLO " + std::to_string(p::kProtocol) + " b1");
+            CHECK(readUntil(l, "WELCOME").rfind("WELCOME", 0) == 0);
+        };
+        LineSocket tcp;
+        CHECK(hello(tcp, cfg.port) == "WELCOME 0");
+        wotm_net::WsLink match;
+        std::string err;
+        CHECK(match.connect(wsUrl(cfg, "/match"), 2000, err, "CF-Connecting-IP: 198.51.100.99\r\nCF-IPCountry: FR\r\n"));
+        wotm_net::WsLink a, a2, b;
+        lobbySocket(a, "CF-Connecting-IP: 198.51.100.7\r\nCF-IPCountry: BR\r\n");
+        lobbySocket(a2, "CF-Connecting-IP: 198.51.100.7\r\nCF-IPCountry: BR\r\n");
+        lobbySocket(b, "CF-Connecting-IP: 198.51.100.8\r\nCF-IPCountry: USA\r\n");   // not a country code: "-"
+        rs.halt();
+        const std::string s = rs.server.visitorSummary();
+        CHECK(s.find(" connections=3 visitors=2 countries=-:1,BR:1") != std::string::npos);
+        CHECK(s.find("198") == std::string::npos);
+    }
+
+    // The block hashes after the first 256 (the RAM above 32 MB in use) are compared report-only: a difference goes to the server's
+    // log and diagnostics and the match plays on; a member that sends only the 256 (an older build) is left out of that comparison
+    TEST(match_reports_upper_memory_differences_without_ending_the_match)
+    {
+        const fs::path dir = tempDir("upper");
+        ServerConfig cfg = testConfig();
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio"}, {3, 1, 2});
+        MatchClient a, b, c;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000));
+        std::vector<uint64_t> upperA(512, 7), upperB(512, 7), lowerOnly(256, 7);
+        upperB[256 + 3] = 8;   // guest 0x2060000
+        a.sendHash(31, 500, upperA);
+        b.sendHash(31, 500, upperB);
+        c.sendHash(31, 500, lowerOnly);
+        const std::string all = waitForDiag(dir, "event=state_report");
+        CHECK(all.find("event=state_report frame=31 differ=Bia blocks=1") != std::string::npos);
+        CHECK(countOf(all, "event=state_report") == 1u);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        for (MatchClient *x : {&a, &b, &c})
+            CHECK(x->status() == Status::Running);
+        // a difference that stays is logged kStateReports (5) times per match, not on every frame
+        for (uint32_t f = 63; f < 63 + 32 * 8; f += 32)
+        {
+            a.sendHash(f, 500, upperA);
+            b.sendHash(f, 500, upperB);
+            c.sendHash(f, 500, lowerOnly);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(countOf(waitForDiag(dir, "event=state_report"), "event=state_report") == 5u);
+    }
+
+    // once the match has stopped on a desync, later frames' upper memory is not reported
+    TEST(match_reports_no_upper_memory_difference_after_a_desync)
+    {
+        const fs::path dir = tempDir("upperdesync");
+        ServerConfig cfg = testConfig();
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        std::vector<uint64_t> upperA(512, 7), upperB(512, 7);
+        upperB[256 + 3] = 8;
+        a.sendHash(31, 500);
+        b.sendHash(31, 501);
+        waitForDiag(dir, "event=desync ");
+        a.sendHash(63, 600, upperA);   // a later frame that arrives after the match stopped
+        b.sendHash(63, 600, upperB);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(countOf(waitForDiag(dir, "event=desync "), "event=state_report") == 0u);
+    }
+
     // A page on the direct hostname has no Cloudflare in front, so it says its own country (from Cloudflare's /cdn-cgi/trace, which
     // keeps no address here) and which path it took (HELLO country=<XX> path=direct|proxied|fallback). Cloudflare's header wins over the claim,
     // and anything that is not a country code or a known path is left out
@@ -4171,13 +4927,206 @@ namespace
         CHECK(readUntil(a, "ERROR").find("world") != std::string::npos);
     }
 
+    TEST(world_plays_low_health_growth_and_kill_counting_unless_told_otherwise)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.world = true;
+        cfg.worldStartWaitMs = 600000;
+        CHECK(cfg.worldMods == "glass,grow,kills");
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=glass,grow,kills");
+    }
+
+    // ---- the world's stage rotation and vote (wotm_world_stages.hpp) ----
+
+    TEST(world_stage_list_is_stock_city_numbers_without_repeats)
+    {
+        namespace ws = wotm::worldstages;
+        std::vector<std::string> list;
+        CHECK(ws::parseList("1,2,4,7,9,11", list) && list.size() == 6 && list[0] == "1" && list[5] == "11");
+        CHECK(ws::parseList(ws::kDefaultCities, list) && list.size() >= 2);
+        CHECK(!ws::parseList("", list));
+        CHECK(!ws::parseList("9", list));          // one city is no rotation
+        CHECK(!ws::parseList("9,9", list));        // the same city twice
+        CHECK(!ws::parseList("9,x", list));        // not a stage
+        CHECK(!ws::parseList("9,mymap", list));    // a saved map is not a stock city: its files are not on every PC
+        CHECK(!ws::parseList("9,,4", list));
+    }
+
+    TEST(world_rotation_goes_down_the_list_and_wraps)
+    {
+        namespace ws = wotm::worldstages;
+        const std::vector<std::string> list = {"1", "4", "9"};
+        CHECK(ws::nextInRotation(list, "1") == "4");
+        CHECK(ws::nextInRotation(list, "4") == "9");
+        CHECK(ws::nextInRotation(list, "9") == "1");
+        CHECK(ws::nextInRotation(list, "7") == "1");   // a stage not in the list: the list starts over
+    }
+
+    TEST(world_vote_takes_the_most_votes_and_falls_back_to_the_rotation)
+    {
+        namespace ws = wotm::worldstages;
+        const std::vector<std::string> list = {"1", "4", "9", "11"};
+        ws::Vote v;
+        CHECK(v.winner(list, "4") == "9");              // no votes: the rotation's next
+        CHECK(v.cast(list, "4", 7, "11"));
+        CHECK(v.winner(list, "4") == "11");             // one vote beats the rotation
+        CHECK(v.cast(list, "4", 8, "1"));
+        CHECK(v.cast(list, "4", 9, "1"));
+        CHECK(v.winner(list, "4") == "1");              // two votes beat one
+        CHECK(v.cast(list, "4", 9, "11"));              // a member who votes again moves their vote
+        CHECK(v.winner(list, "4") == "11");
+        CHECK(v.tally(list, "4") == (std::vector<std::pair<std::string, int>>{{"1", 1}, {"4", 0}, {"9", 0}, {"11", 2}}));
+        v.drop(7);                                      // a member who leaves takes their vote back
+        CHECK(v.tally(list, "4")[3].second == 1);
+    }
+
+    TEST(world_vote_tie_goes_to_the_first_tied_city_after_the_current_one)
+    {
+        namespace ws = wotm::worldstages;
+        const std::vector<std::string> list = {"1", "4", "9", "11"};
+        ws::Vote v;
+        v.cast(list, "4", 1, "1");
+        v.cast(list, "4", 2, "11");
+        CHECK(v.winner(list, "4") == "11");   // 1 and 11 tie: 11 comes first after 4
+        CHECK(v.winner(list, "11") == "1");   // after 11 the list wraps to 1
+        v.cast(list, "4", 3, "9");
+        CHECK(v.winner(list, "4") == "9");    // a three-way tie: the first after 4
+    }
+
+    TEST(world_vote_refuses_what_is_not_a_choice)
+    {
+        namespace ws = wotm::worldstages;
+        const std::vector<std::string> list = {"1", "4", "9"};
+        ws::Vote v;
+        CHECK(!v.cast(list, "4", 1, "4"));   // the stage already running is not a next stage
+        CHECK(!v.cast(list, "4", 1, "7"));   // not on the list
+        CHECK(!v.cast(list, "4", 1, "x"));
+        CHECK(v.tally(list, "4")[0].second == 0 && v.winner(list, "4") == "9");
+        v.cast(list, "4", 1, "1");
+        v.clear();
+        CHECK(v.winner(list, "4") == "9");   // a new vote starts empty
+    }
+
+    // a world that rotates after 1.2 s, with the vote open for the last 0.8 s, over the list 9, 4, 1
+    ServerConfig rotatingWorldConfig()
+    {
+        ServerConfig c = worldConfig();
+        c.worldStages = "9,4,1";
+        c.worldRotateMs = 1200;
+        c.worldVoteMs = 800;
+        return c;
+    }
+
+    // the lines up to and including the first one starting with `prefix`, all joined with newlines ("" when it never came)
+    std::string linesUntil(wotm_net::LineLink &s, const std::string &prefix, int ms = 5000)
+    {
+        std::string all, line;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (std::chrono::steady_clock::now() < until)
+        {
+            line = readUntil(s, "", 500);
+            if (line.empty())
+                continue;
+            all += line + "\n";
+            if (line.rfind(prefix, 0) == 0u)
+                return all;
+        }
+        return "";
+    }
+
+    TEST(world_rotates_to_the_next_city_and_sends_everyone_back_to_wait)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(a, "MATCH"))).at("stage") == "9");
+        const std::string ended = linesUntil(a, "LEFT WRLD");
+        CHECK(ended.find("WORLD WRLD rotating stage=9 next=4") != std::string::npos);   // told before it is taken out
+        LineSocket b;   // the world waits again, with the next city as its stage
+        CHECK(joinWorld(b, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
+        CHECK(p::keyValues(p::words(readUntil(b, "MATCH"))).at("stage") == "4");
+    }
+
+    TEST(world_vote_opens_late_in_the_fight_and_the_winner_is_the_next_city)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 2000;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "MATCH");
+        a.sendLine("VOTE 1");
+        CHECK(readUntil(a, "ERROR").find("no vote is open") != std::string::npos);   // the window is the last 800 ms
+        const std::string open = linesUntil(a, "WORLD WRLD fighting seats=1/8 stage=9 ends_in=1 vote=1");
+        CHECK(!open.empty());
+        a.sendLine("VOTE 9");
+        CHECK(readUntil(a, "ERROR").find("not a choice") != std::string::npos);   // the city already running
+        a.sendLine("VOTE 7");
+        CHECK(readUntil(a, "ERROR").find("not a choice") != std::string::npos);   // not on the list
+        a.sendLine("VOTE 1");
+        const std::string tally = linesUntil(a, "WORLD WRLD fighting seats=1/8 stage=9 ends_in=");
+        CHECK(!tally.empty());
+        CHECK(linesUntil(a, "WORLD WRLD rotating stage=9 next=1").find("next=1") != std::string::npos);   // not the rotation's 4
+        LineSocket b;
+        CHECK(joinWorld(b, cfg.port, "Bia", 3) == "JOINED WRLD");
+        CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=1 wins=0 mods=jump");
+    }
+
+    TEST(world_rotation_sends_one_rotating_line_and_no_fight_state_while_it_empties_the_match)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 900;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        readUntil(b, "MATCH");
+        // what the second member hears from the move to its own LEFT: the rotating line, and no WORLD fighting line after it (the vote
+        // would open again for the city that comes next)
+        const std::string lines = linesUntil(b, "LEFT WRLD");
+        const size_t rotating = lines.find("WORLD WRLD rotating");
+        CHECK(rotating != std::string::npos);
+        CHECK(rotating != std::string::npos && lines.find("WORLD WRLD fighting", rotating) == std::string::npos);
+        CHECK(lines.find("vote=1", rotating == std::string::npos ? 0 : rotating) == std::string::npos);
+    }
+
+    TEST(world_without_a_vote_goes_by_the_rotation_and_a_vote_outside_the_world_is_refused)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(linesUntil(a, "WORLD WRLD rotating stage=9 next=4").find("next=4") != std::string::npos);
+        LineSocket b;
+        hello(b, cfg.port);
+        b.sendLine("VOTE 4");
+        CHECK(readUntil(b, "ERROR").find("join the world first") != std::string::npos);
+    }
+
+    TEST(world_with_rotation_off_keeps_its_stage)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 0;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "MATCH");
+        CHECK(linesUntil(a, "LEFT WRLD", 2500).empty());
+    }
+
     TEST(world_first_member_starts_a_countdown_and_the_match_starts_on_its_own)
     {
         ServerConfig cfg = worldConfig();
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
-        CHECK(readUntil(a, "WORLD ").rfind("WORLD WRLD waiting seats=1/8 start_in=", 0) == 0u);
+        CHECK(readUntil(a, "WORLD ").rfind("WORLD WRLD waiting seats=1/8 stage=9 start_in=", 0) == 0u);
         const std::map<std::string, std::string> m = p::keyValues(p::words(readUntil(a, "MATCH")));
         CHECK(m.count("lobby") && m.at("lobby") == "WRLD");
         CHECK(m.at("players") == "1" && m.at("stage") == "9" && m.at("wins") == "0" && m.at("mods") == "jump");
@@ -4325,6 +5274,21 @@ namespace
         CHECK(r.frames > 4u * 3u * 20u);   // 4 matches of 3 bots, about 30 frames each at 30 Hz
         CHECK(r.waitMs.size() == r.frames && r.rttMs.size() == 12u);
         CHECK(wotm_net::load::summary(r, o).find("4 match(es) played, 0 failed") == 0u);
+        // the rate each match really ran at (frames over the time the loop took), so a slow client side shows in the summary
+        CHECK(r.nominalHz > 20 && r.nominalHz < 70 && r.rateHz.size() == 4u);
+        CHECK(*std::min_element(r.rateHz.begin(), r.rateHz.end()) > r.nominalHz * 0.5);
+        CHECK(wotm_net::load::summary(r, o).find("; frame rate min ") != std::string::npos);
+    }
+
+    TEST(load_summary_reports_the_slowest_match_against_the_nominal_rate)
+    {
+        wotm_net::load::Result r;
+        wotm_net::load::Options o;
+        r.nominalHz = 30;
+        r.rateHz = {29.8, 27.0, 30.0};
+        CHECK(wotm_net::load::summary(r, o).find("; frame rate min 27.0 of 30.0 Hz (90.0%) (") != std::string::npos);
+        wotm_net::load::Result none;
+        CHECK(wotm_net::load::summary(none, o).find("; frame rate n/a (") != std::string::npos);
     }
 
     TEST(load_generator_fills_the_world_and_rejoins_it_round_after_round)

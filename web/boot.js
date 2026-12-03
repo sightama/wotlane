@@ -38,14 +38,12 @@
   canvas.addEventListener('click', () => canvas.focus());
 
   // the runtime's environment: the disc comes from /disc and saves go to /save (wotm_webfs.cpp); movies are skipped (no FFmpeg in
-  // the browser)
+  // the browser). Browser lens flares default off in native/wotm_fx.hpp and opt in via ?WOTM_GPUFLARE=1 (pageenv.js)
   const env = {
     PS2X_CD_IMAGE: '/disc/game.iso',
     PS2X_SKIP_MOVIES: '1',
     PS2X_SKIP_CMOVIE: '1',
     PS2X_SCENE: '1',   // the native renderer draws the game (as runtime/run_live.sh sets it)
-    // lens flares test occlusion by reading the depth buffer, which WebGL2 can't read back (and each read stalls on the GPU)
-    WOTM_NOFLARE: '1',
     WOTM_SAVEDIR: '/save',
   };
   const params = new URLSearchParams(location.search);
@@ -205,9 +203,26 @@
         out(`[web] display ${r.raw.toFixed(1)} Hz, read as ${r.hz}`);
       });
 
-  // also from the page's load: the game's wasm into the browser's HTTP cache, so that wotm.js's own request is only a revalidation
-  // (the server sends it with an ETag and no-cache). The game starts once this is done; a failure only means wotm.js downloads it
-  const wasmWarm = fetch('wotm.wasm').then((r) => r.arrayBuffer()).catch(() => {});
+  // also from the page's load: the game's wasm. A copy kept under its content hash (web/wasm_cache.js) is used by the game's own load
+  // (wasmFromCache, below), so a deploy that left the wasm alone downloads nothing; without one the wasm comes down into the browser's
+  // HTTP cache, from which wotm.js's own request is served. The game starts once this is done; a failure only means wotm.js
+  // downloads it
+  let wasmFromCache = null, wasmSha = '';
+  const wasmWarm = (async () => {
+    const download = () => fetch('wotm.wasm').then((r) => r.arrayBuffer());
+    try {
+      const sha = wasmSha = (await (await fetch('version.json', { cache: 'no-cache' })).json()).wasm;
+      const storage = navigator.storage;
+      const got = await window.wotmWasmCache.loadWasm({
+        caches: window.caches, fetchWasm: () => fetch('wotm.wasm'), sha, subtle: window.crypto?.subtle,
+        estimate: storage?.estimate ? () => storage.estimate() : null,
+      });
+      if (got.source === 'cache') { wasmFromCache = got.response; out('[web] wasm from the cache'); }
+      else await got.response.arrayBuffer();
+    } catch (e) {
+      await download().catch(() => {});
+    }
+  })();
 
   // from the page's load on, while the player is on the front panel: the disc chunks every boot reads (boot_chunks.json, from
   // tools/web_boot_chunks.py) come down in parallel into the disc cache (disc_cache.js), whose other versions are dropped first.
@@ -295,6 +310,15 @@
     const ready = [syncMods(), mainThreadFiles(), discWarm, wasmWarm];
     if (!isOnline) ready.push(displayRate);
     Promise.all(ready).finally(() => {
+      // wasmWarm has settled: a copy kept under the wasm's hash is what the game compiles (set here, not with the module, which exists
+      // before the lookup is done)
+      if (wasmFromCache) {
+        window.Module.instantiateWasm = window.wotmWasmCache.wasmHook({
+          response: wasmFromCache, fetchWasm: () => fetch('wotm.wasm'), log: (m) => out('[web] ' + m),
+          evict: () => window.wotmWasmCache.dropWasm({ caches: window.caches, sha: wasmSha }),
+          onAbort: (message) => window.Module.onAbort(message),
+        });
+      }
       const script = document.createElement('script');
       script.src = 'wotm.js';
       document.body.appendChild(script);

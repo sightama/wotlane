@@ -1,0 +1,2 @@
+PASS  1 match(es) played, 0 failed; 14392 bot-frames; frame wait ms p50 0.0 p95 0.0 p99 0.1 max 6.6; round trip ms p50 0 max 0 (1 group(s) x 8 bot(s), 60 s, private lobbies)
+server: cpu time 0:02.24, peak resident memory 2 MB

@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -101,7 +102,7 @@ class BuildIdTest(unittest.TestCase):
 
 
 class SimulationIdTest(unittest.TestCase):
-    """The simulation id leaves out the files that only draw or present (build_id.PRESENTATION): two builds that differ only there
+    """The simulation id leaves out the files that only draw or present (build_id.PRESENTATION and NOT_IN_GAME): two builds that differ only there
     compute the same states and may share a lobby; the full id still tells them apart (it picks the build a page loads)."""
 
     def ids(self, repo, runtime):
@@ -159,18 +160,40 @@ class SimulationIdTest(unittest.TestCase):
             self.assertEqual((out / 'wotm.buildid').read_text(), sim + '\n')
             self.assertEqual((out / 'wotm.fullid').read_text(), full + '\n')
 
-    def test_the_core_simulation_files_are_never_presentation(self):
+    def test_the_core_simulation_files_are_never_left_out(self):
         core = ('native/runtime/wotm_sync.inc', 'native/runtime/wotm_overrides.cpp', 'native/runtime/wotm_live.inc', 'native/net',
                 'native/runtime/wotm_snd.inc', 'native/runtime/wotm_rollback.inc', 'native/wotm_detmath.cpp', 'native/wotm_lockon.hpp',
                 'native/runtime/wotm_creator.inc', 'native/wotm_model.hpp', 'native/wotm_tint.hpp', 'native/runtime/wotm_mapedit_view.inc',
                 'native/runtime/wotm_trainview.inc', 'native/runtime/wotm_orbit.inc', 'native/runtime/wotm_pad.inc',
                 'native/runtime/wotm_modifiers.inc')
         for rel in core:
-            self.assertFalse(any(rel == p or rel.startswith(p + '/') or p.startswith(rel + '/') for p in build_id.PRESENTATION), rel)
+            self.assertFalse(any(rel == p or rel.startswith(p + '/') or p.startswith(rel + '/') for p in build_id.PRESENTATION + build_id.NOT_IN_GAME), rel)
 
-    def test_every_presentation_entry_exists(self):
-        for rel in build_id.PRESENTATION:
-            self.assertTrue((build_id.REPO / rel).exists(), f'{rel}: listed as presentation but not in the repo')
+    def test_every_native_file_is_classified_exactly_once(self):
+        # a new file in native/ must be filed as simulation, presentation or not in the game, or this fails: nobody picks by accident
+        # (an unlisted file would count as simulation and fork the id for every PR that touches it)
+        lists = {'SIMULATION': build_id.SIMULATION, 'PRESENTATION': build_id.PRESENTATION, 'NOT_IN_GAME': build_id.NOT_IN_GAME}
+        for p in (build_id.REPO / 'native').rglob('*'):
+            rel = p.relative_to(build_id.REPO).as_posix()
+            if not p.is_file() or {'build', '__pycache__'} & set(rel.split('/')[:-1]):   # as tree_digest: folders, not the file's name
+                continue
+            homes = [(name, e) for name, entries in lists.items() for e in entries if rel == e or rel.startswith(e + '/')]
+            self.assertEqual(len(homes), 1, f'{rel}: file it under exactly one entry of SIMULATION, PRESENTATION, NOT_IN_GAME (now {homes})')
+
+    def test_every_listed_entry_exists(self):
+        for entries in (build_id.SIMULATION, build_id.PRESENTATION, build_id.NOT_IN_GAME):
+            for rel in entries:
+                self.assertTrue((build_id.REPO / rel).exists(), f'{rel}: listed but not in the repo')
+                self.assertTrue(rel.startswith('native/') and not rel.endswith('/') and '\\' not in rel,
+                                f'{rel}: write it as native/<path> with forward slashes and no trailing slash')
+
+    def test_a_misspelled_left_out_entry_stops_the_id(self):
+        # compute() strips 'native/' from every left-out entry: one outside native/ would skip the wrong path, so it is refused
+        with tempfile.TemporaryDirectory() as a:
+            repo, runtime = make_tree(Path(a))
+            for bad in ('tools/build_id.py', 'native/runtime/', 'native\\runtime\\b.inc'):
+                with mock.patch.object(build_id, 'NOT_IN_GAME', (bad,)), self.assertRaises(ValueError, msg=bad):
+                    self.ids(repo, runtime)
 
     def test_presentation_files_do_not_write_game_state(self):
         # the ways code here changes what the game computes: the EE's memory or context, a hook it registers, a host global the
@@ -181,8 +204,6 @@ class SimulationIdTest(unittest.TestCase):
         for rel in build_id.PRESENTATION:
             root = build_id.REPO / rel
             files = [root] if root.is_file() else [p for p in root.rglob('*') if p.suffix in ('.hpp', '.h', '.cpp', '.inc')]
-            if rel.startswith('native/tests'):
-                continue   # tests are not in the game
             for p in files:
                 found = writes.search(p.read_text(errors='replace'))
                 self.assertIsNone(found, f'{p.relative_to(build_id.REPO)} looks like simulation code')
