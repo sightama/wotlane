@@ -6,11 +6,13 @@
 // WOTM_VBLANK_SPIN=0 and WOTM_PRESENT_PHASE=0 are pacing and presentation only (the vblank timer thread sleeps instead of spinning; the
 // grid keeps its phase against the display), so they can differ between the players of a match; so are WOTM_GPUDUST=1,
 // WOTM_DUSTCHECK=1 (the composite dust texture drawn on the GPU, and checked against the CPU raster), WOTM_GPUMESH (skinning and
-// vertex lighting in a vertex shader) and WOTM_GPUSIL (shadow silhouettes on the GPU), drawing only. WOTM_ROLLBACK and
+// vertex lighting in a vertex shader), WOTM_GPUSIL (shadow silhouettes on the GPU), WOTM_GPUFLARE=1 and WOTM_INSTPART=0 (GPU
+// depth-texture lens flares opt-in, and instanced particle draws), drawing only. WOTM_ROLLBACK and
 // WOTM_ROLLBACK_WINDOW turn on the rollback netcode for this player (docs/ONLINE.md "Rollback"): timing only, so PCs with and without it
 // play together
 const FROM_ADDRESS = ['WOTM_MATCH', 'WOTM_AIVSAI', 'PS2X_STATS', 'WOTM_MAPEDIT', 'WOTM_VBLANK_SPIN', 'WOTM_PRESENT_PHASE', 'WOTM_GPUDUST',
-                      'WOTM_DUSTCHECK', 'WOTM_GPUMESH', 'WOTM_GPUSIL', 'WOTM_ROLLBACK', 'WOTM_ROLLBACK_WINDOW'];
+                      'WOTM_DUSTCHECK', 'WOTM_GPUMESH', 'WOTM_GPUSIL', 'WOTM_GPUFLARE', 'WOTM_INSTPART', 'WOTM_ROLLBACK',
+                      'WOTM_ROLLBACK_WINDOW'];
 
 // The page draws on the GPU what the native renderer otherwise computes on the page's main thread: the vertex math (WOTM_GPUMESH),
 // the composite dust texture (WOTM_GPUDUST) and the shadow silhouettes (WOTM_GPUSIL). Drawing only; each one can be turned off from
