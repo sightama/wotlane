@@ -21,7 +21,7 @@ the game thread). Branch `sightama/sound-flat-state`.
 | a bank loaded or unloaded during a prediction | lockstep point; a wrong prediction from before it stopped the match | not a barrier; the snapshot names the banks it had, the engine keeps the ones the game unloaded for 128 frames |
 | the port's own banks (pause panel, narrator cry) | took handles from the game's counter | handles outside the game's counter (`0x40000000` up), left loaded by a restore |
 
-Nothing about the sound changed: `native/sndgolden.cpp` plays a fixed script (every sound of every bank in `disc/SND`, with parameter
+Nothing about the sound changed (the script, `native/sndgolden.cpp`, is the one at this commit run against the engine of `origin/wip/browser`): `native/sndgolden.cpp` plays a fixed script (every sound of every bank in `disc/SND`, with parameter
 changes, a pause and a stop, and three streams) frame by frame and hashes every mixed sample. With tables large enough that nothing is
 refused, the hashes of the new engine are identical to the old engine's on all 47 banks and 3 streams (`golden.txt` is the old
 engine's output). With the shipped tables, the two 96-sound ambient banks (`GENAMB_S`, `GENAM_LS`) differ because that script starts all
@@ -65,7 +65,46 @@ callbacks) and the deprecated API.
 
 ## Browser
 
-(filled in when the browser runs finish)
+All runs headless Chrome (software GL), muted, one game per browser, other workers' jobs sharing the Mac, so the counts are rough.
+`tools/browser_mp_test/audio_glitches.mjs` runs the before build (`runtime/web_dist_before`: the build deployed on 2026-12-02, raylib's
+ScriptProcessorNode) and the after build interleaved (A B A B A B), 30 s of an AI vs AI 1 vs 1 fight per run after 40 s of warmup.
+
+| case (3 runs of 30 s each) | before: late callbacks (ScriptProcessor) | after: underruns counted on the audio thread (worklet) |
+|---|---|---|
+| main thread blocked 30 ms every 250 ms (a loaded device) | 30, 33, 24 = 87 | 22, 0, 0 = 22 |
+| nothing blocked | 0, 0, 0 = 0 | 0, 4, 6 = 10 |
+| fixed step 60 Hz (an online match's path), after only, 1 run | | 1 |
+
+The two columns count different things: the before column counts callbacks later than 1.5 buffers (the page's `au_gaps`), the after
+column every time the worklet ran out of frames, which is stricter. Under load the worklet drops sound about a quarter as often. With
+nothing blocked it still ran dry 10 times in 90 s where the ScriptProcessor's coarser counter saw none. A first version with a 50 ms
+cushion ran dry 22 times in that idle case, so the worklet now waits for 50 ms before it plays and the offline game thread keeps 100 ms
+queued (about what two ScriptProcessor buffers held). In the stalled case run 3 reported no queued frames at all, so its 0 is not
+evidence. These numbers say the worklet is better under load and a little worse when idle by a stricter count; they do not show an
+audible difference (muted, nobody listened). The offline sound now plays about 100 ms behind the game, as it did through raylib's buffers.
+
+The game thread's own cost of the mixing was not measured in the browser: it is the same code, 0.1 ms per frame in the offline bench.
+
+Browser synctest across a bank change (`node tools/browser_mp_test/synctest.mjs --browser chrome --back 3 --minutes 2 --env
+WOTM_SND_BANKCHURN=400`, fixed step, 3 frames back at every frame): 3600 checks, 0 mismatches. Native: 4500 checks, 0 mismatches.
+`net_checks.py --only rollback_bank_change`: identical for 1853 frames. Unit tests 3017 checks, 0 failures; `node --test web/` 657 pass.
+
+## Review of #271 (Neon high) and what changed
+
+| finding | change |
+|---|---|
+| duplicate bank handles in a snapshot erase the wrong retired bank; an envelope shift past 31 is undefined; no version header | the state starts with a tag and its size; duplicate or out-of-range bank handles, an envelope shift over 31 and steps out of range are refused (`sound_engine_refuses_snapshots_it_cannot_run`) |
+| skipping `InitAudioDevice` silences the narrator and leaves no fallback when the worklet fails | `InitAudioDevice` always runs (the seam patch is back to the base); the page sets a status word in the ring and the engine falls back to raylib's stream when the worklet fails or the context is not 48 kHz; the AudioContext is made on the main thread (the game runs on a worker, which has no AudioContext: that was the first browser run's silence) |
+| `Lfo` random draws in one expression | two statements, left first (the order the golden hashes were made with) |
+| local volume and mono baked into the shared state | mono is part of the state; the saved state records this PC's volume, and a restore sets the voices to the volume now when it differs |
+| the port's own sounds change the game's handles, random draws and free SRAM | their own handle count and random generator (both in the saved state); `sramFree` counts the game's banks only |
+| the ring writer never checks the reader; torn reads; sample rate; a suspended context stalls the offline pump; state reported `running` while suspended | the worklet drops a quantum when the writer lapped the ring during its read; a context that is not 48 kHz uses raylib; the offline pump generates the time that passed (a suspended context no longer freezes the sounds) plus enough to stay ahead; the state follows `ctx.state`; the unlock resumes any state but running |
+| `frames_` counts redone frames | only frames the game plays count |
+| allocation per restore and per frame | the frame buffer and the restore buffer are kept |
+| tests | hostile snapshots, the port's own sounds, volume restore, mono output, a torn read; the golden script rolls back streams; the dead gain message is gone |
+
+Not changed: raylib's ScriptProcessorNode still exists, idle, because raylib's audio device is opened for the narrator; a lazy
+`InitAudioDevice` would remove it. Not changed: the per-restore `std::vector` of stream blobs (a few entries).
 
 ## Not done
 
