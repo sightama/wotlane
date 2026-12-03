@@ -3,6 +3,7 @@
 #include "wotm_confighash.hpp"
 #include "wotm_lockstep.hpp"
 #include "wotm_net_holdback.hpp"
+#include "wotm_net_quorum.hpp"
 #include "wotm_net_load.hpp"
 #include "wotm_prediction.hpp"
 #include "wotm_monsters.hpp"
@@ -100,6 +101,56 @@ namespace
                 return d;
         }
         return {};
+    }
+
+    // ---- Quorum on a state hash mismatch ----
+
+    using Vote = wotm_net::quorum::Vote;
+
+    // every member's state agrees: nothing happens
+    TEST(quorum_agreement_ends_nothing_and_takes_nobody_out)
+    {
+        const auto v = wotm_net::quorum::judge({{0, 7}, {1, 7}, {2, 7}});
+        CHECK(!v.endAll && v.out.empty());
+    }
+
+    // one member differs from a strict majority: only that one is taken out; the reference is a member of the majority
+    TEST(quorum_takes_out_the_one_whose_state_differs_from_the_majority)
+    {
+        const auto v = wotm_net::quorum::judge({{0, 7}, {1, 8}, {2, 7}});
+        CHECK(!v.endAll && v.out == std::vector<int>{1});
+        CHECK(v.reference == 0 || v.reference == 2);
+        const auto v4 = wotm_net::quorum::judge({{0, 5}, {1, 5}, {2, 5}, {3, 9}});
+        CHECK(!v4.endAll && v4.out == std::vector<int>{3});
+        // two members that each differ from a majority of three are both taken out
+        const auto v5 = wotm_net::quorum::judge({{0, 1}, {1, 2}, {2, 1}, {3, 3}, {4, 1}});
+        CHECK(!v5.endAll && v5.out == (std::vector<int>{1, 3}));
+        CHECK(v5.reference == 0 || v5.reference == 2 || v5.reference == 4);
+    }
+
+    // Ties end the match for everyone, as before: two players who disagree (nothing says which one is right), two against two, or no
+    // hash held by more than half of the members
+    TEST(quorum_ends_the_match_for_everyone_on_a_tie)
+    {
+        const auto two = wotm_net::quorum::judge({{0, 7}, {1, 8}});
+        CHECK(two.endAll && two.out.empty());
+        CHECK(wotm_net::quorum::judge({{0, 1}, {1, 1}, {2, 2}, {3, 2}}).endAll);
+        CHECK(wotm_net::quorum::judge({{0, 1}, {1, 2}, {2, 3}}).endAll);
+        CHECK(wotm_net::quorum::judge({{0, 1}, {1, 1}, {2, 2}, {3, 3}}).endAll);   // 2 of 4 is not more than half
+        CHECK(!wotm_net::quorum::judge({{0, 4}}).endAll);   // one member left: nothing to compare
+        CHECK(!wotm_net::quorum::judge({}).endAll);
+    }
+
+    // the hash a strict majority holds is named (drop-in compares a joiner's state with it); a tie or no members names none
+    TEST(quorum_names_the_majority_hash)
+    {
+        const auto all = wotm_net::quorum::judge({{0, 7}, {1, 7}, {2, 7}});
+        CHECK(all.hasMajority && all.majority == 7);
+        const auto most = wotm_net::quorum::judge({{0, 5}, {1, 9}, {2, 5}});
+        CHECK(most.hasMajority && most.majority == 5);
+        CHECK(wotm_net::quorum::judge({{0, 4}}).hasMajority);
+        CHECK(!wotm_net::quorum::judge({{0, 7}, {1, 8}}).hasMajority);
+        CHECK(!wotm_net::quorum::judge({}).hasMajority);
     }
 
     // the one everyone waits on, with the match's pace under 80% of its rate for 15 s after the first 10 s, is named
@@ -687,6 +738,17 @@ namespace
         CHECK(p::decode(bytes, back));
         CHECK(back.protocol == p::kProtocol && back.token == j.token && back.buildId == j.buildId && back.configHash == j.configHash &&
               back.name == j.name);
+    }
+
+    // a Hash carries at most the 256 lower and 256 upper block hashes: one with more is refused (the server compares them pairwise)
+    TEST(proto_hash_refuses_more_blocks_than_the_ram_has)
+    {
+        p::Hash h;
+        h.frame = 31, h.hash = 7, h.blocks.assign(2 * p::kHashBlocks, 9);
+        p::Hash back;
+        CHECK(p::decode(p::encode(h), back) && back.blocks.size() == 2 * p::kHashBlocks);
+        h.blocks.push_back(9);
+        CHECK(!p::decode(p::encode(h), back));
     }
 
     TEST(proto_inputs_roundtrip_with_repeated_states)
@@ -2514,6 +2576,152 @@ namespace
         CHECK(!a.waitFrame(a.delay(), 200));   // desynced: no new frame runs
     }
 
+    // three players, one whose state differs: only that one is taken out (told their game went out of sync), the other two play on
+    TEST(match_takes_out_only_the_member_whose_state_differs)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.forcedDelay = 2;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio"}, {3, 1, 2});
+        MatchClient a, b, c;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000));
+        std::vector<uint64_t> same(256, 7), odd(256, 7);
+        odd[9] = 8;
+        a.sendHash(31, 500, same);
+        b.sendHash(31, 500, same);
+        c.sendHash(31, 501, odd);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (c.status() == Status::Running && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(c.status() == Status::Desynced);   // its game logs its differing blocks, as on any desync
+        CHECK(c.desyncFrame() == 31u);
+        CHECK(c.message().find("out of sync") != std::string::npos);
+        CHECK(c.message().find("frame 31") != std::string::npos);
+        CHECK(a.status() == Status::Running && b.status() == Status::Running);
+        // the member taken out is not heard any more: its Away reaches nobody
+        c.setAway(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(!a.away(2) && !b.away(2));
+        // the two left keep going (Caio neutral from the frame he was taken out at)
+        const uint32_t d = a.delay();
+        bool going = true;
+        for (uint32_t f = 0; f < 60 && going; ++f)
+        {
+            a.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+            b.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+            going = a.waitFrame(f, 3000) && b.waitFrame(f, 3000);
+        }
+        CHECK(going);
+        CHECK(a.status() == Status::Running && b.status() == Status::Running);
+    }
+
+    // Two members differ from a majority of three on frame 31, and frame 63 is complete in the same pass (the sixth player, whose
+    // hashes both frames waited on, leaves): both are taken out on frame 31, the first frame they differed on
+    TEST(match_takes_out_every_differing_member_on_the_same_frame)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.forcedDelay = 2;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio", "Duda", "Edu", "Fabi"}, {3, 1, 2, 5, 4, 7});
+        MatchClient c[6];
+        std::string err;
+        bool started = true;
+        for (int i = 0; i < 6; ++i)
+            started = started && c[i].start(clientFor(cfg.port, *ms[static_cast<size_t>(i)]), err);
+        for (MatchClient &x : c)
+            started = started && x.waitStarted(5000);
+        CHECK(started);
+        for (int i = 0; i < 5; ++i)
+        {
+            c[i].sendHash(31, i < 3 ? 500u : 501u + static_cast<uint64_t>(i));
+            c[i].sendHash(63, i < 3 ? 600u : 601u + static_cast<uint64_t>(i));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        c[5].stop();
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while ((c[3].status() == Status::Running || c[4].status() == Status::Running) && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(c[3].status() == Status::Desynced && c[4].status() == Status::Desynced);
+        CHECK(c[3].desyncFrame() == 31u && c[4].desyncFrame() == 31u);
+        for (int i = 0; i < 3; ++i)
+            CHECK(c[i].status() == Status::Running);
+    }
+
+    // The same, with a third member who differs only on the later frame 63: Ana and Bia 600, Caio 601, Duda and Edu (out on 31) 603
+    // and 604. Had Edu still voted on 63 when Duda left, 2 of 4 would be no majority and the match would stop for everyone; with both
+    // out first, 2 of 3 is a majority and only Caio is taken out, on 63
+    TEST(match_judges_a_later_frame_without_the_members_already_taken_out)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.forcedDelay = 2;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio", "Duda", "Edu", "Fabi"}, {3, 1, 2, 5, 4, 7});
+        MatchClient c[6];
+        std::string err;
+        bool started = true;
+        for (int i = 0; i < 6; ++i)
+            started = started && c[i].start(clientFor(cfg.port, *ms[static_cast<size_t>(i)]), err);
+        for (MatchClient &x : c)
+            started = started && x.waitStarted(5000);
+        CHECK(started);
+        const uint64_t f31[5] = {500, 500, 500, 501, 502}, f63[5] = {600, 600, 601, 603, 604};
+        for (int i = 0; i < 5; ++i)
+        {
+            c[i].sendHash(31, f31[i]);
+            c[i].sendHash(63, f63[i]);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        c[5].stop();
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (c[2].status() == Status::Running && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(c[3].desyncFrame() == 31u && c[4].desyncFrame() == 31u);
+        CHECK(c[2].status() == Status::Desynced && c[2].desyncFrame() == 63u);
+        CHECK(c[2].message().find("taken out") != std::string::npos);
+        CHECK(c[0].status() == Status::Running && c[1].status() == Status::Running);
+    }
+
+    // a member who leaves before sending a frame's hash is left out of that frame's vote: the two who agree play on
+    TEST(match_plays_on_when_a_member_leaves_mid_vote)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio"}, {3, 1, 2});
+        MatchClient a, b, c;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000));
+        a.sendHash(31, 500);
+        b.sendHash(31, 500);
+        c.stop();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(a.status() == Status::Running && b.status() == Status::Running);
+    }
+
+    // two against two: nothing says which half is right, so the match ends for everyone
+    TEST(match_stops_everyone_on_a_two_against_two_mismatch)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio", "Duda"}, {3, 1, 2, 4});
+        MatchClient a, b, c, d;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err) &&
+              d.start(clientFor(cfg.port, *ms[3]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000) && d.waitStarted(5000));
+        a.sendHash(31, 500);
+        b.sendHash(31, 500);
+        c.sendHash(31, 501);
+        d.sendHash(31, 501);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while ((a.status() != Status::Desynced || d.status() != Status::Desynced) && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        for (MatchClient *x : {&a, &b, &c, &d})
+            CHECK(x->status() == Status::Desynced);
+    }
+
     // ---- WebSocket (the browser version's transport) ----
 
     std::vector<uint8_t> bytesOf(const std::string &s) { return std::vector<uint8_t>(s.begin(), s.end()); }
@@ -3867,6 +4075,64 @@ namespace
         const std::string s = rs.server.visitorSummary();
         CHECK(s.find(" connections=3 visitors=2 countries=-:1,BR:1") != std::string::npos);
         CHECK(s.find("198") == std::string::npos);
+    }
+
+    // The block hashes after the first 256 (the RAM above 32 MB in use) are compared report-only: a difference goes to the server's
+    // log and diagnostics and the match plays on; a member that sends only the 256 (an older build) is left out of that comparison
+    TEST(match_reports_upper_memory_differences_without_ending_the_match)
+    {
+        const fs::path dir = tempDir("upper");
+        ServerConfig cfg = testConfig();
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio"}, {3, 1, 2});
+        MatchClient a, b, c;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err) && c.start(clientFor(cfg.port, *ms[2]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000) && c.waitStarted(5000));
+        std::vector<uint64_t> upperA(512, 7), upperB(512, 7), lowerOnly(256, 7);
+        upperB[256 + 3] = 8;   // guest 0x2060000
+        a.sendHash(31, 500, upperA);
+        b.sendHash(31, 500, upperB);
+        c.sendHash(31, 500, lowerOnly);
+        const std::string all = waitForDiag(dir, "event=state_report");
+        CHECK(all.find("event=state_report frame=31 differ=Bia blocks=1") != std::string::npos);
+        CHECK(countOf(all, "event=state_report") == 1u);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        for (MatchClient *x : {&a, &b, &c})
+            CHECK(x->status() == Status::Running);
+        // a difference that stays is logged kStateReports (5) times per match, not on every frame
+        for (uint32_t f = 63; f < 63 + 32 * 8; f += 32)
+        {
+            a.sendHash(f, 500, upperA);
+            b.sendHash(f, 500, upperB);
+            c.sendHash(f, 500, lowerOnly);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(countOf(waitForDiag(dir, "event=state_report"), "event=state_report") == 5u);
+    }
+
+    // once the match has stopped on a desync, later frames' upper memory is not reported
+    TEST(match_reports_no_upper_memory_difference_after_a_desync)
+    {
+        const fs::path dir = tempDir("upperdesync");
+        ServerConfig cfg = testConfig();
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        std::vector<uint64_t> upperA(512, 7), upperB(512, 7);
+        upperB[256 + 3] = 8;
+        a.sendHash(31, 500);
+        b.sendHash(31, 501);
+        waitForDiag(dir, "event=desync ");
+        a.sendHash(63, 600, upperA);   // a later frame that arrives after the match stopped
+        b.sendHash(63, 600, upperB);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(countOf(waitForDiag(dir, "event=desync "), "event=state_report") == 0u);
     }
 
     // A page on the direct hostname has no Cloudflare in front, so it says its own country (from Cloudflare's /cdn-cgi/trace, which

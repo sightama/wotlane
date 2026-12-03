@@ -27,6 +27,7 @@
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
 #include "wotm_zip.hpp"
+#include "wotm_memhash.hpp"
 #include "wotm_guestmem.hpp"
 #include "wotm_mapedit.hpp"
 #include "wotm_mouse.hpp"
@@ -6720,6 +6721,60 @@ namespace zipt
         }
         return d;
     }
+}
+
+// The desync check's upper blocks: 128 KB blocks above 32 MB, hashed only over the ranges in use; the same bytes give the same hash from
+// the live RAM (addressed) and from a kept state's paged bytes (the ranges one after the other, the lower 32 MB first)
+namespace
+{
+    namespace mh = wotm::memhash;
+    struct Guest
+    {
+        std::vector<uint8_t> ram = std::vector<uint8_t>(64u << 20, 0);
+        mh::Ranges ranges = {{0u, 32u << 20}, {32u << 20, (32u << 20) + 0x31000u}, {0x3BFF000u, 64u << 20}};
+        std::vector<uint8_t> paged() const   // what a kept state holds
+        {
+            std::vector<uint8_t> p;
+            for (const auto &[from, to] : ranges)
+                p.insert(p.end(), ram.begin() + from, ram.begin() + to);
+            return p;
+        }
+    };
+}
+
+TEST(memhash_upper_blocks_cover_only_the_ranges_in_use)
+{
+    Guest g;
+    const mh::Ram live{g.ram.data(), &g.ranges, false};
+    const uint64_t before = mh::upperBlock(live, 0), unused = mh::upperBlock(live, 100);
+    CHECK(unused == 0u);   // no range in use in block 100 (0x2C80000)
+    g.ram[(32u << 20) + 0x31000u + 8u] = 1;   // just past the end of the load: not in use
+    g.ram[(32u << 20) + 100u * mh::kBlockSize] = 1;
+    CHECK(mh::upperBlock(live, 0) == before && mh::upperBlock(live, 100) == 0u);
+    g.ram[(32u << 20) + 16u] = 9;   // inside the load
+    CHECK(mh::upperBlock(live, 0) != before);
+    const uint32_t reserveBlock = (0x3BFF000u - (32u << 20)) / mh::kBlockSize;
+    const uint64_t r = mh::upperBlock(live, reserveBlock);
+    g.ram[0x3BFF000u + 24u] = 5;   // the map reserve
+    CHECK(mh::upperBlock(live, reserveBlock) != r);
+    g.ram[(64u << 20) - 8u] = 3;   // the slots at the top of RAM
+    CHECK(mh::upperBlock(live, mh::kUpperBlocks - 1u) != 0u);
+}
+
+TEST(memhash_kept_state_hashes_like_the_live_ram)
+{
+    Guest g;
+    for (uint32_t a = 32u << 20; a < (32u << 20) + 0x31000u; a += 4093u)
+        g.ram[a] = static_cast<uint8_t>(a);
+    g.ram[0x3BFF000u + 0x1234u] = 0x77;
+    g.ram[(64u << 20) - 1u] = 0x42;
+    const std::vector<uint8_t> p = g.paged();
+    const mh::Ram live{g.ram.data(), &g.ranges, false}, kept{p.data(), &g.ranges, true};
+    bool same = true;
+    for (uint32_t j = 0; j < mh::kUpperBlocks; ++j)
+        same = same && mh::upperBlock(live, j) == mh::upperBlock(kept, j);
+    CHECK(same);
+    CHECK(mh::bytes(g.ram.data(), mh::kBlockSize) == mh::bytes(p.data(), mh::kBlockSize));   // the lower blocks come first in both
 }
 
 TEST(zip_crc32_is_zlibs)

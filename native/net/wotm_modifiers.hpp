@@ -3,8 +3,9 @@
 #pragma once
 
 #include <cstdint>
-#include <cstring>
 #include <string>
+
+#include "../wotm_guestmem.hpp"
 
 namespace wotm::modifiers
 {
@@ -49,9 +50,9 @@ inline bool writeCsScale(uint8_t *ram, uint32_t ramSize, uint32_t cs, float size
 {
     if (cs < 0x1000u || cs > ramSize || ramSize - cs < kCsScale + 12u)
         return false;
-    ram[cs + kCsScaleMe] = 1;
+    wotm::guestmem::put<uint8_t>(ram, cs + kCsScaleMe, 1);   // marks the pages: the rollback snapshot copies only written pages
     for (uint32_t i = 0; i < 3; ++i)
-        std::memcpy(ram + cs + kCsScale + 4u * i, &size, 4);
+        wotm::guestmem::put<float>(ram, cs + kCsScale + 4u * i, size);
     return true;
 }
 

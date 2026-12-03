@@ -97,6 +97,7 @@ namespace wotm_net
         std::string visitorSummary() const { return visitors_.summary(); }
         // how long wotm_server lets each poll wait: kIdleWaitMs while idle (incoming traffic still wakes it at once), else kBusyWaitMs
         static constexpr int kIdleWaitMs = 100, kBusyWaitMs = 5;
+        static constexpr uint32_t kStateReports = 5;   // per match: a difference that stays is logged a few times, not every 32 frames
         // tests: added to every round trip measured (to move the delay during a match)
         void setTestRtt(uint32_t ms) { testRttMs_ = ms; }
 
@@ -189,7 +190,9 @@ namespace wotm_net
             uint32_t delay = 0;
             int step = 1;                  // fields per game frame (proto::matchStep): a frame lasts proto::frameMs(step)
             InputTimeline inputs{0, 0};
-            struct SlotHash { uint64_t hash = 0; std::vector<uint64_t> blocks; };   // blocks: the 256 block hashes, when sent
+            // blocks: the 256 block hashes of the lower 32 MB, when sent, then (newer builds) the 256 of the RAM above it in use
+            struct SlotHash { uint64_t hash = 0; std::vector<uint64_t> blocks; };
+            uint32_t stateReports = 0;     // report-only differences of the RAM above 32 MB logged so far (at most kStateReports)
             std::map<uint32_t, std::vector<std::optional<SlotHash>>> hashes;
             Clock::time_point created{}, allJoined{}, lastPace{}, lastDiag{}, lastBehind{}, lastHoldback{};
             Clock::time_point startedAt{};   // when the match started (the frames began), for its summaries
@@ -310,13 +313,16 @@ namespace wotm_net
         void onDisconnect(PeerRef peer);
         void refuse(PeerRef peer, const std::string &why);   // sends Reject{why} and closes the connection
         void onJoin(PeerRef peer, const proto::Join &j);
-        void dropSlot(Match &m, int slot);
+        // out of the match as if it left; `recheck` false leaves the state hash check to the caller (several members taken out at once)
+        void dropSlot(Match &m, int slot, bool recheck = true);
         // ends the lobby's match if every slot has left, returning true when the match closed
         void writeSummaries(const Match &m, const Lobby &l);
         bool finishMatchIfEveryoneGone(int lobby);
         void tickMatches();
         void sendInputs(Match &m, int slot);
         void checkHashes(Match &m);
+        // a member whose state differs from the majority's on `frame` (quorum): told so, then out of the match as if they left
+        void takeOutOnDesync(Match &m, int slot, uint32_t frame, const std::string &blocks);
         void send(PeerRef peer, uint8_t channel, const std::vector<uint8_t> &data, bool reliable);
         Match *matchOf(PeerRef peer, int &slot);
         static void *&dataOf(PeerRef peer);
