@@ -6010,6 +6010,38 @@ namespace
         CHECK(countOf(all, "event=summary player=CPU") == 0u);
     }
 
+    // the fight rotates while one joiner catches up (its match connection up, its seat still the bot's) and another has a seat
+    // reserved but no match connection yet: both leave with the members, the one connected refused as the rotation says, and the world
+    // waits empty on the next city
+    TEST(world_rotation_takes_the_joiners_out_with_the_members)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 2500;
+        cfg.worldVoteMs = 500;
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient catching;   // connected, never says ready
+        std::string err;
+        CHECK(catching.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && catching.waitStarted(5000));
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).count("join") == 1u);   // reserved, never connects
+        CHECK(waitFor([&] { return catching.status() == Status::Rejected; }, 8000));
+        CHECK(catching.message().find("world-rotating") != std::string::npos);
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u && readUntil(c, "LEFT WRLD").size() > 0u);
+        LineSocket watcher;
+        hello(watcher, cfg.port);
+        CHECK(waitFor([&] {
+            watcher.sendLine("LIST");
+            return readUntil(watcher, "LOBBY") == "LOBBY WRLD waiting 0/8 open World - -";
+        }));
+        LineSocket d;
+        CHECK(joinWorld(d, cfg.port, "Duda", 3) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(d, "MATCH"))).at("stage") == "4");
+    }
+
     TEST(world_takes_up_to_four_of_a_species_and_stock_monsters_only)
     {
         ServerConfig cfg = worldConfig();
