@@ -1,0 +1,50 @@
+3MILE_LS.BNK   sounds   9 hash 2d3722a485fcc560 tick 468 playing 7
+3MILE_S.BNK    sounds   9 hash 50bb75fa59ef0e1f tick 936 playing 7
+AIRPRT_S.BNK   sounds   8 hash 8a903cf9d38e248c tick 1392 playing 6
+ALIEN_LS.BNK   sounds  24 hash 6f047e0e4e335595 tick 2040 playing 9
+ALIEN_S.BNK    sounds  24 hash 0916cf7c2f9e2ba7 tick 2688 playing 9
+APE_LS.BNK     sounds  15 hash cac1cee3d8543d45 tick 3228 playing 9
+APE_S.BNK      sounds  15 hash d1f235cacd342515 tick 3768 playing 9
+ASSEMB_S.BNK   sounds  12 hash 41a94deb800df905 tick 4272 playing 7
+BIGSHT_S.BNK   sounds   1 hash 2b2b1e628436aad6 tick 4644 playing 1
+CANYON_S.BNK   sounds   7 hash ce965df0805c0ed7 tick 5088 playing 5
+COUNT_S.BNK    sounds   7 hash df3437256b05cd80 tick 5532 playing 0
+DRAGN_LS.BNK   sounds  20 hash 6928e63c47acff48 tick 6132 playing 12
+DRAGON_S.BNK   sounds  20 hash 41452e177ede1b99 tick 6732 playing 12
+ENERGY_S.BNK   sounds  25 hash 00c9c0aecb8d693f tick 7392 playing 10
+ENERG_LS.BNK   sounds  25 hash 32e13ec5da203e12 tick 8052 playing 10
+FINAL_S.BNK    sounds  29 hash 27759ce6c53fe2a4 tick 8760 playing 10
+GENAMB_S.BNK   sounds  96 hash 74963d109e66682d tick 10272 playing 27
+GENAM_LS.BNK   sounds  96 hash cbd87f956354104c tick 11784 playing 27
+GENMN_LS.BNK   sounds  27 hash 07c304daf2967586 tick 12468 playing 2
+GENMON_S.BNK   sounds  27 hash 617f490e2a18d35e tick 13152 playing 2
+LAVA_LS.BNK    sounds  20 hash bfeb4884476ddeea tick 13752 playing 9
+LAVA_S.BNK     sounds  20 hash 67560416daf73d9f tick 14352 playing 10
+LIZARD_S.BNK   sounds  18 hash 359a7af2d499c880 tick 14928 playing 11
+LIZRD_LS.BNK   sounds  18 hash 6533328a5f0de6fd tick 15504 playing 11
+MANTIS_S.BNK   sounds  29 hash 5a0f39f885fe1dbb tick 16212 playing 13
+MANTS_LS.BNK   sounds  29 hash 1eff17aa56b272a8 tick 16920 playing 13
+METRO_S.BNK    sounds   9 hash 03ae1a6b5bafbdcc tick 17388 playing 4
+MILTRY_S.BNK   sounds   2 hash abdbd0d7db492c39 tick 17772 playing 2
+PLANT_S.BNK    sounds  12 hash fa09e5533f7cc624 tick 18276 playing 5
+ROBOT_LS.BNK   sounds  30 hash ea7fc683a8025497 tick 18996 playing 11
+ROBOT_S.BNK    sounds  30 hash cbd533b66bb4537e tick 19716 playing 11
+ROKMAN_S.BNK   sounds  23 hash 03486e52efe5842d tick 20352 playing 8
+ROKMN_LS.BNK   sounds  23 hash e434036c01ebc5f8 tick 20988 playing 8
+SANFRA_S.BNK   sounds   4 hash 01ae832c732b13a8 tick 21396 playing 4
+SHELLMUS.BNK   sounds   1 hash ab74230b940ee6e0 tick 21768 playing 1
+SHELL_S.BNK    sounds  12 hash 11e4d26c5bb0ea97 tick 22272 playing 3
+SHOGN_LS.BNK   sounds  21 hash de5fdc5b19ceac0f tick 22884 playing 9
+SHOGUN_S.BNK   sounds  21 hash c1e12c38d5bace4c tick 23496 playing 9
+SPACE.BNK      sounds   5 hash 2f0cd49dc88a3618 tick 23916 playing 2
+SPACE_S.BNK    sounds   8 hash 745a38e57f184870 tick 24372 playing 3
+TOKYO_S.BNK    sounds   6 hash 3b04306e78971d1d tick 24804 playing 4
+VEGAS_S.BNK    sounds   8 hash 2f00584d39f9d680 tick 25260 playing 3
+VOLCNO_S.BNK   sounds   6 hash 809b99d3b7e664a0 tick 25692 playing 5
+AGAMOMI.VPK    stream hash 41345b484a1daece tick 26172 playing 1
+ALIENAMB.VPK   stream hash 3d85617074ce861a tick 26652 playing 1
+ALIENBAT.VPK   stream hash 4df1f02f6daabb26 tick 27132 playing 1
+ANTI.VPK       stream hash 7fd1595b7c80f5bc tick 27612 playing 1
+ASSBOSSD.VPK   stream hash 2e2366190cf838f3 tick 28092 playing 1
+ASSBOSSI.VPK   stream hash 5561bc001d65eb12 tick 28572 playing 1
+ALL 0b0401798632b850
