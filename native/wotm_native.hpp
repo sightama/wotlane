@@ -889,6 +889,9 @@ public:
     struct NativeEye { bool on = false; float eye[3] = {}; float target[3] = {}; };
     NativeEye nativeEye;
     mutable int ghosted = 0;   // CONTROLs that switched to the transparent version in the last collection
+    // CONTROL nodes with collision volumes met by the last collection with a native camera (nativeEye.on): what segmentBlocked tests
+    struct Blocker { M4 m; uint32_t node; };
+    mutable std::vector<Blocker> blockers;
     // Game view that collect follows and draw draws (split screen; ViewCtx). Collection gets it from the caller; show copies it from the
     // snapshot.
     ViewCtx vctx;
@@ -2087,6 +2090,7 @@ public:
         lod_ = maxLod;
         eyeOk_ = false;
         ghosted = 0;
+        blockers.clear();
         {
             const GameCamera gc = readGameCamera(ram, vctx.view);
             cam_ = gc;
@@ -5015,11 +5019,29 @@ private:
         return d0 >= 0.f ? (side(false, a, mid) || side(true, mid, c)) : (side(true, a, mid) || side(false, mid, c));
     }
 
+    // True if the segment a -> b (world) crosses a building met by the last collection (blockers), or, for a node that hides a
+    // building from a camera inside it (volType 0), ends inside it. The game's own line-of-sight test (ctrlChild), reading RAM only.
+    bool segmentBlocked(const Ram &ram, const float a[3], const float b[3]) const {
+        for (const Blocker &k : blockers) {
+            const uint32_t nvol = std::min<uint32_t>(ram.u8(k.node + 0xC), 16), vtype = ram.u8(k.node + 0xE);
+            if (!ram.ok(k.node, 0x20 + 4 * nvol)) continue;
+            float al[3], bl[3];
+            toLocal(k.m, a, al);
+            toLocal(k.m, b, bl);
+            for (uint32_t i = 0; i < nvol; ++i) {
+                const uint32_t vol = ram.u32(k.node + 0x20 + 4 * i);
+                if (vtype == 0 ? bspPoint(ram, vol, bl) != 0x200 : bspSegHit(ram, vol, al, bl)) return true;
+            }
+        }
+        return false;
+    }
+
     uint32_t ctrlChild(const Ram &ram, uint32_t node, const M4 &m) const {
         const uint32_t c1 = ram.u32(node + 4), c2 = ram.u32(node + 8);
         if (!eyeOk_) return c1;
         const uint32_t nvol = std::min<uint32_t>(ram.u8(node + 0xC), 16), vtype = ram.u8(node + 0xE);
         if (!nvol || !ram.ok(node, 0x20 + 4 * nvol)) return c1;
+        if (nativeEye.on) blockers.push_back({m, node});
         float eyeL[3];
         toLocal(m, eye_, eyeL);
         bool visible = true;

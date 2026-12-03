@@ -17,6 +17,7 @@
 #include "wotm_fightbook.hpp"
 #include "wotm_lockon.hpp"
 #include "wotm_hudedge.hpp"
+#include "wotm_chasecam.hpp"
 #include "wotm_pace.hpp"
 #include "wotm_pad_clock.hpp"
 #include "wotm_latency.hpp"
@@ -6090,6 +6091,50 @@ TEST(strip_bar_position_ignores_the_window_and_the_shift_restores_wide_placement
         const float ndcWide = (100.f * fq / 500.f - 160.f * wide) / (320.f * wide);   // the quadrant's 60 GS px, minus 160 * wide: as placed for that window
         CHECK(std::fabs(ndcState + he::stripBarShift(1.f / wide) - ndcWide) < 1e-4f);
     }
+}
+
+// Chase camera of players 5 to 8 (drawing only): the eye is pulled along the line to its monster until the segment between them is
+// free of buildings, keeping a margin, and never closer than a minimum distance
+TEST(chase_camera_stops_in_front_of_a_building)
+{
+    namespace cc = wotm::chasecam;
+    // a wall: the plane y = 100 (solid for y >= 100 and x in [-50, 50]); a segment is blocked when it reaches into the solid part
+    const auto wall = [](const float a[3], const float b[3]) {
+        if (a[1] >= 100.f)
+            return a[0] >= -50.f && a[0] <= 50.f;
+        if (b[1] < 100.f)
+            return false;
+        const float x = a[0] + (b[0] - a[0]) * (100.f - a[1]) / (b[1] - a[1]);   // where it reaches y = 100
+        return x >= -50.f && x <= 50.f;
+    };
+    const float target[3] = {0.f, 0.f, 60.f};
+    float eye[3] = {0.f, -300.f, 440.f};   // behind the monster: no wall in between
+    float clear[3] = {eye[0], eye[1], eye[2]};
+    cc::pullIn(target, clear, 20.f, 80.f, wall);
+    CHECK(clear[0] == eye[0] && clear[1] == eye[1] && clear[2] == eye[2]);
+    float behind[3] = {0.f, 300.f, 440.f};   // on the other side of the wall
+    cc::pullIn(target, behind, 20.f, 80.f, wall);
+    const float d = std::sqrt(behind[0] * behind[0] + behind[1] * behind[1] + (behind[2] - 60.f) * (behind[2] - 60.f));
+    CHECK(!wall(target, behind));
+    CHECK(behind[1] > 0.f && behind[1] < 100.f);   // in front of the wall
+    CHECK(behind[0] == 0.f);
+    CHECK(std::fabs(behind[1] / (behind[2] - 60.f) - 300.f / 380.f) < 1e-4f);   // along the same line
+    const float full = std::sqrt(300.f * 300.f + 380.f * 380.f);
+    CHECK(d < full && d > 80.f);
+    // margin: the eye is about `margin` short of the wall along the line
+    const float tWall = 100.f / 300.f;
+    CHECK(std::fabs(d - (tWall * full - 20.f)) < 1.f);
+    // a wall right at the monster: the eye stops at the minimum distance
+    const auto close = [](const float a[3], const float b[3]) { (void)a; (void)b; return true; };
+    float pinned[3] = {0.f, 300.f, 440.f};
+    cc::pullIn(target, pinned, 20.f, 80.f, close);
+    const float dp = std::sqrt(pinned[0] * pinned[0] + pinned[1] * pinned[1] + (pinned[2] - 60.f) * (pinned[2] - 60.f));
+    CHECK(std::fabs(dp - 80.f) < 1e-2f);
+    CHECK(std::fabs(pinned[1] / (pinned[2] - 60.f) - 300.f / 380.f) < 1e-4f);   // still on the line
+    // an eye already closer than the minimum is left alone
+    float near[3] = {0.f, 20.f, 100.f};
+    cc::pullIn(target, near, 20.f, 80.f, close);
+    CHECK(near[1] == 20.f && near[2] == 100.f);
 }
 
 // Watchdog pace window (ps2_runtime.cpp): game frames per second over a 2 s window, and whether the window counts toward SLOW
