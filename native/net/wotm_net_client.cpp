@@ -220,7 +220,6 @@ namespace wotm_net
             if (snapshot_.size() == snapshotTotal_)
             {
                 snapshotDone_ = true;
-                inputs_.startAt(snapshotFrame_);
                 cv_.notify_all();
             }
             break;
@@ -506,6 +505,13 @@ namespace wotm_net
         state = snapshot_;
         frame = snapshotFrame_;
         return true;
+    }
+
+    void MatchClient::restored(uint32_t frame)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        inputs_.startAt(frame);
+        cv_.notify_all();
     }
 
     void MatchClient::ready(uint32_t frame)

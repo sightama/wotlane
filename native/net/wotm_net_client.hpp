@@ -94,11 +94,13 @@ namespace wotm_net
         // at or after (kNoFrame: none), and the state saved at `frame` (at or after the one asked), sent in parts
         uint32_t snapshotAsked() const;
         void sendSnapshot(uint32_t frame, const std::vector<uint8_t> &state);
-        // A late joiner (ClientConfig::lateJoin): true once the whole state has arrived, with the frame it was saved at; its timeline
-        // then starts at that frame (InputTimeline::startAt) and its inputs come in from there. ready() tells the server it has run
+        // A late joiner (ClientConfig::lateJoin): true once the whole state has arrived, with the frame it was saved at. The timeline
+        // keeps the fight's first frames (the joiner runs them to build the baseline the state is decoded against) until the game says
+        // it restored the state (restored()); it then starts at that frame (InputTimeline::startAt). ready() tells the server it has run
         // up to about the room's frame; takeoverFrame() is the frame its seat becomes its own (kNoFrame until the server says), and
         // from it on pushSample fills its seat
         bool snapshot(std::vector<uint8_t> &state, uint32_t &frame) const;
+        void restored(uint32_t frame);
         void ready(uint32_t frame);
         uint32_t takeoverFrame() const;
 

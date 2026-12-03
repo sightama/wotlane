@@ -5531,6 +5531,7 @@ namespace
                     uint32_t from = 0;
                     while (!stop && !client.snapshot(got, from))
                         std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    client.restored(from);   // as the game does once it has restored the state
                     frame = from;
                     snapshotFrame = from;
                 }
@@ -5668,6 +5669,12 @@ namespace
         uint32_t from = 0;
         CHECK(waitSnapshot(j, got, from));
         CHECK(got == ana->state && from == ana->snapshotFrame.load() && from > 0u);
+        // until its game has restored the state, the joiner's timeline keeps the fight's neutral first frames, which its game runs to
+        // reach its first frame (a bot seat's are bot inputs there, as on every member); the timeline starts at the state's frame then
+        CHECK(j.input(4, 0).bot() && j.input(1, 0).bot() && !j.input(0, 0).bot());
+        CHECK(j.firstMissing() < from);
+        j.restored(from);
+        CHECK(j.firstMissing() > from);
         bool all = true, same = true, ownIsBot = true;
         for (uint32_t f = from; f < from + 40 && all; ++f)
         {

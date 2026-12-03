@@ -183,6 +183,7 @@ namespace wotm_dropin
         g_firstFrame = rb::Snapshot{};   // 49 MB no longer needed
         g_restoredAt = clk::now();
         g_restoredFrame = s.frame;
+        wotm_sync::g_net->restored(s.frame);
         wotm_rollback::droppedIn(s.frame);
         wotm_sync::g_netHashFrom = (s.frame / wotm_sync::kNetHashFrames + 1u) * wotm_sync::kNetHashFrames;
         g_gapMark = {g_restoredAt, 0xFFFFFFFFu};
