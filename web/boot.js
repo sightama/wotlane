@@ -208,11 +208,11 @@
   // (wasmFromCache, below), so a deploy that left the wasm alone downloads nothing; without one the wasm comes down into the browser's
   // HTTP cache, from which wotm.js's own request is served. The game starts once this is done; a failure only means wotm.js
   // downloads it
-  let wasmFromCache = null;
+  let wasmFromCache = null, wasmSha = '';
   const wasmWarm = (async () => {
     const download = () => fetch('wotm.wasm').then((r) => r.arrayBuffer());
     try {
-      const sha = (await (await fetch('version.json')).json()).wasm;
+      const sha = wasmSha = (await (await fetch('version.json', { cache: 'no-cache' })).json()).wasm;
       const storage = navigator.storage;
       const got = await window.wotmWasmCache.loadWasm({
         caches: window.caches, fetchWasm: () => fetch('wotm.wasm'), sha, subtle: window.crypto?.subtle,
@@ -268,17 +268,6 @@
         if (next) statusEl.textContent = next;
       },
       preRun: [() => Object.assign(window.Module.ENV, env)],
-      ...(wasmFromCache && {
-        instantiateWasm: (imports, done) => {
-          WebAssembly.instantiateStreaming(wasmFromCache, imports)
-            .catch((e) => {   // a copy the browser will not run: the build's own wasm instead
-              out('[web] the cached wasm did not load (' + e.message + '), downloading it');
-              return WebAssembly.instantiateStreaming(fetch('wotm.wasm'), imports);
-            })
-            .then((r) => done(r.instance, r.module));
-          return {};
-        },
-      }),
       onAbort: (what) => { statusEl.textContent = bootStatus.onAbort(what); logEl.classList.add('open'); },
       onRuntimeInitialized: () => {
         tellHidden();
@@ -322,6 +311,17 @@
     const ready = [syncMods(), mainThreadFiles(), discWarm, wasmWarm];
     if (!isOnline) ready.push(displayRate);
     Promise.all(ready).finally(() => {
+      // wasmWarm has settled: a copy kept under the wasm's hash is what the game compiles (set here, not with the module, which exists
+      // before the lookup is done)
+      if (wasmFromCache) {
+        window.Module.instantiateWasm = (imports, done) => {
+          window.wotmWasmCache.instantiateCached({
+            response: wasmFromCache, imports, fetchWasm: () => fetch('wotm.wasm'), log: (m) => out('[web] ' + m),
+            evict: () => window.wotmWasmCache.dropWasm({ caches: window.caches, sha: wasmSha }),
+          }).then((r) => { out('[web] wasm compiled from the cache'); done(r.instance, r.module); }, (e) => window.Module.onAbort(e.message));
+          return {};
+        };
+      }
       const script = document.createElement('script');
       script.src = 'wotm.js';
       document.body.appendChild(script);

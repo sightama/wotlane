@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { loadWasm } = createRequire(import.meta.url)('./wasm_cache.js');
+const { loadWasm, dropWasm, instantiateCached } = createRequire(import.meta.url)('./wasm_cache.js');
 
 const BYTES = Uint8Array.from({ length: 64 }, (_, i) => (i * 7) % 251);
 const hex = async (bytes) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -105,4 +105,99 @@ test('a network failure or an error status reaches the caller', async () => {
   const notFound = await load(async () => new Response('no', { status: 404 }), fakeCaches());
   assert.equal(notFound.response.status, 404);
   assert.equal(await notFound.stored, false);
+});
+
+test('a cache that refuses to open or to match leaves the network load working', async () => {
+  const net = fakeNetwork();
+  const noOpen = { open: async () => { throw new DOMException('denied', 'SecurityError'); } };
+  const a = await load(net, noOpen);
+  assert.equal(a.source, 'network');
+  assert.equal(await a.stored, false);
+  const noMatch = { open: async () => ({ match: async () => { throw new Error('closed'); }, put: async () => {}, keys: async () => [], delete: async () => true }) };
+  assert.equal((await load(net, noMatch)).source, 'network');
+});
+
+test('without SubtleCrypto the network answers and nothing is kept', async () => {
+  const r = await loadWasm({ caches: fakeCaches(), fetchWasm: fakeNetwork(), sha: SHA, subtle: undefined, estimate: roomy });
+  assert.equal(r.source, 'network');
+  assert.equal(await r.stored, false);
+});
+
+test('older hashes are dropped before the room check, so they cannot block the current build', async () => {
+  const caches = fakeCaches();
+  const other = Uint8Array.from({ length: 60 }, () => 5);
+  await (await loadWasm({ caches, fetchWasm: fakeNetwork(other), sha: await hex(other), subtle: crypto.subtle, estimate: roomy })).stored;
+  // quota 100, 60 used by the old copy: the current 64 bytes fit only once the old copy is gone
+  const tight = async () => ({ usage: [...caches.store.values()][0].size ? 60 : 0, quota: 100 });
+  const r = await load(fakeNetwork(), caches, { estimate: tight });
+  assert.equal(await r.stored, true);
+  assert.equal([...caches.store.values()][0].size, 1);
+});
+
+test('a put that hits the quota drops every copy and reports not kept', async () => {
+  const caches = fakeCaches({ putFails: true });
+  const r = await load(fakeNetwork(), caches);
+  assert.equal(await r.stored, false);
+  assert.equal([...caches.store.values()][0].size, 0);
+});
+
+test('a cached copy with the wrong type or no length is dropped and the network is used', async () => {
+  const caches = fakeCaches();
+  const cache = await caches.open('wotlane-wasm');
+  await cache.put(`https://wotlane.invalid/wasm/${SHA}`, new Response(BYTES, { status: 200, headers: { 'content-type': 'text/html' } }));
+  const net = fakeNetwork();
+  const r = await load(net, caches);
+  assert.equal(r.source, 'network');
+  assert.equal(net.calls, 1);
+  assert.equal(await r.stored, true);
+  const good = await load(net, caches);
+  assert.equal(good.source, 'cache');
+  assert.equal(good.response.headers.get('content-type'), 'application/wasm');
+});
+
+test('dropWasm removes the copy of a hash', async () => {
+  const caches = fakeCaches();
+  await (await load(fakeNetwork(), caches)).stored;
+  await dropWasm({ caches, sha: SHA });
+  assert.equal([...caches.store.values()][0].size, 0);
+  await dropWasm({ caches: null, sha: SHA });   // nothing to drop, nothing thrown
+});
+
+// a stand-in for the WebAssembly namespace: `badStreams` streaming compiles fail, then they work; instantiate fails `badBuffers` times
+function fakeWasm({ badStreams = 0, badBuffers = 0 } = {}) {
+  const w = { streamed: 0, buffered: 0 };
+  w.instantiateStreaming = async (r) => { await r; if (w.streamed++ < badStreams) throw new Error('CompileError'); return { instance: 'i', module: 'm' }; };
+  w.instantiate = async () => { if (w.buffered++ < badBuffers) throw new Error('CompileError'); return { instance: 'i2', module: 'm2' }; };
+  return w;
+}
+
+test('a cached copy that compiles is used as it is', async () => {
+  const w = fakeWasm();
+  let evicted = 0;
+  const r = await instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: fakeNetwork(), evict: async () => { evicted++; }, wasm: w, log: () => {} });
+  assert.deepEqual(r, { instance: 'i', module: 'm' });
+  assert.equal(evicted, 0);
+});
+
+test('a cached copy that will not compile is evicted and the build\'s own wasm is used', async () => {
+  const w = fakeWasm({ badStreams: 1 });
+  const net = fakeNetwork();
+  let evicted = 0;
+  const logs = [];
+  const r = await instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: net, evict: async () => { evicted++; }, wasm: w, log: (m) => logs.push(m) });
+  assert.deepEqual(r, { instance: 'i', module: 'm' });
+  assert.equal(evicted, 1);
+  assert.equal(net.calls, 1);
+  assert.equal(logs.length, 1);
+});
+
+test('when streaming fails twice the bytes are compiled from an array buffer', async () => {
+  const w = fakeWasm({ badStreams: 2 });
+  const r = await instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: fakeNetwork(), evict: async () => {}, wasm: w, log: () => {} });
+  assert.deepEqual(r, { instance: 'i2', module: 'm2' });
+});
+
+test('when nothing compiles the error reaches the caller', async () => {
+  const w = fakeWasm({ badStreams: 2, badBuffers: 1 });
+  await assert.rejects(instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: fakeNetwork(), evict: async () => {}, wasm: w, log: () => {} }), /CompileError/);
 });

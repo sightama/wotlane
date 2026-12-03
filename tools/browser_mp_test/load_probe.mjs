@@ -20,6 +20,8 @@ const HELP = `Usage: node tools/browser_mp_test/load_probe.mjs [options]
   --visits LIST    comma list of: cold (fresh profile), warm (same build again), deploy (a later deploy, same wasm), (default all three)
   --later <dist>   the build the deploy visit opens (default: --dist with another page id and the same wasm); use the build of a
                    change under test, as long as its wasm is the one of --dist
+  --expect-wasm-cache  exit 1 unless the warm and deploy visits ran from the wasm kept in the Cache API (the page logs "wasm from the cache"):
+                   catches a page that downloads the wasm again, as a direct fight link once did
   --timeout S      give up on a visit after S seconds (default 240)
   --out <dir>      where the site and the profiles are made (default <repo>/runtime/load_probe)
 A visit's time runs from the navigation to the game log's "[boot] ... ready:" (title) or the first "[native] frame" (fight).
@@ -36,6 +38,7 @@ const mbps = Number(opt('mbps', '20'));
 const delayMs = Number(opt('delay', '15'));
 const kind = opt('kind', 'title');
 const fightSpec = opt('fight', '3,1,1');
+const expectWasmCache = args.includes('--expect-wasm-cache');
 const visits = opt('visits', 'cold,warm,deploy').split(',');
 const later = opt('later', '');
 const out = opt('out', join(REPO, 'runtime/load_probe'));
@@ -96,12 +99,13 @@ async function visit(label, path) {
       const log = window.wotmLog || [];
       const single = document.getElementById('single');
       return { front: !!document.getElementById('monster')?.options.length, canClick: !!single && !single.hidden && single.offsetParent !== null,
-        runtime: log.some((l) => /starting the runtime/.test(l)), ready: log.some((l) => new RegExp(done).test(l)), title };
+        runtime: log.some((l) => /starting the runtime/.test(l)), fromCache: log.some((l) => /wasm compiled from the cache/.test(l)), ready: log.some((l) => new RegExp(done).test(l)), title };
     }, { done: done.source, title: kind === 'title' }).catch(() => null);
     if (state) {
       const t = (Date.now() - t0) / 1000;
       if (state.front && marks.front === undefined) marks.front = t;
       if (state.runtime && marks.runtime === undefined) marks.runtime = t;
+      if (state.fromCache) marks.fromCache = true;
       if (kind === 'title' && state.canClick && !clicked) { clicked = true; await page.click('#single'); }
       if (state.ready) { marks.ready = t; break; }
     }
@@ -118,8 +122,8 @@ try {
   if (visits.includes('warm')) await visit('warm', kind === 'fight' ? `/b/${pageOf(dist)}/?WOTM_MATCH=${fightSpec}&WOTM_AIVSAI=1&PS2X_STATS=1` : `/b/${pageOf(dist)}/`);
   if (visits.includes('deploy')) await visit('deploy', kind === 'fight' ? `/b/${pageOf(laterDist)}/?WOTM_MATCH=${fightSpec}&WOTM_AIVSAI=1&PS2X_STATS=1` : `/b/${pageOf(laterDist)}/`);
   const f = (x) => (x === undefined ? '   n/a' : x.toFixed(1).padStart(6));
-  lines.push('visit    page usable  runtime start  ready   MiB over the line  wasm MiB  disc: game / background MiB (uncompressed)');
-  for (const r of rows) lines.push(`${r.label.padEnd(8)} ${f(r.front)} s    ${f(r.runtime)} s    ${f(r.ready)} s  ${MiB(r.bytes).padStart(8)}           ${browserName === 'firefox' ? 'n/a' : MiB(r.wasm)}    ${MiB(r.disc.game)} / ${MiB(r.disc.background)}${r.timeout ? '  TIMEOUT' : ''}`);
+  lines.push('visit    page usable  runtime start  ready   MiB over the line  wasm MiB  from cache  disc: game / background MiB (uncompressed)');
+  for (const r of rows) lines.push(`${r.label.padEnd(8)} ${f(r.front)} s    ${f(r.runtime)} s    ${f(r.ready)} s  ${MiB(r.bytes).padStart(8)}           ${browserName === 'firefox' ? 'n/a' : MiB(r.wasm)}    ${r.fromCache ? 'yes' : 'no '}        ${MiB(r.disc.game)} / ${MiB(r.disc.background)}${r.timeout ? '  TIMEOUT' : ''}`);
 } catch (e) {
   lines.push(`error: ${e.stack || e.message}`);
   process.exitCode = 1;
@@ -127,5 +131,9 @@ try {
   rmSync(profile, { recursive: true, force: true });
   await proxy.stop();
   await site.stop();
+}
+if (expectWasmCache) {
+  const hit = (x) => (browserName === 'firefox' ? x.fromCache : x.wasm === 0);   // Chromium: no wasm bytes over the line; Firefox has no per-request sizes here, so the page's own log line
+  for (const r of rows.filter((x) => x.label !== 'cold' && !hit(x))) { lines.push(`FAILED: the ${r.label} visit did not run from the cached wasm`); process.exitCode = 1; }
 }
 console.log(lines.join('\n'));
