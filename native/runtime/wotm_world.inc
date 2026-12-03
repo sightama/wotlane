@@ -31,6 +31,7 @@ namespace wotm_world
     struct Logged   // the log only (not part of the fight's state): what was last printed
     {
         int size[kSlots];
+        int body[kSlots];
         int hits;
     } g_logged{};
     PS2Runtime::RecompiledFunction g_origDeathInto = nullptr, g_origUpdate = nullptr, g_origTakeDamage = nullptr;
@@ -206,7 +207,13 @@ namespace wotm_world
         md::BodyScale saved[kSlots];
         const int n = ctx->pc == entry && on(md::Grow) ? std::min(wotm_lms::slotCount(rdram), kSlots) : 0;
         for (int s = 0; s < n; ++s)
+        {
             md::scaleBody(rdram, PS2_RAM_SIZE, wotm_lms::slot(s) & 0x1FFFFFFFu, md::growSizeMilli(streakOf(s)), saved[s]);
+            const int milli = saved[s].on ? md::growSizeMilli(streakOf(s)) : 1000;
+            if (g_logged.body[s] != milli)
+                std::fprintf(stderr, "[world] slot %d hit volumes at %d/1000 (body %.1f x %.1f)\n", s, g_logged.body[s] = milli, saved[s].on ? saved[s].base[3] : 0.f,
+                             saved[s].on ? saved[s].scaled[3] : 0.f);
+        }
         orig(rdram, ctx, runtime);
         for (int s = n - 1; s >= 0; --s)
             md::restoreBody(rdram, PS2_RAM_SIZE, wotm_lms::slot(s) & 0x1FFFFFFFu, saved[s]);
