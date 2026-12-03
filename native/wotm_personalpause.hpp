@@ -32,10 +32,11 @@ struct ListKeys
 {
     bool up = false, down = false, ok = false, back = false;
 };
-inline ListKeys listKeys(uint16_t buttons)
+// `ly`: the sampled left stick's vertical axis (0 up, 0x80 centered, 0xFF down; the keyboard's arrows drive it), past 60% of its travel
+inline ListKeys listKeys(uint16_t buttons, uint8_t ly = 0x80)
 {
     const auto held = [buttons](uint16_t bit) { return (buttons & bit) == 0; };
-    return {held(0x0010), held(0x0040), held(0x4000), held(0x1000) || held(0x2000)};
+    return {held(0x0010) || ly < 0x33, held(0x0040) || ly > 0xCD, held(0x4000), held(0x1000) || held(0x2000)};
 }
 
 inline void close(Menu &m)

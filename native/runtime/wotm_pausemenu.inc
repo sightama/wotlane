@@ -329,7 +329,14 @@ static void selHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     // network match: the item comes only from the pad (the mouse belongs to this PC, outside the input exchanged over the network)
     const bool net = wotm::settings::g_netProfile.load(std::memory_order_relaxed);
     if (g_selN > 0 && net)
+    {
+        // the dialog's row as the exchanged pad moves it (what the online checks read: did a press reach the dialog, and when)
+        static int s_netSel = -1, s_netN = -1;
+        if (sel != s_netSel || g_selN != s_netN)
+            std::fprintf(stderr, "[dialog] %d item(s), row %d\n", g_selN, sel);
+        s_netSel = sel, s_netN = g_selN;
         return;
+    }
     if (g_selN > 0)   // dialog
     {
         const int d = dialogSel(rdram, ctx, runtime, g_selN, sel);
