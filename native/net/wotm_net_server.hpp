@@ -86,6 +86,8 @@ namespace wotm_net
         // and no match running: the only timers left to tick are the ghosts' expiry and the archive's pruning (bans and other stamps
         // are only compared with the clock when traffic comes), so the loop can wait longer for traffic
         bool idle() const;
+        // today's visitor count as the journal shows it; only while poll() is not running
+        std::string visitorSummary() const { return visitors_.summary(); }
         // how long wotm_server lets each poll wait: kIdleWaitMs while idle (incoming traffic still wakes it at once), else kBusyWaitMs
         static constexpr int kIdleWaitMs = 100, kBusyWaitMs = 5;
         // tests: added to every round trip measured (to move the delay during a match)
@@ -319,7 +321,7 @@ namespace wotm_net
         diag::Archive archive_;
         Clock::time_point lastPrune_{};
         VisitorCounter visitors_{[] {
-            std::random_device rd;
+            static std::random_device rd;   // made when the server is, so a failure shows at start and not at midnight
             return (static_cast<uint64_t>(rd()) << 32) | rd();
         }};
         Clock::time_point lastVisitorLog_ = Clock::now();

@@ -70,6 +70,7 @@ namespace wotm_net
         announceCv_.notify_all();
         if (announcer_.joinable())
             announcer_.join();
+        log("visitors (shutdown) %s", visitors_.summary().c_str());
         if (host_)
             enet_host_destroy(host_);
         if (enetUp_)

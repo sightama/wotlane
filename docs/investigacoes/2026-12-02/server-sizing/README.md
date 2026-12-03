@@ -59,7 +59,7 @@ available during a 2-browser match plus 1 GB swap, Caddy and Cloudflare in front
 
 - **Memory:** the server uses 3 MB for 8 rooms. Memory is not what fills the VM; Caddy, the guest agent and the page's static files are.
   Not a limit before 100 rooms.
-- **CPU:** at 3.4% of a core per room (loopback) the server alone would use a quarter of a sustained share at about 7 rooms. Before the
+- **CPU:** at 3.4% of a core per room (loopback) the server alone would use the whole quarter-vCPU sustained share at about 7 rooms (7 x 3.4% is 24% of a core). That also treats a Mac core and an e2-micro vCPU as equally fast, which they are not, so the real figure is lower. Before the
   deploy owner reports Caddy's cost and the VM's real baseline, plan for **about 4 simultaneous 8-player rooms (32 players)** on an
   e2-micro without touching its burst budget, and treat 6 or more as untested. This is an estimate with the Caddy cost left out, not a
   measurement.
@@ -87,13 +87,25 @@ The journal (`journalctl -u wotlane-server | grep visitors`) gets one line an ho
 - `connections`: lobby sockets opened that day. `visitors`: distinct clients (by the address the proxy reports, or the peer when there is
   no proxy). `countries`: distinct clients per Cloudflare country, `-` when the header was missing.
 - **No personal data:** clients are told apart by a hash of the address with a random 64-bit salt drawn at the start of each day and dropped
-  at its end. The set of hashes is in memory only, is cleared at the day change and is never written. The address is not logged.
+  at its end. The set of hashes is in memory only, is freed at the day change and is never written. The address is not logged. (The process
+  still holds peer addresses in memory for its lobbies, as it did before; the counter adds nothing identifying to the journal or the disk.)
+- **Bounded memory:** the set remembers at most 100,000 distinct clients a day (about 4 MB). Past that a connection is only counted, and the
+  line gets `untracked=N` (the number of new clients not remembered), so `visitors` is then a lower bound. Countries must be a two-character
+  upper case code (or `T1`), anything else is `-`, so the line has a bounded number of countries.
+- **Header trust is unchanged:** the address is what `proto::clientAddress` already used for removals: the TCP peer, or the proxy's
+  `CF-Connecting-IP` / `X-Forwarded-For` only when the peer is the local Caddy. Through Cloudflare that header is Cloudflare's; on the direct
+  hostname (`ws.playwotm.com`, Caddy without Cloudflare) a client can send its own `CF-Connecting-IP`, which Caddy passes on. A forged header
+  can therefore inflate `visitors` up to the cap but cannot grow memory past it. Making Caddy drop or overwrite that header on the direct
+  hostname is a change in the (private) Caddyfile for the deploy owner; it would also tighten the owner's address-based removals.
 - **What it cannot do:** it is a count of lobby connections, so it approximates page loads. A page that never reaches `/lobby` (an
-  unsupported browser, a `?WOTM_MATCH` link, an offline click) is not seen. A restart (every deploy) empties the set, so the later hourly
-  lines of a day undercount distinct visitors; take the largest `visitors` of the day, and add up `connections` only across the
+  unsupported browser, a `?WOTM_MATCH` link, an offline click) is not seen. A restart empties the set; the server logs a `visitors (shutdown)`
+  line when it stops cleanly, so a deploy loses at most the clients between the last hourly line and a crash. Distinct visitors cannot be
+  added across restarts (the same client counts again), so take the largest `visitors` of the UTC day and add `connections` across the
   restarts. It is a trend, which is what the global-world doc asked for; Cloudflare `Analytics:Read` (step 2 there) gives true page loads.
-- Tests: three unit tests in `wotm_net_test.cpp` (counting and countries, a fresh salt each day, no address in the summary). The full
-  netcode suite passes (2035 checks, 0 failures).
+- A clock stepped back across midnight is ignored (a day only moves forward).
+- Tests: unit tests in `wotm_net_test.cpp` (counting and countries, a fresh salt each day, a clock stepping back, country codes, IPv6, the
+  limit), and `server_counts_browser_lobby_connections_as_visitors`, which opens real sockets: a browser `/lobby` is counted, a `/match` socket
+  and a native TCP client are not.
 
 ## 5. The idle VM CPU (limitation 5.1): what is known and how to settle it
 
@@ -117,9 +129,10 @@ I cannot read the prod VM, so the cause is unproven. The hypotheses, in the orde
 
 What the deploy owner can run (read-only, no restart, no change):
 
-    ssh <vm> 'sh -s' < tools/server_vm_probe.sh            # 60 s sample, or add: -s -- --seconds 120
-    # or: scp tools/server_vm_probe.sh <vm>: && ssh <vm> 'sh server_vm_probe.sh --seconds 120'
+    ssh <vm> 'sh -s -- --seconds 120' < tools/server_vm_probe.sh
 
 Run it twice: once with no players, once while a match is in progress (the second run also gives the real Caddy plus server cost per room
-for section 3). Paste the output back. `journalctl` may need `sudo` for the `visitors` lines; the script skips that part when refused.
-The probe reads `/proc`, `ps`, `systemctl show` and `journalctl` only.
+for section 3). Paste the output back. `journalctl` may need `sudo` for the `visitors` lines; the script says so when it is refused.
+The probe reads `/proc`, `ps`, `systemctl show` and `journalctl` only and writes no file (it keeps the samples in memory). It reads the
+process list with one `cat` and one `awk` each time, so it adds almost no CPU inside the sample. Its blind spot is a short-lived child
+process that starts and ends inside the sample: that CPU shows in section 1 but in no process line of section 2.
