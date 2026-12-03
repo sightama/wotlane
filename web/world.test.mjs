@@ -56,9 +56,12 @@ test('the first WORLD line after the join is kept for the card, which shows it a
   assert.match(front, /say\(lastWorld \? worldStatusLine\(lastWorld\) : 'Waiting for the fight to start\.'\);/);
 });
 
-test('takenSpecies lists what others play, never your own pick', () => {
-  const members = { owner: '', members: [{ name: 'Ana', monster: 3 }, { name: 'Bia', monster: 5 }, { name: 'Cy', monster: 1 }] };
-  assert.deepEqual([...takenSpecies(members, 'Bia')].sort(), [1, 3]);
+test('takenSpecies lists only species four other players already have, never counting your own pick', () => {
+  const three = { owner: '', members: [{ name: 'Ana', monster: 5 }, { name: 'Bia', monster: 5 }, { name: 'Cy', monster: 5 }, { name: 'Dan', monster: 1 }] };
+  assert.deepEqual([...takenSpecies(three, 'Dan')], []);
+  const four = { owner: '', members: [...three.members, { name: 'Eva', monster: 5 }] };
+  assert.deepEqual([...takenSpecies(four, 'Dan')], [5]);
+  assert.deepEqual([...takenSpecies(four, 'Ana')], []);   // only three others play 5, so Ana's own pick stays enabled
 });
 
 const memory = (init = {}) => { const m = { ...init }; return { getItem: (k) => m[k] ?? null, setItem: (k, v) => { m[k] = String(v); }, removeItem: (k) => { delete m[k]; }, m }; };
@@ -134,7 +137,7 @@ test('a page moved by the rotation tries the world again only while the world is
   const idle = { frontHidden: false, inLobby: false, entering: false, tries: 1, error: 'world-busy a fight is on (1/8); joining mid-fight is not possible yet' };
   assert.equal(retryWorldJoin(idle), true);
   assert.equal(retryWorldJoin({ ...idle, error: 'world-full all 8 places in the world are taken' }), false);
-  assert.equal(retryWorldJoin({ ...idle, error: 'that monster is taken in the world (pick another)' }), false);
+  assert.equal(retryWorldJoin({ ...idle, error: 'that monster is full in the world (4 max), pick another' }), false);
   assert.equal(retryWorldJoin({ ...idle, error: 'build differs from the world\'s (b1); reload the page for the current wotlane' }), false);
   assert.equal(retryWorldJoin({ ...idle, error: '' }), false);
   assert.equal(retryWorldJoin({ ...idle, frontHidden: true }), false);   // Single player started meanwhile

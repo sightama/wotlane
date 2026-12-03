@@ -18,7 +18,8 @@ test('every ERROR the server sends has a plain sentence', () => {
   const sent = [...server.matchAll(/"ERROR ([^"]*)"/g)].map((m) => m[1]);
   // the reasons that follow a bare "ERROR " + err
   const reasons = ['invalid monster (no files on the disc)', 'that skin is already taken in the lobby (pick another skin or costume)',
-    'monster has no free costume in the lobby (all its costumes are taken)'];
+    'monster has no free costume in the lobby (all its costumes are taken)',
+    'that monster is full in the world (4 max), pick another'];
   // the texts whose literal ends before their number
   const whole = (s) => (s === 'the server already has ' ? `${s}4 lobbies open; join one of them` : s.endsWith('try again in ') ? `${s}42 s` : s);
   for (const text of [...sent.filter((s) => s.trim()).map(whole), ...reasons]) {
@@ -49,7 +50,8 @@ test('"lobby is in a match; change monster" and "wait for it to end" are told ap
 test('the global world\'s refusals read as plain sentences', () => {
   assert.match(friendlyError('world-full all 8 places in the world are taken'), /world is full/i);
   assert.match(friendlyError('world-busy a fight is on (3/8); joining mid-fight is not possible yet'), /fight is on/i);
-  assert.match(friendlyError('that monster is taken in the world (pick another)'), /another monster/i);
+  assert.match(friendlyError('that monster is full in the world (4 max), pick another'), /another monster/i);
+  assert.match(friendlyError('that monster is full in the world (4 max), pick another'), /4|four/i);
   assert.match(friendlyError('the world has the stock monsters only'), /stock monsters/i);
   assert.match(friendlyError('that monster is not playable in the world'), /isn't available/i);
   assert.match(friendlyError('build differs from the world\'s (b1); reload the page for the current wotlane'), /Reload the page/);
