@@ -363,7 +363,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      everything `snapshotTimeoutMs` (15 s) after the room's inputs reached that frame (a slow room takes longer to get there), is
      left out, and the transfer starts over with the others.
   3. The server keeps every seat's inputs from that frame until the joiner has them and sends them to it, its own seat's too (still
-     the bot's). The joiner's timeline starts at the state's frame (`InputTimeline::startAt`) and it runs the frames as fast as it can.
+     the bot's). The joiner first runs the fight's first frames on their neutral inputs (the bots' seats bot-marked), which gives it
+     the first frame the state is decoded against; once its game has restored the state, its timeline starts at the state's frame
+     (`InputTimeline::startAt`) and it runs the frames as fast as it can.
      While it catches up it is out of everyone else's delay, the hold-back and the state-hash check, and nobody waits for it.
   4. Near the newest frame it says `Ready`. The server picks the takeover frame T (the newest frame any seat has, plus the joiner's
      delay, plus 2), fills the seat's bot inputs up to T and tells the joiner (`Takeover T`): its own inputs fill the seat from T.
