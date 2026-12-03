@@ -21,6 +21,7 @@
 #include "wotm_lockon.hpp"
 #include "wotm_hudedge.hpp"
 #include "wotm_chasecam.hpp"
+#include "wotm_bsp.hpp"
 #include "wotm_pace.hpp"
 #include "wotm_pad_clock.hpp"
 #include "wotm_keylatch.hpp"
@@ -7202,6 +7203,75 @@ TEST(chase_camera_stops_in_front_of_a_building)
     float far[3] = {0.f, 0.f, 460.f};   // 400 above the target: past 300, and 45 back from 300 is in the pocket
     cc::pullIn(target, far, 45.f, 80.f, pocket);
     CHECK(!pocket(target, far));
+}
+
+// The building collision queries the chase camera uses (wotm_bsp.hpp), on a small stage built in a byte array: a CONTROL node whose
+// volume is the plane y = 100 (solid for y >= 100), as in the game's layout (plane at +0x10..+0x1C, leaves at +0xC and +0xE)
+namespace
+{
+struct StageRam
+{
+    std::vector<uint8_t> bytes = std::vector<uint8_t>(0x4000, 0);
+    bool ok(uint32_t a, uint32_t n = 4) const { return a >= 0x1000 && uint64_t(a) + n <= bytes.size(); }
+    template <class T> T get(uint32_t a) const { T v{}; if (ok(a, sizeof v)) std::memcpy(&v, &bytes[a], sizeof v); return v; }
+    template <class T> void put(uint32_t a, T v) { std::memcpy(&bytes[a], &v, sizeof v); }
+    uint32_t u32(uint32_t a) const { return get<uint32_t>(a); }
+    uint16_t u16(uint32_t a) const { return get<uint16_t>(a); }
+    uint8_t u8(uint32_t a) const { return get<uint8_t>(a); }
+    float f32(uint32_t a) const { return get<float>(a); }
+    // a BSP node with one plane: front (d >= 0) and back leaves, no children
+    void plane(uint32_t at, float nx, float ny, float nz, float d, uint16_t frontLeaf, uint16_t backLeaf)
+    {
+        put<uint32_t>(at, 0), put<uint32_t>(at + 4, 0), put<uint16_t>(at + 0xC, frontLeaf), put<uint16_t>(at + 0xE, backLeaf);
+        put<float>(at + 0x10, nx), put<float>(at + 0x14, ny), put<float>(at + 0x18, nz), put<float>(at + 0x1C, d);
+    }
+    // a CONTROL node: `n` volumes and the volume type (0 = a point test for a camera inside, otherwise a segment test)
+    void control(uint32_t at, uint8_t vtype, std::initializer_list<uint32_t> volumes)
+    {
+        put<uint8_t>(at + 0xC, uint8_t(volumes.size())), put<uint8_t>(at + 0xE, vtype);
+        uint32_t k = 0;
+        for (uint32_t v : volumes)
+            put<uint32_t>(at + 0x20 + 4 * k++, v);
+    }
+};
+}
+
+TEST(bsp_segment_queries_find_buildings_on_a_stage_in_memory)
+{
+    namespace bsp = wotm::bsp;
+    StageRam ram;
+    ram.plane(0x2000, 0, 1, 0, 100.f, 1, 0x200);   // y >= 100 is solid
+    ram.control(0x2100, 1, {0x2000});
+    ram.control(0x2200, 0, {0x2000});
+    const wotm::M4 id = wotm::ident();
+    const std::vector<bsp::Blocker> segmentNode = {{id, 0x2100}}, pointNode = {{id, 0x2200}};
+    const float in[3] = {0, 50, 0}, out[3] = {0, 150, 0}, farOut[3] = {0, 300, 0};
+    CHECK(bsp::segmentBlocked(ram, segmentNode, in, out));
+    CHECK(!bsp::segmentBlocked(ram, segmentNode, in, in));
+    CHECK(bsp::segmentBlocked(ram, segmentNode, out, farOut));   // starts inside the solid
+    // a point node is about where the segment ends, not what it crosses
+    CHECK(bsp::segmentBlocked(ram, pointNode, in, out));
+    CHECK(!bsp::segmentBlocked(ram, pointNode, out, in));
+    // the node's matrix: a building moved 1000 along y has its wall at y = 1100
+    wotm::M4 moved = wotm::ident();
+    moved.m[3][1] = 1000.f;
+    CHECK(!bsp::segmentBlocked(ram, std::vector<bsp::Blocker>{{moved, 0x2100}}, in, out));
+    const float high[3] = {0, 1150, 0};
+    CHECK(bsp::segmentBlocked(ram, std::vector<bsp::Blocker>{{moved, 0x2100}}, in, high));
+    // memory that is not a BSP node: a plane of NaNs, and a node that is its own child, must end the query with "no hit"
+    StageRam junk;
+    junk.plane(0x2000, std::nanf(""), 0, 0, 0, 1, 0x200);
+    junk.control(0x2100, 1, {0x2000});
+    CHECK(!bsp::segmentBlocked(junk, segmentNode, in, out));
+    StageRam loop;
+    loop.plane(0x2000, 0, 1, 0, 100.f, 1, 0x200);
+    loop.put<uint32_t>(0x2000, 0x2000), loop.put<uint32_t>(0x2004, 0x2000);
+    loop.control(0x2100, 1, {0x2000});
+    CHECK(!bsp::segmentBlocked(loop, segmentNode, in, out));
+    // a volume pointer outside memory is skipped
+    StageRam wild;
+    wild.control(0x2100, 1, {0xFFFFFFF0u});
+    CHECK(!bsp::segmentBlocked(wild, segmentNode, in, out));
 }
 
 // Watchdog pace window (ps2_runtime.cpp): game frames per second over a 2 s window, and whether the window counts toward SLOW

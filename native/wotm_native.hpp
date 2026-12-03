@@ -29,6 +29,7 @@
 #include "rlgl.h"
 #include "wotm_gs.hpp"
 #include "wotm_interp.hpp"   // M4, GameCamera and frame interpolation (no raylib, tested in native/tests)
+#include "wotm_bsp.hpp"   // the buildings' collision volumes read from RAM (CONTROL nodes, chase camera)
 #include "wotm_hudedge.hpp"   // how far the HUD moves to the edge of a wide window (drawHudAtEdges, drawQuads)
 #include "wotm_mods.hpp"   // .RTX palettes: mods/ wins over the disc (loadResources)
 #include "wotm_disc.hpp"   // disc files from the extracted root or the ISO (readDisc)
@@ -890,8 +891,7 @@ public:
     NativeEye nativeEye;
     mutable int ghosted = 0;   // CONTROLs that switched to the transparent version in the last collection
     // CONTROL nodes with collision volumes met by the last collection with a native camera (nativeEye.on): what segmentBlocked tests
-    struct Blocker { M4 m; uint32_t node; };
-    mutable std::vector<Blocker> blockers;
+    mutable std::vector<bsp::Blocker> blockers;
     // Game view that collect follows and draw draws (split screen; ViewCtx). Collection gets it from the caller; show copies it from the
     // snapshot.
     ViewCtx vctx;
@@ -5016,63 +5016,10 @@ private:
     // cross solid (leaf != 0x200) in any volume; if it does -> child2 (which may be null = the building disappears).
     static constexpr uint32_t kLosPoints = wotm::sym::g_cameraLosPoints, kLosPerView = wotm::sym::g_cameraLosPointsPerView;
 
-    static void toLocal(const M4 &m, const float w[3], float out[3]) {
-        for (int c = 0; c < 3; ++c) {
-            const float *r = m.m[c];
-            const float n2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
-            out[c] = n2 > 1e-9f ? ((w[0] - m.m[3][0]) * r[0] + (w[1] - m.m[3][1]) * r[1] + (w[2] - m.m[3][2]) * r[2]) / n2 : 0.f;
-        }
-    }
-
-    // Leaf where the point lands (0x200 = air), same as bspPointTest.
-    static int bspPoint(const Ram &ram, uint32_t b, const float p[3]) {
-        int ret = 0x200;
-        for (int guard = 0; b && ram.ok(b, 32) && guard < 64; ++guard) {
-            const float d = ram.f32(b + 0x10) * p[0] + ram.f32(b + 0x14) * p[1] + ram.f32(b + 0x18) * p[2] - ram.f32(b + 0x1C);
-            const bool neg = d < 0.f;
-            ret = neg ? ram.u16(b + 0xE) : ram.u16(b + 0xC);
-            b = neg ? ram.u32(b + 4) : ram.u32(b);
-        }
-        return ret;
-    }
-
-    // True if the segment a->c crosses any leaf that isn't air.
-    static bool bspSegHit(const Ram &ram, uint32_t b, const float a[3], const float c[3], int depth = 0) {
-        if (depth > 64) return false;
-        if (!b || !ram.ok(b, 32)) return false;
-        const float n[3] = {ram.f32(b + 0x10), ram.f32(b + 0x14), ram.f32(b + 0x18)}, dd = ram.f32(b + 0x1C);
-        const float d0 = n[0] * a[0] + n[1] * a[1] + n[2] * a[2] - dd, d1 = n[0] * c[0] + n[1] * c[1] + n[2] * c[2] - dd;
-        if (!std::isfinite(d0) || !std::isfinite(d1)) return false;   // not a plane (memory that isn't a BSP node): both sides would be walked
-        const uint32_t front = ram.u32(b), back = ram.u32(b + 4);
-        auto side = [&](bool neg, const float p[3], const float q[3]) -> bool {
-            const uint32_t kid = neg ? back : front;
-            if (kid) return bspSegHit(ram, kid, p, q, depth + 1);
-            return (neg ? ram.u16(b + 0xE) : ram.u16(b + 0xC)) != 0x200;   // leaf
-        };
-        if (d0 >= 0.f && d1 >= 0.f) return side(false, a, c);
-        if (d0 < 0.f && d1 < 0.f) return side(true, a, c);
-        const float t = d0 / (d0 - d1);
-        const float mid[3] = {a[0] + (c[0] - a[0]) * t, a[1] + (c[1] - a[1]) * t, a[2] + (c[2] - a[2]) * t};
-        return d0 >= 0.f ? (side(false, a, mid) || side(true, mid, c)) : (side(true, a, mid) || side(false, mid, c));
-    }
-
 public:
     // True if the segment a -> b (world) crosses a building met by the last collection (blockers), or, for a node that hides a
     // building from a camera inside it (volType 0), ends inside it. The game's own line-of-sight test (ctrlChild), reading RAM only.
-    bool segmentBlocked(const Ram &ram, const float a[3], const float b[3]) const {
-        for (const Blocker &k : blockers) {
-            const uint32_t nvol = std::min<uint32_t>(ram.u8(k.node + 0xC), 16), vtype = ram.u8(k.node + 0xE);
-            if (!ram.ok(k.node, 0x20 + 4 * nvol)) continue;
-            float al[3], bl[3];
-            toLocal(k.m, a, al);
-            toLocal(k.m, b, bl);
-            for (uint32_t i = 0; i < nvol; ++i) {
-                const uint32_t vol = ram.u32(k.node + 0x20 + 4 * i);
-                if (vtype == 0 ? bspPoint(ram, vol, bl) != 0x200 : bspSegHit(ram, vol, al, bl)) return true;
-            }
-        }
-        return false;
-    }
+    bool segmentBlocked(const Ram &ram, const float a[3], const float b[3]) const { return bsp::segmentBlocked(ram, blockers, a, b); }
 private:
 
     uint32_t ctrlChild(const Ram &ram, uint32_t node, const M4 &m) const {
@@ -5082,16 +5029,16 @@ private:
         if (!nvol || !ram.ok(node, 0x20 + 4 * nvol)) return c1;
         if (nativeEye.on) blockers.push_back({m, node});
         float eyeL[3];
-        toLocal(m, eye_, eyeL);
+        bsp::toLocal(m, eye_, eyeL);
         bool visible = true;
         if (vtype == 0) {
             for (uint32_t i = 0; i < nvol && visible; ++i)
-                if (bspPoint(ram, ram.u32(node + 0x20 + 4 * i), eyeL) != 0x200) visible = false;
+                if (bsp::pointLeaf(ram, ram.u32(node + 0x20 + 4 * i), eyeL) != 0x200) visible = false;
         } else if (nativeEye.on) {   // native camera: the segment from the eye to its monster
             float pl[3];
-            toLocal(m, nativeEye.target, pl);
+            bsp::toLocal(m, nativeEye.target, pl);
             for (uint32_t i = 0; i < nvol && visible; ++i)
-                if (bspSegHit(ram, ram.u32(node + 0x20 + 4 * i), eyeL, pl)) visible = false;
+                if (bsp::segmentHit(ram, ram.u32(node + 0x20 + 4 * i), eyeL, pl)) visible = false;
         } else {
             const uint32_t v = uint32_t(curView().view);
             const int nlos = std::min<int>(int(ram.u32(kLosPerView + 4 * v)), 2);
@@ -5101,9 +5048,9 @@ private:
                 if (!(len > 0.f) || len > 1e6f) continue;
                 const float pw[3] = {eye_[0] + ram.f32(pa) * len, eye_[1] + ram.f32(pa + 4) * len, eye_[2] + ram.f32(pa + 8) * len};
                 float pl[3];
-                toLocal(m, pw, pl);
+                bsp::toLocal(m, pw, pl);
                 for (uint32_t i = 0; i < nvol && visible; ++i)
-                    if (bspSegHit(ram, ram.u32(node + 0x20 + 4 * i), eyeL, pl)) visible = false;
+                    if (bsp::segmentHit(ram, ram.u32(node + 0x20 + 4 * i), eyeL, pl)) visible = false;
             }
         }
         if (!visible) ++ghosted;
