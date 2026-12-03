@@ -13,6 +13,7 @@
 #include "wotm_net_proto.hpp"
 #include "wotm_net_server.hpp"
 #include "wotm_net_socket.hpp"
+#include "wotm_net_visitors.hpp"
 #include "wotm_net_ws.hpp"
 #include "wotm_world_stages.hpp"
 #include "wotm_net_wslink.hpp"
@@ -2633,6 +2634,83 @@ namespace
         CHECK(country("CF-IPCountry: \r\n") == "");
     }
 
+    // the daily visitor count: connections and distinct clients per UTC day by country, kept as salted hashes whose salt is dropped at the
+    // end of the day, so no address is stored or logged
+    TEST(visitor_counter_counts_connections_and_distinct_clients_by_country)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; });
+        v.rollTo(20000);
+        CHECK(v.summary() == "day=2024-10-04 connections=0 visitors=0 countries=-");
+        v.record("198.51.100.7", "BR");
+        v.record("198.51.100.7", "BR");   // a reload or a second socket of the same page visit
+        v.record("198.51.100.8", "US");
+        v.record("198.51.100.9", "US");
+        v.record("", "");                 // no address: a connection, but nobody to tell apart
+        CHECK(v.summary() == "day=2024-10-04 connections=5 visitors=3 countries=BR:1,US:2");
+        v.record("198.51.100.10", "");
+        CHECK(v.summary() == "day=2024-10-04 connections=6 visitors=4 countries=-:1,BR:1,US:2");
+    }
+
+    TEST(visitor_counter_starts_a_fresh_day_with_a_fresh_salt)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; });
+        CHECK(v.rollTo(20000).empty());   // the first day has no finished day before it
+        v.record("198.51.100.7", "BR");
+        CHECK(v.rollTo(20000).empty());   // same day: nothing finished
+        CHECK(v.rollTo(20001) == "day=2024-10-04 connections=1 visitors=1 countries=BR:1");
+        v.record("198.51.100.7", "BR");   // the same client counts again on the new day
+        CHECK(v.summary() == "day=2024-10-05 connections=1 visitors=1 countries=BR:1");
+        CHECK(salts == 2);
+    }
+
+    // a clock stepped back across midnight is not a new day, and a client is hashed with a salt even before the first day is set
+    TEST(visitor_counter_ignores_a_clock_that_steps_back)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; });
+        v.record("198.51.100.7", "BR");
+        CHECK(salts == 1);
+        v.rollTo(20001);
+        v.record("198.51.100.8", "US");
+        CHECK(v.rollTo(20000).empty());
+        CHECK(v.summary() == "day=2024-10-05 connections=1 visitors=1 countries=US:1");
+        CHECK(salts == 1);
+    }
+
+    // only a two-character upper case country code (or T1) becomes a country; anything else is "-", so the log line and the number of
+    // countries stay bounded whatever a caller passes
+    TEST(visitor_counter_accepts_only_country_codes)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; });
+        v.rollTo(20000);
+        v.record("198.51.100.1", "T1");
+        v.record("198.51.100.2", "br");
+        v.record("198.51.100.3", "USA");
+        v.record("198.51.100.4", "B,");
+        v.record("198.51.100.5", "A\nB");
+        v.record("2001:db8::1", "DE");
+        v.record("2001:db8::2", "DE");
+        CHECK(v.summary() == "day=2024-10-04 connections=7 visitors=7 countries=-:4,DE:2,T1:1");
+    }
+
+    // past the limit a connection is only counted: the set of clients (memory on a small VM) stays bounded, and a new day frees it
+    TEST(visitor_counter_stops_tracking_clients_at_its_limit)
+    {
+        uint64_t salts = 0;
+        wotm_net::VisitorCounter v([&] { return ++salts; }, 3);
+        v.rollTo(20000);
+        for (int i = 0; i < 5; ++i)
+            v.record("198.51.100." + std::to_string(i), "BR");
+        v.record("198.51.100.0", "BR");   // already tracked: still not a new visitor
+        CHECK(v.summary() == "day=2024-10-04 connections=6 visitors=3 countries=BR:3 untracked=2");
+        v.rollTo(20001);
+        v.record("198.51.100.4", "BR");
+        CHECK(v.summary() == "day=2024-10-05 connections=1 visitors=1 countries=BR:1");
+    }
+
     // a phone or tablet's browser (its lobby WebSocket's User-Agent) plays online at 30 Hz, whatever its page says
     TEST(half_rate_user_agents_are_phones_and_tablets)
     {
@@ -3761,6 +3839,34 @@ namespace
         CHECK(all.find("event=join player=Ana transport=tcp half_rate=0 country=- via=- members=1") != std::string::npos);
         CHECK(all.find("event=join player=Bia transport=ws half_rate=0 country=BR via=proxied members=2") != std::string::npos);
         CHECK(all.find("198.51.100.7") == std::string::npos);
+    }
+
+    // the visitor count takes a browser's /lobby socket (once per distinct address, countries from Cloudflare's header) and nothing else:
+    // not a /match socket and not a native client's TCP lobby
+    TEST(server_counts_browser_lobby_connections_as_visitors)
+    {
+        ServerConfig cfg = wsTestConfig();
+        RunningServer rs(cfg);
+        CHECK(rs.ok);
+        const auto lobbySocket = [&](wotm_net::WsLink &l, const std::string &headers) {
+            std::string err;
+            CHECK(l.connect(wsUrl(cfg, "/lobby"), 2000, err, headers));
+            l.sendLine("HELLO " + std::to_string(p::kProtocol) + " b1");
+            CHECK(readUntil(l, "WELCOME").rfind("WELCOME", 0) == 0);
+        };
+        LineSocket tcp;
+        CHECK(hello(tcp, cfg.port) == "WELCOME 0");
+        wotm_net::WsLink match;
+        std::string err;
+        CHECK(match.connect(wsUrl(cfg, "/match"), 2000, err, "CF-Connecting-IP: 198.51.100.99\r\nCF-IPCountry: FR\r\n"));
+        wotm_net::WsLink a, a2, b;
+        lobbySocket(a, "CF-Connecting-IP: 198.51.100.7\r\nCF-IPCountry: BR\r\n");
+        lobbySocket(a2, "CF-Connecting-IP: 198.51.100.7\r\nCF-IPCountry: BR\r\n");
+        lobbySocket(b, "CF-Connecting-IP: 198.51.100.8\r\nCF-IPCountry: USA\r\n");   // not a country code: "-"
+        rs.halt();
+        const std::string s = rs.server.visitorSummary();
+        CHECK(s.find(" connections=3 visitors=2 countries=-:1,BR:1") != std::string::npos);
+        CHECK(s.find("198") == std::string::npos);
     }
 
     // A page on the direct hostname has no Cloudflare in front, so it says its own country (from Cloudflare's /cdn-cgi/trace, which

@@ -7,6 +7,7 @@
 #include "wotm_net_diag.hpp"
 #include "wotm_net_proto.hpp"
 #include "wotm_net_socket.hpp"
+#include "wotm_net_visitors.hpp"
 #include "wotm_net_wslink.hpp"
 #include "wotm_world_stages.hpp"
 
@@ -92,6 +93,8 @@ namespace wotm_net
         // and no match running: the only timers left to tick are the ghosts' expiry and the archive's pruning (bans and other stamps
         // are only compared with the clock when traffic comes), so the loop can wait longer for traffic
         bool idle() const;
+        // today's visitor count as the journal shows it; only while poll() is not running
+        std::string visitorSummary() const { return visitors_.summary(); }
         // how long wotm_server lets each poll wait: kIdleWaitMs while idle (incoming traffic still wakes it at once), else kBusyWaitMs
         static constexpr int kIdleWaitMs = 100, kBusyWaitMs = 5;
         // tests: added to every round trip measured (to move the delay during a match)
@@ -295,6 +298,9 @@ namespace wotm_net
         std::string lobbyLine(int i) const;
 
         void updateCounts();
+        // the day's visitor count: a browser's lobby connection is counted, and the journal gets the count every hour and when the UTC day ends
+        void countVisitor(const std::string &address, const std::string &country);
+        void logVisitors();
         void announceLoop();
 
         void serviceEnet(int ms);
@@ -328,6 +334,11 @@ namespace wotm_net
         std::vector<Lobby> lobbies_;
         diag::Archive archive_;
         Clock::time_point lastPrune_{};
+        VisitorCounter visitors_{[] {
+            static std::random_device rd;   // made when the server is, so a failure shows at start and not at midnight
+            return (static_cast<uint64_t>(rd()) << 32) | rd();
+        }};
+        Clock::time_point lastVisitorLog_ = Clock::now();
         _ENetHost *host_ = nullptr;
         bool enetUp_ = false;
         std::mt19937_64 rng_;
