@@ -2648,6 +2648,40 @@ namespace
             CHECK(c[i].status() == Status::Running);
     }
 
+    // The same, with a third member who differs only on the later frame 63: Ana and Bia 600, Caio 601, Duda and Edu (out on 31) 603
+    // and 604. Had Edu still voted on 63 when Duda left, 2 of 4 would be no majority and the match would stop for everyone; with both
+    // out first, 2 of 3 is a majority and only Caio is taken out, on 63
+    TEST(match_judges_a_later_frame_without_the_members_already_taken_out)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.forcedDelay = 2;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia", "Caio", "Duda", "Edu", "Fabi"}, {3, 1, 2, 5, 4, 7});
+        MatchClient c[6];
+        std::string err;
+        bool started = true;
+        for (int i = 0; i < 6; ++i)
+            started = started && c[i].start(clientFor(cfg.port, *ms[static_cast<size_t>(i)]), err);
+        for (MatchClient &x : c)
+            started = started && x.waitStarted(5000);
+        CHECK(started);
+        const uint64_t f31[5] = {500, 500, 500, 501, 502}, f63[5] = {600, 600, 601, 603, 604};
+        for (int i = 0; i < 5; ++i)
+        {
+            c[i].sendHash(31, f31[i]);
+            c[i].sendHash(63, f63[i]);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        c[5].stop();
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (c[2].status() == Status::Running && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(c[3].desyncFrame() == 31u && c[4].desyncFrame() == 31u);
+        CHECK(c[2].status() == Status::Desynced && c[2].desyncFrame() == 63u);
+        CHECK(c[2].message().find("taken out") != std::string::npos);
+        CHECK(c[0].status() == Status::Running && c[1].status() == Status::Running);
+    }
+
     // a member who leaves before sending a frame's hash is left out of that frame's vote: the two who agree play on
     TEST(match_plays_on_when_a_member_leaves_mid_vote)
     {

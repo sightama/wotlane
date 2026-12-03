@@ -1473,7 +1473,7 @@ namespace wotm_net
         int si = 0;
         Match *m = matchOf(peer, si);
         if (m && m->slots[static_cast<size_t>(si)].gone)
-            m = nullptr;   // out of the match but still connected (taken out): nothing it sends reaches the match
+            return;   // out of the match but still connected (taken out): nothing it sends is heard, a Join included
         switch (proto::typeOf(data))
         {
         case proto::Type::Join:
