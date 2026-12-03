@@ -16,8 +16,10 @@ and can be shared freely.
    time). Later updates: `git pull`, then `build_runtime.bat`.
 4. Compare build ids in your chat: `python tools\build_id.py`. Everyone must print the same `wl-...` id. The server refuses players with
    a different build (different commit or runtime patch), because the simulation would drift apart. The id is the simulation id: it
-   leaves out the files that only draw (`PRESENTATION` in `tools/build_id.py`), so builds that differ only in drawing play together
-   (`--full` prints the id of the whole build).
+   leaves out the files that only draw (`PRESENTATION` in `tools/build_id.py`) and the ones not in the game (`NOT_IN_GAME`), so builds
+   that differ only in drawing play together (`--full` prints the id of the whole build). Every file in `native/` is listed in exactly
+   one of `SIMULATION`, `PRESENTATION` and `NOT_IN_GAME`; `python tools/test_build_id.py` fails for a file that is in none, so a new
+   file is filed on purpose.
 
 What makes the PCs agree: the game's floating point is meant to give the same bits on Windows, the Mac and the browser, and the
 server compares the PCs' state hashes every 32 frames and stops the match when two differ. Its VU0 microprograms round to nearest on every build (the PS2

@@ -168,9 +168,21 @@ class SimulationIdTest(unittest.TestCase):
         for rel in core:
             self.assertFalse(any(rel == p or rel.startswith(p + '/') or p.startswith(rel + '/') for p in build_id.PRESENTATION), rel)
 
-    def test_every_presentation_entry_exists(self):
-        for rel in build_id.PRESENTATION:
-            self.assertTrue((build_id.REPO / rel).exists(), f'{rel}: listed as presentation but not in the repo')
+    def test_every_native_file_is_classified_exactly_once(self):
+        # a new file in native/ must be filed as simulation, presentation or not in the game, or this fails: nobody picks by accident
+        # (an unlisted file would count as simulation and fork the id for every PR that touches it)
+        lists = {'SIMULATION': build_id.SIMULATION, 'PRESENTATION': build_id.PRESENTATION, 'NOT_IN_GAME': build_id.NOT_IN_GAME}
+        for p in (build_id.REPO / 'native').rglob('*'):
+            rel = p.relative_to(build_id.REPO).as_posix()
+            if not p.is_file() or {'build', '__pycache__'} & set(rel.split('/')):
+                continue
+            homes = [name for name, entries in lists.items() if any(rel == e or rel.startswith(e + '/') for e in entries)]
+            self.assertEqual(len(homes), 1, f'{rel}: file it in exactly one of SIMULATION, PRESENTATION, NOT_IN_GAME (now in {homes})')
+
+    def test_every_listed_entry_exists(self):
+        for entries in (build_id.SIMULATION, build_id.PRESENTATION, build_id.NOT_IN_GAME):
+            for rel in entries:
+                self.assertTrue((build_id.REPO / rel).exists(), f'{rel}: listed but not in the repo')
 
     def test_presentation_files_do_not_write_game_state(self):
         # the ways code here changes what the game computes: the EE's memory or context, a hook it registers, a host global the
@@ -181,8 +193,6 @@ class SimulationIdTest(unittest.TestCase):
         for rel in build_id.PRESENTATION:
             root = build_id.REPO / rel
             files = [root] if root.is_file() else [p for p in root.rglob('*') if p.suffix in ('.hpp', '.h', '.cpp', '.inc')]
-            if rel.startswith('native/tests'):
-                continue   # tests are not in the game
             for p in files:
                 found = writes.search(p.read_text(errors='replace'))
                 self.assertIsNone(found, f'{p.relative_to(build_id.REPO)} looks like simulation code')
