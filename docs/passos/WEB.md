@@ -434,7 +434,12 @@ the player's own pick marked; a press sends `VOTE` (`LobbyClient.vote`) and the 
 world again by itself (`rejoinWorld`, a few tries while the world empties). `node tools/browser_mp_test/world_rotation.mjs --site <built web_dist>
 --data <folder>` plays it with two headless muted pages: a vote, a rotation to the voted city, then a rotation with no vote.
 
-`node tools/browser_mp_test/world_panel.mjs` checks all of it on a local server in headless, muted pages without the game.
+**Who holds the match back** (`#hold`, bottom middle of the stage, `web/hold_note.js`) shows in any online match while the server's `HOLD`
+line names a member (wire level 3, `docs/ONLINE.md` "Who holds the match back"): two lines, who and whether it looks like their device or
+their connection. It takes no press on any device, hides when the lobby connection closes and writes nothing to
+the game. `node tools/browser_mp_test/slow_note.mjs` checks a fair match, a slow device and a spiking connection.
+
+`node tools/browser_mp_test/world_panel.mjs` checks the world's panel and counter on a local server in headless, muted pages without the game.
 
 ## The public site
 The live site is https://playwotm.com/ (Cloudflare in front of Caddy on the GCP VM; the lobby and match WebSockets may use a direct hostname that skips Cloudflare, `docs/passos/DIRECT_WEBSOCKET.md`; the old https://35-185-58-174.sslip.io/ redirects to it with a 301).

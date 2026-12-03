@@ -540,6 +540,21 @@ test('the page speaks the protocol and wire level of native/net/wotm_net_proto.h
   assert.equal(WORLD_CODE, header.match(/kWorldCode = "(\w+)";/)[1]);
 });
 
+test('LobbyClient hands HOLD lines to onHold', async () => {
+  const { ws, client } = await connected();
+  const seen = [];
+  client.onHold = (h) => seen.push(h);
+  ws.reply('HOLD QZXW 1 device');
+  ws.reply('HOLD QZXW -');
+  assert.deepEqual(seen, [{ code: 'QZXW', slot: 1, cause: 'device' }, { code: 'QZXW', slot: null, cause: null }]);
+});
+
+test('LobbyClient starts with no onHold handler and ignores a HOLD line until one is set', async () => {
+  const { ws, client } = await connected();
+  assert.equal(client.onHold, null);
+  ws.reply('HOLD QZXW 1 device');
+});
+
 test('LobbyClient names the path it took and its own country in its HELLO, when it knows them', async () => {
   const ws = new FakeSocket();
   const client = new LobbyClient(ws, 'wl-1', { path: 'direct', country: 'DE' });

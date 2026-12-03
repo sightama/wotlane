@@ -3,10 +3,11 @@
 
 import { rememberedSlow } from './rate.js';
 import { siteRoot } from './builds.js';
+import { parseHold } from './hold_note.js';
 
 export const PROTOCOL = 5;   // native/net/wotm_net_proto.hpp kProtocol (5: map ids as the stage, <monster>:<skin> members)
 // the additive wire level this page knows (kWire, docs/ONLINE.md "Wire versions"): the server sends it nothing newer
-export const WIRE = 2;
+export const WIRE = 3;
 export const WORLD_CODE = 'WRLD';   // kWorldCode in wotm_net_proto.hpp
 
 // one lobby line: the command, its words, and its key=value words as fields (MATCH, SETTINGS); `rest` is everything after the command
@@ -166,6 +167,7 @@ export class LobbyClient {
     this.onPings = null;
     this.onHealth = null;
     this.onWorld = null;    // the global world's state: { code, fighting, seats, max, startIn }
+    this.onHold = null;     // who holds the match back: { code, slot, cause } (slot null: nobody)
     this.onKicked = null;   // the owner removed this member: { code, seconds (before it can join that lobby again) }
     this.onToken = null;    // the rejoin token for this lobby: { code, token } (quick rematch, web/rematch.js keeps it)
     this.onChat = null;
@@ -218,6 +220,8 @@ export class LobbyClient {
       this.onPings?.(parsePings(p));
     } else if (p.cmd === 'HEALTH') {
       this.onHealth?.(parseHealth(p));
+    } else if (p.cmd === 'HOLD') {
+      this.onHold?.(parseHold(p));
     } else if (p.cmd === 'WORLD') {
       this.onWorld?.(parseWorld(p));
     } else if (p.cmd === 'KICKED') {

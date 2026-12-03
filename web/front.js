@@ -15,6 +15,7 @@ import { lobbyWarnings, memberStatus } from './lobby_status.js';
 import { frontNotice } from './device_notice.js';
 import { dismissFirefoxTip, firefoxTip } from './firefox_tip.js';
 import { lobbyBuildUrl, siteRoot } from './builds.js';
+import { mountHold } from './hold_note.js';
 import { clearRejoin, isInMatchError, isRejoinTokenError, leavingPage, peekRejoin, retryRejoin, storeRejoin } from './rematch.js';
 
 const MONSTERS = [[1, 'Congar'], [2, 'Robo-47'], [3, 'Togera'], [4, 'Ultra V'], [5, 'Preytor'], [7, 'Kineticlops'], [8, 'Magmo'],
@@ -437,6 +438,10 @@ function wireLobby(client, build, state) {
     const you = Number(match.you);
     const otherNames = (match.names ?? '').split(',').filter((n, i) => n && i !== you);
     const names = (match.names ?? '').split(',');
+    const hold = mountHold({ doc: document, names, you });
+    client.onHold = (h) => hold.show(h);
+    const closedBefore = client.onClose;
+    client.onClose = () => { hold.show(null); closedBefore?.(); };
     window.wotmStart({ ...matchEnv(match, serverUrl('/match')), ...(await lightDrawing()) }, build,
       { otherNames, world: match.lobby === WORLD_CODE, names, you });
   };

@@ -46,6 +46,15 @@ test('the kills and deaths counter is a button that opens the standings, hidden 
   assert.match(css, /#stage\[inert\] #kd \{ visibility: hidden; \}/);
 });
 
+test('the hold-back note is a hidden status that takes no press, does not cover the touch buttons and goes with the stage when it is inert', () => {
+  assert.match(body, /<div id="hold" hidden role="status" aria-live="polite">/);
+  assert.match(body, /id="holdHead"[\s\S]*id="holdDetail"/);
+  const rule = css.match(/#hold \{[^}]*\}/)[0];
+  assert.match(rule, /pointer-events: none/);
+  assert.match(rule, /max-width: calc\(100% - 32px\)/);   // a side gutter at phone width
+  assert.match(css, /#stage\[inert\] #hold \{ visibility: hidden; \}/);
+});
+
 test('the online choices sit together under a Play online heading', () => {
   const online = section('<section class="online"', '</section>');
   assert.match(online, /<section class="online" aria-labelledby="onlineHeading">\s*<h2 id="onlineHeading">Play online<\/h2>/);
@@ -130,4 +139,12 @@ test('the roomy button look belongs to the front panel; the game bar, the stall 
 
 test('the lobby keeps two lines for its status line from the moment it opens, so a longer notice moves nothing', () => {
   assert.match(css, /#inLobby:not\(\[hidden\]\) ~ #frontMsg \{ min-height: 2\.8em; \}/);
+});
+
+test('the hold-back note takes no press on any device and is cleared when the lobby connection closes mid-match', () => {
+  assert.doesNotMatch(css, /#hold \{ pointer-events: auto; \}/);
+  assert.match(css, /#hold \{[^}]*user-select: none/);
+  const front = read('front.js');
+  assert.match(front, /const hold = mountHold\(/);
+  assert.match(front, /client\.onClose = \(\) => \{ hold\.show\(null\);/);
 });
