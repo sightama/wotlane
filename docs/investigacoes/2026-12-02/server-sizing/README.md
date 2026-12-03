@@ -150,3 +150,39 @@ for section 3). Paste the output back. `journalctl` may need `sudo` for the `vis
 The probe reads `/proc`, `ps`, `systemctl show` and `journalctl` only and writes no file (it keeps the samples in memory). It reads the
 process list with one `cat` and one `awk` each time, so it adds almost no CPU inside the sample. Its blind spot is a short-lived child
 process that starts and ends inside the sample: that CPU shows in section 1 but in no process line of section 2.
+
+## 6. 8-player matches on the VM, and Caddy's cost with TLS
+
+The deploy owner ran the fixed probe (`tools/server_vm_probe.sh`) on the prod e2-micro (2 vCPU):
+
+| Run | VM idle | `wotm_server` | Caddy | Notes |
+|---|---|---|---|---|
+| 8 native bots, full 30 Hz match, no TLS | 94.4% | 9.2% of one vCPU | not in the path | no swap |
+| 8 browser tabs through Caddy over wss | not recorded here | 5.7% | 5.4% | the tabs ran 4.7 of 30 frames a second, so this is a fraction of a full match |
+
+The bots have no TLS, so the first row has no Caddy cost, and the tabs were far too slow to show Caddy's cost at the full rate. A server
+under 8 bots at 30 Hz costs the server about 9.2% of a vCPU, 2.7 times the loopback figure on this Mac (3.4%). The cause is not separated
+here: a slower e2-micro vCPU is the likely part, and the bots there came over the internet, not loopback.
+
+To measure Caddy at the full rate, `tools/load_wss.sh` plays the bots' matches over wss:// the way a browser connects: the bots speak plain
+WebSocket to a local tunnel (`tools/wss_tunnel.py`) which rewrites the Host header and speaks TLS to the server, so Caddy sees TLS WebSocket
+upgrades and TLS frames at the bots' full rate. TLS stays out of the netcode library on purpose; the tunnel is a tool. Certificates are always
+checked (the system's authorities, plus `--cafile` for a local Caddy). Run it from a machine other than the VM:
+
+    sh tools/load_wss.sh --lobby <vm-host>:7899 --wss wss://<ws-host>/match --groups 1 --bots 8 --seconds 60
+    sh -s -- --seconds 60 < tools/server_vm_probe.sh      # on the VM, at the same time (ssh <vm> 'sh -s -- --seconds 60' < tools/server_vm_probe.sh)
+
+**The rate check.** A slow client (a busy machine, a slow tunnel) sends fewer frames than a real match and makes the server and Caddy look
+cheaper. The load tool measures the rate each match really ran at (frames over the time the loop took) and prints the slowest against the
+nominal one: `frame rate min 30.0 of 30.0 Hz (100%)`. `load_wss.sh` ends with a `check:` line and **exits 1** unless every match was
+played, the tunnel refused nothing and the slowest match ran at 95% or more of the nominal rate (`SLOW CLIENT SIDE` says the cost it shows
+is understated). Only a run that passes counts for sizing. The script also caps the load it will point at a server (2 groups, 8 bots,
+300 s, 3 rounds; `--force` lifts the caps).
+
+The tunnel is one asyncio loop in one thread, so no TLS connection is used by two threads at once; it sets TCP_NODELAY on both sockets,
+passes a half-close on where TCP has one and gives the other direction 2 s to deliver what is in flight, and refuses (and counts) a
+certificate that does not verify, a request head over 64 KB and a server it cannot reach. It trusts the system's authorities plus
+`--cafile`.
+
+Local check (a real Caddy with its own throwaway authority, `sh tools/test_load_wss.sh`): 8 bots over wss for 8 s kept 100% of 30 Hz, 8
+tunnel connections, 0 refused, about 337 KB up and 351 KB down in total (about 5.5 KB/s per bot).

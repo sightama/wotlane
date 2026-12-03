@@ -4431,6 +4431,21 @@ namespace
         CHECK(r.frames > 4u * 3u * 20u);   // 4 matches of 3 bots, about 30 frames each at 30 Hz
         CHECK(r.waitMs.size() == r.frames && r.rttMs.size() == 12u);
         CHECK(wotm_net::load::summary(r, o).find("4 match(es) played, 0 failed") == 0u);
+        // the rate each match really ran at (frames over the time the loop took), so a slow client side shows in the summary
+        CHECK(r.nominalHz > 20 && r.nominalHz < 70 && r.rateHz.size() == 4u);
+        CHECK(*std::min_element(r.rateHz.begin(), r.rateHz.end()) > r.nominalHz * 0.5);
+        CHECK(wotm_net::load::summary(r, o).find("; frame rate min ") != std::string::npos);
+    }
+
+    TEST(load_summary_reports_the_slowest_match_against_the_nominal_rate)
+    {
+        wotm_net::load::Result r;
+        wotm_net::load::Options o;
+        r.nominalHz = 30;
+        r.rateHz = {29.8, 27.0, 30.0};
+        CHECK(wotm_net::load::summary(r, o).find("; frame rate min 27.0 of 30.0 Hz (90%) (") != std::string::npos);
+        wotm_net::load::Result none;
+        CHECK(wotm_net::load::summary(none, o).find("; frame rate n/a (") != std::string::npos);
     }
 
     TEST(load_generator_fills_the_world_and_rejoins_it_round_after_round)

@@ -38,6 +38,8 @@ namespace wotm_net::load
         uint64_t frames = 0;               // frames played, summed over bots
         std::vector<double> waitMs;        // per frame per bot: how long waitFrame blocked (the lockstep stall)
         std::vector<uint32_t> rttMs;       // each bot's round trip at the end of its match
+        double nominalHz = 0;              // the frame rate the match asks for
+        std::vector<double> rateHz;        // per match: the rate it really ran at (frames over the time the loop took)
         std::vector<std::string> failures;
     };
 
@@ -170,6 +172,8 @@ namespace wotm_net::load
             std::lock_guard<std::mutex> lk(mu);
             ++r.matchesStarted;
             r.frames += static_cast<uint64_t>(played) * clients.size();
+            r.nominalHz = 1000.0 / proto::frameMs(step);
+            r.rateHz.push_back((played > 1 ? played - 1 : 0) / std::max(1e-3, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()));
             r.waitMs.insert(r.waitMs.end(), waits.begin(), waits.end());
             for (auto &c : clients)
                 r.rttMs.push_back(c->rttMs());
@@ -194,14 +198,20 @@ namespace wotm_net::load
 
     inline std::string summary(const Result &r, const Options &o)
     {
-        char buf[512];
+        char rate[96] = "n/a";
+        if (!r.rateHz.empty() && r.nominalHz > 0)
+        {
+            const double slowest = *std::min_element(r.rateHz.begin(), r.rateHz.end());
+            std::snprintf(rate, sizeof rate, "min %.1f of %.1f Hz (%.0f%%)", slowest, r.nominalHz, 100.0 * slowest / r.nominalHz);
+        }
+        char buf[640];
         std::snprintf(buf, sizeof buf,
                       "%d match(es) played, %d failed; %llu bot-frames; frame wait ms p50 %.1f p95 %.1f p99 %.1f max %.1f; "
-                      "round trip ms p50 %.0f max %.0f (%d group(s) x %d bot(s), %.0f s, %s)",
+                      "round trip ms p50 %.0f max %.0f; frame rate %s (%d group(s) x %d bot(s), %.0f s, %s)",
                       r.matchesStarted, r.matchesFailed, static_cast<unsigned long long>(r.frames), percentile(r.waitMs, 0.50),
                       percentile(r.waitMs, 0.95), percentile(r.waitMs, 0.99), percentile(r.waitMs, 1.0),
                       percentile(std::vector<double>(r.rttMs.begin(), r.rttMs.end()), 0.50),
-                      percentile(std::vector<double>(r.rttMs.begin(), r.rttMs.end()), 1.0), o.groups, o.bots, o.seconds,
+                      percentile(std::vector<double>(r.rttMs.begin(), r.rttMs.end()), 1.0), rate, o.groups, o.bots, o.seconds,
                       o.world ? "world" : "private lobbies");
         return buf;
     }
