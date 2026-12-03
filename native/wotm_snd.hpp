@@ -395,6 +395,7 @@ struct SoundState {
 struct EngineState {
     u32 nextHandle = 0, nextBank = 1, tick = 0, rng = 0x989u;
     u32 hostRng = 0x989u;   // the generator of the port's own sounds (not the game's: see Engine::rnd)
+    u32 hostHandle = 0;     // and their handles' count (kHostBankBase + n)
     s32 tickPhase = 0;
     u32 mono = 0;   // snd_SetPlaybackMode
     std::array<s32, 32> master{};
@@ -473,7 +474,7 @@ public:
         if (slotOf(bankHandle) < 0) return 0;
         const int s = newBlock(bankHandle, sound, -1, -1, vol, pan, pm, pb, nullptr);
         if (s < 0) return 0;
-        const u32 h = bankHandle >= kHostBankBase ? kHostBankBase + ++hostHandle_ : newHandle();   // the game's count is not the port's to use
+        const u32 h = bankHandle >= kHostBankBase ? kHostBankBase + ++st_.hostHandle : newHandle();   // the game's count is not the port's to use
         st_.sounds[size_t(s)].handle = h;
         st_.root[st_.nRoots++] = u16(s);
         return h;
@@ -1122,7 +1123,6 @@ private:
     int voiceHigh_ = 0;   // every used voice is below this index
     std::array<std::atomic<int>, 2> player_{{100, 100}};   // setPlayerVolume: this PC's effects and music percent
     bool hostSound_ = false;
-    u32 hostHandle_ = 0;   // the handles of the port's own sounds
     std::vector<s16> frameBuf_;
     std::unique_ptr<EngineState> restoreBuf_;
     u32 hostBanks_ = 0, frames_ = 0, refused_ = 0, peakSounds_ = 0, peakVoices_ = 0;

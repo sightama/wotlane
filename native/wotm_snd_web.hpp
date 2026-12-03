@@ -11,7 +11,7 @@
 namespace wotm::snd::web {
 
 constexpr u32 kRingFrames = 16384;    // 0.34 s; a power of two (the counters wrap at 2^32)
-constexpr u32 kPrebuffer = 1024;      // frames the game thread is ahead before the worklet starts playing (21 ms)
+constexpr u32 kPrebuffer = 2400;      // frames the game thread is ahead before the worklet starts playing (50 ms: about what two ScriptProcessor buffers held)
 constexpr u32 kHeader = 64;           // where the frames start in the ring (web/snd_worklet.js RING_HEADER)
 
 // Two counters that only go up (frames written by the game thread, frames read by the worklet), a status the page sets (0 starting, 1

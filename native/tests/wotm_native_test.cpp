@@ -1439,7 +1439,7 @@ namespace
         useTestBankDisc(e);
         e.setFrameLocked(true);
         const uint32_t bank = e.loadBank(700, 0);
-        e.play(bank, 0, 0x400, 0, 0, 0);
+        e.play(bank, 1, 0x400, 0, 0, 0);   // a looping sound: its voice is still there
         e.advanceFrame(1);
         rb::State st;
         st.add(e.rollbackPiece());
@@ -1541,6 +1541,8 @@ namespace
         auto loudness = [&](int percent) {
             e.setPlayerVolume(0, percent);
             CHECK(st.load(s50));
+            std::vector<int16_t> drain(2 * 48000);   // what earlier frames queued
+            e.mix(drain.data(), 48000);
             e.advanceFrame(1);
             std::vector<int16_t> buf(2 * 800);
             e.mix(buf.data(), 800);

@@ -403,7 +403,7 @@ void wotmSoundBankChurn(uint32_t frame)
 }
 // Once per presented frame (wotm_live.inc): an engine not locked to the game frame (offline) mixes for the browser's audio worklet here, a
 // few frames ahead of what it has played. Nothing to do for raylib's output (it mixes on its own callback) or a locked engine.
-void wotmSoundPump() { wotm::snd::Engine::get().pumpOutput(2400); }   // 50 ms
+void wotmSoundPump() { wotm::snd::Engine::get().pumpOutput(4800); }   // 100 ms
 // Rollback (wotm_rollback.inc): the engine as a snapshot piece
 wotm::rollback::Piece wotmSoundRollbackPiece() { return wotm::snd::Engine::get().rollbackPiece(); }
 // This PC's effects and music volume (AUDIO tab, WOTM_VOL_SFX / WOTM_VOL_MUSIC) into the engine; every presented frame (wotm_live.inc),
