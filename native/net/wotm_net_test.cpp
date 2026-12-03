@@ -3243,6 +3243,41 @@ namespace
         CHECK(readUntil(good, "WELCOME") == "WELCOME 0");
     }
 
+    // a server-side link says why it closed (the server logs it with the player's name): the page's close frame and its code, a
+    // malformed frame, or a connection that ended without a close frame
+    TEST(ws_link_says_why_it_closed)
+    {
+        const auto closedWhy = [](const std::vector<uint8_t> &sendAfterHandshake, bool hangUp) {
+            wotm_net::Listener listener;
+            const uint16_t port = freePort();
+            CHECK(listener.listen(port, "127.0.0.1"));
+            LineSocket raw;
+            CHECK(raw.connect("127.0.0.1", port, 2000));
+            const std::string req = wotm_net::ws::handshakeRequest("127.0.0.1", "/match", "dGhlIHNhbXBsZSBub25jZQ==");
+            raw.sendBytes(req.data(), req.size());
+            LineSocket accepted;
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!listener.accept(accepted) && std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            wotm_net::WsLink link(std::move(accepted));
+            while (!link.ready() && link.pump() && std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            CHECK(link.ready() && link.closeWhy().empty());
+            if (!sendAfterHandshake.empty())
+                raw.sendBytes(sendAfterHandshake.data(), sendAfterHandshake.size());
+            if (hangUp)
+                raw.close();
+            while (link.pump() && std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            return link.closeWhy();
+        };
+        const uint8_t goingAway[2] = {0x03, 0xE9};   // 1001: the page went away (navigation, tab closed)
+        CHECK(closedWhy(wotm_net::ws::encode(wotm_net::ws::kClose, goingAway, 2, true), false) == "the page closed it (code 1001)");
+        CHECK(closedWhy(wotm_net::ws::encode(wotm_net::ws::kClose, nullptr, 0, true), false) == "the page closed it (no code)");
+        CHECK(closedWhy(wotm_net::ws::encode(wotm_net::ws::kText, reinterpret_cast<const uint8_t *>("x"), 1, false), false) == "a malformed frame");
+        CHECK(closedWhy({}, true) == "the connection ended without a close frame");
+    }
+
     // idle (wotm_server then waits Server::kIdleWaitMs between ticks instead of kBusyWaitMs) only while nobody is connected: a
     // native lobby connection, a browser's WebSocket (handshake pending or done) and an ENet peer each keep the server busy, and it
     // is idle again once they have gone

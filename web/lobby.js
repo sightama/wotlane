@@ -170,7 +170,7 @@ export class LobbyClient {
     this.waiting = [];
     this.isClosed = false;
     socket.onmessage = (e) => this.receive(String(e.data));
-    socket.onclose = () => this.closed();
+    socket.onclose = (e) => this.closed(e);
     socket.onerror = () => {};
     this.ready = this.expect(['WELCOME']);
     this.ready.catch(() => this.close());   // a refused HELLO leaves nothing to keep open
@@ -235,10 +235,11 @@ export class LobbyClient {
     }
   }
 
-  closed() {
+  // `e`: the socket's close event; onClose gets its code (1006: dropped with no close frame) and whether the close was clean
+  closed(e) {
     this.isClosed = true;
     for (const w of this.waiting.splice(0)) w.reject(new Error(this.closedByPage ? CLOSED_BY_PAGE : LOST_CONNECTION));
-    this.onClose?.();
+    this.onClose?.({ code: e?.code, clean: e?.wasClean });
   }
 
   // sends a line and resolves with the first of `replies` once all of them arrived, in order

@@ -10,6 +10,7 @@
   wotmGuardPointerLock(canvas);
   const lines = [];
   window.wotmLog = lines;
+  window.wotmOut = (text) => out(text);   // a timestamped line in the log, for the page's modules (front.js)
 
   let bootStatus = null;
 

@@ -275,6 +275,8 @@ namespace wotm_net
                 handleLine(static_cast<int>(i), line);
             if (conns_[i] && (!alive || !conns_[i]->link->open()))
             {
+                if (const std::string why = conns_[i]->link->closeWhy(); !why.empty() && !conns_[i]->name.empty())
+                    log("%s's lobby connection closed: %s", conns_[i]->name.c_str(), why.c_str());
                 dropMember(static_cast<int>(i));
                 conns_[i].reset();
             }
@@ -1674,6 +1676,10 @@ namespace wotm_net
                     onReceive(ref, std::vector<uint8_t>(packet.begin() + 1, packet.end()));   // the channel byte only matters to ENet
             if (!alive || !p.link->open())
             {
+                int si = 0;
+                if (const Match *m = matchOf(ref, si))
+                    log("lobby %s: %s's match connection closed: %s", lobbies_[static_cast<size_t>(m->lobby)].code.c_str(),
+                        m->slots[static_cast<size_t>(si)].name.c_str(), p.link->closeWhy().c_str());
                 onDisconnect(ref);
                 wsPeers_.erase(wsPeers_.begin() + static_cast<long>(i));
                 continue;

@@ -1,0 +1,6 @@
+clean:                  sim  wl-aaed3b7afed87efc full wl-8bef6159494d5307 
+presentation edit:      sim  wl-aaed3b7afed87efc full wl-8df8da054456d668 
+simulation edit:        sim  wl-97e347aa0a67a6f7 full wl-919b258251d4f27a 
+new unfiled file (id):  sim  wl-091686501026c038 full wl-54b69226551c44bc 
+AssertionError: 0 != 1 : native/wotm_unfiled.hpp: file it in exactly one of SIMULATION, PRESENTATION, NOT_IN_GAME (now in [])
+FAILED (failures=1)
