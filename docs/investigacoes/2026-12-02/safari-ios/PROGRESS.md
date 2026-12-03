@@ -30,6 +30,18 @@ Open problem on the Asyncify build: `RangeFile::read` is reached through WASMFS 
 - iOS 27 supports the same iPhones as iOS 26 (iPhone 11 and later), so an Asyncify build only helps people still on iOS 26 or earlier.
 - `safaridriver` has no headless mode and is not enabled on this Mac (`defaults read com.apple.Safari AllowRemoteAutomation` is unset): running real Safari needs a visible window, so the question for Lane stays open. Playwright WebKit is the headless stand-in.
 
+## Second session (paused again at the Claude budget limit)
+
+- Asyncify wasm brotli q11: 3,844,513 bytes (JSPI 3,844,824).
+- WebKit 27.2 with a probe in the JSPI build's `wotm.js`: the main thread reads the disc exactly 4 times in a boot to a fight, all of `/data/SCUS_971.97` (the ELF, 7.4 MB, read by `PS2Runtime::loadELF` through `std::ifstream`). Every other disc read is on the game thread. So Asyncify has to unwind only this chain: `main`, `loadELF`, libc++ `basic_istream::read`, `basic_filebuf::xsgetn`, `fread`, `__stdio_read`, the WASMFS read, `RangeFile::read`. The chain has indirect calls (streambuf virtual `xsgetn`, `FILE::read`, WASMFS `DataFile::read`), so each function holding one must be in `ASYNCIFY_ADD` or `ASYNCIFY_ONLY`.
+- `-sASYNCIFY_ADD=*fread*,readAtOffset*` with indirect calls ignored: works but instruments 210 functions, among them game thread hot paths (`wotm_sync::frame`, `sceCdRead`, `sceMcRead`). Not acceptable for frame time. Wasm 41,915,488 bytes.
+- `-sASYNCIFY_ONLY=main,PS2Runtime::run*,PS2Runtime::loadELF*,*basic_istream*read*,*basic_filebuf*xsgetn*,*basic_filebuf*underflow*,fread,__stdio_read,__wasi_fd_read,__wasi_fd_pread,*RangeFile*read*,wotmWeb*` (wasm 41,849,449 bytes): the linker reports `__wasi_fd_read` and `__wasi_fd_pread` do not exist (inlined or renamed), and in headless WebKit the page dies at boot with `Unreachable code should not be executed` and `call_indirect to a signature that does not match`. So a function on the chain holding the WASMFS virtual call is still missing. This is the open item.
+- A discovery link was started to print the real names: `-sASYNCIFY_IGNORE_INDIRECT -sASYNCIFY_ADVISE -sASYNCIFY_ADD=*wasmfs*,*readv*,*syscall*,*fd_read*,*pread*,*stdio_read*,*DataFile*,*OpenFile*,*sgetn*,*istream*read*,fread,*fread*` (the advice prints "X is in the add-list" for every name that matches). It was killed at the pause before it finished, so `runtime/build_web` may hold a half-written link: run `ninja -C runtime/build_web wotm` under `heavy-run` again (it relinks).
+- Other options if the names stay elusive: read the ELF through the synchronous XHR path on the main thread in an Asyncify build (`web_range_sync` already exists; needs a change in `native/wotm_webdisc.cpp`, which is not in `PRESENTATION` of `tools/build_id.py` and would fork the simulation id for every build: that file only does page IO and could be added to the list).
+- The simulation id includes `tools/runtime_patch/` (`tree_digest`), so this branch's patch change forks the id from the id of `web_dist_jspi` (built before the change). Final A/B has to rebuild both wasm variants from one commit and compare their `version.json` sims.
+- The async link options are now placed last on the link line, so `-sINITIAL_MEMORY=...` in `WOTM_ASYNCIFY_OPTIONS` overrides the 512 MB (for the phone memory test; works for the JSPI variant too if the option is made available there).
+- Harness smoke: `async_ab.mjs --mode cost` in Chrome with the first Asyncify build (indirect calls ignored): 11 reports, present frame 4.54 ms median, 0 mismatches.
+
 ## Next
 
 1. Brotli size of the Asyncify wasm; reconfigure to JSPI/Asyncify as needed.
