@@ -72,13 +72,15 @@ const browsers = [];
 try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${web}/`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
   const pw = await loadPlaywright();
-  const [chromium] = await launchBrowsers(pw, { n: 1, unlockFrames: true });
-  browsers.push(chromium);
-  const firefox = firefoxMembers > 0 || v.joiner === 'firefox' ? await launchFirefox(pw, {}) : null;
-  if (firefox) browsers.push(firefox);
+  // a browser of its own for every player: pages that share a headless browser get throttled behind the newest one
+  const browserFor = async (engine) => {
+    const b = engine === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, unlockFrames: true }))[0];
+    browsers.push(b);
+    return b;
+  };
   const picks = ['3', '1', '2', '4'];
   for (let i = 0; i < members; i++)
-    players.push(await joinWorld(i >= members - firefoxMembers ? firefox : chromium, `M${i + 1}`, picks[i]));
+    players.push(await joinWorld(await browserFor(i >= members - firefoxMembers ? 'firefox' : 'chromium'), `M${i + 1}`, picks[i]));
   // the fight starts on its own (--world-wait) and runs a while before the join
   const fight = Date.now() + 600000;
   while (Date.now() < fight && !/lobby WRLD: match with 8 player\(s\)/.test(serverLog())) await sleep(1000);
@@ -89,7 +91,7 @@ try {
   await sleep(joinAfter * 1000);
   const before = Object.fromEntries(players.map((p) => [p.name, reports(serverLog(), p.name).at(-1)]));
   const joinedAt = Date.now();
-  const joiner = await joinWorld(v.joiner === 'firefox' ? firefox : chromium, 'J1', '10', v['joiner-env']);
+  const joiner = await joinWorld(await browserFor(v.joiner), 'J1', '10', v['joiner-env']);
   const joinMatch = /lobby WRLD: J1 joins the fight in seat (\d+)/;
   const until = joinedAt + Number(v.timeout) * 1000;
   const takeover = /lobby WRLD: J1 takes seat (\d+) over from frame (\d+) \((\d+) ms after joining\)/;
@@ -101,8 +103,8 @@ try {
   }
   const text = serverLog();
   check('the joiner got a bot\'s seat among 5 to 8', joinMatch.test(text), joinMatch.exec(text)?.[0] ?? '');
-  const state = /the fight's state at frame (\d+) arrived \((\d+) bytes, (\d+) ms\)/.exec(text);
-  check('a member sent the fight\'s state and the server relayed it', !!state, state ? `frame ${state[1]}, ${state[2]} bytes, ${state[3]} ms` : '');
+  const state = /the fight's state at frame (\d+) arrived \((\d+) bytes, (\d+) ms, (\d+) of (\d+) donor/.exec(text);
+  check('a member sent the fight\'s state and the server relayed it', !!state, state ? `frame ${state[1]}, ${state[2]} bytes, ${state[3]} ms, ${state[4]} of ${state[5]} donor(s) alike` : '');
   const t = takeover.exec(text);
   if (v.expect === 'giveup') {
     check('the joiner could not catch up and gave up (or was refused for it)', !t && (gaveUp || /J1 refused \(you could not catch up/.test(text)),
