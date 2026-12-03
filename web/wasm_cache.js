@@ -84,9 +84,23 @@ async function instantiateCached({ response, imports, fetchWasm, evict, wasm = W
   try {
     return { ...await wasm.instantiateStreaming(fresh, imports), source: 'network' };
   } catch (e) {
+    if (!(e instanceof TypeError)) throw e;   // a module that does not link or run is no better for another way of compiling it
     return { ...await wasm.instantiate(await copy.arrayBuffer(), imports), source: 'network' };
   }
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { loadWasm, dropWasm, instantiateCached };
-else globalThis.wotmWasmCache = { loadWasm, dropWasm, instantiateCached };
+// The `instantiateWasm` hook Emscripten calls with its imports and a callback: compiles the cached copy (instantiateCached) and hands
+// the result to the callback. Only a failure to instantiate reaches `onAbort`; what the callback throws (Emscripten unwinds the start
+// with exceptions) is the runtime's own and goes on as it would from any callback.
+function wasmHook({ response, fetchWasm, evict, log, onAbort, wasm = WebAssembly }) {
+  return (imports, done) => {
+    instantiateCached({ response, imports, fetchWasm, evict, wasm, log }).then(
+      (r) => { log(`wasm compiled from the ${r.source}`); done(r.instance, r.module); },
+      (e) => onAbort(String(e?.message ?? e)),
+    );
+    return {};
+  };
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { loadWasm, dropWasm, instantiateCached, wasmHook };
+else globalThis.wotmWasmCache = { loadWasm, dropWasm, instantiateCached, wasmHook };

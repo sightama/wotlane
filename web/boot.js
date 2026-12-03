@@ -314,13 +314,11 @@
       // wasmWarm has settled: a copy kept under the wasm's hash is what the game compiles (set here, not with the module, which exists
       // before the lookup is done)
       if (wasmFromCache) {
-        window.Module.instantiateWasm = (imports, done) => {
-          window.wotmWasmCache.instantiateCached({
-            response: wasmFromCache, imports, fetchWasm: () => fetch('wotm.wasm'), log: (m) => out('[web] ' + m),
-            evict: () => window.wotmWasmCache.dropWasm({ caches: window.caches, sha: wasmSha }),
-          }).then((r) => { out('[web] wasm compiled from the ' + r.source); done(r.instance, r.module); }).catch((e) => window.Module.onAbort(e.message));
-          return {};
-        };
+        window.Module.instantiateWasm = window.wotmWasmCache.wasmHook({
+          response: wasmFromCache, fetchWasm: () => fetch('wotm.wasm'), log: (m) => out('[web] ' + m),
+          evict: () => window.wotmWasmCache.dropWasm({ caches: window.caches, sha: wasmSha }),
+          onAbort: (message) => window.Module.onAbort(message),
+        });
       }
       const script = document.createElement('script');
       script.src = 'wotm.js';

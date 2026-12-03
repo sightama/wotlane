@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { loadWasm, dropWasm, instantiateCached } = createRequire(import.meta.url)('./wasm_cache.js');
+const { loadWasm, dropWasm, instantiateCached, wasmHook } = createRequire(import.meta.url)('./wasm_cache.js');
 
 const BYTES = Uint8Array.from({ length: 64 }, (_, i) => (i * 7) % 251);
 const hex = async (bytes) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -164,9 +164,9 @@ test('dropWasm removes the copy of a hash', async () => {
 });
 
 // a stand-in for the WebAssembly namespace: `badStreams` streaming compiles fail, then they work; instantiate fails `badBuffers` times
-function fakeWasm({ badStreams = 0, badBuffers = 0 } = {}) {
+function fakeWasm({ badStreams = 0, badBuffers = 0, streamError = () => new TypeError('wrong content type') } = {}) {
   const w = { streamed: 0, buffered: 0 };
-  w.instantiateStreaming = async (r) => { await r; if (w.streamed++ < badStreams) throw new Error('CompileError'); return { instance: 'i', module: 'm' }; };
+  w.instantiateStreaming = async (r) => { await r; if (w.streamed++ < badStreams) throw streamError(); return { instance: 'i', module: 'm' }; };
   w.instantiate = async () => { if (w.buffered++ < badBuffers) throw new Error('CompileError'); return { instance: 'i2', module: 'm2' }; };
   return w;
 }
@@ -241,4 +241,55 @@ test('the source of the compiled copy is reported', async () => {
   const w = fakeWasm();
   const r = await instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: fakeNetwork(), evict: async () => {}, wasm: w, log: () => {} });
   assert.equal(r.source, 'cache');
+});
+
+test('an incompatible module (LinkError, RuntimeError) is not compiled a second time from an array buffer', async () => {
+  for (const make of [() => new WebAssembly.LinkError('import'), () => new WebAssembly.RuntimeError('trap')]) {
+    const w = fakeWasm({ badStreams: 2, streamError: make });
+    const net = fakeNetwork();
+    await assert.rejects(instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: net, evict: async () => {}, wasm: w, log: () => {} }));
+    assert.equal(w.buffered, 0);
+    assert.equal(net.calls, 1);
+  }
+});
+
+function hook(w, onAbort, done) {
+  return wasmHook({ response: wasmResponse(), fetchWasm: fakeNetwork(), evict: async () => {}, log: () => {}, wasm: w, onAbort })({}, done);
+}
+const settle = () => new Promise((r) => setTimeout(r, 10));
+
+test('the hook hands the instance to the runtime and does not abort', async () => {
+  const got = [];
+  const aborts = [];
+  assert.deepEqual(hook(fakeWasm(), (m) => aborts.push(m), (i, m) => got.push([i, m])), {});
+  await settle();
+  assert.deepEqual(got, [['i', 'm']]);
+  assert.deepEqual(aborts, []);
+});
+
+test('a failure to compile aborts with a message, whatever was thrown', async () => {
+  const aborts = [];
+  hook(fakeWasm({ badStreams: 2, badBuffers: 1, streamError: () => new TypeError('x') }), (m) => aborts.push(m), () => {});
+  hook(fakeWasm({ badStreams: 2, badBuffers: 1, streamError: () => new TypeError('x') }), (m) => aborts.push(m), () => {});
+  await settle();
+  assert.equal(aborts.length, 2);
+  assert.ok(aborts.every((m) => typeof m === 'string' && m.length > 0));
+});
+
+test('what the runtime throws inside its own callback (an unwind) is not an abort', async () => {
+  const aborts = [];
+  const surfaced = [];
+  // the runner treats an unhandled rejection as a failure: take its listeners away for the duration, to see the throw arrive
+  const saved = process.listeners('unhandledRejection');
+  process.removeAllListeners('unhandledRejection');
+  process.on('unhandledRejection', (reason) => surfaced.push(reason));
+  try {
+    hook(fakeWasm(), (m) => aborts.push(m), () => { throw 'unwind'; });
+    await settle();
+  } finally {
+    process.removeAllListeners('unhandledRejection');
+    for (const l of saved) process.on('unhandledRejection', l);
+  }
+  assert.deepEqual(aborts, []);
+  assert.deepEqual(surfaced, ['unwind']);
 });
