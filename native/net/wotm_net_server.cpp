@@ -824,7 +824,7 @@ namespace wotm_net
         const std::map<std::string, std::string> kv = proto::keyValues(w);
         int mods = 0;
         if (auto it = kv.find("mods"); it != kv.end() && !wotm::modifiers::parse(it->second, mods))
-            return void(c.link->sendLine("ERROR unknown modifier in \"" + it->second + "\" (known: jump, fast, turbo)"));
+            return void(c.link->sendLine("ERROR unknown modifier in \"" + it->second + "\" (known: jump, fast, turbo, glass, grow, kills)"));
         if (auto it = kv.find("stage"); it != kv.end() && !proto::validStage(it->second))
             return void(c.link->sendLine("ERROR bad stage \"" + it->second + "\" (a stage number, or a saved map's id: a letter, then a-z, 0-9 "
                                          "and _, up to 16)"));

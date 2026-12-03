@@ -4277,6 +4277,18 @@ namespace
         CHECK(readUntil(a, "ERROR").find("world") != std::string::npos);
     }
 
+    TEST(world_plays_low_health_growth_and_kill_counting_unless_told_otherwise)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.world = true;
+        cfg.worldStartWaitMs = 600000;
+        CHECK(cfg.worldMods == "glass,grow,kills");
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=glass,grow,kills");
+    }
+
     TEST(world_first_member_starts_a_countdown_and_the_match_starts_on_its_own)
     {
         ServerConfig cfg = worldConfig();

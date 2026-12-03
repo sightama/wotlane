@@ -420,6 +420,7 @@ namespace wotm_rollback
         add(rb::memoryPiece("orbit camera: inputs", orbit::g_in, sizeof orbit::g_in));
         add(wotm_split4::rollbackPiece());
         add(rb::memoryPiece("modifiers: gravity", &wotm_modifiers::g_gravityWritten, sizeof wotm_modifiers::g_gravityWritten));
+        add(rb::memoryPiece("world: kill streaks and deaths counted", &wotm_world::g_state, sizeof wotm_world::g_state));   // the fight book is the lms piece
         add(fastClipsPiece());
         add(atomicPiece("intro skip armed", wotm_training::g_introArmed));
         add(rb::memoryPiece("cheats: god mode applied", &g_godApplied, sizeof g_godApplied));   // WOTM_CHEATS (tests)

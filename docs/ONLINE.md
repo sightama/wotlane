@@ -283,7 +283,7 @@ from before it), so the wire changes only by adding, and every addition is negot
 It is one never-ending fight on Tsunopolis (stage 9) with the stock roster, free for all.
 
 - **No owner, fixed settings.** `SET`, `START`, `KICK` and `OWNER` are refused. Stage 9, wins 0 and the modifiers come from
-  `--world-mods` (a lobby's list, default none).
+  `--world-mods` (a lobby's list, default `glass,grow,kills`).
 - **Seats.** 8. Each of the ten playable species once, no created skins. A page reload gives the seat up (the world keeps no ghosts).
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken. With no member left the world starts over: the next fight is a fresh stage.
