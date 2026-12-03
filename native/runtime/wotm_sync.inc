@@ -171,7 +171,7 @@ namespace wotm_sync
 
     // presses this PC's pad made while the match waited for the network (wotm_keylatch.hpp): netWaitFrame polls, sampleInputs delivers
     wotm::keylatch::Taps g_taps;
-    double tapClockMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+    double tapClockMs() { return wotm::latency::nowMs(); }   // the latency stats' clock: a late press's time is their start
 
     uint32_t g_netStalls = 0;    // waits for the other players' input in the match (netWaitFrame)
     double g_netStallMs = 0.0;
@@ -190,15 +190,18 @@ namespace wotm_sync
 #endif
     }
 
-    void latencyProbe(const wotm_net::PadState &s, uint32_t frame)
+    // `lateAt`: when a press that waited in the queue (wotm_keylatch.hpp) was first seen, 0 for a live sample. A late press is timed from
+    // then, and the page's press time (which belongs to the presses of the wait) is taken with it
+    void latencyProbe(const wotm_net::PadState &s, uint32_t frame, double lateAt)
     {
         const double now = wotm::latency::nowMs();
         const bool pressed = (g_latencyButtons & static_cast<uint16_t>(~s.buttons)) != 0u;   // active low: a bit that went 1 -> 0
         g_latencyButtons = s.buttons;
 #ifdef __EMSCRIPTEN__
-        const double pressAt = wotmWebTakeInputAt();
+        const double pageAt = wotmWebTakeInputAt();
+        const double pressAt = lateAt > 0.0 ? lateAt : pageAt;
 #else
-        const double pressAt = 0.0;
+        const double pressAt = lateAt;
 #endif
         if (pressed && frame != wotm_net::MatchClient::kNoFrame)
             wotm::latency::tracker().sampled(frame, pressAt, now, g_netStallMs);
@@ -222,7 +225,11 @@ namespace wotm_sync
             // personal pause (#16): with this player's own menu open (and until its buttons are released) the monster gets neutral
             // input, the camera settings still travel; PAUSE MATCH FOR EVERYONE sends one frame of Start alone
             bool start = false;
-            if (wotmPersonalPause(s.buttons, start))
+            const bool options = wotmPersonalOptions();
+            const bool neutral = wotmPersonalPause(s.buttons, s.ly, start);
+            if (options || wotmPersonalOptions())   // RECOMPILED OPTIONS reads the devices itself: the presses queued meanwhile are its own
+                g_taps.drop();
+            if (neutral)
             {
                 const uint16_t cam = s.cam;
                 s = wotm_net::PadState{};
@@ -231,7 +238,7 @@ namespace wotm_sync
                     s.buttons &= static_cast<uint16_t>(~wotm::personalpause::kStart);
             }
             const uint32_t at = g_net->pushSample(s);   // fills frame index + this player's current delay (the delay may step: LocalSchedule)
-            latencyProbe(s, at);
+            latencyProbe(s, at, g_taps.pressAt());
             if (!g_loggedLocal && !idle(s))
             {
                 g_loggedLocal = true;
@@ -625,7 +632,10 @@ namespace wotm_sync
         const auto t0 = std::chrono::steady_clock::now();
         wotm_netstatus::g_waiting = true;
         bool shown = false;
-        // every 10 ms the pad is polled: a tap shorter than the wait still reaches the next sample (g_taps)
+        // every 10 ms the pad is polled: a tap shorter than the wait still reaches the next sample (g_taps); the polls keep the menu
+        // mode the wait began in and leave the wheel to the frame's own reads (wotmPadWaitPoll), until the wait ends however it ends
+        wotmPadWaitPoll(true);
+        struct EndPolls { ~EndPolls() { wotmPadWaitPoll(false); } } endPolls;
         while (!g_net->waitFrame(frame, 10) && !stopRequested())
         {
             g_taps.poll(sampleLocal(0).buttons, tapClockMs());

@@ -2,6 +2,7 @@
 // ABOUTME: samples it sends carry the presses it found, one per sample and in order. Pure; tested in native/tests.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 
@@ -26,6 +27,43 @@ public:
     uint16_t sample(uint16_t btns, double nowMs)
     {
         note(btns, nowMs);
+        pressAt_ = 0.0;
+        const uint16_t out = next(btns, nowMs);
+        shown_ = static_cast<uint16_t>(~out);
+        return out;
+    }
+
+    // when the press the last sample delivered was first seen (the latency stats' start) if it waited in the queue; 0 for a press seen
+    // and delivered by the same sample (a live one: the page's own press time counts) or none
+    double pressAt() const { return pressAt_; }
+    // the samples are not the live pad: a press waits in the queue, or a delivered one's release is due
+    bool deferring() const { return !taps_.empty() || release_ != 0; }
+
+    // a menu that reads the devices itself took the presses: the queue goes, what is held stays held (no new press from it)
+    void drop()
+    {
+        taps_.clear();
+        release_ = 0;
+    }
+
+    // a new match: nothing queued, nothing held
+    void clear()
+    {
+        drop();
+        held_ = 0;
+        shown_ = 0;
+        pressAt_ = 0.0;
+    }
+
+private:
+    struct Tap
+    {
+        uint16_t buttons;   // active high: the buttons that went down
+        double atMs;
+    };
+
+    uint16_t next(uint16_t btns, double nowMs)
+    {
         const uint16_t live = static_cast<uint16_t>(~btns);
         if (release_)   // the sample after a delivered press goes without it
         {
@@ -35,28 +73,17 @@ public:
         }
         if (taps_.empty())
             return btns;
-        const uint16_t press = taps_.front().buttons;
+        if (taps_.front().buttons & shown_)   // its button was down in the last sample: a sample without it first, so it is a new press
+            return static_cast<uint16_t>(btns | waiting());
+        const Tap tap = taps_.front();
         taps_.pop_front();
         const uint16_t later = waiting();
         // a press whose button is still held, with no later press of it queued, goes on as the live hold
-        release_ = static_cast<uint16_t>(press & ~(live & ~later));
-        return static_cast<uint16_t>((btns | later) & ~press);
+        release_ = static_cast<uint16_t>(tap.buttons & ~(live & ~later));
+        if (tap.atMs != nowMs)   // it waited in the queue: timed from when it was seen, not as a live press
+            pressAt_ = tap.atMs;
+        return static_cast<uint16_t>((btns | later) & ~tap.buttons);
     }
-
-    // a new match: nothing queued, nothing held
-    void clear()
-    {
-        taps_.clear();
-        held_ = 0;
-        release_ = 0;
-    }
-
-private:
-    struct Tap
-    {
-        uint16_t buttons;   // active high: the buttons that went down
-        double atMs;
-    };
 
     // records the buttons that went down since the last poll or sample, after dropping presses too old to deliver
     void note(uint16_t btns, double nowMs)
@@ -82,5 +109,25 @@ private:
     std::deque<Tap> taps_;
     uint16_t held_ = 0;      // active high: the buttons down at the last poll or sample
     uint16_t release_ = 0;   // active high: buttons the next sample shows released
+    uint16_t shown_ = 0;     // active high: the buttons the last sample showed down
+    double pressAt_ = 0.0;   // pressAt()
+};
+
+// What the pad reads of a network wait (Taps::poll) see of the frame's state: the menu modes the wait began in (a menu screen and the
+// game's mouse menus refresh them once per frame, and the wait holds the frames back, so they would lapse and change what a key
+// means), and no wheel step (a notch stays for the frame's own reads, where the menus also read it). Set on the game thread.
+struct WaitModes
+{
+    std::atomic<bool> polling{false}, menus{false}, gameMenu{false};   // atomic: the window thread asks inMenus too
+    void begin(bool menusNow, bool gameMenuNow)
+    {
+        menus.store(menusNow, std::memory_order_relaxed);
+        gameMenu.store(gameMenuNow, std::memory_order_relaxed);
+        polling.store(true, std::memory_order_release);
+    }
+    void end() { polling.store(false, std::memory_order_release); }
+    bool inMenus(bool now) const { return polling.load(std::memory_order_acquire) ? menus.load(std::memory_order_relaxed) : now; }
+    bool inGameMenu(bool now) const { return polling.load(std::memory_order_acquire) ? gameMenu.load(std::memory_order_relaxed) : now; }
+    bool stepsWheel() const { return !polling.load(std::memory_order_acquire); }
 };
 }

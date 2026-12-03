@@ -458,6 +458,76 @@ namespace
         CHECK(taps.sample(kTapNone, 20.0) == kTapNone);
     }
 
+    // DOWN held at one sample, released and pressed again during the wait: the next samples show it go up, then down (two presses)
+    TEST(pad_press_again_of_a_button_the_last_sample_held_gets_its_release_first)
+    {
+        wotm::keylatch::Taps taps;
+        CHECK(taps.sample(pressed(kTapDown), 0.0) == pressed(kTapDown));
+        taps.poll(kTapNone, 50.0);
+        taps.poll(pressed(kTapDown), 120.0);
+        taps.poll(kTapNone, 180.0);
+        CHECK(taps.sample(kTapNone, 250.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 266.0) == pressed(kTapDown));
+        CHECK(taps.sample(kTapNone, 282.0) == kTapNone);
+    }
+
+    // the latency stats time a late press from when the wait's poll saw it go down; a live press has no such time (the page's own)
+    TEST(pad_late_press_carries_the_time_the_poll_saw_it)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 40.0);
+        taps.poll(kTapNone, 50.0);
+        CHECK(taps.sample(kTapNone, 100.0) == pressed(kTapCross));
+        CHECK(taps.pressAt() == 40.0);
+        CHECK(taps.sample(kTapNone, 116.0) == kTapNone);
+        CHECK(taps.pressAt() == 0.0);
+        CHECK(taps.sample(pressed(kTapUp), 132.0) == pressed(kTapUp));   // pressed and still held at the sample: a live press
+        CHECK(taps.pressAt() == 0.0);
+    }
+
+    // while samples are held back (a late press or its release under way), the page's press time is not the sample's: deferring() says so
+    TEST(pad_taps_say_when_a_sample_is_not_the_live_pad)
+    {
+        wotm::keylatch::Taps taps;
+        CHECK(!taps.deferring());
+        taps.poll(pressed(kTapDown), 0.0);
+        taps.poll(kTapNone, 10.0);
+        taps.poll(pressed(kTapUp), 20.0);
+        taps.poll(kTapNone, 30.0);
+        CHECK(taps.deferring());
+        taps.sample(kTapNone, 40.0);   // DOWN
+        taps.sample(kTapNone, 56.0);   // release
+        taps.sample(kTapNone, 72.0);   // UP
+        taps.sample(kTapNone, 88.0);   // release
+        CHECK(!taps.deferring());
+    }
+
+    // the pad reads of a network wait see the menu modes the wait began in (the menus refresh them once per frame, and the wait holds the
+    // frames back) and leave the wheel's notches to the frame's own reads; outside a wait, the reads see the modes as they are
+    TEST(pad_wait_polls_keep_the_menu_modes_and_leave_the_wheel)
+    {
+        wotm::keylatch::WaitModes w;
+        CHECK(w.inMenus(true) && !w.inMenus(false) && w.inGameMenu(true) && w.stepsWheel());
+        w.begin(true, false);   // a wait in a menu screen
+        CHECK(w.inMenus(false) && !w.inGameMenu(true) && !w.stepsWheel());
+        w.end();
+        CHECK(!w.inMenus(false) && w.inGameMenu(true) && w.stepsWheel());
+        w.begin(false, true);   // a wait in the pause (the game's mouse menu)
+        CHECK(!w.inMenus(true) && w.inGameMenu(false));
+    }
+
+    // a menu that reads the devices itself (RECOMPILED OPTIONS) takes the presses: drop() forgets the queue but not what is held, so a
+    // button still down is no new press afterwards
+    TEST(pad_taps_drop_keeps_what_is_held)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 0.0);
+        taps.poll(pressed(static_cast<uint16_t>(kTapCross | kTapUp)), 10.0);
+        taps.drop();
+        CHECK(taps.sample(pressed(static_cast<uint16_t>(kTapCross | kTapUp)), 20.0) == pressed(static_cast<uint16_t>(kTapCross | kTapUp)));
+        CHECK(!taps.deferring());
+    }
+
     // The browser's blending guard (PaceGuard): judged by the present interval actually reached, since the drawing's cost is in
     // the browser's GPU process, out of sight of this thread
     TEST(pace_guard_keeps_blending_while_frames_keep_the_period)
@@ -1530,6 +1600,16 @@ namespace
         CHECK(pp::listKeys(0xFFFF & ~0x1000).back && pp::listKeys(0xFFFF & ~0x2000).back);
         const pp::ListKeys start = pp::listKeys(0xFFFF & ~pp::kStart);   // Start has its own edge (it closes the menu)
         CHECK(!start.up && !start.down && !start.ok && !start.back);
+    }
+
+    // the left stick moves the list too (a gamepad's, and the keyboard's arrows, which drive the stick): past 60% of its travel
+    TEST(personal_pause_list_follows_the_sampled_stick)
+    {
+        namespace pp = wotm::personalpause;
+        CHECK(pp::listKeys(0xFFFF, 0x00).up && !pp::listKeys(0xFFFF, 0x00).down);
+        CHECK(pp::listKeys(0xFFFF, 0xFF).down && !pp::listKeys(0xFFFF, 0xFF).up);
+        const pp::ListKeys centered = pp::listKeys(0xFFFF, 0x80), slight = pp::listKeys(0xFFFF, 0x60);
+        CHECK(!centered.up && !centered.down && !slight.up && !slight.down);
     }
 
     // A game dialog appearing while the menu is open (the match ends, someone else pauses for everyone) closes it: the game's own

@@ -114,7 +114,9 @@ void wotmBarView(int view);   // wotm_live.inc: view of the bars that follow
 void wotmSoundFrame(unsigned fields, bool output);   // wotm_snd.inc: sound advances one game frame (deterministic mode)
 wotm::rollback::Piece wotmSoundRollbackPiece();   // wotm_snd.inc: the sound engine as a rollback snapshot piece
 uint32_t wotmSoundBankGeneration();               // wotm_snd.inc: sound banks loaded and unloaded so far (a change is a barrier)
-bool wotmPersonalPause(uint16_t buttons, bool &start);   // wotm_mainmenu.inc: network match, this player's own menu (personal pause)
+bool wotmPersonalPause(uint16_t buttons, uint8_t ly, bool &start);   // wotm_mainmenu.inc: network match, this player's own menu (personal pause)
+bool wotmPersonalOptions();   // wotm_mainmenu.inc: the personal pause's RECOMPILED OPTIONS is open (it reads the devices itself)
+void wotmPadWaitPoll(bool on);   // wotm_pad.inc: a network wait's pad polls begin (true) and end (false)
 void wotmHudAnchor(const uint8_t *rdram, float cx, float cy, const float *world, bool bars);   // wotm_live.inc: health icon (photo mode)
 void wotmHudAnchorEnd();
 float wotmHealthIconShift(const uint8_t *rdram, float rx);   // wotm_live.inc: bar x clamped to the widescreen view's edge
