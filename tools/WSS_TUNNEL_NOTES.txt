@@ -1,8 +1,0 @@
-WIP (on hold until the Claude budget resets): TLS path for the load bot.
-Decision: no TLS in the shared netcode library. A small tunnel (tools/wss_tunnel.py) takes the bot's plain ws:// match connection on
-127.0.0.1, rewrites the Host header to the real host and speaks TLS to Caddy, so Caddy sees what a browser sends.
-Done: tools/test_wss_tunnel.py (fails: wss_tunnel.py does not exist yet).
-Next: tools/wss_tunnel.py (rewrite_host, host_header, parse_wss, Tunnel(host, port, cafile, insecure) with start/close/stats/.port, CLI),
-tools/load_wss.sh (starts the tunnel, runs wotm_net_load --match-url ws://127.0.0.1:P/match, prints the tunnel counters), local end-to-end
-check with brew caddy (tls internal), README update, PR to wip/browser, ask coordinator for the cross-family review.
-Delete this note before the PR.

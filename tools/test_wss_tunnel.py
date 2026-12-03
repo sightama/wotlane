@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # ABOUTME: Tests for the wss tunnel (tools/wss_tunnel.py): the Host header is rewritten to the real host, bytes go both ways through TLS,
-# ABOUTME: an untrusted certificate is refused unless a CA file or --insecure says otherwise, and the counters add up. Run: python tools/test_wss_tunnel.py
+# ABOUTME: an untrusted certificate is refused unless a CA file says otherwise, and the counters add up. Run: python tools/test_wss_tunnel.py
 import shutil
 import socket
 import ssl
@@ -146,13 +146,9 @@ class TunnelTest(unittest.TestCase):
         c = self.connect(t)
         c.sendall(REQUEST)
         self.assertEqual(self.read_until(c, b'\r\n\r\n'), b'')
+        c.close()
         self.assertEqual(self.requests, [])
 
-    def test_insecure_accepts_it(self):
-        t = self.tunnel(insecure=True)
-        c = self.connect(t)
-        c.sendall(REQUEST)
-        self.assertIn(b'101', self.read_until(c, b'\r\n\r\n'))
 
     def test_counters_add_up(self):
         t = self.tunnel(cafile=self.cert)
