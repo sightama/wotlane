@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ABOUTME: Build identity for the netcode: the simulation id (what decides the game's states: native/ less its presentation files,
+# ABOUTME: Build identity for the netcode: the simulation id (what decides the game's states: native/ less its presentation and not-in-the-game files,
 # ABOUTME: runtime patches, PS2Recomp commit, recompiled game, build folder) that lobbies compare, and the full id of the whole build.
 """Usage: python tools/build_id.py [--runtime <folder>] [--build build_dev] [--full] [--write]
 
@@ -7,7 +7,7 @@ Prints the simulation id (--full: the full id). --write writes both next to the 
 and the page send to the server and lobbies compare) and wotm.fullid (which picks the build a page loads).
 
 Two machines only simulate identically with the same code. The simulation id leaves out PRESENTATION, the files that only draw or
-present (a drawing-only change keeps it, so players on either build share a lobby); every other file counts, and a file that mixes
+present, and NOT_IN_GAME, the files that are not in the game (a drawing-only change keeps it, so players on either build share a lobby); every other file counts, and a file that mixes
 drawing with game hooks stays in. If a file is ever misfiled, the server's per-frame state hash still stops the match (desync).
 
 The compiler is left out: game code builds with strict FP, so MSVC on Windows and clang on the Mac produce the same states, and
@@ -43,7 +43,9 @@ PRESENTATION = (
     'native/runtime/wotm_menufont.inc', 'native/runtime/wotm_legend.inc', 'native/runtime/wotm_prompts.inc',
 )
 
-# Not in the game: the standalone viewers and players, tests, art, the Windows resources and build script. Left out of the simulation id.
+# Not in the game: the standalone viewers and players, tests, and the build script; also the Windows resources (wotm.rc links the icon
+# and the embedded UI assets into the exe: pure visuals, kept apart from PRESENTATION because the pattern check reads C++ only).
+# Left out of the simulation id.
 NOT_IN_GAME = (
     'native/fmvplay.cpp', 'native/monview.cpp', 'native/sndplay.cpp', 'native/viewer.cpp', 'native/tests', 'native/assets',
     'native/build.bat', 'native/wotm.ico', 'native/wotm.rc',
@@ -128,8 +130,12 @@ def ps2recomp_head(runtime):
 
 
 def compute(repo, runtime, build, ps2recomp_commit=None, simulation=False):
-    """The full id, or with simulation=True the simulation id (native/ without PRESENTATION)."""
-    skip = tuple(p[len('native/'):] for p in PRESENTATION + NOT_IN_GAME) if simulation else ()
+    """The full id, or with simulation=True the simulation id (native/ without PRESENTATION and NOT_IN_GAME)."""
+    left_out = PRESENTATION + NOT_IN_GAME
+    for p in left_out:
+        if not p.startswith('native/') or p.endswith('/') or '\\' in p:
+            raise ValueError(f'{p!r}: a left-out entry is written native/<path>, forward slashes, no trailing slash')
+    skip = tuple(p[len('native/'):] for p in left_out) if simulation else ()
     parts = {
         'id': 'simulation' if simulation else 'full',   # never the same value for the two kinds
         'native': tree_digest(repo / 'native', skip_dirs=('build', '__pycache__'), skip=skip),   # build outputs (net, tests)
