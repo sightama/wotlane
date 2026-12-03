@@ -31,9 +31,11 @@ now runs 16 tests, OK. No game, browser or heavy run was needed: the id is a has
 
 ## Not done: files that could leave the simulation id
 These pass the pattern check but are included by simulation files that mix drawing with hooks, so moving them is a judgment call
-for the owner, not a hash trick: `wotm_saveicon.hpp`, `wotm_savepics.hpp` (included by `wotm_scene.inc`, `wotm_save.inc`),
+for the owner, not a hash trick (`wotm_saveicon.hpp` was proven and moved in #260; the other five stay, with the reason per file in
+`files-out-of-simulation.md`): `wotm_savepics.hpp` (included by `wotm_scene.inc`, `wotm_save.inc`),
 `wotm_hudedge.hpp`, `wotm_netstatus.h`, `wotm_personalpause.hpp`, `wotm_fmv.hpp`. The bigger win is splitting `wotm_scene.inc`
 and `wotm_live.inc` (drawing mixed with hooks), a separate refactor.
 
 ## PRs
-PR link is added to this file once it is merged.
+- #258 (merged, 1d1f21f9): the classification lists and the test; its Neon review fixes are in the merge.
+- #260: `wotm_saveicon.hpp` leaves the simulation id; the per-file verdicts for the other five are in `files-out-of-simulation.md`.
