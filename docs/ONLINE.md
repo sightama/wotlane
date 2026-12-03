@@ -278,13 +278,23 @@ from before it), so the wire changes only by adding, and every addition is negot
 ## The global world
 
 `wotm_server --world` opens one server-owned lobby, code `WRLD`, that exists from the start, is listed like any lobby and never closes.
-It is one never-ending fight on Tsunopolis (stage 9) with the stock roster, free for all.
+It is one fight at a time, free for all with the stock roster, that moves to the next city every `--world-rotate` seconds.
 
-- **No owner, fixed settings.** `SET`, `START`, `KICK` and `OWNER` are refused. Stage 9, wins 0 and the modifiers come from
-  `--world-mods` (a lobby's list, default `glass,grow,kills`).
+- **No owner, fixed settings.** `SET`, `START`, `KICK` and `OWNER` are refused. Wins 0 and the modifiers come from
+  `--world-mods` (a lobby's list, default `glass,grow,kills`); the stage is the rotation's (below).
 - **Seats.** 8. Each of the ten playable species once, no created skins. A page reload gives the seat up (the world keeps no ghosts).
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
-  all 8 seats are taken. With no member left the world starts over: the next fight is a fresh stage.
+  all 8 seats are taken. With no member left the world starts over: the next fight is on the stage the rotation reached.
+- **Rotation.** The first fight is on Tsunopolis (9). A fight lasts `--world-rotate` seconds (default 600; 0: it never rotates) from its
+  match being made; then every member gets `WORLD WRLD rotating stage=<city> next=<city>`, is refused out of the match (`Reject`
+  `world-rotating next=<city> ...`) and leaves the world's lobby (`LEFT WRLD`), and the empty world starts over on `next`. The cities are
+  `--world-stages` (default `1,2,4,7,9,11`: Midtown Park, Gamblers Gulch, Metro City, Baytown, Tsunopolis, Capitol; at least two different
+  stock stage numbers, no saved maps, whose files are not on every PC), in that order, wrapping. The page of each member reloads and joins the
+  world again by itself (`web/world.js` `storeWorldRejoin`).
+- **Vote.** In the last `--world-vote` seconds of a fight (default 60) members send `VOTE <stage>` (another city of the list than the one
+  being fought; voting again moves the vote; `ERROR no vote is open`, `ERROR that city is not a choice`). The city with most votes is next;
+  a tie goes to the first tied city after the current one in the list's order, and no votes to the list's next. A member who leaves takes their
+  vote back. The tally is `native/net/wotm_world_stages.hpp` `Vote`.
 - **Joining a fight in progress** is refused with `ERROR world-busy ...` (seats free, but joining mid-fight does not exist yet) or
   `ERROR world-full ...` (8 fighters). Whoever leaves a fight (its match connection ends) leaves the world's lobby too (`LEFT WRLD`).
 - **Build.** `--world-build <simulation id>` pins the build the world accepts; without it the first member's build holds until the
@@ -292,8 +302,9 @@ It is one never-ending fight on Tsunopolis (stage 9) with the stock roster, free
 - **Sizing.** `sh tools/load_server.sh [--groups N] [--bots N] [--seconds S] [--rounds N] [--world] [--ws]` starts a local server and
   runs `wotm_net_load` bots against it (private lobbies, or the world; `--ws` plays the matches over the WebSocket as the site
   does). It prints matches played and failed, frame wait percentiles, round trip and the server's CPU time and peak memory.
-- **`WORLD <code> waiting|fighting seats=<n>/8 [start_in=<seconds>]`** goes to members at wire level 2 on every change and each second
-  of a countdown.
+- **`WORLD <code> waiting|fighting seats=<n>/8 [stage=<city>] [start_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]`**
+  goes to members at wire level 2 on every change, each second of a countdown and each second while the vote is open (`stage` only on a server
+  that rotates). `WORLD <code> rotating stage=<city> next=<city>` is the end of a fight.
 
 ## Diagnostics
 

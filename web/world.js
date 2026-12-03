@@ -18,11 +18,56 @@ export function withoutWorld(lobbies) {
   return lobbies.filter((l) => l.code !== WORLD_CODE);
 }
 
+// the stock cities the world rotates through (native/net/wotm_world_stages.hpp kDefaultCities)
+const CITY_NAMES = { 1: 'Midtown Park', 2: 'Gamblers Gulch', 4: 'Metro City', 7: 'Baytown', 9: 'Tsunopolis', 11: 'Capitol' };
+export function cityName(stage) {
+  return CITY_NAMES[stage] ?? `Stage ${stage}`;
+}
+
 // the waiting card's line, from a WORLD line (parseWorld)
 export function worldStatusLine(w) {
+  if (w.rotating) return `The fight is over. Next city: ${cityName(w.next)}.`;
   if (w.fighting) return `The fight is on: ${w.seats} of ${w.max}.`;
-  if (w.startIn === null) return `All ${w.max} places are taken. Starting.`;
-  return `The fight starts in ${w.startIn} s. ${w.seats} of ${w.max} seated.`;
+  const city = w.stage ? `in ${cityName(w.stage)}` : '';
+  if (w.startIn === null) return `All ${w.max} places are taken. Starting${city ? ', ' + city : ''}.`;
+  return `The fight starts in ${w.startIn} s${city ? ', ' + city : ''}. ${w.seats} of ${w.max} seated.`;
+}
+
+// The vote on the next city, from a WORLD line while it is open (parseWorld; `mine` is the stage this player voted for), or null when it is not
+export function voteView(w, mine) {
+  if (!w?.fighting || !w.vote) return null;
+  const top = Math.max(0, ...w.tally.map((t) => t.votes));
+  return {
+    endsIn: w.endsIn,
+    nextName: cityName(w.next),
+    choices: w.tally.map((t) => ({ stage: t.stage, name: cityName(t.stage), votes: t.votes, mine: t.stage === mine, leading: top > 0 && t.votes === top })),
+  };
+}
+
+export function voteLine(view) {
+  const top = Math.max(0, ...view.choices.map((c) => c.votes));
+  return top > 0 ? `Next city in ${view.endsIn} s: ${view.nextName} leads.` : `Next city in ${view.endsIn} s. Vote below; with no votes it is ${view.nextName}.`;
+}
+
+// The rotation takes everyone out of the fight and the page reloads: it keeps who it was for a minute, so the reloaded page joins the world
+// again by itself (the world keeps no place for a page that goes away)
+const REJOIN_KEY = 'wotlane.worldRejoin';
+const REJOIN_MS = 60000;
+export function storeWorldRejoin(storage, who, now) {
+  try { storage?.setItem(REJOIN_KEY, JSON.stringify({ name: who.name, monster: who.monster, at: now })); } catch { /* storage refused: the player joins by hand */ }
+}
+
+// { name, monster } once, or null: none kept, older than a minute, or not in the forms the server takes
+export function takeWorldRejoin(storage, now) {
+  let kept = null;
+  try {
+    kept = JSON.parse(storage?.getItem(REJOIN_KEY) ?? 'null');
+    storage?.removeItem(REJOIN_KEY);
+  } catch {
+    return null;
+  }
+  const ok = kept && now - kept.at < REJOIN_MS && /^[A-Za-z0-9_-]{1,16}$/.test(kept.name) && typeof kept.monster === 'string' && /^[0-9]+$/.test(kept.monster);
+  return ok ? { name: kept.name, monster: kept.monster } : null;
 }
 
 // the monster ids other members play: the world takes each species once

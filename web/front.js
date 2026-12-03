@@ -3,7 +3,7 @@
 import { isSubmitEnter } from './enter_key.js';
 import { LobbyClient, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
-import { takenSpecies, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
+import { storeWorldRejoin, takeWorldRejoin, takenSpecies, voteLine, voteView, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { lightMatchDrawing, readSettings, settingsSaved } from './settings.js';
@@ -119,6 +119,53 @@ function showWorldCard() {
   $('start').hidden = true;
   showFreeSpecies();
   say(lastWorld ? worldStatusLine(lastWorld) : 'Waiting for the fight to start.');
+}
+
+// The vote on the next city, over the game while the server says it is open: one button per city with its votes, the one this player
+// picked marked; a press sends the vote (the server takes it again to move it) and gives the keyboard back to the game
+let myVote = null;
+function showVote(w, client) {
+  const view = voteView(w, myVote);
+  $('vote').hidden = !view;
+  if (!view) {
+    myVote = null;   // the next fight's vote starts empty
+    return;
+  }
+  $('voteLine').textContent = voteLine(view);
+  $('voteChoices').replaceChildren(...view.choices.map((c) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = `${c.name} ${c.votes}`;
+    b.className = (c.mine ? 'mine ' : '') + (c.leading ? 'leading' : '');
+    b.setAttribute('aria-pressed', String(c.mine));
+    b.addEventListener('click', (e) => {
+      myVote = c.stage;
+      client.vote(c.stage);
+      showVote({ ...w, tally: w.tally.map((t) => ({ ...t, votes: t.votes + (t.stage === c.stage ? 1 : 0) - (t.stage === view.choices.find((o) => o.mine)?.stage ? 1 : 0) })) }, client);
+      if (e.detail > 0) document.getElementById('canvas')?.focus();
+    });
+    return b;
+  }));
+}
+
+// the fight is over and the world moves to the next city: this page keeps who it is and reloads, and the reloaded page joins the world
+// again by itself (rejoinWorld)
+function leaveForNextCity(w) {
+  storeWorldRejoin(tabStorage(), { name: myName, monster: myMonster }, Date.now());
+  say(worldStatusLine(w));
+  const reload = window.wotmReloadWhenDone ?? ((work, o) => Promise.resolve(work).then(() => location.reload()));
+  reload(new Promise((r) => setTimeout(r, 1200)), { ms: 3000 });
+}
+
+// the reloaded page of a player the rotation moved: the same name and monster in the world again; the world is still emptying for a moment,
+// so a refusal is tried again a few times
+async function rejoinWorld(who) {
+  $('name').value = who.name;
+  $('monster').value = who.monster;
+  for (let tries = 0; tries < 10; tries++) {
+    if (await joinWorld()) return;
+    await new Promise((r) => setTimeout(r, 1500));
+  }
 }
 
 // the world is one lobby that every page shares: leaving the card puts the Host and Join panel back as it was
@@ -340,7 +387,12 @@ function wireLobby(client, build, state) {
   client.onChat = showChat;
   client.onPings = (p) => { pings = p; showMemberStatus(); };
   client.onHealth = (h) => { healths = h; showMemberStatus(); };
-  client.onWorld = (w) => { lastWorld = w; if (inWorld) say(worldStatusLine(w)); };
+  client.onWorld = (w) => {
+    lastWorld = w;
+    if (inWorld) say(worldStatusLine(w));
+    showVote(w, client);
+    if (w.rotating) leaveForNextCity(w);
+  };
   client.onToken = ({ code, token }) => { if (code !== WORLD_CODE) storeRejoin(tabStorage(), code, token, Date.now(), { name: myName, monster: myMonster }); };
   client.onKicked = ({ seconds }) => backToChoice(`The owner removed you from the lobby. You can join it again in ${seconds} seconds.`);
   client.onSettings = (s) => {
@@ -508,7 +560,7 @@ async function joinWorld() {
   remember('monster', monster);
   clearRejoin(tabStorage());   // the world keeps no place for a page that goes away
   say('Joining the world');
-  await enterLobby(async (l) => ({ code: await l.joinWorld(name, monster), isOwner: false }), false, '', true);
+  return enterLobby(async (l) => ({ code: await l.joinWorld(name, monster), isOwner: false }), false, '', true);
 }
 
 // a lobby on another build (the server's "build differs from the lobby's (<simulation id>)"): when the site keeps that build
@@ -717,6 +769,7 @@ function init() {
   // the server keeps a place from the moment this page's lobby connection drops: that is when the rejoin's clock starts too
   window.addEventListener('pagehide', () => { if (lobby && !entering) leavingPage(tabStorage(), Date.now(), { name: myName, monster: myMonster }); });
   const place = invited ? null : peekRejoin(tabStorage(), Date.now());
+  const movedWorld = invited ? null : takeWorldRejoin(tabStorage(), Date.now());
   if (invited) {   // a reload doesn't join again; the address keeps its other parts
     const rest = new URLSearchParams(location.search);
     rest.delete('join');
@@ -733,7 +786,7 @@ function init() {
     $('lobbyStage').value = recall('stage', 1);
     if (!$('lobbyStage').value) $('lobbyStage').value = '1';
     if (lobby && owner) showLobbySettings(lobby.settings);   // a rejoined owner's lobby may play a saved map, listed only now
-  }).catch(() => {}).then(() => { if (invited) acceptInvite(invited); });
+  }).catch(() => {}).then(() => { if (invited) acceptInvite(invited); else if (movedWorld) rejoinWorld(movedWorld); });
   $('single').addEventListener('click', async () => {
     clearRejoin(tabStorage());   // leaving the online flow: do not auto-rejoin an old lobby after Single player
     stopWatchingLobbies();

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled } from './world.js';
+import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, storeWorldRejoin, takeWorldRejoin } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -52,7 +52,7 @@ test('a typed or listed WRLD code takes the world path, not the plain lobby view
 });
 
 test('the first WORLD line after the join is kept for the card, which shows it as soon as it opens', () => {
-  assert.match(front, /client\.onWorld = \(w\) => \{ lastWorld = w; if \(inWorld\) say\(worldStatusLine\(w\)\); \};/);
+  assert.match(front, /client\.onWorld = \(w\) => \{\n    lastWorld = w;\n    if \(inWorld\) say\(worldStatusLine\(w\)\);/);
   assert.match(front, /say\(lastWorld \? worldStatusLine\(lastWorld\) : 'Waiting for the fight to start\.'\);/);
 });
 
@@ -82,4 +82,48 @@ test('a browser that refuses storage still gets the world for the page that aske
 test('the front panel shows the world button only behind the flag', () => {
   assert.match(front, /const worldOn = worldEnabled\(location\.search, localStorage\)/);
   assert.match(front, /\$\('joinWorld'\)\.hidden = !worldOn \|\| !world\.available;/);
+});
+
+test('cities have their names; a stage the page does not know shows as its number', () => {
+  assert.equal(cityName('9'), 'Tsunopolis');
+  assert.equal(cityName('1'), 'Midtown Park');
+  assert.equal(cityName('99'), 'Stage 99');
+});
+
+test('the waiting card names the city of the coming fight, and says where the world moves after a rotation', () => {
+  assert.equal(worldStatusLine({ fighting: false, seats: 2, max: 8, startIn: 11, stage: '4' }), 'The fight starts in 11 s, in Metro City. 2 of 8 seated.');
+  assert.equal(worldStatusLine({ fighting: false, seats: 8, max: 8, startIn: null, stage: '4' }), 'All 8 places are taken. Starting, in Metro City.');
+  assert.equal(worldStatusLine({ rotating: true, fighting: false, seats: 0, max: 8, next: '7', stage: '9' }), 'The fight is over. Next city: Baytown.');
+});
+
+test('the vote shows while it is open: the choices with their votes, yours marked, and the city that leads', () => {
+  const w = { fighting: true, vote: true, stage: '9', endsIn: 40, next: '4', tally: [{ stage: '1', votes: 0 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }] };
+  assert.deepEqual(voteView(w, '11'), {
+    endsIn: 40, nextName: 'Metro City',
+    choices: [{ stage: '1', name: 'Midtown Park', votes: 0, mine: false, leading: false },
+      { stage: '4', name: 'Metro City', votes: 2, mine: false, leading: true },
+      { stage: '11', name: 'Capitol', votes: 1, mine: true, leading: false }],
+  });
+  assert.equal(voteView({ ...w, vote: false }, null), null);   // not open yet
+  assert.equal(voteView({ ...w, fighting: false }, null), null);   // no fight
+  assert.equal(voteView(null, null), null);
+});
+
+test('the vote line says the time left and which city leads', () => {
+  const w = { fighting: true, vote: true, stage: '9', endsIn: 40, next: '4', tally: [{ stage: '4', votes: 0 }] };
+  assert.equal(voteLine(voteView(w, null)), 'Next city in 40 s. Vote below; with no votes it is Metro City.');
+  assert.equal(voteLine(voteView({ ...w, tally: [{ stage: '4', votes: 2 }] }, null)), 'Next city in 40 s: Metro City leads.');
+});
+
+test('a page sent away by a rotation rejoins the world once, for a minute, with the same name and monster', () => {
+  const kept = new Map();
+  const storage = { setItem: (k, v) => kept.set(k, v), getItem: (k) => kept.get(k) ?? null, removeItem: (k) => kept.delete(k) };
+  storeWorldRejoin(storage, { name: 'Ana', monster: '3' }, 1000);
+  assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Ana', monster: '3' });
+  assert.equal(takeWorldRejoin(storage, 5000), null);   // once
+  storeWorldRejoin(storage, { name: 'Ana', monster: '3' }, 1000);
+  assert.equal(takeWorldRejoin(storage, 1000 + 61000), null);   // too old: the player went away
+  storeWorldRejoin(storage, { name: 'Ana<script>', monster: '3' }, 1000);
+  assert.equal(takeWorldRejoin(storage, 2000), null);   // not a name the server takes
+  assert.equal(takeWorldRejoin({ getItem() { throw new Error('private window'); }, removeItem() {} }, 2000), null);
 });
