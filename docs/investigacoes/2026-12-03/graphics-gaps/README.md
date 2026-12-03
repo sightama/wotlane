@@ -32,9 +32,9 @@ Both changes are strictly presentation-only (added to `PRESENTATION` in `tools/b
 
 ### Determinism and unit tests
 
-- Simulation ID before and after: `wl-b112dc8b18087d1a` on `origin/wip/browser` `99b81f73` (unchanged, verified by `python3 tools/build_id.py` and `python3 tools/test_build_id.py`, 17/17 tests pass).
+- Simulation ID before and after: `wl-ec5f35c7239f064a` on `origin/wip/browser` `d5012d23` (unchanged, verified by `python3 tools/build_id.py` and `python3 tools/test_build_id.py`, 17/17 tests pass).
 - State hash comparison (`WOTM_STATEHASH`, `WOTM_FIXEDSTEP=1 WOTM_SEED=7 WOTM_MATCH=3,1,1 WOTM_AIVSAI=1`): `WOTM_NOFLARE=1 WOTM_INSTPART=0` vs `WOTM_GPUFLARE=1 WOTM_INSTPART=1` matched byte-for-byte across all **3,053 frames** (0 differences).
-- Native unit tests (`native/tests/wotm_native_test`): **39,977 checks, 0 failures** (covers `depthThreshold` vs CPU `refGsZ` sweep, all WebGL2/GL3 depth formats including `D32` and unsized `GL_DEPTH_COMPONENT` bit depths, `resolveDrawPolicy` browser default-off and no-CPU-fallback guarantee, unbounded flare chunking, `prepareEntry` bounds/direction/layer cutoffs, `PartInst` billboard and rotated debris expansion, `Batch` coalescing/ordering, and GLSL 330 to ES 3.00 structure and uniform/varying interface checks).
+- Native unit tests (`native/tests/wotm_native_test`): **40,053 checks, 0 failures** (covers `depthThreshold` vs CPU `refGsZ` sweep, all WebGL2/GL3 depth formats including `D32` and unsized `GL_DEPTH_COMPONENT` bit depths, `resolveDrawPolicy` browser default-off and no-CPU-fallback guarantee, unbounded flare chunking, `prepareEntry` bounds/direction/layer cutoffs, `PartInst` billboard and rotated debris expansion, `Batch` coalescing/ordering, and GLSL 330 to ES 3.00 structure and uniform/varying interface checks).
 - Web unit tests (`node --test web/pageenv.test.mjs`): **15/15 pass** (allows `WOTM_GPUFLARE` and `WOTM_INSTPART` from the address, including in online matches).
 - Doc and env checks (`python3 tools/wotm_env.py`, `python3 tools/doclint.py`): **244/244 env vars documented, 0 lint errors**.
 
