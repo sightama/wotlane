@@ -48,6 +48,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <thread>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -1583,6 +1584,37 @@ namespace
         CHECK(st.load(s) && e.bank(bank) != nullptr);
         e.unloadBank(bank);
         e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // An engine that is not locked to the game frame mixes for its output on a thread of its own: the sound's time and what the output
+    // holds do not depend on how often the game thread gets round to a frame (a stalled frame must not run the output dry)
+    TEST(sound_engine_output_thread_keeps_the_sink_fed_while_the_game_thread_is_idle)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(false);
+        const uint32_t bank = e.loadBank(700, 0);
+        e.play(bank, 1, 0x400, 0, 0, 0);
+        std::atomic<size_t> frames{0}, queued{0};
+        std::atomic<bool> drained{false};
+        e.setSink([&](const int16_t *, size_t n) { frames += n; queued += n; }, [&] { return queued.load(); }, [] { return false; }, [] {});
+        e.startOutputThread(4800);
+        const auto t0 = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the game thread does nothing at all
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(frames.load() >= 4800 - 400);   // the head start
+        queued = 0;                           // the output plays what it holds
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(queued.load() >= 4800 - 400);   // and is filled up again, without a call from the game thread
+        e.stopOutputThread();
+        const size_t after = frames.load();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(frames.load() == after);        // stopped means stopped
+        CHECK(seconds > 0);
+        e.setSink(nullptr, nullptr, nullptr, nullptr);
+        e.stopAll();
+        e.unloadBank(bank);
         e.setReader(nullptr);
     }
 

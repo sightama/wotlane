@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -597,7 +598,25 @@ public:
     void setSink(std::function<void(const s16 *, size_t)> push, std::function<size_t()> queued, std::function<bool()> failed, std::function<void()> fallback) {
         sink_ = std::move(push); sinkQueued_ = std::move(queued); sinkFailed_ = std::move(failed); fallback_ = std::move(fallback);
     }
-    // An engine that is not locked to the game frame mixes for its sink here, on the game thread, once per presented frame: the time that
+    bool hasSink() const { return bool(sink_); }
+    // An engine that is not locked to the game frame mixes for its sink on a thread of its own (the sound's time and what the sink holds
+    // then do not depend on how often the game thread gets round to a frame; offline there is nothing deterministic to protect). The
+    // thread calls pumpOutput every few milliseconds.
+    void startOutputThread(size_t targetFrames) {
+        stopOutputThread();
+        pumpRun_ = true;
+        pumpThread_ = std::thread([this, targetFrames] {
+            while (pumpRun_) {
+                pumpOutput(targetFrames);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        });
+    }
+    void stopOutputThread() {
+        pumpRun_ = false;
+        if (pumpThread_.joinable()) pumpThread_.join();
+    }
+    // pumpOutput: mixes for the sink, on whichever thread calls it: the time that
     // went by since the last call (so the sounds' time goes on whether or not the sink plays: a suspended audio context does not freeze
     // the game's sounds) and, when the sink holds less than `targetFrames`, enough to be that far ahead of it
     void pumpOutput(size_t targetFrames) {
@@ -645,6 +664,7 @@ private:
     };
 
     Engine() { st_.master.fill(0x400); }
+    ~Engine() { stopOutputThread(); }
     void useFallback() {
         sink_ = nullptr; sinkQueued_ = nullptr; sinkFailed_ = nullptr;
         if (fallback_) { auto f = std::move(fallback_); fallback_ = nullptr; f(); }
@@ -1132,6 +1152,8 @@ private:
     std::deque<std::array<s16, 2>> ring_;   // frame-locked sound: mixed on the game thread, drained by the audio thread
     std::function<void(const s16 *, size_t)> sink_;   // setSink (game thread only)
     std::function<size_t()> sinkQueued_;
+    std::thread pumpThread_;
+    std::atomic<bool> pumpRun_{false};
     std::function<bool()> sinkFailed_;
     std::function<void()> fallback_;
     std::chrono::steady_clock::time_point lastPump_;

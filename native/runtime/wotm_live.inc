@@ -736,7 +736,6 @@ static void fullscreenKey()
     }
     applyVideoSettings();
     wotmApplyAudioSettings();
-    wotmSoundPump();
     if (!g_localCollect)
         wotm_pad::mouseFrame();   // mouse for the modern camera (wotm_mouse.hpp)
 }

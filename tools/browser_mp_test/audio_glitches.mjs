@@ -72,9 +72,23 @@ function pageInit({ env, stall }) {
       return node;
     };
   }
+  // how long the game went without presenting a frame (the game runs on a worker: its stalls are not the page's)
+  window.__fg = { frames: -1, at: 0, max: 0, over100: 0 };
+  setInterval(() => {
+    const f = window.wotmFrames?.frames;
+    if (f === undefined) return;
+    const now = performance.now();
+    if (window.__fg.frames >= 0 && f !== window.__fg.frames) {
+      const gap = now - window.__fg.at;
+      window.__fg.max = Math.max(window.__fg.max, gap);
+      if (gap > 100) ++window.__fg.over100;
+    }
+    if (f !== window.__fg.frames) { window.__fg.frames = f; window.__fg.at = now; }
+  }, 5);
   if (stall[0] > 0) setInterval(() => { const t = performance.now(); while (performance.now() - t < stall[0]); }, stall[1]);
 }
 
+const readFrames = () => ({ ...window.__fg });
 const readAudio = () => {
   const w = window.Module?.wotmAudio;
   if (w) return { kind: 'worklet', cb: w.buffers, gaps: w.underruns, overruns: w.overruns, state: w.state, maxQueuedMs: w.maxQueued / 48, rms: w.frames ? Math.sqrt(w.sumSquares / (2 * w.frames)) : 0 };
@@ -99,14 +113,17 @@ async function runOnce(o, site) {
     }
     await sleep(o.warmup * 1000);
     const before = await page.evaluate(readAudio);
+    const fgBefore = await page.evaluate(readFrames);
+    await page.evaluate(() => { window.__fg.max = 0; });
     await sleep(o.seconds * 1000);
     const after = await page.evaluate(readAudio);
+    const fg = await page.evaluate(readFrames);
     if (!after.cb) {   // no audio at all: what the game said about it
       const log = await page.evaluate(() => (window.wotmLog || []).filter((l) => /\[snd\]|audio|worklet/i.test(l)).slice(-12)).catch(() => []);
       console.log([...log, ...problems.slice(0, 5)].map((l) => `    ${l.slice(0, 300)}`).join('\n'));
     }
     return { kind: after.kind, cb: after.cb - before.cb, gaps: after.gaps - before.gaps, overruns: after.overruns - before.overruns, state: after.state,
-      maxQueuedMs: after.maxQueuedMs, maxGapMs: after.maxGapMs ?? 0 };
+      maxQueuedMs: after.maxQueuedMs, maxGapMs: after.maxGapMs ?? 0, frameGapMs: fg.max, framesOver100: fg.over100 - fgBefore.over100 };
   } finally {
     await browser.close().catch(() => {});
     web.kill();
@@ -123,7 +140,7 @@ async function main() {
       totals[s].runs++;
       totals[s].gaps += m.gaps;
       totals[s].cb += m.cb;
-      console.log(`run ${r + 1} site ${'AB'[s] ?? s} (${o.sites[s].split('/').slice(-1)[0]}): ${m.kind}, ${m.cb} buffers, ${m.gaps} dropouts, ${m.overruns} overruns, state ${m.state}, queued up to ${m.maxQueuedMs.toFixed(0)} ms${m.maxGapMs ? `, longest gap ${m.maxGapMs.toFixed(0)} ms` : ''}`);
+      console.log(`run ${r + 1} site ${'AB'[s] ?? s} (${o.sites[s].split('/').slice(-1)[0]}): ${m.kind}, ${m.cb} buffers, ${m.gaps} dropouts, ${m.overruns} overruns, state ${m.state}, queued up to ${m.maxQueuedMs.toFixed(0)} ms${m.maxGapMs ? `, longest gap ${m.maxGapMs.toFixed(0)} ms` : ''}; the game waited up to ${m.frameGapMs.toFixed(0)} ms for a frame, ${m.framesOver100} over 100 ms`);
     }
   }
   totals.forEach((t, s) => console.log(`site ${'AB'[s] ?? s}: ${t.gaps} dropouts in ${t.runs} runs (${t.cb} buffers)`));

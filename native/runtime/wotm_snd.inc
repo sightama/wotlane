@@ -103,6 +103,8 @@ inline bool readLsn(uint32_t lsn, uint32_t sectors, uint8_t *dst)
 void startSoundSystem(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
     const bool ok = Engine::get().startOutput();
+    if (Engine::get().hasSink() && !std::getenv("WOTM_FIXEDSTEP"))   // the browser's worklet, not locked to the game frame: a thread keeps it fed
+        Engine::get().startOutputThread(4800);   // 100 ms ahead
     std::fprintf(stderr, "[snd] snd_StartSoundSystem: native sound %s\n", ok ? "on (48 kHz)" : "has NO audio output (did InitAudioDevice fail?)");
     if (const char *m = std::getenv("WOTM_MUTE"); m && m[0] == '1')   // raylib's master volume: sound and movies
     {
@@ -401,9 +403,6 @@ void wotmSoundBankChurn(uint32_t frame)
     else if (frame == uint32_t(at) + 3u && extra)
         wotm::snd::Engine::get().unloadBank(extra);   // kept: a redone frame unloads it again
 }
-// Once per presented frame (wotm_live.inc): an engine not locked to the game frame (offline) mixes for the browser's audio worklet here, a
-// few frames ahead of what it has played. Nothing to do for raylib's output (it mixes on its own callback) or a locked engine.
-void wotmSoundPump() { wotm::snd::Engine::get().pumpOutput(4800); }   // 100 ms
 // Rollback (wotm_rollback.inc): the engine as a snapshot piece
 wotm::rollback::Piece wotmSoundRollbackPiece() { return wotm::snd::Engine::get().rollbackPiece(); }
 // This PC's effects and music volume (AUDIO tab, WOTM_VOL_SFX / WOTM_VOL_MUSIC) into the engine; every presented frame (wotm_live.inc),
@@ -429,7 +428,6 @@ void wotmSndInstall(PS2Runtime &)
 }
 void wotmSoundFrame(unsigned, bool) {}
 void wotmSoundBankChurn(uint32_t) {}
-void wotmSoundPump() {}
 #if __has_include("wotm_rollback.hpp")
 #include "wotm_rollback.hpp"
 wotm::rollback::Piece wotmSoundRollbackPiece() { return {"sound engine", [](wotm::rollback::Writer &) {}, [](wotm::rollback::Reader &) {}}; }
