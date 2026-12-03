@@ -66,9 +66,9 @@ function parseArgs() {
   }
   if (!o.variants.length) {
     o.variants = [
-      { name: 'before', env: { WOTM_GPUFLARE: '0', WOTM_INSTPART: '0' } },
-      { name: 'default', env: { WOTM_GPUFLARE: '0', WOTM_INSTPART: '1' } },
-      { name: 'gpuflare', env: { WOTM_GPUFLARE: '1', WOTM_INSTPART: '1' } },
+      { name: 'before', env: { WOTM_INSTPART: '0' } },
+      { name: 'default', env: {} },
+      { name: 'gpuflare', env: { WOTM_GPUFLARE: '1' } },
     ];
   }
   return o;
@@ -106,7 +106,6 @@ async function runRound(o, vr, roundIdx, port, browser) {
       PS2X_STATS: '1',
       ...(o.msaa > 0 ? { WOTM_MSAA: String(o.msaa) } : {}),
       ...(o.drawStats ? { WOTM_DRAWSTATS: '1' } : {}),
-      ...vr.env,
     };
     await context.addInitScript(envInit, env);
     const page = await context.newPage();
@@ -118,6 +117,7 @@ async function runRound(o, vr, roundIdx, port, browser) {
     });
     page.on('pageerror', (e) => errs.push(String(e)));
 
+    // Pass variant switches (WOTM_GPUFLARE, WOTM_INSTPART) strictly via the page URL so pageenv.js is exercised.
     const url = new URL(`http://127.0.0.1:${port}/`);
     url.searchParams.set('WOTM_MATCH', o.match);
     url.searchParams.set('WOTM_AIVSAI', '1');
@@ -160,7 +160,15 @@ async function runRound(o, vr, roundIdx, port, browser) {
     const redraws = b.redraws - a.redraws;
     const dp = parseDrawStats(b.lines.slice(a.lines.length));
     const msaaLine = b.lines.find((l) => l.includes('[msaa]')) || '';
-    const flareLine = b.lines.find((l) => l.includes('[flare]')) || '';
+    const flareLines = b.lines.filter((l) => l.includes('[flare]'));
+    const flareGpuLine = flareLines.find((l) => l.includes('[flare] gpu')) || '';
+    const wantGpuFlare = vr.env.WOTM_GPUFLARE === '1';
+    if (wantGpuFlare && !flareGpuLine) {
+      throw new Error(`${o.browser} ${vr.name} r${roundIdx + 1}: expected '[flare] gpu' marker in log, got: ${JSON.stringify(flareLines)}`);
+    }
+    if (!wantGpuFlare && flareGpuLine) {
+      throw new Error(`${o.browser} ${vr.name} r${roundIdx + 1}: unexpected '[flare] gpu' marker when WOTM_GPUFLARE!=1: ${flareGpuLine}`);
+    }
     return {
       variant: vr.name,
       round: roundIdx + 1,
@@ -175,7 +183,8 @@ async function runRound(o, vr, roundIdx, port, browser) {
       drawStatsSprMs: dp.length ? median(dp.map((x) => x.spr)) : NaN,
       drawStatsTotalMs: dp.length ? median(dp.map((x) => x.total)) : NaN,
       msaaLine,
-      flareLine,
+      flareGpuLine,
+      flareLines,
       renderer,
       consoleErrors: errs.length,
       webglWarnings: glWarns.length,
@@ -206,7 +215,8 @@ try {
         `ms/present=${res.msPerPresent.toFixed(2)} ms/redraw=${res.msPerRedraw.toFixed(2)}` +
         (Number.isFinite(res.drawStatsFxMs) ? ` | Spr=${res.drawStatsSprMs.toFixed(2)} Fx=${res.drawStatsFxMs.toFixed(2)}` : '') +
         ` | errs=${res.consoleErrors} glWarns=${res.webglWarnings}` +
-        (res.msaaLine ? ` | ${res.msaaLine.replace(/^[\d.]+s\s+/, '')}` : '')
+        (res.msaaLine ? ` | ${res.msaaLine.replace(/^[\d.]+s\s+/, '')}` : '') +
+        (res.flareGpuLine ? ` | ${res.flareGpuLine.replace(/^[\d.]+s\s+/, '')}` : '')
       );
     }
   }

@@ -432,7 +432,7 @@ public:
         occFbo_ = occTex_ = debFbo_ = debTex_ = 0;
         occVao_ = occVbo_ = debVao_ = debVbo_ = 0;
         sprVao_ = quadVbo_ = sprInstVbo_ = 0;
-        tried_ = ok_ = false;
+        tried_ = ok_ = loggedDraw_ = false;
         debounceDirty_ = true;
     }
 
@@ -771,6 +771,11 @@ public:
         glad_glViewport(origVp[0], origVp[1], origVp[2], origVp[3]);
         rlEnableBackfaceCulling();
         rlEnableDepthTest();
+        if (!loggedDraw_) {
+            loggedDraw_ = true;
+            std::fprintf(stderr, "[flare] gpu active (%dx%d fmt 0x%x msaa=%d entries=%zu)\n",
+                         fbw, fbh, df.internalFmt, msaa ? 1 : 0, preps_.size());
+        }
         return true;
     }
 
@@ -839,7 +844,7 @@ private:
         return ok;
     }
 
-    bool tried_ = false, ok_ = false, debounceDirty_ = true;
+    bool tried_ = false, ok_ = false, debounceDirty_ = true, loggedDraw_ = false;
     float gsTrunc_ = 1.f;
     Shader occSh_{}, debSh_{}, sprSh_{};
     int occDepthLoc_ = -1, occDebLoc_ = -1, occFbLoc_ = -1, occMapLoc_ = -1;

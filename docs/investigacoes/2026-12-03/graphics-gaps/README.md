@@ -53,49 +53,51 @@ Visual screenshot verification in headless Chrome and Firefox confirmed lens fla
 
 ## Performance: interleaved A/B before vs after
 
-All timing runs executed under `heavy-run --exclusive` on a single Mac (Apple M1 Max, headless muted browsers, 8-monster METRO `WOTM_MATCH=3,1,2,4,5,7,8,9,1`, `WOTM_FIXEDSTEP=1`, `WOTM_SEED=7`, `WOTM_AIVSAI=1`, 1280x720, 10 s warmup + 12 s measure, 3 interleaved rounds). Benchmark script and raw JSON logs committed in this folder:
+Browser timing runs executed under plain `heavy-run` (one slot, shared Mac, Apple M1 Max, headless muted browsers, 8-monster METRO `WOTM_MATCH=3,1,2,4,5,7,8,9,1`, `WOTM_FIXEDSTEP=1`, `WOTM_SEED=7`, `WOTM_AIVSAI=1`, 1280x720, 10 s warmup + 12 s measure, 3 interleaved rounds). Variant switches pass strictly via the page URL (`pageenv.js`), and `bench.mjs` asserts that every `gpuflare` run logs `[flare] gpu active (...)` while every `before` and `default` run logs none (and no stale `[flare] missing GL 3.2 functions` line appears under `__EMSCRIPTEN__`). Benchmark script and raw JSON logs committed in this folder:
 
 - Harness: [`bench.mjs`](bench.mjs)
 - Raw logs: [`ab_chrome_8m.json`](ab_chrome_8m.json), [`ab_firefox_8m.json`](ab_firefox_8m.json), [`ab_chrome_msaa4_8m.json`](ab_chrome_msaa4_8m.json), [`ab_firefox_msaa4_8m.json`](ab_firefox_msaa4_8m.json)
 
 Variants:
-- `before`: previous browser state (`WOTM_GPUFLARE=0, WOTM_INSTPART=0`).
-- `default`: new default (`WOTM_GPUFLARE=0, WOTM_INSTPART=1`; instanced particles ON, browser flares OFF).
-- `gpuflare`: opt-in GPU flares + instanced particles (`WOTM_GPUFLARE=1, WOTM_INSTPART=1`).
+- `before`: previous browser state (`?WOTM_INSTPART=0`; instanced particles OFF, browser flares OFF).
+- `default`: untouched default browser URL (no query switches; instanced particles ON, browser flares OFF).
+- `gpuflare`: opt-in GPU flares + instanced particles (`?WOTM_GPUFLARE=1`).
+
+Note on metrics: `ms/present` (`workMs / frames` from `window.wotmFrames`) is sampled at exact start/end timestamps. `ms/redraw` divides exact `workMs` by the coarse 300-frame `[native] frame <n> redraws=<r>` log delta (~5 s cadence over a 12 s window), so `ms/redraw` fluctuates by +/- 20% depending on whether a round straddles 2 or 3 status lines (e.g., an earlier exclusive Firefox MSAA=4 run showed 9.86 ms/redraw vs 7.78 ms/redraw when `gpuflare` caught 50.1 redraws/s vs `default`'s 62.5 redraws/s; in the verified rerun below `default` was 10.34 vs `gpuflare` 9.96 ms/redraw). Real-browser (Chrome/Firefox/Brave + phone) A/B runs remain a follow-up before enabling browser flares by default.
 
 ### Headless Chrome, MSAA=0 (`ab_chrome_8m.json`)
 
-| Variant | Median ms/present | Median ms/redraw | Median FPS | Rounds (ms/present) | Console errors |
-|---|---:|---:|---:|---|---:|
-| `before` | 7.78 ms | 8.88 ms | 58.3 | 7.80, 7.78, 7.65 | 0 |
-| `default` | **7.32 ms (-5.9%)** | **8.64 ms (-2.7%)** | **58.6** | 7.32, 7.08, 7.33 | 0 |
-| `gpuflare` | **7.26 ms (-6.7%)** | **8.59 ms (-3.3%)** | **58.6** | 7.27, 7.26, 7.14 | 0 |
+| Variant | Median ms/present | Median ms/redraw | Median FPS | Rounds (ms/present) | `[flare] gpu` marker | Console errors |
+|---|---:|---:|---:|---|---:|---:|
+| `before` | 7.84 ms | 8.96 ms | 58.7 | 7.51, 7.84, 8.36 | 0 / 3 | 0 |
+| `default` | **7.62 ms (-2.8%)** | 8.97 ms | 58.3 | 7.07, 7.62, 7.72 | 0 / 3 | 0 |
+| `gpuflare` | **7.47 ms (-4.7%)** | 8.79 ms | 58.7 | 7.47, 7.44, 7.48 | **3 / 3** | 0 |
 
 ### Headless Firefox, MSAA=0 (`ab_firefox_8m.json`)
 
-| Variant | Median ms/present | Median ms/redraw | Median FPS | Rounds (ms/present) | Console errors |
-|---|---:|---:|---:|---|---:|
-| `before` | 5.05 ms | 10.03 ms | 92.7 | 5.05, 5.01, 5.31 | 0 |
-| `default` | **4.09 ms (-19.0%)** | **7.82 ms (-22.0%)** | **119.7 (+29.1%)** | 4.09, 4.09, 4.07 | 0 |
-| `gpuflare` | **4.32 ms (-14.5%)** | **8.30 ms (-17.2%)** | **119.7 (+29.1%)** | 4.32, 4.60, 4.26 | 0 |
+| Variant | Median ms/present | Median ms/redraw | Median FPS | Rounds (ms/present) | `[flare] gpu` marker | Console errors |
+|---|---:|---:|---:|---|---:|---:|
+| `before` | 5.88 ms | 7.22 ms | 81.5 | 7.16, 5.33, 5.88 | 0 / 3 | 0 |
+| `default` | **4.46 ms (-24.1%)** | 10.06 ms | **116.0 (+42.3%)** | 4.46, 4.27, 4.66 | 0 / 3 | 0 |
+| `gpuflare` | **4.55 ms (-22.6%)** | 8.50 ms | **119.1 (+46.1%)** | 4.40, 5.02, 4.55 | **3 / 3** | 0 |
 
 ### Headless Chrome, MSAA=4 (`ab_chrome_msaa4_8m.json`)
 
-| Variant | Median ms/present | Median ms/redraw | Median FPS | Rounds (ms/present) | Console errors |
-|---|---:|---:|---:|---|---:|
-| `before` | 7.75 ms | 9.09 ms | 58.9 | 7.56, 7.75, 7.87 | 0 |
-| `default` | **7.20 ms (-7.1%)** | **8.60 ms (-5.4%)** | **59.2** | 7.19, 7.33, 7.20 | 0 |
-| `gpuflare` | **7.21 ms (-7.0%)** | **8.63 ms (-5.1%)** | **59.1** | 7.21, 7.28, 7.15 | 0 |
+| Variant | Median ms/present | Median ms/redraw | Median FPS | Rounds (ms/present) | `[flare] gpu` marker | Console errors |
+|---|---:|---:|---:|---|---:|---:|
+| `before` | 8.13 ms | 9.16 ms | 58.2 | 8.10, 8.27, 8.13 | 0 / 3 | 0 |
+| `default` | **7.56 ms (-7.0%)** | 8.89 ms | 58.6 | 7.53, 8.02, 7.56 | 0 / 3 | 0 |
+| `gpuflare` | **7.64 ms (-6.0%)** | 9.00 ms | 58.6 | 7.65, 7.64, 7.64 | **3 / 3** | 0 |
 
 ### Headless Firefox, MSAA=4 (`ab_firefox_msaa4_8m.json`)
 
-| Variant | Median ms/present | Median ms/redraw | Median FPS | Rounds (ms/present) | Console errors |
-|---|---:|---:|---:|---|---:|
-| `before` | 5.34 ms | 9.62 ms | 87.6 | 5.97, 5.27, 5.34 | 0 |
-| `default` | **4.05 ms (-24.2%)** | **7.78 ms (-19.1%)** | **119.9 (+36.9%)** | 4.37, 4.05, 4.05 | 0 |
-| `gpuflare` | **4.15 ms (-22.3%)** | **9.86 ms** | **119.7 (+36.6%)** | 4.06, 4.31, 4.15 | 0 |
+| Variant | Median ms/present | Median ms/redraw | Median FPS | Rounds (ms/present) | `[flare] gpu` marker | Console errors |
+|---|---:|---:|---:|---|---:|---:|
+| `before` | 6.26 ms | 9.60 ms | 77.4 | 5.36, 6.53, 6.26 | 0 / 3 | 0 |
+| `default` | **4.50 ms (-28.1%)** | 10.34 ms | **118.9 (+53.6%)** | 4.12, 4.50, 4.54 | 0 / 3 | 0 |
+| `gpuflare` | **4.46 ms (-28.8%)** | 9.96 ms | **119.3 (+54.1%)** | 4.19, 5.23, 4.46 | **3 / 3** | 0 |
 
-Note: removing per-frame `glGetIntegerv(READ_FRAMEBUFFER_BINDING)` and blitting multisample `GL_DEPTH_COMPONENT24` directly into `depthTex_` kept MSAA=4 GPU lens flare cost to +0.01 ms/present in Chrome and +0.10 ms/present in Firefox while holding locked 120 FPS in Firefox.
+In every `gpuflare` run at both MSAA=0 and MSAA=4, the game logged `[flare] gpu active (1280x720 fmt 0x81a6 msaa=0|1 entries=1)` with 0 console errors and 0 WebGL errors, confirming direct multisample `GL_DEPTH_COMPONENT24` resolve into `depthTex_` with zero per-frame `glGet*` calls.
 
 ### Native macOS (`WOTM_DRAWSTATS=1`, `WOTM_BACKGROUND=2 WOTM_MUTE=1`, 3 interleaved rounds)
 

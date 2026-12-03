@@ -223,12 +223,16 @@ public:
     bool ok() {
         if (!tried_) {
             tried_ = true;
+#ifdef __EMSCRIPTEN__
+            ok_ = false;   // WebGL2 cannot map depth PBOs or call glReadPixels(GL_DEPTH_COMPONENT); GPU flares use FlareGpu
+#else
             ok_ = glad_glFenceSync && glad_glClientWaitSync && glad_glWaitSync && glad_glDeleteSync && glad_glFlush && glad_glGenBuffers &&
                   glad_glBindBuffer && glad_glBufferData && glad_glMapBuffer && glad_glUnmapBuffer && glad_glGenFramebuffers &&
                   glad_glBindFramebuffer && glad_glGenRenderbuffers && glad_glDeleteRenderbuffers && glad_glBindRenderbuffer &&
                   glad_glRenderbufferStorage && glad_glFramebufferRenderbuffer && glad_glBlitFramebuffer && glad_glDrawBuffer &&
                   glad_glReadBuffer && Worker::get().ok();
             if (!ok_) std::fprintf(stderr, "[flare] missing GL 3.2 functions: lens flare occlusion uses a direct read in split screen\n");
+#endif
         }
         return ok_;
     }
