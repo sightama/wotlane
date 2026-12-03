@@ -14,6 +14,8 @@ const USAGE = `Usage: node tools/browser_mp_test/dropin.mjs --site <built web_di
   --join-after S       seconds of fight before the joiner joins (default 20)    --run-after S  seconds played after its takeover (default 40)
   --joiner-env N=V     a game variable for the joiner only (repeatable; WOTM_FRAMESPIN=<ms> makes its frames slow)
   --expect seat|giveup the joiner takes its seat (default), or it can't catch up and gives up while the members play on
+  --delay F            the server's fixed input delay in frames (default 3, about an internet room's; 0: from ping, which on one
+                       machine is 1 frame, shorter than headless pages relay inputs in, so the room paces itself down)
   --timeout S          the longest the join may take (default 240)    --out <dir>  logs and results.json (default: a temporary folder)
 Exit code 0 when every check passed.`;
 const { values: v } = parseArgs({
@@ -21,7 +23,7 @@ const { values: v } = parseArgs({
     site: { type: 'string' }, data: { type: 'string' }, members: { type: 'string', default: '2' }, firefox: { type: 'string', default: '0' },
     joiner: { type: 'string', default: 'firefox' }, 'join-after': { type: 'string', default: '20' }, 'run-after': { type: 'string', default: '40' },
     'joiner-env': { type: 'string', multiple: true, default: [] }, expect: { type: 'string', default: 'seat' }, timeout: { type: 'string', default: '240' },
-    out: { type: 'string' }, help: { type: 'boolean', default: false },
+    delay: { type: 'string', default: '3' }, out: { type: 'string' }, help: { type: 'boolean', default: false },
   },
 });
 if (v.help || !v.site || !v.data) {
@@ -40,7 +42,7 @@ const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
 const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
 const children = [
-  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '8'], { stdio: ['ignore', log, log] }),
+  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '8', ...(Number(v.delay) > 0 ? ['--delay', v.delay] : [])], { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', v.site, '--data', v.data], { stdio: ['ignore', log, log] }),
 ];
 const stop = () => children.forEach((c) => c.kill());
@@ -139,7 +141,7 @@ try {
   const caught = /\[dropin\] caught up at frame (\d+): (\d+) frames in ([\d.]+) s \(([\d.]+) frames a second\)/.exec(joinerLog);
   const sent = [...(await Promise.all(players.map((p) => p.gameLog()))).join('\n').matchAll(/\[dropin\] sent the state of frame (\d+): (\d+) bytes \(save ([\d.]+) ms, encode ([\d.]+) ms\)/g)].map((m) => m[0]);
   check('no page threw', [...players, joiner].every((p) => p.errors.length === 0), [...players, joiner].flatMap((p) => p.errors).join('; '));
-  const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), members, firefoxMembers, joiner: v.joiner, joinAfter,
+  const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), delay: Number(v.delay), members, firefoxMembers, joiner: v.joiner, joinAfter,
     takeover: t?.slice(1), state: state?.slice(1), restored: restored?.slice(1),
     caught: caught?.slice(1), sent, waits, joinS: Math.round((takenAt - joinedAt) / 1000), foughtS: Math.round((joinedAt - ranFrom) / 1000) };
   console.log(JSON.stringify(summary));
