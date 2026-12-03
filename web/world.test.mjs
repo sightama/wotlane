@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled } from './world.js';
+import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -52,7 +52,7 @@ test('a typed or listed WRLD code takes the world path, not the plain lobby view
 });
 
 test('the first WORLD line after the join is kept for the card, which shows it as soon as it opens', () => {
-  assert.match(front, /client\.onWorld = \(w\) => \{ lastWorld = w; if \(inWorld\) say\(worldStatusLine\(w\)\); \};/);
+  assert.match(front, /client\.onWorld = \(w\) => \{\n    lastWorld = w;\n    if \(inWorld\) \{\n      say\(worldStatusLine\(w\)\);/);
   assert.match(front, /say\(lastWorld \? worldStatusLine\(lastWorld\) : 'Waiting for the fight to start\.'\);/);
 });
 
@@ -82,4 +82,70 @@ test('a browser that refuses storage still gets the world for the page that aske
 test('the front panel shows the world button only behind the flag', () => {
   assert.match(front, /const worldOn = worldEnabled\(location\.search, localStorage\)/);
   assert.match(front, /\$\('joinWorld'\)\.hidden = !worldOn \|\| !world\.available;/);
+});
+
+test('cities have their names; a stage the page does not know shows as its number', () => {
+  assert.equal(cityName('9'), 'Tsunopolis');
+  assert.equal(cityName('1'), 'Midtown Park');
+  assert.equal(cityName('99'), 'Stage 99');
+});
+
+test('the waiting card names the city of the coming fight, and says where the world moves after a rotation', () => {
+  assert.equal(worldStatusLine({ fighting: false, seats: 2, max: 8, startIn: 11, stage: '4' }), 'The fight starts in 11 s, in Metro City. 2 of 8 seated.');
+  assert.equal(worldStatusLine({ fighting: false, seats: 8, max: 8, startIn: null, stage: '4' }), 'All 8 places are taken. Starting, in Metro City.');
+  assert.equal(worldStatusLine({ rotating: true, fighting: false, seats: 0, max: 8, next: '7', stage: '9' }), 'The fight is over. Next city: Baytown.');
+});
+
+test('the vote shows while it is open: the choices with their votes, yours marked, and the city that leads', () => {
+  const w = { fighting: true, vote: true, stage: '9', endsIn: 40, next: '4', tally: [{ stage: '1', votes: 0 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }] };
+  assert.deepEqual(voteView(w, '11'), {
+    endsIn: 40, nextName: 'Metro City',
+    choices: [{ stage: '1', name: 'Midtown Park', votes: 0, mine: false, leading: false },
+      { stage: '4', name: 'Metro City', votes: 2, mine: false, leading: true },
+      { stage: '11', name: 'Capitol', votes: 1, mine: true, leading: false }],
+  });
+  assert.equal(voteView({ ...w, vote: false }, null), null);   // not open yet
+  assert.equal(voteView({ ...w, fighting: false }, null), null);   // no fight
+  assert.equal(voteView(null, null), null);
+});
+
+test('the vote line says the time left and which city leads', () => {
+  const w = { fighting: true, vote: true, stage: '9', endsIn: 40, next: '4', tally: [{ stage: '4', votes: 0 }] };
+  assert.equal(voteLine(voteView(w, null)), 'Next city in 40 s. Vote below; with no votes it is Metro City.');
+  assert.equal(voteLine(voteView({ ...w, tally: [{ stage: '4', votes: 2 }] }, null)), 'Next city in 40 s: Metro City leads.');
+});
+
+test('a page sent away by a rotation rejoins the world once, for a minute, with the same name and monster', () => {
+  const kept = new Map();
+  const storage = { setItem: (k, v) => kept.set(k, v), getItem: (k) => kept.get(k) ?? null, removeItem: (k) => kept.delete(k) };
+  storeWorldRejoin(storage, { name: 'Ana', monster: '3' }, 1000);
+  assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Ana', monster: '3' });
+  assert.equal(takeWorldRejoin(storage, 5000), null);   // once
+  storeWorldRejoin(storage, { name: 'Ana', monster: '3' }, 1000);
+  assert.equal(takeWorldRejoin(storage, 1000 + 61000), null);   // too old: the player went away
+  storeWorldRejoin(storage, { name: 'Ana<script>', monster: '3' }, 1000);
+  assert.equal(takeWorldRejoin(storage, 2000), null);   // not a name the server takes
+  assert.equal(takeWorldRejoin({ getItem() { throw new Error('private window'); }, removeItem() {} }, 2000), null);
+});
+
+test('a page moved by the rotation tries the world again only while the world is still emptying and the player has done nothing else', () => {
+  const idle = { frontHidden: false, inLobby: false, entering: false, tries: 1, error: 'world-busy a fight is on (1/8); joining mid-fight is not possible yet' };
+  assert.equal(retryWorldJoin(idle), true);
+  assert.equal(retryWorldJoin({ ...idle, error: 'world-full all 8 places in the world are taken' }), false);
+  assert.equal(retryWorldJoin({ ...idle, error: 'that monster is taken in the world (pick another)' }), false);
+  assert.equal(retryWorldJoin({ ...idle, error: 'build differs from the world\'s (b1); reload the page for the current wotlane' }), false);
+  assert.equal(retryWorldJoin({ ...idle, error: '' }), false);
+  assert.equal(retryWorldJoin({ ...idle, frontHidden: true }), false);   // Single player started meanwhile
+  assert.equal(retryWorldJoin({ ...idle, inLobby: true }), false);      // another lobby joined meanwhile
+  assert.equal(retryWorldJoin({ ...idle, entering: true }), false);     // a join is under way
+  assert.equal(retryWorldJoin({ ...idle, tries: 10 }), false);          // enough
+});
+
+test('a press shows its vote at once: the old pick loses one, the new one gains one, and the rest of the line is the server\'s', () => {
+  const w = { fighting: true, vote: true, stage: '9', endsIn: 40, next: '4', tally: [{ stage: '1', votes: 0 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }] };
+  assert.deepEqual(withVote(w, null, '1').tally, [{ stage: '1', votes: 1 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }]);
+  assert.deepEqual(withVote(w, '4', '11').tally, [{ stage: '1', votes: 0 }, { stage: '4', votes: 1 }, { stage: '11', votes: 2 }]);
+  assert.equal(withVote(w, '4', '11').endsIn, 40);   // the time left is whatever the newest line said
+  assert.deepEqual(withVote(w, '11', '11').tally, w.tally);   // the same city again changes nothing
+  assert.deepEqual(w.tally[0], { stage: '1', votes: 0 });   // the line itself is not touched
 });

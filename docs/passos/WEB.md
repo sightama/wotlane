@@ -418,7 +418,7 @@ in `web/world.js`), and then only once the open-lobby list (the front panel's wa
 the button stays pressable while a fight is on, because the server's refusal (`world-busy`, `world-full`, `web/messages.js`) is the
 explanation the player reads. The world is left out of the open-lobbies list.
 
-After the join the card shows Tsunopolis in place of a lobby code, the members, Leave and the countdown line from the server's `WORLD`
+After the join the card shows the world's city in place of a lobby code, the members, Leave and the countdown line from the server's `WORLD`
 lines (`worldStatusLine`); there are no owner controls, settings, invite or chat. The monster picker greys out the species other members
 play (`takenSpecies`), since the world takes each once. The match starts through the same `MATCH` line as any lobby.
 
@@ -426,6 +426,13 @@ play (`takenSpecies`), since the world takes each once. The match starts through
 player, a press opens the standings (everyone, best first, you highlighted). The page reads cells of `Module._wotm_web_result` and writes
 nothing. Cells 21 (the number of fighters the game counts K/D for, 0 when it does not), 22 to 29 (deaths per fighter) and 30 to 37 (kills per fighter) are the
 fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), published once a fight runs with the `kills` modifier; without it the counter shows rounds won (the game keeps those for players 1 and 2 only) and no deaths.
+
+**Next city.** The card's countdown names the city of the coming fight. In the last part of a fight (`vote=1` on the `WORLD` line) the vote panel
+(`#vote`, under the counter, `showVote` in `web/front.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
+the player's own pick marked; a press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. When the fight ends the server's
+`WORLD ... rotating` line makes the page keep its name and monster for a minute (`storeWorldRejoin`) and reload; the reloaded page joins the
+world again by itself (`rejoinWorld`, a few tries while the world empties). `node tools/browser_mp_test/world_rotation.mjs --site <built web_dist>
+--data <folder>` plays it with two headless muted pages: a vote, a rotation to the voted city, then a rotation with no vote.
 
 **Who holds the match back** (`#hold`, bottom middle of the stage, `web/hold_note.js`) shows in any online match while the server's `HOLD`
 line names a member (wire level 3, `docs/ONLINE.md` "Who holds the match back"): two lines, who and whether it looks like their device or

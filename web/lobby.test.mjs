@@ -290,15 +290,61 @@ test('parsePings reads each member\'s round trip, null where the server has none
   assert.deepEqual(parsePings(parseLine('PINGS QZXW Ana:-,Bia:23,Cy:0')), { Ana: null, Bia: 23, Cy: 0 });
 });
 
+const noRotation = { rotating: false, stage: null, endsIn: null, vote: false, tally: [], next: null };
+
 test('parseWorld reads the world line: state, seats and the countdown', () => {
-  assert.deepEqual(parseWorld(parseLine('WORLD WRLD waiting seats=2/8 start_in=11')), { code: 'WRLD', fighting: false, seats: 2, max: 8, startIn: 11 });
-  assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=8/8')), { code: 'WRLD', fighting: true, seats: 8, max: 8, startIn: null });
+  assert.deepEqual(parseWorld(parseLine('WORLD WRLD waiting seats=2/8 start_in=11')), { code: 'WRLD', fighting: false, seats: 2, max: 8, startIn: 11, ...noRotation });
+  assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=8/8')), { code: 'WRLD', fighting: true, seats: 8, max: 8, startIn: null, ...noRotation });
+});
+
+test('parseWorld reads the rotation: the city, the time left, the open vote with its tally and the city it points at, and the move to the next', () => {
+  assert.deepEqual(parseWorld(parseLine('WORLD WRLD waiting seats=1/8 stage=4 start_in=9')),
+    { code: 'WRLD', fighting: false, seats: 1, max: 8, startIn: 9, ...noRotation, stage: '4' });
+  assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=3/8 stage=9 ends_in=120')),
+    { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, ...noRotation, stage: '9', endsIn: 120 });
+  assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=3/8 stage=9 ends_in=40 vote=1 tally=1:0,4:2,11:1 next=4')),
+    { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, rotating: false, stage: '9', endsIn: 40, vote: true,
+      tally: [{ stage: '1', votes: 0 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }], next: '4' });
+  const moving = parseWorld(parseLine('WORLD WRLD rotating stage=9 next=4'));
+  assert.equal(moving.rotating, true);
+  assert.equal(moving.fighting, false);
+  assert.equal(moving.next, '4');
 });
 
 test('worldRefusal tells a full world from a fight that takes no one in yet, and passes other errors', () => {
   assert.equal(worldRefusal('world-full all 8 places in the world are taken'), 'full');
   assert.equal(worldRefusal('world-busy a fight is on (3/8); joining mid-fight is not possible yet'), 'busy');
   assert.equal(worldRefusal('build differs from the world\'s (b1)'), null);
+});
+
+test('LobbyClient.vote sends the vote and the server\'s refusal reaches onError', async () => {
+  const { ws, client } = await connected();
+  const errors = [];
+  client.onError = (t) => errors.push(t);
+  client.vote('4');
+  assert.equal(ws.sent.at(-1), 'VOTE 4');
+  ws.reply('ERROR no vote is open (it opens for the last 60 s of a fight)');
+  assert.deepEqual(errors, ['no vote is open (it opens for the last 60 s of a fight)']);
+});
+
+test('a vote\'s refusal is not the answer to a request that waits at the same time', async () => {
+  const { ws, client } = await connected();
+  const errors = [];
+  client.onError = (t) => errors.push(t);
+  let rejected = null;
+  const monster = client.monster(7);
+  monster.catch((e) => { rejected = e; });
+  client.vote('4');
+  ws.reply('ERROR no vote is open (it opens for the last 60 s of a fight)');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(rejected, null);   // the MONSTER request still waits for its MEMBERS
+  assert.deepEqual(errors, ['no vote is open (it opens for the last 60 s of a fight)']);
+  ws.reply('MEMBERS QZXW Ana Ana:7');
+  await monster;
+  client.vote('4');
+  ws.reply('ERROR that city is not a choice (the cities are 9,4,1)');
+  ws.reply('ERROR join the world first: the vote is its');
+  assert.equal(errors.length, 3);
 });
 
 test('LobbyClient hands WORLD lines to onWorld and joinWorld joins the world lobby', async () => {
