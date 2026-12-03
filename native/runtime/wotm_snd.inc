@@ -399,7 +399,7 @@ void wotmSoundBankChurn(uint32_t frame)
     if (frame == uint32_t(at) && wotm_snd_hooks::g_lastBankLsn)
         extra = wotm::snd::Engine::get().loadBank(wotm_snd_hooks::g_lastBankLsn, 0);
     else if (frame == uint32_t(at) + 3u && extra)
-        wotm::snd::Engine::get().unloadBank(extra), extra = 0;
+        wotm::snd::Engine::get().unloadBank(extra);   // kept: a redone frame unloads it again
 }
 // Once per presented frame (wotm_live.inc): an engine not locked to the game frame (offline) mixes for the browser's audio worklet here, a
 // few frames ahead of what it has played. Nothing to do for raylib's output (it mixes on its own callback) or a locked engine.
