@@ -71,23 +71,23 @@ ScriptProcessorNode) and the after build interleaved (A B A B A B), 30 s of an A
 
 | case (3 runs of 30 s each) | before: late callbacks (ScriptProcessor) | after: underruns counted on the audio thread (worklet) |
 |---|---|---|
-| main thread blocked 30 ms every 250 ms (a loaded device) | 30, 33, 24 = 87 | 22, 0, 0 = 22 |
-| nothing blocked | 0, 0, 0 = 0 | 0, 4, 6 = 10 |
-| fixed step 60 Hz (an online match's path), after only, 1 run | | 1 |
+| main thread blocked 30 ms every 250 ms (a loaded device) | 38, 28, 25 = 91 | 0, 0, 0 = 0 |
+| nothing blocked | 0, 0, 0 = 0 | 0, 0, 0 = 0 |
+| fixed step 60 Hz (an online match's path), after only, 1 run | | 2 (one game frame over 100 ms in it) |
 
 The two columns count different things: the before column counts callbacks later than 1.5 buffers (the page's `au_gaps`), the after
-column every time the worklet ran out of frames, which is stricter. Under load the worklet drops sound about a quarter as often. With
-nothing blocked it still ran dry 10 times in 90 s where the ScriptProcessor's coarser counter saw none. A first version with a 50 ms
-cushion ran dry 22 times in that idle case, so the worklet now waits for 50 ms before it plays and the offline game thread keeps 100 ms
-queued (about what two ScriptProcessor buffers held). In the stalled case run 3 reported no queued frames at all, so its 0 is not
-evidence. These numbers say the worklet is better under load and a little worse when idle by a stricter count; they do not show an
-audible difference (muted, nobody listened). The offline sound now plays about 100 ms behind the game, as it did through raylib's buffers.
+column every time the worklet ran out of frames, which is stricter. The worklet build is on its final form here (the engine's own output
+thread offline, 50 ms before it plays, 100 ms queued). In these runs the game waited more than 100 ms for a frame 27 times in one idle
+run and 36 times in one stalled run, and the offline worklet did not run dry once: the sound no longer depends on the game's frames,
+which is what the previous version's idle dropouts did (section below). Online the sound is mixed by the game thread, so a game frame
+over 100 ms still costs a dropout there (the fixed-step run). These numbers do not show an audible difference (muted, nobody listened).
+The offline sound plays about 100 ms behind the game, as it did through raylib's buffers.
 
 The game thread's own cost of the mixing was not measured in the browser: it is the same code, 0.1 ms per frame in the offline bench.
 
 Browser synctest across a bank change (`node tools/browser_mp_test/synctest.mjs --browser chrome --back 3 --minutes 2 --env
-WOTM_SND_BANKCHURN=400`, fixed step, 3 frames back at every frame): 3600 checks, 0 mismatches. Native: 4500 checks, 0 mismatches.
-`net_checks.py --only rollback_bank_change`: identical for 1853 frames. Unit tests 3017 checks, 0 failures; `node --test web/` 657 pass.
+WOTM_SND_BANKCHURN=400`, fixed step, 3 frames back at every frame): 3300 checks, 0 mismatches. Native: 4500 checks, 0 mismatches.
+`net_checks.py --only rollback_bank_change`: identical for 2031 frames. Unit tests 3031 checks, 0 failures; `node --test web/` all pass.
 
 ### Why the idle case ran dry more often than the ScriptProcessor (root cause)
 
