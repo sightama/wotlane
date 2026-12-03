@@ -7,6 +7,7 @@ const arg = (name, d) => (process.argv.includes(name) ? process.argv[process.arg
 const worldUrl = new URL(arg('--url', 'https://playwotm.com/'));   // the site, with ?world=1 added to whatever query it has
 worldUrl.searchParams.set('world', '1');
 const FRAMES = Number(arg('--frames', '400'));
+const WAIT_SECS = Number(arg('--wait-secs', '600'));   // how long the pages may take to reach FRAMES (a world rotation needs over 600)
 if (!(FRAMES > 0)) { console.log('usage: node tools/browser_mp_test/world_live.mjs [--url <site>] [--frames <n>]'); process.exit(2); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -33,7 +34,7 @@ try {
   check('both players sit in the world card', true);
   const logOf = (p) => p.page.evaluate(() => (window.wotmLog || []).join('\n'));
   const lastHash = (t) => Math.max(-1, ...hashes(t).keys());
-  const until = Date.now() + 600000;
+  const until = Date.now() + WAIT_SECS * 1000;
   let texts = [];
   while (Date.now() < until) {
     texts = await Promise.all(players.map(logOf));
