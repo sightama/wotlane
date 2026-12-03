@@ -48,8 +48,8 @@ constexpr s32 kPanDontChange = -2;
 
 // The engine's state is a plain struct of fixed-size tables (EngineState below), so these are its capacities. A sound or voice that finds
 // its table full is not started (Engine::refused counts them). 989snd's SPU2 has 48 voices.
-constexpr int kMaxVoices = 64;        // SPU2 voices in use (bank tones and stream channels)
-constexpr int kMaxSounds = 64;        // playing sounds: the ones the game started, their child sounds and streams
+constexpr int kMaxVoices = 128;       // SPU2 voices in use (bank tones and stream channels)
+constexpr int kMaxSounds = 128;       // playing sounds: the ones the game started, their child sounds and streams
 constexpr int kMaxSoundVoices = 24;   // voices one bank sound holds at once (a sound has at most 22 tone grains)
 constexpr int kMaxChildren = 8;       // child sounds one bank sound holds at once
 constexpr int kGameBanks = 32;        // banks the game has loaded at once (handle 0x10000 + n goes in table slot n % 32)

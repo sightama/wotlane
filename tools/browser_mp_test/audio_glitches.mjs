@@ -6,6 +6,7 @@ import { REPO, freePort, loadPlaywright, launchBrowsers } from './lib/infra.mjs'
 
 const USAGE = `usage: node tools/browser_mp_test/audio_glitches.mjs --site DIR [--site DIR2] [options]
   --site DIR      a built page (a second one is run interleaved with the first: A B A B ...)
+  --warmup S      seconds before measuring (default 15)
   --runs N        runs per site (default 3)             --seconds S   fight seconds measured per run, after a 15 s warmup (default 40)
   --stall MS/EVERY  blocks the page's main thread MS ms every EVERY ms (default 30/250; 0/1 for none): a loaded device
   --match SPEC    direct fight (WOTM_MATCH, default 3,1,1)   --fixed   fixed step 60 Hz, as an online match (default: free-running, as offline)
@@ -14,7 +15,7 @@ Prints one line per run: dropouts counted by the audio thread (the worklet's und
 ScriptProcessorNode, the callbacks that came later than 1.5 buffers; then the totals per site.`;
 
 function args() {
-  const o = { sites: [], runs: 3, seconds: 40, stall: [30, 250], match: '3,1,1', fixed: false, data: '', browser: 'chrome' };
+  const o = { sites: [], runs: 3, seconds: 40, warmup: 15, stall: [30, 250], match: '3,1,1', fixed: false, data: '', browser: 'chrome' };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => a[++i];
@@ -22,6 +23,7 @@ function args() {
     else if (k === '--site') o.sites.push(resolve(v()));
     else if (k === '--runs') o.runs = Number(v());
     else if (k === '--seconds') o.seconds = Number(v());
+    else if (k === '--warmup') o.warmup = Number(v());
     else if (k === '--stall') o.stall = v().split('/').map(Number);
     else if (k === '--match') o.match = v();
     else if (k === '--fixed') o.fixed = true;
@@ -89,13 +91,20 @@ async function runOnce(o, site) {
     const env = { WOTM_SEED: '7', ...(o.fixed ? { WOTM_FIXEDSTEP: '1' } : {}) };
     await context.addInitScript(pageInit, { env, stall: o.stall });
     const page = await context.newPage();
+    const problems = [];
+    page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') problems.push(`console: ${m.text()}`); });
     for (let t = 0; t < 60; t++) {
       try { await page.goto(`http://127.0.0.1:${port}/?WOTM_MATCH=${o.match}&WOTM_AIVSAI=1`); break; } catch { await sleep(500); }
     }
-    await sleep(15000);
+    await sleep(o.warmup * 1000);
     const before = await page.evaluate(readAudio);
     await sleep(o.seconds * 1000);
     const after = await page.evaluate(readAudio);
+    if (!after.cb) {   // no audio at all: what the game said about it
+      const log = await page.evaluate(() => (window.wotmLog || []).filter((l) => /\[snd\]|audio|worklet/i.test(l)).slice(-12)).catch(() => []);
+      console.log([...log, ...problems.slice(0, 5)].map((l) => `    ${l.slice(0, 300)}`).join('\n'));
+    }
     return { kind: after.kind, cb: after.cb - before.cb, gaps: after.gaps - before.gaps, overruns: after.overruns - before.overruns, state: after.state,
       maxQueuedMs: after.maxQueuedMs, maxGapMs: after.maxGapMs ?? 0 };
   } finally {
