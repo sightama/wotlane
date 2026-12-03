@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 #include "../wotm_guestmem.hpp"
@@ -54,6 +55,46 @@ inline bool writeCsScale(uint8_t *ram, uint32_t ramSize, uint32_t cs, float size
     for (uint32_t i = 0; i < 3; ++i)
         wotm::guestmem::put<float>(ram, cs + kCsScale + 4u * i, size);
     return true;
+}
+
+// A monster's hit volumes follow its size: the body dimensions (Monster::m_bodyHeight, m_heightAboveCOG, m_rearOffset, m_width) and the reach the
+// climb's body probe uses (Monster +0x2BC) are scaled by the same factor as the drawn model, but only while one game update runs. The base is the
+// float the guest holds when the update starts and the exact bits go back when it ends (a dimension the game rewrote meanwhile keeps its new
+// value), so nothing scaled is ever in a snapshot, a joiner's state or the next fight.
+inline constexpr uint32_t kBodyDims = 5;
+inline constexpr uint32_t kBodyDimOffsets[kBodyDims] = {0xB4u, 0xB8u, 0xC0u, 0xC4u, 0x2BCu};
+struct BodyScale
+{
+    bool on = false;
+    float base[kBodyDims] = {};
+    float scaled[kBodyDims] = {};
+};
+inline bool bodyInRam(uint32_t ramSize, uint32_t m) { return m >= 0x1000u && m <= ramSize && ramSize - m >= 0x2BCu + 4u; }
+inline void scaleBody(uint8_t *ram, uint32_t ramSize, uint32_t m, int milli, BodyScale &out)
+{
+    out.on = false;
+    if (milli == 1000 || !bodyInRam(ramSize, m))
+        return;
+    const float factor = static_cast<float>(milli) / 1000.f;
+    for (uint32_t i = 0; i < kBodyDims; ++i)
+    {
+        std::memcpy(&out.base[i], ram + m + kBodyDimOffsets[i], 4);
+        out.scaled[i] = out.base[i] * factor;
+        wotm::guestmem::put<float>(ram, m + kBodyDimOffsets[i], out.scaled[i]);
+    }
+    out.on = true;
+}
+inline void restoreBody(uint8_t *ram, uint32_t ramSize, uint32_t m, const BodyScale &s)
+{
+    if (!s.on || !bodyInRam(ramSize, m))
+        return;
+    for (uint32_t i = 0; i < kBodyDims; ++i)
+    {
+        float now;
+        std::memcpy(&now, ram + m + kBodyDimOffsets[i], 4);
+        if (std::memcmp(&now, &s.scaled[i], 4) == 0)   // still what was written: put the base back (not changed by the game since)
+            wotm::guestmem::put<float>(ram, m + kBodyDimOffsets[i], s.base[i]);
+    }
 }
 
 // An animation clip's clock (_animControlNode +0x14..+0x1C): its time is startTime + fields * deltaTime, where fields is

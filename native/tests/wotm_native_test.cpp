@@ -495,6 +495,42 @@ namespace
         CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0xFFFFFFF0u, 2.f));          // no wrap around
     }
 
+    // Grow makes the monster's hit volumes as big as it is drawn by scaling its body dimensions (m_bodyHeight 0xB4, m_heightAboveCOG 0xB8,
+    // m_rearOffset 0xC0, m_width 0xC4 and the reach at 0x2BC) for the length of one game update only: the base is whatever the guest holds when the
+    // update starts, and the exact bits are put back when it ends, so a rollback, a late joiner or a rematch never meets a scaled value
+    TEST(grow_scales_the_body_for_one_update_and_puts_the_exact_bits_back)
+    {
+        namespace md = wotm::modifiers;
+        std::vector<uint8_t> ram(0x4000, 0);
+        const uint32_t m = 0x1000;
+        const float base[md::kBodyDims] = {10.f, 20.f, 3.f, 40.f, 7.f};
+        for (uint32_t i = 0; i < md::kBodyDims; ++i)
+            std::memcpy(&ram[m + md::kBodyDimOffsets[i]], &base[i], 4);
+        const std::vector<uint8_t> before = ram;
+        auto at = [&](uint32_t off) { float f; std::memcpy(&f, &ram[m + off], 4); return f; };
+
+        md::BodyScale s;
+        md::scaleBody(ram.data(), static_cast<uint32_t>(ram.size()), m, 1500, s);
+        for (uint32_t i = 0; i < md::kBodyDims; ++i)
+            CHECK(at(md::kBodyDimOffsets[i]) == base[i] * 1.5f);
+        md::restoreBody(ram.data(), static_cast<uint32_t>(ram.size()), m, s);
+        CHECK(ram == before);   // bit for bit
+
+        md::scaleBody(ram.data(), static_cast<uint32_t>(ram.size()), m, 1000, s);   // the game's own size: nothing is written
+        CHECK(ram == before);
+        md::scaleBody(ram.data(), static_cast<uint32_t>(ram.size()), 0x10, 1500, s);   // a null-ish monster
+        md::scaleBody(ram.data(), static_cast<uint32_t>(ram.size()), 0x4000 - 8, 1500, s);   // one that ends past the RAM
+        md::restoreBody(ram.data(), static_cast<uint32_t>(ram.size()), 0x4000 - 8, s);
+        CHECK(ram == before);
+
+        // the game rewrote a dimension inside the update (a monster set up again): that value stays, the others come back
+        md::scaleBody(ram.data(), static_cast<uint32_t>(ram.size()), m, 2000, s);
+        const float fresh = 99.f;
+        std::memcpy(&ram[m + 0xC4], &fresh, 4);
+        md::restoreBody(ram.data(), static_cast<uint32_t>(ram.size()), m, s);
+        CHECK(at(0xC4) == 99.f && at(0xB4) == 10.f && at(0xB8) == 20.f && at(0xC0) == 3.f && at(0x2BC) == 7.f);
+    }
+
     // Fast Monsters: full speed almost at once (acceleration well above the speed factor) and every animation of a monster at
     // kFastAnim. A clip's speed changes without a jump in its time: running, its time keeps counting from the switch at the new rate;
     // paused, it stays where it was. The inverse factor gives the original speed back.

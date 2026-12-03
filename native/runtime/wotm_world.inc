@@ -13,6 +13,7 @@
 namespace wotm_world
 {
     namespace md = wotm::modifiers;
+    constexpr uint32_t kGameUpdate = wotm::fn::Update__7TheGame, kGameUpdate2 = wotm::fn::Update2__7TheGame;   // one frame's game logic, and its collisions
     constexpr uint32_t kDeathInto = wotm::fn::transitionInto__10StateDeath, kUpdate = wotm::fn::update__7Monster,
                        kTakeDamage = wotm::fn::takeDamage__7MonsterfbP7Monster;
     constexpr uint32_t kStateOwner = 0xCu, kDeathKiller = 0x1Cu;     // MonsterState: owner; StateDeath: killer
@@ -33,8 +34,11 @@ namespace wotm_world
         int hits;
     } g_logged{};
     PS2Runtime::RecompiledFunction g_origDeathInto = nullptr, g_origUpdate = nullptr, g_origTakeDamage = nullptr;
+    PS2Runtime::RecompiledFunction g_origGameUpdate = nullptr, g_origGameUpdate2 = nullptr;
+    int g_testStreak = -1;   // WOTM_GROW_STREAK=<k> (offline only): every monster plays as if on a streak of k kills, to try the size without a fight
 
     bool on(int bit) { return (wotm_sync::g_mods & bit) != 0; }
+    int streakOf(int slot) { return g_testStreak >= 0 ? g_testStreak : g_state.streak[slot]; }
     // the fight is one the book counts: Kills is on, Last Monster Standing is not (it counts there), and every monster fights for itself
     bool wanted() { return on(md::Kills) && !wotm_lms::on(); }
     bool counting(uint8_t *rdram) { return wanted() && wotm_lms::fightMode(rdram); }
@@ -144,13 +148,13 @@ namespace wotm_world
                     g_state.counted[s] = 0;
                 if (counting(rdram) && !wotm_rollback::hidden())
                     publish(rdram);
-                const int milli = md::growSizeMilli(g_state.streak[s]);
+                const int milli = md::growSizeMilli(streakOf(s));
                 if (on(md::Grow) && (milli != 1000 || g_state.scaled[s]))   // at the game's own size nothing is written
                     if (md::writeCsScale(rdram, PS2_RAM_SIZE, FAST_READ32(m + kMonCs) & 0x1FFFFFFFu, thousandths(milli)))
                     {
                         g_state.scaled[s] = 1;
                         if (g_logged.size[s] != milli)
-                            std::fprintf(stderr, "[world] slot %d drawn at %d/1000 (streak %d)\n", s, g_logged.size[s] = milli, g_state.streak[s]);
+                            std::fprintf(stderr, "[world] slot %d drawn at %d/1000 (streak %d)\n", s, g_logged.size[s] = milli, streakOf(s));
                     }
             }
         }
@@ -176,7 +180,7 @@ namespace wotm_world
                 damage *= thousandths(md::glassTakenMilli());
             const int attacker = on(md::Grow) ? slotOf(rdram, GPR_U32(ctx, 6)) : -1;
             if (attacker >= 0 && attacker != slotOf(rdram, GPR_U32(ctx, 4)))   // a monster hurting itself is not helped by its streak
-                damage *= thousandths(md::growPowerMilli(g_state.streak[attacker]));
+                damage *= thousandths(md::growPowerMilli(streakOf(attacker)));
             ctx->f[12] = damage;
             if (g_logged.hits < 6 && damage != before)
                 std::fprintf(stderr, "[world] damage %.1f -> %.1f (victim slot %d, attacker slot %d)\n", before, damage,
@@ -191,8 +195,24 @@ namespace wotm_world
         if (!on(md::Grow))
             return 1.f;
         const int s = slotOf(rdram, m);
-        return s < 0 ? 1.f : thousandths(md::growCameraMilli(g_state.streak[s]));
+        return s < 0 ? 1.f : thousandths(md::growCameraMilli(streakOf(s)));
     }
+
+    // Grow makes the hit volumes as big as the drawn model: the body dimensions of every monster are scaled by its size for the length of one
+    // call (TheGame::Update: the monsters' updates, their moves, the fights; Update2: the collisions) and put back as they were when it returns
+    // (modifiers.hpp scaleBody), so what a snapshot or a joiner sees is never scaled. The base is read from guest memory at each call.
+    void withGrownBodies(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t entry, PS2Runtime::RecompiledFunction orig)
+    {
+        md::BodyScale saved[kSlots];
+        const int n = ctx->pc == entry && on(md::Grow) ? std::min(wotm_lms::slotCount(rdram), kSlots) : 0;
+        for (int s = 0; s < n; ++s)
+            md::scaleBody(rdram, PS2_RAM_SIZE, wotm_lms::slot(s) & 0x1FFFFFFFu, md::growSizeMilli(streakOf(s)), saved[s]);
+        orig(rdram, ctx, runtime);
+        for (int s = n - 1; s >= 0; --s)
+            md::restoreBody(rdram, PS2_RAM_SIZE, wotm_lms::slot(s) & 0x1FFFFFFFu, saved[s]);
+    }
+    void gameUpdate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { withGrownBodies(rdram, ctx, runtime, kGameUpdate, g_origGameUpdate); }
+    void gameUpdate2(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { withGrownBodies(rdram, ctx, runtime, kGameUpdate2, g_origGameUpdate2); }
 
     PS2Runtime::RecompiledFunction hookOf(PS2Runtime &runtime, uint32_t addr, PS2Runtime::RecompiledFunction hook)
     {
@@ -208,6 +228,13 @@ namespace wotm_world
         g_origDeathInto = hookOf(runtime, kDeathInto, &deathInto);
         g_origUpdate = hookOf(runtime, kUpdate, &update);
         g_origTakeDamage = hookOf(runtime, kTakeDamage, &takeDamage);
+        g_origGameUpdate = hookOf(runtime, kGameUpdate, &gameUpdate);
+        g_origGameUpdate2 = hookOf(runtime, kGameUpdate2, &gameUpdate2);
+        if (const char *e = std::getenv("WOTM_GROW_STREAK"); e && *e && !wotm::settings::g_netProfile.load(std::memory_order_relaxed))
+        {
+            g_testStreak = std::clamp(std::atoi(e), 0, md::kGrowMaxKills);
+            std::fprintf(stderr, "[world] WOTM_GROW_STREAK=%d: every monster plays as if on that streak (offline test)\n", g_testStreak);
+        }
         g_origInitPlayerLives = hookOf(runtime, wotm::fn::InitPlayerLives__5Shell, &initPlayerLives);
     }
 }
