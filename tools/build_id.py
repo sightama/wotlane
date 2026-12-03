@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ABOUTME: Build identity for the netcode: the simulation id (what decides the game's states: native/ less its presentation files,
+# ABOUTME: Build identity for the netcode: the simulation id (what decides the game's states: native/ less its presentation and not-in-the-game files,
 # ABOUTME: runtime patches, PS2Recomp commit, recompiled game, build folder) that lobbies compare, and the full id of the whole build.
 """Usage: python tools/build_id.py [--runtime <folder>] [--build build_dev] [--full] [--write]
 
@@ -7,7 +7,7 @@ Prints the simulation id (--full: the full id). --write writes both next to the 
 and the page send to the server and lobbies compare) and wotm.fullid (which picks the build a page loads).
 
 Two machines only simulate identically with the same code. The simulation id leaves out PRESENTATION, the files that only draw or
-present (a drawing-only change keeps it, so players on either build share a lobby); every other file counts, and a file that mixes
+present, and NOT_IN_GAME, the files that are not in the game (a drawing-only change keeps it, so players on either build share a lobby); every other file counts, and a file that mixes
 drawing with game hooks stays in. If a file is ever misfiled, the server's per-frame state hash still stops the match (desync).
 
 The compiler is left out: game code builds with strict FP, so MSVC on Windows and clang on the Mac produce the same states, and
@@ -24,8 +24,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
-# Files and folders (relative to the repo) that only draw, present or measure, or are not part of the game: the simulation id leaves
-# them out. tools/test_build_id.py checks each exists, that none matches the ways code here changes the game (the EE's memory or
+# Files and folders (relative to the repo) that only draw, present or measure: the simulation id leaves them out (NOT_IN_GAME, below,
+# too). tools/test_build_id.py checks each exists, that none matches the ways code here changes the game (the EE's memory or
 # context, a hook it registers, a g_wotm* global it sets: a pattern check, not a proof) and that the core simulation files are not here.
 PRESENTATION = (
     # drawing: Scene (reads guest RAM through the read-only Ram) and what only it includes
@@ -36,14 +36,51 @@ PRESENTATION = (
     # presenting and measuring: the present phase, the window, the pause view, the latency probes. The present phase slews when this
     # machine's vblanks fire (g_wotmVblankSlewUs): wall-clock pacing only, since lockstep keys every input by frame index
     'native/wotm_framephase.hpp', 'native/wotm_windowfit.hpp', 'native/wotm_pauseview.hpp', 'native/wotm_latency.hpp',
+    # the autosave icon: spins in a corner of the window; it only reads the save counter and the disc's ICON.ICO
+    'native/wotm_saveicon.hpp',
     # the score the page's result card reads: it only reads guest RAM and publishes copies for the page
     'native/wotm_matchresult.hpp',
     # drawn screens: the menu font, the legend and prompts (not the map editor's view, which hands the pad to the free camera, nor the
     # training view, which resets the training state it shares with the hooks)
     'native/runtime/wotm_menufont.inc', 'native/runtime/wotm_legend.inc', 'native/runtime/wotm_prompts.inc',
-    # not in the game: the standalone viewers and players, tests, art, the Windows resources and build script
+)
+
+# Not in the game: the standalone viewers and players, tests, and the build script; also the Windows resources (wotm.rc links the icon
+# and the embedded UI assets into the exe: pure visuals, kept apart from PRESENTATION because the pattern check reads C++ only).
+# Left out of the simulation id.
+NOT_IN_GAME = (
     'native/fmvplay.cpp', 'native/monview.cpp', 'native/sndplay.cpp', 'native/viewer.cpp', 'native/tests', 'native/assets',
     'native/build.bat', 'native/wotm.ico', 'native/wotm.rc',
+)
+
+# Everything else in native/ decides the game's states (or mixes drawing with game hooks) and is hashed into the simulation id.
+# tools/test_build_id.py fails for a file in native/ that is in none of the three lists or in more than one, so a new file is filed
+# on purpose: add it here (a PR that changes it then forks the id) or to PRESENTATION or NOT_IN_GAME (it does not).
+SIMULATION = (
+    'native/net', 'native/runtime/wotm_ai.inc', 'native/runtime/wotm_arcade.inc', 'native/runtime/wotm_coop.inc',
+    'native/runtime/wotm_creator.inc', 'native/runtime/wotm_custom.inc', 'native/runtime/wotm_foto.inc', 'native/runtime/wotm_freecam.inc',
+    'native/runtime/wotm_gamescreens.inc', 'native/runtime/wotm_guestcall.h', 'native/runtime/wotm_levelsel.inc',
+    'native/runtime/wotm_live.inc', 'native/runtime/wotm_lms.inc', 'native/runtime/wotm_mainmenu.inc', 'native/runtime/wotm_mapedit.inc',
+    'native/runtime/wotm_mapedit_view.inc', 'native/runtime/wotm_menu.inc', 'native/runtime/wotm_modes4.inc',
+    'native/runtime/wotm_modifiers.inc', 'native/runtime/wotm_mods.inc', 'native/runtime/wotm_multi.inc',
+    'native/runtime/wotm_narrator.inc', 'native/runtime/wotm_optscreen.inc', 'native/runtime/wotm_orbit.inc',
+    'native/runtime/wotm_overrides.cpp', 'native/runtime/wotm_pad.inc', 'native/runtime/wotm_padsel.inc',
+    'native/runtime/wotm_pausemenu.inc', 'native/runtime/wotm_photo.inc', 'native/runtime/wotm_posix.cpp',
+    'native/runtime/wotm_rollback.inc', 'native/runtime/wotm_rumble.inc', 'native/runtime/wotm_save.inc', 'native/runtime/wotm_scene.inc',
+    'native/runtime/wotm_skins.inc', 'native/runtime/wotm_snd.inc', 'native/runtime/wotm_split4.inc', 'native/runtime/wotm_stagemap.inc',
+    'native/runtime/wotm_sync.inc', 'native/runtime/wotm_training.inc', 'native/runtime/wotm_trainview.inc',
+    'native/runtime/wotm_trigcheck.inc', 'native/runtime/wotm_vu0_native.cpp', 'native/runtime/wotm_vu0_native.h',
+    'native/runtime/wotm_vu1check.inc', 'native/runtime/wotm_world.inc', 'native/wotm_arcade.h', 'native/wotm_cheats.h', 'native/wotm_creator.hpp',
+    'native/wotm_detmath.cpp', 'native/wotm_detmath.hpp', 'native/wotm_disc.hpp', 'native/wotm_discchunks.hpp', 'native/wotm_embedded.hpp',
+    'native/wotm_fightbook.hpp', 'native/wotm_fmv.hpp', 'native/wotm_freecam.h', 'native/wotm_guestmem.hpp', 'native/wotm_hudedge.hpp',
+    'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp', 'native/wotm_mapedit.hpp',
+    'native/wotm_mapedit_live.h', 'native/wotm_memhash.hpp',
+    'native/wotm_menucpus.h', 'native/wotm_model.hpp', 'native/wotm_mods.hpp', 'native/wotm_mouse.hpp',
+    'native/wotm_netstatus.h', 'native/wotm_pace.hpp', 'native/wotm_pad_clock.hpp', 'native/wotm_personalpause.hpp',
+    'native/wotm_prompts.h', 'native/wotm_rollback.hpp', 'native/wotm_savemirror.hpp',
+    'native/wotm_savepics.hpp', 'native/wotm_settings.hpp', 'native/wotm_snd.hpp', 'native/wotm_stagemap.cpp', 'native/wotm_stagemap.hpp',
+    'native/wotm_syms.h', 'native/wotm_tint.hpp', 'native/wotm_training.h', 'native/wotm_trig_goldens.hpp', 'native/wotm_web.h',
+    'native/wotm_webdisc.cpp', 'native/wotm_webfs.cpp', 'native/wotm_websave.cpp', 'native/wotm_zip.hpp',
 )
 
 
@@ -96,8 +133,12 @@ def ps2recomp_head(runtime):
 
 
 def compute(repo, runtime, build, ps2recomp_commit=None, simulation=False):
-    """The full id, or with simulation=True the simulation id (native/ without PRESENTATION)."""
-    skip = tuple(p[len('native/'):] for p in PRESENTATION) if simulation else ()
+    """The full id, or with simulation=True the simulation id (native/ without PRESENTATION and NOT_IN_GAME)."""
+    left_out = PRESENTATION + NOT_IN_GAME
+    for p in left_out:
+        if not p.startswith('native/') or p.endswith('/') or '\\' in p:
+            raise ValueError(f'{p!r}: a left-out entry is written native/<path>, forward slashes, no trailing slash')
+    skip = tuple(p[len('native/'):] for p in left_out) if simulation else ()
     parts = {
         'id': 'simulation' if simulation else 'full',   # never the same value for the two kinds
         'native': tree_digest(repo / 'native', skip_dirs=('build', '__pycache__'), skip=skip),   # build outputs (net, tests)

@@ -25,17 +25,7 @@ namespace wotm_sync
         uint64_t blocks[kBlocks] = {};
     };
 
-    uint64_t hashBytes(const uint8_t *p, size_t n)
-    {
-        uint64_t h = 0xcbf29ce484222325ull;   // FNV-1a over 64-bit words
-        const uint64_t *w = reinterpret_cast<const uint64_t *>(p);
-        for (size_t i = 0; i < n / 8u; ++i)
-        {
-            h ^= w[i];
-            h *= 0x100000001b3ull;
-        }
-        return h;
-    }
+    uint64_t hashBytes(const uint8_t *p, size_t n) { return wotm::memhash::bytes(p, n); }   // FNV-1a over 64-bit words
 
     // WOTM_SEED=<n>: fixed seed for both of the game's random generators (srand and gRand, Mersenne Twister). mathfRandInit(0) takes
     // it from the CD clock (second + minute * 60), so two runs (or two PCs) started the fight with different random sequences.
@@ -715,31 +705,40 @@ namespace wotm_sync
     // WOTM_STATEHASH), 32 frames per hash (spreads the cost). The hash sent is the fold of the 256 block hashes, which go with it, so
     // a desync names the block (server checkHashes; python tools/statediff.py --blocks). The last two windows stay here: on a desync
     // the one the server named is written to the log, and two PCs' logs name the block too (statediff.py --logs)
+    // The RAM above 32 MB the game uses (the stage's and monsters' files, the map reserve, the top-of-RAM slots: the ranges the rollback
+    // snapshot keeps) goes as 256 more block hashes after those (wotm::memhash::upperBlock), 8 per frame too; the server compares them
+    // report-only (they are not in the total, which it enforces). A window with a frame hashed from a state kept whole
+    // (WOTM_ROLLBACK_PAGED=0) sends only the lower 256.
     constexpr uint32_t kNetHashFrames = 32u, kNetBlocksPerFrame = kBlocks / kNetHashFrames;
     uint64_t g_netHash = 0;
     uint32_t g_netHashes = 0;
-    std::vector<uint64_t> g_netBlocks(kBlocks);
+    bool g_netUpperWhole = true;   // every frame of this window had its upper RAM to hash
+    std::vector<uint64_t> g_netBlocks(kBlocks + wotm::memhash::kUpperBlocks);
     struct NetWindow { uint32_t frame = 0xFFFFFFFFu; std::vector<uint64_t> blocks; } g_netWindows[2];
 
-    void netHash(const uint8_t *rdram, uint32_t index)
+    void netHash(const wotm::memhash::Ram &ram, uint32_t index)
     {
         const uint32_t k = index % kNetHashFrames;
         if (k == 0u)
-            g_netHash = 0xcbf29ce484222325ull;
+            g_netHash = 0xcbf29ce484222325ull, g_netUpperWhole = true;
         for (uint32_t j = 0; j < kNetBlocksPerFrame; ++j)
         {
             const uint32_t b = k * kNetBlocksPerFrame + j;
-            g_netBlocks[b] = hashBytes(rdram + b * kBlockSize, kBlockSize);
+            g_netBlocks[b] = hashBytes(ram.data + b * kBlockSize, kBlockSize);
             g_netHash = (g_netHash ^ g_netBlocks[b]) * 0x100000001b3ull;
+            if (ram.ranges)
+                g_netBlocks[kBlocks + b] = wotm::memhash::upperBlock(ram, b);
         }
+        g_netUpperWhole = g_netUpperWhole && ram.ranges;
         if (k != kNetHashFrames - 1u)
             return;
         NetWindow &w = g_netWindows[(index / kNetHashFrames) & 1u];
         w.frame = index;
-        w.blocks = g_netBlocks;
-        g_net->sendHash(index, g_netHash, g_netBlocks);
+        w.blocks.assign(g_netBlocks.begin(), g_netBlocks.begin() + (g_netUpperWhole ? g_netBlocks.size() : kBlocks));
+        g_net->sendHash(index, g_netHash, w.blocks);
         if ((g_netHashes++ % 16u) == 0u)
-            std::fprintf(stderr, "[net] hash of frame %u: %016llx\n", index, static_cast<unsigned long long>(g_netHash));
+            std::fprintf(stderr, "[net] hash of frame %u: %016llx (%zu block hashes)\n", index, static_cast<unsigned long long>(g_netHash),
+                         w.blocks.size());
     }
 
     // the 256 block hashes of the window the server reported (frame = the window's last frame), 16 per line, for statediff.py --logs
@@ -747,7 +746,7 @@ namespace wotm_sync
     {
         for (const NetWindow &w : g_netWindows)
         {
-            if (w.frame != frame || w.blocks.size() != kBlocks)
+            if (w.frame != frame || w.blocks.size() < kBlocks)   // the lower 256 (statediff.py --logs reads those)
                 continue;
             std::fprintf(stderr, "[net] blocks of frame %u (%u of %u KB; python tools/statediff.py --logs A.err.log B.err.log):\n", frame, kBlocks,
                          kBlockSize / 1024u);
@@ -1012,7 +1011,8 @@ namespace wotm_sync
                 wotm_rollback::netFrame(rdram, index, false);
             else
             {
-                netHash(rdram, index);
+                const wotm::memhash::Ranges ranges = wotm_rollback::ramRanges();
+                netHash({rdram, &ranges, false}, index);
                 netWaitFrame(g_index);
             }
             netPace(g_index);

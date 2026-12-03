@@ -44,10 +44,12 @@
 #include "net/wotm_monsters.hpp"     // monsters and costumes present on the disc (WOTM_MATCH)
 #include "net/wotm_net_client.hpp"   // network match client (wotm_sync.inc)
 #include "net/wotm_prediction.hpp"   // rollback: predictions and the window a PC can afford (wotm_rollback.inc)
+#include "wotm_matchresult.hpp"       // the kills and deaths the page reads (wotm_world.inc publishes them)
 #include "wotm_netstatus.h"          // on-screen network message and disabled debug keys (wotm_live.inc)
 #include "wotm_latency.hpp"          // input latency probes for the page's diagnostics report (wotm_sync.inc, wotm_live.inc)
 #include "wotm_keylatch.hpp"         // pad presses during an online wait reach the samples (wotm_sync.inc)
 #include "wotm_rollback.hpp"         // snapshots of the game state and the synctest schedule (wotm_rollback.inc)
+#include "wotm_memhash.hpp"          // the desync check's block hashes (wotm_sync.inc netHash)
 #ifdef __EMSCRIPTEN__
 #include "wotm_web.h"                 // browser: the tab is hidden (Away), a long network wait for the page to offer leaving (wotm_sync.inc)
 #endif
@@ -273,6 +275,7 @@ namespace
         void netFrame(uint8_t *rdram, uint32_t index, bool redo);
         void played();
         void barrier(const char *why);   // a point the state can't be rolled back across
+        wotm::memhash::Ranges ramRanges();   // the guest's 32 MB and the RAM above it in use (also hashed for the desync check)
         void init(PS2Runtime &runtime);
         void installRedoSkips(PS2Runtime &runtime);   // WOTM_SYNCTEST_REDO_SKIP: after every other hook
         double g_paceWaitMs = 0.0;   // the pacing wait in this boundary (waitMinRateByVblanks): not the game's time
@@ -280,7 +283,7 @@ namespace
 #include "wotm_sync.inc"
     namespace wotm_modifiers   // wotm_modifiers.inc (below, after the RAM helpers it uses)
     {
-        void fightStart();
+        void fightStart(uint8_t *rdram);
         void statsFrame(uint8_t *rdram);
     }
 
@@ -628,6 +631,7 @@ namespace
     }
 
 #include "wotm_multi.inc"
+#include "wotm_world.inc"   // the global world: kills and deaths, Glass, Grow (the orbit camera and wotm_modifiers.inc use it)
 
     // Pad aside, the game still treats player slots as human wherever m_playerNum decides something other than input:
     // TheGame::gameGetStartPoint (0x138D68; with m_playerNum 2 the player spawned at an AI point and the AI at the player's) and
@@ -1455,7 +1459,7 @@ namespace
             wotmLoadFreeze(true);
             ++g_loadGen;
             wotm_sync::levelLoad();
-            wotm_modifiers::fightStart();
+            wotm_modifiers::fightStart(rdram);
         }
         g_origLoadLevelFiles(rdram, ctx, runtime);
     }
@@ -3137,6 +3141,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     wotm_sync::init(runtime);
     wotm_rollback::init(runtime);   // after wotm_sync (WOTM_SYNCTEST needs its fixed step)
     wotm_modifiers::install(runtime);   // after the direct match's userintMain, which it chains
+    wotm_world::install(runtime);       // before the debug cheats below, whose Monster::update and takeDamage hooks wrap its
     if ((g_origFfaOptions1P = runtime.lookupFunction(kFfaOptions1P)))
         runtime.registerFunction(kFfaOptions1P, &ffaOptions1PWithZero);
     if ((g_origFfaOptions2P = runtime.lookupFunction(kFfaOptions2P)))
