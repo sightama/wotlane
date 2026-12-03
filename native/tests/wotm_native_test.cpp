@@ -7268,6 +7268,21 @@ TEST(bsp_segment_queries_find_buildings_on_a_stage_in_memory)
     loop.put<uint32_t>(0x2000, 0x2000), loop.put<uint32_t>(0x2004, 0x2000);
     loop.control(0x2100, 1, {0x2000});
     CHECK(!bsp::segmentBlocked(loop, segmentNode, in, out));
+    // the node's bounding sphere (center +0x10, radius +0x1C, node space) skips the volumes of a building the segment can't reach; a node
+    // without a radius is always tested
+    StageRam ball = ram;
+    ball.put<float>(0x2100 + 0x10, 0.f), ball.put<float>(0x2100 + 0x14, 120.f), ball.put<float>(0x2100 + 0x18, 0.f), ball.put<float>(0x2100 + 0x1C, 40.f);
+    const float nearWall[3] = {0, 90, 0}, nearWall2[3] = {0, 130, 0}, away[3] = {5000, 90, 0}, away2[3] = {5000, 130, 0};
+    CHECK(bsp::segmentBlocked(ball, segmentNode, nearWall, nearWall2));   // inside the sphere: the wall is hit
+    CHECK(!bsp::segmentBlocked(ball, segmentNode, away, away2));          // the plane is infinite, the building is not
+    CHECK(bsp::segmentBlocked(ram, segmentNode, away, away2));            // no radius: no sphere test
+    const float graze1[3] = {-100, 90, 0}, graze2[3] = {100, 130, 0};   // passes within the radius of the center, not through it
+    CHECK(bsp::segmentBlocked(ball, segmentNode, graze1, graze2));
+    // a point node uses its end point
+    StageRam ballPoint = ball;
+    ballPoint.put<float>(0x2200 + 0x10, 0.f), ballPoint.put<float>(0x2200 + 0x14, 120.f), ballPoint.put<float>(0x2200 + 0x18, 0.f), ballPoint.put<float>(0x2200 + 0x1C, 40.f);
+    CHECK(bsp::segmentBlocked(ballPoint, pointNode, in, out));
+    CHECK(!bsp::segmentBlocked(ballPoint, pointNode, in, away2));
     // a volume pointer outside memory is skipped
     StageRam wild;
     wild.control(0x2100, 1, {0xFFFFFFF0u});

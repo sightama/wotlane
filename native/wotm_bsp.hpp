@@ -72,11 +72,33 @@ struct Blocker
     uint32_t node;
 };
 
+// False when the node's bounding sphere (center +0x10, radius +0x1C, node space) is out of reach of the segment al -> bl (of the point
+// bl for a point test): none of its volumes can matter. A node without a usable radius is always tested.
+template <class R>
+bool reaches(const R &ram, uint32_t node, const float al[3], const float bl[3], bool pointTest)
+{
+    const float r = ram.f32(node + 0x1C);
+    if (!(r > 0.f) || !std::isfinite(r))
+        return true;
+    const float c[3] = {ram.f32(node + 0x10), ram.f32(node + 0x14), ram.f32(node + 0x18)};
+    float d[3] = {bl[0] - al[0], bl[1] - al[1], bl[2] - al[2]};
+    const float len2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    float t = pointTest || !(len2 > 0.f) ? 1.f : ((c[0] - al[0]) * d[0] + (c[1] - al[1]) * d[1] + (c[2] - al[2]) * d[2]) / len2;
+    t = std::min(std::max(t, 0.f), 1.f);
+    float dist2 = 0.f;
+    for (int i = 0; i < 3; ++i)
+    {
+        const float e = al[i] + d[i] * t - c[i];
+        dist2 += e * e;
+    }
+    return !(dist2 > r * r);   // NaN centers fall through to the real test
+}
+
 // True if the segment a -> b (world) crosses a building (volType != 0: node +0xE) or, for a node that hides a building from a camera
 // inside it (volType 0), ends inside it. Node: +0xC volume count, +0xE volType, +0x20 BSP volume pointers. The game's own line-of-sight
 // test (Scene::ctrlChild).
 template <class R>
-bool segmentBlocked(const R &ram, const std::vector<Blocker> &blockers, const float a[3], const float b[3])
+bool segmentBlocked(const R &ram, const std::vector<Blocker> &blockers, const float a[3], const float b[3], bool cull = true)
 {
     for (const Blocker &k : blockers)
     {
@@ -86,6 +108,8 @@ bool segmentBlocked(const R &ram, const std::vector<Blocker> &blockers, const fl
         float al[3], bl[3];
         toLocal(k.m, a, al);
         toLocal(k.m, b, bl);
+        if (cull && !reaches(ram, k.node, al, bl, vtype == 0))
+            continue;
         for (uint32_t i = 0; i < nvol; ++i)
         {
             const uint32_t vol = ram.u32(k.node + 0x20 + 4 * i);
