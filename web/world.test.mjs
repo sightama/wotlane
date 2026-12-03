@@ -71,11 +71,13 @@ test('the world is on for everyone, off with ?world=0 (and then remembered), on 
   assert.equal(worldEnabled('?world=1', s), true);
   assert.equal(worldEnabled('', s), true);
   assert.equal(worldEnabled('?world=no', memory()), true);   // only 0 turns it off
+  assert.equal(worldEnabled('', memory({ 'wotlane.world': '1' })), true);   // a beta tester's kept '1' stays on
 });
 
 test('a browser that refuses storage gets the world, or not for the page that turned it off', () => {
   const broken = { getItem() { throw new Error('off'); }, setItem() { throw new Error('off'); }, removeItem() { throw new Error('off'); } };
   assert.equal(worldEnabled('?world=0', broken), false);
+  assert.equal(worldEnabled('?world=1', broken), true);
   assert.equal(worldEnabled('', broken), true);
 });
 
