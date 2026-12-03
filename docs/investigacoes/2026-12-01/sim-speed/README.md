@@ -57,6 +57,18 @@ simulation, thousands per arm) are the figure:
 | Chrome 1 vs 1 | 3.45 -> 3.28 (-5%) | 3.38 -> 3.44 (+2%) |
 | Chrome 8 monsters, 30 Hz | 7.68 -> 7.15 (-7%) | 7.36 -> 7.46 (+1%) |
 
+Measured again after the review of #262, whose first finding was that the old arm looked up its exact program with a scan of the
+program table on every call, which made it slower than the code it stands for. With the lookup returning the exact program
+directly (the old arm now runs exactly the old code path), the gain stays (redone frame, old -> new; native by thread CPU):
+
+| redone frame, ms | 1 vs 1 | 8 monsters, 30 Hz |
+|---|---|---|
+| Firefox | 5.85 -> 5.54 (-5.2%) | 11.72 -> 11.05 (-5.7%) |
+| Chrome | 3.58 -> 3.40 (-4.9%) | 7.99 -> 7.45 (-6.8%) |
+| native | 2.49 -> 2.30 (-7.7%) | 5.13 -> 4.71 (-8.2%) |
+
+The same runs: `vu0bench --samples` 0 differ, `WOTM_VU0AB` 17 million calls 0 mismatches, every synctest 0 mismatches.
+
 All eight runs: 0 synctest mismatches. A redone frame can run the other variant from the frame it redoes, so this also shows old
 and new giving the same bits in both wasm engines.
 
@@ -68,12 +80,12 @@ slots; 16 needs engine work first, `docs/investigacoes/2026-10-18/16_monstros.md
 
 | ms per simulated frame | 1 vs 1 | 8 monsters | per extra monster | 16 monsters (estimate) |
 |---|---|---|---|---|
-| native | 2.82 | 5.01 | 0.37 | 7.9 |
-| Chrome | 3.28 | 7.15 | 0.65 | 12.3 |
-| Firefox | 5.81 | 10.14 | 0.72 | 15.9 |
+| native | 2.30 | 4.71 | 0.40 | 7.9 |
+| Chrome | 3.40 | 7.45 | 0.68 | 12.9 |
+| Firefox | 5.54 | 11.05 | 0.92 | 18.4 |
 
 A frame at 30 Hz (3 or more players) has 33.3 ms. Players' Windows PCs measured live are much slower than this Mac: Firefox 19 to
-25 ms per 1 vs 1 frame against 5.8 here (3 to 4 times), which would put 16 monsters near 50 to 65 ms in Firefox there, past the
+25 ms per 1 vs 1 frame against 5.5 here (3 to 4.5 times), which would put 16 monsters near 55 to 80 ms in Firefox there, past the
 30 Hz budget before any rollback redo.
 
 ## Next
