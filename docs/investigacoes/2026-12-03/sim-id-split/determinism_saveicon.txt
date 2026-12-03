@@ -1,0 +1,3 @@
+identical for 1538 frames (A has 3233, B has 1538)
+PASSED  identical state on every compared frame
+exit 0

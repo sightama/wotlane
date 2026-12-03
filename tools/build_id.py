@@ -36,6 +36,8 @@ PRESENTATION = (
     # presenting and measuring: the present phase, the window, the pause view, the latency probes. The present phase slews when this
     # machine's vblanks fire (g_wotmVblankSlewUs): wall-clock pacing only, since lockstep keys every input by frame index
     'native/wotm_framephase.hpp', 'native/wotm_windowfit.hpp', 'native/wotm_pauseview.hpp', 'native/wotm_latency.hpp',
+    # the autosave icon: spins in a corner of the window; it only reads the save counter and the disc's ICON.ICO
+    'native/wotm_saveicon.hpp',
     # the score the page's result card reads: it only reads guest RAM and publishes copies for the page
     'native/wotm_matchresult.hpp',
     # drawn screens: the menu font, the legend and prompts (not the map editor's view, which hands the pad to the free camera, nor the
@@ -74,7 +76,7 @@ SIMULATION = (
     'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp', 'native/wotm_mapedit.hpp',
     'native/wotm_mapedit_live.h', 'native/wotm_menucpus.h', 'native/wotm_model.hpp', 'native/wotm_mods.hpp', 'native/wotm_mouse.hpp',
     'native/wotm_netstatus.h', 'native/wotm_pace.hpp', 'native/wotm_pad_clock.hpp', 'native/wotm_personalpause.hpp',
-    'native/wotm_prompts.h', 'native/wotm_rollback.hpp', 'native/wotm_saveicon.hpp', 'native/wotm_savemirror.hpp',
+    'native/wotm_prompts.h', 'native/wotm_rollback.hpp', 'native/wotm_savemirror.hpp',
     'native/wotm_savepics.hpp', 'native/wotm_settings.hpp', 'native/wotm_snd.hpp', 'native/wotm_stagemap.cpp', 'native/wotm_stagemap.hpp',
     'native/wotm_syms.h', 'native/wotm_tint.hpp', 'native/wotm_training.h', 'native/wotm_trig_goldens.hpp', 'native/wotm_web.h',
     'native/wotm_webdisc.cpp', 'native/wotm_webfs.cpp', 'native/wotm_websave.cpp', 'native/wotm_zip.hpp',
