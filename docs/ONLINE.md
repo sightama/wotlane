@@ -207,6 +207,38 @@ to the console) and starts once that many players are in; `--code <code> --name 
   log and diagnostics (`event=state_report`, the first few of a match) and the match plays on (`native/wotm_memhash.hpp`). A strict
   majority can take a member out, so several seats in one hand (tabs of one person) can outvote a lone player; that player joins again.
 
+## Who holds the match back
+
+The page shows who is slowing an online match, so a player who feels lag knows whose it is. It is a note only: nothing in the
+simulation, the sim id or the guest state reads it, and nobody is dropped by it (that is the holdback above).
+
+- **Server** (`native/net/wotm_net_pacewatch.hpp`, fed every 100 ms from `Server::holdbackTick`). A member's trail is how far its inputs
+  are behind the one furthest ahead, less what its steady path and its input delay account for: its usual round trip (the middle one
+  of the 8 s window, which a spike does not move) against the shortest one, one way, and its delay against the longest, so a healthy far player is not at the back.
+  The note names the member alone at the back (the only one with the largest trail, above 0) in at least 60% of the last 5 s, once the
+  match's pace over those 5 s is under 75% of its rate and over the last 2 s under 92% of it. Only samples taken while the last second
+  ran under 92% of the rate count towards who is at the back, so someone who trails a frame in healthy play is not blamed for another
+  member's short freeze. There is no note in the first 10 s of play. A freeze of about a second (one second of five) does not show. A
+  member in the background is the holdback's: it hides everyone else's trail and is never named. Two members that trail alike are not
+  told apart. It works in a 2-player match too (it drops no one). The note goes when the last 2 s are back at 92% of the rate, or the
+  member is no longer at the back in 30% of the window, or it left or went to the background. The server also sends `-` when the named
+  member is dropped or leaves, when the match stops on a desync and when it ends.
+- **Cause.** `connection` when the member's round trips spread by 40 ms or more (`RttWindow::spreadMs`: the second highest of the 8 s
+  window against the middle one, so a spike of a couple of seconds counts and a steady high round trip does not) or its usual round
+  trip is longer than the input delay can cover (30 frames of the match's rate); otherwise `device`: its path is steady and it still
+  trails, so its game runs behind. A first verdict takes the larger half of the window; a shown cause changes only when 80% of the
+  window leans the other way. It is a guess from what the server sees (a device so busy that its pongs run late looks like a connection
+  for a moment), which is why the note says "looks like". With `--delay` the server takes no round trip samples, so the cause
+  is always `device`.
+- **Line.** `HOLD <code> <slot|-> [connection|device]`, to the lobby's members at wire level 3, on every change (`-`: nobody). The slot is
+  the match's seat, the same order as the `MATCH` line's names.
+- **Page** (`web/hold_note.js`, `#hold` at the bottom middle of the stage): "Bia holds the match back" with "looks like their device
+  (low game fps)" or "looks like their connection (late inputs, high ping)"; "You hold the match back" when it is this player. It takes
+  no press and hides with the line `HOLD <code> -` or when the lobby connection closes.
+- **Check:** `node tools/browser_mp_test/slow_note.mjs` plays a fair match, one with a slow device (`WOTM_FRAMESPIN` on the second tab)
+  and one with a spiking connection (`net_lagproxy` spikes) on a local server with links of different round trips, headless and muted,
+  and reads both pages' notes: every note must name the right member and cause.
+
 ## Rollback
 
 Off by default; `WOTM_ROLLBACK=<n>` (n = 1 to 3; in the browser `?WOTM_ROLLBACK=<n>` in the page address) turns it on for one PC (`docs/superpowers/specs/2026-11-25-rollback-hybrid-design.md`
@@ -274,7 +306,7 @@ from before it), so the wire changes only by adding, and every addition is negot
   that added it. The first addition that goes to a whole lobby at once also picks, per lobby, the lowest level among its members
   and uses only that (no such line exists yet). Level 1 adds the server's own
   level to `WELCOME` (`WELCOME <lobbies> wire=<n>`); a level 0 client gets `WELCOME <lobbies>` as always. Level 2 adds the global
-  world's `WORLD` line (see "The global world").
+  world's `WORLD` line (see "The global world"). Level 3 adds the `HOLD` line (see "Who holds the match back").
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
