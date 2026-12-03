@@ -4,6 +4,7 @@
 #include "wotm_matchresult.hpp"
 #include "wotm_settings.hpp"
 #include "wotm_snd.hpp"
+#include "wotm_snd_web.hpp"
 #include "wotm_rollback.hpp"
 #include "wotm_windowfit.hpp"
 #include "wotm_discchunks.hpp"
@@ -1075,14 +1076,29 @@ namespace
         return file;
     }
 
+    // The disc as the engine's reader sees it: the test bank at LSN 700, padded to whole sectors
+    void useTestBankDisc(wotm::snd::Engine &e)
+    {
+        static std::vector<uint8_t> disc;
+        disc = testSoundBank();
+        disc.resize((disc.size() + 2047) / 2048 * 2048);
+        e.setReader([](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 700 || size_t(sectors) * 2048 > disc.size())
+                return false;
+            std::memcpy(dst, disc.data(), size_t(sectors) * 2048);
+            return true;
+        });
+    }
+
     // The sound engine is game state in a deterministic match (the game polls it: playing, tick count). A snapshot restored brings back
     // every sound, voice, handle, grain state and random draw: the same calls afterwards give the same handles, ticks and samples, and
     // a sound started after the snapshot is gone
     TEST(sound_engine_snapshot_replays_the_same_frames)
     {
         auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
         e.setFrameLocked(true);
-        const uint32_t bank = e.loadBankData(testSoundBank());
+        const uint32_t bank = e.loadBank(700, 0);
         CHECK(bank != 0);
         std::vector<int16_t> drain(2 * 800 * 4);
         auto frame = [&](std::vector<int16_t> &out) {
@@ -1133,6 +1149,7 @@ namespace
         e.stopAll();
         e.unloadBank(bank);
         e.setFrameLocked(false);
+        e.setReader(nullptr);
     }
 
     // Restoring a snapshot and saving again gives the same bytes at every frame, also while a sound still holds a voice that ended
@@ -1140,8 +1157,9 @@ namespace
     TEST(sound_engine_snapshot_saves_what_it_restored)
     {
         auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
         e.setFrameLocked(true);
-        const uint32_t bank = e.loadBankData(testSoundBank());
+        const uint32_t bank = e.loadBank(700, 0);
         CHECK(bank != 0);
         rb::State st;
         st.add(e.rollbackPiece());
@@ -1163,6 +1181,7 @@ namespace
         e.stopAll();
         e.unloadBank(bank);
         e.setFrameLocked(false);
+        e.setReader(nullptr);
     }
 
     // A .VAG stream (mono, big-endian header, ADPCM from 0x30) read through the engine's sector reader: music and voices are streams
@@ -1232,20 +1251,6 @@ namespace
         e.stopAll();
         e.setFrameLocked(false);
         e.setReader(nullptr);
-    }
-
-    // The disc as the engine's reader sees it: the test bank at LSN 700, padded to whole sectors
-    void useTestBankDisc(wotm::snd::Engine &e)
-    {
-        static std::vector<uint8_t> disc;
-        disc = testSoundBank();
-        disc.resize((disc.size() + 2047) / 2048 * 2048);
-        e.setReader([](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            if (lsn != 700 || size_t(sectors) * 2048 > disc.size())
-                return false;
-            std::memcpy(dst, disc.data(), size_t(sectors) * 2048);
-            return true;
-        });
     }
 
     // The game unloads and loads sound banks while a prediction is outstanding, and the rollback goes back past that: the engine's state
@@ -1616,6 +1621,78 @@ namespace
         e.stopAll();
         e.unloadBank(bank);
         e.setReader(nullptr);
+    }
+
+    // A snapshot is the game's state only: the port's own sounds are not in it (a peer without that bank must be able to restore it, and
+    // two players' snapshots of the same game are the same bytes), and a restore leaves them playing
+    TEST(sound_engine_snapshot_leaves_out_the_ports_own_sounds)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        e.play(bank, 1, 0x400, 0, 0, 0);
+        const uint32_t own = e.loadBankData(testSoundBank());
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot plain, with;
+        e.advanceFrame(1);
+        st.save(plain, 0);
+        const uint32_t ours = e.play(own, 1, 0x400, 0, 0, 0);
+        CHECK(ours != 0);
+        st.save(with, 0);
+        CHECK(st.compare(plain, with).equal);   // the same bytes with and without the port's sound playing
+        e.advanceFrame(1);
+        CHECK(st.load(plain));
+        CHECK(e.playing(ours));                  // restoring the game does not stop the port's sound
+        e.stopAll();
+        e.unloadBank(own);
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // This PC's volume is not game state: two players with other volume settings save the same bytes
+    TEST(sound_engine_snapshot_is_the_same_bytes_at_any_volume)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        e.play(bank, 1, 0x400, 30, 0, 0);
+        e.advanceFrame(1);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot a, b;
+        e.setPlayerVolume(0, 100);
+        st.save(a, 0);
+        e.setPlayerVolume(0, 30);
+        st.save(b, 0);
+        CHECK(st.compare(a, b).equal);
+        e.setPlayerVolume(0, 100);
+        e.stopAll();
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // The browser's ring: the game thread never writes over frames the worklet has not read (a worklet that stopped reading, a hidden
+    // tab, must not get torn frames when it comes back)
+    TEST(web_ring_never_writes_over_frames_that_were_not_read)
+    {
+        namespace web = wotm::snd::web;
+        auto ring = std::make_unique<web::Ring>();
+        std::vector<int16_t> in(2 * (web::kRingFrames + 500));
+        for (size_t i = 0; i < in.size(); ++i)
+            in[i] = int16_t(i % 30000);
+        ring->push(in.data(), web::kRingFrames + 500);   // 500 frames more than fit
+        CHECK(ring->written.load() == web::kRingFrames);   // the rest was dropped
+        CHECK(ring->queued() == web::kRingFrames);
+        CHECK(std::equal(ring->pcm, ring->pcm + 2 * web::kRingFrames, in.begin()));   // what was not read is intact
+        ring->read.store(1000);   // the worklet read 1000 frames
+        ring->push(in.data(), 1500);   // room for 1000
+        CHECK(ring->written.load() == web::kRingFrames + 1000);
+        CHECK(ring->queued() == web::kRingFrames);
     }
 
     // A frame run again by a rollback advances the engine but queues nothing to hear

@@ -37,7 +37,8 @@ static void frame(Engine &e, Hash &h) {
     h.add(buf.data(), buf.size() * sizeof(s16));
 }
 
-static std::vector<u8> g_stream;   // what the engine's reader returns for the stream being played
+static std::vector<u8> g_stream;   // what the engine's reader returns for the stream being played (LSN 500)
+static std::vector<u8> g_bank;     // and for the bank being played (LSN 100): the game's way to load a bank
 
 int main(int argc, char **argv) {
     if (argc < 2) return std::fprintf(stderr, "usage: sndgolden <disc folder> [rollback]\n"), 2;
@@ -46,8 +47,9 @@ int main(int argc, char **argv) {
     Engine &e = Engine::get();
     e.setFrameLocked(true);
     e.setReader([](u32 lsn, u32 sectors, u8 *dst) {
-        if (lsn != 500 || size_t(sectors) * 2048 > g_stream.size()) return false;
-        std::memcpy(dst, g_stream.data(), size_t(sectors) * 2048);
+        const std::vector<u8> &file = lsn == 100 ? g_bank : g_stream;
+        if ((lsn != 500 && lsn != 100) || size_t(sectors) * 2048 > file.size()) return false;
+        std::memcpy(dst, file.data(), size_t(sectors) * 2048);
         return true;
     });
     Hash all;
@@ -63,7 +65,9 @@ int main(int argc, char **argv) {
     wotm::rollback::State st;
     st.add(e.rollbackPiece());
     for (const auto &path : banks) {
-        const u32 bank = e.loadBankData(readFile(path));
+        g_bank = readFile(path);
+        g_bank.resize((g_bank.size() + 2047) / 2048 * 2048);
+        const u32 bank = e.loadBank(100, 0);
         if (!bank) { std::fprintf(stderr, "FAILED %s\n", path.string().c_str()); return 1; }
         Hash h;
         const size_t n = e.bank(bank)->sounds.size();

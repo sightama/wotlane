@@ -14,7 +14,8 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
     this.pcm = new Int16Array(o.buffer, o.ringPtr + RING_HEADER, o.frames * 2);
     this.cap = o.frames;
     this.prebuffer = o.prebuffer;
-    this.resync = o.prebuffer * 2;   // where a game thread that lapped the ring is caught up to: this many frames behind the newest
+    this.resync = o.prebuffer * 2;   // where a ring of stale sound is caught up to: this many frames behind the newest
+    this.stale = (o.frames * 3) / 4;   // more than this queued: nothing was reading it (a hidden tab); the game thread never writes over unread frames
     this.read = Atomics.load(this.ctl, 1);
     this.playing = false;
     this.sinceReport = 0;
@@ -32,7 +33,7 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
     const written = this.loadWritten();
     let read = this.read;
     let avail = (written - read) >>> 0;
-    if (avail > this.cap) {   // the ring was lapped: what was in it is gone
+    if (avail > this.stale) {   // old sound that nothing played: skip to the newest
       read = (written - this.resync) >>> 0;
       avail = this.resync;
       ++s.overruns;
@@ -51,14 +52,7 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
         s.peak = Math.max(s.peak, Math.abs(l), Math.abs(r));
       }
       s.frames += take;
-      // the game thread may have lapped the ring while this read it: those frames are torn, so this quantum is not played
-      if (((this.loadWritten() - read) >>> 0) > this.cap) {
-        left.fill(0);
-        if (right) right.fill(0);
-        read = (this.loadWritten() - this.resync) >>> 0;
-        ++s.overruns;
-        take = n;
-      } else if (take < n) {   // ran dry: wait for a head start again
+      if (take < n) {   // ran dry: wait for a head start again
         ++s.underruns;
         this.playing = false;
         read = (read + take) >>> 0;

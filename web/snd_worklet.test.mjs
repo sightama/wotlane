@@ -70,16 +70,6 @@ test('when the ring runs dry it plays what is left, counts one underrun and wait
   assert.equal(r.processor.stats.underruns, 1, 'waiting is not another underrun');
 });
 
-test('a game thread that got more than the ring ahead is caught up to: the newest frames play, one overrun is counted', () => {
-  const r = makeRing();
-  r.push(ramp(FRAMES + 300));   // 300 frames past the capacity
-  const out = r.quantum();
-  assert.equal(r.processor.stats.overruns, 1);
-  const first = Math.round(out[0][0] * 32768);
-  assert.ok(first >= 300 && first <= FRAMES + 300 - PREBUFFER, `played from frame ${first}, a recent one`);
-  assert.equal(Math.round(out[0][1] * 32768), first + 1, 'in order from there');
-});
-
 test('the counters wrap at 2^32 without a glitch', () => {
   const r = makeRing(0xFFFFFF00);
   r.push(ramp(PREBUFFER + 256));   // crosses the wrap
@@ -109,17 +99,6 @@ test('about every 250 ms of sound it posts its counters to the page and starts c
   assert.equal(r.processor.stats.buffers, 0, 'the next report starts from zero');
 });
 
-test('a game thread that laps the ring while a quantum is being read: that quantum is silence, the ring is caught up to, one overrun', () => {
-  const r = makeRing();
-  r.push(ramp(PREBUFFER + 128));
-  const real = r.processor.loadWritten.bind(r.processor);
-  let calls = 0;
-  r.processor.loadWritten = () => (++calls === 1 ? real() : (real() + FRAMES + 10) >>> 0);   // the counter jumped past the ring after the copy
-  const out = r.quantum();
-  assert.ok(out[0].every((s) => s === 0) && out[1].every((s) => s === 0), 'what was copied may be torn: not played');
-  assert.equal(r.processor.stats.overruns, 1);
-});
-
 test('a mono output gets the two channels mixed, not the right channel written over the left', () => {
   const r = makeRing();
   r.push(ramp(PREBUFFER + 128, 1000));   // left 1000.., right -1000..
@@ -131,4 +110,14 @@ test('a mono output gets the two channels mixed, not the right channel written o
   const out2 = [new Float32Array(128)];
   r2.processor.process([], [out2]);
   assert.equal(Math.round(out2[0][0] * 32768), 3000);
+});
+
+test('a ring that filled up while nothing read it (a hidden tab) holds stale sound: the worklet skips to the newest, one overrun', () => {
+  const r = makeRing();
+  r.push(ramp(900));   // 900 of 1024: the writer stops there (it never writes over unread frames), more than a quarter is stale
+  const out = r.quantum();
+  assert.equal(r.processor.stats.overruns, 1);
+  const first = Math.round(out[0][0] * 32768);
+  assert.ok(first >= 900 - PREBUFFER * 2 - 1 && first <= 900 - PREBUFFER, `played from frame ${first}, a recent one`);
+  assert.equal(Math.round(out[0][1] * 32768), first + 1, 'in order from there');
 });

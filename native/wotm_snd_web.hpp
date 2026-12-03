@@ -7,17 +7,19 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/threading.h>
+#endif
 
 namespace wotm::snd::web {
 
 constexpr u32 kRingFrames = 16384;    // 0.34 s; a power of two (the counters wrap at 2^32)
-constexpr u32 kPrebuffer = 2400;      // frames the game thread is ahead before the worklet starts playing (50 ms: about what two ScriptProcessor buffers held)
+constexpr u32 kPrebufferLocked = 1024;   // frames queued before the worklet starts playing, in an online match: a frame is 800, and every frame of head start is a frame of delay
+constexpr u32 kPrebufferFree = 2400;     // offline (50 ms: about what two ScriptProcessor buffers held; the engine's own thread keeps 100 ms queued)
 constexpr u32 kHeader = 64;           // where the frames start in the ring (web/snd_worklet.js RING_HEADER)
 
 // Two counters that only go up (frames written by the game thread, frames read by the worklet), a status the page sets (0 starting, 1
-// the worklet plays, 2 it could not start), then the frames: stereo s16. The game thread never waits for the worklet: when the worklet
-// stops reading (a suspended context, a hidden tab) the writer goes round the ring, and the worklet notices it was lapped and drops
-// what it read (snd_worklet.js).
+// the worklet plays, 2 it could not start), then the frames: stereo s16. The game thread never waits for the worklet and never writes
+// over frames it has not read: when the ring is full (a suspended context, a hidden tab) the new frames are dropped, and the worklet
+// skips the stale ones when it reads again (snd_worklet.js), so it never reads a frame while it is being written.
 struct Ring {
     std::atomic<u32> written{0}, read{0}, status{0};
     u8 pad[kHeader - 3 * sizeof(u32)] = {};
@@ -25,6 +27,7 @@ struct Ring {
 
     void push(const s16 *frames, size_t n) {
         u32 w = written.load(std::memory_order_relaxed);
+        n = std::min<size_t>(n, kRingFrames - (w - read.load(std::memory_order_acquire)));   // room only: the rest is dropped
         for (size_t i = 0; i < n; ++i, ++w) {
             pcm[2 * (w & (kRingFrames - 1))] = frames[2 * i];
             pcm[2 * (w & (kRingFrames - 1)) + 1] = frames[2 * i + 1];
@@ -32,7 +35,7 @@ struct Ring {
         written.store(w, std::memory_order_release);
     }
     bool failed() const { return status.load(std::memory_order_acquire) == 2; }
-    // Frames written and not read yet (at most the ring: a worklet that fell behind catches up on its own)
+    // Frames written and not read yet
     size_t queued() const {
         const u32 n = written.load(std::memory_order_acquire) - read.load(std::memory_order_acquire);
         return std::min<size_t>(n, kRingFrames);
@@ -42,6 +45,7 @@ static_assert(offsetof(Ring, status) == 8, "the page sets the status at ring + 8
 static_assert(offsetof(Ring, pcm) == kHeader, "web/snd_worklet.js reads the frames from RING_HEADER on");
 static_assert(std::atomic<u32>::is_always_lock_free, "the worklet reads the counters with Atomics");
 
+#ifdef __EMSCRIPTEN__
 // Makes the audio context and the worklet node (both asynchronous: the ring is written meanwhile, and the worklet plays from where it
 // finds it). 0 when this browser can't run the worklet on the game's memory. The page's `Module.wotmAudio` collects what the worklet
 // reports (web/diag.js reads it): buffers it made, underruns, overruns, the loudness it played, the most frames it had queued.
@@ -87,11 +91,12 @@ inline void setGain(float g) { emscripten_async_run_in_main_runtime_thread(EM_FU
 inline Ring &ring() { static Ring r; return r; }
 
 inline bool startWorklet(Engine &e) {
-    if (!emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_IIII, wotm_snd_worklet_start, int(reinterpret_cast<size_t>(&ring())), int(kRingFrames), int(kPrebuffer))) return false;
+    if (!emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_IIII, wotm_snd_worklet_start, int(reinterpret_cast<size_t>(&ring())), int(kRingFrames), int(e.frameLocked() ? kPrebufferLocked : kPrebufferFree))) return false;
     e.setSink([](const s16 *frames, size_t n) { ring().push(frames, n); }, [] { return ring().queued(); }, [] { return ring().failed(); },
               [&e] { std::fprintf(stderr, "[snd] the audio worklet did not start: raylib's audio\n"); e.startRaylibOutput(); });
     return true;
 }
 
-}  // namespace wotm::snd::web
 #endif
+
+}  // namespace wotm::snd::web

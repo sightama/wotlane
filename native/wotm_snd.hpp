@@ -57,6 +57,8 @@ constexpr int kMaxChildren = 8;       // child sounds one bank sound holds at on
 constexpr int kGameBanks = 32;        // banks the game has loaded at once (handle 0x10000 + n goes in table slot n % 32)
 constexpr int kHostBanks = 8;         // banks the port loads for itself (the pause panel's, the narrator's cry)
 constexpr int kBankSlots = kGameBanks + kHostBanks;
+constexpr int kHostSounds = 8;        // the last of the sound table and the last 24 voices belong to the port's own sounds: they are not in a snapshot
+constexpr int kHostVoices = 24;
 constexpr int kMaxCycle = 16;         // RAND_PLAY and PLAY_CYCLE grains of one bank (the game's banks have at most 12)
 constexpr u32 kGameBankBase = 0x10000, kHostBankBase = 0x40000000;
 constexpr size_t kStateHeaderBytes = 8;   // what a saved state starts with: a tag and the state's size, so another version's is refused
@@ -303,7 +305,6 @@ struct VoiceState {
     std::array<s16, 64> fifo{};
     s32 head = 0, count = 0;
     u32 counter = 0;
-    s32 volL = 0, volR = 0;   // 0..0x7fff
     u16 pitch = 0x1000;
     u8 used = 0;
     u8 srcKind = 0;           // 0 none (the samples are gone), 1 a bank's sample block (srcId: the bank's handle), 2 a stream channel's blob (srcId: sound * 2 + channel)
@@ -311,6 +312,8 @@ struct VoiceState {
     u8 envelope = 1;          // streams: no ADSR
     u8 dead = 0;
     u8 channel = 0;
+    u8 silenced = 0;          // the game killed it (it is in its release with its volume at zero)
+    u8 pad[3] = {};
     u32 srcId = 0;
     Tone tone{};
     s32 gVol = 0, gPan = 0;
@@ -327,7 +330,7 @@ struct VoiceState {
     void keyOff() { if (envelope) adsr.release(); else dead = 1; }
 
     // One output sample at 48 kHz (accumulates into l/r)
-    void run(s32 &l, s32 &r, const u8 *data) {
+    void run(s32 &l, s32 &r, const u8 *data, s32 volL, s32 volR) {
         if (dead || paused) return;
         refill(data);
         if (count < 4) {
@@ -395,8 +398,6 @@ struct SoundState {
 // Free table slots are all zero, so equal states are equal bytes.
 struct EngineState {
     u32 nextHandle = 0, nextBank = 1, tick = 0, rng = 0x989u;
-    u32 hostRng = 0x989u;   // the generator of the port's own sounds (not the game's: see Engine::rnd)
-    u32 hostHandle = 0;     // and their handles' count (kHostBankBase + n)
     s32 tickPhase = 0;
     u32 mono = 0;   // snd_SetPlaybackMode
     std::array<s32, 32> master{};
@@ -475,9 +476,10 @@ public:
         if (slotOf(bankHandle) < 0) return 0;
         const int s = newBlock(bankHandle, sound, -1, -1, vol, pan, pm, pb, nullptr);
         if (s < 0) return 0;
-        const u32 h = bankHandle >= kHostBankBase ? kHostBankBase + ++st_.hostHandle : newHandle();   // the game's count is not the port's to use
+        const u32 h = bankHandle >= kHostBankBase ? kHostBankBase + ++hostHandle_ : newHandle();   // the game's count is not the port's to use
         st_.sounds[size_t(s)].handle = h;
-        st_.root[st_.nRoots++] = u16(s);
+        if (bankHandle >= kHostBankBase) hostRoot_[nHostRoots_++] = u16(s);
+        else st_.root[st_.nRoots++] = u16(s);
         return h;
     }
     u32 playStream(u32 lsn, s32 vol, s32 pan, int group) {
@@ -516,17 +518,15 @@ public:
     void stopAllStreams() { std::lock_guard<std::mutex> g(m_); destroyRootsWhere([](const SoundState &s) { return s.kind == 2; }); }
     void pauseGroups(u32 mask, bool p) {
         std::lock_guard<std::mutex> g(m_);
-        for (u32 i = 0; i < st_.nRoots; ++i) {
-            const int s = st_.root[i];
+        eachRoot([&](int s) {
             if (st_.sounds[size_t(s)].group < 32 && (mask >> st_.sounds[size_t(s)].group) & 1) soundSetPause(s, p);
-        }
+        });
     }
     void setMasterVolume(int group, s32 vol) {
         std::lock_guard<std::mutex> g(m_);
         if (group < 0 || group >= 32) return;
         st_.master[size_t(group)] = std::clamp<s32>(vol, 0, 0x400);
-        for (u32 i = 0; i < st_.nRoots; ++i)
-            if (st_.sounds[st_.root[i]].group == group) soundRefreshVolume(st_.root[i]);
+        eachRoot([&](int s) { if (st_.sounds[size_t(s)].group == group) soundRefreshVolume(s); });
     }
     s32 masterVolume(int group) const { return group >= 0 && group < 32 ? st_.master[size_t(group)] : 0; }
     // This PC's volume, 0..100 %, on top of the game's master volume (AUDIO tab, WOTM_VOL_SFX / WOTM_VOL_MUSIC). The game never sees it
@@ -539,8 +539,7 @@ public:
         percent = std::clamp(percent, 0, 100);
         if (player_[size_t(kind)].exchange(percent) == percent) return;
         std::lock_guard<std::mutex> g(m_);
-        for (u32 i = 0; i < st_.nRoots; ++i)
-            if (volumeKind(st_.sounds[st_.root[i]].group) == kind) soundRefreshVolume(st_.root[i]);
+        eachRoot([&](int s) { if (volumeKind(st_.sounds[size_t(s)].group) == kind) soundRefreshVolume(s); });
     }
     int playerVolume(int group) const { return player_[size_t(volumeKind(group))].load(); }
     void setMono(bool m) { std::lock_guard<std::mutex> g(m_); st_.mono = m; }
@@ -568,6 +567,7 @@ public:
         render(out, frames);
     }
     void setFrameLocked(bool on) { frameLocked_ = on; }
+    bool frameLocked() const { return frameLocked_; }
     // One game frame with `fields` fields: mixes 800 frames per field (48000 / 60) on the game thread and queues them for the audio thread
     // (at most ~0.25 s queued: if the device stops, the oldest is dropped). `queue` false: the state advances, nothing is heard (a frame
     // run again by a rollback was heard the first time)
@@ -733,9 +733,15 @@ private:
     }
 
     // ---- tables
+    template <class F> void eachRoot(F f) {   // the game's sounds, then the port's own
+        for (u32 i = 0; i < st_.nRoots; ++i) f(int(st_.root[i]));
+        for (u32 i = 0; i < nHostRoots_; ++i) f(int(hostRoot_[i]));
+    }
     int find(u32 h) const {
         for (u32 i = 0; i < st_.nRoots; ++i)
             if (st_.sounds[st_.root[i]].handle == h) return st_.root[i];
+        for (u32 i = 0; i < nHostRoots_; ++i)
+            if (st_.sounds[hostRoot_[i]].handle == h) return hostRoot_[i];
         return -1;
     }
     u32 newHandle() {
@@ -743,23 +749,24 @@ private:
         return st_.nextHandle;
     }
     int allocSound() {
-        for (int i = 0; i < kMaxSounds; ++i)
+        for (int i = hostSound_ ? kMaxSounds - kHostSounds : 0; i < (hostSound_ ? kMaxSounds : kMaxSounds - kHostSounds); ++i)
             if (!st_.sounds[size_t(i)].kind) {
                 st_.sounds[size_t(i)] = SoundState{};
                 st_.sounds[size_t(i)].kind = 1;
-                peakSounds_ = std::max<u32>(peakSounds_, u32(i + 1));
+                if (!hostSound_) peakSounds_ = std::max<u32>(peakSounds_, u32(i + 1));
                 return i;
             }
         return refuse("sound");
     }
     int allocVoice() {
-        for (int i = 0; i < kMaxVoices; ++i)
+        for (int i = hostSound_ ? kMaxVoices - kHostVoices : 0; i < (hostSound_ ? kMaxVoices : kMaxVoices - kHostVoices); ++i)
             if (!st_.voices[size_t(i)].used) {
                 st_.voices[size_t(i)] = VoiceState{};
                 st_.voices[size_t(i)].used = 1;
                 voiceData_[size_t(i)] = nullptr;
+                volL_[size_t(i)] = volR_[size_t(i)] = 0;
                 voiceHigh_ = std::max(voiceHigh_, i + 1);
-                peakVoices_ = std::max<u32>(peakVoices_, u32(i + 1));
+                if (!hostSound_) peakVoices_ = std::max<u32>(peakVoices_, u32(i + 1));
                 return i;
             }
         return refuse("voice");
@@ -771,6 +778,7 @@ private:
     void freeVoice(int i) {
         st_.voices[size_t(i)] = VoiceState{};
         voiceData_[size_t(i)] = nullptr;
+        volL_[size_t(i)] = volR_[size_t(i)] = 0;
     }
     // Frees a sound and what it holds (its children, its voices); the list it was in is the caller's to fix
     void destroySound(int s) {
@@ -781,26 +789,27 @@ private:
         if (ss.kind == 2) streamData_[size_t(2 * s)] = streamData_[size_t(2 * s + 1)] = nullptr;
         ss = SoundState{};
     }
-    template <class Pred> void destroyRootsWhere(Pred pred) {
+    // Destroys the sounds of a list of roots (the game's or the port's) that `gone` says, keeping the order of the rest
+    template <class Gone> void sweepRoots(u16 *list, u32 &n, Gone gone) {
         u32 kept = 0;
-        for (u32 i = 0; i < st_.nRoots; ++i) {
-            const int s = st_.root[i];
-            if (pred(st_.sounds[size_t(s)])) destroySound(s);
-            else st_.root[kept++] = u16(s);
+        for (u32 i = 0; i < n; ++i) {
+            const int s = list[i];
+            if (gone(s)) destroySound(s);
+            else list[kept++] = u16(s);
         }
-        for (u32 i = kept; i < st_.nRoots; ++i) st_.root[i] = 0;
-        st_.nRoots = kept;
+        for (u32 i = kept; i < n; ++i) list[i] = 0;
+        n = kept;
+    }
+    template <class Pred> void destroyRootsWhere(Pred pred) {
+        const auto gone = [&](int s) { return pred(st_.sounds[size_t(s)]); };
+        sweepRoots(st_.root.data(), st_.nRoots, gone);
+        sweepRoots(hostRoot_.data(), nHostRoots_, gone);
     }
     void tickAll() {
         ++st_.tick;
-        u32 kept = 0;
-        for (u32 i = 0; i < st_.nRoots; ++i) {
-            const int s = st_.root[i];
-            if (soundTick(s)) destroySound(s);
-            else st_.root[kept++] = u16(s);
-        }
-        for (u32 i = kept; i < st_.nRoots; ++i) st_.root[i] = 0;
-        st_.nRoots = kept;
+        const auto done = [&](int s) { return soundTick(s); };
+        sweepRoots(st_.root.data(), st_.nRoots, done);
+        sweepRoots(hostRoot_.data(), nHostRoots_, done);
     }
 
     // ---- mixing
@@ -811,7 +820,7 @@ private:
             st_.tickPhase = (st_.tickPhase + 1) % kTickSamples;
             s32 l = 0, r = 0;
             for (int j = 0; j < voiceHigh_; ++j)
-                if (st_.voices[size_t(j)].used) st_.voices[size_t(j)].run(l, r, voiceData_[size_t(j)]);
+                if (st_.voices[size_t(j)].used) st_.voices[size_t(j)].run(l, r, voiceData_[size_t(j)], volL_[size_t(j)], volR_[size_t(j)]);
             out[2 * i] = s16(std::clamp(l, -32768, 32767));
             out[2 * i + 1] = s16(std::clamp(r, -32768, 32767));
         }
@@ -820,7 +829,7 @@ private:
 
     // ---- volume
     u32 rnd() {
-        u32 &r = hostSound_ ? st_.hostRng : st_.rng;   // the port's own sounds draw from their own generator: the game's sounds never feel them
+        u32 &r = hostSound_ ? hostRng_ : st_.rng;   // the port's own sounds draw from their own generator: the game's sounds never feel them
         r = r * 1103515245u + 12345u;
         return (r >> 16) & 0x7fff;
     }
@@ -936,14 +945,31 @@ private:
         for (int i = 0; i < ss.nChildren; ++i) blockSetPause(ss.child[size_t(i)], p);
         for (int i = 0; i < ss.nVoices; ++i) st_.voices[ss.voice[size_t(i)]].paused = p;
     }
-    void applyVoice(const SoundState &ss, VoiceState &v) {
+    void applyVoice(const SoundState &ss, int vi) {
+        VoiceState &v = st_.voices[size_t(vi)];
         const VolPair vp = makeVolume(127, 0, ss.curVol, ss.curPan, v.gVol, v.gPan);
-        v.volL = adjustToGroup(vp.left, ss.group);
-        v.volR = adjustToGroup(vp.right, ss.group);
+        v.silenced = 0;
+        volL_[size_t(vi)] = adjustToGroup(vp.left, ss.group);
+        volR_[size_t(vi)] = adjustToGroup(vp.right, ss.group);
+    }
+    void silence(int vi) {
+        st_.voices[size_t(vi)].silenced = 1;
+        volL_[size_t(vi)] = volR_[size_t(vi)] = 0;
+    }
+    // After a restore: every voice's volume from the state and this PC's volume now (a voice the game killed stays at zero)
+    void restoreVolumes(int s) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        if (ss.kind == 2) { streamApplyVolume(s); return; }
+        for (int i = 0; i < ss.nVoices; ++i) {
+            const int vi = ss.voice[size_t(i)];
+            if (st_.voices[size_t(vi)].silenced) silence(vi);
+            else applyVoice(ss, vi);
+        }
+        for (int i = 0; i < ss.nChildren; ++i) restoreVolumes(ss.child[size_t(i)]);
     }
     void blockRefreshVolume(int s) {
         SoundState &ss = st_.sounds[size_t(s)];
-        for (int i = 0; i < ss.nVoices; ++i) applyVoice(ss, st_.voices[ss.voice[size_t(i)]]);
+        for (int i = 0; i < ss.nVoices; ++i) applyVoice(ss, ss.voice[size_t(i)]);
         for (int i = 0; i < ss.nChildren; ++i) blockRefreshVolume(ss.child[size_t(i)]);
     }
     void blockSetVolPan(int s, s32 vol, s32 pan) {
@@ -958,7 +984,7 @@ private:
         if (np == ss.curPan && nv == ss.curVol) return;
         ss.curVol = nv; ss.curPan = np;
         for (int i = 0; i < ss.nChildren; ++i) blockSetVolPan(ss.child[size_t(i)], ss.appVol * ss.origVol / 127, pan);
-        for (int i = 0; i < ss.nVoices; ++i) applyVoice(ss, st_.voices[ss.voice[size_t(i)]]);
+        for (int i = 0; i < ss.nVoices; ++i) applyVoice(ss, ss.voice[size_t(i)]);
     }
     void updatePitch(SoundState &ss) {
         ss.curPm = ss.appPm + ss.lfoPm;
@@ -1090,8 +1116,8 @@ private:
         const s32 v127 = std::clamp(ss.vol * 127 / 0x400, 0, 127);
         for (int c = 0; c < ss.nch; ++c) {
             const VolPair vp = makeVolume(127, 0, v127, ss.pan, ss.chVol[size_t(c)], ss.chPan[size_t(c)]);
-            st_.voices[ss.voice[size_t(c)]].volL = adjustToGroup(vp.left, ss.group);
-            st_.voices[ss.voice[size_t(c)]].volR = adjustToGroup(vp.right, ss.group);
+            volL_[ss.voice[size_t(c)]] = adjustToGroup(vp.left, ss.group);
+            volR_[ss.voice[size_t(c)]] = adjustToGroup(vp.right, ss.group);
         }
     }
     bool streamTick(int s) {
@@ -1121,8 +1147,12 @@ private:
     void saveState(rollback::Writer &w) const {
         w.pod(kStateTag);
         w.pod(u32(sizeof st_));
-        w.bytes(&st_, sizeof st_);
-        w.pod(u8(player_[0].load())), w.pod(u8(player_[1].load()));   // this PC's volume the voices' volumes were made under
+        if (!saveBuf_) saveBuf_ = std::make_unique<EngineState>();
+        *saveBuf_ = st_;   // without the port's own sounds and banks' rows: a snapshot is the game's state, and equal in every player's hands
+        for (int i = kMaxSounds - kHostSounds; i < kMaxSounds; ++i) saveBuf_->sounds[size_t(i)] = SoundState{};
+        for (int i = kMaxVoices - kHostVoices; i < kMaxVoices; ++i) saveBuf_->voices[size_t(i)] = VoiceState{};
+        for (int i = kGameBanks; i < kBankSlots; ++i) saveBuf_->cycle[size_t(i)].fill(0);
+        w.bytes(saveBuf_.get(), sizeof st_);
         for (int s = 0; s < kMaxSounds; ++s)
             if (st_.sounds[size_t(s)].kind == 2)
                 for (int c = 0; c < st_.sounds[size_t(s)].nch; ++c) w.blob(streamData_[size_t(2 * s + c)]);
@@ -1131,7 +1161,7 @@ private:
     // Whether `want` (read from a snapshot, perhaps another player's) only holds values the engine can run. `bankAt` says which bank
     // each table slot would hold, `blobs` the streams' samples
     bool valid(const EngineState &want, const std::array<std::shared_ptr<Bank>, kBankSlots> &bankAt, const std::array<u32, kBankSlots> &handleAt,
-               const std::vector<rollback::Blob> &blobs) const;
+               const std::array<rollback::Blob, 2 * kMaxSounds> &blobs) const;
 
     std::mutex m_;
     Reader reader_;
@@ -1143,6 +1173,10 @@ private:
     int voiceHigh_ = 0;   // every used voice is below this index
     std::array<std::atomic<int>, 2> player_{{100, 100}};   // setPlayerVolume: this PC's effects and music percent
     bool hostSound_ = false;
+    u32 hostRng_ = 0x989u, hostHandle_ = 0, nHostRoots_ = 0;   // the port's own sounds: generator, handles and the list of them (none of it is game state)
+    std::array<u16, kHostSounds> hostRoot_{};
+    std::array<s32, kMaxVoices> volL_{}, volR_{};   // each voice's volume on this PC: made from the state and this PC's volume
+    mutable std::unique_ptr<EngineState> saveBuf_;
     std::vector<s16> frameBuf_;
     std::unique_ptr<EngineState> restoreBuf_;
     u32 hostBanks_ = 0, frames_ = 0, refused_ = 0, peakSounds_ = 0, peakVoices_ = 0;
@@ -1208,7 +1242,7 @@ inline s32 Engine::runGrain(int s, const Grain &g) {
         const auto n = pitchBend(t, ss.curPb, ss.curPm, ss.note, ss.fine);
         v.pitch = note2Pitch(t.centerNote, t.centerFine, n.first, n.second);
         v.paused = ss.paused;
-        applyVoice(ss, v);
+        applyVoice(ss, vi);
         v.keyOn(voiceData_[size_t(vi)]);
         ss.voice[ss.nVoices++] = u16(vi);
         return 0;
@@ -1259,7 +1293,7 @@ inline s32 Engine::runGrain(int s, const Grain &g) {
     case G_BRANCH: {
         const s32 idx = g.i32(12);
         if (idx < 0 || idx >= s32(bk.sounds.size())) return 0;
-        for (int i = 0; i < ss.nVoices; ++i) { VoiceState &v = st_.voices[ss.voice[size_t(i)]]; v.keyOff(); v.volL = v.volR = 0; }
+        for (int i = 0; i < ss.nVoices; ++i) { st_.voices[ss.voice[size_t(i)]].keyOff(); silence(ss.voice[size_t(i)]); }
         const Sfx &next = bk.sounds[size_t(idx)];
         ss.sfxIndex = u32(idx);
         ss.origVol = next.vol; ss.origPan = next.pan;
@@ -1331,7 +1365,7 @@ inline s32 Engine::runGrain(int s, const Grain &g) {
     }
     case G_KEY_OFF: for (int i = 0; i < ss.nVoices; ++i) st_.voices[ss.voice[size_t(i)]].keyOff(); return 0;
     case G_KILL_VOICES:
-        for (int i = 0; i < ss.nVoices; ++i) { VoiceState &v = st_.voices[ss.voice[size_t(i)]]; v.keyOff(); v.volL = v.volR = 0; }
+        for (int i = 0; i < ss.nVoices; ++i) { st_.voices[ss.voice[size_t(i)]].keyOff(); silence(ss.voice[size_t(i)]); }
         return 0;
     case G_ON_STOP_MARKER: ss.nextGrain = int(sfxOf(ss).grains.size()) - 1; return 0;
     default: return 0;   // NULL, XREF, PLUGIN, CONTROL_NULL, LOOP_START, MARKER
@@ -1361,9 +1395,9 @@ inline void Engine::tickLfo(int s, Lfo &l) {
 // ---------------------------------------------------------------- Engine: rollback state (rollbackPiece)
 
 inline bool Engine::valid(const EngineState &want, const std::array<std::shared_ptr<Bank>, kBankSlots> &bankAt,
-                          const std::array<u32, kBankSlots> &handleAt, const std::vector<rollback::Blob> &blobs) const {
-    auto bankFor = [&](u32 h) -> const Bank * {
-        for (int i = 0; h && i < kBankSlots; ++i)
+                          const std::array<u32, kBankSlots> &handleAt, const std::array<rollback::Blob, 2 * kMaxSounds> &blobs) const {
+    auto bankFor = [&](u32 h) -> const Bank * {   // the game's banks only: the port's own are not in a snapshot
+        for (int i = 0; h && i < kGameBanks; ++i)
             if (handleAt[size_t(i)] == h) return bankAt[size_t(i)].get();
         return nullptr;
     };
@@ -1376,6 +1410,10 @@ inline bool Engine::valid(const EngineState &want, const std::array<std::shared_
     }
     for (s32 m : want.master)
         if (m < 0 || m > 0x400) return false;
+    for (int i = kMaxSounds - kHostSounds; i < kMaxSounds; ++i)   // nothing of the port's own sounds
+        if (want.sounds[size_t(i)].kind) return false;
+    for (int i = kMaxVoices - kHostVoices; i < kMaxVoices; ++i)
+        if (want.voices[size_t(i)].used) return false;
     std::array<u8, kMaxVoices> owned{};
     for (int i = 0; i < kMaxVoices; ++i) {
         const VoiceState &v = want.voices[size_t(i)];
@@ -1389,7 +1427,7 @@ inline bool Engine::valid(const EngineState &want, const std::array<std::shared_
             dataBytes = b->samples.size();
         } else if (v.srcKind == 2) {
             const u32 sound = v.srcId / 2, c = v.srcId & 1;
-            if (sound >= u32(kMaxSounds) || want.sounds[sound].kind != 2 || c >= want.sounds[sound].nch) return false;
+            if (sound >= u32(kMaxSounds - kHostSounds) || want.sounds[sound].kind != 2 || c >= want.sounds[sound].nch) return false;
             const rollback::Blob &b = blobs[v.srcId];
             if (!b) return false;
             dataBytes = b->size();
@@ -1399,8 +1437,8 @@ inline bool Engine::valid(const EngineState &want, const std::array<std::shared_
         if (!readerInRange(v.src, dataBytes)) return false;
     }
     std::array<u8, kMaxSounds> reached{};
-    std::function<bool(int, int)> visit = [&](int s, int depth) {
-        if (s < 0 || s >= kMaxSounds || depth > 4 || reached[size_t(s)]) return false;
+    auto visit = [&](auto &&self, int s, int depth) -> bool {
+        if (s < 0 || s >= kMaxSounds - kHostSounds || depth > 4 || reached[size_t(s)]) return false;
         const SoundState &ss = want.sounds[size_t(s)];
         reached[size_t(s)] = 1;
         if (ss.kind != 1 && ss.kind != 2) return false;
@@ -1415,20 +1453,20 @@ inline bool Engine::valid(const EngineState &want, const std::array<std::shared_
         }
         for (int i = 0; i < nv; ++i) {
             const int vi = ss.voice[size_t(i)];
-            if (vi >= kMaxVoices || !want.voices[size_t(vi)].used || owned[size_t(vi)]++) return false;
+            if (vi >= kMaxVoices - kHostVoices || !want.voices[size_t(vi)].used || owned[size_t(vi)]++) return false;
             if (ss.kind == 2 && (want.voices[size_t(vi)].srcKind != 2 || want.voices[size_t(vi)].srcId != u32(2 * s + i))) return false;
         }
         if (ss.kind == 1)
             for (int i = 0; i < ss.nChildren; ++i) {
                 const int c = ss.child[size_t(i)];
-                if (c < 0 || c >= kMaxSounds || want.sounds[size_t(c)].parent != s || !visit(c, depth + 1)) return false;
+                if (c < 0 || c >= kMaxSounds - kHostSounds || want.sounds[size_t(c)].parent != s || !self(self, c, depth + 1)) return false;
             }
         return true;
     };
     std::array<u8, kMaxSounds> isRoot{};
     for (u32 i = 0; i < want.nRoots; ++i) {
         const int s = want.root[i];
-        if (s >= kMaxSounds || isRoot[size_t(s)]++ || want.sounds[size_t(s)].parent != -1 || !visit(s, 0)) return false;
+        if (s >= kMaxSounds - kHostSounds || isRoot[size_t(s)]++ || want.sounds[size_t(s)].parent != -1 || !visit(visit, s, 0)) return false;
     }
     for (int s = 0; s < kMaxSounds; ++s)   // no sound outside the roots and their children
         if ((want.sounds[size_t(s)].kind != 0) != (reached[size_t(s)] != 0)) return false;
@@ -1445,8 +1483,7 @@ inline void Engine::loadState(rollback::Reader &r) {
     if (!restoreBuf_) restoreBuf_ = std::make_unique<EngineState>();
     EngineState *want = restoreBuf_.get();
     r.bytes(want, sizeof *want);
-    const u8 savedSfx = r.pod<u8>(), savedMusic = r.pod<u8>();
-    std::vector<rollback::Blob> blobs(size_t(2 * kMaxSounds));
+    std::array<rollback::Blob, 2 * kMaxSounds> blobs{};
     for (int s = 0; s < kMaxSounds && r.ok; ++s)
         if (want->sounds[size_t(s)].kind == 2 && want->sounds[size_t(s)].nch <= 2)
             for (int c = 0; c < want->sounds[size_t(s)].nch; ++c) blobs[size_t(2 * s + c)] = r.blob();
@@ -1481,24 +1518,26 @@ inline void Engine::loadState(rollback::Reader &r) {
     for (size_t k : fromRetired) retired_.erase(retired_.begin() + ptrdiff_t(k));
     retired_.insert(retired_.end(), std::make_move_iterator(retired.begin()), std::make_move_iterator(retired.end()));
     for (int i = 0; i < kGameBanks; ++i) slots_[size_t(i)] = {handleAt[size_t(i)], lsnAt[size_t(i)], std::move(bankAt[size_t(i)])};
+    for (int i = kMaxSounds - kHostSounds; i < kMaxSounds; ++i) want->sounds[size_t(i)] = st_.sounds[size_t(i)];   // the port's own sounds play on
+    for (int i = kMaxVoices - kHostVoices; i < kMaxVoices; ++i) want->voices[size_t(i)] = st_.voices[size_t(i)];
+    for (int i = kGameBanks; i < kBankSlots; ++i) want->cycle[size_t(i)] = st_.cycle[size_t(i)];
     st_ = *want;
     for (int s = 0; s < kMaxSounds; ++s) {
         streamData_[size_t(2 * s)] = std::move(blobs[size_t(2 * s)]);
         streamData_[size_t(2 * s + 1)] = std::move(blobs[size_t(2 * s + 1)]);
     }
-    voiceHigh_ = 0;
-    for (int i = 0; i < kMaxVoices; ++i) {
+    for (int i = 0; i < kMaxVoices - kHostVoices; ++i) {   // the port's own voices keep their samples
         const VoiceState &v = st_.voices[size_t(i)];
         voiceData_[size_t(i)] = nullptr;
         if (!v.used) continue;
-        voiceHigh_ = i + 1;
         if (v.srcKind == 1) voiceData_[size_t(i)] = bank(v.srcId)->samples.data();
         else if (v.srcKind == 2) voiceData_[size_t(i)] = streamData_[v.srcId]->data();
     }
-    // the voices' volumes follow this PC's volume now, not the one the state was saved under (when they differ: a voice the game keyed
-    // off with its volume at zero gets its volume back for its release)
-    if (savedSfx != player_[0].load() || savedMusic != player_[1].load())
-        for (u32 i = 0; i < st_.nRoots; ++i) soundRefreshVolume(st_.root[i]);
+    voiceHigh_ = 0;
+    for (int i = 0; i < kMaxVoices; ++i)
+        if (st_.voices[size_t(i)].used) voiceHigh_ = i + 1;
+    // the voices' volumes are not in the state: they follow the state and this PC's volume now
+    for (u32 i = 0; i < st_.nRoots; ++i) restoreVolumes(st_.root[i]);
 }
 
 }  // namespace wotm::snd
