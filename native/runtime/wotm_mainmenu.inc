@@ -1181,7 +1181,7 @@ static void logoFrame(uint8_t *rdram)
             a = last == kPressStart && last != cur ? t : 0.f;
     }
     for (int i = 0; i < g_logoN; ++i)
-        std::memcpy(rdram + g_logoObj[i] + 0x4C, &a, 4);
+        wotm::guestmem::copy(rdram, g_logoObj[i] + 0x4C, &a, 4);
 }
 
 // Every frame (on exit from the screen functions and screenTransition): hides the game's items and publishes the list
@@ -1210,7 +1210,7 @@ static void frame(uint8_t *rdram)
             int k = 0;
             wotm_padsel::forSwitchObjects(rdram, itemSwitch(rdram, d->screen, item), [&](uint32_t o, bool used) {
                 const float zero = 0.f;
-                std::memcpy(rdram + o + 0x4C, &zero, 4);
+                wotm::guestmem::copy(rdram, o + 0x4C, &zero, 4);
                 if (used && k < 4 && v.items < kMaxRows) v.itemObj[v.items][k++] = o;
             });
             if (k) ++v.items;
@@ -1222,7 +1222,7 @@ static void frame(uint8_t *rdram)
             const uint32_t o = rd32(rdram, kShell + 0x6DC + (uint32_t(d->screen) * 90u + i) * 4u) & 0x1FFFFFFFu;
             if (o < 0x1000u || o + 0x50 >= PS2_RAM_SIZE) break;
             const float zero = 0.f;
-            std::memcpy(rdram + o + 0x4C, &zero, 4);
+            wotm::guestmem::copy(rdram, o + 0x4C, &zero, 4);
             ++nObj;
         }
         static int loggedObj = 0;

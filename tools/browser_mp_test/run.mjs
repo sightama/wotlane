@@ -89,9 +89,17 @@ if (Number(v.rtt) > 0) {
 // the game's AI plays every seat, so a match runs to a result unattended (the inputs row then sees no held button)
 if (v.ai) target.pageUrl += (target.pageUrl.includes('?') ? '&' : '?') + 'WOTM_AIVSAI=1';
 
-const pw = await loadPlaywright();
-const browsers = await launchBrowsers(pw, { n: Math.max(...counts), browser: v.browser, headed: v.headed, isolation: v.isolation, unlockFrames: v['unlock-frames'] });
-const firefox = opts.firefoxCount ? await launchFirefox(pw, { headed: v.headed }) : null;
+let pw, browsers = [], firefox = null;
+try {
+  pw = await loadPlaywright();
+  browsers = await launchBrowsers(pw, { n: Math.max(...counts), browser: v.browser, headed: v.headed, isolation: v.isolation, unlockFrames: v['unlock-frames'] });
+  firefox = opts.firefoxCount ? await launchFirefox(pw, { headed: v.headed }) : null;
+} catch (e) {   // a browser that won't start: the servers and the proxy stop with it
+  for (const b of browsers) await b.close().catch(() => {});
+  proxy?.stop();
+  await target.stop();
+  throw e;
+}
 const report = new Report({
   target: `${target.kind} ${target.pageUrl.split('?')[0]}`, build: target.buildId, browser: `${v.browser}${v.headed ? ' headed' : ' headless'} ${browsers[0].version()}${firefox ? `, plus Firefox ${firefox.version()} for the last ${opts.firefoxCount} player(s) of each lobby` : ''}`,
   isolation: v.isolation, host: `${os.cpus().length} cores, load ${os.loadavg()[0].toFixed(1)}`, started: new Date().toISOString(), players: counts.join(','),

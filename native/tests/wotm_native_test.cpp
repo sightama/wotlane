@@ -28,6 +28,7 @@
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
 #include "wotm_zip.hpp"
+#include "wotm_guestmem.hpp"
 #include "wotm_mapedit.hpp"
 #include "wotm_mouse.hpp"
 #include "wotm_mapedit_live.h"
@@ -832,6 +833,209 @@ namespace
         rb::State three;
         three.add(rb::memoryPiece("wide", &wide, sizeof wide));
         CHECK(!three.load(s));
+    }
+
+    // Paged memory (guest RAM): the RAM, its written-page flags (what the runtime's stores set) and the ranges in use
+    struct PagedRam
+    {
+        static constexpr uint32_t kPages = 8;
+        std::vector<uint8_t> ram = std::vector<uint8_t>(kPages * rb::kPageBytes, 0);
+        uint8_t flags[kPages] = {};
+        std::vector<std::pair<uint32_t, uint32_t>> ranges = {{0u, kPages * rb::kPageBytes}};
+        void write(uint32_t at, uint8_t v)   // a guest store: the byte and its page's flag
+        {
+            ram[at] = v;
+            flags[at / rb::kPageBytes] = 1;
+        }
+        void add(rb::State &st) { st.addPaged("ram", ram.data(), flags, [this] { return ranges; }, 0x100u); }
+    };
+
+    // A paged region's first save copies every page; later saves copy only the pages written since that snapshot's last save
+    TEST(rollback_paged_saves_copy_only_written_pages)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        rb::Snapshot s;
+        st.save(s, 1);
+        CHECK(s.pagedCopied == PagedRam::kPages && s.paged.size() == m.ram.size());
+        m.write(3 * rb::kPageBytes + 7, 5);
+        st.save(s, 2);
+        CHECK(s.pagedCopied == 1 && s.paged[3 * rb::kPageBytes + 7] == 5);
+        st.save(s, 3);
+        CHECK(s.pagedCopied == 0);
+    }
+
+    // A load copies back only the pages written since the snapshot, and leaves memory as it was at the save
+    TEST(rollback_paged_load_restores_the_written_pages)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        m.write(10, 1);
+        rb::Snapshot s;
+        st.save(s, 1);
+        m.write(10, 2);
+        m.write(5 * rb::kPageBytes, 9);
+        CHECK(st.load(s));
+        CHECK(s.pagedCopied == 2 && m.ram[10] == 1 && m.ram[5 * rb::kPageBytes] == 0);
+    }
+
+    // Slots saved at different frames stay right across loads: a page a load brings back counts as written for every other snapshot
+    TEST(rollback_paged_slots_stay_right_across_loads)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        rb::Snapshot a, b;
+        st.save(a, 1);   // page 2 holds 0
+        m.write(2 * rb::kPageBytes, 7);
+        st.save(b, 2);   // page 2 holds 7
+        CHECK(st.load(a) && m.ram[2 * rb::kPageBytes] == 0);
+        st.save(b, 3);   // b now holds the restored 0, although nothing stored into page 2 since b's last save
+        CHECK(b.paged[2 * rb::kPageBytes] == 0);
+        CHECK(st.load(b) && m.ram[2 * rb::kPageBytes] == 0);
+        m.write(2 * rb::kPageBytes, 8);
+        st.save(a, 4);
+        CHECK(a.paged[2 * rb::kPageBytes] == 8);
+    }
+
+    // Other ranges (a stage load moved the end of the upper RAM) or another State (the pieces rebuilt) copy everything again
+    TEST(rollback_paged_new_ranges_or_state_copy_everything)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        rb::Snapshot s;
+        st.save(s, 1);
+        m.ranges = {{0u, 2 * rb::kPageBytes}, {4 * rb::kPageBytes, 8 * rb::kPageBytes}};
+        st.save(s, 2);
+        CHECK(s.pagedCopied == 6 && s.paged.size() == 6 * rb::kPageBytes);
+        rb::State again;
+        m.add(again);
+        again.save(s, 3);
+        CHECK(s.pagedCopied == 6);
+    }
+
+    // After forgetPaged (a barrier: a stage load, a dialog) every snapshot copies all of the paged memory at its next save, even a page
+    // written without its flag
+    TEST(rollback_paged_forget_copies_everything)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        rb::Snapshot s;
+        st.save(s, 1);
+        m.ram[2 * rb::kPageBytes] = 6;   // a write that set no flag
+        st.forgetPaged();
+        st.save(s, 2);
+        CHECK(s.pagedCopied == PagedRam::kPages && s.paged[2 * rb::kPageBytes] == 6);
+    }
+
+    // The hybrid's cost calibration: a save, then a load with the save's pagedThrough rewound, copies back the same pages the save
+    // copied and leaves memory as it is
+    TEST(rollback_paged_calibration_restore_copies_the_saved_pages)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        rb::Snapshot s;
+        st.save(s, 1);
+        m.write(1 * rb::kPageBytes, 3);
+        m.write(6 * rb::kPageBytes + 9, 4);
+        const uint64_t through = s.pagedThrough;
+        st.save(s, 2);
+        CHECK(s.pagedCopied == 2);
+        const std::vector<uint8_t> before = m.ram;
+        s.pagedThrough = through;
+        CHECK(st.load(s) && s.pagedCopied == 2 && m.ram == before);
+    }
+
+    // owns: a snapshot this State saved (its pages can be copied in part); not one from another State or after forgetPaged
+    TEST(rollback_paged_owns)
+    {
+        PagedRam m;
+        rb::State st, other;
+        m.add(st);
+        m.add(other);
+        rb::Snapshot s;
+        CHECK(!st.owns(s));
+        st.save(s, 1);
+        CHECK(st.owns(s) && !other.owns(s));
+        st.forgetPaged();
+        CHECK(!st.owns(s));
+    }
+
+    // A comparison names the paged region and the offset of its first differing byte; verify finds a page written without its flag
+    TEST(rollback_paged_compare_and_verify)
+    {
+        PagedRam m;
+        rb::State st;
+        uint32_t seed = 1;
+        st.add(rb::memoryPiece("seed", &seed, sizeof seed));
+        m.add(st);
+        rb::Snapshot a, b;
+        st.save(a, 1);
+        st.save(b, 1);
+        CHECK(st.compare(a, b).equal);
+        m.write(4 * rb::kPageBytes + 1, 3);
+        st.save(b, 2);
+        const rb::State::Diff d = st.compare(a, b);
+        CHECK(!d.equal && d.piece == 1 && d.offset == 4 * rb::kPageBytes + 1 && d.bytes == 1);
+        CHECK(st.verify(b) == rb::State::kVerified);
+        m.ram[6 * rb::kPageBytes + 2] = 4;   // a host write that set no flag
+        st.save(b, 3);
+        CHECK(st.verify(b) == 6 * rb::kPageBytes + 2);
+    }
+
+    // The way the hybrid netcode uses a ring of slots (saves every frame, restores to a slot a few frames back, saves again during the
+    // redo), with random flagged writes: every load leaves memory exactly as a full copy taken at that save would, and every slot's
+    // paged bytes equal that full copy
+    TEST(rollback_paged_ring_matches_full_copies)
+    {
+        PagedRam m;
+        rb::State st;
+        m.add(st);
+        constexpr uint32_t kSlots = 4;
+        std::vector<rb::Snapshot> slots(kSlots);
+        std::vector<std::vector<uint8_t>> full(kSlots);
+        std::vector<bool> kept(kSlots, false);
+        uint32_t rng = 12345;
+        auto next = [&rng] { return rng = rng * 1664525u + 1013904223u; };
+        bool ok = true;
+        for (uint32_t frame = 0; frame < 3000 && ok; ++frame)
+        {
+            for (uint32_t n = next() % 6; n > 0; --n)
+                m.write(next() % m.ram.size(), static_cast<uint8_t>(next() >> 24));
+            const uint32_t slot = frame % kSlots;
+            st.save(slots[slot], frame);
+            full[slot] = m.ram;
+            kept[slot] = true;
+            ok = slots[slot].paged == full[slot];
+            if (ok && next() % 3 == 0)
+            {
+                const uint32_t back = (slot + kSlots - 1 - next() % (kSlots - 1)) % kSlots;
+                if (kept[back])
+                    ok = st.load(slots[back]) && m.ram == full[back];
+            }
+        }
+        CHECK(ok);
+    }
+
+    // Host writes into guest RAM (wotm::guestmem): the same bytes as the raw memcpy/memmove/memset/store they replace
+    TEST(guestmem_writes_the_same_bytes)
+    {
+        std::vector<uint8_t> ram(64, 0);
+        const uint8_t src[4] = {1, 2, 3, 4};
+        wotm::guestmem::copy(ram.data(), 8, src, sizeof src);
+        CHECK(ram[8] == 1 && ram[11] == 4 && ram[12] == 0);
+        wotm::guestmem::move(ram.data(), 9, 8, 4);   // overlapping, like memmove
+        CHECK(ram[9] == 1 && ram[10] == 2 && ram[12] == 4);
+        wotm::guestmem::fill(ram.data(), 20, 0x80, 3);
+        CHECK(ram[19] == 0 && ram[20] == 0x80 && ram[22] == 0x80 && ram[23] == 0);
+        wotm::guestmem::put<uint32_t>(ram.data(), 32, 0x11223344u);
+        wotm::guestmem::put<uint8_t>(ram.data(), 40, 7);
+        CHECK(ram[32] == 0x44 && ram[35] == 0x11 && ram[40] == 7);
     }
 
     // The synctest schedule with n = 2: two frames of history, then every frame saves, goes 2 frames back, runs them again and

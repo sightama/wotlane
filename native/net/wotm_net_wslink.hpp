@@ -84,6 +84,8 @@ namespace wotm_net
         const std::string &forwardedAddress() const { return forwardedAddress_; }
         // the client's country from the handshake (Cloudflare's CF-IPCountry; empty when there is none)
         const std::string &country() const { return country_; }
+        // the hostname the client asked for (Host, lower case, no port; empty when there is none)
+        const std::string &host() const { return host_; }
         // server side: the TCP peer's address, kept for the server's own use
         void setPeerIp(std::string ip) { peerIp_ = std::move(ip); }
         const std::string &peerIp() const { return peerIp_; }
@@ -118,6 +120,7 @@ namespace wotm_net
                 userAgent_ = h->userAgent;
                 forwardedAddress_ = h->clientAddress;
                 country_ = h->country;
+                host_ = h->host;
                 ready_ = true;
                 const std::string rest = head_.substr(end + 4);
                 head_.clear();
@@ -259,7 +262,7 @@ namespace wotm_net
         LineSocket sock_;
         bool server_ = false, ready_ = false;
         ws::FrameParser parser_{false};
-        std::string head_, path_, userAgent_, forwardedAddress_, country_, peerIp_;
+        std::string head_, path_, userAgent_, forwardedAddress_, country_, host_, peerIp_;
         std::deque<std::string> lines_;
         std::deque<std::vector<uint8_t>> packets_;
         std::string closeWhy_;

@@ -320,7 +320,7 @@ namespace wotm_sync
         const uint32_t p = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
         const uint8_t clock[8] = {0, 0x00, 0x00, 0x00, 0, 0x01, 0x01, 0x03};   // stat, second, minute, hour, -, day, month, year
         if (p + sizeof clock <= kGuestRam)
-            std::memcpy(rdram + p, clock, sizeof clock);
+            wotm::guestmem::copy(rdram, p, clock, sizeof clock);
         SET_GPR_U32(ctx, 2, 1u);
         ctx->pc = GPR_U32(ctx, 31);
     }
