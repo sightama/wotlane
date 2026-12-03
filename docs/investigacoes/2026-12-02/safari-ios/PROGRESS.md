@@ -42,6 +42,14 @@ Open problem on the Asyncify build: `RangeFile::read` is reached through WASMFS 
 - The async link options are now placed last on the link line, so `-sINITIAL_MEMORY=...` in `WOTM_ASYNCIFY_OPTIONS` overrides the 512 MB (for the phone memory test; works for the JSPI variant too if the option is made available there).
 - Harness smoke: `async_ab.mjs --mode cost` in Chrome with the first Asyncify build (indirect calls ignored): 11 reports, present frame 4.54 ms median, 0 mismatches.
 
+### Third session (paused at the Claude budget limit, resume after 14:00 ET)
+
+- Discovery link result: the WASMFS read path has no function named `*fd_read*`, `*readv*`, `*pread*` in the module (all inlined), and the names matched were `__stdio_read`, `fread`, libc++ `basic_istream::read`, `basic_filebuf::xsgetn`/`underflow`, `basic_streambuf::xsgetn`, plus many `wasmfs::` ones. The whitelist from the second session already had the libc and libc++ ones, and the page still died at boot in WebKit, so guessing the chain by name costs a 15 minute link per try and was dropped.
+- New route, no relink: the minimal Asyncify wasm (`runtime/web_dist_async_ign/wotm.wasm`: only `main`, `PS2Runtime::run()`, `RangeFile::read` instrumented) with the main thread's range read patched in `wotm.js` to a synchronous XHR (`tools/web_dist_variant.sh --sync-main-reads`, function in `tools/web_main_range_sync.js`). The ELF is read once at boot (4 range reads), so a synchronous read there costs a short freeze of the loading page and nothing in the game loop. First try used `responseType = 'arraybuffer'`, which WebKit refuses for window sync XHR ("responseType cannot be changed for synchronous HTTP(S) requests made from the window context"); the text-mode reader (`overrideMimeType('text/plain; charset=x-user-defined')`) replaced it.
+- `runtime/web_dist_async/` is that variant. The WebKit boot of it was queued and then killed before it ran (another worker's pkill); rerun:
+  `heavy-run -- node <scratchpad>/webkit_boot.mjs $PWD/runtime/web_dist_async "WOTM_MATCH=3,1,1&WOTM_AIVSAI=1" 45` (the script is a throwaway; `tools/browser_mp_test/async_ab.mjs --mode cost --browser webkit --site runtime/web_dist_async --label async` does the same with the cost report and is the one to use).
+- If the synchronous read works in WebKit and Firefox: A/B runs (item 3 below). If it does not: the source fix is `wotm_webdisc.cpp` using `web_range_sync` on the main thread in an Asyncify build, which needs `native/wotm_webdisc.cpp` added to `PRESENTATION` in `tools/build_id.py` so the simulation id stays the same.
+
 ## Next
 
 1. Brotli size of the Asyncify wasm; reconfigure to JSPI/Asyncify as needed.
