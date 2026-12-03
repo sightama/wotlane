@@ -49,9 +49,6 @@ namespace wotm_rollback
 
     bool resimulating() { return (g_test && g_test->resimulating()) || g_redo; }
 
-    // the guest RAM a kept state holds: the paged bytes' start, or the first piece's
-    const uint8_t *slotRam(const rb::Snapshot &s) { return s.paged.empty() ? s.bytes.data() : s.paged.data(); }
-
     // the frame the game runs after the last boundary (synctest); a redone frame before the last one of a redo is never shown
     uint32_t g_frame = 0;
     bool hidden()
@@ -1024,16 +1021,27 @@ namespace wotm_rollback
         // final: every input up to it arrived (frame 0 is always complete: the first frames are neutral) and no prediction is left unchecked
         const uint32_t first = net.firstMissing(), oldest = g_predicted.oldest();
         const uint32_t finalUpTo = std::min({first == 0u ? 0u : first - 1u, oldest == 0u ? 0u : oldest - 1u, index});
+        wotm::memhash::Ranges liveRanges;   // filled only when the live frame is hashed (not on every call, redos included)
         for (uint32_t f = g_hashed == kNone ? 0u : g_hashed + 1u; f <= finalUpTo; ++f)
         {
-            // the live RAM, or the kept state's (the guest RAM is a snapshot's first piece)
-            const uint8_t *ram = f == index ? rdram : g_slotFrame[slot(f)] == f ? slotRam(g_slots[slot(f)]) : nullptr;
-            if (!ram)
+            // the live RAM, or the kept state's (the guest RAM is a snapshot's first piece; a paged one also has the RAM above it in use)
+            wotm::memhash::Ram ram;
+            if (f == index)
+            {
+                liveRanges = ramRanges();
+                ram = {rdram, &liveRanges, false};
+            }
+            else if (g_slotFrame[slot(f)] == f)
+            {
+                const rb::Snapshot &s = g_slots[slot(f)];
+                ram = s.paged.empty() ? wotm::memhash::Ram{s.bytes.data(), nullptr, false} : wotm::memhash::Ram{s.paged.data(), &s.pagedRanges, true};
+            }
+            if (!ram.data)
                 return wotm_sync::netFail("rollback: frame " + std::to_string(f) + " is final but its state was not kept (a bug: please report it)");
             if (logged(f))
                 std::fprintf(stderr, "[rollback] frame %u final at frame %u%s, hashed from %s\n", f, index, redo ? " (redo)" : "",
                              f == index ? "the live RAM" : "its slot");
-            wotm_sync::stateHash(ram, f);
+            wotm_sync::stateHash(ram.data, f);
             wotm_sync::netHash(ram, f);
             wotm_sync::recordInputs(f);
             if (!(g_lockstep && f == index))   // a dialog frame (pause, round end): inputs there don't move the window
