@@ -626,10 +626,16 @@ private:
 
     // ---- banks
     int slotOf(u32 h) const {
-        int slot = -1;
-        if (h >= kHostBankBase) slot = kGameBanks + int((h - kHostBankBase) % kHostBanks);
-        else if (h >= kGameBankBase) slot = int((h - kGameBankBase) % kGameBanks);
-        return slot >= 0 && slots_[size_t(slot)].handle == h ? slot : -1;
+        if (h >= kHostBankBase) {
+            const int slot = kGameBanks + int((h - kHostBankBase) % kHostBanks);
+            return slots_[size_t(slot)].handle == h ? slot : -1;
+        }
+        if (h < kGameBankBase) return -1;
+        const int home = int((h - kGameBankBase) % kGameBanks);   // where it goes unless a bank loaded long ago still holds that slot
+        if (slots_[size_t(home)].handle == h) return home;
+        for (int i = 0; i < kGameBanks; ++i)
+            if (slots_[size_t(i)].handle == h) return i;
+        return -1;
     }
     std::shared_ptr<Bank> takeRetired(u32 handle, u32 lsn) {
         for (auto it = retired_.begin(); it != retired_.end(); ++it)
@@ -648,7 +654,8 @@ private:
     }
     u32 addGameBank(std::shared_ptr<Bank> b, u32 lsn) {
         if (!b) return log("[snd] invalid bank (LSN %u)\n", lsn), 0u;
-        const int slot = int(st_.nextBank % kGameBanks);
+        int slot = int(st_.nextBank % kGameBanks);
+        for (int tries = 0; tries < kGameBanks && slots_[size_t(slot)].handle; ++tries) slot = (slot + 1) % kGameBanks;
         if (slots_[size_t(slot)].handle) return log("[snd] bank at LSN %u: table full\n", lsn), 0u;
         const u32 h = kGameBankBase + st_.nextBank++;
         log("[snd] bank %s loaded (LSN %u): %zu sounds, %zu bytes of samples -> %#x\n", b->id.c_str(), lsn, b->sounds.size(),
@@ -1280,10 +1287,9 @@ inline void Engine::tickLfo(int s, Lfo &l) {
 inline bool Engine::valid(const EngineState &want, const std::array<std::shared_ptr<Bank>, kBankSlots> &bankAt,
                           const std::array<u32, kBankSlots> &handleAt, const std::vector<rollback::Blob> &blobs) const {
     auto bankFor = [&](u32 h) -> const Bank * {
-        int slot = -1;
-        if (h >= kHostBankBase) slot = kGameBanks + int((h - kHostBankBase) % kHostBanks);
-        else if (h >= kGameBankBase) slot = int((h - kGameBankBase) % kGameBanks);
-        return slot >= 0 && handleAt[size_t(slot)] == h ? bankAt[size_t(slot)].get() : nullptr;
+        for (int i = 0; h && i < kBankSlots; ++i)
+            if (handleAt[size_t(i)] == h) return bankAt[size_t(i)].get();
+        return nullptr;
     };
     if (want.tickPhase < 0 || want.tickPhase >= kTickSamples || want.nRoots > u32(kMaxSounds)) return false;
     for (s32 m : want.master)
@@ -1371,7 +1377,7 @@ inline void Engine::loadState(rollback::Reader &r) {
         } else {
             size_t k = 0;
             while (k < retired_.size() && retired_[k].handle != h) ++k;
-            if (h < kGameBankBase || k == retired_.size() || int((h - kGameBankBase) % kGameBanks) != i) { r.ok = false; return; }
+            if (h < kGameBankBase || k == retired_.size()) { r.ok = false; return; }
             bankAt[size_t(i)] = retired_[k].bank, lsnAt[size_t(i)] = retired_[k].lsn;
             fromRetired.push_back(k);
         }

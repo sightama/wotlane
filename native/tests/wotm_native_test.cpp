@@ -1367,6 +1367,41 @@ namespace
         e.setReader(nullptr);
     }
 
+    // The game's bank handles keep counting up with every load; a bank it keeps for the whole session (the menu's) must not block the
+    // loads that come after 32 others, and a rollback still brings back a bank whose table slot was taken over
+    TEST(sound_engine_loads_banks_past_a_bank_that_stays_loaded)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t keep = e.loadBank(700, 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        int failed = 0;
+        uint32_t last = 0;
+        for (int i = 0; i < 70; ++i)
+        {
+            const uint32_t b = e.loadBank(700, 0);
+            failed += b == 0 || e.play(b, 1, 0x400, 0, 0, 0) == 0 ? 1 : 0;
+            e.advanceFrame(1);
+            if (i == 68)
+            {
+                rb::Snapshot before;
+                st.save(before, 0);
+                e.unloadBank(b);
+                CHECK(e.bank(b) == nullptr);
+                CHECK(st.load(before) && e.bank(b) != nullptr);
+            }
+            e.unloadBank(b);
+            last = b;
+        }
+        CHECK(failed == 0 && last > keep + 64 && e.bank(keep) != nullptr);
+        e.stopAll();
+        e.unloadBank(keep);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     // The engine's tables have a fixed size (its state is plain data): sounds that find them full are not started (play gives 0), and
     // the same calls after a restore give the same answers
     TEST(sound_engine_full_tables_refuse_new_sounds_the_same_way_every_time)

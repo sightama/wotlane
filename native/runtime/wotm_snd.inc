@@ -378,7 +378,15 @@ void wotmSndInstall(PS2Runtime &runtime)
 }
 // Game frame boundary in deterministic mode (wotm_sync.inc): the engine advances by `fields` fields; a resimulated frame (rollback) is
 // mixed but not heard
-void wotmSoundFrame(unsigned fields, bool output) { wotm::snd::Engine::get().advanceFrame(fields, output); }
+void wotmSoundFrame(unsigned fields, bool output)
+{
+    auto &e = wotm::snd::Engine::get();
+    e.advanceFrame(fields, output);
+    static unsigned s_frames = 0;
+    if (++s_frames % 1800 == 0)   // how full the engine's tables got (they have room to spare: wotm_snd.hpp kMaxSounds, kMaxVoices)
+        std::fprintf(stderr, "[snd] tables: most sounds at once %u of %d, most voices %u of %d, %u refused\n", e.peakSounds(), wotm::snd::kMaxSounds,
+                     e.peakVoices(), wotm::snd::kMaxVoices, e.refused());
+}
 // WOTM_SND_BANKCHURN=<frame>: a check for rollback across sound bank changes. At that fight frame the engine loads one more copy of the
 // bank the game loaded last, and 3 frames later unloads it. The game never holds its handle, so the fight plays on unchanged, but a
 // state kept before the frame and restored after it must bring the banks back as they were (the redone frames run the same calls again)
