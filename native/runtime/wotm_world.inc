@@ -32,14 +32,18 @@ namespace wotm_world
     {
         int size[kSlots];
         int body[kSlots];
+        uint32_t pos[kSlots];
         int hits;
     } g_logged{};
     PS2Runtime::RecompiledFunction g_origDeathInto = nullptr, g_origUpdate = nullptr, g_origTakeDamage = nullptr;
     PS2Runtime::RecompiledFunction g_origGameUpdate = nullptr, g_origGameUpdate2 = nullptr;
+    int g_testMilli = 0;   // WOTM_GROW_MILLI=<n> (offline only): every monster is drawn and sized at n/1000, past Grow's cap (measuring bigger sizes)
+    int g_posEvery = 0;    // WOTM_POSLOG=<frames> (offline only): every monster's position and health are logged every that many frames ([pos] lines, tools/grow_stuck.py)
     int g_testStreak = -1;   // WOTM_GROW_STREAK=<k> (offline only): every monster plays as if on a streak of k kills, to try the size without a fight
 
     bool on(int bit) { return (wotm_sync::g_mods & bit) != 0; }
     int streakOf(int slot) { return g_testStreak >= 0 ? g_testStreak : g_state.streak[slot]; }
+    int sizeMilliOf(int slot) { return g_testMilli > 0 ? g_testMilli : md::growSizeMilli(streakOf(slot)); }
     // the fight is one the book counts: Kills is on, Last Monster Standing is not (it counts there), and every monster fights for itself
     bool wanted() { return on(md::Kills) && !wotm_lms::on(); }
     bool counting(uint8_t *rdram) { return wanted() && wotm_lms::fightMode(rdram); }
@@ -149,7 +153,14 @@ namespace wotm_world
                     g_state.counted[s] = 0;
                 if (counting(rdram) && !wotm_rollback::hidden())
                     publish(rdram);
-                const int milli = md::growSizeMilli(streakOf(s));
+                const int milli = sizeMilliOf(s);
+                if (g_posEvery > 0 && !wotm_rollback::hidden() && wotm_sync::g_index % static_cast<uint32_t>(g_posEvery) == 0 && g_logged.pos[s] != wotm_sync::g_index + 1u)
+                    if (const uint32_t cs = FAST_READ32(m + kMonCs) & 0x1FFFFFFFu; cs >= 0x1000u && cs + 0x1Cu <= PS2_RAM_SIZE)
+                    {
+                        g_logged.pos[s] = wotm_sync::g_index + 1u;
+                        std::fprintf(stderr, "[pos] f=%u s=%d x=%.1f y=%.1f z=%.1f hp=%.1f dead=%d\n", wotm_sync::g_index, s, rdFloat(rdram, cs + 0x10u), rdFloat(rdram, cs + 0x14u),
+                                     rdFloat(rdram, cs + 0x18u), rdFloat(rdram, m + kMonHealth), FAST_READ8(m + kMonDead));
+                    }
                 if (on(md::Grow) && (milli != 1000 || g_state.scaled[s]))   // at the game's own size nothing is written
                     if (md::writeCsScale(rdram, PS2_RAM_SIZE, FAST_READ32(m + kMonCs) & 0x1FFFFFFFu, thousandths(milli)))
                     {
@@ -196,7 +207,7 @@ namespace wotm_world
         if (!on(md::Grow))
             return 1.f;
         const int s = slotOf(rdram, m);
-        return s < 0 ? 1.f : thousandths(md::growCameraMilli(streakOf(s)));
+        return s < 0 ? 1.f : thousandths(g_testMilli > 0 ? g_testMilli : md::growCameraMilli(streakOf(s)));
     }
 
     // Grow makes the hit volumes as big as the drawn model: the body dimensions of every monster are scaled by its size for the length of one
@@ -208,8 +219,8 @@ namespace wotm_world
         const int n = ctx->pc == entry && on(md::Grow) ? std::min(wotm_lms::slotCount(rdram), kSlots) : 0;
         for (int s = 0; s < n; ++s)
         {
-            md::scaleBody(rdram, PS2_RAM_SIZE, wotm_lms::slot(s) & 0x1FFFFFFFu, md::growSizeMilli(streakOf(s)), saved[s]);
-            const int milli = saved[s].on ? md::growSizeMilli(streakOf(s)) : 1000;
+            md::scaleBody(rdram, PS2_RAM_SIZE, wotm_lms::slot(s) & 0x1FFFFFFFu, sizeMilliOf(s), saved[s]);
+            const int milli = saved[s].on ? sizeMilliOf(s) : 1000;
             if (g_logged.body[s] != milli)
                 std::fprintf(stderr, "[world] slot %d hit volumes at %d/1000 (body %.1f x %.1f)\n", s, g_logged.body[s] = milli, saved[s].on ? saved[s].base[3] : 0.f,
                              saved[s].on ? saved[s].scaled[3] : 0.f);
@@ -237,6 +248,13 @@ namespace wotm_world
         g_origTakeDamage = hookOf(runtime, kTakeDamage, &takeDamage);
         g_origGameUpdate = hookOf(runtime, kGameUpdate, &gameUpdate);
         g_origGameUpdate2 = hookOf(runtime, kGameUpdate2, &gameUpdate2);
+        if (const char *e = std::getenv("WOTM_GROW_MILLI"); e && *e && !wotm::settings::g_netProfile.load(std::memory_order_relaxed))
+        {
+            g_testMilli = std::clamp(std::atoi(e), 1000, 4000);
+            std::fprintf(stderr, "[world] WOTM_GROW_MILLI=%d: every monster is sized at that, past the cap (offline test)\n", g_testMilli);
+        }
+        if (const char *e = std::getenv("WOTM_POSLOG"); e && *e && !wotm::settings::g_netProfile.load(std::memory_order_relaxed))
+            g_posEvery = std::clamp(std::atoi(e), 1, 3600);
         if (const char *e = std::getenv("WOTM_GROW_STREAK"); e && *e && !wotm::settings::g_netProfile.load(std::memory_order_relaxed))
         {
             g_testStreak = std::clamp(std::atoi(e), 0, md::kGrowMaxKills);
