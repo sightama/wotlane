@@ -17,6 +17,7 @@
 #include "wotm_fightbook.hpp"
 #include "wotm_lockon.hpp"
 #include "wotm_hudedge.hpp"
+#include "wotm_chasecam.hpp"
 #include "wotm_pace.hpp"
 #include "wotm_pad_clock.hpp"
 #include "wotm_keylatch.hpp"
@@ -6433,6 +6434,125 @@ TEST(hud_edge_shift_reaches_the_window_edge)
     // only Hud::update's two WINS buffers go to the edge (any address segment); other text stays
     CHECK(he::isWinsText(0x006EA920u) && he::isWinsText(0x006EA938u) && he::isWinsText(0x206EA920u));
     CHECK(!he::isWinsText(0x006EA924u) && !he::isWinsText(0));
+}
+
+// 3-player strip HUD bar (view 2, 640 x 112): its guest position is the one a 4:3 window needs, whatever the window; a wide window's
+// extra offset is a drawing shift
+TEST(strip_bar_position_ignores_the_window_and_the_shift_restores_wide_placement)
+{
+    namespace he = wotm::hudedge;
+    CHECK(he::stripBarShift(1.f) == 0.f);
+    CHECK(he::stripBarShift(1.2f) == 0.f);   // narrower than 4:3: as placed
+    const float half43 = (4.f / 3.f) / (16.f / 9.f);
+    CHECK(he::stripBarShift(half43) == he::shift(half43, false) * 0.5f);
+    const float t[3] = {10.f, 20.f, 30.f}, ax[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, p[3] = {110.f, 520.f, 80.f};
+    const float fq = 300.f, fs = 400.f;
+    float out[3];
+    CHECK(he::stripBarPosition(p, t, ax, fq, fs, out));
+    // right = the bar's right minus 160 GS px at its depth; depth scaled by fs / fq; height kept
+    CHECK(std::fabs(out[0] - (t[0] + 100.f - 160.f / fq * 500.f)) < 1e-3f);
+    CHECK(std::fabs(out[1] - (t[1] + 500.f * fs / fq)) < 1e-3f);
+    CHECK(std::fabs(out[2] - 80.f) < 1e-3f);
+    const float behind[3] = {110.f, 10.f, 80.f};   // not in front of the camera
+    CHECK(!he::stripBarPosition(behind, t, ax, fq, fs, out));
+    // the strip's projection on a window `wide` times wider than 4:3 spans 320 * wide GS px on each side of the center; the bar's NDC x
+    // with the 4:3 placement plus the drawing shift is where a placement made for that window put it (-160 GS px)
+    for (const float wide : {1.f, 1.25f, 4.f / 3.f, 16.f / 9.f / (4.f / 3.f), 2.f})
+    {
+        float state[3];
+        CHECK(he::stripBarPosition(p, t, ax, fq, fs, state));
+        const float depth = state[1] - t[1], right = state[0] - t[0];
+        const float ndcState = right * fs / depth / (320.f * wide);
+        const float ndcWide = (100.f * fq / 500.f - 160.f * wide) / (320.f * wide);   // the quadrant's 60 GS px, minus 160 * wide: as placed for that window
+        CHECK(std::fabs(ndcState + he::stripBarShift(1.f / wide) - ndcWide) < 1e-4f);
+    }
+}
+
+// half43 as drawHudAtEdges reads it off the view's projection: for the 3-player strip (640 x 112 GS px, aspect 8/3 at 4:3, twice as
+// wide for its height as a full view) the 4:3 band is 1 / wide of the view, not the 0.5 / wide a full view's formula gives
+TEST(hud_half43_reads_the_projection_of_the_strip_and_of_a_full_view)
+{
+    namespace he = wotm::hudedge;
+    for (const float wide : {1.f, 4.f / 3.f, 16.f / 9.f / (4.f / 3.f), 21.f / 9.f / (4.f / 3.f)})
+    {
+        const float fullAspect = 4.f / 3.f * wide, stripAspect = 8.f / 3.f * wide;   // m0 = m5 / aspect
+        CHECK(std::fabs(he::half43(1.f / fullAspect, 1.f, 4.f / 3.f) - 1.f / wide) < 1e-5f);
+        CHECK(std::fabs(he::half43(1.f / stripAspect, 1.f, 8.f / 3.f) - 1.f / wide) < 1e-5f);
+        // the strip's left bar goes to the window's left edge by as much as the first view's HUD does (nothing at 4:3)
+        CHECK(std::fabs(he::shift(he::half43(1.f / stripAspect, 1.f, 8.f / 3.f), false) - he::shift(he::half43(1.f / fullAspect, 1.f, 4.f / 3.f), false)) < 1e-5f);
+    }
+    CHECK(he::half43(0.f, 0.f, 4.f / 3.f) == 1.f);   // no projection yet
+}
+
+// Chase camera of players 5 to 8 (drawing only): the eye is pulled along the line to its monster until the segment between them is
+// free of buildings, keeping a margin, and never closer than a minimum distance
+TEST(chase_camera_stops_in_front_of_a_building)
+{
+    namespace cc = wotm::chasecam;
+    // a wall: the plane y = 100 (solid for y >= 100 and x in [-50, 50]); a segment is blocked when it reaches into the solid part
+    const auto wall = [](const float a[3], const float b[3]) {
+        if (a[1] >= 100.f)
+            return a[0] >= -50.f && a[0] <= 50.f;
+        if (b[1] < 100.f)
+            return false;
+        const float x = a[0] + (b[0] - a[0]) * (100.f - a[1]) / (b[1] - a[1]);   // where it reaches y = 100
+        return x >= -50.f && x <= 50.f;
+    };
+    const float target[3] = {0.f, 0.f, 60.f};
+    float eye[3] = {0.f, -300.f, 440.f};   // behind the monster: no wall in between
+    float clear[3] = {eye[0], eye[1], eye[2]};
+    cc::pullIn(target, clear, 20.f, 80.f, wall);
+    CHECK(clear[0] == eye[0] && clear[1] == eye[1] && clear[2] == eye[2]);
+    float behind[3] = {0.f, 300.f, 440.f};   // on the other side of the wall
+    cc::pullIn(target, behind, 20.f, 80.f, wall);
+    const float d = std::sqrt(behind[0] * behind[0] + behind[1] * behind[1] + (behind[2] - 60.f) * (behind[2] - 60.f));
+    CHECK(!wall(target, behind));
+    CHECK(behind[1] > 0.f && behind[1] < 100.f);   // in front of the wall
+    CHECK(behind[0] == 0.f);
+    CHECK(std::fabs(behind[1] / (behind[2] - 60.f) - 300.f / 380.f) < 1e-4f);   // along the same line
+    const float full = std::sqrt(300.f * 300.f + 380.f * 380.f);
+    CHECK(d < full && d > 80.f);
+    // margin: the eye is about `margin` short of the wall along the line
+    const float tWall = 100.f / 300.f;
+    CHECK(std::fabs(d - (tWall * full - 20.f)) < 1.f);
+    // a wall right at the monster: the eye stops at the minimum distance
+    const auto close = [](const float a[3], const float b[3]) { (void)a; (void)b; return true; };
+    float pinned[3] = {0.f, 300.f, 440.f};
+    cc::pullIn(target, pinned, 20.f, 80.f, close);
+    const float dp = std::sqrt(pinned[0] * pinned[0] + pinned[1] * pinned[1] + (pinned[2] - 60.f) * (pinned[2] - 60.f));
+    CHECK(std::fabs(dp - 80.f) < 1e-2f);
+    CHECK(std::fabs(pinned[1] / (pinned[2] - 60.f) - 300.f / 380.f) < 1e-4f);   // still on the line
+    // an eye already closer than the minimum is left alone
+    float near[3] = {0.f, 20.f, 100.f};
+    cc::pullIn(target, near, 20.f, 80.f, close);
+    CHECK(near[1] == 20.f && near[2] == 100.f);
+    // the eye eased toward a free spot while trailing behind the wall: every frame it ends clear, it settles instead of jumping back and
+    // forth by the margin, and it reaches the spot once the way is open
+    float pos[3] = {0.f, 250.f, 400.f};
+    const float want[3] = {400.f, -300.f, 440.f};
+    float last[3] = {pos[0], pos[1], pos[2]};
+    float biggestStep = 0.f;
+    for (int frame = 0; frame < 80; ++frame)
+    {
+        for (int i = 0; i < 3; ++i)
+            pos[i] += (want[i] - pos[i]) * 0.2f;
+        cc::pullIn(target, pos, 5.f, 80.f, wall);
+        CHECK(!wall(target, pos));
+        const float step = std::sqrt((pos[0] - last[0]) * (pos[0] - last[0]) + (pos[1] - last[1]) * (pos[1] - last[1]) + (pos[2] - last[2]) * (pos[2] - last[2]));
+        biggestStep = frame > 0 && step > biggestStep ? step : biggestStep;
+        for (int i = 0; i < 3; ++i)
+            last[i] = pos[i];
+    }
+    CHECK(std::fabs(pos[0] - want[0]) < 1.f && std::fabs(pos[1] - want[1]) < 1.f && std::fabs(pos[2] - want[2]) < 1.f);
+    CHECK(biggestStep < 150.f);   // a step is the easing's, never the margin snapped back on top of it each frame
+    // a test that isn't monotonic along the line (an eye inside a building is a point test): the result is always a point it passes
+    const auto pocket = [](const float a[3], const float b[3]) {
+        const float d = std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
+        return d > 300.f || (d >= 250.f && d <= 262.f);
+    };
+    float far[3] = {0.f, 0.f, 460.f};   // 400 above the target: past 300, and 45 back from 300 is in the pocket
+    cc::pullIn(target, far, 45.f, 80.f, pocket);
+    CHECK(!pocket(target, far));
 }
 
 // Watchdog pace window (ps2_runtime.cpp): game frames per second over a 2 s window, and whether the window counts toward SLOW

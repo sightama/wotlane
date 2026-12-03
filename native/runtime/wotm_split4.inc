@@ -37,7 +37,7 @@
 //     1); the runtime's pad stub has the multitap slots (tools/runtime_patch/wotm-runtime.patch), no hook here.
 //   - 5 to 8 players (WOTM_PLAYERS=5..8): the first 4 in the quadrants, the rest as AIs driven by pads 4..7 (wotm_multi.inc).
 
-float wotmScreenWide();              // wotm_live.inc: window width over the width of the game's 4:3 screen
+#include "../wotm_hudedge.hpp"   // where the 3-player strip's HUD bar goes (stripHudBar)
 
 #include "wotm_training.h"   // training mode: dummy's HUD (trainingHud)
 
@@ -671,12 +671,12 @@ namespace wotm_split4
     // HUD bar in the bottom strip with 3 players (view 2, 640 x 112). Hud::update puts the bar's _cs in front of the camera with a
     // fixed offset along its axes (right, forward, up: HUD +0x100), made for the quadrant projection; with the strip's focal length
     // (kStripFov) and width the bar came out bigger, centered and cut off at the top. Here it moves to depth times fs / fq (the
-    // on-screen size goes back to the quadrant's) and 160 GS pixels times the widescreen width to the left (the 4:3 band of the whole
-    // window starts 160 * (wide - 1) GS pixels after the quadrant's): it ends up where it would be in the left quadrant.
+    // on-screen size goes back to the quadrant's) and 160 GS pixels to the left (wotm::hudedge::stripBarPosition): it ends up where it
+    // would be in the left quadrant of a 4:3 window.
     // The bar is the same as HUD 0's (hudInitAfter), which its update rebuilds before view 0's hier; g_stripBarPos avoids adding twice
-    // if update didn't reposition it. In a network match wide is 1 (as on a 4:3 window): the position is game state every PC must have
-    // the same (the bar's _cs, and the transforms, packets and texture cache hier builds from it), and the window is each PC's own. On a
-    // wider window the bar sits 160 * (wide - 1) GS pixels right of the left quadrant's bar, never cut off.
+    // if update didn't reposition it. The position is game state every PC must have the same (the bar's _cs, and the transforms,
+    // packets and texture cache hier builds from it) and the window is each PC's own, so it never depends on the window: a wider
+    // window's extra offset is added when drawing (Scene::drawHudAtEdges, wotm::hudedge::stripBarShift).
     float g_stripBarPos[3] = {};
     void stripHudBar(uint8_t *rdram, uint32_t bar)
     {
@@ -694,19 +694,10 @@ namespace wotm_split4
         }
         if (std::memcmp(p, g_stripBarPos, sizeof p) == 0)
             return;
-        float l[3] = {};   // right, forward, up
-        for (int r = 0; r < 3; ++r)
-            for (int i = 0; i < 3; ++i)
-                l[r] += ax[r][i] * (p[i] - t[i]);
-        if (!(l[1] > 0.f))
+        if (!wotm::hudedge::stripBarPosition(p, t, ax, fq, fs, g_stripBarPos))
             return;
-        const float wide = wotm::settings::g_netProfile.load(std::memory_order_relaxed) ? 1.f : wotmScreenWide();
-        const float right = l[0] - 160.f * wide / fq * l[1], depth = l[1] * fs / fq;
-        for (int i = 0; i < 3; ++i)
-        {
-            g_stripBarPos[i] = t[i] + ax[0][i] * right + ax[1][i] * depth + ax[2][i] * l[2];
-            wrF(rdram, bar + 0x10u + 4u * uint32_t(i), g_stripBarPos[i]);
-        }
+        for (uint32_t i = 0; i < 3; ++i)
+            wrF(rdram, bar + 0x10u + 4u * i, g_stripBarPos[i]);
     }
 
     // HUD 2/3 update paused midway (the scheduler's time slice ran out inside it): the swap of the index, m_viewSlot, the camera's
