@@ -59,3 +59,17 @@ class StuckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClimbTests(unittest.TestCase):
+    def test_climb_lines_are_read_with_their_frame_and_slot(self):
+        text = "[climb] f=120 s=2\n[pos] f=120 s=2 x=1 y=2 z=3 hp=100 dead=0\n[climb] f=900 s=0\n"
+        self.assertEqual(grow_stuck.parse_climbs(text), [(120, 2), (900, 0)])
+
+    def test_a_climb_is_how_high_the_monster_gets_in_the_ten_seconds_after_it_starts(self):
+        samples = [grow_stuck.parse(line(30 * i, 1, 0.0, 0.0, z=z))[0] for i, z in enumerate([0, 0, 5, 40, 90, 160, 160, 100, 20, 0, 0])]
+        gains = grow_stuck.climb_gains([(30, 1)], samples, fps=60, within_s=10)
+        self.assertEqual(gains, [160.0])   # from z 0 at frame 30 to the highest sample in the next 10 s
+
+    def test_a_climb_with_no_samples_after_it_has_no_gain(self):
+        self.assertEqual(grow_stuck.climb_gains([(30, 1)], [], fps=60, within_s=10), [None])

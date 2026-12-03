@@ -52,5 +52,5 @@ for size in $sizes; do
     log=$out/stage${stage}_seed${seed}_$size.log
     (cd "$rt/discroot" && WOTM_GROW_MILLI=$size caffeinate -d timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
     printf 'stage %s size %s: ' "$stage" "$size"
-    python3 "$REPO/tools/grow_stuck.py" "$log" | tail -1
+    python3 "$REPO/tools/grow_stuck.py" "$log" | grep -E '^(total|climbs):' | tr '\n' ' '; echo
 done

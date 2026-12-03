@@ -279,6 +279,21 @@ namespace wotm_world
             g_origGetRearOffset(rdram, ctx, runtime);
     }
 
+    // StateClimb::transitionInto (a0 = the state, which holds its owner): with WOTM_POSLOG, each climb a monster starts is logged ([climb] lines,
+    // tools/grow_stuck.py: how high the climbs get at each size)
+    PS2Runtime::RecompiledFunction g_origClimbInto = nullptr;
+    void climbInto(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == wotm::fn::transitionInto__10StateClimb && g_posEvery > 0 && !wotm_rollback::hidden())
+        {
+            const uint32_t state = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
+            if (state >= 0x1000u && state + kStateOwner + 4u <= PS2_RAM_SIZE)
+                if (const int s = slotOf(rdram, FAST_READ32(state + kStateOwner)); s >= 0)
+                    std::fprintf(stderr, "[climb] f=%u s=%d\n", wotm_sync::g_index, s);
+        }
+        g_origClimbInto(rdram, ctx, runtime);
+    }
+
     // WOTM_GROW_STREAK is read for each fight (the load, PLAY AGAIN), and never in a network match
     void readTestEnv()
     {
@@ -318,6 +333,7 @@ namespace wotm_world
         g_origTakeDamage = hookOf(runtime, kTakeDamage, &takeDamage);
         g_origGameUpdate = hookOf(runtime, kGameUpdate, &gameUpdate);
         g_origGameUpdate2 = hookOf(runtime, kGameUpdate2, &gameUpdate2);
+        g_origClimbInto = hookOf(runtime, wotm::fn::transitionInto__10StateClimb, &climbInto);
         g_origGetHeight = hookOf(runtime, wotm::fn::getHeight__C7Monster, &getHeight);
         g_origGetHeightAboveCOG = hookOf(runtime, wotm::fn::getHeightAboveCOG__C7Monster, &getHeightAboveCOG);
         g_origGetWidth = hookOf(runtime, wotm::fn::getWidth__C7Monster, &getWidth);

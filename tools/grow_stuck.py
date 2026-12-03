@@ -14,6 +14,7 @@ import sys
 from dataclasses import dataclass
 
 POS = re.compile(r"\[pos\] f=(\d+) s=(\d+) x=(\S+) y=(\S+) z=(\S+) hp=(\S+) dead=(\d+)")
+CLIMB = re.compile(r"\[climb\] f=(\d+) s=(\d+)")
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,28 @@ def parse(text):
             out.append(Sample(int(m[1]), int(m[2]), float(m[3]), float(m[4]), float(m[5]), float(m[6]), int(m[7])))
         except ValueError:
             continue
+    return out
+
+
+def parse_climbs(text):
+    """[(frame, slot)] of every climb the game started (the [climb] lines)"""
+    return [(int(m[1]), int(m[2])) for m in CLIMB.finditer(text)]
+
+
+def climb_gains(climbs, samples, fps=60, within_s=10.0):
+    """For each climb (frame, slot): how much higher the monster gets, at its highest sample in the next `within_s` seconds, than at the first sample
+    from the climb on; None when there is no sample after the climb started."""
+    by_slot = {}
+    for s in samples:
+        by_slot.setdefault(s.slot, []).append(s)
+    out = []
+    for frame, slot in climbs:
+        after = sorted((s for s in by_slot.get(slot, []) if s.frame >= frame), key=lambda s: s.frame)
+        if not after:
+            out.append(None)
+            continue
+        window = [s for s in after if s.frame - frame <= within_s * fps]
+        out.append(max(s.z for s in window) - after[0].z)
     return out
 
 
@@ -95,6 +118,11 @@ def main(argv):
         print(f"slot {slot}: {r.alive}/{r.samples} samples alive, path {r.path:.0f}, stuck windows {r.stuck_windows}, longest still {r.longest_still_s:.1f} s")
     total = sum(r.stuck_windows for r in results.values())
     print(f"total: stuck windows {total}, path {sum(r.path for r in results.values()):.0f}")
+    with open(args.log, errors="replace") as f:
+        climbs = parse_climbs(f.read())
+    if climbs:
+        gains = [g for g in climb_gains(climbs, samples, args.fps) if g is not None]
+        print(f"climbs: {len(climbs)} started, highest gain {max(gains, default=0):.0f}, climbs that gained over 200: {sum(1 for g in gains if g > 200)}")
     return 0
 
 
