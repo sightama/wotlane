@@ -1233,27 +1233,103 @@ namespace
         e.setReader(nullptr);
     }
 
-    // A snapshot that refers to other banks (one was loaded since) is refused, and the engine stays exactly as it was
-    TEST(sound_engine_refused_snapshot_changes_nothing)
+    // The disc as the engine's reader sees it: the test bank at LSN 700, padded to whole sectors
+    void useTestBankDisc(wotm::snd::Engine &e)
+    {
+        static std::vector<uint8_t> disc;
+        disc = testSoundBank();
+        disc.resize((disc.size() + 2047) / 2048 * 2048);
+        e.setReader([](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 700 || size_t(sectors) * 2048 > disc.size())
+                return false;
+            std::memcpy(dst, disc.data(), size_t(sectors) * 2048);
+            return true;
+        });
+    }
+
+    // The game unloads and loads sound banks while a prediction is outstanding, and the rollback goes back past that: the engine's state
+    // comes back with the banks of that frame (the one the game unloaded is back, with its sounds playing), and the game's loads and
+    // plays run again to the same handles and the same samples
+    TEST(sound_engine_snapshot_comes_back_across_a_bank_change)
     {
         auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
         e.setFrameLocked(true);
-        const uint32_t bank = e.loadBankData(testSoundBank());
+        const uint32_t bank = e.loadBank(700, 0);
+        CHECK(bank != 0);
+        auto frame = [&](std::vector<int16_t> &out) {
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);
+            out.insert(out.end(), buf.begin(), buf.end());
+        };
+        const uint32_t first = e.play(bank, 0, 0x400, 0, 0, 0), looping = e.play(bank, 1, 0x400, 30, 0, 0);
+        std::vector<int16_t> warm;
+        for (int f = 0; f < 3; ++f)
+            frame(warm);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before, after, again;
+        st.save(before, 0);
+        uint32_t next = 0;
+        auto run = [&](std::vector<uint32_t> &events, std::vector<int16_t> &samples) {
+            for (int f = 0; f < 24; ++f)
+            {
+                if (f == 4)
+                    e.unloadBank(bank);
+                if (f == 6)
+                    events.push_back(next = e.loadBank(700, 0));
+                if (f == 8)
+                    events.push_back(e.play(next, 1, 0x300, -1, 0, 0));
+                frame(samples);
+                events.push_back(e.tickCount());
+                events.push_back(e.playing(first) ? 1u : 0u);
+                events.push_back(e.playing(looping) ? 1u : 0u);
+            }
+        };
+        std::vector<uint32_t> ev1, ev2;
+        std::vector<int16_t> out1, out2;
+        run(ev1, out1);
+        st.save(after, 24);
+        CHECK(next != 0 && next != bank && e.bank(bank) == nullptr && !e.playing(looping));
+        CHECK(st.load(before));
+        CHECK(e.bank(bank) != nullptr && e.bank(next) == nullptr && e.playing(first) && e.playing(looping));
+        run(ev2, out2);
+        st.save(again, 24);
+        CHECK(ev1 == ev2);
+        CHECK(out1 == out2);
+        CHECK(st.compare(after, again).equal);
+        CHECK(std::any_of(out1.begin(), out1.end(), [](int16_t s) { return s != 0; }));
+        e.stopAll();
+        e.unloadBank(next);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A snapshot that needs a bank the engine let go of long ago (it keeps the banks the game unloaded for kRetireFrames frames) is
+    // refused, and the engine stays exactly as it was; so does one that breaks off midway
+    TEST(sound_engine_snapshot_of_a_forgotten_bank_is_refused_and_changes_nothing)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
         e.play(bank, 1, 0x400, 0, 0, 0);
         rb::State st;
         st.add(e.rollbackPiece());
         rb::Snapshot old, now, after;
         st.save(old, 0);
-        e.advanceFrame(1);
-        const uint32_t later = e.play(bank, 0, 0x400, 0, 0, 0);
-        const uint32_t other = e.loadBankData(testSoundBank());
+        e.unloadBank(bank);
+        for (uint32_t f = 0; f <= wotm::snd::kRetireFrames; ++f)
+            e.advanceFrame(1);
+        const uint32_t other = e.loadBank(700, 0);
+        const uint32_t later = e.play(other, 0, 0x400, 0, 0, 0);
         st.save(now, 0);
         CHECK(!st.load(old));
         st.save(after, 0);
         CHECK(st.compare(now, after).equal && e.playing(later));
-        // the same when the snapshot breaks off midway (its last sound cut short): nothing of it is applied
         rb::Snapshot cut = now;
-        e.play(bank, 1, 0x300, 90, 0, 0);
+        e.play(other, 1, 0x300, 90, 0, 0);
         rb::Snapshot changed;
         st.save(changed, 0);
         cut.bytes.resize(cut.bytes.size() - 6);
@@ -1263,8 +1339,61 @@ namespace
         CHECK(st.compare(changed, after).equal);
         e.stopAll();
         e.unloadBank(other);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A bank the port loads for itself (loadBankData: the pause panel's, the narrator's cry) is not the game's: it doesn't take the game's
+    // bank handles, and a restore leaves it loaded
+    TEST(sound_engine_snapshot_leaves_the_ports_own_banks_loaded)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t g0 = e.loadBank(700, 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before;
+        st.save(before, 0);
+        const uint32_t own = e.loadBankData(testSoundBank());
+        const uint32_t g1 = e.loadBank(700, 0);
+        CHECK(own != 0 && own != g0 && own != g1 && g1 == g0 + 1);
+        CHECK(st.load(before));
+        CHECK(e.bank(own) != nullptr && e.bank(g0) != nullptr && e.bank(g1) == nullptr);
+        e.stopAll();
+        e.unloadBank(own);
+        e.unloadBank(g0);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // The engine's tables have a fixed size (its state is plain data): sounds that find them full are not started (play gives 0), and
+    // the same calls after a restore give the same answers
+    TEST(sound_engine_full_tables_refuse_new_sounds_the_same_way_every_time)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before;
+        st.save(before, 0);
+        auto fill = [&] {
+            std::vector<uint32_t> handles;
+            for (int i = 0; i < 1000; ++i)
+                handles.push_back(e.play(bank, 1 + i % 2, 0x400, 0, 0, 0));
+            return handles;
+        };
+        const std::vector<uint32_t> h1 = fill();
+        e.advanceFrame(1);
+        CHECK(std::count(h1.begin(), h1.end(), 0u) > 0 && std::count(h1.begin(), h1.end(), 0u) < 1000);
+        CHECK(st.load(before));
+        CHECK(fill() == h1);
+        e.stopAll();
         e.unloadBank(bank);
         e.setFrameLocked(false);
+        e.setReader(nullptr);
     }
 
     // A frame run again by a rollback advances the engine but queues nothing to hear
@@ -1285,18 +1414,6 @@ namespace
         e.stopAll();
         e.unloadBank(bank);
         e.setFrameLocked(false);
-    }
-
-    // A bank loaded or unloaded since the snapshot is a barrier: the engine says so, and restoring would refer to banks that changed
-    TEST(sound_engine_bank_changes_are_counted)
-    {
-        auto &e = wotm::snd::Engine::get();
-        const uint32_t g0 = e.bankGeneration();
-        const uint32_t bank = e.loadBankData(testSoundBank());
-        CHECK(e.bankGeneration() != g0);
-        const uint32_t g1 = e.bankGeneration();
-        e.unloadBank(bank);
-        CHECK(e.bankGeneration() != g1);
     }
 
     // The window at start (#6): the largest size of the frame's aspect that fits in 90% of the monitor, whatever the render resolution

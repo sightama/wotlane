@@ -269,9 +269,9 @@ jitter) and builds each report from the difference of two samples. Its sources o
 latency window (`latencySource`: `wotm_web_latency_take` then `wotm_web_latency(i)`, once per report; the page feeds the probe each
 keydown time in `boot.js` and each pad button press in `touch.js` through `wotm_web_input_at`, which only stores a time), `FrameWatch`
 (animation frame intervals), `LongTaskWatch` (a `PerformanceObserver` for `longtask`; Firefox has none, so those fields are left out),
-and `installAudioWatch`, which adds an `audioprocess` listener to each `ScriptProcessorNode` the game's audio makes (installed when the
-page loads; a callback later than 1.5 buffers counts as a dropped buffer; a page whose audio doesn't use script processors reports no
-`au_` fields). Nothing here writes to the game, so determinism is untouched; the wasm change adds counters and an export, and changes
+and `installAudioWatch`, which reports what the audio worklet counted on the audio thread (`Module.wotmAudio`: buffers, underruns, the most frames
+queued); in a browser that falls back to raylib's ScriptProcessorNode it adds an `audioprocess` listener to each one the game's audio makes
+(a callback later than 1.5 buffers counts as a dropped buffer). A page whose game made neither reports no `au_` fields). Nothing here writes to the game, so determinism is untouched; the wasm change adds counters and an export, and changes
 the build ids like any change under `native/` outside the drawing-only files. `LobbyClient.diag()` sends a line and stops sending
 once the server answers `ERROR unknown command: DIAG`; `sendDiag()` resolves once a `LIST` sent after the line is answered, which is how the page knows the server
 read it.
@@ -319,7 +319,7 @@ During a match:
 - **Firefox:** the game takes more CPU per frame than in Chrome (it keeps 60 frames per second). The save folder in memory is also synced
   when the tab is hidden and on `pagehide`, and the game's own quit waits for the writes; a tab closed right after a save can lose it.
 - **Movies:** the game side skips every movie (no FFmpeg in the browser build, `PS2X_SKIP_MOVIES`); the page plays the two boot movies itself (Startup movies). The endings, the act intros, the credits and the menu's big-screen loop are skipped.
-- **Audio:** raylib's web audio uses a ScriptProcessorNode, which Chrome reports as deprecated.
+- **Audio:** the sound engine mixes on the game thread and writes into a ring in the wasm memory (`native/wotm_snd_web.hpp`); an AudioWorklet (`web/snd_worklet.js`) plays it on the audio thread, so the main thread never has to make a buffer in time. A browser without AudioWorklet or SharedArrayBuffer gets raylib's ScriptProcessorNode (deprecated; Chrome says so in the console). The worklet needs the game thread to stay about 50 ms ahead (21 ms head start, 0.34 s ring): a stall longer than that is an underrun, the same crackle a late ScriptProcessor callback made.
 - **Loading counter:** two game tabs of the same site on one computer count each other's chunks.
 
 

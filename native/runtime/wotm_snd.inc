@@ -107,6 +107,9 @@ void startSoundSystem(uint8_t *, R5900Context *ctx, PS2Runtime *)
     if (const char *m = std::getenv("WOTM_MUTE"); m && m[0] == '1')   // raylib's master volume: sound and movies
     {
         SetMasterVolume(0.0f);
+#ifdef __EMSCRIPTEN__
+        wotm::snd::web::wotm_snd_worklet_gain(0.0f);   // the worklet output is not raylib's
+#endif
         std::fprintf(stderr, "[snd] muted (WOTM_MUTE)\n");
     }
     setReturnS32(ctx, 1);
@@ -117,6 +120,7 @@ void getTick(uint8_t *, R5900Context *ctx, PS2Runtime *) { setReturnU32(ctx, Eng
 // The narrator's cry bank (playMonsterCry, below): kept outside the game's banks, and unloaded whenever the game loads one of its
 // own banks (the game checks free SRAM, which counts every bank in the engine, before loading the fight's banks)
 static uint32_t g_cryBank = 0;
+static uint32_t g_lastBankLsn = 0;   // the LSN of the bank the game loaded last (WOTM_SND_BANKCHURN)
 static std::string g_cryFile;
 static void dropCryBank()
 {
@@ -128,12 +132,14 @@ static void dropCryBank()
 void bankLoadByLoc(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
     dropCryBank();
+    g_lastBankLsn = arg(ctx, 0);
     const uint32_t h = Engine::get().loadBank(arg(ctx, 0), arg(ctx, 1));
     setReturnU32(ctx, h);
 }
 void bankLoadByLocCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
     dropCryBank();
+    g_lastBankLsn = arg(ctx, 0);
     const uint32_t h = Engine::get().loadBank(arg(ctx, 0), arg(ctx, 1));
     callGuest(rdram, ctx, rt, arg(ctx, 2), h, arg(ctx, 3));
 }
@@ -373,9 +379,25 @@ void wotmSndInstall(PS2Runtime &runtime)
 // Game frame boundary in deterministic mode (wotm_sync.inc): the engine advances by `fields` fields; a resimulated frame (rollback) is
 // mixed but not heard
 void wotmSoundFrame(unsigned fields, bool output) { wotm::snd::Engine::get().advanceFrame(fields, output); }
-// Rollback (wotm_rollback.inc): the engine as a snapshot piece, and how many banks were loaded or unloaded so far (a change is a barrier)
+// WOTM_SND_BANKCHURN=<frame>: a check for rollback across sound bank changes. At that fight frame the engine loads one more copy of the
+// bank the game loaded last, and 3 frames later unloads it. The game never holds its handle, so the fight plays on unchanged, but a
+// state kept before the frame and restored after it must bring the banks back as they were (the redone frames run the same calls again)
+void wotmSoundBankChurn(uint32_t frame)
+{
+    static const long at = [] { const char *e = std::getenv("WOTM_SND_BANKCHURN"); return e && *e ? std::atol(e) : -1L; }();
+    static uint32_t extra = 0;
+    if (at < 0)
+        return;
+    if (frame == uint32_t(at) && wotm_snd_hooks::g_lastBankLsn)
+        extra = wotm::snd::Engine::get().loadBank(wotm_snd_hooks::g_lastBankLsn, 0);
+    else if (frame == uint32_t(at) + 3u && extra)
+        wotm::snd::Engine::get().unloadBank(extra), extra = 0;
+}
+// Once per presented frame (wotm_live.inc): an engine not locked to the game frame (offline) mixes for the browser's audio worklet here, a
+// few frames ahead of what it has played. Nothing to do for raylib's output (it mixes on its own callback) or a locked engine.
+void wotmSoundPump() { wotm::snd::Engine::get().pumpOutput(2400); }   // 50 ms
+// Rollback (wotm_rollback.inc): the engine as a snapshot piece
 wotm::rollback::Piece wotmSoundRollbackPiece() { return wotm::snd::Engine::get().rollbackPiece(); }
-uint32_t wotmSoundBankGeneration() { return wotm::snd::Engine::get().bankGeneration(); }
 // This PC's effects and music volume (AUDIO tab, WOTM_VOL_SFX / WOTM_VOL_MUSIC) into the engine; every presented frame (wotm_live.inc),
 // so a panel change is heard at once. The engine only refreshes the playing sounds when a value changes.
 void wotmApplyAudioSettings()
@@ -398,10 +420,11 @@ void wotmSndInstall(PS2Runtime &)
     std::fprintf(stderr, "[snd] native sound off: native/wotm_snd.hpp is missing (WOTM_NATIVE_DIR)\n");
 }
 void wotmSoundFrame(unsigned, bool) {}
+void wotmSoundBankChurn(uint32_t) {}
+void wotmSoundPump() {}
 #if __has_include("wotm_rollback.hpp")
 #include "wotm_rollback.hpp"
 wotm::rollback::Piece wotmSoundRollbackPiece() { return {"sound engine", [](wotm::rollback::Writer &) {}, [](wotm::rollback::Reader &) {}}; }
-uint32_t wotmSoundBankGeneration() { return 0; }
 #endif
 void wotmApplyAudioSettings() {}
 #endif

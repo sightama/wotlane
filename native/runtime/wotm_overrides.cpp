@@ -111,8 +111,9 @@ void wotmBarRect(float x0, float y0, float x1, float y1, uint8_t r, uint8_t g, u
 void wotmBarTex(float x0, float y0, float x1, float y1, uint64_t tex0, float u0, float v0, float u1, float v1);   // wotm_live.inc: portrait
 void wotmBarView(int view);   // wotm_live.inc: view of the bars that follow
 void wotmSoundFrame(unsigned fields, bool output);   // wotm_snd.inc: sound advances one game frame (deterministic mode)
+void wotmSoundBankChurn(uint32_t frame);              // wotm_snd.inc: WOTM_SND_BANKCHURN, a sound bank loaded and unloaded in the fight (a rollback check)
+void wotmSoundPump();                                // wotm_snd.inc: once per presented frame, mixes for the browser's audio worklet
 wotm::rollback::Piece wotmSoundRollbackPiece();   // wotm_snd.inc: the sound engine as a rollback snapshot piece
-uint32_t wotmSoundBankGeneration();               // wotm_snd.inc: sound banks loaded and unloaded so far (a change is a barrier)
 bool wotmPersonalPause(uint16_t buttons, bool &start);   // wotm_mainmenu.inc: network match, this player's own menu (personal pause)
 void wotmHudAnchor(const uint8_t *rdram, float cx, float cy, const float *world, bool bars);   // wotm_live.inc: health icon (photo mode)
 void wotmHudAnchorEnd();

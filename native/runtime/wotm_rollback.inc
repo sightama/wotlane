@@ -4,7 +4,7 @@
 // The snapshot is taken at rtMain's frame boundary (entry of timerWaitForMinUpdateRate, right before wotm_sync::frame), where the game's
 // frame is finished, the next one has not started and the guest has nothing parked in a host call: the restored CPU context resumes at
 // the same pc. Anything that can't be undone there is a barrier: a stage load (wotm_sync::levelLoad), a frame of a dialog loop (its
-// boundary is a sceGsSyncV, wotm_overrides.cpp syncVTapped) and a sound bank loaded or unloaded.
+// boundary is a sceGsSyncV, wotm_overrides.cpp syncVTapped).
 //
 // WOTM_SYNCTEST=<n> (1..15; fixed step, offline): GGPO's synctest. At every fight frame after n frames of history the state is saved,
 // the one from n frames back is restored, and those frames run again with the same inputs (the input timeline is not part of the
@@ -33,7 +33,6 @@ namespace wotm_rollback
     std::unique_ptr<rb::SyncTest> g_test;
     std::vector<rb::Snapshot> g_slots;
     rb::Snapshot g_live;          // the state back at the target, compared with the slot saved there
-    uint32_t g_soundBanks = 0;    // the sound engine's bank generation at the last boundary
     bool g_fullRam = false;
     PS2Runtime *g_runtime = nullptr;
     R5900Context *g_ctx = nullptr;   // the context the boundary saw (the fight's thread)
@@ -520,11 +519,6 @@ namespace wotm_rollback
             barrier("thread change");
             return;
         }
-        if (const uint32_t banks = wotmSoundBankGeneration(); banks != g_soundBanks)
-        {
-            g_soundBanks = banks;
-            barrier("sound bank change");
-        }
         const uint32_t frame = wotm_sync::g_index;
         g_frame = frame;
         const auto t0 = clk::now();
@@ -624,7 +618,6 @@ namespace wotm_rollback
         bool g_resume = false;               // a slot was just restored: the next boundary entry resumes right after it
         bool g_lockstep = false;             // this boundary is a lockstep point (a dialog frame, or outside rtMain)
         uint32_t g_skipSamples = 0;          // a redo that ended early (at a dialog) gave back these frames: their samples are skipped
-        uint32_t g_soundBanks = kNone;       // the sound engine's bank generation at the last present boundary (a change is a lockstep point)
 
         // costs of the current measuring window (ms), and the window's counts
         constexpr uint32_t kWindowFrames = 300u;
@@ -882,7 +875,6 @@ namespace wotm_rollback
             g_redo = g_resume = false;
             g_hashed = kNone;
             g_skipSamples = 0;
-            g_soundBanks = kNone;
             g_measured = 0;
             startWindow();
             g_frameValid = false;
@@ -940,16 +932,6 @@ namespace wotm_rollback
         {
             g_ctx = ctx;
             addPieces(rdram, ctx);
-        }
-        // a sound bank loaded or unloaded: a state kept before it can't come back (the sound engine refuses it), so every input up to now
-        // is checked here; the states kept from now on have the new banks
-        if (const uint32_t banks = wotmSoundBankGeneration(); banks != hybrid::g_soundBanks)
-        {
-            if (hybrid::g_soundBanks != hybrid::kNone)   // not the fight's first boundary: a bank changed during the fight
-                std::fprintf(stderr, "[rollback] a sound bank changed before frame %u: lockstep point%s\n", frame,
-                             hybrid::g_predicted.empty() ? "" : " (a wrong prediction from before it would stop the match)");
-            hybrid::g_soundBanks = banks;
-            hybrid::g_lockstep = true;
         }
         if (hybrid::g_lockstep)
             hybrid::waitThrough(frame);

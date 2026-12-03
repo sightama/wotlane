@@ -1,0 +1,80 @@
+// ABOUTME: The browser's output for the native sound engine: the game thread writes the mixed frames into a ring in the wasm memory and an
+// ABOUTME: AudioWorklet (web/snd_worklet.js) plays them, so the browser's main thread never has to fill an audio buffer in time.
+// Included at the end of wotm_snd.hpp (emscripten builds with raylib). A browser without AudioWorklet or SharedArrayBuffer gets raylib's
+// audio instead (startWorklet returns false).
+#pragma once
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+
+namespace wotm::snd::web {
+
+constexpr u32 kRingFrames = 16384;    // 0.34 s; a power of two (the counters wrap at 2^32)
+constexpr u32 kPrebuffer = 1024;      // frames the game thread is ahead before the worklet starts playing (21 ms)
+constexpr u32 kHeader = 64;           // where the frames start in the ring (web/snd_worklet.js RING_HEADER)
+
+// Two counters that only go up (frames written by the game thread, frames read by the worklet), then the frames: stereo s16
+struct Ring {
+    std::atomic<u32> written{0}, read{0};
+    u8 pad[kHeader - 2 * sizeof(u32)] = {};
+    s16 pcm[kRingFrames * 2] = {};
+
+    void push(const s16 *frames, size_t n) {
+        u32 w = written.load(std::memory_order_relaxed);
+        for (size_t i = 0; i < n; ++i, ++w) {
+            pcm[2 * (w & (kRingFrames - 1))] = frames[2 * i];
+            pcm[2 * (w & (kRingFrames - 1)) + 1] = frames[2 * i + 1];
+        }
+        written.store(w, std::memory_order_release);
+    }
+    // Frames written and not read yet (at most the ring: a worklet that fell behind catches up on its own)
+    size_t queued() const {
+        const u32 n = written.load(std::memory_order_acquire) - read.load(std::memory_order_acquire);
+        return std::min<size_t>(n, kRingFrames);
+    }
+};
+static_assert(offsetof(Ring, pcm) == kHeader, "web/snd_worklet.js reads the frames from RING_HEADER on");
+static_assert(std::atomic<u32>::is_always_lock_free, "the worklet reads the counters with Atomics");
+
+// Makes the audio context and the worklet node (both asynchronous: the ring is written meanwhile, and the worklet plays from where it
+// finds it). 0 when this browser can't run the worklet on the game's memory. The page's `Module.wotmAudio` collects what the worklet
+// reports (web/diag.js reads it): buffers it made, underruns, overruns, the loudness it played, the most frames it had queued.
+EM_JS(int, wotm_snd_worklet_start, (void *ring, int frames, int prebuffer), {
+    if (typeof AudioWorkletNode === 'undefined' || typeof SharedArrayBuffer === 'undefined' || !(HEAPU8.buffer instanceof SharedArrayBuffer)) return 0;
+    const Context = typeof AudioContext !== 'undefined' ? AudioContext : webkitAudioContext;
+    const ctx = new Context({ sampleRate: 48000, latencyHint: 'interactive' });
+    const a = Module.wotmAudio = { state: 'loading', ctx, buffers: 0, underruns: 0, overruns: 0, sumSquares: 0, frames: 0, peak: 0, maxQueued: 0 };
+    const gain = ctx.createGain();
+    gain.connect(ctx.destination);
+    a.gain = gain;
+    const unlock = () => { if (ctx.state === 'suspended') ctx.resume().catch(() => {}); };
+    for (const type of ['pointerdown', 'keydown', 'touchend']) document.addEventListener(type, unlock, { passive: true });
+    ctx.audioWorklet.addModule(new URL('snd_worklet.js', document.baseURI).href).then(() => {
+        const node = new AudioWorkletNode(ctx, 'wotm-sound', {
+            numberOfInputs: 0, outputChannelCount: [2],
+            processorOptions: { buffer: HEAPU8.buffer, ringPtr: ring, frames, prebuffer },
+        });
+        node.port.onmessage = (e) => {
+            const m = e.data;
+            a.buffers += m.buffers; a.underruns += m.underruns; a.overruns += m.overruns; a.sumSquares += m.sumSquares; a.frames += m.frames;
+            a.peak = Math.max(a.peak, m.peak); a.maxQueued = Math.max(a.maxQueued, m.maxQueued);
+        };
+        node.connect(gain);
+        a.node = node;
+        a.state = 'running';
+        unlock();
+    }).catch((e) => { a.state = 'failed'; console.error('[snd] the audio worklet did not start:', e); });
+    return 1;
+});
+EM_JS(void, wotm_snd_worklet_gain, (float g), { if (Module.wotmAudio && Module.wotmAudio.gain) Module.wotmAudio.gain.gain.value = g; });
+
+inline Ring &ring() { static Ring r; return r; }
+
+inline bool startWorklet(Engine &e) {
+    if (!wotm_snd_worklet_start(&ring(), int(kRingFrames), int(kPrebuffer))) return false;
+    e.setSink([](const s16 *frames, size_t n) { ring().push(frames, n); }, [] { return ring().queued(); });
+    return true;
+}
+
+}  // namespace wotm::snd::web
+#endif

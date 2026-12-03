@@ -19,6 +19,10 @@ void wotmWebSaveSync();
 // waits for the browser's next animation frame, so the page stays responsive and the frame reaches the screen
 void wotmWebPresent();
 
+// whether this browser can play the game's sound from an AudioWorklet reading the wasm memory (native/wotm_snd_web.hpp); when it can, raylib's
+// audio (a ScriptProcessorNode on the main thread) is not started
+bool wotmWebAudioWorkletUsable();
+
 // the display's frames as the present saw them: the last animation frame's time (emscripten_get_now's clock) and the display's period
 // (ms; 0 until a few frames were seen), for aiming the game's frame capture just before one (native/wotm_framephase.hpp); any thread
 void wotmWebDisplayPhase(double &lastRafMs, double &periodMs);
