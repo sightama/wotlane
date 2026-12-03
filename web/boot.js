@@ -38,14 +38,12 @@
   canvas.addEventListener('click', () => canvas.focus());
 
   // the runtime's environment: the disc comes from /disc and saves go to /save (wotm_webfs.cpp); movies are skipped (no FFmpeg in
-  // the browser)
+  // the browser). Browser lens flares default off in native/wotm_fx.hpp and opt in via ?WOTM_GPUFLARE=1 (pageenv.js)
   const env = {
     PS2X_CD_IMAGE: '/disc/game.iso',
     PS2X_SKIP_MOVIES: '1',
     PS2X_SKIP_CMOVIE: '1',
     PS2X_SCENE: '1',   // the native renderer draws the game (as runtime/run_live.sh sets it)
-    // lens flares test occlusion by reading the depth buffer, which WebGL2 can't read back (and each read stalls on the GPU)
-    WOTM_NOFLARE: '1',
     WOTM_SAVEDIR: '/save',
   };
   const params = new URLSearchParams(location.search);

@@ -68,9 +68,16 @@ test('WOTM_ROLLBACK from the address reaches an online match (timing only: PCs w
   assert.equal(env.WOTM_ROLLBACK_WINDOW, '1');
 });
 
-test('the allowlist is the ten test switches', () => {
-  assert.deepEqual([...FROM_ADDRESS].sort(), ['PS2X_STATS', 'WOTM_AIVSAI', 'WOTM_DUSTCHECK', 'WOTM_GPUDUST', 'WOTM_MAPEDIT', 'WOTM_MATCH',
-                                              'WOTM_PRESENT_PHASE', 'WOTM_ROLLBACK', 'WOTM_ROLLBACK_WINDOW', 'WOTM_VBLANK_SPIN']);
+test('WOTM_GPUFLARE and WOTM_INSTPART from the address reach an online match too (drawing only: the players may differ)', () => {
+  const env = pageEnv(params('WOTM_GPUFLARE=1&WOTM_INSTPART=0'), fixed, { WOTM_NET: 'wss://x/match', WOTM_FIXEDSTEP: '1' }, 'wl-x');
+  assert.equal(env.WOTM_GPUFLARE, '1');
+  assert.equal(env.WOTM_INSTPART, '0');
+});
+
+test('the allowlist is the twelve test switches', () => {
+  assert.deepEqual([...FROM_ADDRESS].sort(), ['PS2X_STATS', 'WOTM_AIVSAI', 'WOTM_DUSTCHECK', 'WOTM_GPUDUST', 'WOTM_GPUFLARE',
+                                              'WOTM_INSTPART', 'WOTM_MAPEDIT', 'WOTM_MATCH', 'WOTM_PRESENT_PHASE', 'WOTM_ROLLBACK',
+                                              'WOTM_ROLLBACK_WINDOW', 'WOTM_VBLANK_SPIN']);
 });
 
 test('an invite link names a lobby by its 4-character code, in any case', () => {
