@@ -5019,6 +5019,7 @@ private:
         return d0 >= 0.f ? (side(false, a, mid) || side(true, mid, c)) : (side(true, a, mid) || side(false, mid, c));
     }
 
+public:
     // True if the segment a -> b (world) crosses a building met by the last collection (blockers), or, for a node that hides a
     // building from a camera inside it (volType 0), ends inside it. The game's own line-of-sight test (ctrlChild), reading RAM only.
     bool segmentBlocked(const Ram &ram, const float a[3], const float b[3]) const {
@@ -5035,6 +5036,7 @@ private:
         }
         return false;
     }
+private:
 
     uint32_t ctrlChild(const Ram &ram, uint32_t node, const M4 &m) const {
         const uint32_t c1 = ram.u32(node + 4), c2 = ram.u32(node + 8);
