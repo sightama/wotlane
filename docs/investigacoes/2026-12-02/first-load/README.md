@@ -46,3 +46,11 @@ Round to round the machine load moves times by 30% or more; bytes are exact. Wha
 Compressed textures or repacked assets (the game reads the original disc layout), ordering the whole-game prefetch by the remembered
 monster and stage (an unknown choice before the game's own menus), a preload of the wasm in the page head (a cached wasm would be fetched
 for nothing).
+
+## Review fixes (PR #270)
+The cached wasm is verified by SHA-256 on every read and dropped on a mismatch; a copy the browser will not compile is evicted and the build's own wasm
+is fetched once (streamed, else compiled from its clone); the page logs the real source ("wasm compiled from the cache | network") and aborts on any failure.
+`load_probe --expect-wasm-cache` fails unless a warm and a deploy visit logged the cache as the source (and, in Chromium, no wasm bytes crossed the line).
+Proof, Chrome, no cap, direct fight, deploy visit: the page before the fix downloaded the wasm again (3.7 MiB, flagged FAILED, because a direct link starts the
+game before the cache lookup settles); the fixed page moved 0.0 MiB and compiled from the cache. Title: same. Firefox with the fixed page: warm and deploy
+visits 0.0 and 0.2 MiB over the line, from the cache, in both the fight and the title.
