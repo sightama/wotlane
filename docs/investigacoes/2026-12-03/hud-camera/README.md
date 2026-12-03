@@ -17,7 +17,7 @@ Branch `sightama/wotlane-hud-camera` (base `origin/wip/browser` 99d79dba). Issue
 
 Unit tests (`sh tools/test_native.sh`, 0 failures): `strip_bar_position_ignores_the_window_and_the_shift_restores_wide_placement`
 (the NDC position with the 4:3 placement plus the shift equals a placement made for the wide window, at five aspects) and
-`chase_camera_stops_in_front_of_a_building`.
+`chase_camera_stops_in_front_of_a_building` (easing along a wall, a non-monotonic test), `hud_half43_reads_the_projection_of_the_strip_and_of_a_full_view`. `Scene::segmentBlocked` and the NaN guard need raylib and are not unit-tested.
 
 ### Identical state hashes across aspect ratios (`hash_ab.txt`)
 
@@ -32,10 +32,13 @@ the same 3-player AI fight, run A in a 4:3 window and run B in a 21:9 one, per-f
 The run is offline, where the old code used the window's width, so it shows the guest state no longer depends on the aspect.
 A mixed-aspect online match was not run; online the old code already forced width 1, and the new code does the same in every mode.
 
-### Strip HUD look (`img/strip_21x9_before.jpg`, `img/strip_21x9_after.jpg`)
+### Strip HUD look (`img/strip_21x9_before.jpg`, `img/strip_21x9_after.jpg`, `img/strip_21x9_after_widehud_off.jpg`)
 
-3-player fight at 21:9. The bar sits at the same place before and after: the drawing shift reproduces what the window-dependent
-guest placement did.
+3-player fight at 21:9. Before, player 3's portrait and bars are not on screen (only the small bar over the enemy shows): the strip
+is as wide as the screen and half as tall, so `drawHudAtEdges` read its 4:3 band as 0.5 / wide instead of 1 / wide and pushed the
+bar past the left edge. After, the bar is read with the strip's own aspect (`wotm::hudedge::half43`): with WIDE HUD on it sits at
+the window's left edge like player 1's, with WIDE HUD off (`WOTM_HUDWIDE=0`) at the left quadrant's place a window of that width
+gives it. The Neon review of the first version of this PR found the bug and that a first fix would have shifted twice with WIDE HUD on.
 
 ### Chase camera (`img/chase_before.jpg`, `img/chase_after.jpg`, `chase_before.txt`, `chase_after.txt`)
 
