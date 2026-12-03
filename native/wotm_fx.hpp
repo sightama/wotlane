@@ -1307,16 +1307,21 @@ public:
     }
     void resetFlareDebounce() { flarePrev_.clear(); flareGpu_.resetDebounce(); }
 
-    static bool useGpuFlares() {
-        static const bool on = [] {
-            if (const char *v = std::getenv("WOTM_GPUFLARE")) return v[0] != '0';
+    static flaregpu::DrawPolicy flarePolicy() {
+        static const flaregpu::DrawPolicy p = [] {
 #ifdef __EMSCRIPTEN__
-            return true;
+            constexpr bool kWeb = true;
 #else
-            return false;
+            constexpr bool kWeb = false;
 #endif
+            return flaregpu::resolveDrawPolicy(kWeb, std::getenv("WOTM_NOFX"), std::getenv("WOTM_NOFLARE"),
+                                               std::getenv("WOTM_GPUFLARE"));
         }();
-        return on;
+        return p;
+    }
+    static bool useGpuFlares() {
+        const auto p = flarePolicy();
+        return p == flaregpu::DrawPolicy::GpuOnly || p == flaregpu::DrawPolicy::GpuWithCpuFallback;
     }
     static bool useInstPart() {
         static const bool on = [] {
@@ -1567,13 +1572,10 @@ public:
     // Draws the flares of the game's last frame in screen space (inside BeginMode3D, after the particles; the lens flare packet
     // goes out after them in particleDraw). Reads the depth already drawn for the occlusion test (particleLensFlareRender).
     void drawFlares(const TexFn &texture, float alphaRef = 8.f, unsigned knownDrawFbo = 0) {
-        static const bool off = [] {
-            const char *a = std::getenv("WOTM_NOFX"), *b = std::getenv("WOTM_NOFLARE");
-            return (a && a[0] != '0') || (b && b[0] != '0');
-        }();
+        const flaregpu::DrawPolicy policy = flarePolicy();
         static const bool log0 = std::getenv("WOTM_FLARELOG") != nullptr;
         if (log0 && !flares.e.empty()) std::fprintf(stderr, "[flare] drawFlares: %zu entries, %d sprites\n", flares.e.size(), flares.nspr);
-        if (off || flares.e.empty() || flares.nspr == 0) return;
+        if (policy == flaregpu::DrawPolicy::Skip || flares.e.empty() || flares.nspr == 0) return;
         const FlareFrame &f = flares;
         rlDrawRenderBatchActive();
         const int fbw = rlGetFramebufferWidth(), fbh = rlGetFramebufferHeight();
@@ -1583,7 +1585,14 @@ public:
         const double zn = rlGetCullDistanceNear(), zf = rlGetCullDistanceFar();
 
         static const int chkEvery = std::getenv("WOTM_FLARECHECK") ? std::atoi(std::getenv("WOTM_FLARECHECK")) : 0;
-        if (chkEvery <= 0 && useGpuFlares()) {
+        if (policy == flaregpu::DrawPolicy::GpuOnly) {
+            if (flareGpu_.draw(f, fbw, fbh, x0, sx, sy, zn, zf, alphaRef, texture, [&] { return blobTexture(); },
+                               g_beforeDepthRead, g_depthReadIsMsaa, knownDrawFbo)) {
+                gsBlend(kGsAlphaNormal);
+            }
+            return;   // WebGL2 cannot glReadPixels(GL_DEPTH_COMPONENT); never fall back to CPU depth reads
+        }
+        if (chkEvery <= 0 && policy == flaregpu::DrawPolicy::GpuWithCpuFallback) {
             if (flareGpu_.draw(f, fbw, fbh, x0, sx, sy, zn, zf, alphaRef, texture, [&] { return blobTexture(); },
                                g_beforeDepthRead, g_depthReadIsMsaa, knownDrawFbo)) {
                 gsBlend(kGsAlphaNormal);
@@ -1870,16 +1879,36 @@ public:
                 glReadPixels(0, 0, fbw, fbh, 0x1908, 0x1401, a.data());
                 glad_glBindFramebuffer(0x8CA8, chkPartB_.id);
                 glReadPixels(0, 0, fbw, fbh, 0x1908, 0x1401, b.data());
-                int worst = 0, over1 = 0, over2 = 0;
-                for (size_t i = 0; i < nbytes; i += 4) {
-                    const int d = std::max({std::abs(int(a[i]) - int(b[i])), std::abs(int(a[i + 1]) - int(b[i + 1])),
-                                            std::abs(int(a[i + 2]) - int(b[i + 2]))});
-                    if (d > worst) worst = d;
-                    if (d > 1) ++over1;
-                    if (d > 2) ++over2;
+                int worst = 0, over1 = 0, over2 = 0, nonEdgeOver2 = 0;
+                for (int y = 0; y < fbh; ++y) {
+                    for (int x = 0; x < fbw; ++x) {
+                        const size_t i = (size_t(y) * size_t(fbw) + size_t(x)) * 4;
+                        const int d = std::max({std::abs(int(a[i]) - int(b[i])), std::abs(int(a[i + 1]) - int(b[i + 1])),
+                                                std::abs(int(a[i + 2]) - int(b[i + 2]))});
+                        if (d > worst) worst = d;
+                        if (d > 1) ++over1;
+                        if (d > 2) {
+                            ++over2;
+                            bool edgeMatch = false;
+                            for (int dy = -1; dy <= 1 && !edgeMatch; ++dy) {
+                                const int ny = y + dy;
+                                if (ny < 0 || ny >= fbh) continue;
+                                for (int dx = -1; dx <= 1 && !edgeMatch; ++dx) {
+                                    const int nx = x + dx;
+                                    if (nx < 0 || nx >= fbw) continue;
+                                    const size_t ni = (size_t(ny) * size_t(fbw) + size_t(nx)) * 4;
+                                    const int nd = std::max({std::abs(int(a[ni]) - int(b[i])),
+                                                             std::abs(int(a[ni + 1]) - int(b[i + 1])),
+                                                             std::abs(int(a[ni + 2]) - int(b[i + 2]))});
+                                    if (nd <= 2) edgeMatch = true;
+                                }
+                            }
+                            if (!edgeMatch) ++nonEdgeOver2;
+                        }
+                    }
                 }
-                std::fprintf(stderr, "[partcheck] view %d: sys %zu insts %zu verts %zu cmds %zu, worst %d levels, %d px > 1, %d px > 2",
-                             chkPartViews_, systems.size(), nInst, nVert, nCmd, worst, over1, over2);
+                std::fprintf(stderr, "[partcheck] view %d: sys %zu insts %zu verts %zu cmds %zu, worst %d levels, %d px > 1, %d px > 2 (%d non-edge)",
+                             chkPartViews_, systems.size(), nInst, nVert, nCmd, worst, over1, over2, nonEdgeOver2);
                 if (over2 > 0) {
                     std::fprintf(stderr, " types=");
                     for (const FxSystem &s : systems) std::fprintf(stderr, "%u,", s.type);

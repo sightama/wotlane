@@ -7073,14 +7073,52 @@ TEST(flaregpu_depth_tex_format_maps_all_webgl2_and_gl3_depth_formats)
     CHECK(d16.internalFmt == 0x81A5 && d16.format == 0x1902 && d16.type == 0x1403 && d16.attachment == 0x8D00);
     const fg::DepthTexFmt d24 = fg::depthTexFormat(0x81A6);
     CHECK(d24.internalFmt == 0x81A6 && d24.format == 0x1902 && d24.type == 0x1405 && d24.attachment == 0x8D00);
+    const fg::DepthTexFmt d32 = fg::depthTexFormat(0x81A7);
+    CHECK(d32.internalFmt == 0x81A7 && d32.format == 0x1902 && d32.type == 0x1405 && d32.attachment == 0x8D00);
     const fg::DepthTexFmt dUnsized = fg::depthTexFormat(0x1902);
     CHECK(dUnsized.internalFmt == 0x81A6 && dUnsized.attachment == 0x8D00);
+    const fg::DepthTexFmt dUnsized16 = fg::depthTexFormat(0x1902, 16);
+    CHECK(dUnsized16.internalFmt == 0x81A5 && dUnsized16.type == 0x1403 && dUnsized16.attachment == 0x8D00);
+    const fg::DepthTexFmt dUnsized32 = fg::depthTexFormat(0x1902, 32);
+    CHECK(dUnsized32.internalFmt == 0x81A7 && dUnsized32.type == 0x1405 && dUnsized32.attachment == 0x8D00);
     const fg::DepthTexFmt d32f = fg::depthTexFormat(0x8CAC);
     CHECK(d32f.internalFmt == 0x8CAC && d32f.type == 0x1406 && d32f.attachment == 0x8D00);
     const fg::DepthTexFmt d24s8 = fg::depthTexFormat(0x88F0);
     CHECK(d24s8.internalFmt == 0x88F0 && d24s8.format == 0x84F9 && d24s8.type == 0x84FA && d24s8.attachment == 0x821A);
     const fg::DepthTexFmt d32fs8 = fg::depthTexFormat(0x8CAD);
     CHECK(d32fs8.internalFmt == 0x8CAD && d32fs8.format == 0x84F9 && d32fs8.type == 0x8DAD && d32fs8.attachment == 0x821A);
+}
+
+TEST(flaregpu_draw_policy_keeps_browser_default_off_and_never_falls_back_to_cpu)
+{
+    namespace fg = wotm::flaregpu;
+    // Desktop: CPU by default; WOTM_GPUFLARE=1 allows GPU with CPU fallback; WOTM_NOFLARE/WOTM_NOFX skips
+    CHECK(fg::resolveDrawPolicy(false, nullptr, nullptr, nullptr) == fg::DrawPolicy::Cpu);
+    CHECK(fg::resolveDrawPolicy(false, nullptr, nullptr, "0") == fg::DrawPolicy::Cpu);
+    CHECK(fg::resolveDrawPolicy(false, nullptr, nullptr, "1") == fg::DrawPolicy::GpuWithCpuFallback);
+    CHECK(fg::resolveDrawPolicy(false, nullptr, "1", "1") == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(false, "1", nullptr, "1") == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(false, "0", "0", "1") == fg::DrawPolicy::GpuWithCpuFallback);
+    // Browser (__EMSCRIPTEN__): OFF by default; WOTM_GPUFLARE=1 enables GPU-only (never CPU glReadPixels fallback)
+    CHECK(fg::resolveDrawPolicy(true, nullptr, nullptr, nullptr) == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(true, nullptr, nullptr, "0") == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(true, nullptr, "0", nullptr) == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(true, nullptr, nullptr, "1") == fg::DrawPolicy::GpuOnly);
+    CHECK(fg::resolveDrawPolicy(true, nullptr, "1", "1") == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(true, "1", nullptr, "1") == fg::DrawPolicy::Skip);
+}
+
+TEST(flaregpu_chunk_ranges_cover_unbounded_flare_counts)
+{
+    namespace fg = wotm::flaregpu;
+    CHECK(fg::chunkCount(0, 128) == 0);
+    CHECK(fg::chunkCount(1, 128) == 1);
+    CHECK(fg::chunkCount(128, 128) == 1);
+    CHECK(fg::chunkCount(129, 128) == 2);
+    CHECK(fg::chunkCount(300, 128) == 3);
+    CHECK(fg::chunkLen(300, 0, 128) == 128);
+    CHECK(fg::chunkLen(300, 128, 128) == 128);
+    CHECK(fg::chunkLen(300, 256, 128) == 44);
 }
 
 TEST(flaregpu_prepare_entry_computes_bounds_direction_and_layer_cutoffs)
@@ -7115,16 +7153,40 @@ TEST(flaregpu_prepare_entry_computes_bounds_direction_and_layer_cutoffs)
     CHECK(!fg::prepareEntry(dead, 2048.f, 2048.f, 640.f, 224.f, 0.f, 16777215.f, 2.0, 20000.0, spr, 3, pe));
 }
 
+static bool checkShaderStructure(const char *src)
+{
+    const std::string es = wotm_glsl::forTarget(src, true);
+    if (es.rfind("#version 300 es\n", 0) != 0) return false;
+    if (es.find("precision ") == std::string::npos) return false;
+    if (es.find("void main()") == std::string::npos) return false;
+    int brace = 0, paren = 0;
+    for (char c : es)
+    {
+        if (c == '{') ++brace;
+        else if (c == '}') { if (--brace < 0) return false; }
+        else if (c == '(') ++paren;
+        else if (c == ')') { if (--paren < 0) return false; }
+    }
+    return brace == 0 && paren == 0;
+}
+
 TEST(flaregpu_shaders_convert_to_glsl_es_300)
 {
     namespace fg = wotm::flaregpu;
     const char *srcs[] = {fg::occVertexShader(), fg::occFragmentShader(), fg::debVertexShader(),
                           fg::debFragmentShader(), fg::sprVertexShader(), fg::sprFragmentShader()};
-    for (const char *s : srcs)
-    {
-        const std::string es = wotm_glsl::forTarget(s, true);
-        CHECK(es.rfind("#version 300 es\n", 0) == 0);
-    }
+    for (const char *s : srcs) CHECK(checkShaderStructure(s));
+    // Verify uniform and varying interfaces match between VS/FS and C++ callers
+    CHECK(std::string(fg::occFragmentShader()).find("uDepthTex") != std::string::npos);
+    CHECK(std::string(fg::occFragmentShader()).find("uDebounceTex") != std::string::npos);
+    CHECK(std::string(fg::occFragmentShader()).find("uFbSize") != std::string::npos);
+    CHECK(std::string(fg::occFragmentShader()).find("uMap") != std::string::npos);
+    CHECK(std::string(fg::debFragmentShader()).find("uOccTex") != std::string::npos);
+    CHECK(std::string(fg::sprVertexShader()).find("uOccTex") != std::string::npos);
+    CHECK(std::string(fg::sprVertexShader()).find("uSprGeom") != std::string::npos);
+    CHECK(std::string(fg::sprFragmentShader()).find("uTex") != std::string::npos);
+    CHECK(std::string(fg::sprFragmentShader()).find("uAlphaRef") != std::string::npos);
+    CHECK(std::string(fg::sprFragmentShader()).find("uGsTrunc") != std::string::npos);
 }
 
 TEST(partgpu_quad_expansion_matches_billboard_and_rotated_debris)
@@ -7176,11 +7238,22 @@ TEST(partgpu_shaders_convert_to_glsl_es_300)
 {
     namespace pg = wotm::partgpu;
     const char *srcs[] = {pg::instVertexShader(), pg::vertVertexShader(), pg::fragmentShader()};
-    for (const char *s : srcs)
+    for (const char *s : srcs) CHECK(checkShaderStructure(s));
+    for (const char *vs : {pg::instVertexShader(), pg::vertVertexShader()})
     {
-        const std::string es = wotm_glsl::forTarget(s, true);
-        CHECK(es.rfind("#version 300 es\n", 0) == 0);
+        const std::string v(vs);
+        CHECK(v.find("uMvp") != std::string::npos && v.find("uFogParams") != std::string::npos &&
+              v.find("out vec2 fragTexCoord;") != std::string::npos &&
+              v.find("out vec4 fragColor;") != std::string::npos &&
+              v.find("out float fragFog;") != std::string::npos);
     }
+    const std::string fs(pg::fragmentShader());
+    CHECK(fs.find("in vec2 fragTexCoord;") != std::string::npos &&
+          fs.find("in vec4 fragColor;") != std::string::npos &&
+          fs.find("in float fragFog;") != std::string::npos &&
+          fs.find("uTex") != std::string::npos && fs.find("uAlphaRef") != std::string::npos &&
+          fs.find("uFogColor") != std::string::npos && fs.find("uGsTrunc") != std::string::npos &&
+          fs.find("uFge") != std::string::npos && fs.find("uPm") != std::string::npos);
 }
 
 int main()

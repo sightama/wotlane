@@ -5,12 +5,12 @@
 // harmless switches for tests and direct matches (?WOTM_MATCH=5,1,9&WOTM_AIVSAI=1); nothing that names a file, a server or a cheat.
 // WOTM_VBLANK_SPIN=0 and WOTM_PRESENT_PHASE=0 are pacing and presentation only (the vblank timer thread sleeps instead of spinning; the
 // grid keeps its phase against the display), so they can differ between the players of a match; so are WOTM_GPUDUST=1,
-// WOTM_DUSTCHECK=1 (the composite dust texture drawn on the GPU, and checked against the CPU raster), WOTM_NOFLARE and
-// WOTM_INSTPART (lens flares and instanced particle draws), drawing only. WOTM_ROLLBACK and
+// WOTM_DUSTCHECK=1 (the composite dust texture drawn on the GPU, and checked against the CPU raster), WOTM_GPUFLARE=1 and
+// WOTM_INSTPART=0 (GPU depth-texture lens flares opt-in, and instanced particle draws), drawing only. WOTM_ROLLBACK and
 // WOTM_ROLLBACK_WINDOW turn on the rollback netcode for this player (docs/ONLINE.md "Rollback"): timing only, so PCs with and without it
 // play together
 const FROM_ADDRESS = ['WOTM_MATCH', 'WOTM_AIVSAI', 'PS2X_STATS', 'WOTM_MAPEDIT', 'WOTM_VBLANK_SPIN', 'WOTM_PRESENT_PHASE', 'WOTM_GPUDUST',
-                      'WOTM_DUSTCHECK', 'WOTM_NOFLARE', 'WOTM_INSTPART', 'WOTM_ROLLBACK', 'WOTM_ROLLBACK_WINDOW'];
+                      'WOTM_DUSTCHECK', 'WOTM_GPUFLARE', 'WOTM_INSTPART', 'WOTM_ROLLBACK', 'WOTM_ROLLBACK_WINDOW'];
 
 // `searchParams`: the address's URLSearchParams; `fixed`: values nothing may override; `matchEnv`: what an online match adds (or
 // null); `build`: the build id, the only source of WOTM_BUILDID

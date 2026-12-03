@@ -282,8 +282,10 @@ inline const char *fragmentShader() {
 
 extern "C" {
 extern void (*glad_glGenVertexArrays)(int, unsigned *);
+extern void (*glad_glDeleteVertexArrays)(int, const unsigned *);
 extern void (*glad_glBindVertexArray)(unsigned);
 extern void (*glad_glGenBuffers)(int, unsigned *);
+extern void (*glad_glDeleteBuffers)(int, const unsigned *);
 extern void (*glad_glBindBuffer)(unsigned, unsigned);
 extern void (*glad_glBufferData)(unsigned, ptrdiff_t, const void *, unsigned);
 extern void (*glad_glBufferSubData)(unsigned, ptrdiff_t, ptrdiff_t, const void *);
@@ -309,6 +311,30 @@ class ParticleGpu {
 public:
     Batch batch;
 
+    ParticleGpu() = default;
+    ParticleGpu(const ParticleGpu &) = delete;
+    ParticleGpu &operator=(const ParticleGpu &) = delete;
+
+    // Releases all GL objects while a GL context is active (also called on partial init failure or context reset).
+    void release() {
+        const unsigned defId = rlGetShaderIdDefault();
+        if (IsShaderValid(instSh_) && instSh_.id != defId) UnloadShader(instSh_);
+        if (IsShaderValid(vertSh_) && vertSh_.id != defId) UnloadShader(vertSh_);
+        instSh_ = {}; vertSh_ = {};
+        if (glad_glDeleteBuffers) {
+            if (quadVbo_) glad_glDeleteBuffers(1, &quadVbo_);
+            if (instVbo_) glad_glDeleteBuffers(1, &instVbo_);
+            if (vertVbo_) glad_glDeleteBuffers(1, &vertVbo_);
+        }
+        if (glad_glDeleteVertexArrays) {
+            if (instVao_) glad_glDeleteVertexArrays(1, &instVao_);
+            if (vertVao_) glad_glDeleteVertexArrays(1, &vertVao_);
+        }
+        instVao_ = quadVbo_ = instVbo_ = 0;
+        vertVao_ = vertVbo_ = 0;
+        tried_ = ok_ = false;
+    }
+
     bool ready() {
         if (tried_) return ok_;
         tried_ = true;
@@ -325,6 +351,8 @@ public:
         const unsigned defId = rlGetShaderIdDefault();
         if (!IsShaderValid(instSh_) || instSh_.id == defId || !IsShaderValid(vertSh_) || vertSh_.id == defId) {
             std::fprintf(stderr, "[fx] instanced particle shaders failed to compile; using rlgl\n");
+            release();
+            tried_ = true;
             return ok_ = false;
         }
         loadLocs(instSh_, instLoc_);

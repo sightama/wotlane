@@ -38,7 +38,7 @@
   canvas.addEventListener('click', () => canvas.focus());
 
   // the runtime's environment: the disc comes from /disc and saves go to /save (wotm_webfs.cpp); movies are skipped (no FFmpeg in
-  // the browser)
+  // the browser). Browser lens flares default off in native/wotm_fx.hpp and opt in via ?WOTM_GPUFLARE=1 (pageenv.js)
   const env = {
     PS2X_CD_IMAGE: '/disc/game.iso',
     PS2X_SKIP_MOVIES: '1',

@@ -36,10 +36,12 @@ extern "C"
     void (*glad_glBufferSubData)(unsigned, std::ptrdiff_t, std::ptrdiff_t, const void *) = glBufferSubData;
     void (*glad_glClear)(unsigned) = glClear;
     void (*glad_glClearColor)(float, float, float, float) = glClearColor;
+    void (*glad_glDeleteBuffers)(int, const unsigned *) = glDeleteBuffers;
     void (*glad_glDeleteFramebuffers)(int, const unsigned *) = glDeleteFramebuffers;
     void (*glad_glDeleteRenderbuffers)(int, const unsigned *) = glDeleteRenderbuffers;
     void (*glad_glDeleteSync)(void *) = deleteSync;
     void (*glad_glDeleteTextures)(int, const unsigned *) = glDeleteTextures;
+    void (*glad_glDeleteVertexArrays)(int, const unsigned *) = glDeleteVertexArrays;
     void (*glad_glDrawArrays)(unsigned, int, int) = glDrawArrays;
     void (*glad_glDrawArraysInstanced)(unsigned, int, int, int) = glDrawArraysInstanced;
     void (*glad_glDrawBuffer)(unsigned) = drawBuffer;

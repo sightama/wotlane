@@ -48,8 +48,31 @@ inline float depthThreshold(uint32_t thr, float zScale, float zOff, double zn, d
     return float(std::clamp(d, 0.0, 1.0));
 }
 
-// Maps the source FBO's depth renderbuffer internal format to a matching GL_TEXTURE_2D (internalFormat, format, type)
-// and framebuffer attachment point so glBlitFramebuffer(GL_DEPTH_BUFFER_BIT) succeeds in both WebGL2 and OpenGL 3.3.
+// Flare rendering mode for desktop vs browser (__EMSCRIPTEN__):
+// - Browser defaults to OFF (opt-in via WOTM_GPUFLARE=1) and NEVER falls back to CPU glReadPixels(GL_DEPTH_COMPONENT).
+// - Desktop defaults to CPU flares; WOTM_GPUFLARE=1 opts into GPU flares with CPU fallback on init/FBO failure.
+enum class DrawPolicy { Skip, Cpu, GpuWithCpuFallback, GpuOnly };
+
+inline DrawPolicy resolveDrawPolicy(bool isEmscripten, const char *noFx, const char *noFlare, const char *gpuFlare) {
+    if ((noFx && noFx[0] != '0') || (noFlare && noFlare[0] != '0')) return DrawPolicy::Skip;
+    const bool wantGpu = gpuFlare && gpuFlare[0] != '0';
+    if (isEmscripten) return wantGpu ? DrawPolicy::GpuOnly : DrawPolicy::Skip;
+    return wantGpu ? DrawPolicy::GpuWithCpuFallback : DrawPolicy::Cpu;
+}
+
+// Chunking helpers for unbounded flare counts over a fixed-width kMaxFlares occlusion target.
+inline size_t chunkCount(size_t total, size_t chunkSize) {
+    return (total == 0 || chunkSize == 0) ? 0 : (total + chunkSize - 1) / chunkSize;
+}
+
+inline size_t chunkLen(size_t total, size_t offset, size_t chunkSize) {
+    if (offset >= total) return 0;
+    return std::min(chunkSize, total - offset);
+}
+
+// Maps the source FBO's depth renderbuffer internal format (and depth bit count when unsized) to a matching
+// GL_TEXTURE_2D (internalFormat, format, type) and framebuffer attachment point so glBlitFramebuffer(GL_DEPTH_BUFFER_BIT)
+// succeeds in both WebGL2 and OpenGL 3.3.
 struct DepthTexFmt {
     unsigned internalFmt;
     unsigned format;
@@ -57,10 +80,11 @@ struct DepthTexFmt {
     unsigned attachment;
 };
 
-inline DepthTexFmt depthTexFormat(unsigned rbInternalFmt) {
+inline DepthTexFmt depthTexFormat(unsigned rbInternalFmt, int depthBits = 0) {
     constexpr unsigned kDepthComp = 0x1902;          // GL_DEPTH_COMPONENT
     constexpr unsigned kDepth16 = 0x81A5;            // GL_DEPTH_COMPONENT16
     constexpr unsigned kDepth24 = 0x81A6;            // GL_DEPTH_COMPONENT24
+    constexpr unsigned kDepth32 = 0x81A7;            // GL_DEPTH_COMPONENT32 (desktop GL)
     constexpr unsigned kDepth32F = 0x8CAC;           // GL_DEPTH_COMPONENT32F
     constexpr unsigned kDepth24Stencil8 = 0x88F0;    // GL_DEPTH24_STENCIL8
     constexpr unsigned kDepth32FStencil8 = 0x8CAD;   // GL_DEPTH32F_STENCIL8
@@ -74,11 +98,15 @@ inline DepthTexFmt depthTexFormat(unsigned rbInternalFmt) {
     constexpr unsigned kDepthStencilAtt = 0x821A;    // GL_DEPTH_STENCIL_ATTACHMENT
     switch (rbInternalFmt) {
     case kDepth16:          return {kDepth16, kDepthComp, kUShort, kDepthAtt};
+    case kDepth32:          return {kDepth32, kDepthComp, kUInt, kDepthAtt};
     case kDepth32F:         return {kDepth32F, kDepthComp, kFloat, kDepthAtt};
     case kDepth24Stencil8:  return {kDepth24Stencil8, kDepthStencil, kUInt248, kDepthStencilAtt};
     case kDepth32FStencil8: return {kDepth32FStencil8, kDepthStencil, kFloat32UInt248Rev, kDepthStencilAtt};
-    case kDepth24:
     case kDepthComp:
+        if (depthBits == 16) return {kDepth16, kDepthComp, kUShort, kDepthAtt};
+        if (depthBits == 32) return {kDepth32, kDepthComp, kUInt, kDepthAtt};
+        return {kDepth24, kDepthComp, kUInt, kDepthAtt};
+    case kDepth24:
     default:                return {kDepth24, kDepthComp, kUInt, kDepthAtt};
     }
 }
@@ -331,8 +359,10 @@ extern void (*glad_glBlitFramebuffer)(int, int, int, int, int, int, int, int, un
 extern void (*glad_glDrawBuffer)(unsigned);
 extern void (*glad_glReadBuffer)(unsigned);
 extern void (*glad_glGenVertexArrays)(int, unsigned *);
+extern void (*glad_glDeleteVertexArrays)(int, const unsigned *);
 extern void (*glad_glBindVertexArray)(unsigned);
 extern void (*glad_glGenBuffers)(int, unsigned *);
+extern void (*glad_glDeleteBuffers)(int, const unsigned *);
 extern void (*glad_glBindBuffer)(unsigned, unsigned);
 extern void (*glad_glBufferData)(unsigned, ptrdiff_t, const void *, unsigned);
 extern void (*glad_glBufferSubData)(unsigned, ptrdiff_t, ptrdiff_t, const void *);
@@ -361,7 +391,50 @@ public:
     static constexpr int kMaxFlares = 128;
     static constexpr int kDebounceSize = 2048;
 
+    FlareGpu() = default;
+    FlareGpu(const FlareGpu &) = delete;
+    FlareGpu &operator=(const FlareGpu &) = delete;
+
     void resetDebounce() { debounceDirty_ = true; }
+
+    // Releases all GL objects while a GL context is active (also called on partial init failure or context reset).
+    void release() {
+        const unsigned defId = rlGetShaderIdDefault();
+        if (IsShaderValid(occSh_) && occSh_.id != defId) UnloadShader(occSh_);
+        if (IsShaderValid(debSh_) && debSh_.id != defId) UnloadShader(debSh_);
+        if (IsShaderValid(sprSh_) && sprSh_.id != defId) UnloadShader(sprSh_);
+        occSh_ = {}; debSh_ = {}; sprSh_ = {};
+        if (glad_glDeleteTextures) {
+            if (depthTex_) glad_glDeleteTextures(1, &depthTex_);
+            if (occTex_) glad_glDeleteTextures(1, &occTex_);
+            if (debTex_) glad_glDeleteTextures(1, &debTex_);
+        }
+        if (glad_glDeleteFramebuffers) {
+            if (depthFbo_) glad_glDeleteFramebuffers(1, &depthFbo_);
+            if (occFbo_) glad_glDeleteFramebuffers(1, &occFbo_);
+            if (debFbo_) glad_glDeleteFramebuffers(1, &debFbo_);
+        }
+        if (glad_glDeleteBuffers) {
+            if (occVbo_) glad_glDeleteBuffers(1, &occVbo_);
+            if (debVbo_) glad_glDeleteBuffers(1, &debVbo_);
+            if (quadVbo_) glad_glDeleteBuffers(1, &quadVbo_);
+            if (sprInstVbo_) glad_glDeleteBuffers(1, &sprInstVbo_);
+        }
+        if (glad_glDeleteVertexArrays) {
+            if (occVao_) glad_glDeleteVertexArrays(1, &occVao_);
+            if (debVao_) glad_glDeleteVertexArrays(1, &debVao_);
+            if (sprVao_) glad_glDeleteVertexArrays(1, &sprVao_);
+        }
+        depthFbo_ = depthTex_ = depthIntFmt_ = 0;
+        depthW_ = depthH_ = 0;
+        cachedFmtFbo_ = cachedRbFmt_ = 0;
+        cachedFmtW_ = cachedFmtH_ = cachedRbDepthBits_ = 0;
+        occFbo_ = occTex_ = debFbo_ = debTex_ = 0;
+        occVao_ = occVbo_ = debVao_ = debVbo_ = 0;
+        sprVao_ = quadVbo_ = sprInstVbo_ = 0;
+        tried_ = ok_ = false;
+        debounceDirty_ = true;
+    }
 
     bool ready() {
         if (tried_) return ok_;
@@ -387,7 +460,9 @@ public:
         const unsigned defId = rlGetShaderIdDefault();
         if (!IsShaderValid(occSh_) || occSh_.id == defId || !IsShaderValid(debSh_) || debSh_.id == defId ||
             !IsShaderValid(sprSh_) || sprSh_.id == defId) {
-            std::fprintf(stderr, "[flare] GPU flare shaders failed to compile; falling back\n");
+            std::fprintf(stderr, "[flare] GPU flare shaders failed to compile\n");
+            release();
+            tried_ = true;
             return ok_ = false;
         }
 
@@ -413,6 +488,8 @@ public:
 
         if (!makeRgbaTarget(occFbo_, occTex_, kMaxFlares, 1) || !makeRgbaTarget(debFbo_, debTex_, kDebounceSize, 1)) {
             glad_glBindFramebuffer(kFramebuffer, unsigned(prevFbo));
+            release();
+            tried_ = true;
             return ok_ = false;
         }
         glad_glBindFramebuffer(kFramebuffer, unsigned(prevFbo));
@@ -464,15 +541,17 @@ public:
         return ok_ = true;
     }
 
-    // Draws all flares in `f` using GPU depth-texture occlusion. Returns false if depth blit cannot run on the
-    // currently bound framebuffer (caller may fall back to CPU glReadPixels on desktop).
+    // Draws all flares in `f` using GPU depth-texture occlusion. Returns false if GPU init failed or depth blit cannot
+    // run on the currently bound framebuffer (caller falls back to CPU glReadPixels on desktop, or skips in WebGL2).
     // Passing knownDrawFbo avoids per-frame glGet* queries (which are synchronous IPC stalls in WebGL2 browsers).
     template <class FlareFrameT, class TexFn, class BlobFn>
     bool draw(const FlareFrameT &f, int fbw, int fbh, float x0, float sx, float sy, double zn, double zf,
               float alphaRef, const TexFn &texture, const BlobFn &blobTex, void (*beforeDepthRead)(),
               bool (*depthReadIsMsaa)() = nullptr, unsigned knownDrawFbo = 0,
               unsigned dstColorFboOverride = 0, bool hasDstOverride = false) {
-        if (!ready() || f.e.empty() || f.nspr <= 0 || fbw <= 0 || fbh <= 0) return true;
+        (void)beforeDepthRead;
+        if (f.e.empty() || f.nspr <= 0 || fbw <= 0 || fbh <= 0) return true;
+        if (!ready()) return false;
 
         int origDrawFbo = int(knownDrawFbo);
         int origVp[4] = {0, 0, fbw, fbh};
@@ -481,33 +560,31 @@ public:
             glad_glGetIntegerv(kViewport, origVp);
         }
 
-        // Prepare per-entry data on CPU (zero GL reads).
+        // Prepare per-entry data on CPU (zero GL reads; no cap on flare count, chunked in slices of kMaxFlares).
         preps_.clear();
         for (const auto &fl : f.e) {
             PrepEntry pe;
-            if (prepareEntry(fl, f.cx, f.cy, f.vw, f.vh, f.zScale, f.zOff, zn, zf, f.spr, f.nspr, pe)) {
+            if (prepareEntry(fl, f.cx, f.cy, f.vw, f.vh, f.zScale, f.zOff, zn, zf, f.spr, f.nspr, pe))
                 preps_.push_back(pe);
-                if (int(preps_.size()) >= kMaxFlares) break;
-            }
         }
         if (preps_.empty()) return true;
 
-        // Resolve MSAA depth if active, then blit the source framebuffer's depth into depthTex_.
+        // Blit the source framebuffer's depth directly into depthTex_ (single blit for both non-MSAA and MSAA
+        // FBOs; GL_DEPTH_BUFFER_BIT + GL_NEAREST resolves multisample GL_DEPTH_COMPONENT24 directly into the
+        // matching single-sample depth texture with zero per-frame glGet* queries).
         const bool msaa = depthReadIsMsaa && depthReadIsMsaa();
-        int srcReadFbo = origDrawFbo;
-        if (msaa || knownDrawFbo == 0) {
-            if (beforeDepthRead) beforeDepthRead();
-            glad_glGetIntegerv(kReadFbBinding, &srcReadFbo);
-        }
+        const int srcReadFbo = origDrawFbo;
         if (srcReadFbo == 0) {
             glad_glBindFramebuffer(kFramebuffer, unsigned(origDrawFbo));
             return false;   // default window framebuffer: desktop fallback handles direct glReadPixels
         }
 
         unsigned rbFmt = kDepth24;
+        int rbDepthBits = 0;
         if (!msaa) {
             if (cachedFmtFbo_ == unsigned(srcReadFbo) && cachedFmtW_ == fbw && cachedFmtH_ == fbh) {
                 rbFmt = cachedRbFmt_;
+                rbDepthBits = cachedRbDepthBits_;
             } else {
                 glad_glBindFramebuffer(kReadFb, unsigned(srcReadFbo));
                 int attType = 0, attName = 0;
@@ -518,6 +595,8 @@ public:
                     glad_glGetIntegerv(kRbBinding, &prevRb);
                     glad_glBindRenderbuffer(kRenderbuffer, unsigned(attName));
                     glad_glGetRenderbufferParameteriv(kRenderbuffer, kRbInternalFmt, &fmt);
+                    if (fmt == int(kDepthComp))
+                        glad_glGetRenderbufferParameteriv(kRenderbuffer, kRbDepthSize, &rbDepthBits);
                     glad_glBindRenderbuffer(kRenderbuffer, unsigned(prevRb));
                     if (fmt > 0) rbFmt = unsigned(fmt);
                 }
@@ -525,9 +604,10 @@ public:
                 cachedFmtW_ = fbw;
                 cachedFmtH_ = fbh;
                 cachedRbFmt_ = rbFmt;
+                cachedRbDepthBits_ = rbDepthBits;
             }
         }
-        const DepthTexFmt df = depthTexFormat(rbFmt);
+        const DepthTexFmt df = depthTexFormat(rbFmt, rbDepthBits);
         if (!ensureDepthTarget(fbw, fbh, df)) {
             glad_glBindFramebuffer(kFramebuffer, unsigned(origDrawFbo));
             return false;
@@ -546,131 +626,137 @@ public:
             glad_glClear(kColorBit);
         }
 
-        // Pass 1: compute 16/4-sample visibility, centroid sums, and debounced numerator into occTex_.
-        occVerts_.clear();
-        debVerts_.clear();
-        for (int i = 0; i < int(preps_.size()); ++i) {
-            const PrepEntry &p = preps_[size_t(i)];
-            const float xL = (float(i) / float(kMaxFlares)) * 2.f - 1.f;
-            const float xR = (float(i + 1) / float(kMaxFlares)) * 2.f - 1.f;
-            const float fx = float(p.bx), fy = float(p.by), fi = p.inf ? 1.f : 0.f, fd = float(p.debId);
-            occVerts_.push_back({xL, -1.f, fx, fy, fi, p.dThr, fd});
-            occVerts_.push_back({xR, -1.f, fx, fy, fi, p.dThr, fd});
-            occVerts_.push_back({xR,  1.f, fx, fy, fi, p.dThr, fd});
-            occVerts_.push_back({xL, -1.f, fx, fy, fi, p.dThr, fd});
-            occVerts_.push_back({xR,  1.f, fx, fy, fi, p.dThr, fd});
-            occVerts_.push_back({xL,  1.f, fx, fy, fi, p.dThr, fd});
-            if (p.debId > 0) {
-                const float dL = (float(p.debId) / float(kDebounceSize)) * 2.f - 1.f;
-                const float dR = (float(p.debId + 1) / float(kDebounceSize)) * 2.f - 1.f;
-                const float fidx = float(i);
-                debVerts_.push_back({dL, -1.f, fidx});
-                debVerts_.push_back({dR, -1.f, fidx});
-                debVerts_.push_back({dR,  1.f, fidx});
-                debVerts_.push_back({dL, -1.f, fidx});
-                debVerts_.push_back({dR,  1.f, fidx});
-                debVerts_.push_back({dL,  1.f, fidx});
-            }
-        }
-
-        rlDisableDepthTest();
-        rlDisableBackfaceCulling();
-        rlDisableColorBlend();
-
-        glad_glBindFramebuffer(kFramebuffer, occFbo_);
-        glad_glViewport(0, 0, kMaxFlares, 1);
-        glad_glUseProgram(occSh_.id);
-        glad_glActiveTexture(kTexture0);
-        glad_glBindTexture(kTexture2D, depthTex_);
-        glad_glUniform1i(occDepthLoc_, 0);
-        glad_glActiveTexture(kTexture1);
-        glad_glBindTexture(kTexture2D, debTex_);
-        glad_glUniform1i(occDebLoc_, 1);
-        glad_glUniform2i(occFbLoc_, fbw, fbh);
-        glad_glUniform3f(occMapLoc_, x0, sx, sy);
-        glad_glBindVertexArray(occVao_);
-        glad_glBindBuffer(kArrayBuffer, occVbo_);
-        glad_glBufferData(kArrayBuffer, ptrdiff_t(occVerts_.size() * sizeof(OccVert)), nullptr, kStreamDraw);
-        glad_glBufferSubData(kArrayBuffer, 0, ptrdiff_t(occVerts_.size() * sizeof(OccVert)), occVerts_.data());
-        glad_glDrawArrays(kTriangles, 0, int(occVerts_.size()));
-
-        // Pass 2: update debounce texture for entries with 0 < id < 0x7FF.
-        if (!debVerts_.empty()) {
-            glad_glBindFramebuffer(kFramebuffer, debFbo_);
-            glad_glViewport(0, 0, kDebounceSize, 1);
-            glad_glUseProgram(debSh_.id);
-            glad_glActiveTexture(kTexture0);
-            glad_glBindTexture(kTexture2D, occTex_);
-            glad_glUniform1i(debOccLoc_, 0);
-            glad_glBindVertexArray(debVao_);
-            glad_glBindBuffer(kArrayBuffer, debVbo_);
-            glad_glBufferData(kArrayBuffer, ptrdiff_t(debVerts_.size() * sizeof(DebVert)), nullptr, kStreamDraw);
-            glad_glBufferSubData(kArrayBuffer, 0, ptrdiff_t(debVerts_.size() * sizeof(DebVert)), debVerts_.data());
-            glad_glDrawArrays(kTriangles, 0, int(debVerts_.size()));
-        }
-
-        // Build per-layer instance slices on CPU (all layers concatenated into one single VBO upload).
-        sprInsts_.clear();
-        layerRuns_.clear();
-        for (int k = 0; k < f.nspr; ++k) {
-            const int first = int(sprInsts_.size());
-            for (int i = 0; i < int(preps_.size()); ++i) {
-                const PrepEntry &p = preps_[size_t(i)];
-                if (!p.drawOn || !std::isfinite(p.minBright[k])) continue;
-                sprInsts_.push_back({float(i), p.x, p.y, p.intensity, p.q2Dir, p.qDir, p.inf ? 1.f : 0.f, p.minBright[k],
-                                     p.rgb[0], p.rgb[1], p.rgb[2], 0.f});
-            }
-            const int count = int(sprInsts_.size()) - first;
-            if (count > 0) layerRuns_.push_back({k, first, count});
-        }
-
-        // Pass 3: draw flare sprites into the target framebuffer using instanced draws.
         const unsigned dstFbo = hasDstOverride ? dstColorFboOverride : unsigned(origDrawFbo);
-        glad_glBindFramebuffer(kFramebuffer, dstFbo);
-        glad_glViewport(origVp[0], origVp[1], origVp[2], origVp[3]);
+        const float ox = f.cx - 0.5f * f.vw, oy = f.cy - 0.5f * f.vh;
 
-        if (!layerRuns_.empty()) {
-            rlEnableColorBlend();
-            rlSetBlendFactors(RL_ONE, RL_ONE, RL_FUNC_ADD);
-            rlSetBlendMode(RL_BLEND_CUSTOM);
+        // Process in chunks of kMaxFlares (usually 1 chunk; additive sprite blend is commutative across chunks).
+        for (size_t chunk0 = 0; chunk0 < preps_.size(); chunk0 += size_t(kMaxFlares)) {
+            const int chunkN = int(chunkLen(preps_.size(), chunk0, size_t(kMaxFlares)));
 
-            glad_glUseProgram(sprSh_.id);
-            glad_glActiveTexture(kTexture1);
-            glad_glBindTexture(kTexture2D, occTex_);
-            glad_glUniform1i(sprOccLoc_, 1);
-            glad_glActiveTexture(kTexture0);
-            glad_glUniform1i(sprTexLoc_, 0);
-            const float ox = f.cx - 0.5f * f.vw, oy = f.cy - 0.5f * f.vh;
-            glad_glUniform4f(sprScreenLoc_, float(fbw), float(fbh), x0, ox);
-            glad_glUniform4f(sprScaleLoc_, sx, sy, oy, 0.f);
-            glad_glUniform4f(sprCenterLoc_, f.cx, f.cy, 0.f, 0.f);
-            glad_glUniform1f(sprAlphaRefLoc_, alphaRef);
-            glad_glUniform1f(sprGsTruncLoc_, gsTrunc_);
-
-            glad_glBindVertexArray(sprVao_);
-            glad_glBindBuffer(kArrayBuffer, sprInstVbo_);
-            glad_glBufferData(kArrayBuffer, ptrdiff_t(sprInsts_.size() * sizeof(SprInst)), nullptr, kStreamDraw);
-            glad_glBufferSubData(kArrayBuffer, 0, ptrdiff_t(sprInsts_.size() * sizeof(SprInst)), sprInsts_.data());
-
-            for (const LayerRun &run : layerRuns_) {
-                const auto &s = f.spr[run.k];
-                unsigned tex = s.texId ? texture(s.texId, s.tex0) : 0;
-                if (!tex) tex = blobTex();
-                const float tw = float(1u << ((s.tex0 >> 26) & 15));
-                const float th = float(1u << ((s.tex0 >> 30) & 15));
-                const float cap = run.k == 0 ? 255.f : 32.f;
-                glad_glBindTexture(kTexture2D, tex);
-                glad_glUniform4f(sprGeomLoc_, s.t, s.half, run.k == 0 ? 0.f : 1.f, cap);
-                glad_glUniform4f(sprUvLoc_, 0.5f / tw, 0.5f / th, s.uvMax / tw, s.uvMax / th);
-                glad_glUniform4f(sprRgbaLoc_, s.rgba[0], s.rgba[1], s.rgba[2], s.rgba[3]);
-                const size_t base = size_t(run.first) * sizeof(SprInst);
-                glad_glVertexAttribPointer(1, 4, kFloat, 0, sizeof(SprInst), reinterpret_cast<const void *>(base + offsetof(SprInst, occIdx)));
-                glad_glVertexAttribPointer(2, 4, kFloat, 0, sizeof(SprInst), reinterpret_cast<const void *>(base + offsetof(SprInst, q2Dir)));
-                glad_glVertexAttribPointer(3, 4, kFloat, 0, sizeof(SprInst), reinterpret_cast<const void *>(base + offsetof(SprInst, r)));
-                glad_glDrawArraysInstanced(kTriangles, 0, 6, run.count);
+            // Pass 1: compute 16/4-sample visibility, centroid sums, and debounced numerator into occTex_.
+            occVerts_.clear();
+            debVerts_.clear();
+            for (int i = 0; i < chunkN; ++i) {
+                const PrepEntry &p = preps_[chunk0 + size_t(i)];
+                const float xL = (float(i) / float(kMaxFlares)) * 2.f - 1.f;
+                const float xR = (float(i + 1) / float(kMaxFlares)) * 2.f - 1.f;
+                const float fx = float(p.bx), fy = float(p.by), fi = p.inf ? 1.f : 0.f, fd = float(p.debId);
+                occVerts_.push_back({xL, -1.f, fx, fy, fi, p.dThr, fd});
+                occVerts_.push_back({xR, -1.f, fx, fy, fi, p.dThr, fd});
+                occVerts_.push_back({xR,  1.f, fx, fy, fi, p.dThr, fd});
+                occVerts_.push_back({xL, -1.f, fx, fy, fi, p.dThr, fd});
+                occVerts_.push_back({xR,  1.f, fx, fy, fi, p.dThr, fd});
+                occVerts_.push_back({xL,  1.f, fx, fy, fi, p.dThr, fd});
+                if (p.debId > 0) {
+                    const float dL = (float(p.debId) / float(kDebounceSize)) * 2.f - 1.f;
+                    const float dR = (float(p.debId + 1) / float(kDebounceSize)) * 2.f - 1.f;
+                    const float fidx = float(i);
+                    debVerts_.push_back({dL, -1.f, fidx});
+                    debVerts_.push_back({dR, -1.f, fidx});
+                    debVerts_.push_back({dR,  1.f, fidx});
+                    debVerts_.push_back({dL, -1.f, fidx});
+                    debVerts_.push_back({dR,  1.f, fidx});
+                    debVerts_.push_back({dL,  1.f, fidx});
+                }
             }
-        } else {
-            rlEnableColorBlend();
+
+            rlDisableDepthTest();
+            rlDisableBackfaceCulling();
+            rlDisableColorBlend();
+
+            glad_glBindFramebuffer(kFramebuffer, occFbo_);
+            glad_glViewport(0, 0, kMaxFlares, 1);
+            glad_glUseProgram(occSh_.id);
+            glad_glActiveTexture(kTexture0);
+            glad_glBindTexture(kTexture2D, depthTex_);
+            glad_glUniform1i(occDepthLoc_, 0);
+            glad_glActiveTexture(kTexture1);
+            glad_glBindTexture(kTexture2D, debTex_);
+            glad_glUniform1i(occDebLoc_, 1);
+            glad_glUniform2i(occFbLoc_, fbw, fbh);
+            glad_glUniform3f(occMapLoc_, x0, sx, sy);
+            glad_glBindVertexArray(occVao_);
+            glad_glBindBuffer(kArrayBuffer, occVbo_);
+            glad_glBufferData(kArrayBuffer, ptrdiff_t(occVerts_.size() * sizeof(OccVert)), nullptr, kStreamDraw);
+            glad_glBufferSubData(kArrayBuffer, 0, ptrdiff_t(occVerts_.size() * sizeof(OccVert)), occVerts_.data());
+            glad_glDrawArrays(kTriangles, 0, int(occVerts_.size()));
+
+            // Pass 2: update debounce texture for entries with 0 < id < 0x7FF.
+            if (!debVerts_.empty()) {
+                glad_glBindFramebuffer(kFramebuffer, debFbo_);
+                glad_glViewport(0, 0, kDebounceSize, 1);
+                glad_glUseProgram(debSh_.id);
+                glad_glActiveTexture(kTexture0);
+                glad_glBindTexture(kTexture2D, occTex_);
+                glad_glUniform1i(debOccLoc_, 0);
+                glad_glBindVertexArray(debVao_);
+                glad_glBindBuffer(kArrayBuffer, debVbo_);
+                glad_glBufferData(kArrayBuffer, ptrdiff_t(debVerts_.size() * sizeof(DebVert)), nullptr, kStreamDraw);
+                glad_glBufferSubData(kArrayBuffer, 0, ptrdiff_t(debVerts_.size() * sizeof(DebVert)), debVerts_.data());
+                glad_glDrawArrays(kTriangles, 0, int(debVerts_.size()));
+            }
+
+            // Build per-layer instance slices on CPU (all layers concatenated into one single VBO upload).
+            sprInsts_.clear();
+            layerRuns_.clear();
+            for (int k = 0; k < f.nspr; ++k) {
+                const int first = int(sprInsts_.size());
+                for (int i = 0; i < chunkN; ++i) {
+                    const PrepEntry &p = preps_[chunk0 + size_t(i)];
+                    if (!p.drawOn || !std::isfinite(p.minBright[k])) continue;
+                    sprInsts_.push_back({float(i), p.x, p.y, p.intensity, p.q2Dir, p.qDir, p.inf ? 1.f : 0.f, p.minBright[k],
+                                         p.rgb[0], p.rgb[1], p.rgb[2], 0.f});
+                }
+                const int count = int(sprInsts_.size()) - first;
+                if (count > 0) layerRuns_.push_back({k, first, count});
+            }
+
+            // Pass 3: draw flare sprites into the target framebuffer using instanced draws.
+            glad_glBindFramebuffer(kFramebuffer, dstFbo);
+            glad_glViewport(origVp[0], origVp[1], origVp[2], origVp[3]);
+
+            if (!layerRuns_.empty()) {
+                rlEnableColorBlend();
+                rlSetBlendFactors(RL_ONE, RL_ONE, RL_FUNC_ADD);
+                rlSetBlendMode(RL_BLEND_CUSTOM);
+
+                glad_glUseProgram(sprSh_.id);
+                glad_glActiveTexture(kTexture1);
+                glad_glBindTexture(kTexture2D, occTex_);
+                glad_glUniform1i(sprOccLoc_, 1);
+                glad_glActiveTexture(kTexture0);
+                glad_glUniform1i(sprTexLoc_, 0);
+                glad_glUniform4f(sprScreenLoc_, float(fbw), float(fbh), x0, ox);
+                glad_glUniform4f(sprScaleLoc_, sx, sy, oy, 0.f);
+                glad_glUniform4f(sprCenterLoc_, f.cx, f.cy, 0.f, 0.f);
+                glad_glUniform1f(sprAlphaRefLoc_, alphaRef);
+                glad_glUniform1f(sprGsTruncLoc_, gsTrunc_);
+
+                glad_glBindVertexArray(sprVao_);
+                glad_glBindBuffer(kArrayBuffer, sprInstVbo_);
+                glad_glBufferData(kArrayBuffer, ptrdiff_t(sprInsts_.size() * sizeof(SprInst)), nullptr, kStreamDraw);
+                glad_glBufferSubData(kArrayBuffer, 0, ptrdiff_t(sprInsts_.size() * sizeof(SprInst)), sprInsts_.data());
+
+                for (const LayerRun &run : layerRuns_) {
+                    const auto &s = f.spr[run.k];
+                    unsigned tex = s.texId ? texture(s.texId, s.tex0) : 0;
+                    if (!tex) tex = blobTex();
+                    const float tw = float(1u << ((s.tex0 >> 26) & 15));
+                    const float th = float(1u << ((s.tex0 >> 30) & 15));
+                    const float cap = run.k == 0 ? 255.f : 32.f;
+                    glad_glBindTexture(kTexture2D, tex);
+                    glad_glUniform4f(sprGeomLoc_, s.t, s.half, run.k == 0 ? 0.f : 1.f, cap);
+                    glad_glUniform4f(sprUvLoc_, 0.5f / tw, 0.5f / th, s.uvMax / tw, s.uvMax / th);
+                    glad_glUniform4f(sprRgbaLoc_, s.rgba[0], s.rgba[1], s.rgba[2], s.rgba[3]);
+                    const size_t base = size_t(run.first) * sizeof(SprInst);
+                    glad_glVertexAttribPointer(1, 4, kFloat, 0, sizeof(SprInst), reinterpret_cast<const void *>(base + offsetof(SprInst, occIdx)));
+                    glad_glVertexAttribPointer(2, 4, kFloat, 0, sizeof(SprInst), reinterpret_cast<const void *>(base + offsetof(SprInst, q2Dir)));
+                    glad_glVertexAttribPointer(3, 4, kFloat, 0, sizeof(SprInst), reinterpret_cast<const void *>(base + offsetof(SprInst, r)));
+                    glad_glDrawArraysInstanced(kTriangles, 0, 6, run.count);
+                }
+            } else {
+                rlEnableColorBlend();
+            }
         }
 
         // Restore GL state cleanly for whatever draws next (HUD, etc.).
@@ -703,8 +789,8 @@ private:
     static constexpr unsigned kTexMinFilter = 0x2801, kTexMagFilter = 0x2800, kTexWrapS = 0x2802, kTexWrapT = 0x2803;
     static constexpr unsigned kFramebuffer = 0x8D40, kReadFb = 0x8CA8, kDrawFb = 0x8CA9;
     static constexpr unsigned kDrawFbBinding = 0x8CA6, kReadFbBinding = 0x8CAA, kViewport = 0x0BA2;
-    static constexpr unsigned kRenderbuffer = 0x8D41, kRbBinding = 0x8CA7, kRbInternalFmt = 0x8D44;
-    static constexpr unsigned kColor0 = 0x8CE0, kDepthAtt = 0x8D00, kDepth24 = 0x81A6;
+    static constexpr unsigned kRenderbuffer = 0x8D41, kRbBinding = 0x8CA7, kRbInternalFmt = 0x8D44, kRbDepthSize = 0x8D54;
+    static constexpr unsigned kColor0 = 0x8CE0, kDepthAtt = 0x8D00, kDepthComp = 0x1902, kDepth24 = 0x81A6;
     static constexpr unsigned kAttObjType = 0x8CD0, kAttObjName = 0x8CD1;
     static constexpr unsigned kColorBit = 0x4000, kDepthBit = 0x100, kComplete = 0x8CD5;
 
@@ -763,7 +849,7 @@ private:
     unsigned depthFbo_ = 0, depthTex_ = 0, depthIntFmt_ = 0;
     int depthW_ = 0, depthH_ = 0;
     unsigned cachedFmtFbo_ = 0, cachedRbFmt_ = 0;
-    int cachedFmtW_ = 0, cachedFmtH_ = 0;
+    int cachedFmtW_ = 0, cachedFmtH_ = 0, cachedRbDepthBits_ = 0;
     unsigned occFbo_ = 0, occTex_ = 0, debFbo_ = 0, debTex_ = 0;
     unsigned occVao_ = 0, occVbo_ = 0, debVao_ = 0, debVbo_ = 0;
     unsigned sprVao_ = 0, quadVbo_ = 0, sprInstVbo_ = 0;
