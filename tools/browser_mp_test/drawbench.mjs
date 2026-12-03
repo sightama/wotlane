@@ -86,10 +86,14 @@ function selfTop(profile) {
   return [...self].sort((x, y) => y[1] - x[1]).slice(0, 20).map(([fn, ms]) => ({ fn, ms, share: ms / total }));
 }
 
-// [native] frame <n> redraws=<r> ...: the game's redraws so far
-const redrawsIn = (lines) => {
-  const l = lines.filter((x) => /\[native\] frame \d+ redraws=/.test(x)).at(-1);
-  return l ? Number(l.match(/redraws=(\d+)/)[1]) : NaN;
+// Redraws per second from the "<s>s [native] frame <n> redraws=<r>" lines (one every 300 game frames) logged during the window, by
+// their own timestamps: the counter only moves on those lines, so a difference taken at the window's ends would cover another span.
+// NaN with fewer than two lines in the window.
+const redrawRate = (lines) => {
+  const pts = lines.map((x) => x.match(/^([\d.]+)s \[native\] frame \d+ redraws=(\d+)/)).filter(Boolean).map((m) => [Number(m[1]), Number(m[2])]);
+  if (pts.length < 2) return NaN;
+  const [t0, r0] = pts[0], [t1, r1] = pts.at(-1);
+  return t1 > t0 ? (r1 - r0) / (t1 - t0) : NaN;
 };
 
 async function round(o, vr, port, browser) {
@@ -118,7 +122,7 @@ async function round(o, vr, port, browser) {
     await sleep(o.warmup * 1000);
     const read = async () => {
       const [f, lines] = await Promise.all([page.evaluate(() => ({ t: performance.now(), ...(window.wotmFrames || {}) })), log()]);
-      return { t: f.t, frames: f.frames ?? 0, workMs: f.workMs ?? 0, redraws: redrawsIn(lines) };
+      return { t: f.t, frames: f.frames ?? 0, workMs: f.workMs ?? 0, nLines: lines.length };
     };
     if (o.profile) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.start'); }
     const a = await read();
@@ -126,13 +130,14 @@ async function round(o, vr, port, browser) {
     const b = await read();
     const top = o.profile ? selfTop((await cdp.send('Profiler.stop')).profile) : null;
     const lines = await log();
-    const frames = b.frames - a.frames, redraws = b.redraws - a.redraws, work = b.workMs - a.workMs;
+    const secs = (b.t - a.t) / 1000, frames = b.frames - a.frames, work = b.workMs - a.workMs;
+    const rate = redrawRate(lines.slice(a.nLines, b.nLines));
     return {
       variant: vr.name, renderer,
-      fps: frames / ((b.t - a.t) / 1000),
+      fps: frames / secs,
       workPerFrame: work / Math.max(1, frames),
-      redrawsPerSec: redraws / ((b.t - a.t) / 1000),
-      workPerRedraw: work / Math.max(1, redraws),
+      redrawsPerSec: rate,
+      workPerRedraw: work / secs / rate,
       redrawLine: lines.filter((l) => l.includes('[native] redraw:')).at(-1) ?? '',
       top,
     };
