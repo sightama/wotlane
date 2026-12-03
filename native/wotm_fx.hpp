@@ -55,6 +55,8 @@
 
 #include "raylib.h"
 #include "rlgl.h"
+#include "wotm_flare_gpu.hpp"
+#include "wotm_part_gpu.hpp"
 
 // GL 1.1 (opengl32), only to read depth for the lens flare occlusion test; raylib doesn't expose depth reads
 #ifdef _WIN32
@@ -1303,7 +1305,27 @@ public:
             s.fresh = false;
         }
     }
-    void resetFlareDebounce() { flarePrev_.clear(); }
+    void resetFlareDebounce() { flarePrev_.clear(); flareGpu_.resetDebounce(); }
+
+    static bool useGpuFlares() {
+        static const bool on = [] {
+            if (const char *v = std::getenv("WOTM_GPUFLARE")) return v[0] != '0';
+#ifdef __EMSCRIPTEN__
+            return true;
+#else
+            return false;
+#endif
+        }();
+        return on;
+    }
+    static bool useInstPart() {
+        static const bool on = [] {
+            if (const char *v = std::getenv("WOTM_INSTPART")) return v[0] != '0';
+            return true;
+        }();
+        return on;
+    }
+    partgpu::ParticleGpu partGpu;
 
     // Shadow copy of what draw reads from RAM (docs/investigacoes/2026-10-17/09_magmo_impacto.md). The snapshot only stores each system's
     // count; positions, ages and packet headers used to be read from live RAM during presentation, and if the next frame's particleMove
@@ -1544,22 +1566,35 @@ public:
 
     // Draws the flares of the game's last frame in screen space (inside BeginMode3D, after the particles; the lens flare packet
     // goes out after them in particleDraw). Reads the depth already drawn for the occlusion test (particleLensFlareRender).
-    void drawFlares(const TexFn &texture) {
-        static const bool off = std::getenv("WOTM_NOFX") != nullptr || std::getenv("WOTM_NOFLARE") != nullptr;
+    void drawFlares(const TexFn &texture, float alphaRef = 8.f, unsigned knownDrawFbo = 0) {
+        static const bool off = [] {
+            const char *a = std::getenv("WOTM_NOFX"), *b = std::getenv("WOTM_NOFLARE");
+            return (a && a[0] != '0') || (b && b[0] != '0');
+        }();
         static const bool log0 = std::getenv("WOTM_FLARELOG") != nullptr;
         if (log0 && !flares.e.empty()) std::fprintf(stderr, "[flare] drawFlares: %zu entries, %d sprites\n", flares.e.size(), flares.nspr);
         if (off || flares.e.empty() || flares.nspr == 0) return;
         const FlareFrame &f = flares;
         rlDrawRenderBatchActive();
-        if (g_beforeDepthRead) g_beforeDepthRead();
         const int fbw = rlGetFramebufferWidth(), fbh = rlGetFramebufferHeight();
         if (fbw <= 0 || fbh <= 0) return;
         const GsScreenRect gr = gsScreenRect(float(fbw), float(fbh));   // GS px -> native px (central 4:3 strip in widescreen)
         const float sx = gr.w / f.vw, sy = gr.h / f.vh, x0 = gr.x0;
         const double zn = rlGetCullDistanceNear(), zf = rlGetCullDistanceFar();
+
+        static const int chkEvery = std::getenv("WOTM_FLARECHECK") ? std::atoi(std::getenv("WOTM_FLARECHECK")) : 0;
+        if (chkEvery <= 0 && useGpuFlares()) {
+            if (flareGpu_.draw(f, fbw, fbh, x0, sx, sy, zn, zf, alphaRef, texture, [&] { return blobTexture(); },
+                               g_beforeDepthRead, g_depthReadIsMsaa, knownDrawFbo)) {
+                gsBlend(kGsAlphaNormal);
+                return;
+            }
+        }
+
+        if (g_beforeDepthRead) g_beforeDepthRead();
         // GS Z (24 bits) that retail would read at pixel (gx, gy) of the GS screen: a + b / W of the native depth; empty (background) = 0
         // split screen: depth from the previous redraw, without waiting on the GPU (AsyncDepth); otherwise the direct read
-        const AsyncDepth *ad = depthAsync && depthAsync->valid && depthAsync->cw == fbw && depthAsync->ch == fbh ? depthAsync : nullptr;
+        const AsyncDepth *ad = (chkEvery <= 0 && depthAsync && depthAsync->valid && depthAsync->cw == fbw && depthAsync->ch == fbh) ? depthAsync : nullptr;
         auto gsZ = [&](int gx, int gy) -> uint32_t {
             const int px = std::clamp(int(x0 + (float(gx) + 0.5f) * sx), 0, fbw - 1), py = std::clamp(int((float(gy) + 0.5f) * sy), 0, fbh - 1);
             float d = 1.f;
@@ -1620,51 +1655,109 @@ public:
             quads.push_back(q);
             if (q.k == 0) big = std::max(big, std::fabs(q.xa - q.xb) * 0.5f);
         });
-        if (quads.empty()) return;
 
-        // Screen in pixels: the projection goes on the stack; the modelview is saved separately (rlPushMatrix in modelview turns on rlgl's
-        // transform matrix, which only turns off when the stack empties in modelview; pushing both and popping the projection first
-        // swapped the matrices and the HUD drawn afterwards disappeared)
-        const Matrix mv3d = rlGetMatrixModelview();
-        rlMatrixMode(RL_PROJECTION);
-        rlPushMatrix();
-        rlLoadIdentity();
-        rlOrtho(0.0, double(fbw), double(fbh), 0.0, -1.0, 1.0);
-        rlMatrixMode(RL_MODELVIEW);
-        rlLoadIdentity();
-        rlDisableDepthTest();
-        rlDisableBackfaceCulling();
-        gsBlend(kGsAlphaAdd);
-        shaderNormal(0.f, false, true, true);
-        const float ox = f.cx - 0.5f * f.vw, oy = f.cy - 0.5f * f.vh;
-        int curK = -1;
-        for (const FlareQuad &q : quads) {
-            if (q.k != curK) {   // one batch per table sprite (its own texture)
-                if (curK >= 0) { rlEnd(); rlDrawRenderBatchActive(); }
-                curK = q.k;
-                const FlareSprite &s = f.spr[q.k];
-                unsigned tex = s.texId ? texture(s.texId, s.tex0) : 0;
-                rlBegin(RL_QUADS);
-                rlSetTexture(tex ? tex : blobTexture());
+        auto drawCpuQuads = [&]() {
+            if (quads.empty()) return;
+            // Screen in pixels: the projection goes on the stack; the modelview is saved separately (rlPushMatrix in modelview turns on rlgl's
+            // transform matrix, which only turns off when the stack empties in modelview; pushing both and popping the projection first
+            // swapped the matrices and the HUD drawn afterwards disappeared)
+            const Matrix mv3d = rlGetMatrixModelview();
+            rlMatrixMode(RL_PROJECTION);
+            rlPushMatrix();
+            rlLoadIdentity();
+            rlOrtho(0.0, double(fbw), double(fbh), 0.0, -1.0, 1.0);
+            rlMatrixMode(RL_MODELVIEW);
+            rlLoadIdentity();
+            rlDisableDepthTest();
+            rlDisableBackfaceCulling();
+            gsBlend(kGsAlphaAdd);
+            shaderNormal(0.f, false, true, true);
+            const float ox = f.cx - 0.5f * f.vw, oy = f.cy - 0.5f * f.vh;
+            int curK = -1;
+            for (const FlareQuad &q : quads) {
+                if (q.k != curK) {   // one batch per table sprite (its own texture)
+                    if (curK >= 0) { rlEnd(); rlDrawRenderBatchActive(); }
+                    curK = q.k;
+                    const FlareSprite &s = f.spr[q.k];
+                    unsigned tex = s.texId ? texture(s.texId, s.tex0) : 0;
+                    rlBegin(RL_QUADS);
+                    rlSetTexture(tex ? tex : blobTexture());
+                }
+                const float xa = x0 + (q.xa - ox) * sx, ya = (q.ya - oy) * sy, xb = x0 + (q.xb - ox) * sx, yb = (q.yb - oy) * sy;
+                rlColor4ub(q.rgb[0], q.rgb[1], q.rgb[2], 0x80);
+                rlTexCoord2f(q.u0, q.v0); rlVertex2f(xa, ya);
+                rlTexCoord2f(q.u0, q.v1); rlVertex2f(xa, yb);
+                rlTexCoord2f(q.u1, q.v1); rlVertex2f(xb, yb);
+                rlTexCoord2f(q.u1, q.v0); rlVertex2f(xb, ya);
             }
-            const float xa = x0 + (q.xa - ox) * sx, ya = (q.ya - oy) * sy, xb = x0 + (q.xb - ox) * sx, yb = (q.yb - oy) * sy;
-            rlColor4ub(q.rgb[0], q.rgb[1], q.rgb[2], 0x80);
-            rlTexCoord2f(q.u0, q.v0); rlVertex2f(xa, ya);
-            rlTexCoord2f(q.u0, q.v1); rlVertex2f(xa, yb);
-            rlTexCoord2f(q.u1, q.v1); rlVertex2f(xb, yb);
-            rlTexCoord2f(q.u1, q.v0); rlVertex2f(xb, ya);
+            rlEnd();
+            rlDrawRenderBatchActive();
+            rlSetTexture(0);
+            rlNormal3f(0.f, 0.f, 0.f);
+            gsBlend(kGsAlphaNormal);
+            rlEnableBackfaceCulling();
+            rlEnableDepthTest();
+            rlMatrixMode(RL_PROJECTION);
+            rlPopMatrix();
+            rlMatrixMode(RL_MODELVIEW);
+            rlSetMatrixModelview(mv3d);
+        };
+
+        // Diagnostic WOTM_FLARECHECK=<n>: draws CPU and GPU flares into separate black scratch FBOs from the same depth buffer
+        // (every view updates GPU debounce to match CPU flarePrev_, and every n-th view reads back and compares every pixel).
+        if (chkEvery > 0) {
+            int origDrawFbo = 0, origVp[4] = {0, 0, fbw, fbh};
+            glad_glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &origDrawFbo);
+            glad_glGetIntegerv(0x0BA2 /* GL_VIEWPORT */, origVp);
+            if (!chkFlareA_.id || chkFlareA_.texture.width != fbw || chkFlareA_.texture.height != fbh) {
+                if (chkFlareA_.id) UnloadRenderTexture(chkFlareA_);
+                if (chkFlareB_.id) UnloadRenderTexture(chkFlareB_);
+                chkFlareA_ = LoadRenderTexture(fbw, fbh);
+                chkFlareB_ = LoadRenderTexture(fbw, fbh);
+            }
+            glad_glBindFramebuffer(0x8D40, chkFlareA_.id);
+            glad_glViewport(0, 0, fbw, fbh);
+            glad_glClearColor(0.f, 0.f, 0.f, 0.f);
+            glad_glClear(0x4000);
+            drawCpuQuads();
+
+            glad_glBindFramebuffer(0x8D40, chkFlareB_.id);
+            glad_glViewport(0, 0, fbw, fbh);
+            glad_glClearColor(0.f, 0.f, 0.f, 0.f);
+            glad_glClear(0x4000);
+
+            glad_glBindFramebuffer(0x8D40, unsigned(origDrawFbo));
+            glad_glViewport(origVp[0], origVp[1], origVp[2], origVp[3]);
+            const bool gpuOk = flareGpu_.draw(f, fbw, fbh, x0, sx, sy, zn, zf, alphaRef, texture, [&] { return blobTexture(); },
+                                              g_beforeDepthRead, g_depthReadIsMsaa, unsigned(origDrawFbo), chkFlareB_.id, true);
+            gsBlend(kGsAlphaNormal);
+            ++chkFlareViews_;
+            if (gpuOk && (chkFlareViews_ % chkEvery == 0)) {
+                const size_t nbytes = size_t(fbw) * size_t(fbh) * 4;
+                std::vector<uint8_t> a(nbytes), b(nbytes);
+                glad_glBindFramebuffer(0x8CA8 /* GL_READ_FRAMEBUFFER */, chkFlareA_.id);
+                glReadPixels(0, 0, fbw, fbh, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, a.data());
+                glad_glBindFramebuffer(0x8CA8, chkFlareB_.id);
+                glReadPixels(0, 0, fbw, fbh, 0x1908, 0x1401, b.data());
+                int cpuPx = 0, gpuPx = 0, worst = 0, over1 = 0, over2 = 0;
+                for (size_t i = 0; i < nbytes; i += 4) {
+                    if (a[i] || a[i + 1] || a[i + 2]) ++cpuPx;
+                    if (b[i] || b[i + 1] || b[i + 2]) ++gpuPx;
+                    const int d = std::max({std::abs(int(a[i]) - int(b[i])), std::abs(int(a[i + 1]) - int(b[i + 1])),
+                                            std::abs(int(a[i + 2]) - int(b[i + 2]))});
+                    if (d > worst) worst = d;
+                    if (d > 1) ++over1;
+                    if (d > 2) ++over2;
+                }
+                std::fprintf(stderr, "[flarecheck] view %d: %zu flares, cpuPx %d, gpuPx %d, worst %d levels, %d px > 1, %d px > 2\n",
+                             chkFlareViews_, f.e.size(), cpuPx, gpuPx, worst, over1, over2);
+            }
+            glad_glBindFramebuffer(0x8D40, unsigned(origDrawFbo));
+            glad_glViewport(origVp[0], origVp[1], origVp[2], origVp[3]);
         }
-        rlEnd();
-        rlDrawRenderBatchActive();
-        rlSetTexture(0);
-        rlNormal3f(0.f, 0.f, 0.f);
-        gsBlend(kGsAlphaNormal);
-        rlEnableBackfaceCulling();
-        rlEnableDepthTest();
-        rlMatrixMode(RL_PROJECTION);
-        rlPopMatrix();
-        rlMatrixMode(RL_MODELVIEW);
-        rlSetMatrixModelview(mv3d);
+
+        if (quads.empty()) return;
+        drawCpuQuads();
         // diagnostic: WOTM_FLARESHOT=<prefix> saves up to 8 frames (>= 1 s apart) with a flare whose half-side is >= 8 GS px
         static const char *shot = std::getenv("WOTM_FLARESHOT");
         static int shots = 0;
@@ -1698,8 +1791,9 @@ public:
     }
 
     // Draws (inside BeginMode3D, after the opaque and translucent objects). Tests depth, doesn't write it.
-    // eye: the camera eye (the fog W is measured from it, as on VU1)
-    void draw(const Ram &ram, const TexFn &texture, const float eye[3]) {
+    // eye: the camera eye (the fog W is measured from it, as on VU1).
+    // When `fog` is provided and WOTM_INSTPART is enabled (default), draws via instanced/batched VBOs instead of rlgl immediate mode.
+    void draw(const Ram &ram, const TexFn &texture, const float eye[3], const partgpu::FogUniforms *fog = nullptr, float alphaRef = 0.f) {
         static const bool off = std::getenv("WOTM_NOFX") != nullptr;
         if (off || (systems.empty() && synth.empty())) return;
         const Matrix mv = rlGetMatrixModelview();
@@ -1715,6 +1809,97 @@ public:
             s.key = -(mv.m2 * x + mv.m6 * y + mv.m10 * z + mv.m14) + ram.f32(s.base + fxoff::priority);
         }
         std::stable_sort(systems.begin(), systems.end(), [](const FxSystem &a, const FxSystem &b) { return a.key > b.key; });
+
+        static const int chkEvery = std::getenv("WOTM_PARTCHECK") ? std::atoi(std::getenv("WOTM_PARTCHECK")) : 0;
+        const bool canInst = fog && partGpu.ready();
+        if (chkEvery > 0 && canInst && (++chkPartViews_ % chkEvery == 0)) {
+            const int fbw = rlGetFramebufferWidth(), fbh = rlGetFramebufferHeight();
+            int origDrawFbo = 0, origVp[4] = {0, 0, fbw, fbh};
+            glad_glGetIntegerv(0x8CA6, &origDrawFbo);
+            glad_glGetIntegerv(0x0BA2, origVp);
+            if (origDrawFbo > 0 && fbw > 0 && fbh > 0) {
+                rlDrawRenderBatchActive();
+                if (!chkPartA_.id || chkPartA_.texture.width != fbw || chkPartA_.texture.height != fbh) {
+                    if (chkPartA_.id) UnloadRenderTexture(chkPartA_);
+                    if (chkPartB_.id) UnloadRenderTexture(chkPartB_);
+                    chkPartA_ = LoadRenderTexture(fbw, fbh);
+                    chkPartB_ = LoadRenderTexture(fbw, fbh);
+                }
+                auto copySceneTo = [&](unsigned dstFbo) {
+                    glad_glBindFramebuffer(0x8CA8, unsigned(origDrawFbo));
+                    glad_glBindFramebuffer(0x8CA9, dstFbo);
+                    glad_glBlitFramebuffer(0, 0, fbw, fbh, 0, 0, fbw, fbh, 0x4100 /* COLOR | DEPTH */, 0x2600);
+                };
+                copySceneTo(chkPartA_.id);
+                copySceneTo(chkPartB_.id);
+                // Freeze texture lookups across Pass A and Pass B so live-RAM dustTexture() cannot change between them
+                std::unordered_map<uint64_t, unsigned> texCache;
+                auto cachedTex = [&](uint32_t id, uint64_t t0) -> unsigned {
+                    const uint64_t key = (uint64_t(id) << 32) ^ t0 ^ (t0 >> 32);
+                    auto it = texCache.find(key);
+                    if (it != texCache.end()) return it->second;
+                    const unsigned gl = texture(id, t0);
+                    texCache[key] = gl;
+                    return gl;
+                };
+                // Pass A: rlgl immediate mode
+                glad_glBindFramebuffer(0x8D40, chkPartA_.id);
+                glad_glViewport(0, 0, fbw, fbh);
+                rlDisableDepthMask();
+                rlDisableBackfaceCulling();
+                for (const FxSystem &s : systems) drawSystem(ram, s, cachedTex, view);
+                for (const SynthSystem &s : synth) drawSynth(ram, s, cachedTex, view);
+                rlDrawRenderBatchActive();
+                rlNormal3f(0.f, 0.f, 0.f);
+                rlSetBlendMode(BLEND_ALPHA);
+                rlEnableDepthMask();
+                rlEnableBackfaceCulling();
+                // Pass B: instanced ParticleGpu
+                glad_glBindFramebuffer(0x8D40, chkPartB_.id);
+                glad_glViewport(0, 0, fbw, fbh);
+                partGpu.batch.clear();
+                for (const FxSystem &s : systems) queueSystem(ram, s, cachedTex, view, alphaRef, partGpu.batch);
+                for (const SynthSystem &s : synth) queueSynth(ram, s, cachedTex, view, alphaRef, partGpu.batch);
+                const size_t nInst = partGpu.batch.insts().size(), nVert = partGpu.batch.verts().size(), nCmd = partGpu.batch.cmds().size();
+                partGpu.flush(*fog, [](uint8_t bl) { gsBlend(bl); });
+                rlSetBlendMode(BLEND_ALPHA);
+                // Compare pixels
+                const size_t nbytes = size_t(fbw) * size_t(fbh) * 4;
+                std::vector<uint8_t> a(nbytes), b(nbytes);
+                glad_glBindFramebuffer(0x8CA8, chkPartA_.id);
+                glReadPixels(0, 0, fbw, fbh, 0x1908, 0x1401, a.data());
+                glad_glBindFramebuffer(0x8CA8, chkPartB_.id);
+                glReadPixels(0, 0, fbw, fbh, 0x1908, 0x1401, b.data());
+                int worst = 0, over1 = 0, over2 = 0;
+                for (size_t i = 0; i < nbytes; i += 4) {
+                    const int d = std::max({std::abs(int(a[i]) - int(b[i])), std::abs(int(a[i + 1]) - int(b[i + 1])),
+                                            std::abs(int(a[i + 2]) - int(b[i + 2]))});
+                    if (d > worst) worst = d;
+                    if (d > 1) ++over1;
+                    if (d > 2) ++over2;
+                }
+                std::fprintf(stderr, "[partcheck] view %d: sys %zu insts %zu verts %zu cmds %zu, worst %d levels, %d px > 1, %d px > 2",
+                             chkPartViews_, systems.size(), nInst, nVert, nCmd, worst, over1, over2);
+                if (over2 > 0) {
+                    std::fprintf(stderr, " types=");
+                    for (const FxSystem &s : systems) std::fprintf(stderr, "%u,", s.type);
+                }
+                std::fprintf(stderr, "\n");
+                glad_glBindFramebuffer(0x8D40, unsigned(origDrawFbo));
+                glad_glViewport(origVp[0], origVp[1], origVp[2], origVp[3]);
+            }
+        }
+
+        if (useInstPart() && canInst) {
+            partGpu.batch.clear();
+            for (const FxSystem &s : systems) queueSystem(ram, s, texture, view, alphaRef, partGpu.batch);
+            for (const SynthSystem &s : synth) queueSynth(ram, s, texture, view, alphaRef, partGpu.batch);
+            partGpu.flush(*fog, [](uint8_t bl) { gsBlend(bl); });
+            rlNormal3f(0.f, 0.f, 0.f);
+            rlSetBlendMode(BLEND_ALPHA);
+            return;
+        }
+
         rlDrawRenderBatchActive();
         rlDisableDepthMask();
         rlDisableBackfaceCulling();
@@ -2357,6 +2542,9 @@ public:
 private:
     unsigned blob_ = 0;   // fallback texture (soft disc) when the system's texture doesn't decode
     std::unordered_map<uint32_t, float> flarePrev_;   // lens flare debounce: visible fraction from the previous frame, per ID
+    flaregpu::FlareGpu flareGpu_;
+    RenderTexture2D chkFlareA_{}, chkFlareB_{}, chkPartA_{}, chkPartB_{};
+    int chkFlareViews_ = 0, chkPartViews_ = 0;
 
     unsigned blobTexture() {
         if (blob_) return blob_;
@@ -2467,6 +2655,298 @@ public:
     }
 
 private:
+    // Instanced/batched path for synth and all particle system types (replaces rlgl immediate mode).
+    static void unpackRgba(uint32_t c, uint8_t out[4]) {
+        out[0] = uint8_t(c & 255); out[1] = uint8_t((c >> 8) & 255); out[2] = uint8_t((c >> 16) & 255); out[3] = uint8_t(c >> 24);
+    }
+
+    void queueSynth(const Ram &ram, const SynthSystem &s, const TexFn &texture, const FxView &view, float alphaRef, partgpu::Batch &batch) {
+        if (s.sprites.empty()) return;
+        const uint32_t tinfo = fxaddr::textureInfo + 8 * (s.texInfo & 127);
+        const uint32_t k = ram.u16(tinfo + 2) & 127;
+        const uint32_t id = ram.u16(fxaddr::texId + 2 * k);
+        const uint64_t t0 = uint64_t(ram.u32(fxaddr::tex0 + 8 * k)) | (uint64_t(ram.u32(fxaddr::tex0 + 8 * k + 4)) << 32);
+        unsigned tex = (ram.s16(tinfo) > 0 && id) ? texture(id, t0) : 0;
+        if (!tex) tex = blobTexture();
+        const uint8_t blend = blendFor(s.alphaContext);
+        const bool pm = gsBlendPremul(blend);
+        for (const SynthSprite &q : s.sprites) {
+            if (foggedAt(view, q.p)) continue;
+            const float depth = view.depth[0] * q.p[0] + view.depth[1] * q.p[1] + view.depth[2] * q.p[2] + view.depth[3];
+            const float half = 0.5f * std::fabs(q.size), r = depth > 0.f ? std::min(half, 0.25f * depth) : half;
+            const bool fu = (q.sel & 2) == 0, fv = (q.sel & 1) == 0;
+            const float u0 = fu ? 1.f : 0.f, u1 = 1.f - u0, v0 = fv ? 1.f : 0.f, v1 = 1.f - v0;
+            partgpu::PartInst inst{q.p[0], q.p[1], q.p[2], r, u0, v0, u1, v1, 0.f, {}};
+            unpackRgba(q.rgba, inst.rgba);
+            batch.pushQuad(inst, tex, blend, pm, false, true, alphaRef, view.right, view.up);
+        }
+    }
+
+    void queueSystem(const Ram &ram, const FxSystem &s, const TexFn &texture, const FxView &view, float alphaRef, partgpu::Batch &batch) {
+        const uint32_t b = s.base;
+        const uint32_t pos = ram.u32(b + fxoff::pos), vel = ram.u32(b + fxoff::vel), age = ram.u32(b + fxoff::age);
+        const bool haveVel = ram.ok(vel, 16 * uint32_t(s.n));
+        const bool haveAge = ram.ok(age, 2 * uint32_t(s.n));
+        auto texFor = [&](uint32_t frame) -> unsigned {
+            const FrameTex t = frameTex(ram, b, frame);
+            unsigned gl = t.own ? texture(t.id, t.tex0) : isDustTex(t.tex0) ? texture(kDustTexId, t.tex0) : 0;
+            return gl ? gl : blobTexture();
+        };
+        auto A = [&](int i) { return haveAge ? int(ram.s16(age + 2 * uint32_t(i))) : 0; };
+        const uint8_t blend = blendFor(ram.u32(b + fxoff::alphaContext));
+        const bool pm = gsBlendPremul(blend);
+
+        if (s.type == FX_LINE) {
+            const unsigned tex = gsWhiteTexture();
+            for (int i = 0; i < s.n; ++i) {
+                float h[3], t[3];
+                uint32_t c;
+                if (!lineVu(ram, b, view, i, h, t, c)) continue;
+                partgpu::PartVert v0{h[0], h[1], h[2], 0.f, 0.f, {}}, v1{t[0], t[1], t[2], 0.f, 0.f, {}};
+                unpackRgba(c, v0.rgba);
+                unpackRgba(c & 0x00FFFFFFu, v1.rgba);
+                batch.pushLine(v0, v1, tex, blend, pm, false, false, alphaRef);
+            }
+            return;
+        }
+
+        if (s.type == FX_ARC || s.type == FX_ARC2 || s.type == FX_CHAIN) {
+            const unsigned tex = texFor(0);
+            const bool repS = s.type == FX_CHAIN;
+            arcQuads(ram, s, view, [&](int, const float c[4][3], const float uv[4][2], const uint32_t col[2], int mask) {
+                if (fogged(view, c)) return;
+                static const int tri[2][3] = {{0, 1, 3}, {1, 3, 2}};
+                for (int t = 0; t < 2; ++t) {
+                    if (!(mask & (1 << t))) continue;
+                    partgpu::PartVert pv[3];
+                    for (int j = 0; j < 3; ++j) {
+                        const int k = tri[t][j];
+                        pv[j] = {c[k][0], c[k][1], c[k][2], uv[k][0], uv[k][1], {}};
+                        unpackRgba(k < 2 ? col[0] : col[1], pv[j].rgba);
+                    }
+                    batch.pushTri(pv[0], pv[1], pv[2], tex, blend, pm, false, true, repS, alphaRef);
+                }
+            });
+            return;
+        }
+
+        if (s.type == FX_SPRINE) {
+            const unsigned tex = texFor(0);
+            const float negUp[3] = {-view.up[0], -view.up[1], -view.up[2]};
+            sprineQuads(ram, s, view, [&](int, const float c[4][3], const float uv[4][2], uint32_t col) {
+                if (fogged(view, c)) return;
+                const float cx = 0.25f * (c[0][0] + c[1][0] + c[2][0] + c[3][0]);
+                const float cy = 0.25f * (c[0][1] + c[1][1] + c[2][1] + c[3][1]);
+                const float cz = 0.25f * (c[0][2] + c[1][2] + c[2][2] + c[3][2]);
+                const float dx = c[1][0] - c[0][0], dy = c[1][1] - c[0][1], dz = c[1][2] - c[0][2];
+                const float half = 0.5f * (dx * view.right[0] + dy * view.right[1] + dz * view.right[2]);
+                // sprineQuads UVs: (u0,v0), (u1,v0), (u1,v1), (u0,v1); swap v0/v1 because PartInst corner (-1,-1) uses (u0,v1)
+                partgpu::PartInst inst{cx, cy, cz, half, uv[0][0], uv[2][1], uv[1][0], uv[0][1], 0.f, {}};
+                unpackRgba(col, inst.rgba);
+                batch.pushQuad(inst, tex, blend, pm, false, true, alphaRef, view.right, negUp);
+            });
+            return;
+        }
+
+        if (isStrip(s.type)) {
+            const unsigned tex = texFor(0);
+            const bool repS = s.type == FX_STRIPE && tex != 0;
+            forEachQuad(ram, s, view, [&](int i, const float c[4][3], const float uv[4][2]) {
+                uint32_t col[2];
+                quadColor(ram, s, view, i, col);
+                partgpu::PartVert pv[4];
+                for (int k = 0; k < 4; ++k) {
+                    pv[k] = {c[k][0], c[k][1], c[k][2], uv[k][0], uv[k][1], {}};
+                    unpackRgba(col[k < 2 ? 0 : 1], pv[k].rgba);
+                }
+                batch.pushTri(pv[0], pv[1], pv[2], tex, blend, pm, false, true, repS, alphaRef);
+                batch.pushTri(pv[0], pv[2], pv[3], tex, blend, pm, false, true, repS, alphaRef);
+            });
+            return;
+        }
+
+        if (s.type == FX_PEDS) {
+            const float W = ram.f32(b + fxoff::minSize), H = ram.f32(b + fxoff::maxSize);
+            float rh[3] = {view.right[0], view.right[1], 0.f};
+            const float rl = std::sqrt(rh[0] * rh[0] + rh[1] * rh[1]);
+            if (rl < 1e-6f) return;
+            rh[0] /= rl; rh[1] /= rl;
+            const float axisX[3] = {rh[0] * W * 0.5f, rh[1] * W * 0.5f, 0.f};
+            const float axisY[3] = {0.f, 0.f, H * 0.5f};
+            const uint32_t tinfo = fxaddr::textureInfo + 8 * (ram.u32(b + fxoff::texInfoIndex) & 127);
+            const uint32_t kk = ram.u16(tinfo + 2) & 127;
+            const uint64_t t0 = uint64_t(ram.u32(fxaddr::tex0 + 8 * kk)) | (uint64_t(ram.u32(fxaddr::tex0 + 8 * kk + 4)) << 32);
+            const float texW = float(1u << ((t0 >> 26) & 15)), texH = float(1u << ((t0 >> 30) & 15));
+            const uint32_t frames = ram.u32(b + fxoff::texMask) + 1, rows = std::max<uint32_t>(ram.u32(b + fxoff::numColors), 1);
+            const float du = float(ram.u16(tinfo + 4) >> 4) / float(frames) / texW, dv = float(ram.u16(tinfo + 6) >> 4) / float(rows) / texH;
+            const float hu = 0.5f / texW, hv = 0.5f / texH;
+            const unsigned tex = texFor(0);
+            const uint32_t col = ram.u32(b + fxoff::colorIndex);
+            uint8_t rgba[4];
+            unpackRgba(col, rgba);
+            for (int i = 0; i < s.n; ++i) {
+                float p[4];
+                for (int a = 0; a < 4; ++a) p[a] = ram.f32(pos + 16 * uint32_t(i) + 4 * uint32_t(a));
+                uint32_t wbits;
+                std::memcpy(&wbits, &p[3], 4);
+                if (int32_t(wbits) < 0 || !std::isfinite(p[0])) continue;
+                const float ctr[3] = {p[0], p[1], p[2] + H * 0.5f};
+                if (foggedAt(view, ctr)) continue;
+                const uint32_t vbits = wbits & 0xFFFF0000u;
+                float variant;
+                std::memcpy(&variant, &vbits, 4);
+                const float u0 = float((wbits & 0xFFFF) % frames) * du, v0 = float(uint32_t(std::max(variant, 0.f)) % rows) * dv;
+                partgpu::PartInst inst{ctr[0], ctr[1], ctr[2], 1.f, u0 + hu, v0 + dv - hv, u0 + du - hu, v0 + hv, 0.f,
+                                       {rgba[0], rgba[1], rgba[2], rgba[3]}};
+                batch.pushQuad(inst, tex, blend, pm, false, true, alphaRef, axisX, axisY);
+            }
+            return;
+        }
+
+        if (s.type == FX_WAKE) {
+            const unsigned tex = texFor(0);
+            for (int i = 0; i < s.n; ++i) {
+                float p[4];
+                for (int a = 0; a < 4; ++a) p[a] = ram.f32(pos + 16 * uint32_t(i) + 4 * uint32_t(a));
+                if (!std::isfinite(p[0]) || !std::isfinite(p[3])) continue;
+                const float depth = view.depth[0] * p[0] + view.depth[1] * p[1] + view.depth[2] * p[2] + view.depth[3];
+                const WakeVu wv = wakeVu(ram, b, i, depth);
+                if (!wv.visible) continue;
+                float q[4][3];
+                for (int k = 0; k < 4; ++k) for (int a = 0; a < 3; ++a) q[k][a] = wv.c[k < 3 ? k : 0][a];
+                if (fogged(view, q)) continue;
+                uint8_t rgba[4];
+                unpackRgba(wv.rgba, rgba);
+                partgpu::PartVert pv[3];
+                for (int k = 0; k < 3; ++k) pv[k] = {wv.c[k][0], wv.c[k][1], wv.c[k][2], wv.uv[k][0], wv.uv[k][1], {rgba[0], rgba[1], rgba[2], rgba[3]}};
+                batch.pushTri(pv[0], pv[1], pv[2], tex, blend, pm, false, true, false, alphaRef);
+            }
+            return;
+        }
+
+        if (s.type == FX_STRITE) {
+            const unsigned tex = texFor(0);
+            const uint32_t nc = ram.u32(b + fxoff::numColors), tab = fxaddr::colors + 4 * ram.u32(b + fxoff::colorIndex);
+            const float *back = view.back;
+            for (int i = 0; i < s.n; ++i) {
+                float p[4], v[4] = {0, 0, 0, 0};
+                for (int a = 0; a < 4; ++a) p[a] = ram.f32(pos + 16 * uint32_t(i) + 4 * uint32_t(a));
+                if (!std::isfinite(p[0]) || !std::isfinite(p[3])) continue;
+                if (haveVel) for (int a = 0; a < 4; ++a) v[a] = ram.f32(vel + 16 * uint32_t(i) + 4 * uint32_t(a));
+                float c[4][3], uv[4][2], alphaK = 1.f;
+                const bool okTri = striteTriangle(ram, b, p, v, c, &alphaK);
+                if (okTri) {
+                    uv[0][0] = uv[3][0] = 0.5f; uv[0][1] = uv[3][1] = 1.5f;
+                    uv[1][0] = 1.3660254f; uv[1][1] = 0.f;
+                    uv[2][0] = -0.3660254f; uv[2][1] = 0.f;
+                } else {
+                    const float depth = view.depth[0] * p[0] + view.depth[1] * p[1] + view.depth[2] * p[2] + view.depth[3];
+                    const float half = std::fabs(p[3]), r = depth > 0.f ? std::min(half, 0.5f * depth) : half;
+                    float ax[3] = {view.right[0] * r, view.right[1] * r, view.right[2] * r}, ay[3] = {view.up[0] * r, view.up[1] * r, view.up[2] * r};
+                    float cpos[3] = {p[0], p[1], p[2]};
+                    const float vd = v[0] * back[0] + v[1] * back[1] + v[2] * back[2];
+                    float vs[3] = {v[0] - back[0] * vd, v[1] - back[1] * vd, v[2] - back[2] * vd};
+                    const float vl = std::sqrt(vs[0] * vs[0] + vs[1] * vs[1] + vs[2] * vs[2]);
+                    if (vl > 1e-4f) {
+                        for (int a = 0; a < 3; ++a) vs[a] /= vl;
+                        const float side[3] = {vs[1] * back[2] - vs[2] * back[1], vs[2] * back[0] - vs[0] * back[2], vs[0] * back[1] - vs[1] * back[0]};
+                        const float len = 2.5f * vl + r * 0.5f;
+                        for (int a = 0; a < 3; ++a) { ax[a] = vs[a] * len; ay[a] = side[a] * r * 0.5f; cpos[a] = p[a] - 0.5f * v[a]; }
+                    }
+                    const float sx[4] = {-1, 1, 1, -1}, sy[4] = {-1, -1, 1, 1};
+                    for (int k = 0; k < 4; ++k) for (int a = 0; a < 3; ++a) c[k][a] = cpos[a] + ax[a] * sx[k] + ay[a] * sy[k];
+                    for (int a = 0; a < 3; ++a) c[0][a] = c[3][a] = cpos[a] - ax[a];
+                    uint32_t wbits; std::memcpy(&wbits, &p[3], 4);
+                    const bool fu = (wbits & 2) == 0, fv = (wbits & 1) == 0;
+                    const float u0 = fu ? 1.f : 0.f, u1 = 1.f - u0, v0 = fv ? 1.f : 0.f, v1 = 1.f - v0;
+                    uv[0][0] = u0; uv[0][1] = v1; uv[1][0] = u1; uv[1][1] = v1; uv[2][0] = u1; uv[2][1] = v0;
+                    alphaK = 1.f;
+                }
+                if (fogged(view, c)) continue;
+                uint32_t c0 = colorAt(ram, b, A(i));
+                if (haveVel) {
+                    float cf[4] = {128.5f, 128.5f, 128.5f, 128.5f};
+                    if (nc > 0 && std::isfinite(v[3]) && v[3] >= 0.f) {
+                        const int k0 = std::min(int(v[3]), int(nc) - 1), k1 = std::min(k0 + 1, int(nc) - 1);
+                        const float fr = std::min(v[3] - float(k0), 1.f);
+                        const uint32_t e0 = ram.u32(tab + 4 * uint32_t(k0)), e1 = ram.u32(tab + 4 * uint32_t(k1));
+                        for (int a = 0; a < 4; ++a) cf[a] = float((e0 >> (8 * a)) & 255) * (1.f - fr) + float((e1 >> (8 * a)) & 255) * fr + 0.5f;
+                    }
+                    auto ub = [](float x) { return uint32_t(std::clamp(x, 0.f, 255.f)); };
+                    c0 = ub(cf[0]) | ub(cf[1]) << 8 | ub(cf[2]) << 16 | ub(cf[3] * alphaK) << 24;
+                }
+                uint8_t rgba[4];
+                unpackRgba(c0, rgba);
+                partgpu::PartVert pv[3];
+                for (int k = 0; k < 3; ++k) pv[k] = {c[k][0], c[k][1], c[k][2], uv[k][0], uv[k][1], {rgba[0], rgba[1], rgba[2], rgba[3]}};
+                batch.pushTri(pv[0], pv[1], pv[2], tex, blend, pm, false, true, false, alphaRef);
+            }
+            return;
+        }
+
+        // Instanced billboard sprites: FX_SPRITE, FX_TEXSPRITE, FX_DUSTTRAIL, FX_KITE
+        const bool perFrame = s.type == FX_TEXSPRITE;
+        const unsigned baseTex = perFrame ? 0 : texFor(0);
+        const bool spr = s.type == FX_SPRITE || s.type == FX_TEXSPRITE;
+        const bool dustTrail = s.type == FX_DUSTTRAIL;
+        const uint64_t sysT0 = systemTex0(ram, b);
+        const bool dust = isDustTex(sysT0);
+        float dtDu = 0.f, dtTw = 1.f, dtTh = 1.f, dtH = 0.f;
+        if (dustTrail) {
+            const uint32_t tinfo = fxaddr::textureInfo + 8 * (ram.u32(b + fxoff::texInfoIndex) & 127);
+            dtDu = float(ram.u16(tinfo + 4));
+            dtTw = 16.f * float(1u << ((sysT0 >> 26) & 15));
+            dtTh = 16.f * float(1u << ((sysT0 >> 30) & 15));
+            dtH = std::floor(dtDu * 0.5f);
+        }
+        // Additive texSprite systems are commutative: group by texture frame to collapse alternating frame draw calls.
+        const bool groupByTex = perFrame && blend == kGsAlphaAdd;
+        struct TexInst { unsigned tex; partgpu::PartInst inst; };
+        std::vector<TexInst> grouped;
+        if (groupByTex) grouped.reserve(size_t(s.n));
+        for (int i = 0; i < s.n; ++i) {
+            float p[4];
+            for (int a = 0; a < 4; ++a) p[a] = ram.f32(pos + 16 * uint32_t(i) + 4 * uint32_t(a));
+            if (!std::isfinite(p[0]) || !std::isfinite(p[3])) continue;
+            if (foggedAt(view, p)) continue;
+            const float depth = view.depth[0] * p[0] + view.depth[1] * p[1] + view.depth[2] * p[2] + view.depth[3];
+            float half = (spr ? 0.5f : 1.f) * std::fabs(p[3]), cap = spr ? 0.25f : 0.5f;
+            uint32_t col = 0;
+            float u0, u1, v0, v1;
+            if (dustTrail) {
+                const DustTrailVu d = dustTrailVu(ram, b, i, p[3], depth);
+                if (!d.visible) continue;
+                half = d.half;
+                cap = 0.375f;
+                col = d.rgba;
+                u0 = ((d.cell & 1) ? dtH + 9.f : 9.f) / dtTw; u1 = ((d.cell & 1) ? dtDu - 9.f : dtH - 9.f) / dtTw;
+                v0 = ((d.cell >> 1) ? dtH + 9.f : 9.f) / dtTh; v1 = ((d.cell >> 1) ? dtDu - 9.f : dtH - 9.f) / dtTh;
+            } else {
+                const int ag = A(i);
+                col = colorAt(ram, b, ag);
+                uint32_t wbits;
+                std::memcpy(&wbits, &p[3], 4);
+                if (dust) {
+                    const float cu = float(wbits & 1) * 0.5f, cv = float((wbits >> 1) & 1) * 0.5f;
+                    u0 = cu + 9.f / 1024.f; u1 = cu + 503.f / 1024.f; v0 = cv + 9.f / 1024.f; v1 = cv + 503.f / 1024.f;
+                } else {
+                    const bool fu = (wbits & 2) == 0, fv = (wbits & 1) == 0;
+                    u0 = fu ? 1.f : 0.f; u1 = 1.f - u0; v0 = fv ? 1.f : 0.f; v1 = 1.f - v0;
+                }
+            }
+            const float r = depth > 0.f ? std::min(half, cap * depth) : half;
+            const unsigned tex = perFrame ? texFor(texFrame(ram, b, i, A(i))) : baseTex;
+            partgpu::PartInst inst{p[0], p[1], p[2], r, u0, v0, u1, v1, 0.f, {}};
+            unpackRgba(col, inst.rgba);
+            if (groupByTex) grouped.push_back({tex, inst});
+            else batch.pushQuad(inst, tex, blend, pm, false, true, alphaRef, view.right, view.up);
+        }
+        if (groupByTex && !grouped.empty()) {
+            std::stable_sort(grouped.begin(), grouped.end(), [](const TexInst &a, const TexInst &b) { return a.tex < b.tex; });
+            for (const TexInst &ti : grouped) batch.pushQuad(ti.inst, ti.tex, blend, pm, false, true, alphaRef, view.right, view.up);
+        }
+    }
+
     // Synthetic system (synth): drawSystem/forEachQuad's sprite path with the particles from here
     void drawSynth(const Ram &ram, const SynthSystem &s, const TexFn &texture, const FxView &view) {
         if (s.sprites.empty()) return;

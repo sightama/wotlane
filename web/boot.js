@@ -44,8 +44,6 @@
     PS2X_SKIP_MOVIES: '1',
     PS2X_SKIP_CMOVIE: '1',
     PS2X_SCENE: '1',   // the native renderer draws the game (as runtime/run_live.sh sets it)
-    // lens flares test occlusion by reading the depth buffer, which WebGL2 can't read back (and each read stalls on the GPU)
-    WOTM_NOFLARE: '1',
     WOTM_SAVEDIR: '/save',
   };
   const params = new URLSearchParams(location.search);
