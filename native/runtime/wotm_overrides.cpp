@@ -136,7 +136,7 @@ std::atomic<uint32_t> g_wotmCheatKill{0};
 #include "wotm_detmath.hpp"   // trig with the same bits on every machine, for results that reach guest RAM (wotm_orbit.inc, lock-on)
 #include "wotm_zip.hpp"   // the stages' .TEX/.RTX unzip on the host (zipInflateCodesNative)
 #include "ps2_stubs.h"   // the runtime's host state the game reads back (wotm_rollback.inc)
-#include "wotm_vu0_native.h"   // wotmVu0UseExact, for WOTM_SIMAB (wotm_hierfast.inc)
+#include "wotm_vu0_native.h"   // wotmVu0UseExact, for WOTM_SIMAB (wotm_simab.inc)
 std::atomic<bool> g_wotmFreeCam{false};
 std::atomic<bool> g_wotmFreeCamPad{false};
 std::mutex g_wotmFreeCamM;
@@ -1224,7 +1224,7 @@ namespace
         g_origTimerInit(rdram, ctx, runtime);
     }
 
-#include "wotm_hierfast.inc"   // the hierarchy walk with host registers (WOTM_HIERFAST, WOTM_HIERAB) and WOTM_SIMAB
+#include "wotm_simab.inc"   // WOTM_SIMAB: the two VU0 arithmetic paths timed against each other
 
     void waitMinRateByVblanks(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -2850,7 +2850,6 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         return;
 
     wotmModsInstall(runtime, elfPath);
-    wotm_hierfast::install(runtime);
     wotmCreatorInstall();   // after the scan: registers the skin it saves (IoPaths are set by now: loadELF runs this)
     runtime.registerFunction(wotm::fn::zipInflateCodes__FP4huftT0ii, &zipInflateCodesNative);   // the stages' unzip on the host (#80)
     runtime.registerFunction(wotm::fn::zipCrc32__FUlPCUcl, &zipCrc32Native);

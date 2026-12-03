@@ -1,6 +1,7 @@
 # Simulation speed spike (single game thread)
 
-Status: spike measured, waiting for Lane's call. Branch `sightama/wotlane-sim-speed`, from `wip/browser` at c54a5f7d.
+The VU0 change is on `sightama/vu0-float-flags` (the PR); the walk rewrite is kept unmerged on `sightama/sim-speed-walk`. Both start
+from `wip/browser` at c54a5f7d.
 
 Result: the VU0 microprograms' flags from the float result take 5 to 7% off a simulated frame in Chrome and Firefox and 7 to 10%
 natively, with the same bits. Rewriting the hierarchy walk's own code (registers in host registers) gains nothing on any engine:
@@ -12,7 +13,7 @@ its recompiled assembly is only about 15% of the walk, about 5% of the frame.
 - Inside it: VU0 microprograms about 44%, the recompiled `hierTraverseAsm` itself 15%, `pktAddVu1ObjAsm` 4.5%, the VU0 wrapper,
   IO register writes and call dispatch about 12% together.
 
-## 1. The walk with guest registers in host registers (`WOTM_HIERFAST`)
+## 1. The walk with guest registers in host registers (`WOTM_HIERFAST`, branch `sightama/sim-speed-walk`, not merged)
 
 `tools/hiernative.py` re-emits PS2Recomp's translation of `hierTraverseAsm`, `hierCsUpdateAsm`, `pktAddVu1ObjAsm` and
 `hierTraceCsList` with the CPU/FPU registers in a local struct, stored back to the context at every call, checkpoint, exception
@@ -59,11 +60,27 @@ simulation, thousands per arm) are the figure:
 All eight runs: 0 synctest mismatches. A redone frame can run the other variant from the frame it redoes, so this also shows old
 and new giving the same bits in both wasm engines.
 
+## Simulated frame cost now, and 16 monsters
+
+The redone frame (simulation only, no drawing) with the float-path flags, on this Mac (Apple silicon), stage 1. 16 monsters is a
+straight-line estimate from the cost per extra monster between 1 vs 1 and 8 monsters, not a measurement (the game has 8 monster
+slots; 16 needs engine work first, `docs/investigacoes/2026-10-18/16_monstros.md`).
+
+| ms per simulated frame | 1 vs 1 | 8 monsters | per extra monster | 16 monsters (estimate) |
+|---|---|---|---|---|
+| native | 2.82 | 5.01 | 0.37 | 7.9 |
+| Chrome | 3.28 | 7.15 | 0.65 | 12.3 |
+| Firefox | 5.81 | 10.14 | 0.72 | 15.9 |
+
+A frame at 30 Hz (3 or more players) has 33.3 ms. Players' Windows PCs measured live are much slower than this Mac: Firefox 19 to
+25 ms per 1 vs 1 frame against 5.8 here (3 to 4 times), which would put 16 monsters near 50 to 65 ms in Firefox there, past the
+30 Hz budget before any rollback redo.
+
 ## Next
 
-1. Lane's call: ship the VU0 float-path flags (no sim id change needed: same bits), drop the walk change.
-2. Before a PR: the desync matrix with a Firefox player, then cross-model review.
-3. Further VU0 savings to try the same way (A/B by `WOTM_SIMAB`, checked by `WOTM_VU0AB`): the wrapper's state copies per call
-   (`executeVU0Microprogram`, a PS2Recomp seam) and operand normalization.
+1. The PR (`sightama/vu0-float-flags`): no sim id change (same bits); before merge, the desync matrix (Chrome, Firefox, native;
+   2 and 8 players) and a cross-model review.
+2. Further VU0 savings the same way (timed by `WOTM_SIMAB`, checked by `WOTM_VU0AB`): operand normalization, then the wrapper's
+   state copies per call (`executeVU0Microprogram`, a PS2Recomp seam).
 
 All heavy runs go through `heavy-run`; timings are interleaved A/B inside one run, never exclusive.
