@@ -17,7 +17,6 @@ namespace wotm_world
                        kTakeDamage = wotm::fn::takeDamage__7MonsterfbP7Monster;
     constexpr uint32_t kStateOwner = 0xCu, kDeathKiller = 0x1Cu;     // MonsterState: owner; StateDeath: killer
     constexpr uint32_t kMonCs = 0xCu, kMonDead = 0xE8u, kMonOut = 0xF6u, kMonHealth = 0x44Cu;   // Monster: m_dead (byte), m_out (byte), m_health
-    constexpr uint32_t kCsScaleMe = 0xFu, kCsScale = 0x80u;          // _cs (include/hieri_types.h): scaleMe, scale (x, y, z)
     constexpr int kSlots = wotm::fightbook::kMaxSlots;
 
     struct State
@@ -65,14 +64,20 @@ namespace wotm_world
         wotm::matchresult::publishKillsAndDeaths(counting(rdram), kills, deaths, slots >= 0 ? slots : wotm_lms::slotCount(rdram));
     }
 
-    // a fight's counting starts from nothing (the load, and PLAY AGAIN); the page learns of it at once
-    void reset(uint8_t *rdram, int slots)
+    // a fight's counting starts from nothing (the load, and PLAY AGAIN); the page learns of it at once. `monstersLive`: the monsters of the
+    // fight that just ended are still there (PLAY AGAIN keeps them), so those Grow made bigger get their size back
+    void reset(uint8_t *rdram, int slots, bool monstersLive = false)
     {
+        if (monstersLive)
+            for (int s = 0; s < kSlots; ++s)
+                if (g_state.scaled[s])
+                    md::writeCsScale(rdram, PS2_RAM_SIZE, FAST_READ32(wotm_lms::slot(s) + kMonCs) & 0x1FFFFFFFu, 1.f);
         g_state = State{};
         g_logged = Logged{};
         if (wanted())
             wotm_lms::g_book.reset(0, kSlots);
-        publish(rdram, slots);
+        if (!wotm_rollback::hidden())
+            publish(rdram, slots);
     }
 
     // Shell::LoadLevelFiles entry (wotm_modifiers::fightStart, once the fight's modifiers are latched)
@@ -98,7 +103,7 @@ namespace wotm_world
         const uint32_t ra = GPR_U32(ctx, 31);
         g_origInitPlayerLives(rdram, ctx, runtime);
         if (entry && ctx->pc == ra && wanted())
-            reset(rdram, wotm_lms::slotCount(rdram));
+            reset(rdram, wotm_lms::slotCount(rdram), true);
     }
 
     // StateDeath::transitionInto (a0 = the state, which holds its owner and its killer)
@@ -141,13 +146,9 @@ namespace wotm_world
                     publish(rdram);
                 const int milli = md::growSizeMilli(g_state.streak[s]);
                 if (on(md::Grow) && (milli != 1000 || g_state.scaled[s]))   // at the game's own size nothing is written
-                    if (const uint32_t cs = FAST_READ32(m + kMonCs) & 0x1FFFFFFFu; cs >= 0x1000u && cs + kCsScale + 12u <= PS2_RAM_SIZE)
+                    if (md::writeCsScale(rdram, PS2_RAM_SIZE, FAST_READ32(m + kMonCs) & 0x1FFFFFFFu, thousandths(milli)))
                     {
-                        const float size = thousandths(milli);
                         g_state.scaled[s] = 1;
-                        rdram[cs + kCsScaleMe] = 1;
-                        for (uint32_t i = 0; i < 3; ++i)
-                            std::memcpy(rdram + cs + kCsScale + 4u * i, &size, 4);
                         if (g_logged.size[s] != milli)
                             std::fprintf(stderr, "[world] slot %d drawn at %d/1000 (streak %d)\n", s, g_logged.size[s] = milli, g_state.streak[s]);
                     }

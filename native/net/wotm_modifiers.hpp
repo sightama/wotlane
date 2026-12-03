@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 namespace wotm::modifiers
@@ -40,6 +41,19 @@ inline int growSizeMilli(int kills)
     return size > kGrowMaxSizeMilli ? kGrowMaxSizeMilli : size;
 }
 inline int growCameraMilli(int kills) { return growSizeMilli(kills); }
+
+// A monster's drawn size is its _cs (include/hieri_types.h): scaleMe at +0xF, scale (x, y, z) at +0x80. Writes `size` there when the whole
+// structure lies inside the `ramSize` bytes of guest RAM at `ram` (a stale or null pointer writes nothing); false when it did not.
+inline constexpr uint32_t kCsScaleMe = 0xFu, kCsScale = 0x80u;
+inline bool writeCsScale(uint8_t *ram, uint32_t ramSize, uint32_t cs, float size)
+{
+    if (cs < 0x1000u || cs > ramSize || ramSize - cs < kCsScale + 12u)
+        return false;
+    ram[cs + kCsScaleMe] = 1;
+    for (uint32_t i = 0; i < 3; ++i)
+        std::memcpy(ram + cs + kCsScale + 4u * i, &size, 4);
+    return true;
+}
 
 // An animation clip's clock (_animControlNode +0x14..+0x1C): its time is startTime + fields * deltaTime, where fields is
 // now - startField while it runs and startField itself while paused. deltaTime is the signed playback speed.

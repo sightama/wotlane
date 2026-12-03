@@ -474,6 +474,25 @@ namespace
         CHECK(md::growCameraMilli(10) == md::growSizeMilli(10) && md::growCameraMilli(0) == 1000);   // the camera stays outside the monster
     }
 
+    // Grow writes a monster's drawn size into its _cs (scaleMe at +0xF, scale x, y, z at +0x80); a _cs outside the RAM is left alone, so a stale
+    // pointer never writes past the guest's memory. PLAY AGAIN gives the normal size back through the same writer.
+    TEST(grow_writes_the_cs_scale_only_inside_the_ram)
+    {
+        namespace md = wotm::modifiers;
+        std::vector<uint8_t> ram(0x4000, 0xAA);
+        CHECK(md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0x2000, 1.25f));
+        float s[3];
+        std::memcpy(s, &ram[0x2000 + 0x80], sizeof s);
+        CHECK(s[0] == 1.25f && s[1] == 1.25f && s[2] == 1.25f && ram[0x2000 + 0xF] == 1);
+        CHECK(ram[0x2000 + 0x80 + 12] == 0xAA && ram[0x2000 + 0x7F] == 0xAA);   // nothing else is touched
+        CHECK(md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0x2000, 1.f));
+        std::memcpy(s, &ram[0x2000 + 0x80], sizeof s);
+        CHECK(s[0] == 1.f && s[1] == 1.f && s[2] == 1.f);
+        CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0x4000 - 0x8C + 1, 2.f));   // the last float would end past the RAM
+        CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0, 2.f) && !md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0xFFF, 2.f));                     // a null pointer, and a low one
+        CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0xFFFFFFF0u, 2.f));          // no wrap around
+    }
+
     // Fast Monsters: full speed almost at once (acceleration well above the speed factor) and every animation of a monster at
     // kFastAnim. A clip's speed changes without a jump in its time: running, its time keeps counting from the switch at the new rate;
     // paused, it stays where it was. The inverse factor gives the original speed back.
