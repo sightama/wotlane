@@ -16,7 +16,7 @@ the game thread). Branch `sightama/sound-flat-state`.
 
 | | before | after |
 |---|---|---|
-| shape | `shared_ptr<Voice>`, polymorphic sounds in a `std::map`, children as `unique_ptr`, grain choices written into the bank | `EngineState`, 128 sounds and 128 voices, 76 KB, free slots all zero |
+| shape | `shared_ptr<Voice>`, polymorphic sounds in a `std::map`, children as `unique_ptr`, grain choices written into the bank | `EngineState`, 128 sounds and 128 voices (8 sounds and 24 voices of them are the port's own and never saved), 74 KB, free slots all zero |
 | snapshot | a hand-written serializer that rebuilt objects | the state's bytes plus the streams' shared samples; equal states are equal bytes |
 | a bank loaded or unloaded during a prediction | lockstep point; a wrong prediction from before it stopped the match | not a barrier; the snapshot names the banks it had, the engine keeps the ones the game unloaded for 128 frames |
 | the port's own banks (pause panel, narrator cry) | took handles from the game's counter | handles outside the game's counter (`0x40000000` up), left loaded by a restore |
@@ -89,6 +89,27 @@ Browser synctest across a bank change (`node tools/browser_mp_test/synctest.mjs 
 WOTM_SND_BANKCHURN=400`, fixed step, 3 frames back at every frame): 3600 checks, 0 mismatches. Native: 4500 checks, 0 mismatches.
 `net_checks.py --only rollback_bank_change`: identical for 1853 frames. Unit tests 3017 checks, 0 failures; `node --test web/` 657 pass.
 
+### Why the idle case ran dry more often than the ScriptProcessor (root cause)
+
+In the first worklet version the offline sound was produced by the game thread, once per presented frame. The game runs on a worker
+thread, and a frame that takes longer than the ring holds (100 ms queued) leaves the worklet with nothing to play. raylib's
+ScriptProcessorNode was filled by the page's main thread, which does not wait for the game's frames, so a slow game frame never starved it.
+Measured on that build (`web_dist_prethread`, nothing blocked, 4 runs of 30 s, `audio_glitches.mjs` now also times the game's frames):
+
+| run | worklet underruns | longest wait for a game frame | game frames later than 100 ms |
+|---|---|---|---|
+| 1 | 0 | 57 ms | 0 |
+| 2 | 4 | 229 ms | 4 |
+| 3 | 7 | 196 ms | 8 |
+| 4 | 54 | 651 ms | 58 |
+
+The underruns follow the game's slow frames one for one (the headless runs share the Mac with other builds and draw in software, so
+frames over 100 ms happen). The fix is not a larger cushion: offline there is nothing deterministic to protect, so the engine now mixes
+for the worklet on a thread of its own (`Engine::startOutputThread`, unit test
+`sound_engine_output_thread_keeps_the_sink_fed_while_the_game_thread_is_idle`), as the page's main thread did for raylib. In an online
+match the sound is mixed one frame at a time by the game thread, as it must be (the engine's state is the game's), so a game frame
+that runs long still runs the sound dry there; the ScriptProcessor build had the same dependency on that path.
+
 ## Review of #271 (Neon high) and what changed
 
 | finding | change |
@@ -102,6 +123,16 @@ WOTM_SND_BANKCHURN=400`, fixed step, 3 frames back at every frame): 3600 checks,
 | `frames_` counts redone frames | only frames the game plays count |
 | allocation per restore and per frame | the frame buffer and the restore buffer are kept |
 | tests | hostile snapshots, the port's own sounds, volume restore, mono output, a torn read; the golden script rolls back streams; the dead gain message is gone |
+
+### Second round (fix check)
+
+| finding | change |
+|---|---|
+| the port's own sounds occupy the saved tables, so a peer without that bank rejects a drop-in snapshot | the last 8 sounds and 24 voices are the port's own, their list is outside the state, and a snapshot is saved without them and restored around them (they keep playing); a snapshot that names a port bank or holds a port sound is refused (`sound_engine_snapshot_leaves_out_the_ports_own_sounds`) |
+| voices' volumes and the saved volume percents in the snapshot differ between players | the voices' left and right volumes are not in the state (they are made from the state and this PC's volume, and again after a restore); a voice the game killed carries a flag instead of a zero volume (`sound_engine_snapshot_is_the_same_bytes_at_any_volume`) |
+| the ring writer never checks the reader; the torn-read check races | the writer never writes over frames the worklet has not read (the new frames are dropped when the ring is full) and the worklet skips stale sound when it comes back, so it never reads a frame while it is written (`web_ring_never_writes_over_frames_that_were_not_read`, the stale-ring worklet test) |
+| a 50 ms head start adds latency online | the head start is 1024 frames (21 ms) online and 2400 (50 ms) offline; the first online run with 1024 had 2 underruns in 30 s and with 2400 one, no difference to tell apart from the machine's noise, so the smaller delay wins |
+| allocation per restore | the visit of the state and the stream blobs allocate nothing |
 
 Not changed: raylib's ScriptProcessorNode still exists, idle, because raylib's audio device is opened for the narrator; a lazy
 `InitAudioDevice` would remove it. Not changed: the per-restore `std::vector` of stream blobs (a few entries).
