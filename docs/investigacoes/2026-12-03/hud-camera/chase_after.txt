@@ -1,0 +1,6 @@
+[chase] player 5: camera 311 units from the monster, 450 objects in the scene (no culling), transparent building in 1 and camera pulled in from a building in 299 of 300 frames
+[chase] player 5: camera 311 units from the monster, 457 objects in the scene (no culling), transparent building in 0 and camera pulled in from a building in 300 of 300 frames
+[chase] player 5: camera 311 units from the monster, 443 objects in the scene (no culling), transparent building in 0 and camera pulled in from a building in 300 of 300 frames
+[chase] player 5: camera 311 units from the monster, 442 objects in the scene (no culling), transparent building in 0 and camera pulled in from a building in 300 of 300 frames
+[chase] player 5: camera 286 units from the monster, 432 objects in the scene (no culling), transparent building in 0 and camera pulled in from a building in 300 of 300 frames
+[chase] player 5: camera 292 units from the monster, 425 objects in the scene (no culling), transparent building in 0 and camera pulled in from a building in 300 of 300 frames

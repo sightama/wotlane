@@ -1,0 +1,33 @@
+heavy-run: waiting for a free slot (60 s)
+heavy-run: waiting for a free slot (120 s)
+heavy-run: waiting for a free slot (180 s)
+heavy-run: waiting for a free slot (240 s)
+heavy-run: waiting for a free slot (300 s)
+heavy-run: waiting for a free slot (360 s)
+heavy-run: waiting for a free slot (420 s)
+heavy-run: waiting for a free slot (480 s)
+heavy-run: waiting for a free slot (540 s)
+heavy-run: waiting for a free slot (600 s)
+heavy-run: waiting for a free slot (660 s)
+heavy-run: waiting for a free slot (720 s)
+heavy-run: waiting for a free slot (780 s)
+heavy-run: waiting for a free slot (840 s)
+heavy-run: waiting for a free slot (900 s)
+heavy-run: waiting for a free slot (960 s)
+heavy-run: waiting for a free slot (1020 s)
+heavy-run: waiting for a free slot (1080 s)
+heavy-run: waiting for a free slot (1140 s)
+heavy-run: waiting for a free slot (1200 s)
+heavy-run: waiting for a free slot (1260 s)
+heavy-run: waiting for a free slot (1320 s)
+heavy-run: waiting for a free slot (1380 s)
+heavy-run: waiting for a free slot (1440 s)
+heavy-run: waiting for a free slot (1500 s)
+heavy-run: waiting for a free slot (1560 s)
+== bin_before
+first difference at frame index 0 (g_frame A 1, B 1) of 2483 compared
+differing 128 KB blocks (7): 0x0440000 0x0480000 0x0500000 0x06E0000 0x07E0000 0x09E0000 0x10E0000
+FAILED  the state diverges
+== bin_after
+identical for 2562 frames (A has 2562, B has 2591)
+PASSED  identical state on every compared frame
