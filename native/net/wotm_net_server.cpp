@@ -1303,18 +1303,18 @@ namespace wotm_net
         // note: its usual round trip, one way, and its shorter input delay)
         const size_t n = m.slots.size();
         std::vector<uint32_t> rtt(n, 0), usual(n, 0);
-        uint32_t minRtt = 0xFFFFFFFFu, minUsual = 0xFFFFFFFFu, maxAdvised = 0;
+        uint32_t minRtt = 0xFFFFFFFFu, minUsual = 0xFFFFFFFFu, maxPath = 0;
         for (size_t i = 0; i < n; ++i)
         {
             const Slot &s = m.slots[i];
             if (s.gone || !s.peer)
                 continue;
             rtt[i] = rttHighOf(s.peer);
-            const uint32_t middle = s.rtt.usualMs();
-            usual[i] = middle ? middle : rtt[i];
+            const uint32_t base = s.rtt.baseMs();
+            usual[i] = s.rtt.empty() ? rtt[i] : base;
             minRtt = std::min(minRtt, rtt[i]);
             minUsual = std::min(minUsual, usual[i]);
-            maxAdvised = std::max(maxAdvised, s.advised);
+            maxPath = std::max(maxPath, s.path);
         }
         const double frameMs = proto::frameMs(m.step);
         std::vector<Holdback::Member> members;
@@ -1327,12 +1327,12 @@ namespace wotm_net
             if (active)
             {
                 behind = lead - reach(m, i);
-                trail = PaceWatch::compensate(behind, usual[i], minUsual, s.advised, maxAdvised, frameMs);
+                trail = PaceWatch::compensate(behind, usual[i], minUsual, s.path, maxPath, frameMs);
                 const uint32_t path = Holdback::latencyFrames(rtt[i], minRtt, frameMs);
                 behind = behind > path ? behind - path : 0u;
             }
             members.push_back({behind, s.away, active});
-            watched.push_back({trail, s.away, active, active ? s.rtt.spreadMs() : 0u, active && usual[i] >= 30.0 * frameMs});
+            watched.push_back({trail, s.away, active, active ? s.rtt.spreadMs() : 0u, active && proto::overDelayCap(usual, i, frameMs)});
         }
         const double t = std::chrono::duration<double>(now.time_since_epoch()).count();
         const int hz = 60 / std::max(1, m.step);

@@ -603,23 +603,67 @@ namespace
         CHECK(PW::compensate(2, 100, 20, 7, 7, 0.0) == 2u);        // no frame length: nothing to take off
     }
 
-    // how far the worst round trips rise above the usual one (RttWindow::spreadMs): a spike that lasts for seconds counts, a steady
+    // how far the worst round trips rise above the base one (RttWindow::spreadMs): a spike that lasts for seconds counts, a steady
     // high round trip does not
     TEST(rtt_window_spread_is_the_worst_above_the_usual)
     {
-        wotm_net::proto::RttWindow steady, spiking, high;
+        wotm_net::proto::RttWindow steady, spiking, high, mostlySpiking;
         for (int i = 0; i < 16; ++i)
         {
             steady.add(20);
             high.add(160);
             spiking.add(i % 16 < 5 ? 140 : 20);   // 5 of the last 16 samples are high: a spike of 2.5 s in 8 s
+            mostlySpiking.add(i % 16 < 11 ? 140 : 20);   // 11 of 16: a duty cycle of 69%, and the base level is still the low one
         }
         CHECK(steady.spreadMs() == 0u);
         CHECK(high.spreadMs() == 0u);
         CHECK(spiking.spreadMs() == 120u);
         CHECK(wotm_net::proto::RttWindow().spreadMs() == 0u);
-        // the usual level is the middle one: a spike in under half the window leaves it, a steady level is it
-        CHECK(steady.usualMs() == 20u && high.usualMs() == 160u && spiking.usualMs() == 20u && wotm_net::proto::RttWindow().usualMs() == 0u);
+        // the base level is a low one (the fourth lowest of 16): spikes in up to three quarters of the window leave it, a steady level is it
+        CHECK(steady.baseMs() == 20u && high.baseMs() == 160u && spiking.baseMs() == 20u && mostlySpiking.baseMs() == 20u &&
+              wotm_net::proto::RttWindow().baseMs() == 0u);
+        CHECK(mostlySpiking.spreadMs() == 120u);
+    }
+
+    // a window with no samples has no base round trip at all: that is not the same as a path that really costs 0 ms (loopback, a LAN),
+    // whose spikes must still count
+    TEST(rtt_window_empty_is_not_a_zero_base)
+    {
+        wotm_net::proto::RttWindow w;
+        CHECK(w.empty());
+        for (int i = 0; i < 16; ++i)
+            w.add(0);
+        CHECK(!w.empty() && w.baseMs() == 0u);
+        for (int i = 0; i < 4; ++i)
+            w.add(150);   // a spike of 2 s on a 0 ms path: the base stays 0 and the spread shows it
+        CHECK(w.baseMs() == 0u && w.spreadMs() == 150u);
+    }
+
+    // The input delay is capped at 15 frames. A path past that cap is a connection problem of the member whose round trip makes it, not of
+    // a near member whose device is slow: only the member with the longest round trip is over the cap
+    TEST(proto_over_delay_cap_names_only_the_member_whose_round_trip_makes_it)
+    {
+        namespace pr = wotm_net::proto;
+        const double frameMs = 1000.0 / 60;
+        CHECK(pr::overDelayCap({520, 20}, 0, frameMs));        // 16.4 frames of path: the far member
+        CHECK(!pr::overDelayCap({520, 20}, 1, frameMs));       // the near member shares the path but not the blame
+        CHECK(!pr::overDelayCap({20, 20}, 0, frameMs) && !pr::overDelayCap({20, 20}, 1, frameMs));
+        CHECK(!pr::overDelayCap({250, 20}, 0, frameMs));       // 8.2 frames: the delay covers it
+        CHECK(pr::overDelayCap({300, 300}, 0, frameMs) && pr::overDelayCap({300, 300}, 1, frameMs));   // both make it
+        const std::vector<uint32_t> three = {520, 300, 20};    // in 3 or more players the far member alone is over the cap
+        CHECK(pr::overDelayCap(three, 0, frameMs) && !pr::overDelayCap(three, 1, frameMs) && !pr::overDelayCap(three, 2, frameMs));
+        CHECK(!pr::overDelayCap({900}, 0, frameMs));           // nobody else to reach
+        CHECK(!pr::overDelayCap({0, 0, 0}, 7, frameMs));       // not a member
+    }
+
+    // the trail that counts uses the delay the round trips call for (s.path), not the advised one: a rollback cut lowers the advised delay
+    // by the budget and reach() already adds that back, so subtracting the advised gap too would take the cut off twice
+    TEST(pacewatch_compensates_with_the_delay_the_path_calls_for)
+    {
+        const double frameMs = 1000.0 / 60;
+        // two members whose paths call for the same 7 frames, one of them cut by 3 for rollback (advised 4): no delay gap between them
+        CHECK(PW::compensate(2, 20, 20, 7, 7, frameMs) == 2u);
+        CHECK(PW::compensate(2, 20, 20, 4, 7, frameMs) == 0u);   // the advised delay would have excused it, wrongly
     }
 
     // A config hash is "<settings hash>:<mods digest>": a refusal says which part differs, so a player knows whether to import the
@@ -2686,7 +2730,6 @@ namespace
     TEST(match_tells_wire_level_3_pages_who_holds_it_back)
     {
         ServerConfig cfg = testConfig();
-        cfg.forcedDelay = 2;
         RunningServer rs(cfg);
         auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1}, 1, "b1", 0, {"wire=" + std::to_string(p::kWire), "wire=2"});
         MatchClient a, b;
@@ -2727,7 +2770,6 @@ namespace
     TEST(match_clears_the_hold_note_when_the_named_member_leaves)
     {
         ServerConfig cfg = testConfig();
-        cfg.forcedDelay = 2;
         RunningServer rs(cfg);
         auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1}, 1, "b1", 0, {"wire=" + std::to_string(p::kWire), "wire=" + std::to_string(p::kWire)});
         MatchClient a, b;

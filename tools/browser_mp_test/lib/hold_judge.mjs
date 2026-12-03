@@ -3,7 +3,7 @@
 
 const shown = (events) => events.filter((e) => e.note);
 
-// `expect`: { slow: index of the slow player or null, cause: 'device' | 'connection', mustHide: the other page's note must go again after
+// `expect`: { slow: index of the slow player or null, cause: 'device' | 'connection', mustHide: both pages' notes must go again after
 // it showed }; `seen`: per page, the events { s, note } (note null: hidden). Returns the problems, [] when the case passes
 export function judge(expect, seen) {
   const bad = [];
@@ -23,9 +23,11 @@ export function judge(expect, seen) {
   check(observer, `P${expect.slow + 1} holds the match back`, false);
   check(expect.slow, 'You hold the match back', true);
   if (expect.mustHide) {
-    const events = seen[observer];
-    const first = events.findIndex((e) => e.note);
-    if (first < 0 || !events.slice(first).some((e) => !e.note)) bad.push(`P${observer + 1}'s note never went again`);
+    for (const page of [observer, expect.slow]) {
+      const events = seen[page];
+      const first = events.findIndex((e) => e.note);
+      if (first < 0 || !events.slice(first).some((e) => !e.note)) bad.push(`P${page + 1}'s note never went again`);
+    }
   }
   return bad;
 }
