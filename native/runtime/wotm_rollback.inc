@@ -504,6 +504,9 @@ namespace wotm_rollback
         // snapshot restored from another caller would resume on another host call chain
         if (GPR_U32(ctx, 31) - kFightLoop >= kFightLoopSize)
             return barrier("frame outside the fight loop");
+        // Grow scales the monsters' body dimensions for one stretch of game code and puts them back; a snapshot taken inside it would keep the scaled values
+        if (wotm_world::g_scopeDepth != 0)
+            return barrier("snapshot inside a scaled stretch (wotm_world)");
         if (g_state.size() == 0)
         {
             g_ctx = ctx;

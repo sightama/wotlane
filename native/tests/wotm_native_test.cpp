@@ -37,6 +37,8 @@
 #include "net/wotm_inputfile.hpp"
 #include "net/wotm_confighash.hpp"
 #include "wotm_dust.hpp"
+#include "wotm_flare_gpu.hpp"
+#include "wotm_part_gpu.hpp"
 
 #include <algorithm>
 #include <array>
@@ -708,40 +710,88 @@ namespace
         CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0xFFFFFFF0u, 2.f));          // no wrap around
     }
 
-    // Grow makes the monster's hit volumes as big as it is drawn by scaling its body dimensions (m_bodyHeight 0xB4, m_heightAboveCOG 0xB8,
-    // m_rearOffset 0xC0, m_width 0xC4 and the reach at 0x2BC) for the length of one game update only: the base is whatever the guest holds when the
-    // update starts, and the exact bits are put back when it ends, so a rollback, a late joiner or a rematch never meets a scaled value
-    TEST(grow_scales_the_body_for_one_update_and_puts_the_exact_bits_back)
+    // Grow makes the hit volumes as big as the monster is drawn by scaling its body dimensions (m_bodyHeight 0xB4, m_heightAboveCOG 0xB8,
+    // m_rearOffset 0xC0, m_width 0xC4 and the reach at 0x2BC) for one stretch of game code. BodyScope scales the monsters it is given, once: a scope
+    // inside another does nothing; it puts the saved bits back by the addresses it was given, whatever happened in between, also when an exception
+    // leaves the stretch
+    TEST(grow_scales_the_body_for_one_stretch_and_puts_the_exact_bits_back)
     {
         namespace md = wotm::modifiers;
         std::vector<uint8_t> ram(0x4000, 0);
-        const uint32_t m = 0x1000;
+        const uint32_t m0 = 0x1000, m1 = 0x2000;
         const float base[md::kBodyDims] = {10.f, 20.f, 3.f, 40.f, 7.f};
-        for (uint32_t i = 0; i < md::kBodyDims; ++i)
-            std::memcpy(&ram[m + md::kBodyDimOffsets[i]], &base[i], 4);
+        for (uint32_t m : {m0, m1})
+            for (uint32_t i = 0; i < md::kBodyDims; ++i)
+                std::memcpy(&ram[m + md::kBodyDimOffsets[i]], &base[i], 4);
         const std::vector<uint8_t> before = ram;
-        auto at = [&](uint32_t off) { float f; std::memcpy(&f, &ram[m + off], 4); return f; };
+        auto at = [&](uint32_t m, uint32_t off) { float f; std::memcpy(&f, &ram[m + off], 4); return f; };
+        const uint32_t size = static_cast<uint32_t>(ram.size());
+        int depth = 0;
 
-        md::BodyScale s;
-        md::scaleBody(ram.data(), static_cast<uint32_t>(ram.size()), m, 1500, s);
-        for (uint32_t i = 0; i < md::kBodyDims; ++i)
-            CHECK(at(md::kBodyDimOffsets[i]) == base[i] * 1.5f);
-        md::restoreBody(ram.data(), static_cast<uint32_t>(ram.size()), m, s);
-        CHECK(ram == before);   // bit for bit
+        {   // both monsters scaled by their own factor; the exact bits come back at the end
+            const uint32_t addrs[2] = {m0, m1};
+            const int milli[2] = {1500, 1250};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 2);
+            CHECK(depth == 1 && scope.active());
+            for (uint32_t i = 0; i < md::kBodyDims; ++i)
+                CHECK(at(m0, md::kBodyDimOffsets[i]) == base[i] * 1.5f && at(m1, md::kBodyDimOffsets[i]) == base[i] * 1.25f);
+        }
+        CHECK(ram == before && depth == 0);
 
-        md::scaleBody(ram.data(), static_cast<uint32_t>(ram.size()), m, 1000, s);   // the game's own size: nothing is written
+        {   // the game's own size (1000) and a monster that is no monster (null-ish, or ending past the RAM) are left alone
+            const uint32_t addrs[3] = {m0, 0x10, 0x4000 - 8};
+            const int milli[3] = {1000, 1500, 1500};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 3);
+            CHECK(ram == before);
+        }
+        CHECK(ram == before && depth == 0);
+
+        {   // a scope inside a scope does nothing: the size is applied once, and only the outer one puts the bits back
+            const uint32_t addrs[1] = {m0};
+            const int milli[1] = {1500};
+            md::BodyScope outer(ram.data(), size, depth, addrs, milli, 1);
+            {
+                md::BodyScope inner(ram.data(), size, depth, addrs, milli, 1);
+                CHECK(!inner.active() && depth == 1);
+                CHECK(at(m0, 0xC4) == 40.f * 1.5f);   // not 40 * 1.5 * 1.5
+            }
+            CHECK(at(m0, 0xC4) == 40.f * 1.5f && depth == 1);
+        }
+        CHECK(ram == before && depth == 0);
+
+#ifndef __EMSCRIPTEN__   // the browser build has no C++ exceptions, so nothing unwinds through a stretch there
+        try   // an exception leaving the stretch (an unwind) still puts the bits back
+        {
+            const uint32_t addrs[1] = {m1};
+            const int milli[1] = {2000};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 1);
+            CHECK(at(m1, 0xB8) == 40.f);
+            throw 1;
+        }
+        catch (int) {}
+        CHECK(ram == before && depth == 0);
+#endif
+
+        {   // the addresses are copied when the scope opens: changing the caller's table afterwards does not move the restore
+            uint32_t addrs[1] = {m0};
+            const int milli[1] = {1500};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 1);
+            addrs[0] = m1;
+            (void)scope;
+        }
         CHECK(ram == before);
-        md::scaleBody(ram.data(), static_cast<uint32_t>(ram.size()), 0x10, 1500, s);   // a null-ish monster
-        md::scaleBody(ram.data(), static_cast<uint32_t>(ram.size()), 0x4000 - 8, 1500, s);   // one that ends past the RAM
-        md::restoreBody(ram.data(), static_cast<uint32_t>(ram.size()), 0x4000 - 8, s);
-        CHECK(ram == before);
 
-        // the game rewrote a dimension inside the update (a monster set up again): that value stays, the others come back
-        md::scaleBody(ram.data(), static_cast<uint32_t>(ram.size()), m, 2000, s);
-        const float fresh = 99.f;
-        std::memcpy(&ram[m + 0xC4], &fresh, 4);
-        md::restoreBody(ram.data(), static_cast<uint32_t>(ram.size()), m, s);
-        CHECK(at(0xC4) == 99.f && at(0xB4) == 10.f && at(0xB8) == 20.f && at(0xC0) == 3.f && at(0x2BC) == 7.f);
+        {   // the game rewrote a dimension inside the stretch (nothing is known to: initDynamics only runs at the level's load): the base still goes back, and it is counted
+            const uint32_t addrs[1] = {m0};
+            const int milli[1] = {1500};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 1);
+            const float fresh = 99.f;
+            std::memcpy(&ram[m0 + 0xC4], &fresh, 4);
+            CHECK(scope.restore() == 1);
+            CHECK(at(m0, 0xC4) == 40.f && depth == 0);
+            CHECK(scope.restore() == 0);   // restoring twice does nothing more
+        }
+        CHECK(ram == before);
     }
 
     // Fast Monsters: full speed almost at once (acceleration well above the speed factor) and every animation of a monster at
@@ -7295,6 +7345,222 @@ TEST(matchresult_publishes_the_cells_the_page_reads)
     CHECK(mr::cell(0) == 1 && mr::cell(1) == 2 && mr::cell(2) == 3 && mr::cell(3) == 4 && mr::cell(4) == 0);
     CHECK(mr::cell(5) == 5 && mr::cell(6) == 3 && mr::cell(7) == 1 && mr::cell(8) == 1);
     CHECK(mr::cell(9) == 0 && mr::cell(10) == 0);   // slots past the fighters read 0
+}
+
+TEST(flaregpu_depth_threshold_matches_cpu_gsz)
+{
+    namespace fg = wotm::flaregpu;
+    const float zScale = 0.0f, zOff = 16777215.0f;
+    const double zn = 2.0, zf = 20000.0;
+    const uint32_t thrs[] = {0u, 800u, 2000u, 10000u, 100000u, 1000000u, 8000000u, 16777214u, 16777215u};
+    for (uint32_t thr : thrs)
+    {
+        const float dThr = fg::depthThreshold(thr, zScale, zOff, zn, zf);
+        // Check a dense sweep of 16-bit and 24-bit depth values away from the exact float32 rounding boundary
+        for (int i = 0; i <= 4096; ++i)
+        {
+            const float d = float(i) / 4096.0f;
+            if (std::fabs(d - dThr) < 1e-6f) continue;
+            const bool cpuVis = fg::refGsZ(d, zScale, zOff, zn, zf) <= thr;
+            const bool gpuVis = (d >= 1.0f) || (d > dThr);
+            CHECK(cpuVis == gpuVis);
+        }
+    }
+    // Edge cases: thr above 24-bit max is always visible; negative dz only shows sky (d >= 1.0)
+    CHECK(fg::depthThreshold(16777215u, zScale, zOff, zn, zf) < 0.0f);
+    CHECK(fg::depthThreshold(5u, 100.0f, zOff, zn, zf) == 1.0f);
+    CHECK(fg::depthThreshold(100u, 50.0f, 0.0f, zn, zf) < 0.0f);
+    CHECK(fg::depthThreshold(40u, 50.0f, 0.0f, zn, zf) == 1.0f);
+}
+
+TEST(flaregpu_depth_tex_format_maps_all_webgl2_and_gl3_depth_formats)
+{
+    namespace fg = wotm::flaregpu;
+    const fg::DepthTexFmt d16 = fg::depthTexFormat(0x81A5);
+    CHECK(d16.internalFmt == 0x81A5 && d16.format == 0x1902 && d16.type == 0x1403 && d16.attachment == 0x8D00);
+    const fg::DepthTexFmt d24 = fg::depthTexFormat(0x81A6);
+    CHECK(d24.internalFmt == 0x81A6 && d24.format == 0x1902 && d24.type == 0x1405 && d24.attachment == 0x8D00);
+    const fg::DepthTexFmt d32 = fg::depthTexFormat(0x81A7);
+    CHECK(d32.internalFmt == 0x81A7 && d32.format == 0x1902 && d32.type == 0x1405 && d32.attachment == 0x8D00);
+    const fg::DepthTexFmt dUnsized = fg::depthTexFormat(0x1902);
+    CHECK(dUnsized.internalFmt == 0x81A6 && dUnsized.attachment == 0x8D00);
+    const fg::DepthTexFmt dUnsized16 = fg::depthTexFormat(0x1902, 16);
+    CHECK(dUnsized16.internalFmt == 0x81A5 && dUnsized16.type == 0x1403 && dUnsized16.attachment == 0x8D00);
+    const fg::DepthTexFmt dUnsized32 = fg::depthTexFormat(0x1902, 32);
+    CHECK(dUnsized32.internalFmt == 0x81A7 && dUnsized32.type == 0x1405 && dUnsized32.attachment == 0x8D00);
+    const fg::DepthTexFmt d32f = fg::depthTexFormat(0x8CAC);
+    CHECK(d32f.internalFmt == 0x8CAC && d32f.type == 0x1406 && d32f.attachment == 0x8D00);
+    const fg::DepthTexFmt d24s8 = fg::depthTexFormat(0x88F0);
+    CHECK(d24s8.internalFmt == 0x88F0 && d24s8.format == 0x84F9 && d24s8.type == 0x84FA && d24s8.attachment == 0x821A);
+    const fg::DepthTexFmt d32fs8 = fg::depthTexFormat(0x8CAD);
+    CHECK(d32fs8.internalFmt == 0x8CAD && d32fs8.format == 0x84F9 && d32fs8.type == 0x8DAD && d32fs8.attachment == 0x821A);
+}
+
+TEST(flaregpu_draw_policy_keeps_browser_default_off_and_never_falls_back_to_cpu)
+{
+    namespace fg = wotm::flaregpu;
+    // Desktop: CPU by default; WOTM_GPUFLARE=1 allows GPU with CPU fallback; WOTM_NOFLARE/WOTM_NOFX skips
+    CHECK(fg::resolveDrawPolicy(false, nullptr, nullptr, nullptr) == fg::DrawPolicy::Cpu);
+    CHECK(fg::resolveDrawPolicy(false, nullptr, nullptr, "0") == fg::DrawPolicy::Cpu);
+    CHECK(fg::resolveDrawPolicy(false, nullptr, nullptr, "1") == fg::DrawPolicy::GpuWithCpuFallback);
+    CHECK(fg::resolveDrawPolicy(false, nullptr, "1", "1") == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(false, "1", nullptr, "1") == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(false, "0", "0", "1") == fg::DrawPolicy::GpuWithCpuFallback);
+    // Browser (__EMSCRIPTEN__): OFF by default; WOTM_GPUFLARE=1 enables GPU-only (never CPU glReadPixels fallback)
+    CHECK(fg::resolveDrawPolicy(true, nullptr, nullptr, nullptr) == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(true, nullptr, nullptr, "0") == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(true, nullptr, "0", nullptr) == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(true, nullptr, nullptr, "1") == fg::DrawPolicy::GpuOnly);
+    CHECK(fg::resolveDrawPolicy(true, nullptr, "1", "1") == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(true, "1", nullptr, "1") == fg::DrawPolicy::Skip);
+}
+
+TEST(flaregpu_chunk_ranges_cover_unbounded_flare_counts)
+{
+    namespace fg = wotm::flaregpu;
+    CHECK(fg::chunkCount(0, 128) == 0);
+    CHECK(fg::chunkCount(1, 128) == 1);
+    CHECK(fg::chunkCount(128, 128) == 1);
+    CHECK(fg::chunkCount(129, 128) == 2);
+    CHECK(fg::chunkCount(300, 128) == 3);
+    CHECK(fg::chunkLen(300, 0, 128) == 128);
+    CHECK(fg::chunkLen(300, 128, 128) == 128);
+    CHECK(fg::chunkLen(300, 256, 128) == 44);
+}
+
+TEST(flaregpu_prepare_entry_computes_bounds_direction_and_layer_cutoffs)
+{
+    namespace fg = wotm::flaregpu;
+    struct FakeFl { float x, y, z, w, zfudge, dot, bw, rgb[3], intensity; uint32_t flags, id; };
+    struct FakeSpr { float rgba[4]; };
+    FakeSpr spr[3] = {{{128.f, 128.f, 128.f, 1.f}}, {{64.f, 32.f, 16.f, 0.5f}}, {{32.f, 16.f, 8.f, 0.25f}}};
+
+    // Infinity flare with debounce ID 7 and directional cone
+    FakeFl sun{2048.f, 2048.f, 100.f, 100.f, 0.f, 0.9f, 0.5f, {1.f, 0.8f, 0.5f}, 4000.f, 0x89u, 7u};
+    fg::PrepEntry pe;
+    CHECK(fg::prepareEntry(sun, 2048.f, 2048.f, 640.f, 224.f, 0.f, 16777215.f, 2.0, 20000.0, spr, 3, pe));
+    CHECK(pe.inf && pe.debId == 7 && pe.drawOn);
+    CHECK(pe.bx == 318 && pe.by == 112);   // 2048 - (2048 - 320) - 2 = 318; 2048 - (2048 - 112) = 112
+    // Directional factor: k = 0.9 + 0.5 - 1 = 0.4; dirMul = 0.4 / 0.5 = 0.8; q = 0.01
+    CHECK(std::fabs(pe.qDir - 0.008f) < 1e-6f);
+    CHECK(std::fabs(pe.q2Dir - 0.00008f) < 1e-8f);
+    // Layer 0 maxC = 128 >= 1 -> layer 1 minBright = 0; layer 1 scale = 64 * 1 * 0.5 = 32 -> layer 2 minBright = 1/32
+    CHECK(pe.minBright[0] == 0.f && pe.minBright[1] == 0.f);
+    CHECK(std::fabs(pe.minBright[2] - (1.f / 32.f)) < 1e-6f);
+
+    // Directional light outside its cone is still occlusion-tested/debounced if flags & 0xFF, but not drawn
+    FakeFl offCone = sun;
+    offCone.dot = 0.1f;   // k = 0.1 + 0.5 - 1 = -0.4 <= 0
+    CHECK(fg::prepareEntry(offCone, 2048.f, 2048.f, 640.f, 224.f, 0.f, 16777215.f, 2.0, 20000.0, spr, 3, pe));
+    CHECK(!pe.drawOn && pe.debId == 7);
+
+    // Zero flags byte is skipped completely
+    FakeFl dead = sun;
+    dead.flags = 0;
+    CHECK(!fg::prepareEntry(dead, 2048.f, 2048.f, 640.f, 224.f, 0.f, 16777215.f, 2.0, 20000.0, spr, 3, pe));
+}
+
+static bool checkShaderStructure(const char *src)
+{
+    const std::string es = wotm_glsl::forTarget(src, true);
+    if (es.rfind("#version 300 es\n", 0) != 0) return false;
+    if (es.find("precision ") == std::string::npos) return false;
+    if (es.find("void main()") == std::string::npos) return false;
+    int brace = 0, paren = 0;
+    for (char c : es)
+    {
+        if (c == '{') ++brace;
+        else if (c == '}') { if (--brace < 0) return false; }
+        else if (c == '(') ++paren;
+        else if (c == ')') { if (--paren < 0) return false; }
+    }
+    return brace == 0 && paren == 0;
+}
+
+TEST(flaregpu_shaders_convert_to_glsl_es_300)
+{
+    namespace fg = wotm::flaregpu;
+    const char *srcs[] = {fg::occVertexShader(), fg::occFragmentShader(), fg::debVertexShader(),
+                          fg::debFragmentShader(), fg::sprVertexShader(), fg::sprFragmentShader()};
+    for (const char *s : srcs) CHECK(checkShaderStructure(s));
+    // Verify uniform and varying interfaces match between VS/FS and C++ callers
+    CHECK(std::string(fg::occFragmentShader()).find("uDepthTex") != std::string::npos);
+    CHECK(std::string(fg::occFragmentShader()).find("uDebounceTex") != std::string::npos);
+    CHECK(std::string(fg::occFragmentShader()).find("uFbSize") != std::string::npos);
+    CHECK(std::string(fg::occFragmentShader()).find("uMap") != std::string::npos);
+    CHECK(std::string(fg::debFragmentShader()).find("uOccTex") != std::string::npos);
+    CHECK(std::string(fg::sprVertexShader()).find("uOccTex") != std::string::npos);
+    CHECK(std::string(fg::sprVertexShader()).find("uSprGeom") != std::string::npos);
+    CHECK(std::string(fg::sprFragmentShader()).find("uTex") != std::string::npos);
+    CHECK(std::string(fg::sprFragmentShader()).find("uAlphaRef") != std::string::npos);
+    CHECK(std::string(fg::sprFragmentShader()).find("uGsTrunc") != std::string::npos);
+}
+
+TEST(partgpu_quad_expansion_matches_billboard_and_rotated_debris)
+{
+    namespace pg = wotm::partgpu;
+    const float R[3] = {1.f, 0.f, 0.f}, U[3] = {0.f, 0.f, 1.f};
+    // Unrotated sprite: corners (-r,-r), (+r,-r), (+r,+r), (-r,+r) with UV (u0,v1), (u1,v1), (u1,v0), (u0,v0)
+    const pg::PartInst spr{10.f, 20.f, 30.f, 4.f, 0.1f, 0.2f, 0.9f, 0.8f, 0.f, {128, 64, 32, 128}};
+    float pos[4][3], uv[4][2];
+    pg::expandQuadCpu(spr, R, U, pos, uv);
+    CHECK(pos[0][0] == 6.f && pos[0][1] == 20.f && pos[0][2] == 26.f);
+    CHECK(pos[1][0] == 14.f && pos[1][1] == 20.f && pos[1][2] == 26.f);
+    CHECK(pos[2][0] == 14.f && pos[2][1] == 20.f && pos[2][2] == 34.f);
+    CHECK(pos[3][0] == 6.f && pos[3][1] == 20.f && pos[3][2] == 34.f);
+    CHECK(uv[0][0] == 0.1f && uv[0][1] == 0.8f && uv[2][0] == 0.9f && uv[2][1] == 0.2f);
+
+    // Rotated debris (+90 deg): ax = U * hs, ay = -R * hs
+    const pg::PartInst deb{0.f, 0.f, 0.f, 2.f, 0.f, 0.f, 1.f, 1.f, 1.57079632679f, {128, 128, 128, 128}};
+    pg::expandQuadCpu(deb, R, U, pos, uv);
+    CHECK(std::fabs(pos[0][0] - 2.f) < 1e-5f && std::fabs(pos[0][2] - (-2.f)) < 1e-5f);
+    CHECK(std::fabs(pos[1][0] - 2.f) < 1e-5f && std::fabs(pos[1][2] - 2.f) < 1e-5f);
+    CHECK(std::fabs(pos[2][0] - (-2.f)) < 1e-5f && std::fabs(pos[2][2] - 2.f) < 1e-5f);
+}
+
+TEST(partgpu_batch_coalesces_matching_state_and_preserves_draw_order)
+{
+    namespace pg = wotm::partgpu;
+    pg::Batch b;
+    const float R[3] = {1.f, 0.f, 0.f}, U[3] = {0.f, 1.f, 0.f};
+    const float U2[3] = {0.f, 0.f, 1.f};
+    const pg::PartInst p{0, 0, 0, 1, 0, 0, 1, 1, 0, {128, 128, 128, 128}};
+    b.pushQuad(p, 10, 0x44, false, false, true, 0.f, R, U);
+    b.pushQuad(p, 10, 0x44, false, false, true, 0.f, R, U);   // merges into cmd 0
+    b.pushQuad(p, 11, 0x44, false, false, true, 0.f, R, U);   // different texture -> cmd 1
+    b.pushQuad(p, 11, 0x44, false, false, true, 0.f, R, U2);  // different axis (e.g. peds) -> cmd 2
+    const pg::PartVert v{0, 0, 0, 0, 0, {128, 128, 128, 128}};
+    b.pushTri(v, v, v, 11, 0x48, true, false, true, true, 0.f);   // tri -> cmd 3
+    b.pushTri(v, v, v, 11, 0x48, true, false, true, true, 0.f);   // merges into cmd 3
+    b.pushLine(v, v, 1, 0x44, false, false, false, 0.f);          // line -> cmd 4
+    CHECK(b.insts().size() == 4 && b.verts().size() == 8 && b.cmds().size() == 5);
+    CHECK(b.cmds()[0].kind == pg::Cmd::InstQuad && b.cmds()[0].first == 0 && b.cmds()[0].count == 2);
+    CHECK(b.cmds()[1].kind == pg::Cmd::InstQuad && b.cmds()[1].first == 2 && b.cmds()[1].count == 1);
+    CHECK(b.cmds()[2].kind == pg::Cmd::InstQuad && b.cmds()[2].first == 3 && b.cmds()[2].count == 1);
+    CHECK(b.cmds()[3].kind == pg::Cmd::Tri && b.cmds()[3].first == 0 && b.cmds()[3].count == 6 && b.cmds()[3].repS);
+    CHECK(b.cmds()[4].kind == pg::Cmd::Line && b.cmds()[4].first == 6 && b.cmds()[4].count == 2 && !b.cmds()[4].fge);
+}
+
+TEST(partgpu_shaders_convert_to_glsl_es_300)
+{
+    namespace pg = wotm::partgpu;
+    const char *srcs[] = {pg::instVertexShader(), pg::vertVertexShader(), pg::fragmentShader()};
+    for (const char *s : srcs) CHECK(checkShaderStructure(s));
+    for (const char *vs : {pg::instVertexShader(), pg::vertVertexShader()})
+    {
+        const std::string v(vs);
+        CHECK(v.find("uMvp") != std::string::npos && v.find("uFogParams") != std::string::npos &&
+              v.find("out vec2 fragTexCoord;") != std::string::npos &&
+              v.find("out vec4 fragColor;") != std::string::npos &&
+              v.find("out float fragFog;") != std::string::npos);
+    }
+    const std::string fs(pg::fragmentShader());
+    CHECK(fs.find("in vec2 fragTexCoord;") != std::string::npos &&
+          fs.find("in vec4 fragColor;") != std::string::npos &&
+          fs.find("in float fragFog;") != std::string::npos &&
+          fs.find("uTex") != std::string::npos && fs.find("uAlphaRef") != std::string::npos &&
+          fs.find("uFogColor") != std::string::npos && fs.find("uGsTrunc") != std::string::npos &&
+          fs.find("uFge") != std::string::npos && fs.find("uPm") != std::string::npos);
 }
 
 int main()

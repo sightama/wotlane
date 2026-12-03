@@ -2806,6 +2806,30 @@ public:
             order.push_back({-(dx * dx + dy * dy + dz * dz), i});   // farthest first
         }
         std::sort(order.begin(), order.end());
+        if (shaderOn_ && Particles::useInstPart() && fx.partGpu.ready()) {
+            fx.partGpu.batch.clear();
+            auto ch = [](float v) { return uint8_t(128.f * std::max(0.f, std::min(1.f, v))); };
+            for (const auto &o : order) {
+                const Sprite &s = sprites[o.second];
+                int tw = 0, th = 0;
+                const unsigned id = fxTexture(ram, s.texId, s.tex0, tw, th);
+                if (!id) continue;
+                partgpu::PartInst inst{s.pos[0], s.pos[1], s.pos[2], s.size * 0.5f, s.uv[0], s.uv[1], s.uv[2], s.uv[3], s.rot, {}};
+                if (s.gsCol) {
+                    inst.rgba[0] = uint8_t(s.gsCol); inst.rgba[1] = uint8_t(s.gsCol >> 8);
+                    inst.rgba[2] = uint8_t(s.gsCol >> 16); inst.rgba[3] = uint8_t(s.gsCol >> 24);
+                } else {
+                    inst.rgba[0] = ch(s.rgba[0]); inst.rgba[1] = ch(s.rgba[1]);
+                    inst.rgba[2] = ch(s.rgba[2]); inst.rgba[3] = ch(s.rgba[3]);
+                }
+                const uint8_t bl = s.opaque ? kGsNoAbe : kGsAlphaNormal;
+                fx.partGpu.batch.pushQuad(inst, id, bl, gsBlendPremul(bl), s.opaque, true, float(s.aref), R, U);
+            }
+            fx.partGpu.flush(fogU_, [](uint8_t bl) { gsBlend(bl); });
+            gsBlend(kGsAlphaNormal);
+            rlNormal3f(0.f, 0.f, 0.f);
+            return;
+        }
         rlDisableBackfaceCulling();
         rlDisableDepthMask();
         shaderNormal(0.f, true, true);   // fog (FGE) and GS alpha in the draw shader, like the debris XGKICK
@@ -3259,6 +3283,7 @@ public:
             // 2 levels below float; WOTM_GSTRUNC=0 goes back to float
             const int gsTruncLoc = GetShaderLocation(alphaShader_, "gsTrunc");
             const float gsTrunc = (std::getenv("WOTM_GSTRUNC") && std::atoi(std::getenv("WOTM_GSTRUNC")) == 0) ? 0.0f : 1.0f;
+            gsTruncVal_ = gsTrunc;
             if (gsTruncLoc >= 0) SetShaderValue(alphaShader_, gsTruncLoc, &gsTrunc, SHADER_UNIFORM_FLOAT);
         }
         const bool useShader = !wire && alphaShader_.id > 0;
@@ -3283,6 +3308,10 @@ public:
                 std::fprintf(stderr, "[fog] FA %.3f FB %.1f max %.1f color %.0f %.0f %.0f row3 %.3f %.3f %.3f %.3f\n", fog_.fa, fog_.fb, fog_.maxVal,
                              fog_.col[0] * 255.f, fog_.col[1] * 255.f, fog_.col[2] * 255.f, row3[0], row3[1], row3[2], row3[3]);
             if (fogLoc_[4] >= 0) SetShaderValue(alphaShader_, fogLoc_[4], &splitX, SHADER_UNIFORM_FLOAT);
+            for (int k = 0; k < 3; ++k) { fogU_.eye[k] = eye_[k]; fogU_.params[k] = params[k]; fogU_.color[k] = fog_.col[k]; }
+            for (int k = 0; k < 4; ++k) fogU_.row3[k] = row3[k];
+            fogU_.splitX = splitX;
+            fogU_.gsTrunc = gsTruncVal_;
             BeginShaderMode(alphaShader_);
             g_premulShader = true;
         }
@@ -3326,20 +3355,22 @@ public:
             ProfScope ps(DrawProf::Fx);
             // Particle alpha test: the translucent packets don't touch TEST and inherit 0x7000D (As > 0) from restoreScreenDrawEnv;
             // debris brings its own TEST and closes with setClosingContext (0x5004B: As >= 4). Measured by the check (XGKICK's TEST).
-            if (!wire) setAlphaRef(sprites.empty() ? 0 : 3);
+            const int16_t fxAlphaRef = sprites.empty() ? 0 : 3;
+            if (!wire) setAlphaRef(fxAlphaRef);
             // particles with the RAM from the capture instant (fxRam_), not the live one the game is already rewriting; textures still come from live RAM
             const Ram fxRam = fxRam_ ? Ram{fxRam_.get(), ram.size} : ram;
             if (!wire) prepareDust(ram, fxRam);
-            if (!wire) fx.draw(fxRam, [&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); }, eye_);
+            if (!wire) fx.draw(fxRam, [&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); }, eye_,
+                               useShader ? &fogU_ : nullptr, float(fxAlphaRef));
             dustView_ = 0;
             if (!wire) setAlphaRef(kGsAlphaRef);
             if (!wire && !deferFlares && !fx.flares.e.empty()) {   // lens flare: screen, after the particles
-                if (fullDepth) {   // depth without waiting on the GPU, as in split screen (drawFlaresFor)
+                if (fullDepth && !Particles::useGpuFlares()) {   // depth without waiting on the GPU, as in split screen (drawFlaresFor)
                     rlDrawRenderBatchActive();
                     fullDepth->issue(rlGetFramebufferWidth(), rlGetFramebufferHeight(), fullDepthFbo, redrawId);
                     fx.depthAsync = fullDepth;
                 }
-                fx.drawFlares([&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); });
+                fx.drawFlares([&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); }, float(kGsAlphaRef), fullDepthFbo);
                 fx.depthAsync = nullptr;
             }
             rlDrawRenderBatchActive();
@@ -3377,11 +3408,12 @@ public:
     // request for this time's copy goes, from the `depthFbo` framebuffer the view draws into
     void drawFlaresFor(const Ram &ram, const Particles::FlareFrame &fl, const ViewCtx &vc, AsyncDepth *depth = nullptr, unsigned depthFbo = 0) {
         if (fl.e.empty()) return;
-        if (depth) {
+        const bool gpuFl = Particles::useGpuFlares();
+        if (depth && !gpuFl) {
             rlDrawRenderBatchActive();
             depth->issue(rlGetFramebufferWidth(), rlGetFramebufferHeight(), depthFbo, redrawId);
         }
-        fx.depthAsync = depth;
+        fx.depthAsync = gpuFl ? nullptr : depth;
         struct ResetDepth { Particles &p; ~ResetDepth() { p.depthAsync = nullptr; } } resetDepth{fx};
         const Particles::FlareFrame keepFl = fx.flares;
         const ViewCtx keepVc = vctx;
@@ -3392,7 +3424,7 @@ public:
             const bool useShader = beginShader(ram, false);
             rlEnableDepthTest();
             setAlphaRef(kGsAlphaRef);
-            fx.drawFlares([&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); });
+            fx.drawFlares([&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); }, float(kGsAlphaRef), depthFbo);
             rlDrawRenderBatchActive();
             if (useShader) EndShaderMode();
             g_premulShader = false;
@@ -4247,6 +4279,8 @@ private:
     VtxStream vs_;   // drawList vertices without rlgl's immediate mode (wotm_fx.hpp)
     int alphaRefLoc_ = -1;   // alpha test uniform (DrawItem::aref) in alphaShader_
     int fogLoc_[5] = {-1, -1, -1, -1, -1};   // fog uniforms in alphaShader_: fogEye, fogRow3, fogParams, fogColor, fogSplit
+    partgpu::FogUniforms fogU_{};
+    float gsTruncVal_ = 1.f;
     bool alphaShaderTried_ = false;
     std::unordered_map<uint64_t, bool> partial_;   // texture (texKey) with semi-transparent alpha
     std::unordered_map<uint64_t, uint8_t> texAmax_;   // largest raw alpha of the texture (texKey): 0x80 = 1.0, up to 0xFF

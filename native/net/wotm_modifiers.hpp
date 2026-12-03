@@ -58,44 +58,80 @@ inline bool writeCsScale(uint8_t *ram, uint32_t ramSize, uint32_t cs, float size
 }
 
 // A monster's hit volumes follow its size: the body dimensions (Monster::m_bodyHeight, m_heightAboveCOG, m_rearOffset, m_width) and the reach the
-// climb's body probe uses (Monster +0x2BC) are scaled by the same factor as the drawn model, but only while one game update runs. The base is the
-// float the guest holds when the update starts and the exact bits go back when it ends (a dimension the game rewrote meanwhile keeps its new
-// value), so nothing scaled is ever in a snapshot, a joiner's state or the next fight.
+// climb's body probe uses (Monster +0x2BC) are scaled by the same factor as the drawn model, but only for one stretch of game code (a BodyScope).
+// Nothing in the translated game writes these fields while a fight runs (only Monster::initDynamics and collisInitPoints do, both reached only from
+// Monster::initAfterDbLoad at the level's load), so the saved base goes back by the address it came from, whatever happened in between, and
+// restore() counts a field that no longer held what the scope wrote (never expected: the scope's user logs it). The rollback snapshot is only
+// taken from rtMain's fight loop, never inside a stretch, so no snapshot or joiner's state holds a scaled value.
 inline constexpr uint32_t kBodyDims = 5;
 inline constexpr uint32_t kBodyDimOffsets[kBodyDims] = {0xB4u, 0xB8u, 0xC0u, 0xC4u, 0x2BCu};
-struct BodyScale
-{
-    bool on = false;
-    float base[kBodyDims] = {};
-    float scaled[kBodyDims] = {};
-};
 inline bool bodyInRam(uint32_t ramSize, uint32_t m) { return m >= 0x1000u && m <= ramSize && ramSize - m >= 0x2BCu + 4u; }
-inline void scaleBody(uint8_t *ram, uint32_t ramSize, uint32_t m, int milli, BodyScale &out)
+
+class BodyScope
 {
-    out.on = false;
-    if (milli == 1000 || !bodyInRam(ramSize, m))
-        return;
-    const float factor = static_cast<float>(milli) / 1000.f;
-    for (uint32_t i = 0; i < kBodyDims; ++i)
+public:
+    static constexpr int kMaxMonsters = 16;
+    // Scales the monsters at addrs[0..n) (guest addresses) by milli[i]/1000 unless `depth` says a scope is open already (then this one does nothing).
+    // A factor of 1000 and an address that is no monster are left alone. The addresses are copied: the caller's table may change meanwhile.
+    BodyScope(uint8_t *ram, uint32_t ramSize, int &depth, const uint32_t *addrs, const int *milli, int n) : ram_(ram), depth_(depth)
     {
-        std::memcpy(&out.base[i], ram + m + kBodyDimOffsets[i], 4);
-        out.scaled[i] = out.base[i] * factor;
-        wotm::guestmem::put<float>(ram, m + kBodyDimOffsets[i], out.scaled[i]);
+        if (depth_ != 0)
+            return;
+        owner_ = true;
+        ++depth_;
+        for (int i = 0; i < n && count_ < kMaxMonsters; ++i)
+        {
+            if (milli[i] == 1000 || !bodyInRam(ramSize, addrs[i]))
+                continue;
+            Entry &e = entries_[count_++];
+            e.m = addrs[i];
+            const float factor = static_cast<float>(milli[i]) / 1000.f;
+            for (uint32_t d = 0; d < kBodyDims; ++d)
+            {
+                std::memcpy(&e.base[d], ram_ + e.m + kBodyDimOffsets[d], 4);
+                e.scaled[d] = e.base[d] * factor;
+                wotm::guestmem::put<float>(ram_, e.m + kBodyDimOffsets[d], e.scaled[d]);
+            }
+        }
     }
-    out.on = true;
-}
-inline void restoreBody(uint8_t *ram, uint32_t ramSize, uint32_t m, const BodyScale &s)
-{
-    if (!s.on || !bodyInRam(ramSize, m))
-        return;
-    for (uint32_t i = 0; i < kBodyDims; ++i)
+    BodyScope(const BodyScope &) = delete;
+    BodyScope &operator=(const BodyScope &) = delete;
+    ~BodyScope() { restore(); }
+
+    bool active() const { return owner_ && !restored_; }
+
+    // Puts every saved base back (the exact bits) and opens the way for the next scope; the number of fields that did not hold what was written
+    int restore()
     {
-        float now;
-        std::memcpy(&now, ram + m + kBodyDimOffsets[i], 4);
-        if (std::memcmp(&now, &s.scaled[i], 4) == 0)   // still what was written: put the base back (not changed by the game since)
-            wotm::guestmem::put<float>(ram, m + kBodyDimOffsets[i], s.base[i]);
+        if (!owner_ || restored_)
+            return 0;
+        restored_ = true;
+        int changed = 0;
+        for (int i = 0; i < count_; ++i)
+            for (uint32_t d = 0; d < kBodyDims; ++d)
+            {
+                float now;
+                std::memcpy(&now, ram_ + entries_[i].m + kBodyDimOffsets[d], 4);
+                changed += std::memcmp(&now, &entries_[i].scaled[d], 4) != 0 ? 1 : 0;
+                wotm::guestmem::put<float>(ram_, entries_[i].m + kBodyDimOffsets[d], entries_[i].base[d]);
+            }
+        --depth_;
+        return changed;
     }
-}
+
+private:
+    struct Entry
+    {
+        uint32_t m = 0;
+        float base[kBodyDims] = {};
+        float scaled[kBodyDims] = {};
+    };
+    uint8_t *ram_;
+    int &depth_;
+    Entry entries_[kMaxMonsters];
+    int count_ = 0;
+    bool owner_ = false, restored_ = false;
+};
 
 // An animation clip's clock (_animControlNode +0x14..+0x1C): its time is startTime + fields * deltaTime, where fields is
 // now - startField while it runs and startField itself while paused. deltaTime is the signed playback speed.
