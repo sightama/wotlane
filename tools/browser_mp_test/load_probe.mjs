@@ -68,6 +68,13 @@ const rows = [];
 
 async function visit(label, path) {
   const context = await engine.launchPersistentContext(profile, { ...launchOpts, viewport: { width: 960, height: 600 } });
+  await context.addInitScript(() => {   // the page's disc channel: bytes the game waited for against the background prefetch's
+    window.__disc = { game: 0, background: 0 };
+    new BroadcastChannel('wotlane-disc').onmessage = (e) => {
+      if (typeof e.data === 'number') window.__disc.game += e.data;
+      else if (typeof e.data?.prefetch === 'number') window.__disc.background += e.data.prefetch;
+    };
+  });
   const page = await context.newPage();
   const wasmBytes = { n: 0 };
   if (browserName !== 'firefox') {
@@ -100,9 +107,10 @@ async function visit(label, path) {
     }
     await new Promise((r) => setTimeout(r, 100));
   }
+  const disc = await page.evaluate(() => window.__disc).catch(() => ({ game: 0, background: 0 }));
   const bytes = proxy.stats().bytesDown - before;
   await context.close();
-  rows.push({ label, ...marks, bytes, wasm: wasmBytes.n });
+  rows.push({ label, ...marks, bytes, wasm: wasmBytes.n, disc });
 }
 
 try {
@@ -110,8 +118,8 @@ try {
   if (visits.includes('warm')) await visit('warm', kind === 'fight' ? `/b/${pageOf(dist)}/?WOTM_MATCH=${fightSpec}&WOTM_AIVSAI=1&PS2X_STATS=1` : `/b/${pageOf(dist)}/`);
   if (visits.includes('deploy')) await visit('deploy', kind === 'fight' ? `/b/${pageOf(laterDist)}/?WOTM_MATCH=${fightSpec}&WOTM_AIVSAI=1&PS2X_STATS=1` : `/b/${pageOf(laterDist)}/`);
   const f = (x) => (x === undefined ? '   n/a' : x.toFixed(1).padStart(6));
-  lines.push('visit    page usable  runtime start  ready   MiB over the line  wasm MiB');
-  for (const r of rows) lines.push(`${r.label.padEnd(8)} ${f(r.front)} s    ${f(r.runtime)} s    ${f(r.ready)} s  ${MiB(r.bytes).padStart(8)}           ${browserName === 'firefox' ? 'n/a' : MiB(r.wasm)}${r.timeout ? '  TIMEOUT' : ''}`);
+  lines.push('visit    page usable  runtime start  ready   MiB over the line  wasm MiB  disc: game / background MiB (uncompressed)');
+  for (const r of rows) lines.push(`${r.label.padEnd(8)} ${f(r.front)} s    ${f(r.runtime)} s    ${f(r.ready)} s  ${MiB(r.bytes).padStart(8)}           ${browserName === 'firefox' ? 'n/a' : MiB(r.wasm)}    ${MiB(r.disc.game)} / ${MiB(r.disc.background)}${r.timeout ? '  TIMEOUT' : ''}`);
 } catch (e) {
   lines.push(`error: ${e.stack || e.message}`);
   process.exitCode = 1;

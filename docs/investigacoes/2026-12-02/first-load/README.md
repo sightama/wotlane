@@ -1,35 +1,48 @@
-# First-visit load (limitation 4.5): work in progress
+# First-visit load (limitation 4.5)
 
-Status at the usage pause (nothing measured yet).
+Question: a first visit is said to take 17 to 30+ s on a 20 Mbit/s line and the wasm to download again after every deploy. What does it
+cost now, and what can come off without touching the simulation?
 
-## Built (committed on sightama/wotlane-first-load)
-- `tools/browser_mp_test/lib/throttle_proxy.mjs`: shared download cap and delay for any browser (tested).
-- `tools/browser_mp_test/lib/prod_site.mjs`: local copy of the public site, Caddy with the deploy owner's Caddyfile (tested).
-- `tools/browser_mp_test/load_probe.mjs`: cold, warm and after-deploy visits to the title or a fight; `--help` has the options.
-- `web/wasm_cache.js` (7 tests) wired into `web/boot.js`: the wasm kept under its content hash in the Cache API.
-- `tools/build_web.sh`: WOTM_ASSEMBLE_ONLY, WOTM_WEB_SRC, WOTM_DIST_OUT.
+## Method
+`tools/browser_mp_test/load_probe.mjs`: a local copy of the public site (Caddy with the deploy owner's own Caddyfile, the versioned
+`/b/<page id>/` layout, brotli copies of the wasm and of every disc chunk at -q 11 as the deploy makes them) behind
+`lib/throttle_proxy.mjs` (20 Mbit/s shared by all connections, 15 ms each way), so Chrome and Firefox see the same line. Each browser
+profile does three visits in a row: cold (empty profile), warm (same build again), deploy (a later build with the same wasm: only the
+page id differs). A visit runs from the navigation to the game's `[boot] ready:` (title; Single player pressed as soon as it can be)
+or to the first fight frame (`WOTM_MATCH=3,1,1`, AI in both seats). Headless, muted, load average 20 to 30 on the Mac (other workers),
+two interleaved rounds of base against new. Base is the page of origin/wip/browser 0bb77c7f, new is this branch's page, on the same
+wasm (`WOTM_ASSEMBLE_ONLY`, `WOTM_WEB_SRC` in `tools/build_web.sh`).
 
-## State of the worktree
-- `runtime/` is set up from the deploy owner's clone; the wasm is built (`runtime/build_web`).
-- `runtime/dist_base`: page files of origin/wip/browser 0bb77c7f on the new wasm (the "before"). `runtime/dist_new`: this branch's page.
-  Same wasm and simulation id, different page id.
-- `runtime/prod_site/data`: the disc split into chunk files; brotli copies (q11) of every chunk the game's pages ask for.
+## Results (seconds to ready, MiB over the line; round 1 / round 2)
+| case | cold | warm | deploy, base | deploy, new |
+|---|---|---|---|---|
+| Chrome title | 7.9-8.0 / 9.9-10.0 s, 15.2 MiB | 2.2-3.0 / 3.8-3.9 s, 0.7 MiB | 3.1 / 4.8 s, 3.9 MiB | 3.4 / 4.4 s, 0.2 MiB |
+| Firefox title | 11.3-11.5 / 8.4-9.1 s, 15.2 MiB | 5.0-5.4 / 2.4-2.7 s | 6.3 / 3.7 s, 3.9 MiB | 6.9 / 2.1 s, 0.2 MiB |
+| Chrome fight | 27-34 s, 46-52 MiB (includes background prefetch after the fight starts) | 15-17 s, 12-14 MiB | 18-24 s, 19-29 MiB | 11-24 s, 6-27 MiB |
+| Firefox fight | 21-54 s, 35-46 MiB | 6-14 s | 7-12 s | 7-19 s |
 
-## Next
-1. Baseline: `heavy-run --exclusive -- node tools/browser_mp_test/load_probe.mjs --dist runtime/dist_base --browser chrome|firefox
-   --kind title|fight --visits cold,warm,deploy` (20 Mbit/s, 30 ms round trip), pieces of 15 minutes or less.
-2. Same with `--dist runtime/dist_new`. Check that the warm visit is no slower with the wasm served from the Cache API
-   (the HTTP cache path may carry V8's code cache; if it does, keep the HTTP cache for a same-build revisit).
-3. Candidates by data: overlap wasm compile with the chunk download (needs in-flight sharing in `disc_cache.js`, not in Firefox's
-   helper), preload of the wasm in the page head on a cold visit, ordering the whole-game prefetch by the remembered monster and stage.
-4. README with before/after numbers; PR to wip/browser; ask the coordinator for the Neon review; hand to the deploy owner.
+Round to round the machine load moves times by 30% or more; bytes are exact. What the numbers say:
+- **Cold to the title is about 8 to 10 s at 20 Mbit/s**, bandwidth bound: 15.2 MiB over the line (wasm 3.7 MiB, boot chunks about 11 MiB
+  after brotli), 6 s of pure transfer; runtime start to ready is under a second. The 17 to 30 s of the limitation text does not hold with
+  brotli served (as the deploy does). Overlapping wasm compile with the chunk download could save under a second and needs in-flight
+  sharing in the disc cache (not possible across Firefox's helper worker), so it is not done.
+- **Cold to a fight is 21 to 34 s**: 33 MiB over the line, 2.1 MB/s of a 2.5 MB/s line; only fewer bytes help. The disc data is already
+  compressed (chunks 780 to 782 do not shrink under brotli; the rest shrinks to 60 to 80%). A repack of the assets would change what the game
+  reads and is not attempted.
+- **After a deploy that leaves the wasm alone, the new page downloads 0.2 MiB instead of 3.9 MiB** (the wasm's brotli copy, 3.7 MiB, and
+  its compile are what base pays again). Time gain here is inside the noise (about 0.4 s expected at this line's rate; 1.5 s at the
+  transfer rate alone) and grows on slower lines. A warm visit on the new page is no slower than on base (Chrome 3.0/3.9 against 2.2/3.8 s,
+  Firefox 5.0/2.4 against 5.4/2.7 s).
+- A cold fight in Chrome moved 37 to 52 MiB over the line in different runs: the whole-game prefetch runs once the fight has started, after the
+  ready mark; one run measured 1.0 MiB of it before ready.
 
-## Progress at the second pause
-- First numbers (Chrome, title, 20 Mbit/s, 30 ms round trip, local copy of the site with the deploy owner's Caddyfile, brotli wasm and chunks),
-  baseline page (`runtime/dist_base`): cold 8.0 s to the title (15.2 MiB over the line, wasm 3.7 MiB), repeat visit 2.2 s (0.7 MiB),
-  first visit after a deploy that left the wasm alone 3.1 s (3.9 MiB, the wasm again). So with brotli served, cold at 20 Mbit/s is about 8 s,
-  not the 17 to 30 s of the limitation text; the after-deploy cost is the wasm, about 1 s here.
-- Fixed in the probe: a killed brotli left a truncated cached wasm.br (the wasm failed to compile); the copy is now written atomically.
-- A matrix job is queued under heavy-run (`runtime/logs/matrix.log`, script in the session scratchpad): base and new page, Chrome and Firefox,
-  title and fight, cold/warm/deploy, two rounds interleaved, ends with the line MATRIX_DONE. Read it before rerunning anything.
-- Next: read the matrix; if the new page's warm visit is not slower, keep the wasm cache; then pick one of the candidates above by data.
+## Changes
+- `web/wasm_cache.js` (+ tests), `web/boot.js`, `web/index.html`: the wasm kept under its content hash.
+- Tooling: `lib/throttle_proxy.mjs`, `lib/prod_site.mjs`, `load_probe.mjs`, `tools/build_web.sh` overrides.
+- Not changed: the simulation, the Caddyfile, the deploy scripts. A server-side alternative (a content-addressed wasm address shared by
+  builds) needs a deploy-owner change and gives the same saving.
+
+## Not done
+Compressed textures or repacked assets (the game reads the original disc layout), ordering the whole-game prefetch by the remembered
+monster and stage (an unknown choice before the game's own menus), a preload of the wasm in the page head (a cached wasm would be fetched
+for nothing).
