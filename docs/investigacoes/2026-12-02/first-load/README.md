@@ -54,3 +54,15 @@ is fetched once (streamed, else compiled from its clone); the page logs the real
 Proof, Chrome, no cap, direct fight, deploy visit: the page before the fix downloaded the wasm again (3.7 MiB, flagged FAILED, because a direct link starts the
 game before the cache lookup settles); the fixed page moved 0.0 MiB and compiled from the cache. Title: same. Firefox with the fixed page: warm and deploy
 visits 0.0 and 0.2 MiB over the line, from the cache, in both the fight and the title.
+
+## Part 2 (in progress, paused)
+- Correction: the fight rows above ended at the 300th frame line, about 6 s after the stage was on screen. `load_probe` now ends a fight at
+  `ready: stage on screen`. Chrome, 20 Mbit/s, load around 90: cold 17.7 s (34.6 MiB), cached 5.4 s; after the title and 30 s idle (prefetch running) a
+  first fight takes 9.7 to 10.6 s with 11 MiB still to download.
+- Bytes of a stage 1 first fight (`tools/web_chunk_report.py`): boot 8.7 MiB brotli, stage 16.2 (GEN1AMB.VPK and GEN1BAT.VPK, two whole music streams read
+  by the host sound engine at stage load, are 11.5 MiB raw of it), monsters 3.2, ELF 0.7, wasm 3.7. Deferring the music needs a change in
+  `native/wotm_snd.hpp` `playStream`, which open PR #271 rewrites: proposed, not built.
+- Whole-game prefetch does not slow a fight load (Chrome A/B, no cap: 10.6/10.0 s with it, 11.3/9.8 s without).
+- Built, committed, not pushed or reviewed: `gameChunkGroups` in `web/game_prefetch.js` (remembered or first stage, every monster's first costume, then
+  other stages). Its A/B (`--fights`, base against order) was queued; log runtime/logs/menu2.log, ends MENU2_DONE.
+- Next: read menu2.log; keep the order change only if the first fight after a menu dwell is faster; push, PR, Neon review.
