@@ -1,6 +1,7 @@
 // ABOUTME: Times a visit to the game on a local copy of the public site behind a throttled line: first visit, repeat visit, and the
 // ABOUTME: first visit after a deploy that left the wasm alone, to the title or to a fight, in Chrome or Firefox, with the bytes moved.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir, loadavg } from 'node:os';
 import { join } from 'node:path';
 import { loadPlaywright, chromiumOptions, firefoxOptions, REPO } from './lib/infra.mjs';
@@ -22,6 +23,9 @@ const HELP = `Usage: node tools/browser_mp_test/load_probe.mjs [options]
                    change under test, as long as its wasm is the one of --dist
   --expect-wasm-cache  exit 1 unless the warm and deploy visits ran from the wasm kept in the Cache API (the page logs "wasm from the cache"):
                    catches a page that downloads the wasm again, as a direct fight link once did
+  --settle S       with --fights: how long the first (title) visit stays on the title after it is ready, the whole-game prefetch running (default 30)
+  --fights LIST    ';'-separated WOTM_MATCH specs (e.g. '3,1,1;7,9,8'): a title visit that settles, then each fight in a copy of that profile,
+                   timed to the first fight frame: the wait of a player who reads the menus first (replaces --visits)
   --timeout S      give up on a visit after S seconds (default 240)
   --out <dir>      where the site and the profiles are made (default <repo>/runtime/load_probe)
 A visit's time runs from the navigation to the game log's "[boot] ... ready:" (title) or the first "[native] frame" (fight).
@@ -39,6 +43,8 @@ const delayMs = Number(opt('delay', '15'));
 const kind = opt('kind', 'title');
 const fightSpec = opt('fight', '3,1,1');
 const expectWasmCache = args.includes('--expect-wasm-cache');
+const fights = opt('fights', '') ? opt('fights', '').split(';') : [];
+const settleSecs = Number(opt('settle', '30'));
 const visits = opt('visits', 'cold,warm,deploy').split(',');
 const later = opt('later', '');
 const out = opt('out', join(REPO, 'runtime/load_probe'));
@@ -69,8 +75,8 @@ const profile = mkdtempSync(join(tmpdir(), 'wotm-load-'));
 const lines = [`${browserName}, ${kind}${kind === 'fight' ? ' ' + fightSpec : ''}, ${mbps ? mbps + ' Mbit/s' : 'no cap'}, ${delayMs * 2} ms round trip; load ${loadavg().map((x) => x.toFixed(1)).join(' ')}`];
 const rows = [];
 
-async function visit(label, path) {
-  const context = await engine.launchPersistentContext(profile, { ...launchOpts, viewport: { width: 960, height: 600 } });
+async function visit(label, path, { k = kind, dir = profile, settle = 0 } = {}) {
+  const context = await engine.launchPersistentContext(dir, { ...launchOpts, viewport: { width: 960, height: 600 } });
   await context.addInitScript(() => {   // the page's disc channel: bytes the game waited for against the background prefetch's
     window.__disc = { game: 0, background: 0 };
     new BroadcastChannel('wotlane-disc').onmessage = (e) => {
@@ -91,7 +97,7 @@ async function visit(label, path) {
   const t0 = Date.now();
   await page.goto(`${base}${path}`);
   const marks = {};
-  const done = kind === 'fight' ? /\[native\] frame \d+ redraws=/ : /\[boot\].*ready:/;
+  const done = k === 'fight' ? /\[native\] frame \d+ redraws=/ : /\[boot\].*ready:/;
   let clicked = false;
   for (;;) {
     if (Date.now() - t0 > (Number(opt("timeout", "240")) * 1000)) { marks.timeout = true; lines.push(`  log tail (${label}): ` + (await page.evaluate(() => (window.wotmLog || []).slice(-8).join(" | ")).catch(() => "unreadable")) + ` state clicked=${clicked}`); break; }
@@ -100,30 +106,46 @@ async function visit(label, path) {
       const single = document.getElementById('single');
       return { front: !!document.getElementById('monster')?.options.length, canClick: !!single && !single.hidden && single.offsetParent !== null,
         runtime: log.some((l) => /starting the runtime/.test(l)), fromCache: log.some((l) => /wasm compiled from the cache/.test(l)), ready: log.some((l) => new RegExp(done).test(l)), title };
-    }, { done: done.source, title: kind === 'title' }).catch(() => null);
+    }, { done: done.source, title: k === 'title' }).catch(() => null);
     if (state) {
       const t = (Date.now() - t0) / 1000;
       if (state.front && marks.front === undefined) marks.front = t;
       if (state.runtime && marks.runtime === undefined) marks.runtime = t;
       if (state.fromCache) marks.fromCache = true;
-      if (kind === 'title' && state.canClick && !clicked) { clicked = true; await page.click('#single'); }
+      if (k === 'title' && state.canClick && !clicked) { clicked = true; await page.click('#single'); }
       if (state.ready) { marks.ready = t; break; }
     }
     await new Promise((r) => setTimeout(r, 100));
   }
+  if (settle && marks.ready !== undefined) await new Promise((r) => setTimeout(r, settle * 1000));
   const disc = await page.evaluate(() => window.__disc).catch(() => ({ game: 0, background: 0 }));
   const bytes = proxy.stats().bytesDown - before;
   await context.close();
   rows.push({ label, ...marks, bytes, wasm: wasmBytes.n, disc });
 }
 
+// a player who reads the menus first: the title with the prefetch running, then each fight from a copy of that profile
+async function menuFlow() {
+  await visit('title+idle', `/b/${pageOf(dist)}/`, { k: 'title', settle: settleSecs });
+  for (const spec of fights) {
+    const copy = mkdtempSync(join(tmpdir(), 'wotm-load-copy-'));
+    rmSync(copy, { recursive: true, force: true });
+    execFileSync('cp', ['-c', '-R', profile, copy]);
+    try { await visit(`fight ${spec}`, `/b/${pageOf(dist)}/?WOTM_MATCH=${spec}&WOTM_AIVSAI=1&PS2X_STATS=1`, { k: 'fight', dir: copy }); }
+    finally { rmSync(copy, { recursive: true, force: true }); }
+  }
+}
+
 try {
+  if (fights.length) await menuFlow();
+  else {
   if (visits.includes('cold')) await visit('cold', kind === 'fight' ? `/b/${pageOf(dist)}/?WOTM_MATCH=${fightSpec}&WOTM_AIVSAI=1&PS2X_STATS=1` : `/b/${pageOf(dist)}/`);
   if (visits.includes('warm')) await visit('warm', kind === 'fight' ? `/b/${pageOf(dist)}/?WOTM_MATCH=${fightSpec}&WOTM_AIVSAI=1&PS2X_STATS=1` : `/b/${pageOf(dist)}/`);
   if (visits.includes('deploy')) await visit('deploy', kind === 'fight' ? `/b/${pageOf(laterDist)}/?WOTM_MATCH=${fightSpec}&WOTM_AIVSAI=1&PS2X_STATS=1` : `/b/${pageOf(laterDist)}/`);
+  }
   const f = (x) => (x === undefined ? '   n/a' : x.toFixed(1).padStart(6));
   lines.push('visit    page usable  runtime start  ready   MiB over the line  wasm MiB  from cache  disc: game / background MiB (uncompressed)');
-  for (const r of rows) lines.push(`${r.label.padEnd(8)} ${f(r.front)} s    ${f(r.runtime)} s    ${f(r.ready)} s  ${MiB(r.bytes).padStart(8)}           ${browserName === 'firefox' ? 'n/a' : MiB(r.wasm)}    ${r.fromCache ? 'yes' : 'no '}        ${MiB(r.disc.game)} / ${MiB(r.disc.background)}${r.timeout ? '  TIMEOUT' : ''}`);
+  for (const r of rows) lines.push(`${r.label.padEnd(14)} ${f(r.front)} s    ${f(r.runtime)} s    ${f(r.ready)} s  ${MiB(r.bytes).padStart(8)}           ${browserName === 'firefox' ? 'n/a' : MiB(r.wasm)}    ${r.fromCache ? 'yes' : 'no '}        ${MiB(r.disc.game)} / ${MiB(r.disc.background)}${r.timeout ? '  TIMEOUT' : ''}`);
 } catch (e) {
   lines.push(`error: ${e.stack || e.message}`);
   process.exitCode = 1;
