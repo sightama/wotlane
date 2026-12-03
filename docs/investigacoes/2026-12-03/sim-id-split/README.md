@@ -36,4 +36,5 @@ for the owner, not a hash trick: `wotm_saveicon.hpp`, `wotm_savepics.hpp` (inclu
 and `wotm_live.inc` (drawing mixed with hooks), a separate refactor.
 
 ## PRs
-PR link is added to this file once it is merged.
+- #258 (merged, 1d1f21f9): the classification lists and the test; its Neon review fixes are in the merge.
+- #260: `wotm_saveicon.hpp` leaves the simulation id; the per-file verdicts for the other five are in `files-out-of-simulation.md`.
