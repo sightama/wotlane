@@ -367,10 +367,16 @@ export async function roundSession(run, n) {
     if (!first.ok) return;
 
     await sleep(1500);
-    // PLAY AGAIN is the dialog's first choice: cross once, then again only if round 2 has not ended 30 s later (a second press on round 2's dialog would start round 3)
+    // PLAY AGAIN is the dialog's first choice: cross once, and again only while the round has not restarted (each fight start logs
+    // playerInit for player 1); a press after the restart would reach round 2's own dialog and start round 3. Round 2 may take longer
+    // than a 30 s wait on a slow link, so the wait goes on without pressing once the round is under way
+    const fightStarts = (p) => count(p.logText, /\[pause\] playerInit for player 1:/g);
+    await players[0].pollLog();
+    const startsBefore = fightStarts(players[0]);
     let second = { ok: false, missing: [] };
     for (let i = 0; i < 5 && !second.ok; i++) {
-      await players[0].hold('cross', 300);
+      await players[0].pollLog();
+      if (fightStarts(players[0]) === startsBefore) await players[0].hold('cross', 300);
       second = await waitAll(players, (p) => dialogs(p) >= 2, { timeoutMs: 30000 });
     }
     const sync = syncVerdict(run, players, code, { minCommon: 1 });

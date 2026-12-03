@@ -2,7 +2,7 @@
 // ABOUTME: is worth offering, lays it out as data and draws it on a canvas over the final frame. No player names, no address.
 'use strict';
 
-const CELLS = 21;   // native/wotm_matchresult.hpp kCells
+const CELLS = 21;   // the score's own cells (native/wotm_matchresult.hpp kKdTracked); kills and deaths follow (kd_overlay.js)
 const CARD = { width: 1200, height: 630 };
 
 // monster type -> the name the lobby shows (web/front.js MONSTERS), plus the one the game has that the lobby does not list
