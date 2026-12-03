@@ -1,0 +1,106 @@
+// ABOUTME: Keeps the game's wasm in the browser's Cache API under its content hash (version.json "wasm"), so a deploy that left the
+// ABOUTME: wasm alone costs no download: a build's files have their own addresses, which the HTTP cache cannot tell apart. Page script.
+'use strict';
+
+const WASM_CACHE = 'wotlane-wasm';
+const wasmKey = (sha) => `https://wotlane.invalid/wasm/${sha}`;
+
+async function sha256Hex(subtle, bytes) {
+  return [...new Uint8Array(await subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Drops every cached copy but the one of `keep` (none: all of them).
+async function dropOthers(cache, keep) {
+  for (const request of await cache.keys()) if (!keep || request.url !== wasmKey(keep)) await cache.delete(request.url);
+}
+
+// Removes the copy of a hash, for a copy the browser would not run. Never throws.
+async function dropWasm({ caches, sha }) {
+  try { await (await caches.open(WASM_CACHE)).delete(wasmKey(sha)); } catch (e) { /* nothing to drop */ }
+}
+
+// The cached copy as a response for the compiler when its bytes are the wasm the hash names, else null: it is another build's, or damaged.
+async function verifiedCopy(response, sha, subtle) {
+  if (response.headers.get('content-type') !== 'application/wasm') return null;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.length || await sha256Hex(subtle, bytes) !== sha) return null;
+  return new Response(bytes, { status: 200, headers: { 'content-type': 'application/wasm', 'content-length': String(bytes.length) } });
+}
+
+// Stores the response's bytes under the hash when they are the wasm that hash names. The other hashes' copies go first, so an old build
+// cannot keep this one out. Resolves true when the copy is kept; every failure (no room, a full or unavailable cache, other bytes)
+// resolves false, as nothing here may fail a load.
+async function keepWasm({ cache, response, sha, subtle, estimate }) {
+  try {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (await sha256Hex(subtle, bytes) !== sha) return false;
+    await dropOthers(cache, sha);
+    if (estimate) {
+      const { usage = 0, quota = 0 } = await estimate();
+      if (!quota || usage + bytes.length > quota * 0.9) return false;
+    }
+    await cache.put(wasmKey(sha), new Response(bytes, { status: 200, headers: { 'content-type': 'application/wasm', 'content-length': String(bytes.length) } }));
+    return true;
+  } catch (e) {
+    try { await dropOthers(cache, null); } catch (e2) { /* the cache is unusable anyway */ }
+    return false;
+  }
+}
+
+// The wasm's response: from the cache when a copy of this hash is there, else from `fetchWasm()` (a network fetch of the build's own
+// wotm.wasm), whose bytes are then kept in the background. Resolves { response, source: 'cache' | 'network', stored } where `stored`
+// is a promise of whether the network's copy was kept. Throws what `fetchWasm` throws.
+async function loadWasm({ caches, fetchWasm, sha, subtle, estimate = null }) {
+  let cache = null;
+  if (caches && sha && subtle) {
+    try {
+      cache = await caches.open(WASM_CACHE);
+      const hit = await cache.match(wasmKey(sha));
+      const copy = hit && await verifiedCopy(hit, sha, subtle);
+      if (copy) return { response: copy, source: 'cache', stored: Promise.resolve(false) };
+      if (hit) await cache.delete(wasmKey(sha));
+    } catch (e) {
+      cache = null;
+    }
+  }
+  const response = await fetchWasm();
+  const stored = cache && response.ok ? keepWasm({ cache, response: response.clone(), sha, subtle, estimate }) : Promise.resolve(false);
+  return { response, source: 'network', stored };
+}
+
+// Compiles and instantiates the cached copy. One the browser will not run is evicted, so it cannot fail every later visit, and the
+// build's own wasm is used instead (fetched once: streamed, and from its clone as an array buffer when streaming fails). Resolves
+// { instance, module, source: 'cache' | 'network' }; rejects when nothing compiles.
+async function instantiateCached({ response, imports, fetchWasm, evict, wasm = WebAssembly, log }) {
+  try {
+    return { ...await wasm.instantiateStreaming(response, imports), source: 'cache' };
+  } catch (e) {
+    log(`the cached wasm did not load (${e.message}), downloading it`);
+    await evict();
+  }
+  const fresh = await fetchWasm();
+  if (!fresh.ok) throw new Error(`wotm.wasm: HTTP ${fresh.status}`);
+  const copy = fresh.clone();
+  try {
+    return { ...await wasm.instantiateStreaming(fresh, imports), source: 'network' };
+  } catch (e) {
+    if (!(e instanceof TypeError)) throw e;   // a module that does not link or run is no better for another way of compiling it
+    return { ...await wasm.instantiate(await copy.arrayBuffer(), imports), source: 'network' };
+  }
+}
+
+// The `instantiateWasm` hook Emscripten calls with its imports and a callback: compiles the cached copy (instantiateCached) and hands
+// the result to the callback. Only a failure to instantiate reaches `onAbort`; what the callback throws (Emscripten unwinds the start
+// with exceptions) is the runtime's own and goes on as it would from any callback.
+function wasmHook({ response, fetchWasm, evict, log, onAbort, wasm = WebAssembly }) {
+  return (imports, done) => {
+    instantiateCached({ response, imports, fetchWasm, evict, wasm, log }).then(
+      (r) => { log(`wasm compiled from the ${r.source}`); done(r.instance, r.module); },
+      (e) => onAbort(String(e?.message ?? e)),
+    );
+    return {};
+  };
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { loadWasm, dropWasm, instantiateCached, wasmHook };
+else globalThis.wotmWasmCache = { loadWasm, dropWasm, instantiateCached, wasmHook };
