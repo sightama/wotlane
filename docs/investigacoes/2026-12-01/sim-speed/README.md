@@ -1,6 +1,10 @@
 # Simulation speed spike (single game thread)
 
-Status: in progress (paused 2026-12-02). Branch `sightama/wotlane-sim-speed`, from `wip/browser` at c54a5f7d.
+Status: spike measured, waiting for Lane's call. Branch `sightama/wotlane-sim-speed`, from `wip/browser` at c54a5f7d.
+
+Result: the VU0 microprograms' flags from the float result take 5 to 7% off a simulated frame in Chrome and Firefox and 7 to 10%
+natively, with the same bits. Rewriting the hierarchy walk's own code (registers in host registers) gains nothing on any engine:
+its recompiled assembly is only about 15% of the walk, about 5% of the frame.
 
 ## Where the time goes (native arm64, 1 vs 1 AI fight, macOS `sample`, `tools/sample_top.py`)
 
@@ -16,10 +20,11 @@ and return (`native/runtime/wotm_hierfast.inc`).
 
 - Speed: none natively. Paired thread CPU per `hier()` call, 1 vs 1: original 0.355 ms, host registers 0.363 ms.
 - `WOTM_HIERAB` (every `hier()` run twice from the same state, RAM, scratchpad, VU0 data and context compared): 1 vs 1, 17,100
-  calls, 0 mismatches. 8 monsters: 882 mismatches in about 8,000 compared calls; every logged one had the original walk first,
-  which points at host state the first run leaves (the second run is the one that differs), not at the native walk. The counter by
-  order (`with the native walk first`) is in the build but that run was cut by the pause.
-- Not measured in wasm yet (`WOTM_SIMAB=walk` in the browser runs below).
+  calls, 0 mismatches. 8 monsters: 1,124 mismatches in about 10,000 compared calls, all with the original walk first and none with
+  the native walk first: the original's run leaves host state behind (outside what the check restores) that changes the second
+  run; a wrong native walk would differ when it runs first too.
+- Per frame (`WOTM_SIMAB=walk`, old and new alternating every frame): native 1 vs 1 played 2.50 -> 2.55 ms; redone frames in the
+  browsers +1 to +2% (table below). No gain.
 
 ## 2. VU0 flags from the float result (`native/runtime/wotm_vu0_native.cpp`, `vu0fast`)
 
@@ -36,13 +41,29 @@ and falls back to the exact path in double otherwise. Same bits by construction;
 - Per frame, native, 1 vs 1, `WOTM_SIMAB=vu0` (old and new alternate every frame in one run, synctest back 2), 9,000 played
   frames: played 3.33 -> 3.14 ms (paired difference -0.19 ms, se 0.06), redone 3.04 -> 2.82 ms (-7%).
 
+- Per frame, native, 8 monsters at 30 Hz: played 5.78 -> 5.19 ms (-0.59 ms, se 0.12, -10%), redone 5.48 -> 5.01 ms (-8.5%).
+
+## Browsers (headless, `synctest.mjs --env WOTM_SIMAB=vu0|walk`, back 2, 5 minutes each)
+
+The page has no per-thread clock, so frames are timed by wall clock; the played frames' pairs are too noisy to use (sd 27 to 77 ms,
+and the walk runs show the same played-frame drop as the VU0 ones, a bias of the frame parity). The redone frames (pure
+simulation, thousands per arm) are the figure:
+
+| redone frame, ms | VU0 old -> new | walk old -> new |
+|---|---|---|
+| Firefox 1 vs 1 | 6.12 -> 5.81 (-5%) | 5.65 -> 5.74 (+2%) |
+| Firefox 8 monsters, 30 Hz | 10.82 -> 10.14 (-6%) | 10.31 -> 10.44 (+1%) |
+| Chrome 1 vs 1 | 3.45 -> 3.28 (-5%) | 3.38 -> 3.44 (+2%) |
+| Chrome 8 monsters, 30 Hz | 7.68 -> 7.15 (-7%) | 7.36 -> 7.46 (+1%) |
+
+All eight runs: 0 synctest mismatches. A redone frame can run the other variant from the frame it redoes, so this also shows old
+and new giving the same bits in both wasm engines.
+
 ## Next
 
-1. Native `WOTM_SIMAB=vu0` with 8 monsters (`sh tools/simspeed.sh --part vu0 --match 3,1,2,4,5,7,8,9,1 --step 2 --back 2`).
-2. `sh tools/hierab.sh --match 3,1,2,4,5,7,8,9,1`: confirm the walk mismatches only come with the original first.
-3. Web build, then `node tools/browser_mp_test/synctest.mjs --browser firefox|chrome --env WOTM_SIMAB=vu0|walk` for 1 vs 1 and
-   8 monsters (the `[simab]` lines are in the game log under `--out`). Firefox is the target.
-4. Desync matrix with the fast VU0 path (cross-engine Chrome vs Firefox).
-5. Report the numbers to the coordinator before productionizing; drop or keep the walk change by its wasm result.
+1. Lane's call: ship the VU0 float-path flags (no sim id change needed: same bits), drop the walk change.
+2. Before a PR: the desync matrix with a Firefox player, then cross-model review.
+3. Further VU0 savings to try the same way (A/B by `WOTM_SIMAB`, checked by `WOTM_VU0AB`): the wrapper's state copies per call
+   (`executeVU0Microprogram`, a PS2Recomp seam) and operand normalization.
 
 All heavy runs go through `heavy-run`; timings are interleaved A/B inside one run, never exclusive.
