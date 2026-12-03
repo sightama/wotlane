@@ -7,6 +7,12 @@
 
 namespace wotm_simab
 {
+#if defined(CLOCK_THREAD_CPUTIME_ID) && !defined(__EMSCRIPTEN__)
+    constexpr const char *kClock = "thread CPU";
+#else
+    constexpr const char *kClock = "wall time";
+#endif
+
     // the game thread's CPU time, so other load on the machine doesn't count (wall time where there is no per-thread clock)
     double threadCpuMs()
     {
@@ -52,10 +58,10 @@ namespace wotm_simab
         const double n = (double)s.pairs, meanDiff = n > 0 ? s.sumDiff / n : 0.0;
         const double sd = n > 1 ? std::sqrt(std::max(0.0, (s.sumDiff2 - n * meanDiff * meanDiff) / (n - 1))) : 0.0;
         std::fprintf(stderr, "[simab] vu0, %llu played frames: old %.3f ms, new %.3f ms; %llu pairs, new - old %.3f ms (sd %.3f, se %.4f); "
-                             "redone frames: old %.3f ms (%llu), new %.3f ms (%llu) (thread CPU per frame)\n",
+                             "redone frames: old %.3f ms (%llu), new %.3f ms (%llu) (%s per frame)\n",
                      (unsigned long long)g_played, mean(0, 0), mean(0, 1), (unsigned long long)s.pairs, meanDiff, sd,
                      n > 0 ? sd / std::sqrt(n) : 0.0, mean(1, 0), (unsigned long long)s.frames[1][0], mean(1, 1),
-                     (unsigned long long)s.frames[1][1]);
+                     (unsigned long long)s.frames[1][1], kClock);
     }
 
     // At the frame boundary, before anything else of it: the frame just computed ends

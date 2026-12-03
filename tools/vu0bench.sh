@@ -151,8 +151,12 @@ while [ $round -lt $rounds ]; do
     if [ $round -eq 1 ]; then
         check_save="--save $results" check_expect="--expect $results"
     fi
-    if [ $round -eq 1 ] && [ -n "$kept" ] && [ -f "$kept/native.results" ]; then
-        replay "check against the results kept in $kept" "$bench" $samples --expect "$kept/native.results"
+    if [ $round -eq 1 ] && [ -n "$kept" ]; then
+        if [ -f "$kept/native.results" ]; then
+            replay "check against the results kept in $kept" "$bench" $samples --expect "$kept/native.results"
+        else
+            echo "warning: no $kept/native.results: this build is only checked against its own wasm build, not the kept build" >&2
+        fi
     fi
     replay "replay (round $round)" "$bench" $samples $repeats $check_save
     [ -z "$ref" ] || replay "replay at $ref (round $round)" "$bench.ref" $samples $repeats

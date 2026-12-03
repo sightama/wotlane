@@ -406,7 +406,9 @@ namespace vu0exact
     WOTM_VU0_FI __m128 MUL4(__m128 a, __m128 b, Fm &f) { return mulExact4<D>(a, b, f); }
     template <int D>
     WOTM_VU0_FI __m128 MADD4(__m128 c, __m128 a, __m128 b, Fm &f, bool sub) { return madd4Exact<D>(c, a, b, f, sub); }
+#define WOTM_VU0_SKIP_IMAGE   // the code memory image comes from vu0fast's copy
 #include "wotm_vu0_native.gen.inc"
+#undef WOTM_VU0_SKIP_IMAGE
 }
 #define WOTM_VU0_HAVE_EXACT 1
 #else
@@ -475,15 +477,42 @@ namespace
     }
 }
 
+namespace
+{
+    // The run modes, read from the environment at the first lookup rather than at static initialization (the browser sets the page's
+    // variables after the constructors have run). Plain globals: EE thread only, like every VU0 call.
+    struct Modes
+    {
+        bool read = false;
+        bool interp = false;   // WOTM_VU0_INTERP: no native programs
+        bool check = false;    // WOTM_VU0AB: the float-path program and the exact one on every call, compared
+        bool exact = false;    // WOTM_VU0_EXACT, or wotmVu0UseExact: the exact-flags copies
+    } g_modes;
+
+    void readModes()
+    {
+        if (g_modes.read)
+            return;
+        g_modes.read = true;
+        g_modes.interp = std::getenv("WOTM_VU0_INTERP") != nullptr;
+        g_modes.check = std::getenv("WOTM_VU0AB") != nullptr;
+        if (std::getenv("WOTM_VU0_EXACT"))
+            g_modes.exact = true;
+    }
+}
+
 // Called on the EE thread only (the runtime's VU0 calls run there): the statics below and the floating-point mode the guard sets
 // belong to that one thread
 WotmVu0Fn wotmVu0NativeLookup(const uint8_t *vu0Code, uint32_t codeSize, uint64_t generation, uint32_t pc)
 {
     static WotmVu0Fn s_byPc[512];
+#ifdef WOTM_VU0_HAVE_EXACT
+    static WotmVu0Fn s_exactByPc[512];
+#endif
     static uint64_t s_generation = ~0ull;
-    static const bool s_disabled = std::getenv("WOTM_VU0_INTERP") != nullptr;
     static uint32_t s_lookups = 0;
-    if (s_disabled || pc >= codeSize)
+    readModes();
+    if (g_modes.interp || pc >= codeSize)
         return nullptr;
     if ((++s_lookups & 255u) == 0)   // the mode, also between code generations (which change at a stage load)
         ensureIeeeDefaults();
@@ -492,20 +521,32 @@ WotmVu0Fn wotmVu0NativeLookup(const uint8_t *vu0Code, uint32_t codeSize, uint64_
         s_generation = generation;
         ensureIeeeDefaults();
         std::memset(s_byPc, 0, sizeof(s_byPc));
+#ifdef WOTM_VU0_HAVE_EXACT
+        std::memset(s_exactByPc, 0, sizeof(s_exactByPc));
+#endif
         for (size_t k = 0; k < kProgramCount; ++k)
         {
             const WotmVu0Program &p = kPrograms[k];
             if (p.hashStart + p.length <= codeSize && fnv1a(vu0Code + p.hashStart, p.length) == p.hash)
+            {
                 s_byPc[(p.start >> 3) & 511u] = p.fn;
+#ifdef WOTM_VU0_HAVE_EXACT
+                s_exactByPc[(p.start >> 3) & 511u] = vu0exact::kPrograms[k].fn;   // the same program, same place in its table
+#endif
+            }
         }
     }
+#ifdef WOTM_VU0_HAVE_EXACT
+    if (g_modes.exact && !g_modes.check)   // the check runs the float-path program and the exact one itself
+        return s_exactByPc[(pc >> 3) & 511u];
+#endif
     return s_byPc[(pc >> 3) & 511u];
 }
 
 namespace
 {
 #ifdef WOTM_VU0_HAVE_EXACT
-    // The exact-flags copy of a program (vu0exact), by its place in the table
+    // The exact-flags copy of a float-path program (vu0exact), by its place in the table
     WotmVu0Fn exactOf(WotmVu0Fn fn)
     {
         for (size_t k = 0; k < kProgramCount; ++k)
@@ -523,20 +564,25 @@ namespace
                a.status == b.status && a.cycles == b.cycles;
     }
 
-    // WOTM_VU0AB: every call also runs the exact-flags copy on the same input and the two results are compared
+    // WOTM_VU0AB: every call also runs the exact-flags copy on the same input and the two results are compared. The copy of VU0 data
+    // memory and the counters are plain statics: EE thread only, like every VU0 call
     void runChecked(WotmVu0Fn fn, VU1State &state, uint8_t *vu0Data)
     {
         static uint64_t s_calls = 0, s_mismatches = 0;
         static uint8_t s_data[4096];
         const WotmVu0Fn exact = exactOf(fn);
+        if (!exact)
+        {
+            fn(state, vu0Data);
+            return;
+        }
         VU1State ref = state;
         std::memcpy(s_data, vu0Data, sizeof s_data);
-        if (exact)
-            exact(ref, s_data);
+        exact(ref, s_data);
         const uint32_t pc = state.pc;
         fn(state, vu0Data);
         ++s_calls;
-        if (exact && !(sameResult(state, ref) && std::memcmp(s_data, vu0Data, sizeof s_data) == 0) && ++s_mismatches <= 10)
+        if (!(sameResult(state, ref) && std::memcmp(s_data, vu0Data, sizeof s_data) == 0) && ++s_mismatches <= 10)
             std::fprintf(stderr, "[vu0ab] MISMATCH call %llu at pc=0x%x: mac %x/%x status %x/%x clip %x/%x (float path/exact)\n",
                          (unsigned long long)s_calls, pc, state.mac, ref.mac, state.status, ref.status, state.clip, ref.clip);
         if (s_calls % 1000000 == 0)
@@ -545,27 +591,19 @@ namespace
 #endif
 }
 
-namespace
-{
-    bool g_useExact = std::getenv("WOTM_VU0_EXACT") != nullptr;
-}
-
 void wotmVu0UseExact(bool exact)
 {
-    g_useExact = exact;
+    readModes();
+    g_modes.exact = exact;
 }
 
-// Called on the EE thread only. WOTM_VU0_EXACT=1 runs the exact-flags copies instead (to tell a float-path problem from anything
-// else); WOTM_VU0AB=1 runs both on every call and logs a difference.
+// Called on the EE thread only, with a program from wotmVu0NativeLookup (the exact-flags copy there under WOTM_VU0_EXACT=1, to tell a
+// float-path problem from anything else); WOTM_VU0AB=1 runs both copies on every call and logs a difference.
 void wotmVu0NativeRun(WotmVu0Fn fn, VU1State &state, uint8_t *vu0Data)
 {
 #ifdef WOTM_VU0_HAVE_EXACT
-    static const bool s_check = std::getenv("WOTM_VU0AB") != nullptr;
-    if (s_check)
+    if (g_modes.check)
         return runChecked(fn, state, vu0Data);
-    if (g_useExact)
-        if (const WotmVu0Fn exact = exactOf(fn))
-            return exact(state, vu0Data);
 #endif
     fn(state, vu0Data);
 }

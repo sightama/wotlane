@@ -49,13 +49,15 @@ fi
 mkdir -p "$rt/logs"
 [ -n "$log" ] || log=$rt/logs/simspeed_$$.err.log
 case $log in /*) ;; *) log=$PWD/$log ;; esac   # the game runs in discroot
-need timeout caffeinate
+need timeout
+keepawake=   # macOS: a sleeping display fails the game window (caffeinate keeps it awake); elsewhere nothing
+if command -v caffeinate >/dev/null 2>&1; then keepawake="caffeinate -d -u"; fi
 
 export PS2X_CD_IMAGE PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X_FMV=1
 export WOTM_MATCH=$match WOTM_FIXEDSTEP=$step WOTM_SEED=7 WOTM_MUTE=1 WOTM_AIVSAI=1 WOTM_BACKGROUND=2 WOTM_SIMAB=vu0
 if [ "$back" -gt 0 ]; then export WOTM_SYNCTEST=$back; fi
 echo "simspeed: vu0, match $match, step $step, ${seconds}s, synctest back $back; log $log"
-(cd "$rt/discroot" && caffeinate -d -u timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true   # display awake: a sleeping one fails the window
+(cd "$rt/discroot" && $keepawake timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
 
 grep -E '^\[simab\]' "$log" | cut -c1-400 || true
 grep -q '^\[simab\] vu0, ' "$log" || fail "no [simab] line (fewer than 600 fight frames?); log: $log"

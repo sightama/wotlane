@@ -46,12 +46,14 @@ fi
 mkdir -p "$rt/logs"
 [ -n "$log" ] || log=$rt/logs/vu0ab_$$.err.log
 case $log in /*) ;; *) log=$PWD/$log ;; esac   # the game runs in discroot
-need timeout caffeinate
+need timeout
+keepawake=   # macOS: a sleeping display fails the game window (caffeinate keeps it awake); elsewhere nothing
+if command -v caffeinate >/dev/null 2>&1; then keepawake="caffeinate -d -u"; fi
 
 export PS2X_CD_IMAGE PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X_FMV=1
 export WOTM_MATCH=$match WOTM_FIXEDSTEP=$step WOTM_SEED=7 WOTM_MUTE=1 WOTM_AIVSAI=1 WOTM_BACKGROUND=2 WOTM_VU0AB=1
 echo "vu0ab: match $match, step $step, ${seconds}s; log $log"
-(cd "$rt/discroot" && caffeinate -d -u timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true   # display awake: a sleeping one fails the window
+(cd "$rt/discroot" && $keepawake timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
 
 grep -E '^\[vu0ab\]' "$log" | cut -c1-300 || true
 calls=$(sed -n 's/^\[vu0ab\] \([0-9][0-9]*\) calls,.*/\1/p' "$log" | tail -1)

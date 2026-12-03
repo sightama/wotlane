@@ -87,6 +87,7 @@ namespace
         const size_t n = sizeof g / sizeof g[0];
         auto vec = [&](size_t k) { return _mm_setr_ps(g[k % n], g[(k + 5) % n], g[(k + 11) % n], g[(k + 17) % n]); };
         uint64_t ops = 0, bad = 0;
+        const Fm kFlagsBefore{0x1234u, 0x5u, 0x8u};   // what earlier operations left: the helpers add to it
         auto same = [&](__m128 x, const Fm &fx, __m128 y, const Fm &fy, const char *what, size_t i, size_t j, size_t k) {
             ++ops;
             if (std::memcmp(&x, &y, 16) == 0 && fx.mac == fy.mac && fx.cur == fy.cur && fx.ext == fy.ext)
@@ -97,13 +98,13 @@ namespace
         };
 #define WOTM_VU0_TEST_BOTH(fast, exact, what, ...)                                                                                     \
     {                                                                                                                                  \
-        Fm fx, fy;                                                                                                                     \
+        Fm fx = kFlagsBefore, fy = kFlagsBefore;                                                                                       \
         const __m128 x = fast(__VA_ARGS__, fx), y = exact(__VA_ARGS__, fy);                                                            \
         same(x, fx, y, fy, what, i, j, k);                                                                                             \
     }
 #define WOTM_VU0_TEST_MADD(fast, exact, what, c, a, b, sub)                                                                           \
     {                                                                                                                                  \
-        Fm fx, fy;                                                                                                                     \
+        Fm fx = kFlagsBefore, fy = kFlagsBefore;                                                                                       \
         const __m128 x = fast(c, a, b, fx, sub), y = exact(c, a, b, fy, sub);                                                          \
         same(x, fx, y, fy, what, i, j, k);                                                                                             \
     }
@@ -130,10 +131,23 @@ namespace
             for (size_t j = 0; j < n; ++j)
             {
                 const size_t k = 0;
-                const __m128 a = vec(i), b = vec(j), c = _mm_sub_ps(_mm_setzero_ps(), _mm_mul_ps(a, b));
+                const __m128 a = vec(i), b = vec(j), c = NV(_mm_sub_ps(_mm_setzero_ps(), _mm_mul_ps(a, b)));
                 WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "madd cancelling", c, a, b, false)
-                WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "msub cancelling", _mm_sub_ps(_mm_setzero_ps(), c), a, b, true)
+                WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "msub cancelling", NV(_mm_sub_ps(_mm_setzero_ps(), c)), a, b, true)
             }
+        // the madd margin's edges: a sum of 2^-124 and 2^126 (and just past them), with a product 2^21 and 2^22 times the sum (the
+        // float path takes the first and leaves the second to the double path), the sum a cancellation of the product
+        for (const float sum : {0x1p-124f, 0x1.000002p-124f, 0x1.fffffep-125f, 0x1p126f, 0x1.fffffep125f, -0x1p-124f})
+            for (const float ratio : {0x1p21f, 0x1.fffffep21f, 0x1p22f, 0x1.8p21f})
+                for (const float a1 : {1.0f, 0x1.000002p+0f, 1.5f})
+                {
+                    const size_t i = 0, j = 0, k = 0;
+                    const float prod = sum * ratio;   // exact: powers of two and short mantissas
+                    const __m128 a = _mm_set1_ps(a1), b = NV(_mm_set1_ps(prod / a1));
+                    const __m128 c = NV(_mm_sub_ps(_mm_set1_ps(sum), _mm_mul_ps(a, b)));
+                    WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "madd at the margin", c, a, b, false)
+                    WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "msub at the margin", NV(_mm_sub_ps(_mm_setzero_ps(), c)), a, b, true)
+                }
 #undef WOTM_VU0_TEST_BOTH
 #undef WOTM_VU0_TEST_MADD
         std::printf("%s the float-path flags give the exact path's result and flags (%llu operations, %llu differ)\n", bad ? "FAIL" : "ok  ",
