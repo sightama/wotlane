@@ -1607,16 +1607,16 @@ namespace
         e.startOutputThread(4800);
         const auto t0 = std::chrono::steady_clock::now();
         std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the game thread does nothing at all
-        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         CHECK(frames.load() >= 4800 - 400);   // the head start
         queued = 0;                           // the output plays what it holds
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(queued.load() >= 4800 - 400);   // and is filled up again, without a call from the game thread
         e.stopOutputThread();
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         const size_t after = frames.load();
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         CHECK(frames.load() == after);        // stopped means stopped
-        CHECK(seconds > 0);
+        CHECK(frames.load() <= size_t(seconds * 48000) + 3 * 4800);   // by the time that went by plus a head start for each fill: the thread does not run ahead without limit
         e.setSink(nullptr, nullptr, nullptr, nullptr);
         e.stopAll();
         e.unloadBank(bank);
@@ -1693,6 +1693,21 @@ namespace
         ring->push(in.data(), 1500);   // room for 1000
         CHECK(ring->written.load() == web::kRingFrames + 1000);
         CHECK(ring->queued() == web::kRingFrames);
+    }
+
+    // A sink that can't play (the browser's worklet did not start): the engine goes to the fallback once, and its output thread ends
+    TEST(sound_engine_output_thread_ends_when_the_sink_fails)
+    {
+        auto &e = wotm::snd::Engine::get();
+        e.setFrameLocked(false);
+        std::atomic<int> fallbacks{0};
+        e.setSink([](const int16_t *, size_t) {}, [] { return size_t(0); }, [] { return true; }, [&] { ++fallbacks; });
+        e.startOutputThread(4800);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(fallbacks.load() == 1);
+        CHECK(!e.outputThreadRunning());
+        e.stopOutputThread();
+        e.setSink(nullptr, nullptr, nullptr, nullptr);
     }
 
     // A frame run again by a rollback advances the engine but queues nothing to hear

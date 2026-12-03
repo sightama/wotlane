@@ -528,7 +528,7 @@ public:
         st_.master[size_t(group)] = std::clamp<s32>(vol, 0, 0x400);
         eachRoot([&](int s) { if (st_.sounds[size_t(s)].group == group) soundRefreshVolume(s); });
     }
-    s32 masterVolume(int group) const { return group >= 0 && group < 32 ? st_.master[size_t(group)] : 0; }
+    s32 masterVolume(int group) const { std::lock_guard<std::mutex> g(m_); return group >= 0 && group < 32 ? st_.master[size_t(group)] : 0; }
     // This PC's volume, 0..100 %, on top of the game's master volume (AUDIO tab, WOTM_VOL_SFX / WOTM_VOL_MUSIC). The game never sees it
     // (masterVolume stays the game's own), so it changes what you hear, not the game. `kind` 0 is the effects, 1 the music. The game
     // plays its music in group 1 and spreads its effects over the others (voices, ambient, the pause menu, the announcer), so
@@ -606,12 +606,14 @@ public:
         stopOutputThread();
         pumpRun_ = true;
         pumpThread_ = std::thread([this, targetFrames] {
-            while (pumpRun_) {
+            while (pumpRun_ && sink_) {   // the sink goes when it fails: the fallback plays, nothing is left to feed
                 pumpOutput(targetFrames);
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
+            pumpRun_ = false;
         });
     }
+    bool outputThreadRunning() const { return pumpRun_; }
     void stopOutputThread() {
         pumpRun_ = false;
         if (pumpThread_.joinable()) pumpThread_.join();
@@ -645,7 +647,7 @@ public:
         return {"sound engine", [this](rollback::Writer &w) { std::lock_guard<std::mutex> g(m_); saveState(w); },
                 [this](rollback::Reader &r) { std::lock_guard<std::mutex> g(m_); loadState(r); }};
     }
-    u32 tickCount() const { return st_.tick; }
+    u32 tickCount() const { std::lock_guard<std::mutex> g(m_); return st_.tick; }
     // Sounds and voices that found a full table since the engine started (the tables are sized with room to spare)
     u32 refused() const { return refused_; }
     u32 peakSounds() const { return peakSounds_; }
@@ -1163,7 +1165,7 @@ private:
     bool valid(const EngineState &want, const std::array<std::shared_ptr<Bank>, kBankSlots> &bankAt, const std::array<u32, kBankSlots> &handleAt,
                const std::array<rollback::Blob, 2 * kMaxSounds> &blobs) const;
 
-    std::mutex m_;
+    mutable std::mutex m_;
     Reader reader_;
     EngineState st_;
     std::array<BankSlot, kBankSlots> slots_{};
