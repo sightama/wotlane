@@ -4929,6 +4929,9 @@ private:
         std::fprintf(stderr, "[native] GPU meshes on (WOTM_GPUMESH): skinning, transforms and vertex lighting in the vertex shader\n");
     }
     void meshArenaReset() {
+        static long resets = 0;
+        if (++resets <= 5 || resets % 100 == 0)
+            std::fprintf(stderr, "[native] GPU meshes: arena full (%zu vertices, %zu pieces), reset %ld\n", meshUsed_, meshGpu_.size(), resets);
         meshUsed_ = 0;
         meshGpu_.clear();
         meshReset_ = false;
