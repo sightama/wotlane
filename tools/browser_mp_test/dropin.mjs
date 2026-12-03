@@ -10,7 +10,9 @@ import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO } from '.
 
 const USAGE = `Usage: node tools/browser_mp_test/dropin.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [options]
   --members N          players in the world before the join (1 to 4: the joiner takes a bot's seat among 5 to 8; default 2)
-  --firefox K          the last K members in Firefox (the rest in Chromium)    --joiner chromium|firefox (default firefox)
+  --firefox K          the last K members in Firefox (the rest in --browser)    --joiner chromium|firefox (default firefox)
+  --browser B          the Chromium-family browser: chrome (the installed one, on the GPU; default), brave, or chromium (Playwright's,
+                       software GL, which renders 8 monsters too slowly to keep a fight at 30 frames a second)
   --join-after S       seconds of fight before the joiner joins (default 20)    --run-after S  seconds played after its takeover (default 40)
   --joiner-env N=V     a game variable for the joiner only (repeatable; WOTM_FRAMESPIN=<ms> makes its frames slow)
   --expect seat|giveup the joiner takes its seat (default), or it can't catch up and gives up while the members play on
@@ -21,7 +23,7 @@ Exit code 0 when every check passed.`;
 const { values: v } = parseArgs({
   options: {
     site: { type: 'string' }, data: { type: 'string' }, members: { type: 'string', default: '2' }, firefox: { type: 'string', default: '0' },
-    joiner: { type: 'string', default: 'firefox' }, 'join-after': { type: 'string', default: '20' }, 'run-after': { type: 'string', default: '40' },
+    joiner: { type: 'string', default: 'firefox' }, browser: { type: 'string', default: 'chrome' }, 'join-after': { type: 'string', default: '20' }, 'run-after': { type: 'string', default: '40' },
     'joiner-env': { type: 'string', multiple: true, default: [] }, expect: { type: 'string', default: 'seat' }, timeout: { type: 'string', default: '240' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, help: { type: 'boolean', default: false },
   },
@@ -76,7 +78,7 @@ try {
   const pw = await loadPlaywright();
   // a browser of its own for every player: pages that share a headless browser get throttled behind the newest one
   const browserFor = async (engine) => {
-    const b = engine === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, unlockFrames: true }))[0];
+    const b = engine === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: v.browser, unlockFrames: true }))[0];
     browsers.push(b);
     return b;
   };
@@ -141,7 +143,7 @@ try {
   const caught = /\[dropin\] caught up at frame (\d+): (\d+) frames in ([\d.]+) s \(([\d.]+) frames a second\)/.exec(joinerLog);
   const sent = [...(await Promise.all(players.map((p) => p.gameLog()))).join('\n').matchAll(/\[dropin\] sent the state of frame (\d+): (\d+) bytes \(save ([\d.]+) ms, encode ([\d.]+) ms\)/g)].map((m) => m[0]);
   check('no page threw', [...players, joiner].every((p) => p.errors.length === 0), [...players, joiner].flatMap((p) => p.errors).join('; '));
-  const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), delay: Number(v.delay), members, firefoxMembers, joiner: v.joiner, joinAfter,
+  const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), delay: Number(v.delay), browser: v.browser, members, firefoxMembers, joiner: v.joiner, joinAfter,
     takeover: t?.slice(1), state: state?.slice(1), restored: restored?.slice(1),
     caught: caught?.slice(1), sent, waits, joinS: Math.round((takenAt - joinedAt) / 1000), foughtS: Math.round((joinedAt - ranFrom) / 1000) };
   console.log(JSON.stringify(summary));
