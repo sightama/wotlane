@@ -180,7 +180,7 @@ CHECKS = {
                                 expect=r'\[dialog\] 5 opened|||round 2 ended|||[1-9]\d* rollbacks|||*:through the unwind'),
     # every prediction wrong, and at frame 300 each PC loads one more sound bank and unloads it 3 frames later (WOTM_SND_BANKCHURN): the
     # restores that go back past the load or the unload bring the banks back, and the final frames match
-    'rollback_bank_change': dict(rtt=60, extra_env='WOTM_ROLLBACK=3;WOTM_ROLLBACK_WINDOW=3;WOTM_ROLLBACK_MISPREDICT=1;WOTM_SND_BANKCHURN=300',
+    'rollback_bank_change': dict(rtt=60, extra_env='WOTM_ROLLBACK=3;WOTM_ROLLBACK_WINDOW=3;WOTM_ROLLBACK_MISPREDICT=1;WOTM_SND_BANKCHURN=300;WOTM_BACKGROUND=2',
                                  secs=45, expect=r'[1-9]\d* rollbacks', reject='sound bank changed'),
     # rollback with 3 players (30 Hz), every mouse changing and player 2 pausing
     'rollback_3p': dict(**ROLLBACK, players=3, player_env=f'1:{ROLLBACK_MOUSE}|||2:{ROLLBACK_MOUSE};PS2X_PAD=24:0.3:start;25:0.3:up;'
