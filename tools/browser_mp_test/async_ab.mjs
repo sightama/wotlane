@@ -130,6 +130,7 @@ async function main() {
     }
     // the wasm memory at the end of the run (Module.HEAPF32 is exported), MB
     memoryMb = await page.evaluate(() => (window.Module?.HEAPF32 ? window.Module.HEAPF32.buffer.byteLength / 1048576 : null)).catch(() => null);
+    if (o.mode === 'hash') console.log(`${tag}: wasm memory at the end ${memoryMb === null ? '?' : memoryMb} MB`);
     if (o.mode === 'hash' && records < o.frames) { console.log(`${tag}: only ${records} records after 10 min`); code = 1; }
   } finally {
     writeFileSync(join(o.out, `${tag}.log`), lines.join('\n') + '\n');
