@@ -34,7 +34,7 @@ static uint32_t rd(const uint8_t *rdram, uint32_t a)
     std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4);
     return v;
 }
-static void wr(uint8_t *rdram, uint32_t a, uint32_t v) { std::memcpy(rdram + (a & 0x1FFFFFFu), &v, 4); }
+static void wr(uint8_t *rdram, uint32_t a, uint32_t v) { wotm::guestmem::copy(rdram, (a & 0x1FFFFFFu), &v, 4); }
 
 // Calls the game function at `fn` (the current hook chain) and returns $v0; the context is restored as it was
 static uint32_t callGuest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t fn, uint32_t a0)

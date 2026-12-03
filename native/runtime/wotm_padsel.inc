@@ -299,13 +299,13 @@ static uint32_t rd32(const uint8_t *rdram, uint32_t a)
     std::memcpy(&v, rdram + (a & 0x1FFFFFFu), 4);
     return v;
 }
-static void wr32(uint8_t *rdram, uint32_t a, uint32_t v) { std::memcpy(rdram + (a & 0x1FFFFFFu), &v, 4); }
+static void wr32(uint8_t *rdram, uint32_t a, uint32_t v) { wotm::guestmem::copy(rdram, (a & 0x1FFFFFFu), &v, 4); }
 // Menu camera animation (shell->m_screenAnim[anim]), played the way changeScreen plays it, forwards or in reverse
 static void menuAnim(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, int anim, bool reverse)
 {
     callGuest(rdram, ctx, rt, reverse ? wotm::fn::animationStartReverse__FG11_animHandleb : wotm::fn::animationStart__FG11_animHandleb,
               kShell + 0x61C + 0x10u * uint32_t(anim), 1u);
-    std::memcpy(rdram + wotm::sym::currAnimationIndex, &anim, 4);
+    wotm::guestmem::copy(rdram, wotm::sym::currAnimationIndex, &anim, 4);
 }
 static uint32_t gameMode(const uint8_t *rdram) { return rd32(rdram, kMode); }
 static bool elimination(const uint8_t *rdram) { return gameMode(rdram) == 6u; }   // costume 0, exclusive monster
@@ -316,7 +316,7 @@ static void setItemsAlpha(uint8_t *rdram, int screen, float a)
 {
     for (uint32_t i = 0; i < 90; ++i)
         if (const uint32_t o = rd32(rdram, menuObj(screen, i)) & 0x1FFFFFFFu)
-            std::memcpy(rdram + o + 0x4C, &a, 4);
+            wotm::guestmem::copy(rdram, o + 0x4C, &a, 4);
 }
 static float itemsAlpha(uint8_t *rdram, int screen)
 {
@@ -373,7 +373,7 @@ static void hideTwoPlayerItem(uint8_t *rdram)
         });
         forSwitchObjects(rdram, rd32(rdram, kShell + 0x25C + (1 * 10 + 2) * 4), [&](uint32_t o, bool used) {
             const float zero = 0.f;
-            std::memcpy(rdram + o + 0x4C, &zero, 4);
+            wotm::guestmem::copy(rdram, o + 0x4C, &zero, 4);
             if (used && nObj < 4) obj[nObj++] = o;
         });
     }
@@ -1679,28 +1679,28 @@ static void hideSelect2P(uint8_t *rdram, int screen = 6)
     setItemsAlpha(rdram, screen, 0.f);
     for (uint32_t i = 0; i < 2; ++i)   // m_costumeBoxCs, m_costumeBoxCs2: drawMe (+0xC)
         if (const uint32_t cs = rd32(rdram, kCostumeBox + 4 * i) & 0x1FFFFFFFu; cs >= 0x1000u)
-            rdram[cs + 0xC] = 0;
+            wotm::guestmem::put<uint8_t>(rdram, cs + 0xC, 0);
     if (screen == 18 || screen == 19)
     {
         for (uint32_t i = 0; i < 3; ++i)   // m_cs7C[0..2]: the other costume panels of the 3 and 4 monster screens
             if (const uint32_t cs = rd32(rdram, kShell + 0x7C + 4 * i) & 0x1FFFFFFFu; cs >= 0x1000u)
-                rdram[cs + 0xC] = 0;
+                wotm::guestmem::put<uint8_t>(rdram, cs + 0xC, 0);
         for (uint32_t off = 0x1C0; off <= 0x1D8; off += 4)   // monster cursors (m_monsterCursorSw[0..2] and screen 19's after them)
             if (const uint32_t sw = rd32(rdram, kShell + off) & 0x1FFFFFFFu; sw >= 0x1000u)
-                rdram[sw + 8] = 0;
+                wotm::guestmem::put<uint8_t>(rdram, sw + 8, 0);
     }
     if (screen == 7)
     {
         for (uint32_t i = 0; i < 2; ++i)   // m_costumeBoxCsMG[0..1]: the costume panels of the minigame selection
             if (const uint32_t cs = rd32(rdram, kShell + 0xB0 + 4 * i) & 0x1FFFFFFFu; cs >= 0x1000u)
-                rdram[cs + 0xC] = 0;
+                wotm::guestmem::put<uint8_t>(rdram, cs + 0xC, 0);
     }
     // the retail player "1"/"2" marks on the portraits (shell->m_selectSw[column], m_selectSwMG on screen 7: 1, 2 or 3 = both;
     // 4 = locked, stays)
     const uint32_t marks = screen == 7 ? 0x194u : 0x168u;
     for (uint32_t i = 0; i < 10; ++i)
         if (const uint32_t sw = rd32(rdram, kShell + marks + 4 * i) & 0x1FFFFFFFu; sw >= 0x1000u && rdram[sw + 8] >= 1 && rdram[sw + 8] <= 3)
-            rdram[sw + 8] = 0;
+            wotm::guestmem::put<uint8_t>(rdram, sw + 8, 0);
 }
 
 // Progress (0..1, in the direction it plays) of the current transition's camera animation, shell->m_screenAnim[currAnimationIndex]

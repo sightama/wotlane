@@ -79,7 +79,7 @@ namespace wotm_split4
     uint32_t g_extraCostume[2] = {0, 0};   // players 3 and 4's costumes (the Shell has no place for them)
 
     float rdF(uint8_t *rdram, uint32_t a) { float v; std::memcpy(&v, rdram + a, 4); return v; }
-    void wrF(uint8_t *rdram, uint32_t a, float v) { std::memcpy(rdram + a, &v, 4); }
+    void wrF(uint8_t *rdram, uint32_t a, float v) { wotm::guestmem::copy(rdram, a, &v, 4); }
     uint32_t sel(int i) { return kMonsterSel + 4u * uint32_t(i); }
     uint32_t costume(int i) { return kCostume + 4u * uint32_t(i); }
     uint32_t camera(int v) { return kCameras + kCamStride * uint32_t(v); }
@@ -119,7 +119,7 @@ namespace wotm_split4
         {
             const bool strip = n == 3 && v == 2;   // 3 players: view 2 takes the whole bottom row
             const uint32_t src = strip ? kViewDef : kViewDef + kDefSize * (1u + (v & 1u)), dst = kQuadDefs + kDefSize * v;   // left or right half
-            std::memcpy(rdram + dst, rdram + src, kDefSize);
+            wotm::guestmem::copy(rdram, dst, rdram + src, kDefSize);
             const int32_t h = FAST_READ16(src + 6) / 2, sign = (v >> 1) ? 1 : -1;
             FAST_WRITE16(dst + 6, static_cast<uint16_t>(h));                          // h
             FAST_WRITE16(dst + 0xE, static_cast<uint16_t>((v >> 1) * uint32_t(h)));   // scissor y
@@ -220,7 +220,7 @@ namespace wotm_split4
         {
             const uint32_t c = camera(int(v)), cs = FAST_READ32(c + kCamCs) & 0x1FFFFFFFu;
             if (cs >= 0x1000u && cs + 0x20u <= PS2_RAM_SIZE)
-                std::memcpy(rdram + c + kCamPark, rdram + cs + 0x10, 16);   // _cs->trans
+                wotm::guestmem::copy(rdram, c + kCamPark, rdram + cs + 0x10, 16);   // _cs->trans
         }
         g_origSetPov(rdram, ctx, runtime);
     }
@@ -565,7 +565,7 @@ namespace wotm_split4
         const int n = hudInstances(rdram, hud, ci);
         if (n != s.n || !std::equal(ci, ci + n, s.ci))
             return false;
-        std::memcpy(rdram + hud + kHudRageTime, s.rageTime, kAnimTimeLen);
+        wotm::guestmem::copy(rdram, hud + kHudRageTime, s.rageTime, kAnimTimeLen);
         const uint8_t *d = s.data.data(), *end = d + s.data.size();
         for (int i = 0; i < n; ++i)
         {
@@ -573,7 +573,7 @@ namespace wotm_split4
             if (d + ciBytes(f) > end)
                 return false;
             for (uint32_t k = 0; k < f.anims; ++k, d += kCtlStateLen)
-                std::memcpy(rdram + f.ctx + kCtlSize * k + kCtlState, d, kCtlStateLen);
+                wotm::guestmem::copy(rdram, f.ctx + kCtlSize * k + kCtlState, d, kCtlStateLen);
             if (!f.player)
             {
                 d += 4u;
@@ -591,8 +591,8 @@ namespace wotm_split4
                 const uint32_t a = f.val + 4u * c;
                 if (std::memcmp(rdram + a, d + 4 + 4u * c, 4) != 0)
                 {
-                    std::memcpy(rdram + a, d + 4 + 4u * c, 4);
-                    rdram[f.dirty + c / 8u] |= uint8_t(1u << (c & 7u));
+                    wotm::guestmem::copy(rdram, a, d + 4 + 4u * c, 4);
+                    wotm::guestmem::put<uint8_t>(rdram, f.dirty + c / 8u, uint8_t(rdram[f.dirty + c / 8u] | 1u << (c & 7u)));
                 }
             }
             d += 4u + 4u * f.chans;
@@ -811,7 +811,7 @@ namespace wotm_split4
             FAST_WRITE32(kViewSlot + 4u * p, saved[1]);
             FAST_WRITE32(camera(int(p)) + kCamCs, saved[2]);
             FAST_WRITE32(hudP + kHudBarCs, saved[3]);
-            std::memcpy(rdram + hudP + kHudRageTime, rdram + self + kHudRageTime, kAnimTimeLen);
+            wotm::guestmem::copy(rdram, hudP + kHudRageTime, rdram + self + kHudRageTime, kAnimTimeLen);
             hudEvaluate(rdram, ctx, runtime, hudP);
         }
         // this HUD's bar stays as the game left it; the others (by _cs: HUD 2's and 3's are the same as 0's and 1's) go off
@@ -883,7 +883,7 @@ namespace wotm_split4
         const int32_t n = static_cast<int32_t>(FAST_READ32(kNumPlayers));
         if (n < 3 || static_cast<int32_t>(i) >= n)
             return;
-        std::memcpy(rdram + self, rdram + kGame + kHudStride * (i & 1u), kHudStride);
+        wotm::guestmem::copy(rdram, self, rdram + kGame + kHudStride * (i & 1u), kHudStride);
         FAST_WRITE32(self, i);
     }
 

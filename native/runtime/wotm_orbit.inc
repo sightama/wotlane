@@ -76,7 +76,7 @@ namespace
         } g_in[4];
 
         float rdF(uint8_t *rdram, uint32_t a) { float v; std::memcpy(&v, rdram + a, 4); return v; }
-        void wrF(uint8_t *rdram, uint32_t a, float v) { std::memcpy(rdram + a, &v, 4); }
+        void wrF(uint8_t *rdram, uint32_t a, float v) { wotm::guestmem::copy(rdram, a, &v, 4); }
         uint32_t camAddr(int v) { return kCameras + kCamStride * uint32_t(v); }
         bool okAddr(uint32_t a, uint32_t n) { return a >= 0x1000u && a + n <= PS2_RAM_SIZE; }
         float wrapPi(float a)
@@ -232,7 +232,7 @@ namespace
             {
                 put(base, a);
                 put(base + 0x10, b);
-                std::memset(rdram + base + 0x20, 0, 0x30);
+                wotm::guestmem::fill(rdram, base + 0x20, 0, 0x30);
                 uint32_t v0 = 1;
                 float f0 = 0.f;
                 if (!call(wotm::fn::hdLosTest__FP8_fvectorT0P9_hdResultb, {base, base + 0x10, base + 0x20, 0}, {}, v0, f0) || v0 != 0u ||
@@ -668,7 +668,8 @@ namespace
             if (!isPlayerMonster(rdram, owner, &slot) || slot < 0 || slot > 3)
                 return -1;
             Input &in = g_in[slot];
-            uint8_t *b = rdram + gp;
+            uint8_t *b = rdram + gp;   // guest-write: the GamePad bytes it rewrites, all below +0x20 (marked here)
+            wotm::guestmem::markWritten(gp, 0x20);
             // mouse (wotm_mouse.hpp): the cursor stays captured for the keyboard player's whole fight (outside the pause), even when
             // another game camera takes over for a moment (fall, throw); with the orbit not driving, the movement is discarded
             if (enabledHere() && slot == wotm::mouse::g_kbPlayer.load(std::memory_order_relaxed))
@@ -751,7 +752,7 @@ namespace
                             uint16_t v;
                             std::memcpy(&v, rdram + e + off, 2);
                             v = static_cast<uint16_t>(std::lround(float(v) * in.tilt));
-                            std::memcpy(rdram + e + off, &v, 2);
+                            wotm::guestmem::copy(rdram, e + off, &v, 2);
                         }
                     }
                 }

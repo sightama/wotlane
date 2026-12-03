@@ -108,8 +108,8 @@ uint32_t scratchText(uint8_t *rdram, const char *s)
     static uint32_t next = 0;
     const uint32_t a = kScratch + 0x80u * (next++ & 7u);
     const size_t n = std::min<size_t>(std::strlen(s), 0x7F);
-    std::memcpy(rdram + a, s, n);
-    rdram[a + n] = 0;
+    wotm::guestmem::copy(rdram, a, s, n);
+    wotm::guestmem::put<uint8_t>(rdram, a + n, 0);
     return a;
 }
 enum Align { Left, Right, Center };
@@ -781,9 +781,9 @@ void bsSetSlot(uint8_t *rdram, int slot, int player, float score)
     wr32(rdram, kBsSlot + 4u * uint32_t(slot), m);
     wrF(rdram, kBsScore + 4u * uint32_t(slot), score);
     const uint32_t type = m ? (rd32(rdram, m + 0x14) >> 5) : 0u;   // name (MonsterNewNames, like initAfterDbLoad)
-    std::memset(rdram + kBsName + 0x10u * uint32_t(slot), 0, 0x10);
+    wotm::guestmem::fill(rdram, kBsName + 0x10u * uint32_t(slot), 0, 0x10);
     if (type < 17)
-        std::memcpy(rdram + kBsName + 0x10u * uint32_t(slot), rdram + wotm::sym::MonsterNewNames_006E8958 + 12u * type, 12);
+        wotm::guestmem::copy(rdram, kBsName + 0x10u * uint32_t(slot), rdram + wotm::sym::MonsterNewNames_006E8958 + 12u * type, 12);
 }
 
 void bsReplayHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -855,7 +855,7 @@ void bsTakeTurnsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         if (i != order[0] && i != order[1])
             if (const uint32_t m = monster(rdram, i))
             {
-                std::memcpy(rdram + kBsVec, g_bsWait, 16);
+                wotm::guestmem::copy(rdram, kBsVec, g_bsWait, 16);
                 call(rdram, ctx, runtime, fn::setTrans__7MonsterR8_fvector, {m, kBsVec});
                 call(rdram, ctx, runtime, fn::enterNewState__7MonsterP12MonsterState, {m, m + kIdleState});
                 call(rdram, ctx, runtime, fn::setShadowOnOff__7Monsterb, {m, 0u});

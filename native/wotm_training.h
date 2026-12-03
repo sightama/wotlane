@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "wotm_guestmem.hpp"
+
 namespace wotm_training
 {
 // options (the window writes, the EE thread reads)
@@ -75,7 +77,7 @@ inline void restoreDifficulty(uint8_t *rdram, uint32_t addr)
     const int s = g_diffSaved.exchange(-1);
     if (s >= 0)
     {
-        std::memcpy(rdram + addr, &s, 4);
+        wotm::guestmem::copy(rdram, addr, &s, 4);
         std::fprintf(stderr, "[training] game difficulty restored (%d)\n", s);
     }
 }
@@ -93,7 +95,7 @@ inline void applyDifficulty(uint8_t *rdram, uint32_t addr)
         std::memcpy(&cur, rdram + addr, 4);
         g_diffSaved = cur >= 0 && cur <= 2 ? cur : 1;
     }
-    std::memcpy(rdram + addr, &d, 4);
+    wotm::guestmem::copy(rdram, addr, &d, 4);
 }
 
 // The game's font atlas (tex0), from the last fontSetTexId (wotm_live.inc): the panel writes with it, since the training fight doesn't draw

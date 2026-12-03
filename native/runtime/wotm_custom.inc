@@ -150,9 +150,9 @@ namespace wotm_custom
         for (const uint32_t names : {wotm::sym::MonsterNewNames_006E8958, wotm::sym::MonsterNewNames_006E8D90, wotm::sym::MonsterNewNames_006EAA78,
                                      wotm::sym::MonsterNewNames_006ED318, wotm::sym::MonsterNewNames_006EFEC8})
         {
-            char *e = reinterpret_cast<char *>(rdram + ((names + type * 12) & 0x01FFFFFFu));
-            std::memset(e, 0, 12);
-            std::memcpy(e, shown.data(), shown.size());
+            const uint32_t e = (names + type * 12) & 0x01FFFFFFu;
+            wotm::guestmem::fill(rdram, e, 0, 12);
+            wotm::guestmem::copy(rdram, e, shown.data(), shown.size());
         }
     }
 
@@ -290,7 +290,7 @@ namespace wotm_custom
             const float scale = cu && !cu->cameraFrom.empty() ? cu->cameraScale : kCamScaleDefault;
             const std::vector<uint8_t> &cam = camTable(rdram, m, base, scale, cu ? cu->id.c_str() : "assboss");
             if (!cam.empty())
-                std::memcpy(rdram + ((m + kCamTable) & 0x01FFFFFFu), cam.data(), cam.size());
+                wotm::guestmem::copy(rdram, ((m + kCamTable) & 0x01FFFFFFu), cam.data(), cam.size());
         }
         g_origSetPov(rdram, ctx, runtime);
     }
