@@ -39,9 +39,23 @@ test('WOTM_GPUMESH from the address reaches an online match too (drawing only: t
   assert.equal(env.WOTM_GPUMESH, '1');
 });
 
+test('the page draws on the GPU by default: vertex math, the dust texture and the shadow silhouettes', () => {
+  const env = pageEnv(params(''), fixed, { WOTM_NET: 'wss://x/match', WOTM_FIXEDSTEP: '1' }, 'wl-x');
+  assert.equal(env.WOTM_GPUMESH, '1');
+  assert.equal(env.WOTM_GPUDUST, '1');
+  assert.equal(env.WOTM_GPUSIL, '1');
+});
+
+test('the address turns each GPU drawing default off', () => {
+  const env = pageEnv(params('WOTM_GPUMESH=0&WOTM_GPUDUST=0&WOTM_GPUSIL=0'), fixed, null, null);
+  assert.equal(env.WOTM_GPUMESH, '0');
+  assert.equal(env.WOTM_GPUDUST, '0');
+  assert.equal(env.WOTM_GPUSIL, '0');
+});
+
 test('any other WOTM_ or PS2X_ key in the address is ignored', () => {
   const env = pageEnv(params('WOTM_NETSERVER=evil:1&PS2X_ELF=/x&WOTM_CHEATS=1&WOTM_PADLOG=1&WOTM_BUILDID=wl-x&other=1'), fixed, null, null);
-  assert.deepEqual(env, fixed);
+  assert.deepEqual(env, { WOTM_GPUMESH: '1', WOTM_GPUDUST: '1', WOTM_GPUSIL: '1', ...fixed });
 });
 
 test('the fixed values win over the address', () => {
@@ -73,8 +87,8 @@ test('WOTM_ROLLBACK from the address reaches an online match (timing only: PCs w
   assert.equal(env.WOTM_ROLLBACK_WINDOW, '1');
 });
 
-test('the allowlist is the eleven test switches', () => {
-  assert.deepEqual([...FROM_ADDRESS].sort(), ['PS2X_STATS', 'WOTM_AIVSAI', 'WOTM_DUSTCHECK', 'WOTM_GPUDUST', 'WOTM_GPUMESH', 'WOTM_MAPEDIT', 'WOTM_MATCH',
+test('the allowlist is the twelve test switches', () => {
+  assert.deepEqual([...FROM_ADDRESS].sort(), ['PS2X_STATS', 'WOTM_AIVSAI', 'WOTM_DUSTCHECK', 'WOTM_GPUDUST', 'WOTM_GPUMESH', 'WOTM_GPUSIL', 'WOTM_MAPEDIT', 'WOTM_MATCH',
                                               'WOTM_PRESENT_PHASE', 'WOTM_ROLLBACK', 'WOTM_ROLLBACK_WINDOW', 'WOTM_VBLANK_SPIN']);
 });
 
@@ -90,5 +104,5 @@ test('an invite code that is not a lobby code is ignored', () => {
 });
 
 test('an invite link adds no game switch', () => {
-  assert.deepEqual(pageEnv(params('join=ABCD'), fixed, null, null), fixed);
+  assert.deepEqual(pageEnv(params('join=ABCD'), fixed, null, null), pageEnv(params(''), fixed, null, null));
 });

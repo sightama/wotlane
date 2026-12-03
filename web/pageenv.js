@@ -5,17 +5,22 @@
 // harmless switches for tests and direct matches (?WOTM_MATCH=5,1,9&WOTM_AIVSAI=1); nothing that names a file, a server or a cheat.
 // WOTM_VBLANK_SPIN=0 and WOTM_PRESENT_PHASE=0 are pacing and presentation only (the vblank timer thread sleeps instead of spinning; the
 // grid keeps its phase against the display), so they can differ between the players of a match; so are WOTM_GPUDUST=1,
-// WOTM_DUSTCHECK=1 (the composite dust texture drawn on the GPU, and checked against the CPU raster) and WOTM_GPUMESH (skinning and
-// vertex lighting in a vertex shader), drawing only. WOTM_ROLLBACK and
+// WOTM_DUSTCHECK=1 (the composite dust texture drawn on the GPU, and checked against the CPU raster), WOTM_GPUMESH (skinning and
+// vertex lighting in a vertex shader) and WOTM_GPUSIL (shadow silhouettes on the GPU), drawing only. WOTM_ROLLBACK and
 // WOTM_ROLLBACK_WINDOW turn on the rollback netcode for this player (docs/ONLINE.md "Rollback"): timing only, so PCs with and without it
 // play together
 const FROM_ADDRESS = ['WOTM_MATCH', 'WOTM_AIVSAI', 'PS2X_STATS', 'WOTM_MAPEDIT', 'WOTM_VBLANK_SPIN', 'WOTM_PRESENT_PHASE', 'WOTM_GPUDUST',
-                      'WOTM_DUSTCHECK', 'WOTM_GPUMESH', 'WOTM_ROLLBACK', 'WOTM_ROLLBACK_WINDOW'];
+                      'WOTM_DUSTCHECK', 'WOTM_GPUMESH', 'WOTM_GPUSIL', 'WOTM_ROLLBACK', 'WOTM_ROLLBACK_WINDOW'];
+
+// The page draws on the GPU what the native renderer otherwise computes on the page's main thread: the vertex math (WOTM_GPUMESH),
+// the composite dust texture (WOTM_GPUDUST) and the shadow silhouettes (WOTM_GPUSIL). Drawing only; each one can be turned off from
+// the address with =0 (docs/investigacoes/2026-12-02/gpu-render/README.md has the measurements)
+const DRAWING_DEFAULTS = { WOTM_GPUMESH: '1', WOTM_GPUDUST: '1', WOTM_GPUSIL: '1' };
 
 // `searchParams`: the address's URLSearchParams; `fixed`: values nothing may override; `matchEnv`: what an online match adds (or
 // null); `build`: the build id, the only source of WOTM_BUILDID
 function pageEnv(searchParams, fixed, matchEnv, build) {
-  const env = {};
+  const env = { ...DRAWING_DEFAULTS };
   for (const key of FROM_ADDRESS)
     if (searchParams.has(key)) env[key] = searchParams.get(key);
   Object.assign(env, matchEnv || {});
