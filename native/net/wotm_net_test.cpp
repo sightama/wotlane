@@ -5244,7 +5244,7 @@ namespace
         wotm_net::load::Options o;
         r.nominalHz = 30;
         r.rateHz = {29.8, 27.0, 30.0};
-        CHECK(wotm_net::load::summary(r, o).find("; frame rate min 27.0 of 30.0 Hz (90%) (") != std::string::npos);
+        CHECK(wotm_net::load::summary(r, o).find("; frame rate min 27.0 of 30.0 Hz (90.0%) (") != std::string::npos);
         wotm_net::load::Result none;
         CHECK(wotm_net::load::summary(none, o).find("; frame rate n/a (") != std::string::npos);
     }

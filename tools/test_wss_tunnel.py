@@ -2,6 +2,7 @@
 # ABOUTME: Tests for the wss tunnel (tools/wss_tunnel.py): the Host header is rewritten to the real host, bytes go both ways through TLS,
 # ABOUTME: an untrusted certificate is refused unless a CA file says otherwise, and the counters add up. Run: python tools/test_wss_tunnel.py
 import asyncio
+import gc
 import io
 import shutil
 import socket
@@ -12,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import warnings
 from unittest import mock
 from pathlib import Path
 
@@ -303,6 +305,29 @@ class TunnelTest(unittest.TestCase):
         t.close()
         self.assertLess(time.monotonic() - start, 1.5)
         c.close()
+
+    def test_closing_with_traffic_in_flight_leaves_no_task_or_transport_behind(self):
+        t = self.tunnel()
+        conns = [self.handshake(t) for _ in range(4)]
+        for c in conns:
+            c.sendall(b'x' * 50000)   # data still moving when the tunnel closes
+        with self.assertNoLogs('asyncio'):   # "Task was destroyed but it is pending" and the like
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', ResourceWarning)   # an unclosed transport
+                t.close()
+                gc.collect()
+        for c in conns:
+            c.close()
+
+    def test_a_client_that_never_sends_its_request_is_refused_after_the_header_timeout(self):
+        t = self.tunnel(header_timeout=0.3)
+        c = self.connect(t)   # connects and says nothing
+        self.assertEqual(self.read_until(c, b'\r\n\r\n'), b'')
+        c.close()
+        t.close()
+        self.assertEqual(t.stats()['refused'], 1)
+        self.assertIn('no complete request head', self.log.getvalue())
+        self.assertEqual(self.requests, [])
 
     def test_counters_add_up(self):
         t = self.tunnel()

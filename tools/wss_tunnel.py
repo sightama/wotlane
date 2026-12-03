@@ -95,8 +95,6 @@ class Tunnel:
         if self.tasks:
             await asyncio.gather(*self.tasks, return_exceptions=True)
         await self.server.wait_closed()
-        for _ in range(3):   # let the closed transports finish closing before the loop does
-            await asyncio.sleep(0)
 
     def refuse(self, why):
         self.add('refused')
@@ -126,14 +124,23 @@ class Tunnel:
                 return self.refuse(f'{self.host}:{self.port_upstream}: {e or type(e).__name__}')
             set_nodelay(upstream_writer)
             upstream_writer.write(head)
+            await upstream_writer.drain()
             self.add('bytes_up', len(head))
             await self.carry(reader, writer, upstream_reader, upstream_writer)
         except asyncio.CancelledError:
             pass
+        except (OSError, ssl.SSLError) as e:
+            self.refuse(f'the connection broke: {e or type(e).__name__}')
         finally:
             for w in (writer, upstream_writer):
                 if w is not None:
                     w.close()
+            for w in (writer, upstream_writer):   # the transports are closed before this task ends
+                if w is not None:
+                    try:
+                        await asyncio.wait_for(w.wait_closed(), GRACE_SECONDS)
+                    except (OSError, ssl.SSLError, asyncio.TimeoutError, asyncio.CancelledError):
+                        pass
             self.tasks.discard(task)
 
     async def carry(self, reader, writer, upstream_reader, upstream_writer):
@@ -146,6 +153,10 @@ class Tunnel:
         finally:
             for p in (up, down):
                 p.cancel()
+            # the cancelled pumps finish before the connection is closed, and anything unexpected they raised is said, not swallowed
+            for outcome in await asyncio.gather(up, down, return_exceptions=True):
+                if isinstance(outcome, Exception):
+                    print(f'tunnel: unexpected {type(outcome).__name__} in a pump: {outcome}', file=sys.stderr, flush=True)
 
     async def pump(self, src, dst, key):
         try:

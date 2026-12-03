@@ -202,7 +202,7 @@ namespace wotm_net::load
         if (!r.rateHz.empty() && r.nominalHz > 0)
         {
             const double slowest = *std::min_element(r.rateHz.begin(), r.rateHz.end());
-            std::snprintf(rate, sizeof rate, "min %.1f of %.1f Hz (%.0f%%)", slowest, r.nominalHz, 100.0 * slowest / r.nominalHz);
+            std::snprintf(rate, sizeof rate, "min %.1f of %.1f Hz (%.1f%%)", slowest, r.nominalHz, 100.0 * slowest / r.nominalHz);
         }
         char buf[640];
         std::snprintf(buf, sizeof buf,

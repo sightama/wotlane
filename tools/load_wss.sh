@@ -107,11 +107,11 @@ elif [ "$refused" -ne 0 ]; then
     echo "check: FAILED, the tunnel refused $refused connection(s) (certificate or connection trouble: see $build/tunnel_wss.log)"
     problems=1
 fi
-percent=$(sed -n 's/.*frame rate min [0-9.]* of [0-9.]* Hz (\([0-9]*\)%).*/\1/p' "$build/load_wss.log" | head -1)
+percent=$(sed -n 's/.*frame rate min [0-9.]* of [0-9.]* Hz (\([0-9.]*\)%).*/\1/p' "$build/load_wss.log" | head -1)
 if [ -z "$percent" ]; then
     echo "check: FAILED, no frame rate in the summary, so nothing shows that the bots kept the rate"
     problems=1
-elif [ "$percent" -lt 95 ]; then
+elif awk -v p="$percent" 'BEGIN { exit !(p < 95) }'; then   # the number as printed, with its decimal, not an integer that rounds 94.5 up
     echo "check: FAILED, SLOW CLIENT SIDE: the slowest match ran at $percent% of the nominal rate, so the server and Caddy cost is understated. Run from a faster machine or with fewer bots."
     problems=1
 fi
