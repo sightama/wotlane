@@ -90,7 +90,7 @@ async function main() {
   const tag = `${o.label}_${o.browser}_${o.mode}_${o.match.split(',').length - 1}m`;
   const lines = [];
   const present = [];
-  let mismatches = 0, code = 0;
+  let mismatches = 0, code = 0, memoryMb = null;
   try {
     const context = await browser.newContext({ viewport: { width: 960, height: 540 } });
     const env = { WOTM_FIXEDSTEP: '1', WOTM_SEED: '7', WOTM_MUTE: '1', ...o.env };
@@ -128,6 +128,8 @@ async function main() {
         }
       }
     }
+    // the wasm memory at the end of the run (Module.HEAPF32 is exported), MB
+    memoryMb = await page.evaluate(() => (window.Module?.HEAPF32 ? window.Module.HEAPF32.buffer.byteLength / 1048576 : null)).catch(() => null);
     if (o.mode === 'hash' && records < o.frames) { console.log(`${tag}: only ${records} records after 10 min`); code = 1; }
   } finally {
     writeFileSync(join(o.out, `${tag}.log`), lines.join('\n') + '\n');
@@ -137,7 +139,7 @@ async function main() {
   if (o.mode === 'cost') {
     const pf = present.map((p) => p.present), rs = present.map((p) => p.resim);
     console.log(`summary ${tag}: ${present.length} reports; present frame avg ms: median ${median(pf).toFixed(2)} min ${Math.min(...pf).toFixed(2)} max ${Math.max(...pf).toFixed(2)}; ` +
-      `resimulated frame avg ms median ${median(rs).toFixed(2)}; mismatch lines ${mismatches}`);
+      `resimulated frame avg ms median ${median(rs).toFixed(2)}; mismatch lines ${mismatches}; wasm memory at the end ${memoryMb === null ? '?' : memoryMb} MB`);
     if (!present.length || mismatches) code = 1;
   }
   process.exit(code);
