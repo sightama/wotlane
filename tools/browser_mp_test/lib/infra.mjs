@@ -89,19 +89,26 @@ export async function startLagProxy({ wsPort, links, spikes = [], logPath }) {
   proc.stderr.on('data', (d) => { log += d; });
   const end = Date.now() + 10000;
   while ((log.match(/listening/g) ?? []).length < links.length) {
-    if (Date.now() > end) throw new Error(`latency proxy did not start:\n${log}`);
+    if (Date.now() > end) {
+      proc.kill('SIGTERM');   // a proxy that never got ready does not stay behind holding its ports
+      throw new Error(`latency proxy did not start:\n${log}`);
+    }
     await sleep(100);
   }
   return { ports, stop: () => { writeFileSync(logPath, log); proc.kill('SIGTERM'); } };
 }
 
 // Live target: a public site needs nothing; a site with a password gate (password given) sets a cookie at its login form that every
-// player's context gets. The server's log is not reachable from here, so the client logs are the only witness.
+// player's context gets. The server's log is not reachable from here, so the client logs are the only witness. A query in `url`
+// (https://playwotm.com/?WOTM_ROLLBACK=2) stays on every page the players open, not on the site's own files.
 export async function startLive({ url, password = '' }) {
-  const base = url.replace(/\/$/, '');
+  const u = new URL(url);
+  const query = u.search;
+  u.search = '';
+  const base = u.href.replace(/\/$/, '');
   const cookies = password ? await loginCookies(base, password) : [];
   const version = await (await fetch(`${base}/version.json`, { headers: { cookie: cookies.map((c) => `${c.name}=${c.value}`).join('; ') } })).json();
-  return { kind: 'live', pageUrl: `${base}/`, cookies, serverLog: () => '', buildId: simId(version), async stop() {} };
+  return { kind: 'live', pageUrl: `${base}/${query}`, cookies, serverLog: () => '', buildId: simId(version), async stop() {} };
 }
 
 // the id the page sends and the server logs (version.json's sim, tools/build_id.py); an older version.json has only its full id

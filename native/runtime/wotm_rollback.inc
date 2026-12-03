@@ -17,6 +17,13 @@
 //   WOTM_SYNCTEST_REDO_SKIP=<hex address>[,...]: those guest functions return at once in the redone frames that are never shown, to
 //     find what a redo can leave out (installRedoSkips).
 //   WOTM_SYNCTEST_RAM=full: the whole 64 MB host RAM instead of the parts in use (finds state kept somewhere the snapshot doesn't cover).
+//
+// The RAM in use is paged (rb::State::addPaged): every store the recompiled code makes sets its 4 KB page's flag (the runtime
+// seam g_ps2WrittenPages, tools/runtime_patch/README.md), and a save or a restore copies only the pages written since that snapshot.
+// Host code that writes guest RAM another way marks the pages it writes (ps2MarkWritten).
+//   WOTM_ROLLBACK_PAGED=0: copies all of the RAM in use at every save and restore instead (for comparisons).
+//   WOTM_ROLLBACK_VERIFY=1: after every save, compares the paged snapshot with the RAM ([rollback] VERIFY: the first page that
+//     differs, a write that set no flag); costs a full compare per save (diagnostics).
 namespace wotm_rollback
 {
     namespace rb = wotm::rollback;
@@ -41,6 +48,9 @@ namespace wotm_rollback
     }
 
     bool resimulating() { return (g_test && g_test->resimulating()) || g_redo; }
+
+    // the guest RAM a kept state holds: the paged bytes' start, or the first piece's
+    const uint8_t *slotRam(const rb::Snapshot &s) { return s.paged.empty() ? s.bytes.data() : s.paged.data(); }
 
     // the frame the game runs after the last boundary (synctest); a redone frame before the last one of a redo is never shown
     uint32_t g_frame = 0;
@@ -126,7 +136,7 @@ namespace wotm_rollback
                      "mismatches (%u in all), %u barriers\n",
                      frame, g_test->frames(), g_reported, g_save.sum / n, g_save.max, g_restore.sum / n, g_restore.max,
                      g_compare.sum / n, g_compare.max, g_resim.sum / n / back, g_resim.max / back, g_present.sum / n, g_present.max,
-                     g_slots[0].bytes.size() / 1048576.0, g_checks, g_mismatches, g_mismatchesTotal, g_barriers);
+                     (g_slots[0].bytes.size() + g_slots[0].paged.size()) / 1048576.0, g_checks, g_mismatches, g_mismatchesTotal, g_barriers);
         for (int i = 0; i < kRedoSkips && g_redoSkipAddr[i]; ++i)
         {
             std::fprintf(stderr, "[synctest]   0x%06x skipped %llu times in hidden redone frames\n", g_redoSkipAddr[i],
@@ -144,10 +154,10 @@ namespace wotm_rollback
         int lines = 0;
         for (size_t i = 0; i < g_state.size() && lines < 24; ++i)
         {
-            const size_t at = i ? original.ends[i - 1] : 0, atB = i ? redone.ends[i - 1] : 0;
-            const size_t n = std::min(original.ends[i] - at, redone.ends[i] - atB);
-            const uint8_t *a = original.bytes.data() + at, *b = redone.bytes.data() + atB;
             const rb::Piece &p = g_state.piece(i);
+            const size_t at = i ? original.ends[i - 1] : 0, atB = i ? redone.ends[i - 1] : 0;
+            const size_t n = p.paged ? std::min(original.paged.size(), redone.paged.size()) : std::min(original.ends[i] - at, redone.ends[i] - atB);
+            const uint8_t *a = p.paged ? original.paged.data() : original.bytes.data() + at, *b = p.paged ? redone.paged.data() : redone.bytes.data() + atB;
             for (size_t k = 0; k < n && lines < 24;)
             {
                 if (a[k] == b[k])
@@ -162,7 +172,10 @@ namespace wotm_rollback
                 size_t end = k + 1, differing = 1;
                 for (size_t gap = 0; end < n && gap < 64u; ++end)
                     gap = a[end] == b[end] ? gap + 1 : (++differing, 0u);
-                if (p.address != rb::Piece::kNoAddress)
+                if (p.paged)
+                    std::fprintf(stderr, "[synctest]   %s 0x%08x-0x%08x: %zu bytes differ\n", p.name.c_str(), rb::State::pagedAddress(original, k),
+                                 rb::State::pagedAddress(original, end - 1) + 1u, differing);
+                else if (p.address != rb::Piece::kNoAddress)
                     std::fprintf(stderr, "[synctest]   %s 0x%08zx-0x%08zx: %zu bytes differ\n", p.name.c_str(), p.address + k, p.address + end,
                                  differing);
                 else
@@ -175,9 +188,10 @@ namespace wotm_rollback
 
     void logSizes(const rb::Snapshot &s)
     {
-        std::fprintf(stderr, "[synctest] frame %u, snapshot %zu bytes:", s.frame, s.bytes.size());
+        std::fprintf(stderr, "[synctest] frame %u, snapshot %zu bytes:", s.frame, s.bytes.size() + s.paged.size());
         for (size_t i = 0; i < g_state.size(); ++i)
-            std::fprintf(stderr, "%s %s %zu", i ? "," : "", g_state.piece(i).name.c_str(), s.ends[i] - (i ? s.ends[i - 1] : 0));
+            std::fprintf(stderr, "%s %s %zu", i ? "," : "", g_state.piece(i).name.c_str(),
+                         g_state.piece(i).paged ? s.paged.size() : s.ends[i] - (i ? s.ends[i - 1] : 0));
         std::fprintf(stderr, "; %zu stream blob(s)\n", s.blobs.size());
     }
 
@@ -194,18 +208,22 @@ namespace wotm_rollback
         const rb::Piece &p = g_state.piece(d.piece);
         const size_t at = d.piece ? original.ends[d.piece - 1] : 0;
         char where[64];
-        if (p.address != rb::Piece::kNoAddress)
+        if (p.paged)
+            std::snprintf(where, sizeof where, "guest 0x%08x", rb::State::pagedAddress(original, d.offset));
+        else if (p.address != rb::Piece::kNoAddress)
             std::snprintf(where, sizeof where, "guest 0x%08zx", static_cast<size_t>(p.address) + d.offset);
         else
             std::snprintf(where, sizeof where, "offset 0x%zx", d.offset);
         std::fprintf(stderr, "[synctest] MISMATCH at frame %u (redone from %u): %s, %s, %zu bytes differ; original vs redone:",
                      original.frame, original.frame - g_test->frames(), p.name.c_str(), where, d.bytes);
-        const size_t from = d.offset & ~size_t(15), end = std::min(original.ends[d.piece], redone.ends[d.piece]) - at;
+        const size_t from = d.offset & ~size_t(15);
+        const size_t end = p.paged ? std::min(original.paged.size(), redone.paged.size()) : std::min(original.ends[d.piece], redone.ends[d.piece]) - at;
+        const uint8_t *pa = p.paged ? original.paged.data() : original.bytes.data() + at, *pb = p.paged ? redone.paged.data() : redone.bytes.data() + at;
         for (size_t k = from; k < from + 32u && k < end; k += 4u)
         {
             uint32_t a, b;
-            std::memcpy(&a, original.bytes.data() + at + k, 4);
-            std::memcpy(&b, redone.bytes.data() + at + k, 4);
+            std::memcpy(&a, pa + k, 4);
+            std::memcpy(&b, pb + k, 4);
             std::fprintf(stderr, " %08x/%08x", a, b);
         }
         std::fputc('\n', stderr);
@@ -289,16 +307,51 @@ namespace wotm_rollback
 
     // The RAM above 32 MB in use: the stage's and monsters' files from 0x2000000 to the end of the load (wotmCheckLoadEnd), the map
     // creator's reserve and the top-of-RAM slots the port's hooks write (texts, view definitions: the last 4 KB)
+    rb::Ranges upperRamRanges()
+    {
+        rb::Ranges r;
+        const uint32_t loadEnd = std::min<uint32_t>((g_lastLoadEnd + 0xFFFu) & ~0xFFFu, wotm::stagemap::kReserve);
+        if (loadEnd > kHighBase)
+            r.emplace_back(kHighBase, loadEnd);
+        r.emplace_back(wotm::stagemap::kReserve, PS2_RAM_SIZE);   // the reserve (4 MB) and the slots above it
+        return r;
+    }
+
+    // The guest's 32 MB and the RAM above it in use, for the paged snapshot (the guest RAM first: a slot's paged bytes start with it)
+    rb::Ranges ramRanges()
+    {
+        rb::Ranges r{{0u, PS2_GUEST_RAM_SIZE}};
+        for (const auto &range : upperRamRanges())
+            r.push_back(range);
+        return r;
+    }
+    static_assert(rb::kPageBytes == 1u << PS2_PAGE_SHIFT, "the snapshot's pages are the runtime's written-page flags' pages");
+
+    bool pagedRam()
+    {
+        static const bool on = [] { const char *e = std::getenv("WOTM_ROLLBACK_PAGED"); return !(e && std::strcmp(e, "0") == 0); }();
+        return on;
+    }
+
+    // WOTM_ROLLBACK_VERIFY: the slot just saved against the RAM (a page written without its flag); true when they match
+    bool verifySaved(const rb::Snapshot &slot)
+    {
+        static const bool on = [] { const char *e = std::getenv("WOTM_ROLLBACK_VERIFY"); return e && std::strcmp(e, "1") == 0; }();
+        if (!on || slot.paged.empty())
+            return true;
+        const size_t at = g_state.verify(slot);
+        if (at == rb::State::kVerified)
+            return true;
+        static unsigned reported = 0;
+        if (++reported <= 40u)
+            std::fprintf(stderr, "[rollback] VERIFY: frame %u: the snapshot differs from the RAM at guest 0x%08x (a write that set no "
+                         "written-page flag)\n", slot.frame, rb::State::pagedAddress(slot, at));
+        return false;
+    }
+
     rb::Piece upperRamPiece(uint8_t *rdram)
     {
-        auto ranges = [] {
-            std::vector<std::pair<uint32_t, uint32_t>> r;
-            const uint32_t loadEnd = std::min<uint32_t>((g_lastLoadEnd + 0xFFFu) & ~0xFFFu, wotm::stagemap::kReserve);
-            if (loadEnd > kHighBase)
-                r.emplace_back(kHighBase, loadEnd);
-            r.emplace_back(wotm::stagemap::kReserve, PS2_RAM_SIZE);   // the reserve (4 MB) and the slots above it
-            return r;
-        };
+        auto ranges = upperRamRanges;
         return {"upper RAM",
                 [rdram, ranges](rb::Writer &w) {
                     for (const auto &[from, to] : ranges())
@@ -347,6 +400,8 @@ namespace wotm_rollback
         PS2Memory &mem = g_runtime->memory();
         if (g_fullRam)
             add(rb::memoryPiece("RAM (64 MB)", rdram, PS2_RAM_SIZE, 0u));
+        else if (pagedRam())
+            g_state.addPaged("RAM", rdram, g_ps2WrittenPages, ramRanges, 0u);
         else
         {
             add(rb::memoryPiece("guest RAM", rdram, PS2_GUEST_RAM_SIZE, 0u));
@@ -365,6 +420,7 @@ namespace wotm_rollback
         add(rb::memoryPiece("orbit camera: inputs", orbit::g_in, sizeof orbit::g_in));
         add(wotm_split4::rollbackPiece());
         add(rb::memoryPiece("modifiers: gravity", &wotm_modifiers::g_gravityWritten, sizeof wotm_modifiers::g_gravityWritten));
+        add(rb::memoryPiece("world: kill streaks and deaths counted", &wotm_world::g_state, sizeof wotm_world::g_state));   // the fight book is the lms piece
         add(fastClipsPiece());
         add(atomicPiece("intro skip armed", wotm_training::g_introArmed));
         add(rb::memoryPiece("cheats: god mode applied", &g_godApplied, sizeof g_godApplied));   // WOTM_CHEATS (tests)
@@ -436,6 +492,7 @@ namespace wotm_rollback
         if (!g_test)
             return;
         ++g_barriers;
+        g_state.forgetPaged();   // the history starts over: its first saves copy all of the RAM
         if (g_test->barrier())
             std::fprintf(stderr, "[synctest] MISMATCH: %s in the middle of a resimulation (the original frames had none there)\n", why);
         g_presentValid = false;
@@ -491,6 +548,7 @@ namespace wotm_rollback
             }
             const rb::Snapshot &original = g_slots[g_test->slot(frame)];
             g_state.save(g_live, frame);
+            verifySaved(g_live);
             const rb::State::Diff d = g_state.compare(original, g_live);
             ++g_checks;
             if (!d.equal)
@@ -511,8 +569,9 @@ namespace wotm_rollback
         if (frame == g_traceFrame)
             g_traceDone[0] = true;
         g_state.save(g_slots[g_test->slot(frame)], frame);
-        const auto t1 = clk::now();
-        g_save.add(ms(t0, t1));
+        g_save.add(ms(t0, clk::now()));
+        verifySaved(g_slots[g_test->slot(frame)]);
+        const auto t1 = clk::now();   // after the check: the restore's time leaves it out
         if (frame % 3000u == 0u)   // the pieces' sizes now and then (the sound engine's and the upper RAM's vary)
             logSizes(g_slots[g_test->slot(frame)]);
         if (!g_test->resimulating())
@@ -628,6 +687,7 @@ namespace wotm_rollback
             g_state.save(g_slots[slot(frame)], frame);
             g_slotFrame[slot(frame)] = frame;
             g_saves.push_back(ms(t0, clk::now()));
+            verifySaved(g_slots[slot(frame)]);
             if (logged(frame))
                 std::fprintf(stderr, "[rollback] save frame %u%s\n", frame, g_redo ? " (redo)" : "");
             if (g_redo)
@@ -724,18 +784,37 @@ namespace wotm_rollback
             g_allRedoMs += spent;
         }
 
+        // a measuring window starts with no frames and no costs
+        void startWindow()
+        {
+            g_played.clear(), g_saves.clear(), g_restores.clear(), g_redos.clear();
+            g_frames = g_rollbacks = g_redone = g_depthMax = 0;
+            g_redoSaveMs = 0.0;
+            g_finalFrames = g_changedFrames = 0;
+        }
+
         // Every kWindowFrames present frames (kFirstWindowFrames for a fight's first two): the costs measured (a save and a restore of the
         // same state now and then when no rollback measured them) give the window this PC can afford
         void measure()
         {
-            if (++g_frames < (g_measured < 2u ? kFirstWindowFrames : kWindowFrames))
+            const uint32_t frames = g_measured < 2u ? kFirstWindowFrames : kWindowFrames;
+            // the calibration below copies the pages written in as many frames as the slots hold, like a slot's save: its state is
+            // brought up to date that many frames before the window ends
+            if (++g_frames + static_cast<uint32_t>(g_slotFrame.size()) == frames && g_restores.size() < 3u && pagedRam())
+                g_state.save(g_live, wotm_sync::g_index);
+            if (g_frames < frames)
                 return;
             ++g_measured;
             if (g_restores.size() < 3u)   // calibration: save and restore the state of now (unchanged: the game carries on the same)
             {
+                const bool primed = g_state.owns(g_live);
+                const rb::Ranges ranges = g_live.pagedRanges;
+                const uint64_t through = g_live.pagedThrough;
                 const auto t0 = clk::now();
                 g_state.save(g_live, wotm_sync::g_index);
                 const auto t1 = clk::now();
+                // the restore copies back the pages that save copied (they hold the RAM of now): all of them when it copied everything
+                g_live.pagedThrough = primed && g_live.pagedRanges == ranges ? through : 0u;
                 if (!g_state.load(g_live))
                     return wotm_sync::netFail("rollback: the calibration restore failed (a bug: please report it)");
                 g_saves.push_back(ms(t0, t1));
@@ -756,10 +835,7 @@ namespace wotm_rollback
                          wotm_sync::g_index, c.played, c.save, c.restore, c.redo, g_redos.size() >= 10u ? "" : " (estimate)",
                          g_redone ? g_redoSaveMs / g_redone : 0.0, frameMs, 100.0 * c.changes, affordable, g_window, g_rollbacks, g_redone,
                          g_depthMax);
-            g_played.clear(), g_saves.clear(), g_restores.clear(), g_redos.clear();
-            g_frames = g_rollbacks = g_redone = g_depthMax = 0;
-            g_redoSaveMs = 0.0;
-            g_finalFrames = g_changedFrames = 0;
+            startWindow();
         }
 
         void init()
@@ -809,6 +885,7 @@ namespace wotm_rollback
             g_skipSamples = 0;
             g_soundBanks = kNone;
             g_measured = 0;
+            startWindow();
             g_frameValid = false;
         }
     }
@@ -950,7 +1027,7 @@ namespace wotm_rollback
         for (uint32_t f = g_hashed == kNone ? 0u : g_hashed + 1u; f <= finalUpTo; ++f)
         {
             // the live RAM, or the kept state's (the guest RAM is a snapshot's first piece)
-            const uint8_t *ram = f == index ? rdram : g_slotFrame[slot(f)] == f ? g_slots[slot(f)].bytes.data() : nullptr;
+            const uint8_t *ram = f == index ? rdram : g_slotFrame[slot(f)] == f ? slotRam(g_slots[slot(f)]) : nullptr;
             if (!ram)
                 return wotm_sync::netFail("rollback: frame " + std::to_string(f) + " is final but its state was not kept (a bug: please report it)");
             if (logged(f))

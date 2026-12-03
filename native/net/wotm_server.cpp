@@ -36,7 +36,7 @@ namespace
                     "              days (default 7) and the oldest beyond --diag-max-mb in all (default 64)\n"
                     "  --world     open the global world: lobby WRLD, always open, no owner, Tsunopolis, its match starts by itself\n"
                     "              --world-wait seconds (default 15) after the first player joins, or when all seats are taken\n"
-                    "  --world-mods     the world's modifiers, as in a lobby's list (default none)\n"
+                    "  --world-mods     the world's modifiers, as in a lobby's list (default glass,grow,kills)\n"
                     "  --world-build    the simulation id the world accepts (default: the first player's, until the world empties)\n"
                     "  --master    run the master server instead: the list of servers that announce themselves\n");
         return 2;

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROTOCOL, WIRE, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseWorld, worldRefusal, LobbyClient, halfRateDevice, phoneDevice } from './lobby.js';
+import { PROTOCOL, WIRE, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseWorld, worldRefusal, LobbyClient, halfRateDevice, phoneDevice, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
 
 const MATCH_LINE = 'MATCH lobby=QZXW players=2 stage=9 wins=2 mods=jump,turbo monsters=5,1 names=Ana,Bia ' +
   'seed=12345 step=1 you=1 token=00aa11bb22cc33dd port=7777';
@@ -133,6 +133,15 @@ test('LobbyClient fails pending requests when the connection closes', async () =
   ws.close();
   await assert.rejects(join, /connection/);
   assert.ok(closed);
+});
+
+test('LobbyClient passes the close code and whether the close was clean to onClose', async () => {
+  const { ws, client } = await connected();
+  let got = null;
+  client.onClose = (why) => { got = why; };
+  ws.readyState = 3;
+  ws.onclose({ code: 1006, wasClean: false });
+  assert.deepEqual(got, { code: 1006, clean: false });
 });
 
 test('LobbyClient: a refused START rejects the start itself', async () => {
@@ -498,4 +507,45 @@ test('LobbyClient starts with no onHold handler and ignores a HOLD line until on
   const { ws, client } = await connected();
   assert.equal(client.onHold, null);
   ws.reply('HOLD QZXW 1 device');
+});
+
+test('LobbyClient names the path it took and its own country in its HELLO, when it knows them', async () => {
+  const ws = new FakeSocket();
+  const client = new LobbyClient(ws, 'wl-1', { path: 'direct', country: 'DE' });
+  const ready = client.ready;
+  ws.open();
+  assert.equal(ws.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} path=direct country=DE`);
+  ws.reply('WELCOME 0');
+  await ready;
+  const proxied = new FakeSocket();
+  new LobbyClient(proxied, 'wl-1', { path: 'proxied' });
+  proxied.open();
+  assert.equal(proxied.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} path=proxied`);
+});
+
+test('LobbyClient: a request the page itself closes under is refused as closed by the page, not as a lost connection', async () => {
+  const ws = new FakeSocket();
+  const client = new LobbyClient(ws, 'wl-1');
+  const ready = client.ready;
+  ws.open();
+  client.close();
+  await assert.rejects(ready, new RegExp(CLOSED_BY_PAGE));
+  const lost = new FakeSocket();
+  const other = new LobbyClient(lost, 'wl-1');
+  lost.open();
+  lost.close();
+  await assert.rejects(other.ready, new RegExp(LOST_CONNECTION));
+});
+
+test('LobbyClient: close() refuses what is waiting at once and nothing more is taken in, even when the socket takes its time to close', async () => {
+  const ws = new FakeSocket();
+  ws.close = () => {};   // a socket in CLOSING: onclose comes later
+  const client = new LobbyClient(ws, 'wl-1');
+  const ready = client.ready;
+  ws.open();
+  client.close();
+  await assert.rejects(ready, new RegExp(CLOSED_BY_PAGE));
+  ws.reply('WELCOME 0');   // a welcome already on its way changes nothing
+  assert.equal(ws.onmessage, null);
+  await assert.rejects(client.list(), new RegExp(CLOSED_BY_PAGE));
 });

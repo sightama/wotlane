@@ -145,8 +145,13 @@ export function phoneDevice(win) {
 // One lobby connection. Requests wait for their reply (or the ERROR that refuses them), in order; MEMBERS, SETTINGS and MATCH can
 // arrive at any time and go to onMembers, onSettings and onMatch. `socket` is a WebSocket (or anything with send, close and the
 // on* handlers). `halfRate`: this device's matches run at 30 Hz (halfRateDevice).
+// what a request is refused with when the socket closes under it
+export const LOST_CONNECTION = 'lost the connection to the game server';
+// and when the page closes the client itself (the panel moved on): not a sign that the path is bad
+export const CLOSED_BY_PAGE = 'the page closed the connection';
+
 export class LobbyClient {
-  constructor(socket, build, { halfRate = false } = {}) {
+  constructor(socket, build, { halfRate = false, path = '', country = '' } = {}) {
     this.socket = socket;
     this.settings = {};
     this.code = '';
@@ -167,12 +172,12 @@ export class LobbyClient {
     this.waiting = [];
     this.isClosed = false;
     socket.onmessage = (e) => this.receive(String(e.data));
-    socket.onclose = () => this.closed();
+    socket.onclose = (e) => this.closed(e);
     socket.onerror = () => {};
     this.ready = this.expect(['WELCOME']);
     this.ready.catch(() => this.close());   // a refused HELLO leaves nothing to keep open
     // rejoin=1: a token after the join, so the page that reloads after a match can come back to the same lobby (REJOIN, quick rematch)
-    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}`);
+    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}`);
   }
 
   expect(replies) {
@@ -234,15 +239,16 @@ export class LobbyClient {
     }
   }
 
-  closed() {
+  // `e`: the socket's close event; onClose gets its code (1006: dropped with no close frame) and whether the close was clean
+  closed(e) {
     this.isClosed = true;
-    for (const w of this.waiting.splice(0)) w.reject(new Error('lost the connection to the game server'));
-    this.onClose?.();
+    for (const w of this.waiting.splice(0)) w.reject(new Error(this.closedByPage ? CLOSED_BY_PAGE : LOST_CONNECTION));
+    this.onClose?.({ code: e?.code, clean: e?.wasClean });
   }
 
   // sends a line and resolves with the first of `replies` once all of them arrived, in order
   request(line, replies) {
-    if (this.isClosed || this.socket.readyState > 1) return Promise.reject(new Error('lost the connection to the game server'));
+    if (this.isClosed || this.socket.readyState > 1) return Promise.reject(new Error(this.closedByPage ? CLOSED_BY_PAGE : LOST_CONNECTION));
     const done = this.expect(replies);
     this.socket.send(line);
     return done;
@@ -332,9 +338,13 @@ export class LobbyClient {
   }
 
   // the page's own close: it is not a lost connection, so onClose stays quiet
+  // the page ends the connection: what waits is refused at once, and a line already on its way is not read
   close() {
     this.isClosed = true;
+    this.closedByPage = true;
     this.onClose = null;
+    this.socket.onmessage = null;
+    for (const w of this.waiting.splice(0)) w.reject(new Error(CLOSED_BY_PAGE));
     this.socket.close();
   }
 }

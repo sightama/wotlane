@@ -424,8 +424,8 @@ play (`takenSpecies`), since the world takes each once. The match starts through
 
 **Kills and deaths** (`#kd`, top middle of the stage, `web/kd_overlay.js`) shows only in a world match: `K 3  D 1` in large type for this
 player, a press opens the standings (everyone, best first, you highlighted). The page reads cells of `Module._wotm_web_result` and writes
-nothing. Cells 21 (1 when the game counts K/D per fighter), 22 to 29 (deaths per fighter) and 30 to 37 (kills per fighter) are the
-sim's own counters; until a build publishes them the counter shows rounds won (the game keeps those for players 1 and 2 only) and no deaths.
+nothing. Cells 21 (the number of fighters the game counts K/D for, 0 when it does not), 22 to 29 (deaths per fighter) and 30 to 37 (kills per fighter) are the
+fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), published once a fight runs with the `kills` modifier; without it the counter shows rounds won (the game keeps those for players 1 and 2 only) and no deaths.
 
 **Who holds the match back** (`#hold`, bottom middle of the stage, `web/hold_note.js`) shows in any online match while the server's `HOLD`
 line names a member (wire level 3, `docs/ONLINE.md` "Who holds the match back"): two lines, who and whether it looks like their device or
@@ -435,7 +435,7 @@ the game. `node tools/browser_mp_test/slow_note.mjs` checks a fair match, a slow
 `node tools/browser_mp_test/world_panel.mjs` checks the world's panel and counter on a local server in headless, muted pages without the game.
 
 ## The public site
-The live site is https://playwotm.com/ (Cloudflare in front of Caddy on the GCP VM; the old https://35-185-58-174.sslip.io/ redirects to it with a 301).
+The live site is https://playwotm.com/ (Cloudflare in front of Caddy on the GCP VM; the lobby and match WebSockets may use a direct hostname that skips Cloudflare, `docs/passos/DIRECT_WEBSOCKET.md`; the old https://35-185-58-174.sslip.io/ redirects to it with a 301).
 Everything that serves and deploys it lives in the private coord repo (`scripts/deploy_web.sh`, `web/Caddyfile`, notes in its README).
 The page carries the not-affiliated disclaimer and the rights-holder address (`legal@playwotm.com`) in its footer, a description,
 OpenGraph and Twitter tags and JSON-LD (`web/index.html`, tested by `web/legal.test.mjs`). `robots.txt`, `sitemap.xml`, `llms.txt`,

@@ -8,6 +8,7 @@
 #include "wotm_net_diag.hpp"
 #include "wotm_net_proto.hpp"
 #include "wotm_net_socket.hpp"
+#include "wotm_net_visitors.hpp"
 #include "wotm_net_wslink.hpp"
 
 #include <atomic>
@@ -60,12 +61,13 @@ namespace wotm_net
         uint64_t diagMaxTotalBytes = 64ull << 20;
         uint64_t diagMaxFileBytes = 2ull << 20;
         int diagEveryMs = 5000;                 // during a match, the server's view of each player is written this often (0: never)
+        int summaryMinSecs = 10;                // a match of two or more players that lasted this long gets lines in the day's summary file (the match's own file always has them)
         int kickBanMs = 60000;                  // a member the owner removed can't join that lobby again for this long
         // the global world: one server-owned lobby (code proto::kWorldCode) that exists from the start and never closes. It has no owner and
         // fixed settings (stage 9, no wins target, worldMods); its match starts by itself worldStartWaitMs after the first member joins
         // (at once with every seat taken) and, with nobody left, the next one is a fresh stage
         bool world = false;
-        std::string worldMods;                  // the world's modifiers, canonical list (wotm_modifiers.hpp)
+        std::string worldMods = "glass,grow,kills";   // the world's modifiers, canonical list (wotm_modifiers.hpp): low health, growth per kill, kills and deaths counted
         std::string worldBuild;                 // the simulation id the world takes; "" = the first member's, until the world empties
         int worldStartWaitMs = 15000;
     };
@@ -85,6 +87,8 @@ namespace wotm_net
         // and no match running: the only timers left to tick are the ghosts' expiry and the archive's pruning (bans and other stamps
         // are only compared with the clock when traffic comes), so the loop can wait longer for traffic
         bool idle() const;
+        // today's visitor count as the journal shows it; only while poll() is not running
+        std::string visitorSummary() const { return visitors_.summary(); }
         // how long wotm_server lets each poll wait: kIdleWaitMs while idle (incoming traffic still wakes it at once), else kBusyWaitMs
         static constexpr int kIdleWaitMs = 100, kBusyWaitMs = 5;
         // tests: added to every round trip measured (to move the delay during a match)
@@ -106,6 +110,7 @@ namespace wotm_net
             std::string name;
             std::string address;   // where it connects from (proto::clientAddress), "" if unknown; never logged or sent
             std::string country;   // its country as Cloudflare says it (a browser's CF-IPCountry), "" if unknown; logged in the diag's join
+            std::string path;      // how the connection reached the server (proto::resolveVia): "direct" (the hostname that skips Cloudflare), "proxied", "fallback" (meant direct, came through Cloudflare), "" if unknown
             proto::Pick pick;   // monster and skin for the next match
             Clock::time_point chatWindow{};   // start of the current chat window and the lines sent in it
             int chatLines = 0;
@@ -158,6 +163,11 @@ namespace wotm_net
                 double gapSumMs = 0, gapMaxMs = 0, behindSum = 0;
             } window;
             Clock::time_point lastInput{};
+            std::string country;               // the member's country (Conn::country), for the match summary
+            std::string via;                   // Conn::path
+            bool viaWebSocket = false;         // how it reached the match, kept after the peer is gone
+            Clock::time_point endedAt{};       // when it left the started match
+            diag::PlayerSummary stats;         // its match in numbers, written when the match ends (Server::writeSummaries)
             // per player, the first frame to send next: what the client lacks, except that a WebSocket (reliable and ordered) delivers
             // everything sent, so nothing goes twice (a silent browser isn't sent the same frames every tick until its buffers fill)
             uint32_t sendFrom(size_t player) const { return peer.ws ? std::max(need[player], sent[player]) : need[player]; }
@@ -176,6 +186,7 @@ namespace wotm_net
             struct SlotHash { uint64_t hash = 0; std::vector<uint64_t> blocks; };   // blocks: the 256 block hashes, when sent
             std::map<uint32_t, std::vector<std::optional<SlotHash>>> hashes;
             Clock::time_point created{}, allJoined{}, lastPace{}, lastDiag{}, lastBehind{}, lastHoldback{};
+            Clock::time_point startedAt{};   // when the match started (the frames began), for its summaries
             Holdback holdback;             // takes out a member who holds the started match back (away, or the one everyone waits on)
             PaceWatch paceWatch;           // who holds the match back right now, for a note on the pages (never changes the match)
             PaceWatch::Note held;          // what the pages were last told
@@ -280,6 +291,9 @@ namespace wotm_net
         std::string lobbyLine(int i) const;
 
         void updateCounts();
+        // the day's visitor count: a browser's lobby connection is counted, and the journal gets the count every hour and when the UTC day ends
+        void countVisitor(const std::string &address, const std::string &country);
+        void logVisitors();
         void announceLoop();
 
         void serviceEnet(int ms);
@@ -291,6 +305,7 @@ namespace wotm_net
         void onJoin(PeerRef peer, const proto::Join &j);
         void dropSlot(Match &m, int slot);
         // ends the lobby's match if every slot has left, returning true when the match closed
+        void writeSummaries(const Match &m, const Lobby &l);
         bool finishMatchIfEveryoneGone(int lobby);
         void tickMatches();
         void sendInputs(Match &m, int slot);
@@ -312,6 +327,11 @@ namespace wotm_net
         std::vector<Lobby> lobbies_;
         diag::Archive archive_;
         Clock::time_point lastPrune_{};
+        VisitorCounter visitors_{[] {
+            static std::random_device rd;   // made when the server is, so a failure shows at start and not at midnight
+            return (static_cast<uint64_t>(rd()) << 32) | rd();
+        }};
+        Clock::time_point lastVisitorLog_ = Clock::now();
         _ENetHost *host_ = nullptr;
         bool enetUp_ = false;
         std::mt19937_64 rng_;

@@ -59,7 +59,7 @@ static void hideTree(uint8_t *rdram, uint32_t n, int depth)
     };
     switch (rdram[n] & 0x3F)
     {
-    case 0: { const float z = 0.f; std::memcpy(rdram + n + 0x4C, &z, 4); break; }
+    case 0: { const float z = 0.f; wotm::guestmem::copy(rdram, n + 0x4C, &z, 4); break; }
     case 1: kids(n + 0x20, rd16(rdram, n + 8)); break;
     case 3: kids(n + 0x1C, rd32(rdram, n + 8)); break;
     case 4: kids(n + 0x50, rd32(rdram, n + 8)); break;
@@ -88,7 +88,7 @@ static void frame(uint8_t *rdram)
         for (uint32_t off = 0x5DC; off < 0x600; off += 4) hideTree(rdram, rd32(rdram, kShell + off), 0);   // difficulty, vibration, stereo, mono
         for (int i = 0; i < 2; ++i)
             if (const uint32_t cs = rd32(rdram, kShell + 0x604 + 4u * uint32_t(i)) & 0x1FFFFFFFu; cs >= 0x1000u && cs + 4 < PS2_RAM_SIZE)
-                rdram[cs + 0xC] = 0;   // slider cursor: drawMe of the _cs (only shown on this screen)
+                wotm::guestmem::put<uint8_t>(rdram, cs + 0xC, 0);   // slider cursor: drawMe of the _cs (only shown on this screen)
         const uint32_t stereo = rd32(rdram, kStereoSw) & 0x1FFFFFFFu;
         static bool warned = false;
         for (int32_t off : kLoose)
