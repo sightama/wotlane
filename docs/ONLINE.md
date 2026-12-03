@@ -325,7 +325,7 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 
 - **No owner, fixed settings.** `SET`, `START`, `KICK` and `OWNER` are refused. Wins 0 and the modifiers come from
   `--world-mods` (a lobby's list, default `glass,grow,kills`); the stage is the rotation's (below).
-- **Seats.** 8. Each of the ten playable species once, no created skins. A page reload gives the seat up (the world keeps no ghosts).
+- **Seats.** 8. Up to four of each of the ten playable species (one per stock costume), no created skins. A page reload gives the seat up (the world keeps no ghosts).
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken. With no member left the world starts over: the next fight is on the stage the rotation reached.
 - **Rotation.** The first fight is on Tsunopolis (9). A fight lasts `--world-rotate` seconds (default 600; 0: it never rotates) from its

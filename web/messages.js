@@ -9,7 +9,7 @@ const MESSAGES = [
   [/^world-full/, 'The world is full: all 8 places are taken. Queueing and watching are coming. Try again in a minute.'],
   [/^world-busy(?: a fight is on \((\d+)\/(\d+)\))?/, (m) => `A fight is on in the world${m[1] ? ` (${m[1]} of ${m[2]} fighting)` : ''}. ` +
     'It can\'t take new players yet. Joining mid-fight is coming. Try again when it empties.'],
-  [/^that monster is taken in the world/, 'Someone in the world already plays that monster. Pick another monster.'],
+  [/^that monster is full in the world/, 'Four players in the world already play that monster. Pick another monster.'],
   [/^the world has the stock monsters only/, 'The world has the stock monsters only. Pick one of the ten.'],
   [/^that monster is not playable in the world/, 'That monster isn\'t available in the world.'],
   [/^build differs from the world's/, 'The world runs a different version of the game. Reload the page and try again.'],

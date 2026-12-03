@@ -193,7 +193,7 @@ function resetWorldCard() {
   for (const o of $('monster').options) o.disabled = false;
 }
 
-// each species is played once in the world: the ones others have are greyed out in the picker
+// up to four players may play the same species in the world (one per stock costume): full ones are greyed out in the picker
 function showFreeSpecies() {
   const taken = takenSpecies(members, myName);
   for (const o of $('monster').options) o.disabled = taken.has(Number(o.value));
