@@ -231,10 +231,17 @@ several times more but is not needed.
 ### Who records
 
 - **The server records every world fight** (`--replay-dir <dir>`): it sees every seat's inputs and the agreed hashes, costs nothing extra
-  on the clients, and the file is complete even when every member drops. One file per fight, named by lobby code and start time, rotated by
-  age and total size as the diagnostics files are (`wotm_net_diag.hpp`). The server writes raw records as inputs are agreed (one record per
-  seat per frame, 4.8 KB/s, a buffered append) and compresses on close. Replays of private lobbies are recorded only when the owner sets
-  `SET replay=1` (default off: not everyone wants their matches kept). Bot seats record the server's bot inputs like any seat.
+  on the clients, and the file is complete even when every member drops. One file per fight, named by lobby code and start time. The
+  server writes raw records as inputs are agreed (one record per seat per frame, 4.8 KB/s, a buffered append) and compresses on close.
+  Replays of private lobbies are recorded only when the owner sets `SET replay=1` (default off: not everyone wants their matches kept).
+  Bot seats record the server's bot inputs like any seat.
+- **Retention.** `--replay-keep-days <n>` (default 7) and `--replay-max-mb <n>` (default 500): on every close and once an hour the server
+  deletes files older than the limit, then the oldest until the folder is under the size cap, as the diagnostics files are rotated
+  (`wotm_net_diag.hpp`). At about 0.3 MB per 10-minute world fight, 500 MB is over a thousand fights, so the age limit is the one that bites.
+- **What a replay holds about players.** The seats' display names as the `MATCH` line carries them, the species each played, every seat's
+  inputs, the stage, seed and modifiers, and the fight's start time. No addresses, countries, tokens or build ids of individual players
+  (the simulation id is the build's, not a person's). A watcher's or joiner's own recording holds the same. Anyone with the file sees the
+  names, as every member of the fight did.
 - **A client can record its own fight** too (the browser writes `WOTM_INPUTREC` into its memory file system and offers "Save replay" at the
   fight's end; a watcher or joiner records from the state it received, with that state as the file's start state). This is the only way to
   get a replay of a private match the owner did not record, and the way a player keeps one without asking the server.
@@ -297,7 +304,7 @@ and the e2e are the rest.
 | Step | What | Lines | Tests |
 |---|---|---|---|
 | R1 | **File format v4** in `wotm_inputfile.hpp`: configuration header, hash trailer, optional start state; the reader keeps v3 and v2; a measurement of the compressed size of a recorded world fight | 120 + 80 tests | `wotm_native_test.cpp`: round trip of every field, a v3 file still reads, a truncated trailer is tolerated, a mismatched simulation id is reported |
-| R2 | **Server recording** (`--replay-dir`): one file per world fight, appended as inputs are agreed, hashes appended as agreed, compressed on close, rotation by age and size, `SET replay=1` for private lobbies | 150 + 80 tests | `wotm_net_test.cpp`: a 2-member match writes a file whose records equal the inputs the members sent and whose hashes equal `agreed`; a member dropping mid-match leaves a complete file; rotation deletes the oldest |
+| R2 | **Server recording** (`--replay-dir`): one file per world fight, appended as inputs are agreed, hashes appended as agreed, compressed on close, retention by `--replay-keep-days` and `--replay-max-mb` (oldest first), `SET replay=1` for private lobbies | 160 + 80 tests | `wotm_net_test.cpp`: a 2-member match writes a file whose records equal the inputs the members sent and whose hashes equal `agreed`; a member dropping mid-match leaves a complete file; rotation deletes the oldest |
 | R3 | **Client recording** in the browser: `WOTM_INPUTREC` into the memory file system, "Save replay" after the fight, the received state as the start state for a watcher or joiner | 150 + 40 tests | a headless run that records 1 vs 1 and compares the saved file's records with the server's recording of the same fight |
 | R4 | **Playback**: `?replay=`, boot from the header, start-state restore, the watcher's view code, pause, step, 1x/2x/4x, timeline, the hash check with the "diverges at frame N" stop, the simulation id and config refusals; "Last fights" on the panel from `/replays/` | 250 + 60 tests | `tools/browser_mp_test/replay.mjs`: record a `dropin.mjs` or `watch.mjs` run, play the file back headless in Chrome and Firefox, every hash equal, the last frame reached; a file with a flipped hash stops at that frame |
 | R5 | **Seeking**: keyframes every 60 s (at most 4), seek back by restore plus fast-forward, seek forward unpaced | 150 + 40 tests | `replay.mjs` seeks back and forward and the hashes after each seek still match |
@@ -328,8 +335,16 @@ and the e2e are the rest.
 8. **Replays retire with every simulation change.** Expected and explicit (the refusal names it); the "Last fights" list should hide files
    recorded under another simulation id rather than show dead links. A deploy of a simulation change ends the replayability of the
    world's history; a note in the deploy pipeline doc (the `playwotm` deploy memory) should say so.
-9. **Privacy.** A watcher sees players' names and countries as members do; a replay file carries the names. Nothing a member does not
-   already see, but `--replay-dir` on the public server keeps them for as long as the rotation does; a short default (7 days) and no
-   addresses in the file.
+9. **Privacy.** A watcher sees players' names as members do; a replay file carries the names (section 4, "What a replay holds about
+   players"). Nothing a member does not already see; the retention limits bound how long the public server keeps them.
 10. **Estimates.** The line counts assume the drop-in branch as it is at `26db8bac`; its review may move things (the `Transfer` shape, the
     joiner's exclusions) and the S1 estimate with them.
+
+## Decisions (coordinator, 2026-12-03)
+
+1. Watchers are lobby members with a watcher role and a separate `Match::watchers` list on the server, never a seat.
+2. The server caches the last agreed state for 60 s so a wave of watchers costs the donors one upload.
+3. Cap of 8 watchers per fight; `--spectate-delay` optional and off by default.
+4. The server records every world fight; private lobbies only on `SET replay=1`; retention by age (newest 7 days) and a total size cap,
+   oldest deleted first; the doc states what player data a replay holds (names).
+5. Phases as written. Building starts only after the drop-in branch merges, since spectating reuses its snapshot path.
