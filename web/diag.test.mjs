@@ -441,3 +441,13 @@ test('a window carries how late a timer fired, apart from the task lag, so a tim
   assert.equal(f.tmr_max_ms, '1900');
   assert.equal(f.lag_ms, undefined);
 });
+
+test('audio: a page whose sound plays from the worklet reports what the worklet counted since the last report', () => {
+  const Module = { wotmAudio: { state: 'running', buffers: 100, underruns: 2, overruns: 1, sumSquares: 5, frames: 12800, peak: 0.5, maxQueued: 2400 } };
+  const watch = installAudioWatch({ AudioContext: class {}, Module, performance: { now: () => 0 } });
+  assert.deepEqual(watch.take(), { cb: 100, gaps: 2, maxGapMs: 0, state: 'running', bufferMs: 50 });
+  Module.wotmAudio.buffers = 150;
+  Module.wotmAudio.maxQueued = 2400;
+  assert.deepEqual(watch.take(), { cb: 50, gaps: 0, maxGapMs: 0, state: 'running', bufferMs: 50 });
+  assert.equal(installAudioWatch({ AudioContext: class {}, Module: {}, performance: { now: () => 0 } }).take(), null);
+});

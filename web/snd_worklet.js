@@ -1,0 +1,78 @@
+// ABOUTME: AudioWorklet that plays the game's sound: the game thread mixes it (native/wotm_snd.hpp) and writes the frames into a ring in the
+// ABOUTME: wasm memory; this reads them on the audio thread, so the browser's main thread never has to make a buffer in time.
+// The ring (native/wotm_snd_web.hpp has the same layout): at `ringPtr` two u32 counters, frames written (by the game thread) and frames
+// read (by this), both counting up and wrapping at 2^32, then `frames` stereo s16 frames (a power of two) from RING_HEADER on.
+
+export const RING_HEADER = 64;
+const REPORT_FRAMES = 12000;   // a report to the page about every 250 ms of sound
+
+export class WotmSoundProcessor extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const o = options.processorOptions;
+    this.ctl = new Uint32Array(o.buffer, o.ringPtr, 2);
+    this.pcm = new Int16Array(o.buffer, o.ringPtr + RING_HEADER, o.frames * 2);
+    this.cap = o.frames;
+    this.prebuffer = o.prebuffer;
+    this.resync = o.prebuffer * 2;   // where a game thread that lapped the ring is caught up to: this many frames behind the newest
+    this.read = Atomics.load(this.ctl, 1);
+    this.playing = false;
+    this.gain = 1;
+    this.sinceReport = 0;
+    this.stats = { buffers: 0, frames: 0, underruns: 0, overruns: 0, peak: 0, sumSquares: 0, maxQueued: 0 };
+    this.port.onmessage = (e) => {
+      if (e.data && e.data.gain !== undefined) this.gain = e.data.gain;
+    };
+  }
+
+  process(inputs, outputs) {
+    const out = outputs[0];
+    const left = out[0];
+    const right = out[1] || out[0];
+    const n = left.length;
+    const s = this.stats;
+    const written = Atomics.load(this.ctl, 0);
+    let read = this.read;
+    let avail = (written - read) >>> 0;
+    if (avail > this.cap) {   // the ring was lapped: what was in it is gone
+      read = (written - this.resync) >>> 0;
+      avail = this.resync;
+      ++s.overruns;
+    }
+    s.maxQueued = Math.max(s.maxQueued, avail);
+    if (!this.playing && avail >= this.prebuffer) this.playing = true;
+    let take = 0;
+    if (this.playing) {
+      take = Math.min(n, avail);
+      const g = this.gain / 32768;
+      for (let i = 0; i < take; ++i) {
+        const at = (((read + i) >>> 0) % this.cap) * 2;
+        const l = this.pcm[at] / 32768;
+        const r = this.pcm[at + 1] / 32768;
+        left[i] = this.pcm[at] * g;
+        right[i] = this.pcm[at + 1] * g;
+        s.sumSquares += l * l + r * r;
+        s.peak = Math.max(s.peak, Math.abs(l), Math.abs(r));
+      }
+      s.frames += take;
+      read = (read + take) >>> 0;
+      if (take < n) {   // ran dry: wait for a head start again
+        ++s.underruns;
+        this.playing = false;
+      }
+    }
+    for (let i = take; i < n; ++i) left[i] = right[i] = 0;
+    this.read = read;
+    Atomics.store(this.ctl, 1, read);
+    ++s.buffers;
+    this.sinceReport += n;
+    if (this.sinceReport >= REPORT_FRAMES) {
+      this.port.postMessage(s);
+      this.stats = { buffers: 0, frames: 0, underruns: 0, overruns: 0, peak: 0, sumSquares: 0, maxQueued: 0 };
+      this.sinceReport = 0;
+    }
+    return true;
+  }
+}
+
+registerProcessor('wotm-sound', WotmSoundProcessor);
