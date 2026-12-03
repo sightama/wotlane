@@ -133,7 +133,7 @@ try {
   await site.stop();
 }
 if (expectWasmCache) {
-  const hit = (x) => (browserName === 'firefox' ? x.fromCache : x.wasm === 0);   // Chromium: no wasm bytes over the line; Firefox has no per-request sizes here, so the page's own log line
+  const hit = (x) => x.fromCache && (browserName === 'firefox' || x.wasm === 0);   // the page logged the Cache API as the source, and in Chromium no wasm bytes came over the line
   for (const r of rows.filter((x) => x.label !== 'cold' && !hit(x))) { lines.push(`FAILED: the ${r.label} visit did not run from the cached wasm`); process.exitCode = 1; }
 }
 console.log(lines.join('\n'));

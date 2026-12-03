@@ -318,7 +318,7 @@
           window.wotmWasmCache.instantiateCached({
             response: wasmFromCache, imports, fetchWasm: () => fetch('wotm.wasm'), log: (m) => out('[web] ' + m),
             evict: () => window.wotmWasmCache.dropWasm({ caches: window.caches, sha: wasmSha }),
-          }).then((r) => { out('[web] wasm compiled from the cache'); done(r.instance, r.module); }, (e) => window.Module.onAbort(e.message));
+          }).then((r) => { out('[web] wasm compiled from the ' + r.source); done(r.instance, r.module); }).catch((e) => window.Module.onAbort(e.message));
           return {};
         };
       }

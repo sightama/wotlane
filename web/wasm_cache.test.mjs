@@ -175,7 +175,7 @@ test('a cached copy that compiles is used as it is', async () => {
   const w = fakeWasm();
   let evicted = 0;
   const r = await instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: fakeNetwork(), evict: async () => { evicted++; }, wasm: w, log: () => {} });
-  assert.deepEqual(r, { instance: 'i', module: 'm' });
+  assert.deepEqual(r, { instance: 'i', module: 'm', source: 'cache' });
   assert.equal(evicted, 0);
 });
 
@@ -185,7 +185,7 @@ test('a cached copy that will not compile is evicted and the build\'s own wasm i
   let evicted = 0;
   const logs = [];
   const r = await instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: net, evict: async () => { evicted++; }, wasm: w, log: (m) => logs.push(m) });
-  assert.deepEqual(r, { instance: 'i', module: 'm' });
+  assert.deepEqual(r, { instance: 'i', module: 'm', source: 'network' });
   assert.equal(evicted, 1);
   assert.equal(net.calls, 1);
   assert.equal(logs.length, 1);
@@ -194,10 +194,51 @@ test('a cached copy that will not compile is evicted and the build\'s own wasm i
 test('when streaming fails twice the bytes are compiled from an array buffer', async () => {
   const w = fakeWasm({ badStreams: 2 });
   const r = await instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: fakeNetwork(), evict: async () => {}, wasm: w, log: () => {} });
-  assert.deepEqual(r, { instance: 'i2', module: 'm2' });
+  assert.deepEqual(r, { instance: 'i2', module: 'm2', source: 'network' });
 });
 
 test('when nothing compiles the error reaches the caller', async () => {
   const w = fakeWasm({ badStreams: 2, badBuffers: 1 });
   await assert.rejects(instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: fakeNetwork(), evict: async () => {}, wasm: w, log: () => {} }), /CompileError/);
+});
+
+test('a cached copy whose bytes are another build\'s wasm is dropped and the network is used', async () => {
+  const caches = fakeCaches();
+  const cache = await caches.open('wotlane-wasm');
+  const other = Uint8Array.from({ length: 64 }, () => 9);
+  await cache.put(`https://wotlane.invalid/wasm/${SHA}`, new Response(other, { status: 200, headers: { 'content-type': 'application/wasm', 'content-length': '64' } }));
+  const net = fakeNetwork();
+  const r = await load(net, caches);
+  assert.equal(r.source, 'network');
+  assert.equal(net.calls, 1);
+  assert.deepEqual(await bytesOf(r.response), [...BYTES]);
+  assert.equal(await r.stored, true);
+});
+
+test('a verified cached copy still streams to the compiler with the same bytes', async () => {
+  const caches = fakeCaches();
+  await (await load(fakeNetwork(), caches)).stored;
+  const hit = await load(fakeNetwork(), caches);
+  assert.equal(hit.source, 'cache');
+  assert.equal(hit.response.headers.get('content-type'), 'application/wasm');
+  assert.deepEqual(await bytesOf(hit.response), [...BYTES]);
+});
+
+test('the fallback fetches the wasm once and compiles its copy when streaming fails', async () => {
+  const w = fakeWasm({ badStreams: 2 });
+  const net = fakeNetwork();
+  const r = await instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: net, evict: async () => {}, wasm: w, log: () => {} });
+  assert.deepEqual(r, { instance: 'i2', module: 'm2', source: 'network' });
+  assert.equal(net.calls, 1);
+});
+
+test('the fallback refuses a wasm answer that is not ok', async () => {
+  const w = fakeWasm({ badStreams: 1 });
+  await assert.rejects(instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: async () => new Response('no', { status: 404 }), evict: async () => {}, wasm: w, log: () => {} }), /HTTP 404/);
+});
+
+test('the source of the compiled copy is reported', async () => {
+  const w = fakeWasm();
+  const r = await instantiateCached({ response: wasmResponse(), imports: {}, fetchWasm: fakeNetwork(), evict: async () => {}, wasm: w, log: () => {} });
+  assert.equal(r.source, 'cache');
 });

@@ -19,8 +19,13 @@ async function dropWasm({ caches, sha }) {
   try { await (await caches.open(WASM_CACHE)).delete(wasmKey(sha)); } catch (e) { /* nothing to drop */ }
 }
 
-// A cached copy worth handing to the compiler: a wasm by type and with a length.
-const looksLikeWasm = (r) => r.headers.get('content-type') === 'application/wasm' && Number(r.headers.get('content-length')) > 0;
+// The cached copy as a response for the compiler when its bytes are the wasm the hash names, else null: it is another build's, or damaged.
+async function verifiedCopy(response, sha, subtle) {
+  if (response.headers.get('content-type') !== 'application/wasm') return null;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.length || await sha256Hex(subtle, bytes) !== sha) return null;
+  return new Response(bytes, { status: 200, headers: { 'content-type': 'application/wasm', 'content-length': String(bytes.length) } });
+}
 
 // Stores the response's bytes under the hash when they are the wasm that hash names. The other hashes' copies go first, so an old build
 // cannot keep this one out. Resolves true when the copy is kept; every failure (no room, a full or unavailable cache, other bytes)
@@ -51,7 +56,8 @@ async function loadWasm({ caches, fetchWasm, sha, subtle, estimate = null }) {
     try {
       cache = await caches.open(WASM_CACHE);
       const hit = await cache.match(wasmKey(sha));
-      if (hit && looksLikeWasm(hit)) return { response: hit, source: 'cache', stored: Promise.resolve(false) };
+      const copy = hit && await verifiedCopy(hit, sha, subtle);
+      if (copy) return { response: copy, source: 'cache', stored: Promise.resolve(false) };
       if (hit) await cache.delete(wasmKey(sha));
     } catch (e) {
       cache = null;
@@ -63,18 +69,22 @@ async function loadWasm({ caches, fetchWasm, sha, subtle, estimate = null }) {
 }
 
 // Compiles and instantiates the cached copy. One the browser will not run is evicted, so it cannot fail every later visit, and the
-// build's own wasm is used instead, streamed and then from an array buffer. Resolves { instance, module }; rejects when nothing compiles.
+// build's own wasm is used instead (fetched once: streamed, and from its clone as an array buffer when streaming fails). Resolves
+// { instance, module, source: 'cache' | 'network' }; rejects when nothing compiles.
 async function instantiateCached({ response, imports, fetchWasm, evict, wasm = WebAssembly, log }) {
   try {
-    return await wasm.instantiateStreaming(response, imports);
+    return { ...await wasm.instantiateStreaming(response, imports), source: 'cache' };
   } catch (e) {
     log(`the cached wasm did not load (${e.message}), downloading it`);
     await evict();
   }
+  const fresh = await fetchWasm();
+  if (!fresh.ok) throw new Error(`wotm.wasm: HTTP ${fresh.status}`);
+  const copy = fresh.clone();
   try {
-    return await wasm.instantiateStreaming(fetchWasm(), imports);
+    return { ...await wasm.instantiateStreaming(fresh, imports), source: 'network' };
   } catch (e) {
-    return wasm.instantiate(await (await fetchWasm()).arrayBuffer(), imports);
+    return { ...await wasm.instantiate(await copy.arrayBuffer(), imports), source: 'network' };
   }
 }
 
