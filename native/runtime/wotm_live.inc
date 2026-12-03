@@ -1317,7 +1317,7 @@ static wotm::Scene &captureScene(int view = 0)
 // a camera's line of sight with (Scene::segmentBlocked, from the buildings the chase scene's last collection met): the eye is pulled
 // toward the monster until nothing is between them (wotm::chasecam::pullIn). Position and target ease toward the desired ones per
 // game frame (interpolation smooths between frames); a jump over 1500 (respawn) snaps. Its scene skips game-view culling (chaseScene).
-constexpr float kChaseBack = 260.f, kChaseUp = 380.f, kChaseMargin = 25.f, kChaseMinDist = 150.f;
+constexpr float kChaseBack = 260.f, kChaseUp = 380.f, kChaseMargin = 25.f, kChaseWallMargin = 5.f, kChaseMinDist = 150.f;
 static unsigned g_chasePulled = 0;   // frames the eye was pulled in, since the last [chase] line
 static wotm::Scene &chaseScene()
 {
@@ -1340,7 +1340,15 @@ static wotm::GameCamera chaseCamera(const wotm::Ram &ram, uint32_t monster, floa
         dir[0] = fx / fn, dir[1] = fy / fn;
     float want[3] = {p[0] - dir[0] * kChaseBack, p[1] - dir[1] * kChaseBack, p[2] + kChaseUp};
     const float wantLook[3] = {p[0], p[1], p[2] + 60.f};
-    const wotm::Scene &scene = chaseScene();
+    wotm::Scene &scene = chaseScene();
+    {   // the buildings it remembers are the last stage's after a load (a new world, or the frame count starting over)
+        static uint32_t world = 0, frame = 0;
+        const uint32_t wc = ram.u32(wotm::addr::world), entry = ram.ok(wc, 4) ? ram.u32(wc) : 0, g = ram.u32(wotm::sym::g_frame);
+        if (entry != world || g < frame)
+            scene.blockers.clear();
+        world = entry;
+        frame = g;
+    }
     const auto blocked = [&](const float a[3], const float b[3]) { return scene.segmentBlocked(ram, a, b); };
     const float open[3] = {want[0], want[1], want[2]};
     wotm::chasecam::pullIn(wantLook, want, kChaseMargin, kChaseMinDist, blocked);
@@ -1357,7 +1365,9 @@ static wotm::GameCamera chaseCamera(const wotm::Ram &ram, uint32_t monster, floa
         pos[i] += (want[i] - pos[i]) * 0.2f;
         look[i] += (wantLook[i] - look[i]) * 0.4f;
     }
-    wotm::chasecam::pullIn(wantLook, pos, kChaseMargin, kChaseMinDist, blocked);   // the way there may cross a building the target doesn't
+    // the way there may cross a building the target doesn't; a small margin, so an eye that eases into a wall and is put back
+    // each frame stays at the wall instead of jumping back and forth by kChaseMargin
+    wotm::chasecam::pullIn(wantLook, pos, kChaseWallMargin, kChaseMinDist, blocked);
     float f[3] = {look[0] - pos[0], look[1] - pos[1], look[2] - pos[2]};
     const float n = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
     if (!(n > 1e-3f))

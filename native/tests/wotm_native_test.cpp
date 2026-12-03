@@ -6093,6 +6093,22 @@ TEST(strip_bar_position_ignores_the_window_and_the_shift_restores_wide_placement
     }
 }
 
+// half43 as drawHudAtEdges reads it off the view's projection: for the 3-player strip (640 x 112 GS px, aspect 8/3 at 4:3, twice as
+// wide for its height as a full view) the 4:3 band is 1 / wide of the view, not the 0.5 / wide a full view's formula gives
+TEST(hud_half43_reads_the_projection_of_the_strip_and_of_a_full_view)
+{
+    namespace he = wotm::hudedge;
+    for (const float wide : {1.f, 4.f / 3.f, 16.f / 9.f / (4.f / 3.f), 21.f / 9.f / (4.f / 3.f)})
+    {
+        const float fullAspect = 4.f / 3.f * wide, stripAspect = 8.f / 3.f * wide;   // m0 = m5 / aspect
+        CHECK(std::fabs(he::half43(1.f / fullAspect, 1.f, 4.f / 3.f) - 1.f / wide) < 1e-5f);
+        CHECK(std::fabs(he::half43(1.f / stripAspect, 1.f, 8.f / 3.f) - 1.f / wide) < 1e-5f);
+        // the strip's left bar goes to the window's left edge by as much as the first view's HUD does (nothing at 4:3)
+        CHECK(std::fabs(he::shift(he::half43(1.f / stripAspect, 1.f, 8.f / 3.f), false) - he::shift(he::half43(1.f / fullAspect, 1.f, 4.f / 3.f), false)) < 1e-5f);
+    }
+    CHECK(he::half43(0.f, 0.f, 4.f / 3.f) == 1.f);   // no projection yet
+}
+
 // Chase camera of players 5 to 8 (drawing only): the eye is pulled along the line to its monster until the segment between them is
 // free of buildings, keeping a margin, and never closer than a minimum distance
 TEST(chase_camera_stops_in_front_of_a_building)
@@ -6135,6 +6151,33 @@ TEST(chase_camera_stops_in_front_of_a_building)
     float near[3] = {0.f, 20.f, 100.f};
     cc::pullIn(target, near, 20.f, 80.f, close);
     CHECK(near[1] == 20.f && near[2] == 100.f);
+    // the eye eased toward a free spot while trailing behind the wall: every frame it ends clear, it settles instead of jumping back and
+    // forth by the margin, and it reaches the spot once the way is open
+    float pos[3] = {0.f, 250.f, 400.f};
+    const float want[3] = {400.f, -300.f, 440.f};
+    float last[3] = {pos[0], pos[1], pos[2]};
+    float biggestStep = 0.f;
+    for (int frame = 0; frame < 80; ++frame)
+    {
+        for (int i = 0; i < 3; ++i)
+            pos[i] += (want[i] - pos[i]) * 0.2f;
+        cc::pullIn(target, pos, 5.f, 80.f, wall);
+        CHECK(!wall(target, pos));
+        const float step = std::sqrt((pos[0] - last[0]) * (pos[0] - last[0]) + (pos[1] - last[1]) * (pos[1] - last[1]) + (pos[2] - last[2]) * (pos[2] - last[2]));
+        biggestStep = frame > 0 && step > biggestStep ? step : biggestStep;
+        for (int i = 0; i < 3; ++i)
+            last[i] = pos[i];
+    }
+    CHECK(std::fabs(pos[0] - want[0]) < 1.f && std::fabs(pos[1] - want[1]) < 1.f && std::fabs(pos[2] - want[2]) < 1.f);
+    CHECK(biggestStep < 150.f);   // a step is the easing's, never the margin snapped back on top of it each frame
+    // a test that isn't monotonic along the line (an eye inside a building is a point test): the result is always a point it passes
+    const auto pocket = [](const float a[3], const float b[3]) {
+        const float d = std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
+        return d > 300.f || (d >= 250.f && d <= 262.f);
+    };
+    float far[3] = {0.f, 0.f, 460.f};   // 400 above the target: past 300, and 45 back from 300 is in the pocket
+    cc::pullIn(target, far, 45.f, 80.f, pocket);
+    CHECK(!pocket(target, far));
 }
 
 // Watchdog pace window (ps2_runtime.cpp): game frames per second over a 2 s window, and whether the window counts toward SLOW

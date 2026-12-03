@@ -32,7 +32,10 @@ void pullIn(const float target[3], float eye[3], float margin, float minDist, Bl
             at(mid, p);
             (blocked(target, p) ? hi : lo) = mid;
         }
-        lo = std::fmax(lo - margin / len, minDist / len);
+        const float inset = std::fmax(lo - margin / len, minDist / len);
+        at(inset, p);
+        if (!blocked(target, p))   // not monotonic along the line for a point test (an eye inside a building): keep a point that passed
+            lo = inset;
     }
     at(lo, eye);
 }

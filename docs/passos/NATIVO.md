@@ -552,8 +552,8 @@ already has `viewInfo`, `worldCtx`, `viewDb`, look-at points and the particles' 
   to the camera for the quadrant projection, goes to depth × strip focus / quadrant focus and 160 GS pixels to the
   left (`stripHudBar`, `wotm::hudedge::stripBarPosition`): it sits where it would in the left quadrant of a 4:3 window, on every
   PC, offline and online, because the bar's position is game state every PC must have the same and the window is each PC's own.
-  A wider window's extra offset, 160 × (wide - 1) GS pixels to the left, is a drawing shift (`Scene::drawHudAtEdges`,
-  `wotm::hudedge::stripBarShift`), with or without WIDE HUD. The 4 `ViewDef` live at the end of the upper RAM (retail only has
+  On a wider window the drawing moves it (`Scene::drawHudAtEdges`; the strip is read with its own aspect, `wotm::hudedge::half43`): with WIDE HUD to the window's left edge like player 1's, without it by 160 × (wide - 1) GS pixels to the left,
+  `wotm::hudedge::stripBarShift`. The 4 `ViewDef` live at the end of the upper RAM (retail only has
   8, none of them a quadrant), with half the full screen's screen distance (same FOV as the 640 × 224); `viewSetFov` rebuilds planes and
   matrices.
   `viewInfo[v].viewport` stays 1/2 (the cameras use the split screen POV table). `m_numCameras` = players.

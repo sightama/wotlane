@@ -6,6 +6,14 @@
 
 namespace wotm::hudedge
 {
+// `half43` read off a view's projection (m0, m5: its x and y scales): the half-width of the 4:3 picture the game placed the HUD for,
+// in NDC. `viewAspect` is the aspect the view has in the game (ViewCtx::aspect: 4/3 for a full view, 8/3 for the 3-player strip, which
+// is as wide as the screen and half as tall), so the strip's 4:3 band comes out 1 / wide like a full view's.
+inline float half43(float m0, float m5, float viewAspect)
+{
+    return m5 != 0.f ? m0 * viewAspect / m5 : 1.f;
+}
+
 // The game places the HUD for a 4:3 picture whose half-width is `half43` of the view's (1 = a 4:3 view). Returns the move in NDC
 // (the view spans -1..1) that takes an element by the extra width to its edge: the left one when `right` is false. A 4:3 or narrower
 // view (split-screen halves) returns 0, as the game placed it.
