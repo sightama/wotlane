@@ -13,7 +13,7 @@ usage: sh tools/grow_stuck.sh --stage <n> [--sizes "1000 1500 2000 3000"] [--sec
   --monsters  the AI monsters (default "1,2,5": player 1 is monster 3, so 4 fighters; all on the AI)
   --seed      WOTM_SEED (default 7: the same fights at every size as far as the sizes allow)
   --build     build folder inside the runtime folder (default build_dev)
-Each run is hidden (WOTM_BACKGROUND=2) and muted; its log is <runtime>/grow_stuck/stage<n>_<size>.log, and tools/grow_stuck.py prints its
+Each run is hidden (WOTM_BACKGROUND=2) and muted; its log is <runtime>/grow_stuck/stage<n>_seed<s>_<size>.log, and tools/grow_stuck.py prints its
 slots and the total of stuck windows (a living monster within 50 units of one place for 5 s). Prints one summary line per size.
 EOF
 }
@@ -49,7 +49,7 @@ export PS2X_CD_IMAGE PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X
 export WOTM_MATCH="3,$stage,$monsters" WOTM_FIXEDSTEP=1 WOTM_SEED=$seed WOTM_MUTE=1 WOTM_AIVSAI=1 WOTM_BACKGROUND=2
 export WOTM_MODIFIERS=grow WOTM_POSLOG=30
 for size in $sizes; do
-    log=$out/stage${stage}_$size.log
+    log=$out/stage${stage}_seed${seed}_$size.log
     (cd "$rt/discroot" && WOTM_GROW_MILLI=$size caffeinate -d timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
     printf 'stage %s size %s: ' "$stage" "$size"
     python3 "$REPO/tools/grow_stuck.py" "$log" | tail -1
