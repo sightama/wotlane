@@ -50,6 +50,24 @@ Open problem on the Asyncify build: `RangeFile::read` is reached through WASMFS 
   `heavy-run -- node <scratchpad>/webkit_boot.mjs $PWD/runtime/web_dist_async "WOTM_MATCH=3,1,1&WOTM_AIVSAI=1" 45` (the script is a throwaway; `tools/browser_mp_test/async_ab.mjs --mode cost --browser webkit --site runtime/web_dist_async --label async` does the same with the cost report and is the one to use).
 - If the synchronous read works in WebKit and Firefox: A/B runs (item 3 below). If it does not: the source fix is `wotm_webdisc.cpp` using `web_range_sync` on the main thread in an Asyncify build, which needs `native/wotm_webdisc.cpp` added to `PRESENTATION` in `tools/build_id.py` so the simulation id stays the same.
 
+### Fourth session (paused at the Claude budget limit, resume after 19:00 ET)
+
+Variants in `runtime/`: `web_dist_jspi` (stock), `web_dist_async` (Asyncify, indirect calls ignored, main-thread ELF read by synchronous XHR). Same page files, wasm 41,842,367 bytes (JSPI 41,845,355). Measured with `tools/async_ab_run.sh` (headless, interleaved A B A B, 2 rounds of 2 minutes, synctest "present frame" = the game thread's ms per live frame, 1v1 `3,1,1`; the Mac load average was 8 to 23 during the runs, other workers' jobs). Results are in `runtime/async_ab/ab_results.txt` (kept out of the repo).
+
+| browser | JSPI ms per frame (round 1, round 2) | Asyncify ms per frame (round 1, round 2) | synctest mismatches |
+|---|---|---|---|
+| Chrome (real, headless) | 4.69, 4.54 | 4.49, 4.74 | 0 |
+| Playwright WebKit 27.2 (headless) | 4.99, 5.00 | 5.20, 5.01 | 0 |
+| Firefox | running when paused | running when paused | |
+
+State hashes (`WOTM_STATEHASH`, 1800 frames, 1v1 AI fight, same seed): JSPI and Asyncify are identical frame by frame in Chrome and in Firefox. In WebKit the hash file could not be read: WebKit's OPFS is unavailable in headless Playwright ("reading the saved files failed: UnknownError"), so `/save` stays in memory and `state.hash` never reaches OPFS (0 records after 10 minutes). WebKit's check is the synctest (0 mismatches, 22 reports per run in both builds).
+
+Wasm memory at the end of a 2 minute synctest run (512 MB initial): 614 MB in WebKit for both builds (synctest keeps snapshot slots, so this is an upper bound for plain play).
+
+Both A/B drivers were stopped at the pause (so no new heavy jobs queue): the pieces still to run are, with `tools/async_ab_run.sh` under `heavy-run`: `cost firefox 3,1,1` (was running at the pause, see `ab_results.txt`), `cost chrome|webkit|firefox` with the 8-monster match `3,1,2,4,5,7,8,9,1`, `hash chrome` with the 8-monster match. Memory experiment (`runtime/async_ab/mem_results.txt`): the 256 MB initial-memory Asyncify link finished and `runtime/web_dist_async_mem256` exists; its Chrome runs were queued at the pause. Still to do there: the 128 MB link, Chrome runs of both with 1v1 and 8 monsters (`async_ab.mjs --mode hash` now prints the memory too and is plain play), and a JSPI relink of the current tree to check its wasm is byte identical to `web_dist_jspi` (sha256 `d1ebdc48...`) and print `python3 tools/build_id.py --build build_web` (the current tree's sim id is `wl-210252947bb3bb37`; `web_dist_jspi` was built before the patch change and carries `wl-78abd33bd6c34263`: the id hashes `tools/runtime_patch/`, so both variants built from this commit share one id).
+
+Real Safari: `safaridriver --enable` needs an admin password (not available), so WebDriver is out. `tools/safari_run.py` opens the page with `open -a Safari` and collects the game's log through a script in the page; it refuses to open a window unless the Mac has had no keyboard or mouse input for 2 minutes. Not run: Lane was back at the Mac. Parked until the coordinator says he is away.
+
 ## Next
 
 1. Brotli size of the Asyncify wasm; reconfigure to JSPI/Asyncify as needed.
