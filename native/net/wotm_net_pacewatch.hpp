@@ -23,7 +23,7 @@ namespace wotm_net
         static constexpr double kShowShare = 0.75;     // ...under this share of the match's rate is a slowdown
         static constexpr double kRecentSec = 2.0;      // the latest stretch that must be slow too to show, and fast again to clear
         static constexpr double kRecoverShare = 0.92;
-        static constexpr double kBlameSec = 1.0;       // a sample counts towards who is at the back only while the last second ran slow
+        static constexpr double kBlameSec = 0.5;       // a sample counts towards who is at the back only while the last half second ran slow
         static constexpr size_t kMinSamples = 20;      // a verdict needs this many samples in the window (a stalled server has fewer)
         static constexpr double kLastShare = 0.6;      // alone at the back in at least this share of the window's samples to be named
         static constexpr double kKeepShare = 0.3;      // ...and at least this much to stay named once shown

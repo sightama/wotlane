@@ -13,6 +13,7 @@
 // Keys and buttons for each PS2 button: the map from wotm_settings.hpp (CONTROLS tab of the panel), installed into the fork's
 // ps2_pad.cpp (g_ps2PadKeyboard, g_ps2PadGamepadButtons); gamepad axes stay fixed.
 #include "../wotm_pad_clock.hpp"
+#include "../wotm_keylatch.hpp"
 namespace wotm_pad
 {
 static std::atomic<bool> g_manual{false};
@@ -156,8 +157,10 @@ inline bool padDown(int pad, st::Bind b, int player)
 
 // In the menus: the screenGetInput hook (wotm_mainmenu.inc) stamps the time on every frame of a menu screen
 static std::atomic<double> g_menuTime{-1.0};
+// a network wait's pad polls (wotm_sync.inc netWaitFrame, wotmPadWaitPoll): the menu modes the wait began in, no wheel step
+static wotm::keylatch::WaitModes g_waitModes;
 inline void markMenuFrame() { g_menuTime.store(GetTime(), std::memory_order_relaxed); }
-inline bool inMenus() { return GetTime() - g_menuTime.load(std::memory_order_relaxed) < 0.25; }
+inline bool inMenus() { return g_waitModes.inMenus(GetTime() - g_menuTime.load(std::memory_order_relaxed) < 0.25); }
 
 // Keyboard -> PS2 buttons (active-low bits in btns) and left stick (data[6] x, data[7] y), on every read of the keyboard player's
 // pad. Keyboard actions (wotm_settings.hpp), in the game's control config 0 (CONTROL TYPE A):
@@ -169,9 +172,11 @@ inline bool inMenus() { return GetTime() - g_menuTime.load(std::memory_order_rel
 // except over a native menu that finds the item under the cursor (wotm_mainmenu.inc: the click belongs to it).
 static void keyboard(uint16_t &btns, uint8_t *data)
 {
-    wheelStep();
+    if (g_waitModes.stepsWheel())
+        wheelStep();
     const bool menus = inMenus();
-    const bool mouseMenu = menus || wotm::mouse::inGameMenu();   // shell menus or an in-game screen with mouse (pause)
+    const bool gameMenu = g_waitModes.inGameMenu(wotm::mouse::inGameMenu());
+    const bool mouseMenu = menus || gameMenu;   // shell menus or an in-game screen with mouse (pause)
     auto down = [mouseMenu](st::Bind b) {
         if (!mouseMenu) return kbDown(b);
         const uint32_t v = st::kb(b);
@@ -186,7 +191,7 @@ static void keyboard(uint16_t &btns, uint8_t *data)
     if (IsKeyDown(KEY_ESCAPE))
     {
         if (menus) btns &= static_cast<uint16_t>(~0x1000u);   // triangle (back)
-        else if (wotm::mouse::inGameMenu()) btns &= static_cast<uint16_t>(~st::kBindMask[st::BStart]);   // closes the pause
+        else if (gameMenu) btns &= static_cast<uint16_t>(~st::kBindMask[st::BStart]);   // closes the pause
     }
     if (menus && IsKeyDown(KEY_BACKSPACE))
         btns &= static_cast<uint16_t>(~0x1000u);   // Backspace (the Mac "delete" key) goes back in the menus too, like Esc (triangle)
@@ -384,4 +389,21 @@ static const bool s_clockInstalled = (g_ps2PadClock = &scriptSeconds, true);
 
 static const bool s_installed = (g_ps2PadDeviceMap = &devicesOf, g_ps2PadKeyboard = &keyboard, g_ps2PadGamepadButtons = &gamepadButtons,
                                  true);
+}
+
+// A network wait's pad polls begin (true) and end (false): wotm_sync.inc netWaitFrame (the other translation unit) calls it
+void wotmPadWaitPoll(bool on)
+{
+    if (on)
+    {
+        wotm_pad::g_waitModes.begin(wotm_pad::inMenus(), wotm::mouse::inGameMenu());
+        return;
+    }
+    // the menus stamp their modes once per frame and the wait held the frames back: stamped again here, the first sample after a long
+    // wait reads the modes the wait kept
+    const wotm::keylatch::WaitModes::Modes renew = wotm_pad::g_waitModes.end();
+    if (renew.menus)
+        wotm_pad::markMenuFrame();
+    if (renew.gameMenu)
+        wotm::mouse::gameMenu();
 }

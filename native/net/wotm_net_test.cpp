@@ -17,6 +17,7 @@
 #include "wotm_net_socket.hpp"
 #include "wotm_net_visitors.hpp"
 #include "wotm_net_ws.hpp"
+#include "wotm_world_stages.hpp"
 #include "wotm_net_wslink.hpp"
 
 #include <enet/enet.h>
@@ -602,23 +603,67 @@ namespace
         CHECK(PW::compensate(2, 100, 20, 7, 7, 0.0) == 2u);        // no frame length: nothing to take off
     }
 
-    // how far the worst round trips rise above the usual one (RttWindow::spreadMs): a spike that lasts for seconds counts, a steady
+    // how far the worst round trips rise above the base one (RttWindow::spreadMs): a spike that lasts for seconds counts, a steady
     // high round trip does not
     TEST(rtt_window_spread_is_the_worst_above_the_usual)
     {
-        wotm_net::proto::RttWindow steady, spiking, high;
+        wotm_net::proto::RttWindow steady, spiking, high, mostlySpiking;
         for (int i = 0; i < 16; ++i)
         {
             steady.add(20);
             high.add(160);
             spiking.add(i % 16 < 5 ? 140 : 20);   // 5 of the last 16 samples are high: a spike of 2.5 s in 8 s
+            mostlySpiking.add(i % 16 < 11 ? 140 : 20);   // 11 of 16: a duty cycle of 69%, and the base level is still the low one
         }
         CHECK(steady.spreadMs() == 0u);
         CHECK(high.spreadMs() == 0u);
         CHECK(spiking.spreadMs() == 120u);
         CHECK(wotm_net::proto::RttWindow().spreadMs() == 0u);
-        // the usual level is the middle one: a spike in under half the window leaves it, a steady level is it
-        CHECK(steady.usualMs() == 20u && high.usualMs() == 160u && spiking.usualMs() == 20u && wotm_net::proto::RttWindow().usualMs() == 0u);
+        // the base level is a low one (the fourth lowest of 16): spikes in up to three quarters of the window leave it, a steady level is it
+        CHECK(steady.baseMs() == 20u && high.baseMs() == 160u && spiking.baseMs() == 20u && mostlySpiking.baseMs() == 20u &&
+              wotm_net::proto::RttWindow().baseMs() == 0u);
+        CHECK(mostlySpiking.spreadMs() == 120u);
+    }
+
+    // a window with no samples has no base round trip at all: that is not the same as a path that really costs 0 ms (loopback, a LAN),
+    // whose spikes must still count
+    TEST(rtt_window_empty_is_not_a_zero_base)
+    {
+        wotm_net::proto::RttWindow w;
+        CHECK(w.empty());
+        for (int i = 0; i < 16; ++i)
+            w.add(0);
+        CHECK(!w.empty() && w.baseMs() == 0u);
+        for (int i = 0; i < 4; ++i)
+            w.add(150);   // a spike of 2 s on a 0 ms path: the base stays 0 and the spread shows it
+        CHECK(w.baseMs() == 0u && w.spreadMs() == 150u);
+    }
+
+    // The input delay is capped at 15 frames. A path past that cap is a connection problem of the member whose round trip makes it, not of
+    // a near member whose device is slow: only the member with the longest round trip is over the cap
+    TEST(proto_over_delay_cap_names_only_the_member_whose_round_trip_makes_it)
+    {
+        namespace pr = wotm_net::proto;
+        const double frameMs = 1000.0 / 60;
+        CHECK(pr::overDelayCap({520, 20}, 0, frameMs));        // 16.4 frames of path: the far member
+        CHECK(!pr::overDelayCap({520, 20}, 1, frameMs));       // the near member shares the path but not the blame
+        CHECK(!pr::overDelayCap({20, 20}, 0, frameMs) && !pr::overDelayCap({20, 20}, 1, frameMs));
+        CHECK(!pr::overDelayCap({250, 20}, 0, frameMs));       // 8.2 frames: the delay covers it
+        CHECK(pr::overDelayCap({300, 300}, 0, frameMs) && pr::overDelayCap({300, 300}, 1, frameMs));   // both make it
+        const std::vector<uint32_t> three = {520, 300, 20};    // in 3 or more players the far member alone is over the cap
+        CHECK(pr::overDelayCap(three, 0, frameMs) && !pr::overDelayCap(three, 1, frameMs) && !pr::overDelayCap(three, 2, frameMs));
+        CHECK(!pr::overDelayCap({900}, 0, frameMs));           // nobody else to reach
+        CHECK(!pr::overDelayCap({0, 0, 0}, 7, frameMs));       // not a member
+    }
+
+    // the trail that counts uses the delay the round trips call for (s.path), not the advised one: a rollback cut lowers the advised delay
+    // by the budget and reach() already adds that back, so subtracting the advised gap too would take the cut off twice
+    TEST(pacewatch_compensates_with_the_delay_the_path_calls_for)
+    {
+        const double frameMs = 1000.0 / 60;
+        // two members whose paths call for the same 7 frames, one of them cut by 3 for rollback (advised 4): no delay gap between them
+        CHECK(PW::compensate(2, 20, 20, 7, 7, frameMs) == 2u);
+        CHECK(PW::compensate(2, 20, 20, 4, 7, frameMs) == 0u);   // the advised delay would have excused it, wrongly
     }
 
     // A config hash is "<settings hash>:<mods digest>": a refusal says which part differs, so a player knows whether to import the
@@ -2685,7 +2730,6 @@ namespace
     TEST(match_tells_wire_level_3_pages_who_holds_it_back)
     {
         ServerConfig cfg = testConfig();
-        cfg.forcedDelay = 2;
         RunningServer rs(cfg);
         auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1}, 1, "b1", 0, {"wire=" + std::to_string(p::kWire), "wire=2"});
         MatchClient a, b;
@@ -2726,7 +2770,6 @@ namespace
     TEST(match_clears_the_hold_note_when_the_named_member_leaves)
     {
         ServerConfig cfg = testConfig();
-        cfg.forcedDelay = 2;
         RunningServer rs(cfg);
         auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1}, 1, "b1", 0, {"wire=" + std::to_string(p::kWire), "wire=" + std::to_string(p::kWire)});
         MatchClient a, b;
@@ -4896,13 +4939,194 @@ namespace
         CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=glass,grow,kills");
     }
 
+    // ---- the world's stage rotation and vote (wotm_world_stages.hpp) ----
+
+    TEST(world_stage_list_is_stock_city_numbers_without_repeats)
+    {
+        namespace ws = wotm::worldstages;
+        std::vector<std::string> list;
+        CHECK(ws::parseList("1,2,4,7,9,11", list) && list.size() == 6 && list[0] == "1" && list[5] == "11");
+        CHECK(ws::parseList(ws::kDefaultCities, list) && list.size() >= 2);
+        CHECK(!ws::parseList("", list));
+        CHECK(!ws::parseList("9", list));          // one city is no rotation
+        CHECK(!ws::parseList("9,9", list));        // the same city twice
+        CHECK(!ws::parseList("9,x", list));        // not a stage
+        CHECK(!ws::parseList("9,mymap", list));    // a saved map is not a stock city: its files are not on every PC
+        CHECK(!ws::parseList("9,,4", list));
+    }
+
+    TEST(world_rotation_goes_down_the_list_and_wraps)
+    {
+        namespace ws = wotm::worldstages;
+        const std::vector<std::string> list = {"1", "4", "9"};
+        CHECK(ws::nextInRotation(list, "1") == "4");
+        CHECK(ws::nextInRotation(list, "4") == "9");
+        CHECK(ws::nextInRotation(list, "9") == "1");
+        CHECK(ws::nextInRotation(list, "7") == "1");   // a stage not in the list: the list starts over
+    }
+
+    TEST(world_vote_takes_the_most_votes_and_falls_back_to_the_rotation)
+    {
+        namespace ws = wotm::worldstages;
+        const std::vector<std::string> list = {"1", "4", "9", "11"};
+        ws::Vote v;
+        CHECK(v.winner(list, "4") == "9");              // no votes: the rotation's next
+        CHECK(v.cast(list, "4", 7, "11"));
+        CHECK(v.winner(list, "4") == "11");             // one vote beats the rotation
+        CHECK(v.cast(list, "4", 8, "1"));
+        CHECK(v.cast(list, "4", 9, "1"));
+        CHECK(v.winner(list, "4") == "1");              // two votes beat one
+        CHECK(v.cast(list, "4", 9, "11"));              // a member who votes again moves their vote
+        CHECK(v.winner(list, "4") == "11");
+        CHECK(v.tally(list, "4") == (std::vector<std::pair<std::string, int>>{{"1", 1}, {"4", 0}, {"9", 0}, {"11", 2}}));
+        v.drop(7);                                      // a member who leaves takes their vote back
+        CHECK(v.tally(list, "4")[3].second == 1);
+    }
+
+    TEST(world_vote_tie_goes_to_the_first_tied_city_after_the_current_one)
+    {
+        namespace ws = wotm::worldstages;
+        const std::vector<std::string> list = {"1", "4", "9", "11"};
+        ws::Vote v;
+        v.cast(list, "4", 1, "1");
+        v.cast(list, "4", 2, "11");
+        CHECK(v.winner(list, "4") == "11");   // 1 and 11 tie: 11 comes first after 4
+        CHECK(v.winner(list, "11") == "1");   // after 11 the list wraps to 1
+        v.cast(list, "4", 3, "9");
+        CHECK(v.winner(list, "4") == "9");    // a three-way tie: the first after 4
+    }
+
+    TEST(world_vote_refuses_what_is_not_a_choice)
+    {
+        namespace ws = wotm::worldstages;
+        const std::vector<std::string> list = {"1", "4", "9"};
+        ws::Vote v;
+        CHECK(!v.cast(list, "4", 1, "4"));   // the stage already running is not a next stage
+        CHECK(!v.cast(list, "4", 1, "7"));   // not on the list
+        CHECK(!v.cast(list, "4", 1, "x"));
+        CHECK(v.tally(list, "4")[0].second == 0 && v.winner(list, "4") == "9");
+        v.cast(list, "4", 1, "1");
+        v.clear();
+        CHECK(v.winner(list, "4") == "9");   // a new vote starts empty
+    }
+
+    // a world that rotates after 1.2 s, with the vote open for the last 0.8 s, over the list 9, 4, 1
+    ServerConfig rotatingWorldConfig()
+    {
+        ServerConfig c = worldConfig();
+        c.worldStages = "9,4,1";
+        c.worldRotateMs = 1200;
+        c.worldVoteMs = 800;
+        return c;
+    }
+
+    // the lines up to and including the first one starting with `prefix`, all joined with newlines ("" when it never came)
+    std::string linesUntil(wotm_net::LineLink &s, const std::string &prefix, int ms = 5000)
+    {
+        std::string all, line;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (std::chrono::steady_clock::now() < until)
+        {
+            line = readUntil(s, "", 500);
+            if (line.empty())
+                continue;
+            all += line + "\n";
+            if (line.rfind(prefix, 0) == 0u)
+                return all;
+        }
+        return "";
+    }
+
+    TEST(world_rotates_to_the_next_city_and_sends_everyone_back_to_wait)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(a, "MATCH"))).at("stage") == "9");
+        const std::string ended = linesUntil(a, "LEFT WRLD");
+        CHECK(ended.find("WORLD WRLD rotating stage=9 next=4") != std::string::npos);   // told before it is taken out
+        LineSocket b;   // the world waits again, with the next city as its stage
+        CHECK(joinWorld(b, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
+        CHECK(p::keyValues(p::words(readUntil(b, "MATCH"))).at("stage") == "4");
+    }
+
+    TEST(world_vote_opens_late_in_the_fight_and_the_winner_is_the_next_city)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 2000;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "MATCH");
+        a.sendLine("VOTE 1");
+        CHECK(readUntil(a, "ERROR").find("no vote is open") != std::string::npos);   // the window is the last 800 ms
+        const std::string open = linesUntil(a, "WORLD WRLD fighting seats=1/8 stage=9 ends_in=1 vote=1");
+        CHECK(!open.empty());
+        a.sendLine("VOTE 9");
+        CHECK(readUntil(a, "ERROR").find("not a choice") != std::string::npos);   // the city already running
+        a.sendLine("VOTE 7");
+        CHECK(readUntil(a, "ERROR").find("not a choice") != std::string::npos);   // not on the list
+        a.sendLine("VOTE 1");
+        const std::string tally = linesUntil(a, "WORLD WRLD fighting seats=1/8 stage=9 ends_in=");
+        CHECK(!tally.empty());
+        CHECK(linesUntil(a, "WORLD WRLD rotating stage=9 next=1").find("next=1") != std::string::npos);   // not the rotation's 4
+        LineSocket b;
+        CHECK(joinWorld(b, cfg.port, "Bia", 3) == "JOINED WRLD");
+        CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=1 wins=0 mods=jump");
+    }
+
+    TEST(world_rotation_sends_one_rotating_line_and_no_fight_state_while_it_empties_the_match)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 900;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        readUntil(b, "MATCH");
+        // what the second member hears from the move to its own LEFT: the rotating line, and no WORLD fighting line after it (the vote
+        // would open again for the city that comes next)
+        const std::string lines = linesUntil(b, "LEFT WRLD");
+        const size_t rotating = lines.find("WORLD WRLD rotating");
+        CHECK(rotating != std::string::npos);
+        CHECK(rotating != std::string::npos && lines.find("WORLD WRLD fighting", rotating) == std::string::npos);
+        CHECK(lines.find("vote=1", rotating == std::string::npos ? 0 : rotating) == std::string::npos);
+    }
+
+    TEST(world_without_a_vote_goes_by_the_rotation_and_a_vote_outside_the_world_is_refused)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(linesUntil(a, "WORLD WRLD rotating stage=9 next=4").find("next=4") != std::string::npos);
+        LineSocket b;
+        hello(b, cfg.port);
+        b.sendLine("VOTE 4");
+        CHECK(readUntil(b, "ERROR").find("join the world first") != std::string::npos);
+    }
+
+    TEST(world_with_rotation_off_keeps_its_stage)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 0;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "MATCH");
+        CHECK(linesUntil(a, "LEFT WRLD", 2500).empty());
+    }
+
     TEST(world_first_member_starts_a_countdown_and_the_match_starts_on_its_own)
     {
         ServerConfig cfg = worldConfig();
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
-        CHECK(readUntil(a, "WORLD ").rfind("WORLD WRLD waiting seats=1/8 start_in=", 0) == 0u);
+        CHECK(readUntil(a, "WORLD ").rfind("WORLD WRLD waiting seats=1/8 stage=9 start_in=", 0) == 0u);
         const std::map<std::string, std::string> m = p::keyValues(p::words(readUntil(a, "MATCH")));
         CHECK(m.count("lobby") && m.at("lobby") == "WRLD");
         CHECK(m.at("players") == "1" && m.at("stage") == "9" && m.at("wins") == "0" && m.at("mods") == "jump");

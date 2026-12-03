@@ -10,6 +10,7 @@
 #include "wotm_net_socket.hpp"
 #include "wotm_net_visitors.hpp"
 #include "wotm_net_wslink.hpp"
+#include "wotm_world_stages.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -70,6 +71,12 @@ namespace wotm_net
         std::string worldMods = "glass,grow,kills";   // the world's modifiers, canonical list (wotm_modifiers.hpp): low health, growth per kill, kills and deaths counted
         std::string worldBuild;                 // the simulation id the world takes; "" = the first member's, until the world empties
         int worldStartWaitMs = 15000;
+        // the world's stage rotation: each fight lasts worldRotateMs (0: it never rotates and stays on its first stage), then everyone goes back
+        // to wait and the next fight is on the next stage of worldStages (stock city numbers, wotm_world_stages.hpp); in the last worldVoteMs
+        // of a fight the members vote (VOTE <stage>) and the city with most votes is next, ties and no votes going by the list's order
+        std::string worldStages = wotm::worldstages::kDefaultCities;
+        int worldRotateMs = 600000;
+        int worldVoteMs = 60000;
     };
 
     class Server
@@ -219,6 +226,9 @@ namespace wotm_net
             Clock::time_point worldStartAt{};   // when its match starts (valid while members wait and no match runs)
             bool worldCounting = false;
             Clock::time_point worldLastLine{};   // the last WORLD line sent
+            Clock::time_point worldEndsAt{};     // when the fight rotates (set when its match is made; valid while a match runs)
+            wotm::worldstages::Vote worldVote;   // the members' votes for the next stage, by connection index (leaveLobby takes a leaver's back)
+            bool worldRotating = false;          // the fight is being taken apart: no WORLD line says anything about it until the world starts over
         };
 
         void log(const char *fmt, ...);
@@ -267,7 +277,12 @@ namespace wotm_net
         // the global world (ServerConfig::world): opens its lobby, and each poll starts its countdown or match
         void openWorld();
         void resetWorld(Lobby &l);
+        std::vector<std::string> worldList_;   // cfg_.worldStages, parsed in start()
         void tickWorld();
+        void tickWorldRotation();
+        void rotateWorld(int lobby);
+        void castVote(int conn, const std::vector<std::string> &w);
+        bool voteOpen(const Lobby &l) const;
         // WORLD <code> waiting|fighting seats=<n>/<max> [start_in=<s>]: to the world's members at wire level 2
         void sendWorld(int lobby);
         // after its match, a world member whose fight is over gives its seat up (LEFT <code>)
