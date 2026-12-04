@@ -137,6 +137,18 @@ that runs long still runs the sound dry there; the ScriptProcessor build had the
 Not changed: raylib's ScriptProcessorNode still exists, idle, because raylib's audio device is opened for the narrator; a lazy
 `InitAudioDevice` would remove it. Not changed: the per-restore `std::vector` of stream blobs (a few entries).
 
+### Final check (LGTM with minors)
+
+| finding | change |
+|---|---|
+| `startSoundSystem` read `WOTM_FIXEDSTEP` with `!getenv` while `wotmSndInstall` used `e && *e`: `WOTM_FIXEDSTEP=''` locked nothing and started no thread, silence | `startSoundSystem` asks the engine (`frameLocked()`), the one place that reads the variable |
+| `useFallback` can run on the output thread, which then spins idle | the thread's loop ends when the sink is gone (`sound_engine_output_thread_ends_when_the_sink_fails`) |
+| `tickCount()` and `masterVolume()` read the state without the lock | both take it (`m_` is `mutable`) |
+| the output-thread test's `CHECK(seconds > 0)` was a no-op | it bounds how far the thread runs ahead: the time that went by plus a head start per fill |
+| CI's web job aborted in the first test that starts `std::thread` (`Aborted()` under node) | the wasm test build has `-pthread` and a thread pool, as the game build does |
+
+After these: unit tests 3033 checks (3031 under wasm), 0 failures; synctest across the bank change 4500 checks native and 3300 in headless Chrome, 0 mismatches.
+
 ## Not done
 
 - The mixing stays on the game thread (above).
