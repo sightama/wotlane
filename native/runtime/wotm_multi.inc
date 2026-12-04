@@ -81,7 +81,7 @@ namespace wotm_multi
     void initSeats()
     {
         const char *bots = std::getenv("WOTM_NETBOTS");
-        if (!bots || !*bots || g_padAIs <= 0)
+        if (!bots || g_padAIs <= 0)   // empty in a world fight of 8 humans: every seat a player's, each one takeable when left
             return;
         g_takeable = true;
         const std::vector<bool> seats = wotm_net::proto::seatList(bots, wotm_sync::kControllers);

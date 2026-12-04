@@ -48,7 +48,7 @@ namespace wotm_dropin
         if (const char *t = std::getenv("WOTM_DROPIN_SELFTEST"); t && std::atoi(t) > 0 && !wotm_sync::g_net && wotm_sync::g_fixedStep)
             g_selfTest = true;
         const char *bots = std::getenv("WOTM_NETBOTS"), *join = std::getenv("WOTM_NETJOIN");
-        if (!wotm_sync::g_net || !bots || !*bots)
+        if (!wotm_sync::g_net || !bots)   // empty in a world fight of 8 humans: drop-in all the same
             return;
         g_joiner = join && std::strcmp(join, "1") == 0;
         g_phase = Phase::FirstFrame;

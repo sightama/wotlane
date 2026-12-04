@@ -52,6 +52,9 @@ test('matchEnv passes a world fight\'s bot seats and a mid-fight join to the gam
   assert.equal(env.WOTM_LOCALPLAYER, '5');
   const plain = matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match');
   assert.equal('WOTM_NETBOTS' in plain || 'WOTM_NETJOIN' in plain, false);
+  // a world fight of 8 humans: no bot seat, still a fight with drop-in (an empty bots=)
+  const humans = matchEnv(parseLine(line.replace('bots=1,2,3,5,6,7', 'bots=')).fields, 'wss://example.org/match');
+  assert.equal(humans.WOTM_NETBOTS, '');
 });
 
 test('lobbySocketUrl follows the page: wss on https, ws on http, same host', () => {

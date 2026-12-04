@@ -1888,7 +1888,7 @@ namespace wotm_net
             names.push_back(s.name);
         return "MATCH lobby=" + l.code + " players=" + std::to_string(m.slots.size()) + " stage=" + l.stage + " wins=" + std::to_string(l.wins) +
                " mods=" + l.mods + " monsters=" + join(m.monsters, ",") + " names=" + join(names, ",") + " seed=" + std::to_string(m.seed) +
-               " step=" + std::to_string(m.step) + (m.bots.empty() ? "" : " bots=" + m.bots) + " you=" + std::to_string(seat) +
+               " step=" + std::to_string(m.step) + (m.dropIn ? " bots=" + m.bots : "") + " you=" + std::to_string(seat) +
                " token=" + m.slots[seat].token + " port=" + std::to_string(cfg_.port);
     }
 

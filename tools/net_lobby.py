@@ -158,7 +158,7 @@ def match_env(match, host):
         'WOTM_LOCALPLAYER': str(int(match['you']) + 1),
     }
     # a world fight: the seats the AI holds from the start, and a join of the fight in progress (docs/ONLINE.md "The global world")
-    if match.get('bots'):
+    if 'bots' in match:   # empty in a fight of 8 humans: drop-in all the same
         env['WOTM_NETBOTS'] = match['bots']
     if match.get('join') == '1':
         env['WOTM_NETJOIN'] = '1'

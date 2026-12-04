@@ -50,7 +50,7 @@ export function matchEnv(match, matchUrl) {
     WOTM_MODIFIERS: match.mods ?? '',
     WOTM_LOCALPLAYER: String(you + 1),
     // a world fight: the seats the AI holds from the start, and a join of the fight in progress (docs/ONLINE.md "The global world")
-    ...(match.bots ? { WOTM_NETBOTS: match.bots } : {}),
+    ...(match.bots !== undefined ? { WOTM_NETBOTS: match.bots } : {}),   // empty in a fight of 8 humans: drop-in all the same
     ...(match.join === '1' ? { WOTM_NETJOIN: '1' } : {}),
   };
 }

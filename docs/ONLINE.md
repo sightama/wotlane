@@ -331,7 +331,7 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 - **Seats.** 8. Up to four of each of the ten playable species (one per stock costume), no created skins. A page reload gives the seat up (the world keeps no ghosts).
   A fight always seats all 8 (its members all at wire level 4, see "Wire versions"; otherwise only its humans): the humans take
   seats 1 to 4 first, then 5 to 8, and every seat nobody took is a bot with the lowest free stock species (`MATCH ... bots=<seats>`,
-  0-based like `you=`). So a world fight with 3 or more seats runs at 30 Hz from its first player on.
+  0-based like `you=`; empty when eight humans hold every seat, which still turns drop-in on). So a world fight with 3 or more seats runs at 30 Hz from its first player on.
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken. With no member left the world starts over: the next fight is on the stage the rotation reached.
 - **Rotation.** The first fight is on Tsunopolis (9). A fight lasts `--world-rotate` seconds (default 600; 0: it never rotates) from its

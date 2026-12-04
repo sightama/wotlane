@@ -36,6 +36,8 @@ class MatchEnvTest(unittest.TestCase):
         env = net_lobby.match_env(match, '127.0.0.1')
         self.assertEqual(env['WOTM_NETBOTS'], '1,2,3,5,6,7')
         self.assertEqual(env['WOTM_NETJOIN'], '1')
+        match['bots'] = ''   # a world fight of 8 humans: no bot seat, still a fight with drop-in
+        self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_NETBOTS'], '')
         del match['bots'], match['join']
         env = net_lobby.match_env(match, '127.0.0.1')
         self.assertNotIn('WOTM_NETBOTS', env)

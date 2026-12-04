@@ -5331,7 +5331,12 @@ namespace
             CHECK(joinWorld(*ms.back(), cfg.port, "P" + std::to_string(i), kWorldPicks[i]) == "JOINED WRLD");
         }
         for (auto &s : ms)
-            CHECK(p::keyValues(p::words(readUntil(*s, "MATCH"))).at("players") == "8");
+        {
+            // no bot seat, yet a world fight with drop-in all the same: an empty bots= turns it on in every game (a seat of 5 to 8 that
+            // is left goes to a bot, and a member can send its state)
+            const auto mm = p::keyValues(p::words(readUntil(*s, "MATCH")));
+            CHECK(mm.at("players") == "8" && mm.count("bots") == 1u && mm.at("bots").empty());
+        }
     }
 
     TEST(world_with_every_seat_held_by_a_human_is_full)
