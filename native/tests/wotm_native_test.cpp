@@ -7075,6 +7075,16 @@ TEST(hud_edge_shift_reaches_the_window_edge)
     CHECK(!he::isWinsText(0x006EA924u) && !he::isWinsText(0));
 }
 
+// Health icon of the HUD on view 1 with one full view per player (WOTM_LOCALPLAYER, 2 players): the game takes the right
+// split-screen half's origin off its x, which only that half's poly origin puts back; in a full view the x goes back up
+TEST(health_icon_x_restores_the_right_half_origin_in_a_full_view)
+{
+    namespace he = wotm::hudedge;
+    CHECK(he::healthIconX(307, true) == 307 + 320);
+    CHECK(he::healthIconX(307, false) == 307);
+    CHECK(he::healthIconX(-13, true) == 307);   // what the game gave for a projection at 2035 GS px: 2035 - 2048, and 2035 - 1728 for view 0
+}
+
 // 3-player strip HUD bar (view 2, 640 x 112): its guest position is the one a 4:3 window needs, whatever the window; a wide window's
 // extra offset is a drawing shift
 TEST(strip_bar_position_ignores_the_window_and_the_shift_restores_wide_placement)

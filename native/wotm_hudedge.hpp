@@ -24,6 +24,15 @@ inline float shift(float half43, bool right)
     return (right ? 1.f : -1.f) * (1.f - half43);
 }
 
+// The x Hud::drawHealthIcon gives ScreenPolys::addPoly for the icon: the projected GS x less the poly origin of the HUD's view, 2048
+// for the HUD on view 1 with 2 monsters and no unified view (retail: the right split-screen half, viewDef center 2208 and width
+// 320), 1728 for any other. With one full view per player (wotm_multi.inc) that HUD's view is full screen, whose origin is 1728
+// like view 0's, and the icon lands 320 GS px left of the monster: `rightHalfOrigin` puts the difference back.
+inline int healthIconX(int x, bool rightHalfOrigin)
+{
+    return rightHalfOrigin ? x + (2048 - 1728) : x;
+}
+
 // Where the 3-player strip's HUD bar goes in the game (view 2, 640 x 112). Hud::update puts the bar `p` in front of the camera with
 // the camera at `t` and `ax` its right, forward and up axes, for the quadrant projection (screen distance `fq`); the strip's is `fs`.
 // The bar moves to depth * fs / fq (its on-screen size goes back to the quadrant's) and 160 GS pixels to the left (where it would be
