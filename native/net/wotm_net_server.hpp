@@ -170,6 +170,7 @@ namespace wotm_net
             uint32_t hashFrom = 0;
             std::map<uint32_t, uint64_t> joinerHashes;   // a joiner's hashes waiting for the room's
             int hashesMatched = 0;
+            uint32_t matchedThrough = 0;     // the frame of its last matched hash: a check counts only a later frame
             uint32_t lastHash = 0;           // the frame of its last hash
             bool halfRate = false;           // the device can't compute 60 frames a second (a phone): the last pick as a donor
             bool away = false;               // the game is in the background (Away); only changes are passed on

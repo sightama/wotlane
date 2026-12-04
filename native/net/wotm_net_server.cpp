@@ -652,6 +652,7 @@ namespace wotm_net
         s.hasState = false;
         s.joinerHashes.clear();
         s.hashesMatched = 0;
+        s.matchedThrough = 0;
         s.token.clear();
         s.name = "CPU" + std::to_string(k + 1);
     }
@@ -704,7 +705,11 @@ namespace wotm_net
                 dropSlot(m, si);
                 return;
             }
-            ++s.hashesMatched;
+            if (s.hashesMatched == 0 || it->first > s.matchedThrough)   // the same frame again is no new check
+            {
+                ++s.hashesMatched;
+                s.matchedThrough = it->first;
+            }
             it = s.joinerHashes.erase(it);
         }
         if (s.hashesMatched >= kJoinerChecks && !s.bot)
@@ -720,6 +725,16 @@ namespace wotm_net
     {
         const Clock::time_point now = Clock::now();
         const bool seated = std::any_of(m.slots.begin(), m.slots.end(), [](const Slot &s) { return !s.gone && !s.bot; });
+        // seated joiners with no member left to check them against are the fight's players now: trusted, as a lone member is, so one
+        // of them can send its state to the next joiner
+        if (std::none_of(m.slots.begin(), m.slots.end(), [](const Slot &s) { return !s.gone && !s.bot && !s.joiner; }))
+            for (Slot &s : m.slots)
+                if (s.joiner && !s.bot && !s.gone)
+                {
+                    s.joiner = false;
+                    s.hashFrom = s.lastHash + 1u;
+                    log("lobby %s: %s is the fight's only player left: a member", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), s.name.c_str());
+                }
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
             Slot &s = m.slots[i];

@@ -5531,7 +5531,7 @@ namespace
         std::vector<uint8_t> state;
         std::chrono::milliseconds pace{5};
         std::chrono::milliseconds answerDelay{0};   // a slow upload: the state saved at the frame asked reaches the server this much later
-        bool joiner = false, answerAsks = true;
+        bool joiner = false, answerAsks = true, sendHashes = true;   // sendHashes false: the test sends them
         uint64_t hashSalt = 0;
         std::atomic<uint32_t> frame{0};
         std::atomic<bool> stop{false}, failed{false}, saidReady{false};
@@ -5604,7 +5604,7 @@ namespace
                         for (int k = 0; k < client.players(); ++k)
                             v.push_back(client.input(k, frame));
                     }
-                    if (frame % kHashEvery == 0)
+                    if (sendHashes && frame % kHashEvery == 0)
                         client.sendHash(frame, hashOf(frame));
                     const bool catchingUp = joiner && client.firstMissing() > frame + kReadyWithin;
                     if (joiner && !catchingUp && client.takeoverFrame() == MatchClient::kNoFrame && (!saidReady || frame % 15 == 0))
@@ -5662,13 +5662,15 @@ namespace
     }
 
     // a late joiner through the lobby (JOIN WRLD mid-fight) that plays its seat on its own thread; `s` is its lobby connection
-    std::unique_ptr<WorldMember> startJoiner(const ServerConfig &cfg, LineSocket &s, const std::string &name, uint64_t hashSalt = 0)
+    std::unique_ptr<WorldMember> startJoiner(const ServerConfig &cfg, LineSocket &s, const std::string &name, uint64_t hashSalt = 0,
+                                             bool sendHashes = true)
     {
         CHECK(joinWorld(s, cfg.port, name, 10) == "JOINED WRLD");
         const auto match = p::keyValues(p::words(readUntil(s, "MATCH")));
         auto j = std::make_unique<WorldMember>();
         j->joiner = true;
         j->hashSalt = hashSalt;
+        j->sendHashes = sendHashes;
         std::string err;
         CHECK(match.count("join") && j->client.start(joinerConfig(cfg, match), err) && j->client.waitStarted(5000));
         j->play();
@@ -6080,6 +6082,48 @@ namespace
         j.ready(ana->frame);
         CHECK(waitFor([&] { return j.takeoverFrame() != MatchClient::kNoFrame; }));
         CHECK(!ana->failed);
+    }
+
+    // a joiner's checks count distinct frames: one agreed hash sent twice is one check, so the joiner is still checked, and a hash of
+    // its that differs later refuses it alone (as a member it would have stopped the fight for everyone)
+    TEST(world_joiner_sending_one_agreed_hash_twice_is_still_a_joiner)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto bia = startJoiner(cfg, b, "Bia", 0, false);
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        const uint32_t f = (bia->client.takeoverFrame() / WorldMember::kHashEvery + 1u) * WorldMember::kHashEvery;
+        CHECK(waitFor([&] { return ana->frame > f + 2u * WorldMember::kHashEvery && bia->frame > f + 2u * WorldMember::kHashEvery; }));
+        bia->client.sendHash(f, bia->hashOf(f));
+        bia->client.sendHash(f, bia->hashOf(f));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        bia->client.sendHash(f + WorldMember::kHashEvery, 12345u);
+        CHECK(waitFor([&] { return bia->client.status() == Status::Rejected; }));
+        CHECK(!ana->failed && ana->client.status() == Status::Running);
+    }
+
+    // a seated joiner whose fight's last member leaves before its checks are done is the fight's only player: it is trusted (as a lone
+    // member is) and can send its state to the next joiner
+    TEST(world_joiner_left_as_the_only_player_becomes_a_member)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto bia = startJoiner(cfg, b, "Bia", 0, false);   // never checked: it sends no hashes
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame && bia->frame > bia->client.takeoverFrame() + 10; }));
+        ana->halt();
+        ana->client.stop();
+        CHECK(readUntil(a, "LEFT WRLD").size() > 0u);
+        const uint32_t left = bia->frame;
+        CHECK(waitFor([&] { return bia->frame > left + 30; }));
+        auto caio = startJoiner(cfg, c, "Caio");
+        CHECK(waitFor([&] { return caio->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        CHECK(bia->answered == 1);
     }
 
     // the state goes to a joiner only as fast as its connection takes it: a browser joiner that reads nothing never holds up the
