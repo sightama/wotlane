@@ -5,6 +5,8 @@
 #include "wotm_settings.hpp"
 #include "wotm_snd.hpp"
 #include "wotm_rollback.hpp"
+#include "wotm_dropin.hpp"
+#include "wotm_seats.hpp"
 #include "wotm_windowfit.hpp"
 #include "wotm_discchunks.hpp"
 #include "wotm_savemirror.hpp"
@@ -877,7 +879,7 @@ namespace
         const std::vector<std::string> want = {"WOTM_MATCH",     "WOTM_PLAYERS", "WOTM_AIVSAI", "WOTM_RATEMIN",    "WOTM_FIXEDSTEP",
                                                "WOTM_SEED",      "WOTM_HIGHRAM", "WOTM_ENEMYBARS", "WOTM_CHEATS",  "WOTM_CLOAK",
                                                "WOTM_SAVEJSON",  "WOTM_FREECAM", "WOTM_KILLTARGET", "WOTM_30HZ",   "WOTM_MODE",
-                                               "PS2X_NOOP"};
+                                               "WOTM_NETBOTS",   "PS2X_NOOP"};
         const std::vector<std::string> got(std::begin(wotm_net::confighash::kVars), std::end(wotm_net::confighash::kVars));
         CHECK(got == want);
     }
@@ -1339,6 +1341,178 @@ namespace
         CHECK(t.boundary(6) == S::SaveAndBack && t.back() == 4);
     }
 
+    // ---- mid-fight drop-in: the room's state, from a donor's PC to a joiner's (wotm_dropin.hpp) ----
+
+    constexpr uint32_t kDropInRam = PagedRam::kPages * rb::kPageBytes;   // the paged memory a joiner's restore may write
+
+    // One PC's state: paged RAM, a fixed piece, a piece whose size changes and a stream's samples (a blob). Two PCs that booted the same
+    // fight start equal: a joiner's baseline (its own fight's first frame) is the donor's
+    struct DropInPc
+    {
+        PagedRam ram;
+        uint8_t ctx[100] = {};
+        std::vector<uint8_t> items = {1, 2, 3};
+        rb::Blob stream = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(5000, 9));
+        rb::State st;
+        DropInPc()
+        {
+            ram.add(st);
+            st.add(rb::memoryPiece("context", ctx, sizeof ctx));
+            st.add({"items", [this](rb::Writer &w) { w.pod(uint32_t(items.size())); w.bytes(items.data(), items.size()); },
+                    [this](rb::Reader &r) { items.resize(r.count(1)); r.bytes(items.data(), items.size()); }});
+            st.add({"stream", [this](rb::Writer &w) { w.blob(stream); }, [this](rb::Reader &r) { stream = r.blob(); }});
+            for (uint32_t i = 0; i < ram.ram.size(); ++i)
+                ram.ram[i] = static_cast<uint8_t>(i * 13 + 1);
+        }
+        bool sameAs(const DropInPc &o) const { return ram.ram == o.ram.ram && std::memcmp(ctx, o.ctx, sizeof ctx) == 0 && items == o.items && *stream == *o.stream; }
+    };
+
+    // the donor's state at frame 900 (2 pages, the context, a longer list and a new stream changed since the baseline)
+    struct DropInPair
+    {
+        DropInPc donor, joiner;
+        rb::Snapshot donorBase, joinerBase, now;
+        wotm::dropin::Baseline baseline;
+        DropInPair()
+        {
+            donor.st.save(donorBase, 0);
+            joiner.st.save(joinerBase, 0);
+            baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+            donor.ram.write(3 * rb::kPageBytes + 100, 77);
+            donor.ram.write(6 * rb::kPageBytes, 78);
+            donor.ctx[50] = 5;
+            donor.items = {4, 5, 6, 7, 8};
+            donor.stream = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(3000, 4));
+            donor.st.save(now, 900);
+        }
+    };
+
+    // the joiner rebuilds the donor's state over its own baseline and loads it: every piece equals the donor's
+    TEST(dropin_state_rebuilds_the_donors_over_the_joiners_baseline)
+    {
+        DropInPair p;
+        const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(why.empty() && got.frame == 900u);
+        CHECK(!p.joiner.sameAs(p.donor));
+        CHECK(p.joiner.st.load(got));
+        CHECK(p.joiner.sameAs(p.donor));
+    }
+
+    // only what changed since the baseline travels: the written pages and chunks, and a stream the baseline doesn't hold
+    TEST(dropin_state_sends_only_what_changed_since_the_baseline)
+    {
+        DropInPair p;
+        const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
+        CHECK(data.size() > 2u * rb::kPageBytes + 3000u);
+        CHECK(data.size() < 2u * rb::kPageBytes + 3000u + 600u);   // the 2 pages, the new stream, the small pieces and the headers
+        p.donor.stream = p.joiner.stream;   // the stream of the baseline: its hash goes, not its 5000 bytes
+        p.donor.st.save(p.now, 901);
+        CHECK(wotm::dropin::encode(p.donor.st, p.now, p.baseline).size() < 2u * rb::kPageBytes + 600u);
+    }
+
+    // a page outside the baseline's ranges (RAM in use that grew) travels whole; a joiner reading it gets the donor's ranges
+    TEST(dropin_state_carries_pages_outside_the_baseline_ranges)
+    {
+        DropInPc donor, joiner;
+        donor.ram.ranges = {{0u, 6u * rb::kPageBytes}, {7u * rb::kPageBytes, 8u * rb::kPageBytes}};
+        joiner.ram.ranges = donor.ram.ranges;
+        rb::Snapshot base, joinerBase, now;
+        donor.st.save(base, 0);
+        joiner.st.save(joinerBase, 0);
+        const wotm::dropin::Baseline b = wotm::dropin::baselineOf(donor.st, base);
+        donor.ram.ranges = {{0u, 8u * rb::kPageBytes}};
+        donor.ram.write(6u * rb::kPageBytes + 1, 33);
+        donor.st.save(now, 950);
+        const std::vector<uint8_t> data = wotm::dropin::encode(donor.st, now, b);
+        CHECK(data.size() < 2u * rb::kPageBytes + 600u);   // page 6 (outside the first frame's ranges) and the one written
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(got.pagedRanges == now.pagedRanges && got.paged == now.paged);
+    }
+
+    // the state comes from another player's machine: a build with other pieces, any cut and any damaged byte is refused or yields a
+    // snapshot, never a crash or a read out of bounds
+    TEST(dropin_state_from_another_build_or_damaged_is_refused)
+    {
+        DropInPair p;
+        const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
+        rb::Snapshot got;
+        std::string why;
+        uint32_t extra = 0;
+        rb::State other;
+        p.joiner.ram.add(other);
+        other.add(rb::memoryPiece("something else", &extra, sizeof extra));
+        CHECK(!wotm::dropin::decode(other, p.joinerBase, kDropInRam, data.data(), data.size(), got, why) && !why.empty());
+        for (size_t n = 0; n < data.size(); n += 7)
+            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, data.data(), n, got, why));
+        // a paged range whose end is not a page boundary (the snapshot's ranges always are)
+        std::vector<uint8_t> unaligned = data;
+        const size_t rangeEnd = 4 + 4 + 8 + 4 + 4 + 4;   // magic, frame, layout, piece count, range count, the first range's start
+        const uint32_t odd = 8u * rb::kPageBytes - 100u;
+        std::memcpy(unaligned.data() + rangeEnd, &odd, sizeof odd);
+        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, unaligned.data(), unaligned.size(), got, why) && why == "bad paged ranges");
+        // a range past this PC's paged memory (its restore would write beyond the RAM), or a first range that doesn't start at 0
+        std::vector<uint8_t> past = data;
+        const uint32_t far = kDropInRam + rb::kPageBytes;
+        std::memcpy(past.data() + rangeEnd, &far, sizeof far);
+        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, past.data(), past.size(), got, why) && why == "bad paged ranges");
+        std::vector<uint8_t> offset = data;
+        const uint32_t page = rb::kPageBytes;
+        std::memcpy(offset.data() + rangeEnd - 4, &page, sizeof page);
+        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, offset.data(), offset.size(), got, why) && why == "bad paged ranges");
+        std::mt19937 rng(5);
+        for (int i = 0; i < 300; ++i)
+        {
+            std::vector<uint8_t> bad = data;
+            for (int k = 0; k < 3; ++k)
+                bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
+            wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, bad.data(), bad.size(), got, why);
+        }
+    }
+
+    // ---- a world fight's seats 5 to 8 change hands between the game's AI and a player at a frame (wotm_seats.hpp) ----
+
+    // the seat follows its input's bot mark: the AI while it carries it, the pad from the frame it doesn't; an unchanged seat writes nothing
+    TEST(seat_follows_the_bot_mark_of_its_input)
+    {
+        wotm::seats::Seat s = wotm::seats::Seat::bot();
+        const auto stay = wotm::seats::update(s, true, 0x3F000000u);
+        CHECK(stay.ai && !stay.write);
+        const auto taken = wotm::seats::update(s, false, 0x3F000000u);   // a joiner's frame: the pad, damage factor 1
+        CHECK(!taken.ai && taken.write && taken.damage == wotm::seats::kOne);
+        const auto again = wotm::seats::update(s, false, wotm::seats::kOne);
+        CHECK(!again.ai && !again.write);
+    }
+
+    // handed back, the seat gets the AI's own damage factor again (the one it had when the player took it over)
+    TEST(seat_handed_back_gets_the_ais_damage_factor_again)
+    {
+        wotm::seats::Seat s = wotm::seats::Seat::bot();
+        wotm::seats::update(s, false, 0x3F400000u);   // 0.75, the AI's
+        const auto back = wotm::seats::update(s, true, wotm::seats::kOne);
+        CHECK(back.ai && back.write && back.damage == 0x3F400000u);
+    }
+
+    // a seat a player held from the start, handed to the AI: no AI factor was ever seen, so the current one stays (its next spawn sets the AI's)
+    TEST(seat_held_from_the_start_keeps_its_factor_when_handed_back)
+    {
+        wotm::seats::Seat s = wotm::seats::Seat::player();
+        const auto back = wotm::seats::update(s, true, wotm::seats::kOne);
+        CHECK(back.ai && !back.write);
+        const auto taken = wotm::seats::update(s, false, 0x3F200000u);
+        CHECK(!taken.ai && taken.write && taken.damage == wotm::seats::kOne);
+    }
+
+    // the seats are host state a snapshot holds: plain bytes with no padding
+    TEST(seat_is_plain_bytes)
+    {
+        CHECK(std::is_trivially_copyable_v<wotm::seats::Seat> && std::has_unique_object_representations_v<wotm::seats::Seat>);
+    }
+
     // A count read from a snapshot can't ask for more items than the bytes left could hold (a damaged snapshot fails, it doesn't allocate)
     TEST(rollback_reader_counts_fit_the_bytes_left)
     {
@@ -1597,6 +1771,137 @@ namespace
         e.stopAll();
         e.setFrameLocked(false);
         e.setReader(nullptr);
+    }
+
+    // The values the mixer uses as positions, lengths or indexes (a snapshot can come from another player's machine, for a drop-in)
+    TEST(sound_engine_ranges_of_a_restored_state)
+    {
+        wotm::snd::AdpcmReader a;
+        a.size = 160, a.pos = 160, a.loop = 32;
+        CHECK(wotm::snd::readerInRange(a, 160) && !wotm::snd::readerInRange(a, 159));
+        a.pos = 161;
+        CHECK(!wotm::snd::readerInRange(a, 1000));
+        a.pos = 0, a.loop = 161;
+        CHECK(!wotm::snd::readerInRange(a, 1000));
+        CHECK(wotm::snd::groupInRange(0) && wotm::snd::groupInRange(31) && !wotm::snd::groupInRange(32) && !wotm::snd::groupInRange(-1));
+        CHECK(wotm::snd::nextGrainInRange(false, 0, 3) && wotm::snd::nextGrainInRange(false, 2, 3) && !wotm::snd::nextGrainInRange(false, 3, 3));
+        CHECK(!wotm::snd::nextGrainInRange(false, -1, 3) && wotm::snd::nextGrainInRange(true, 77, 3));   // a finished one plays no grain
+        // a reader whose position is near the end of size_t (where pos + 16 wraps) reads nothing, with or without samples
+        const uint8_t one[16] = {};
+        wotm::snd::AdpcmReader far;
+        far.data = one, far.size = 16, far.pos = static_cast<size_t>(-16);
+        int16_t out[28];
+        CHECK(!far.block(out) && far.ended);
+        wotm::snd::AdpcmReader none;
+        none.pos = static_cast<size_t>(-16);
+        CHECK(!none.block(out) && none.ended);
+    }
+
+    // A playing stream's snapshot with one value forged out of range (a voice reading past its samples, or a group past the 32 master
+    // volumes) is refused, and the engine stays exactly as it was
+    TEST(sound_engine_refuses_a_hostile_snapshot)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream();
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 500 || sectors * 2048u > file.size())
+                return false;
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        const uint32_t music = e.playStream(500, 0x400, 0, 29);
+        CHECK(music != 0);
+        e.advanceFrame(1);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot good, after;
+        st.save(good, 0);
+        CHECK(good.blobs.size() == 1u && st.load(good));
+        auto find = [](const std::vector<uint8_t> &b, const std::vector<uint8_t> &pattern) {
+            return std::search(b.begin(), b.end(), pattern.begin(), pattern.end()) - b.begin();
+        };
+        auto refusedUnchanged = [&](const rb::Snapshot &bad) {
+            const bool refused = !st.load(bad);
+            st.save(after, 0);
+            return refused && st.compare(good, after).equal;
+        };
+        // the stream's first voice: kind 2 (a stream), blob 0, then its reader's size and position (size_t)
+        const std::vector<uint8_t> voice = {2, 0, 0, 0, 0};
+        const size_t at = static_cast<size_t>(find(good.bytes, voice)) + voice.size();
+        CHECK(at + 16 <= good.bytes.size());
+        size_t size = 0;
+        std::memcpy(&size, good.bytes.data() + at, sizeof size);
+        CHECK(size > 0 && size <= good.blobs[0]->size());
+        rb::Snapshot pastSamples = good;
+        const size_t tooBig = good.blobs[0]->size() + 4096;
+        std::memcpy(pastSamples.bytes.data() + at, &tooBig, sizeof tooBig);
+        CHECK(refusedUnchanged(pastSamples));
+        rb::Snapshot pastSize = good;
+        const size_t pos = size + 16;
+        std::memcpy(pastSize.bytes.data() + at + sizeof size, &pos, sizeof pos);
+        CHECK(refusedUnchanged(pastSize));
+        // a stream voice reading samples no stream of the snapshot holds (they would be freed once the restore is over)
+        rb::Snapshot unowned = good;
+        unowned.blobs.push_back(std::make_shared<const std::vector<uint8_t>>(*good.blobs[0]));
+        const uint32_t otherBlob = 1;
+        std::memcpy(unowned.bytes.data() + at - sizeof otherBlob, &otherBlob, sizeof otherBlob);
+        CHECK(refusedUnchanged(unowned));
+        // the stream's own record: its handle, its kind (2: a stream), then its group (29 here)
+        uint32_t group = 29;
+        std::vector<uint8_t> sound(sizeof music + 1 + sizeof group);
+        std::memcpy(sound.data(), &music, sizeof music);
+        sound[sizeof music] = 2;   // a stream
+        std::memcpy(sound.data() + sizeof music + 1, &group, sizeof group);
+        const size_t g = static_cast<size_t>(find(good.bytes, sound));
+        CHECK(g < good.bytes.size());
+        rb::Snapshot pastGroups = good;
+        group = 40;
+        std::memcpy(pastGroups.bytes.data() + g + sizeof music + 1, &group, sizeof group);
+        CHECK(refusedUnchanged(pastGroups));
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A block sound's children nest only a few deep; a snapshot nesting them deeper than kMaxBlockNesting is refused (each level is a
+    // call of the restore), and a shallow nesting still loads
+    TEST(sound_engine_refuses_block_sounds_nested_too_deep)
+    {
+        auto &e = wotm::snd::Engine::get();
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBankData(testSoundBank());
+        const uint32_t h = e.play(bank, 1, 0x400, 0, 0, 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot good;
+        st.save(good, 0);
+        CHECK(st.load(good) && good.ends.size() == 1u);
+        // the only sound is the last record: its handle, kind 1 (a block), the block, and the block's child count (0)
+        std::vector<uint8_t> record(sizeof h + 1);
+        std::memcpy(record.data(), &h, sizeof h);
+        record[sizeof h] = 1;
+        const auto r = std::search(good.bytes.begin(), good.bytes.end(), record.begin(), record.end());
+        CHECK(r != good.bytes.end());
+        const size_t from = static_cast<size_t>(r - good.bytes.begin()) + record.size(), to = good.bytes.size() - sizeof(uint32_t);
+        const std::vector<uint8_t> block(good.bytes.begin() + static_cast<std::ptrdiff_t>(from), good.bytes.begin() + static_cast<std::ptrdiff_t>(to));
+        auto nested = [&](uint32_t depth) {
+            rb::Snapshot s = good;
+            s.bytes.resize(from);
+            for (uint32_t d = 1; d <= depth; ++d)
+            {
+                const uint32_t children = d < depth ? 1u : 0u;
+                s.bytes.insert(s.bytes.end(), block.begin(), block.end());
+                s.bytes.insert(s.bytes.end(), reinterpret_cast<const uint8_t *>(&children), reinterpret_cast<const uint8_t *>(&children) + sizeof children);
+            }
+            s.ends[0] = s.bytes.size();
+            return s;
+        };
+        CHECK(st.load(nested(3)));
+        CHECK(!st.load(nested(wotm::snd::kMaxBlockNesting + 1)));
+        CHECK(st.load(good));
+        e.stopAll();
+        e.setFrameLocked(false);
     }
 
     // A snapshot that refers to other banks (one was loaded since) is refused, and the engine stays exactly as it was

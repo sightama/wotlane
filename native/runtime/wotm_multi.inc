@@ -70,6 +70,34 @@ namespace wotm_multi
         return k < static_cast<uint32_t>(g_padAIs) && FAST_READ32(kMonsters + 4 * (4 + k)) == m ? static_cast<int>(k) : -1;
     }
 
+    // A world fight (WOTM_NETBOTS, wotm_dropin.inc): seats 5 to 8 change hands between the game's AI and a player at a frame. Each frame,
+    // a seat's Ai::updateInputs follows the bot mark of the seat's input for that frame (the server's bot inputs carry it, a player's
+    // never do): the AI's own updateInputs while it does, the pad's otherwise, and the AI-only damage factor goes with it
+    // (native/wotm_seats.hpp). Every PC reads the same inputs, so every PC switches the seat at the same frame. The seats are host
+    // state in the rollback snapshot (seatsPiece), which a late joiner gets with the rest.
+    bool g_takeable = false;
+    wotm::seats::Seat g_seats[4];
+
+    void initSeats()
+    {
+        const char *bots = std::getenv("WOTM_NETBOTS");
+        if (!bots || g_padAIs <= 0)   // empty in a world fight of 8 humans: every seat a player's, each one takeable when left
+            return;
+        g_takeable = true;
+        const std::vector<bool> seats = wotm_net::proto::seatList(bots, wotm_sync::kControllers);
+        for (int k = 0; k < 4; ++k)
+            g_seats[k] = seats[4 + k] ? wotm::seats::Seat::bot() : wotm::seats::Seat::player();
+    }
+
+    // the player AI this monster is, when a pad drives it now (a takeable seat under the AI is the game's AI in every way), or -1
+    int padDriven(uint8_t *rdram, uint32_t m)
+    {
+        const int k = padAI(rdram, m);
+        return k >= 0 && g_takeable && g_seats[k].ai ? -1 : k;
+    }
+
+    wotm::rollback::Piece seatsPiece() { return wotm::rollback::memoryPiece("seats 5 to 8: AI or player", g_seats, sizeof g_seats); }
+
     // Proof that the pad reaches the monster (tools/net_check.ps1): from the first non-neutral input of each player 5..8, how far the
     // monster moved 2 s of game time (g_frame) later
     struct PadMove
@@ -117,7 +145,17 @@ namespace wotm_multi
         if (ctx->pc == kAiUpdateInputs)
         {
             const uint32_t ai = GPR_U32(ctx, 4), m = FAST_READ32(ai);
-            if (const int k = padAI(rdram, m); k >= 0)
+            if (const int seat = padAI(rdram, m); seat >= 0 && g_takeable)
+            {
+                const bool bot = wotm_sync::inputFor(4 + seat, wotm_sync::g_index).bot();
+                const uint8_t was = g_seats[seat].ai;
+                const wotm::seats::Change c = wotm::seats::update(g_seats[seat], bot, FAST_READ32(m + kMonAi + kAiDamageFactor));
+                if (c.write)
+                    FAST_WRITE32(m + kMonAi + kAiDamageFactor, c.damage);
+                if (g_seats[seat].ai != was && !wotm_rollback::resimulating())
+                    std::fprintf(stderr, "[multi] seat %d: %s from frame %u\n", 5 + seat, bot ? "the AI's" : "a player's", wotm_sync::g_index);
+            }
+            if (const int k = padDriven(rdram, m); k >= 0)
             {   // loadPadInputs in place of the body of updateInputs: returns straight to Monster::update
                 const uint32_t pad = FAST_READ32(ai + kAiPad), ra = GPR_U32(ctx, 31);
                 SET_GPR_U32(ctx, 4, pad);
@@ -144,7 +182,7 @@ namespace wotm_multi
     void airMotionAsPlayer(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t m = GPR_U32(ctx, 4) - kMonDynamics, ra = GPR_U32(ctx, 31);
-        if (ctx->pc != kAirMotion || padAI(rdram, m) < 0)
+        if (ctx->pc != kAirMotion || padDriven(rdram, m) < 0)
             return g_origAirMotion(rdram, ctx, runtime);
         FAST_WRITE32(m + kMonPlayerNum, 1u);
         g_origAirMotion(rdram, ctx, runtime);
@@ -156,7 +194,7 @@ namespace wotm_multi
     void aiInitKeepsPadPlayers(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t m = GPR_U32(ctx, 4);
-        if (ctx->pc != kAiInit || padAI(rdram, m) < 0)
+        if (ctx->pc != kAiInit || padDriven(rdram, m) < 0)
             return g_origAiInit(rdram, ctx, runtime);
         const uint32_t ra = GPR_U32(ctx, 31);
         g_padInitMonster = m;
@@ -235,6 +273,7 @@ namespace wotm_multi
 
     void install(PS2Runtime &runtime)
     {
+        initSeats();
         if (g_padAIs > 0 && (g_origAiUpdateInputs = runtime.lookupFunction(kAiUpdateInputs)) &&
             (g_loadPadInputs = runtime.lookupFunction(kLoadPadInputs)) && (g_origMonsterInit = runtime.lookupFunction(kMonsterInit)) &&
             (g_origAirMotion = runtime.lookupFunction(kAirMotion)) && (g_origAiInit = runtime.lookupFunction(kAiInit)))
