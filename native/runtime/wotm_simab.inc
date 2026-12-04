@@ -1,7 +1,7 @@
 // ABOUTME: WOTM_SIMAB: times the VU0 programs' two arithmetic paths against each other in one fixed-step run, alternating them every
 // ABOUTME: frame and logging each one's game-thread CPU time per frame. Included by wotm_overrides.cpp; called at the frame boundary.
-// The two paths (flags in double for every operation, or from the float result where that gives the same flags) leave the same bits,
-// so they can alternate frame by frame inside one game: other load on the machine hits both alike. Every 600 played frames a [simab]
+// The two paths (old: every operand normalized, vu0base; new: an operand the generator proved normalized taken as it is, vu0fast)
+// leave the same bits, so they can alternate frame by frame inside one game: other load on the machine hits both alike. Every 600 played frames a [simab]
 // line gives each path's mean per played and per redone frame (a rollback's or the synctest's) and the mean difference of consecutive
 // old/new pairs of played frames with its spread. tools/simspeed.sh runs it.
 
@@ -97,7 +97,7 @@ namespace wotm_simab
         if (!on())
             return;
         g_new = (g_played & 1u) != 0;
-        wotmVu0UseExact(!g_new);
+        wotmVu0UseBase(!g_new);
         g_start = threadCpuMs();
     }
 }

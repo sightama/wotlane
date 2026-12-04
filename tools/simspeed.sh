@@ -15,7 +15,7 @@ usage: sh tools/simspeed.sh [--match <spec>] [--step 1|2] [--seconds <s>] [--bac
   --log      the game's stderr (default <runtime>/logs/simspeed_<pid>.err.log)
   --build    build folder inside the runtime folder (default build_dev)
   VAR=value  more environment for the game
-Old: VU0 flags in double for every operation; new: from the float result where that gives the same flags.
+Old: every VU0 operand normalized; new: an operand the generator proved normalized taken as it is (same flags and bits).
 Both give the same bits, so they can alternate in one run: noise from other load hits both. The game logs a [simab] line
 every 600 played frames (cumulative); this prints them and the last one is the result. Run it in a heavy-run slot.
 EOF
