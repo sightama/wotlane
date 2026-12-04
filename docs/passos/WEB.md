@@ -430,7 +430,7 @@ fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), pub
 **Next city.** The card's countdown names the city of the coming fight. In the last part of a fight (`vote=1` on the `WORLD` line) the vote panel
 (`#vote`, under the counter, `showVote` in `web/front.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
 the player's own pick marked; a press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. When the fight ends the server's
-`WORLD ... rotating` line makes the page keep its name and monster for a minute (`storeWorldRejoin`) and reload; the reloaded page joins the
+`WORLD ... rotating` line, or the match connection's refusal (`world-rotating next=<city>`, read by `boot.js` through `wotmRotationNext` in `web/log_status.js`, which also shows "Fight over: moving to <city>" in the status line and the stall panel instead of the raw refusal), makes the page keep its name and monster for a minute (`storeWorldRejoin`) and reload, once (`wotmWorldRotated`); the reloaded page joins the
 world again by itself (`rejoinWorld`, a few tries while the world empties). `node tools/browser_mp_test/world_rotation.mjs --site <built web_dist>
 --data <folder>` plays it with two headless muted pages: a vote, a rotation to the voted city, then a rotation with no vote.
 

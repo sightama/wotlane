@@ -162,12 +162,19 @@ function drawVote(view, client) {
 
 // the fight is over and the world moves to the next city: this page keeps who it is and reloads, and the reloaded page joins the world
 // again by itself (rejoinWorld)
+let leavingForNextCity = false;   // the lobby's line and the match's refusal both say it: the page leaves once
 function leaveForNextCity(w) {
+  if (leavingForNextCity) return;
+  leavingForNextCity = true;
   storeWorldRejoin(tabStorage(), { name: myName, monster: myMonster }, Date.now());
   say(worldStatusLine(w));
   const reload = window.wotmReloadWhenDone ?? ((work, o) => Promise.resolve(work).then(() => location.reload()));
   reload(new Promise((r) => setTimeout(r, 1200)), { ms: 3000 });
 }
+
+// the match connection's refusal ("world-rotating next=<city>") reaches the page through boot.js, sometimes before the lobby's WORLD line
+window.wotmCityName = cityName;
+window.wotmWorldRotated = (next) => leaveForNextCity({ rotating: true, next, stage: null });
 
 // the reloaded page of a player the rotation moved: the same name and monster in the world again; the world is still emptying for a moment,
 // so a refusal is tried again a few times

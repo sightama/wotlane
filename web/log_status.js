@@ -4,7 +4,19 @@
 
 // the server compares one hash of the match settings and the mods (creations included), so it can't say which part differs. The
 // refused player hears it directly; the players already in hear that the match did not start and who could not join. Null: no change
+// The server ends a world fight (the rotation to the next city) by refusing the match connection: "world-rotating next=<city> ...". The city
+// the world moves to, or null for any other text
+window.wotmRotationNext = function (text) {
+  const m = /world-rotating next=(\d+)/.exec(text);
+  return m ? m[1] : null;
+};
+
 window.wotmLogStatus = function (text) {
+  const next = window.wotmRotationNext(text);
+  if (next) {   // front.js gives the city's name (window.wotmCityName); before it has loaded the line stays general
+    const city = window.wotmCityName ? window.wotmCityName(next) : 'the next city';
+    return `Fight over: moving to ${city}. Rejoining the world.`;
+  }
   if (/\(ISO\).* FAILED/.test(text))   // the game waits for that read (data_retry.js already tried again)
     return 'Lost the connection to the game server. Check your connection and reload the page.';
   if (/rejected by the server: game configuration differs/.test(text))
