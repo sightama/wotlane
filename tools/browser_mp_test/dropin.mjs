@@ -16,6 +16,7 @@ const USAGE = `Usage: node tools/browser_mp_test/dropin.mjs --site <built web_di
                        software GL, which renders 8 monsters too slowly to keep a fight at 30 frames a second)
   --join-after S       seconds of fight before the joiner joins (default 20)    --run-after S  seconds played after its takeover (default 40)
   --joiner-env N=V     a game variable for the joiner only (repeatable; WOTM_FRAMESPIN=<ms> makes its frames slow)
+  --member-env N=V     a game variable for every member (repeatable; WOTM_ROLLBACK=2: the members donate with the rollback netcode on)
   --expect seat|giveup the joiner takes its seat (default), or it can't catch up and gives up while the members play on
   --delay F            the server's fixed input delay in frames (default 3, about an internet room's; 0: from ping, which on one
                        machine is 1 frame, shorter than headless pages relay inputs in, so the room paces itself down)
@@ -25,7 +26,7 @@ const { values: v } = parseArgs({
   options: {
     site: { type: 'string' }, data: { type: 'string' }, members: { type: 'string', default: '2' }, firefox: { type: 'string', default: '0' },
     joiner: { type: 'string', default: 'firefox' }, browser: { type: 'string', default: 'chrome' }, 'join-after': { type: 'string', default: '20' }, 'run-after': { type: 'string', default: '40' },
-    'joiner-env': { type: 'string', multiple: true, default: [] }, expect: { type: 'string', default: 'seat' }, timeout: { type: 'string', default: '240' },
+    'joiner-env': { type: 'string', multiple: true, default: [] }, 'member-env': { type: 'string', multiple: true, default: [] }, expect: { type: 'string', default: 'seat' }, timeout: { type: 'string', default: '240' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, help: { type: 'boolean', default: false },
   },
 });
@@ -89,7 +90,7 @@ try {
   // the members join together (their browsers first), so the fight starts with all of them rather than taking the late ones as joiners
   const memberBrowsers = [];
   for (let i = 0; i < members; i++) memberBrowsers.push(await browserFor(i >= members - firefoxMembers ? 'firefox' : 'chromium'));
-  players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i]))));
+  players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], v['member-env']))));
   // the fight starts on its own (--world-wait) and runs a while before the join
   const fight = Date.now() + 600000;
   while (Date.now() < fight && !/lobby WRLD: match with 8 player\(s\)/.test(serverLog())) await sleep(1000);
@@ -153,6 +154,8 @@ try {
   check(`everyone played ${runAfter} s more (${aim} frames)`, everyone.every((p) => frameOf(p.name) >= aim), everyone.map((p) => `${p.name} ${frameOf(p.name)}`).join(', '));
   if (t)
     check('the joiner\'s state matched the fight\'s (2 hash windows), then it joined the room\'s check', /J1's state matches the fight's/.test(end));
+  const unsent = end.split('\n').filter((l) => /did not send the fight's state/.test(l));
+  check('every donor asked sent the state', unsent.length === 0, unsent.slice(0, 2).join(' | '));
   check('the server saw no desync', !/DESYNC/i.test(end), end.split('\n').filter((l) => /DESYNC/i.test(l)).slice(0, 2).join(' | '));
   const joinerLog = await joiner.gameLog();
   const restored = /\[dropin\] restored the state of frame (\d+): (\d+) bytes, waited (\d+) ms, decode ([\d.]+) ms, restore ([\d.]+) ms/.exec(joinerLog);

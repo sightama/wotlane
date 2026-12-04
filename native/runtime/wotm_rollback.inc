@@ -906,6 +906,15 @@ namespace wotm_rollback
         hybrid::g_frameValid = false;
     }
 
+    // the state kept for `frame` (nullptr when no slot holds it): with the rollback netcode, a frame is final some frames after it ran, and
+    // its slot then holds the state every other member has for it
+    const rb::Snapshot *kept(uint32_t frame)
+    {
+        if (!hybrid::on() || hybrid::g_slotFrame.empty() || hybrid::g_slotFrame[hybrid::slot(frame)] != frame)
+            return nullptr;
+        return &g_slots[hybrid::slot(frame)];
+    }
+
     // the input a frame runs with: the player's when it has arrived, else a prediction (the newest that arrived), recorded for the check.
     // A frame that already ran on a prediction keeps it for its later pad reads, even when the real input arrives in between: the check
     // compares the recorded prediction, so the frame must not mix it with another input
