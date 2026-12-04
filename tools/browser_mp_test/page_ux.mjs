@@ -32,12 +32,13 @@ try {
   page.on('pageerror', (e) => pageErrors.push(e.message));
   const shot = (name) => shots && page.screenshot({ path: join(shots, name + '.png') });
   const stored = () => page.evaluate(() => localStorage.getItem('wotlane.volume'));
-  // a context made now, with a node connected to its destination: connect() hands back the node it really went to, the master gain
+  // a context made now, with a node connected to its destination: the page's volume holds that context's master gain (the last one)
   const gainOfNewContext = () => page.evaluate(() => {
     const c = new AudioContext();
-    const master = c.createGain().connect(c.destination);
+    const given = c.createGain().connect(c.destination);
+    const master = window.wotmVolume.gains.at(-1);
     window.keptMaster ??= master;
-    return master instanceof GainNode && master !== c.destination ? master.gain.value : NaN;
+    return given === c.destination && master instanceof GainNode && master.context === c ? master.gain.value : NaN;
   });
   const value = (sel) => page.locator(sel).inputValue();
 
@@ -69,10 +70,14 @@ try {
     const url = URL.createObjectURL(new Blob(['registerProcessor("silence", class extends AudioWorkletProcessor { process() { return true; } })'], { type: 'application/javascript' }));
     await c.audioWorklet.addModule(url);
     const node = new AudioWorkletNode(c, 'silence', { numberOfInputs: 0, outputChannelCount: [2] });
-    const to = node.connect(c.destination);
-    return { max, isDestination: c.destination instanceof AudioDestinationNode, through: to instanceof GainNode, state: c.state };
+    const given = node.connect(c.destination);
+    const master = window.wotmVolume.gains.at(-1);
+    node.disconnect();   // disconnect() with no argument must reach the browser as such (undefined would mean output 0)
+    node.connect(c.destination);
+    node.disconnect(c.destination);
+    return { max, isDestination: c.destination instanceof AudioDestinationNode, given: given === c.destination, through: master instanceof GainNode && master.context === c, state: c.state };
   });
-  check('the destination keeps its maxChannelCount and an audio worklet node connects through the master gain', audio.max >= 2 && audio.isDestination && audio.through, JSON.stringify(audio));
+  check('the destination keeps its maxChannelCount and an audio worklet node connects through the master gain', audio.max >= 2 && audio.isDestination && audio.given && audio.through, JSON.stringify(audio));
   await page.click('#closeSettings');
 
   // the stage as during a game (the front panel gone): the bar's slider mutes

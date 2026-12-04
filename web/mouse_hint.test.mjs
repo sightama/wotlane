@@ -78,8 +78,7 @@ test('a refused request clears the take timer: no second click hint from it, and
   f.canvas.requestPointerLock = () => Promise.reject(new Error('not focused'));
   const hint = new MouseHint({ doc: f.doc, canvas: f.canvas, el: f.el, setTimer: f.hint.setTimer, clearTimer: f.hint.clearTimer });
   hint.install();
-  const result = f.canvas.requestPointerLock();
-  await result;   // the wrapper hands back a promise that does not reject
+  await assert.rejects(f.canvas.requestPointerLock(), /not focused/, 'the caller still sees the rejection');
   f.fire('pointerlockerror');
   assert.equal(f.el.textContent, TEXT.unlocked);
   f.el.textContent = '';

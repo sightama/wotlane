@@ -9,8 +9,13 @@ import { DEFAULT_LEVEL, clampLevel, installMasterVolume } from './volume.js';
 function fakeWindow() {
   class AudioNode {
     constructor(context) { this.context = context; this.connections = []; this.inputs = []; }
-    connect(to, ...rest) { this.connections.push(to); to.inputs.push(this); this.lastArgs = rest; return to; }
-    disconnect(from) {
+    connect(to, ...rest) {
+      if (to.context !== this.context) throw new Error('InvalidAccessError: another context');
+      this.connections.push(to); to.inputs.push(this); this.lastArgs = rest; return to;
+    }
+    disconnect(...args) {
+      this.disconnectArgs = args;   // what the browser was asked: disconnect() and disconnect(undefined) are not the same call
+      const from = args[0];
       for (const c of this.connections) if (from === undefined || c === from) c.inputs = c.inputs.filter((n) => n !== this);
       this.connections = from === undefined ? [] : this.connections.filter((c) => c !== from);
     }
@@ -26,7 +31,8 @@ function fakeWindow() {
     createGain() { return new GainNode(this); }
     close() { this.state = 'closed'; }
   }
-  return { AudioNode, AudioDestinationNode, GainNode, AudioContext };
+  class OfflineAudioContext extends AudioContext {}
+  return { AudioNode, AudioDestinationNode, GainNode, AudioContext, OfflineAudioContext };
 }
 
 const gainBefore = (ctx) => ctx.destination.inputs;   // nothing connects to the destination but the master gain
@@ -51,7 +57,7 @@ test('a node that connects to the destination lands on a gain at the level, whic
   assert.ok(ctx.destination instanceof win.AudioDestinationNode, 'the destination is still the browser\'s');
   assert.equal(ctx.destination.maxChannelCount, 2);
   const source = new win.AudioNode(ctx);
-  source.connect(ctx.destination, 0, 0);
+  assert.equal(source.connect(ctx.destination, 0, 0), ctx.destination, 'connect gives back what the caller passed, as the spec says');
   const [gain] = source.connections;
   assert.ok(gain instanceof win.GainNode);
   assert.deepEqual(source.lastArgs, [0, 0], 'the other arguments pass through');
@@ -84,6 +90,26 @@ test('a connection to any other node is untouched; disconnect(destination) undoe
   assert.deepEqual(source.connections, [filter]);
   source.disconnect();
   assert.deepEqual(source.connections, []);
+  assert.deepEqual(source.disconnectArgs, [], 'disconnect() reaches the browser with no argument (undefined would mean output 0)');
+  source.connect(ctx.destination);
+  source.disconnect(ctx.destination, 0, 0);
+  assert.deepEqual(source.disconnectArgs, [gainBefore(ctx)[0], 0, 0]);
+  source.connect(filter);
+  source.disconnect(1);
+  assert.deepEqual(source.disconnectArgs, [1]);
+});
+
+test('an offline context renders without the volume, and a node of another context is handed to the browser as it is', () => {
+  const win = fakeWindow();
+  installMasterVolume(win, { level: 20 });
+  const offline = new win.OfflineAudioContext();
+  const source = new win.AudioNode(offline);
+  source.connect(offline.destination);
+  assert.deepEqual(source.connections, [offline.destination]);
+  assert.equal(gainBefore(offline).length, 1);
+  const live = new win.AudioContext();
+  assert.throws(() => new win.AudioNode(live).connect(offline.destination), /another context/);
+  assert.equal(gainBefore(offline).length, 1, 'no master gain was made for the refused connection');
 });
 
 test('set() moves every open context and the ones made later; 0 is silence, 100 is unity', () => {

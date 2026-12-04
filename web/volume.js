@@ -16,7 +16,7 @@ export function clampLevel(v) {
 // per context, made on first use, playing into the real destination) at level/100. The destination itself stays the browser's
 // (maxChannelCount and the rest), and AudioContext is not touched (movies.js wraps it; Safari has only webkitAudioContext). Install
 // before the game makes its context. `media`: elements whose .volume follows too (the boot movies' video). Gives
-// { level, set(level), onChange(fn), gains } (gains: the master gains of the contexts still open, for tests)
+// { level, set(level), onChange(fn), gains } (gains: the master gains of the contexts still open, for checks)
 export function installMasterVolume(win, { level = DEFAULT_LEVEL, media = [] } = {}) {
   let gains = [];
   const listeners = [];
@@ -43,11 +43,18 @@ export function installMasterVolume(win, { level = DEFAULT_LEVEL, media = [] } =
       }
       return gain;
     };
+    // a destination this page's volume sits on: a live context's own (an offline render bakes nothing in; a node of another context
+    // is refused by the browser as it is)
+    const Offline = win.OfflineAudioContext;
+    const mastered = (node, to) => to instanceof Destination && to.context === node.context && !(Offline && to.context instanceof Offline);
     Node.prototype.connect = function (to, ...rest) {
-      return connect.call(this, to instanceof Destination ? masterOf(to) : to, ...rest);
+      if (!mastered(this, to)) return connect.call(this, to, ...rest);
+      connect.call(this, masterOf(to), ...rest);
+      return to;   // what the caller passed, as the browser gives back
     };
-    Node.prototype.disconnect = function (from, ...rest) {
-      return disconnect.call(this, from instanceof Destination && masters.has(from.context) ? masters.get(from.context) : from, ...rest);
+    Node.prototype.disconnect = function (...args) {
+      if (args.length && mastered(this, args[0]) && masters.has(args[0].context)) args[0] = masters.get(args[0].context);
+      return disconnect.apply(this, args);
     };
   }
   apply();

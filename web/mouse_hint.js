@@ -30,10 +30,10 @@ class MouseHint {
     const request = canvas.requestPointerLock;
     canvas.requestPointerLock = (...args) => {
       this.onRequest();
-      // a refused request (no gesture, tab not focused) is no error of the page's: the browser says so with pointerlockerror, or
-      // with a rejection in some browsers, which counts the same
+      // a refused request (no gesture, tab not focused): the browser says so with pointerlockerror, or with a rejection in some
+      // browsers, which counts the same; the caller still gets the rejection (web/support.js drops it for the game)
       const result = request?.apply(canvas, args);
-      return typeof result?.catch === 'function' ? result.catch(() => this.onRefused()) : result;
+      return typeof result?.catch === 'function' ? result.catch((e) => { this.onRefused(); throw e; }) : result;
     };
     const exit = doc.exitPointerLock;
     doc.exitPointerLock = (...args) => {

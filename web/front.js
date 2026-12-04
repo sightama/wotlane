@@ -322,6 +322,7 @@ volume.onChange((level) => {   // the slider that was not moved follows (the Set
   const out = $('opt_VOLUME')?.nextElementSibling;
   if (out) out.textContent = level + '%';
 });
+window.wotmVolume = volume;   // read by tools/browser_mp_test/page_ux.mjs
 $('volume').value = String(volume.level);
 $('volume').addEventListener('input', () => { volume.set($('volume').value); remember(VOLUME_KEY, String(volume.level)); });
 const LAST_DIAG = 'wotlane.lastdiag';
