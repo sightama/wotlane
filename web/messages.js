@@ -44,6 +44,7 @@ const MESSAGES = [
   [/^you were removed from this lobby; try again in (\d+) s/, (m) => `The owner removed you, or someone on your connection, from that lobby. You can join it again in ${m[1]} seconds.`],
   [/^HEALTH /, 'Something went wrong talking to the game server. Reload the page and try again.'],
   [/ is not in this lobby$/, 'That player is not in the lobby any more.'],
+  [/^that monster is full in the lobby/, 'Four players in this lobby already play that monster. Pick another monster.'],
   [/^monster has no free costume/, 'Every costume of that monster is taken in this lobby. Pick another monster.'],
   [/^this lobby's players are coming back/, 'That lobby\'s players are about to play a rematch. Host a lobby or join another one.'],
   [/^can't rejoin/, 'Your place in the last lobby is gone. Join it again with its code if it is still open.'],
