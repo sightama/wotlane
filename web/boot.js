@@ -178,7 +178,9 @@
       if (show && el.hidden) {
         const text = window.Module.UTF8ToString(window.Module._wotm_web_net_stall_text());
         const stopped = prompt.stopped(wait);   // refused, desync or connection lost: only the way back is left
-        document.getElementById('stallText').textContent = stopped ? `The match stopped: ${text}.` : text + '.';
+        const moving = window.wotmRotationNext(text);   // a world fight that the rotation ended: the page moves on by itself (front.js)
+        if (moving) window.wotmWorldRotated?.(moving);
+        document.getElementById('stallText').textContent = moving ? window.wotmLogStatus(text) : stopped ? `The match stopped: ${text}.` : text + '.';
         document.getElementById('stallNote').hidden = stopped;
         document.getElementById('keepWaiting').hidden = stopped;
         document.getElementById('leaveMatch').textContent = stopped ? 'Back to the front page' : 'Leave the match';
