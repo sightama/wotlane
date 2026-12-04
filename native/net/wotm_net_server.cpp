@@ -2343,9 +2343,9 @@ namespace wotm_net
             clearHold(m);
         s.endedAt = Clock::now();
         const uint32_t frame = m.started ? m.inputs.nextMissing(si) : 0u;
-        // in a world fight a seat of 5 to 8 goes back to its bot: the server's bot inputs carry on from the first frame the server
+        // in a world fight with drop-in a seat of 5 to 8 goes back to its bot: the server's bot inputs carry on from the first frame the server
         // lacks, so every member sees the same hand-back frame; a seat of 1 to 4 stays the player's and is neutral from there
-        const bool handBack = world && m.started && static_cast<size_t>(si) >= kFirstTakeableSeat;
+        const bool handBack = world && m.dropIn && m.started && static_cast<size_t>(si) >= kFirstTakeableSeat;
         if (handBack)
         {
             writeSummary(m, lobbies_[static_cast<size_t>(m.lobby)], static_cast<size_t>(si));   // the seat's next holder starts its own

@@ -5467,6 +5467,36 @@ namespace
         CHECK(readUntil(d, "").rfind("ERROR world-busy", 0) == 0u);
     }
 
+    // a world fight without drop-in (a member below wire level 4) has no bots: a player of seats 5 to 8 that leaves is neutral from its
+    // drop frame, as in any match, and its seat gets no bot inputs
+    TEST(world_fight_below_wire_four_drops_a_player_of_seats_five_to_eight)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lobby;
+        for (int i = 0; i < 5; ++i)
+        {
+            lobby.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorld(*lobby.back(), cfg.port, "P" + std::to_string(i), kWorldPicks[i], "b1", i == 0 ? "wire=3" : "") == "JOINED WRLD");
+        }
+        MatchClient c[5];
+        std::string err;
+        for (int i = 0; i < 5; ++i)
+        {
+            Member m;
+            m.match = p::keyValues(p::words(readUntil(*lobby[static_cast<size_t>(i)], "MATCH")));
+            CHECK(m.match.at("players") == "5" && m.match.count("bots") == 0u);
+            CHECK(c[i].start(clientFor(cfg.port, m), err));
+        }
+        for (MatchClient &x : c)
+            CHECK(x.waitStarted(5000));
+        c[4].stop();
+        for (int i = 0; i < 400 && c[0].dropFrame(4) == 0xFFFFFFFFu; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(c[0].dropFrame(4) != 0xFFFFFFFFu);
+    }
+
     // a joiner that leaves the world before it reached the fight gives the seat back: the next joiner gets it
     TEST(world_joiner_that_leaves_before_reaching_the_fight_frees_its_seat)
     {
