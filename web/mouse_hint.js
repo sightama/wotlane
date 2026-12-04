@@ -18,6 +18,7 @@ class MouseHint {
   constructor({ doc, canvas, el, setTimer, clearTimer }) {
     Object.assign(this, { doc, canvas, el, setTimer, clearTimer });
     this.wanted = false;
+    this.wasLocked = false;
     this.taughtEsc = false;
     this.hideTimer = null;
     this.takeTimer = null;
@@ -55,7 +56,10 @@ class MouseHint {
 
   onChange() {
     this.clearTimer(this.takeTimer);
-    if (this.locked) {
+    const locked = this.locked;
+    if (locked === this.wasLocked) return;   // a repeated request fires a change event with nothing changed
+    this.wasLocked = locked;
+    if (locked) {
       if (this.taughtEsc) return this.hide();
       this.taughtEsc = true;
       return this.show(TEXT.locked);

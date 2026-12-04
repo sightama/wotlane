@@ -123,6 +123,16 @@ test('the Esc hint shows on the first capture only; the click hint every time th
   assert.equal(f.el.textContent, TEXT.unlocked);
 });
 
+test('a second change event while still locked (a repeated request) changes nothing', () => {
+  const f = fixture();
+  f.canvas.requestPointerLock();
+  f.lock(true);
+  f.canvas.requestPointerLock();
+  f.lock(true);
+  assert.equal(f.el.hidden, false);
+  assert.equal(f.el.textContent, TEXT.locked);
+});
+
 test('a lock the page did not ask for (nothing requested) shows nothing', () => {
   const f = fixture();
   f.lock(false);
