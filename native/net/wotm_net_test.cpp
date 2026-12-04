@@ -6125,8 +6125,9 @@ namespace
         CHECK(joinWorld(p2, fight.port, "Bia", 5) == "JOINED WRLD");
         auto m1 = p::keyValues(p::words(readUntil(p1, "MATCH")));
         auto m2 = p::keyValues(p::words(readUntil(p2, "MATCH")));
-        CHECK(m1["monsters"] == "5,5");
-        CHECK(m2["monsters"] == "5,5");
+        // the two humans' species, then the six bots' (the lowest stock species nobody holds)
+        CHECK(m1["monsters"].rfind("5,5,", 0) == 0u && splitList(m1["monsters"]).size() == 8u);
+        CHECK(m2["monsters"] == m1["monsters"]);
     }
 
     TEST(world_builds_must_agree_and_a_pinned_build_is_enforced)
