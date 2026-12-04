@@ -242,14 +242,25 @@ export class LongTaskWatch {
   }
 }
 
-// The game's audio comes from a ScriptProcessorNode (raylib's web audio), whose callback is due once per buffer. A callback that comes
-// later than 1.5 buffers means the main thread kept the audio waiting: a dropped buffer, heard as a crackle. Install before the game
-// creates its audio context. take() gives null when no script processor was ever made.
+// The game's sound plays from an AudioWorklet (web/snd_worklet.js), which counts its own buffers and underruns on the audio thread and
+// reports them into Module.wotmAudio (native/wotm_snd_web.hpp); take() gives what it counted since the last call. A browser without
+// worklets gets raylib's ScriptProcessorNode instead, whose callback is due once per buffer: a callback that comes later than 1.5 buffers
+// means the main thread kept the audio waiting, a dropped buffer heard as a crackle. Install before the game creates its audio context.
+// take() gives null when the game made neither.
 export function installAudioWatch(win) {
   const proto = (win.AudioContext ?? win.webkitAudioContext)?.prototype;
   const original = proto?.createScriptProcessor;
   const seen = { made: false, ctx: null, cb: 0, gaps: 0, maxGapMs: 0 };
-  if (typeof original !== 'function') return { take: () => null };
+  const worklet = { cb: 0, gaps: 0 };
+  const takeWorklet = () => {
+    const a = win.Module?.wotmAudio;
+    if (!a) return null;
+    const out = { cb: a.buffers - worklet.cb, gaps: a.underruns - worklet.gaps, maxGapMs: 0, state: a.state, bufferMs: a.maxQueued / 48 };
+    worklet.cb = a.buffers;
+    worklet.gaps = a.underruns;
+    return out;
+  };
+  if (typeof original !== 'function') return { take: takeWorklet };
   proto.createScriptProcessor = function (...args) {
     const node = original.apply(this, args);
     const periodMs = ((node.bufferSize || args[0] || 4096) / (this.sampleRate || 48000)) * 1000;
@@ -271,6 +282,8 @@ export function installAudioWatch(win) {
   };
   return {
     take() {
+      const w = takeWorklet();
+      if (w) return w;
       if (!seen.made) return null;
       const out = { cb: seen.cb, gaps: seen.gaps, maxGapMs: seen.maxGapMs, state: seen.ctx?.state, bufferMs: seen.bufferMs };
       seen.cb = 0;

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <deque>
 #include <cstdint>
@@ -25,8 +26,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -46,6 +47,23 @@ constexpr int kTickSamples = 200;     // sounds advance at 240 Hz (48000 / 240)
 constexpr s32 kVolumeDontChange = 0x7fffffff;
 constexpr s32 kPanReset = -1;
 constexpr s32 kPanDontChange = -2;
+
+// The engine's state is a plain struct of fixed-size tables (EngineState below), so these are its capacities. A sound or voice that finds
+// its table full is not started (Engine::refused counts them). 989snd's SPU2 has 48 voices.
+constexpr int kMaxVoices = 128;       // SPU2 voices in use (bank tones and stream channels)
+constexpr int kMaxSounds = 128;       // playing sounds: the ones the game started, their child sounds and streams
+constexpr int kMaxSoundVoices = 24;   // voices one bank sound holds at once (a sound has at most 22 tone grains)
+constexpr int kMaxChildren = 8;       // child sounds one bank sound holds at once
+constexpr int kGameBanks = 32;        // banks the game has loaded at once (handle 0x10000 + n goes in table slot n % 32)
+constexpr int kHostBanks = 8;         // banks the port loads for itself (the pause panel's, the narrator's cry)
+constexpr int kBankSlots = kGameBanks + kHostBanks;
+constexpr int kHostSounds = 8;        // the last of the sound table and the last 24 voices belong to the port's own sounds: they are not in a snapshot
+constexpr int kHostVoices = 24;
+constexpr int kMaxCycle = 16;         // RAND_PLAY and PLAY_CYCLE grains of one bank (the game's banks have at most 12)
+constexpr u32 kGameBankBase = 0x10000, kHostBankBase = 0x40000000;
+constexpr size_t kStateHeaderBytes = 8;   // what a saved state starts with: a tag and the state's size, so another version's is refused
+constexpr u32 kStateTag = 0x31444e53;       // "SND1"
+constexpr u32 kRetireFrames = 128;    // game frames the engine keeps a bank the game unloaded (a rollback can go back to before that)
 
 inline u16 rd16(const u8 *p) { return u16(p[0] | (p[1] << 8)); }
 inline u32 rd32(const u8 *p) { return u32(p[0]) | (u32(p[1]) << 8) | (u32(p[2]) << 16) | (u32(p[3]) << 24); }
@@ -74,6 +92,7 @@ struct Grain {
     u32 type = 0;
     s32 delay = 0;
     u8 raw[0x20] = {};
+    s16 cycleSlot = -1;   // RAND_PLAY and PLAY_CYCLE keep their last choice in the engine's state: this grain's place in the bank's row
     s16 param(int i) const { return s16(rd16(raw + 2 * i)); }
     void setParam(int i, s16 v) { raw[2 * i] = u8(v); raw[2 * i + 1] = u8(u16(v) >> 8); }
     s32 i32(int o) const { return s32(rd32(raw + o)); }
@@ -100,6 +119,7 @@ struct Bank {
     std::string id;           // "SHEL", "GMON"... (BankID reversed)
     std::vector<Sfx> sounds;
     std::vector<u8> samples;  // SPU2 ADPCM (what 989snd copies into SRAM)
+    int cycleGrains = 0;      // grains with a cycleSlot
 
     // File: u32 type, u32 nChunks, {offset, size} x n; chunk 0 = SBlk, chunk 1 = samples
     static std::unique_ptr<Bank> parse(const u8 *d, size_t n) {
@@ -129,6 +149,7 @@ struct Bank {
                 gr.type = rd32(b + go);
                 gr.delay = s32(rd32(b + go + 4));
                 std::memcpy(gr.raw, b + go + 8, sizeof gr.raw);
+                if ((gr.type == G_RAND_PLAY || gr.type == G_PLAY_CYCLE) && bank->cycleGrains < kMaxCycle) gr.cycleSlot = s16(bank->cycleGrains++);
                 s.grains.push_back(gr);
             }
         }
@@ -182,14 +203,14 @@ inline std::pair<int, int> pitchBend(const Tone &t, int pb, int pm, int note, in
 // ---------------------------------------------------------------- SPU2 ADSR envelope
 
 struct Adsr {
-    enum Phase { Attack, Decay, Sustain, Release, Stopped };
+    enum Phase : u32 { Attack, Decay, Sustain, Release, Stopped };
     u32 reg = 0;   // ADSR1 | ADSR2 << 16
     Phase phase = Stopped;
     s32 level = 0, target = 0;
     u32 counter = 0;
     u8 shift = 0;
     s8 step = 0;
-    bool exp = false, decrease = false;
+    u8 exp = 0, decrease = 0;
 
     u32 bits(int lo, int n) const { return (reg >> lo) & ((1u << n) - 1); }
     void stepEnv() {
@@ -209,14 +230,14 @@ struct Adsr {
     }
     void update() {
         switch (phase) {
-        case Attack: exp = bits(15, 1); decrease = false; shift = u8(bits(10, 5)); step = s8(7 - bits(8, 2)); target = 0x7fff; break;
-        case Decay: exp = true; decrease = true; shift = u8(bits(4, 4)); step = -8; target = s32(bits(0, 4) + 1) << 11; break;
+        case Attack: exp = u8(bits(15, 1)); decrease = 0; shift = u8(bits(10, 5)); step = s8(7 - bits(8, 2)); target = 0x7fff; break;
+        case Decay: exp = 1; decrease = 1; shift = u8(bits(4, 4)); step = -8; target = s32(bits(0, 4) + 1) << 11; break;
         case Sustain:
-            exp = bits(31, 1); decrease = bits(30, 1); shift = u8(bits(24, 5));
+            exp = u8(bits(31, 1)); decrease = u8(bits(30, 1)); shift = u8(bits(24, 5));
             step = decrease ? s8(-8 + int(bits(22, 2))) : s8(7 - int(bits(22, 2)));
             target = 0;
             break;
-        case Release: exp = bits(21, 1); decrease = true; shift = u8(bits(16, 5)); step = -8; target = 0; break;
+        case Release: exp = u8(bits(21, 1)); decrease = 1; shift = u8(bits(16, 5)); step = -8; target = 0; break;
         default: break;
         }
     }
@@ -236,18 +257,19 @@ struct Adsr {
 
 // ---------------------------------------------------------------- SPU2 ADPCM decoder
 
-// 16-byte blocks: (filter << 4 | shift), flags (1 = end, 2 = repeat, 4 = loop start), 14 bytes = 28 4-bit samples
-struct AdpcmReader {
-    const u8 *data = nullptr;
-    size_t size = 0, pos = 0, loop = 0;
+// Where a voice is in its samples. 16-byte blocks: (filter << 4 | shift), flags (1 = end, 2 = repeat, 4 = loop start), 14 bytes = 28
+// 4-bit samples. The samples themselves are not part of it (the engine finds them: VoiceState::srcKind).
+struct AdpcmPos {
+    u32 size = 0, pos = 0, loop = 0;
     s32 h1 = 0, h2 = 0;
-    bool ended = false;
-    bool honorFlags = true;   // .VPK files mark neither end nor loop: they stop at the end of the data
+    u8 ended = 0;
+    u8 honorFlags = 1;   // .VPK files mark neither end nor loop: they stop at the end of the data
+    u8 pad[2] = {};
 
     // Decodes one block (28 samples). Returns false with nothing when it's finished.
-    bool block(s16 out[28]) {
+    bool block(const u8 *data, s16 out[28]) {
         static constexpr s32 k[5][2] = {{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}};
-        if (ended || pos > size || size - pos < 16) { ended = true; return false; }   // no wrap: pos and size come from a snapshot too
+        if (ended || !data || pos > size || size - pos < 16) { ended = 1; return false; }   // no wrap: pos and size come from a snapshot too
         const u8 *b = data + pos;
         const int shift = b[0] & 15, filt = std::min(b[0] >> 4, 4), fl = honorFlags ? b[1] : 0;
         if (fl & 4) loop = pos;
@@ -262,7 +284,7 @@ struct AdpcmReader {
         pos += 16;
         if (fl & 1) {
             if (fl & 2) pos = loop;
-            else ended = true;   // this block's 28 samples still play
+            else ended = 1;   // this block's 28 samples still play
         }
         return true;
     }
@@ -271,42 +293,48 @@ struct AdpcmReader {
 // A restored state (Engine::loadState) keeps only values the mixer can use: a snapshot may come from another player's machine (a
 // drop-in), and these are positions, lengths and indexes. A voice reads within its samples (`dataBytes` of them), a sound's group is one
 // of the 32 master volumes, and a block sound still playing has its next grain in its list
-inline bool readerInRange(const AdpcmReader &a, size_t dataBytes) { return a.size <= dataBytes && a.pos <= a.size && a.loop <= a.size; }
+inline bool readerInRange(const AdpcmPos &a, size_t dataBytes) { return a.size <= dataBytes && a.pos <= a.size && a.loop <= a.size; }
 inline bool groupInRange(int group) { return group >= 0 && group < 32; }
-// how deep a restored block sound's children may nest (the restore reads each level with a call of its own)
-constexpr u32 kMaxBlockNesting = 32;
 inline bool nextGrainInRange(bool done, int nextGrain, size_t grains) { return done || (nextGrain >= 0 && size_t(nextGrain) < grains); }
 
-// One SPU2 voice: ADPCM -> resampling by pitch -> envelope -> left/right volume
-struct Voice {
-    AdpcmReader src;
+// One SPU2 voice: ADPCM -> resampling by pitch -> envelope -> left/right volume. Plain data: no pointers (srcKind and srcId say where
+// the samples are), no padding, so a voice compares and hashes by its bytes.
+struct VoiceState {
+    AdpcmPos src;
     Adsr adsr;
     std::array<s16, 64> fifo{};
-    int head = 0, count = 0;
+    s32 head = 0, count = 0;
     u32 counter = 0;
     u16 pitch = 0x1000;
-    s32 volL = 0, volR = 0;   // 0..0x7fff
-    bool paused = false;
-    bool envelope = true;     // streams: no ADSR
-    bool dead = false;
+    u8 used = 0;
+    u8 srcKind = 0;           // 0 none (the samples are gone), 1 a bank's sample block (srcId: the bank's handle), 2 a stream channel's blob (srcId: sound * 2 + channel)
+    u8 paused = 0;
+    u8 envelope = 1;          // streams: no ADSR
+    u8 dead = 0;
+    u8 channel = 0;
+    u8 silenced = 0;          // the game killed it (it is in its release with its volume at zero)
+    u8 pad[3] = {};
+    u32 srcId = 0;
+    Tone tone{};
+    s32 gVol = 0, gPan = 0;
 
     s16 peek(int i) const { return fifo[size_t((head + i) & 63)]; }
-    void refill() {
+    void refill(const u8 *data) {
         while (count < 8 && !src.ended) {
             s16 b[28];
-            if (!src.block(b)) break;
+            if (!src.block(data, b)) break;
             for (s16 s : b) { fifo[size_t((head + count) & 63)] = s; ++count; }
         }
     }
-    void keyOn() { adsr.attack(); counter = 0; head = count = 0; dead = false; refill(); }
-    void keyOff() { if (envelope) adsr.release(); else dead = true; }
+    void keyOn(const u8 *data) { adsr.attack(); counter = 0; head = count = 0; dead = 0; refill(data); }
+    void keyOff() { if (envelope) adsr.release(); else dead = 1; }
 
     // One output sample at 48 kHz (accumulates into l/r)
-    void run(s32 &l, s32 &r) {
+    void run(s32 &l, s32 &r, const u8 *data, s32 volL, s32 volR) {
         if (dead || paused) return;
-        refill();
+        refill(data);
         if (count < 4) {
-            if (src.ended) { dead = true; return; }
+            if (src.ended) { dead = 1; return; }
         }
         // cubic interpolation (Catmull-Rom) between peek(1) and peek(2); the SPU2 uses a 4-point Gaussian
         const float t = float(counter) / 4096.0f;
@@ -320,44 +348,73 @@ struct Voice {
         if (envelope) {
             s = (s * adsr.level) >> 15;
             adsr.run();
-            if (adsr.phase == Adsr::Stopped) dead = true;
+            if (adsr.phase == Adsr::Stopped) dead = 1;
         }
         l += (s * volL) >> 15;
         r += (s * volR) >> 15;
     }
 };
 
-class Engine;
-
-// ---------------------------------------------------------------- sounds (instances) and streams
-
-struct Sound {
-    u32 handle = 0;
-    int group = 0;
-    bool paused = false;
-    virtual ~Sound() = default;
-    virtual bool tick() = 0;   // true when finished
-    virtual void stop() = 0;
-    virtual void setPause(bool p) = 0;
-    virtual void setVolPan(s32 vol, s32 pan) = 0;
-    virtual void setPMod(s32) {}
-    virtual void setPBend(s32) {}
-    virtual void refreshVolume() = 0;   // after the group's master volume changes
-    virtual const Bank *bank() const { return nullptr; }
-};
-
-struct BlockSound;
-
 struct Lfo {
     enum Type { Off, Sine, Square, Triangle, Saw, Rand };
     enum Target { None, Volume, Pan, PMod, PBend };
     int type = Off, target = None;
-    u16 setupFlags = 0;   // the grain's low byte; 16 bits leave no padding before depth (rollback snapshots save the struct whole)
+    u16 setupFlags = 0;   // the grain's low byte; 16 bits leave no padding before depth
     s16 depth = 0;
     s32 nextStep = 0, stepSize = 0, hold1 = 0, hold2 = 0, range = 0;
     u32 tick = 0;
     s32 get(s32 mult);
 };
+
+// ---------------------------------------------------------------- sounds: what the engine keeps of each
+
+// A playing sound: a bank sound running its grains (kind 1, with the child sounds it started) or a .VPK/.VAG stream (kind 2). Voices
+// are indexes into EngineState::voices; a bank sound's `voice` list is in the order they were started.
+struct SoundState {
+    u8 kind = 0;   // 0 free
+    u8 paused = 0, done = 0, skipGrains = 0;
+    u32 handle = 0;   // what the game holds; 0 for a child sound
+    s32 group = 0;
+    u32 bankHandle = 0, sfxIndex = 0;
+    s32 origVol = 0, origPan = 0, curVol = 0, curPan = 0, curPb = 0, curPm = 0;
+    s32 appVol = 0, appPan = 0, appPb = 0, appPm = 0;
+    s32 lfoVol = 0, lfoPan = 0, lfoPm = 0, lfoPb = 0;
+    s32 note = 60, fine = 0;
+    std::array<s8, 4> regs{};
+    std::array<Lfo, 4> lfo{};
+    s32 nextGrain = 0, countdown = 0, grainsToPlay = 0, grainsToSkip = 0;
+    s32 vol = 0x400, pan = 0;   // a stream's
+    s16 parent = -1;
+    u8 nChildren = 0, nVoices = 0;
+    std::array<s16, kMaxChildren> child{};
+    std::array<u16, kMaxSoundVoices> voice{};
+    u8 nch = 0;   // a stream's channels (voice[c], chVol[c], chPan[c])
+    u8 pad[3] = {};
+    std::array<s32, 2> chVol{}, chPan{};
+};
+
+// All of the engine's state, as one block of bytes: what a rollback snapshot saves and restores (the game polls the engine: whether a
+// sound still plays, the tick count, and the handles it hands out all follow from this). Fixed-size tables, no pointers, no padding.
+// Free table slots are all zero, so equal states are equal bytes.
+struct EngineState {
+    u32 nextHandle = 0, nextBank = 1, tick = 0, rng = 0x989u;
+    s32 tickPhase = 0;
+    u32 mono = 0;   // snd_SetPlaybackMode
+    std::array<s32, 32> master{};
+    std::array<s8, 32> blockReg{};   // global grain registers (negative)
+    std::array<u32, kGameBanks> bankHandle{};   // the game's banks loaded now (0: slot free)
+    std::array<std::array<s16, kMaxCycle>, kBankSlots> cycle{};   // each bank's RAND_PLAY and PLAY_CYCLE grains' last choice
+    u32 nRoots = 0;
+    std::array<u16, kMaxSounds> root{};   // the sounds the game holds, in the order it started them
+    std::array<VoiceState, kMaxVoices> voices{};
+    std::array<SoundState, kMaxSounds> sounds{};
+};
+static_assert(std::is_trivially_copyable_v<EngineState> && std::has_unique_object_representations_v<EngineState>,
+              "the engine's state must be plain data with no padding");
+
+class Engine;
+
+// ---------------------------------------------------------------- Engine
 
 class Engine {
 public:
@@ -367,11 +424,17 @@ public:
 
     void setReader(Reader r) { std::lock_guard<std::mutex> g(m_); reader_ = std::move(r); }
 
-    // Bank by starting sector (snd_BankLoadByLoc). 0 on error.
+    // Bank by starting sector (snd_BankLoadByLoc). 0 on error. A bank the game unloaded a moment ago comes back from memory (the same
+    // handle again is what a rollback's redone frame asks for).
     u32 loadBank(u32 lsn, u32 offset) {
-        std::vector<u8> head(2048);
         Reader rd;
-        { std::lock_guard<std::mutex> g(m_); rd = reader_; }
+        {
+            std::lock_guard<std::mutex> g(m_);
+            rd = reader_;
+            if (offset == 0)
+                if (auto kept = takeRetired(kGameBankBase + st_.nextBank, lsn)) return addGameBank(std::move(kept), lsn);
+        }
+        std::vector<u8> head(2048);
         if (!rd || offset != 0 || !rd(lsn, 1, head.data())) return log("[snd] bank at LSN %u: read failed\n", lsn), 0u;
         const u32 n = rd32(head.data() + 4);
         if (n < 2 || n > 8) return log("[snd] LSN %u is not a bank\n", lsn), 0u;
@@ -379,61 +442,93 @@ public:
         for (u32 i = 0; i < n; ++i) total = std::max(total, rd32(head.data() + 8 + 8 * i) + rd32(head.data() + 12 + 8 * i));
         std::vector<u8> file((total + 2047) / 2048 * 2048);
         if (!rd(lsn, u32(file.size() / 2048), file.data())) return log("[snd] bank at LSN %u: read failed\n", lsn), 0u;
-        return addBank(Bank::parse(file.data(), file.size()), lsn);
+        std::lock_guard<std::mutex> g(m_);
+        return addGameBank(std::shared_ptr<Bank>(Bank::parse(file.data(), file.size())), lsn);
     }
+    // A bank of the port's own (not one of the game's: its handle is outside the game's counter and snapshots leave it loaded).
     // forceGroup >= 0: every sound in the bank plays in this group (master volume and pause are per group), not the one the bank says
     u32 loadBankData(const std::vector<u8> &file, int forceGroup = -1) {
-        auto b = Bank::parse(file.data(), file.size());
+        std::shared_ptr<Bank> b(Bank::parse(file.data(), file.size()));
         if (b && forceGroup >= 0)
             for (Sfx &s : b->sounds) s.group = s8(forceGroup);
-        return addBank(std::move(b), 0);
+        std::lock_guard<std::mutex> g(m_);
+        return addHostBank(std::move(b));
     }
     void unloadBank(u32 h) {
         std::lock_guard<std::mutex> g(m_);
-        auto it = banks_.find(h);
-        if (it == banks_.end()) return;
-        for (auto s = sounds_.begin(); s != sounds_.end();)
-            s = s->second->bank() == it->second.get() ? sounds_.erase(s) : std::next(s);
-        banks_.erase(it);
-        ++bankGen_;
+        const int slot = slotOf(h);
+        if (slot < 0) return;
+        destroyRootsWhere([&](const SoundState &s) { return s.kind == 1 && s.bankHandle == h; });
+        if (slot < kGameBanks && frameLocked_) {   // a rollback can go back to before this
+            retired_.push_back({h, slots_[size_t(slot)].lsn, frames_, std::move(slots_[size_t(slot)].bank)});
+            while (retired_.size() > 16) retired_.erase(retired_.begin());
+        }
+        slots_[size_t(slot)] = {};
+        if (slot < kGameBanks) st_.bankHandle[size_t(slot)] = 0;
+        st_.cycle[size_t(slot)].fill(0);
     }
-    const Bank *bank(u32 h) const { auto it = banks_.find(h); return it == banks_.end() ? nullptr : it->second.get(); }
+    const Bank *bank(u32 h) const { const int slot = slotOf(h); return slot < 0 ? nullptr : slots_[size_t(slot)].bank.get(); }
 
-    u32 play(u32 bankHandle, int sound, s32 vol, s32 pan, s32 pm, s32 pb);
-    u32 playStream(u32 lsn, s32 vol, s32 pan, int group);
+    // snd_PlaySoundVolPanPMPB: vol 0..0x400 (0x400 = the bank's volume), pan in degrees (-1 = the bank's), pm/pb = pitch mod/bend. 0 when
+    // the sound can't start (no such sound, or the engine's tables are full)
+    u32 play(u32 bankHandle, int sound, s32 vol, s32 pan, s32 pm, s32 pb) {
+        std::lock_guard<std::mutex> g(m_);
+        if (slotOf(bankHandle) < 0) return 0;
+        const int s = newBlock(bankHandle, sound, -1, -1, vol, pan, pm, pb, nullptr);
+        if (s < 0) return 0;
+        const u32 h = bankHandle >= kHostBankBase ? kHostBankBase + ++hostHandle_ : newHandle();   // the game's count is not the port's to use
+        st_.sounds[size_t(s)].handle = h;
+        if (bankHandle >= kHostBankBase) hostRoot_[nHostRoots_++] = u16(s);
+        else st_.root[st_.nRoots++] = u16(s);
+        return h;
+    }
+    u32 playStream(u32 lsn, s32 vol, s32 pan, int group) {
+        Reader rd;
+        { std::lock_guard<std::mutex> g(m_); rd = reader_; }
+        std::vector<u8> head(2048);
+        if (!rd || !rd(lsn, 1, head.data())) return log("[snd] stream at LSN %u: read failed\n", lsn), 0u;
+        size_t size;
+        if (std::memcmp(head.data(), " KPV", 4) == 0) size = size_t(rd32(&head[8])) + size_t(rd32(&head[4])) * rd32(&head[20]);
+        else if (std::memcmp(head.data(), "VAGp", 4) == 0) size = 0x30 + ((size_t(head[12]) << 24) | (size_t(head[13]) << 16) | (size_t(head[14]) << 8) | head[15]);
+        else return log("[snd] LSN %u is not .VPK/.VAG\n", lsn), 0u;
+        size = std::min<size_t>(size, 64u << 20);
+        std::vector<u8> file((size + 2047) / 2048 * 2048);
+        StreamData sd;
+        if (!rd(lsn, u32(file.size() / 2048), file.data()) || !openStream(file, sd)) return log("[snd] invalid stream at LSN %u\n", lsn), 0u;
+        std::lock_guard<std::mutex> g(m_);
+        return startStream(sd, vol, pan, group);
+    }
 
-    void stop(u32 h) { std::lock_guard<std::mutex> g(m_); if (Sound *s = find(h)) s->stop(); }
-    void pause(u32 h, bool p) { std::lock_guard<std::mutex> g(m_); if (Sound *s = find(h)) s->setPause(p); }
-    bool playing(u32 h) { std::lock_guard<std::mutex> g(m_); return find(h) != nullptr; }
-    void setVolPan(u32 h, s32 vol, s32 pan) { std::lock_guard<std::mutex> g(m_); if (Sound *s = find(h)) s->setVolPan(vol, pan); }
-    void setPMod(u32 h, s32 pm) { std::lock_guard<std::mutex> g(m_); if (Sound *s = find(h)) s->setPMod(pm); }
-    void setPBend(u32 h, s32 pb) { std::lock_guard<std::mutex> g(m_); if (Sound *s = find(h)) s->setPBend(pb); }
+    void stop(u32 h) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundStop(s); }
+    void pause(u32 h, bool p) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetPause(s, p); }
+    bool playing(u32 h) { std::lock_guard<std::mutex> g(m_); return find(h) >= 0; }
+    void setVolPan(u32 h, s32 vol, s32 pan) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetVolPan(s, vol, pan); }
+    void setPMod(u32 h, s32 pm) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetPMod(s, pm); }
+    void setPBend(u32 h, s32 pb) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetPBend(s, pb); }
     // snd_SetSoundParams: mask 1 = volume, 4 = pan, 8 = pitch mod, 0x10 = pitch bend (deduced from the game's calls)
     void setParams(u32 h, u32 mask, s32 vol, s32 pan, s32 pm, s32 pb) {
         std::lock_guard<std::mutex> g(m_);
-        Sound *s = find(h);
-        if (!s) return;
-        if (mask & 5) s->setVolPan((mask & 1) ? vol : kVolumeDontChange, (mask & 4) ? pan : kPanDontChange);
-        if (mask & 8) s->setPMod(pm);
-        if (mask & 0x10) s->setPBend(pb);
+        const int s = find(h);
+        if (s < 0) return;
+        if (mask & 5) soundSetVolPan(s, (mask & 1) ? vol : kVolumeDontChange, (mask & 4) ? pan : kPanDontChange);
+        if (mask & 8) soundSetPMod(s, pm);
+        if (mask & 0x10) soundSetPBend(s, pb);
     }
-    void stopAll() { std::lock_guard<std::mutex> g(m_); sounds_.clear(); }
-    void stopAllStreams() {
-        std::lock_guard<std::mutex> g(m_);
-        for (auto s = sounds_.begin(); s != sounds_.end();) s = s->second->bank() ? std::next(s) : sounds_.erase(s);
-    }
+    void stopAll() { std::lock_guard<std::mutex> g(m_); destroyRootsWhere([](const SoundState &) { return true; }); }
+    void stopAllStreams() { std::lock_guard<std::mutex> g(m_); destroyRootsWhere([](const SoundState &s) { return s.kind == 2; }); }
     void pauseGroups(u32 mask, bool p) {
         std::lock_guard<std::mutex> g(m_);
-        for (auto &[h, s] : sounds_)
-            if (s->group < 32 && (mask >> s->group) & 1) s->setPause(p);
+        eachRoot([&](int s) {
+            if (st_.sounds[size_t(s)].group < 32 && (mask >> st_.sounds[size_t(s)].group) & 1) soundSetPause(s, p);
+        });
     }
     void setMasterVolume(int group, s32 vol) {
         std::lock_guard<std::mutex> g(m_);
         if (group < 0 || group >= 32) return;
-        master_[size_t(group)] = std::clamp<s32>(vol, 0, 0x400);
-        for (auto &[h, s] : sounds_) if (s->group == group) s->refreshVolume();
+        st_.master[size_t(group)] = std::clamp<s32>(vol, 0, 0x400);
+        eachRoot([&](int s) { if (st_.sounds[size_t(s)].group == group) soundRefreshVolume(s); });
     }
-    s32 masterVolume(int group) const { return group >= 0 && group < 32 ? master_[size_t(group)] : 0; }
+    s32 masterVolume(int group) const { std::lock_guard<std::mutex> g(m_); return group >= 0 && group < 32 ? st_.master[size_t(group)] : 0; }
     // This PC's volume, 0..100 %, on top of the game's master volume (AUDIO tab, WOTM_VOL_SFX / WOTM_VOL_MUSIC). The game never sees it
     // (masterVolume stays the game's own), so it changes what you hear, not the game. `kind` 0 is the effects, 1 the music. The game
     // plays its music in group 1 and spreads its effects over the others (voices, ambient, the pause menu, the announcer), so
@@ -444,13 +539,14 @@ public:
         percent = std::clamp(percent, 0, 100);
         if (player_[size_t(kind)].exchange(percent) == percent) return;
         std::lock_guard<std::mutex> g(m_);
-        for (auto &[h, s] : sounds_) if (volumeKind(s->group) == kind) s->refreshVolume();
+        eachRoot([&](int s) { if (volumeKind(st_.sounds[size_t(s)].group) == kind) soundRefreshVolume(s); });
     }
     int playerVolume(int group) const { return player_[size_t(volumeKind(group))].load(); }
-    void setMono(bool m) { std::lock_guard<std::mutex> g(m_); mono_ = m; }
+    void setMono(bool m) { std::lock_guard<std::mutex> g(m_); st_.mono = m; }
     s32 sramFree() const {   // the SPU2's 2 MB minus what's "loaded" (informational only; the game prints it)
         size_t used = 0;
-        for (auto &[h, b] : banks_) used += b->samples.size();
+        for (int i = 0; i < kGameBanks; ++i)   // the game reads this: the port's own banks are not in it
+            if (slots_[size_t(i)].bank) used += slots_[size_t(i)].bank->samples.size();
         return s32(std::max<long long>(0, 0x1f0000ll - static_cast<long long>(used)));
     }
 
@@ -471,54 +567,288 @@ public:
         render(out, frames);
     }
     void setFrameLocked(bool on) { frameLocked_ = on; }
+    bool frameLocked() const { return frameLocked_; }
     // One game frame with `fields` fields: mixes 800 frames per field (48000 / 60) on the game thread and queues them for the audio thread
     // (at most ~0.25 s queued: if the device stops, the oldest is dropped). `queue` false: the state advances, nothing is heard (a frame
     // run again by a rollback was heard the first time)
     void advanceFrame(unsigned fields, bool queue = true) {
         if (!frameLocked_) return;
-        std::vector<s16> buf(size_t(2) * 800u * fields);
+        {
+            std::lock_guard<std::mutex> g(m_);
+            if (queue) ++frames_;   // frames a rollback runs again are not new
+            retired_.erase(std::remove_if(retired_.begin(), retired_.end(), [&](const Retired &r) { return frames_ - r.frame > kRetireFrames; }),
+                           retired_.end());
+        }
+        std::vector<s16> &buf = frameBuf_;
+        buf.resize(size_t(2) * 800u * fields);
         render(buf.data(), 800u * fields);
         if (!queue) return;
+        if (sink_ && sinkFailed_ && sinkFailed_()) useFallback();
+        if (sink_) { sink_(buf.data(), buf.size() / 2); return; }
         std::lock_guard<std::mutex> g(ringM_);
         for (size_t i = 0; i < buf.size(); i += 2) ring_.push_back({buf[i], buf[i + 1]});
         while (ring_.size() > size_t(kRate / 4)) ring_.pop_front();
     }
 
-private:
-    void render(s16 *out, unsigned frames) {
-        std::lock_guard<std::mutex> g(m_);
-        for (unsigned i = 0; i < frames; ++i) {
-            if (tickPhase_ == 0) tickAll();
-            tickPhase_ = (tickPhase_ + 1) % kTickSamples;
-            s32 l = 0, r = 0;
-            for (auto &v : voices_) v->run(l, r);
-            out[2 * i] = s16(std::clamp(l, -32768, 32767));
-            out[2 * i + 1] = s16(std::clamp(r, -32768, 32767));
+    bool startOutput();         // the browser's worklet where there is one, else raylib's
+    bool startRaylibOutput();   // raylib AudioStream (needs InitAudioDevice first)
+    // An output the game thread feeds (the browser's AudioWorklet, native/wotm_snd_web.hpp): frames mixed by advanceFrame (a locked
+    // engine) or pumpOutput go to `push`, and `queued` says how many it still holds
+    // `failed` says the sink can't play (the browser's worklet did not start): the engine then goes to `fallback`, another output
+    void setSink(std::function<void(const s16 *, size_t)> push, std::function<size_t()> queued, std::function<bool()> failed, std::function<void()> fallback) {
+        sink_ = std::move(push); sinkQueued_ = std::move(queued); sinkFailed_ = std::move(failed); fallback_ = std::move(fallback);
+    }
+    bool hasSink() const { return bool(sink_); }
+    // An engine that is not locked to the game frame mixes for its sink on a thread of its own (the sound's time and what the sink holds
+    // then do not depend on how often the game thread gets round to a frame; offline there is nothing deterministic to protect). The
+    // thread calls pumpOutput every few milliseconds.
+    void startOutputThread(size_t targetFrames) {
+        stopOutputThread();
+        pumpRun_ = true;
+        pumpThread_ = std::thread([this, targetFrames] {
+            while (pumpRun_ && sink_) {   // the sink goes when it fails: the fallback plays, nothing is left to feed
+                pumpOutput(targetFrames);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            pumpRun_ = false;
+        });
+    }
+    bool outputThreadRunning() const { return pumpRun_; }
+    void stopOutputThread() {
+        pumpRun_ = false;
+        if (pumpThread_.joinable()) pumpThread_.join();
+    }
+    // pumpOutput: mixes for the sink, on whichever thread calls it: the time that
+    // went by since the last call (so the sounds' time goes on whether or not the sink plays: a suspended audio context does not freeze
+    // the game's sounds) and, when the sink holds less than `targetFrames`, enough to be that far ahead of it
+    void pumpOutput(size_t targetFrames) {
+        if (!sink_ || frameLocked_) return;
+        if (sinkFailed_ && sinkFailed_()) { useFallback(); return; }
+        const auto now = std::chrono::steady_clock::now();
+        const size_t due = pumped_ ? size_t(std::min<double>(std::chrono::duration<double>(now - lastPump_).count() * kRate, 4800)) : 0;
+        pumped_ = true;
+        lastPump_ = now;
+        const size_t queued = sinkQueued_();
+        size_t n = std::max(due, queued < targetFrames ? targetFrames - queued : 0);
+        frameBuf_.resize(2 * 400);
+        for (n = std::min<size_t>(n, 4800); n > 0;) {
+            const size_t chunk = std::min<size_t>(n, 400);
+            render(frameBuf_.data(), unsigned(chunk));
+            sink_(frameBuf_.data(), chunk);
+            n -= chunk;
         }
-        voices_.erase(std::remove_if(voices_.begin(), voices_.end(), [](const std::shared_ptr<Voice> &v) { return v->dead && v.use_count() == 1; }),
-                      voices_.end());
     }
 
-public:
-    bool startOutput();   // raylib AudioStream (needs InitAudioDevice first)
-
     // Rollback (wotm_rollback.hpp): in a deterministic match the engine is game state (the game polls playing() and the tick count,
-    // and both follow from the sounds, voices and random draws). The piece saves all of it, including the state RAND_PLAY and
-    // PLAY_CYCLE keep in their grains; streams' samples are shared, not copied. The banks are not in it: a snapshot only restores
-    // into the same banks, so a bank loaded or unloaded since (bankGeneration) is a barrier.
+    // and both follow from the sounds, voices and random draws). The piece is EngineState's bytes plus the streams' samples, which are
+    // shared, not copied. The banks are not in it: a snapshot names the game's banks it had loaded, and a restore brings back the ones the
+    // game unloaded since (the engine keeps them for kRetireFrames frames); a snapshot older than that is refused.
     rollback::Piece rollbackPiece() {
         return {"sound engine", [this](rollback::Writer &w) { std::lock_guard<std::mutex> g(m_); saveState(w); },
                 [this](rollback::Reader &r) { std::lock_guard<std::mutex> g(m_); loadState(r); }};
     }
-    u32 bankGeneration() const { return bankGen_; }
+    u32 tickCount() const { std::lock_guard<std::mutex> g(m_); return st_.tick; }
+    // Sounds and voices that found a full table since the engine started (the tables are sized with room to spare)
+    u32 refused() const { return refused_; }
+    u32 peakSounds() const { return peakSounds_; }
+    u32 peakVoices() const { return peakVoices_; }
 
-    // --- used by the sounds
+    template <class... A> static void log(const char *fmt, A... a) { std::fprintf(stderr, fmt, a...); }
+
+private:
+    struct BankSlot { u32 handle = 0; u32 lsn = 0; std::shared_ptr<Bank> bank; };
+    struct Retired { u32 handle; u32 lsn; u32 frame; std::shared_ptr<Bank> bank; };
+    // A stream as the file lays it out: each channel's samples (shared, never changed) and the header's volumes and rate
+    struct StreamData {
+        std::array<rollback::Blob, 2> data;
+        std::array<s32, 2> vol{{127, 127}}, pan{{0, 0}};
+        u32 channels = 0, rate = 0;
+    };
+
+    Engine() { st_.master.fill(0x400); }
+    ~Engine() { stopOutputThread(); }
+    void useFallback() {
+        sink_ = nullptr; sinkQueued_ = nullptr; sinkFailed_ = nullptr;
+        if (fallback_) { auto f = std::move(fallback_); fallback_ = nullptr; f(); }
+    }
+
+    // ---- banks
+    int slotOf(u32 h) const {
+        if (h >= kHostBankBase) {
+            const int slot = kGameBanks + int((h - kHostBankBase) % kHostBanks);
+            return slots_[size_t(slot)].handle == h ? slot : -1;
+        }
+        if (h < kGameBankBase) return -1;
+        const int home = int((h - kGameBankBase) % kGameBanks);   // where it goes unless a bank loaded long ago still holds that slot
+        if (slots_[size_t(home)].handle == h) return home;
+        for (int i = 0; i < kGameBanks; ++i)
+            if (slots_[size_t(i)].handle == h) return i;
+        return -1;
+    }
+    std::shared_ptr<Bank> takeRetired(u32 handle, u32 lsn) {
+        for (auto it = retired_.begin(); it != retired_.end(); ++it)
+            if (it->handle == handle && it->lsn == lsn) {
+                auto b = std::move(it->bank);
+                retired_.erase(it);
+                return b;
+            }
+        return nullptr;
+    }
+    void initCycle(int slot, const Bank &b) {
+        st_.cycle[size_t(slot)].fill(0);
+        for (const Sfx &s : b.sounds)
+            for (const Grain &g : s.grains)
+                if (g.cycleSlot >= 0) st_.cycle[size_t(slot)][size_t(g.cycleSlot)] = g.param(2);
+    }
+    u32 addGameBank(std::shared_ptr<Bank> b, u32 lsn) {
+        if (!b) return log("[snd] invalid bank (LSN %u)\n", lsn), 0u;
+        int slot = int(st_.nextBank % kGameBanks);
+        for (int tries = 0; tries < kGameBanks && slots_[size_t(slot)].handle; ++tries) slot = (slot + 1) % kGameBanks;
+        if (slots_[size_t(slot)].handle) return log("[snd] bank at LSN %u: table full\n", lsn), 0u;
+        const u32 h = kGameBankBase + st_.nextBank++;
+        log("[snd] bank %s loaded (LSN %u): %zu sounds, %zu bytes of samples -> %#x\n", b->id.c_str(), lsn, b->sounds.size(),
+            b->samples.size(), h);
+        initCycle(slot, *b);
+        slots_[size_t(slot)] = {h, lsn, std::move(b)};
+        st_.bankHandle[size_t(slot)] = h;
+        return h;
+    }
+    u32 addHostBank(std::shared_ptr<Bank> b) {
+        if (!b) return log("[snd] invalid bank (host)\n"), 0u;
+        for (int tries = 0; tries < kHostBanks; ++tries) {
+            const int slot = kGameBanks + int(hostBanks_ % kHostBanks);
+            const u32 h = kHostBankBase + hostBanks_++;
+            if (slots_[size_t(slot)].handle) continue;
+            log("[snd] bank %s loaded: %zu sounds, %zu bytes of samples -> %#x\n", b->id.c_str(), b->sounds.size(), b->samples.size(), h);
+            initCycle(slot, *b);
+            slots_[size_t(slot)] = {h, 0, std::move(b)};
+            return h;
+        }
+        return log("[snd] bank (host): table full\n"), 0u;
+    }
+    const Bank &bankOf(const SoundState &s) const { return *slots_[size_t(slotOf(s.bankHandle))].bank; }
+    const Sfx &sfxOf(const SoundState &s) const { return bankOf(s).sounds[s.sfxIndex]; }
+    s16 &cycleOf(const SoundState &s, const Grain &g) {
+        const int slot = slotOf(s.bankHandle);
+        if (slot < 0 || g.cycleSlot < 0) return scratch_ = 0;
+        return st_.cycle[size_t(slot)][size_t(g.cycleSlot)];
+    }
+
+    // ---- tables
+    template <class F> void eachRoot(F f) {   // the game's sounds, then the port's own
+        for (u32 i = 0; i < st_.nRoots; ++i) f(int(st_.root[i]));
+        for (u32 i = 0; i < nHostRoots_; ++i) f(int(hostRoot_[i]));
+    }
+    int find(u32 h) const {
+        for (u32 i = 0; i < st_.nRoots; ++i)
+            if (st_.sounds[st_.root[i]].handle == h) return st_.root[i];
+        for (u32 i = 0; i < nHostRoots_; ++i)
+            if (st_.sounds[hostRoot_[i]].handle == h) return hostRoot_[i];
+        return -1;
+    }
+    u32 newHandle() {
+        do { st_.nextHandle = (st_.nextHandle + 1) & 0x7fffffff; } while (st_.nextHandle == 0 || find(st_.nextHandle) >= 0);
+        return st_.nextHandle;
+    }
+    int allocSound() {
+        for (int i = hostSound_ ? kMaxSounds - kHostSounds : 0; i < (hostSound_ ? kMaxSounds : kMaxSounds - kHostSounds); ++i)
+            if (!st_.sounds[size_t(i)].kind) {
+                st_.sounds[size_t(i)] = SoundState{};
+                st_.sounds[size_t(i)].kind = 1;
+                if (!hostSound_) peakSounds_ = std::max<u32>(peakSounds_, u32(i + 1));
+                return i;
+            }
+        return refuse("sound");
+    }
+    int allocVoice() {
+        for (int i = hostSound_ ? kMaxVoices - kHostVoices : 0; i < (hostSound_ ? kMaxVoices : kMaxVoices - kHostVoices); ++i)
+            if (!st_.voices[size_t(i)].used) {
+                st_.voices[size_t(i)] = VoiceState{};
+                st_.voices[size_t(i)].used = 1;
+                voiceData_[size_t(i)] = nullptr;
+                volL_[size_t(i)] = volR_[size_t(i)] = 0;
+                voiceHigh_ = std::max(voiceHigh_, i + 1);
+                if (!hostSound_) peakVoices_ = std::max<u32>(peakVoices_, u32(i + 1));
+                return i;
+            }
+        return refuse("voice");
+    }
+    int refuse(const char *what) {
+        if (!refused_++) log("[snd] the engine's table of %ss is full: this one is not started (counted, not logged again)\n", what);
+        return -1;
+    }
+    void freeVoice(int i) {
+        st_.voices[size_t(i)] = VoiceState{};
+        voiceData_[size_t(i)] = nullptr;
+        volL_[size_t(i)] = volR_[size_t(i)] = 0;
+    }
+    // Frees a sound and what it holds (its children, its voices); the list it was in is the caller's to fix
+    void destroySound(int s) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        for (int i = 0; i < ss.nChildren; ++i) destroySound(ss.child[size_t(i)]);
+        const int nv = ss.kind == 2 ? ss.nch : ss.nVoices;
+        for (int i = 0; i < nv; ++i) freeVoice(ss.voice[size_t(i)]);
+        if (ss.kind == 2) streamData_[size_t(2 * s)] = streamData_[size_t(2 * s + 1)] = nullptr;
+        ss = SoundState{};
+    }
+    // Destroys the sounds of a list of roots (the game's or the port's) that `gone` says, keeping the order of the rest
+    template <class Gone> void sweepRoots(u16 *list, u32 &n, Gone gone) {
+        u32 kept = 0;
+        for (u32 i = 0; i < n; ++i) {
+            const int s = list[i];
+            if (gone(s)) destroySound(s);
+            else list[kept++] = u16(s);
+        }
+        for (u32 i = kept; i < n; ++i) list[i] = 0;
+        n = kept;
+    }
+    template <class Pred> void destroyRootsWhere(Pred pred) {
+        const auto gone = [&](int s) { return pred(st_.sounds[size_t(s)]); };
+        sweepRoots(st_.root.data(), st_.nRoots, gone);
+        sweepRoots(hostRoot_.data(), nHostRoots_, gone);
+    }
+    void tickAll() {
+        ++st_.tick;
+        const auto done = [&](int s) { return soundTick(s); };
+        sweepRoots(st_.root.data(), st_.nRoots, done);
+        sweepRoots(hostRoot_.data(), nHostRoots_, done);
+    }
+
+    // ---- mixing
+    void render(s16 *out, unsigned frames) {
+        std::lock_guard<std::mutex> g(m_);
+        for (unsigned i = 0; i < frames; ++i) {
+            if (st_.tickPhase == 0) tickAll();
+            st_.tickPhase = (st_.tickPhase + 1) % kTickSamples;
+            s32 l = 0, r = 0;
+            for (int j = 0; j < voiceHigh_; ++j)
+                if (st_.voices[size_t(j)].used) st_.voices[size_t(j)].run(l, r, voiceData_[size_t(j)], volL_[size_t(j)], volR_[size_t(j)]);
+            out[2 * i] = s16(std::clamp(l, -32768, 32767));
+            out[2 * i + 1] = s16(std::clamp(r, -32768, 32767));
+        }
+        while (voiceHigh_ > 0 && !st_.voices[size_t(voiceHigh_ - 1)].used) --voiceHigh_;
+    }
+
+    // ---- volume
+    u32 rnd() {
+        u32 &r = hostSound_ ? hostRng_ : st_.rng;   // the port's own sounds draw from their own generator: the game's sounds never feel them
+        r = r * 1103515245u + 12345u;
+        return (r >> 16) & 0x7fff;
+    }
+    // Whether the sound being run plays a bank of the port's own
+    struct HostScope {
+        Engine &e;
+        bool prev;
+        HostScope(Engine &eng, u32 bankHandle) : e(eng), prev(eng.hostSound_) { eng.hostSound_ = bankHandle >= kHostBankBase; }
+        ~HostScope() { e.hostSound_ = prev; }
+    };
+public:
     VolPair makeVolume(int vol1, int pan1, int vol2, int pan2, int vol3, int pan3) const {
         s32 vol = vol1 * 258;
         vol = vol * vol2 / 0x7f;
         vol = vol * vol3 / 0x7f;
         if (vol == 0) return {};
-        if (mono_) return {s16(vol), s16(vol)};
+        if (st_.mono) return {s16(vol), s16(vol)};
         int p = (pan1 + pan2 + pan3) % 360;
         if (p < 0) p += 360;
         p = p >= 270 ? p - 270 : p + 90;
@@ -529,180 +859,344 @@ public:
     s32 adjustToGroup(s32 v, int group) const {   // group master volume, with 989snd's quadratic curve
         if (group >= 15) return v * playerVolume(group) / 100;
         v = std::min(v, 0x7ffe);
-        v = v * master_[size_t(group)] / 0x400;
+        v = v * st_.master[size_t(group)] / 0x400;
         v = v * playerVolume(group) / 100;
         const int sign = v < 0 ? -1 : 1;
         return v * v / 0x7ffe * sign;
     }
-    void addVoice(const std::shared_ptr<Voice> &v) { voices_.push_back(v); }
-    u32 tickCount() const { return tick_; }
-    std::array<s8, 32> blockReg{};   // global grain registers (negative)
-    u32 rnd() { rng_ = rng_ * 1103515245u + 12345u; return (rng_ >> 16) & 0x7fff; }
-    std::unique_ptr<BlockSound> makeBlock(const Bank &bank, int sound, s32 vol, s32 pan, s32 appVol, s32 appPan, s32 pm, s32 pb,
-                                          const std::array<s8, 4> *regs);
-    template <class... A> static void log(const char *fmt, A... a) { std::fprintf(stderr, fmt, a...); }
-
 private:
-    Engine() { master_.fill(0x400); }
-    Sound *find(u32 h) { auto it = sounds_.find(h); return it == sounds_.end() ? nullptr : it->second.get(); }
-    u32 newHandle() {
-        do { nextHandle_ = (nextHandle_ + 1) & 0x7fffffff; } while (nextHandle_ == 0 || sounds_.count(nextHandle_));
-        return nextHandle_;
+
+    // ---- sounds, either kind
+    bool soundTick(int s) { return st_.sounds[size_t(s)].kind == 1 ? blockTick(s) : streamTick(s); }
+    void soundStop(int s) { if (st_.sounds[size_t(s)].kind == 1) blockStop(s); else streamStop(s); }
+    void soundSetPause(int s, bool p) { if (st_.sounds[size_t(s)].kind == 1) blockSetPause(s, p); else streamSetPause(s, p); }
+    void soundSetVolPan(int s, s32 vol, s32 pan) { if (st_.sounds[size_t(s)].kind == 1) blockSetVolPan(s, vol, pan); else streamSetVolPan(s, vol, pan); }
+    void soundSetPMod(int s, s32 m) { if (st_.sounds[size_t(s)].kind == 1) blockSetPMod(s, m); }
+    void soundSetPBend(int s, s32 b) { if (st_.sounds[size_t(s)].kind == 1) blockSetPBend(s, b); }
+    void soundRefreshVolume(int s) { if (st_.sounds[size_t(s)].kind == 1) blockRefreshVolume(s); else streamApplyVolume(s); }
+
+    // ---- bank sounds: run the grains
+    // A sound for sound `sound` of the bank, started with those parameters. Its slot, or -1 (no such sound, tables full)
+    int newBlock(u32 bankHandle, int sound, s32 vol, s32 pan, s32 appVol, s32 appPan, s32 pm, s32 pb, const std::array<s8, 4> *regs) {
+        HostScope host(*this, bankHandle);
+        const int slot = slotOf(bankHandle);
+        if (slot < 0 || sound < 0 || sound >= int(slots_[size_t(slot)].bank->sounds.size())) return -1;
+        const int s = allocSound();
+        if (s < 0) return -1;
+        SoundState &ss = st_.sounds[size_t(s)];
+        ss.bankHandle = bankHandle;
+        ss.sfxIndex = u32(sound);
+        ss.group = slots_[size_t(slot)].bank->sounds[size_t(sound)].group;
+        if (regs) ss.regs = *regs;
+        startBlock(s, vol, pan, appVol, appPan, pm, pb);
+        return s;
     }
-    u32 addBank(std::unique_ptr<Bank> b, u32 lsn) {
-        if (!b) return log("[snd] invalid bank (LSN %u)\n", lsn), 0u;
-        std::lock_guard<std::mutex> g(m_);
-        const u32 h = 0x10000u + nextBank_++;
-        log("[snd] bank %s loaded (LSN %u): %zu sounds, %zu bytes of samples -> %#x\n", b->id.c_str(), lsn, b->sounds.size(),
-            b->samples.size(), h);
-        banks_[h] = std::move(b);
-        ++bankGen_;
+    void startBlock(int s, s32 sfxVol, s32 sfxPan, s32 vol, s32 pan, s32 pm, s32 pb) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        const Sfx &sfx = sfxOf(ss);
+        if (sfxVol == -1) sfxVol = sfx.vol;
+        if (sfxPan == -1) sfxPan = sfx.pan;
+        if (vol == kVolumeDontChange) vol = 1024;
+        if (pan == kPanReset || pan == kPanDontChange) pan = sfxPan;
+        ss.origVol = sfxVol; ss.origPan = sfxPan;
+        ss.curVol = std::min((sfxVol * vol) >> 10, 127);
+        ss.curPan = pan; ss.curPb = pb; ss.curPm = pm;
+        ss.appVol = vol; ss.appPan = pan; ss.appPb = pb; ss.appPm = pm;
+        if (sfx.grains.empty()) { ss.done = 1; return; }
+        ss.countdown = sfx.grains[0].delay;
+        while (ss.countdown <= 0 && !ss.done) doGrain(s);
+    }
+    void cleanVoices(SoundState &ss) {
+        u8 kept = 0;
+        for (int i = 0; i < ss.nVoices; ++i) {
+            if (st_.voices[ss.voice[size_t(i)]].dead) freeVoice(ss.voice[size_t(i)]);
+            else ss.voice[kept++] = ss.voice[size_t(i)];
+        }
+        for (int i = kept; i < ss.nVoices; ++i) ss.voice[size_t(i)] = 0;
+        ss.nVoices = kept;
+    }
+    void eraseChild(SoundState &ss, int i) {
+        destroySound(ss.child[size_t(i)]);
+        for (int k = i; k + 1 < ss.nChildren; ++k) ss.child[size_t(k)] = ss.child[size_t(k + 1)];
+        ss.child[size_t(--ss.nChildren)] = 0;
+    }
+    bool blockTick(int s) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        HostScope host(*this, ss.bankHandle);
+        cleanVoices(ss);
+        for (auto &l : ss.lfo) tickLfo(s, l);
+        for (int i = 0; i < ss.nChildren;) {
+            if (soundTick(ss.child[size_t(i)])) eraseChild(ss, i);
+            else ++i;
+        }
+        if (ss.done && ss.nChildren == 0) return ss.nVoices == 0;
+        if (ss.paused) return false;
+        --ss.countdown;
+        while (ss.countdown <= 0 && !ss.done) doGrain(s);
+        return false;
+    }
+    void blockStop(int s) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        ss.done = 1;
+        for (int i = 0; i < ss.nChildren; ++i) blockStop(ss.child[size_t(i)]);
+        for (int i = 0; i < ss.nVoices; ++i) st_.voices[ss.voice[size_t(i)]].keyOff();
+    }
+    void blockSetPause(int s, bool p) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        ss.paused = p;
+        for (int i = 0; i < ss.nChildren; ++i) blockSetPause(ss.child[size_t(i)], p);
+        for (int i = 0; i < ss.nVoices; ++i) st_.voices[ss.voice[size_t(i)]].paused = p;
+    }
+    void applyVoice(const SoundState &ss, int vi) {
+        VoiceState &v = st_.voices[size_t(vi)];
+        const VolPair vp = makeVolume(127, 0, ss.curVol, ss.curPan, v.gVol, v.gPan);
+        v.silenced = 0;
+        volL_[size_t(vi)] = adjustToGroup(vp.left, ss.group);
+        volR_[size_t(vi)] = adjustToGroup(vp.right, ss.group);
+    }
+    void silence(int vi) {
+        st_.voices[size_t(vi)].silenced = 1;
+        volL_[size_t(vi)] = volR_[size_t(vi)] = 0;
+    }
+    // After a restore: every voice's volume from the state and this PC's volume now (a voice the game killed stays at zero)
+    void restoreVolumes(int s) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        if (ss.kind == 2) { streamApplyVolume(s); return; }
+        for (int i = 0; i < ss.nVoices; ++i) {
+            const int vi = ss.voice[size_t(i)];
+            if (st_.voices[size_t(vi)].silenced) silence(vi);
+            else applyVoice(ss, vi);
+        }
+        for (int i = 0; i < ss.nChildren; ++i) restoreVolumes(ss.child[size_t(i)]);
+    }
+    void blockRefreshVolume(int s) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        for (int i = 0; i < ss.nVoices; ++i) applyVoice(ss, ss.voice[size_t(i)]);
+        for (int i = 0; i < ss.nChildren; ++i) blockRefreshVolume(ss.child[size_t(i)]);
+    }
+    void blockSetVolPan(int s, s32 vol, s32 pan) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        if (vol >= 0) { if (vol != kVolumeDontChange) ss.appVol = vol; }
+        else ss.appVol = -1024 * vol / 127;
+        if (pan == kPanReset) ss.appPan = sfxOf(ss).pan;
+        else if (pan != kPanDontChange) ss.appPan = pan;
+        const s32 nv = std::clamp(((ss.appVol * ss.origVol) >> 10) + ss.lfoVol, 0, 127);
+        s32 np = (ss.appPan + ss.lfoPan) % 360;
+        if (np < 0) np += 360;
+        if (np == ss.curPan && nv == ss.curVol) return;
+        ss.curVol = nv; ss.curPan = np;
+        for (int i = 0; i < ss.nChildren; ++i) blockSetVolPan(ss.child[size_t(i)], ss.appVol * ss.origVol / 127, pan);
+        for (int i = 0; i < ss.nVoices; ++i) applyVoice(ss, ss.voice[size_t(i)]);
+    }
+    void updatePitch(SoundState &ss) {
+        ss.curPm = ss.appPm + ss.lfoPm;
+        ss.curPb = std::clamp<s32>(ss.appPb + ss.lfoPb, -32768, 32767);
+        for (int i = 0; i < ss.nVoices; ++i) {
+            VoiceState &v = st_.voices[ss.voice[size_t(i)]];
+            const auto n = pitchBend(v.tone, ss.curPb, ss.curPm, ss.note, ss.fine);
+            v.pitch = note2Pitch(v.tone.centerNote, v.tone.centerFine, n.first, n.second);
+        }
+    }
+    void blockSetPMod(int s, s32 m) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        for (int i = 0; i < ss.nChildren; ++i) blockSetPMod(ss.child[size_t(i)], m);
+        ss.appPm = m;
+        updatePitch(ss);
+    }
+    void blockSetPBend(int s, s32 b) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        for (int i = 0; i < ss.nChildren; ++i) blockSetPBend(ss.child[size_t(i)], b);
+        ss.appPb = b;
+        updatePitch(ss);
+    }
+
+    // A random LFO level: the draws one after the other, so every compiler takes them in the same order
+    s32 randomHold() {
+        const s32 level = s32(rnd() & 0x7fff);
+        const s32 sign = s32(rnd() & 1);
+        return -level * sign;
+    }
+    s32 regValue(const SoundState &ss, s32 v, bool asPan) {   // negative parameters: -1..-4 the sound's registers, -5 random, -6.. globals
+        if (v >= 0) return v;
+        s32 r;
+        if (v >= -4) r = ss.regs[size_t(-v - 1)];
+        else if (v == -5) return asPan ? s32(rnd() % 360) : s32(rnd() % 0x7f);
+        else r = st_.blockReg[size_t(std::min(-v - 6, 31))];
+        return asPan ? 360 * std::min(std::abs(r), 127) / 127 : r;
+    }
+    s8 &reg(SoundState &ss, int r) { return r < 0 ? st_.blockReg[size_t(std::min(-r - 1, 31))] : ss.regs[size_t(r & 3)]; }
+
+    void doGrain(int s) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        const s32 ret = runGrain(s, sfxOf(ss).grains[size_t(ss.nextGrain)]);
+        const Sfx &sfx = sfxOf(ss);   // a BRANCH moved the sound to another sfx
+        if (ss.skipGrains && --ss.grainsToPlay == 0) { ss.nextGrain += ss.grainsToSkip; ss.skipGrains = 0; }
+        if (++ss.nextGrain >= int(sfx.grains.size()) || ss.nextGrain < 0) { ss.done = 1; return; }
+        ss.countdown = sfx.grains[size_t(ss.nextGrain)].delay + ret;
+    }
+    int findGrain(const SoundState &ss, u32 type, int from, int dir, int mark = -1) const {
+        const Sfx &sfx = sfxOf(ss);
+        for (int i = from; i >= 0 && i < int(sfx.grains.size()); i += dir)
+            if (sfx.grains[size_t(i)].type == type && (mark < 0 || sfx.grains[size_t(i)].param(0) == mark)) return i;
+        return -1;
+    }
+    s32 runGrain(int s, const Grain &g);
+    void tickLfo(int s, Lfo &l);
+
+    // ---- streams (.VPK/.VAG: music, voices, cutscenes)
+    // " KPV": u32 bytes per channel, u32 data start, u32 size of the block pair (all channels), u32 Hz, u32 channels,
+    // {u16 vol, u16 pan} per channel.
+    // "VAGp" (big-endian): mono, data from 0x30 on. Interleaved channels are separated here (no end flags in the blocks).
+    static bool openStream(const std::vector<u8> &file, StreamData &out) {
+        u32 perCh, start, inter, rate, nch;
+        if (file.size() >= 0x30 && std::memcmp(file.data(), " KPV", 4) == 0) {
+            perCh = rd32(&file[4]); start = rd32(&file[8]); inter = rd32(&file[12]); rate = rd32(&file[16]); nch = rd32(&file[20]);
+            if (nch < 1 || nch > 2 || inter == 0 || inter % (16 * nch)) return false;
+            inter /= nch;   // the field is the size of the left+right pair (0xA000): each channel has 0x5000 blocks
+        } else if (file.size() >= 0x30 && std::memcmp(file.data(), "VAGp", 4) == 0) {
+            auto be = [&](size_t o) { return (u32(file[o]) << 24) | (u32(file[o + 1]) << 16) | (u32(file[o + 2]) << 8) | file[o + 3]; };
+            start = 0x30; nch = 1; rate = be(0x10);
+            perCh = u32(file.size() - start); inter = perCh;
+            if (rate == 0) rate = 44100;
+        } else {
+            return false;
+        }
+        out.channels = nch;
+        out.rate = rate;
+        for (u32 c = 0; c < nch; ++c) {
+            if (nch == 2) { out.vol[c] = std::min<s32>(rd16(&file[0x18 + 4 * c]), 127); out.pan[c] = rd16(&file[0x1a + 4 * c]); }
+            std::vector<u8> data;
+            for (u32 o = 0; o < perCh; o += inter) {
+                const size_t at = size_t(start) + (size_t(o / inter) * nch + c) * inter;
+                if (at >= file.size()) break;
+                const size_t n = std::min<size_t>({inter, perCh - o, file.size() - at});
+                data.insert(data.end(), file.begin() + ptrdiff_t(at), file.begin() + ptrdiff_t(at + n));
+            }
+            out.data[c] = std::make_shared<const std::vector<u8>>(std::move(data));
+        }
+        return true;
+    }
+    u32 startStream(const StreamData &sd, s32 vol, s32 pan, int group) {
+        const int s = allocSound();
+        if (s < 0) return 0;
+        SoundState &ss = st_.sounds[size_t(s)];
+        ss.kind = 2;
+        ss.group = group;
+        ss.vol = vol;
+        ss.pan = pan;
+        ss.nch = u8(sd.channels);
+        for (u32 c = 0; c < sd.channels; ++c) {
+            const int vi = allocVoice();
+            if (vi < 0) {
+                ss.nch = u8(c);
+                destroySound(s);
+                return 0;
+            }
+            VoiceState &v = st_.voices[size_t(vi)];
+            streamData_[size_t(2 * s + int(c))] = sd.data[c];
+            voiceData_[size_t(vi)] = sd.data[c]->data();
+            v.envelope = 0;
+            v.srcKind = 2;
+            v.srcId = u32(2 * s) + c;
+            v.channel = u8(c);
+            v.src.size = u32(sd.data[c]->size());
+            v.src.honorFlags = 0;
+            v.pitch = u16(std::min<u32>(sd.rate * 4096u / kRate, 0x3fff));
+            ss.voice[c] = u16(vi);
+            ss.chVol[c] = sd.vol[c];
+            ss.chPan[c] = sd.pan[c];
+        }
+        streamApplyVolume(s);
+        for (u32 c = 0; c < sd.channels; ++c) st_.voices[ss.voice[c]].keyOn(voiceData_[ss.voice[c]]);
+        const u32 h = newHandle();
+        ss.handle = h;
+        st_.root[st_.nRoots++] = u16(s);
         return h;
     }
-    void saveState(rollback::Writer &w) const;
-    void saveBlock(rollback::Writer &w, const BlockSound &b, const std::unordered_map<const Voice *, u32> &index) const;
-    void loadState(rollback::Reader &r);
-    std::unique_ptr<BlockSound> loadBlock(rollback::Reader &r, const std::vector<std::shared_ptr<Voice>> &voices, u32 depth = 1);
-    void tickAll() {
-        ++tick_;
-        for (auto it = sounds_.begin(); it != sounds_.end();) it = it->second->tick() ? sounds_.erase(it) : std::next(it);
+    void streamApplyVolume(int s) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        const s32 v127 = std::clamp(ss.vol * 127 / 0x400, 0, 127);
+        for (int c = 0; c < ss.nch; ++c) {
+            const VolPair vp = makeVolume(127, 0, v127, ss.pan, ss.chVol[size_t(c)], ss.chPan[size_t(c)]);
+            volL_[ss.voice[size_t(c)]] = adjustToGroup(vp.left, ss.group);
+            volR_[ss.voice[size_t(c)]] = adjustToGroup(vp.right, ss.group);
+        }
+    }
+    bool streamTick(int s) {
+        const SoundState &ss = st_.sounds[size_t(s)];
+        for (int c = 0; c < ss.nch; ++c)
+            if (!st_.voices[ss.voice[size_t(c)]].dead) return false;
+        return true;
+    }
+    void streamStop(int s) {
+        const SoundState &ss = st_.sounds[size_t(s)];
+        for (int c = 0; c < ss.nch; ++c) st_.voices[ss.voice[size_t(c)]].dead = 1;
+    }
+    void streamSetPause(int s, bool p) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        ss.paused = p;
+        for (int c = 0; c < ss.nch; ++c) st_.voices[ss.voice[size_t(c)]].paused = p;
+    }
+    void streamSetVolPan(int s, s32 v, s32 p) {
+        SoundState &ss = st_.sounds[size_t(s)];
+        if (v != kVolumeDontChange) ss.vol = v >= 0 ? v : -1024 * v / 127;
+        if (p != kPanDontChange && p != kPanReset) ss.pan = p;
+        else if (p == kPanReset) ss.pan = 0;
+        streamApplyVolume(s);
     }
 
-    std::mutex m_;
+    // ---- rollback state
+    void saveState(rollback::Writer &w) const {
+        w.pod(kStateTag);
+        w.pod(u32(sizeof st_));
+        if (!saveBuf_) saveBuf_ = std::make_unique<EngineState>();
+        *saveBuf_ = st_;   // without the port's own sounds and banks' rows: a snapshot is the game's state, and equal in every player's hands
+        for (int i = kMaxSounds - kHostSounds; i < kMaxSounds; ++i) saveBuf_->sounds[size_t(i)] = SoundState{};
+        for (int i = kMaxVoices - kHostVoices; i < kMaxVoices; ++i) saveBuf_->voices[size_t(i)] = VoiceState{};
+        for (int i = kGameBanks; i < kBankSlots; ++i) saveBuf_->cycle[size_t(i)].fill(0);
+        w.bytes(saveBuf_.get(), sizeof st_);
+        for (int s = 0; s < kMaxSounds; ++s)
+            if (st_.sounds[size_t(s)].kind == 2)
+                for (int c = 0; c < st_.sounds[size_t(s)].nch; ++c) w.blob(streamData_[size_t(2 * s + c)]);
+    }
+    void loadState(rollback::Reader &r);
+    // Whether `want` (read from a snapshot, perhaps another player's) only holds values the engine can run. `bankAt` says which bank
+    // each table slot would hold, `blobs` the streams' samples
+    bool valid(const EngineState &want, const std::array<std::shared_ptr<Bank>, kBankSlots> &bankAt, const std::array<u32, kBankSlots> &handleAt,
+               const std::array<rollback::Blob, 2 * kMaxSounds> &blobs) const;
+
+    mutable std::mutex m_;
     Reader reader_;
-    std::map<u32, std::unique_ptr<Bank>> banks_;
-    std::map<u32, std::unique_ptr<Sound>> sounds_;
-    std::vector<std::shared_ptr<Voice>> voices_;
-    std::array<s32, 32> master_{};
+    EngineState st_;
+    std::array<BankSlot, kBankSlots> slots_{};
+    std::vector<Retired> retired_;
+    std::array<rollback::Blob, 2 * kMaxSounds> streamData_{};   // the samples of stream sound s's channel c at 2 * s + c (a snapshot shares them)
+    std::array<const u8 *, kMaxVoices> voiceData_{};            // where each used voice's samples are (found again after a restore)
+    int voiceHigh_ = 0;   // every used voice is below this index
     std::array<std::atomic<int>, 2> player_{{100, 100}};   // setPlayerVolume: this PC's effects and music percent
-    bool mono_ = false;
-    u32 nextHandle_ = 0, nextBank_ = 1, tick_ = 0, rng_ = 0x989u;
-    u32 bankGen_ = 0;   // banks loaded and unloaded so far (bankGeneration)
-    int tickPhase_ = 0;
+    bool hostSound_ = false;
+    u32 hostRng_ = 0x989u, hostHandle_ = 0, nHostRoots_ = 0;   // the port's own sounds: generator, handles and the list of them (none of it is game state)
+    std::array<u16, kHostSounds> hostRoot_{};
+    std::array<s32, kMaxVoices> volL_{}, volR_{};   // each voice's volume on this PC: made from the state and this PC's volume
+    mutable std::unique_ptr<EngineState> saveBuf_;
+    std::vector<s16> frameBuf_;
+    std::unique_ptr<EngineState> restoreBuf_;
+    u32 hostBanks_ = 0, frames_ = 0, refused_ = 0, peakSounds_ = 0, peakVoices_ = 0;
+    s16 scratch_ = 0;
     std::atomic<bool> frameLocked_{false};
     std::mutex ringM_;
     std::deque<std::array<s16, 2>> ring_;   // frame-locked sound: mixed on the game thread, drained by the audio thread
+    std::function<void(const s16 *, size_t)> sink_;   // setSink (game thread only)
+    std::function<size_t()> sinkQueued_;
+    std::thread pumpThread_;
+    std::atomic<bool> pumpRun_{false};
+    std::function<bool()> sinkFailed_;
+    std::function<void()> fallback_;
+    std::chrono::steady_clock::time_point lastPump_;
+    bool pumped_ = false;
 };
 
-// ---------------------------------------------------------------- bank sound: runs the grains
-
-struct BlockSound : Sound {
-    Engine &eng;
-    const Bank &bk;
-    const Sfx *sfx;
-    s32 origVol = 0, origPan = 0, curVol = 0, curPan = 0, curPb = 0, curPm = 0;
-    s32 appVol = 0, appPan = 0, appPb = 0, appPm = 0;
-    s32 lfoVol = 0, lfoPan = 0, lfoPm = 0, lfoPb = 0;
-    int note = 60, fine = 0;
-    std::array<s8, 4> regs{};
-    std::array<Lfo, 4> lfo{};
-    struct V { std::shared_ptr<Voice> v; Tone tone; s32 gVol, gPan; VolPair base; };
-    std::vector<V> voices;
-    std::vector<std::unique_ptr<BlockSound>> children;
-    int nextGrain = 0, countdown = 0;
-    bool done = false, skipGrains = false;
-    int grainsToPlay = 0, grainsToSkip = 0;
-
-    BlockSound(Engine &e, const Bank &b, const Sfx &s) : eng(e), bk(b), sfx(&s) { group = s.group; }
-    ~BlockSound() override { for (auto &v : voices) v.v->dead = true; }   // the voices point at the bank's samples
-    const Bank *bank() const override { return &bk; }
-
-    void start(s32 sfxVol, s32 sfxPan, s32 vol, s32 pan, s32 pm, s32 pb) {
-        if (sfxVol == -1) sfxVol = sfx->vol;
-        if (sfxPan == -1) sfxPan = sfx->pan;
-        if (vol == kVolumeDontChange) vol = 1024;
-        if (pan == kPanReset || pan == kPanDontChange) pan = sfxPan;
-        origVol = sfxVol; origPan = sfxPan;
-        curVol = std::min((sfxVol * vol) >> 10, 127);
-        curPan = pan; curPb = pb; curPm = pm;
-        appVol = vol; appPan = pan; appPb = pb; appPm = pm;
-        if (sfx->grains.empty()) { done = true; return; }
-        countdown = sfx->grains[0].delay;
-        while (countdown <= 0 && !done) doGrain();
-    }
-
-    void cleanVoices() { voices.erase(std::remove_if(voices.begin(), voices.end(), [](const V &v) { return v.v->dead; }), voices.end()); }
-
-    bool tick() override {
-        cleanVoices();
-        for (auto &l : lfo) tickLfo(l);
-        for (auto it = children.begin(); it != children.end();) it = (*it)->tick() ? children.erase(it) : std::next(it);
-        if (done && children.empty()) return voices.empty();
-        if (paused) return false;
-        --countdown;
-        while (countdown <= 0 && !done) doGrain();
-        return false;
-    }
-    void stop() override {
-        done = true;
-        for (auto &c : children) c->stop();
-        for (auto &v : voices) v.v->keyOff();
-    }
-    void setPause(bool p) override {
-        paused = p;
-        for (auto &c : children) c->setPause(p);
-        for (auto &v : voices) v.v->paused = p;
-    }
-    void applyVoice(V &v) {
-        const VolPair vp = eng.makeVolume(127, 0, curVol, curPan, v.gVol, v.gPan);
-        v.v->volL = eng.adjustToGroup(vp.left, group);
-        v.v->volR = eng.adjustToGroup(vp.right, group);
-    }
-    void refreshVolume() override {
-        for (auto &v : voices) applyVoice(v);
-        for (auto &c : children) c->refreshVolume();
-    }
-    void setVolPan(s32 vol, s32 pan) override {
-        if (vol >= 0) { if (vol != kVolumeDontChange) appVol = vol; }
-        else appVol = -1024 * vol / 127;
-        if (pan == kPanReset) appPan = sfx->pan;
-        else if (pan != kPanDontChange) appPan = pan;
-        const s32 nv = std::clamp(((appVol * origVol) >> 10) + lfoVol, 0, 127);
-        s32 np = (appPan + lfoPan) % 360;
-        if (np < 0) np += 360;
-        if (np == curPan && nv == curVol) return;
-        curVol = nv; curPan = np;
-        for (auto &c : children) c->setVolPan(appVol * origVol / 127, pan);
-        for (auto &v : voices) applyVoice(v);
-    }
-    void updatePitch() {
-        curPm = appPm + lfoPm;
-        curPb = std::clamp<s32>(appPb + lfoPb, -32768, 32767);
-        for (auto &v : voices) {
-            const auto n = pitchBend(v.tone, curPb, curPm, note, fine);
-            v.v->pitch = note2Pitch(v.tone.centerNote, v.tone.centerFine, n.first, n.second);
-        }
-    }
-    void setPMod(s32 m) override { for (auto &c : children) c->setPMod(m); appPm = m; updatePitch(); }
-    void setPBend(s32 b) override { for (auto &c : children) c->setPBend(b); appPb = b; updatePitch(); }
-
-    s32 regValue(s32 v, bool asPan) {   // negative parameters: -1..-4 the sound's registers, -5 random, -6.. globals
-        if (v >= 0) return v;
-        s32 r;
-        if (v >= -4) r = regs[size_t(-v - 1)];
-        else if (v == -5) return asPan ? s32(eng.rnd() % 360) : s32(eng.rnd() % 0x7f);
-        else r = eng.blockReg[size_t(std::min(-v - 6, 31))];
-        return asPan ? 360 * std::min(std::abs(r), 127) / 127 : r;
-    }
-    s8 &reg(int r) { return r < 0 ? eng.blockReg[size_t(std::min(-r - 1, 31))] : regs[size_t(r & 3)]; }
-
-    void doGrain() {
-        Grain &g = const_cast<Grain &>(sfx->grains[size_t(nextGrain)]);   // RAND_PLAY/PLAY_CYCLE keep state in the grain, as in 989snd
-        const s32 ret = runGrain(g);
-        if (skipGrains && --grainsToPlay == 0) { nextGrain += grainsToSkip; skipGrains = false; }
-        if (++nextGrain >= int(sfx->grains.size()) || nextGrain < 0) { done = true; return; }
-        countdown = sfx->grains[size_t(nextGrain)].delay + ret;
-    }
-
-    int findGrain(u32 type, int from, int dir, int mark = -1) const {
-        for (int i = from; i >= 0 && i < int(sfx->grains.size()); i += dir)
-            if (sfx->grains[size_t(i)].type == type && (mark < 0 || sfx->grains[size_t(i)].param(0) == mark)) return i;
-        return -1;
-    }
-
-    s32 runGrain(Grain &g);
-    void tickLfo(Lfo &l);
-};
+// ---------------------------------------------------------------- bank sounds: the grains
 
 inline s32 Lfo::get(s32 mult) {
     const s32 step = (nextStep >> 16) & 2047;
@@ -720,37 +1214,44 @@ inline s32 Lfo::get(s32 mult) {
     return (setupFlags & 1) ? -r : r;
 }
 
-inline s32 BlockSound::runGrain(Grain &g) {
+inline s32 Engine::runGrain(int s, const Grain &g) {
+    SoundState &ss = st_.sounds[size_t(s)];
+    const Bank &bk = bankOf(ss);
     switch (g.type) {
     case G_TONE:
     case G_TONE2: {
-        curVol = std::clamp(((appVol * origVol) >> 10) + lfoVol, 0, 127);
-        curPan = (appPan + lfoPan) % 360;
-        if (curPan < 0) curPan += 360;
+        ss.curVol = std::clamp(((ss.appVol * ss.origVol) >> 10) + ss.lfoVol, 0, 127);
+        ss.curPan = (ss.appPan + ss.lfoPan) % 360;
+        if (ss.curPan < 0) ss.curPan += 360;
         const Tone t = g.tone();
         if (t.flags & 8) return 0;   // noise: not used by WotM
         if (t.sample >= bk.samples.size()) return 0;
-        V v;
+        const s32 gVol = std::max(regValue(ss, t.vol, false), 0);
+        const s32 gPan = regValue(ss, t.pan, true) % 360;
+        if (ss.nVoices >= kMaxSoundVoices) { refuse("voice"); return 0; }
+        const int vi = allocVoice();
+        if (vi < 0) return 0;
+        VoiceState &v = st_.voices[size_t(vi)];
         v.tone = t;
-        v.gVol = std::max(regValue(t.vol, false), 0);
-        v.gPan = regValue(t.pan, true) % 360;
-        v.v = std::make_shared<Voice>();
-        v.v->src.data = bk.samples.data();
-        v.v->src.size = bk.samples.size();
-        v.v->src.pos = v.v->src.loop = t.sample;
-        v.v->adsr.reg = u32(t.adsr1) | (u32(t.adsr2) << 16);
-        const auto n = pitchBend(t, curPb, curPm, note, fine);
-        v.v->pitch = note2Pitch(t.centerNote, t.centerFine, n.first, n.second);
-        v.v->paused = paused;
-        applyVoice(v);
-        v.v->keyOn();
-        eng.addVoice(v.v);
-        voices.push_back(v);
+        v.gVol = gVol;
+        v.gPan = gPan;
+        v.srcKind = 1;
+        v.srcId = ss.bankHandle;
+        voiceData_[size_t(vi)] = bk.samples.data();
+        v.src.size = u32(bk.samples.size());
+        v.src.pos = v.src.loop = t.sample;
+        v.adsr.reg = u32(t.adsr1) | (u32(t.adsr2) << 16);
+        const auto n = pitchBend(t, ss.curPb, ss.curPm, ss.note, ss.fine);
+        v.pitch = note2Pitch(t.centerNote, t.centerFine, n.first, n.second);
+        v.paused = ss.paused;
+        applyVoice(ss, vi);
+        v.keyOn(voiceData_[size_t(vi)]);
+        ss.voice[ss.nVoices++] = u16(vi);
         return 0;
     }
     case G_LFO: {
         const u8 which = g.raw[0] & 3;
-        Lfo &l = lfo[which];
+        Lfo &l = ss.lfo[which];
         l = Lfo{};
         l.target = g.raw[1];
         if (l.target == Lfo::None || l.target > Lfo::PBend) { l.type = Lfo::Off; return 0; }
@@ -759,455 +1260,301 @@ inline s32 BlockSound::runGrain(Grain &g) {
         l.depth = s16(rd16(g.raw + 6));
         l.stepSize = s32(rd32(g.raw + 12));
         if (l.type == Lfo::Square) l.hold1 = rd16(g.raw + 4);
-        l.nextStep = (l.setupFlags & 2) ? s32((eng.rnd() & 0x7ff) << 16) : s32(rd16(g.raw + 10)) << 16;
-        if (l.type == Lfo::Rand) { l.hold1 = -s32(eng.rnd() & 0x7fff) * s32(eng.rnd() & 1); l.hold2 = 1; }
+        l.nextStep = (l.setupFlags & 2) ? s32((rnd() & 0x7ff) << 16) : s32(rd16(g.raw + 10)) << 16;
+        if (l.type == Lfo::Rand) { l.hold1 = randomHold(); l.hold2 = 1; }
         switch (l.target) {
-        case Lfo::Volume: l.range = (sfx->vol * l.depth) >> 10; break;
+        case Lfo::Volume: l.range = (sfxOf(ss).vol * l.depth) >> 10; break;
         case Lfo::Pan: l.range = (180 * l.depth) >> 10; break;
         case Lfo::PMod: l.range = (6096 * l.depth) >> 10; break;
         case Lfo::PBend: l.range = (0x7fff * l.depth) >> 10; break;
         }
-        tickLfo(l);
+        tickLfo(s, l);
         return 0;
     }
     case G_STARTCHILD: {
         const s32 idx = g.i32(12);
         if (idx < 0 || idx >= s32(bk.sounds.size())) return 0;
-        const s32 vol = std::clamp(std::abs(regValue(g.i32(0), false)), 0, 127);
-        const s32 pan = regValue(g.i32(4), true);
-        if (auto c = eng.makeBlock(bk, idx, vol, pan, appVol * origVol / 127, appPan, appPm, appPb, &regs)) children.push_back(std::move(c));
+        const s32 vol = std::clamp(std::abs(regValue(ss, g.i32(0), false)), 0, 127);
+        const s32 pan = regValue(ss, g.i32(4), true);
+        const int c = newBlock(ss.bankHandle, idx, vol, pan, ss.appVol * ss.origVol / 127, ss.appPan, ss.appPm, ss.appPb, &ss.regs);
+        if (c < 0) return 0;
+        if (ss.nChildren >= kMaxChildren) { destroySound(c); refuse("child sound"); return 0; }
+        st_.sounds[size_t(c)].parent = s16(s);
+        ss.child[ss.nChildren++] = s16(c);
         return 0;
     }
     case G_STOPCHILD: {
         const s32 idx = g.i32(12);
         if (idx < 0 || idx >= s32(bk.sounds.size())) return 0;
-        for (auto it = children.begin(); it != children.end();) it = (*it)->sfx == &bk.sounds[size_t(idx)] ? children.erase(it) : std::next(it);
+        for (int i = 0; i < ss.nChildren;) {
+            if (st_.sounds[size_t(ss.child[size_t(i)])].sfxIndex == u32(idx)) eraseChild(ss, i);
+            else ++i;
+        }
         return 0;
     }
     case G_BRANCH: {
         const s32 idx = g.i32(12);
         if (idx < 0 || idx >= s32(bk.sounds.size())) return 0;
-        for (auto &v : voices) { v.v->keyOff(); v.v->volL = v.v->volR = 0; }
-        sfx = &bk.sounds[size_t(idx)];
-        origVol = sfx->vol; origPan = sfx->pan;
-        curVol = (appVol * sfx->vol) >> 10;
-        group = sfx->group;
-        nextGrain = -1;
-        skipGrains = false; grainsToPlay = grainsToSkip = 0;
+        for (int i = 0; i < ss.nVoices; ++i) { st_.voices[ss.voice[size_t(i)]].keyOff(); silence(ss.voice[size_t(i)]); }
+        const Sfx &next = bk.sounds[size_t(idx)];
+        ss.sfxIndex = u32(idx);
+        ss.origVol = next.vol; ss.origPan = next.pan;
+        ss.curVol = (ss.appVol * next.vol) >> 10;
+        ss.group = next.group;
+        ss.nextGrain = -1;
+        ss.skipGrains = 0; ss.grainsToPlay = ss.grainsToSkip = 0;
         return 0;   // doGrain adds the delay of the new sound's grain 0
     }
-    case G_LOOP_END: { const int i = findGrain(G_LOOP_START, nextGrain - 1, -1); if (i >= 0) nextGrain = i - 1; return 0; }
-    case G_LOOP_CONTINUE: { const int i = findGrain(G_LOOP_END, nextGrain + 1, 1); if (i >= 0) nextGrain = i; return 0; }
-    case G_STOP: done = true; return 0;
+    case G_LOOP_END: { const int i = findGrain(ss, G_LOOP_START, ss.nextGrain - 1, -1); if (i >= 0) ss.nextGrain = i - 1; return 0; }
+    case G_LOOP_CONTINUE: { const int i = findGrain(ss, G_LOOP_END, ss.nextGrain + 1, 1); if (i >= 0) ss.nextGrain = i; return 0; }
+    case G_STOP: ss.done = 1; return 0;
     case G_RAND_PLAY: {
         const int options = std::max<int>(g.param(0), 1), cnt = g.param(1);
-        int r = int(eng.rnd() % u32(options));
-        if (r == g.param(2) && ++r >= options) r = 0;
-        g.setParam(2, s16(r));
-        nextGrain += r * cnt;
-        grainsToPlay = cnt + 1;
-        grainsToSkip = (options - 1 - r) * cnt;
-        skipGrains = true;
+        s16 &last = cycleOf(ss, g);
+        int r = int(rnd() % u32(options));
+        if (r == last && ++r >= options) r = 0;
+        last = s16(r);
+        ss.nextGrain += r * cnt;
+        ss.grainsToPlay = cnt + 1;
+        ss.grainsToSkip = (options - 1 - r) * cnt;
+        ss.skipGrains = 1;
         return 0;
     }
-    case G_RAND_DELAY: { const s32 a = g.i32(0) + 0; return a > 0 ? s32(eng.rnd() % u32(a)) : 0; }
+    case G_RAND_DELAY: { const s32 a = g.i32(0) + 0; return a > 0 ? s32(rnd() % u32(a)) : 0; }
     case G_RAND_PB: {
         const s32 pb = g.param(0);
-        setPBend(pb * ((0xffff * s32(eng.rnd() % 0x7fff)) / 0x7fff - 0x8000) / 100);
+        blockSetPBend(s, pb * ((0xffff * s32(rnd() % 0x7fff)) / 0x7fff - 0x8000) / 100);
         return 0;
     }
-    case G_ADD_PB: setPBend(std::clamp<s32>(curPb + 0x7fff * g.param(0) / 127, -32768, 32767)); return 0;
-    case G_PB: { const s32 pb = g.param(0); setPBend(pb >= 0 ? 0x7fff * pb / 127 : -0x8000 * pb / -128); return 0; }
-    case G_SET_REG: reg(g.param(0)) = s8(g.param(1)); return 0;
+    case G_ADD_PB: blockSetPBend(s, std::clamp<s32>(ss.curPb + 0x7fff * g.param(0) / 127, -32768, 32767)); return 0;
+    case G_PB: { const s32 pb = g.param(0); blockSetPBend(s, pb >= 0 ? 0x7fff * pb / 127 : -0x8000 * pb / -128); return 0; }
+    case G_SET_REG: reg(ss, g.param(0)) = s8(g.param(1)); return 0;
     case G_SET_REG_RAND: {
         const s32 lo = g.param(1), range = std::max(g.param(2) - lo + 1, 1);
-        reg(g.param(0)) = s8(s32(eng.rnd() % u32(range)) + lo);
+        reg(ss, g.param(0)) = s8(s32(rnd() % u32(range)) + lo);
         return 0;
     }
-    case G_INC_REG: { s8 &r = reg(g.param(0)); r = s8(std::clamp(r + 1, -128, 127)); return 0; }
-    case G_DEC_REG: { s8 &r = reg(g.param(0)); r = s8(std::clamp(r - 1, -128, 127)); return 0; }
-    case G_ADD_REG: { s8 &r = reg(g.param(1)); r = s8(std::clamp(r + g.param(0), -128, 127)); return 0; }
-    case G_COPY_REG: { const s8 v = reg(g.param(0)); reg(g.param(1)) = v; return 0; }
+    case G_INC_REG: { s8 &r = reg(ss, g.param(0)); r = s8(std::clamp(r + 1, -128, 127)); return 0; }
+    case G_DEC_REG: { s8 &r = reg(ss, g.param(0)); r = s8(std::clamp(r - 1, -128, 127)); return 0; }
+    case G_ADD_REG: { s8 &r = reg(ss, g.param(1)); r = s8(std::clamp(r + g.param(0), -128, 127)); return 0; }
+    case G_COPY_REG: { const s8 v = reg(ss, g.param(0)); reg(ss, g.param(1)) = v; return 0; }
     case G_TEST_REG: {
-        const s32 v = reg(g.param(0)), action = g.param(1), cmp = g.param(2);
-        if ((action == 0 && v >= cmp) || (action == 1 && v != cmp) || (action >= 2 && cmp >= v)) ++nextGrain;
+        const s32 v = reg(ss, g.param(0)), action = g.param(1), cmp = g.param(2);
+        if ((action == 0 && v >= cmp) || (action == 1 && v != cmp) || (action >= 2 && cmp >= v)) ++ss.nextGrain;
         return 0;
     }
-    case G_GOTO_MARKER: { const int i = findGrain(G_MARKER, 0, 1, g.param(0)); if (i >= 0) nextGrain = i - 1; return 0; }
+    case G_GOTO_MARKER: { const int i = findGrain(ss, G_MARKER, 0, 1, g.param(0)); if (i >= 0) ss.nextGrain = i - 1; return 0; }
     case G_GOTO_RANDOM_MARKER: {
         const s32 lo = g.param(0), range = std::max(g.param(1) - lo + 1, 1);
-        const int i = findGrain(G_MARKER, 0, 1, s32(eng.rnd() % u32(range)) + lo);
-        if (i >= 0) nextGrain = i - 1;
+        const int i = findGrain(ss, G_MARKER, 0, 1, s32(rnd() % u32(range)) + lo);
+        if (i >= 0) ss.nextGrain = i - 1;
         return 0;
     }
     case G_WAIT_ALL_VOICES:
-        cleanVoices();
-        if (!voices.empty()) { --nextGrain; return 1; }
+        cleanVoices(ss);
+        if (ss.nVoices) { --ss.nextGrain; return 1; }
         return 0;
     case G_PLAY_CYCLE: {
         const int size = std::max<int>(g.param(0), 1), cnt = g.param(1);
-        const int a = g.param(2);
-        g.setParam(2, s16((a + 1) % size));
-        nextGrain += cnt * a;
-        grainsToPlay = cnt + 1;
-        grainsToSkip = (size - 1 - a) * cnt;
-        skipGrains = true;
+        s16 &last = cycleOf(ss, g);
+        const int a = last;
+        last = s16((a + 1) % size);
+        ss.nextGrain += cnt * a;
+        ss.grainsToPlay = cnt + 1;
+        ss.grainsToSkip = (size - 1 - a) * cnt;
+        ss.skipGrains = 1;
         return 0;
     }
-    case G_KEY_OFF: for (auto &v : voices) v.v->keyOff(); return 0;
-    case G_KILL_VOICES: for (auto &v : voices) { v.v->keyOff(); v.v->volL = v.v->volR = 0; } return 0;
-    case G_ON_STOP_MARKER: nextGrain = int(sfx->grains.size()) - 1; return 0;
+    case G_KEY_OFF: for (int i = 0; i < ss.nVoices; ++i) st_.voices[ss.voice[size_t(i)]].keyOff(); return 0;
+    case G_KILL_VOICES:
+        for (int i = 0; i < ss.nVoices; ++i) { st_.voices[ss.voice[size_t(i)]].keyOff(); silence(ss.voice[size_t(i)]); }
+        return 0;
+    case G_ON_STOP_MARKER: ss.nextGrain = int(sfxOf(ss).grains.size()) - 1; return 0;
     default: return 0;   // NULL, XREF, PLUGIN, CONTROL_NULL, LOOP_START, MARKER
     }
 }
 
 // LFO: steps every 2 ticks of 240 Hz and pushes this sound's volume/pan/pitch
-inline void BlockSound::tickLfo(Lfo &l) {
+inline void Engine::tickLfo(int s, Lfo &l) {
+    SoundState &ss = st_.sounds[size_t(s)];
     ++l.tick;
     if (l.target == Lfo::None || l.type == Lfo::Off || (l.tick & 1) == 0) return;
     if (l.type == Lfo::Rand) {
         const s32 step = (l.nextStep >> 16) & 2047;
-        if (step >= 1024 && l.hold2 == 1) { l.hold2 = 0; l.hold1 = 2 * (s32(eng.rnd() & 0x7fff) - 0x3fff); }
-        else if (step < 1024 && l.hold2 == 0) { l.hold2 = 1; l.hold1 = -s32(eng.rnd() & 0x7fff) * s32(eng.rnd() & 1); }
+        if (step >= 1024 && l.hold2 == 1) { l.hold2 = 0; l.hold1 = 2 * (s32(rnd() & 0x7fff) - 0x3fff); }
+        else if (step < 1024 && l.hold2 == 0) { l.hold2 = 1; l.hold1 = randomHold(); }
     }
     const s32 v = l.get(2);
     switch (l.target) {
-    case Lfo::Volume: { const s32 x = (l.range * (v - 0x7fff)) >> 16; if (x != lfoVol) { lfoVol = x; setVolPan(kVolumeDontChange, kPanDontChange); } break; }
-    case Lfo::Pan: { const s32 x = (l.range * v) >> 15; if (x != lfoPan) { lfoPan = x; setVolPan(kVolumeDontChange, kPanDontChange); } break; }
-    case Lfo::PMod: { const s32 x = (v * l.range) >> 15; if (x != lfoPm) { lfoPm = x; updatePitch(); } break; }
-    case Lfo::PBend: { const s32 x = (v * l.range) >> 15; if (x != lfoPb) { lfoPb = x; updatePitch(); } break; }
+    case Lfo::Volume: { const s32 x = (l.range * (v - 0x7fff)) >> 16; if (x != ss.lfoVol) { ss.lfoVol = x; blockSetVolPan(s, kVolumeDontChange, kPanDontChange); } break; }
+    case Lfo::Pan: { const s32 x = (l.range * v) >> 15; if (x != ss.lfoPan) { ss.lfoPan = x; blockSetVolPan(s, kVolumeDontChange, kPanDontChange); } break; }
+    case Lfo::PMod: { const s32 x = (v * l.range) >> 15; if (x != ss.lfoPm) { ss.lfoPm = x; updatePitch(ss); } break; }
+    case Lfo::PBend: { const s32 x = (v * l.range) >> 15; if (x != ss.lfoPb) { ss.lfoPb = x; updatePitch(ss); } break; }
     default: break;
     }
 }
 
-// ---------------------------------------------------------------- .VPK/.VAG stream (music, voices, cutscenes)
-
-struct Stream : Sound {
-    Engine &eng;
-    std::vector<u8> file;
-    struct Ch { std::shared_ptr<Voice> v; s32 vol = 127, pan = 0; rollback::Blob data; };   // data: never changes once opened
-    std::vector<Ch> ch;
-    s32 vol = 0x400, pan = 0;
-
-    explicit Stream(Engine &e) : eng(e) {}
-    ~Stream() override { for (auto &c : ch) if (c.v) c.v->dead = true; }
-    void applyVolume() {
-        const s32 v127 = std::clamp(vol * 127 / 0x400, 0, 127);
-        for (auto &c : ch) {
-            const VolPair vp = eng.makeVolume(127, 0, v127, pan, c.vol, c.pan);
-            c.v->volL = eng.adjustToGroup(vp.left, group);
-            c.v->volR = eng.adjustToGroup(vp.right, group);
-        }
-    }
-    bool tick() override {
-        for (auto &c : ch) if (!c.v->dead) return false;
-        return true;
-    }
-    void stop() override { for (auto &c : ch) c.v->dead = true; }
-    void setPause(bool p) override { paused = p; for (auto &c : ch) c.v->paused = p; }
-    void setVolPan(s32 v, s32 p) override {
-        if (v != kVolumeDontChange) vol = v >= 0 ? v : -1024 * v / 127;
-        if (p != kPanDontChange && p != kPanReset) pan = p;
-        else if (p == kPanReset) pan = 0;
-        applyVolume();
-    }
-    void refreshVolume() override { applyVolume(); }
-
-    // " KPV": u32 bytes per channel, u32 data start, u32 size of the block pair (all channels), u32 Hz, u32 channels,
-    // {u16 vol, u16 pan} per channel.
-    // "VAGp" (big-endian): mono, data from 0x30 on. Interleaved channels are separated here (no end flags in the blocks).
-    bool open() {
-        u32 perCh, start, inter, rate, nch;
-        if (file.size() >= 0x30 && std::memcmp(file.data(), " KPV", 4) == 0) {
-            perCh = rd32(&file[4]); start = rd32(&file[8]); inter = rd32(&file[12]); rate = rd32(&file[16]); nch = rd32(&file[20]);
-            if (nch < 1 || nch > 2 || inter == 0 || inter % (16 * nch)) return false;
-            inter /= nch;   // the field is the size of the left+right pair (0xA000): each channel has 0x5000 blocks
-        } else if (file.size() >= 0x30 && std::memcmp(file.data(), "VAGp", 4) == 0) {
-            auto be = [&](size_t o) { return (u32(file[o]) << 24) | (u32(file[o + 1]) << 16) | (u32(file[o + 2]) << 8) | file[o + 3]; };
-            start = 0x30; nch = 1; rate = be(0x10);
-            perCh = u32(file.size() - start); inter = perCh;
-            if (rate == 0) rate = 44100;
-        } else {
-            return false;
-        }
-        ch.resize(nch);
-        for (u32 c = 0; c < nch; ++c) {
-            Ch &k = ch[c];
-            if (nch == 2) { k.vol = std::min<s32>(rd16(&file[0x18 + 4 * c]), 127); k.pan = rd16(&file[0x1a + 4 * c]); }
-            std::vector<u8> data;
-            for (u32 o = 0; o < perCh; o += inter) {
-                const size_t at = size_t(start) + (size_t(o / inter) * nch + c) * inter;
-                if (at >= file.size()) break;
-                const size_t n = std::min<size_t>({inter, perCh - o, file.size() - at});
-                data.insert(data.end(), file.begin() + ptrdiff_t(at), file.begin() + ptrdiff_t(at + n));
-            }
-            k.data = std::make_shared<const std::vector<u8>>(std::move(data));
-            k.v = std::make_shared<Voice>();
-            k.v->envelope = false;
-            k.v->src.data = k.data->data();
-            k.v->src.size = k.data->size();
-            k.v->src.honorFlags = false;
-            k.v->pitch = u16(std::min<u32>(rate * 4096u / kRate, 0x3fff));
-        }
-        file.clear();
-        file.shrink_to_fit();
-        return true;
-    }
-};
-
-// ---------------------------------------------------------------- Engine: creating sounds
-
-inline std::unique_ptr<BlockSound> Engine::makeBlock(const Bank &bank, int sound, s32 vol, s32 pan, s32 appVol, s32 appPan, s32 pm,
-                                                     s32 pb, const std::array<s8, 4> *regs) {
-    if (sound < 0 || sound >= int(bank.sounds.size())) return nullptr;
-    auto b = std::make_unique<BlockSound>(*this, bank, bank.sounds[size_t(sound)]);
-    if (regs) b->regs = *regs;
-    b->start(vol, pan, appVol, appPan, pm, pb);
-    return b;
-}
-
-// snd_PlaySoundVolPanPMPB: vol 0..0x400 (0x400 = the bank's volume), pan in degrees (-1 = the bank's), pm/pb = pitch mod/bend
-inline u32 Engine::play(u32 bankHandle, int sound, s32 vol, s32 pan, s32 pm, s32 pb) {
-    std::lock_guard<std::mutex> g(m_);
-    auto it = banks_.find(bankHandle);
-    if (it == banks_.end()) return 0;
-    auto b = makeBlock(*it->second, sound, -1, -1, vol, pan, pm, pb, nullptr);
-    if (!b) return 0;
-    const u32 h = newHandle();
-    b->handle = h;
-    sounds_[h] = std::move(b);
-    return h;
-}
-
-inline u32 Engine::playStream(u32 lsn, s32 vol, s32 pan, int group) {
-    Reader rd;
-    { std::lock_guard<std::mutex> g(m_); rd = reader_; }
-    std::vector<u8> head(2048);
-    if (!rd || !rd(lsn, 1, head.data())) return log("[snd] stream at LSN %u: read failed\n", lsn), 0u;
-    size_t size;
-    if (std::memcmp(head.data(), " KPV", 4) == 0) size = size_t(rd32(&head[8])) + size_t(rd32(&head[4])) * rd32(&head[20]);
-    else if (std::memcmp(head.data(), "VAGp", 4) == 0) size = 0x30 + ((size_t(head[12]) << 24) | (size_t(head[13]) << 16) | (size_t(head[14]) << 8) | head[15]);
-    else return log("[snd] LSN %u is not .VPK/.VAG\n", lsn), 0u;
-    size = std::min<size_t>(size, 64u << 20);
-    auto s = std::make_unique<Stream>(*this);
-    s->file.resize((size + 2047) / 2048 * 2048);
-    if (!rd(lsn, u32(s->file.size() / 2048), s->file.data()) || !s->open()) return log("[snd] invalid stream at LSN %u\n", lsn), 0u;
-    std::lock_guard<std::mutex> g(m_);
-    s->group = group;
-    s->vol = vol;
-    s->pan = pan;
-    s->applyVolume();
-    for (auto &c : s->ch) { c.v->keyOn(); voices_.push_back(c.v); }
-    const u32 h = newHandle();
-    s->handle = h;
-    sounds_[h] = std::move(s);
-    return h;
-}
-
 // ---------------------------------------------------------------- Engine: rollback state (rollbackPiece)
 
-// A voice's samples: kind 1 = a bank's (its handle), kind 2 = a stream channel's blob, 0 = none. A bank voice's data is the bank's
-// sample block and a stream voice's its channel's blob (the read position is src.pos); a dead voice never plays again, so it is saved
-// with none (its stream, and the data it pointed at, may be gone already)
-inline void Engine::saveState(rollback::Writer &w) const {
-    w.pod(bankGen_);
-    w.pod(master_);
-    w.pod(nextHandle_);
-    w.pod(nextBank_);
-    w.pod(tick_);
-    w.pod(rng_);
-    w.pod(tickPhase_);
-    w.pod(blockReg);
-    for (const auto &[h, b] : banks_)   // the grains' own state (RAND_PLAY, PLAY_CYCLE: the last choice)
-        for (const Sfx &s : b->sounds)
-            for (const Grain &g : s.grains)
-                if (g.type == G_RAND_PLAY || g.type == G_PLAY_CYCLE) w.pod(g.param(2));
-    std::unordered_map<const u8 *, rollback::Blob> streamData;
-    for (const auto &[h, s] : sounds_)
-        if (const auto *st = dynamic_cast<const Stream *>(s.get()))
-            for (const auto &c : st->ch) streamData[c.data->data()] = c.data;
-    std::unordered_map<const Voice *, u32> index;
-    w.pod(u32(voices_.size()));
-    for (size_t i = 0; i < voices_.size(); ++i) {
-        const Voice &v = *voices_[i];
-        index.emplace(&v, u32(i));
-        u8 kind = 0;
-        u32 bankHandle = 0;
-        rollback::Blob blob;
-        if (!v.dead && v.src.data) {
-            for (const auto &[h, b] : banks_)
-                if (v.src.data == b->samples.data()) {
-                    kind = 1, bankHandle = h;
-                    break;
-                }
-            if (const auto st = streamData.find(v.src.data); !kind && st != streamData.end()) kind = 2, blob = st->second;
-        }
-        w.pod(kind);
-        if (kind == 1) w.pod(bankHandle);
-        if (kind == 2) w.blob(blob);
-        const AdpcmReader &a = v.src;
-        // a voice saved without samples restores with none to read (loadState), so its size is saved as 0 too
-        w.pod(kind ? a.size : size_t(0)), w.pod(a.pos), w.pod(a.loop), w.pod(a.h1), w.pod(a.h2), w.pod(a.ended), w.pod(a.honorFlags);
-        w.pod(v.adsr);
-        w.pod(v.fifo);
-        w.pod(v.head), w.pod(v.count), w.pod(v.counter), w.pod(v.pitch), w.pod(v.volL), w.pod(v.volR);
-        w.pod(v.paused), w.pod(v.envelope), w.pod(v.dead);
+inline bool Engine::valid(const EngineState &want, const std::array<std::shared_ptr<Bank>, kBankSlots> &bankAt,
+                          const std::array<u32, kBankSlots> &handleAt, const std::array<rollback::Blob, 2 * kMaxSounds> &blobs) const {
+    auto bankFor = [&](u32 h) -> const Bank * {   // the game's banks only: the port's own are not in a snapshot
+        for (int i = 0; h && i < kGameBanks; ++i)
+            if (handleAt[size_t(i)] == h) return bankAt[size_t(i)].get();
+        return nullptr;
+    };
+    if (want.tickPhase < 0 || want.tickPhase >= kTickSamples || want.nRoots > u32(kMaxSounds) || want.mono > 1) return false;
+    for (int i = 0; i < kGameBanks; ++i) {   // the game's banks: a handle of the game's counter, in one slot only
+        const u32 h = want.bankHandle[size_t(i)];
+        if (h && (h < kGameBankBase || h >= kHostBankBase)) return false;
+        for (int j = 0; h && j < i; ++j)
+            if (want.bankHandle[size_t(j)] == h) return false;
     }
-    w.pod(u32(sounds_.size()));
-    for (const auto &[h, s] : sounds_) {
-        w.pod(h);
-        if (const auto *b = dynamic_cast<const BlockSound *>(s.get())) {
-            w.pod(u8(1));
-            saveBlock(w, *b, index);
-        } else {
-            const auto &st = static_cast<const Stream &>(*s);
-            w.pod(u8(2));
-            w.pod(st.group), w.pod(st.paused), w.pod(st.vol), w.pod(st.pan);
-            w.pod(u32(st.ch.size()));
-            for (const auto &c : st.ch) {
-                w.pod(index.at(c.v.get())), w.pod(c.vol), w.pod(c.pan);
-                w.blob(c.data);
+    for (s32 m : want.master)
+        if (m < 0 || m > 0x400) return false;
+    for (int i = kMaxSounds - kHostSounds; i < kMaxSounds; ++i)   // nothing of the port's own sounds
+        if (want.sounds[size_t(i)].kind) return false;
+    for (int i = kMaxVoices - kHostVoices; i < kMaxVoices; ++i)
+        if (want.voices[size_t(i)].used) return false;
+    std::array<u8, kMaxVoices> owned{};
+    for (int i = 0; i < kMaxVoices; ++i) {
+        const VoiceState &v = want.voices[size_t(i)];
+        if (!v.used) continue;
+        if (v.head < 0 || v.head > 63 || v.count < 0 || v.count > 64 || v.adsr.phase > Adsr::Stopped) return false;
+        if (v.adsr.shift > 31 || v.adsr.step < -8 || v.adsr.step > 7 || v.adsr.exp > 1 || v.adsr.decrease > 1) return false;   // a shift is by less than a word
+        size_t dataBytes = 0;
+        if (v.srcKind == 1) {
+            const Bank *b = bankFor(v.srcId);
+            if (!b) return false;
+            dataBytes = b->samples.size();
+        } else if (v.srcKind == 2) {
+            const u32 sound = v.srcId / 2, c = v.srcId & 1;
+            if (sound >= u32(kMaxSounds - kHostSounds) || want.sounds[sound].kind != 2 || c >= want.sounds[sound].nch) return false;
+            const rollback::Blob &b = blobs[v.srcId];
+            if (!b) return false;
+            dataBytes = b->size();
+        } else if (v.srcKind != 0) {
+            return false;
+        }
+        if (!readerInRange(v.src, dataBytes)) return false;
+    }
+    std::array<u8, kMaxSounds> reached{};
+    auto visit = [&](auto &&self, int s, int depth) -> bool {
+        if (s < 0 || s >= kMaxSounds - kHostSounds || depth > 4 || reached[size_t(s)]) return false;
+        const SoundState &ss = want.sounds[size_t(s)];
+        reached[size_t(s)] = 1;
+        if (ss.kind != 1 && ss.kind != 2) return false;
+        if (!groupInRange(ss.group)) return false;
+        const int nv = ss.kind == 1 ? ss.nVoices : ss.nch;
+        if (ss.kind == 1) {
+            const Bank *b = bankFor(ss.bankHandle);
+            if (!b || ss.sfxIndex >= b->sounds.size() || ss.nVoices > kMaxSoundVoices || ss.nChildren > kMaxChildren) return false;
+            if (!nextGrainInRange(ss.done, ss.nextGrain, b->sounds[ss.sfxIndex].grains.size())) return false;
+        } else if (ss.nch < 1 || ss.nch > 2) {
+            return false;
+        }
+        for (int i = 0; i < nv; ++i) {
+            const int vi = ss.voice[size_t(i)];
+            if (vi >= kMaxVoices - kHostVoices || !want.voices[size_t(vi)].used || owned[size_t(vi)]++) return false;
+            if (ss.kind == 2 && (want.voices[size_t(vi)].srcKind != 2 || want.voices[size_t(vi)].srcId != u32(2 * s + i))) return false;
+        }
+        if (ss.kind == 1)
+            for (int i = 0; i < ss.nChildren; ++i) {
+                const int c = ss.child[size_t(i)];
+                if (c < 0 || c >= kMaxSounds - kHostSounds || want.sounds[size_t(c)].parent != s || !self(self, c, depth + 1)) return false;
             }
-        }
+        return true;
+    };
+    std::array<u8, kMaxSounds> isRoot{};
+    for (u32 i = 0; i < want.nRoots; ++i) {
+        const int s = want.root[i];
+        if (s >= kMaxSounds - kHostSounds || isRoot[size_t(s)]++ || want.sounds[size_t(s)].parent != -1 || !visit(visit, s, 0)) return false;
     }
-}
-
-inline void Engine::saveBlock(rollback::Writer &w, const BlockSound &b, const std::unordered_map<const Voice *, u32> &index) const {
-    u32 bankHandle = 0;
-    for (const auto &[h, bk] : banks_)
-        if (bk.get() == &b.bk) bankHandle = h;
-    w.pod(bankHandle);
-    w.pod(u32(b.sfx - b.bk.sounds.data()));
-    w.pod(b.handle), w.pod(b.group), w.pod(b.paused);
-    w.pod(b.origVol), w.pod(b.origPan), w.pod(b.curVol), w.pod(b.curPan), w.pod(b.curPb), w.pod(b.curPm);
-    w.pod(b.appVol), w.pod(b.appPan), w.pod(b.appPb), w.pod(b.appPm);
-    w.pod(b.lfoVol), w.pod(b.lfoPan), w.pod(b.lfoPm), w.pod(b.lfoPb);
-    w.pod(b.note), w.pod(b.fine), w.pod(b.regs), w.pod(b.lfo);
-    w.pod(b.nextGrain), w.pod(b.countdown), w.pod(b.done), w.pod(b.skipGrains), w.pod(b.grainsToPlay), w.pod(b.grainsToSkip);
-    w.pod(u32(b.voices.size()));
-    for (const auto &v : b.voices) w.pod(index.at(v.v.get())), w.pod(v.tone), w.pod(v.gVol), w.pod(v.gPan), w.pod(v.base);
-    w.pod(u32(b.children.size()));
-    for (const auto &c : b.children) saveBlock(w, *c, index);
+    for (int s = 0; s < kMaxSounds; ++s)   // no sound outside the roots and their children
+        if ((want.sounds[size_t(s)].kind != 0) != (reached[size_t(s)] != 0)) return false;
+    for (int i = 0; i < kMaxVoices; ++i)   // no voice without an owner
+        if (want.voices[size_t(i)].used != owned[size_t(i)]) return false;
+    return true;
 }
 
 inline void Engine::loadState(rollback::Reader &r) {
-    // everything is read into new objects first and applied only once the whole piece has read well: a snapshot that doesn't fit
-    // (other banks, cut short) leaves the engine as it was
-    if (r.pod<u32>() != bankGen_) {   // other banks than the ones the snapshot refers to
-        r.ok = false;
-        return;
-    }
-    const auto master = r.pod<std::array<s32, 32>>();
-    const u32 nextHandle = r.pod<u32>(), nextBank = r.pod<u32>(), tick = r.pod<u32>(), rng = r.pod<u32>();
-    const int tickPhase = r.pod<int>();
-    const auto regs = r.pod<std::array<s8, 32>>();
-    std::vector<s16> grainState;
-    for (const auto &[h, b] : banks_)
-        for (const Sfx &s : b->sounds)
-            for (const Grain &g : s.grains)
-                if (g.type == G_RAND_PLAY || g.type == G_PLAY_CYCLE) grainState.push_back(r.pod<s16>());
-    std::vector<std::shared_ptr<Voice>> voices(r.count(sizeof(u8) + sizeof(Voice::fifo)));
-    std::vector<rollback::Blob> held;   // the streams' data stays alive until the streams below hold it again
-    std::vector<const Voice *> streamVoices;   // voices reading a stream's samples: a stream below must hold those samples
-    for (auto &v : voices) {
-        v = std::make_shared<Voice>();
-        const u8 kind = r.pod<u8>();
-        size_t dataBytes = 0;
-        if (kind == 1) {
-            const auto b = banks_.find(r.pod<u32>());
-            if (b == banks_.end()) { r.ok = false; return; }
-            v->src.data = b->second->samples.data();
-            dataBytes = b->second->samples.size();
-        } else if (kind == 2) {
-            held.push_back(r.blob());
-            if (!held.back()) return;
-            v->src.data = held.back()->data();
-            dataBytes = held.back()->size();
-            streamVoices.push_back(v.get());
-        }
-        AdpcmReader &a = v->src;
-        r.pod(a.size), r.pod(a.pos), r.pod(a.loop), r.pod(a.h1), r.pod(a.h2), r.pod(a.ended), r.pod(a.honorFlags);
-        if (!a.data) a.size = 0;   // no samples (a dead voice): nothing to read
-        if (a.data && !readerInRange(a, dataBytes)) { r.ok = false; return; }
-        r.pod(v->adsr);
-        r.pod(v->fifo);
-        r.pod(v->head), r.pod(v->count), r.pod(v->counter), r.pod(v->pitch), r.pod(v->volL), r.pod(v->volR);
-        r.pod(v->paused), r.pod(v->envelope), r.pod(v->dead);
-    }
-    std::map<u32, std::unique_ptr<Sound>> sounds;
-    std::set<const Voice *> owned;   // voices whose samples a stream channel holds
-    for (u32 n = r.count(sizeof(u32) + sizeof(u8)); n > 0 && r.ok; --n) {
-        const u32 h = r.pod<u32>();
-        if (r.pod<u8>() == 1) {
-            auto b = loadBlock(r, voices);
-            if (!b) return;
-            sounds[h] = std::move(b);
-            continue;
-        }
-        auto st = std::make_unique<Stream>(*this);
-        st->handle = h;
-        r.pod(st->group), r.pod(st->paused), r.pod(st->vol), r.pod(st->pan);
-        if (!groupInRange(st->group)) { r.ok = false; return; }
-        st->ch.resize(r.count(3 * sizeof(u32)));
-        for (auto &c : st->ch) {
-            const u32 vi = r.pod<u32>();
-            if (vi >= voices.size()) { r.ok = false; return; }
-            c.v = voices[vi];
-            r.pod(c.vol), r.pod(c.pan);
-            if (!(c.data = r.blob())) return;
-            if (c.data->data() == c.v->src.data) owned.insert(c.v.get());
-        }
-        sounds[h] = std::move(st);
-    }
+    // everything is read and checked first and applied only once the whole piece is known good: a snapshot that doesn't fit (a bank the
+    // engine no longer has, cut short, values the engine can't run) leaves the engine as it was
+    const u32 tag = r.pod<u32>(), size = r.pod<u32>();
+    if (!r.ok || tag != kStateTag || size != sizeof(EngineState)) { r.ok = false; return; }   // another version's state
+    if (!restoreBuf_) restoreBuf_ = std::make_unique<EngineState>();
+    EngineState *want = restoreBuf_.get();
+    r.bytes(want, sizeof *want);
+    std::array<rollback::Blob, 2 * kMaxSounds> blobs{};
+    for (int s = 0; s < kMaxSounds && r.ok; ++s)
+        if (want->sounds[size_t(s)].kind == 2 && want->sounds[size_t(s)].nch <= 2)
+            for (int c = 0; c < want->sounds[size_t(s)].nch; ++c) blobs[size_t(2 * s + c)] = r.blob();
     if (!r.ok) return;
-    for (const Voice *v : streamVoices)   // else its samples would be freed once this restore is over
-        if (!owned.count(v)) { r.ok = false; return; }
-    master_ = master;
-    nextHandle_ = nextHandle, nextBank_ = nextBank, tick_ = tick, rng_ = rng;
-    tickPhase_ = tickPhase;
-    blockReg = regs;
-    size_t at = 0;
-    for (auto &[h, b] : banks_)
-        for (Sfx &s : b->sounds)
-            for (Grain &g : s.grains)
-                if (g.type == G_RAND_PLAY || g.type == G_PLAY_CYCLE) g.setParam(2, grainState[at++]);
-    // the sounds being replaced mark their voices dead when destroyed: those are the old voices, dropped here too
-    sounds_ = std::move(sounds);
-    voices_ = std::move(voices);
-}
-
-inline std::unique_ptr<BlockSound> Engine::loadBlock(rollback::Reader &r, const std::vector<std::shared_ptr<Voice>> &voices, u32 depth) {
-    if (depth > kMaxBlockNesting) { r.ok = false; return nullptr; }
-    const auto bank = banks_.find(r.pod<u32>());
-    const u32 sfx = r.pod<u32>();
-    if (!r.ok || bank == banks_.end() || sfx >= bank->second->sounds.size()) { r.ok = false; return nullptr; }
-    auto b = std::make_unique<BlockSound>(*this, *bank->second, bank->second->sounds[sfx]);
-    r.pod(b->handle), r.pod(b->group), r.pod(b->paused);
-    r.pod(b->origVol), r.pod(b->origPan), r.pod(b->curVol), r.pod(b->curPan), r.pod(b->curPb), r.pod(b->curPm);
-    r.pod(b->appVol), r.pod(b->appPan), r.pod(b->appPb), r.pod(b->appPm);
-    r.pod(b->lfoVol), r.pod(b->lfoPan), r.pod(b->lfoPm), r.pod(b->lfoPb);
-    r.pod(b->note), r.pod(b->fine), r.pod(b->regs), r.pod(b->lfo);
-    r.pod(b->nextGrain), r.pod(b->countdown), r.pod(b->done), r.pod(b->skipGrains), r.pod(b->grainsToPlay), r.pod(b->grainsToSkip);
-    if (!groupInRange(b->group) || !nextGrainInRange(b->done, b->nextGrain, b->sfx->grains.size())) { r.ok = false; return nullptr; }
-    b->voices.resize(r.count(sizeof(u32) + sizeof(Tone)));
-    for (auto &v : b->voices) {
-        const u32 vi = r.pod<u32>();
-        if (vi >= voices.size()) { r.ok = false; return nullptr; }
-        v.v = voices[vi];
-        r.pod(v.tone), r.pod(v.gVol), r.pod(v.gPan), r.pod(v.base);
+    // the banks the snapshot had loaded: the ones loaded now, or the ones the game unloaded since
+    std::array<std::shared_ptr<Bank>, kBankSlots> bankAt;
+    std::array<u32, kBankSlots> handleAt{};
+    std::array<u32, kBankSlots> lsnAt{};
+    std::vector<size_t> fromRetired;
+    for (int i = 0; i < kGameBanks; ++i) {
+        const u32 h = want->bankHandle[size_t(i)];
+        if (!h) continue;
+        if (slots_[size_t(i)].handle == h) {
+            bankAt[size_t(i)] = slots_[size_t(i)].bank, lsnAt[size_t(i)] = slots_[size_t(i)].lsn;
+        } else {
+            size_t k = 0;
+            while (k < retired_.size() && retired_[k].handle != h) ++k;
+            if (h < kGameBankBase || k == retired_.size()) { r.ok = false; return; }
+            bankAt[size_t(i)] = retired_[k].bank, lsnAt[size_t(i)] = retired_[k].lsn;
+            fromRetired.push_back(k);
+        }
+        handleAt[size_t(i)] = h;
     }
-    for (u32 n = r.count(2 * sizeof(u32)); n > 0 && r.ok; --n)
-        if (auto c = loadBlock(r, voices, depth + 1)) b->children.push_back(std::move(c));
-    if (!r.ok) return nullptr;
-    return b;
+    for (int i = kGameBanks; i < kBankSlots; ++i) bankAt[size_t(i)] = slots_[size_t(i)].bank, handleAt[size_t(i)] = slots_[size_t(i)].handle;
+    if (!valid(*want, bankAt, handleAt, blobs)) { r.ok = false; return; }
+    // apply: the game banks loaded now and not in the snapshot are kept as unloaded ones
+    std::vector<Retired> retired;
+    for (int i = 0; i < kGameBanks; ++i)
+        if (slots_[size_t(i)].handle && slots_[size_t(i)].handle != handleAt[size_t(i)])
+            retired.push_back({slots_[size_t(i)].handle, slots_[size_t(i)].lsn, frames_, std::move(slots_[size_t(i)].bank)});
+    std::sort(fromRetired.begin(), fromRetired.end(), std::greater<size_t>());
+    for (size_t k : fromRetired) retired_.erase(retired_.begin() + ptrdiff_t(k));
+    retired_.insert(retired_.end(), std::make_move_iterator(retired.begin()), std::make_move_iterator(retired.end()));
+    for (int i = 0; i < kGameBanks; ++i) slots_[size_t(i)] = {handleAt[size_t(i)], lsnAt[size_t(i)], std::move(bankAt[size_t(i)])};
+    for (int i = kMaxSounds - kHostSounds; i < kMaxSounds; ++i) want->sounds[size_t(i)] = st_.sounds[size_t(i)];   // the port's own sounds play on
+    for (int i = kMaxVoices - kHostVoices; i < kMaxVoices; ++i) want->voices[size_t(i)] = st_.voices[size_t(i)];
+    for (int i = kGameBanks; i < kBankSlots; ++i) want->cycle[size_t(i)] = st_.cycle[size_t(i)];
+    st_ = *want;
+    for (int s = 0; s < kMaxSounds; ++s) {
+        streamData_[size_t(2 * s)] = std::move(blobs[size_t(2 * s)]);
+        streamData_[size_t(2 * s + 1)] = std::move(blobs[size_t(2 * s + 1)]);
+    }
+    for (int i = 0; i < kMaxVoices - kHostVoices; ++i) {   // the port's own voices keep their samples
+        const VoiceState &v = st_.voices[size_t(i)];
+        voiceData_[size_t(i)] = nullptr;
+        if (!v.used) continue;
+        if (v.srcKind == 1) voiceData_[size_t(i)] = bank(v.srcId)->samples.data();
+        else if (v.srcKind == 2) voiceData_[size_t(i)] = streamData_[v.srcId]->data();
+    }
+    voiceHigh_ = 0;
+    for (int i = 0; i < kMaxVoices; ++i)
+        if (st_.voices[size_t(i)].used) voiceHigh_ = i + 1;
+    // the voices' volumes are not in the state: they follow the state and this PC's volume now
+    for (u32 i = 0; i < st_.nRoots; ++i) restoreVolumes(st_.root[i]);
 }
 
 }  // namespace wotm::snd
 
 // Output via raylib: only when raylib has already been included (sndplay.cpp records to a file without it)
 #ifdef RAYLIB_H
+#include "wotm_snd_web.hpp"
 namespace wotm::snd {
 inline bool Engine::startOutput() {
+#ifdef __EMSCRIPTEN__
+    if (web::startWorklet(*this)) return true;   // the browser plays it on the audio thread; raylib's audio is the fallback
+#endif
+    return startRaylibOutput();
+}
+inline bool Engine::startRaylibOutput() {
     if (!IsAudioDeviceReady()) return false;
     static AudioStream stream{};
     SetAudioStreamBufferSizeDefault(1024);   // ~21 ms
