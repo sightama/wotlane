@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # ABOUTME: Tests for tools/build_id.py (the build identity the netcode compares): the same input in different folders gives the same id,
 # ABOUTME: any change of code changes it, the compiler and the server-only files don't. Run: python tools/test_build_id.py
+import posixpath
 import re
 import sys
 import tempfile
@@ -37,6 +38,58 @@ def make_tree(root, ver='14.44.35207', native_text='int a;\n', crlf=False):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(text.replace('\n', nl).encode())
     return repo, runtime
+
+
+INCLUDE = re.compile(r'^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>|(\S+))', re.M)
+
+
+def client_includes(repo=None, roots=None):
+    """Follows the include graph from the files the clients compile. Returns (reached, parents, unfollowed): the repo-relative paths
+    reached (the roots too), each included file's first includer, and the include lines the walk cannot follow (a macro).
+    Default roots: every file in native/ (as tree_digest lists them) under SIMULATION or PRESENTATION, and every include the runtime
+    patches add to PS2Recomp's sources (the + lines of tools/runtime_patch/*.patch, resolved like an include from native/).
+    An include is resolved by path (from the including file's folder, then the clients' include folders native/, native/runtime and
+    native/net, then the repo) and, failing that, by basename against the files of those three folders (a spelling the walk does not
+    know), so no spelling slips past. native/tests holds stubs of PS2Recomp's headers, so basenames are not matched there."""
+    repo = repo or build_id.REPO
+    include_dirs = ('native', 'native/runtime', 'native/net')
+    files = {p.relative_to(repo).as_posix() for p in (repo / 'native').rglob('*')
+             if p.is_file() and not {'build', '__pycache__'} & set(p.relative_to(repo).parts[:-1])}
+    by_name = {}
+    for rel in files:
+        if posixpath.dirname(rel) in include_dirs:
+            by_name.setdefault(posixpath.basename(rel), []).append(rel)
+
+    def resolve(target, from_rel):
+        for folder in (posixpath.dirname(from_rel),) + include_dirs + ('',):
+            rel = posixpath.normpath(posixpath.join(folder, target))
+            if rel in files:
+                return [rel]
+        return by_name.get(posixpath.basename(target), [])   # a system or PS2Recomp header, unless an include folder has that name
+
+    stack = []
+    if roots is None:
+        roots = [rel for rel in files if any(rel == e or rel.startswith(e + '/') for e in build_id.SIMULATION + build_id.PRESENTATION)]
+        for patch in sorted((repo / 'tools' / 'runtime_patch').glob('*.patch')):
+            for line in patch.read_text(errors='replace').splitlines():
+                if line.startswith('+') and (m := INCLUDE.match(line[1:])):
+                    for rel in resolve(m.group(1) or m.group(2) or m.group(3), 'native/'):
+                        stack.append((rel, patch.relative_to(repo).as_posix()))
+    stack += [(rel, None) for rel in sorted(roots)]
+    reached, parents, unfollowed = set(), {}, []
+    while stack:
+        rel, parent = stack.pop()
+        if rel in reached:
+            continue
+        reached.add(rel)
+        if parent is not None:
+            parents[rel] = parent
+        for quoted, angled, other in INCLUDE.findall((repo / rel).read_text(errors='replace')):
+            if other:
+                unfollowed.append(f'{rel}: #include {other}')
+                continue
+            stack += [(r, rel) for r in resolve(quoted or angled, rel) if r not in reached]
+    return reached, parents, sorted(unfollowed)
 
 
 class BuildIdTest(unittest.TestCase):
@@ -161,23 +214,44 @@ class SimulationIdTest(unittest.TestCase):
             self.assertNotEqual(sim, self.ids(repo, runtime)[0])
 
     def test_server_only_files_are_compiled_by_no_client(self):
-        # the proof that a SERVER_ONLY file never reaches a player's build: no file the clients compile (every native/ file outside
-        # SERVER_ONLY and NOT_IN_GAME) includes it, by basename or as net/<basename>. The clients link the whole wotm_net static
-        # library, but the linker only pulls an object that something they compiled refers to, which needs its header
-        server_names = {Path(rel).name for rel in build_id.SERVER_ONLY}
-        self.assertTrue(server_names)
+        # the proof that a SERVER_ONLY (or NOT_IN_GAME) file never reaches a player's build: the include graph, followed from every file
+        # the clients compile (SIMULATION and PRESENTATION, plus the includes the runtime patch adds to PS2Recomp's sources), never
+        # reaches one. The clients link the whole wotm_net static library, but the linker only pulls an object that something they
+        # compiled refers to, and that needs the object's header. A client file with an include the walk cannot follow (a macro) fails
+        reached, parents, unfollowed = client_includes()
+        self.assertEqual(unfollowed, [], 'includes the walk cannot follow')
+        for must in ('native/net/wotm_net_proto.hpp', 'native/net/wotm_net_client.hpp', 'native/net/wotm_net_wslink.hpp', 'native/wotm_syms.h'):
+            self.assertIn(must, reached, 'the walk did not reach a file the clients compile: it is broken')
         left_out = build_id.SERVER_ONLY + build_id.NOT_IN_GAME
-        include = re.compile(r'^\s*#\s*include\s*"(?:net/)?([^"/]+)"', re.M)
-        for p in (build_id.REPO / 'native').rglob('*'):
-            rel = p.relative_to(build_id.REPO).as_posix()
-            if not p.is_file() or p.suffix not in ('.hpp', '.h', '.cpp', '.inc') or {'build', '__pycache__'} & set(rel.split('/')[:-1]):
-                continue
+        for rel in sorted(reached):
             if any(rel == e or rel.startswith(e + '/') for e in left_out):
-                continue
-            included = set(include.findall(p.read_text(errors='replace'))) & server_names
-            self.assertFalse(included, f'{rel} (compiled by a client) includes server-only {sorted(included)}')
+                chain, at = [rel], rel
+                while at in parents:
+                    at = parents[at]
+                    chain.append(at)
+                self.fail(f'a client compiles {rel}, filed as left out: ' + ' <- '.join(chain))
         for rel in build_id.SERVER_ONLY:
             self.assertTrue(rel.startswith('native/net/'), f'{rel}: only native/net has server-only code')
+
+    def test_the_include_walk_follows_every_spelling(self):
+        # the forms an include takes in native/ and the patch: "x", <x>, "net/x", "../net/x", "./x", "native/net/x", a trailing comment,
+        # and a macro, which the walk refuses instead of guessing
+        with tempfile.TemporaryDirectory() as a:
+            native = Path(a) / 'native'
+            (native / 'net').mkdir(parents=True)
+            (native / 'runtime').mkdir()
+            (native / 'net' / 'a.hpp').write_text('#include <b.hpp>\n')
+            (native / 'net' / 'b.hpp').write_text('')
+            (native / 'net' / 'c.hpp').write_text('')
+            (native / 'runtime' / 'r.inc').write_text('#include "../net/c.hpp"  // comment\n# include  "./s.inc"\n#include "native/net/b.hpp"\n')
+            (native / 'runtime' / 's.inc').write_text('#include INCLUDE_MACRO\n#include <cstdio>\n')
+            (native / 'top.cpp').write_text('#include "net/a.hpp"\n#include "runtime/r.inc"\n')
+            reached, parents, unfollowed = client_includes(Path(a), ['native/top.cpp'])
+            self.assertEqual(reached, {'native/top.cpp', 'native/net/a.hpp', 'native/net/b.hpp', 'native/net/c.hpp', 'native/runtime/r.inc',
+                                       'native/runtime/s.inc'})
+            self.assertIn(parents['native/net/b.hpp'], ('native/net/a.hpp', 'native/runtime/r.inc'))   # b.hpp is included from both
+            self.assertNotIn('native/top.cpp', parents)
+            self.assertEqual(unfollowed, ['native/runtime/s.inc: #include INCLUDE_MACRO'])
 
     def test_the_simulation_id_differs_from_the_full_id(self):
         # a page compares one and loads by the other: they must never be mistaken for each other

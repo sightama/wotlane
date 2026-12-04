@@ -63,7 +63,9 @@ NOT_IN_GAME = (
 # deploy and no player's states, so it leaves the simulation id. The clients (wotm.exe, the wasm) link the whole wotm_net library, but
 # the linker only pulls an object something they compiled refers to, and tools/test_build_id.py checks that no file the clients
 # compile includes one of these. What the clients and the server both compile (the wire in wotm_net_proto.hpp, the lockstep, the
-# modifiers, the config hash, the monster list) stays in SIMULATION: a change there forks the id on purpose.
+# modifiers, the config hash, the monster list) stays in SIMULATION: a change there forks the id on purpose. wotm_world_stages.hpp is
+# the server's choice of the world's next stage (rotation list, vote tally): the stage it picks reaches the clients as a number in the
+# protocol, so nothing in it has to agree with a client.
 SERVER_ONLY = (
     'native/net/wotm_net_server.cpp', 'native/net/wotm_net_server.hpp', 'native/net/wotm_server.cpp', 'native/net/wotm_net_master.cpp',
     'native/net/wotm_net_master.hpp', 'native/net/wotm_net_holdback.hpp', 'native/net/wotm_net_pacewatch.hpp', 'native/net/wotm_net_diag.hpp',
@@ -73,6 +75,8 @@ SERVER_ONLY = (
 # Everything else in native/ decides the game's states (or mixes drawing with game hooks) and is hashed into the simulation id.
 # tools/test_build_id.py fails for a file in native/ that is in none of the four lists or in more than one, so a new file is filed
 # on purpose: add it here (a PR that changes it then forks the id) or to PRESENTATION, NOT_IN_GAME or SERVER_ONLY (it does not).
+# native/net's client side is all three transports (ENet and the WebSocket over TCP in the native client, the page's WebSocket in the
+# browser build) and the WebSocket framing they share with the server (wotm_net_ws.hpp, wotm_net_wslink.hpp).
 SIMULATION = (
     'native/net/CMakeLists.txt', 'native/net/wotm_camsettings.hpp', 'native/net/wotm_confighash.hpp', 'native/net/wotm_inputfile.hpp',
     'native/net/wotm_lockstep.hpp', 'native/net/wotm_modifiers.hpp', 'native/net/wotm_monsters.hpp', 'native/net/wotm_net_client.cpp',
