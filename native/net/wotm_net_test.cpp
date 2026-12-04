@@ -3193,7 +3193,9 @@ namespace
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         c[5].stop();
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        while (c[2].status() == Status::Running && std::chrono::steady_clock::now() < until)
+        // each member's client reads its own verdict on its own thread: wait for all three taken out, not only Caio
+        while ((c[2].status() == Status::Running || c[3].status() == Status::Running || c[4].status() == Status::Running) &&
+               std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(c[3].desyncFrame() == 31u && c[4].desyncFrame() == 31u);
         CHECK(c[2].status() == Status::Desynced && c[2].desyncFrame() == 63u);
