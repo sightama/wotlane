@@ -17,6 +17,8 @@ const USAGE = `Usage: node tools/browser_mp_test/dropin.mjs --site <built web_di
   --join-after S       seconds of fight before the joiner joins (default 20)    --run-after S  seconds played after its takeover (default 40)
   --joiner-env N=V     a game variable for the joiner only (repeatable; WOTM_FRAMESPIN=<ms> makes its frames slow)
   --member-env N=V     a game variable for every member (repeatable; WOTM_ROLLBACK=2: the members donate with the rollback netcode on)
+  --first-member-env N=V  a game variable for the first member only, on top of --member-env (repeatable; WOTM_ROLLBACK=2 with no
+                       --member-env: one donor runs rollback and the other lockstep, and both must send the same bytes)
   --expect seat|giveup the joiner takes its seat (default), or it can't catch up and gives up while the members play on
   --delay F            the server's fixed input delay in frames (default 3, about an internet room's; 0: from ping, which on one
                        machine is 1 frame, shorter than headless pages relay inputs in, so the room paces itself down)
@@ -26,7 +28,7 @@ const { values: v } = parseArgs({
   options: {
     site: { type: 'string' }, data: { type: 'string' }, members: { type: 'string', default: '2' }, firefox: { type: 'string', default: '0' },
     joiner: { type: 'string', default: 'firefox' }, browser: { type: 'string', default: 'chrome' }, 'join-after': { type: 'string', default: '20' }, 'run-after': { type: 'string', default: '40' },
-    'joiner-env': { type: 'string', multiple: true, default: [] }, 'member-env': { type: 'string', multiple: true, default: [] }, expect: { type: 'string', default: 'seat' }, timeout: { type: 'string', default: '240' },
+    'joiner-env': { type: 'string', multiple: true, default: [] }, 'member-env': { type: 'string', multiple: true, default: [] }, 'first-member-env': { type: 'string', multiple: true, default: [] }, expect: { type: 'string', default: 'seat' }, timeout: { type: 'string', default: '240' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, help: { type: 'boolean', default: false },
   },
 });
@@ -90,7 +92,7 @@ try {
   // the members join together (their browsers first), so the fight starts with all of them rather than taking the late ones as joiners
   const memberBrowsers = [];
   for (let i = 0; i < members; i++) memberBrowsers.push(await browserFor(i >= members - firefoxMembers ? 'firefox' : 'chromium'));
-  players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], v['member-env']))));
+  players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], i === 0 ? [...v['member-env'], ...v['first-member-env']] : v['member-env']))));
   // the fight starts on its own (--world-wait) and runs a while before the join
   const fight = Date.now() + 600000;
   while (Date.now() < fight && !/lobby WRLD: match with 8 player\(s\)/.test(serverLog())) await sleep(1000);
@@ -113,11 +115,14 @@ try {
     await sleep(1000);
   }
   const text = serverLog();
-  if (v['joiner-env'].length) {
-    const env = await joiner.page.evaluate(() => ({ ...(window.Module?.ENV ?? {}) })).catch(() => ({}));
-    const lost = v['joiner-env'].filter((e) => env[e.split('=')[0]] !== e.split('=')[1]);
-    check('the joiner\'s game has its --joiner-env', lost.length === 0, lost.length ? `missing: ${lost.join(' ')}` : v['joiner-env'].join(' '));
-  }
+  const hasEnv = async (player, wanted, option) => {
+    if (!wanted.length) return;
+    const env = await player.page.evaluate(() => ({ ...(window.Module?.ENV ?? {}) })).catch(() => ({}));
+    const lost = wanted.filter((e) => env[e.split('=')[0]] !== e.split('=')[1]);
+    check(`${player.name}'s game has its ${option}`, lost.length === 0, lost.length ? `missing: ${lost.join(' ')}` : wanted.join(' '));
+  };
+  await hasEnv(joiner, v['joiner-env'], '--joiner-env');
+  await hasEnv(players[0], v['first-member-env'], '--first-member-env');
   check('the joiner got a bot\'s seat among 5 to 8', joinMatch.test(text), joinMatch.exec(text)?.[0] ?? '');
   const state = /the fight's state at frame (\d+) arrived \((\d+) bytes, (\d+) ms, (\d+) of (\d+) donor/.exec(text);
   check('a member sent the fight\'s state and the server relayed it', !!state, state ? `frame ${state[1]}, ${state[2]} bytes, ${state[3]} ms, ${state[4]} of ${state[5]} donor(s) alike` : '');
