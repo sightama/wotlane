@@ -2350,6 +2350,7 @@ namespace
     bool g_barRawOk = false;
     float g_barWorld[3] = {};    // the world point that drawHealthIcon projected (photo mode: bars and icon follow the camera)
     bool g_anchorDone = true;    // this drawHealthIcon's icon has already been recorded (wotmHudAnchor)
+    uint32_t g_iconHudView = 0;  // Hud::view of the drawHealthIcon in progress (hudedge::healthIconX)
 
     float barFrac(uint8_t *rdram, uint32_t cur, uint32_t max)
     {
@@ -2585,6 +2586,8 @@ namespace
             g_barDone = false;
             g_barRawOk = false;
             g_anchorDone = false;
+            const uint32_t hud = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
+            g_iconHudView = ramOk(hud, 4u) ? FAST_READ32(hud) : 0u;
         }
         g_origDrawHealthIcon(rdram, ctx, runtime);
         g_anchorDone = true;
@@ -2613,6 +2616,10 @@ namespace
     {
         const uint32_t ra = GPR_U32(ctx, 31);
         const bool fromIcon = ctx->pc == kAddPoly && ra >= kDrawHealthIcon && ra < kDrawHealthIcon + kDrawHealthIconSize;
+        // one full view per player: the HUD on view 1 placed its icon for the right split-screen half (wotm::hudedge::healthIconX)
+        if (fromIcon && wotm_multi::perPlayerViews() && g_iconHudView > 0u && FAST_READ32(wotm::sym::gUseUnifiedView) == 0u &&
+            FAST_READ32(kGame + 0x1203D8) == 2u)
+            SET_GPR_U32(ctx, 5, static_cast<uint32_t>(wotm::hudedge::healthIconX(static_cast<int32_t>(GPR_U32(ctx, 5)), true)));
         if (!fromIcon || !g_barMonster)
         {
             // game icon (no bars): record the center and the world point, so photo mode can carry it along with the camera
