@@ -1,6 +1,6 @@
 // ABOUTME: Live global world check: two headless, muted pages join the world on the live site (?world=1) through the front panel, the
 // ABOUTME: server starts the fight by itself, and the pages' state hashes agree on every shared frame and their K/D counters match.
-// Usage: node tools/browser_mp_test/world_live.mjs [--url https://playwotm.com/] [--frames 400]
+// Usage: node tools/browser_mp_test/world_live.mjs [--url https://playwotm.com/] [--frames 400] [--wait-secs 600] [--monsters 3,5]
 import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
 
 const arg = (name, d) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : d);
@@ -19,7 +19,8 @@ const pw = await loadPlaywright();
 const [browser] = await launchBrowsers(pw, { n: 2, unlockFrames: true });   // headless, muted
 try {
   const players = [];
-  for (const [name, monster] of [[`W1-${tag}`, '3'], [`W2-${tag}`, '5']]) {
+  const monsters = arg('--monsters', '3,5').split(',');   // the two players' monsters (the same twice: one species shared)
+  for (const [name, monster] of [[`W1-${tag}`, monsters[0]], [`W2-${tag}`, monsters[1] ?? monsters[0]]]) {
     const page = await (await browser.newContext({ viewport: { width: 640, height: 400 } })).newPage();
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
