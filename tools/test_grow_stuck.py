@@ -57,9 +57,6 @@ class StuckTests(unittest.TestCase):
         self.assertEqual((r[0].stuck_windows, r[1].stuck_windows > 0), (0, True))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ClimbTests(unittest.TestCase):
     def test_climb_lines_are_read_with_their_frame_and_slot(self):
@@ -73,3 +70,16 @@ class ClimbTests(unittest.TestCase):
 
     def test_a_climb_with_no_samples_after_it_has_no_gain(self):
         self.assertEqual(grow_stuck.climb_gains([(30, 1)], [], fps=60, within_s=10), [None])
+
+    def test_climb_tries_are_read_with_their_check_and_verdict(self):
+        # [climbtry] lines: every time the game asks whether a climb may start (ok: StateClimb::transitionOK, feasible:
+        # StateClimb::transitionFeasible) and what it answered, so a size at which no climb starts shows whether nobody tried or the
+        # game refused
+        text = "[climbtry] f=100 s=1 check=ok v=1\n[climbtry] f=100 s=1 check=feasible v=0\n[pos] f=120 s=2 x=1 y=2 z=3 hp=100 dead=0\n"
+        self.assertEqual(grow_stuck.parse_climb_tries(text), [(100, 1, "ok", 1), (100, 1, "feasible", 0)])
+        self.assertEqual(grow_stuck.climb_tries_summary(grow_stuck.parse_climb_tries(text)), "climb checks: ok 1/1, feasible 0/1")
+        self.assertEqual(grow_stuck.climb_tries_summary([]), "climb checks: none")
+
+
+if __name__ == "__main__":
+    unittest.main()

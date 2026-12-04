@@ -294,6 +294,39 @@ namespace wotm_world
         g_origClimbInto(rdram, ctx, runtime);
     }
 
+    // StateClimb::transitionOK and StateClimb::transitionFeasible (a0 = the state): the checks the game runs before a climb may start. With
+    // WOTM_POSLOG each answer is logged ([climbtry] lines, check=ok or feasible, v = the verdict in v0), so a size at which no climb starts
+    // tells whether nobody tried or the game refused (tools/grow_stuck.py)
+    PS2Runtime::RecompiledFunction g_origClimbOK = nullptr, g_origClimbFeasible = nullptr;
+    void climbCheck(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, PS2Runtime::RecompiledFunction orig, const char *check)
+    {
+        int s = -1;
+        if (g_posEvery > 0 && !wotm_rollback::hidden())
+        {
+            const uint32_t state = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
+            if (state >= 0x1000u && state + kStateOwner + 4u <= PS2_RAM_SIZE)
+                s = slotOf(rdram, FAST_READ32(state + kStateOwner));
+        }
+        const uint32_t ra = GPR_U32(ctx, 31);
+        orig(rdram, ctx, runtime);
+        if (s >= 0 && ctx->pc == ra)
+            std::fprintf(stderr, "[climbtry] f=%u s=%d check=%s v=%u\n", wotm_sync::g_index, s, check, GPR_U32(ctx, 2) & 0xFFu);
+    }
+    void climbOK(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == wotm::fn::transitionOK__10StateClimb)
+            climbCheck(rdram, ctx, runtime, g_origClimbOK, "ok");
+        else
+            g_origClimbOK(rdram, ctx, runtime);
+    }
+    void climbFeasible(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == wotm::fn::transitionFeasible__10StateClimb)
+            climbCheck(rdram, ctx, runtime, g_origClimbFeasible, "feasible");
+        else
+            g_origClimbFeasible(rdram, ctx, runtime);
+    }
+
     // WOTM_GROW_STREAK is read for each fight (the load, PLAY AGAIN), and never in a network match
     void readTestEnv()
     {
@@ -334,6 +367,8 @@ namespace wotm_world
         g_origGameUpdate = hookOf(runtime, kGameUpdate, &gameUpdate);
         g_origGameUpdate2 = hookOf(runtime, kGameUpdate2, &gameUpdate2);
         g_origClimbInto = hookOf(runtime, wotm::fn::transitionInto__10StateClimb, &climbInto);
+        g_origClimbOK = hookOf(runtime, wotm::fn::transitionOK__10StateClimb, &climbOK);
+        g_origClimbFeasible = hookOf(runtime, wotm::fn::transitionFeasible__10StateClimb, &climbFeasible);
         g_origGetHeight = hookOf(runtime, wotm::fn::getHeight__C7Monster, &getHeight);
         g_origGetHeightAboveCOG = hookOf(runtime, wotm::fn::getHeightAboveCOG__C7Monster, &getHeightAboveCOG);
         g_origGetWidth = hookOf(runtime, wotm::fn::getWidth__C7Monster, &getWidth);

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 POS = re.compile(r"\[pos\] f=(\d+) s=(\d+) x=(\S+) y=(\S+) z=(\S+) hp=(\S+) dead=(\d+)")
 CLIMB = re.compile(r"\[climb\] f=(\d+) s=(\d+)")
+CLIMB_TRY = re.compile(r"\[climbtry\] f=(\d+) s=(\d+) check=(\w+) v=(\d+)")
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,23 @@ def parse(text):
 def parse_climbs(text):
     """[(frame, slot)] of every climb the game started (the [climb] lines)"""
     return [(int(m[1]), int(m[2])) for m in CLIMB.finditer(text)]
+
+
+def parse_climb_tries(text):
+    """[(frame, slot, check, verdict)] of every time the game asked whether a climb may start (the [climbtry] lines: check is "ok" for
+    StateClimb::transitionOK and "feasible" for StateClimb::transitionFeasible, verdict 1 when it allowed the climb)"""
+    return [(int(m[1]), int(m[2]), m[3], int(m[4])) for m in CLIMB_TRY.finditer(text)]
+
+
+def climb_tries_summary(tries):
+    """One line per check: how many of its answers allowed the climb; "climb checks: none" when nothing asked"""
+    if not tries:
+        return "climb checks: none"
+    checks = []
+    for check in dict.fromkeys(t[2] for t in tries):
+        asked = [t for t in tries if t[2] == check]
+        checks.append(f"{check} {sum(t[3] for t in asked)}/{len(asked)}")
+    return "climb checks: " + ", ".join(checks)
 
 
 def climb_gains(climbs, samples, fps=60, within_s=10.0):
@@ -119,10 +137,12 @@ def main(argv):
     total = sum(r.stuck_windows for r in results.values())
     print(f"total: stuck windows {total}, path {sum(r.path for r in results.values()):.0f}")
     with open(args.log, errors="replace") as f:
-        climbs = parse_climbs(f.read())
+        text = f.read()
+    climbs = parse_climbs(text)
     if climbs:
         gains = [g for g in climb_gains(climbs, samples, args.fps) if g is not None]
         print(f"climbs: {len(climbs)} started, highest gain {max(gains, default=0):.0f}, climbs that gained over 200: {sum(1 for g in gains if g > 200)}")
+    print(climb_tries_summary(parse_climb_tries(text)))
     return 0
 
 
