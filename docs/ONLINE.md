@@ -47,6 +47,8 @@ the README says how).
      publicly as** (with a name) before pressing **Host on this PC** (see "Public server list" below).
    - **Standalone:** run `native\net\build\wotm_server.exe --port 7777` and leave its window open while you play; close it to stop.
    Players create the lobbies themselves from the launcher (up to 16 at a time, `--lobbies N` to change; `--players 2..8` per lobby, 8 by default).
+   The server holds at most 300 connections, 16 from one address (a send it can't get out yet waits in the connection, up to 256 KB);
+   past that a new one gets `ERROR server-busy`.
 3. The first time, Windows Firewall asks about `wotm_server.exe`: allow it on private networks (and public if your network is marked
    public).
 4. If UPnP did not open the port, let your friends reach it, one of:
