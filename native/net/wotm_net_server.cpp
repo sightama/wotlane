@@ -913,6 +913,11 @@ namespace wotm_net
         Match::Transfer &t = m.transfer;
         if (!t.active)
             return;
+        if (std::none_of(m.slots.begin(), m.slots.end(), [](const Slot &s) { return s.joiner && s.peer && !s.gone && !s.hasState; }))
+        {
+            t = Match::Transfer{};   // every joiner it was for left: the next one asks anew
+            return;
+        }
         if (!t.complete)
         {
             const Clock::time_point now = Clock::now();
@@ -2521,6 +2526,8 @@ namespace wotm_net
                     if (!s.gone)
                         for (uint32_t n : s.need)
                             oldest = std::min(oldest, n);
+                if (m->transfer.active)   // a joiner that reaches the fight while the state is on its way gets the inputs from the frame asked
+                    oldest = std::min(oldest, m->transfer.asked);
                 if (oldest != 0xFFFFFFFFu)
                     m->inputs.discardBefore(oldest);
             }
