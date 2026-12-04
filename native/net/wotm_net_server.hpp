@@ -171,6 +171,7 @@ namespace wotm_net
             std::map<uint32_t, uint64_t> joinerHashes;   // a joiner's hashes waiting for the room's
             int hashesMatched = 0;
             uint32_t matchedThrough = 0;     // the frame of its last matched hash: a check counts only a later frame
+            bool checked = false;            // a hash of its matched the room's (matchedThrough is its newest)
             uint32_t lastHash = 0;           // the frame of its last hash
             bool halfRate = false;           // the device can't compute 60 frames a second (a phone): the last pick as a donor
             bool away = false;               // the game is in the background (Away); only changes are passed on
@@ -372,6 +373,8 @@ namespace wotm_net
         // would wait for it, so it is not yet (it says ready again)
         void onReady(Match &m, int si, uint32_t frame);
         static constexpr uint32_t kReadyLag = 12;
+        // and the server seats it only on what it checked itself: its newest hash that matched the room's is this close to the newest frame
+        static constexpr uint32_t kReadyCheckedLag = 64;
         // a joiner's state hashes against the ones the room agreed on: one that differs refuses the joiner alone; kJoinerChecks equal
         // ones after its takeover make it a member like the others (its later hashes join the room's check)
         static constexpr int kJoinerChecks = 2;

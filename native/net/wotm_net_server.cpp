@@ -653,6 +653,7 @@ namespace wotm_net
         s.joinerHashes.clear();
         s.hashesMatched = 0;
         s.matchedThrough = 0;
+        s.checked = false;
         s.token.clear();
         s.name = "CPU" + std::to_string(k + 1);
     }
@@ -666,7 +667,7 @@ namespace wotm_net
         for (size_t i = 0; i < m.slots.size(); ++i)
             if (!m.slots[i].gone || m.slots[i].bot)
                 newest = std::max(newest, m.inputs.nextMissing(static_cast<int>(i)));
-        if (frame + kReadyLag < newest)
+        if (newest - std::min(newest, frame) > kReadyLag || !s.checked || newest - std::min(newest, s.matchedThrough) > kReadyCheckedLag)
             return;
         const uint32_t t = newest + s.advised + 2u;
         for (uint32_t f = m.inputs.nextMissing(si); f < t; ++f)
@@ -705,10 +706,12 @@ namespace wotm_net
                 dropSlot(m, si);
                 return;
             }
-            if (s.hashesMatched == 0 || it->first > s.matchedThrough)   // the same frame again is no new check
+            if (!s.checked || it->first > s.matchedThrough)   // the same frame again is no new check
             {
-                ++s.hashesMatched;
+                if (it->first >= s.ownFrom)   // the checks that make it a member: after its takeover (kNoFrame before it)
+                    ++s.hashesMatched;
                 s.matchedThrough = it->first;
+                s.checked = true;
             }
             it = s.joinerHashes.erase(it);
         }

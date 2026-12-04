@@ -368,7 +368,8 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      the first frame the state is decoded against; once its game has restored the state, its timeline starts at the state's frame
      (`InputTimeline::startAt`) and it runs the frames as fast as it can.
      While it catches up it is out of everyone else's delay, the hold-back and the state-hash check, and nobody waits for it.
-  4. Near the newest frame it says `Ready`. The server picks the takeover frame T (the newest frame any seat has, plus the joiner's
+  4. Near the newest frame it says `Ready` (again every 15 frames until seated). The server seats it only on what it checked: the
+     frame it says is within 12 of the newest, and a hash of its matched the room's within 64 of it (else it waits). It picks the takeover frame T (the newest frame any seat has, plus the joiner's
      delay, plus 2), fills the seat's bot inputs up to T and tells the joiner (`Takeover T`): its own inputs fill the seat from T.
      The members learn of it from the inputs themselves, which carry no bot mark from T, so every PC switches the seat at the same
      frame.

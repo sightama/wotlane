@@ -5531,7 +5531,8 @@ namespace
         std::vector<uint8_t> state;
         std::chrono::milliseconds pace{5};
         std::chrono::milliseconds answerDelay{0};   // a slow upload: the state saved at the frame asked reaches the server this much later
-        bool joiner = false, answerAsks = true, sendHashes = true;   // sendHashes false: the test sends them
+        bool joiner = false, answerAsks = true;
+        std::atomic<bool> sendHashes{true};   // false: none after its takeover (the test sends them)
         uint64_t hashSalt = 0;
         std::atomic<uint32_t> frame{0};
         std::atomic<bool> stop{false}, failed{false}, saidReady{false};
@@ -5604,7 +5605,7 @@ namespace
                         for (int k = 0; k < client.players(); ++k)
                             v.push_back(client.input(k, frame));
                     }
-                    if (sendHashes && frame % kHashEvery == 0)
+                    if ((sendHashes || client.takeoverFrame() == MatchClient::kNoFrame) && frame % kHashEvery == 0)
                         client.sendHash(frame, hashOf(frame));
                     const bool catchingUp = joiner && client.firstMissing() > frame + kReadyWithin;
                     if (joiner && !catchingUp && client.takeoverFrame() == MatchClient::kNoFrame && (!saidReady || frame % 15 == 0))
@@ -6079,8 +6080,34 @@ namespace
         j.ready(from);   // still at the state's frame, 200 behind
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(j.takeoverFrame() == MatchClient::kNoFrame);
+        // close to the room, and its state checked there (a hash of a frame the room agreed on): seated
+        const uint32_t checked = (ana->frame / WorldMember::kHashEvery - 1u) * WorldMember::kHashEvery;
+        j.sendHash(checked, ana->hashOf(checked));
         j.ready(ana->frame);
         CHECK(waitFor([&] { return j.takeoverFrame() != MatchClient::kNoFrame; }));
+        CHECK(!ana->failed);
+    }
+
+    // a joiner's word for its frame is not enough: one that says ready at a forged frame (here near the top of the counter) right after
+    // it got the state, with no hash of the room's checked, is not seated
+    TEST(world_joiner_with_a_forged_ready_is_not_seated)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient j;
+        std::string err;
+        CHECK(j.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && j.waitStarted(5000));
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return j.snapshot(state, from); }));
+        j.ready(0xFFFFFFF0u);
+        j.ready(ana->frame);
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        CHECK(j.takeoverFrame() == MatchClient::kNoFrame);
         CHECK(!ana->failed);
     }
 
@@ -6120,6 +6147,7 @@ namespace
         ana->client.stop();
         CHECK(readUntil(a, "LEFT WRLD").size() > 0u);
         const uint32_t left = bia->frame;
+        bia->sendHashes = true;   // the fight's only player now: its hashes are the room's
         CHECK(waitFor([&] { return bia->frame > left + 30; }));
         auto caio = startJoiner(cfg, c, "Caio");
         CHECK(waitFor([&] { return caio->client.takeoverFrame() != MatchClient::kNoFrame; }));
