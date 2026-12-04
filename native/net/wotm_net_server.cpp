@@ -696,7 +696,17 @@ namespace wotm_net
             if (!m.slots[i].gone || m.slots[i].bot)
                 newest = std::max(newest, m.inputs.nextMissing(static_cast<int>(i)));
         if (newest - std::min(newest, frame) > kReadyLag || !s.checked || newest - std::min(newest, s.matchedThrough) > kReadyCheckedLag)
+        {
+            // why it is not seated yet, once every 5 s (a joiner says ready again every 15 frames)
+            const Clock::time_point now = Clock::now();
+            if (now - s.readyHeldLoggedAt >= std::chrono::seconds(5))
+            {
+                s.readyHeldLoggedAt = now;
+                log("lobby %s: %s ready at frame %u not seated yet: the room's newest frame is %u, its state %s", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(),
+                    s.name.c_str(), frame, newest, s.checked ? ("matched through frame " + std::to_string(s.matchedThrough)).c_str() : "unchecked");
+            }
             return;
+        }
         const uint32_t t = newest + s.advised + 2u;
         for (uint32_t f = m.inputs.nextMissing(si); f < t; ++f)
             m.inputs.set(si, f, PadState::botInput());

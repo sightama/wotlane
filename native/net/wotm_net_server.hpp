@@ -178,6 +178,7 @@ namespace wotm_net
             int hashesMatched = 0;
             uint32_t matchedThrough = 0;     // the frame of its last matched hash: a check counts only a later frame
             bool checked = false;            // a hash of its matched the room's (matchedThrough is its newest)
+            Clock::time_point readyHeldLoggedAt{};   // when the last "ready ... not seated yet" line was logged
             uint32_t lastHash = 0;           // the frame of its last hash
             bool halfRate = false;           // the device can't compute 60 frames a second (a phone): the last pick as a donor
             bool away = false;               // the game is in the background (Away); only changes are passed on
