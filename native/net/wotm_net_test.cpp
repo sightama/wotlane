@@ -5170,24 +5170,43 @@ namespace
         CHECK(joinWorld(nine, full.port, "Nina", 10).rfind("ERROR world-full", 0) == 0u);
     }
 
-    TEST(world_takes_each_species_once_and_stock_monsters_only)
+    TEST(world_takes_up_to_four_of_a_species_and_stock_monsters_only)
     {
         ServerConfig cfg = worldConfig();
         cfg.worldStartWaitMs = 600000;
         RunningServer rs(cfg);
-        LineSocket a, b, c, d;
-        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
-        CHECK(joinWorld(b, cfg.port, "Bia", 3).rfind("ERROR", 0) == 0u);   // that species is taken
-        CHECK(joinWorld(c, cfg.port, "Caio", 1) == "JOINED WRLD");
-        c.sendLine("MONSTER 3");
-        CHECK(readUntil(c, "ERROR").size() > 0u);
-        c.sendLine("MONSTER 2");
-        CHECK(readUntil(c, "MEMBERS WRLD - Ana:3,Caio:2").size() > 0u);
-        hello(d, cfg.port);
-        d.sendLine("JOIN WRLD Duda 4:somemap");   // a created skin: not in the world
-        CHECK(readUntil(d, "").find("stock") != std::string::npos);
-        LineSocket e;
-        CHECK(joinWorld(e, cfg.port, "Edu", 15).find("playable") != std::string::npos);   // a boss is not a species to pick
+        LineSocket a, b, c, d, e;
+        CHECK(joinWorld(a, cfg.port, "Ana", 5) == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        CHECK(joinWorld(c, cfg.port, "Caio", 5) == "JOINED WRLD");
+        CHECK(joinWorld(d, cfg.port, "Duda", 5) == "JOINED WRLD");
+        CHECK(joinWorld(e, cfg.port, "Edu", 5) == "ERROR that monster is full in the world (4 max), pick another");
+        CHECK(joinWorld(e, cfg.port, "Edu", 1) == "JOINED WRLD");
+        e.sendLine("MONSTER 5");
+        CHECK(readUntil(e, "ERROR") == "ERROR that monster is full in the world (4 max), pick another");
+        d.sendLine("MONSTER 5");   // keeping own species when four are in does not count against self
+        CHECK(readUntil(d, "MEMBERS WRLD - Ana:5,Bia:5,Caio:5,Duda:5,Edu:1").size() > 0u);
+        d.sendLine("MONSTER 2");
+        CHECK(readUntil(d, "MEMBERS WRLD - Ana:5,Bia:5,Caio:5,Duda:2,Edu:1").size() > 0u);
+        e.sendLine("MONSTER 5");   // one of the four switched away, so the fourth slot is free again
+        CHECK(readUntil(e, "MEMBERS WRLD - Ana:5,Bia:5,Caio:5,Duda:2,Edu:5").size() > 0u);
+        LineSocket f;
+        hello(f, cfg.port);
+        f.sendLine("JOIN WRLD Fia 4:somemap");   // a created skin: not in the world
+        CHECK(readUntil(f, "").find("stock") != std::string::npos);
+        LineSocket g;
+        CHECK(joinWorld(g, cfg.port, "Gui", 15).find("playable") != std::string::npos);   // a boss is not a species to pick
+
+        ServerConfig fight = worldConfig();
+        fight.worldStartWaitMs = 150;
+        RunningServer rf(fight);
+        LineSocket p1, p2;
+        CHECK(joinWorld(p1, fight.port, "Ana", 5) == "JOINED WRLD");
+        CHECK(joinWorld(p2, fight.port, "Bia", 5) == "JOINED WRLD");
+        auto m1 = p::keyValues(p::words(readUntil(p1, "MATCH")));
+        auto m2 = p::keyValues(p::words(readUntil(p2, "MATCH")));
+        CHECK(m1["monsters"] == "5,5");
+        CHECK(m2["monsters"] == "5,5");
     }
 
     TEST(world_builds_must_agree_and_a_pinned_build_is_enforced)

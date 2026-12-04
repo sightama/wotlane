@@ -84,9 +84,14 @@ export function takeWorldRejoin(storage, now) {
   return ok ? { name: kept.name, monster: kept.monster } : null;
 }
 
-// the monster ids other members play: the world takes each species once
+// the monster ids four other members already play (all four stock costumes taken): the picker greys those out
+export const MAX_PER_SPECIES = 4;
 export function takenSpecies(members, myName) {
-  return new Set(members.members.filter((m) => m.name !== myName).map((m) => m.monster));
+  const counts = new Map();
+  for (const m of members.members) {
+    if (m.name !== myName) counts.set(m.monster, (counts.get(m.monster) ?? 0) + 1);
+  }
+  return new Set([...counts].filter(([, n]) => n >= MAX_PER_SPECIES).map(([id]) => id));
 }
 
 // Every visitor sees the world's button. ?world=0 turns it off for this browser (kept), ?world=1 turns it on again.
