@@ -1010,6 +1010,7 @@ static void personalListInput(bool startEdge, uint16_t buttons, uint8_t ly)
         {
             g_personalOptions = true;
             readPanel(g_panelPrev);   // the X that opened it is still held
+            std::fprintf(stderr, "[pause] personal menu: RECOMPILED OPTIONS opened\n");
         }
         else
         {
@@ -1046,7 +1047,10 @@ static bool personalFrame(uint16_t buttons, uint8_t ly, bool &start)
         if (!g_personalOptions)
             personalListInput(startEdge, buttons, ly);
         else if (panelInput(nullptr, nullptr, nullptr))
+        {
             g_personalOptions = false;   // back to the list
+            std::fprintf(stderr, "[pause] personal menu: RECOMPILED OPTIONS closed\n");
+        }
     }
     if (wasOpen && !g_personal.open())
     {
