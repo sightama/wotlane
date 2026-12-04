@@ -108,7 +108,10 @@ Cost: the VU0 object grows from 0.71 to 1.14 MB native and to 1.20 MB in wasm (t
 
 - Bit-exactness: `tools/vu0bench.sh --samples ~/wotm_private/vu0rec_base`: 840 kept calls, 0 differ, native and wasm.
   `WOTM_VU0AB`: 21 million calls 1 vs 1, 18 million with 8 monsters at 30 Hz, 0 mismatches. Every synctest below: 0 mismatches
-  (native 1 vs 1 17,700 checks, 8 monsters 6,900; Firefox 8,700 and 3,900; Chrome 13,800 and 2,100).
+  (native 1 vs 1 17,700 checks, 8 monsters 6,900; Firefox 8,700 and 3,900; Chrome 13,800 and 2,100). Desync matrix (`desync.mjs
+  --cases 3,4,8 --scenarios baseline,pause --firefox 1`, headless Chromium plus one Firefox tab per lobby, host load 26 to 40): 3 PASS
+  (3 baseline, 3 pause, 8 pause), 3 OVERLOAD (inconclusive: the server took a tab out for not keeping up), no state difference in any
+  trial. The 4 and 8 baseline trials are owed on a quiet machine.
 - Per call (`vu0bench --time 50 --ref HEAD`, 3 interleaved rounds, load average 10): native 29.6 / 41.1 / 50.3 ns against
   69.5 / 60.8 / 60.2 ns before; the wasm rounds under node were too noisy to read (159 to 442 ns, both arms).
 - Per frame (`WOTM_SIMAB=vu0`, old = `vu0base`, new = `vu0fast`, synctest back 2, 5 minutes each; native by thread CPU, browsers by
