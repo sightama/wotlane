@@ -25,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -272,6 +273,8 @@ struct AdpcmReader {
 // of the 32 master volumes, and a block sound still playing has its next grain in its list
 inline bool readerInRange(const AdpcmReader &a, size_t dataBytes) { return a.size <= dataBytes && a.pos <= a.size && a.loop <= a.size; }
 inline bool groupInRange(int group) { return group >= 0 && group < 32; }
+// how deep a restored block sound's children may nest (the restore reads each level with a call of its own)
+constexpr u32 kMaxBlockNesting = 32;
 inline bool nextGrainInRange(bool done, int nextGrain, size_t grains) { return done || (nextGrain >= 0 && size_t(nextGrain) < grains); }
 
 // One SPU2 voice: ADPCM -> resampling by pitch -> envelope -> left/right volume
@@ -559,7 +562,7 @@ private:
     void saveState(rollback::Writer &w) const;
     void saveBlock(rollback::Writer &w, const BlockSound &b, const std::unordered_map<const Voice *, u32> &index) const;
     void loadState(rollback::Reader &r);
-    std::unique_ptr<BlockSound> loadBlock(rollback::Reader &r, const std::vector<std::shared_ptr<Voice>> &voices);
+    std::unique_ptr<BlockSound> loadBlock(rollback::Reader &r, const std::vector<std::shared_ptr<Voice>> &voices, u32 depth = 1);
     void tickAll() {
         ++tick_;
         for (auto it = sounds_.begin(); it != sounds_.end();) it = it->second->tick() ? sounds_.erase(it) : std::next(it);
@@ -1105,6 +1108,7 @@ inline void Engine::loadState(rollback::Reader &r) {
                 if (g.type == G_RAND_PLAY || g.type == G_PLAY_CYCLE) grainState.push_back(r.pod<s16>());
     std::vector<std::shared_ptr<Voice>> voices(r.count(sizeof(u8) + sizeof(Voice::fifo)));
     std::vector<rollback::Blob> held;   // the streams' data stays alive until the streams below hold it again
+    std::vector<const Voice *> streamVoices;   // voices reading a stream's samples: a stream below must hold those samples
     for (auto &v : voices) {
         v = std::make_shared<Voice>();
         const u8 kind = r.pod<u8>();
@@ -1119,6 +1123,7 @@ inline void Engine::loadState(rollback::Reader &r) {
             if (!held.back()) return;
             v->src.data = held.back()->data();
             dataBytes = held.back()->size();
+            streamVoices.push_back(v.get());
         }
         AdpcmReader &a = v->src;
         r.pod(a.size), r.pod(a.pos), r.pod(a.loop), r.pod(a.h1), r.pod(a.h2), r.pod(a.ended), r.pod(a.honorFlags);
@@ -1130,6 +1135,7 @@ inline void Engine::loadState(rollback::Reader &r) {
         r.pod(v->paused), r.pod(v->envelope), r.pod(v->dead);
     }
     std::map<u32, std::unique_ptr<Sound>> sounds;
+    std::set<const Voice *> owned;   // voices whose samples a stream channel holds
     for (u32 n = r.count(sizeof(u32) + sizeof(u8)); n > 0 && r.ok; --n) {
         const u32 h = r.pod<u32>();
         if (r.pod<u8>() == 1) {
@@ -1149,10 +1155,13 @@ inline void Engine::loadState(rollback::Reader &r) {
             c.v = voices[vi];
             r.pod(c.vol), r.pod(c.pan);
             if (!(c.data = r.blob())) return;
+            if (c.data->data() == c.v->src.data) owned.insert(c.v.get());
         }
         sounds[h] = std::move(st);
     }
     if (!r.ok) return;
+    for (const Voice *v : streamVoices)   // else its samples would be freed once this restore is over
+        if (!owned.count(v)) { r.ok = false; return; }
     master_ = master;
     nextHandle_ = nextHandle, nextBank_ = nextBank, tick_ = tick, rng_ = rng;
     tickPhase_ = tickPhase;
@@ -1167,7 +1176,8 @@ inline void Engine::loadState(rollback::Reader &r) {
     voices_ = std::move(voices);
 }
 
-inline std::unique_ptr<BlockSound> Engine::loadBlock(rollback::Reader &r, const std::vector<std::shared_ptr<Voice>> &voices) {
+inline std::unique_ptr<BlockSound> Engine::loadBlock(rollback::Reader &r, const std::vector<std::shared_ptr<Voice>> &voices, u32 depth) {
+    if (depth > kMaxBlockNesting) { r.ok = false; return nullptr; }
     const auto bank = banks_.find(r.pod<u32>());
     const u32 sfx = r.pod<u32>();
     if (!r.ok || bank == banks_.end() || sfx >= bank->second->sounds.size()) { r.ok = false; return nullptr; }
@@ -1187,7 +1197,7 @@ inline std::unique_ptr<BlockSound> Engine::loadBlock(rollback::Reader &r, const 
         r.pod(v.tone), r.pod(v.gVol), r.pod(v.gPan), r.pod(v.base);
     }
     for (u32 n = r.count(2 * sizeof(u32)); n > 0 && r.ok; --n)
-        if (auto c = loadBlock(r, voices)) b->children.push_back(std::move(c));
+        if (auto c = loadBlock(r, voices, depth + 1)) b->children.push_back(std::move(c));
     if (!r.ok) return nullptr;
     return b;
 }

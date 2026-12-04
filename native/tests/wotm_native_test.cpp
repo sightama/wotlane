@@ -1841,6 +1841,12 @@ namespace
         const size_t pos = size + 16;
         std::memcpy(pastSize.bytes.data() + at + sizeof size, &pos, sizeof pos);
         CHECK(refusedUnchanged(pastSize));
+        // a stream voice reading samples no stream of the snapshot holds (they would be freed once the restore is over)
+        rb::Snapshot unowned = good;
+        unowned.blobs.push_back(std::make_shared<const std::vector<uint8_t>>(*good.blobs[0]));
+        const uint32_t otherBlob = 1;
+        std::memcpy(unowned.bytes.data() + at - sizeof otherBlob, &otherBlob, sizeof otherBlob);
+        CHECK(refusedUnchanged(unowned));
         // the stream's own record: its handle, its kind (2: a stream), then its group (29 here)
         uint32_t group = 29;
         std::vector<uint8_t> sound(sizeof music + 1 + sizeof group);
@@ -1856,6 +1862,46 @@ namespace
         e.stopAll();
         e.setFrameLocked(false);
         e.setReader(nullptr);
+    }
+
+    // A block sound's children nest only a few deep; a snapshot nesting them deeper than kMaxBlockNesting is refused (each level is a
+    // call of the restore), and a shallow nesting still loads
+    TEST(sound_engine_refuses_block_sounds_nested_too_deep)
+    {
+        auto &e = wotm::snd::Engine::get();
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBankData(testSoundBank());
+        const uint32_t h = e.play(bank, 1, 0x400, 0, 0, 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot good;
+        st.save(good, 0);
+        CHECK(st.load(good) && good.ends.size() == 1u);
+        // the only sound is the last record: its handle, kind 1 (a block), the block, and the block's child count (0)
+        std::vector<uint8_t> record(sizeof h + 1);
+        std::memcpy(record.data(), &h, sizeof h);
+        record[sizeof h] = 1;
+        const auto r = std::search(good.bytes.begin(), good.bytes.end(), record.begin(), record.end());
+        CHECK(r != good.bytes.end());
+        const size_t from = static_cast<size_t>(r - good.bytes.begin()) + record.size(), to = good.bytes.size() - sizeof(uint32_t);
+        const std::vector<uint8_t> block(good.bytes.begin() + static_cast<std::ptrdiff_t>(from), good.bytes.begin() + static_cast<std::ptrdiff_t>(to));
+        auto nested = [&](uint32_t depth) {
+            rb::Snapshot s = good;
+            s.bytes.resize(from);
+            for (uint32_t d = 1; d <= depth; ++d)
+            {
+                const uint32_t children = d < depth ? 1u : 0u;
+                s.bytes.insert(s.bytes.end(), block.begin(), block.end());
+                s.bytes.insert(s.bytes.end(), reinterpret_cast<const uint8_t *>(&children), reinterpret_cast<const uint8_t *>(&children) + sizeof children);
+            }
+            s.ends[0] = s.bytes.size();
+            return s;
+        };
+        CHECK(st.load(nested(3)));
+        CHECK(!st.load(nested(wotm::snd::kMaxBlockNesting + 1)));
+        CHECK(st.load(good));
+        e.stopAll();
+        e.setFrameLocked(false);
     }
 
     // A snapshot that refers to other banks (one was loaded since) is refused, and the engine stays exactly as it was
