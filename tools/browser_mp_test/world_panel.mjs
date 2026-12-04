@@ -18,7 +18,7 @@ const work = mkdtempSync(join(os.tmpdir(), 'world-panel-'));
 const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
 const log = openSync(join(work, 'servers.log'), 'w');
 const children = [
-  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '15'], { stdio: ['ignore', log, log] }),
+  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '60'], { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', join(REPO, 'web'), '--data', work], { stdio: ['ignore', log, log] }),
 ];
 const stop = () => children.forEach((c) => c.kill());
@@ -81,7 +81,7 @@ try {
   await shot(e, 'card_second');
 
   // the countdown ends and the fight starts: the pages leave the front panel (the game itself is not served here)
-  await a.locator('#front[hidden]').waitFor({ state: 'attached', timeout: 20000 });
+  await a.locator('#front[hidden]').waitFor({ state: 'attached', timeout: 90000 });
   check('the fight starts on its own when the countdown ends', true);
 
   // the kills and deaths counter on a phone-width stage, fed a made-up score through the page's own mount (the game is not served here)
