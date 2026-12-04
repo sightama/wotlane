@@ -1,12 +1,13 @@
 // ABOUTME: Live global world check: two headless, muted pages join the world on the live site (?world=1) through the front panel, the
 // ABOUTME: server starts the fight by itself, and the pages' state hashes agree on every shared frame and their K/D counters match.
-// Usage: node tools/browser_mp_test/world_live.mjs [--url https://playwotm.com/] [--frames 400]
+// Usage: node tools/browser_mp_test/world_live.mjs [--url https://playwotm.com/] [--frames 400] [--wait-secs 600] [--monsters 3,5]
 import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
 
 const arg = (name, d) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : d);
 const worldUrl = new URL(arg('--url', 'https://playwotm.com/'));   // the site, with ?world=1 added to whatever query it has
 worldUrl.searchParams.set('world', '1');
 const FRAMES = Number(arg('--frames', '400'));
+const WAIT_SECS = Number(arg('--wait-secs', '600'));   // how long the pages may take to reach FRAMES (a world rotation needs over 600)
 if (!(FRAMES > 0)) { console.log('usage: node tools/browser_mp_test/world_live.mjs [--url <site>] [--frames <n>]'); process.exit(2); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -18,7 +19,8 @@ const pw = await loadPlaywright();
 const [browser] = await launchBrowsers(pw, { n: 2, unlockFrames: true });   // headless, muted
 try {
   const players = [];
-  for (const [name, monster] of [[`W1-${tag}`, '3'], [`W2-${tag}`, '5']]) {
+  const monsters = arg('--monsters', '3,5').split(',');   // the two players' monsters (the same twice: one species shared)
+  for (const [name, monster] of [[`W1-${tag}`, monsters[0]], [`W2-${tag}`, monsters[1] ?? monsters[0]]]) {
     const page = await (await browser.newContext({ viewport: { width: 640, height: 400 } })).newPage();
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -33,7 +35,7 @@ try {
   check('both players sit in the world card', true);
   const logOf = (p) => p.page.evaluate(() => (window.wotmLog || []).join('\n'));
   const lastHash = (t) => Math.max(-1, ...hashes(t).keys());
-  const until = Date.now() + 600000;
+  const until = Date.now() + WAIT_SECS * 1000;
   let texts = [];
   while (Date.now() < until) {
     texts = await Promise.all(players.map(logOf));
