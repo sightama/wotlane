@@ -2,6 +2,7 @@
 // ABOUTME: it lost or could not take the pointer (click the game to capture it). It reads the browser's pointer lock; it changes no input.
 'use strict';
 
+(function () {
 const SHOW_MS = 4000;
 // how long the browser may take to grant a request before it counts as refused (a request without a gesture, after Esc, or in a
 // tab that is not focused is refused with no event in some browsers)
@@ -29,7 +30,10 @@ class MouseHint {
     const request = canvas.requestPointerLock;
     canvas.requestPointerLock = (...args) => {
       this.onRequest();
-      return request?.apply(canvas, args);
+      // a refused request (no gesture, tab not focused) is no error of the page's: the browser says so with pointerlockerror, or
+      // with a rejection in some browsers, which counts the same
+      const result = request?.apply(canvas, args);
+      return typeof result?.catch === 'function' ? result.catch(() => this.onRefused()) : result;
     };
     const exit = doc.exitPointerLock;
     doc.exitPointerLock = (...args) => {
@@ -68,6 +72,7 @@ class MouseHint {
   }
 
   onRefused() {
+    this.clearTimer(this.takeTimer);
     if (this.wanted && !this.locked) this.show(TEXT.unlocked);
   }
 
@@ -98,3 +103,4 @@ function installMouseHint({ win, canvas }) {
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { SHOW_MS, TAKE_MS, TEXT, MouseHint, installMouseHint };
 else Object.assign(globalThis, { wotmInstallMouseHint: installMouseHint });
+})();

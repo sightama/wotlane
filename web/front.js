@@ -317,14 +317,13 @@ function showMemberStatus() {
 const audioWatch = installAudioWatch(window);
 // the page's master volume (web/volume.js): on every audio context the page makes, and the boot movies; remembered in this browser
 const volume = installMasterVolume(window, { level: recall(VOLUME_KEY, DEFAULT_LEVEL), media: [$('movieVideo')] });
-volume.onChange((level) => {
-  remember(VOLUME_KEY, String(level));
+volume.onChange((level) => {   // the slider that was not moved follows (the Settings slider saves its own value, settings_ui.js)
   for (const input of [$('volume'), $('opt_VOLUME')]) if (input && Number(input.value) !== level) input.value = String(level);
   const out = $('opt_VOLUME')?.nextElementSibling;
   if (out) out.textContent = level + '%';
 });
 $('volume').value = String(volume.level);
-$('volume').addEventListener('input', () => volume.set($('volume').value));
+$('volume').addEventListener('input', () => { volume.set($('volume').value); remember(VOLUME_KEY, String(volume.level)); });
 const LAST_DIAG = 'wotlane.lastdiag';
 let diagReporter = null;
 

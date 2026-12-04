@@ -73,6 +73,20 @@ test('a request the browser does not grant (no gesture, tab not focused) shows t
   assert.equal(f.el.textContent, TEXT.unlocked);
 });
 
+test('a refused request clears the take timer: no second click hint from it, and the browser\'s rejection is caught', async () => {
+  const f = fixture();
+  f.canvas.requestPointerLock = () => Promise.reject(new Error('not focused'));
+  const hint = new MouseHint({ doc: f.doc, canvas: f.canvas, el: f.el, setTimer: f.hint.setTimer, clearTimer: f.hint.clearTimer });
+  hint.install();
+  const result = f.canvas.requestPointerLock();
+  await result;   // the wrapper hands back a promise that does not reject
+  f.fire('pointerlockerror');
+  assert.equal(f.el.textContent, TEXT.unlocked);
+  f.el.textContent = '';
+  f.advance(TAKE_MS);
+  assert.equal(f.el.textContent, '', 'the take timer was cleared by the refusal');
+});
+
 test('a request that is granted in time shows no click hint', () => {
   const f = fixture();
   f.canvas.requestPointerLock();

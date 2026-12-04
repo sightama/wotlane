@@ -1,12 +1,12 @@
 // ABOUTME: Front panel and stage check for the master volume slider (web/volume.js) and the mouse capture hint (web/mouse_hint.js) on web/
 // ABOUTME: served as the site, without the game: one headless muted page. Checks the Settings slider, the bar slider, the storage, the gain and the hint texts.
-// Usage: node tools/browser_mp_test/page_ux.mjs [--keep-shots <dir>] [--headed]   (headless Chromium refuses the pointer lock, so the
+// Usage: node tools/browser_mp_test/page_ux.mjs [--keep-shots <dir>] [--headed] [--browser chromium|firefox]   (headless Chromium refuses the pointer lock, so the
 // granted path, the Esc hint and the release, is checked only with --headed: a short visible window)
 import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import os from 'node:os';
-import { REPO, freePort, loadPlaywright } from './lib/infra.mjs';
+import { REPO, freePort, loadPlaywright, muted } from './lib/infra.mjs';
 
 const shots = process.argv.includes('--keep-shots') ? process.argv[process.argv.indexOf('--keep-shots') + 1] : null;
 if (shots) mkdirSync(shots, { recursive: true });
@@ -24,14 +24,21 @@ process.on('exit', () => server.kill());
 try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${web}/`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
   const pw = await loadPlaywright();
-  const browser = await pw.chromium.launch({ headless: !process.argv.includes('--headed'), args: ['--mute-audio'] });
+  const headless = !process.argv.includes('--headed');
+  const which = process.argv.includes('--browser') ? process.argv[process.argv.indexOf('--browser') + 1] : 'chromium';
+  const browser = which === 'firefox' ? await pw.firefox.launch(muted('firefox', { headless })) : await pw.chromium.launch(muted('chromium', { headless }));
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const page = await context.newPage();
   page.on('pageerror', (e) => pageErrors.push(e.message));
   const shot = (name) => shots && page.screenshot({ path: join(shots, name + '.png') });
   const stored = () => page.evaluate(() => localStorage.getItem('wotlane.volume'));
-  // a context made now: its destination is the page's master gain
-  const gainOfNewContext = () => page.evaluate(() => { const c = new AudioContext(); window.keptCtx ??= c; const g = c.destination.gain?.value; return g; });
+  // a context made now, with a node connected to its destination: connect() hands back the node it really went to, the master gain
+  const gainOfNewContext = () => page.evaluate(() => {
+    const c = new AudioContext();
+    const master = c.createGain().connect(c.destination);
+    window.keptMaster ??= master;
+    return master instanceof GainNode && master !== c.destination ? master.gain.value : NaN;
+  });
   const value = (sel) => page.locator(sel).inputValue();
 
   await page.goto(`http://127.0.0.1:${web}/`);
@@ -45,7 +52,7 @@ try {
   check('moving the Settings slider remembers 40 and shows 40%', (await stored()) === '40' && (await page.locator('#opt_VOLUME + output').innerText()) === '40%', `stored ${await stored()}`);
   check('the bar slider follows', (await value('#volume')) === '40', await value('#volume'));
   check('a context made now plays through a gain at 0.4', Math.abs((await gainOfNewContext()) - 0.4) < 1e-6, String(await gainOfNewContext()));
-  check('the context made before the change follows too', Math.abs((await page.evaluate(() => window.keptCtx.destination.gain.value)) - 0.4) < 1e-6);
+  check('the context made before the change follows too', Math.abs((await page.evaluate(() => window.keptMaster.gain.value)) - 0.4) < 1e-6);
   await shot('settings-volume');
 
   await page.reload();
@@ -55,30 +62,36 @@ try {
   await page.click('#tab-game');
   check('and so does the Settings slider', (await value('#opt_VOLUME')) === '40', await value('#opt_VOLUME'));
   check('a context on the reloaded page starts at 0.4', Math.abs((await gainOfNewContext()) - 0.4) < 1e-6);
+  // the destination is still the browser's, and an audio worklet (PR #271's sound output) still loads and connects
+  const audio = await page.evaluate(async () => {
+    const c = new AudioContext();
+    const max = c.destination.maxChannelCount;
+    const url = URL.createObjectURL(new Blob(['registerProcessor("silence", class extends AudioWorkletProcessor { process() { return true; } })'], { type: 'application/javascript' }));
+    await c.audioWorklet.addModule(url);
+    const node = new AudioWorkletNode(c, 'silence', { numberOfInputs: 0, outputChannelCount: [2] });
+    const to = node.connect(c.destination);
+    return { max, isDestination: c.destination instanceof AudioDestinationNode, through: to instanceof GainNode, state: c.state };
+  });
+  check('the destination keeps its maxChannelCount and an audio worklet node connects through the master gain', audio.max >= 2 && audio.isDestination && audio.through, JSON.stringify(audio));
   await page.click('#closeSettings');
 
   // the stage as during a game (the front panel gone): the bar's slider mutes
   await page.evaluate(() => { document.getElementById('front').hidden = true; document.getElementById('stage').inert = false; });
   await page.locator('#volume').fill('0');
-  check('the bar slider at 0 mutes: stored 0, gain 0', (await stored()) === '0' && (await page.evaluate(() => window.keptCtx.destination.gain.value)) === 0);
+  check('the bar slider at 0 mutes: stored 0, gain 0', (await stored()) === '0' && (await page.evaluate(() => window.keptMaster.gain.value)) === 0);
   await shot('bar-volume');
 
   // the mouse hint, as boot.js installs it when the game starts; a click on the canvas asks for the pointer as the game's GLFW does
   await page.evaluate(() => {
     const canvas = document.getElementById('canvas');
     window.wotmInstallMouseHint({ win: window, canvas });
-    canvas.addEventListener('click', () => {
-      canvas.requestPointerLock();
-      // the raw request too, for its reason when the browser refuses (the page's own guard, web/support.js, drops it)
-      Promise.resolve(HTMLElement.prototype.requestPointerLock.call(canvas)).catch((e) => { window.lockRefusal = String(e); });
-    }, { once: true });
+    canvas.addEventListener('click', () => canvas.requestPointerLock(), { once: true });
   });
   await page.bringToFront();
   await page.click('#canvas', { position: { x: 400, y: 300 } });
   await sleep(700);   // past TAKE_MS: a granted lock shows the Esc hint, a refused one the click hint
   const hint = await page.locator('#mouseHint').evaluate((el) => ({ hidden: el.hidden, text: el.textContent }));
   const locked = await page.evaluate(() => document.pointerLockElement?.id === 'canvas');
-  if (!locked) console.log('pointer lock refused: ' + (await page.evaluate(() => window.lockRefusal ?? 'no reason given')));
   const expected = locked ? 'Esc releases the mouse' : 'Click the game to capture the mouse. Esc releases it.';
   check(`after the game asks for the pointer (${locked ? 'granted' : 'refused by this browser'}) the hint shows "${expected}"`, !hint.hidden && hint.text === expected, JSON.stringify(hint));
   await shot('mouse-hint-' + (locked ? 'locked' : 'unlocked'));

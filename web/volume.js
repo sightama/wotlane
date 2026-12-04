@@ -1,5 +1,5 @@
-// ABOUTME: The page's master volume: every AudioContext the page makes plays through one GainNode at the chosen level, so the game's
-// ABOUTME: sound (raylib's script processor, the sound worklet, the narrator) and the boot movies follow a single slider, remembered per browser.
+// ABOUTME: The page's master volume: a GainNode between every node that connects to an AudioContext's destination and the destination
+// ABOUTME: itself, so the game's sound (raylib's script processor, the sound worklet, the narrator) and the boot movies follow one slider, remembered per browser.
 
 export const DEFAULT_LEVEL = 100;
 // the localStorage key under front.js's remember/recall ('wotlane.' + KEY); the Settings page option VOLUME uses the same key
@@ -12,36 +12,48 @@ export function clampLevel(v) {
   return Math.min(100, Math.max(0, Math.round(n)));
 }
 
-// Wraps win.AudioContext so each context's `destination` is a gain at level/100 that plays into the real output: nodes that connect
-// to ctx.destination (raylib's ScriptProcessorNode, the sound worklet's gain) go through it without knowing. Install before the game
-// makes its context; composes with other wrappers of AudioContext (movies.js installAudioHold). `media`: elements whose .volume
-// follows too (the boot movies' video). Gives { level, set(level), onChange(fn) }.
+// Wraps AudioNode.prototype.connect and disconnect: a connection to a context's destination goes to that context's master gain (one
+// per context, made on first use, playing into the real destination) at level/100. The destination itself stays the browser's
+// (maxChannelCount and the rest), and AudioContext is not touched (movies.js wraps it; Safari has only webkitAudioContext). Install
+// before the game makes its context. `media`: elements whose .volume follows too (the boot movies' video). Gives
+// { level, set(level), onChange(fn), gains } (gains: the master gains of the contexts still open, for tests)
 export function installMasterVolume(win, { level = DEFAULT_LEVEL, media = [] } = {}) {
-  const gains = [];
+  let gains = [];
   const listeners = [];
   let current = clampLevel(level);
   const apply = () => {
     const g = current / 100;
+    gains = gains.filter((gain) => gain.context?.state !== 'closed');
     for (const gain of gains) gain.gain.value = g;
-    for (const m of media) m.volume = g;
+    for (const m of media) if (m) m.volume = g;
   };
-  const Native = win.AudioContext ?? win.webkitAudioContext;
-  if (Native) {
-    const realDestination = Object.getOwnPropertyDescriptor(win.BaseAudioContext?.prototype ?? Native.prototype, 'destination')?.get;
-    win.AudioContext = class extends Native {
-      constructor(...args) {
-        super(...args);
-        const gain = this.createGain();
+  const Node = win.AudioNode, Destination = win.AudioDestinationNode;
+  if (Node?.prototype?.connect && Destination) {
+    const masters = new WeakMap();   // context -> its master gain
+    const connect = Node.prototype.connect, disconnect = Node.prototype.disconnect;
+    const masterOf = (dest) => {
+      const ctx = dest.context;
+      let gain = masters.get(ctx);
+      if (!gain) {
+        gain = ctx.createGain();
         gain.gain.value = current / 100;
-        gain.connect(realDestination ? realDestination.call(this) : super.destination);
+        connect.call(gain, dest);
+        masters.set(ctx, gain);
         gains.push(gain);
-        Object.defineProperty(this, 'destination', { value: gain, configurable: true });
       }
+      return gain;
+    };
+    Node.prototype.connect = function (to, ...rest) {
+      return connect.call(this, to instanceof Destination ? masterOf(to) : to, ...rest);
+    };
+    Node.prototype.disconnect = function (from, ...rest) {
+      return disconnect.call(this, from instanceof Destination && masters.has(from.context) ? masters.get(from.context) : from, ...rest);
     };
   }
   apply();
   return {
     get level() { return current; },
+    get gains() { return gains; },
     set(level) {
       const next = clampLevel(level);
       if (next === current) return;
