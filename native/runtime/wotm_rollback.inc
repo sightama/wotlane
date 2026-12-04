@@ -885,6 +885,10 @@ namespace wotm_rollback
 
     bool on() { return hybrid::on(); }
 
+    // a frame that is final (every input up to it arrived and every prediction before it was checked) and went into the desync hash:
+    // no rollback can go back before it
+    bool isFinal(uint32_t frame) { return hybrid::on() && hybrid::g_hashed != hybrid::kNone && frame <= hybrid::g_hashed; }
+
     // a late joiner restored the room's state of `frame` (wotm_dropin.inc): the states kept and the predictions made before it are of
     // another history, and the desync hash goes on from that frame
     void droppedIn(uint32_t frame)

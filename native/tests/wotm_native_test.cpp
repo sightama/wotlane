@@ -1477,6 +1477,60 @@ namespace
         }
     }
 
+    // ---- a member's answer to the server's ask for the room's state at a frame (wotm_dropin.hpp DonorAnswer) ----
+
+    using Step = wotm::dropin::DonorAnswer::Step;
+    constexpr uint32_t kNoAsk = wotm::dropin::kNoFrame;
+
+    // without rollback the live state at the asked frame's boundary is the room's: sent there, once; a frame past it can't be sent
+    TEST(dropin_donor_without_rollback_sends_the_live_state_at_the_frame_asked)
+    {
+        wotm::dropin::DonorAnswer d;
+        CHECK(d.boundary(kNoAsk, 100, false, false, false) == Step::None);
+        CHECK(d.boundary(105, 100, false, false, false) == Step::None);
+        CHECK(d.boundary(105, 105, false, false, false) == Step::Send);
+        CHECK(d.boundary(105, 106, false, false, false) == Step::None);   // answered: the ask stays up until the state is handed over
+        CHECK(d.boundary(110, 112, false, false, false) == Step::Late);
+        CHECK(d.boundary(110, 113, false, false, false) == Step::None);
+    }
+
+    // with rollback the boundary of the frame asked may run on predicted inputs: the live state is kept there and sent only once the
+    // frame is final (every input up to it arrived and every prediction before it was checked)
+    TEST(dropin_donor_with_rollback_sends_the_kept_state_once_the_frame_is_final)
+    {
+        wotm::dropin::DonorAnswer d;
+        CHECK(d.boundary(105, 104, false, true, false) == Step::None);
+        CHECK(d.boundary(105, 105, false, true, false) == Step::Keep);
+        CHECK(d.boundary(105, 106, false, true, false) == Step::None);      // frame 105 isn't final yet
+        CHECK(d.boundary(105, 107, false, true, true) == Step::SendKept);
+        CHECK(d.boundary(105, 108, false, true, true) == Step::None);
+    }
+
+    // a redo that passes the frame asked again (a prediction before it was wrong) keeps the corrected state; redone frames past it do
+    // nothing, and the state goes out at the present once the frame is final
+    TEST(dropin_donor_with_rollback_keeps_the_state_again_when_a_redo_passes_the_frame)
+    {
+        wotm::dropin::DonorAnswer d;
+        CHECK(d.boundary(105, 105, false, true, false) == Step::Keep);
+        CHECK(d.boundary(105, 106, false, true, false) == Step::None);
+        CHECK(d.boundary(105, 104, true, true, false) == Step::None);     // the redo from frame 104
+        CHECK(d.boundary(105, 105, true, true, false) == Step::Keep);
+        CHECK(d.boundary(105, 106, true, true, false) == Step::None);
+        CHECK(d.boundary(105, 107, false, true, false) == Step::None);    // back at the present, 105 not final
+        CHECK(d.boundary(105, 108, false, true, true) == Step::SendKept);
+    }
+
+    // an ask that arrives during a redo of the frame asked is answered from that pass; one whose frame was never passed is late
+    TEST(dropin_donor_with_rollback_keeps_a_redone_frame_and_is_late_past_one_never_passed)
+    {
+        wotm::dropin::DonorAnswer d;
+        CHECK(d.boundary(105, 105, true, true, false) == Step::Keep);
+        CHECK(d.boundary(105, 109, false, true, true) == Step::SendKept);
+        wotm::dropin::DonorAnswer late;
+        CHECK(late.boundary(105, 107, false, true, false) == Step::Late);
+        CHECK(late.boundary(105, 108, false, true, true) == Step::None);
+    }
+
     // ---- a world fight's seats 5 to 8 change hands between the game's AI and a player at a frame (wotm_seats.hpp) ----
 
     // the seat follows its input's bot mark: the AI while it carries it, the pad from the frame it doesn't; an unchanged seat writes nothing

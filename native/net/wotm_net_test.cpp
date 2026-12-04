@@ -6205,24 +6205,24 @@ namespace
         CHECK(bia->answered == 1);
     }
 
-    // drop-in doesn't work with the rollback netcode yet (a donor's kept state is of another point of the frame than a live save): a
-    // world fight one of whose members runs it (its Window) takes no joiner, and one already waiting is refused
-    TEST(world_fight_with_a_rollback_member_takes_no_joiner)
+    // a world fight one of whose members runs the rollback netcode (its Window) takes joiners like any other: a donor with rollback
+    // sends the state of the frame asked once that frame is final (wotm_dropin.hpp DonorAnswer), so the joiner waiting gets its seat
+    // and the next one joins
+    TEST(world_fight_with_a_rollback_member_takes_joiners)
     {
         ServerConfig cfg = worldConfig();
         RunningServer rs(cfg);
         LineSocket a, b, c;
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
-        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
-        MatchClient waiting;
-        std::string err;
-        CHECK(waiting.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && waiting.waitStarted(5000));
         ana->client.setBudget(2);
-        CHECK(waitFor([&] { return waiting.status() == Status::Rejected; }));
-        CHECK(waiting.message().find("rollback") != std::string::npos);
-        CHECK(joinWorld(c, cfg.port, "Caio", 10).rfind("ERROR world-busy", 0) == 0u);
-        CHECK(!ana->failed);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        CHECK(waitFor([&] { return bia->frame > bia->client.takeoverFrame() + 30; }));
+        CHECK(bia->client.status() == Status::Running && ana->answered == 1);
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(!ana->failed && !bia->failed);
     }
 
     // a joiner still catching up plays no seat: its path doesn't count toward the lead the members are measured against, so a long round
@@ -6249,7 +6249,7 @@ namespace
         CHECK(waited < 500.0);
     }
 
-    // only a seated member turns a fight's rollback on: a joiner's Window (a hostile one would close the fight to every joiner) is ignored
+    // a joiner's Window (a hostile one, or its own rollback) changes nothing for the fight's other joiners
     TEST(world_joiners_window_doesnt_close_the_fight_to_joiners)
     {
         ServerConfig cfg = worldConfig();

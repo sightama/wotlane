@@ -7,8 +7,10 @@
 //   one of the neutral frames before the fight's starting delay. There a member keeps the hashes of that state (the base of what it
 //   sends) and a joiner keeps the whole state (the base it rebuilds on); the joiner gets there without anyone's inputs and waits there
 //   for the room's state.
-//   A member asked for the state (MatchClient::snapshotAsked) saves it at the frame asked, once confirmed (with
-//   WOTM_ROLLBACK: every input up to it arrived and no prediction is left unchecked) and encodes and sends it on another thread.
+//   A member asked for the state (MatchClient::snapshotAsked) saves it at the boundary of the frame asked and encodes and sends it on
+//   another thread. With WOTM_ROLLBACK that boundary may run on predicted inputs: the state is kept there (again at every redo that
+//   passes the frame) and sent once the frame is final (wotm::dropin::DonorAnswer), so every donor's state is of the same point of
+//   the same history whether it runs rollback or not.
 //   A joiner restores it and runs the frames since without the pacing wait, the drawing capture or sound output, its seat still the
 //   bot's; near the newest frame its inputs allow it says ready, and its seat becomes its own at the takeover frame the server picks.
 //   One that falls further behind for kGiveUpSec gives up (the page tries again later).
@@ -42,7 +44,13 @@ namespace wotm_dropin
                 thread.join();
         }
     } g_encoder;
-    uint32_t g_answered = wotm_net::MatchClient::kNoFrame;   // the frame of the last ask it answered
+    static_assert(wotm::dropin::kNoFrame == wotm_net::MatchClient::kNoFrame);
+    wotm::dropin::DonorAnswer g_answer;      // a member's: what to do about the server's ask at each boundary
+    struct Saved                             // the live state of a boundary, on its way to a joiner
+    {
+        std::shared_ptr<rb::Snapshot> state;
+        double saveMs = 0.0;
+    } g_kept;                                // with rollback: the asked frame's, until that frame is final
     clk::time_point g_restoredAt;
     uint32_t g_restoredFrame = 0;
     constexpr uint32_t kReadyWithin = 6;     // a joiner this close to the newest frame its inputs allow says ready
@@ -70,22 +78,51 @@ namespace wotm_dropin
 
     double ms(clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
 
-    // the room's state is wanted: saved now, encoded and sent on another thread (one at a time)
-    void sendState(uint32_t frame)
+    // the live state of this boundary
+    Saved saveState(uint32_t frame)
     {
         const auto t0 = clk::now();
-        auto s = std::make_shared<rb::Snapshot>();
-        wotm_rollback::g_state.save(*s, frame);
-        const double saveMs = ms(t0, clk::now());
+        Saved k{std::make_shared<rb::Snapshot>(), 0.0};
+        wotm_rollback::g_state.save(*k.state, frame);
+        k.saveMs = ms(t0, clk::now());
+        return k;
+    }
+
+    // a state the room wants: encoded and sent on another thread (one at a time)
+    void sendState(Saved k)
+    {
         if (g_encoder.thread.joinable())
             g_encoder.thread.join();
-        g_encoder.thread = std::thread([s, saveMs] {
+        g_encoder.thread = std::thread([k] {
             const auto t1 = clk::now();
-            const std::vector<uint8_t> bytes = wotm::dropin::encode(wotm_rollback::g_state, *s, g_baseline);
-            wotm_sync::g_net->sendSnapshot(s->frame, bytes);
-            std::fprintf(stderr, "[dropin] sent the state of frame %u: %zu bytes (save %.1f ms, encode %.1f ms)\n", s->frame, bytes.size(),
-                         saveMs, ms(t1, clk::now()));
+            const std::vector<uint8_t> bytes = wotm::dropin::encode(wotm_rollback::g_state, *k.state, g_baseline);
+            wotm_sync::g_net->sendSnapshot(k.state->frame, bytes);
+            std::fprintf(stderr, "[dropin] sent the state of frame %u: %zu bytes (save %.1f ms, encode %.1f ms)\n", k.state->frame, bytes.size(),
+                         k.saveMs, ms(t1, clk::now()));
         });
+    }
+
+    // a member at a boundary (`redo`: a frame run again by a rollback): the server's ask for the room's state, of the very frame asked
+    // (two members' states of it are compared); with rollback, kept at that frame and sent once the frame is final
+    void answerAsk(uint32_t frame, bool redo)
+    {
+        using Step = wotm::dropin::DonorAnswer::Step;
+        const uint32_t asked = wotm_sync::g_net->snapshotAsked();
+        switch (g_answer.boundary(asked, frame, redo, wotm_rollback::on(), wotm_rollback::isFinal(asked)))
+        {
+        case Step::None:
+            return;
+        case Step::Keep:
+            g_kept = saveState(frame);
+            return;
+        case Step::Send:
+            return sendState(saveState(frame));
+        case Step::SendKept:
+            return sendState(std::move(g_kept));
+        case Step::Late:
+            std::fprintf(stderr, "[dropin] asked for the state of frame %u at frame %u: can't send it\n", asked, frame);
+            return;
+        }
     }
 
     // The host state a restore wrote that host code later uses as an array index or a length: in a state from another player's machine
@@ -250,9 +287,14 @@ namespace wotm_dropin
             g_selfTest = false;
             return selfTest(ctx, wotm_sync::g_index);
         }
-        if (g_phase == Phase::Off || !wotm_sync::g_levelLoaded || wotm_rollback::resimulating() ||
-            GPR_U32(ctx, 31) - kFightLoop >= kFightLoopSize)
+        if (g_phase == Phase::Off || !wotm_sync::g_levelLoaded || GPR_U32(ctx, 31) - kFightLoop >= kFightLoopSize)
             return;
+        if (wotm_rollback::resimulating())   // a redo passing the frame asked keeps its corrected state; nothing else happens in one
+        {
+            if (g_phase == Phase::Playing)
+                answerAsk(wotm_sync::g_index, true);
+            return;
+        }
         if (wotm_rollback::g_state.size() == 0)
         {
             wotm_rollback::g_ctx = ctx;
@@ -307,15 +349,6 @@ namespace wotm_dropin
             std::fprintf(stderr, "[dropin] seat %d is this player's from frame %u (%.1f s after the restore)\n",
                          wotm_sync::g_net->localPlayer() + 1, t, ms(g_restoredAt, clk::now()) / 1000.0);
         }
-        // a member's state for a joiner, of the very frame asked (the server takes no joiner in a fight with the rollback netcode, whose
-        // kept states are of another point of the frame)
-        const uint32_t asked = wotm_sync::g_net->snapshotAsked();
-        if (asked == wotm_net::MatchClient::kNoFrame || asked == g_answered || frame < asked)
-            return;
-        g_answered = asked;   // the ask stays up until the encoder thread hands the state over
-        if (frame == asked && !wotm_rollback::on())
-            sendState(frame);
-        else   // the server compares two members' states of that very frame: a later one can't be among them
-            std::fprintf(stderr, "[dropin] asked for the state of frame %u at frame %u: can't send it\n", asked, frame);
+        answerAsk(frame, false);
     }
 }
