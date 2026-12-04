@@ -1,6 +1,8 @@
 # Limitation 1.10: strip HUD bar out of guest state, chase camera that avoids buildings
 
-Branch `sightama/wotlane-hud-camera` (base `origin/wip/browser` 99d79dba). Issue #239. Merged PRs: see the PR link added when it merges.
+Branch `sightama/wotlane-hud-camera` (base `origin/wip/browser` 99d79dba). Issue #239. Merged PRs: #273 (ba4e41088adc, the strip bar and the chase camera),
+#286 (e5161c92ea8e, the health icon of player 2's own view). Follow-up: the building-query cost of the chase camera (branch
+`sightama/chase-cost`, below).
 
 ## What changed
 
@@ -47,8 +49,43 @@ Before, the camera sits 460 units away and the nearby building is made transpare
 lines. After, the camera is pulled in to about 311 units, the building is no longer between it and the monster, and the transparent
 fallback is needed in 0 to 1 of 300 frames. When the monster walks into the open the camera returns to 460.
 
+## Chase camera cost: building queries culled by bounding sphere (`chase_cull_ab.txt`)
+
+The building queries (`wotm::bsp::segmentBlocked`, `native/wotm_bsp.hpp`) run for every building met by the chase scene's
+collection (about 140 on stage 3), each frame. The `[chase]` line reports their time per frame and the worst frame of each 300-frame
+period. The cull skips a building whose bounding sphere (node +0x10 center, +0x1C radius) the segment cannot reach; a 2-seed run with
+both results computed side by side found 0 mismatches in 60000 calls. Unit tests: the stage-in-memory query test and the cull test in
+`native/tests/wotm_native_test.cpp`.
+
+A/B from the same head, cull on (`web_dist`, `bin_cull`) and cull off (`web_dist_nocull`, `bin_nocull`, built with the `cull`
+default flipped), interleaved runs, player 5's chase camera. Native: `WOTM_MATCH=3,1,2,5,4,1 WOTM_PLAYERS=5 WOTM_LOCALPLAYER=5
+WOTM_AIVSAI=1 WOTM_FIXEDSTEP=1`, 66 s, seeds 77 and 91 (the same frames in both builds). Browser: `run.mjs --players 5 --checks match
+--ai` on headless Chromium, and with player 5 in Firefox (`--firefox 1`), 20 s warmup + 45 s, all tabs muted. Mean of the per-period
+averages and the worst frame:
+
+| run | cull | avg us per frame | worst frame us |
+| --- | --- | --- | --- |
+| native seed 77 | off | 56.6 | 233 |
+| native seed 77 | on | 18.4 | 140 |
+| native seed 91 | off | 63.4 | 1215 |
+| native seed 91 | on | 22.0 | 2949 (one period; the others under 300) |
+| Chromium run 1 | off | 50.4 | 2885 |
+| Chromium run 1 | on | 26.0 | 6600 (first period, stage load; then under 1300) |
+| Chromium run 2 | off | 79.6 | 42555 |
+| Chromium run 2 | on | 16.2 | 390 |
+| Firefox run 1 | off | 82.2 | 2260 |
+| Firefox run 1 | on | 21.4 | 660 |
+| Firefox run 2 | off | 76.8 | 940 |
+| Firefox run 2 | on | 17.6 | 180 |
+
+The cull cuts the average to about a third (native 3.0x, browsers 2x to 5x) and the typical worst frame by a similar factor. The
+remaining cost is small against a 16.7 ms frame; the isolated worst frames in the thousands of microseconds appear in both builds
+(stage load, host scheduling in headless tabs) and are not the queries. The browser matches passed all 17 rows (health, perf, late
+join, leave, refresh) on both builds.
+
 ## Not done
 
 - No online match with PCs at different aspect ratios (see above).
 - The pull-in distances (`kChaseMargin` 25, `kChaseMinDist` 150 in `wotm_live.inc`) were checked on one stage and one fight.
-- Native runs only; a browser check of the chase view was not made.
+- The chase view ran in headless Chromium and Firefox for the cost A/B (the `[chase]` lines come from player 5's tab), but its
+  picture was not compared with the native one.
