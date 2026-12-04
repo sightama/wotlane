@@ -741,10 +741,11 @@ namespace wotm_net
             if (!s.joiner || !s.bot)
                 continue;
             const bool late = now - s.reservedAt > std::chrono::milliseconds(cfg_.dropInLimitMs);
-            if (!late && seated)
+            if (!late && seated && !m.rollback)
                 continue;
-            const std::string why = late ? "you could not catch up with the fight in time; try joining again"
-                                          : "everyone in the fight left; the world starts over";
+            const std::string why = m.rollback ? "this fight runs the rollback netcode, which takes no one in yet; try the next fight"
+                                    : late     ? "you could not catch up with the fight in time; try joining again"
+                                               : "everyone in the fight left; the world starts over";
             log("lobby %s: %s refused (%s)", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), s.name.c_str(), why.c_str());
             if (s.peer)
                 refuse(s.peer, why);
@@ -996,7 +997,7 @@ namespace wotm_net
                 fighters = static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; }));
             if (fighters >= cfg_.maxPlayers)
                 return "ERROR world-full all " + std::to_string(cfg_.maxPlayers) + " places in the world are taken";
-            if (l.match && (!l.match->dropIn || c.wire < proto::kWireDropIn || takeableSeat(*l.match, 0) < 0))
+            if (l.match && (!l.match->dropIn || l.match->rollback || c.wire < proto::kWireDropIn || takeableSeat(*l.match, 0) < 0))
                 return "ERROR world-busy a fight is on (" + std::to_string(fighters) + "/" + std::to_string(cfg_.maxPlayers) +
                        ") and the seats a joiner can take are all held; try again soon";
             if (!l.build.empty() && l.build != c.build)
@@ -2159,6 +2160,7 @@ namespace wotm_net
             proto::Window w;
             if (!m || !proto::decode(data, w) || m->slots[static_cast<size_t>(si)].budget == w.frames)
                 break;
+            m->rollback = true;
             Slot &s = m->slots[static_cast<size_t>(si)];
             log("lobby %s: %s's rollback budget %u -> %u frame(s)", lobbies_[static_cast<size_t>(m->lobby)].code.c_str(), s.name.c_str(), s.budget,
                 static_cast<uint32_t>(w.frames));

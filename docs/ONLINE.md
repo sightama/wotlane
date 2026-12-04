@@ -349,7 +349,8 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   Seats 1 to 4 are the game's player seats and stay as they started for the whole fight; a bot of seats 5 to 8 can be taken.
 - **Joining a fight in progress** (drop-in). A joiner gets a bot's seat among 5 to 8 (the one with the species it picked, else the
   lowest free one) and the fight's own `MATCH` line with `join=1`, its seat and its own token; it plays the bot's species. With all
-  four taken (or a member below level 4) it gets `ERROR world-busy ...`, and with 8 human fighters `ERROR world-full ...`. Then:
+  four taken, a member below level 4, or a member running the rollback netcode (its `Window`: drop-in doesn't work with rollback yet,
+  and a joiner already waiting is refused) it gets `ERROR world-busy ...`, and with 8 human fighters `ERROR world-full ...`. Then:
   1. Its match connection arrives: `Welcome`, `Start` (the room's current delay), and the server asks two members, the donors, for
      the state (`SnapshotAsk <frame>`: the room's first frame some input is missing for, plus 5, so that no member, one with a
      rollback included, has passed it). Donors are desktops before phones, then the members trailing least, then the shortest round

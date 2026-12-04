@@ -6126,6 +6126,26 @@ namespace
         CHECK(bia->answered == 1);
     }
 
+    // drop-in doesn't work with the rollback netcode yet (a donor's kept state is of another point of the frame than a live save): a
+    // world fight one of whose members runs it (its Window) takes no joiner, and one already waiting is refused
+    TEST(world_fight_with_a_rollback_member_takes_no_joiner)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient waiting;
+        std::string err;
+        CHECK(waiting.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && waiting.waitStarted(5000));
+        ana->client.setBudget(2);
+        CHECK(waitFor([&] { return waiting.status() == Status::Rejected; }));
+        CHECK(waiting.message().find("rollback") != std::string::npos);
+        CHECK(joinWorld(c, cfg.port, "Caio", 10).rfind("ERROR world-busy", 0) == 0u);
+        CHECK(!ana->failed);
+    }
+
     // two joiners at once share one state transfer, both take their seats, and both pass their checks
     TEST(world_two_joiners_at_once_both_take_their_seats)
     {

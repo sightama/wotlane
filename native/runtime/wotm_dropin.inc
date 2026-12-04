@@ -70,14 +70,12 @@ namespace wotm_dropin
 
     double ms(clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
 
-    // the room's state is wanted: saved now (or copied from the rollback's kept state of that frame), encoded and sent on another thread
-    // (one at a time)
-    void sendState(uint32_t frame, const rb::Snapshot *kept = nullptr)
+    // the room's state is wanted: saved now, encoded and sent on another thread (one at a time)
+    void sendState(uint32_t frame)
     {
         const auto t0 = clk::now();
-        auto s = kept ? std::make_shared<rb::Snapshot>(*kept) : std::make_shared<rb::Snapshot>();
-        if (!kept)
-            wotm_rollback::g_state.save(*s, frame);
+        auto s = std::make_shared<rb::Snapshot>();
+        wotm_rollback::g_state.save(*s, frame);
         const double saveMs = ms(t0, clk::now());
         if (g_encoder.thread.joinable())
             g_encoder.thread.join();
@@ -309,18 +307,14 @@ namespace wotm_dropin
             std::fprintf(stderr, "[dropin] seat %d is this player's from frame %u (%.1f s after the restore)\n",
                          wotm_sync::g_net->localPlayer() + 1, t, ms(g_restoredAt, clk::now()) / 1000.0);
         }
-        // a member's state for a joiner, of the very frame asked once it is final: without a rollback when it runs; with one, once every
-        // input up to it arrived and was checked, from the state kept for it
+        // a member's state for a joiner, of the very frame asked (the server takes no joiner in a fight with the rollback netcode, whose
+        // kept states are of another point of the frame)
         const uint32_t asked = wotm_sync::g_net->snapshotAsked();
         if (asked == wotm_net::MatchClient::kNoFrame || asked == g_answered || frame < asked)
             return;
-        if (wotm_rollback::on() && (wotm_sync::g_net->firstMissing() <= asked || wotm_rollback::hybrid::g_predicted.oldest() <= asked))
-            return;   // not final yet
         g_answered = asked;   // the ask stays up until the encoder thread hands the state over
-        if (frame == asked)
+        if (frame == asked && !wotm_rollback::on())
             sendState(frame);
-        else if (const rb::Snapshot *kept = wotm_rollback::kept(asked))
-            sendState(asked, kept);
         else   // the server compares two members' states of that very frame: a later one can't be among them
             std::fprintf(stderr, "[dropin] asked for the state of frame %u at frame %u: can't send it\n", asked, frame);
     }
