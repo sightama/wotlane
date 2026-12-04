@@ -1703,7 +1703,7 @@ namespace wotm_net
         for (size_t i = 0; i < n; ++i)
         {
             const Slot &s = m.slots[i];
-            if (s.gone || !s.peer)
+            if (s.gone || !s.peer || s.bot)   // a joiner catching up plays no seat yet: its path and pace are no member's
                 continue;
             rtt[i] = rttHighOf(s.peer);
             const uint32_t base = s.rtt.baseMs();
@@ -1718,7 +1718,7 @@ namespace wotm_net
         for (size_t i = 0; i < n; ++i)
         {
             const Slot &s = m.slots[i];
-            const bool active = !s.gone && s.peer;
+            const bool active = !s.gone && s.peer && !s.bot;
             uint32_t behind = 0, trail = 0;
             if (active)
             {
