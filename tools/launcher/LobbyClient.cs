@@ -371,6 +371,7 @@ class LobbyClient : IDisposable
         if (e.Contains("in a match")) return "That game has already started. Wait for it to end, then press Join again.";
         if (e.Contains("name already taken")) return "Someone in that game already uses your name. Change Your name and press Join again.";
         if (e.Contains("lobby is full")) return "That game is full.";
+        if (e.Contains("monster is full")) return "Four players in this game already have that monster. Pick another one.";
         if (e.Contains("costume")) return "Someone in this game already has that monster. Pick another one.";
         return "Problem: " + err;
     }

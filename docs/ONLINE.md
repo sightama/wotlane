@@ -92,7 +92,7 @@ The launcher opens in **simple mode**: your name, your monster and three buttons
   joins another server. Spaces, a space instead of the slash, a lower-case code, a missing port (7777) and a `wotm://` prefix are
   all accepted. From a Mac or Linux terminal: `sh tools/play_online.sh --host` prints the code, `--join <CODE>` joins it.
 - In the lobby every player can still change monster until the match starts (the lobby's `MONSTER` command); the players line shows
-  each one's monster, and a monster the lobby refuses (its costumes are taken) goes back to the one the server holds.
+  each one's monster, and a monster the lobby refuses (its costumes are taken, or four players already play it: the homing bugs of every monster come from one pool of 12, which a fifth Preytor would overflow, created skins of the monster counting too) goes back to the one the server holds.
 - **Play offline**: a fight against the computer on this PC (off while in a lobby: Leave first).
 The line at the bottom says what is going on in plain words (server errors are translated: can't reach the host, version or files
 differ, invite no longer open, game already started, name taken, game full). **Advanced** opens the full window described below
@@ -325,7 +325,7 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 
 - **No owner, fixed settings.** `SET`, `START`, `KICK` and `OWNER` are refused. Wins 0 and the modifiers come from
   `--world-mods` (a lobby's list, default `glass,grow,kills`); the stage is the rotation's (below).
-- **Seats.** 8. Each of the ten playable species once, no created skins. A page reload gives the seat up (the world keeps no ghosts).
+- **Seats.** 8. Up to four of each of the ten playable species (one per stock costume), no created skins. A page reload gives the seat up (the world keeps no ghosts).
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken. With no member left the world starts over: the next fight is on the stage the rotation reached.
 - **Rotation.** The first fight is on Tsunopolis (9). A fight lasts `--world-rotate` seconds (default 600; 0: it never rotates) from its

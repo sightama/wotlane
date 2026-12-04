@@ -475,7 +475,7 @@ namespace wotm_net
             err = "invalid monster (no files on the disc)";
             return false;
         }
-        if (l.world)   // the world's players must all have the same stock files: no created skins, and each species once
+        if (l.world)   // the world's players must all have the same stock files: no created skins, and up to one per stock costume (4)
         {
             if (!wotm_monsters::playable(monster))
             {
@@ -487,13 +487,25 @@ namespace wotm_net
                 err = "the world has the stock monsters only";
                 return false;
             }
+            int same = 0;
             for (int m : l.members)
                 if (m != except && conns_[static_cast<size_t>(m)]->pick.monster == monster)
-                {
-                    err = "that monster is taken in the world (pick another)";
-                    return false;
-                }
+                    ++same;
+            if (same >= wotm_monsters::costumes(monster))
+            {
+                err = "that monster is full in the world (4 max), pick another";
+                return false;
+            }
             return true;
+        }
+        int same = 0;
+        for (int m : l.members)
+            if (m != except && conns_[static_cast<size_t>(m)]->pick.monster == monster)
+                ++same;
+        if (same >= wotm_monsters::kMaxOfOne)
+        {
+            err = "that monster is full in the lobby (" + std::to_string(wotm_monsters::kMaxOfOne) + " max), pick another";
+            return false;
         }
         if (!pick.skin.empty())
         {
