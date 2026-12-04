@@ -39,6 +39,12 @@ inline ListKeys listKeys(uint16_t buttons, uint8_t ly = 0x80)
     return {held(0x0010) || ly < 0x33, held(0x0040) || ly > 0xCD, held(0x4000), held(0x1000) || held(0x2000)};
 }
 
+// What Start does on a pause row (the personal list, and the game's own pause): on RECOMPILED OPTIONS it opens the panel, since the
+// keyboard's Enter is Start and Enter confirms in every other menu; on any other row it closes the pause, as Start closes a pause
+enum class Row { Continue, Options, Other };
+enum class StartDoes { Close, Confirm };
+inline StartDoes startOnRow(Row row) { return row == Row::Options ? StartDoes::Confirm : StartDoes::Close; }
+
 inline void close(Menu &m)
 {
     if (m.state == Menu::Open)
