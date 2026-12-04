@@ -107,7 +107,7 @@ try {
   const joiner = await joinWorld(await browserFor(v.joiner), 'J1', '10', v['joiner-env']);
   const joinMatch = /lobby WRLD: J1 joins the fight in seat (\d+)/;
   const until = joinedAt + Number(v.timeout) * 1000;
-  const takeover = /lobby WRLD: J1 takes seat (\d+) over from frame (\d+) \((\d+) ms after joining\)/;
+  const takeover = /lobby WRLD: J1 takes seat (\d+) over from frame (\d+) \((\d+) ms after joining[^)]*\)/;
   const refused = /J1 refused \(([^)]*)\)|J1's state differs/;
   let gaveUp = false;
   while (Date.now() < until && !takeover.test(serverLog()) && !refused.test(serverLog()) && !gaveUp) {
