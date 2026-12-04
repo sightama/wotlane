@@ -958,18 +958,19 @@ static void pauseDialogEnd()
     g_where = InMenu;
     publishPause();
 }
-// The devices plus this PC's sampled pad (scripted input, PS2X_PAD, only reaches the pad), for the personal list
-static void readPersonalList(bool out[kPanelActs], uint16_t buttons)
+// This PC's sampled pad for the personal list: every device and scripted input (PS2X_PAD) reach it, and presses made during a network
+// wait arrive there late but in order (wotm_keylatch.hpp), so the list reads nothing else
+static void readPersonalList(bool out[kPanelActs], uint16_t buttons, uint8_t ly)
 {
-    readPanel(out);
-    const wotm::personalpause::ListKeys k = wotm::personalpause::listKeys(buttons);
-    out[PUp] |= k.up, out[PDown] |= k.down, out[POk] |= k.ok, out[PBack] |= k.back;
+    std::fill(out, out + kPanelActs, false);
+    const wotm::personalpause::ListKeys k = wotm::personalpause::listKeys(buttons, ly);
+    out[PUp] = k.up, out[PDown] = k.down, out[POk] = k.ok, out[PBack] = k.back;
 }
 // The personal list's frame: up/down pick the row (the mouse too), X acts, triangle or O (or Start) is CONTINUE
-static void personalListInput(bool startEdge, uint16_t buttons)
+static void personalListInput(bool startEdge, uint16_t buttons, uint8_t ly)
 {
     bool now[kPanelActs], e[kPanelActs];
-    readPersonalList(now, buttons);
+    readPersonalList(now, buttons, ly);
     for (int i = 0; i < kPanelActs; ++i)
         e[i] = now[i] && !g_panelPrev[i];
     std::copy(now, now + kPanelActs, g_panelPrev);
@@ -1019,7 +1020,7 @@ static void personalListInput(bool startEdge, uint16_t buttons)
 }
 // Network match, every sampled frame (wotm_sync.inc, EE thread): runs the personal pause and says what this PC sends. Returns true when
 // the local input must be neutral; `start`: send Start alone (PAUSE MATCH FOR EVERYONE).
-static bool personalFrame(uint16_t buttons, bool &start)
+static bool personalFrame(uint16_t buttons, uint8_t ly, bool &start)
 {
     namespace pp = wotm::personalpause;
     const bool wasOpen = g_personal.open(), startEdge = !(buttons & pp::kStart) && (g_personal.prev & pp::kStart);
@@ -1033,7 +1034,7 @@ static bool personalFrame(uint16_t buttons, bool &start)
         g_personalOptions = false;
         g_pauseTraining = g_pauseMoves = false;
         g_showPreview = true;
-        readPersonalList(g_panelPrev, buttons);
+        readPersonalList(g_panelPrev, buttons, ly);
         wotm::mouse::takeClick(wotm::mouse::g_clickL);
         std::fprintf(stderr, "[pause] personal menu opened (the match keeps running; this player's input is neutral)\n");
         panelSfx(nullptr, nullptr, nullptr, 8);
@@ -1043,7 +1044,7 @@ static bool personalFrame(uint16_t buttons, bool &start)
         wotm_pad::markMenuFrame();
         wotm::mouse::gameMenu();
         if (!g_personalOptions)
-            personalListInput(startEdge, buttons);
+            personalListInput(startEdge, buttons, ly);
         else if (panelInput(nullptr, nullptr, nullptr))
             g_personalOptions = false;   // back to the list
     }
@@ -1181,7 +1182,7 @@ static void logoFrame(uint8_t *rdram)
             a = last == kPressStart && last != cur ? t : 0.f;
     }
     for (int i = 0; i < g_logoN; ++i)
-        std::memcpy(rdram + g_logoObj[i] + 0x4C, &a, 4);
+        wotm::guestmem::copy(rdram, g_logoObj[i] + 0x4C, &a, 4);
 }
 
 // Every frame (on exit from the screen functions and screenTransition): hides the game's items and publishes the list
@@ -1210,7 +1211,7 @@ static void frame(uint8_t *rdram)
             int k = 0;
             wotm_padsel::forSwitchObjects(rdram, itemSwitch(rdram, d->screen, item), [&](uint32_t o, bool used) {
                 const float zero = 0.f;
-                std::memcpy(rdram + o + 0x4C, &zero, 4);
+                wotm::guestmem::copy(rdram, o + 0x4C, &zero, 4);
                 if (used && k < 4 && v.items < kMaxRows) v.itemObj[v.items][k++] = o;
             });
             if (k) ++v.items;
@@ -1222,7 +1223,7 @@ static void frame(uint8_t *rdram)
             const uint32_t o = rd32(rdram, kShell + 0x6DC + (uint32_t(d->screen) * 90u + i) * 4u) & 0x1FFFFFFFu;
             if (o < 0x1000u || o + 0x50 >= PS2_RAM_SIZE) break;
             const float zero = 0.f;
-            std::memcpy(rdram + o + 0x4C, &zero, 4);
+            wotm::guestmem::copy(rdram, o + 0x4C, &zero, 4);
             ++nObj;
         }
         static int loggedObj = 0;
@@ -2381,4 +2382,5 @@ void wotmMainMenuInstall(PS2Runtime &runtime)
 }
 
 void wotmMainMenuLogoFrame(uint8_t *rdram) { wotm_mainmenu::logoFrame(rdram); }
-bool wotmPersonalPause(uint16_t buttons, bool &start) { return wotm_mainmenu::personalFrame(buttons, start); }
+bool wotmPersonalPause(uint16_t buttons, uint8_t ly, bool &start) { return wotm_mainmenu::personalFrame(buttons, ly, start); }
+bool wotmPersonalOptions() { return wotm_mainmenu::g_personalOptions; }

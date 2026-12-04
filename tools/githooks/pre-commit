@@ -1,12 +1,21 @@
 #!/bin/sh
 # Blocks a commit that mixes history into reference docs or leaves a finished item in TODO.md (tools/doclint.py; rule in CLAUDE.md,
-# "Documentation"). Enable once per clone: git config core.hooksPath tools/githooks
-# Only looks at the .md files the commit changes; without Python, lets the commit through.
-git diff --cached --name-only -- '*.md' | grep -q . || exit 0
+# "Documentation"), or that writes guest RAM from native/ without marking the pages for the rollback snapshot
+# (tools/guest_write_lint.py). Enable once per clone: git config core.hooksPath tools/githooks
+# Only runs a check when the commit changes the files it looks at; without Python, lets the commit through.
 root=$(git rev-parse --show-toplevel)
-for py in python python3; do
-    if "$py" -c "import sys" >/dev/null 2>&1; then
-        exec "$py" "$root/tools/doclint.py"
+py=
+for p in python python3; do
+    if "$p" -c "import sys" >/dev/null 2>&1; then
+        py=$p
+        break
     fi
 done
+[ -n "$py" ] || exit 0
+if git diff --cached --name-only -- '*.md' | grep -q .; then
+    "$py" "$root/tools/doclint.py" || exit 1
+fi
+if git diff --cached --name-only -- 'native/*.hpp' 'native/*.h' 'native/*.cpp' 'native/*.inc' | grep -q .; then
+    "$py" "$root/tools/guest_write_lint.py" || exit 1
+fi
 exit 0

@@ -3,10 +3,11 @@
 
 import { rememberedSlow } from './rate.js';
 import { siteRoot } from './builds.js';
+import { parseHold } from './hold_note.js';
 
 export const PROTOCOL = 5;   // native/net/wotm_net_proto.hpp kProtocol (5: map ids as the stage, <monster>:<skin> members)
 // the additive wire level this page knows (kWire, docs/ONLINE.md "Wire versions"): the server sends it nothing newer
-export const WIRE = 2;
+export const WIRE = 3;
 export const WORLD_CODE = 'WRLD';   // kWorldCode in wotm_net_proto.hpp
 
 // one lobby line: the command, its words, and its key=value words as fields (MATCH, SETTINGS); `rest` is everything after the command
@@ -94,11 +95,17 @@ export function parseHealth(parsed) {
   return out;
 }
 
-// WORLD <code> <waiting|fighting> seats=<n>/<max> [start_in=<seconds>]: the global world's state, to its members (wire level 2)
+// WORLD <code> <waiting|fighting> seats=<n>/<max> [stage=<city>] [start_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]:
+// the global world's state, to its members (wire level 2); `stage` is the city of the fight (or of the coming one), `ends_in` the time the
+// fight has left, `vote` says the members can vote for the next city (`tally`, and `next`: the city that would follow now). WORLD <code>
+// rotating stage=<city> next=<city> says the fight is over and the world moves to `next`
 export function parseWorld(parsed) {
   const [seats, max] = (parsed.fields.seats ?? '0/0').split('/').map(Number);
-  return { code: parsed.words[0], fighting: parsed.words[1] === 'fighting', seats, max,
-    startIn: parsed.fields.start_in === undefined ? null : Number(parsed.fields.start_in) };
+  const num = (v) => (v === undefined ? null : Number(v));
+  const tally = (parsed.fields.tally ?? '').split(',').filter(Boolean).map((t) => { const [stage, votes] = t.split(':'); return { stage, votes: Number(votes) }; });
+  return { code: parsed.words[0], fighting: parsed.words[1] === 'fighting', rotating: parsed.words[1] === 'rotating', seats, max,
+    startIn: num(parsed.fields.start_in), stage: parsed.fields.stage ?? null, endsIn: num(parsed.fields.ends_in),
+    vote: parsed.fields.vote === '1', tally, next: parsed.fields.next ?? null };
 }
 
 // the server's reason for refusing a JOIN of the world: 'full' (every place taken), 'busy' (a fight is on and takes no one in yet), or
@@ -144,8 +151,13 @@ export function phoneDevice(win) {
 // One lobby connection. Requests wait for their reply (or the ERROR that refuses them), in order; MEMBERS, SETTINGS and MATCH can
 // arrive at any time and go to onMembers, onSettings and onMatch. `socket` is a WebSocket (or anything with send, close and the
 // on* handlers). `halfRate`: this device's matches run at 30 Hz (halfRateDevice).
+// what a request is refused with when the socket closes under it
+export const LOST_CONNECTION = 'lost the connection to the game server';
+// and when the page closes the client itself (the panel moved on): not a sign that the path is bad
+export const CLOSED_BY_PAGE = 'the page closed the connection';
+
 export class LobbyClient {
-  constructor(socket, build, { halfRate = false } = {}) {
+  constructor(socket, build, { halfRate = false, path = '', country = '' } = {}) {
     this.socket = socket;
     this.settings = {};
     this.code = '';
@@ -155,6 +167,7 @@ export class LobbyClient {
     this.onPings = null;
     this.onHealth = null;
     this.onWorld = null;    // the global world's state: { code, fighting, seats, max, startIn }
+    this.onHold = null;     // who holds the match back: { code, slot, cause } (slot null: nobody)
     this.onKicked = null;   // the owner removed this member: { code, seconds (before it can join that lobby again) }
     this.onToken = null;    // the rejoin token for this lobby: { code, token } (quick rematch, web/rematch.js keeps it)
     this.onChat = null;
@@ -165,12 +178,12 @@ export class LobbyClient {
     this.waiting = [];
     this.isClosed = false;
     socket.onmessage = (e) => this.receive(String(e.data));
-    socket.onclose = () => this.closed();
+    socket.onclose = (e) => this.closed(e);
     socket.onerror = () => {};
     this.ready = this.expect(['WELCOME']);
     this.ready.catch(() => this.close());   // a refused HELLO leaves nothing to keep open
     // rejoin=1: a token after the join, so the page that reloads after a match can come back to the same lobby (REJOIN, quick rematch)
-    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}`);
+    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}`);
   }
 
   expect(replies) {
@@ -179,6 +192,10 @@ export class LobbyClient {
 
   receive(line) {
     const p = parseLine(line);
+    if (p.cmd === 'ERROR' && /^(no vote is open|that city is not a choice|join the world first)/.test(p.rest)) {
+      this.onError?.(p.rest);   // the refusal of a VOTE, which nothing waits for: not the answer to a request that does
+      return;
+    }
     if (p.cmd === 'ERROR' && /^unknown command: DIAG$/.test(p.rest)) {
       this.diagUnsupported = true;   // a server from before diagnostics: not an answer to any request that waits
       return;
@@ -203,6 +220,8 @@ export class LobbyClient {
       this.onPings?.(parsePings(p));
     } else if (p.cmd === 'HEALTH') {
       this.onHealth?.(parseHealth(p));
+    } else if (p.cmd === 'HOLD') {
+      this.onHold?.(parseHold(p));
     } else if (p.cmd === 'WORLD') {
       this.onWorld?.(parseWorld(p));
     } else if (p.cmd === 'KICKED') {
@@ -230,15 +249,16 @@ export class LobbyClient {
     }
   }
 
-  closed() {
+  // `e`: the socket's close event; onClose gets its code (1006: dropped with no close frame) and whether the close was clean
+  closed(e) {
     this.isClosed = true;
-    for (const w of this.waiting.splice(0)) w.reject(new Error('lost the connection to the game server'));
-    this.onClose?.();
+    for (const w of this.waiting.splice(0)) w.reject(new Error(this.closedByPage ? CLOSED_BY_PAGE : LOST_CONNECTION));
+    this.onClose?.({ code: e?.code, clean: e?.wasClean });
   }
 
   // sends a line and resolves with the first of `replies` once all of them arrived, in order
   request(line, replies) {
-    if (this.isClosed || this.socket.readyState > 1) return Promise.reject(new Error('lost the connection to the game server'));
+    if (this.isClosed || this.socket.readyState > 1) return Promise.reject(new Error(this.closedByPage ? CLOSED_BY_PAGE : LOST_CONNECTION));
     const done = this.expect(replies);
     this.socket.send(line);
     return done;
@@ -281,6 +301,9 @@ export class LobbyClient {
   monster(id) { return this.request(`MONSTER ${id}`, ['MEMBERS']); }
 
   start() { return this.request('START', ['MATCH']); }
+
+  // a world member's vote for the next city (the server only takes it in the last part of a fight; its refusal comes to onError)
+  vote(stage) { this.socket.send(`VOTE ${stage}`); }
 
   // a line of lobby chat, before the match; the server sends it back to everyone, this member included (or an ERROR: too fast)
   chat(text) { this.socket.send(`CHAT ${text}`); }
@@ -328,9 +351,13 @@ export class LobbyClient {
   }
 
   // the page's own close: it is not a lost connection, so onClose stays quiet
+  // the page ends the connection: what waits is refused at once, and a line already on its way is not read
   close() {
     this.isClosed = true;
+    this.closedByPage = true;
     this.onClose = null;
+    this.socket.onmessage = null;
+    for (const w of this.waiting.splice(0)) w.reject(new Error(CLOSED_BY_PAGE));
     this.socket.close();
   }
 }

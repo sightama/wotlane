@@ -120,8 +120,8 @@ static void overlayHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {   // the training rows, in the menu font (setMenuFont highlights the selected row), still inside the overlay (they do not
             // become dialog items); g_ownDraw: the font and text hooks leave them alone
             static constexpr char kText[] = "TRAINING OPTIONS", kMove[] = "MOVE LIST";
-            std::memcpy(rdram + kTrainText, kText, sizeof kText);
-            std::memcpy(rdram + kMoveText, kMove, sizeof kMove);
+            wotm::guestmem::copy(rdram, kTrainText, kText, sizeof kText);
+            wotm::guestmem::copy(rdram, kMoveText, kMove, sizeof kMove);
             const uint32_t ret = GPR_U32(ctx, 2);
             g_ownDraw = true;
             wotm_padsel::callGuest(rdram, ctx, runtime, wotm::fn::setMenuFont__Fi, uint32_t(kTrainRow));
@@ -166,7 +166,7 @@ static void printHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         static_assert(sizeof kText <= 24);
         const uint32_t raw = GPR_U32(ctx, 7), a = raw & 0x1FFFFFFu;
         if ((raw >> 28) != 7u && a + sizeof kText <= PS2_RAM_SIZE)   // never in the scratchpad (0x70000000, outside rdram)
-            std::memcpy(rdram + a, kText, sizeof kText);
+            wotm::guestmem::copy(rdram, a, kText, sizeof kText);
     }
     if (ctx->pc == wotm::fn::fontSpritePrintCenteredXY__FiiiPc && g_inOverlay && !g_ownDraw && g_pauseItem >= 0)
     {
@@ -180,7 +180,7 @@ static void printHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         if (training() && startsWith(rdram, GPR_U32(ctx, 7), "RESTART"))
         {
             static constexpr char kText[] = "RESET POSITIONS";
-            std::memcpy(rdram + kResetText, kText, sizeof kText);
+            wotm::guestmem::copy(rdram, kResetText, kText, sizeof kText);
             ctx->r[7] = _mm_set_epi64x(0, kResetText);
         }
         ctx->r[6] = _mm_set_epi64x(0, lineY(row));
@@ -329,7 +329,14 @@ static void selHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     // network match: the item comes only from the pad (the mouse belongs to this PC, outside the input exchanged over the network)
     const bool net = wotm::settings::g_netProfile.load(std::memory_order_relaxed);
     if (g_selN > 0 && net)
+    {
+        // the dialog's row as the exchanged pad moves it (what the online checks read: did a press reach the dialog, and when)
+        static int s_netSel = -1, s_netN = -1;
+        if (sel != s_netSel || g_selN != s_netN)
+            std::fprintf(stderr, "[dialog] %d item(s), row %d\n", g_selN, sel);
+        s_netSel = sel, s_netN = g_selN;
         return;
+    }
     if (g_selN > 0)   // dialog
     {
         const int d = dialogSel(rdram, ctx, runtime, g_selN, sel);
@@ -475,7 +482,7 @@ static void lakePowellDialogBox(uint8_t *rdram)
             continue;
         wr32(rdram, logo + 8, 0);
         if (k == 1)
-            std::memcpy(rdram + box + 0x18, &kBoxZ, 4);
+            wotm::guestmem::copy(rdram, box + 0x18, &kBoxZ, 4);
     }
 }
 

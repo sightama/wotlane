@@ -14,7 +14,9 @@
 namespace wotm::matchresult
 {
 constexpr int kMaxFighters = 8;
-constexpr int kCells = 5 + 2 * kMaxFighters;   // see cell()
+// the score's own cells (5 + 2 per fighter), then kills and deaths per monster slot (see publishKillsAndDeaths)
+constexpr int kKdTracked = 5 + 2 * kMaxFighters, kKdDeaths = kKdTracked + 1, kKdKills = kKdDeaths + kMaxFighters;
+constexpr int kCells = kKdKills + kMaxFighters;   // see cell()
 
 // TheGame (shellGame) and Shell (shellInfo) fields, as declared in include/game/game.h and shell.h
 constexpr uint32_t kGame = wotm::sym::shellGame, kShell = wotm::sym::shellInfo;
@@ -100,6 +102,27 @@ inline void publish(const Result &r)
         cell(5 + 2 * i) = i < r.count ? r.fighter[i].type : 0;
         cell(6 + 2 * i) = i < r.count ? r.fighter[i].wins : 0;
     }
+}
+
+// Kills and deaths of the first kMaxFighters monster slots (`n` slots in the arrays; the global world's fight book): cell kKdTracked is the
+// number of slots the fight counts (1 to kMaxFighters; more than the score's fighters when players 5 to 8 are pad-driven AIs), the deaths
+// follow from kKdDeaths and the kills from kKdKills. Not counting: 0 everywhere. Written by the game's thread when a death is counted (not
+// by the drawing: the numbers are the fight's, the same on every PC).
+inline void publishKillsAndDeaths(bool tracked, const int *kills, const int *deaths, int n)
+{
+    if (n > kMaxFighters)
+        n = kMaxFighters;
+    tracked = tracked && n > 0;   // no slot known: nothing to count
+    if (!tracked)
+        cell(kKdTracked) = 0;
+    for (int i = 0; i < kMaxFighters; ++i)
+    {
+        cell(kKdDeaths + i) = tracked && i < n ? deaths[i] : 0;
+        cell(kKdKills + i) = tracked && i < n ? kills[i] : 0;
+    }
+    if (tracked)
+        cell(kKdTracked) = n;   // last: a read that sees the fight tracked sees its numbers
+
 }
 }
 

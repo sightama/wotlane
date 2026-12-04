@@ -21,8 +21,8 @@ namespace wotm_net::proto
     // The additive wire level (docs/ONLINE.md "Wire versions"): it moves when a message or an optional field is added, and kProtocol
     // only when a format changes. A client says its level in HELLO (wire=<n>; none: 0) and the server sends it only what that level
     // knows, so older retained builds keep playing on the newest server. 1: WELCOME carries the server's level (wire=<n>);
-    // 2: the global world's members get WORLD lines
-    constexpr int kWire = 2;
+    // 2: the global world's members get WORLD lines; 3: a match's members get HOLD lines (who holds the match back, and why)
+    constexpr int kWire = 3;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kMaxPlayers = 8;   // 4 in the game's player slots and 4 in AI slots driven by the network (wotm_multi.inc)
     constexpr uint16_t kDefaultPort = 7777;
@@ -97,6 +97,7 @@ namespace wotm_net::proto
         uint32_t ackOwn = 0;          // first frame of this client's own input the server doesn't have yet
         std::vector<InputRun> runs;
     };
+    constexpr size_t kHashBlocks = 256;   // the 128 KB blocks of the lower 32 MB the total covers
     struct Hash
     {
         uint32_t frame = 0;
@@ -362,6 +363,8 @@ namespace wotm_net::proto
         Reader r(b, Type::Hash);
         m.frame = r.u32(), m.hash = r.u64();
         const size_t n = r.u16();
+        if (n > 2 * kHashBlocks)   // the lower 32 MB and the RAM above it: the server compares the blocks pairwise
+            return false;
         m.blocks.clear();
         for (size_t i = 0; i < n && r.ok(); ++i)
             m.blocks.push_back(r.u64());
@@ -481,7 +484,19 @@ namespace wotm_net::proto
             return 0.0;
         return ((rttMs[player] + other) / 2.0 + kDelayMarginMs) / frameMs;
     }
-    inline uint32_t framesFor(double frames) { return static_cast<uint32_t>(std::clamp(std::ceil(frames - 1e-9), 1.0, 15.0)); }
+    constexpr double kMaxDelayFrames = 15.0;
+    inline uint32_t framesFor(double frames) { return static_cast<uint32_t>(std::clamp(std::ceil(frames - 1e-9), 1.0, kMaxDelayFrames)); }
+    // True when the path to the others is longer than the delay can cover (kMaxDelayFrames) and this member's round trip is the longest one
+    // (or tied), so the long path is its doing: a near member next to a far one shares the path but not the blame
+    inline bool overDelayCap(const std::vector<uint32_t> &rttMs, size_t player, double frameMs)
+    {
+        if (player >= rttMs.size() || pathFrames(rttMs, player, frameMs) <= kMaxDelayFrames)
+            return false;
+        for (size_t q = 0; q < rttMs.size(); ++q)
+            if (q != player && rttMs[q] > rttMs[player])
+                return false;
+        return true;
+    }
     inline uint32_t playerDelay(const std::vector<uint32_t> &rttMs, size_t player, double frameMs)
     {
         return framesFor(pathFrames(rttMs, player, frameMs));
@@ -549,6 +564,14 @@ namespace wotm_net::proto
         }
         uint32_t riseLevel() const { return highestBut(n_ * 3 / kSamples); }
         uint32_t fallLevel() const { return highestBut(n_ / kSamples); }
+        // how far the worst round trips (all but the highest one) rise above the base one: a spike that lasts for seconds shows, a
+        // round trip that sits high does not (the input delay covers that); 0 with no samples
+        uint32_t spreadMs() const { return n_ == 0 ? 0u : fallLevel() - baseMs(); }
+        // the base round trip: what the path costs when it is not spiking, the fourth lowest of 16 samples, which spikes in up to three
+        // quarters of the window do not move; 0 with no samples
+        uint32_t baseMs() const { return highestBut(n_ * 3 / 4); }
+        // no round trip has been sampled yet (baseMs is then 0, as it is on a path that really costs nothing)
+        bool empty() const { return n_ == 0; }
 
     private:
         // the highest sample once the `skip` highest are left out
@@ -571,7 +594,7 @@ namespace wotm_net::proto
     // next member becomes owner. The lobby has a 4-letter code (to join without the list) and may have a password. Members stay in it
     // during the match and, when the match ends (everyone has left it: QUIT closes the game), it goes back to waiting with the same
     // members. An empty lobby closes.
-    // client: HELLO <protocol> <build> [hz=30] [rejoin=1] [wire=<n>] | LIST | CREATE <lobby> <name> <monster> [password] | JOIN <code> <name> <monster> [password] |
+    // client: HELLO <protocol> <build> [hz=30] [rejoin=1] [wire=<n>] [path=direct|proxied|fallback] [country=<XX>] | LIST | CREATE <lobby> <name> <monster> [password] | JOIN <code> <name> <monster> [password] |
     //         SET [stage=<stage>] [wins=<wins>] [mods=<list>] | MONSTER <monster> (any member, while the lobby waits) | START | LEAVE |
     //         CHAT <text> (printable text up to kMaxChatBytes, kChatBurst lines per kChatWindowMs, only while the lobby waits) |
     //         KICK <name> | OWNER <name> (owner only, while the lobby waits: remove a member, who can't join this lobby again for a while;
@@ -585,6 +608,8 @@ namespace wotm_net::proto
     //         KICKED <code> <seconds> (this member was removed; the seconds are the ban) |
     //         HEALTH <code> <name:fps:work_ms:hz[:sw],...> (every second with PINGS, for the members that sent one; "-" for numbers not
     //         measured yet) |
+    //         HOLD <code> <slot|-> [connection|device] (to a client at level 3, in a match: the seat the others keep waiting on and what it
+    //         looks like; - when nobody) |
     //         PINGS <code> <name:ms|name:->,... (every second while the lobby waits; - for a member the server can't measure, a TCP one) | MATCH <key=value>... | ERROR <text>
     // <monster> is "<number>" or "<number>:<skin id>" (Pick); <stage> is a stage number or a saved map's id (validStage)
     constexpr int kMaxWins = 99;
@@ -617,6 +642,18 @@ namespace wotm_net::proto
             if (const size_t eq = s.find('='); eq != std::string::npos && eq > 0)
                 kv[s.substr(0, eq)] = s.substr(eq + 1);
         return kv;
+    }
+
+    // The path a connection took to the server, "direct" (the hostname that skips Cloudflare), "proxied" (through it) or "fallback" (a page that
+    // meant the direct one and arrived through Cloudflare), "" when unknown. The connection is the evidence: Cloudflare's country header (`cfCountry`),
+    // then the hostname it asked for (`host`, first label "ws"); the page's claim (HELLO path=) only fills in when there is neither (a local test)
+    inline std::string resolveVia(const std::string &claim, const std::string &host, const std::string &cfCountry)
+    {
+        if (!cfCountry.empty())   // Cloudflare's header proves the proxy, whatever hostname it was asked for
+            return claim == "direct" || claim == "fallback" ? "fallback" : "proxied";
+        if (host.rfind("ws.", 0) == 0)
+            return "direct";
+        return claim == "direct" || claim == "proxied" || claim == "fallback" ? claim : std::string();
     }
 
     // a HELLO's wire level (its key=values): 0 when it says none or something that is not a level (a build from before levels)

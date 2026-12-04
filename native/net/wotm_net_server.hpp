@@ -4,10 +4,13 @@
 
 #include "wotm_lockstep.hpp"
 #include "wotm_net_holdback.hpp"
+#include "wotm_net_pacewatch.hpp"
 #include "wotm_net_diag.hpp"
 #include "wotm_net_proto.hpp"
 #include "wotm_net_socket.hpp"
+#include "wotm_net_visitors.hpp"
 #include "wotm_net_wslink.hpp"
+#include "wotm_world_stages.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -59,14 +62,21 @@ namespace wotm_net
         uint64_t diagMaxTotalBytes = 64ull << 20;
         uint64_t diagMaxFileBytes = 2ull << 20;
         int diagEveryMs = 5000;                 // during a match, the server's view of each player is written this often (0: never)
+        int summaryMinSecs = 10;                // a match of two or more players that lasted this long gets lines in the day's summary file (the match's own file always has them)
         int kickBanMs = 60000;                  // a member the owner removed can't join that lobby again for this long
         // the global world: one server-owned lobby (code proto::kWorldCode) that exists from the start and never closes. It has no owner and
         // fixed settings (stage 9, no wins target, worldMods); its match starts by itself worldStartWaitMs after the first member joins
         // (at once with every seat taken) and, with nobody left, the next one is a fresh stage
         bool world = false;
-        std::string worldMods;                  // the world's modifiers, canonical list (wotm_modifiers.hpp)
+        std::string worldMods = "glass,grow,kills";   // the world's modifiers, canonical list (wotm_modifiers.hpp): low health, growth per kill, kills and deaths counted
         std::string worldBuild;                 // the simulation id the world takes; "" = the first member's, until the world empties
         int worldStartWaitMs = 15000;
+        // the world's stage rotation: each fight lasts worldRotateMs (0: it never rotates and stays on its first stage), then everyone goes back
+        // to wait and the next fight is on the next stage of worldStages (stock city numbers, wotm_world_stages.hpp); in the last worldVoteMs
+        // of a fight the members vote (VOTE <stage>) and the city with most votes is next, ties and no votes going by the list's order
+        std::string worldStages = wotm::worldstages::kDefaultCities;
+        int worldRotateMs = 600000;
+        int worldVoteMs = 60000;
     };
 
     class Server
@@ -84,8 +94,11 @@ namespace wotm_net
         // and no match running: the only timers left to tick are the ghosts' expiry and the archive's pruning (bans and other stamps
         // are only compared with the clock when traffic comes), so the loop can wait longer for traffic
         bool idle() const;
+        // today's visitor count as the journal shows it; only while poll() is not running
+        std::string visitorSummary() const { return visitors_.summary(); }
         // how long wotm_server lets each poll wait: kIdleWaitMs while idle (incoming traffic still wakes it at once), else kBusyWaitMs
         static constexpr int kIdleWaitMs = 100, kBusyWaitMs = 5;
+        static constexpr uint32_t kStateReports = 5;   // per match: a difference that stays is logged a few times, not every 32 frames
         // tests: added to every round trip measured (to move the delay during a match)
         void setTestRtt(uint32_t ms) { testRttMs_ = ms; }
 
@@ -105,6 +118,7 @@ namespace wotm_net
             std::string name;
             std::string address;   // where it connects from (proto::clientAddress), "" if unknown; never logged or sent
             std::string country;   // its country as Cloudflare says it (a browser's CF-IPCountry), "" if unknown; logged in the diag's join
+            std::string path;      // how the connection reached the server (proto::resolveVia): "direct" (the hostname that skips Cloudflare), "proxied", "fallback" (meant direct, came through Cloudflare), "" if unknown
             proto::Pick pick;   // monster and skin for the next match
             Clock::time_point chatWindow{};   // start of the current chat window and the lines sent in it
             int chatLines = 0;
@@ -157,6 +171,11 @@ namespace wotm_net
                 double gapSumMs = 0, gapMaxMs = 0, behindSum = 0;
             } window;
             Clock::time_point lastInput{};
+            std::string country;               // the member's country (Conn::country), for the match summary
+            std::string via;                   // Conn::path
+            bool viaWebSocket = false;         // how it reached the match, kept after the peer is gone
+            Clock::time_point endedAt{};       // when it left the started match
+            diag::PlayerSummary stats;         // its match in numbers, written when the match ends (Server::writeSummaries)
             // per player, the first frame to send next: what the client lacks, except that a WebSocket (reliable and ordered) delivers
             // everything sent, so nothing goes twice (a silent browser isn't sent the same frames every tick until its buffers fill)
             uint32_t sendFrom(size_t player) const { return peer.ws ? std::max(need[player], sent[player]) : need[player]; }
@@ -172,10 +191,15 @@ namespace wotm_net
             uint32_t delay = 0;
             int step = 1;                  // fields per game frame (proto::matchStep): a frame lasts proto::frameMs(step)
             InputTimeline inputs{0, 0};
-            struct SlotHash { uint64_t hash = 0; std::vector<uint64_t> blocks; };   // blocks: the 256 block hashes, when sent
+            // blocks: the 256 block hashes of the lower 32 MB, when sent, then (newer builds) the 256 of the RAM above it in use
+            struct SlotHash { uint64_t hash = 0; std::vector<uint64_t> blocks; };
+            uint32_t stateReports = 0;     // report-only differences of the RAM above 32 MB logged so far (at most kStateReports)
             std::map<uint32_t, std::vector<std::optional<SlotHash>>> hashes;
             Clock::time_point created{}, allJoined{}, lastPace{}, lastDiag{}, lastBehind{}, lastHoldback{};
+            Clock::time_point startedAt{};   // when the match started (the frames began), for its summaries
             Holdback holdback;             // takes out a member who holds the started match back (away, or the one everyone waits on)
+            PaceWatch paceWatch;           // who holds the match back right now, for a note on the pages (never changes the match)
+            PaceWatch::Note held;          // what the pages were last told
             bool allJoinedSet = false;
         };
 
@@ -202,6 +226,9 @@ namespace wotm_net
             Clock::time_point worldStartAt{};   // when its match starts (valid while members wait and no match runs)
             bool worldCounting = false;
             Clock::time_point worldLastLine{};   // the last WORLD line sent
+            Clock::time_point worldEndsAt{};     // when the fight rotates (set when its match is made; valid while a match runs)
+            wotm::worldstages::Vote worldVote;   // the members' votes for the next stage, by connection index (leaveLobby takes a leaver's back)
+            bool worldRotating = false;          // the fight is being taken apart: no WORLD line says anything about it until the world starts over
         };
 
         void log(const char *fmt, ...);
@@ -250,7 +277,12 @@ namespace wotm_net
         // the global world (ServerConfig::world): opens its lobby, and each poll starts its countdown or match
         void openWorld();
         void resetWorld(Lobby &l);
+        std::vector<std::string> worldList_;   // cfg_.worldStages, parsed in start()
         void tickWorld();
+        void tickWorldRotation();
+        void rotateWorld(int lobby);
+        void castVote(int conn, const std::vector<std::string> &w);
+        bool voteOpen(const Lobby &l) const;
         // WORLD <code> waiting|fighting seats=<n>/<max> [start_in=<s>]: to the world's members at wire level 2
         void sendWorld(int lobby);
         // after its match, a world member whose fight is over gives its seat up (LEFT <code>)
@@ -264,6 +296,10 @@ namespace wotm_net
         void diagTick(Match &m, const Lobby &l);
         void sampleBehind(Match &m);
         void holdbackTick(Match &m, const Lobby &l);
+        // who holds the match back and why changed: a HOLD line to the lobby's members at wire level 3 (a note for the page, nothing else)
+        void sendHold(const Lobby &l, const PaceWatch::Note &note);
+        // nobody holds the match back any more (a member left, the match stopped or ended): the pages hear it if they were told someone did
+        void clearHold(Match &m);
         // the first frame a member's inputs lack, counted as if its delay were not cut by the rollback (a cut of c frames sends inputs for
         // frames c lower, which is not trailing)
         static uint32_t reach(const Match &m, size_t slot);
@@ -273,6 +309,9 @@ namespace wotm_net
         std::string lobbyLine(int i) const;
 
         void updateCounts();
+        // the day's visitor count: a browser's lobby connection is counted, and the journal gets the count every hour and when the UTC day ends
+        void countVisitor(const std::string &address, const std::string &country);
+        void logVisitors();
         void announceLoop();
 
         void serviceEnet(int ms);
@@ -282,12 +321,16 @@ namespace wotm_net
         void onDisconnect(PeerRef peer);
         void refuse(PeerRef peer, const std::string &why);   // sends Reject{why} and closes the connection
         void onJoin(PeerRef peer, const proto::Join &j);
-        void dropSlot(Match &m, int slot);
+        // out of the match as if it left; `recheck` false leaves the state hash check to the caller (several members taken out at once)
+        void dropSlot(Match &m, int slot, bool recheck = true);
         // ends the lobby's match if every slot has left, returning true when the match closed
+        void writeSummaries(const Match &m, const Lobby &l);
         bool finishMatchIfEveryoneGone(int lobby);
         void tickMatches();
         void sendInputs(Match &m, int slot);
         void checkHashes(Match &m);
+        // a member whose state differs from the majority's on `frame` (quorum): told so, then out of the match as if they left
+        void takeOutOnDesync(Match &m, int slot, uint32_t frame, const std::string &blocks);
         void send(PeerRef peer, uint8_t channel, const std::vector<uint8_t> &data, bool reliable);
         Match *matchOf(PeerRef peer, int &slot);
         static void *&dataOf(PeerRef peer);
@@ -305,6 +348,11 @@ namespace wotm_net
         std::vector<Lobby> lobbies_;
         diag::Archive archive_;
         Clock::time_point lastPrune_{};
+        VisitorCounter visitors_{[] {
+            static std::random_device rd;   // made when the server is, so a failure shows at start and not at midnight
+            return (static_cast<uint64_t>(rd()) << 32) | rd();
+        }};
+        Clock::time_point lastVisitorLog_ = Clock::now();
         _ENetHost *host_ = nullptr;
         bool enetUp_ = false;
         std::mt19937_64 rng_;

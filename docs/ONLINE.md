@@ -16,8 +16,10 @@ and can be shared freely.
    time). Later updates: `git pull`, then `build_runtime.bat`.
 4. Compare build ids in your chat: `python tools\build_id.py`. Everyone must print the same `wl-...` id. The server refuses players with
    a different build (different commit or runtime patch), because the simulation would drift apart. The id is the simulation id: it
-   leaves out the files that only draw (`PRESENTATION` in `tools/build_id.py`), so builds that differ only in drawing play together
-   (`--full` prints the id of the whole build).
+   leaves out the files that only draw (`PRESENTATION` in `tools/build_id.py`) and the ones not in the game (`NOT_IN_GAME`), so builds
+   that differ only in drawing play together (`--full` prints the id of the whole build). Every file in `native/` is listed in exactly
+   one of `SIMULATION`, `PRESENTATION` and `NOT_IN_GAME`; `python tools/test_build_id.py` fails for a file that is in none, so a new
+   file is filed on purpose.
 
 What makes the PCs agree: the game's floating point is meant to give the same bits on Windows, the Mac and the browser, and the
 server compares the PCs' state hashes every 32 frames and stops the match when two differ. Its VU0 microprograms round to nearest on every build (the PS2
@@ -194,9 +196,50 @@ to the console) and starts once that many players are in; `--code <code> --name 
 - 12 players are not possible: the game has exactly 8 controller inputs, the level loader has room for 12 monster files and no more,
   and the per-pair monster checks grow with the square of the count.
 - If a player leaves, their monster stands still for the rest of the match (same frame on every PC).
-- If the server sees two PCs with different game state ("desync"), the match stops on every PC with a message that names the memory
-  blocks that differ. Please report it with the message and everyone's `runtime\live.err.log` (each one has that PC's block hashes
-  of the moment, so two logs are enough to name what diverged).
+- If the server sees PCs with different game state ("desync") and more than half of the members agree, the others are taken out of
+  the match (as if they left; their monster stands still) with a message that their game went out of sync (their log keeps the block hashes, as on any desync; nothing they send after
+  that reaches the match), and the rest play on; a player taken out joins again by hand. With no majority (two players who disagree, two against two, no state shared by more than
+  half) the match stops on every PC with a message that names the memory blocks that differ
+  (`native/net/wotm_net_quorum.hpp`). Please report it with the message and everyone's `runtime\live.err.log` (each one has that
+  PC's block hashes of the moment, so two logs are enough to name what diverged). The hash the server enforces covers the lower
+  32 MB; the RAM above it that the game uses (the stage's and monsters' files, the map reserve and the top-of-RAM slots: the ranges
+  the rollback snapshot keeps) goes with it as 256 more block hashes, which the server compares report-only: a difference goes to its
+  log and diagnostics (`event=state_report`, the first few of a match) and the match plays on (`native/wotm_memhash.hpp`). A strict
+  majority can take a member out, so several seats in one hand (tabs of one person) can outvote a lone player; that player joins again.
+
+## Who holds the match back
+
+The page shows who is slowing an online match, so a player who feels lag knows whose it is. It is a note only: nothing in the
+simulation, the sim id or the guest state reads it, and nobody is dropped by it (that is the holdback above).
+
+- **Server** (`native/net/wotm_net_pacewatch.hpp`, fed every 100 ms from `Server::holdbackTick`). A member's trail is how far its inputs
+  are behind the one furthest ahead, less what its steady path and its input delay account for: its base round trip (the fourth
+  lowest of 16 in the 8 s window, which spikes in up to three quarters of it do not move) against the shortest one, one way, and its
+  delay (what its round trips call for, before a rollback cut) against the longest, so a healthy far player is not at the back.
+  The note names the member alone at the back (the only one with the largest trail, above 0) in at least 60% of the last 5 s, once the
+  match's pace over those 5 s is under 75% of its rate and over the last 2 s under 92% of it. Only samples taken while the last half second
+  ran under 92% of the rate count towards who is at the back, so someone who trails a frame in healthy play is not blamed for another
+  member's short freeze. There is no note in the first 10 s of play. A freeze of about a second (one second of five) does not show. A
+  member in the background is the holdback's: it hides everyone else's trail and is never named. Two members that trail alike are not
+  told apart. It works in a 2-player match too (it drops no one). The note goes when the last 2 s are back at 92% of the rate, or the
+  member is no longer at the back in 30% of the window, or it left or went to the background. The server also sends `-` when the named
+  member is dropped or leaves, when the match stops on a desync and when it ends.
+- **Cause.** `connection` when the member's round trips spread by 40 ms or more (`RttWindow::spreadMs`: the second highest of the 8 s
+  window against the base one, so a spike of a couple of seconds counts and a steady high round trip does not) or its base round
+  trip is the longest one and the path it makes is more than the 15 frames the input delay is capped at (`proto::overDelayCap`; a near
+  member next to a far one shares the path but not the blame); otherwise `device`: its path is steady and it still
+  trails, so its game runs behind. A first verdict takes the larger half of the window; a shown cause changes only when 80% of the
+  window leans the other way. It is a guess from what the server sees (a device so busy that its pongs run late looks like a connection
+  for a moment), which is why the note says "looks like". With `--delay` the server takes no round trip samples, so the cause
+  is always `device`.
+- **Line.** `HOLD <code> <slot|-> [connection|device]`, to the lobby's members at wire level 3, on every change (`-`: nobody). The slot is
+  the match's seat, the same order as the `MATCH` line's names.
+- **Page** (`web/hold_note.js`, `#hold` at the bottom middle of the stage): "Bia holds the match back" with "looks like their device
+  (low game fps)" or "looks like their connection (late inputs, high ping)"; "You hold the match back" when it is this player. It takes
+  no press and hides with the line `HOLD <code> -` or when the lobby connection closes.
+- **Check:** `node tools/browser_mp_test/slow_note.mjs` plays a fair match, one with a slow device (`WOTM_FRAMESPIN` on the second tab)
+  and one with a spiking connection (`net_lagproxy` spikes) on a local server with links of different round trips, headless and muted,
+  and reads both pages' notes: every note must name the right member and cause.
 
 ## Rollback
 
@@ -230,6 +273,14 @@ has the design and its decisions).
   `tools/net_checks.py`) redoes them with other inputs and shows it. A state is kept only when a rollback could come back to it (the next frame runs on a prediction, or this one did
   and its inputs are not all in). It keeps cap + 2 states plus one for timing, each about 40 MB (47 MB with 8 monsters): about
   200 MB at cap 2, 240 MB at cap 3.
+- **Pages written:** the RAM in a kept state is copied in 4 KB pages, and a save or a restore copies only the pages written since
+  that state was last saved (`wotm_rollback.hpp`, `State::addPaged`). Every write into guest RAM marks its page in the runtime's
+  written-page flags: the recompiled code's stores, the runtime's host writers (memcpy and the other C library stubs, file and disc
+  reads, SIF and sound RPC replies, the EE scheduler's words; `tools/runtime_patch/README.md`) and the hooks in `native/`, which write
+  guest RAM only through `wotm::guestmem` (`native/wotm_guestmem.hpp`; `tools/guest_write_lint.py`, run by the pre-commit hook,
+  rejects a raw write). A write that marks nothing is a desync that shows only when a rollback restores that page:
+  `WOTM_ROLLBACK_VERIFY=1` compares every save with the live RAM and names the address. A stage load builds new pieces, so the first
+  save after it copies everything.
 - **Lockstep points:** a dialog loop's frame (pause, round end) and a frame boundary outside the fight loop wait for every input up to
   them. A wrong prediction found there restores the last fight frame's state through the runtime's unwind (the hook returns with the
   restored pc and the recompiled callers return); a redo that reaches a dialog earlier than the frame it started from ends there.
@@ -257,7 +308,7 @@ from before it), so the wire changes only by adding, and every addition is negot
   that added it. The first addition that goes to a whole lobby at once also picks, per lobby, the lowest level among its members
   and uses only that (no such line exists yet). Level 1 adds the server's own
   level to `WELCOME` (`WELCOME <lobbies> wire=<n>`); a level 0 client gets `WELCOME <lobbies>` as always. Level 2 adds the global
-  world's `WORLD` line (see "The global world").
+  world's `WORLD` line (see "The global world"). Level 3 adds the `HOLD` line (see "Who holds the match back").
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -270,13 +321,23 @@ from before it), so the wire changes only by adding, and every addition is negot
 ## The global world
 
 `wotm_server --world` opens one server-owned lobby, code `WRLD`, that exists from the start, is listed like any lobby and never closes.
-It is one never-ending fight on Tsunopolis (stage 9) with the stock roster, free for all.
+It is one fight at a time, free for all with the stock roster, that moves to the next city every `--world-rotate` seconds.
 
-- **No owner, fixed settings.** `SET`, `START`, `KICK` and `OWNER` are refused. Stage 9, wins 0 and the modifiers come from
-  `--world-mods` (a lobby's list, default none).
-- **Seats.** 8. Each of the ten playable species once, no created skins. A page reload gives the seat up (the world keeps no ghosts).
+- **No owner, fixed settings.** `SET`, `START`, `KICK` and `OWNER` are refused. Wins 0 and the modifiers come from
+  `--world-mods` (a lobby's list, default `glass,grow,kills`); the stage is the rotation's (below).
+- **Seats.** 8. Up to four of each of the ten playable species (one per stock costume), no created skins. A page reload gives the seat up (the world keeps no ghosts).
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
-  all 8 seats are taken. With no member left the world starts over: the next fight is a fresh stage.
+  all 8 seats are taken. With no member left the world starts over: the next fight is on the stage the rotation reached.
+- **Rotation.** The first fight is on Tsunopolis (9). A fight lasts `--world-rotate` seconds (default 600; 0: it never rotates) from its
+  match being made; then every member gets `WORLD WRLD rotating stage=<city> next=<city>`, is refused out of the match (`Reject`
+  `world-rotating next=<city> ...`) and leaves the world's lobby (`LEFT WRLD`), and the empty world starts over on `next`. The cities are
+  `--world-stages` (default `1,2,4,7,9,11`: Midtown Park, Gamblers Gulch, Metro City, Baytown, Tsunopolis, Capitol; at least two different
+  stock stage numbers, no saved maps, whose files are not on every PC), in that order, wrapping. The page of each member reloads and joins the
+  world again by itself (`web/world.js` `storeWorldRejoin`).
+- **Vote.** In the last `--world-vote` seconds of a fight (default 60) members send `VOTE <stage>` (another city of the list than the one
+  being fought; voting again moves the vote; `ERROR no vote is open`, `ERROR that city is not a choice`). The city with most votes is next;
+  a tie goes to the first tied city after the current one in the list's order, and no votes to the list's next. A member who leaves takes their
+  vote back. The tally is `native/net/wotm_world_stages.hpp` `Vote`.
 - **Joining a fight in progress** is refused with `ERROR world-busy ...` (seats free, but joining mid-fight does not exist yet) or
   `ERROR world-full ...` (8 fighters). Whoever leaves a fight (its match connection ends) leaves the world's lobby too (`LEFT WRLD`).
 - **Build.** `--world-build <simulation id>` pins the build the world accepts; without it the first member's build holds until the
@@ -284,8 +345,9 @@ It is one never-ending fight on Tsunopolis (stage 9) with the stock roster, free
 - **Sizing.** `sh tools/load_server.sh [--groups N] [--bots N] [--seconds S] [--rounds N] [--world] [--ws]` starts a local server and
   runs `wotm_net_load` bots against it (private lobbies, or the world; `--ws` plays the matches over the WebSocket as the site
   does). It prints matches played and failed, frame wait percentiles, round trip and the server's CPU time and peak memory.
-- **`WORLD <code> waiting|fighting seats=<n>/8 [start_in=<seconds>]`** goes to members at wire level 2 on every change and each second
-  of a countdown.
+- **`WORLD <code> waiting|fighting seats=<n>/8 [stage=<city>] [start_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]`**
+  goes to members at wire level 2 on every change, each second of a countdown and each second while the vote is open (`stage` only on a server
+  that rotates). `WORLD <code> rotating stage=<city> next=<city>` is the end of a fight.
 
 ## Diagnostics
 
@@ -347,7 +409,7 @@ cause can be read afterwards without asking anyone to copy logs.
   `behind_max` and `behind_avg` (frames the player's inputs trailed the player furthest ahead, sampled every 100 ms; in lockstep this
   is who the others wait for) and `away`. Events: `join` (with `half_rate`, and `country`: a browser's country as Cloudflare's
   `CF-IPCountry` gives it, `-` for none; never an address), `match_start`, `start`, `delay` (each
-  delay change, with the `rtt_level_ms` it covers), `away`, `left`, `desync`, `match_over`.
+  delay change, with the `rtt_level_ms` it covers), `away`, `left`, `desync` (the match stopped), `desync_out` (one member taken out by the majority), `state_report` (memory above 32 MB differs, report only), `match_over`.
 - **Where it goes.** Every line is journaled (`journalctl -u wotlane-server`, lines starting `[diag]`). With `--diag-dir <folder>`
   (the live server uses `/var/log/wotlane`) each line is also appended, with a UTC time, to that lobby's file: `<UTC time>-<code>-lobby.log`
   until the match starts, then `<UTC time>-<code>-match.log`. Files older than `--diag-days` (default 7) are deleted, and the oldest go
@@ -365,6 +427,21 @@ cause can be read afterwards without asking anyone to copy logs.
   lobby's file.
 - **Send report.** A player flags a bad match from the page (front panel after a match, or Settings, Online tab): the last match's
   numbers, this device and a note of up to 200 characters (`why=report`, `note="..."`). The page says what it sends.
+- **Match summaries.** When a started match ends, the server writes one `event=summary` line per player: `slot`, `country` (Cloudflare's
+  `CF-IPCountry`, `-` for none), `transport`, `hz`, `players`, `secs`, the server's round trips (`rtt_med_ms`, `rtt_p95_ms`, `rtt_max_ms`),
+  `delay_min` and `delay_max` (frames), `reports` (the page's periodic reports it got) and, from them, `lag_med_ms`, `lag_max_ms`,
+  `waits` and `wait_ms` (the page's totals at its last report) and `ua`. The line goes into the match's file with `player=<name>`, and into
+  `summary-<date>.log`, one file per UTC day, without any name (the lobby code and slot only). Those files are kept for 60 days
+  (`Limits::summaryKeepDays`), outside the match files' size total; a day's file stops growing at `maxFileBytes` (2 MiB) and all of them together stay under
+  `maxSummaryBytes` (the newest file always stays). `secs` counts from the first frame. The match's file has the line of every player who played a frame (one
+  that dropped within seconds included); the day's file only has matches of two or more players that lasted `summaryMinSecs` (10 s), so a lobby opened and closed over
+  and over cannot fill it. A seat nobody reached writes nothing, and a player with no round-trip sample has no `rtt_` fields. The page's numbers are its own claims: only plain non-negative decimals in a sane range are kept
+  (`lag_ms` and `lag_max_ms` up to 600000, `waits_tot` up to 1e7, `wait_tot_ms` up to 8.64e7), the totals never go down, and `ua` is a short token.
+  `python3 tools/diag_summary.py <folder> [--days 14]` sums a copy of them up per country: players, median and 90th percentile ping,
+  worst ping, delay, the share of players whose main thread lagged over 5 ms, the share of play time spent waiting, and the browser.
+  `via` is the path the connection took (`direct`: the hostname that skips Cloudflare, `proxied`, `fallback`: the page meant the direct one and came through Cloudflare,
+  `-` for none; the hostname and Cloudflare's header decide, the page's HELLO `path=` only fills in; `docs/passos/DIRECT_WEBSOCKET.md`); `--split-path` compares the
+  paths within each country.
 - **Reading it.** `sh scripts/match_diag.sh <lobby code>|latest` in the private coord repo pulls the files over `gcloud compute ssh`
   and prints, per player, the device, the numbers, what looks wrong (a game that computes fewer frames than the match needs, time blocked
   waiting, high ping or jitter, bursts of input packets, late frames, long tasks, dropped audio buffers, a hidden tab), who likely held the

@@ -115,6 +115,8 @@ namespace wotm_net
         // round trips: ping() starts a measurement and pingMs() is the last result in ms, -1 for a link that can't measure (TCP) or has not yet
         virtual void ping() {}
         virtual int pingMs() const { return -1; }
+        // why the connection closed, for the server's log; empty while open, or for a link that can't tell (TCP)
+        virtual std::string closeWhy() const { return {}; }
         // waits up to `ms` for something to arrive
         virtual void waitReadable(int ms) = 0;
         // the socket underneath (for a wait on many links at once: waitAnyReadable)

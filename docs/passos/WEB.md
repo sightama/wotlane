@@ -104,7 +104,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   by `data_retry.js`'s `importScripts` of `disc_cache.js`) asks it over a BroadcastChannel, blocks on a SharedArrayBuffer until it
   answers, and after a read that went to the network hands it the bytes to keep. A helper that doesn't answer within 300 ms is left
   alone for 2 s and the read goes to the network, as it did before the helper. The page also fetches `wotm.wasm` from its load on, into the HTTP cache (served with an
-  ETag and `no-cache`), so `wotm.js`'s own request only revalidates it.
+  ETag and `no-cache`), so `wotm.js`'s own request only revalidates it. `web/wasm_cache.js` also keeps the wasm in the Cache API under its content hash (`version.json` `wasm`, checked against the downloaded bytes before it is kept; one copy, other hashes dropped), so a visit to a new build whose wasm is unchanged downloads nothing: a build's files have their own address, which the HTTP cache cannot match across builds. The game's load then runs from that copy (`Module.instantiateWasm`, `boot.js`); a copy the browser will not run falls back to the build's own wasm. `node tools/browser_mp_test/load_probe.mjs` times first, repeat and after-deploy visits to the title or a fight on a local copy of the site (the deploy owner's Caddyfile, brotli copies) behind a throttled line, in Chrome or Firefox (`--help`).
 - **Disc chunks:** a split site serves the disc as 1 MiB files, so that a CDN caches all of it (Cloudflare Free caches no object over
   512 MB, and the ISO is 1.2 GiB): `/data/index.json` (`{chunkBytes, files: {name: {digest, size}}}`, the digest being the first 16 hex
   digits of the file's SHA-256), `/data/<digest>/manifest.json` (`name`, `size`, `chunkBytes`, `chunks`, `sha256[]`) and
@@ -160,7 +160,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   The rate is measured once: a window moved to a screen with another rate keeps the first one until the next Play. Measuring the rate
   from frame times follows nfsu2-web (`web/src/app/display.ts`, https://github.com/th0mk/nfsu2-web, MIT License, Copyright (c) th0mk).
 - **Graphics:** the native layer's GL calls go to WebGL2 (`native/wotm_glad_web.cpp`); its GLSL 330 shaders become GLSL ES 3.00
-  (`native/wotm_glsl.hpp`). Lens flares are off (`WOTM_NOFLARE`: WebGL2 can't read the depth buffer back). The canvas fills the page in
+  (`native/wotm_glsl.hpp`). Lens flares default off in the browser and can be turned on via `?WOTM_GPUFLARE=1` (runs on the GPU via a blitted depth texture in `native/wotm_flare_gpu.hpp`, never falling back to `glReadPixels`), and particles draw on instanced/batched VBOs (`native/wotm_part_gpu.hpp`, `WOTM_INSTPART=0` switches back to rlgl immediate mode). The canvas fills the page in
   device pixels (CSS size times `devicePixelRatio`, `fitCanvas` in `wotm_live.inc`: raylib sizes it in CSS pixels at start and on each page
   resize, so each present puts it back), so a high-density screen gets its full sharpness, and the game letterboxes its own frame in it.
   The overlays drawn in window pixels (the online ping and "Waiting for" message, the F3 counter, the F1 menu) grow by the pixel ratio.
@@ -174,7 +174,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
 - **Main thread profile:** `node tools/web_profile.mjs <chrome|brave> <page url> [secs]` opens a direct AI fight, prints the presented frames
   per second, the page's work per present, what the page sees (cores, WebGL renderer, timer resolution) and the functions with the most
   self time in a CPU profile. `WOTM_BRAVE` names Brave's binary, `WOTM_BROWSER_ARGS` adds browser flags (`--disable-gpu`: software WebGL).
-- **Address switches** (`web/pageenv.js`, tested in `pageenv.test.mjs`): only `WOTM_MATCH`, `WOTM_AIVSAI`, `PS2X_STATS`, `WOTM_MAPEDIT` (the Settings page's Mods tab, Your creations, has a Map editor row that opens the page with it, on a stock stage), `WOTM_VBLANK_SPIN` (a lone `0`: the vblank clock without its spin, for A/B runs; any other value keeps the spin), `WOTM_PRESENT_PHASE` (a lone `0`: the vblank grid keeps its phase against the display), `WOTM_GPUDUST` (`1`: the composite dust texture drawn on the GPU), `WOTM_DUSTCHECK` (with it, each one checked against the CPU raster, `[dustcheck]` lines; `NATIVO.md`), `WOTM_ROLLBACK` and `WOTM_ROLLBACK_WINDOW` (the rollback netcode for this player, `docs/ONLINE.md` "Rollback") are read from the page address; the disc, save and renderer
+- **Address switches** (`web/pageenv.js`, tested in `pageenv.test.mjs`): only `WOTM_MATCH`, `WOTM_AIVSAI`, `PS2X_STATS`, `WOTM_MAPEDIT` (the Settings page's Mods tab, Your creations, has a Map editor row that opens the page with it, on a stock stage), `WOTM_VBLANK_SPIN` (a lone `0`: the vblank clock without its spin, for A/B runs; any other value keeps the spin), `WOTM_PRESENT_PHASE` (a lone `0`: the vblank grid keeps its phase against the display), `WOTM_GPUDUST` (`1`: the composite dust texture drawn on the GPU), `WOTM_DUSTCHECK` (with it, each one checked against the CPU raster, `[dustcheck]` lines; `NATIVO.md`), `WOTM_GPUFLARE` (`1`: turns on GPU depth-texture lens flares in the browser; off by default), `WOTM_INSTPART` (`0`: rlgl immediate-mode particles instead of instanced draws, for A/B runs), `WOTM_ROLLBACK` and `WOTM_ROLLBACK_WINDOW` (the rollback netcode for this player, `docs/ONLINE.md` "Rollback") are read from the page address; the disc, save and renderer
   settings always win.
 - **Browser check:** `web/support.js` gives Safari, browsers without JSPI and iPhones and iPads (every browser there is WebKit) a plain message and disables the play buttons; the front panel says Chrome, Firefox and Edge on a computer or an Android phone work.
 - **Settings page:** the front panel's Settings button swaps the panel for a card of tabs (Online, Game, Display, Mods, Controls;
@@ -418,19 +418,31 @@ in `web/world.js`), and then only once the open-lobby list (the front panel's wa
 the button stays pressable while a fight is on, because the server's refusal (`world-busy`, `world-full`, `web/messages.js`) is the
 explanation the player reads. The world is left out of the open-lobbies list.
 
-After the join the card shows Tsunopolis in place of a lobby code, the members, Leave and the countdown line from the server's `WORLD`
+After the join the card shows the world's city in place of a lobby code, the members, Leave and the countdown line from the server's `WORLD`
 lines (`worldStatusLine`); there are no owner controls, settings, invite or chat. The monster picker greys out the species other members
 play (`takenSpecies`), since the world takes each once. The match starts through the same `MATCH` line as any lobby.
 
 **Kills and deaths** (`#kd`, top middle of the stage, `web/kd_overlay.js`) shows only in a world match: `K 3  D 1` in large type for this
 player, a press opens the standings (everyone, best first, you highlighted). The page reads cells of `Module._wotm_web_result` and writes
-nothing. Cells 21 (1 when the game counts K/D per fighter), 22 to 29 (deaths per fighter) and 30 to 37 (kills per fighter) are the
-sim's own counters; until a build publishes them the counter shows rounds won (the game keeps those for players 1 and 2 only) and no deaths.
+nothing. Cells 21 (the number of fighters the game counts K/D for, 0 when it does not), 22 to 29 (deaths per fighter) and 30 to 37 (kills per fighter) are the
+fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), published once a fight runs with the `kills` modifier; without it the counter shows rounds won (the game keeps those for players 1 and 2 only) and no deaths.
 
-`node tools/browser_mp_test/world_panel.mjs` checks all of it on a local server in headless, muted pages without the game.
+**Next city.** The card's countdown names the city of the coming fight. In the last part of a fight (`vote=1` on the `WORLD` line) the vote panel
+(`#vote`, under the counter, `showVote` in `web/front.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
+the player's own pick marked; a press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. When the fight ends the server's
+`WORLD ... rotating` line, or the match connection's refusal (`world-rotating next=<city>`, read by `boot.js` through `wotmRotationNext` in `web/log_status.js`, which also shows "Fight over: moving to <city>" in the status line and the stall panel instead of the raw refusal), makes the page keep its name and monster for a minute (`storeWorldRejoin`) and reload, once (`wotmWorldRotated`); the reloaded page joins the
+world again by itself (`rejoinWorld`, a few tries while the world empties). `node tools/browser_mp_test/world_rotation.mjs --site <built web_dist>
+--data <folder>` plays it with two headless muted pages: a vote, a rotation to the voted city, then a rotation with no vote.
+
+**Who holds the match back** (`#hold`, bottom middle of the stage, `web/hold_note.js`) shows in any online match while the server's `HOLD`
+line names a member (wire level 3, `docs/ONLINE.md` "Who holds the match back"): two lines, who and whether it looks like their device or
+their connection. It takes no press on any device, hides when the lobby connection closes and writes nothing to
+the game. `node tools/browser_mp_test/slow_note.mjs` checks a fair match, a slow device and a spiking connection.
+
+`node tools/browser_mp_test/world_panel.mjs` checks the world's panel and counter on a local server in headless, muted pages without the game.
 
 ## The public site
-The live site is https://playwotm.com/ (Cloudflare in front of Caddy on the GCP VM; the old https://35-185-58-174.sslip.io/ redirects to it with a 301).
+The live site is https://playwotm.com/ (Cloudflare in front of Caddy on the GCP VM; the lobby and match WebSockets may use a direct hostname that skips Cloudflare, `docs/passos/DIRECT_WEBSOCKET.md`; the old https://35-185-58-174.sslip.io/ redirects to it with a 301).
 Everything that serves and deploys it lives in the private coord repo (`scripts/deploy_web.sh`, `web/Caddyfile`, notes in its README).
 The page carries the not-affiliated disclaimer and the rights-holder address (`legal@playwotm.com`) in its footer, a description,
 OpenGraph and Twitter tags and JSON-LD (`web/index.html`, tested by `web/legal.test.mjs`). `robots.txt`, `sitemap.xml`, `llms.txt`,

@@ -25,17 +25,7 @@ namespace wotm_sync
         uint64_t blocks[kBlocks] = {};
     };
 
-    uint64_t hashBytes(const uint8_t *p, size_t n)
-    {
-        uint64_t h = 0xcbf29ce484222325ull;   // FNV-1a over 64-bit words
-        const uint64_t *w = reinterpret_cast<const uint64_t *>(p);
-        for (size_t i = 0; i < n / 8u; ++i)
-        {
-            h ^= w[i];
-            h *= 0x100000001b3ull;
-        }
-        return h;
-    }
+    uint64_t hashBytes(const uint8_t *p, size_t n) { return wotm::memhash::bytes(p, n); }   // FNV-1a over 64-bit words
 
     // WOTM_SEED=<n>: fixed seed for both of the game's random generators (srand and gRand, Mersenne Twister). mathfRandInit(0) takes
     // it from the CD clock (second + minute * 60), so two runs (or two PCs) started the fight with different random sequences.
@@ -169,6 +159,10 @@ namespace wotm_sync
         return s;
     }
 
+    // presses this PC's pad made while the match waited for the network (wotm_keylatch.hpp): netWaitFrame polls, sampleInputs delivers
+    wotm::keylatch::Taps g_taps;
+    double tapClockMs() { return wotm::latency::nowMs(); }   // the latency stats' clock: a late press's time is their start
+
     uint32_t g_netStalls = 0;    // waits for the other players' input in the match (netWaitFrame)
     double g_netStallMs = 0.0;
 
@@ -186,15 +180,20 @@ namespace wotm_sync
 #endif
     }
 
-    void latencyProbe(const wotm_net::PadState &s, uint32_t frame)
+    // `lateAt`: when a press that waited in the queue (wotm_keylatch.hpp) was first seen, else 0; `live`: the sample is the pad as it is.
+    // A late press is timed from then and takes the page's press time with it (set during its wait); a live sample is timed from the
+    // page's; a sample a late press shaped otherwise (its release, a press held back behind it) leaves the page's for the press it belongs to
+    void latencyProbe(const wotm_net::PadState &s, uint32_t frame, double lateAt, bool live)
     {
         const double now = wotm::latency::nowMs();
         const bool pressed = (g_latencyButtons & static_cast<uint16_t>(~s.buttons)) != 0u;   // active low: a bit that went 1 -> 0
         g_latencyButtons = s.buttons;
 #ifdef __EMSCRIPTEN__
-        const double pressAt = wotmWebTakeInputAt();
+        const double pageAt = live || lateAt > 0.0 ? wotmWebTakeInputAt() : 0.0;
+        const double pressAt = lateAt > 0.0 ? lateAt : pageAt;
 #else
-        const double pressAt = 0.0;
+        const double pressAt = lateAt;
+        (void)live;
 #endif
         if (pressed && frame != wotm_net::MatchClient::kNoFrame)
             wotm::latency::tracker().sampled(frame, pressAt, now, g_netStallMs);
@@ -213,11 +212,18 @@ namespace wotm_sync
             if (!g_levelLoaded || g_net->status() != wotm_net::MatchClient::Status::Running || wotm_rollback::skipSample())
                 return;
             wotm_net::PadState s = sampleLocal(0);
+            // RECOMPILED OPTIONS (personal pause) reads the devices itself: the presses queued while it is open are its own
+            if (wotmPersonalOptions())
+                g_taps.drop();
+            s.buttons = g_taps.sample(s.buttons, tapClockMs());   // a press made during the last network wait comes first
             sampleMouse(s, index);   // the mouse is this PC's player's, like game pad 0
             // personal pause (#16): with this player's own menu open (and until its buttons are released) the monster gets neutral
             // input, the camera settings still travel; PAUSE MATCH FOR EVERYONE sends one frame of Start alone
             bool start = false;
-            if (wotmPersonalPause(s.buttons, start))
+            const bool neutral = wotmPersonalPause(s.buttons, s.ly, start);
+            if (wotmPersonalOptions())   // opened by this sample: what the wait queued is its own too
+                g_taps.drop();
+            if (neutral)
             {
                 const uint16_t cam = s.cam;
                 s = wotm_net::PadState{};
@@ -226,7 +232,7 @@ namespace wotm_sync
                     s.buttons &= static_cast<uint16_t>(~wotm::personalpause::kStart);
             }
             const uint32_t at = g_net->pushSample(s);   // fills frame index + this player's current delay (the delay may step: LocalSchedule)
-            latencyProbe(s, at);
+            latencyProbe(s, at, g_taps.pressAt(), g_taps.live());
             if (!g_loggedLocal && !idle(s))
             {
                 g_loggedLocal = true;
@@ -315,7 +321,7 @@ namespace wotm_sync
         const uint32_t p = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
         const uint8_t clock[8] = {0, 0x00, 0x00, 0x00, 0, 0x01, 0x01, 0x03};   // stat, second, minute, hour, -, day, month, year
         if (p + sizeof clock <= kGuestRam)
-            std::memcpy(rdram + p, clock, sizeof clock);
+            wotm::guestmem::copy(rdram, p, clock, sizeof clock);
         SET_GPR_U32(ctx, 2, 1u);
         ctx->pc = GPR_U32(ctx, 31);
     }
@@ -620,8 +626,13 @@ namespace wotm_sync
         const auto t0 = std::chrono::steady_clock::now();
         wotm_netstatus::g_waiting = true;
         bool shown = false;
-        while (!g_net->waitFrame(frame, 50) && !stopRequested())
+        // every 10 ms the pad is polled: a tap shorter than the wait still reaches the next sample (g_taps); the polls keep the menu
+        // mode the wait began in and leave the wheel to the frame's own reads (wotmPadWaitPoll), until the wait ends however it ends
+        wotmPadWaitPoll(true);
+        struct EndPolls { ~EndPolls() { wotmPadWaitPoll(false); } } endPolls;
+        while (!g_net->waitFrame(frame, 10) && !stopRequested())
         {
+            g_taps.poll(sampleLocal(0).buttons, tapClockMs());
             netAwayUpdate();
             if (g_net->status() != wotm_net::MatchClient::Status::Running)
                 return netFail(g_net->message());
@@ -698,31 +709,40 @@ namespace wotm_sync
     // WOTM_STATEHASH), 32 frames per hash (spreads the cost). The hash sent is the fold of the 256 block hashes, which go with it, so
     // a desync names the block (server checkHashes; python tools/statediff.py --blocks). The last two windows stay here: on a desync
     // the one the server named is written to the log, and two PCs' logs name the block too (statediff.py --logs)
+    // The RAM above 32 MB the game uses (the stage's and monsters' files, the map reserve, the top-of-RAM slots: the ranges the rollback
+    // snapshot keeps) goes as 256 more block hashes after those (wotm::memhash::upperBlock), 8 per frame too; the server compares them
+    // report-only (they are not in the total, which it enforces). A window with a frame hashed from a state kept whole
+    // (WOTM_ROLLBACK_PAGED=0) sends only the lower 256.
     constexpr uint32_t kNetHashFrames = 32u, kNetBlocksPerFrame = kBlocks / kNetHashFrames;
     uint64_t g_netHash = 0;
     uint32_t g_netHashes = 0;
-    std::vector<uint64_t> g_netBlocks(kBlocks);
+    bool g_netUpperWhole = true;   // every frame of this window had its upper RAM to hash
+    std::vector<uint64_t> g_netBlocks(kBlocks + wotm::memhash::kUpperBlocks);
     struct NetWindow { uint32_t frame = 0xFFFFFFFFu; std::vector<uint64_t> blocks; } g_netWindows[2];
 
-    void netHash(const uint8_t *rdram, uint32_t index)
+    void netHash(const wotm::memhash::Ram &ram, uint32_t index)
     {
         const uint32_t k = index % kNetHashFrames;
         if (k == 0u)
-            g_netHash = 0xcbf29ce484222325ull;
+            g_netHash = 0xcbf29ce484222325ull, g_netUpperWhole = true;
         for (uint32_t j = 0; j < kNetBlocksPerFrame; ++j)
         {
             const uint32_t b = k * kNetBlocksPerFrame + j;
-            g_netBlocks[b] = hashBytes(rdram + b * kBlockSize, kBlockSize);
+            g_netBlocks[b] = hashBytes(ram.data + b * kBlockSize, kBlockSize);
             g_netHash = (g_netHash ^ g_netBlocks[b]) * 0x100000001b3ull;
+            if (ram.ranges)
+                g_netBlocks[kBlocks + b] = wotm::memhash::upperBlock(ram, b);
         }
+        g_netUpperWhole = g_netUpperWhole && ram.ranges;
         if (k != kNetHashFrames - 1u)
             return;
         NetWindow &w = g_netWindows[(index / kNetHashFrames) & 1u];
         w.frame = index;
-        w.blocks = g_netBlocks;
-        g_net->sendHash(index, g_netHash, g_netBlocks);
+        w.blocks.assign(g_netBlocks.begin(), g_netBlocks.begin() + (g_netUpperWhole ? g_netBlocks.size() : kBlocks));
+        g_net->sendHash(index, g_netHash, w.blocks);
         if ((g_netHashes++ % 16u) == 0u)
-            std::fprintf(stderr, "[net] hash of frame %u: %016llx\n", index, static_cast<unsigned long long>(g_netHash));
+            std::fprintf(stderr, "[net] hash of frame %u: %016llx (%zu block hashes)\n", index, static_cast<unsigned long long>(g_netHash),
+                         w.blocks.size());
     }
 
     // the 256 block hashes of the window the server reported (frame = the window's last frame), 16 per line, for statediff.py --logs
@@ -730,7 +750,7 @@ namespace wotm_sync
     {
         for (const NetWindow &w : g_netWindows)
         {
-            if (w.frame != frame || w.blocks.size() != kBlocks)
+            if (w.frame != frame || w.blocks.size() < kBlocks)   // the lower 256 (statediff.py --logs reads those)
                 continue;
             std::fprintf(stderr, "[net] blocks of frame %u (%u of %u KB; python tools/statediff.py --logs A.err.log B.err.log):\n", frame, kBlocks,
                          kBlockSize / 1024u);
@@ -901,6 +921,7 @@ namespace wotm_sync
         {
             netStart();
             latencyReset();
+            g_taps.clear();   // presses from before this match never reach it
             std::fill(std::begin(g_framePeriods), std::end(g_framePeriods), 0u);
             g_framePeriodAt = 0.0;
         }
@@ -994,7 +1015,8 @@ namespace wotm_sync
                 wotm_rollback::netFrame(rdram, index, false);
             else
             {
-                netHash(rdram, index);
+                const wotm::memhash::Ranges ranges = wotm_rollback::ramRanges();
+                netHash({rdram, &ranges, false}, index);
                 netWaitFrame(g_index);
             }
             netPace(g_index);

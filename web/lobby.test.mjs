@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROTOCOL, WIRE, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseWorld, worldRefusal, LobbyClient, halfRateDevice, phoneDevice } from './lobby.js';
+import { PROTOCOL, WIRE, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseWorld, worldRefusal, LobbyClient, halfRateDevice, phoneDevice, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
 
 const MATCH_LINE = 'MATCH lobby=QZXW players=2 stage=9 wins=2 mods=jump,turbo monsters=5,1 names=Ana,Bia ' +
   'seed=12345 step=1 you=1 token=00aa11bb22cc33dd port=7777';
@@ -133,6 +133,15 @@ test('LobbyClient fails pending requests when the connection closes', async () =
   ws.close();
   await assert.rejects(join, /connection/);
   assert.ok(closed);
+});
+
+test('LobbyClient passes the close code and whether the close was clean to onClose', async () => {
+  const { ws, client } = await connected();
+  let got = null;
+  client.onClose = (why) => { got = why; };
+  ws.readyState = 3;
+  ws.onclose({ code: 1006, wasClean: false });
+  assert.deepEqual(got, { code: 1006, clean: false });
 });
 
 test('LobbyClient: a refused START rejects the start itself', async () => {
@@ -281,15 +290,61 @@ test('parsePings reads each member\'s round trip, null where the server has none
   assert.deepEqual(parsePings(parseLine('PINGS QZXW Ana:-,Bia:23,Cy:0')), { Ana: null, Bia: 23, Cy: 0 });
 });
 
+const noRotation = { rotating: false, stage: null, endsIn: null, vote: false, tally: [], next: null };
+
 test('parseWorld reads the world line: state, seats and the countdown', () => {
-  assert.deepEqual(parseWorld(parseLine('WORLD WRLD waiting seats=2/8 start_in=11')), { code: 'WRLD', fighting: false, seats: 2, max: 8, startIn: 11 });
-  assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=8/8')), { code: 'WRLD', fighting: true, seats: 8, max: 8, startIn: null });
+  assert.deepEqual(parseWorld(parseLine('WORLD WRLD waiting seats=2/8 start_in=11')), { code: 'WRLD', fighting: false, seats: 2, max: 8, startIn: 11, ...noRotation });
+  assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=8/8')), { code: 'WRLD', fighting: true, seats: 8, max: 8, startIn: null, ...noRotation });
+});
+
+test('parseWorld reads the rotation: the city, the time left, the open vote with its tally and the city it points at, and the move to the next', () => {
+  assert.deepEqual(parseWorld(parseLine('WORLD WRLD waiting seats=1/8 stage=4 start_in=9')),
+    { code: 'WRLD', fighting: false, seats: 1, max: 8, startIn: 9, ...noRotation, stage: '4' });
+  assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=3/8 stage=9 ends_in=120')),
+    { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, ...noRotation, stage: '9', endsIn: 120 });
+  assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=3/8 stage=9 ends_in=40 vote=1 tally=1:0,4:2,11:1 next=4')),
+    { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, rotating: false, stage: '9', endsIn: 40, vote: true,
+      tally: [{ stage: '1', votes: 0 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }], next: '4' });
+  const moving = parseWorld(parseLine('WORLD WRLD rotating stage=9 next=4'));
+  assert.equal(moving.rotating, true);
+  assert.equal(moving.fighting, false);
+  assert.equal(moving.next, '4');
 });
 
 test('worldRefusal tells a full world from a fight that takes no one in yet, and passes other errors', () => {
   assert.equal(worldRefusal('world-full all 8 places in the world are taken'), 'full');
   assert.equal(worldRefusal('world-busy a fight is on (3/8); joining mid-fight is not possible yet'), 'busy');
   assert.equal(worldRefusal('build differs from the world\'s (b1)'), null);
+});
+
+test('LobbyClient.vote sends the vote and the server\'s refusal reaches onError', async () => {
+  const { ws, client } = await connected();
+  const errors = [];
+  client.onError = (t) => errors.push(t);
+  client.vote('4');
+  assert.equal(ws.sent.at(-1), 'VOTE 4');
+  ws.reply('ERROR no vote is open (it opens for the last 60 s of a fight)');
+  assert.deepEqual(errors, ['no vote is open (it opens for the last 60 s of a fight)']);
+});
+
+test('a vote\'s refusal is not the answer to a request that waits at the same time', async () => {
+  const { ws, client } = await connected();
+  const errors = [];
+  client.onError = (t) => errors.push(t);
+  let rejected = null;
+  const monster = client.monster(7);
+  monster.catch((e) => { rejected = e; });
+  client.vote('4');
+  ws.reply('ERROR no vote is open (it opens for the last 60 s of a fight)');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(rejected, null);   // the MONSTER request still waits for its MEMBERS
+  assert.deepEqual(errors, ['no vote is open (it opens for the last 60 s of a fight)']);
+  ws.reply('MEMBERS QZXW Ana Ana:7');
+  await monster;
+  client.vote('4');
+  ws.reply('ERROR that city is not a choice (the cities are 9,4,1)');
+  ws.reply('ERROR join the world first: the vote is its');
+  assert.equal(errors.length, 3);
 });
 
 test('LobbyClient hands WORLD lines to onWorld and joinWorld joins the world lobby', async () => {
@@ -483,4 +538,60 @@ test('the page speaks the protocol and wire level of native/net/wotm_net_proto.h
   assert.equal(PROTOCOL, Number(header.match(/constexpr uint16_t kProtocol = (\d+);/)[1]));
   assert.equal(WIRE, Number(header.match(/constexpr int kWire = (\d+);/)[1]));
   assert.equal(WORLD_CODE, header.match(/kWorldCode = "(\w+)";/)[1]);
+});
+
+test('LobbyClient hands HOLD lines to onHold', async () => {
+  const { ws, client } = await connected();
+  const seen = [];
+  client.onHold = (h) => seen.push(h);
+  ws.reply('HOLD QZXW 1 device');
+  ws.reply('HOLD QZXW -');
+  assert.deepEqual(seen, [{ code: 'QZXW', slot: 1, cause: 'device' }, { code: 'QZXW', slot: null, cause: null }]);
+});
+
+test('LobbyClient starts with no onHold handler and ignores a HOLD line until one is set', async () => {
+  const { ws, client } = await connected();
+  assert.equal(client.onHold, null);
+  ws.reply('HOLD QZXW 1 device');
+});
+
+test('LobbyClient names the path it took and its own country in its HELLO, when it knows them', async () => {
+  const ws = new FakeSocket();
+  const client = new LobbyClient(ws, 'wl-1', { path: 'direct', country: 'DE' });
+  const ready = client.ready;
+  ws.open();
+  assert.equal(ws.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} path=direct country=DE`);
+  ws.reply('WELCOME 0');
+  await ready;
+  const proxied = new FakeSocket();
+  new LobbyClient(proxied, 'wl-1', { path: 'proxied' });
+  proxied.open();
+  assert.equal(proxied.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} path=proxied`);
+});
+
+test('LobbyClient: a request the page itself closes under is refused as closed by the page, not as a lost connection', async () => {
+  const ws = new FakeSocket();
+  const client = new LobbyClient(ws, 'wl-1');
+  const ready = client.ready;
+  ws.open();
+  client.close();
+  await assert.rejects(ready, new RegExp(CLOSED_BY_PAGE));
+  const lost = new FakeSocket();
+  const other = new LobbyClient(lost, 'wl-1');
+  lost.open();
+  lost.close();
+  await assert.rejects(other.ready, new RegExp(LOST_CONNECTION));
+});
+
+test('LobbyClient: close() refuses what is waiting at once and nothing more is taken in, even when the socket takes its time to close', async () => {
+  const ws = new FakeSocket();
+  ws.close = () => {};   // a socket in CLOSING: onclose comes later
+  const client = new LobbyClient(ws, 'wl-1');
+  const ready = client.ready;
+  ws.open();
+  client.close();
+  await assert.rejects(ready, new RegExp(CLOSED_BY_PAGE));
+  ws.reply('WELCOME 0');   // a welcome already on its way changes nothing
+  assert.equal(ws.onmessage, null);
+  await assert.rejects(client.list(), new RegExp(CLOSED_BY_PAGE));
 });
