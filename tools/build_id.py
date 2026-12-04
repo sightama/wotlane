@@ -37,6 +37,8 @@ PRESENTATION = (
     # presenting and measuring: the present phase, the window, the pause view, the latency probes. The present phase slews when this
     # machine's vblanks fire (g_wotmVblankSlewUs): wall-clock pacing only, since lockstep keys every input by frame index
     'native/wotm_framephase.hpp', 'native/wotm_windowfit.hpp', 'native/wotm_pauseview.hpp', 'native/wotm_latency.hpp',
+    # the browser's sound output: the AudioWorklet and the ring the engine's mixed frames go through (the engine's state is in wotm_snd.hpp)
+    'native/wotm_snd_web.hpp',
     # the autosave icon: spins in a corner of the window; it only reads the save counter and the disc's ICON.ICO
     'native/wotm_saveicon.hpp',
     # the score the page's result card reads: it only reads guest RAM and publishes copies for the page
@@ -50,7 +52,7 @@ PRESENTATION = (
 # and the embedded UI assets into the exe: pure visuals, kept apart from PRESENTATION because the pattern check reads C++ only).
 # Left out of the simulation id.
 NOT_IN_GAME = (
-    'native/fmvplay.cpp', 'native/monview.cpp', 'native/sndplay.cpp', 'native/viewer.cpp', 'native/tests', 'native/assets',
+    'native/fmvplay.cpp', 'native/monview.cpp', 'native/sndplay.cpp', 'native/sndgolden.cpp', 'native/viewer.cpp', 'native/tests', 'native/assets',
     'native/build.bat', 'native/wotm.ico', 'native/wotm.rc',
 )
 
