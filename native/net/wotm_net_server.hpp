@@ -361,7 +361,9 @@ namespace wotm_net
         // the member to save the room's state: a desktop before a phone, then the one trailing least, then the shortest round trip;
         // never a joiner, a bot, one away, one in `tried` or one in `skip`. -1: nobody
         int pickDonor(const Match &m, const std::vector<int> &skip = {}) const;
-        // asks `donors` members for the state at a frame kTransferLead past the room's first incomplete one, for every joiner waiting;
+        // asks `donors` members for the state at a frame past the room's first incomplete one, for every joiner waiting: kTransferLead plus the
+        // most any donor runs past that frame (its rollback budget) and the frames of its round trip (an ask lost on the way comes again
+        // a round trip later), so that no donor has passed the frame when the ask reaches it;
         // with nobody to ask, those joiners are refused. When the states disagree, one more donor is asked (up to kMaxDonors), and the
         // joiners are refused when none is left
         static constexpr uint32_t kTransferLead = proto::kMaxWindow + 2u;
@@ -377,11 +379,12 @@ namespace wotm_net
         void tickTransfer(Match &m);
         // READY from a joiner that has the state: its seat becomes its own at a frame far enough ahead that its first input arrives in
         // time (the bot's inputs fill up to it), and the joiner hears it (Takeover)
-        // a joiner says it has run to `frame`: within kReadyLag of the room's newest frame it is seated (Takeover); further behind the room
-        // would wait for it, so it is not yet (it says ready again)
+        // a joiner says it has run to `frame`: within kReadyLag of the room's first incomplete frame (the pace its inputs run at; a member
+        // with rollback sends inputs past it by its window) it is seated (Takeover); further behind the room would wait for it, so it is
+        // not yet (it says ready again)
         void onReady(Match &m, int si, uint32_t frame);
         static constexpr uint32_t kReadyLag = 12;
-        // and the server seats it only on what it checked itself: its newest hash that matched the room's is this close to the newest frame
+        // and the server seats it only on what it checked itself: its newest hash that matched the room's is this close to that frame
         static constexpr uint32_t kReadyCheckedLag = 64;
         // a joiner's state hashes against the ones the room agreed on: one that differs refuses the joiner alone; kJoinerChecks equal
         // ones after its takeover make it a member like the others (its later hashes join the room's check)

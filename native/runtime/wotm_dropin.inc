@@ -51,6 +51,7 @@ namespace wotm_dropin
         std::shared_ptr<rb::Snapshot> state;
         double saveMs = 0.0;
     } g_kept;                                // with rollback: the asked frame's, until that frame is final
+    uint32_t g_lastAsk = wotm_net::MatchClient::kNoFrame;   // the ask g_kept is for
     clk::time_point g_restoredAt;
     uint32_t g_restoredFrame = 0;
     constexpr uint32_t kReadyWithin = 6;     // a joiner this close to the newest frame its inputs allow says ready
@@ -78,14 +79,14 @@ namespace wotm_dropin
 
     double ms(clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
 
-    // the live state of this boundary
-    Saved saveState(uint32_t frame)
+    // the live state of this boundary, into `k` (a snapshot saved before copies only the pages written since; an empty one all the RAM in use)
+    void saveState(Saved &k, uint32_t frame)
     {
         const auto t0 = clk::now();
-        Saved k{std::make_shared<rb::Snapshot>(), 0.0};
+        if (!k.state)
+            k.state = std::make_shared<rb::Snapshot>();
         wotm_rollback::g_state.save(*k.state, frame);
         k.saveMs = ms(t0, clk::now());
-        return k;
     }
 
     // a state the room wants: encoded and sent on another thread (one at a time)
@@ -108,18 +109,26 @@ namespace wotm_dropin
     {
         using Step = wotm::dropin::DonorAnswer::Step;
         const uint32_t asked = wotm_sync::g_net->snapshotAsked();
+        if (asked != g_lastAsk)   // a state kept for an earlier ask is of no use to this one
+        {
+            g_lastAsk = asked;
+            g_kept = Saved{};
+        }
         switch (g_answer.boundary(asked, frame, redo, wotm_rollback::on(), wotm_rollback::isFinal(asked)))
         {
         case Step::None:
             return;
         case Step::Keep:
-            g_kept = saveState(frame);
-            return;
+            return saveState(g_kept, frame);
         case Step::Send:
-            return sendState(saveState(frame));
+            saveState(g_kept, frame);
+            [[fallthrough]];
         case Step::SendKept:
-            return sendState(std::move(g_kept));
+            if (g_kept.state)
+                return sendState(std::move(g_kept));
+            [[fallthrough]];
         case Step::Late:
+            g_kept = Saved{};
             std::fprintf(stderr, "[dropin] asked for the state of frame %u at frame %u: can't send it\n", asked, frame);
             return;
         }

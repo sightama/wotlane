@@ -1432,9 +1432,10 @@ namespace
                 thread.join();
         }
         ~RunningServer() { halt(); }
+        // WOTM_NET_TEST_LOG=1: the servers under test log to stdout (to see what a failing test did)
         static ServerConfig withQuiet(ServerConfig c)
         {
-            c.log = false;
+            c.log = std::getenv("WOTM_NET_TEST_LOG") != nullptr;
             return c;
         }
     };
@@ -2440,7 +2441,7 @@ namespace
         }
         static MasterConfig quiet(MasterConfig c)
         {
-            c.log = false;
+            c.log = std::getenv("WOTM_NET_TEST_LOG") != nullptr;
             return c;
         }
     };
@@ -5583,6 +5584,8 @@ namespace
         std::chrono::milliseconds pace{5};
         std::chrono::milliseconds answerDelay{0};   // a slow upload: the state saved at the frame asked reaches the server this much later
         bool joiner = false, answerAsks = true;
+        uint32_t ahead = 0;                   // frames it runs past its confirmed inputs, as a member with rollback does within its window
+        std::atomic<uint32_t> askSeenAt{MatchClient::kNoFrame};   // its frame when it first saw the server's ask
         std::atomic<bool> sendHashes{true};   // false: none after its takeover (the test sends them)
         uint64_t hashSalt = 0;
         std::atomic<uint32_t> frame{0};
@@ -5630,6 +5633,8 @@ namespace
                 {
                     client.pushSample(pressed(static_cast<uint16_t>(frame.load() & 0xFF)));
                     const uint32_t asked = client.snapshotAsked();
+                    if (asked != MatchClient::kNoFrame && askSeenAt == MatchClient::kNoFrame)
+                        askSeenAt = frame.load();
                     if (answerAsks && asked != MatchClient::kNoFrame && frame == asked)
                     {
                         if (answerDelay.count() == 0)
@@ -5644,7 +5649,7 @@ namespace
                         ++answered;
                     }
                     const auto t0 = std::chrono::steady_clock::now();
-                    if (!client.waitFrame(frame, 3000))
+                    if (!client.waitFrame(frame > ahead ? frame - ahead : 0u, 3000))
                     {
                         failed = true;
                         return;
@@ -6222,6 +6227,47 @@ namespace
         CHECK(waitFor([&] { return bia->frame > bia->client.takeoverFrame() + 30; }));
         CHECK(bia->client.status() == Status::Running && ana->answered == 1);
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(!ana->failed && !bia->failed);
+    }
+
+    // a joiner's Ready is measured against the room's first incomplete frame (the pace the members' inputs run at), not the newest input
+    // any member sent: a member with rollback sends inputs past that frame by its window, and a joiner that paces with the room would
+    // otherwise be held while the room's newest input is more than kReadyLag ahead of it
+    TEST(world_joiner_ready_is_measured_against_the_rooms_first_incomplete_frame)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.forcedDelay = 8;
+        RunningServer rs(cfg);
+        std::vector<uint8_t> state(1000, 3);
+        auto room = startWorldRoom(cfg, {state, state});
+        room->members[0]->client.setBudget(3);
+        room->members[0]->ahead = 3;   // runs past its confirmed inputs by its window, as the game does with rollback
+        room->members[0]->pace = std::chrono::milliseconds(1);   // faster than the lockstep member, so it does run ahead
+        CHECK(waitFor([&] { return room->members[1]->frame > 150u; }));   // the members' lead has settled before the joiner comes
+        LineSocket c;
+        auto caio = startJoiner(cfg, c, "Caio");
+        CHECK(waitFor([&] { return caio->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        CHECK(waitFor([&] { return caio->frame > caio->client.takeoverFrame() + 30; }));
+        CHECK(!room->members[0]->failed && !room->members[1]->failed && !caio->failed);
+    }
+
+    // the frame the state is asked at leaves every donor room to reach it after the ask arrives: a donor with rollback runs past the
+    // room's first incomplete frame by its window, and an ask lost on the way comes again a round trip later
+    TEST(world_state_is_asked_further_ahead_for_a_rollback_donor_behind_a_long_round_trip)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        ana->client.setBudget(3);
+        rs.server.setTestRtt(300);   // 9 frames at the world fight's 30 Hz
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return ana->answered == 1; }));
+        const uint32_t seen = ana->askSeenAt.load(), asked = ana->snapshotFrame.load();
+        CHECK(seen != MatchClient::kNoFrame && asked >= seen + 5u + 3u + 9u);   // a lone lockstep donor on this machine gets 5 to 6
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }));
         CHECK(!ana->failed && !bia->failed);
     }
 

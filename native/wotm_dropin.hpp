@@ -327,7 +327,7 @@ constexpr uint32_t kNoFrame = 0xFFFFFFFFu;
 // inputs, and a redo can pass it again after a wrong one: the live state is kept at every pass of that boundary (Keep, the latest pass
 // wins) and the kept one goes out once the frame is final, every input up to it arrived and every prediction before it checked
 // (SendKept). An ask whose frame this PC passed before the ask came can't be answered (Late: the server compares two members' states
-// of that very frame). An ask is answered once; it stays up until the state is handed over.
+// of that very frame); with rollback that is known only once the frame is final, since a redo may still pass it. An ask is answered once; it stays up until the state is handed over.
 class DonorAnswer
 {
 public:
@@ -360,14 +360,11 @@ public:
         }
         if (redo || frame < asked)
             return Step::None;
-        if (kept_ != asked)
-        {
-            answered_ = asked;
-            return Step::Late;
-        }
-        if (!askedFinal)
+        if (!askedFinal)   // a redo may still pass the frame asked (an ask delayed on the way)
             return Step::None;
         answered_ = asked;
+        if (kept_ != asked)
+            return Step::Late;
         kept_ = kNoFrame;
         return Step::SendKept;
     }

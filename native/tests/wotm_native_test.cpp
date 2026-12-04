@@ -1520,15 +1520,21 @@ namespace
         CHECK(d.boundary(105, 108, false, true, true) == Step::SendKept);
     }
 
-    // an ask that arrives during a redo of the frame asked is answered from that pass; one whose frame was never passed is late
+    // an ask that arrives during a redo of the frame asked is answered from that pass; one whose frame went by before the ask came is
+    // late only once that frame is final: until then a redo may still pass it (an ask delayed on the way can be answered from the redo)
     TEST(dropin_donor_with_rollback_keeps_a_redone_frame_and_is_late_past_one_never_passed)
     {
         wotm::dropin::DonorAnswer d;
         CHECK(d.boundary(105, 105, true, true, false) == Step::Keep);
         CHECK(d.boundary(105, 109, false, true, true) == Step::SendKept);
+        wotm::dropin::DonorAnswer redo;
+        CHECK(redo.boundary(105, 107, false, true, false) == Step::None);    // the ask came past the frame, which isn't final yet
+        CHECK(redo.boundary(105, 105, true, true, false) == Step::Keep);     // a redo passes it: kept
+        CHECK(redo.boundary(105, 108, false, true, true) == Step::SendKept);
         wotm::dropin::DonorAnswer late;
-        CHECK(late.boundary(105, 107, false, true, false) == Step::Late);
-        CHECK(late.boundary(105, 108, false, true, true) == Step::None);
+        CHECK(late.boundary(105, 107, false, true, false) == Step::None);
+        CHECK(late.boundary(105, 108, false, true, true) == Step::Late);     // final and nothing kept: nothing to send
+        CHECK(late.boundary(105, 109, false, true, true) == Step::None);
     }
 
     // ---- a world fight's seats 5 to 8 change hands between the game's AI and a player at a frame (wotm_seats.hpp) ----
