@@ -889,6 +889,9 @@ public:
     struct NativeEye { bool on = false; float eye[3] = {}; float target[3] = {}; };
     NativeEye nativeEye;
     mutable int ghosted = 0;   // CONTROLs that switched to the transparent version in the last collection
+    // CONTROL nodes with collision volumes met by the last collection with a native camera (nativeEye.on): what segmentBlocked tests
+    struct Blocker { M4 m; uint32_t node; };
+    mutable std::vector<Blocker> blockers;
     // Game view that collect follows and draw draws (split screen; ViewCtx). Collection gets it from the caller; show copies it from the
     // snapshot.
     ViewCtx vctx;
@@ -2087,6 +2090,7 @@ public:
         lod_ = maxLod;
         eyeOk_ = false;
         ghosted = 0;
+        blockers.clear();
         {
             const GameCamera gc = readGameCamera(ram, vctx.view);
             cam_ = gc;
@@ -2806,6 +2810,30 @@ public:
             order.push_back({-(dx * dx + dy * dy + dz * dz), i});   // farthest first
         }
         std::sort(order.begin(), order.end());
+        if (shaderOn_ && Particles::useInstPart() && fx.partGpu.ready()) {
+            fx.partGpu.batch.clear();
+            auto ch = [](float v) { return uint8_t(128.f * std::max(0.f, std::min(1.f, v))); };
+            for (const auto &o : order) {
+                const Sprite &s = sprites[o.second];
+                int tw = 0, th = 0;
+                const unsigned id = fxTexture(ram, s.texId, s.tex0, tw, th);
+                if (!id) continue;
+                partgpu::PartInst inst{s.pos[0], s.pos[1], s.pos[2], s.size * 0.5f, s.uv[0], s.uv[1], s.uv[2], s.uv[3], s.rot, {}};
+                if (s.gsCol) {
+                    inst.rgba[0] = uint8_t(s.gsCol); inst.rgba[1] = uint8_t(s.gsCol >> 8);
+                    inst.rgba[2] = uint8_t(s.gsCol >> 16); inst.rgba[3] = uint8_t(s.gsCol >> 24);
+                } else {
+                    inst.rgba[0] = ch(s.rgba[0]); inst.rgba[1] = ch(s.rgba[1]);
+                    inst.rgba[2] = ch(s.rgba[2]); inst.rgba[3] = ch(s.rgba[3]);
+                }
+                const uint8_t bl = s.opaque ? kGsNoAbe : kGsAlphaNormal;
+                fx.partGpu.batch.pushQuad(inst, id, bl, gsBlendPremul(bl), s.opaque, true, float(s.aref), R, U);
+            }
+            fx.partGpu.flush(fogU_, [](uint8_t bl) { gsBlend(bl); });
+            gsBlend(kGsAlphaNormal);
+            rlNormal3f(0.f, 0.f, 0.f);
+            return;
+        }
         rlDisableBackfaceCulling();
         rlDisableDepthMask();
         shaderNormal(0.f, true, true);   // fog (FGE) and GS alpha in the draw shader, like the debris XGKICK
@@ -3259,6 +3287,7 @@ public:
             // 2 levels below float; WOTM_GSTRUNC=0 goes back to float
             const int gsTruncLoc = GetShaderLocation(alphaShader_, "gsTrunc");
             const float gsTrunc = (std::getenv("WOTM_GSTRUNC") && std::atoi(std::getenv("WOTM_GSTRUNC")) == 0) ? 0.0f : 1.0f;
+            gsTruncVal_ = gsTrunc;
             if (gsTruncLoc >= 0) SetShaderValue(alphaShader_, gsTruncLoc, &gsTrunc, SHADER_UNIFORM_FLOAT);
         }
         const bool useShader = !wire && alphaShader_.id > 0;
@@ -3283,6 +3312,10 @@ public:
                 std::fprintf(stderr, "[fog] FA %.3f FB %.1f max %.1f color %.0f %.0f %.0f row3 %.3f %.3f %.3f %.3f\n", fog_.fa, fog_.fb, fog_.maxVal,
                              fog_.col[0] * 255.f, fog_.col[1] * 255.f, fog_.col[2] * 255.f, row3[0], row3[1], row3[2], row3[3]);
             if (fogLoc_[4] >= 0) SetShaderValue(alphaShader_, fogLoc_[4], &splitX, SHADER_UNIFORM_FLOAT);
+            for (int k = 0; k < 3; ++k) { fogU_.eye[k] = eye_[k]; fogU_.params[k] = params[k]; fogU_.color[k] = fog_.col[k]; }
+            for (int k = 0; k < 4; ++k) fogU_.row3[k] = row3[k];
+            fogU_.splitX = splitX;
+            fogU_.gsTrunc = gsTruncVal_;
             BeginShaderMode(alphaShader_);
             g_premulShader = true;
         }
@@ -3326,20 +3359,22 @@ public:
             ProfScope ps(DrawProf::Fx);
             // Particle alpha test: the translucent packets don't touch TEST and inherit 0x7000D (As > 0) from restoreScreenDrawEnv;
             // debris brings its own TEST and closes with setClosingContext (0x5004B: As >= 4). Measured by the check (XGKICK's TEST).
-            if (!wire) setAlphaRef(sprites.empty() ? 0 : 3);
+            const int16_t fxAlphaRef = sprites.empty() ? 0 : 3;
+            if (!wire) setAlphaRef(fxAlphaRef);
             // particles with the RAM from the capture instant (fxRam_), not the live one the game is already rewriting; textures still come from live RAM
             const Ram fxRam = fxRam_ ? Ram{fxRam_.get(), ram.size} : ram;
             if (!wire) prepareDust(ram, fxRam);
-            if (!wire) fx.draw(fxRam, [&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); }, eye_);
+            if (!wire) fx.draw(fxRam, [&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); }, eye_,
+                               useShader ? &fogU_ : nullptr, float(fxAlphaRef));
             dustView_ = 0;
             if (!wire) setAlphaRef(kGsAlphaRef);
             if (!wire && !deferFlares && !fx.flares.e.empty()) {   // lens flare: screen, after the particles
-                if (fullDepth) {   // depth without waiting on the GPU, as in split screen (drawFlaresFor)
+                if (fullDepth && !Particles::useGpuFlares()) {   // depth without waiting on the GPU, as in split screen (drawFlaresFor)
                     rlDrawRenderBatchActive();
                     fullDepth->issue(rlGetFramebufferWidth(), rlGetFramebufferHeight(), fullDepthFbo, redrawId);
                     fx.depthAsync = fullDepth;
                 }
-                fx.drawFlares([&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); });
+                fx.drawFlares([&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); }, float(kGsAlphaRef), fullDepthFbo);
                 fx.depthAsync = nullptr;
             }
             rlDrawRenderBatchActive();
@@ -3377,11 +3412,12 @@ public:
     // request for this time's copy goes, from the `depthFbo` framebuffer the view draws into
     void drawFlaresFor(const Ram &ram, const Particles::FlareFrame &fl, const ViewCtx &vc, AsyncDepth *depth = nullptr, unsigned depthFbo = 0) {
         if (fl.e.empty()) return;
-        if (depth) {
+        const bool gpuFl = Particles::useGpuFlares();
+        if (depth && !gpuFl) {
             rlDrawRenderBatchActive();
             depth->issue(rlGetFramebufferWidth(), rlGetFramebufferHeight(), depthFbo, redrawId);
         }
-        fx.depthAsync = depth;
+        fx.depthAsync = gpuFl ? nullptr : depth;
         struct ResetDepth { Particles &p; ~ResetDepth() { p.depthAsync = nullptr; } } resetDepth{fx};
         const Particles::FlareFrame keepFl = fx.flares;
         const ViewCtx keepVc = vctx;
@@ -3392,7 +3428,7 @@ public:
             const bool useShader = beginShader(ram, false);
             rlEnableDepthTest();
             setAlphaRef(kGsAlphaRef);
-            fx.drawFlares([&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); });
+            fx.drawFlares([&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); }, float(kGsAlphaRef), depthFbo);
             rlDrawRenderBatchActive();
             if (useShader) EndShaderMode();
             g_premulShader = false;
@@ -3507,27 +3543,36 @@ public:
     // The HUD (portrait, health and energy bars) at the window's edges: the game places it in front of the camera for a 4:3 picture,
     // so in a wider window it sits inside. Each element moves out by the extra width, the ones left of center to the left edge and the
     // others to the right. Drawing only: the game's state is untouched, so every PC of a network match stays identical whatever its
-    // window. A 4:3 or narrower view (split-screen halves) draws as the game placed it.
+    // window. A 4:3 or narrower view (split-screen halves) draws as the game placed it. The 3-player strip (stripView) is as wide as
+    // the screen and half as tall, so its 4:3 band is read with its own aspect (hudedge::half43); with WIDE HUD its bar goes to the
+    // window's left edge like player 1's, without it the bar goes by what a placement made for this window would add
+    // (hudedge::stripBarShift): the game places it for a 4:3 window on every PC.
     void drawHudAtEdges(const Ram &ram, bool wire) {
         const Matrix proj = rlGetMatrixProjection(), mv = rlGetMatrixModelview();
-        const float half43 = proj.m5 != 0.f ? proj.m0 * (4.f / 3.f) / proj.m5 : 1.f;   // half-width of the 4:3 picture, in NDC
-        if (!hudWide || half43 >= 0.999f || hud.empty()) { drawList(ram, hud, wire, -1); return; }
+        const bool onStrip = stripView >= 0 && curView().view == stripView;
+        const float half43 = hudedge::half43(proj.m0, proj.m5, onStrip ? curView().aspect() : 4.f / 3.f);   // half-width of the 4:3 picture, in NDC
+        const float strip = onStrip && !hudWide ? hudedge::stripBarShift(half43) : 0.f;
+        auto drawShifted = [&](const std::vector<DrawItem> &list, float dx) {   // NDC x + dx: clip x gains dx * clip w (row 0 += dx * row 3)
+            Matrix shifted = proj;
+            shifted.m0 += dx * proj.m3, shifted.m4 += dx * proj.m7, shifted.m8 += dx * proj.m11, shifted.m12 += dx * proj.m15;
+            rlDrawRenderBatchActive();
+            rlSetMatrixProjection(shifted);
+            drawList(ram, list, wire, -1);
+            rlDrawRenderBatchActive();
+            rlSetMatrixProjection(proj);
+        };
+        if (!hudWide || half43 >= 0.999f || hud.empty()) {
+            if (strip == 0.f || hud.empty()) drawList(ram, hud, wire, -1);
+            else drawShifted(hud, strip);
+            return;
+        }
         std::vector<DrawItem> sides[2];
         for (const DrawItem &it : hud) {
             const float *t = it.m.m[3];
             sides[mv.m0 * t[0] + mv.m4 * t[1] + mv.m8 * t[2] + mv.m12 > 0.f ? 1 : 0].push_back(it);   // camera-space x
         }
-        for (int side = 0; side < 2; ++side) {
-            if (sides[side].empty()) continue;
-            const float dx = hudedge::shift(half43, side == 1);
-            Matrix shifted = proj;   // NDC x + dx: clip x gains dx * clip w (row 0 += dx * row 3)
-            shifted.m0 += dx * proj.m3, shifted.m4 += dx * proj.m7, shifted.m8 += dx * proj.m11, shifted.m12 += dx * proj.m15;
-            rlDrawRenderBatchActive();
-            rlSetMatrixProjection(shifted);
-            drawList(ram, sides[side], wire, -1);
-            rlDrawRenderBatchActive();
-        }
-        rlSetMatrixProjection(proj);
+        for (int side = 0; side < 2; ++side)
+            if (!sides[side].empty()) drawShifted(sides[side], hudedge::shift(half43, side == 1));
     }
 
     void drawList(const Ram &ram, const std::vector<DrawItem> &list, bool wire, int pass = -1, bool fadeByNode = false) {
@@ -4247,6 +4292,8 @@ private:
     VtxStream vs_;   // drawList vertices without rlgl's immediate mode (wotm_fx.hpp)
     int alphaRefLoc_ = -1;   // alpha test uniform (DrawItem::aref) in alphaShader_
     int fogLoc_[5] = {-1, -1, -1, -1, -1};   // fog uniforms in alphaShader_: fogEye, fogRow3, fogParams, fogColor, fogSplit
+    partgpu::FogUniforms fogU_{};
+    float gsTruncVal_ = 1.f;
     bool alphaShaderTried_ = false;
     std::unordered_map<uint64_t, bool> partial_;   // texture (texKey) with semi-transparent alpha
     std::unordered_map<uint64_t, uint8_t> texAmax_;   // largest raw alpha of the texture (texKey): 0x80 = 1.0, up to 0xFF
@@ -4995,6 +5042,7 @@ private:
         if (!b || !ram.ok(b, 32)) return false;
         const float n[3] = {ram.f32(b + 0x10), ram.f32(b + 0x14), ram.f32(b + 0x18)}, dd = ram.f32(b + 0x1C);
         const float d0 = n[0] * a[0] + n[1] * a[1] + n[2] * a[2] - dd, d1 = n[0] * c[0] + n[1] * c[1] + n[2] * c[2] - dd;
+        if (!std::isfinite(d0) || !std::isfinite(d1)) return false;   // not a plane (memory that isn't a BSP node): both sides would be walked
         const uint32_t front = ram.u32(b), back = ram.u32(b + 4);
         auto side = [&](bool neg, const float p[3], const float q[3]) -> bool {
             const uint32_t kid = neg ? back : front;
@@ -5008,11 +5056,31 @@ private:
         return d0 >= 0.f ? (side(false, a, mid) || side(true, mid, c)) : (side(true, a, mid) || side(false, mid, c));
     }
 
+public:
+    // True if the segment a -> b (world) crosses a building met by the last collection (blockers), or, for a node that hides a
+    // building from a camera inside it (volType 0), ends inside it. The game's own line-of-sight test (ctrlChild), reading RAM only.
+    bool segmentBlocked(const Ram &ram, const float a[3], const float b[3]) const {
+        for (const Blocker &k : blockers) {
+            const uint32_t nvol = std::min<uint32_t>(ram.u8(k.node + 0xC), 16), vtype = ram.u8(k.node + 0xE);
+            if (!ram.ok(k.node, 0x20 + 4 * nvol)) continue;
+            float al[3], bl[3];
+            toLocal(k.m, a, al);
+            toLocal(k.m, b, bl);
+            for (uint32_t i = 0; i < nvol; ++i) {
+                const uint32_t vol = ram.u32(k.node + 0x20 + 4 * i);
+                if (vtype == 0 ? bspPoint(ram, vol, bl) != 0x200 : bspSegHit(ram, vol, al, bl)) return true;
+            }
+        }
+        return false;
+    }
+private:
+
     uint32_t ctrlChild(const Ram &ram, uint32_t node, const M4 &m) const {
         const uint32_t c1 = ram.u32(node + 4), c2 = ram.u32(node + 8);
         if (!eyeOk_) return c1;
         const uint32_t nvol = std::min<uint32_t>(ram.u8(node + 0xC), 16), vtype = ram.u8(node + 0xE);
         if (!nvol || !ram.ok(node, 0x20 + 4 * nvol)) return c1;
+        if (nativeEye.on) blockers.push_back({m, node});
         float eyeL[3];
         toLocal(m, eye_, eyeL);
         bool visible = true;

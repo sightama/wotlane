@@ -18,8 +18,10 @@
 #include "wotm_fightbook.hpp"
 #include "wotm_lockon.hpp"
 #include "wotm_hudedge.hpp"
+#include "wotm_chasecam.hpp"
 #include "wotm_pace.hpp"
 #include "wotm_pad_clock.hpp"
+#include "wotm_keylatch.hpp"
 #include "wotm_latency.hpp"
 #include "wotm_framephase.hpp"
 #include "wotm_trig_goldens.hpp"
@@ -28,6 +30,7 @@
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
 #include "wotm_zip.hpp"
+#include "wotm_memhash.hpp"
 #include "wotm_guestmem.hpp"
 #include "wotm_mapedit.hpp"
 #include "wotm_mouse.hpp"
@@ -36,6 +39,8 @@
 #include "net/wotm_inputfile.hpp"
 #include "net/wotm_confighash.hpp"
 #include "wotm_dust.hpp"
+#include "wotm_flare_gpu.hpp"
+#include "wotm_part_gpu.hpp"
 
 #include <algorithm>
 #include <array>
@@ -348,6 +353,218 @@ namespace
         CHECK(clock.seconds(5.5) == 2.5);
     }
 
+    // Online, the game samples this PC's pad once per frame and may then wait a second or more for the network; the pad is polled during
+    // the wait (wotm_sync.inc netWaitFrame) so a press that came and went in it still reaches a sample. Buttons are active low, as the
+    // pad's. `pressed(b)`: only b down
+    constexpr uint16_t kTapNone = 0xFFFF, kTapUp = 0x0010, kTapDown = 0x0040, kTapCross = 0x4000;
+    uint16_t pressed(uint16_t b) { return static_cast<uint16_t>(~b); }
+
+    // a tap during a wait reaches the next sample, then a sample without it
+    TEST(pad_tap_during_a_wait_reaches_the_next_sample_once)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapDown), 0.0);
+        taps.poll(kTapNone, 10.0);
+        CHECK(taps.sample(kTapNone, 20.0) == pressed(kTapDown));
+        CHECK(taps.sample(kTapNone, 36.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 52.0) == kTapNone);
+    }
+
+    // taps in one wait reach the samples one at a time and in order, each followed by a sample without it (DOWN, DOWN moves a menu two
+    // rows; UP then X moves, then confirms)
+    TEST(pad_taps_in_one_wait_reach_the_samples_one_by_one_in_order)
+    {
+        wotm::keylatch::Taps taps;
+        double t = 0.0;
+        for (uint16_t b : {kTapDown, kTapNone, kTapDown, kTapNone, kTapUp, kTapNone, kTapCross, kTapNone})
+            taps.poll(b == kTapNone ? kTapNone : pressed(b), t += 10.0);
+        for (uint16_t want : {kTapDown, kTapNone, kTapDown, kTapNone, kTapUp, kTapNone, kTapCross, kTapNone, kTapNone})
+            CHECK(taps.sample(kTapNone, t += 16.0) == (want == kTapNone ? kTapNone : pressed(want)));
+    }
+
+    // a button held through the samples is one press: no release is made up in the middle of it
+    TEST(pad_button_held_through_the_samples_stays_one_press)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 0.0);
+        CHECK(taps.sample(pressed(kTapCross), 16.0) == pressed(kTapCross));
+        CHECK(taps.sample(pressed(kTapCross), 32.0) == pressed(kTapCross));
+        CHECK(taps.sample(kTapNone, 48.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 64.0) == kTapNone);
+    }
+
+    // DOWN tapped, then DOWN pressed again and still held at the sample: two presses, with a release between them
+    TEST(pad_tap_then_hold_of_the_same_button_is_two_presses)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapDown), 0.0);
+        taps.poll(kTapNone, 250.0);
+        taps.poll(pressed(kTapDown), 700.0);
+        CHECK(taps.sample(pressed(kTapDown), 750.0) == pressed(kTapDown));
+        CHECK(taps.sample(pressed(kTapDown), 766.0) == kTapNone);
+        CHECK(taps.sample(pressed(kTapDown), 782.0) == pressed(kTapDown));
+        CHECK(taps.sample(pressed(kTapDown), 798.0) == pressed(kTapDown));
+    }
+
+    // DOWN tapped, then X pressed and still held at the sample: DOWN first, X after it and only once
+    TEST(pad_tap_then_hold_of_another_button_keeps_their_order)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapDown), 0.0);
+        taps.poll(kTapNone, 16.0);
+        taps.poll(pressed(kTapCross), 100.0);
+        CHECK(taps.sample(pressed(kTapCross), 110.0) == pressed(kTapDown));
+        CHECK(taps.sample(pressed(kTapCross), 126.0) == kTapNone);
+        CHECK(taps.sample(pressed(kTapCross), 142.0) == pressed(kTapCross));
+        CHECK(taps.sample(pressed(kTapCross), 158.0) == pressed(kTapCross));
+        CHECK(taps.sample(kTapNone, 174.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 190.0) == kTapNone);
+    }
+
+    // a button held before the wait (walking, blocking) stays held while a tap of another one goes through
+    TEST(pad_tap_during_a_hold_keeps_the_hold)
+    {
+        const uint16_t down = pressed(kTapDown), both = static_cast<uint16_t>(~(kTapDown | kTapCross));
+        wotm::keylatch::Taps taps;
+        CHECK(taps.sample(down, 0.0) == down);
+        taps.poll(both, 10.0);
+        taps.poll(down, 20.0);
+        CHECK(taps.sample(down, 30.0) == both);
+        CHECK(taps.sample(down, 46.0) == down);
+        CHECK(taps.sample(down, 62.0) == down);
+    }
+
+    // presses older than any network wait are dropped, and they never keep a newer one out of the queue
+    TEST(pad_taps_older_than_the_longest_wait_are_dropped)
+    {
+        constexpr double kOld = wotm::keylatch::Taps::kMaxAgeMs;
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 0.0);
+        taps.poll(kTapNone, 50.0);
+        CHECK(taps.sample(kTapNone, kOld + 1.0) == kTapNone);
+        double t = 1000.0;
+        for (size_t i = 0; i < wotm::keylatch::Taps::kMaxTaps; ++i)
+        {
+            taps.poll(pressed(kTapUp), t += 10.0);
+            taps.poll(kTapNone, t += 10.0);
+        }
+        t += kOld + 1.0;
+        taps.poll(pressed(kTapDown), t);
+        taps.poll(kTapNone, t + 10.0);
+        CHECK(taps.sample(kTapNone, t + 20.0) == pressed(kTapDown));
+    }
+
+    // a new match starts with nothing queued
+    TEST(pad_taps_clear_forgets_what_was_queued)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 0.0);
+        taps.poll(kTapNone, 10.0);
+        taps.clear();
+        CHECK(taps.sample(kTapNone, 20.0) == kTapNone);
+    }
+
+    // DOWN held at one sample, released and pressed again during the wait: the next samples show it go up, then down (two presses)
+    TEST(pad_press_again_of_a_button_the_last_sample_held_gets_its_release_first)
+    {
+        wotm::keylatch::Taps taps;
+        CHECK(taps.sample(pressed(kTapDown), 0.0) == pressed(kTapDown));
+        taps.poll(kTapNone, 50.0);
+        taps.poll(pressed(kTapDown), 120.0);
+        taps.poll(kTapNone, 180.0);
+        CHECK(taps.sample(kTapNone, 250.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 266.0) == pressed(kTapDown));
+        CHECK(taps.sample(kTapNone, 282.0) == kTapNone);
+    }
+
+    // the latency stats time a late press from when the wait's poll saw it go down; a live press has no such time (the page's own)
+    TEST(pad_late_press_carries_the_time_the_poll_saw_it)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 40.0);
+        taps.poll(kTapNone, 50.0);
+        CHECK(taps.sample(kTapNone, 100.0) == pressed(kTapCross));
+        CHECK(taps.pressAt() == 40.0);
+        CHECK(taps.sample(kTapNone, 116.0) == kTapNone);
+        CHECK(taps.pressAt() == 0.0);
+        CHECK(taps.sample(pressed(kTapUp), 132.0) == pressed(kTapUp));   // pressed and still held at the sample: a live press
+        CHECK(taps.pressAt() == 0.0);
+    }
+
+    // a sample is the live pad (the page's press time is its own, for the latency stats) only when nothing late shaped it: not while a
+    // late press, its release or a held-back press is under way
+    TEST(pad_taps_say_when_a_sample_is_the_live_pad)
+    {
+        wotm::keylatch::Taps taps;
+        taps.sample(kTapNone, 0.0);
+        CHECK(taps.live());
+        taps.poll(pressed(kTapDown), 10.0);
+        taps.poll(kTapNone, 20.0);
+        taps.poll(pressed(kTapUp), 30.0);
+        taps.poll(kTapNone, 40.0);
+        taps.sample(kTapNone, 50.0);   // DOWN, late
+        CHECK(!taps.live());
+        taps.sample(kTapNone, 66.0);   // its release
+        CHECK(!taps.live());
+        taps.sample(kTapNone, 82.0);   // UP, late
+        taps.sample(kTapNone, 98.0);   // its release
+        CHECK(!taps.live());
+        taps.sample(kTapNone, 114.0);
+        CHECK(taps.live());
+        CHECK(taps.sample(pressed(kTapCross), 130.0) == pressed(kTapCross));   // pressed and held at the sample: live
+        CHECK(taps.live());
+    }
+
+    // more presses in one wait than the queue holds: the extra ones join the last queued press (in order behind the others) instead of
+    // reaching a sample ahead of them
+    TEST(pad_taps_beyond_the_queue_join_its_last_press)
+    {
+        wotm::keylatch::Taps taps;
+        double t = 0.0;
+        for (size_t i = 0; i < wotm::keylatch::Taps::kMaxTaps; ++i)
+        {
+            taps.poll(pressed(kTapUp), t += 10.0);
+            taps.poll(kTapNone, t += 10.0);
+        }
+        taps.poll(pressed(kTapCross), t += 10.0);   // a ninth press, still held at the sample
+        for (size_t i = 0; i + 1 < wotm::keylatch::Taps::kMaxTaps; ++i)
+        {
+            CHECK(taps.sample(pressed(kTapCross), t += 16.0) == pressed(kTapUp));
+            CHECK(taps.sample(pressed(kTapCross), t += 16.0) == kTapNone);
+        }
+        CHECK(taps.sample(pressed(kTapCross), t += 16.0) == pressed(static_cast<uint16_t>(kTapUp | kTapCross)));
+    }
+
+    // the pad reads of a network wait see the menu modes the wait began in (the menus refresh them once per frame, and the wait holds the
+    // frames back) and leave the wheel's notches to the frame's own reads; outside a wait, the reads see the modes as they are
+    TEST(pad_wait_polls_keep_the_menu_modes_and_leave_the_wheel)
+    {
+        wotm::keylatch::WaitModes w;
+        CHECK(w.inMenus(true) && !w.inMenus(false) && w.inGameMenu(true) && w.stepsWheel());
+        w.begin(true, false);   // a wait in a menu screen
+        CHECK(w.inMenus(false) && !w.inGameMenu(true) && !w.stepsWheel());
+        // the wait ends: the modes it began in are stamped again, or the first sample after a long stall would read them lapsed
+        const wotm::keylatch::WaitModes::Modes renew = w.end();
+        CHECK(renew.menus && !renew.gameMenu);
+        CHECK(!w.inMenus(false) && w.inGameMenu(true) && w.stepsWheel());
+        w.begin(false, true);   // a wait in the pause (the game's mouse menu)
+        CHECK(!w.inMenus(true) && w.inGameMenu(false));
+        const wotm::keylatch::WaitModes::Modes renew2 = w.end();
+        CHECK(!renew2.menus && renew2.gameMenu);
+    }
+
+    // a menu that reads the devices itself (RECOMPILED OPTIONS) takes the presses: drop() forgets the queue but not what is held, so a
+    // button still down is no new press afterwards
+    TEST(pad_taps_drop_keeps_what_is_held)
+    {
+        wotm::keylatch::Taps taps;
+        taps.poll(pressed(kTapCross), 0.0);
+        taps.poll(pressed(static_cast<uint16_t>(kTapCross | kTapUp)), 10.0);
+        taps.drop();
+        CHECK(taps.sample(pressed(static_cast<uint16_t>(kTapCross | kTapUp)), 20.0) == pressed(static_cast<uint16_t>(kTapCross | kTapUp)));
+        CHECK(taps.live());
+    }
+
     // The browser's blending guard (PaceGuard): judged by the present interval actually reached, since the drawing's cost is in
     // the browser's GPU process, out of sight of this thread
     TEST(pace_guard_keeps_blending_while_frames_keep_the_period)
@@ -448,10 +665,136 @@ namespace
         bits = 7;
         CHECK(!md::parse("moon", bits) && bits == 7);
         CHECK(!md::parse("jump,", bits));
+        // the world's rules: Glass (damage taken x3), Grow (power and drawn size by the kill streak), Kills (the fight counts kills
+        // and deaths per monster); canonical order after turbo
+        CHECK(md::Glass == 8 && md::Grow == 16 && md::Kills == 32 && md::kCount == 6);
+        CHECK(md::parse("kills,grow,glass", bits) && bits == (md::Glass | md::Grow | md::Kills));
+        CHECK(md::format(bits) == "glass,grow,kills");
+        CHECK(md::parse("jump,fast,turbo,glass,grow,kills", bits) && bits == 63 && md::format(bits) == "jump,fast,turbo,glass,grow,kills");
+        bits = 5;
+        CHECK(!md::parse("glass,grwo", bits) && bits == 5);
         CHECK(md::fieldsPerFrame(1, md::Turbo) == 2 && md::fieldsPerFrame(2, 0) == 2 && md::fieldsPerFrame(1, md::Jump) == 1);
         CHECK(md::vsyncsPerFrame(2, md::Turbo) == 1 && md::vsyncsPerFrame(2, 0) == 2 && md::vsyncsPerFrame(1, md::Turbo) == 1);
         CHECK(md::scaledClock(110u, 100u, 500u, 2u) == 520u);
         CHECK(md::scaledClock(5u, 0xFFFFFFF0u, 0u, 2u) == 42u);   // the host clock wrapped around
+    }
+
+    // Glass and Grow (the global world): integer thousandths, so every PC computes the same numbers whatever its floating point.
+    // Glass multiplies the damage a monster takes; Grow scales the damage a monster deals by its kill count and the size it is drawn
+    // at (capped, with the camera distance following the size)
+    TEST(glass_and_grow_factors_are_integer_thousandths)
+    {
+        namespace md = wotm::modifiers;
+        CHECK(md::glassTakenMilli() == 3000);
+        CHECK(md::growPowerMilli(0) == 1000 && md::growPowerMilli(1) == 1080 && md::growPowerMilli(10) == 1800);
+        CHECK(md::growPowerMilli(-3) == 1000);                          // a negative count is no count
+        CHECK(md::growPowerMilli(100000) == md::growPowerMilli(1000));   // the count is capped, no overflow
+        CHECK(md::growSizeMilli(0) == 1000 && md::growSizeMilli(4) == 1200 && md::growSizeMilli(10) == 1500);
+        CHECK(md::growSizeMilli(11) == 1500 && md::growSizeMilli(100000) == 1500);   // the size stops at 1.5x
+        CHECK(md::growCameraMilli(10) == md::growSizeMilli(10) && md::growCameraMilli(0) == 1000);   // the camera stays outside the monster
+    }
+
+    // Grow writes a monster's drawn size into its _cs (scaleMe at +0xF, scale x, y, z at +0x80); a _cs outside the RAM is left alone, so a stale
+    // pointer never writes past the guest's memory. PLAY AGAIN gives the normal size back through the same writer.
+    TEST(grow_writes_the_cs_scale_only_inside_the_ram)
+    {
+        namespace md = wotm::modifiers;
+        std::vector<uint8_t> ram(0x4000, 0xAA);
+        CHECK(md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0x2000, 1.25f));
+        float s[3];
+        std::memcpy(s, &ram[0x2000 + 0x80], sizeof s);
+        CHECK(s[0] == 1.25f && s[1] == 1.25f && s[2] == 1.25f && ram[0x2000 + 0xF] == 1);
+        CHECK(ram[0x2000 + 0x80 + 12] == 0xAA && ram[0x2000 + 0x7F] == 0xAA);   // nothing else is touched
+        CHECK(md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0x2000, 1.f));
+        std::memcpy(s, &ram[0x2000 + 0x80], sizeof s);
+        CHECK(s[0] == 1.f && s[1] == 1.f && s[2] == 1.f);
+        CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0x4000 - 0x8C + 1, 2.f));   // the last float would end past the RAM
+        CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0, 2.f) && !md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0xFFF, 2.f));                     // a null pointer, and a low one
+        CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0xFFFFFFF0u, 2.f));          // no wrap around
+    }
+
+    // Grow makes the hit volumes as big as the monster is drawn by scaling its body dimensions (m_bodyHeight 0xB4, m_heightAboveCOG 0xB8,
+    // m_rearOffset 0xC0, m_width 0xC4 and the reach at 0x2BC) for one stretch of game code. BodyScope scales the monsters it is given, once: a scope
+    // inside another does nothing; it puts the saved bits back by the addresses it was given, whatever happened in between, also when an exception
+    // leaves the stretch
+    TEST(grow_scales_the_body_for_one_stretch_and_puts_the_exact_bits_back)
+    {
+        namespace md = wotm::modifiers;
+        std::vector<uint8_t> ram(0x4000, 0);
+        const uint32_t m0 = 0x1000, m1 = 0x2000;
+        const float base[md::kBodyDims] = {10.f, 20.f, 3.f, 40.f, 7.f};
+        for (uint32_t m : {m0, m1})
+            for (uint32_t i = 0; i < md::kBodyDims; ++i)
+                std::memcpy(&ram[m + md::kBodyDimOffsets[i]], &base[i], 4);
+        const std::vector<uint8_t> before = ram;
+        auto at = [&](uint32_t m, uint32_t off) { float f; std::memcpy(&f, &ram[m + off], 4); return f; };
+        const uint32_t size = static_cast<uint32_t>(ram.size());
+        int depth = 0;
+
+        {   // both monsters scaled by their own factor; the exact bits come back at the end
+            const uint32_t addrs[2] = {m0, m1};
+            const int milli[2] = {1500, 1250};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 2);
+            CHECK(depth == 1 && scope.active());
+            for (uint32_t i = 0; i < md::kBodyDims; ++i)
+                CHECK(at(m0, md::kBodyDimOffsets[i]) == base[i] * 1.5f && at(m1, md::kBodyDimOffsets[i]) == base[i] * 1.25f);
+        }
+        CHECK(ram == before && depth == 0);
+
+        {   // the game's own size (1000) and a monster that is no monster (null-ish, or ending past the RAM) are left alone
+            const uint32_t addrs[3] = {m0, 0x10, 0x4000 - 8};
+            const int milli[3] = {1000, 1500, 1500};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 3);
+            CHECK(ram == before);
+        }
+        CHECK(ram == before && depth == 0);
+
+        {   // a scope inside a scope does nothing: the size is applied once, and only the outer one puts the bits back
+            const uint32_t addrs[1] = {m0};
+            const int milli[1] = {1500};
+            md::BodyScope outer(ram.data(), size, depth, addrs, milli, 1);
+            {
+                md::BodyScope inner(ram.data(), size, depth, addrs, milli, 1);
+                CHECK(!inner.active() && depth == 1);
+                CHECK(at(m0, 0xC4) == 40.f * 1.5f);   // not 40 * 1.5 * 1.5
+            }
+            CHECK(at(m0, 0xC4) == 40.f * 1.5f && depth == 1);
+        }
+        CHECK(ram == before && depth == 0);
+
+#ifndef __EMSCRIPTEN__   // the browser build has no C++ exceptions, so nothing unwinds through a stretch there
+        try   // an exception leaving the stretch (an unwind) still puts the bits back
+        {
+            const uint32_t addrs[1] = {m1};
+            const int milli[1] = {2000};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 1);
+            CHECK(at(m1, 0xB8) == 40.f);
+            throw 1;
+        }
+        catch (int) {}
+        CHECK(ram == before && depth == 0);
+#endif
+
+        {   // the addresses are copied when the scope opens: changing the caller's table afterwards does not move the restore
+            uint32_t addrs[1] = {m0};
+            const int milli[1] = {1500};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 1);
+            addrs[0] = m1;
+            (void)scope;
+        }
+        CHECK(ram == before);
+
+        {   // the game rewrote a dimension inside the stretch (nothing is known to: initDynamics only runs at the level's load): the base still goes back, and it is counted
+            const uint32_t addrs[1] = {m0};
+            const int milli[1] = {1500};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 1);
+            const float fresh = 99.f;
+            std::memcpy(&ram[m0 + 0xC4], &fresh, 4);
+            CHECK(scope.restore() == 1);
+            CHECK(at(m0, 0xC4) == 40.f && depth == 0);
+            CHECK(scope.restore() == 0);   // restoring twice does nothing more
+        }
+        CHECK(ram == before);
     }
 
     // Fast Monsters: full speed almost at once (acceleration well above the speed factor) and every animation of a monster at
@@ -471,6 +814,29 @@ namespace
         CHECK(md::clipTime(paused, false, 999u) == -15.f && paused.deltaTime == -1.5f);
         md::rescaleClip(run, true, 140u, 1.f / md::kFastAnim);
         CHECK(md::clipTime(run, true, 150u) == 60.f && run.deltaTime == 1.f);
+    }
+
+    // The world's bits (glass, grow, kills) have no setting of their own: offline they come from WOTM_MODIFIERS only (never saved), in a
+    // network match from the lobby's list, and the three keys stay as they were
+    TEST(world_modifier_bits_have_no_setting)
+    {
+        namespace st = wotm::settings;
+        namespace md = wotm::modifiers;
+        st::g_netProfile.store(false);
+        st::g_netMods.store(0);
+        st::g_val[st::SuperJump].store(0), st::g_val[st::FastMonsters].store(0), st::g_val[st::Turbo].store(0);
+        CHECK(st::modifiers() == 0);
+        CHECK(st::applyModifierList("glass,grow,kills,jump"));
+        CHECK(st::modifiers() == (md::Glass | md::Grow | md::Kills | md::Jump));
+        CHECK(st::g_val[st::SuperJump].load() == 1 && st::g_val[st::FastMonsters].load() == 0 && st::g_val[st::Turbo].load() == 0);
+        CHECK(st::applyModifierList("fast"));   // a new list replaces the whole set
+        CHECK(st::modifiers() == md::Fast);
+        st::g_netProfile.store(true);
+        st::g_netMods.store(md::Glass | md::Kills);
+        CHECK(st::modifiers() == (md::Glass | md::Kills));   // the lobby's list, not the player's keys
+        st::g_netProfile.store(false);
+        st::g_netMods.store(0);
+        st::applyModifierList("");
     }
 
     // Modifier options (wotm_settings.hpp): three on/off keys offline; WOTM_MODIFIERS sets all three; in a network match the lobby's
@@ -1849,6 +2215,16 @@ namespace
         CHECK(pp::listKeys(0xFFFF & ~0x1000).back && pp::listKeys(0xFFFF & ~0x2000).back);
         const pp::ListKeys start = pp::listKeys(0xFFFF & ~pp::kStart);   // Start has its own edge (it closes the menu)
         CHECK(!start.up && !start.down && !start.ok && !start.back);
+    }
+
+    // the left stick moves the list too (a gamepad's, and the keyboard's arrows, which drive the stick): past 60% of its travel
+    TEST(personal_pause_list_follows_the_sampled_stick)
+    {
+        namespace pp = wotm::personalpause;
+        CHECK(pp::listKeys(0xFFFF, 0x00).up && !pp::listKeys(0xFFFF, 0x00).down);
+        CHECK(pp::listKeys(0xFFFF, 0xFF).down && !pp::listKeys(0xFFFF, 0xFF).up);
+        const pp::ListKeys centered = pp::listKeys(0xFFFF, 0x80), slight = pp::listKeys(0xFFFF, 0x60);
+        CHECK(!centered.up && !centered.down && !slight.up && !slight.down);
     }
 
     // A game dialog appearing while the menu is open (the match ends, someone else pauses for everyone) closes it: the game's own
@@ -6491,6 +6867,125 @@ TEST(hud_edge_shift_reaches_the_window_edge)
     CHECK(!he::isWinsText(0x006EA924u) && !he::isWinsText(0));
 }
 
+// 3-player strip HUD bar (view 2, 640 x 112): its guest position is the one a 4:3 window needs, whatever the window; a wide window's
+// extra offset is a drawing shift
+TEST(strip_bar_position_ignores_the_window_and_the_shift_restores_wide_placement)
+{
+    namespace he = wotm::hudedge;
+    CHECK(he::stripBarShift(1.f) == 0.f);
+    CHECK(he::stripBarShift(1.2f) == 0.f);   // narrower than 4:3: as placed
+    const float half43 = (4.f / 3.f) / (16.f / 9.f);
+    CHECK(he::stripBarShift(half43) == he::shift(half43, false) * 0.5f);
+    const float t[3] = {10.f, 20.f, 30.f}, ax[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, p[3] = {110.f, 520.f, 80.f};
+    const float fq = 300.f, fs = 400.f;
+    float out[3];
+    CHECK(he::stripBarPosition(p, t, ax, fq, fs, out));
+    // right = the bar's right minus 160 GS px at its depth; depth scaled by fs / fq; height kept
+    CHECK(std::fabs(out[0] - (t[0] + 100.f - 160.f / fq * 500.f)) < 1e-3f);
+    CHECK(std::fabs(out[1] - (t[1] + 500.f * fs / fq)) < 1e-3f);
+    CHECK(std::fabs(out[2] - 80.f) < 1e-3f);
+    const float behind[3] = {110.f, 10.f, 80.f};   // not in front of the camera
+    CHECK(!he::stripBarPosition(behind, t, ax, fq, fs, out));
+    // the strip's projection on a window `wide` times wider than 4:3 spans 320 * wide GS px on each side of the center; the bar's NDC x
+    // with the 4:3 placement plus the drawing shift is where a placement made for that window put it (-160 GS px)
+    for (const float wide : {1.f, 1.25f, 4.f / 3.f, 16.f / 9.f / (4.f / 3.f), 2.f})
+    {
+        float state[3];
+        CHECK(he::stripBarPosition(p, t, ax, fq, fs, state));
+        const float depth = state[1] - t[1], right = state[0] - t[0];
+        const float ndcState = right * fs / depth / (320.f * wide);
+        const float ndcWide = (100.f * fq / 500.f - 160.f * wide) / (320.f * wide);   // the quadrant's 60 GS px, minus 160 * wide: as placed for that window
+        CHECK(std::fabs(ndcState + he::stripBarShift(1.f / wide) - ndcWide) < 1e-4f);
+    }
+}
+
+// half43 as drawHudAtEdges reads it off the view's projection: for the 3-player strip (640 x 112 GS px, aspect 8/3 at 4:3, twice as
+// wide for its height as a full view) the 4:3 band is 1 / wide of the view, not the 0.5 / wide a full view's formula gives
+TEST(hud_half43_reads_the_projection_of_the_strip_and_of_a_full_view)
+{
+    namespace he = wotm::hudedge;
+    for (const float wide : {1.f, 4.f / 3.f, 16.f / 9.f / (4.f / 3.f), 21.f / 9.f / (4.f / 3.f)})
+    {
+        const float fullAspect = 4.f / 3.f * wide, stripAspect = 8.f / 3.f * wide;   // m0 = m5 / aspect
+        CHECK(std::fabs(he::half43(1.f / fullAspect, 1.f, 4.f / 3.f) - 1.f / wide) < 1e-5f);
+        CHECK(std::fabs(he::half43(1.f / stripAspect, 1.f, 8.f / 3.f) - 1.f / wide) < 1e-5f);
+        // the strip's left bar goes to the window's left edge by as much as the first view's HUD does (nothing at 4:3)
+        CHECK(std::fabs(he::shift(he::half43(1.f / stripAspect, 1.f, 8.f / 3.f), false) - he::shift(he::half43(1.f / fullAspect, 1.f, 4.f / 3.f), false)) < 1e-5f);
+    }
+    CHECK(he::half43(0.f, 0.f, 4.f / 3.f) == 1.f);   // no projection yet
+}
+
+// Chase camera of players 5 to 8 (drawing only): the eye is pulled along the line to its monster until the segment between them is
+// free of buildings, keeping a margin, and never closer than a minimum distance
+TEST(chase_camera_stops_in_front_of_a_building)
+{
+    namespace cc = wotm::chasecam;
+    // a wall: the plane y = 100 (solid for y >= 100 and x in [-50, 50]); a segment is blocked when it reaches into the solid part
+    const auto wall = [](const float a[3], const float b[3]) {
+        if (a[1] >= 100.f)
+            return a[0] >= -50.f && a[0] <= 50.f;
+        if (b[1] < 100.f)
+            return false;
+        const float x = a[0] + (b[0] - a[0]) * (100.f - a[1]) / (b[1] - a[1]);   // where it reaches y = 100
+        return x >= -50.f && x <= 50.f;
+    };
+    const float target[3] = {0.f, 0.f, 60.f};
+    float eye[3] = {0.f, -300.f, 440.f};   // behind the monster: no wall in between
+    float clear[3] = {eye[0], eye[1], eye[2]};
+    cc::pullIn(target, clear, 20.f, 80.f, wall);
+    CHECK(clear[0] == eye[0] && clear[1] == eye[1] && clear[2] == eye[2]);
+    float behind[3] = {0.f, 300.f, 440.f};   // on the other side of the wall
+    cc::pullIn(target, behind, 20.f, 80.f, wall);
+    const float d = std::sqrt(behind[0] * behind[0] + behind[1] * behind[1] + (behind[2] - 60.f) * (behind[2] - 60.f));
+    CHECK(!wall(target, behind));
+    CHECK(behind[1] > 0.f && behind[1] < 100.f);   // in front of the wall
+    CHECK(behind[0] == 0.f);
+    CHECK(std::fabs(behind[1] / (behind[2] - 60.f) - 300.f / 380.f) < 1e-4f);   // along the same line
+    const float full = std::sqrt(300.f * 300.f + 380.f * 380.f);
+    CHECK(d < full && d > 80.f);
+    // margin: the eye is about `margin` short of the wall along the line
+    const float tWall = 100.f / 300.f;
+    CHECK(std::fabs(d - (tWall * full - 20.f)) < 1.f);
+    // a wall right at the monster: the eye stops at the minimum distance
+    const auto close = [](const float a[3], const float b[3]) { (void)a; (void)b; return true; };
+    float pinned[3] = {0.f, 300.f, 440.f};
+    cc::pullIn(target, pinned, 20.f, 80.f, close);
+    const float dp = std::sqrt(pinned[0] * pinned[0] + pinned[1] * pinned[1] + (pinned[2] - 60.f) * (pinned[2] - 60.f));
+    CHECK(std::fabs(dp - 80.f) < 1e-2f);
+    CHECK(std::fabs(pinned[1] / (pinned[2] - 60.f) - 300.f / 380.f) < 1e-4f);   // still on the line
+    // an eye already closer than the minimum is left alone
+    float near[3] = {0.f, 20.f, 100.f};
+    cc::pullIn(target, near, 20.f, 80.f, close);
+    CHECK(near[1] == 20.f && near[2] == 100.f);
+    // the eye eased toward a free spot while trailing behind the wall: every frame it ends clear, it settles instead of jumping back and
+    // forth by the margin, and it reaches the spot once the way is open
+    float pos[3] = {0.f, 250.f, 400.f};
+    const float want[3] = {400.f, -300.f, 440.f};
+    float last[3] = {pos[0], pos[1], pos[2]};
+    float biggestStep = 0.f;
+    for (int frame = 0; frame < 80; ++frame)
+    {
+        for (int i = 0; i < 3; ++i)
+            pos[i] += (want[i] - pos[i]) * 0.2f;
+        cc::pullIn(target, pos, 5.f, 80.f, wall);
+        CHECK(!wall(target, pos));
+        const float step = std::sqrt((pos[0] - last[0]) * (pos[0] - last[0]) + (pos[1] - last[1]) * (pos[1] - last[1]) + (pos[2] - last[2]) * (pos[2] - last[2]));
+        biggestStep = frame > 0 && step > biggestStep ? step : biggestStep;
+        for (int i = 0; i < 3; ++i)
+            last[i] = pos[i];
+    }
+    CHECK(std::fabs(pos[0] - want[0]) < 1.f && std::fabs(pos[1] - want[1]) < 1.f && std::fabs(pos[2] - want[2]) < 1.f);
+    CHECK(biggestStep < 150.f);   // a step is the easing's, never the margin snapped back on top of it each frame
+    // a test that isn't monotonic along the line (an eye inside a building is a point test): the result is always a point it passes
+    const auto pocket = [](const float a[3], const float b[3]) {
+        const float d = std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
+        return d > 300.f || (d >= 250.f && d <= 262.f);
+    };
+    float far[3] = {0.f, 0.f, 460.f};   // 400 above the target: past 300, and 45 back from 300 is in the pocket
+    cc::pullIn(target, far, 45.f, 80.f, pocket);
+    CHECK(!pocket(target, far));
+}
+
 // Watchdog pace window (ps2_runtime.cpp): game frames per second over a 2 s window, and whether the window counts toward SLOW
 TEST(watchdog_pace_window_rate_and_counting)
 {
@@ -7088,6 +7583,60 @@ namespace zipt
     }
 }
 
+// The desync check's upper blocks: 128 KB blocks above 32 MB, hashed only over the ranges in use; the same bytes give the same hash from
+// the live RAM (addressed) and from a kept state's paged bytes (the ranges one after the other, the lower 32 MB first)
+namespace
+{
+    namespace mh = wotm::memhash;
+    struct Guest
+    {
+        std::vector<uint8_t> ram = std::vector<uint8_t>(64u << 20, 0);
+        mh::Ranges ranges = {{0u, 32u << 20}, {32u << 20, (32u << 20) + 0x31000u}, {0x3BFF000u, 64u << 20}};
+        std::vector<uint8_t> paged() const   // what a kept state holds
+        {
+            std::vector<uint8_t> p;
+            for (const auto &[from, to] : ranges)
+                p.insert(p.end(), ram.begin() + from, ram.begin() + to);
+            return p;
+        }
+    };
+}
+
+TEST(memhash_upper_blocks_cover_only_the_ranges_in_use)
+{
+    Guest g;
+    const mh::Ram live{g.ram.data(), &g.ranges, false};
+    const uint64_t before = mh::upperBlock(live, 0), unused = mh::upperBlock(live, 100);
+    CHECK(unused == 0u);   // no range in use in block 100 (0x2C80000)
+    g.ram[(32u << 20) + 0x31000u + 8u] = 1;   // just past the end of the load: not in use
+    g.ram[(32u << 20) + 100u * mh::kBlockSize] = 1;
+    CHECK(mh::upperBlock(live, 0) == before && mh::upperBlock(live, 100) == 0u);
+    g.ram[(32u << 20) + 16u] = 9;   // inside the load
+    CHECK(mh::upperBlock(live, 0) != before);
+    const uint32_t reserveBlock = (0x3BFF000u - (32u << 20)) / mh::kBlockSize;
+    const uint64_t r = mh::upperBlock(live, reserveBlock);
+    g.ram[0x3BFF000u + 24u] = 5;   // the map reserve
+    CHECK(mh::upperBlock(live, reserveBlock) != r);
+    g.ram[(64u << 20) - 8u] = 3;   // the slots at the top of RAM
+    CHECK(mh::upperBlock(live, mh::kUpperBlocks - 1u) != 0u);
+}
+
+TEST(memhash_kept_state_hashes_like_the_live_ram)
+{
+    Guest g;
+    for (uint32_t a = 32u << 20; a < (32u << 20) + 0x31000u; a += 4093u)
+        g.ram[a] = static_cast<uint8_t>(a);
+    g.ram[0x3BFF000u + 0x1234u] = 0x77;
+    g.ram[(64u << 20) - 1u] = 0x42;
+    const std::vector<uint8_t> p = g.paged();
+    const mh::Ram live{g.ram.data(), &g.ranges, false}, kept{p.data(), &g.ranges, true};
+    bool same = true;
+    for (uint32_t j = 0; j < mh::kUpperBlocks; ++j)
+        same = same && mh::upperBlock(live, j) == mh::upperBlock(kept, j);
+    CHECK(same);
+    CHECK(mh::bytes(g.ram.data(), mh::kBlockSize) == mh::bytes(p.data(), mh::kBlockSize));   // the lower blocks come first in both
+}
+
 TEST(zip_crc32_is_zlibs)
 {
     zipt::Ram ram;
@@ -7246,6 +7795,28 @@ TEST(matchresult_addresses_are_the_games_fields)
     CHECK(mr::kInSession == 0x414D80u + 0x2BCCu);
 }
 
+// kills and deaths per monster slot (the global world): cell 21 says the game counts them, 22 to 29 are deaths, 30 to 37 kills; web/kd_overlay.js
+// reads these indices
+TEST(matchresult_publishes_kills_and_deaths_in_cells_21_to_37)
+{
+    namespace mr = wotm::matchresult;
+    CHECK(mr::kKdTracked == 21 && mr::kKdDeaths == 22 && mr::kKdKills == 30 && mr::kCells == 38);
+    const int kills[16] = {3, 0, 1, 0, 0, 0, 0, 7, 9, 9};   // slots past 8 are not published
+    const int deaths[16] = {1, 2, 0, 0, 0, 0, 0, 5, 9, 9};
+    mr::publishKillsAndDeaths(true, kills, deaths, 16);
+    CHECK(mr::cell(mr::kKdTracked).load() == 8);   // the slots counted, at most 8
+    mr::publishKillsAndDeaths(true, kills, deaths, 3);
+    CHECK(mr::cell(mr::kKdTracked).load() == 3);
+    mr::publishKillsAndDeaths(true, kills, deaths, 16);
+    CHECK(mr::cell(mr::kKdKills + 0).load() == 3 && mr::cell(mr::kKdKills + 7).load() == 7);
+    CHECK(mr::cell(mr::kKdDeaths + 1).load() == 2 && mr::cell(mr::kKdDeaths + 7).load() == 5);
+    mr::publishKillsAndDeaths(true, kills, deaths, 0);   // no slots known: untracked, never a read of the arrays
+    CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 1).load() == 0);
+    mr::publishKillsAndDeaths(true, kills, deaths, 16);
+    mr::publishKillsAndDeaths(false, kills, deaths, 16);   // not counting: tracked 0 and no numbers
+    CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 7).load() == 0);
+}
+
 TEST(matchresult_reads_only_inside_a_session)
 {
     namespace mr = wotm::matchresult;
@@ -7325,6 +7896,222 @@ TEST(matchresult_publishes_the_cells_the_page_reads)
     CHECK(mr::cell(0) == 1 && mr::cell(1) == 2 && mr::cell(2) == 3 && mr::cell(3) == 4 && mr::cell(4) == 0);
     CHECK(mr::cell(5) == 5 && mr::cell(6) == 3 && mr::cell(7) == 1 && mr::cell(8) == 1);
     CHECK(mr::cell(9) == 0 && mr::cell(10) == 0);   // slots past the fighters read 0
+}
+
+TEST(flaregpu_depth_threshold_matches_cpu_gsz)
+{
+    namespace fg = wotm::flaregpu;
+    const float zScale = 0.0f, zOff = 16777215.0f;
+    const double zn = 2.0, zf = 20000.0;
+    const uint32_t thrs[] = {0u, 800u, 2000u, 10000u, 100000u, 1000000u, 8000000u, 16777214u, 16777215u};
+    for (uint32_t thr : thrs)
+    {
+        const float dThr = fg::depthThreshold(thr, zScale, zOff, zn, zf);
+        // Check a dense sweep of 16-bit and 24-bit depth values away from the exact float32 rounding boundary
+        for (int i = 0; i <= 4096; ++i)
+        {
+            const float d = float(i) / 4096.0f;
+            if (std::fabs(d - dThr) < 1e-6f) continue;
+            const bool cpuVis = fg::refGsZ(d, zScale, zOff, zn, zf) <= thr;
+            const bool gpuVis = (d >= 1.0f) || (d > dThr);
+            CHECK(cpuVis == gpuVis);
+        }
+    }
+    // Edge cases: thr above 24-bit max is always visible; negative dz only shows sky (d >= 1.0)
+    CHECK(fg::depthThreshold(16777215u, zScale, zOff, zn, zf) < 0.0f);
+    CHECK(fg::depthThreshold(5u, 100.0f, zOff, zn, zf) == 1.0f);
+    CHECK(fg::depthThreshold(100u, 50.0f, 0.0f, zn, zf) < 0.0f);
+    CHECK(fg::depthThreshold(40u, 50.0f, 0.0f, zn, zf) == 1.0f);
+}
+
+TEST(flaregpu_depth_tex_format_maps_all_webgl2_and_gl3_depth_formats)
+{
+    namespace fg = wotm::flaregpu;
+    const fg::DepthTexFmt d16 = fg::depthTexFormat(0x81A5);
+    CHECK(d16.internalFmt == 0x81A5 && d16.format == 0x1902 && d16.type == 0x1403 && d16.attachment == 0x8D00);
+    const fg::DepthTexFmt d24 = fg::depthTexFormat(0x81A6);
+    CHECK(d24.internalFmt == 0x81A6 && d24.format == 0x1902 && d24.type == 0x1405 && d24.attachment == 0x8D00);
+    const fg::DepthTexFmt d32 = fg::depthTexFormat(0x81A7);
+    CHECK(d32.internalFmt == 0x81A7 && d32.format == 0x1902 && d32.type == 0x1405 && d32.attachment == 0x8D00);
+    const fg::DepthTexFmt dUnsized = fg::depthTexFormat(0x1902);
+    CHECK(dUnsized.internalFmt == 0x81A6 && dUnsized.attachment == 0x8D00);
+    const fg::DepthTexFmt dUnsized16 = fg::depthTexFormat(0x1902, 16);
+    CHECK(dUnsized16.internalFmt == 0x81A5 && dUnsized16.type == 0x1403 && dUnsized16.attachment == 0x8D00);
+    const fg::DepthTexFmt dUnsized32 = fg::depthTexFormat(0x1902, 32);
+    CHECK(dUnsized32.internalFmt == 0x81A7 && dUnsized32.type == 0x1405 && dUnsized32.attachment == 0x8D00);
+    const fg::DepthTexFmt d32f = fg::depthTexFormat(0x8CAC);
+    CHECK(d32f.internalFmt == 0x8CAC && d32f.type == 0x1406 && d32f.attachment == 0x8D00);
+    const fg::DepthTexFmt d24s8 = fg::depthTexFormat(0x88F0);
+    CHECK(d24s8.internalFmt == 0x88F0 && d24s8.format == 0x84F9 && d24s8.type == 0x84FA && d24s8.attachment == 0x821A);
+    const fg::DepthTexFmt d32fs8 = fg::depthTexFormat(0x8CAD);
+    CHECK(d32fs8.internalFmt == 0x8CAD && d32fs8.format == 0x84F9 && d32fs8.type == 0x8DAD && d32fs8.attachment == 0x821A);
+}
+
+TEST(flaregpu_draw_policy_keeps_browser_default_off_and_never_falls_back_to_cpu)
+{
+    namespace fg = wotm::flaregpu;
+    // Desktop: CPU by default; WOTM_GPUFLARE=1 allows GPU with CPU fallback; WOTM_NOFLARE/WOTM_NOFX skips
+    CHECK(fg::resolveDrawPolicy(false, nullptr, nullptr, nullptr) == fg::DrawPolicy::Cpu);
+    CHECK(fg::resolveDrawPolicy(false, nullptr, nullptr, "0") == fg::DrawPolicy::Cpu);
+    CHECK(fg::resolveDrawPolicy(false, nullptr, nullptr, "1") == fg::DrawPolicy::GpuWithCpuFallback);
+    CHECK(fg::resolveDrawPolicy(false, nullptr, "1", "1") == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(false, "1", nullptr, "1") == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(false, "0", "0", "1") == fg::DrawPolicy::GpuWithCpuFallback);
+    // Browser (__EMSCRIPTEN__): OFF by default; WOTM_GPUFLARE=1 enables GPU-only (never CPU glReadPixels fallback)
+    CHECK(fg::resolveDrawPolicy(true, nullptr, nullptr, nullptr) == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(true, nullptr, nullptr, "0") == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(true, nullptr, "0", nullptr) == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(true, nullptr, nullptr, "1") == fg::DrawPolicy::GpuOnly);
+    CHECK(fg::resolveDrawPolicy(true, nullptr, "1", "1") == fg::DrawPolicy::Skip);
+    CHECK(fg::resolveDrawPolicy(true, "1", nullptr, "1") == fg::DrawPolicy::Skip);
+}
+
+TEST(flaregpu_chunk_ranges_cover_unbounded_flare_counts)
+{
+    namespace fg = wotm::flaregpu;
+    CHECK(fg::chunkCount(0, 128) == 0);
+    CHECK(fg::chunkCount(1, 128) == 1);
+    CHECK(fg::chunkCount(128, 128) == 1);
+    CHECK(fg::chunkCount(129, 128) == 2);
+    CHECK(fg::chunkCount(300, 128) == 3);
+    CHECK(fg::chunkLen(300, 0, 128) == 128);
+    CHECK(fg::chunkLen(300, 128, 128) == 128);
+    CHECK(fg::chunkLen(300, 256, 128) == 44);
+}
+
+TEST(flaregpu_prepare_entry_computes_bounds_direction_and_layer_cutoffs)
+{
+    namespace fg = wotm::flaregpu;
+    struct FakeFl { float x, y, z, w, zfudge, dot, bw, rgb[3], intensity; uint32_t flags, id; };
+    struct FakeSpr { float rgba[4]; };
+    FakeSpr spr[3] = {{{128.f, 128.f, 128.f, 1.f}}, {{64.f, 32.f, 16.f, 0.5f}}, {{32.f, 16.f, 8.f, 0.25f}}};
+
+    // Infinity flare with debounce ID 7 and directional cone
+    FakeFl sun{2048.f, 2048.f, 100.f, 100.f, 0.f, 0.9f, 0.5f, {1.f, 0.8f, 0.5f}, 4000.f, 0x89u, 7u};
+    fg::PrepEntry pe;
+    CHECK(fg::prepareEntry(sun, 2048.f, 2048.f, 640.f, 224.f, 0.f, 16777215.f, 2.0, 20000.0, spr, 3, pe));
+    CHECK(pe.inf && pe.debId == 7 && pe.drawOn);
+    CHECK(pe.bx == 318 && pe.by == 112);   // 2048 - (2048 - 320) - 2 = 318; 2048 - (2048 - 112) = 112
+    // Directional factor: k = 0.9 + 0.5 - 1 = 0.4; dirMul = 0.4 / 0.5 = 0.8; q = 0.01
+    CHECK(std::fabs(pe.qDir - 0.008f) < 1e-6f);
+    CHECK(std::fabs(pe.q2Dir - 0.00008f) < 1e-8f);
+    // Layer 0 maxC = 128 >= 1 -> layer 1 minBright = 0; layer 1 scale = 64 * 1 * 0.5 = 32 -> layer 2 minBright = 1/32
+    CHECK(pe.minBright[0] == 0.f && pe.minBright[1] == 0.f);
+    CHECK(std::fabs(pe.minBright[2] - (1.f / 32.f)) < 1e-6f);
+
+    // Directional light outside its cone is still occlusion-tested/debounced if flags & 0xFF, but not drawn
+    FakeFl offCone = sun;
+    offCone.dot = 0.1f;   // k = 0.1 + 0.5 - 1 = -0.4 <= 0
+    CHECK(fg::prepareEntry(offCone, 2048.f, 2048.f, 640.f, 224.f, 0.f, 16777215.f, 2.0, 20000.0, spr, 3, pe));
+    CHECK(!pe.drawOn && pe.debId == 7);
+
+    // Zero flags byte is skipped completely
+    FakeFl dead = sun;
+    dead.flags = 0;
+    CHECK(!fg::prepareEntry(dead, 2048.f, 2048.f, 640.f, 224.f, 0.f, 16777215.f, 2.0, 20000.0, spr, 3, pe));
+}
+
+static bool checkShaderStructure(const char *src)
+{
+    const std::string es = wotm_glsl::forTarget(src, true);
+    if (es.rfind("#version 300 es\n", 0) != 0) return false;
+    if (es.find("precision ") == std::string::npos) return false;
+    if (es.find("void main()") == std::string::npos) return false;
+    int brace = 0, paren = 0;
+    for (char c : es)
+    {
+        if (c == '{') ++brace;
+        else if (c == '}') { if (--brace < 0) return false; }
+        else if (c == '(') ++paren;
+        else if (c == ')') { if (--paren < 0) return false; }
+    }
+    return brace == 0 && paren == 0;
+}
+
+TEST(flaregpu_shaders_convert_to_glsl_es_300)
+{
+    namespace fg = wotm::flaregpu;
+    const char *srcs[] = {fg::occVertexShader(), fg::occFragmentShader(), fg::debVertexShader(),
+                          fg::debFragmentShader(), fg::sprVertexShader(), fg::sprFragmentShader()};
+    for (const char *s : srcs) CHECK(checkShaderStructure(s));
+    // Verify uniform and varying interfaces match between VS/FS and C++ callers
+    CHECK(std::string(fg::occFragmentShader()).find("uDepthTex") != std::string::npos);
+    CHECK(std::string(fg::occFragmentShader()).find("uDebounceTex") != std::string::npos);
+    CHECK(std::string(fg::occFragmentShader()).find("uFbSize") != std::string::npos);
+    CHECK(std::string(fg::occFragmentShader()).find("uMap") != std::string::npos);
+    CHECK(std::string(fg::debFragmentShader()).find("uOccTex") != std::string::npos);
+    CHECK(std::string(fg::sprVertexShader()).find("uOccTex") != std::string::npos);
+    CHECK(std::string(fg::sprVertexShader()).find("uSprGeom") != std::string::npos);
+    CHECK(std::string(fg::sprFragmentShader()).find("uTex") != std::string::npos);
+    CHECK(std::string(fg::sprFragmentShader()).find("uAlphaRef") != std::string::npos);
+    CHECK(std::string(fg::sprFragmentShader()).find("uGsTrunc") != std::string::npos);
+}
+
+TEST(partgpu_quad_expansion_matches_billboard_and_rotated_debris)
+{
+    namespace pg = wotm::partgpu;
+    const float R[3] = {1.f, 0.f, 0.f}, U[3] = {0.f, 0.f, 1.f};
+    // Unrotated sprite: corners (-r,-r), (+r,-r), (+r,+r), (-r,+r) with UV (u0,v1), (u1,v1), (u1,v0), (u0,v0)
+    const pg::PartInst spr{10.f, 20.f, 30.f, 4.f, 0.1f, 0.2f, 0.9f, 0.8f, 0.f, {128, 64, 32, 128}};
+    float pos[4][3], uv[4][2];
+    pg::expandQuadCpu(spr, R, U, pos, uv);
+    CHECK(pos[0][0] == 6.f && pos[0][1] == 20.f && pos[0][2] == 26.f);
+    CHECK(pos[1][0] == 14.f && pos[1][1] == 20.f && pos[1][2] == 26.f);
+    CHECK(pos[2][0] == 14.f && pos[2][1] == 20.f && pos[2][2] == 34.f);
+    CHECK(pos[3][0] == 6.f && pos[3][1] == 20.f && pos[3][2] == 34.f);
+    CHECK(uv[0][0] == 0.1f && uv[0][1] == 0.8f && uv[2][0] == 0.9f && uv[2][1] == 0.2f);
+
+    // Rotated debris (+90 deg): ax = U * hs, ay = -R * hs
+    const pg::PartInst deb{0.f, 0.f, 0.f, 2.f, 0.f, 0.f, 1.f, 1.f, 1.57079632679f, {128, 128, 128, 128}};
+    pg::expandQuadCpu(deb, R, U, pos, uv);
+    CHECK(std::fabs(pos[0][0] - 2.f) < 1e-5f && std::fabs(pos[0][2] - (-2.f)) < 1e-5f);
+    CHECK(std::fabs(pos[1][0] - 2.f) < 1e-5f && std::fabs(pos[1][2] - 2.f) < 1e-5f);
+    CHECK(std::fabs(pos[2][0] - (-2.f)) < 1e-5f && std::fabs(pos[2][2] - 2.f) < 1e-5f);
+}
+
+TEST(partgpu_batch_coalesces_matching_state_and_preserves_draw_order)
+{
+    namespace pg = wotm::partgpu;
+    pg::Batch b;
+    const float R[3] = {1.f, 0.f, 0.f}, U[3] = {0.f, 1.f, 0.f};
+    const float U2[3] = {0.f, 0.f, 1.f};
+    const pg::PartInst p{0, 0, 0, 1, 0, 0, 1, 1, 0, {128, 128, 128, 128}};
+    b.pushQuad(p, 10, 0x44, false, false, true, 0.f, R, U);
+    b.pushQuad(p, 10, 0x44, false, false, true, 0.f, R, U);   // merges into cmd 0
+    b.pushQuad(p, 11, 0x44, false, false, true, 0.f, R, U);   // different texture -> cmd 1
+    b.pushQuad(p, 11, 0x44, false, false, true, 0.f, R, U2);  // different axis (e.g. peds) -> cmd 2
+    const pg::PartVert v{0, 0, 0, 0, 0, {128, 128, 128, 128}};
+    b.pushTri(v, v, v, 11, 0x48, true, false, true, true, 0.f);   // tri -> cmd 3
+    b.pushTri(v, v, v, 11, 0x48, true, false, true, true, 0.f);   // merges into cmd 3
+    b.pushLine(v, v, 1, 0x44, false, false, false, 0.f);          // line -> cmd 4
+    CHECK(b.insts().size() == 4 && b.verts().size() == 8 && b.cmds().size() == 5);
+    CHECK(b.cmds()[0].kind == pg::Cmd::InstQuad && b.cmds()[0].first == 0 && b.cmds()[0].count == 2);
+    CHECK(b.cmds()[1].kind == pg::Cmd::InstQuad && b.cmds()[1].first == 2 && b.cmds()[1].count == 1);
+    CHECK(b.cmds()[2].kind == pg::Cmd::InstQuad && b.cmds()[2].first == 3 && b.cmds()[2].count == 1);
+    CHECK(b.cmds()[3].kind == pg::Cmd::Tri && b.cmds()[3].first == 0 && b.cmds()[3].count == 6 && b.cmds()[3].repS);
+    CHECK(b.cmds()[4].kind == pg::Cmd::Line && b.cmds()[4].first == 6 && b.cmds()[4].count == 2 && !b.cmds()[4].fge);
+}
+
+TEST(partgpu_shaders_convert_to_glsl_es_300)
+{
+    namespace pg = wotm::partgpu;
+    const char *srcs[] = {pg::instVertexShader(), pg::vertVertexShader(), pg::fragmentShader()};
+    for (const char *s : srcs) CHECK(checkShaderStructure(s));
+    for (const char *vs : {pg::instVertexShader(), pg::vertVertexShader()})
+    {
+        const std::string v(vs);
+        CHECK(v.find("uMvp") != std::string::npos && v.find("uFogParams") != std::string::npos &&
+              v.find("out vec2 fragTexCoord;") != std::string::npos &&
+              v.find("out vec4 fragColor;") != std::string::npos &&
+              v.find("out float fragFog;") != std::string::npos);
+    }
+    const std::string fs(pg::fragmentShader());
+    CHECK(fs.find("in vec2 fragTexCoord;") != std::string::npos &&
+          fs.find("in vec4 fragColor;") != std::string::npos &&
+          fs.find("in float fragFog;") != std::string::npos &&
+          fs.find("uTex") != std::string::npos && fs.find("uAlphaRef") != std::string::npos &&
+          fs.find("uFogColor") != std::string::npos && fs.find("uGsTrunc") != std::string::npos &&
+          fs.find("uFge") != std::string::npos && fs.find("uPm") != std::string::npos);
 }
 
 int main()

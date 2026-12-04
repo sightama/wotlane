@@ -1,0 +1,5 @@
+idle 65s: cpu before   0:00.00 after   0:00.03 rss_kb   1312
+PASS  4 match(es) played, 0 failed; 57568 bot-frames; frame wait ms p50 0.0 p95 0.0 p99 0.0 max 4.7; round trip ms p50 1 max 1 (4 group(s) x 8 bot(s), 60 s, private lobbies)
+server: cpu time 0:05.31, peak resident memory 3 MB
+PASS  8 match(es) played, 0 failed; 115136 bot-frames; frame wait ms p50 0.0 p95 0.0 p99 0.0 max 2.9; round trip ms p50 2 max 3 (8 group(s) x 8 bot(s), 60 s, private lobbies)
+server: cpu time 0:11.36, peak resident memory 3 MB

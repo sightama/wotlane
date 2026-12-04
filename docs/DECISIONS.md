@@ -37,4 +37,4 @@ Choices made without asking, with the reason. Newest last.
 - **Checks require the dialog unwind on at least one PC (`*:` in `net_check.py --expect`).** Which PC finds a wrong prediction at a dialog's first frame depends on timing.
 
 ## Strip HUD bar online (#239)
-- **In a network match the 3-player strip bar is placed as on a 4:3 window.** Its position is game state every PC must share and the window is each PC's own. Moving the offset into the native drawing would place it exactly at every aspect but is a larger change; on a wider window the bar now sits a little toward the center, never cut off.
+- **The 3-player strip bar is placed as on a 4:3 window, in every match.** Its position is game state every PC must share and the window is each PC's own. A wider window's extra offset is a drawing shift (`Scene::drawHudAtEdges`), so the bar sits where a placement made for that window would put it and the guest state never depends on the aspect (`docs/investigacoes/2026-12-03/hud-camera/`).

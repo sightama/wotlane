@@ -561,7 +561,8 @@ namespace
                 // starting to walk backward the game aims straight at the monster; locking/unlocking redoes a ramp; when locked, the sway raised
                 // the camera to right above the monster), and with the camera at another angle they turned into jolts
                 const float offY = rdF(rdram, c + kCamOffset + 4), offZ = rdF(rdram, c + kCamOffset + 8);
-                const float back = -offY, len = std::sqrt(back * back + offZ * offZ);
+                // x the monster's Grow size (1 otherwise), so the camera stays outside a bigger monster (wotm_world.inc)
+                const float back = -offY, len = std::sqrt(back * back + offZ * offZ) * wotm_world::cameraScale(rdram, mon);
                 const float e0 = wotm::detmath::atan2f(offZ, back), e = std::clamp(e0 + s.elev, -0.25f, 1.45f);
                 const float horiz = len * wotm::detmath::cosf(e), height = len * wotm::detmath::sinf(e);
 

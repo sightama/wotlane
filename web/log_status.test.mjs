@@ -37,3 +37,12 @@ test('boot.js asks log_status.js for each log line, and the page loads it first'
   const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   assert.ok(page.indexOf('<script src="log_status.js">') >= 0 && page.indexOf('<script src="log_status.js">') < page.indexOf('<script src="boot.js">'));
 });
+
+test('a world fight ended by the rotation says the fight is over and where the world moves, not that the server rejected the match', () => {
+  window.wotmCityName = (stage) => ({ 7: 'Baytown' })[stage] ?? `Stage ${stage}`;
+  assert.equal(status('[net] stopped: rejected by the server: world-rotating next=7 the world moves to the next city'), 'Fight over: moving to Baytown. Rejoining the world.');
+  assert.equal(window.wotmRotationNext('rejected by the server: world-rotating next=7 the world moves to the next city'), '7');
+  assert.equal(window.wotmRotationNext('rejected by the server: game configuration differs'), null);
+  delete window.wotmCityName;
+  assert.equal(status('[net] stopped: rejected by the server: world-rotating next=11 x'), 'Fight over: moving to the next city. Rejoining the world.');   // the names are not loaded yet
+});
