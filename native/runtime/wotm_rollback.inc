@@ -443,6 +443,7 @@ namespace wotm_rollback
         add(rb::memoryPiece("co-op: HUD swap", &wotm_coop::g_hudSwap, sizeof wotm_coop::g_hudSwap));
         add(rb::memoryPiece("co-op: InitPlayers state", &wotm_coop::g_initAfter, sizeof wotm_coop::g_initAfter));
         add(rb::memoryPiece("split4: co-op views", &wotm_split4::g_coopViews, sizeof wotm_split4::g_coopViews));
+        add(wotm_multi::seatsPiece());   // a world fight's seats 5 to 8: the AI's or a player's
         add(wotmSoundRollbackPiece());
         std::fprintf(stderr, "[synctest] snapshot: %zu pieces:", g_state.size());
         for (size_t i = 0; i < g_state.size(); ++i)
@@ -891,6 +892,19 @@ namespace wotm_rollback
     }
 
     bool on() { return hybrid::on(); }
+
+    // a late joiner restored the room's state of `frame` (wotm_dropin.inc): the states kept and the predictions made before it are of
+    // another history, and the desync hash goes on from that frame
+    void droppedIn(uint32_t frame)
+    {
+        if (!hybrid::on())
+            return;
+        hybrid::g_predicted.clear();
+        std::fill(hybrid::g_slotFrame.begin(), hybrid::g_slotFrame.end(), hybrid::kNone);
+        g_redo = hybrid::g_resume = false;
+        hybrid::g_hashed = frame ? frame - 1u : hybrid::kNone;
+        hybrid::g_frameValid = false;
+    }
 
     // the input a frame runs with: the player's when it has arrived, else a prediction (the newest that arrived), recorded for the check.
     // A frame that already ran on a prediction keeps it for its later pad reads, even when the real input arrives in between: the check

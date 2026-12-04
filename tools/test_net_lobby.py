@@ -27,6 +27,23 @@ class ServerAddressTest(unittest.TestCase):
         self.assertEqual(net_lobby.server_address('203.0.113.7:7000'), ('203.0.113.7', 7000))
 
 
+class MatchEnvTest(unittest.TestCase):
+    # a world fight's bot seats and a mid-fight join reach the game (web/lobby.js matchEnv does the same)
+    def test_world_bots_and_join(self):
+        match = dict(kv.split('=', 1) for kv in (
+            'players=8 stage=9 wins=0 mods= monsters=3,1,2,4,5,7,8,9 names=Ana,CPU2,CPU3,CPU4,Bia,CPU6,CPU7,CPU8 seed=5 step=2 '
+            'bots=1,2,3,5,6,7 you=4 token=t port=7777 join=1').split())
+        env = net_lobby.match_env(match, '127.0.0.1')
+        self.assertEqual(env['WOTM_NETBOTS'], '1,2,3,5,6,7')
+        self.assertEqual(env['WOTM_NETJOIN'], '1')
+        match['bots'] = ''   # a world fight of 8 humans: no bot seat, still a fight with drop-in
+        self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_NETBOTS'], '')
+        del match['bots'], match['join']
+        env = net_lobby.match_env(match, '127.0.0.1')
+        self.assertNotIn('WOTM_NETBOTS', env)
+        self.assertNotIn('WOTM_NETJOIN', env)
+
+
 class LobbyTest(unittest.TestCase):
     port = 7861
 

@@ -408,6 +408,49 @@ export async function roundSession(run, n) {
   }
 }
 
+// The personal pause in a network match, with the keyboard: Enter (Start) opens this player's own menu, down moves to RECOMPILED
+// OPTIONS, and Enter there opens the options panel (as Enter confirms in every other menu) instead of closing the menu; Esc goes back
+// to the list
+export async function personalSession(run, n) {
+  const R = run.report;
+  const check = 'personal';
+  if (n < 2) return R.add(n, 'personal', 'skip', 'the personal pause is a network match thing: needs another player');
+  const players = [];
+  let code = '';
+  try {
+    players.push(...await run.openPlayers(n, check));
+    const lobby = await formLobby(players);
+    code = lobby.code;
+    if (!lobby.ok) return R.add(n, 'personal_lobby', 'fail', lobby.detail);
+    const started = await startMatch(players);
+    if (!started.ok) return R.add(n, 'personal_start', 'fail', `no start on ${started.missing.join(',')}`);
+    await Promise.all(players.map((p) => p.focusGame()));
+    await sleep(8000);   // the fight is under way
+    const p = players[0];
+    const lines = async () => { await p.pollLog(); return p.logText; };
+    const opened = (t) => count(t, /\[pause\] personal menu opened/g), closed = (t) => count(t, /\[pause\] personal menu closed/g);
+    const optsOpen = (t) => count(t, /\[pause\] personal menu: RECOMPILED OPTIONS opened/g);
+    const before = await lines();
+    await p.tap('start');   // Enter: the personal menu
+    await sleep(1500);
+    const menu = await lines();
+    R.add(n, 'personal_open', opened(menu) > opened(before) ? 'pass' : 'fail', 'Enter opens the personal menu');
+    await p.tap('down');    // RECOMPILED OPTIONS
+    await p.tap('start');   // Enter on it
+    await sleep(2000);
+    const after = await lines();
+    const panel = optsOpen(after) > optsOpen(menu), shut = closed(after) > closed(menu);
+    R.add(n, 'personal_options', panel && !shut ? 'pass' : 'fail',
+      panel && !shut ? 'Enter on RECOMPILED OPTIONS opens the options panel and the menu stays' :
+        `Enter on RECOMPILED OPTIONS: panel ${panel ? 'opened' : 'not opened'}, menu ${shut ? 'closed' : 'still open'}`);
+  } catch (e) {
+    R.add(n, 'personal_error', 'fail', e.stack?.split('\n').slice(0, 2).join(' ') ?? String(e));
+  } finally {
+    await run.saveEvidence(n, check, players, code).catch(() => {});
+    await run.closeAll(players);
+  }
+}
+
 // quick rematch: after QUIT every page loads again and takes its place in the lobby back by itself (web/rematch.js), the owner's
 // button reads Rematch, and it starts the next match on every tab
 async function quickRematch(run, n, players, code) {

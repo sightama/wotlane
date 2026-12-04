@@ -5,6 +5,8 @@
 #include "wotm_settings.hpp"
 #include "wotm_snd.hpp"
 #include "wotm_rollback.hpp"
+#include "wotm_dropin.hpp"
+#include "wotm_seats.hpp"
 #include "wotm_windowfit.hpp"
 #include "wotm_discchunks.hpp"
 #include "wotm_savemirror.hpp"
@@ -17,6 +19,7 @@
 #include "wotm_fightbook.hpp"
 #include "wotm_lockon.hpp"
 #include "wotm_hudedge.hpp"
+#include "wotm_chasecam.hpp"
 #include "wotm_pace.hpp"
 #include "wotm_pad_clock.hpp"
 #include "wotm_keylatch.hpp"
@@ -876,7 +879,7 @@ namespace
         const std::vector<std::string> want = {"WOTM_MATCH",     "WOTM_PLAYERS", "WOTM_AIVSAI", "WOTM_RATEMIN",    "WOTM_FIXEDSTEP",
                                                "WOTM_SEED",      "WOTM_HIGHRAM", "WOTM_ENEMYBARS", "WOTM_CHEATS",  "WOTM_CLOAK",
                                                "WOTM_SAVEJSON",  "WOTM_FREECAM", "WOTM_KILLTARGET", "WOTM_30HZ",   "WOTM_MODE",
-                                               "PS2X_NOOP"};
+                                               "WOTM_NETBOTS",   "PS2X_NOOP"};
         const std::vector<std::string> got(std::begin(wotm_net::confighash::kVars), std::end(wotm_net::confighash::kVars));
         CHECK(got == want);
     }
@@ -1338,6 +1341,178 @@ namespace
         CHECK(t.boundary(6) == S::SaveAndBack && t.back() == 4);
     }
 
+    // ---- mid-fight drop-in: the room's state, from a donor's PC to a joiner's (wotm_dropin.hpp) ----
+
+    constexpr uint32_t kDropInRam = PagedRam::kPages * rb::kPageBytes;   // the paged memory a joiner's restore may write
+
+    // One PC's state: paged RAM, a fixed piece, a piece whose size changes and a stream's samples (a blob). Two PCs that booted the same
+    // fight start equal: a joiner's baseline (its own fight's first frame) is the donor's
+    struct DropInPc
+    {
+        PagedRam ram;
+        uint8_t ctx[100] = {};
+        std::vector<uint8_t> items = {1, 2, 3};
+        rb::Blob stream = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(5000, 9));
+        rb::State st;
+        DropInPc()
+        {
+            ram.add(st);
+            st.add(rb::memoryPiece("context", ctx, sizeof ctx));
+            st.add({"items", [this](rb::Writer &w) { w.pod(uint32_t(items.size())); w.bytes(items.data(), items.size()); },
+                    [this](rb::Reader &r) { items.resize(r.count(1)); r.bytes(items.data(), items.size()); }});
+            st.add({"stream", [this](rb::Writer &w) { w.blob(stream); }, [this](rb::Reader &r) { stream = r.blob(); }});
+            for (uint32_t i = 0; i < ram.ram.size(); ++i)
+                ram.ram[i] = static_cast<uint8_t>(i * 13 + 1);
+        }
+        bool sameAs(const DropInPc &o) const { return ram.ram == o.ram.ram && std::memcmp(ctx, o.ctx, sizeof ctx) == 0 && items == o.items && *stream == *o.stream; }
+    };
+
+    // the donor's state at frame 900 (2 pages, the context, a longer list and a new stream changed since the baseline)
+    struct DropInPair
+    {
+        DropInPc donor, joiner;
+        rb::Snapshot donorBase, joinerBase, now;
+        wotm::dropin::Baseline baseline;
+        DropInPair()
+        {
+            donor.st.save(donorBase, 0);
+            joiner.st.save(joinerBase, 0);
+            baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+            donor.ram.write(3 * rb::kPageBytes + 100, 77);
+            donor.ram.write(6 * rb::kPageBytes, 78);
+            donor.ctx[50] = 5;
+            donor.items = {4, 5, 6, 7, 8};
+            donor.stream = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(3000, 4));
+            donor.st.save(now, 900);
+        }
+    };
+
+    // the joiner rebuilds the donor's state over its own baseline and loads it: every piece equals the donor's
+    TEST(dropin_state_rebuilds_the_donors_over_the_joiners_baseline)
+    {
+        DropInPair p;
+        const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(why.empty() && got.frame == 900u);
+        CHECK(!p.joiner.sameAs(p.donor));
+        CHECK(p.joiner.st.load(got));
+        CHECK(p.joiner.sameAs(p.donor));
+    }
+
+    // only what changed since the baseline travels: the written pages and chunks, and a stream the baseline doesn't hold
+    TEST(dropin_state_sends_only_what_changed_since_the_baseline)
+    {
+        DropInPair p;
+        const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
+        CHECK(data.size() > 2u * rb::kPageBytes + 3000u);
+        CHECK(data.size() < 2u * rb::kPageBytes + 3000u + 600u);   // the 2 pages, the new stream, the small pieces and the headers
+        p.donor.stream = p.joiner.stream;   // the stream of the baseline: its hash goes, not its 5000 bytes
+        p.donor.st.save(p.now, 901);
+        CHECK(wotm::dropin::encode(p.donor.st, p.now, p.baseline).size() < 2u * rb::kPageBytes + 600u);
+    }
+
+    // a page outside the baseline's ranges (RAM in use that grew) travels whole; a joiner reading it gets the donor's ranges
+    TEST(dropin_state_carries_pages_outside_the_baseline_ranges)
+    {
+        DropInPc donor, joiner;
+        donor.ram.ranges = {{0u, 6u * rb::kPageBytes}, {7u * rb::kPageBytes, 8u * rb::kPageBytes}};
+        joiner.ram.ranges = donor.ram.ranges;
+        rb::Snapshot base, joinerBase, now;
+        donor.st.save(base, 0);
+        joiner.st.save(joinerBase, 0);
+        const wotm::dropin::Baseline b = wotm::dropin::baselineOf(donor.st, base);
+        donor.ram.ranges = {{0u, 8u * rb::kPageBytes}};
+        donor.ram.write(6u * rb::kPageBytes + 1, 33);
+        donor.st.save(now, 950);
+        const std::vector<uint8_t> data = wotm::dropin::encode(donor.st, now, b);
+        CHECK(data.size() < 2u * rb::kPageBytes + 600u);   // page 6 (outside the first frame's ranges) and the one written
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(got.pagedRanges == now.pagedRanges && got.paged == now.paged);
+    }
+
+    // the state comes from another player's machine: a build with other pieces, any cut and any damaged byte is refused or yields a
+    // snapshot, never a crash or a read out of bounds
+    TEST(dropin_state_from_another_build_or_damaged_is_refused)
+    {
+        DropInPair p;
+        const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
+        rb::Snapshot got;
+        std::string why;
+        uint32_t extra = 0;
+        rb::State other;
+        p.joiner.ram.add(other);
+        other.add(rb::memoryPiece("something else", &extra, sizeof extra));
+        CHECK(!wotm::dropin::decode(other, p.joinerBase, kDropInRam, data.data(), data.size(), got, why) && !why.empty());
+        for (size_t n = 0; n < data.size(); n += 7)
+            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, data.data(), n, got, why));
+        // a paged range whose end is not a page boundary (the snapshot's ranges always are)
+        std::vector<uint8_t> unaligned = data;
+        const size_t rangeEnd = 4 + 4 + 8 + 4 + 4 + 4;   // magic, frame, layout, piece count, range count, the first range's start
+        const uint32_t odd = 8u * rb::kPageBytes - 100u;
+        std::memcpy(unaligned.data() + rangeEnd, &odd, sizeof odd);
+        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, unaligned.data(), unaligned.size(), got, why) && why == "bad paged ranges");
+        // a range past this PC's paged memory (its restore would write beyond the RAM), or a first range that doesn't start at 0
+        std::vector<uint8_t> past = data;
+        const uint32_t far = kDropInRam + rb::kPageBytes;
+        std::memcpy(past.data() + rangeEnd, &far, sizeof far);
+        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, past.data(), past.size(), got, why) && why == "bad paged ranges");
+        std::vector<uint8_t> offset = data;
+        const uint32_t page = rb::kPageBytes;
+        std::memcpy(offset.data() + rangeEnd - 4, &page, sizeof page);
+        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, offset.data(), offset.size(), got, why) && why == "bad paged ranges");
+        std::mt19937 rng(5);
+        for (int i = 0; i < 300; ++i)
+        {
+            std::vector<uint8_t> bad = data;
+            for (int k = 0; k < 3; ++k)
+                bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
+            wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, bad.data(), bad.size(), got, why);
+        }
+    }
+
+    // ---- a world fight's seats 5 to 8 change hands between the game's AI and a player at a frame (wotm_seats.hpp) ----
+
+    // the seat follows its input's bot mark: the AI while it carries it, the pad from the frame it doesn't; an unchanged seat writes nothing
+    TEST(seat_follows_the_bot_mark_of_its_input)
+    {
+        wotm::seats::Seat s = wotm::seats::Seat::bot();
+        const auto stay = wotm::seats::update(s, true, 0x3F000000u);
+        CHECK(stay.ai && !stay.write);
+        const auto taken = wotm::seats::update(s, false, 0x3F000000u);   // a joiner's frame: the pad, damage factor 1
+        CHECK(!taken.ai && taken.write && taken.damage == wotm::seats::kOne);
+        const auto again = wotm::seats::update(s, false, wotm::seats::kOne);
+        CHECK(!again.ai && !again.write);
+    }
+
+    // handed back, the seat gets the AI's own damage factor again (the one it had when the player took it over)
+    TEST(seat_handed_back_gets_the_ais_damage_factor_again)
+    {
+        wotm::seats::Seat s = wotm::seats::Seat::bot();
+        wotm::seats::update(s, false, 0x3F400000u);   // 0.75, the AI's
+        const auto back = wotm::seats::update(s, true, wotm::seats::kOne);
+        CHECK(back.ai && back.write && back.damage == 0x3F400000u);
+    }
+
+    // a seat a player held from the start, handed to the AI: no AI factor was ever seen, so the current one stays (its next spawn sets the AI's)
+    TEST(seat_held_from_the_start_keeps_its_factor_when_handed_back)
+    {
+        wotm::seats::Seat s = wotm::seats::Seat::player();
+        const auto back = wotm::seats::update(s, true, wotm::seats::kOne);
+        CHECK(back.ai && !back.write);
+        const auto taken = wotm::seats::update(s, false, 0x3F200000u);
+        CHECK(!taken.ai && taken.write && taken.damage == wotm::seats::kOne);
+    }
+
+    // the seats are host state a snapshot holds: plain bytes with no padding
+    TEST(seat_is_plain_bytes)
+    {
+        CHECK(std::is_trivially_copyable_v<wotm::seats::Seat> && std::has_unique_object_representations_v<wotm::seats::Seat>);
+    }
+
     // A count read from a snapshot can't ask for more items than the bytes left could hold (a damaged snapshot fails, it doesn't allocate)
     TEST(rollback_reader_counts_fit_the_bytes_left)
     {
@@ -1598,6 +1773,137 @@ namespace
         e.setReader(nullptr);
     }
 
+    // The values the mixer uses as positions, lengths or indexes (a snapshot can come from another player's machine, for a drop-in)
+    TEST(sound_engine_ranges_of_a_restored_state)
+    {
+        wotm::snd::AdpcmReader a;
+        a.size = 160, a.pos = 160, a.loop = 32;
+        CHECK(wotm::snd::readerInRange(a, 160) && !wotm::snd::readerInRange(a, 159));
+        a.pos = 161;
+        CHECK(!wotm::snd::readerInRange(a, 1000));
+        a.pos = 0, a.loop = 161;
+        CHECK(!wotm::snd::readerInRange(a, 1000));
+        CHECK(wotm::snd::groupInRange(0) && wotm::snd::groupInRange(31) && !wotm::snd::groupInRange(32) && !wotm::snd::groupInRange(-1));
+        CHECK(wotm::snd::nextGrainInRange(false, 0, 3) && wotm::snd::nextGrainInRange(false, 2, 3) && !wotm::snd::nextGrainInRange(false, 3, 3));
+        CHECK(!wotm::snd::nextGrainInRange(false, -1, 3) && wotm::snd::nextGrainInRange(true, 77, 3));   // a finished one plays no grain
+        // a reader whose position is near the end of size_t (where pos + 16 wraps) reads nothing, with or without samples
+        const uint8_t one[16] = {};
+        wotm::snd::AdpcmReader far;
+        far.data = one, far.size = 16, far.pos = static_cast<size_t>(-16);
+        int16_t out[28];
+        CHECK(!far.block(out) && far.ended);
+        wotm::snd::AdpcmReader none;
+        none.pos = static_cast<size_t>(-16);
+        CHECK(!none.block(out) && none.ended);
+    }
+
+    // A playing stream's snapshot with one value forged out of range (a voice reading past its samples, or a group past the 32 master
+    // volumes) is refused, and the engine stays exactly as it was
+    TEST(sound_engine_refuses_a_hostile_snapshot)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream();
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 500 || sectors * 2048u > file.size())
+                return false;
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        const uint32_t music = e.playStream(500, 0x400, 0, 29);
+        CHECK(music != 0);
+        e.advanceFrame(1);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot good, after;
+        st.save(good, 0);
+        CHECK(good.blobs.size() == 1u && st.load(good));
+        auto find = [](const std::vector<uint8_t> &b, const std::vector<uint8_t> &pattern) {
+            return std::search(b.begin(), b.end(), pattern.begin(), pattern.end()) - b.begin();
+        };
+        auto refusedUnchanged = [&](const rb::Snapshot &bad) {
+            const bool refused = !st.load(bad);
+            st.save(after, 0);
+            return refused && st.compare(good, after).equal;
+        };
+        // the stream's first voice: kind 2 (a stream), blob 0, then its reader's size and position (size_t)
+        const std::vector<uint8_t> voice = {2, 0, 0, 0, 0};
+        const size_t at = static_cast<size_t>(find(good.bytes, voice)) + voice.size();
+        CHECK(at + 16 <= good.bytes.size());
+        size_t size = 0;
+        std::memcpy(&size, good.bytes.data() + at, sizeof size);
+        CHECK(size > 0 && size <= good.blobs[0]->size());
+        rb::Snapshot pastSamples = good;
+        const size_t tooBig = good.blobs[0]->size() + 4096;
+        std::memcpy(pastSamples.bytes.data() + at, &tooBig, sizeof tooBig);
+        CHECK(refusedUnchanged(pastSamples));
+        rb::Snapshot pastSize = good;
+        const size_t pos = size + 16;
+        std::memcpy(pastSize.bytes.data() + at + sizeof size, &pos, sizeof pos);
+        CHECK(refusedUnchanged(pastSize));
+        // a stream voice reading samples no stream of the snapshot holds (they would be freed once the restore is over)
+        rb::Snapshot unowned = good;
+        unowned.blobs.push_back(std::make_shared<const std::vector<uint8_t>>(*good.blobs[0]));
+        const uint32_t otherBlob = 1;
+        std::memcpy(unowned.bytes.data() + at - sizeof otherBlob, &otherBlob, sizeof otherBlob);
+        CHECK(refusedUnchanged(unowned));
+        // the stream's own record: its handle, its kind (2: a stream), then its group (29 here)
+        uint32_t group = 29;
+        std::vector<uint8_t> sound(sizeof music + 1 + sizeof group);
+        std::memcpy(sound.data(), &music, sizeof music);
+        sound[sizeof music] = 2;   // a stream
+        std::memcpy(sound.data() + sizeof music + 1, &group, sizeof group);
+        const size_t g = static_cast<size_t>(find(good.bytes, sound));
+        CHECK(g < good.bytes.size());
+        rb::Snapshot pastGroups = good;
+        group = 40;
+        std::memcpy(pastGroups.bytes.data() + g + sizeof music + 1, &group, sizeof group);
+        CHECK(refusedUnchanged(pastGroups));
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A block sound's children nest only a few deep; a snapshot nesting them deeper than kMaxBlockNesting is refused (each level is a
+    // call of the restore), and a shallow nesting still loads
+    TEST(sound_engine_refuses_block_sounds_nested_too_deep)
+    {
+        auto &e = wotm::snd::Engine::get();
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBankData(testSoundBank());
+        const uint32_t h = e.play(bank, 1, 0x400, 0, 0, 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot good;
+        st.save(good, 0);
+        CHECK(st.load(good) && good.ends.size() == 1u);
+        // the only sound is the last record: its handle, kind 1 (a block), the block, and the block's child count (0)
+        std::vector<uint8_t> record(sizeof h + 1);
+        std::memcpy(record.data(), &h, sizeof h);
+        record[sizeof h] = 1;
+        const auto r = std::search(good.bytes.begin(), good.bytes.end(), record.begin(), record.end());
+        CHECK(r != good.bytes.end());
+        const size_t from = static_cast<size_t>(r - good.bytes.begin()) + record.size(), to = good.bytes.size() - sizeof(uint32_t);
+        const std::vector<uint8_t> block(good.bytes.begin() + static_cast<std::ptrdiff_t>(from), good.bytes.begin() + static_cast<std::ptrdiff_t>(to));
+        auto nested = [&](uint32_t depth) {
+            rb::Snapshot s = good;
+            s.bytes.resize(from);
+            for (uint32_t d = 1; d <= depth; ++d)
+            {
+                const uint32_t children = d < depth ? 1u : 0u;
+                s.bytes.insert(s.bytes.end(), block.begin(), block.end());
+                s.bytes.insert(s.bytes.end(), reinterpret_cast<const uint8_t *>(&children), reinterpret_cast<const uint8_t *>(&children) + sizeof children);
+            }
+            s.ends[0] = s.bytes.size();
+            return s;
+        };
+        CHECK(st.load(nested(3)));
+        CHECK(!st.load(nested(wotm::snd::kMaxBlockNesting + 1)));
+        CHECK(st.load(good));
+        e.stopAll();
+        e.setFrameLocked(false);
+    }
+
     // A snapshot that refers to other banks (one was loaded since) is refused, and the engine stays exactly as it was
     TEST(sound_engine_refused_snapshot_changes_nothing)
     {
@@ -1783,6 +2089,16 @@ namespace
         CHECK(pp::listKeys(0xFFFF & ~0x1000).back && pp::listKeys(0xFFFF & ~0x2000).back);
         const pp::ListKeys start = pp::listKeys(0xFFFF & ~pp::kStart);   // Start has its own edge (it closes the menu)
         CHECK(!start.up && !start.down && !start.ok && !start.back);
+    }
+
+    // Start (the keyboard's Enter is Start) on RECOMPILED OPTIONS opens the panel, as Enter confirms in every other menu; on the other
+    // rows it closes the pause, as Start closes a pause (so Start, Start still opens and closes it from CONTINUE)
+    TEST(pause_start_opens_recompiled_options_and_closes_elsewhere)
+    {
+        namespace pp = wotm::personalpause;
+        CHECK(pp::startOnRow(pp::Row::Options) == pp::StartDoes::Confirm);
+        CHECK(pp::startOnRow(pp::Row::Continue) == pp::StartDoes::Close);
+        CHECK(pp::startOnRow(pp::Row::Other) == pp::StartDoes::Close);   // PAUSE MATCH FOR EVERYONE, RESTART, QUIT: never by Start
     }
 
     // the left stick moves the list too (a gamepad's, and the keyboard's arrows, which drive the stick): past 60% of its travel
@@ -6433,6 +6749,125 @@ TEST(hud_edge_shift_reaches_the_window_edge)
     // only Hud::update's two WINS buffers go to the edge (any address segment); other text stays
     CHECK(he::isWinsText(0x006EA920u) && he::isWinsText(0x006EA938u) && he::isWinsText(0x206EA920u));
     CHECK(!he::isWinsText(0x006EA924u) && !he::isWinsText(0));
+}
+
+// 3-player strip HUD bar (view 2, 640 x 112): its guest position is the one a 4:3 window needs, whatever the window; a wide window's
+// extra offset is a drawing shift
+TEST(strip_bar_position_ignores_the_window_and_the_shift_restores_wide_placement)
+{
+    namespace he = wotm::hudedge;
+    CHECK(he::stripBarShift(1.f) == 0.f);
+    CHECK(he::stripBarShift(1.2f) == 0.f);   // narrower than 4:3: as placed
+    const float half43 = (4.f / 3.f) / (16.f / 9.f);
+    CHECK(he::stripBarShift(half43) == he::shift(half43, false) * 0.5f);
+    const float t[3] = {10.f, 20.f, 30.f}, ax[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, p[3] = {110.f, 520.f, 80.f};
+    const float fq = 300.f, fs = 400.f;
+    float out[3];
+    CHECK(he::stripBarPosition(p, t, ax, fq, fs, out));
+    // right = the bar's right minus 160 GS px at its depth; depth scaled by fs / fq; height kept
+    CHECK(std::fabs(out[0] - (t[0] + 100.f - 160.f / fq * 500.f)) < 1e-3f);
+    CHECK(std::fabs(out[1] - (t[1] + 500.f * fs / fq)) < 1e-3f);
+    CHECK(std::fabs(out[2] - 80.f) < 1e-3f);
+    const float behind[3] = {110.f, 10.f, 80.f};   // not in front of the camera
+    CHECK(!he::stripBarPosition(behind, t, ax, fq, fs, out));
+    // the strip's projection on a window `wide` times wider than 4:3 spans 320 * wide GS px on each side of the center; the bar's NDC x
+    // with the 4:3 placement plus the drawing shift is where a placement made for that window put it (-160 GS px)
+    for (const float wide : {1.f, 1.25f, 4.f / 3.f, 16.f / 9.f / (4.f / 3.f), 2.f})
+    {
+        float state[3];
+        CHECK(he::stripBarPosition(p, t, ax, fq, fs, state));
+        const float depth = state[1] - t[1], right = state[0] - t[0];
+        const float ndcState = right * fs / depth / (320.f * wide);
+        const float ndcWide = (100.f * fq / 500.f - 160.f * wide) / (320.f * wide);   // the quadrant's 60 GS px, minus 160 * wide: as placed for that window
+        CHECK(std::fabs(ndcState + he::stripBarShift(1.f / wide) - ndcWide) < 1e-4f);
+    }
+}
+
+// half43 as drawHudAtEdges reads it off the view's projection: for the 3-player strip (640 x 112 GS px, aspect 8/3 at 4:3, twice as
+// wide for its height as a full view) the 4:3 band is 1 / wide of the view, not the 0.5 / wide a full view's formula gives
+TEST(hud_half43_reads_the_projection_of_the_strip_and_of_a_full_view)
+{
+    namespace he = wotm::hudedge;
+    for (const float wide : {1.f, 4.f / 3.f, 16.f / 9.f / (4.f / 3.f), 21.f / 9.f / (4.f / 3.f)})
+    {
+        const float fullAspect = 4.f / 3.f * wide, stripAspect = 8.f / 3.f * wide;   // m0 = m5 / aspect
+        CHECK(std::fabs(he::half43(1.f / fullAspect, 1.f, 4.f / 3.f) - 1.f / wide) < 1e-5f);
+        CHECK(std::fabs(he::half43(1.f / stripAspect, 1.f, 8.f / 3.f) - 1.f / wide) < 1e-5f);
+        // the strip's left bar goes to the window's left edge by as much as the first view's HUD does (nothing at 4:3)
+        CHECK(std::fabs(he::shift(he::half43(1.f / stripAspect, 1.f, 8.f / 3.f), false) - he::shift(he::half43(1.f / fullAspect, 1.f, 4.f / 3.f), false)) < 1e-5f);
+    }
+    CHECK(he::half43(0.f, 0.f, 4.f / 3.f) == 1.f);   // no projection yet
+}
+
+// Chase camera of players 5 to 8 (drawing only): the eye is pulled along the line to its monster until the segment between them is
+// free of buildings, keeping a margin, and never closer than a minimum distance
+TEST(chase_camera_stops_in_front_of_a_building)
+{
+    namespace cc = wotm::chasecam;
+    // a wall: the plane y = 100 (solid for y >= 100 and x in [-50, 50]); a segment is blocked when it reaches into the solid part
+    const auto wall = [](const float a[3], const float b[3]) {
+        if (a[1] >= 100.f)
+            return a[0] >= -50.f && a[0] <= 50.f;
+        if (b[1] < 100.f)
+            return false;
+        const float x = a[0] + (b[0] - a[0]) * (100.f - a[1]) / (b[1] - a[1]);   // where it reaches y = 100
+        return x >= -50.f && x <= 50.f;
+    };
+    const float target[3] = {0.f, 0.f, 60.f};
+    float eye[3] = {0.f, -300.f, 440.f};   // behind the monster: no wall in between
+    float clear[3] = {eye[0], eye[1], eye[2]};
+    cc::pullIn(target, clear, 20.f, 80.f, wall);
+    CHECK(clear[0] == eye[0] && clear[1] == eye[1] && clear[2] == eye[2]);
+    float behind[3] = {0.f, 300.f, 440.f};   // on the other side of the wall
+    cc::pullIn(target, behind, 20.f, 80.f, wall);
+    const float d = std::sqrt(behind[0] * behind[0] + behind[1] * behind[1] + (behind[2] - 60.f) * (behind[2] - 60.f));
+    CHECK(!wall(target, behind));
+    CHECK(behind[1] > 0.f && behind[1] < 100.f);   // in front of the wall
+    CHECK(behind[0] == 0.f);
+    CHECK(std::fabs(behind[1] / (behind[2] - 60.f) - 300.f / 380.f) < 1e-4f);   // along the same line
+    const float full = std::sqrt(300.f * 300.f + 380.f * 380.f);
+    CHECK(d < full && d > 80.f);
+    // margin: the eye is about `margin` short of the wall along the line
+    const float tWall = 100.f / 300.f;
+    CHECK(std::fabs(d - (tWall * full - 20.f)) < 1.f);
+    // a wall right at the monster: the eye stops at the minimum distance
+    const auto close = [](const float a[3], const float b[3]) { (void)a; (void)b; return true; };
+    float pinned[3] = {0.f, 300.f, 440.f};
+    cc::pullIn(target, pinned, 20.f, 80.f, close);
+    const float dp = std::sqrt(pinned[0] * pinned[0] + pinned[1] * pinned[1] + (pinned[2] - 60.f) * (pinned[2] - 60.f));
+    CHECK(std::fabs(dp - 80.f) < 1e-2f);
+    CHECK(std::fabs(pinned[1] / (pinned[2] - 60.f) - 300.f / 380.f) < 1e-4f);   // still on the line
+    // an eye already closer than the minimum is left alone
+    float near[3] = {0.f, 20.f, 100.f};
+    cc::pullIn(target, near, 20.f, 80.f, close);
+    CHECK(near[1] == 20.f && near[2] == 100.f);
+    // the eye eased toward a free spot while trailing behind the wall: every frame it ends clear, it settles instead of jumping back and
+    // forth by the margin, and it reaches the spot once the way is open
+    float pos[3] = {0.f, 250.f, 400.f};
+    const float want[3] = {400.f, -300.f, 440.f};
+    float last[3] = {pos[0], pos[1], pos[2]};
+    float biggestStep = 0.f;
+    for (int frame = 0; frame < 80; ++frame)
+    {
+        for (int i = 0; i < 3; ++i)
+            pos[i] += (want[i] - pos[i]) * 0.2f;
+        cc::pullIn(target, pos, 5.f, 80.f, wall);
+        CHECK(!wall(target, pos));
+        const float step = std::sqrt((pos[0] - last[0]) * (pos[0] - last[0]) + (pos[1] - last[1]) * (pos[1] - last[1]) + (pos[2] - last[2]) * (pos[2] - last[2]));
+        biggestStep = frame > 0 && step > biggestStep ? step : biggestStep;
+        for (int i = 0; i < 3; ++i)
+            last[i] = pos[i];
+    }
+    CHECK(std::fabs(pos[0] - want[0]) < 1.f && std::fabs(pos[1] - want[1]) < 1.f && std::fabs(pos[2] - want[2]) < 1.f);
+    CHECK(biggestStep < 150.f);   // a step is the easing's, never the margin snapped back on top of it each frame
+    // a test that isn't monotonic along the line (an eye inside a building is a point test): the result is always a point it passes
+    const auto pocket = [](const float a[3], const float b[3]) {
+        const float d = std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
+        return d > 300.f || (d >= 250.f && d <= 262.f);
+    };
+    float far[3] = {0.f, 0.f, 460.f};   // 400 above the target: past 300, and 45 back from 300 is in the pocket
+    cc::pullIn(target, far, 45.f, 80.f, pocket);
+    CHECK(!pocket(target, far));
 }
 
 // Watchdog pace window (ps2_runtime.cpp): game frames per second over a 2 s window, and whether the window counts toward SLOW

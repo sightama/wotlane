@@ -21,7 +21,9 @@ namespace wotm_net
         // client side: connect() opens it
         WsLink() = default;
         // server side: an accepted connection; pump() answers the handshake, then path() says what it is for
-        explicit WsLink(LineSocket accepted) : sock_(std::move(accepted)), server_(true), parser_(true) {}
+        explicit WsLink(LineSocket accepted) : sock_(std::move(accepted)), server_(true), parser_(true), acceptedAt_(std::chrono::steady_clock::now()) {}
+        // when the server accepted it (its handshake must be done within the server's handshakeMs)
+        std::chrono::steady_clock::time_point acceptedAt() const { return acceptedAt_; }
 
         // ws://host:port/path; waits up to `timeoutMs` for the server's answer
         bool connect(const std::string &url, int timeoutMs, std::string &err, const std::string &extraHeaders = {})
@@ -92,10 +94,13 @@ namespace wotm_net
 
         bool pump() override
         {
-            if (!sock_.open())
+            // frames already received are still read once the socket closed (a refusal and its close frame can come with the handshake's
+            // answer, which connect() reads)
+            const bool open = sock_.open();
+            if (!open && !ready_)
                 return false;
-            const bool alive = sock_.pump();
-            const std::string in = sock_.takeReceived();
+            const bool alive = open && sock_.pump();
+            const std::string in = open ? sock_.takeReceived() : std::string();
             if (!ready_)
             {
                 head_ += in;
@@ -202,6 +207,8 @@ namespace wotm_net
         }
 
         bool sendPacket(const std::vector<uint8_t> &packet) { return ready_ && sendFrame(ws::kBinary, packet.data(), packet.size()); }
+        // what still waits to go out (a link the server accepted queues its sends)
+        size_t queued() const { return sock_.queued(); }
 
         // a ping carrying the send time; the pong gives rttMs() (the server measures each browser this way, for the input delay)
         void ping() override
@@ -240,8 +247,8 @@ namespace wotm_net
             const bool open = sock_.open();
             if (sock_.sendBytes(f.data(), f.size()))
                 return true;
-            if (open)   // LineSocket::sendBytes gives up after 2 s of a full send buffer, or on a socket error
-                noteClose("a send failed (the other side read nothing for 2 s, or the connection broke)");
+            if (open)   // LineSocket::sendBytes gives up after 2 s of a full send buffer (a server's link: past 1 MB queued), or on a socket error
+                noteClose("a send failed (the other side read nothing for too long, or the connection broke)");
             return false;
         }
 
@@ -265,6 +272,7 @@ namespace wotm_net
         std::string head_, path_, userAgent_, forwardedAddress_, country_, host_, peerIp_;
         std::deque<std::string> lines_;
         std::deque<std::vector<uint8_t>> packets_;
+        std::chrono::steady_clock::time_point acceptedAt_{};
         std::string closeWhy_;
         uint32_t rttMs_ = 0;
         bool measured_ = false;
