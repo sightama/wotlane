@@ -29,7 +29,8 @@ inline constexpr float kFastAnim = 1.5f;   // every animation of a monster (atta
 // Glass and Grow (the global world), in integer thousandths so every PC computes the same numbers. Glass: a monster takes
 // kGlassTakenMilli/1000 times the damage. Grow: with k kills a monster deals (1000 + kGrowPowerMilli k)/1000 times the damage and is
 // drawn at (1000 + kGrowSizeMilli k)/1000 of its size, up to kGrowMaxSizeMilli; the camera distance follows the size so the camera
-// stays outside the monster. Only the drawn size grows: hit volumes and world collision keep the normal size.
+// stays outside the monster. The hit volumes follow the drawn size (BodyScope, below: the body dimensions the game reads while a monster
+// updates, moves, fights and collides); the world collision radii against buildings keep the normal size.
 inline constexpr int kGlassTakenMilli = 3000;
 inline constexpr int kGrowPowerMilli = 80, kGrowSizeMilli = 50, kGrowMaxSizeMilli = 1500;
 inline constexpr int kGrowMaxKills = 1000;   // the count is capped here so the arithmetic never overflows

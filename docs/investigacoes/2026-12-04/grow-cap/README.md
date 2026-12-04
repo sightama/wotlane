@@ -48,4 +48,4 @@ button, so the check is by hand: hold R3 facing a building at 2.0x on stages 4, 
 ## Open
 - Why `transitionFeasible` refuses at 2.5x: the asm (`asm/nonmatchings/.../transitionFeasible__10StateClimb.s`, 0xFC bytes) is not
   in this worktree; read it against the scaled getters to see whether unscaling one probe would let bigger monsters climb.
-- The comment above `kGrowMaxSizeMilli` still says hit volumes keep the normal size; #272 made them follow the size.
+
