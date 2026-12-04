@@ -21,8 +21,11 @@ namespace wotm_net::proto
     // The additive wire level (docs/ONLINE.md "Wire versions"): it moves when a message or an optional field is added, and kProtocol
     // only when a format changes. A client says its level in HELLO (wire=<n>; none: 0) and the server sends it only what that level
     // knows, so older retained builds keep playing on the newest server. 1: WELCOME carries the server's level (wire=<n>);
-    // 2: the global world's members get WORLD lines; 3: a match's members get HOLD lines (who holds the match back, and why)
-    constexpr int kWire = 3;
+    // 2: the global world's members get WORLD lines; 3: a match's members get HOLD lines (who holds the match back, and why);
+    // 4: world drop-in (MATCH bots= and join=1, and the SnapshotAsk, SnapshotPart, Ready and Takeover match messages), only in a
+    // world fight whose members are all at 4
+    constexpr int kWire = 4;
+    constexpr int kWireDropIn = 4;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kMaxPlayers = 8;   // 4 in the game's player slots and 4 in AI slots driven by the network (wotm_multi.inc)
     constexpr uint16_t kDefaultPort = 7777;
@@ -61,6 +64,11 @@ namespace wotm_net::proto
                       // pings itself), sent with every pace check. Older peers ignore it
         Window,       // client -> server: this PC's rollback budget, the frames it can run past its newest confirmed input (WOTM_ROLLBACK);
                       // the server cuts the others' delays by it (delayCut). An older server ignores it, so nobody's delay is cut
+        // mid-fight drop-in (a world's bot seat taken by a late joiner; docs/investigacoes/2026-11-30/global-world-dropin):
+        SnapshotAsk,  // server -> a member (the donor): save the state at the first confirmed frame at or after `frame` and send it
+        SnapshotPart, // donor -> server -> joiner: one part of that saved state, in order
+        Ready,        // joiner -> server: it has restored the snapshot and run the inputs since, to about the room's live frame
+        Takeover,     // server -> joiner: its seat's inputs are its own from this frame (before it, the server's bot inputs)
     };
 
     struct Join
@@ -133,6 +141,29 @@ namespace wotm_net::proto
     struct Window
     {
         uint8_t frames = 0;
+    };
+    struct SnapshotAsk
+    {
+        uint32_t frame = 0;
+    };
+    // a saved state travels in parts of at most kSnapshotPartBytes, the whole at most kMaxSnapshot (it comes from another player's
+    // machine, so the reader refuses anything past those bounds; a world fight's state is 2 to 7 MB, and the server holds up to three
+    // donors' copies while it compares them)
+    constexpr uint32_t kSnapshotPartBytes = 32u * 1024u, kMaxSnapshot = 16u * 1024u * 1024u;
+    struct SnapshotPart
+    {
+        uint32_t frame = 0;    // the frame the state was saved at
+        uint32_t total = 0;    // bytes in the whole snapshot
+        uint32_t offset = 0;   // where this part's bytes go
+        std::vector<uint8_t> data;
+    };
+    struct Ready
+    {
+        uint32_t frame = 0;   // the joiner's frame when it says so
+    };
+    struct Takeover
+    {
+        uint32_t frame = 0;
     };
 
     class Writer
@@ -217,6 +248,17 @@ namespace wotm_net::proto
             std::string s(reinterpret_cast<const char *>(p_), n);
             p_ += n;
             return s;
+        }
+        std::vector<uint8_t> bytes(size_t n)
+        {
+            if (static_cast<size_t>(e_ - p_) < n)
+            {
+                ok_ = false;
+                return {};
+            }
+            std::vector<uint8_t> v(p_, p_ + n);
+            p_ += n;
+            return v;
         }
         PadState pad()
         {
@@ -449,6 +491,45 @@ namespace wotm_net::proto
         return r.done();
     }
 
+    // the drop-in messages that carry one frame number
+    template <class M, Type T> std::vector<uint8_t> encodeFrame(const M &m)
+    {
+        Writer w(T);
+        w.u32(m.frame);
+        return w.take();
+    }
+    template <class M, Type T> bool decodeFrame(const std::vector<uint8_t> &b, M &m)
+    {
+        Reader r(b, T);
+        m.frame = r.u32();
+        return r.done();
+    }
+    inline std::vector<uint8_t> encode(const SnapshotAsk &m) { return encodeFrame<SnapshotAsk, Type::SnapshotAsk>(m); }
+    inline bool decode(const std::vector<uint8_t> &b, SnapshotAsk &m) { return decodeFrame<SnapshotAsk, Type::SnapshotAsk>(b, m); }
+    inline std::vector<uint8_t> encode(const Ready &m) { return encodeFrame<Ready, Type::Ready>(m); }
+    inline bool decode(const std::vector<uint8_t> &b, Ready &m) { return decodeFrame<Ready, Type::Ready>(b, m); }
+    inline std::vector<uint8_t> encode(const Takeover &m) { return encodeFrame<Takeover, Type::Takeover>(m); }
+    inline bool decode(const std::vector<uint8_t> &b, Takeover &m) { return decodeFrame<Takeover, Type::Takeover>(b, m); }
+
+    inline std::vector<uint8_t> encode(const SnapshotPart &m)
+    {
+        Writer w(Type::SnapshotPart);
+        w.u32(m.frame), w.u32(m.total), w.u32(m.offset), w.u32(static_cast<uint32_t>(m.data.size()));
+        std::vector<uint8_t> out = w.take();
+        out.insert(out.end(), m.data.begin(), m.data.end());
+        return out;
+    }
+    inline bool decode(const std::vector<uint8_t> &b, SnapshotPart &m)
+    {
+        Reader r(b, Type::SnapshotPart);
+        m.frame = r.u32(), m.total = r.u32(), m.offset = r.u32();
+        const uint32_t n = r.u32();
+        if (!r.ok() || m.total > kMaxSnapshot || n > kSnapshotPartBytes || m.offset > m.total || n > m.total - m.offset)
+            return false;
+        m.data = r.bytes(n);
+        return r.done();
+    }
+
     // fields per game frame (WOTM_FIXEDSTEP) in a match of this many players: 3 or more, or a member whose device can't compute 60 game
     // frames a second (a phone, HELLO hz=30), switch the game to its own 30 Hz mode. A frame is always one step of game time, so a
     // device that falls short of the rate slows the game itself for everyone; at 30 Hz it does half the frames for the same time
@@ -654,6 +735,26 @@ namespace wotm_net::proto
         if (host.rfind("ws.", 0) == 0)
             return "direct";
         return claim == "direct" || claim == "proxied" || claim == "fallback" ? claim : std::string();
+    }
+
+    // a MATCH line's seat list (bots=1,5,7: 0-based seats) as one flag per seat; a number out of range or not a number is left out
+    inline std::vector<bool> seatList(const std::string &s, int players)
+    {
+        std::vector<bool> out(static_cast<size_t>(std::max(players, 0)), false);
+        size_t at = 0;
+        while (at <= s.size())
+        {
+            const size_t comma = std::min(s.find(',', at), s.size());
+            const std::string item = s.substr(at, comma - at);
+            if (!item.empty() && item.size() <= 2 && std::all_of(item.begin(), item.end(), [](char c) { return c >= '0' && c <= '9'; }))
+            {
+                const int k = std::atoi(item.c_str());
+                if (k < players)
+                    out[static_cast<size_t>(k)] = true;
+            }
+            at = comma + 1;
+        }
+        return out;
     }
 
     // a HELLO's wire level (its key=values): 0 when it says none or something that is not a level (a build from before levels)

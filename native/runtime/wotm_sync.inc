@@ -14,6 +14,7 @@
 //   WOTM_CALLDUMP=<call>[,<call>...]: with WOTM_CALLTRACE, the raw VU0 and FPU registers at those calls of the trace (see dumpRegisters).
 //   WOTM_PADLOG=<frames>: logs every scePad* call the game makes in its first <frames> frames (see padLogged).
 //   WOTM_NET=<host>:<port>, WOTM_NETTOKEN=<token>, WOTM_NETNAME=<name>: network match through wotm_server (see "Network match" below).
+//   WOTM_NETBOTS=<seats>, WOTM_NETJOIN=1: a world fight's bot seats (MATCH bots=) and a late joiner's join (MATCH join=1; wotm_dropin.inc).
 namespace wotm_sync
 {
     constexpr uint32_t kGuestRam = 32u * 1024u * 1024u, kBlocks = 256u, kBlockSize = kGuestRam / kBlocks;
@@ -595,6 +596,7 @@ namespace wotm_sync
         g_inputDelay = g_net->delay();
         wotm_netstatus::g_delay = g_inputDelay;
         wotm::mouse::g_netPlayer.store(g_net->localPlayer(), std::memory_order_relaxed);
+        wotm_dropin::started(g_inputDelay);
         std::fprintf(stderr, "[net] start: player %d of %d, delay %u frames, ping %u ms\n", g_net->localPlayer() + 1, g_net->players(),
                      g_inputDelay, g_net->rttMs());
     }
@@ -718,6 +720,7 @@ namespace wotm_sync
     uint32_t g_netHashes = 0;
     bool g_netUpperWhole = true;   // every frame of this window had its upper RAM to hash
     std::vector<uint64_t> g_netBlocks(kBlocks + wotm::memhash::kUpperBlocks);
+    uint32_t g_netHashFrom = 0;   // a late joiner's first full window after the state it restored (wotm_dropin.inc): none sent before it
     struct NetWindow { uint32_t frame = 0xFFFFFFFFu; std::vector<uint64_t> blocks; } g_netWindows[2];
 
     void netHash(const wotm::memhash::Ram &ram, uint32_t index)
@@ -734,7 +737,7 @@ namespace wotm_sync
                 g_netBlocks[kBlocks + b] = wotm::memhash::upperBlock(ram, b);
         }
         g_netUpperWhole = g_netUpperWhole && ram.ranges;
-        if (k != kNetHashFrames - 1u)
+        if (k != kNetHashFrames - 1u || index + 1u - kNetHashFrames < g_netHashFrom)   // a window from before a drop-in's restore holds stale blocks
             return;
         NetWindow &w = g_netWindows[(index / kNetHashFrames) & 1u];
         w.frame = index;
@@ -820,6 +823,9 @@ namespace wotm_sync
         c.name = name && *name ? name : "player";
         c.buildId = netBuildId();
         c.configHash = netConfigHash();
+        // a world fight (MATCH bots=): the seats the AI holds from the start, and whether this PC joins it in progress (wotm_dropin.inc)
+        c.bots = wotm_net::proto::seatList(std::getenv("WOTM_NETBOTS") ? std::getenv("WOTM_NETBOTS") : "", kControllers);
+        c.lateJoin = std::getenv("WOTM_NETJOIN") && std::strcmp(std::getenv("WOTM_NETJOIN"), "1") == 0;
         g_net = std::make_unique<wotm_net::MatchClient>();
         std::string err;
         if (!g_net->start(c, err))
@@ -995,7 +1001,7 @@ namespace wotm_sync
             // sound advances by the frame's real length, on the game thread (when each sound ends becomes a function of the frames);
             // in a turbo fight that is 1 vsync for 2 fields, so sound keeps its normal speed instead of overfilling the output
             wotmSoundBankChurn(g_index);
-            wotmSoundFrame(static_cast<unsigned>(wotm::modifiers::vsyncsPerFrame(g_fixedStep, g_mods)), !redo);
+            wotmSoundFrame(static_cast<unsigned>(wotm::modifiers::vsyncsPerFrame(g_fixedStep, g_mods)), !redo && !wotm_dropin::catchingUp());
             if (!redo && !(g_net && wotm_rollback::on()))   // a rollback records final frames only (wotm_rollback.inc netFrame)
                 recordInputs(g_index);
             if (!redo)

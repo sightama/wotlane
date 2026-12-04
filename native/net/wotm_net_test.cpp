@@ -1,5 +1,6 @@
 // ABOUTME: Netcode tests without the game: the input timeline (lockstep), message encoding, and a real ENet server and client
 // ABOUTME: on localhost. Exits with 0 if everything passes; each failure prints the file, line and expression.
+#include "wotm_camsettings.hpp"
 #include "wotm_confighash.hpp"
 #include "wotm_lockstep.hpp"
 #include "wotm_net_holdback.hpp"
@@ -32,6 +33,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <functional>
 #include <string>
@@ -718,6 +720,43 @@ namespace
         CHECK(t.get(0, 0) == pressed(0x4000));
     }
 
+    // a seat under the game's AI (a world's bot) carries the bot mark in its input; a player's own camera settings never set it
+    TEST(bot_input_is_marked_and_a_players_input_is_not)
+    {
+        CHECK(PadState::botInput().bot());
+        CHECK(!PadState{}.bot());
+        PadState s = pressed(0x10);
+        s.cam = wotm::camsettings::pack({true, true, true, 10});
+        CHECK(!s.bot());
+        CHECK(PadState::botInput().buttons == PadState{}.buttons && PadState::botInput().lx == 0x80u);
+    }
+
+    // the neutral frames before the first delay are bot inputs for the seats the AI holds from the start
+    TEST(timeline_bot_seats_start_with_bot_inputs)
+    {
+        InputTimeline t(3, 2, {false, true, false});
+        CHECK(t.get(1, 0).bot() && t.get(1, 1).bot());
+        CHECK(!t.get(0, 0).bot() && !t.get(2, 1).bot());
+        CHECK(t.ready(1) && !t.ready(2));
+    }
+
+    // a late joiner's timeline starts at the snapshot's frame: everything before it counts as present (the snapshot holds its effect),
+    // inputs that arrived ahead of it count from there on
+    TEST(timeline_started_late_counts_earlier_frames_as_present)
+    {
+        InputTimeline t(2, 2);
+        t.set(0, 100, pressed(1));
+        t.set(1, 100, pressed(2));
+        t.set(1, 101, pressed(3));
+        CHECK(!t.ready(50) && t.nextMissing(0) == 2u);
+        t.startAt(100);
+        CHECK(t.ready(99) && t.ready(100) && !t.ready(101));
+        CHECK(t.nextMissing(0) == 101u && t.nextMissing(1) == 102u && t.firstMissing() == 101u);
+        CHECK(t.get(1, 101) == pressed(3));
+        t.set(0, 40, pressed(9));   // before the start: ignored
+        CHECK(t.get(0, 40) == PadState{});
+    }
+
     TEST(timeline_discard_drops_old_frames_but_keeps_progress)
     {
         InputTimeline t(1, 0);
@@ -1282,6 +1321,56 @@ namespace
         CHECK(p::cutDelay(4, 0) == 4u);
     }
 
+    // a world fight's bot seats change the game (who the AI drives), so they are in the config hash; a mid-fight join is one PC's own
+    // and is not (the joiner and the members run the same fight)
+    TEST(confighash_covers_a_world_fights_bot_seats_and_not_a_join)
+    {
+        auto text = [](const char *bots, const char *join) {
+            return wotm_net::confighash::envText([&](const char *name) -> const char * {
+                if (std::string(name) == "WOTM_NETBOTS")
+                    return bots;
+                if (std::string(name) == "WOTM_NETJOIN")
+                    return join;
+                return nullptr;
+            });
+        };
+        CHECK(text("1,2,3", nullptr) != text("1,2,4", nullptr));
+        CHECK(text("1,2,3", nullptr) == text("1,2,3", "1"));
+    }
+
+    // ---- mid-fight drop-in messages: snapshot ask, snapshot parts, ready, takeover ----
+
+    TEST(proto_drop_in_messages_roundtrip)
+    {
+        p::SnapshotAsk ask{4321}, ask2;
+        CHECK(p::decode(p::encode(ask), ask2) && ask2.frame == 4321u && p::typeOf(p::encode(ask)) == p::Type::SnapshotAsk);
+        p::Ready ready{900}, ready2;
+        CHECK(p::decode(p::encode(ready), ready2) && ready2.frame == 900u && p::typeOf(p::encode(ready)) == p::Type::Ready);
+        p::Takeover take{950}, take2;
+        CHECK(p::decode(p::encode(take), take2) && take2.frame == 950u && p::typeOf(p::encode(take)) == p::Type::Takeover);
+        p::SnapshotPart part{4330, 70000, 65536, {}}, part2;
+        part.data.assign(4464, 0x5A);
+        CHECK(p::decode(p::encode(part), part2) && p::typeOf(p::encode(part)) == p::Type::SnapshotPart);
+        CHECK(part2.frame == 4330u && part2.total == 70000u && part2.offset == 65536u && part2.data == part.data);
+    }
+
+    // a snapshot comes from another player's machine: a part past its total, a total over the limit or a part over its size is refused
+    TEST(proto_snapshot_part_bounds_are_checked_when_read)
+    {
+        p::SnapshotPart out;
+        p::SnapshotPart past{1, 1000, 900, std::vector<uint8_t>(200, 1)};
+        CHECK(!p::decode(p::encode(past), out));
+        p::SnapshotPart huge{1, p::kMaxSnapshot + 1u, 0, std::vector<uint8_t>(10, 1)};
+        CHECK(!p::decode(p::encode(huge), out));
+        p::SnapshotPart big{1, p::kMaxSnapshot, 0, std::vector<uint8_t>(p::kSnapshotPartBytes + 1u, 1)};
+        CHECK(!p::decode(p::encode(big), out));
+        p::SnapshotPart last{1, 1000, 900, std::vector<uint8_t>(100, 1)};
+        CHECK(p::decode(p::encode(last), out) && out.data.size() == 100u);
+        std::vector<uint8_t> cut = p::encode(last);
+        cut.pop_back();
+        CHECK(!p::decode(cut, out));
+    }
+
     TEST(proto_rtt_roundtrip)
     {
         p::Rtt a{187};
@@ -1581,7 +1670,7 @@ namespace
         CHECK(ma.at("step") == "1" && ma.at("names") == "Ana,Bia");
         CHECK(ma.count("mods") && ma.at("mods") == "jump,turbo" && mb.count("mods") && mb.at("mods") == "jump,turbo");
         CHECK(ma.at("you") == "0" && mb.at("you") == "1");
-        CHECK(ma.at("token") != mb.at("token") && ma.at("token").size() == 16u);
+        CHECK(ma.at("token") != mb.at("token") && ma.at("token").size() == 32u);   // unguessable (newToken)
 
         watcher.sendLine("LIST");
         CHECK(readUntil(watcher, "LOBBY") == "LOBBY " + code + " playing 2/8 open Lobby_1 Ana Ana,Bia");
@@ -3104,7 +3193,9 @@ namespace
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         c[5].stop();
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        while (c[2].status() == Status::Running && std::chrono::steady_clock::now() < until)
+        // each member's client reads its own verdict on its own thread: wait for all three taken out, not only Caio
+        while ((c[2].status() == Status::Running || c[3].status() == Status::Running || c[4].status() == Status::Running) &&
+               std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(c[3].desyncFrame() == 31u && c[4].desyncFrame() == 31u);
         CHECK(c[2].status() == Status::Desynced && c[2].desyncFrame() == 63u);
@@ -3460,6 +3551,57 @@ namespace
     std::string wsUrl(const ServerConfig &c, const std::string &path) { return "ws://127.0.0.1:" + std::to_string(c.wsPort) + path; }
 
     // a browser in the lobby: the same lines as TCP, one per text frame
+    // each connection may queue sends the server can't get out yet, so the server holds a bounded number of them: past its cap from one
+    // client address, or past its cap in all, a new one hears why and is closed (a TCP or browser lobby alike)
+    TEST(server_refuses_connections_past_its_caps)
+    {
+        ServerConfig cfg = wsTestConfig();
+        cfg.maxConnectionsPerAddress = 2;
+        RunningServer rs(cfg);
+        const std::string from = "CF-Connecting-IP: 198.51.100.7\r\n";   // browsers behind the proxy, from one address
+        wotm_net::WsLink w[3];
+        std::string err;
+        for (int i = 0; i < 2; ++i)   // one after the other, so the third is the one past the cap
+        {
+            CHECK(w[i].connect(wsUrl(cfg, "/lobby"), 2000, err, from));
+            w[i].sendLine("HELLO " + std::to_string(p::kProtocol) + " b1");
+            CHECK(readUntil(w[i], "WELCOME").rfind("WELCOME", 0) == 0u);
+        }
+        CHECK(w[2].connect(wsUrl(cfg, "/lobby"), 2000, err, from));
+        CHECK(readUntil(w[2], "ERROR").rfind("ERROR server-busy", 0) == 0u);
+        wotm_net::WsLink other;   // another address is still welcome
+        CHECK(other.connect(wsUrl(cfg, "/lobby"), 2000, err, "CF-Connecting-IP: 198.51.100.8\r\n"));
+        other.sendLine("HELLO " + std::to_string(p::kProtocol) + " b1");
+        CHECK(readUntil(other, "WELCOME").rfind("WELCOME", 0) == 0u);
+
+        ServerConfig all = wsTestConfig();
+        all.maxConnections = 2;
+        RunningServer rs2(all);
+        LineSocket d, e, f;
+        CHECK(hello(d, all.port).rfind("WELCOME", 0) == 0u);
+        CHECK(hello(e, all.port).rfind("WELCOME", 0) == 0u);
+        CHECK(f.connect("127.0.0.1", all.port, 2000));
+        CHECK(readUntil(f, "ERROR").rfind("ERROR server-busy", 0) == 0u);
+    }
+
+    // a browser connection that never finishes its WebSocket handshake is closed after handshakeMs: idle half-open connections don't
+    // hold the server's places
+    TEST(server_closes_a_connection_that_never_finishes_its_handshake)
+    {
+        ServerConfig cfg = wsTestConfig();
+        cfg.maxConnections = 1;
+        cfg.handshakeMs = 300;
+        RunningServer rs(cfg);
+        LineSocket idle;
+        CHECK(idle.connect("127.0.0.1", cfg.wsPort, 2000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        wotm_net::WsLink w;
+        std::string err;
+        CHECK(w.connect(wsUrl(cfg, "/lobby"), 2000, err));
+        w.sendLine("HELLO " + std::to_string(p::kProtocol) + " b1");
+        CHECK(readUntil(w, "WELCOME").rfind("WELCOME", 0) == 0u);
+    }
+
     TEST(ws_lobby_member_joins_a_tcp_members_lobby)
     {
         ServerConfig cfg = wsTestConfig();
@@ -4947,10 +5089,22 @@ namespace
 
     constexpr int kWorldPicks[8] = {1, 2, 3, 4, 5, 7, 8, 9};   // eight of the ten playable species
 
-    // connects and sends JOIN WRLD; returns the first reply line (JOINED or ERROR)
-    std::string joinWorld(LineSocket &s, uint16_t port, const std::string &name, int monster, const std::string &build = "b1")
+    // a MATCH line's comma list ("3,1,7")
+    std::vector<std::string> splitList(const std::string &s)
     {
-        hello(s, port, build, "wire=" + std::to_string(p::kWire));
+        std::vector<std::string> out;
+        size_t at = 0;
+        for (size_t comma; (comma = s.find(',', at)) != std::string::npos; at = comma + 1)
+            out.push_back(s.substr(at, comma - at));
+        out.push_back(s.substr(at));
+        return out;
+    }
+
+    // connects and sends JOIN WRLD; returns the first reply line (JOINED or ERROR)
+    std::string joinWorld(LineSocket &s, uint16_t port, const std::string &name, int monster, const std::string &build = "b1",
+                          const std::string &helloExtra = "")
+    {
+        hello(s, port, build, "wire=" + std::to_string(p::kWire) + (helloExtra.empty() ? "" : " " + helloExtra));
         s.sendLine("JOIN WRLD " + name + " " + std::to_string(monster));
         return readUntil(s, "");
     }
@@ -5175,7 +5329,45 @@ namespace
         CHECK(readUntil(a, "WORLD ").rfind("WORLD WRLD waiting seats=1/8 stage=9 start_in=", 0) == 0u);
         const std::map<std::string, std::string> m = p::keyValues(p::words(readUntil(a, "MATCH")));
         CHECK(m.count("lobby") && m.at("lobby") == "WRLD");
-        CHECK(m.at("players") == "1" && m.at("stage") == "9" && m.at("wins") == "0" && m.at("mods") == "jump");
+        CHECK(m.at("players") == "8" && m.at("stage") == "9" && m.at("wins") == "0" && m.at("mods") == "jump");
+    }
+
+    // a world fight always seats 8 so that a late joiner has a seat to take: the humans take seats 1 to 4 first, then 5 to 8, and
+    // every seat nobody took is a bot (bots=<seats>, 0-based like you=) with a free stock species
+    TEST(world_fight_seats_eight_with_bots_in_the_seats_nobody_took)
+    {
+        auto seating = [](int humans) {
+            ServerConfig cfg = worldConfig();
+            cfg.worldStartWaitMs = 200;
+            RunningServer rs(cfg);
+            std::vector<std::unique_ptr<LineSocket>> ms;
+            for (int i = 0; i < humans; ++i)
+            {
+                ms.push_back(std::make_unique<LineSocket>());
+                CHECK(joinWorld(*ms.back(), cfg.port, "P" + std::to_string(i), kWorldPicks[i]) == "JOINED WRLD");
+            }
+            std::vector<std::map<std::string, std::string>> out;
+            for (auto &s : ms)
+                out.push_back(p::keyValues(p::words(readUntil(*s, "MATCH"))));
+            return out;
+        };
+        const auto one = seating(1);
+        CHECK(one.size() == 1u && one[0].at("players") == "8" && one[0].at("you") == "0");
+        CHECK(one[0].at("bots") == "1,2,3,4,5,6,7");
+        const std::vector<std::string> monsters = splitList(one[0].at("monsters"));
+        CHECK(monsters.size() == 8u && monsters[0] == "1");
+        for (size_t i = 0; i < monsters.size(); ++i)
+        {
+            CHECK(wotm_monsters::playable(std::atoi(monsters[i].c_str())));
+            for (size_t j = 0; j < i; ++j)
+                CHECK(monsters[i] != monsters[j]);
+        }
+        CHECK(splitList(one[0].at("names")).size() == 8u);
+
+        const auto six = seating(6);
+        CHECK(six.size() == 6u);
+        for (size_t i = 0; i < six.size(); ++i)
+            CHECK(six[i].at("you") == std::to_string(i) && six[i].at("bots") == "6,7" && six[i].at("players") == "8");
     }
 
     TEST(world_with_eight_seated_starts_without_waiting_for_the_countdown)
@@ -5190,19 +5382,16 @@ namespace
             CHECK(joinWorld(*ms.back(), cfg.port, "P" + std::to_string(i), kWorldPicks[i]) == "JOINED WRLD");
         }
         for (auto &s : ms)
-            CHECK(p::keyValues(p::words(readUntil(*s, "MATCH"))).at("players") == "8");
+        {
+            // no bot seat, yet a world fight with drop-in all the same: an empty bots= turns it on in every game (a seat of 5 to 8 that
+            // is left goes to a bot, and a member can send its state)
+            const auto mm = p::keyValues(p::words(readUntil(*s, "MATCH")));
+            CHECK(mm.at("players") == "8" && mm.count("bots") == 1u && mm.at("bots").empty());
+        }
     }
 
-    TEST(world_in_a_fight_says_busy_while_seats_are_free_and_full_when_they_are_not)
+    TEST(world_with_every_seat_held_by_a_human_is_full)
     {
-        ServerConfig cfg = worldConfig();
-        RunningServer rs(cfg);
-        LineSocket a;
-        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
-        CHECK(readUntil(a, "MATCH").size() > 0u);
-        LineSocket b;
-        CHECK(joinWorld(b, cfg.port, "Bia", 1).rfind("ERROR world-busy", 0) == 0u);
-
         ServerConfig full = worldConfig();
         full.worldStartWaitMs = 600000;
         RunningServer rf(full);
@@ -5214,6 +5403,1087 @@ namespace
         }
         LineSocket nine;
         CHECK(joinWorld(nine, full.port, "Nina", 10).rfind("ERROR world-full", 0) == 0u);
+    }
+
+    TEST(proto_seat_list_reads_the_bots_field)
+    {
+        CHECK(p::seatList("1,3,7", 8) == std::vector<bool>({false, true, false, true, false, false, false, true}));
+        CHECK(p::seatList("", 3) == std::vector<bool>(3, false));
+        CHECK(p::seatList("0,9,x,-1,2", 3) == std::vector<bool>({true, false, true}));   // out of range or not a number: left out
+    }
+
+    // a member that starts a world fight alone runs on: the server makes the bot seats' inputs (bot-marked), never drops them, and
+    // never makes anyone wait for them
+    TEST(world_bot_seats_get_bot_inputs_and_never_hold_the_fight)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        Member ana;
+        CHECK(joinWorld(ana.socket, cfg.port, "Ana", 3) == "JOINED WRLD");
+        ana.match = p::keyValues(p::words(readUntil(ana.socket, "MATCH")));
+        ClientConfig c = clientFor(cfg.port, ana);
+        c.bots = p::seatList(ana.match.at("bots"), 8);
+        MatchClient a;
+        std::string err;
+        CHECK(a.start(c, err) && a.waitStarted(5000));
+        const uint32_t d = a.delay();
+        for (uint32_t f = 0; f < 90; ++f)
+            a.pushLocal(f + d, pressed(static_cast<uint16_t>(f)));
+        bool all = true, bots = true, own = true;
+        for (uint32_t f = 0; f < 90 + d && all; ++f)
+        {
+            all = a.waitFrame(f, 3000);
+            own = own && !a.input(0, f).bot();
+            for (int k = 1; k < 8; ++k)
+                bots = bots && a.input(k, f).bot();
+        }
+        CHECK(all && bots && own);
+        for (int k = 1; k < 8; ++k)
+            CHECK(a.dropFrame(k) == 0xFFFFFFFFu);
+    }
+
+    // a player can't make its own seat look like a bot: the server takes the mark off a member's inputs
+    TEST(world_a_members_inputs_never_carry_the_bot_mark)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        Member ana, bia;
+        CHECK(joinWorld(ana.socket, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(joinWorld(bia.socket, cfg.port, "Bia", 1) == "JOINED WRLD");
+        ana.match = p::keyValues(p::words(readUntil(ana.socket, "MATCH")));
+        bia.match = p::keyValues(p::words(readUntil(bia.socket, "MATCH")));
+        ClientConfig ca = clientFor(cfg.port, ana), cb = clientFor(cfg.port, bia);
+        ca.bots = cb.bots = p::seatList(ana.match.at("bots"), 8);
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(ca, err) && b.start(cb, err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        const uint32_t d = b.delay();
+        PadState sneaky = pressed(0x20);
+        sneaky.cam = PadState::kBotMark | 1u;
+        b.pushLocal(d, sneaky);
+        a.pushLocal(d, pressed(0x40));
+        CHECK(a.waitFrame(d, 3000));
+        CHECK(!a.input(1, d).bot() && a.input(1, d).buttons == sneaky.buttons);
+    }
+
+    // a mid-fight joiner takes a bot's seat among 5 to 8 (the one whose species it picked, else the lowest free one) and boots the
+    // fight's own MATCH line (same seed, monsters and bots) with join=1, its seat and a token of its own; once 5 to 8 are all taken
+    // the world is busy (seats 1 to 4 are the game's player seats, which can't change hands in a fight)
+    TEST(world_mid_fight_joiner_reserves_a_bot_seat_with_the_fights_match_line)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto fight = p::keyValues(p::words(readUntil(a, "MATCH")));
+        const std::vector<std::string> species = splitList(fight.at("monsters"));
+        CHECK(species.size() == 8u);
+        LineSocket b, c, d, e, f;
+        CHECK(joinWorld(b, cfg.port, "Bia", std::atoi(species[6].c_str())) == "JOINED WRLD");
+        const auto mb = p::keyValues(p::words(readUntil(b, "MATCH")));
+        CHECK(mb.count("join") && mb.at("join") == "1" && mb.at("you") == "6");
+        CHECK(mb.at("seed") == fight.at("seed") && mb.at("monsters") == fight.at("monsters") && mb.at("bots") == fight.at("bots"));
+        CHECK(mb.at("stage") == "9" && mb.at("step") == fight.at("step") && mb.at("players") == "8");
+        CHECK(!mb.at("token").empty() && mb.at("token") != fight.at("token"));
+        CHECK(splitList(mb.at("names"))[6] == "Bia");
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(joinWorld(d, cfg.port, "Duda", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(d, "MATCH"))).at("you") == "5");
+        CHECK(joinWorld(e, cfg.port, "Edu", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(e, "MATCH"))).at("you") == "7");
+        CHECK(joinWorld(f, cfg.port, "Fabi", 10).rfind("ERROR world-busy", 0) == 0u);
+    }
+
+    // drop-in is wire level 4 (docs/ONLINE.md "Wire versions"): a world fight with a member below it (level 3, which knows HOLD lines
+    // and nothing newer) is seated as before (the humans only, no bots= or join= for a client that doesn't know them) and takes
+    // nobody mid-fight; a joiner below it is not taken either
+    TEST(world_drop_in_needs_wire_level_four)
+    {
+        CHECK(p::kWireDropIn == 4 && p::kWire >= p::kWireDropIn);
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        hello(a, cfg.port, "b1", "wire=3");
+        a.sendLine("JOIN WRLD Ana 3");
+        CHECK(readUntil(a, "JOINED") == "JOINED WRLD");
+        const auto old = p::keyValues(p::words(readUntil(a, "MATCH")));
+        CHECK(old.at("players") == "1" && old.count("bots") == 0u);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10).rfind("ERROR world-busy", 0) == 0u);
+
+        ServerConfig cfg2 = worldConfig();
+        RunningServer rs2(cfg2);
+        LineSocket c, d;
+        CHECK(joinWorld(c, cfg2.port, "Caio", 3) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("players") == "8");
+        hello(d, cfg2.port, "b1", "wire=3");
+        d.sendLine("JOIN WRLD Duda 10");
+        CHECK(readUntil(d, "").rfind("ERROR world-busy", 0) == 0u);
+    }
+
+    // a world fight without drop-in (a member below wire level 4) has no bots: a player of seats 5 to 8 that leaves is neutral from its
+    // drop frame, as in any match, and its seat gets no bot inputs
+    TEST(world_fight_below_wire_four_drops_a_player_of_seats_five_to_eight)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lobby;
+        for (int i = 0; i < 5; ++i)
+        {
+            lobby.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorld(*lobby.back(), cfg.port, "P" + std::to_string(i), kWorldPicks[i], "b1", i == 0 ? "wire=3" : "") == "JOINED WRLD");
+        }
+        MatchClient c[5];
+        std::string err;
+        for (int i = 0; i < 5; ++i)
+        {
+            Member m;
+            m.match = p::keyValues(p::words(readUntil(*lobby[static_cast<size_t>(i)], "MATCH")));
+            CHECK(m.match.at("players") == "5" && m.match.count("bots") == 0u);
+            CHECK(c[i].start(clientFor(cfg.port, m), err));
+        }
+        for (MatchClient &x : c)
+            CHECK(x.waitStarted(5000));
+        c[4].stop();
+        for (int i = 0; i < 400 && c[0].dropFrame(4) == 0xFFFFFFFFu; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(c[0].dropFrame(4) != 0xFFFFFFFFu);
+    }
+
+    // a joiner that leaves the world before it reached the fight gives the seat back: the next joiner gets it
+    TEST(world_joiner_that_leaves_before_reaching_the_fight_frees_its_seat)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "MATCH").size() > 0u);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(b, "MATCH"))).at("you") == "4");
+        b.sendLine("LEAVE");
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        const auto mc = p::keyValues(p::words(readUntil(c, "MATCH")));
+        CHECK(mc.at("you") == "4" && splitList(mc.at("names"))[4] == "Caio");
+    }
+
+    // A member of a world fight playing on its own thread: a sample a frame (`pace` apart), and when the server asks it for the state it
+    // sends `state` as saved at the first frame it reaches at or after the one asked. `waits` collects how long each frame waited for
+    // its inputs (ms), which is how long the room was held up
+    // A joiner (`joiner`) first waits for the state, then runs the frames from its frame without pacing until it is within a few
+    // frames of the newest it has, says ready, and plays its seat once the takeover comes. Every member sends a state hash every 16
+    // frames, computed from the frame alone (`hashSalt` makes it differ: a joiner whose state went wrong)
+    struct WorldMember
+    {
+        MatchClient client;
+        std::vector<uint8_t> state;
+        std::chrono::milliseconds pace{5};
+        std::chrono::milliseconds answerDelay{0};   // a slow upload: the state saved at the frame asked reaches the server this much later
+        bool joiner = false, answerAsks = true;
+        std::atomic<bool> sendHashes{true};   // false: none after its takeover (the test sends them)
+        uint64_t hashSalt = 0;
+        std::atomic<uint32_t> frame{0};
+        std::atomic<bool> stop{false}, failed{false}, saidReady{false};
+        std::atomic<int> answered{0};   // asks it sent its state for
+        std::atomic<uint32_t> snapshotFrame{MatchClient::kNoFrame};
+        std::vector<double> waits;
+        std::mutex mu;
+        std::map<uint32_t, std::vector<PadState>> ran;   // every seat's input of each frame it ran
+        std::thread thread;
+        std::thread answer;
+
+        static constexpr uint32_t kHashEvery = 16, kReadyWithin = 6;
+        uint64_t hashOf(uint32_t f) const { return (f + 1ull) * 0x9E3779B97F4A7C15ull + hashSalt; }
+
+        // waits up to 3 s for the member to have run the frame (empty if it never does)
+        std::vector<PadState> inputsOf(uint32_t f)
+        {
+            for (int i = 0; i < 600; ++i)
+            {
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    if (const auto it = ran.find(f); it != ran.end())
+                        return it->second;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            return {};
+        }
+
+        void play()
+        {
+            thread = std::thread([this] {
+                if (joiner)
+                {
+                    std::vector<uint8_t> got;
+                    uint32_t from = 0;
+                    while (!stop && !client.snapshot(got, from))
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    client.restored(from);   // as the game does once it has restored the state
+                    frame = from;
+                    snapshotFrame = from;
+                }
+                while (!stop)
+                {
+                    client.pushSample(pressed(static_cast<uint16_t>(frame.load() & 0xFF)));
+                    const uint32_t asked = client.snapshotAsked();
+                    if (answerAsks && asked != MatchClient::kNoFrame && frame == asked)
+                    {
+                        if (answerDelay.count() == 0)
+                            client.sendSnapshot(frame, state);
+                        else
+                        {
+                            if (answer.joinable())
+                                answer.join();
+                            answer = std::thread([this, f = frame.load()] { std::this_thread::sleep_for(answerDelay); client.sendSnapshot(f, state); });
+                        }
+                        snapshotFrame = frame.load();
+                        ++answered;
+                    }
+                    const auto t0 = std::chrono::steady_clock::now();
+                    if (!client.waitFrame(frame, 3000))
+                    {
+                        failed = true;
+                        return;
+                    }
+                    waits.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                    {
+                        std::lock_guard<std::mutex> lk(mu);
+                        auto &v = ran[frame];
+                        for (int k = 0; k < client.players(); ++k)
+                            v.push_back(client.input(k, frame));
+                    }
+                    if ((sendHashes || client.takeoverFrame() == MatchClient::kNoFrame) && frame % kHashEvery == 0)
+                        client.sendHash(frame, hashOf(frame));
+                    const bool catchingUp = joiner && client.firstMissing() > frame + kReadyWithin;
+                    if (joiner && !catchingUp && client.takeoverFrame() == MatchClient::kNoFrame && (!saidReady || frame % 15 == 0))
+                    {
+                        client.ready(frame);   // again until seated, as the game does
+                        saidReady = true;
+                    }
+                    ++frame;
+                    if (!catchingUp)
+                        std::this_thread::sleep_for(pace);
+                }
+            });
+        }
+        void halt()
+        {
+            stop = true;
+            if (thread.joinable())
+                thread.join();
+            if (answer.joinable())
+                answer.join();
+        }
+        ~WorldMember() { halt(); }
+    };
+
+    // starts a world fight with one member, Ana, playing on its own thread; `a` is her lobby connection
+    std::unique_ptr<WorldMember> startWorldFight(const ServerConfig &cfg, LineSocket &a, std::map<std::string, std::string> &fight,
+                                                 std::chrono::milliseconds answerDelay = {}, size_t stateBytes = 100000)
+    {
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        fight = p::keyValues(p::words(readUntil(a, "MATCH")));
+        Member ana;
+        ana.match = fight;
+        ClientConfig c = clientFor(cfg.port, ana);
+        c.bots = p::seatList(fight.at("bots"), 8);
+        auto m = std::make_unique<WorldMember>();
+        m->state.resize(stateBytes);
+        for (size_t i = 0; i < m->state.size(); ++i)
+            m->state[i] = static_cast<uint8_t>(i * 7 + 3);
+        m->answerDelay = answerDelay;
+        std::string err;
+        CHECK(m->client.start(c, err) && m->client.waitStarted(5000));
+        m->play();
+        return m;
+    }
+
+    // the late joiner's client for the MATCH line it got
+    ClientConfig joinerConfig(const ServerConfig &cfg, const std::map<std::string, std::string> &match)
+    {
+        Member j;
+        j.match = match;
+        ClientConfig c = clientFor(cfg.port, j);
+        c.bots = p::seatList(match.at("bots"), 8);
+        c.lateJoin = match.count("join") && match.at("join") == "1";
+        return c;
+    }
+
+    // a late joiner through the lobby (JOIN WRLD mid-fight) that plays its seat on its own thread; `s` is its lobby connection
+    std::unique_ptr<WorldMember> startJoiner(const ServerConfig &cfg, LineSocket &s, const std::string &name, uint64_t hashSalt = 0,
+                                             bool sendHashes = true)
+    {
+        CHECK(joinWorld(s, cfg.port, name, 10) == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(s, "MATCH")));
+        auto j = std::make_unique<WorldMember>();
+        j->joiner = true;
+        j->hashSalt = hashSalt;
+        j->sendHashes = sendHashes;
+        std::string err;
+        CHECK(match.count("join") && j->client.start(joinerConfig(cfg, match), err) && j->client.waitStarted(5000));
+        j->play();
+        return j;
+    }
+
+    // waits up to `ms` for a condition
+    template <class F> bool waitFor(F done, int ms = 5000)
+    {
+        for (int i = 0; i < ms / 5; ++i)
+        {
+            if (done())
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return done();
+    }
+
+    // waits up to `ms` for the joiner's whole snapshot
+    bool waitSnapshot(MatchClient &c, std::vector<uint8_t> &bytes, uint32_t &frame, int ms = 5000)
+    {
+        for (int i = 0; i < ms / 5; ++i)
+        {
+            if (c.snapshot(bytes, frame))
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return false;
+    }
+
+    // the joiner reaches the fight: a member saves its state at the frame the server asks for, the server relays it, and the joiner
+    // gets every seat's inputs from that frame on (its own seat's are still the bot's) and runs the same frames as the member
+    TEST(world_joiner_gets_a_members_state_and_the_inputs_from_its_frame)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        const auto mb = p::keyValues(p::words(readUntil(b, "MATCH")));
+        MatchClient j;
+        std::string err;
+        CHECK(j.start(joinerConfig(cfg, mb), err) && j.waitStarted(5000));
+        CHECK(j.localPlayer() == 4);
+        std::vector<uint8_t> got;
+        uint32_t from = 0;
+        CHECK(waitSnapshot(j, got, from));
+        CHECK(got == ana->state && from == ana->snapshotFrame.load() && from > 0u);
+        // until its game has restored the state, the joiner's timeline keeps the fight's neutral first frames, which its game runs to
+        // reach its first frame (a bot seat's are bot inputs there, as on every member); the timeline starts at the state's frame then
+        CHECK(j.input(4, 0).bot() && j.input(1, 0).bot() && !j.input(0, 0).bot());
+        CHECK(j.firstMissing() < from);
+        j.restored(from);
+        CHECK(j.firstMissing() > from);
+        bool all = true, same = true, ownIsBot = true;
+        for (uint32_t f = from; f < from + 40 && all; ++f)
+        {
+            all = j.waitFrame(f, 3000);
+            ownIsBot = ownIsBot && j.input(4, f).bot();
+            const std::vector<PadState> want = ana->inputsOf(f);
+            for (int k = 0; k < 8 && all; ++k)
+                if (same && (want.size() != 8u || j.input(k, f) != want[static_cast<size_t>(k)]))
+                {
+                    same = false;
+                    std::printf("  first difference: frame %u (from %u) seat %d: joiner %04x/%04x, member %zu %04x/%04x\n", f, from, k, j.input(k, f).buttons,
+                                j.input(k, f).cam, want.size(), want.empty() ? 0 : want[static_cast<size_t>(k)].buttons,
+                                want.empty() ? 0 : want[static_cast<size_t>(k)].cam);
+                }
+        }
+        CHECK(all);
+        CHECK(same);
+        CHECK(ownIsBot);
+        CHECK(!ana->failed);
+    }
+
+    // the longest a member waited for its inputs on frames [from, to)
+    double longestWait(WorldMember &m, uint32_t from, uint32_t to)
+    {
+        double most = 0;
+        for (uint32_t f = from; f < to && f < m.waits.size(); ++f)
+            most = std::max(most, m.waits[f]);
+        return most;
+    }
+
+    // the joiner catches up on its own, says ready, and its seat becomes its own at a frame every member sees the same way: the
+    // bot's inputs before it, the joiner's after. The room never waits for the joiner while it catches up
+    TEST(world_joiner_takes_its_seat_over_at_one_frame_for_everyone)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const uint32_t joinedAt = ana->frame;
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        const uint32_t from = bia->snapshotFrame, t = bia->client.takeoverFrame();
+        CHECK(waitFor([&] { return ana->frame > t + 30 && bia->frame > t + 30; }));
+        ana->halt();
+        bia->halt();
+        CHECK(!ana->failed && !bia->failed);
+        CHECK(t > from && from >= joinedAt);
+        bool botBefore = true, ownAfter = true, same = true;
+        for (uint32_t f = from; f < t + 30; ++f)
+        {
+            const std::vector<PadState> x = ana->inputsOf(f), y = bia->inputsOf(f);
+            same = same && x == y && x.size() == 8u;
+            if (x.size() == 8u)
+                (f < t ? botBefore : ownAfter) = (f < t ? botBefore : ownAfter) && (f < t) == x[4].bot();
+        }
+        CHECK(same && botBefore && ownAfter);
+        CHECK(longestWait(*ana, joinedAt, t) < 100.0);   // nobody waited on the joiner before its seat was its own
+        CHECK(ana->client.dropFrame(4) == 0xFFFFFFFFu);
+    }
+
+    // a joiner that leaves after the takeover gives its seat back to the bot: the server's bot inputs carry on, no member hears of a drop
+    TEST(world_joiner_leaving_hands_its_seat_back_to_the_bot)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame && bia->frame > bia->client.takeoverFrame() + 10; }));
+        const uint32_t t = bia->client.takeoverFrame();
+        bia->halt();
+        bia->client.stop();
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        const uint32_t left = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > left + 60; }));
+        ana->halt();
+        CHECK(!ana->failed && ana->client.dropFrame(4) == 0xFFFFFFFFu);
+        CHECK(!ana->inputsOf(t).empty() && !ana->inputsOf(t)[4].bot());
+        CHECK(ana->inputsOf(left + 60)[4].bot());
+    }
+
+    // a joiner whose state hashes differ from the room's is refused and its seat goes back to the bot; the room plays on, no desync
+    TEST(world_joiner_whose_state_differs_is_refused_and_the_room_plays_on)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto bia = startJoiner(cfg, b, "Bia", 1);
+        CHECK(waitFor([&] { return bia->client.status() == Status::Rejected; }));
+        CHECK(bia->client.message().find("state") != std::string::npos);
+        const uint32_t after = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > after + 60; }));
+        ana->halt();
+        CHECK(!ana->failed && ana->client.status() == Status::Running && ana->client.desyncFrame() == 0xFFFFFFFFu);
+        CHECK(ana->inputsOf(after + 60)[4].bot());
+    }
+
+    // a donor that never sends the state is left out after snapshotTimeoutMs, and the transfer starts over with the members left
+    TEST(world_donor_that_never_sends_the_state_is_replaced)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        cfg.snapshotTimeoutMs = 500;
+        RunningServer rs(cfg);
+        LineSocket a, c, b;
+        Member ana, caio;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(joinWorld(c, cfg.port, "Caio", 1, "b1", "hz=30") == "JOINED WRLD");
+        ana.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        caio.match = p::keyValues(p::words(readUntil(c, "MATCH")));
+        WorldMember am, cm;
+        am.answerAsks = false;   // asked with the other, never answers: the transfer starts over without it
+        cm.state.assign(5000, 0x42);
+        ClientConfig ca = clientFor(cfg.port, ana), cc = clientFor(cfg.port, caio);
+        ca.bots = cc.bots = p::seatList(ana.match.at("bots"), 8);
+        std::string err;
+        CHECK(am.client.start(ca, err) && cm.client.start(cc, err));
+        CHECK(am.client.waitStarted(5000) && cm.client.waitStarted(5000));
+        am.play();
+        cm.play();
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->snapshotFrame != MatchClient::kNoFrame; }));
+        std::vector<uint8_t> got;
+        uint32_t frame = 0;
+        CHECK(bia->client.snapshot(got, frame) && got == cm.state && frame == cm.snapshotFrame.load());
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }));
+    }
+
+    // in a slow room (here 4 frames a second) a donor reaches the frame asked after snapshotTimeoutMs: the time it has counts from
+    // when the room's inputs reach that frame, so it is not taken for one that failed
+    TEST(world_donor_in_a_slow_room_gets_its_time_from_the_frame_asked)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.snapshotTimeoutMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        ana->pace = std::chrono::milliseconds(250);   // the frame asked is 5 or more ahead: over 1.25 s from the ask
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->snapshotFrame != MatchClient::kNoFrame; }, 10000));
+        CHECK(bia->client.status() == Status::Running && ana->answered == 1);
+    }
+
+    // a world fight of `states.size()` members (Ana, Bia, ...) playing on their own threads, each answering an ask with its state
+    struct WorldRoom
+    {
+        std::vector<std::unique_ptr<LineSocket>> lobby;
+        std::vector<std::unique_ptr<WorldMember>> members;
+    };
+    // `phones`: members whose HELLO says hz=30 (a phone: picked as a donor after the desktops)
+    std::unique_ptr<WorldRoom> startWorldRoom(const ServerConfig &cfg, const std::vector<std::vector<uint8_t>> &states, const std::vector<bool> &phones = {})
+    {
+        static const char *const kNames[] = {"Ana", "Bia", "Caio", "Duda"};
+        auto r = std::make_unique<WorldRoom>();
+        std::vector<std::map<std::string, std::string>> matches;
+        for (size_t i = 0; i < states.size(); ++i)
+        {
+            r->lobby.push_back(std::make_unique<LineSocket>());
+            const bool phone = i < phones.size() && phones[i];
+            CHECK(joinWorld(*r->lobby.back(), cfg.port, kNames[i], kWorldPicks[i], "b1", phone ? "hz=30" : "") == "JOINED WRLD");
+        }
+        for (size_t i = 0; i < states.size(); ++i)
+        {
+            Member m;
+            m.match = p::keyValues(p::words(readUntil(*r->lobby[i], "MATCH")));
+            ClientConfig c = clientFor(cfg.port, m);
+            c.bots = p::seatList(m.match.at("bots"), 8);
+            r->members.push_back(std::make_unique<WorldMember>());
+            r->members.back()->state = states[i];
+            std::string err;
+            CHECK(r->members.back()->client.start(c, err));
+        }
+        for (auto &m : r->members)
+            CHECK(m->client.waitStarted(5000));
+        for (auto &m : r->members)
+            m->play();
+        return r;
+    }
+
+    // with two members, both are asked for the state at the same frame and the joiner gets it only when their bytes agree
+    TEST(world_two_members_agree_on_the_state_before_a_joiner_gets_it)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        const std::vector<uint8_t> state(70000, 0x37);
+        auto room = startWorldRoom(cfg, {state, state});
+        LineSocket b;
+        auto joiner = startJoiner(cfg, b, "Eva");
+        CHECK(waitFor([&] { return joiner->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        std::vector<uint8_t> got;
+        uint32_t frame = 0;
+        CHECK(joiner->client.snapshot(got, frame) && got == state);
+        CHECK(room->members[0]->answered == 1 && room->members[1]->answered == 1);
+        CHECK(room->members[0]->snapshotFrame.load() == frame && room->members[1]->snapshotFrame.load() == frame);
+    }
+
+    // a member of seats 1 to 4 that left is neutral from its drop frame: a later joiner hears of the drop too, so its timeline doesn't
+    // wait for that seat's inputs, and it takes its seat
+    TEST(world_joiner_after_a_member_left_hears_of_the_drop)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        const std::vector<uint8_t> state(70000, 0x37);
+        auto room = startWorldRoom(cfg, {state, state});
+        CHECK(waitFor([&] { return room->members[1]->frame > 60; }));
+        room->members[1]->halt();
+        room->members[1]->client.stop();
+        CHECK(waitFor([&] { return room->members[0]->client.dropFrame(1) != 0xFFFFFFFFu; }));
+        const uint32_t dropped = room->members[0]->client.dropFrame(1);
+        CHECK(waitFor([&] { return room->members[0]->frame > dropped + 60; }));
+        LineSocket b;
+        auto joiner = startJoiner(cfg, b, "Eva");
+        CHECK(waitFor([&] { return joiner->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        CHECK(joiner->client.dropFrame(1) == dropped);
+        CHECK(!room->members[0]->failed);
+    }
+
+    // two members whose states differ: nobody can tell which is right, so the joiner is refused (the room plays on)
+    TEST(world_two_members_that_disagree_refuse_the_joiner)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        std::vector<uint8_t> bad(70000, 0x37);
+        bad[40000] = 0;
+        auto room = startWorldRoom(cfg, {std::vector<uint8_t>(70000, 0x37), bad});
+        LineSocket b;
+        auto joiner = startJoiner(cfg, b, "Eva");
+        CHECK(waitFor([&] { return joiner->client.status() == Status::Rejected; }));
+        CHECK(joiner->client.message().find("disagree") != std::string::npos);
+        std::vector<uint8_t> got;
+        uint32_t frame = 0;
+        CHECK(!joiner->client.snapshot(got, frame));
+        const uint32_t now = room->members[0]->frame;
+        CHECK(waitFor([&] { return room->members[0]->frame > now + 30 && room->members[1]->frame > now + 30; }));
+        CHECK(!room->members[0]->failed && !room->members[1]->failed);
+    }
+
+    // three members, one whose state differs: the two that disagree are asked again with the third, and the joiner gets what two agree on
+    TEST(world_majority_of_three_members_gives_the_joiner_its_state)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        const std::vector<uint8_t> good(70000, 0x37);
+        std::vector<uint8_t> bad = good;
+        bad[100] = 1;
+        auto room = startWorldRoom(cfg, {good, bad, good}, {false, false, true});   // the two desktops are asked first
+        LineSocket b;
+        auto joiner = startJoiner(cfg, b, "Eva");
+        CHECK(waitFor([&] { return joiner->client.takeoverFrame() != MatchClient::kNoFrame; }, 10000));
+        std::vector<uint8_t> got;
+        uint32_t frame = 0;
+        CHECK(joiner->client.snapshot(got, frame) && got == good);
+        CHECK(room->members[2]->answered >= 1);   // the third was asked once the first two disagreed
+    }
+
+    // a joiner that has not taken its seat over within dropInLimitMs is refused and the seat is the bot's for the next joiner
+    TEST(world_joiner_that_never_catches_up_is_refused_and_frees_the_seat)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.dropInLimitMs = 800;
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient slow;   // gets the state and never says ready
+        std::string err;
+        CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
+        CHECK(waitFor([&] { return slow.status() == Status::Rejected; }));
+        CHECK(slow.message().find("catch up") != std::string::npos);
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(!ana->failed);
+    }
+
+    // a bot's seat has no token: a match connection that brings none is refused and holds no seat, and the next joiner still gets it
+    TEST(world_bot_seat_is_not_taken_with_an_empty_token)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        ClientConfig none = joinerConfig(cfg, fight);
+        none.token.clear();
+        MatchClient intruder;
+        std::string err;
+        CHECK(intruder.start(none, err));
+        CHECK(waitFor([&] { return intruder.status() == Status::Rejected; }));
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(!ana->failed);
+    }
+
+    // a joiner that leaves while the state asked for it is still on its way: the transfer is dropped, and the next joiner gets a state
+    // of its own and runs every frame since with the inputs the members ran (the bots' bot-marked)
+    TEST(world_joiner_after_one_that_left_mid_transfer_runs_the_rooms_inputs)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight, std::chrono::milliseconds(1500));
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient first;
+        std::string err;
+        CHECK(first.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && first.waitStarted(5000));
+        CHECK(waitFor([&] { return ana->snapshotFrame.load() != MatchClient::kNoFrame; }));
+        const uint32_t asked = ana->snapshotFrame.load();
+        first.stop();
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        CHECK(waitFor([&] { return ana->frame > asked + 60; }));
+        auto caio = startJoiner(cfg, c, "Caio");
+        CHECK(waitFor([&] { return caio->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        const uint32_t from = caio->snapshotFrame.load();
+        CHECK(from > asked);
+        const std::vector<PadState> got = caio->inputsOf(from + 10), want = ana->inputsOf(from + 10);
+        CHECK(!got.empty() && got.size() == want.size());
+        for (size_t k = 0; k < got.size() && k < want.size(); ++k)
+            CHECK(got[k].bot() == want[k].bot() && got[k].buttons == want[k].buttons);
+        CHECK(!ana->failed);
+    }
+
+    // a joiner says ready at the frame it has run to: far behind the room it is not seated (the room would wait for it), close to it it is
+    TEST(world_joiner_ready_far_behind_the_room_is_not_seated_yet)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient j;
+        std::string err;
+        CHECK(j.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && j.waitStarted(5000));
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return j.snapshot(state, from); }));
+        CHECK(waitFor([&] { return ana->frame > from + 200; }));
+        j.ready(from);   // still at the state's frame, 200 behind
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(j.takeoverFrame() == MatchClient::kNoFrame);
+        // close to the room, and its state checked there (a hash of a frame the room agreed on): seated
+        const uint32_t checked = (ana->frame / WorldMember::kHashEvery - 1u) * WorldMember::kHashEvery;
+        j.sendHash(checked, ana->hashOf(checked));
+        j.ready(ana->frame);
+        CHECK(waitFor([&] { return j.takeoverFrame() != MatchClient::kNoFrame; }));
+        CHECK(!ana->failed);
+    }
+
+    // a joiner's word for its frame is not enough: one that says ready at a forged frame (here near the top of the counter) right after
+    // it got the state, with no hash of the room's checked, is not seated
+    TEST(world_joiner_with_a_forged_ready_is_not_seated)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient j;
+        std::string err;
+        CHECK(j.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && j.waitStarted(5000));
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return j.snapshot(state, from); }));
+        j.ready(0xFFFFFFF0u);
+        j.ready(ana->frame);
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        CHECK(j.takeoverFrame() == MatchClient::kNoFrame);
+        CHECK(!ana->failed);
+    }
+
+    // a joiner's checks count distinct frames: one agreed hash sent twice is one check, so the joiner is still checked, and a hash of
+    // its that differs later refuses it alone (as a member it would have stopped the fight for everyone)
+    TEST(world_joiner_sending_one_agreed_hash_twice_is_still_a_joiner)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto bia = startJoiner(cfg, b, "Bia", 0, false);
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        const uint32_t f = (bia->client.takeoverFrame() / WorldMember::kHashEvery + 1u) * WorldMember::kHashEvery;
+        CHECK(waitFor([&] { return ana->frame > f + 2u * WorldMember::kHashEvery && bia->frame > f + 2u * WorldMember::kHashEvery; }));
+        bia->client.sendHash(f, bia->hashOf(f));
+        bia->client.sendHash(f, bia->hashOf(f));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        bia->client.sendHash(f + WorldMember::kHashEvery, 12345u);
+        CHECK(waitFor([&] { return bia->client.status() == Status::Rejected; }));
+        CHECK(!ana->failed && ana->client.status() == Status::Running);
+    }
+
+    // a seated joiner whose fight's last member leaves before its checks are done is the fight's only player: it is trusted (as a lone
+    // member is) and can send its state to the next joiner
+    TEST(world_joiner_left_as_the_only_player_becomes_a_member)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto bia = startJoiner(cfg, b, "Bia", 0, false);   // never checked: it sends no hashes
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame && bia->frame > bia->client.takeoverFrame() + 10; }));
+        ana->halt();
+        ana->client.stop();
+        CHECK(readUntil(a, "LEFT WRLD").size() > 0u);
+        const uint32_t left = bia->frame;
+        bia->sendHashes = true;   // the fight's only player now: its hashes are the room's
+        CHECK(waitFor([&] { return bia->frame > left + 30; }));
+        auto caio = startJoiner(cfg, c, "Caio");
+        CHECK(waitFor([&] { return caio->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        CHECK(bia->answered == 1);
+    }
+
+    // drop-in doesn't work with the rollback netcode yet (a donor's kept state is of another point of the frame than a live save): a
+    // world fight one of whose members runs it (its Window) takes no joiner, and one already waiting is refused
+    TEST(world_fight_with_a_rollback_member_takes_no_joiner)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient waiting;
+        std::string err;
+        CHECK(waiting.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && waiting.waitStarted(5000));
+        ana->client.setBudget(2);
+        CHECK(waitFor([&] { return waiting.status() == Status::Rejected; }));
+        CHECK(waiting.message().find("rollback") != std::string::npos);
+        CHECK(joinWorld(c, cfg.port, "Caio", 10).rfind("ERROR world-busy", 0) == 0u);
+        CHECK(!ana->failed);
+    }
+
+    // a joiner still catching up plays no seat: its path doesn't count toward the lead the members are measured against, so a long round
+    // trip of its doesn't make the member look behind (held back or taken out as slow)
+    TEST(world_joiner_catching_up_moves_no_members_holdback)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient slow;   // gets the state and never says ready
+        std::string err;
+        CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
+        rs.server.setTestRtt(250);
+        const size_t from = ana->waits.size();
+        std::this_thread::sleep_for(std::chrono::seconds(6));
+        rs.server.setTestRtt(0);
+        CHECK(!ana->failed && ana->client.status() == Status::Running);
+        double waited = 0;
+        for (size_t i = from; i < ana->waits.size(); ++i)
+            waited += ana->waits[i];
+        CHECK(waited < 500.0);
+    }
+
+    // only a seated member turns a fight's rollback on: a joiner's Window (a hostile one would close the fight to every joiner) is ignored
+    TEST(world_joiners_window_doesnt_close_the_fight_to_joiners)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient hostile;
+        std::string err;
+        CHECK(hostile.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && hostile.waitStarted(5000));
+        hostile.setBudget(2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(hostile.status() == Status::Running);
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(!ana->failed);
+    }
+
+    // two joiners at once share one state transfer, both take their seats, and both pass their checks
+    TEST(world_two_joiners_at_once_both_take_their_seats)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto bia = startJoiner(cfg, b, "Bia");
+        auto caio = startJoiner(cfg, c, "Caio");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame && caio->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        CHECK(bia->client.localPlayer() != caio->client.localPlayer());
+        CHECK(waitFor([&] { return bia->frame > bia->client.takeoverFrame() + 60 && caio->frame > caio->client.takeoverFrame() + 60; }));
+        CHECK(!ana->failed && !bia->failed && !caio->failed);
+        CHECK(bia->client.status() == Status::Running && caio->client.status() == Status::Running);
+    }
+
+    // in a world fight of eight humans a player of seats 5 to 8 that leaves hands the seat to a bot: no drop, bot-marked inputs from then
+    TEST(world_fight_of_eight_humans_hands_a_left_seat_to_a_bot)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lobby;
+        std::vector<std::unique_ptr<WorldMember>> ms;
+        for (int i = 0; i < 8; ++i)
+        {
+            lobby.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorld(*lobby.back(), cfg.port, "P" + std::to_string(i), kWorldPicks[i]) == "JOINED WRLD");
+        }
+        for (int i = 0; i < 8; ++i)
+        {
+            Member m;
+            m.match = p::keyValues(p::words(readUntil(*lobby[static_cast<size_t>(i)], "MATCH")));
+            ClientConfig c = clientFor(cfg.port, m);
+            c.bots = p::seatList(m.match.at("bots"), 8);
+            ms.push_back(std::make_unique<WorldMember>());
+            std::string err;
+            CHECK(ms.back()->client.start(c, err));
+        }
+        for (auto &m : ms)
+            CHECK(m->client.waitStarted(5000));
+        for (auto &m : ms)
+            m->play();
+        CHECK(waitFor([&] { return ms[0]->frame > 40; }));
+        ms[5]->halt();
+        ms[5]->client.stop();
+        const uint32_t left = ms[0]->frame;
+        CHECK(waitFor([&] { return ms[0]->frame > left + 60; }));
+        CHECK(ms[0]->client.dropFrame(5) == 0xFFFFFFFFu);
+        CHECK(!ms[0]->inputsOf(left + 60).empty() && ms[0]->inputsOf(left + 60)[5].bot());
+        CHECK(!ms[0]->failed);
+    }
+
+    // the state goes to a joiner only as fast as its connection takes it, and no send waits on a peer: a browser joiner that reads nothing
+    // never holds up the server, so the members' inputs keep flowing while megabytes and its own inputs wait for it (past 15 s, when its
+    // inputs alone would have filled what the system buffers)
+    TEST(world_joiner_that_reads_nothing_never_holds_the_room)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.wsPort = freePort();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight, {}, 12u << 20);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        const auto mb = p::keyValues(p::words(readUntil(b, "MATCH")));
+        wotm_net::WsLink w;   // connects and joins, then never reads
+        std::string err;
+        CHECK(w.connect(wsUrl(cfg, "/match"), 2000, err));
+        p::Join j;
+        j.token = mb.at("token"), j.buildId = "b1", j.configHash = "cfg", j.name = "Bia";
+        std::vector<uint8_t> packet{p::kControl};
+        const std::vector<uint8_t> body = p::encode(j);
+        packet.insert(packet.end(), body.begin(), body.end());
+        CHECK(w.sendPacket(packet));
+        CHECK(waitFor([&] { return ana->snapshotFrame.load() != MatchClient::kNoFrame; }));
+        const size_t from = ana->waits.size();
+        std::this_thread::sleep_for(std::chrono::seconds(18));
+        ana->halt();
+        double longest = 0;
+        for (size_t i = from; i < ana->waits.size(); ++i)
+            longest = std::max(longest, ana->waits[i]);
+        CHECK(longest < 250.0);
+        CHECK(!ana->failed);
+    }
+
+    // a joiner that gives up before its takeover (its device can't catch up) closes its match connection: it leaves the world's lobby
+    // and its seat is free for the next joiner at once, long before the drop-in time limit
+    TEST(world_joiner_that_gives_up_frees_its_seat_at_once)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient slow;
+        std::string err;
+        CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
+        slow.stop();
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(!ana->failed);
+    }
+
+    // a joiner whose match connection is up but whose seat is still the bot's leaves the world's lobby (the page goes away, or the
+    // world rotates its stage): its match connection is refused and closed, and the seat is free for the next joiner
+    TEST(world_joiner_leaving_the_lobby_before_its_takeover_is_refused_and_frees_the_seat)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient slow;   // connected, never says ready
+        std::string err;
+        CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
+        b.sendLine("LEAVE");
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        CHECK(waitFor([&] { return slow.status() == Status::Rejected; }));
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(!ana->failed);
+    }
+
+    // with every seated player gone, a joiner still catching up has nobody to catch up with: it is refused and the world resets
+    TEST(world_joiner_left_alone_is_refused_and_the_world_resets)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient slow;
+        std::string err;
+        CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
+        std::vector<uint8_t> got;
+        uint32_t frame = 0;
+        CHECK(waitSnapshot(slow, got, frame));
+        ana->halt();
+        ana->client.stop();
+        CHECK(waitFor([&] { return slow.status() == Status::Rejected; }));
+        LineSocket watcher;
+        hello(watcher, cfg.port);
+        CHECK(waitFor([&] {
+            watcher.sendLine("LIST");
+            return readUntil(watcher, "LOBBY") == "LOBBY WRLD waiting 0/8 open World - -";
+        }));
+    }
+
+    // a seat changes hands in a world fight: a joiner that took its seat over and left has its summary written when it leaves, counted
+    // from its takeover; one refused before its takeover played nothing and has none, and neither do the bots
+    TEST(world_joiner_summaries_follow_who_held_the_seat)
+    {
+        const fs::path dir = tempDir("joinersummary");
+        ServerConfig cfg = worldConfig();
+        cfg.diagDir = dir.string();
+        cfg.summaryMinSecs = 0;
+        cfg.dropInLimitMs = 2000;
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame && bia->frame > bia->client.takeoverFrame() + 10; }));
+        bia->halt();
+        bia->client.stop();
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        MatchClient caio;   // gets the state and never says ready: refused before its takeover
+        std::string err;
+        CHECK(caio.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(c, "MATCH")))), err) && caio.waitStarted(5000));
+        CHECK(waitFor([&] { return caio.status() == Status::Rejected; }));
+        ana->halt();
+        ana->client.stop();
+        const std::string all = waitForDiag(dir, "event=match_over");
+        CHECK(countOf(all, "event=summary player=Ana slot=0") == 1u);
+        CHECK(countOf(all, "event=summary player=Bia slot=4") == 1u);
+        CHECK(countOf(all, "event=summary player=Caio") == 0u);
+        CHECK(countOf(all, "event=summary player=CPU") == 0u);
+    }
+
+    // the fight rotates while one joiner catches up (its match connection up, its seat still the bot's) and another has a seat
+    // reserved but no match connection yet: both leave with the members, the one connected refused as the rotation says, and the world
+    // waits empty on the next city
+    TEST(world_rotation_takes_the_joiners_out_with_the_members)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 2500;
+        cfg.worldVoteMs = 500;
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient catching;   // connected, never says ready
+        std::string err;
+        CHECK(catching.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && catching.waitStarted(5000));
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).count("join") == 1u);   // reserved, never connects
+        CHECK(waitFor([&] { return catching.status() == Status::Rejected; }, 8000));
+        CHECK(catching.message().find("world-rotating") != std::string::npos);
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u && readUntil(c, "LEFT WRLD").size() > 0u);
+        LineSocket watcher;
+        hello(watcher, cfg.port);
+        CHECK(waitFor([&] {
+            watcher.sendLine("LIST");
+            return readUntil(watcher, "LOBBY") == "LOBBY WRLD waiting 0/8 open World - -";
+        }));
+        LineSocket d;
+        CHECK(joinWorld(d, cfg.port, "Duda", 3) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(d, "MATCH"))).at("stage") == "4");
     }
 
     TEST(world_takes_up_to_four_of_a_species_and_stock_monsters_only)
@@ -5251,8 +6521,9 @@ namespace
         CHECK(joinWorld(p2, fight.port, "Bia", 5) == "JOINED WRLD");
         auto m1 = p::keyValues(p::words(readUntil(p1, "MATCH")));
         auto m2 = p::keyValues(p::words(readUntil(p2, "MATCH")));
-        CHECK(m1["monsters"] == "5,5");
-        CHECK(m2["monsters"] == "5,5");
+        // the two humans' species, then the six bots' (the lowest stock species nobody holds)
+        CHECK(m1["monsters"].rfind("5,5,", 0) == 0u && splitList(m1["monsters"]).size() == 8u);
+        CHECK(m2["monsters"] == m1["monsters"]);
     }
 
     TEST(world_builds_must_agree_and_a_pinned_build_is_enforced)
@@ -5371,6 +6642,34 @@ namespace
         CHECK(r.matchesFailed == 0 && r.matchesStarted == 2);
     }
 
+    // a load group that arrives while a world fight is still on (busy, or seated as mid-fight joiners, which a load bot doesn't play)
+    // leaves and tries again until the fight is over, then plays a fresh one
+    TEST(load_generator_waits_out_a_world_fight_that_is_still_on)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 100;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        std::thread leave([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            ana->halt();
+            ana->client.stop();
+        });
+        wotm_net::load::Options o;
+        o.port = cfg.port;
+        o.world = true;
+        o.bots = 2;
+        o.seconds = 1;
+        o.build = "b1";   // the fight's
+        const wotm_net::load::Result r = wotm_net::load::run(o);
+        leave.join();
+        CHECK(r.matchesFailed == 0 && r.matchesStarted == 1);
+        for (const std::string &f : r.failures)
+            std::printf("  %s\n", f.c_str());
+    }
+
     TEST(load_percentile_picks_the_value_at_the_quantile)
     {
         CHECK(wotm_net::load::percentile({}, 0.5) == 0);
@@ -5418,8 +6717,8 @@ namespace
         cb.stop();   // Bia leaves the fight; Ana is still in it
         CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
         LineSocket c;
-        const std::string reply = joinWorld(c, cfg.port, "Caio", 3);
-        CHECK(reply.rfind("ERROR world-busy", 0) == 0u && reply.find("(1/8)") != std::string::npos);
+        CHECK(joinWorld(c, cfg.port, "Caio", 3) == "JOINED WRLD");
+        CHECK(readUntil(c, "WORLD WRLD fighting seats=1/8").size() > 0u);
     }
 
     TEST(world_lines_go_only_to_clients_that_know_wire_two)
@@ -5440,11 +6739,15 @@ namespace
     }
 }
 
-int main()
+// wotm_net_test [part of a name]: runs every test, or only the ones whose name contains that text
+int main(int argc, char **argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // every line goes out immediately: a hung test shows where it stopped
+    const std::string only = argc > 1 ? argv[1] : "";
     for (const Test &t : tests())
     {
+        if (!only.empty() && std::string(t.name).find(only) == std::string::npos)
+            continue;
         const int before = g_failures;
         try
         {

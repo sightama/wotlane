@@ -5,7 +5,7 @@ set -eu
 . "$(dirname "$0")/posix_env.sh"
 
 case ${1-} in
-    -h|--help) echo "usage: sh tools/test_net.sh [notest]   (logs: native/net/build/build.log, test.log)"; exit 0 ;;
+    -h|--help) echo "usage: sh tools/test_net.sh [notest | <part of a test name>]   (logs: native/net/build/build.log, test.log)"; exit 0 ;;
 esac
 
 build=$REPO/native/net/build
@@ -19,6 +19,6 @@ cmake --build "$build" >"$build/build.log" 2>&1 || {
 grep -E 'warning' "$build/build.log" | head -5 >&2 || true
 [ "${1-}" = notest ] && exit 0
 status=0
-"$build/wotm_net_test" >"$build/test.log" 2>&1 || status=$?
+"$build/wotm_net_test" ${1+"$1"} >"$build/test.log" 2>&1 || status=$?
 grep -v '^ok ' "$build/test.log" || true   # failures and the totals line; the full list is in test.log
 exit "$status"

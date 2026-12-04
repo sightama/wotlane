@@ -15,7 +15,7 @@ set -eu
 
 usage() {
     cat <<EOF
-usage: sh tools/vu0bench.sh [--secs N] [--build <dir>] [--time N] [--ref <commit>] [--keep <dir>]
+usage: sh tools/vu0bench.sh [--secs N] [--build <dir>] [--time N] [--ref <commit>] [--keep <dir> | --samples <dir>]
   --secs   how long the fight records samples (default 150; fewer than ~120 s may not reach 300k VU0 calls)
   --build  build folder in the runtime folder (default build_dev; sh tools/build_runtime.sh first)
   --time   after the check, run every sample N more times and print the time per call of each microprogram
@@ -24,11 +24,14 @@ usage: sh tools/vu0bench.sh [--secs N] [--build <dir>] [--time N] [--ref <commit
   --keep   copy the samples (vu0_code.bin, vu0_samples.bin) and the native results (native.results) into <dir> before they are
            deleted, to check another build against them: vu0bench <code> <samples> --expect <dir>/native.results (they hold game
            state: keep them on this machine)
+  --samples  replay the samples kept in <dir> by --keep instead of recording new ones (no game run); the native build's results
+           must also equal the ones kept there (<dir>/native.results), so a change to the native VU0 code is checked against the
+           build that recorded them
 Needs Emscripten (EMSDK, or ~/emsdk) and node for the wasm build. Prints one line per microprogram and a total for each build;
 exits 1 when the wasm build's results differ from the native build's on any sample. Game log: <runtime>/live.err.log.
 EOF
 }
-secs=150 build=build_dev repeats= ref= keep=
+secs=150 build=build_dev repeats= ref= keep= kept=
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) usage; exit 0 ;;
@@ -37,10 +40,15 @@ while [ $# -gt 0 ]; do
         --time) repeats=$2; shift 2 ;;
         --ref) ref=$2; shift 2 ;;
         --keep) keep=$2; shift 2 ;;
+        --samples) kept=$2; shift 2 ;;
         *) usage >&2; exit 2 ;;
     esac
 done
 [ -z "$ref" ] || [ -n "$repeats" ] || fail "--ref needs --time"
+[ -z "$kept" ] || [ -z "$keep" ] || fail "--keep and --samples don't go together"
+if [ -n "$kept" ]; then
+    [ -f "$kept/vu0_samples.bin" ] && [ -f "$kept/vu0_code.bin" ] || fail "no vu0_samples.bin and vu0_code.bin in $kept"
+fi
 rt=$(runtime_dir)
 sse2neon=$rt/$build/_deps/sse2neon-src
 need c++ python3
@@ -90,7 +98,6 @@ set -- -std=c++20 -O2 -ffp-contract=off -fno-fast-math -msimd128 -msse4.1 -sNODE
 build_bench em++ "$rt/logs/vu0bench_wasm_build.log" "$REPO/native" "$bench.js" "$@"
 [ -z "$ref" ] || build_bench em++ "$rt/logs/vu0bench_ref_wasm_build.log" "$refsrc" "$bench.ref.js" "$@"
 
-step "record samples (${secs}s AI fight in ps2EntryRunner)"
 disc=$rt/discroot
 game=
 # stop the game and delete the dumps (game state) on every exit, Ctrl-C included
@@ -108,6 +115,8 @@ keep_files() {
 }
 trap 'stop_game; keep_files || true; rm -f "$disc/vu0_samples.bin" "$disc/vu0_code.bin" "$results"' EXIT
 trap 'exit 130' INT TERM
+if [ -z "$kept" ]; then
+step "record samples (${secs}s AI fight in ps2EntryRunner)"
 rm -f "$disc/vu0_samples.bin" "$disc/vu0_code.bin"
 # under caffeinate where there is one (macOS): a native game window stops making progress once the display sleeps
 keepawake=
@@ -117,6 +126,10 @@ game=$!
 sleep "$secs"
 stop_game
 [ -s "$disc/vu0_samples.bin" ] || fail "no samples recorded (fewer than 300k VU0 calls? try --secs 240); log: $rt/live.err.log"
+samples="$disc/vu0_code.bin $disc/vu0_samples.bin"
+else
+samples="$kept/vu0_code.bin $kept/vu0_samples.bin"
+fi
 
 step replay
 status=0
@@ -127,7 +140,6 @@ replay() {
     step "$label"
     "$@" || status=$?
 }
-samples="$disc/vu0_code.bin $disc/vu0_samples.bin"
 # with --ref the two versions alternate over 3 rounds, so a change in the machine's load hits both alike; the first round saves the
 # native results and checks the wasm build's against them
 rounds=1
@@ -138,6 +150,13 @@ while [ $round -lt $rounds ]; do
     check_save= check_expect=
     if [ $round -eq 1 ]; then
         check_save="--save $results" check_expect="--expect $results"
+    fi
+    if [ $round -eq 1 ] && [ -n "$kept" ]; then
+        if [ -f "$kept/native.results" ]; then
+            replay "check against the results kept in $kept" "$bench" $samples --expect "$kept/native.results"
+        else
+            echo "warning: no $kept/native.results: this build is only checked against its own wasm build, not the kept build" >&2
+        fi
     fi
     replay "replay (round $round)" "$bench" $samples $repeats $check_save
     [ -z "$ref" ] || replay "replay at $ref (round $round)" "$bench.ref" $samples $repeats
