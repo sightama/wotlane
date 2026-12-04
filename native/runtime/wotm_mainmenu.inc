@@ -984,7 +984,12 @@ static void personalListInput(bool startEdge, uint16_t buttons, uint8_t ly)
     const bool moved = seq != s_seq;
     s_seq = seq;
     const bool click = wotm::mouse::takeClick(wotm::mouse::g_clickL);
-    e[PBack] |= wotm::mouse::takeClick(wotm::mouse::g_clickR) || startEdge;
+    // Start (the keyboard's Enter) confirms on RECOMPILED OPTIONS and closes the menu on the other rows (wotm_personalpause.hpp)
+    namespace pp = wotm::personalpause;
+    const pp::Row row = g_personalSel == PrOptions ? pp::Row::Options : g_personalSel == PrContinue ? pp::Row::Continue : pp::Row::Other;
+    const bool startConfirms = startEdge && pp::startOnRow(row) == pp::StartDoes::Confirm;
+    e[PBack] |= wotm::mouse::takeClick(wotm::mouse::g_clickR) || (startEdge && !startConfirms);
+    e[POk] |= startConfirms;
     if (hv.prow >= 0 && hv.prow < kPersonalRows && hv.prow != g_personalSel && (click || moved))
     {
         g_personalSel = hv.prow;
