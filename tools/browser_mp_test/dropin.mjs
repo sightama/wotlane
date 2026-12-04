@@ -127,7 +127,8 @@ try {
     // one that gives up leaves the fight then, so its seat is free for the next joiner while the members play on
     const leftBy = Date.now() + 10000;
     while (Date.now() < leftBy && !/lobby WRLD: J1 left the match/.test(serverLog())) await sleep(500);
-    check('the joiner left the fight when it gave up', /lobby WRLD: J1 left the match/.test(serverLog()), 'its seat stayed held');
+    const left = /lobby WRLD: J1 left the match/.test(serverLog());
+    check('the joiner left the fight when it gave up', left, left ? '' : 'its seat stayed held');
   } else {
     check('the joiner took its seat over at a frame', !!t, t ? `seat ${t[1]} from frame ${t[2]}, ${(Number(t[3]) / 1000).toFixed(1)} s after joining` : (refused.exec(text)?.[0] ?? 'timed out'));
   }
