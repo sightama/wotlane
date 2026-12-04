@@ -356,8 +356,6 @@ namespace wotm_net
         // joiners are refused when none is left
         static constexpr uint32_t kTransferLead = proto::kMaxWindow + 2u;
         static constexpr size_t kMaxDonors = 3;
-        // the room a joiner's connection keeps for its inputs and control messages while the state goes out (a send never waits for more)
-        static constexpr size_t kInputRoom = 64u * 1024u;
         void beginTransfer(Match &m, size_t donors = 2);
         // every donor has sent its state: the one two sent alike goes to the joiners
         void settleTransfer(Match &m);
@@ -437,9 +435,9 @@ namespace wotm_net
         // a member whose state differs from the majority's on `frame` (quorum): told so, then out of the match as if they left
         void takeOutOnDesync(Match &m, int slot, uint32_t frame, const std::string &blocks);
         void send(PeerRef peer, uint8_t channel, const std::vector<uint8_t> &data, bool reliable);
-        // whether a send of about `bytes` goes out now without waiting: a WebSocket's send buffer has the room, an ENet peer has no reliable
-        // data waiting for its window (the state's parts go to a joiner only as fast as its connection takes them)
-        bool roomFor(PeerRef peer, size_t bytes) const;
+        // whether the peer's connection took everything sent to it so far: a WebSocket has nothing queued, an ENet peer no reliable data
+        // waiting for its window (the state's parts go to a joiner only as fast as its connection takes them)
+        bool caughtUp(PeerRef peer) const;
         Match *matchOf(PeerRef peer, int &slot);
         static void *&dataOf(PeerRef peer);
         // a round trip at its high end: ENet's smoothed one plus twice its variation (a WebSocket's is a single ping)

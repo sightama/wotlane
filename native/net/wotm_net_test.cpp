@@ -6252,8 +6252,9 @@ namespace
         CHECK(!ms[0]->failed);
     }
 
-    // the state goes to a joiner only as fast as its connection takes it: a browser joiner that reads nothing never holds up the
-    // server, so the members' inputs keep flowing while megabytes wait for it
+    // the state goes to a joiner only as fast as its connection takes it, and no send waits on a peer: a browser joiner that reads nothing
+    // never holds up the server, so the members' inputs keep flowing while megabytes and its own inputs wait for it (past 15 s, when its
+    // inputs alone would have filled what the system buffers)
     TEST(world_joiner_that_reads_nothing_never_holds_the_room)
     {
         ServerConfig cfg = worldConfig();
@@ -6275,7 +6276,7 @@ namespace
         CHECK(w.sendPacket(packet));
         CHECK(waitFor([&] { return ana->snapshotFrame.load() != MatchClient::kNoFrame; }));
         const size_t from = ana->waits.size();
-        CHECK(waitFor([&] { return ana->frame > ana->snapshotFrame.load() + 300; }, 10000));
+        std::this_thread::sleep_for(std::chrono::seconds(18));
         ana->halt();
         double longest = 0;
         for (size_t i = from; i < ana->waits.size(); ++i)

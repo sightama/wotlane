@@ -28,7 +28,6 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/select.h>
-#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -62,33 +61,6 @@ namespace wotm_net
     inline void setNonBlocking(SocketHandle s) { fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK); }
     inline bool socketsInit() { return true; }
 #endif
-
-    constexpr int kSendBuffer = 512 * 1024;   // the send buffer every socket asks for (LineSocket::setup)
-
-    // bytes the socket's send buffer takes now without a send blocking: its size less what is queued in it. Where the system can't tell
-    // (Windows, the browser build) it is unlimited, and a sender doesn't pace on it
-    inline size_t sendRoom(SocketHandle s)
-    {
-#if defined(__APPLE__) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
-        int size = 0, queued = 0;
-        socklen_t n = sizeof size;
-        if (getsockopt(s, SOL_SOCKET, SO_SNDBUF, &size, &n) != 0)
-            return 0;
-#if defined(__APPLE__)
-        n = sizeof queued;
-        if (getsockopt(s, SOL_SOCKET, SO_NWRITE, &queued, &n) != 0)
-            return 0;
-#else
-        if (ioctl(s, TIOCOUTQ, &queued) != 0)
-            return 0;
-        size /= 2;   // Linux reports twice the size it was given (half is its own bookkeeping) and counts that against it
-#endif
-        return size > queued ? static_cast<size_t>(size - queued) : 0u;
-#else
-        (void)s;
-        return static_cast<size_t>(-1);
-#endif
-    }
 
     // waits up to `ms` for the socket to become readable (or writable)
     inline bool waitSocket(SocketHandle s, int ms, bool write)
@@ -178,13 +150,13 @@ namespace wotm_net
         explicit LineSocket(SocketHandle s) : s_(s) { setup(); }
         LineSocket(const LineSocket &) = delete;
         LineSocket &operator=(const LineSocket &) = delete;
-        LineSocket(LineSocket &&o) noexcept : s_(o.s_), in_(std::move(o.in_)) { o.s_ = kNoSocket; }
+        LineSocket(LineSocket &&o) noexcept : s_(o.s_), in_(std::move(o.in_)), out_(std::move(o.out_)), queue_(o.queue_) { o.s_ = kNoSocket; }
         LineSocket &operator=(LineSocket &&o) noexcept
         {
             if (this != &o)
             {
                 close();
-                s_ = o.s_, in_ = std::move(o.in_);
+                s_ = o.s_, in_ = std::move(o.in_), out_ = std::move(o.out_), queue_ = o.queue_;
                 o.s_ = kNoSocket;
             }
             return *this;
@@ -192,7 +164,11 @@ namespace wotm_net
         ~LineSocket() override { close(); }
 
         bool open() const override { return s_ != kNoSocket; }
-        size_t sendRoom() const { return open() ? wotm_net::sendRoom(s_) : 0u; }
+        // A socket the server accepted never waits to send: what the system can't take now waits in this socket and goes out as pump()
+        // runs. Past kMaxQueued (a peer that reads nothing) the socket is closed. queued() is what still waits
+        static constexpr size_t kMaxQueued = 1024u * 1024u;
+        void queueSends() { queue_ = true; }
+        size_t queued() const { return out_.size(); }
 
         bool connect(const std::string &host, uint16_t port, int timeoutMs)
         {
@@ -226,12 +202,14 @@ namespace wotm_net
             return sendBytes(s.data(), s.size());
         }
 
-        // sends all of `data` (waits up to 2 s for room); closes the socket on failure
+        // sends all of `data` (waits up to 2 s for room; a socket that queues sends doesn't wait); closes the socket on failure
         bool sendBytes(const void *data, size_t size)
         {
             if (!open())
                 return false;
             const char *bytes = static_cast<const char *>(data);
+            if (queue_)
+                return queueBytes(bytes, size);
             size_t sent = 0;
             const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             while (sent < size)
@@ -252,7 +230,7 @@ namespace wotm_net
 
         bool pump() override
         {
-            if (!open())
+            if (!open() || !flush())
                 return false;
             char buf[4096];
             // at most kMaxLine per call: a burst beyond it waits in the system's buffer for the next call
@@ -317,10 +295,6 @@ namespace wotm_net
             setNonBlocking(s_);
             int one = 1;
             setsockopt(s_, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&one), sizeof one);
-            // a fixed send buffer, so the room a sender paces on (sendRoom) is the same on every system rather than starting small where
-            // the system grows it on its own (Linux caps it at net.core.wmem_max)
-            const int buffer = kSendBuffer;
-            setsockopt(s_, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char *>(&buffer), sizeof buffer);
 #ifdef SO_NOSIGPIPE   // macOS: no MSG_NOSIGNAL, the socket option does the same
             setsockopt(s_, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char *>(&one), sizeof one);
 #endif
@@ -332,9 +306,42 @@ namespace wotm_net
             return getsockopt(s_, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&err), &len) == 0 && err == 0;
         }
 
+        // a socket that queues sends: what the system takes now goes out, the rest waits behind what already waits
+        bool queueBytes(const char *bytes, size_t size)
+        {
+            if (out_.size() + size > kMaxQueued)
+            {
+                close();
+                return false;
+            }
+            out_.append(bytes, size);
+            return flush();
+        }
+        bool flush()
+        {
+            size_t sent = 0;
+            while (sent < out_.size())
+            {
+                const int n = ::send(s_, out_.data() + sent, static_cast<int>(out_.size() - sent), kSendFlags);
+                if (n > 0)
+                    sent += static_cast<size_t>(n);
+                else if (n < 0 && wouldBlock())
+                    break;
+                else
+                {
+                    close();
+                    return false;
+                }
+            }
+            out_.erase(0, sent);
+            return true;
+        }
+
         static constexpr size_t kMaxLine = 65536;
         SocketHandle s_ = kNoSocket;
         std::string in_;
+        std::string out_;     // queued sends (queueSends)
+        bool queue_ = false;
     };
 
     class Listener
@@ -384,6 +391,7 @@ namespace wotm_net
                 *peerIp = inet_ntop(AF_INET, &from.sin_addr, buf, sizeof buf) ? buf : "";
             }
             out = LineSocket(c);
+            out.queueSends();   // the server never waits on one peer
             return true;
         }
         void close()

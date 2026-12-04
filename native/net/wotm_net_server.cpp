@@ -967,8 +967,8 @@ namespace wotm_net
         {
             if (!s.joiner || !s.peer || s.gone || s.hasState)
                 continue;
-            // as fast as the joiner's connection takes it, with room left for its inputs: a send never waits, so a slow joiner holds up nobody
-            while ((s.stateSent < t.bytes.size() || (t.complete && !s.hasState)) && roomFor(s.peer, proto::kSnapshotPartBytes + kInputRoom))
+            // as fast as the joiner's connection takes it (no send waits on a peer: what the system can't take now waits in its link)
+            while ((s.stateSent < t.bytes.size() || (t.complete && !s.hasState)) && caughtUp(s.peer))
             {
                 proto::SnapshotPart p;
                 p.frame = t.frame, p.total = t.total, p.offset = s.stateSent;
@@ -1913,10 +1913,10 @@ namespace wotm_net
 
     // ---- match ----
 
-    bool Server::roomFor(PeerRef peer, size_t bytes) const
+    bool Server::caughtUp(PeerRef peer) const
     {
         if (peer.ws)
-            return peer.ws->link->sendRoom() >= bytes;
+            return peer.ws->link->queued() == 0;
         return peer.enet && enet_list_empty(&peer.enet->outgoingSendReliableCommands);
     }
 

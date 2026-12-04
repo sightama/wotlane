@@ -202,8 +202,8 @@ namespace wotm_net
         }
 
         bool sendPacket(const std::vector<uint8_t> &packet) { return ready_ && sendFrame(ws::kBinary, packet.data(), packet.size()); }
-        // bytes a send takes now without waiting (the socket's send buffer room)
-        size_t sendRoom() const { return sock_.sendRoom(); }
+        // what still waits to go out (a link the server accepted queues its sends)
+        size_t queued() const { return sock_.queued(); }
 
         // a ping carrying the send time; the pong gives rttMs() (the server measures each browser this way, for the input delay)
         void ping() override
@@ -242,8 +242,8 @@ namespace wotm_net
             const bool open = sock_.open();
             if (sock_.sendBytes(f.data(), f.size()))
                 return true;
-            if (open)   // LineSocket::sendBytes gives up after 2 s of a full send buffer, or on a socket error
-                noteClose("a send failed (the other side read nothing for 2 s, or the connection broke)");
+            if (open)   // LineSocket::sendBytes gives up after 2 s of a full send buffer (a server's link: past 1 MB queued), or on a socket error
+                noteClose("a send failed (the other side read nothing for too long, or the connection broke)");
             return false;
         }
 
