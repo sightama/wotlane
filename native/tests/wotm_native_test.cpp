@@ -1699,7 +1699,6 @@ namespace
         CHECK(!start.up && !start.down && !start.ok && !start.back);
     }
 
-    // the left stick moves the list too (a gamepad's, and the keyboard's arrows, which drive the stick): past 60% of its travel
     // Start (the keyboard's Enter is Start) on RECOMPILED OPTIONS opens the panel, as Enter confirms in every other menu; on the other
     // rows it closes the pause, as Start closes a pause (so Start, Start still opens and closes it from CONTINUE)
     TEST(pause_start_opens_recompiled_options_and_closes_elsewhere)
@@ -1710,6 +1709,7 @@ namespace
         CHECK(pp::startOnRow(pp::Row::Other) == pp::StartDoes::Close);   // PAUSE MATCH FOR EVERYONE, RESTART, QUIT: never by Start
     }
 
+    // the left stick moves the list too (a gamepad's, and the keyboard's arrows, which drive the stick): past 60% of its travel
     TEST(personal_pause_list_follows_the_sampled_stick)
     {
         namespace pp = wotm::personalpause;
