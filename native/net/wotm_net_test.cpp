@@ -5596,7 +5596,7 @@ namespace
 
     // starts a world fight with one member, Ana, playing on its own thread; `a` is her lobby connection
     std::unique_ptr<WorldMember> startWorldFight(const ServerConfig &cfg, LineSocket &a, std::map<std::string, std::string> &fight,
-                                                 std::chrono::milliseconds answerDelay = {})
+                                                 std::chrono::milliseconds answerDelay = {}, size_t stateBytes = 100000)
     {
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         fight = p::keyValues(p::words(readUntil(a, "MATCH")));
@@ -5605,7 +5605,7 @@ namespace
         ClientConfig c = clientFor(cfg.port, ana);
         c.bots = p::seatList(fight.at("bots"), 8);
         auto m = std::make_unique<WorldMember>();
-        m->state.resize(100000);
+        m->state.resize(stateBytes);
         for (size_t i = 0; i < m->state.size(); ++i)
             m->state[i] = static_cast<uint8_t>(i * 7 + 3);
         m->answerDelay = answerDelay;
@@ -6020,6 +6020,38 @@ namespace
         CHECK(!got.empty() && got.size() == want.size());
         for (size_t k = 0; k < got.size() && k < want.size(); ++k)
             CHECK(got[k].bot() == want[k].bot() && got[k].buttons == want[k].buttons);
+        CHECK(!ana->failed);
+    }
+
+    // the state goes to a joiner only as fast as its connection takes it: a browser joiner that reads nothing never holds up the
+    // server, so the members' inputs keep flowing while megabytes wait for it
+    TEST(world_joiner_that_reads_nothing_never_holds_the_room)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.wsPort = freePort();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight, {}, 12u << 20);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        const auto mb = p::keyValues(p::words(readUntil(b, "MATCH")));
+        wotm_net::WsLink w;   // connects and joins, then never reads
+        std::string err;
+        CHECK(w.connect(wsUrl(cfg, "/match"), 2000, err));
+        p::Join j;
+        j.token = mb.at("token"), j.buildId = "b1", j.configHash = "cfg", j.name = "Bia";
+        std::vector<uint8_t> packet{p::kControl};
+        const std::vector<uint8_t> body = p::encode(j);
+        packet.insert(packet.end(), body.begin(), body.end());
+        CHECK(w.sendPacket(packet));
+        CHECK(waitFor([&] { return ana->snapshotFrame.load() != MatchClient::kNoFrame; }));
+        const size_t from = ana->waits.size();
+        CHECK(waitFor([&] { return ana->frame > ana->snapshotFrame.load() + 300; }, 10000));
+        ana->halt();
+        double longest = 0;
+        for (size_t i = from; i < ana->waits.size(); ++i)
+            longest = std::max(longest, ana->waits[i]);
+        CHECK(longest < 250.0);
         CHECK(!ana->failed);
     }
 

@@ -147,8 +147,9 @@ namespace wotm_net::proto
         uint32_t frame = 0;
     };
     // a saved state travels in parts of at most kSnapshotPartBytes, the whole at most kMaxSnapshot (it comes from another player's
-    // machine, so the reader refuses anything past those bounds)
-    constexpr uint32_t kSnapshotPartBytes = 32u * 1024u, kMaxSnapshot = 64u * 1024u * 1024u;
+    // machine, so the reader refuses anything past those bounds; a world fight's state is 2 to 7 MB, and the server holds up to three
+    // donors' copies while it compares them)
+    constexpr uint32_t kSnapshotPartBytes = 32u * 1024u, kMaxSnapshot = 16u * 1024u * 1024u;
     struct SnapshotPart
     {
         uint32_t frame = 0;    // the frame the state was saved at

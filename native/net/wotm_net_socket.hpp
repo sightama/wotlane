@@ -28,6 +28,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/select.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -61,6 +62,33 @@ namespace wotm_net
     inline void setNonBlocking(SocketHandle s) { fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK); }
     inline bool socketsInit() { return true; }
 #endif
+
+    constexpr int kSendBuffer = 512 * 1024;   // the send buffer every socket asks for (LineSocket::setup)
+
+    // bytes the socket's send buffer takes now without a send blocking: its size less what is queued in it. Where the system can't tell
+    // (Windows, the browser build) it is unlimited, and a sender doesn't pace on it
+    inline size_t sendRoom(SocketHandle s)
+    {
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+        int size = 0, queued = 0;
+        socklen_t n = sizeof size;
+        if (getsockopt(s, SOL_SOCKET, SO_SNDBUF, &size, &n) != 0)
+            return 0;
+#if defined(__APPLE__)
+        n = sizeof queued;
+        if (getsockopt(s, SOL_SOCKET, SO_NWRITE, &queued, &n) != 0)
+            return 0;
+#else
+        if (ioctl(s, TIOCOUTQ, &queued) != 0)
+            return 0;
+        size /= 2;   // Linux reports twice the size it was given (half is its own bookkeeping) and counts that against it
+#endif
+        return size > queued ? static_cast<size_t>(size - queued) : 0u;
+#else
+        (void)s;
+        return static_cast<size_t>(-1);
+#endif
+    }
 
     // waits up to `ms` for the socket to become readable (or writable)
     inline bool waitSocket(SocketHandle s, int ms, bool write)
@@ -164,6 +192,7 @@ namespace wotm_net
         ~LineSocket() override { close(); }
 
         bool open() const override { return s_ != kNoSocket; }
+        size_t sendRoom() const { return open() ? wotm_net::sendRoom(s_) : 0u; }
 
         bool connect(const std::string &host, uint16_t port, int timeoutMs)
         {
@@ -288,6 +317,10 @@ namespace wotm_net
             setNonBlocking(s_);
             int one = 1;
             setsockopt(s_, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&one), sizeof one);
+            // a fixed send buffer, so the room a sender paces on (sendRoom) is the same on every system rather than starting small where
+            // the system grows it on its own (Linux caps it at net.core.wmem_max)
+            const int buffer = kSendBuffer;
+            setsockopt(s_, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char *>(&buffer), sizeof buffer);
 #ifdef SO_NOSIGPIPE   // macOS: no MSG_NOSIGNAL, the socket option does the same
             setsockopt(s_, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char *>(&one), sizeof one);
 #endif

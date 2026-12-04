@@ -202,6 +202,8 @@ namespace wotm_net
         }
 
         bool sendPacket(const std::vector<uint8_t> &packet) { return ready_ && sendFrame(ws::kBinary, packet.data(), packet.size()); }
+        // bytes a send takes now without waiting (the socket's send buffer room)
+        size_t sendRoom() const { return sock_.sendRoom(); }
 
         // a ping carrying the send time; the pong gives rttMs() (the server measures each browser this way, for the input delay)
         void ping() override

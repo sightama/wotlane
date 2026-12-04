@@ -875,7 +875,7 @@ namespace wotm_net
             return;
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
         // the state two donors sent alike (a lone member's when it was the only one that could send it)
-        const Match::Transfer::Copy *agreed = t.copies.size() == 1 ? &t.copies[0] : nullptr;
+        Match::Transfer::Copy *agreed = t.copies.size() == 1 ? &t.copies[0] : nullptr;
         size_t alike = 1;
         for (size_t i = 0; i < t.copies.size() && !agreed; ++i)
         {
@@ -897,15 +897,17 @@ namespace wotm_net
                 return beginTransfer(m, t.copies.size() + 1);
             return refuseWaitingJoiners(m, "the players in the fight disagree on its state; try again later");
         }
-        t.bytes = agreed->bytes;
+        const size_t donors = t.copies.size();
+        t.bytes = std::move(agreed->bytes);   // one copy of the state is all the server keeps from here on
         t.frame = t.asked;
         t.total = agreed->total;
         t.complete = true;
+        t.copies.clear();
         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t.askedAt).count();
         log("lobby %s: the fight's state at frame %u arrived (%u bytes, %.0f ms, %zu of %zu donor(s) alike)", l.code.c_str(), t.frame, t.total, ms,
-            alike, t.copies.size());
+            alike, donors);
         diagEvent(l, "event=drop_in_state frame=" + std::to_string(t.frame) + " bytes=" + std::to_string(t.total) + " ms=" +
-                         std::to_string(static_cast<long>(ms)) + " alike=" + std::to_string(alike) + "/" + std::to_string(t.copies.size()));
+                         std::to_string(static_cast<long>(ms)) + " alike=" + std::to_string(alike) + "/" + std::to_string(donors));
     }
 
     void Server::tickTransfer(Match &m)
@@ -944,7 +946,8 @@ namespace wotm_net
         {
             if (!s.joiner || !s.peer || s.gone || s.hasState)
                 continue;
-            while (s.stateSent < t.bytes.size() || (t.complete && !s.hasState))
+            // as fast as the joiner's connection takes it, with room left for its inputs: a send never waits, so a slow joiner holds up nobody
+            while ((s.stateSent < t.bytes.size() || (t.complete && !s.hasState)) && roomFor(s.peer, proto::kSnapshotPartBytes + kInputRoom))
             {
                 proto::SnapshotPart p;
                 p.frame = t.frame, p.total = t.total, p.offset = s.stateSent;
@@ -957,10 +960,7 @@ namespace wotm_net
             waiting = waiting || !s.hasState;
         }
         if (t.complete && !waiting)
-        {
-            t.active = false;
-            t.tried.clear();
-        }
+            t = Match::Transfer{};   // every joiner has it: the state's memory goes back
     }
 
     std::string Server::admitError(Lobby &l, const Conn &c, const std::string &name, size_t seats)
@@ -1891,6 +1891,13 @@ namespace wotm_net
     }
 
     // ---- match ----
+
+    bool Server::roomFor(PeerRef peer, size_t bytes) const
+    {
+        if (peer.ws)
+            return peer.ws->link->sendRoom() >= bytes;
+        return peer.enet && enet_list_empty(&peer.enet->outgoingSendReliableCommands);
+    }
 
     void Server::send(PeerRef peer, uint8_t channel, const std::vector<uint8_t> &data, bool reliable)
     {
