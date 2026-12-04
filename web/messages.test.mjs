@@ -19,7 +19,8 @@ test('every ERROR the server sends has a plain sentence', () => {
   // the reasons that follow a bare "ERROR " + err
   const reasons = ['invalid monster (no files on the disc)', 'that skin is already taken in the lobby (pick another skin or costume)',
     'monster has no free costume in the lobby (all its costumes are taken)',
-    'that monster is full in the world (4 max), pick another'];
+    'that monster is full in the world (4 max), pick another',
+    'that monster is full in the lobby (4 max), pick another'];
   // the texts whose literal ends before their number
   const whole = (s) => (s === 'the server already has ' ? `${s}4 lobbies open; join one of them` : s.endsWith('try again in ') ? `${s}42 s` : s);
   for (const text of [...sent.filter((s) => s.trim()).map(whole), ...reasons]) {
