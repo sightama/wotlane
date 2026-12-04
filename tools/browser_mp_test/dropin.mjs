@@ -45,7 +45,7 @@ const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
 const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
 const children = [
-  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '8', ...(Number(v.delay) > 0 ? ['--delay', v.delay] : [])], { stdio: ['ignore', log, log] }),
+  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', ...(Number(v.delay) > 0 ? ['--delay', v.delay] : [])], { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', v.site, '--data', v.data], { stdio: ['ignore', log, log] }),
 ];
 const stop = () => children.forEach((c) => c.kill());
@@ -86,12 +86,15 @@ try {
     return b;
   };
   const picks = ['3', '1', '2', '4'];
-  for (let i = 0; i < members; i++)
-    players.push(await joinWorld(await browserFor(i >= members - firefoxMembers ? 'firefox' : 'chromium'), `M${i + 1}`, picks[i]));
+  // the members join together (their browsers first), so the fight starts with all of them rather than taking the late ones as joiners
+  const memberBrowsers = [];
+  for (let i = 0; i < members; i++) memberBrowsers.push(await browserFor(i >= members - firefoxMembers ? 'firefox' : 'chromium'));
+  players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i]))));
   // the fight starts on its own (--world-wait) and runs a while before the join
   const fight = Date.now() + 600000;
   while (Date.now() < fight && !/lobby WRLD: match with 8 player\(s\)/.test(serverLog())) await sleep(1000);
-  check(`the world fight started with ${members} member(s) and ${8 - members} bot(s)`, /lobby WRLD: match with 8 player\(s\)/.test(serverLog()));
+  const seated = /lobby WRLD: match with 8 player\(s\) \(([^)]*)\)/.exec(serverLog())?.[1] ?? '';
+  check(`the world fight started with ${members} member(s) and ${8 - members} bot(s)`, seated.startsWith(players.map((p) => p.name).join(',') + ',CPU'), seated);
   const started = Date.now();
   while (Date.now() < started + 600000 && players.some((p) => frameOf(p.name) < 1)) await sleep(1000);
   const ranFrom = Date.now();
