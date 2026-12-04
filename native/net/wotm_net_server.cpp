@@ -2163,8 +2163,9 @@ namespace wotm_net
             proto::Window w;
             if (!m || !proto::decode(data, w) || m->slots[static_cast<size_t>(si)].budget == w.frames)
                 break;
-            m->rollback = true;
             Slot &s = m->slots[static_cast<size_t>(si)];
+            if (!s.joiner && !s.bot)   // only a seated member's: a joiner's would close the fight to every joiner
+                m->rollback = true;
             log("lobby %s: %s's rollback budget %u -> %u frame(s)", lobbies_[static_cast<size_t>(m->lobby)].code.c_str(), s.name.c_str(), s.budget,
                 static_cast<uint32_t>(w.frames));
             diagEvent(lobbies_[static_cast<size_t>(m->lobby)], "event=window player=" + s.name + " frames=" + std::to_string(w.frames));

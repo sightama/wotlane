@@ -6198,6 +6198,25 @@ namespace
         CHECK(waited < 500.0);
     }
 
+    // only a seated member turns a fight's rollback on: a joiner's Window (a hostile one would close the fight to every joiner) is ignored
+    TEST(world_joiners_window_doesnt_close_the_fight_to_joiners)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient hostile;
+        std::string err;
+        CHECK(hostile.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && hostile.waitStarted(5000));
+        hostile.setBudget(2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(hostile.status() == Status::Running);
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(!ana->failed);
+    }
+
     // two joiners at once share one state transfer, both take their seats, and both pass their checks
     TEST(world_two_joiners_at_once_both_take_their_seats)
     {
