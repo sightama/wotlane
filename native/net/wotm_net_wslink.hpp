@@ -92,10 +92,13 @@ namespace wotm_net
 
         bool pump() override
         {
-            if (!sock_.open())
+            // frames already received are still read once the socket closed (a refusal and its close frame can come with the handshake's
+            // answer, which connect() reads)
+            const bool open = sock_.open();
+            if (!open && !ready_)
                 return false;
-            const bool alive = sock_.pump();
-            const std::string in = sock_.takeReceived();
+            const bool alive = open && sock_.pump();
+            const std::string in = open ? sock_.takeReceived() : std::string();
             if (!ready_)
             {
                 head_ += in;
