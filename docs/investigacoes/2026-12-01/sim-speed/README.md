@@ -90,8 +90,9 @@ A frame at 30 Hz (3 or more players) has 33.3 ms. Players' Windows PCs measured 
 
 ## Next
 
-1. The PR (`sightama/vu0-float-flags`): no sim id change (same bits); before merge, the desync matrix (Chrome, Firefox, native;
-   2 and 8 players) and a cross-model review.
+1. The PR (`sightama/vu0-float-flags`, #262): same bits as the old arithmetic, so no desync risk between the two; the simulation
+   id changes anyway (it hashes the native files), so every client updates together. The 8-player browser matrix is still to run
+   on a quiet machine.
 2. Further VU0 savings the same way (timed by `WOTM_SIMAB`, checked by `WOTM_VU0AB`): operand normalization, then the wrapper's
    state copies per call (`executeVU0Microprogram`, a PS2Recomp seam).
 
