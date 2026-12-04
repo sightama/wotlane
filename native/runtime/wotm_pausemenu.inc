@@ -421,7 +421,11 @@ static void exitHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     g_origExit(rdram, ctx, runtime);
     g_inExit = false;
     const uint32_t sel = rd32(rdram, wotm::sym::gCurrentMenuSelection);
-    const bool cross = ctx->pc == ra && GPR_U32(ctx, 2) && g_sawCross && !g_sawStart;
+    const bool net = wotm::settings::g_netProfile.load(std::memory_order_relaxed);
+    // Start (the keyboard's Enter) on RECOMPILED OPTIONS opens the panel too, offline, instead of unpausing (wotm_personalpause.hpp)
+    const bool startOnOptions = ctx->pc == ra && GPR_U32(ctx, 2) && g_sawStart && !net && sel == uint32_t(kOptRow) &&
+                                wotm::personalpause::startOnRow(wotm::personalpause::Row::Options) == wotm::personalpause::StartDoes::Confirm;
+    const bool cross = (ctx->pc == ra && GPR_U32(ctx, 2) && g_sawCross && !g_sawStart) || startOnOptions;
     // network match: the panel reads this PC's keyboard and mouse (outside the input exchanged over the network) and each PC would
     // close it on a different frame; the row does nothing and the pause stays the same on every PC
     if (cross && sel == uint32_t(kOptRow) && wotm::settings::g_netProfile.load(std::memory_order_relaxed))
