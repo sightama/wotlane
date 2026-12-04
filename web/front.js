@@ -6,6 +6,7 @@ import { ServerPath, openLobby } from './server_path.js';
 import { cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
+import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
 import { lightMatchDrawing, readSettings, settingsSaved } from './settings.js';
 import { playStartupMovies } from './movies.js';
 import { DiagReporter, DiscWatch, FrameWatch, LongTaskWatch, TaskLagWatch, deviceFields, diagLine, flushSocket, installAudioWatch, joinFields, latencySource, readGame, readSoftwareGl, reportFields } from './diag.js';
@@ -314,6 +315,16 @@ function showMemberStatus() {
 // ends (web/diag.js). It reads counters; it never touches the game. The audio watch is installed at load, before the game makes its
 // audio context
 const audioWatch = installAudioWatch(window);
+// the page's master volume (web/volume.js): on every audio context the page makes, and the boot movies; remembered in this browser
+const volume = installMasterVolume(window, { level: recall(VOLUME_KEY, DEFAULT_LEVEL), media: [$('movieVideo')] });
+volume.onChange((level) => {
+  remember(VOLUME_KEY, String(level));
+  for (const input of [$('volume'), $('opt_VOLUME')]) if (input && Number(input.value) !== level) input.value = String(level);
+  const out = $('opt_VOLUME')?.nextElementSibling;
+  if (out) out.textContent = level + '%';
+});
+$('volume').value = String(volume.level);
+$('volume').addEventListener('input', () => volume.set($('volume').value));
 const LAST_DIAG = 'wotlane.lastdiag';
 let diagReporter = null;
 
@@ -790,7 +801,7 @@ function init() {
     return;
   }
   initCreations(STAGES);
-  initSettings({ remember, recall });
+  initSettings({ remember, recall, onPage: (key, value) => { if (key === VOLUME_KEY) volume.set(value); } });
   initReport({ send: sendReport }).available(!!lastDiag());   // after a match the page has reloaded: its numbers are what the report holds
   if (window.wotmDirect) {
     leaveFront('Starting...');
