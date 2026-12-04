@@ -656,7 +656,7 @@ namespace wotm_net
         s.name = "CPU" + std::to_string(k + 1);
     }
 
-    void Server::onReady(Match &m, int si)
+    void Server::onReady(Match &m, int si, uint32_t frame)
     {
         Slot &s = m.slots[static_cast<size_t>(si)];
         if (!s.joiner || !s.bot || !s.hasState || s.gone)
@@ -665,6 +665,8 @@ namespace wotm_net
         for (size_t i = 0; i < m.slots.size(); ++i)
             if (!m.slots[i].gone || m.slots[i].bot)
                 newest = std::max(newest, m.inputs.nextMissing(static_cast<int>(i)));
+        if (frame + kReadyLag < newest)
+            return;
         const uint32_t t = newest + s.advised + 2u;
         for (uint32_t f = m.inputs.nextMissing(si); f < t; ++f)
             m.inputs.set(si, f, PadState::botInput());
@@ -2134,7 +2136,7 @@ namespace wotm_net
         {
             proto::Ready r;
             if (m && m->started && proto::decode(data, r))
-                onReady(*m, si);
+                onReady(*m, si, r.frame);
             break;
         }
         case proto::Type::Window:

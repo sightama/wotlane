@@ -366,7 +366,10 @@ namespace wotm_net
         void tickTransfer(Match &m);
         // READY from a joiner that has the state: its seat becomes its own at a frame far enough ahead that its first input arrives in
         // time (the bot's inputs fill up to it), and the joiner hears it (Takeover)
-        void onReady(Match &m, int si);
+        // a joiner says it has run to `frame`: within kReadyLag of the room's newest frame it is seated (Takeover); further behind the room
+        // would wait for it, so it is not yet (it says ready again)
+        void onReady(Match &m, int si, uint32_t frame);
+        static constexpr uint32_t kReadyLag = 12;
         // a joiner's state hashes against the ones the room agreed on: one that differs refuses the joiner alone; kJoinerChecks equal
         // ones after its takeover make it a member like the others (its later hashes join the room's check)
         static constexpr int kJoinerChecks = 2;

@@ -5572,9 +5572,9 @@ namespace
                     if (frame % kHashEvery == 0)
                         client.sendHash(frame, hashOf(frame));
                     const bool catchingUp = joiner && client.firstMissing() > frame + kReadyWithin;
-                    if (joiner && !catchingUp && !saidReady && client.takeoverFrame() == MatchClient::kNoFrame)
+                    if (joiner && !catchingUp && client.takeoverFrame() == MatchClient::kNoFrame && (!saidReady || frame % 15 == 0))
                     {
-                        client.ready(frame);
+                        client.ready(frame);   // again until seated, as the game does
                         saidReady = true;
                     }
                     ++frame;
@@ -6020,6 +6020,30 @@ namespace
         CHECK(!got.empty() && got.size() == want.size());
         for (size_t k = 0; k < got.size() && k < want.size(); ++k)
             CHECK(got[k].bot() == want[k].bot() && got[k].buttons == want[k].buttons);
+        CHECK(!ana->failed);
+    }
+
+    // a joiner says ready at the frame it has run to: far behind the room it is not seated (the room would wait for it), close to it it is
+    TEST(world_joiner_ready_far_behind_the_room_is_not_seated_yet)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient j;
+        std::string err;
+        CHECK(j.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && j.waitStarted(5000));
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return j.snapshot(state, from); }));
+        CHECK(waitFor([&] { return ana->frame > from + 200; }));
+        j.ready(from);   // still at the state's frame, 200 behind
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(j.takeoverFrame() == MatchClient::kNoFrame);
+        j.ready(ana->frame);
+        CHECK(waitFor([&] { return j.takeoverFrame() != MatchClient::kNoFrame; }));
         CHECK(!ana->failed);
     }
 

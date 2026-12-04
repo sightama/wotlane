@@ -36,6 +36,7 @@ namespace wotm_dropin
     clk::time_point g_restoredAt;
     uint32_t g_restoredFrame = 0;
     constexpr uint32_t kReadyWithin = 6;     // a joiner this close to the newest frame its inputs allow says ready
+    constexpr uint32_t kReadyAgain = 15;     // a joiner not seated yet says ready again every this many frames
     constexpr double kGiveUpSec = 15.0;      // a joiner whose gap to that frame hasn't shrunk in this long gives up
     struct GapMark { clk::time_point at; uint32_t gap = 0; } g_gapMark;
     bool g_selfTest = false;                 // WOTM_DROPIN_SELFTEST (selfTest, below)
@@ -275,6 +276,8 @@ namespace wotm_dropin
         if (g_phase == Phase::Ready)
         {
             const uint32_t t = wotm_sync::g_net->takeoverFrame();
+            if (t == wotm_net::MatchClient::kNoFrame && frame % kReadyAgain == 0u)
+                wotm_sync::g_net->ready(frame);   // the server seats a joiner only close to the room: it hears again where this one is
             if (t == wotm_net::MatchClient::kNoFrame || frame + 1u < t)
                 return;
             g_phase = Phase::Playing;
