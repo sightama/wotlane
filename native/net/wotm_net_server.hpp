@@ -49,6 +49,7 @@ namespace wotm_net
         // (docs/investigacoes/2026-12-02/server-sizing: 16 lobbies of 8 players, each with a lobby and a match connection, is 256)
         int maxConnections = 300;
         int maxConnectionsPerAddress = 16;
+        int handshakeMs = 10000;   // a browser connection whose WebSocket handshake isn't done by then is closed
         int dropInputPercent = 0;               // test: discards this percentage of the input packets sent
         bool log = true;
         // public listing: with announceHost set, a thread announces this server to that master every announceEveryMs, with its lobby counts

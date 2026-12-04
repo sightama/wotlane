@@ -2322,7 +2322,7 @@ namespace wotm_net
             const bool alive = wsPending_[i]->pump();
             if (!wsPending_[i]->ready())
             {
-                if (alive)
+                if (alive && Clock::now() - wsPending_[i]->acceptedAt() < std::chrono::milliseconds(cfg_.handshakeMs))   // else it holds a place for nothing
                     ++i;
                 else
                     wsPending_.erase(wsPending_.begin() + static_cast<long>(i));

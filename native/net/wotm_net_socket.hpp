@@ -284,11 +284,8 @@ namespace wotm_net
         {
             if (s_ == kNoSocket)
                 return;
-            // what still waits (a refusal's reason) goes out first, for at most kCloseFlushMs: a peer that reads nothing doesn't hold the
-            // server longer than that
-            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kCloseFlushMs);
-            while (!out_.empty() && flushOnce() && !out_.empty() && std::chrono::steady_clock::now() < until)
-                waitSocket(s_, 10, true);
+            if (!out_.empty())   // what still waits (a refusal's reason) goes out if the system takes it now; nothing waits for it
+                flushOnce();
             out_.clear();
             if (s_ != kNoSocket)
                 closeSocket(s_);
@@ -325,7 +322,6 @@ namespace wotm_net
             out_.append(bytes, size);
             return flush();
         }
-        static constexpr int kCloseFlushMs = 50;
         bool flush() { return flushOnce(); }
         // sends what waits until the system takes no more; false (the socket closed) on an error
         bool flushOnce()

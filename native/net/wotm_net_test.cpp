@@ -3584,6 +3584,24 @@ namespace
         CHECK(readUntil(f, "ERROR").rfind("ERROR server-busy", 0) == 0u);
     }
 
+    // a browser connection that never finishes its WebSocket handshake is closed after handshakeMs: idle half-open connections don't
+    // hold the server's places
+    TEST(server_closes_a_connection_that_never_finishes_its_handshake)
+    {
+        ServerConfig cfg = wsTestConfig();
+        cfg.maxConnections = 1;
+        cfg.handshakeMs = 300;
+        RunningServer rs(cfg);
+        LineSocket idle;
+        CHECK(idle.connect("127.0.0.1", cfg.wsPort, 2000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        wotm_net::WsLink w;
+        std::string err;
+        CHECK(w.connect(wsUrl(cfg, "/lobby"), 2000, err));
+        w.sendLine("HELLO " + std::to_string(p::kProtocol) + " b1");
+        CHECK(readUntil(w, "WELCOME").rfind("WELCOME", 0) == 0u);
+    }
+
     TEST(ws_lobby_member_joins_a_tcp_members_lobby)
     {
         ServerConfig cfg = wsTestConfig();

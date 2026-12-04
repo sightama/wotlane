@@ -21,7 +21,9 @@ namespace wotm_net
         // client side: connect() opens it
         WsLink() = default;
         // server side: an accepted connection; pump() answers the handshake, then path() says what it is for
-        explicit WsLink(LineSocket accepted) : sock_(std::move(accepted)), server_(true), parser_(true) {}
+        explicit WsLink(LineSocket accepted) : sock_(std::move(accepted)), server_(true), parser_(true), acceptedAt_(std::chrono::steady_clock::now()) {}
+        // when the server accepted it (its handshake must be done within the server's handshakeMs)
+        std::chrono::steady_clock::time_point acceptedAt() const { return acceptedAt_; }
 
         // ws://host:port/path; waits up to `timeoutMs` for the server's answer
         bool connect(const std::string &url, int timeoutMs, std::string &err, const std::string &extraHeaders = {})
@@ -270,6 +272,7 @@ namespace wotm_net
         std::string head_, path_, userAgent_, forwardedAddress_, country_, host_, peerIp_;
         std::deque<std::string> lines_;
         std::deque<std::vector<uint8_t>> packets_;
+        std::chrono::steady_clock::time_point acceptedAt_{};
         std::string closeWhy_;
         uint32_t rttMs_ = 0;
         bool measured_ = false;
