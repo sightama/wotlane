@@ -2129,6 +2129,52 @@ namespace
         CHECK(!wotm_monsters::fits(spider, nullptr, 1));
     }
 
+    // The game wraps costumes (the fifth of a species repeats costume 0), but every Preytor brings its homing bugs from one pool of 12 (three each): five of
+    // a species overflow it into other globals. A lobby takes at most four of a species, a created skin included
+    TEST(lobby_takes_at_most_four_of_one_monster)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c, d, e, f;
+        hello(a, cfg.port);
+        const std::string code = createLobby(a, "Lobby", "Ana", 5);
+        CHECK(code.size() == 4u);
+        LineSocket *others[3] = {&b, &c, &d};
+        const char *names[3] = {"Bia", "Cy", "Di"};
+        for (int i = 0; i < 3; ++i)
+        {
+            hello(*others[i], cfg.port);
+            others[i]->sendLine("JOIN " + code + " " + names[i] + " 5");
+            CHECK(readUntil(*others[i], "JOINED") == "JOINED " + code);   // four Preytors
+        }
+        hello(e, cfg.port);
+        e.sendLine("JOIN " + code + " Edu 5");
+        CHECK(readUntil(e, "ERROR") == "ERROR that monster is full in the lobby (4 max), pick another");
+        e.sendLine("JOIN " + code + " Edu 5:myskin");
+        CHECK(readUntil(e, "ERROR") == "ERROR that monster is full in the lobby (4 max), pick another");   // a skin of it counts too
+        e.sendLine("JOIN " + code + " Edu 3");
+        CHECK(readUntil(e, "JOINED") == "JOINED " + code);
+        e.sendLine("MONSTER 5");   // changing to a full monster is refused as well
+        CHECK(readUntil(e, "ERROR") == "ERROR that monster is full in the lobby (4 max), pick another");
+        hello(f, cfg.port);
+        f.sendLine("JOIN " + code + " Fay 3");
+        CHECK(readUntil(f, "JOINED") == "JOINED " + code);   // other species still fill up the lobby
+        // the first MEMBERS line that shows `who` (earlier ones are in the socket's buffer)
+        auto membersWith = [](LineSocket &s, const std::string &who) {
+            for (int i = 0; i < 12; ++i)
+            {
+                const std::string line = readUntil(s, "MEMBERS");
+                if (line.find(who) != std::string::npos)
+                    return true;
+            }
+            return false;
+        };
+        b.sendLine("MONSTER 7");   // a Preytor leaves the group of four...
+        CHECK(membersWith(b, "Bia:7"));
+        e.sendLine("MONSTER 5");   // ...and a place is free again
+        CHECK(membersWith(e, "Edu:5"));
+    }
+
     TEST(lobby_refuses_a_second_goliath)
     {
         ServerConfig cfg = testConfig();

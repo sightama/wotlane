@@ -498,6 +498,15 @@ namespace wotm_net
             }
             return true;
         }
+        int same = 0;
+        for (int m : l.members)
+            if (m != except && conns_[static_cast<size_t>(m)]->pick.monster == monster)
+                ++same;
+        if (same >= wotm_monsters::kMaxOfOne)
+        {
+            err = "that monster is full in the lobby (" + std::to_string(wotm_monsters::kMaxOfOne) + " max), pick another";
+            return false;
+        }
         if (!pick.skin.empty())
         {
             for (int m : l.members)
