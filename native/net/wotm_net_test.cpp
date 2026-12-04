@@ -6174,6 +6174,30 @@ namespace
         CHECK(!ana->failed);
     }
 
+    // a joiner still catching up plays no seat: its path doesn't count toward the lead the members are measured against, so a long round
+    // trip of its doesn't make the member look behind (held back or taken out as slow)
+    TEST(world_joiner_catching_up_moves_no_members_holdback)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient slow;   // gets the state and never says ready
+        std::string err;
+        CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
+        rs.server.setTestRtt(250);
+        const size_t from = ana->waits.size();
+        std::this_thread::sleep_for(std::chrono::seconds(6));
+        rs.server.setTestRtt(0);
+        CHECK(!ana->failed && ana->client.status() == Status::Running);
+        double waited = 0;
+        for (size_t i = from; i < ana->waits.size(); ++i)
+            waited += ana->waits[i];
+        CHECK(waited < 500.0);
+    }
+
     // two joiners at once share one state transfer, both take their seats, and both pass their checks
     TEST(world_two_joiners_at_once_both_take_their_seats)
     {

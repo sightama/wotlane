@@ -1670,12 +1670,12 @@ namespace wotm_net
         m.lastBehind = now;
         uint32_t lead = 0;
         for (size_t i = 0; i < m.slots.size(); ++i)
-            if (!m.slots[i].gone)
+            if (!m.slots[i].gone && !m.slots[i].bot)   // a joiner catching up plays no seat yet
                 lead = std::max(lead, reach(m, i));
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
             Slot &s = m.slots[i];
-            if (s.gone || !s.peer)
+            if (s.gone || !s.peer || s.bot)
                 continue;
             const uint32_t behind = lead - reach(m, i);
             s.window.behindMax = std::max(s.window.behindMax, behind);
@@ -1694,7 +1694,7 @@ namespace wotm_net
         m.lastHoldback = now;
         uint32_t lead = 0, frame = 0xFFFFFFFFu;
         for (size_t i = 0; i < m.slots.size(); ++i)
-            if (!m.slots[i].gone)
+            if (!m.slots[i].gone && !m.slots[i].bot)   // a joiner catching up plays no seat yet
             {
                 lead = std::max(lead, reach(m, i));
                 frame = std::min(frame, m.inputs.nextMissing(static_cast<int>(i)));
