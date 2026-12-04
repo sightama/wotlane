@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import os from 'node:os';
 import { parseArgs } from 'node:util';
 import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO } from './lib/infra.mjs';
+import { envInit } from './lib/player.mjs';
 
 const USAGE = `Usage: node tools/browser_mp_test/dropin.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [options]
   --members N          players in the world before the join (1 to 4: the joiner takes a bot's seat among 5 to 8; default 2)
@@ -59,11 +60,13 @@ const reports = (text, name) => [...text.matchAll(new RegExp(`src=client lobby=W
 const frameOf = (name) => Math.max(-1, ...reports(serverLog(), name).map((r) => r.frame));
 
 async function joinWorld(browser, name, monster, env = []) {
-  const page = await (await browser.newContext({ viewport: { width: 640, height: 400 } })).newPage();
+  const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
+  // the page passes only its own variables from the address on: test-only ones reach the game through the Module setter
+  if (env.length) await context.addInitScript(envInit, Object.fromEntries(env.map((e) => e.split('='))));
+  const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  const extra = env.map((e) => '&' + e.split('=').map(encodeURIComponent).join('=')).join('');
-  await page.goto(`http://127.0.0.1:${web}/?world=1&server=ws://127.0.0.1:${ws}${extra}`);
+  await page.goto(`http://127.0.0.1:${web}/?world=1&server=ws://127.0.0.1:${ws}`);
   await page.fill('#name', name);
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
   await page.selectOption('#monster', monster);
@@ -106,6 +109,11 @@ try {
     await sleep(1000);
   }
   const text = serverLog();
+  if (v['joiner-env'].length) {
+    const env = await joiner.page.evaluate(() => ({ ...(window.Module?.ENV ?? {}) })).catch(() => ({}));
+    const lost = v['joiner-env'].filter((e) => env[e.split('=')[0]] !== e.split('=')[1]);
+    check('the joiner\'s game has its --joiner-env', lost.length === 0, lost.length ? `missing: ${lost.join(' ')}` : v['joiner-env'].join(' '));
+  }
   check('the joiner got a bot\'s seat among 5 to 8', joinMatch.test(text), joinMatch.exec(text)?.[0] ?? '');
   const state = /the fight's state at frame (\d+) arrived \((\d+) bytes, (\d+) ms, (\d+) of (\d+) donor/.exec(text);
   check('a member sent the fight\'s state and the server relayed it', !!state, state ? `frame ${state[1]}, ${state[2]} bytes, ${state[3]} ms, ${state[4]} of ${state[5]} donor(s) alike` : '');

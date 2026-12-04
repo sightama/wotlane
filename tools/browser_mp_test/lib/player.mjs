@@ -11,7 +11,7 @@ export { sleep };
 
 // Test-only environment for the game (PS2X_*, WOTM_*): a Module setter adds a preRun step after boot.js's own, so these reach the
 // runtime's ENV the way the page's variables do. Nothing in web/ changes.
-function envInit(env) {
+export function envInit(env) {
   let module;
   Object.defineProperty(window, 'Module', {
     configurable: true,
