@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Dir } from './fakefs.mjs';
 import { MOVIE_MODES, DEFAULT_MODE } from './movies.js';
+import { DEFAULT_LEVEL } from './volume.js';
 import {
   OPTIONS, TABS, parseIni, setIni, setOption, choiceFor, readSettings, updateSetting, settingsSaved, optionsOf, lightMatchDrawing,
 } from './settings.js';
@@ -33,6 +34,10 @@ test('every option is a native key, with the native default', () => {
 
 test('every option offers its default and no value twice', () => {
   for (const o of OPTIONS) {
+    if (o.range) {   // a slider: its default sits in its range
+      assert.ok(Number(o.def) >= o.range.min && Number(o.def) <= o.range.max, `${o.key} does not offer its default`);
+      continue;
+    }
     const values = o.choices.map(([v]) => v);
     assert.ok(values.includes(o.def), `${o.key} does not offer its default`);
     assert.equal(new Set(values).size, values.length, `${o.key} offers a value twice`);
@@ -67,12 +72,18 @@ test('what an online match fixes matches the native profile', () => {
   assert.deepEqual(lobby, ['WOTM_FASTMONSTERS', 'WOTM_SUPERJUMP', 'WOTM_TURBO']);
 });
 
-test('the options the page keeps itself are the startup movies, with the modes movies.js plays', () => {
+test('the options the page keeps itself are the startup movies, with the modes movies.js plays, and the master volume (web/volume.js)', () => {
   const pageOnly = OPTIONS.filter((o) => o.page);
-  assert.deepEqual(pageOnly.map((o) => o.key), ['MOVIES']);
-  assert.deepEqual(pageOnly[0].choices.map(([v]) => v), MOVIE_MODES);
-  assert.equal(pageOnly[0].def, DEFAULT_MODE);
-  assert.ok(!kEnv.includes('MOVIES'));
+  assert.deepEqual(pageOnly.map((o) => o.key), ['VOLUME', 'MOVIES']);
+  const movies = pageOnly.find((o) => o.key === 'MOVIES');
+  assert.deepEqual(movies.choices.map(([v]) => v), MOVIE_MODES);
+  assert.equal(movies.def, DEFAULT_MODE);
+  const volume = pageOnly.find((o) => o.key === 'VOLUME');
+  assert.equal(volume.def, String(DEFAULT_LEVEL));
+  assert.deepEqual(volume.range, { min: 0, max: 100, step: 5 });   // a slider, not a list of choices
+  assert.equal(volume.choices, undefined);
+  assert.equal(volume.group, 'Sound');
+  assert.ok(!kEnv.includes('MOVIES') && !kEnv.includes('VOLUME'));
 });
 
 test('tabs list their options in order and every option has a tab', () => {

@@ -18,18 +18,40 @@ export const pageKey = (option) => option.key.toLowerCase();
 function optionRow(option, text, onChange, recall) {
   const id = 'opt_' + option.key;
   const { value, custom } = option.page ? { value: recall(pageKey(option), option.def), custom: false } : choiceFor(option, text);
-  const select = Object.assign(document.createElement('select'), { id });
-  if (option.page) select.dataset.page = '1';   // kept by the page itself: it never clashes with a running game's files
-  for (const [v, label] of option.choices) select.add(new Option(label, v, false, v === value));
-  if (custom) select.add(new Option(`Custom (${value})`, value, true, true));
-  select.addEventListener('change', () => onChange(option, select));
+  const control = option.range ? rangeControl(option, id, value, onChange) : selectControl(option, id, value, custom, onChange);
+  if (option.page) control.dataset.page = '1';   // kept by the page itself: it never clashes with a running game's files
   const label = Object.assign(document.createElement('label'), { htmlFor: id, textContent: option.label });
   const hint = Object.assign(document.createElement('span'), { className: 'hint', textContent: [option.hint, onlineNote(option)].filter(Boolean).join(' ') });
   const row = document.createElement('div');
   row.className = 'option';
   row.dataset.group = option.group;
-  row.append(label, select, hint);
+  row.append(label, option.range ? withReadout(control) : control, hint);
   return row;
+}
+
+// the slider with its value next to it
+function withReadout(input) {
+  const out = Object.assign(document.createElement('output'), { htmlFor: input.id, textContent: input.value + '%' });
+  input.addEventListener('input', () => { out.textContent = input.value + '%'; });
+  const box = document.createElement('span');
+  box.className = 'range';
+  box.append(input, out);
+  return box;
+}
+
+function selectControl(option, id, value, custom, onChange) {
+  const select = Object.assign(document.createElement('select'), { id });
+  for (const [v, label] of option.choices) select.add(new Option(label, v, false, v === value));
+  if (custom) select.add(new Option(`Custom (${value})`, value, true, true));
+  select.addEventListener('change', () => onChange(option, select));
+  return select;
+}
+
+// a slider, saved as it moves
+function rangeControl(option, id, value, onChange) {
+  const input = Object.assign(document.createElement('input'), { type: 'range', id, min: option.range.min, max: option.range.max, step: option.range.step, value });
+  input.addEventListener('input', () => onChange(option, input));
+  return input;
 }
 
 // what an online match does with the option
@@ -68,7 +90,8 @@ function groupedRows(rows) {
   return out;
 }
 
-export function initSettings({ remember, recall }) {
+// `onPage(key, value)`: a page option changed (its value is remembered already); the page applies it at once where it can
+export function initSettings({ remember, recall, onPage = () => {} }) {
   const home = $('home'), card = $('settings');
   const say = (text) => { $('settingsMsg').textContent = text; };
   const saves = initSaves();
@@ -78,7 +101,8 @@ export function initSettings({ remember, recall }) {
   async function save(option, select) {
     if (option.page) {
       remember(pageKey(option), select.value);
-      return say(SAVED);
+      onPage(pageKey(option), select.value);
+      return say(option.range ? 'Saved.' : SAVED);
     }
     const before = choiceFor(option, text).value;
     if (select.value === before) return;   // the file's own value, picked again
@@ -97,7 +121,7 @@ export function initSettings({ remember, recall }) {
       if (!holder) continue;
       holder.replaceChildren(...groupedRows(optionsOf(tab.id).map((o) => optionRow(o, text, save, recall))));
     }
-    for (const select of card.querySelectorAll('.options select')) select.disabled = !editable && !select.dataset.page;
+    for (const control of card.querySelectorAll('.options select, .options input')) control.disabled = !editable && !control.dataset.page;
     binds = null;   // read again from the file just read
     renderKeys();
   }

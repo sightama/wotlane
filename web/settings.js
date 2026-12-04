@@ -43,6 +43,10 @@ export const OPTIONS = [
     choices: [['0', 'Display rate'], ['60', '60']] },
   toggle('WOTM_HUDWIDE', 'display', 'Picture', 'Wide HUD', 'Health bars at the edges of a wide screen. Off keeps the original layout.', '1'),
 
+  // `page`: kept in this browser by the page (localStorage), not in settings.ini, which the game rewrites without keys it does not know;
+  // `range`: a slider instead of a list of choices. The master volume applies at once (web/volume.js), in the game too
+  { key: 'VOLUME', page: true, range: { min: 0, max: 100, step: 5 }, tab: 'game', group: 'Sound', label: 'Master volume', def: '100',
+    hint: 'All the sound, including the narrator and the boot movies. Changes at once, in the game too; 0 is mute. Only in this browser.' },
   { key: 'WOTM_VOL_SFX', tab: 'game', group: 'Sound', label: 'Effects volume', def: '100',
     hint: 'Hits, roars, crashes and menu sounds. Only on this computer.', choices: percents(0, 100, 10) },
   { key: 'WOTM_VOL_MUSIC', tab: 'game', group: 'Sound', label: 'Music volume', def: '100',
@@ -50,7 +54,6 @@ export const OPTIONS = [
   { key: 'WOTM_ANNOUNCER', tab: 'game', group: 'Sound', label: 'Narrator', def: '1',
     hint: 'A voice calls out the monster and the level you pick, or the monster roars.',
     choices: [['0', 'Off'], ['1', 'Voice'], ['2', 'Monster roar']] },
-  // `page`: kept in this browser by the page (localStorage), not in settings.ini, which the game rewrites without keys it does not know
   { key: 'MOVIES', page: true, tab: 'game', group: 'Startup', label: 'Startup movies', def: 'skippable',
     hint: 'The two boot movies play over the game while it loads (about 8 MB, fetched only when they play). Single player only. Off fetches nothing.',
     choices: [['skippable', 'Skippable'], ['original', 'Original (cannot be skipped)'], ['off', 'Off']] },
