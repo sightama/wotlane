@@ -195,7 +195,10 @@ namespace wotm_dropin
         g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, g_firstFrame);   // once seated, it can send the state too
         const uint32_t pc = wotm_rollback::g_ctx->pc;
         if (!wotm_rollback::g_state.load(s))
+        {   // a piece refused midway leaves the ones before it written: this PC's own first frame comes back before it stops
+            wotm_rollback::g_state.load(g_firstFrame);
             return giveUp("the fight's state can't be restored on this PC; join again");
+        }
         if (const std::string bad = outOfRange(pc); !bad.empty())
         {   // nothing has used it yet: this PC's own first frame comes back before it stops
             wotm_rollback::g_state.load(g_firstFrame);
