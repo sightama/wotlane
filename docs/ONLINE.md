@@ -92,7 +92,7 @@ The launcher opens in **simple mode**: your name, your monster and three buttons
   joins another server. Spaces, a space instead of the slash, a lower-case code, a missing port (7777) and a `wotm://` prefix are
   all accepted. From a Mac or Linux terminal: `sh tools/play_online.sh --host` prints the code, `--join <CODE>` joins it.
 - In the lobby every player can still change monster until the match starts (the lobby's `MONSTER` command); the players line shows
-  each one's monster, and a monster the lobby refuses (its costumes are taken) goes back to the one the server holds.
+  each one's monster, and a monster the lobby refuses (its costumes are taken, or four players already play it: the homing bugs of every monster come from one pool of 12, which a fifth Preytor would overflow, created skins of the monster counting too) goes back to the one the server holds.
 - **Play offline**: a fight against the computer on this PC (off while in a lobby: Leave first).
 The line at the bottom says what is going on in plain words (server errors are translated: can't reach the host, version or files
 differ, invite no longer open, game already started, name taken, game full). **Advanced** opens the full window described below

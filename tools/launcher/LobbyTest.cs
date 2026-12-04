@@ -261,6 +261,7 @@ static class LobbyTest
                 Check(says("lobby is in a match; wait for it to end", "That game has already started"), "in a match");
                 Check(says("name already taken in the lobby", "Someone in that game already uses your name"), "name taken");
                 Check(says("lobby is full", "That game is full"), "full");
+                Check(says("that monster is full in the lobby (4 max), pick another", "Four players in this game already have that monster"), "monster full");
                 Check(LobbyClient.FriendlyError("unknown command: X") == "Problem: unknown command: X", "anything else stays readable");
             });
             Run("modifier_list", delegate
