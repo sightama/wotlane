@@ -276,8 +276,19 @@ namespace wotm_dropin
         if (g_phase == Phase::Ready)
         {
             const uint32_t t = wotm_sync::g_net->takeoverFrame();
-            if (t == wotm_net::MatchClient::kNoFrame && frame % kReadyAgain == 0u)
-                wotm_sync::g_net->ready(frame);   // the server seats a joiner only close to the room: it hears again where this one is
+            if (t == wotm_net::MatchClient::kNoFrame)
+            {
+                // the server seats a joiner only close to the room: one whose inputs show it behind catches up again, else it says again
+                // where it is
+                if (wotm_sync::g_net->firstMissing() > frame + kReadyWithin + wotm_sync::g_net->delay())
+                {
+                    g_phase = Phase::CatchingUp;
+                    g_gapMark = {clk::now(), 0xFFFFFFFFu};
+                    return;
+                }
+                if (frame % kReadyAgain == 0u)
+                    wotm_sync::g_net->ready(frame);
+            }
             if (t == wotm_net::MatchClient::kNoFrame || frame + 1u < t)
                 return;
             g_phase = Phase::Playing;
