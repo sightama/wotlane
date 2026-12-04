@@ -32,15 +32,18 @@ namespace wotm_world
     {
         int size[kSlots];
         int body[kSlots];
+        uint32_t pos[kSlots];
         int hits;
     } g_logged{};
     PS2Runtime::RecompiledFunction g_origDeathInto = nullptr, g_origUpdate = nullptr, g_origTakeDamage = nullptr;
     PS2Runtime::RecompiledFunction g_origGameUpdate = nullptr, g_origGameUpdate2 = nullptr;
+    int g_testMilli = 0;   // WOTM_GROW_MILLI=<n> (offline only): every monster is drawn and sized at n/1000, past Grow's cap (measuring bigger sizes)
+    int g_posEvery = 0;    // WOTM_POSLOG=<frames> (offline only): every monster's position and health are logged every that many frames ([pos] lines, tools/grow_stuck.py)
     int g_testStreak = -1;   // WOTM_GROW_STREAK=<k> (offline only): every monster plays as if on a streak of k kills, to try the size without a fight
 
     bool on(int bit) { return (wotm_sync::g_mods & bit) != 0; }
     int streakOf(int slot) { return g_testStreak >= 0 ? g_testStreak : g_state.streak[slot]; }
-    int sizeMilliOf(int slot) { return md::growSizeMilli(streakOf(slot)); }
+    int sizeMilliOf(int slot) { return g_testMilli > 0 ? g_testMilli : md::growSizeMilli(streakOf(slot)); }
     // the fight is one the book counts: Kills is on, Last Monster Standing is not (it counts there), and every monster fights for itself
     bool wanted() { return on(md::Kills) && !wotm_lms::on(); }
     bool counting(uint8_t *rdram) { return wanted() && wotm_lms::fightMode(rdram); }
@@ -153,6 +156,13 @@ namespace wotm_world
                 if (counting(rdram) && !wotm_rollback::hidden())
                     publish(rdram);
                 const int milli = sizeMilliOf(s);
+                if (g_posEvery > 0 && !wotm_rollback::hidden() && wotm_sync::g_index % static_cast<uint32_t>(g_posEvery) == 0 && g_logged.pos[s] != wotm_sync::g_index + 1u)
+                    if (const uint32_t cs = FAST_READ32(m + kMonCs) & 0x1FFFFFFFu; cs >= 0x1000u && cs + 0x1Cu <= PS2_RAM_SIZE)
+                    {
+                        g_logged.pos[s] = wotm_sync::g_index + 1u;
+                        std::fprintf(stderr, "[pos] f=%u s=%d x=%.1f y=%.1f z=%.1f hp=%.1f dead=%d\n", wotm_sync::g_index, s, rdFloat(rdram, cs + 0x10u), rdFloat(rdram, cs + 0x14u),
+                                     rdFloat(rdram, cs + 0x18u), rdFloat(rdram, m + kMonHealth), FAST_READ8(m + kMonDead));
+                    }
                 if (on(md::Grow) && (milli != 1000 || g_state.scaled[s]))   // at the game's own size nothing is written
                     if (md::writeCsScale(rdram, PS2_RAM_SIZE, FAST_READ32(m + kMonCs) & 0x1FFFFFFFu, thousandths(milli)))
                     {
@@ -199,7 +209,7 @@ namespace wotm_world
         if (!on(md::Grow))
             return 1.f;
         const int s = slotOf(rdram, m);
-        return s < 0 ? 1.f : thousandths(md::growCameraMilli(streakOf(s)));
+        return s < 0 ? 1.f : thousandths(g_testMilli > 0 ? g_testMilli : md::growCameraMilli(streakOf(s)));
     }
 
     // Grow makes the hit volumes as big as the drawn model. The translated game reads the body dimensions in about seventy places (the getters
@@ -269,10 +279,70 @@ namespace wotm_world
             g_origGetRearOffset(rdram, ctx, runtime);
     }
 
+    // StateClimb::transitionInto (a0 = the state, which holds its owner): with WOTM_POSLOG, each climb a monster starts is logged ([climb] lines,
+    // tools/grow_stuck.py: how high the climbs get at each size)
+    PS2Runtime::RecompiledFunction g_origClimbInto = nullptr;
+    void climbInto(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == wotm::fn::transitionInto__10StateClimb && g_posEvery > 0 && !wotm_rollback::hidden())
+        {
+            const uint32_t state = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
+            if (state >= 0x1000u && state + kStateOwner + 4u <= PS2_RAM_SIZE)
+                if (const int s = slotOf(rdram, FAST_READ32(state + kStateOwner)); s >= 0)
+                    std::fprintf(stderr, "[climb] f=%u s=%d\n", wotm_sync::g_index, s);
+        }
+        g_origClimbInto(rdram, ctx, runtime);
+    }
+
+    // StateClimb::transitionOK and StateClimb::transitionFeasible (a0 = the state): the checks the game runs before a climb may start. With
+    // WOTM_POSLOG each answer is logged ([climbtry] lines, check=ok or feasible, v = the verdict in v0), so a size at which no climb starts
+    // tells whether nobody tried or the game refused (tools/grow_stuck.py)
+    PS2Runtime::RecompiledFunction g_origClimbOK = nullptr, g_origClimbFeasible = nullptr;
+    void climbCheck(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, PS2Runtime::RecompiledFunction orig, const char *check)
+    {
+        int s = -1;
+        if (g_posEvery > 0 && !wotm_rollback::hidden())
+        {
+            const uint32_t state = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
+            if (state >= 0x1000u && state + kStateOwner + 4u <= PS2_RAM_SIZE)
+                s = slotOf(rdram, FAST_READ32(state + kStateOwner));
+        }
+        const uint32_t ra = GPR_U32(ctx, 31);
+        orig(rdram, ctx, runtime);
+        if (s >= 0 && ctx->pc == ra)
+            std::fprintf(stderr, "[climbtry] f=%u s=%d check=%s v=%u\n", wotm_sync::g_index, s, check, GPR_U32(ctx, 2) & 0xFFu);
+    }
+    void climbOK(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == wotm::fn::transitionOK__10StateClimb)
+            climbCheck(rdram, ctx, runtime, g_origClimbOK, "ok");
+        else
+            g_origClimbOK(rdram, ctx, runtime);
+    }
+    void climbFeasible(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == wotm::fn::transitionFeasible__10StateClimb)
+            climbCheck(rdram, ctx, runtime, g_origClimbFeasible, "feasible");
+        else
+            g_origClimbFeasible(rdram, ctx, runtime);
+    }
+
     // WOTM_GROW_STREAK is read for each fight (the load, PLAY AGAIN), and never in a network match
     void readTestEnv()
     {
         g_testStreak = -1;
+        g_testMilli = 0;
+        g_posEvery = 0;
+        if (!wotm::settings::g_netProfile.load(std::memory_order_relaxed))
+        {
+            if (const char *e = std::getenv("WOTM_GROW_MILLI"); e && *e)
+            {
+                g_testMilli = std::clamp(std::atoi(e), 1000, 4000);
+                std::fprintf(stderr, "[world] WOTM_GROW_MILLI=%d: every monster is sized at that, past the cap (offline test)\n", g_testMilli);
+            }
+            if (const char *e = std::getenv("WOTM_POSLOG"); e && *e)
+                g_posEvery = std::clamp(std::atoi(e), 1, 3600);
+        }
         if (const char *e = std::getenv("WOTM_GROW_STREAK"); e && *e && !wotm::settings::g_netProfile.load(std::memory_order_relaxed))
         {
             g_testStreak = std::clamp(std::atoi(e), 0, md::kGrowMaxKills);
@@ -296,6 +366,9 @@ namespace wotm_world
         g_origTakeDamage = hookOf(runtime, kTakeDamage, &takeDamage);
         g_origGameUpdate = hookOf(runtime, kGameUpdate, &gameUpdate);
         g_origGameUpdate2 = hookOf(runtime, kGameUpdate2, &gameUpdate2);
+        g_origClimbInto = hookOf(runtime, wotm::fn::transitionInto__10StateClimb, &climbInto);
+        g_origClimbOK = hookOf(runtime, wotm::fn::transitionOK__10StateClimb, &climbOK);
+        g_origClimbFeasible = hookOf(runtime, wotm::fn::transitionFeasible__10StateClimb, &climbFeasible);
         g_origGetHeight = hookOf(runtime, wotm::fn::getHeight__C7Monster, &getHeight);
         g_origGetHeightAboveCOG = hookOf(runtime, wotm::fn::getHeightAboveCOG__C7Monster, &getHeightAboveCOG);
         g_origGetWidth = hookOf(runtime, wotm::fn::getWidth__C7Monster, &getWidth);
