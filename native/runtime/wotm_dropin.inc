@@ -31,7 +31,17 @@ namespace wotm_dropin
     uint32_t g_firstFrameMax = 0;            // the fight's starting delay: the frames before it are neutral for everyone
     wotm::dropin::Baseline g_baseline;       // a member's: the first frame's hashes
     rb::Snapshot g_firstFrame;               // a joiner's: the whole first frame, until it rebuilt the room's state on it
-    std::thread g_encoder;                   // a member's state on its way out
+    // a member's state on its way out; joined when the program ends (a finished thread never joined would end it with std::terminate),
+    // while the baseline and the network it uses still exist (both are defined before it)
+    struct Encoder
+    {
+        std::thread thread;
+        ~Encoder()
+        {
+            if (thread.joinable())
+                thread.join();
+        }
+    } g_encoder;
     uint32_t g_answered = wotm_net::MatchClient::kNoFrame;   // the frame of the last ask it answered
     clk::time_point g_restoredAt;
     uint32_t g_restoredFrame = 0;
@@ -69,9 +79,9 @@ namespace wotm_dropin
         if (!kept)
             wotm_rollback::g_state.save(*s, frame);
         const double saveMs = ms(t0, clk::now());
-        if (g_encoder.joinable())
-            g_encoder.join();
-        g_encoder = std::thread([s, saveMs] {
+        if (g_encoder.thread.joinable())
+            g_encoder.thread.join();
+        g_encoder.thread = std::thread([s, saveMs] {
             const auto t1 = clk::now();
             const std::vector<uint8_t> bytes = wotm::dropin::encode(wotm_rollback::g_state, *s, g_baseline);
             wotm_sync::g_net->sendSnapshot(s->frame, bytes);
