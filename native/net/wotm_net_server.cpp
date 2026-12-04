@@ -2171,6 +2171,8 @@ namespace wotm_net
             return reject("different protocol");
         if (dataOf(peer))
             return reject("this connection already holds a player");
+        if (j.token.empty())   // a bot's seat has none: no token, no seat
+            return reject("unknown token");
         for (size_t li = 0; li < lobbies_.size(); ++li)
         {
             Match *m = lobbies_[li].match.get();

@@ -5940,6 +5940,25 @@ namespace
         CHECK(!ana->failed);
     }
 
+    // a bot's seat has no token: a match connection that brings none is refused and holds no seat, and the next joiner still gets it
+    TEST(world_bot_seat_is_not_taken_with_an_empty_token)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        ClientConfig none = joinerConfig(cfg, fight);
+        none.token.clear();
+        MatchClient intruder;
+        std::string err;
+        CHECK(intruder.start(none, err));
+        CHECK(waitFor([&] { return intruder.status() == Status::Rejected; }));
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(!ana->failed);
+    }
+
     // a joiner that gives up before its takeover (its device can't catch up) closes its match connection: it leaves the world's lobby
     // and its seat is free for the next joiner at once, long before the drop-in time limit
     TEST(world_joiner_that_gives_up_frees_its_seat_at_once)
