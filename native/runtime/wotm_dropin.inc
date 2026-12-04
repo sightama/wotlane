@@ -148,6 +148,14 @@ namespace wotm_dropin
         wotm_rollback::g_runtime->requestStop();
     }
 
+    // a joiner that can't go on: it leaves the fight at once (the server gives its seat back to the bot and frees it for the next
+    // joiner) and shows why
+    void giveUp(const std::string &why)
+    {
+        wotm_sync::g_net->stop();
+        wotm_sync::netFail(why);
+    }
+
     // a joiner at its first frame: waits for the room's state, rebuilds it on that frame and restores it
     void restoreRoomState()
     {
@@ -169,16 +177,16 @@ namespace wotm_dropin
         rb::Snapshot s;
         std::string why;
         if (!wotm::dropin::decode(wotm_rollback::g_state, g_firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, why))
-            return wotm_sync::netFail("the fight's state can't be read (" + why + "); join again");
+            return giveUp("the fight's state can't be read (" + why + "); join again");
         const auto t2 = clk::now();
         g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, g_firstFrame);   // once seated, it can send the state too
         const uint32_t pc = wotm_rollback::g_ctx->pc;
         if (!wotm_rollback::g_state.load(s))
-            return wotm_sync::netFail("the fight's state can't be restored on this PC; join again");
+            return giveUp("the fight's state can't be restored on this PC; join again");
         if (const std::string bad = outOfRange(pc); !bad.empty())
         {   // nothing has used it yet: this PC's own first frame comes back before it stops
             wotm_rollback::g_state.load(g_firstFrame);
-            return wotm_sync::netFail("the fight's state has values this game can't use (" + bad + "); join again");
+            return giveUp("the fight's state has values this game can't use (" + bad + "); join again");
         }
         g_firstFrame = rb::Snapshot{};   // 49 MB no longer needed
         g_restoredAt = clk::now();
@@ -212,7 +220,7 @@ namespace wotm_dropin
         if (gap < g_gapMark.gap)
             g_gapMark = {now, gap};
         else if (ms(g_gapMark.at, now) > kGiveUpSec * 1000.0)
-            wotm_sync::netFail("this device can't catch up with the fight (it falls further behind); try again later");
+            giveUp("this device can't catch up with the fight (it falls further behind); try again later");
     }
 
     // rtMain's frame boundary, right after wotm_rollback::boundary and before wotm_sync::frame
@@ -245,7 +253,7 @@ namespace wotm_dropin
                              g_firstFrameMax);
                 g_phase = Phase::Off;
                 if (g_joiner)
-                    wotm_sync::netFail("this PC can't join the fight in progress (its first frame came too late); join again");
+                    giveUp("this PC can't join the fight in progress (its first frame came too late); join again");
                 return;
             }
             const auto t0 = clk::now();

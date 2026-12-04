@@ -5938,6 +5938,26 @@ namespace
         CHECK(!ana->failed);
     }
 
+    // a joiner that gives up before its takeover (its device can't catch up) closes its match connection: it leaves the world's lobby
+    // and its seat is free for the next joiner at once, long before the drop-in time limit
+    TEST(world_joiner_that_gives_up_frees_its_seat_at_once)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        MatchClient slow;
+        std::string err;
+        CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
+        slow.stop();
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(!ana->failed);
+    }
+
     // a joiner whose match connection is up but whose seat is still the bot's leaves the world's lobby (the page goes away, or the
     // world rotates its stage): its match connection is refused and closed, and the seat is free for the next joiner
     TEST(world_joiner_leaving_the_lobby_before_its_takeover_is_refused_and_frees_the_seat)
