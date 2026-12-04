@@ -143,6 +143,12 @@ namespace wotm_net
             const Player *p = find(player);
             return p && frame >= p->dropFrame;
         }
+        // the frame a dropped player is neutral from (0xFFFFFFFF if it was never dropped)
+        uint32_t dropFrame(int player) const
+        {
+            const Player *p = find(player);
+            return p ? p->dropFrame : 0xFFFFFFFFu;
+        }
 
         // frames before `frame` won't be read again (they already ran everywhere that matters)
         void discardBefore(uint32_t frame)

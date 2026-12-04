@@ -751,6 +751,9 @@ namespace wotm_net
         for (const Slot &o : m.slots)
             st.names.push_back(o.name);
         send(s.peer, proto::kControl, proto::encode(st), true);
+        for (size_t q = 0; q < m.slots.size(); ++q)   // the seats of 1 to 4 already left: neutral from their drop frames, as the members know
+            if (m.slots[q].gone && !m.slots[q].bot && m.inputs.dropFrame(static_cast<int>(q)) != 0xFFFFFFFFu)
+                send(s.peer, proto::kControl, proto::encode(proto::Drop{static_cast<uint8_t>(q), m.inputs.dropFrame(static_cast<int>(q))}), true);
         if (m.transfer.active && !m.transfer.complete)
         {
             s.need.assign(m.slots.size(), m.transfer.asked);

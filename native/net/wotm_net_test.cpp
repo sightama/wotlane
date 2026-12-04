@@ -5880,6 +5880,28 @@ namespace
         CHECK(room->members[0]->snapshotFrame.load() == frame && room->members[1]->snapshotFrame.load() == frame);
     }
 
+    // a member of seats 1 to 4 that left is neutral from its drop frame: a later joiner hears of the drop too, so its timeline doesn't
+    // wait for that seat's inputs, and it takes its seat
+    TEST(world_joiner_after_a_member_left_hears_of_the_drop)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        const std::vector<uint8_t> state(70000, 0x37);
+        auto room = startWorldRoom(cfg, {state, state});
+        CHECK(waitFor([&] { return room->members[1]->frame > 60; }));
+        room->members[1]->halt();
+        room->members[1]->client.stop();
+        CHECK(waitFor([&] { return room->members[0]->client.dropFrame(1) != 0xFFFFFFFFu; }));
+        const uint32_t dropped = room->members[0]->client.dropFrame(1);
+        CHECK(waitFor([&] { return room->members[0]->frame > dropped + 60; }));
+        LineSocket b;
+        auto joiner = startJoiner(cfg, b, "Eva");
+        CHECK(waitFor([&] { return joiner->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        CHECK(joiner->client.dropFrame(1) == dropped);
+        CHECK(!room->members[0]->failed);
+    }
+
     // two members whose states differ: nobody can tell which is right, so the joiner is refused (the room plays on)
     TEST(world_two_members_that_disagree_refuse_the_joiner)
     {
