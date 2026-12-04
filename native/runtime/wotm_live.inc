@@ -1319,6 +1319,7 @@ static wotm::Scene &captureScene(int view = 0)
 // game frame (interpolation smooths between frames); a jump over 1500 (respawn) snaps. Its scene skips game-view culling (chaseScene).
 constexpr float kChaseBack = 260.f, kChaseUp = 380.f, kChaseMargin = 25.f, kChaseWallMargin = 5.f, kChaseMinDist = 150.f;
 static unsigned g_chasePulled = 0;   // frames the eye was pulled in, since the last [chase] line
+static double g_chaseAvoidUs = 0, g_chaseAvoidWorstUs = 0;   // time in the building queries per frame (sum and worst), same period
 static wotm::Scene &chaseScene()
 {
     static wotm::Scene s;   // collection only, like captureScene
@@ -1351,6 +1352,7 @@ static wotm::GameCamera chaseCamera(const wotm::Ram &ram, uint32_t monster, floa
     }
     const auto blocked = [&](const float a[3], const float b[3]) { return scene.segmentBlocked(ram, a, b); };
     const float open[3] = {want[0], want[1], want[2]};
+    const auto avoidStart = std::chrono::steady_clock::now();
     wotm::chasecam::pullIn(wantLook, want, kChaseMargin, kChaseMinDist, blocked);
     g_chasePulled += std::memcmp(open, want, sizeof open) != 0;
     const float jx = want[0] - pos[0], jy = want[1] - pos[1], jz = want[2] - pos[2];
@@ -1368,6 +1370,11 @@ static wotm::GameCamera chaseCamera(const wotm::Ram &ram, uint32_t monster, floa
     // the way there may cross a building the target doesn't; a small margin, so an eye that eases into a wall and is put back
     // each frame stays at the wall instead of jumping back and forth by kChaseMargin
     wotm::chasecam::pullIn(wantLook, pos, kChaseWallMargin, kChaseMinDist, blocked);
+    {
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - avoidStart).count();
+        g_chaseAvoidUs += us;
+        g_chaseAvoidWorstUs = std::max(g_chaseAvoidWorstUs, us);
+    }
     float f[3] = {look[0] - pos[0], look[1] - pos[1], look[2] - pos[2]};
     const float n = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
     if (!(n > 1e-3f))
@@ -1600,10 +1607,12 @@ void wotmCaptureFrame(const uint8_t *rdram)
             {
                 const uint32_t cs = ram.u32(m + 0xC);
                 const float dx = ch->cam.pos[0] - ram.f32(cs + 0x10), dy = ch->cam.pos[1] - ram.f32(cs + 0x14), dz = ch->cam.pos[2] - ram.f32(cs + 0x18);
-                std::fprintf(stderr, "[chase] player %d: camera %.0f units from the monster, %zu objects in the scene (no culling), transparent building in %u and camera pulled in from a building in %u of 300 frames\n",
-                             5 + k, std::sqrt(dx * dx + dy * dy + dz * dz), ch->items.size(), ghostFrames, wotm_live::g_chasePulled);
+                std::fprintf(stderr, "[chase] player %d: camera %.0f units from the monster, %zu objects in the scene (no culling), transparent building in %u and camera pulled in from a building in %u of 300 frames; building queries %.0f us per frame (worst %.0f, %zu buildings)\n",
+                             5 + k, std::sqrt(dx * dx + dy * dy + dz * dz), ch->items.size(), ghostFrames, wotm_live::g_chasePulled,
+                             wotm_live::g_chaseAvoidUs / 300.0, wotm_live::g_chaseAvoidWorstUs, cc.blockers.size());
                 ghostFrames = 0;
                 wotm_live::g_chasePulled = 0;
+                wotm_live::g_chaseAvoidUs = wotm_live::g_chaseAvoidWorstUs = 0;
             }
             sn.chase = std::move(ch);
         }
