@@ -6126,6 +6126,60 @@ namespace
         CHECK(bia->answered == 1);
     }
 
+    // two joiners at once share one state transfer, both take their seats, and both pass their checks
+    TEST(world_two_joiners_at_once_both_take_their_seats)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto bia = startJoiner(cfg, b, "Bia");
+        auto caio = startJoiner(cfg, c, "Caio");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame && caio->client.takeoverFrame() != MatchClient::kNoFrame; }));
+        CHECK(bia->client.localPlayer() != caio->client.localPlayer());
+        CHECK(waitFor([&] { return bia->frame > bia->client.takeoverFrame() + 60 && caio->frame > caio->client.takeoverFrame() + 60; }));
+        CHECK(!ana->failed && !bia->failed && !caio->failed);
+        CHECK(bia->client.status() == Status::Running && caio->client.status() == Status::Running);
+    }
+
+    // in a world fight of eight humans a player of seats 5 to 8 that leaves hands the seat to a bot: no drop, bot-marked inputs from then
+    TEST(world_fight_of_eight_humans_hands_a_left_seat_to_a_bot)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lobby;
+        std::vector<std::unique_ptr<WorldMember>> ms;
+        for (int i = 0; i < 8; ++i)
+        {
+            lobby.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorld(*lobby.back(), cfg.port, "P" + std::to_string(i), kWorldPicks[i]) == "JOINED WRLD");
+        }
+        for (int i = 0; i < 8; ++i)
+        {
+            Member m;
+            m.match = p::keyValues(p::words(readUntil(*lobby[static_cast<size_t>(i)], "MATCH")));
+            ClientConfig c = clientFor(cfg.port, m);
+            c.bots = p::seatList(m.match.at("bots"), 8);
+            ms.push_back(std::make_unique<WorldMember>());
+            std::string err;
+            CHECK(ms.back()->client.start(c, err));
+        }
+        for (auto &m : ms)
+            CHECK(m->client.waitStarted(5000));
+        for (auto &m : ms)
+            m->play();
+        CHECK(waitFor([&] { return ms[0]->frame > 40; }));
+        ms[5]->halt();
+        ms[5]->client.stop();
+        const uint32_t left = ms[0]->frame;
+        CHECK(waitFor([&] { return ms[0]->frame > left + 60; }));
+        CHECK(ms[0]->client.dropFrame(5) == 0xFFFFFFFFu);
+        CHECK(!ms[0]->inputsOf(left + 60).empty() && ms[0]->inputsOf(left + 60)[5].bot());
+        CHECK(!ms[0]->failed);
+    }
+
     // the state goes to a joiner only as fast as its connection takes it: a browser joiner that reads nothing never holds up the
     // server, so the members' inputs keep flowing while megabytes wait for it
     TEST(world_joiner_that_reads_nothing_never_holds_the_room)
