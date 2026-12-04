@@ -57,7 +57,7 @@ namespace wotm_net
     using SocketHandle = int;
     constexpr SocketHandle kNoSocket = -1;
     inline void closeSocket(SocketHandle s) { ::close(s); }
-    inline bool wouldBlock() { return errno == EWOULDBLOCK || errno == EAGAIN || errno == EINPROGRESS; }
+    inline bool wouldBlock() { return errno == EWOULDBLOCK || errno == EAGAIN || errno == EINPROGRESS || errno == EINTR; }   // EINTR: try again
     inline void setNonBlocking(SocketHandle s) { fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK); }
     inline bool socketsInit() { return true; }
 #endif
@@ -166,7 +166,7 @@ namespace wotm_net
         bool open() const override { return s_ != kNoSocket; }
         // A socket the server accepted never waits to send: what the system can't take now waits in this socket and goes out as pump()
         // runs. Past kMaxQueued (a peer that reads nothing) the socket is closed. queued() is what still waits
-        static constexpr size_t kMaxQueued = 1024u * 1024u;
+        static constexpr size_t kMaxQueued = 256u * 1024u;
         void queueSends() { queue_ = true; }
         size_t queued() const { return out_.size(); }
 
@@ -282,6 +282,14 @@ namespace wotm_net
 
         void close()
         {
+            if (s_ == kNoSocket)
+                return;
+            // what still waits (a refusal's reason) goes out first, for at most kCloseFlushMs: a peer that reads nothing doesn't hold the
+            // server longer than that
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kCloseFlushMs);
+            while (!out_.empty() && flushOnce() && !out_.empty() && std::chrono::steady_clock::now() < until)
+                waitSocket(s_, 10, true);
+            out_.clear();
             if (s_ != kNoSocket)
                 closeSocket(s_);
             s_ = kNoSocket;
@@ -317,7 +325,10 @@ namespace wotm_net
             out_.append(bytes, size);
             return flush();
         }
-        bool flush()
+        static constexpr int kCloseFlushMs = 50;
+        bool flush() { return flushOnce(); }
+        // sends what waits until the system takes no more; false (the socket closed) on an error
+        bool flushOnce()
         {
             size_t sent = 0;
             while (sent < out_.size())
@@ -329,6 +340,7 @@ namespace wotm_net
                     break;
                 else
                 {
+                    out_.clear();
                     close();
                     return false;
                 }

@@ -44,6 +44,11 @@ namespace wotm_net
         // a lobby left with only ghosts closes at once
         int lingerMs = 120000;
         int maxLingering = 4;
+        // connections held at once (lobby, match, and browsers still in their handshake), in all and from one client address: each queues up
+        // to LineSocket::kMaxQueued of sends the system can't take yet, and the e2-micro has about 480 MB
+        // (docs/investigacoes/2026-12-02/server-sizing: 16 lobbies of 8 players, each with a lobby and a match connection, is 256)
+        int maxConnections = 300;
+        int maxConnectionsPerAddress = 16;
         int dropInputPercent = 0;               // test: discards this percentage of the input packets sent
         bool log = true;
         // public listing: with announceHost set, a thread announces this server to that master every announceEveryMs, with its lobby counts
@@ -283,6 +288,10 @@ namespace wotm_net
 
         void log(const char *fmt, ...);
         void acceptAndReadLobby();
+        // the connections held (lobby links, browsers' match links and handshakes), and those from one client address ("": none counted)
+        size_t connections() const;
+        size_t connectionsFrom(const std::string &address) const;
+        static constexpr const char *kServerBusy = "ERROR server-busy too many connections right now; try again in a minute";
         void addConn(std::unique_ptr<LineLink> link, bool halfRate = false, std::string address = {}, std::string country = {});   // halfRate: a phone (its WebSocket User-Agent)
         void handleLine(int c, const std::string &line);
         void createLobby(int c, const std::vector<std::string> &w);

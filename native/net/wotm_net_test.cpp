@@ -3551,6 +3551,39 @@ namespace
     std::string wsUrl(const ServerConfig &c, const std::string &path) { return "ws://127.0.0.1:" + std::to_string(c.wsPort) + path; }
 
     // a browser in the lobby: the same lines as TCP, one per text frame
+    // each connection may queue sends the server can't get out yet, so the server holds a bounded number of them: past its cap from one
+    // client address, or past its cap in all, a new one hears why and is closed (a TCP or browser lobby alike)
+    TEST(server_refuses_connections_past_its_caps)
+    {
+        ServerConfig cfg = wsTestConfig();
+        cfg.maxConnectionsPerAddress = 2;
+        RunningServer rs(cfg);
+        const std::string from = "CF-Connecting-IP: 198.51.100.7\r\n";   // browsers behind the proxy, from one address
+        wotm_net::WsLink w[3];
+        std::string err;
+        for (int i = 0; i < 2; ++i)   // one after the other, so the third is the one past the cap
+        {
+            CHECK(w[i].connect(wsUrl(cfg, "/lobby"), 2000, err, from));
+            w[i].sendLine("HELLO " + std::to_string(p::kProtocol) + " b1");
+            CHECK(readUntil(w[i], "WELCOME").rfind("WELCOME", 0) == 0u);
+        }
+        CHECK(w[2].connect(wsUrl(cfg, "/lobby"), 2000, err, from));
+        CHECK(readUntil(w[2], "ERROR").rfind("ERROR server-busy", 0) == 0u);
+        wotm_net::WsLink other;   // another address is still welcome
+        CHECK(other.connect(wsUrl(cfg, "/lobby"), 2000, err, "CF-Connecting-IP: 198.51.100.8\r\n"));
+        other.sendLine("HELLO " + std::to_string(p::kProtocol) + " b1");
+        CHECK(readUntil(other, "WELCOME").rfind("WELCOME", 0) == 0u);
+
+        ServerConfig all = wsTestConfig();
+        all.maxConnections = 2;
+        RunningServer rs2(all);
+        LineSocket d, e, f;
+        CHECK(hello(d, all.port).rfind("WELCOME", 0) == 0u);
+        CHECK(hello(e, all.port).rfind("WELCOME", 0) == 0u);
+        CHECK(f.connect("127.0.0.1", all.port, 2000));
+        CHECK(readUntil(f, "ERROR").rfind("ERROR server-busy", 0) == 0u);
+    }
+
     TEST(ws_lobby_member_joins_a_tcp_members_lobby)
     {
         ServerConfig cfg = wsTestConfig();

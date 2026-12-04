@@ -274,7 +274,17 @@ namespace wotm_net
         LineSocket s;
         std::string peerIp;
         while (listener_.accept(s, &peerIp))
-            addConn(std::make_unique<LineSocket>(std::move(s)), false, proto::clientAddress(peerIp, ""));
+        {
+            const std::string address = proto::clientAddress(peerIp, "");
+            if (connections() >= static_cast<size_t>(cfg_.maxConnections) ||
+                connectionsFrom(address) >= static_cast<size_t>(cfg_.maxConnectionsPerAddress))
+            {
+                s.sendLine(kServerBusy);
+                s.close();
+                continue;
+            }
+            addConn(std::make_unique<LineSocket>(std::move(s)), false, address);
+        }
         for (size_t i = 0; i < conns_.size(); ++i)
         {
             if (!conns_[i])
@@ -291,6 +301,24 @@ namespace wotm_net
                 conns_[i].reset();
             }
         }
+    }
+
+    size_t Server::connections() const
+    {
+        return static_cast<size_t>(std::count_if(conns_.begin(), conns_.end(), [](const auto &c) { return c != nullptr; })) + wsPeers_.size() +
+               wsPending_.size();
+    }
+
+    size_t Server::connectionsFrom(const std::string &address) const
+    {
+        if (address.empty())
+            return 0;
+        size_t n = 0;
+        for (const auto &c : conns_)
+            n += c && c->address == address;
+        for (const auto &p : wsPeers_)
+            n += proto::clientAddress(p->link->peerIp(), p->link->forwardedAddress()) == address;
+        return n;
     }
 
     void Server::addConn(std::unique_ptr<LineLink> link, bool halfRate, std::string address, std::string country)
@@ -1916,7 +1944,7 @@ namespace wotm_net
     bool Server::caughtUp(PeerRef peer) const
     {
         if (peer.ws)
-            return peer.ws->link->queued() == 0;
+            return peer.ws->link->open() && peer.ws->link->queued() == 0;
         return peer.enet && enet_list_empty(&peer.enet->outgoingSendReliableCommands);
     }
 
@@ -2281,6 +2309,11 @@ namespace wotm_net
         std::string peerIp;
         while (wsListener_.accept(s, &peerIp))
         {
+            if (connections() >= static_cast<size_t>(cfg_.maxConnections))
+            {
+                s.close();   // no handshake yet to carry a reason
+                continue;
+            }
             wsPending_.push_back(std::make_unique<WsLink>(std::move(s)));
             wsPending_.back()->setPeerIp(peerIp);
         }
@@ -2297,6 +2330,13 @@ namespace wotm_net
             }
             std::unique_ptr<WsLink> link = std::move(wsPending_[i]);
             wsPending_.erase(wsPending_.begin() + static_cast<long>(i));
+            if (connectionsFrom(proto::clientAddress(link->peerIp(), link->forwardedAddress())) >= static_cast<size_t>(cfg_.maxConnectionsPerAddress))
+            {
+                if (link->path() == "/lobby")
+                    link->sendLine(kServerBusy);
+                link->close();
+                continue;
+            }
             if (link->path() == "/lobby")
             {
                 const bool phone = proto::halfRateUserAgent(link->userAgent());
