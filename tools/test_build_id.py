@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # ABOUTME: Tests for tools/build_id.py (the build identity the netcode compares): the same input in different folders gives the same id,
-# ABOUTME: any change of code changes it, and the compiler doesn't. Run: python tools/test_build_id.py
+# ABOUTME: any change of code changes it, the compiler and the server-only files don't. Run: python tools/test_build_id.py
 import re
 import sys
 import tempfile
@@ -27,6 +27,8 @@ def make_tree(root, ver='14.44.35207', native_text='int a;\n', crlf=False):
         repo / 'native' / 'a.hpp': native_text,
         repo / 'native' / 'runtime' / 'b.inc': 'void f();\n',
         repo / 'native' / 'net' / 'build' / 'junk.obj': 'ignored\n',   # build output: not part of the id
+        repo / 'native' / 'net' / 'wotm_net_proto.hpp': 'struct Hello {};\n',   # the wire: clients and server compile it
+        repo / 'native' / 'net' / 'wotm_net_server.cpp': 'void serve();\n',   # only wotm_server compiles it
         repo / 'tools' / 'runtime_patch' / 'wotm-runtime.patch': '+x\n',
         repo / 'recomp' / 'retail' / 'f_100.cpp': 'void f_100() {}\n',
         runtime / 'build_dev' / 'CMakeCache.txt': CACHE.format(ver=ver, repo=str(repo).replace('\\', '/')),
@@ -102,8 +104,9 @@ class BuildIdTest(unittest.TestCase):
 
 
 class SimulationIdTest(unittest.TestCase):
-    """The simulation id leaves out the files that only draw or present (build_id.PRESENTATION and NOT_IN_GAME): two builds that differ only there
-    compute the same states and may share a lobby; the full id still tells them apart (it picks the build a page loads)."""
+    """The simulation id leaves out the files that only draw or present (build_id.PRESENTATION), the ones not in the game (NOT_IN_GAME) and
+    the ones only wotm_server compiles (SERVER_ONLY): two builds that differ only there compute the same states and may share a lobby; the
+    full id still tells them apart (it picks the build a page loads)."""
 
     def ids(self, repo, runtime):
         return (build_id.compute(repo, runtime, 'build_dev', ps2recomp_commit='2c5fbb9', simulation=True),
@@ -143,6 +146,39 @@ class SimulationIdTest(unittest.TestCase):
             (repo / 'tools' / 'runtime_patch' / 'wotm-runtime.patch').write_text('+y\n')
             self.assertNotEqual(sim, self.ids(repo, runtime)[0])
 
+    def test_a_server_only_change_leaves_the_simulation_id(self):
+        # wotm_server is the only binary that compiles native/net's server files: a change there changes no player's states, so the
+        # players keep their build and only the server is redeployed. The wire (wotm_net_proto.hpp) is compiled by the clients too
+        # and still moves the id
+        with tempfile.TemporaryDirectory() as a:
+            repo, runtime = make_tree(Path(a))
+            sim, full = self.ids(repo, runtime)
+            (repo / 'native' / 'net' / 'wotm_net_server.cpp').write_text('void serve(int more);\n')
+            self.assertIn('native/net/wotm_net_server.cpp', build_id.SERVER_ONLY)
+            self.assertEqual(sim, self.ids(repo, runtime)[0])
+            self.assertNotEqual(full, self.ids(repo, runtime)[1])
+            (repo / 'native' / 'net' / 'wotm_net_proto.hpp').write_text('struct Hello { int version; };\n')
+            self.assertNotEqual(sim, self.ids(repo, runtime)[0])
+
+    def test_server_only_files_are_compiled_by_no_client(self):
+        # the proof that a SERVER_ONLY file never reaches a player's build: no file the clients compile (every native/ file outside
+        # SERVER_ONLY and NOT_IN_GAME) includes it, by basename or as net/<basename>. The clients link the whole wotm_net static
+        # library, but the linker only pulls an object that something they compiled refers to, which needs its header
+        server_names = {Path(rel).name for rel in build_id.SERVER_ONLY}
+        self.assertTrue(server_names)
+        left_out = build_id.SERVER_ONLY + build_id.NOT_IN_GAME
+        include = re.compile(r'^\s*#\s*include\s*"(?:net/)?([^"/]+)"', re.M)
+        for p in (build_id.REPO / 'native').rglob('*'):
+            rel = p.relative_to(build_id.REPO).as_posix()
+            if not p.is_file() or p.suffix not in ('.hpp', '.h', '.cpp', '.inc') or {'build', '__pycache__'} & set(rel.split('/')[:-1]):
+                continue
+            if any(rel == e or rel.startswith(e + '/') for e in left_out):
+                continue
+            included = set(include.findall(p.read_text(errors='replace'))) & server_names
+            self.assertFalse(included, f'{rel} (compiled by a client) includes server-only {sorted(included)}')
+        for rel in build_id.SERVER_ONLY:
+            self.assertTrue(rel.startswith('native/net/'), f'{rel}: only native/net has server-only code')
+
     def test_the_simulation_id_differs_from_the_full_id(self):
         # a page compares one and loads by the other: they must never be mistaken for each other
         with tempfile.TemporaryDirectory() as a:
@@ -161,27 +197,32 @@ class SimulationIdTest(unittest.TestCase):
             self.assertEqual((out / 'wotm.fullid').read_text(), full + '\n')
 
     def test_the_core_simulation_files_are_never_left_out(self):
-        core = ('native/runtime/wotm_sync.inc', 'native/runtime/wotm_overrides.cpp', 'native/runtime/wotm_live.inc', 'native/net',
+        core = ('native/runtime/wotm_sync.inc', 'native/runtime/wotm_overrides.cpp', 'native/runtime/wotm_live.inc',
+                'native/net/wotm_net_proto.hpp', 'native/net/wotm_lockstep.hpp', 'native/net/wotm_net_client.cpp', 'native/net/wotm_modifiers.hpp',
+                'native/net/wotm_monsters.hpp', 'native/net/wotm_confighash.hpp', 'native/net/wotm_prediction.hpp', 'native/net/CMakeLists.txt',
                 'native/runtime/wotm_snd.inc', 'native/runtime/wotm_rollback.inc', 'native/wotm_detmath.cpp', 'native/wotm_lockon.hpp',
                 'native/runtime/wotm_creator.inc', 'native/wotm_model.hpp', 'native/wotm_tint.hpp', 'native/runtime/wotm_mapedit_view.inc',
                 'native/runtime/wotm_trainview.inc', 'native/runtime/wotm_orbit.inc', 'native/runtime/wotm_pad.inc',
                 'native/runtime/wotm_modifiers.inc')
         for rel in core:
-            self.assertFalse(any(rel == p or rel.startswith(p + '/') or p.startswith(rel + '/') for p in build_id.PRESENTATION + build_id.NOT_IN_GAME), rel)
+            left_out = build_id.PRESENTATION + build_id.NOT_IN_GAME + build_id.SERVER_ONLY
+            self.assertFalse(any(rel == p or rel.startswith(p + '/') or p.startswith(rel + '/') for p in left_out), rel)
+            self.assertTrue(any(rel == p or rel.startswith(p + '/') for p in build_id.SIMULATION), rel)
 
     def test_every_native_file_is_classified_exactly_once(self):
         # a new file in native/ must be filed as simulation, presentation or not in the game, or this fails: nobody picks by accident
         # (an unlisted file would count as simulation and fork the id for every PR that touches it)
-        lists = {'SIMULATION': build_id.SIMULATION, 'PRESENTATION': build_id.PRESENTATION, 'NOT_IN_GAME': build_id.NOT_IN_GAME}
+        lists = {'SIMULATION': build_id.SIMULATION, 'PRESENTATION': build_id.PRESENTATION, 'NOT_IN_GAME': build_id.NOT_IN_GAME,
+                 'SERVER_ONLY': build_id.SERVER_ONLY}
         for p in (build_id.REPO / 'native').rglob('*'):
             rel = p.relative_to(build_id.REPO).as_posix()
             if not p.is_file() or {'build', '__pycache__'} & set(rel.split('/')[:-1]):   # as tree_digest: folders, not the file's name
                 continue
             homes = [(name, e) for name, entries in lists.items() for e in entries if rel == e or rel.startswith(e + '/')]
-            self.assertEqual(len(homes), 1, f'{rel}: file it under exactly one entry of SIMULATION, PRESENTATION, NOT_IN_GAME (now {homes})')
+            self.assertEqual(len(homes), 1, f'{rel}: file it under exactly one entry of SIMULATION, PRESENTATION, NOT_IN_GAME, SERVER_ONLY (now {homes})')
 
     def test_every_listed_entry_exists(self):
-        for entries in (build_id.SIMULATION, build_id.PRESENTATION, build_id.NOT_IN_GAME):
+        for entries in (build_id.SIMULATION, build_id.PRESENTATION, build_id.NOT_IN_GAME, build_id.SERVER_ONLY):
             for rel in entries:
                 self.assertTrue((build_id.REPO / rel).exists(), f'{rel}: listed but not in the repo')
                 self.assertTrue(rel.startswith('native/') and not rel.endswith('/') and '\\' not in rel,
