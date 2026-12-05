@@ -190,7 +190,8 @@ export function readGpu(win) {
 }
 
 // Whether WebGL2 (the game's) draws in software: a context asked to fail on a major performance caveat is refused while a plain one is
-// given (1), or the caveat context is given (0: none detected; a browser may not flag every software renderer). Undefined without WebGL
+// given (1), or the caveat context is given and the renderer string (where told) names no software rasterizer (0). Chromium forced onto
+// SwiftShader gives the caveat context: its renderer string names it. Undefined without WebGL
 // or on an error, and then asked again next time. The caveat context is asked first and alone, so a refusal for lack of room (too many
 // contexts, a lost GPU) is not read as software. Unlike the renderer string, a browser that masks it (Brave reports "Brave") answers this
 export function readSoftwareGl(win) {
@@ -200,9 +201,11 @@ export function readSoftwareGl(win) {
   let sw;
   try {
     const fast = make({ failIfMajorPerformanceCaveat: true });
-    drop(fast);
-    if (fast) sw = 0;
-    else {
+    if (fast) {   // given, but its renderer (where told) may still name a software rasterizer
+      const ext = fast.getExtension?.('WEBGL_debug_renderer_info');
+      sw = gpuName(ext ? fast.getParameter(ext.UNMASKED_RENDERER_WEBGL) : undefined)?.startsWith('software') ? 1 : 0;
+      drop(fast);
+    } else {
       const plain = make({});
       drop(plain);
       if (plain) sw = 1;

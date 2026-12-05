@@ -409,6 +409,19 @@ test('a periodic report carries the disc bytes of its window', () => {
   assert.equal(f.disc_hit_mb, '2.0');
 });
 
+// a browser forced onto its software rasterizer (Chromium with SwiftShader as its only GL, as the harness launches it) accepts the
+// performance caveat: the renderer string, where it is told, still names the software rasterizer, and that counts too
+test('software drawing is also read from a renderer string that names a software rasterizer', () => {
+  const winNamed = (renderer) => ({ document: { createElement: () => ({ getContext: (kind) => ({
+    kind,
+    getExtension: (name) => (name === 'WEBGL_debug_renderer_info' ? { UNMASKED_RENDERER_WEBGL: 37446 } : null),
+    getParameter: (p) => (p === 37446 ? renderer : ''),
+  }) }) } });
+  assert.equal(readSoftwareGl(winNamed('ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0) (0x0000C0DE)), SwiftShader driver)')), 1);
+  assert.equal(readSoftwareGl(winNamed('ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)')), 0);
+  assert.equal(readSoftwareGl(winNamed('Apple M1, or similar')), 0);
+});
+
 // a browser that masks the renderer string (Brave reports "Brave") still refuses a context that asks to fail on a major performance
 // caveat when it draws in software: gl_sw=1
 test('software drawing is read from a context that refuses a major performance caveat, not from the renderer string', () => {
