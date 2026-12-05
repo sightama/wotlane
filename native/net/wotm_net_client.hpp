@@ -25,6 +25,10 @@ namespace wotm_net
         std::string token, buildId, configHash, name;
         std::vector<bool> bots;     // the seats the AI holds from the start (MATCH bots=, proto::seatList): their first frames are bot inputs
         bool lateJoin = false;      // MATCH join=1: this PC takes a bot's seat in a running fight (snapshot, catch-up, takeover)
+        // MATCH watch=1: a spectator. It takes Welcome with proto::kWatcherSlot (no seat; any seat is refused), gets every seat's inputs
+        // and sends acks and hashes only: pushSample and pushLocal do nothing, ready() is never sent. With lateJoin it gets the room's
+        // state first, as a joiner does
+        bool watch = false;
         int dropInputPercent = 0;   // test: discards this percentage of the input packets sent
     };
 
@@ -54,8 +58,11 @@ namespace wotm_net
         std::string message() const;
         // true once the match has started (everyone arrived); false on timeout or if rejected
         bool waitStarted(int ms);
-        int localPlayer() const;
+        int localPlayer() const;   // -1 for a spectator
+        bool watching() const;     // a spectator the server welcomed without a seat
         int players() const;
+        // the newest frame any seat's inputs reach: a spectator's lag is this less the frame it has run (the overlay's "n frames behind")
+        uint32_t newestFrame() const;
         uint32_t delay() const;   // this player's current input delay (it follows the server's Pace advice one frame at a time)
         std::vector<std::string> names() const;
         uint32_t rttMs() const { return rtt_.load(); }
@@ -129,6 +136,7 @@ namespace wotm_net
         Status status_ = Status::Idle;
         std::string message_;
         int local_ = -1, players_ = 0;
+        bool watching_ = false;   // Welcome gave kWatcherSlot (ClientConfig::watch)
         LocalSchedule schedule_;
         std::vector<std::string> names_;
         InputTimeline inputs_{0, 0};
