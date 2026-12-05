@@ -125,6 +125,20 @@ class LobbyTest(unittest.TestCase):
                 b.set(wins=2)
             self.assertEqual(a.set(stage=4, wins=2), {'stage': '4', 'wins': '2', 'mods': ''})
 
+    def test_watch_makes_a_member_with_no_seat(self):
+        with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as a, net_lobby.Lobby('127.0.0.1', self.port, 'b1') as w:
+            code = a.create('Sala', 'Ana', 3)
+            w.watch(code, 'Wes')
+            self.assertEqual(w.code, code)
+            with self.assertRaisesRegex(net_lobby.LobbyError, 'name already taken'):
+                net_lobby.Lobby('127.0.0.1', self.port, 'b1').watch(code, 'Wes')
+            a.start()
+            ma, mw = a.wait_match(), w.wait_match()
+            self.assertEqual(mw['watch'], '1')
+            self.assertNotIn('watch', ma)
+            self.assertEqual(mw['players'], '1')   # the watcher took no seat
+            self.assertEqual(net_lobby.match_env(mw, '127.0.0.1')['WOTM_NETWATCH'], '1')
+
     def test_server_errors_raise(self):
         with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as a, net_lobby.Lobby('127.0.0.1', self.port, 'other') as b:
             code = a.create('Sala', 'Ana', 3)

@@ -110,6 +110,11 @@ class Lobby:
         self.send(f'JOIN {code} {name} {monster}' + (f' {password}' if password else ''))
         self._joined()
 
+    def watch(self, code, name, password=None):
+        """WATCH: a member with no seat (docs/ONLINE.md "Watching a fight"); the MATCH line comes with watch=1."""
+        self.send(f'WATCH {code} {name}' + (f' {password}' if password else ''))
+        self._joined()
+
     def _joined(self):
         """JOINED and the SETTINGS the server sends right after it (the lobby's stage and wins)."""
         self.code = self.expect('JOINED').split()[1]
@@ -253,6 +258,7 @@ def main():
     ap.add_argument('--list', action='store_true')
     ap.add_argument('--create', metavar='LOBBY')
     ap.add_argument('--code')
+    ap.add_argument('--watch', action='store_true', help='with --code: watch the lobby (no seat) instead of joining it')
     ap.add_argument('--password')
     ap.add_argument('--name')
     ap.add_argument('--monster', default='0')   # a number, or <monster>:<skin id> (a mod skin)
@@ -306,6 +312,8 @@ def main():
                 if a.start_with:
                     m.wait_members(a.start_with)
                     m.start()
+            elif a.watch:
+                m.watch(a.code, a.name, a.password)
             else:
                 m.join(a.code, a.name, a.monster, a.password)
             for k, v in match_env(m.wait_match(), host).items():
