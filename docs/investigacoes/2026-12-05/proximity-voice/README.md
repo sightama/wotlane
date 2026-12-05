@@ -59,7 +59,10 @@ billed, the cost doubles. The deploy owner can read it from the VM's network gra
   simulation part of `native/` hashes the same as `wip/browser` (`8ae8418fa2da9a69`).
 - Synctest (`tools/browser_mp_test/synctest.mjs --browser chromium`, two frames back at every frame, 3 minutes) on this build with
   the position hook publishing every frame: 7,500 checks, 0 mismatches.
-- `voice.mjs` passed 19 of 19 in bundled Chromium and in Firefox.
+- `voice.mjs` passed 19 of 19 in bundled Chromium, in Firefox and once in the real Chrome (headless, while Lane was away), on the build
+  merged with `wip/browser`. The proximity check reads the gain the page applied (0.250 for near/d = 0.250), not a ratio of two peak
+  levels: one Chromium run read 0.098 for that ratio with the gain right, because two 3 s windows of a varying signal peak differently.
+- `world_rotation.mjs` passed 12 of 12 with the vote keys skipping V (X and B on the two cities).
 
 ## Open
 
@@ -70,5 +73,4 @@ billed, the cost doubles. The deploy owner can read it from the VM's network gra
 - Phase 3 pieces not built: a Settings section for the radii and devices, the mic test meter, safe mode, the voice report line, the
   per-player volume slider, the owner's `SET voice=0`, and choosing another push-to-talk key (V is free in the default keyboard layout,
   but a player can bind it).
-- Brave and the real Chrome were not run (bundled Chromium and Firefox, headless, during this build); the project rule wants them before
-  calling it done. Firefox needs `media.peerconnection.ice.loopback` only because the check's relay is on 127.0.0.1.
+- Brave was not run, and the real Chrome only once; the project rule wants all three before calling it done. Firefox needs `media.peerconnection.ice.loopback` only because the check's relay is on 127.0.0.1.

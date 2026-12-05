@@ -38,7 +38,7 @@ export class VoiceMixer {
     source.connect(volume).connect(proximity).connect(side).connect(this.master);
     source.connect(analyser);
     side.connect(out);
-    this.voices.set(name, { element, source, volume, proximity, side, analyser, out, level: 1, muted: false });
+    this.voices.set(name, { element, source, volume, proximity, side, analyser, out, level: 1, muted: false, gain: 1 });
   }
 
   remove(name) {
@@ -55,6 +55,7 @@ export class VoiceMixer {
   set(name, { gain, pan }) {
     const v = this.voices.get(name);
     if (!v) return;
+    v.gain = gain;
     this.ramp(v.proximity.gain, gain);
     this.ramp(v.side.pan, pan);
   }
@@ -77,6 +78,9 @@ export class VoiceMixer {
 
   // the member's received level right now (RMS, 0 to 1), before volume and proximity: whether they are talking
   level(name) { return rms(this.voices.get(name)?.analyser); }
+
+  // the proximity gain last set (the target the chain ramps to), null for no such member
+  gainOf(name) { return this.voices.get(name)?.gain ?? null; }
 
   // the level after volume, proximity and side: what this player hears of them (before the master volume)
   heard(name) { return rms(this.voices.get(name)?.out); }

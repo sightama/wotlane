@@ -90,3 +90,12 @@ test('heard is the level after volume, proximity and side: what reaches the mast
   assert.equal(m.heard('Bia'), 0.25);
   assert.equal(m.heard('Nobody'), 0);
 });
+
+test('gainOf is the proximity gain the chain is set to (what the page applied this frame)', () => {
+  const ctx = new FakeCtx();
+  const m = new VoiceMixer(ctx, { attach: () => ({ remove() {} }) });
+  m.add('Bia', {});
+  m.set('Bia', { gain: 0.3, pan: 0 });
+  assert.equal(m.gainOf('Bia'), 0.3);
+  assert.equal(m.gainOf('Nobody'), null);
+});

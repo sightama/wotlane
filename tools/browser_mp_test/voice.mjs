@@ -183,11 +183,15 @@ try {
   await sleep(1500);
   const inRange = await peakHeard(bia.page, 'Ana', 3000);
   check('in range, Bia hears Ana in the fight', inRange > HEARD, `peak ${inRange}`);
-  // past the near radius the voice falls as near/d: near at a quarter of the distance is a quarter of the level
+  // past the near radius the voice falls as near/d: the gain Bia's page applies against the distance read at the same moment (the
+  // monsters may have moved since d was read: a player can still be landing), and the voice still heard, quieter
   await setSpace(bia.page, { Near: d / 4, Far: d * 4 });
   await sleep(1000);
   const farther = await peakHeard(bia.page, 'Ana', 3000);
-  check('past the near radius the voice is quieter, by about near/d', farther > SILENT && farther / inRange > 0.15 && farther / inRange < 0.4, `${farther} vs ${inRange}`);
+  const [gainNow, posNow] = await Promise.all([bia.page.evaluate(() => window.wotmVoice.gain('Ana')), positionsOf(bia.page)]);
+  const dNow = distance(posNow.slots[0], posNow.slots[1]);
+  note(`past near: distance now ${dNow.toFixed(1)}, gain ${gainNow?.toFixed(3)} (near/d ${(d / 4 / dNow).toFixed(3)}), heard peak ${farther.toFixed(4)} vs ${inRange.toFixed(4)} at full volume`);
+  check('past the near radius the gain is near/d and the voice is still heard, quieter', Math.abs(gainNow - d / 4 / dNow) < 0.02 && farther > SILENT && farther < inRange, `gain ${gainNow}, near/d ${d / 4 / dNow}, ${farther} vs ${inRange}`);
   // out of range: Bia's far radius inside the distance; her page cuts Ana and tells Ana's page to stop sending
   await setSpace(bia.page, { Near: Math.max(1, d / 10), Far: d / 2 });
   await sleep(1500);
