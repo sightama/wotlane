@@ -4,7 +4,8 @@
 ps2xRuntime/src/lib/vu/wotm_vu0_native.cpp in the PS2Recomp runtime).
 
 The microcode comes from the ELF (the VIF packet with MPG that the game sends to VU0) or from a vu0_code.bin (PS2X_DUMP_VU0).
-The generated C++ follows the runtime's VU1Interpreter except for the rounding: normalized operands, float math rounded to
+The generated C++ follows the runtime's VU1Interpreter except for the rounding: normalized operands (an operand the program itself
+computed, copied from one, vf0 or a loi is emitted as KN, which the programs that run take as it is: it is normalized already), float math rounded to
 nearest (the interpreter, like the PS2, rounds toward zero; wotm_vu0_native.cpp) and the result classified by its double value,
 MAC/status flags published 4 cycles after issue (fmand/fsand only see the ones that have already arrived), stores and VI/VF
 writes in program order (the VU stalls on VF/VI/ACC dependencies, so sequential semantics hold), the pair split as on hardware (the lower reads registers before the upper of the same pair
@@ -226,7 +227,7 @@ def lower_usage(l):
 # Pipeline state relative to the current cycle
 
 class State:
-    __slots__ = ('vf', 'vi', 'acc', 'flags', 'pend', 'bk', 'consts')
+    __slots__ = ('vf', 'vi', 'acc', 'flags', 'pend', 'bk', 'consts', 'norm')
 
     def __init__(self):
         self.vf = {}       # (reg, comp) -> cycles until ready
@@ -236,16 +237,35 @@ class State:
         self.pend = 0      # cycles until the last pipeline drains (flush)
         self.bk = 0        # VI written by the previous pair with delaysNextBranchRead (old value in 'bk')
         self.consts = {}   # VIs holding a known return address (bal)
+        # values known to be normalized (no subnormal, infinity or NaN, so N/NV would leave them as they are): ('vf', reg, comp),
+        # ('acc', comp) and ('i',). An FMAC, max/mini or itof0 result is one, as is a copy of one and a loi; a load, an ftoi0 result
+        # and everything the call starts with (except vf0) is not
+        self.norm = set()
 
     def copy(self):
         s = State()
         s.vf, s.vi, s.acc, s.flags = dict(self.vf), dict(self.vi), dict(self.acc), list(self.flags)
-        s.pend, s.bk, s.consts = self.pend, self.bk, dict(self.consts)
+        s.pend, s.bk, s.consts, s.norm = self.pend, self.bk, dict(self.consts), set(self.norm)
         return s
 
     def key(self):
         return (tuple(sorted(self.vf.items())), tuple(sorted(self.vi.items())), tuple(sorted(self.acc.items())),
-                tuple(self.flags), self.pend, self.bk, tuple(sorted(self.consts.items())))
+                tuple(self.flags), self.pend, self.bk, tuple(sorted(self.consts.items())), tuple(sorted(self.norm)))
+
+    def known(self, reg, lanes):
+        """whether every lane in `lanes` of vf[reg] (or of ACC, reg 'acc') is known normalized"""
+        if reg == 0:
+            return True
+        return all((('acc', c) if reg == 'acc' else ('vf', reg, c)) in self.norm for c in range(4) if lanes & LANES[c])
+
+    def set_known(self, reg, lanes, known):
+        for c in range(4):
+            if lanes & LANES[c]:
+                k = ('acc', c) if reg == 'acc' else ('vf', reg, c)
+                if known:
+                    self.norm.add(k)
+                else:
+                    self.norm.discard(k)
 
     def advance(self, d):
         if d <= 0:
@@ -264,27 +284,41 @@ def flt(bits):
     return f'B({bits:#010x}u)'
 
 
-def operand_b4(u):
+# Operands are normalized as the interpreter does (N, NV); one the state knows normalized is wrapped in KN instead (the identity in
+# the programs that run, wotm_vu0_native.cpp)
+def vec_operand(reg, lanes, st):
+    src = 's.acc' if reg == 'acc' else f's.vf[{reg}]'
+    return f'{"KN" if st.known(reg, lanes) else "NV"}(LD({src}))'
+
+
+def lane_operand(reg, comp, st):
+    return f'{"KN" if st.known(reg, LANES[comp]) else "N"}(s.vf[{reg}][{comp}])'
+
+
+def operand_b4(u, st):
     b = u['b']
     if b[0] == 'bc':
-        return f'_mm_set1_ps(N(s.vf[{b[1]}][{b[2]}]))'
+        return f'_mm_set1_ps({lane_operand(b[1], b[2], st)})'
     if b[0] == 'vec':
-        return f'NV(LD(s.vf[{b[1]}]))'
-    return '_mm_set1_ps(N(s.q))' if b[0] == 'q' else '_mm_set1_ps(N(s.i))'
+        return vec_operand(b[1], u['mask'], st)
+    if b[0] == 'q':
+        return '_mm_set1_ps(N(s.q))'
+    return f'_mm_set1_ps({"KN" if ("i",) in st.norm else "N"}(s.i))'
 
 
-def emit_upper(u, slot, out):
+def emit_upper(u, slot, out, st):
     """Computes the upper's result (without writing it); returns the write lines. FMAC/max/mini on all 4 lanes at once."""
     form = u['form']
     if slot is not None:
         out.append(f'        F[{slot}] = Fm{{}};')
     if form not in ('itof0', 'ftoi0'):
         d = sum(1 << c for c in range(4) if u['mask'] & LANES[c])   # x in bit 0
-        out.append(f'        const __m128 a = NV(LD(s.vf[{u["fs"]}])), b = {operand_b4(u)};')
+        out.append(f'        const __m128 a = {vec_operand(u["fs"], u["mask"], st)}, b = {operand_b4(u, st)};')
         if form in ('max', 'mini'):
             out.append(f'        const __m128 u = _mm_{"max" if form == "max" else "min"}_ps(a, b);')
         elif form in ('madd', 'msub'):
-            out.append(f'        const __m128 u = MADD4<{d}>(NV(LD(s.acc)), a, b, F[{slot}], {"true" if form == "msub" else "false"});')
+            out.append(f'        const __m128 u = MADD4<{d}>({vec_operand("acc", u["mask"], st)}, a, b, F[{slot}], '
+                       f'{"true" if form == "msub" else "false"});')
         else:
             out.append(f'        const __m128 u = {form.upper()}4<{d}>(a, b, F[{slot}]);')
         dst = 's.acc' if u['dst'][0] == 'acc' else (None if u['dst'][1] == 0 else f's.vf[{u["dst"][1]}]')
@@ -297,7 +331,7 @@ def emit_upper(u, slot, out):
             out.append(f'        const float u{c} = I2F(i{c});')
             continue
         if form == 'ftoi0':
-            out.append(f'        const int32_t i{c} = F2I(N(s.vf[{u["fs"]}][{c}]));')
+            out.append(f'        const int32_t i{c} = F2I({lane_operand(u["fs"], c, st)});')
             out.append(f'        float u{c}; std::memcpy(&u{c}, &i{c}, 4);')
     dst = 's.acc' if u['dst'][0] == 'acc' else (None if u['dst'][1] == 0 else f's.vf[{u["dst"][1]}]')
     if not dst:
@@ -446,7 +480,7 @@ class Compiler:
         if uflags:
             used = {sl for _, sl in st.flags}
             slot = next(k for k in range(FLAG_SLOTS) if k not in used)
-        writes = emit_upper(u, slot, out) if u is not None else []
+        writes = emit_upper(u, slot, out, st) if u is not None else []
         upper_dst = u['dst'][1] if u is not None and u['dst'][0] == 'vf' else None
         lower_writes, branch = emit_lower(l, upper_dst, st, out) if l else ([], None)
         if p['loi'] is not None:
@@ -454,6 +488,20 @@ class Compiler:
         out.extend(writes)
         out.extend(lower_writes)
         out.append('    }')
+        # what the pair's writes leave known normalized (the lower's source lanes are read before the upper writes)
+        if lower_writes and l['op'] == 'lq':
+            st.set_known(l['ft'], l['mask'], False)
+        elif lower_writes and l['op'] in ('move', 'mr32'):
+            known = [st.known(l['fs'], LANES[c if l['op'] == 'move' else (c + 1) & 3]) for c in range(4)]
+            for c in range(4):
+                if l['mask'] & LANES[c]:
+                    st.set_known(l['ft'], LANES[c], known[c])
+        if uw:
+            st.set_known(uw[0], uw[1], u['form'] != 'ftoi0')
+        if uaw:
+            st.set_known('acc', uaw, True)
+        if p['loi'] is not None:
+            st.norm.add(('i',))
         # writes become pending from this cycle on
         bk = 0
         if l is not None and l['op'] in BRANCH_DELAYED:
@@ -620,4 +668,5 @@ def main():
         f.write('\n'.join(out) + '\n')
 
 
-main()
+if __name__ == '__main__':
+    main()
