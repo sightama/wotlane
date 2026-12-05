@@ -4126,7 +4126,28 @@ namespace
         int relayed = 0;
         while (!readUntil(a, "VOICE " + code + " from Bia", 500).empty())
             ++relayed;
-        CHECK(relayed >= wotm_net::voice::kBurst && relayed <= wotm_net::voice::kBurst + 1);   // a token may come back while the burst is read
+        CHECK(relayed >= wotm_net::voice::kBurst - 1 && relayed <= wotm_net::voice::kBurst);   // its VOICE on took one; a token may come back while the burst is read
+    }
+
+    // VOICE on and off tell everyone in voice, and on mints a relay credential: both come out of the same bucket, so toggling can't
+    // flood the lobby or mint credentials faster than signals
+    TEST(voice_on_and_off_are_rate_limited_too)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        a.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
+        for (int i = 0; i < wotm_net::voice::kBurst + 2; ++i)
+            b.sendLine(i % 2 ? "VOICE off" : "VOICE on");
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: signaling too fast");
+        int told = 0;
+        while (!readUntil(a, "VOICE " + code + " o", 500).empty())
+            ++told;
+        CHECK(told <= wotm_net::voice::kBurst);
     }
 
     // voice follows the lobby: leaving, being removed or losing the connection ends it, and the others hear so

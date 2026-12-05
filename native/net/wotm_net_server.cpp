@@ -1639,6 +1639,9 @@ namespace wotm_net
         if (c.lobby < 0)
             return void(c.link->sendLine("ERROR join a lobby first"));
         Lobby &l = lobbies_[static_cast<size_t>(c.lobby)];
+        // every VOICE line counts: on and off reach everyone in voice and on mints a relay credential
+        if (!c.voiceSignals.take(Clock::now()))
+            return void(c.link->sendLine("ERROR voice: signaling too fast"));
         const std::string sub = w.size() >= 2 ? w[1] : "";
         if (sub == "on")
         {
@@ -1671,8 +1674,6 @@ namespace wotm_net
             return void(c.link->sendLine("ERROR voice: unknown signal"));
         if (!voice::validPayload(w[4]))
             return void(c.link->sendLine("ERROR voice: signal too long or not base64"));
-        if (!c.voiceSignals.take(Clock::now()))
-            return void(c.link->sendLine("ERROR voice: signaling too fast"));
         const int target = memberNamed(l, w[2]);
         if (target < 0 || target == ci || !conns_[static_cast<size_t>(target)]->voice)   // gone, or never in voice: the sender drops its link
             return void(c.link->sendLine("VOICE " + l.code + " off " + w[2]));
