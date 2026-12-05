@@ -9,6 +9,7 @@ const KEY = 'wotlane.voice';
 const MAX_MUTED = 200;
 const SPEAKING_LEVEL = 0.02;   // received RMS above which a member shows as speaking
 const MARK_EVERY_MS = 250;
+const RETRY_MS = 5000;   // asks for the relay credential again this much later when the server has none yet
 
 function read(storage, key) {
   try { return storage?.getItem(KEY + key) ?? null; } catch { return null; }
@@ -141,6 +142,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
       return show();
     }
     note.textContent = win.friendlyError?.(text) ?? text;
+    if (/^voice: the relay is not ready/.test(text)) win.setTimeout(() => { if (chat) client.voiceOn(); }, RETRY_MS);   // the server is still fetching it
   };
   button.addEventListener('click', () => (chat ? stop() : start()));
   openMicBox.addEventListener('change', () => {

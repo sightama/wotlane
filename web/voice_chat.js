@@ -33,6 +33,7 @@ export class VoiceChat {
     this.muted = new Set();
     this.match = null;      // { names (seats in order), you }
     this.gates = new Map();
+    this.credential = '';   // the relay credential in use (user and password)
     this.renewTimer = 0;
   }
 
@@ -55,6 +56,7 @@ export class VoiceChat {
     if (!this.on) return;
     this.on = false;
     this.joined = false;
+    this.credential = '';
     this.clearTimer(this.renewTimer);
     this.lobby.voiceOff();
     this.transport.leave();
@@ -68,8 +70,10 @@ export class VoiceChat {
     if (!this.on) return;
     if (v.kind === 'turn') {
       const ice = [{ urls: v.urls, username: v.user, credential: v.password }];
-      if (this.joined) this.transport.updateIce(ice);
-      else this.transport.join(ice);
+      const same = this.credential === `${v.user} ${v.password}`;   // the relay's shared credential, still good: the links keep it
+      this.credential = `${v.user} ${v.password}`;
+      if (!this.joined) this.transport.join(ice);
+      else if (!same) this.transport.updateIce(ice);
       this.joined = true;
       this.clearTimer(this.renewTimer);
       this.renewTimer = this.setTimer(() => { if (this.on) this.lobby.voiceOn(); }, v.ttl * 1000 * RENEW_AT);

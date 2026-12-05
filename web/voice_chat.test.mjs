@@ -139,3 +139,15 @@ test('turning voice off tells the lobby, closes every link and releases the micr
   chat.voice({ kind: 'on', name: 'Caio' });   // lines that arrive after: ignored
   assert.deepEqual(transport.peers(), []);
 });
+
+test('a renewal that brings the same credential (the relay\'s shared one, still good) changes nothing on the links', async () => {
+  const { chat, calls, timers } = stands();
+  await chat.start();
+  const turn = { kind: 'turn', ttl: 600, user: 'u', password: 'p', urls: ['turn:h:3478?transport=udp'] };
+  chat.voice(turn);
+  chat.voice({ ...turn, ttl: 120 });
+  assert.equal(calls.filter((c) => Array.isArray(c) && c[0] === 'updateIce').length, 0);
+  assert.equal(timers.at(-1).ms, 120 * 1000 * RENEW_AT);   // asks again sooner: the shared one has less life left
+  chat.voice({ ...turn, user: 'u2', password: 'p2' });
+  assert.equal(calls.filter((c) => Array.isArray(c) && c[0] === 'updateIce').length, 1);
+});
