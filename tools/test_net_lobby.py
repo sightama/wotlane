@@ -38,10 +38,16 @@ class MatchEnvTest(unittest.TestCase):
         self.assertEqual(env['WOTM_NETJOIN'], '1')
         match['bots'] = ''   # a world fight of 8 humans: no bot seat, still a fight with drop-in
         self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_NETBOTS'], '')
+        match['watch'] = '1'   # a spectator of the fight in progress: the state comes first (join=1), no seat of its own
+        watcher = net_lobby.match_env(match, '127.0.0.1')
+        self.assertEqual(watcher['WOTM_NETWATCH'], '1')
+        self.assertEqual(watcher['WOTM_NETJOIN'], '1')
+        del match['watch']
         del match['bots'], match['join']
         env = net_lobby.match_env(match, '127.0.0.1')
         self.assertNotIn('WOTM_NETBOTS', env)
         self.assertNotIn('WOTM_NETJOIN', env)
+        self.assertNotIn('WOTM_NETWATCH', env)
 
 
 class LobbyTest(unittest.TestCase):

@@ -162,6 +162,8 @@ def match_env(match, host):
         env['WOTM_NETBOTS'] = match['bots']
     if match.get('join') == '1':
         env['WOTM_NETJOIN'] = '1'
+    if match.get('watch') == '1':   # a spectator (docs/ONLINE.md "Watching a fight"): no seat, every input the room's
+        env['WOTM_NETWATCH'] = '1'
     return env
 
 

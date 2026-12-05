@@ -58,9 +58,9 @@ test('the lobby watcher knows the build id before it opens its socket, so a fast
 });
 
 test('Join global world, Single player, Host and Join start disabled and front.js enables them once its handlers are attached', () => {
-  for (const id of ['joinWorld', 'single', 'host', 'join']) assert.match(html, new RegExp(`<button id="${id}"[^>]*\\bdisabled\\b`), `#${id} must not be pressable before front.js runs`);
+  for (const id of ['joinWorld', 'watchWorld', 'single', 'host', 'join']) assert.match(html, new RegExp(`<button id="${id}"[^>]*\\bdisabled\\b`), `#${id} must not be pressable before front.js runs`);
   // after the last handler, and not while a rejoin has them off for itself
-  assert.match(read('front.js'), /\$\('leave'\)\.addEventListener\('click'[\s\S]*?\n  \}\);\n[^\n]*\n  if \(!entering\) for \(const id of \['joinWorld', 'single', 'host', 'join'\]\) \$\(id\)\.disabled = false;\n/);
+  assert.match(read('front.js'), /\$\('leave'\)\.addEventListener\('click'[\s\S]*?\n  \}\);\n[^\n]*\n  if \(!entering\) for \(const id of \['joinWorld', 'watchWorld', 'single', 'host', 'join'\]\) \$\(id\)\.disabled = false;\n/);
 });
 
 // ---- nothing moves

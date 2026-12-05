@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROTOCOL, WIRE, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseWorld, worldRefusal, LobbyClient, halfRateDevice, phoneDevice, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
+import { PROTOCOL, WIRE, WIRE_WATCH, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseWorld, worldRefusal, watchRefusal, LobbyClient, halfRateDevice, phoneDevice, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
 
 const MATCH_LINE = 'MATCH lobby=QZXW players=2 stage=9 wins=2 mods=jump,turbo monsters=5,1 names=Ana,Bia ' +
   'seed=12345 step=1 you=1 token=00aa11bb22cc33dd port=7777';
@@ -21,10 +21,12 @@ test('parseLine splits the command, its words and its key=value pairs', () => {
 
 test('parseMembers reads the owner and each member with their monster and skin', () => {
   assert.deepEqual(parseMembers(parseLine('MEMBERS QZXW Ana Ana:5,Bia:1')),
-    { code: 'QZXW', owner: 'Ana', members: [{ name: 'Ana', monster: 5, skin: '' }, { name: 'Bia', monster: 1, skin: '' }] });
+    { code: 'QZXW', owner: 'Ana', members: [{ name: 'Ana', monster: 5, skin: '' }, { name: 'Bia', monster: 1, skin: '' }], watching: [] });
   assert.deepEqual(parseMembers(parseLine('MEMBERS QZXW Ana Ana:3:green,Bia:1')).members,
     [{ name: 'Ana', monster: 3, skin: 'green' }, { name: 'Bia', monster: 1, skin: '' }]);
-  assert.deepEqual(parseMembers(parseLine('MEMBERS QZXW - -')), { code: 'QZXW', owner: '', members: [] });
+  assert.deepEqual(parseMembers(parseLine('MEMBERS QZXW - -')), { code: 'QZXW', owner: '', members: [], watching: [] });
+  // the watchers (wire level 5): members with no seat, listed apart
+  assert.deepEqual(parseMembers(parseLine('MEMBERS WRLD - Ana:3 watching=Wes,Vic')), { code: 'WRLD', owner: '', members: [{ name: 'Ana', monster: 3, skin: '' }], watching: ['Wes', 'Vic'] });
 });
 
 test('matchEnv equals the Python mapping, with the match WebSocket as WOTM_NET', () => {
@@ -41,6 +43,43 @@ test('matchEnv equals the Python mapping, with the match WebSocket as WOTM_NET',
     WOTM_PLAYERS: '2',
     WOTM_SEED: '12345',
   });
+});
+
+test('matchEnv passes a spectator\'s watch to the game, with the seat it follows first as its view', () => {
+  const line = 'MATCH lobby=WRLD players=8 stage=9 wins=0 mods= monsters=3,1,2,4,5,7,8,9 names=Ana,CPU2,CPU3,CPU4,Bia,CPU6,CPU7,CPU8 '
+    + 'seed=5 step=2 bots=1,2,3,5,6,7 you=0 token=t port=7777 watch=1 join=1';
+  const env = matchEnv(parseLine(line).fields, 'wss://example.org/match');
+  assert.equal(env.WOTM_NETWATCH, '1');
+  assert.equal(env.WOTM_NETJOIN, '1');   // a fight in progress: the room's state comes first, as for a joiner
+  assert.equal(env.WOTM_LOCALPLAYER, '1');
+  assert.equal(env.WOTM_NETNAME, 'Ana');
+  const fromStart = matchEnv(parseLine(line.replace(' join=1', '')).fields, 'wss://example.org/match');
+  assert.equal(fromStart.WOTM_NETWATCH, '1');
+  assert.equal('WOTM_NETJOIN' in fromStart, false);
+  assert.equal('WOTM_NETWATCH' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match'), false);
+});
+
+test('LobbyClient.watch sends WATCH and resolves with the code; the server\'s wire level is read from WELCOME', async () => {
+  const { ws, client } = await connected();
+  assert.equal(client.serverWire, 0);   // a WELCOME with no wire= (a server from before levels)
+  ws.reply('WELCOME 3 wire=' + WIRE);
+  assert.equal(client.serverWire, WIRE);
+  const watched = client.watchWorld('Wes');
+  assert.equal(ws.sent.at(-1), 'WATCH WRLD Wes');
+  ws.reply('JOINED WRLD');
+  ws.reply('SETTINGS WRLD stage=9 wins=0 mods=glass,grow,kills');
+  assert.equal(await watched, 'WRLD');
+  const refused = client.watch('ABCD', 'Wes');
+  ws.reply('ERROR watch-full 8 people are watching already; try again in a minute');
+  await assert.rejects(refused, /watch-full/);
+});
+
+test('watchRefusal tells the cap, a lobby with watching off, a fight that can\'t be watched and a dropped watcher apart', () => {
+  assert.equal(watchRefusal('watch-full 8 people are watching already; try again in a minute'), 'full');
+  assert.equal(watchRefusal('watch-off the lobby\'s owner turned watching off'), 'off');
+  assert.equal(watchRefusal('watch-unsupported this fight can\'t send its state to a watcher'), 'unsupported');
+  assert.equal(watchRefusal('watch-behind your connection fell 15 s behind the fight; watch again'), 'behind');
+  assert.equal(watchRefusal('world-full all 8 places in the world are taken'), null);
 });
 
 test('matchEnv passes a world fight\'s bot seats and a mid-fight join to the game', () => {
@@ -204,11 +243,11 @@ test('LobbyClient.list reads the LOBBY lines up to END', async () => {
   const list = client.list();
   assert.equal(ws.sent.at(-1), 'LIST');
   ws.reply('LOBBY ABCD waiting 1/8 open Ana Ana Ana');
-  ws.reply('LOBBY WXYZ playing 2/8 locked Bob Bob Bob,Cy');
+  ws.reply('LOBBY WXYZ playing 2/8 locked Bob Bob Bob,Cy watching=3');
   ws.reply('END');
   assert.deepEqual(await list, [
-    { code: 'ABCD', playing: false, count: 1, max: 8, locked: false, name: 'Ana', host: 'Ana', names: ['Ana'] },
-    { code: 'WXYZ', playing: true, count: 2, max: 8, locked: true, name: 'Bob', host: 'Bob', names: ['Bob', 'Cy'] },
+    { code: 'ABCD', playing: false, count: 1, max: 8, locked: false, name: 'Ana', host: 'Ana', names: ['Ana'], watching: null },
+    { code: 'WXYZ', playing: true, count: 2, max: 8, locked: true, name: 'Bob', host: 'Bob', names: ['Bob', 'Cy'], watching: 3 },
   ]);
 });
 
@@ -285,7 +324,7 @@ test('LobbyClient.list reads a lobby with no owner and no names', async () => {
   const list = client.list();
   ws.reply('LOBBY ABCD waiting 0/8 open Ana - -');
   ws.reply('END');
-  assert.deepEqual(await list, [{ code: 'ABCD', playing: false, count: 0, max: 8, locked: false, name: 'Ana', host: '', names: [] }]);
+  assert.deepEqual(await list, [{ code: 'ABCD', playing: false, count: 0, max: 8, locked: false, name: 'Ana', host: '', names: [], watching: null }]);
 });
 
 test('lobbyRow names the lobby after its name when it has no owner', () => {
@@ -304,7 +343,7 @@ test('parsePings reads each member\'s round trip, null where the server has none
   assert.deepEqual(parsePings(parseLine('PINGS QZXW Ana:-,Bia:23,Cy:0')), { Ana: null, Bia: 23, Cy: 0 });
 });
 
-const noRotation = { rotating: false, stage: null, endsIn: null, vote: false, tally: [], next: null };
+const noRotation = { rotating: false, stage: null, endsIn: null, vote: false, tally: [], next: null, watching: null };
 
 test('parseWorld reads the world line: state, seats and the countdown', () => {
   assert.deepEqual(parseWorld(parseLine('WORLD WRLD waiting seats=2/8 start_in=11')), { code: 'WRLD', fighting: false, seats: 2, max: 8, startIn: 11, ...noRotation });
@@ -317,7 +356,7 @@ test('parseWorld reads the rotation: the city, the time left, the open vote with
   assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=3/8 stage=9 ends_in=120')),
     { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, ...noRotation, stage: '9', endsIn: 120 });
   assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=3/8 stage=9 ends_in=40 vote=1 tally=1:0,4:2,11:1 next=4')),
-    { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, rotating: false, stage: '9', endsIn: 40, vote: true,
+    { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, rotating: false, stage: '9', endsIn: 40, vote: true, watching: null,
       tally: [{ stage: '1', votes: 0 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }], next: '4' });
   const moving = parseWorld(parseLine('WORLD WRLD rotating stage=9 next=4'));
   assert.equal(moving.rotating, true);
