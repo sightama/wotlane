@@ -505,7 +505,7 @@ function wireLobby(client, build, state) {
     const hold = mountHold({ doc: document, names, you });
     client.onHold = (h) => hold.show(h);
     const closedBefore = client.onClose;
-    client.onClose = () => { hold.show(null); closedBefore?.(); };
+    client.onClose = (closed) => { hold.show(null); closedBefore?.(closed); };
     window.wotmStart({ ...matchEnv(match, serverUrl('/match')), ...(await lightDrawing()) }, build,
       { otherNames, world: match.lobby === WORLD_CODE, names, you, watch });
   };
