@@ -8,6 +8,7 @@
 #include "wotm_net_diag.hpp"
 #include "wotm_net_proto.hpp"
 #include "wotm_net_socket.hpp"
+#include "wotm_net_turn.hpp"
 #include "wotm_net_visitors.hpp"
 #include "wotm_net_voice.hpp"
 #include "wotm_net_wslink.hpp"
@@ -90,6 +91,11 @@ namespace wotm_net
         std::string turnSecret;
         std::string turnUrls;
         int turnTtlS = 600;
+        // or the relay is Cloudflare's TURN service: with cloudflareKeyId set (a TURN key's id, and its secret in cloudflareToken) the
+        // server fetches one credential for every page from cloudflareUrl and renews it at half of turnTtlS (wotm_net_turn.hpp)
+        std::string cloudflareKeyId;
+        std::string cloudflareToken;
+        std::string cloudflareUrl = "https://rtc.live.cloudflare.com";
         int snapshotTimeoutMs = 15000;          // a donor that hasn't sent the whole state in this time is replaced by another member
         int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
     };
@@ -493,6 +499,7 @@ namespace wotm_net
         // what the announcer sends the master (updated by poll): open lobbies, lobbies waiting for players, players in all lobbies
         std::atomic<int> open_{0}, waiting_{0}, players_{0};
         std::atomic<uint32_t> testRttMs_{0};
+        std::unique_ptr<turn::CloudflareTurn> cloudflare_;   // the relay's credentials, with a Cloudflare TURN key
         std::thread announcer_;
         std::mutex announceMu_;
         std::condition_variable announceCv_;

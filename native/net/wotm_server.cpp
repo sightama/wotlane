@@ -18,12 +18,25 @@ namespace
     std::atomic<bool> g_stop{false};
     void onSignal(int) { g_stop = true; }
 
+    // the first line of a file that holds a secret (a systemd credential), its trailing space cut; false and a message when there is none
+    bool readSecret(const char *path, std::string &out)
+    {
+        std::ifstream f(path);
+        std::getline(f, out);
+        while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back())))
+            out.pop_back();
+        if (out.empty())
+            std::fprintf(stderr, "wotm_server: nothing in %s\n", path);
+        return !out.empty();
+    }
+
     int usage()
     {
         std::printf("usage: wotm_server [--port 7777] [--lobbies 16] [--players 8] [--delay <frames>] [--announce <host>[:7778] [--name <name>]]\n"
                     "                   [--ws-port <port> [--ws-bind 127.0.0.1]] [--diag-dir <folder> [--diag-days 7] [--diag-max-mb 64]]\n"
                     "                   [--world [--world-mods <list>] [--world-build <simulation id>] [--world-wait <seconds>]\n"
                     "                    [--world-rotate <seconds>] [--world-vote <seconds>] [--world-stages <list>]]\n"
+                    "                   [--turn-cloudflare-key-file <file> --turn-cloudflare-secret-file <file> [--turn-ttl <seconds>]]\n"
                     "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>]]\n"
                     "       wotm_server --master [--port 7778]\n"
                     "  --port      TCP (lobby) and UDP (match) port; forward both in the router to play over the internet\n"
@@ -46,11 +59,16 @@ namespace
                     "  --world-vote     seconds at the end of a fight in which the players vote for the next city (default 60)\n"
                     "  --world-stages   the cities in rotation order, stock stage numbers (default 1,2,4,7,9,11: Midtown Park, Gamblers Gulch,\n"
                     "                   Metro City, Baytown, Tsunopolis, Capitol); the first fight is on Tsunopolis (9)\n"
-                    "  --turn-secret-file  turn voice chat on: the TURN relay's shared secret (coturn static-auth-secret), read from this file\n"
-                    "                   so it never shows in the process list. Voice goes through the relay only, never peer to peer\n"
-                    "  --turn-urls      the relay's turn: URLs the pages get, comma-separated (e.g. turn:ws.playwotm.com:3478?transport=udp,\n"
+                    "  --turn-cloudflare-key-file     turn voice chat on with Cloudflare's TURN service as the relay: the TURN key's id, read from\n"
+                    "                   this file; --turn-cloudflare-secret-file: the key's secret (its API token), read from that file. The server\n"
+                    "                   fetches one credential for every page with curl and renews it at half of --turn-ttl\n"
+                    "  --turn-cloudflare-url  the API (default https://rtc.live.cloudflare.com; tests point it at a local stand-in)\n"
+                    "  --turn-secret-file  or coturn as the relay: its shared secret (static-auth-secret), read from this file\n"
+                    "  --turn-urls      coturn's turn: URLs the pages get, comma-separated (e.g. turn:ws.playwotm.com:3478?transport=udp,\n"
                     "                   turn:ws.playwotm.com:3478?transport=tcp)\n"
                     "  --turn-ttl       seconds a relay credential is good for (default 600)\n"
+                    "              Secrets come from files so they never show in the process list. Voice goes through the relay only,\n"
+                    "              never peer to peer\n"
                     "  --master    run the master server instead: the list of servers that announce themselves\n");
         return 2;
     }
@@ -115,19 +133,21 @@ int main(int argc, char **argv)
             cfg.worldStages = argv[++i];
         else if (a == "--turn-secret-file" && hasValue)
         {
-            const char *path = argv[++i];
-            std::ifstream f(path);
-            std::string secret;
-            std::getline(f, secret);
-            while (!secret.empty() && std::isspace(static_cast<unsigned char>(secret.back())))
-                secret.pop_back();
-            if (secret.empty())
-            {
-                std::fprintf(stderr, "wotm_server: no TURN secret in %s\n", path);
+            if (!readSecret(argv[++i], cfg.turnSecret))
                 return 1;
-            }
-            cfg.turnSecret = secret;
         }
+        else if (a == "--turn-cloudflare-key-file" && hasValue)
+        {
+            if (!readSecret(argv[++i], cfg.cloudflareKeyId))
+                return 1;
+        }
+        else if (a == "--turn-cloudflare-secret-file" && hasValue)
+        {
+            if (!readSecret(argv[++i], cfg.cloudflareToken))
+                return 1;
+        }
+        else if (a == "--turn-cloudflare-url" && hasValue)
+            cfg.cloudflareUrl = argv[++i];
         else if (a == "--turn-urls" && hasValue)
             cfg.turnUrls = argv[++i];
         else if (a == "--turn-ttl" && hasValue)
@@ -140,6 +160,16 @@ int main(int argc, char **argv)
     if (cfg.turnSecret.empty() != cfg.turnUrls.empty())
     {
         std::fprintf(stderr, "wotm_server: voice needs both --turn-secret-file and --turn-urls\n");
+        return 1;
+    }
+    if (cfg.cloudflareKeyId.empty() != cfg.cloudflareToken.empty())
+    {
+        std::fprintf(stderr, "wotm_server: Cloudflare TURN needs both --turn-cloudflare-key-file and --turn-cloudflare-secret-file\n");
+        return 1;
+    }
+    if (!cfg.cloudflareKeyId.empty() && !cfg.turnSecret.empty())
+    {
+        std::fprintf(stderr, "wotm_server: one relay: Cloudflare TURN or --turn-secret-file, not both\n");
         return 1;
     }
     std::signal(SIGINT, onSignal);

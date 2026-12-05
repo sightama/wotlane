@@ -17,6 +17,7 @@
 #include "wotm_net_server.hpp"
 #include "wotm_net_socket.hpp"
 #include "wotm_net_visitors.hpp"
+#include "wotm_net_turn.hpp"
 #include "wotm_net_voice.hpp"
 #include "wotm_net_ws.hpp"
 #include "wotm_world_stages.hpp"
@@ -4189,6 +4190,221 @@ namespace
         CHECK(readUntil(ms[0]->socket, "VOICE " + code + " on ") == "VOICE " + code + " on Bia");
         ms[0]->socket.sendLine("VOICE to Bia answer aGk=");
         CHECK(readUntil(ms[1]->socket, "VOICE " + code + " from ") == "VOICE " + code + " from Ana answer aGk=");
+    }
+
+    // ---- the relay's credentials from Cloudflare's TURN API (wotm_net_turn.hpp) ----
+
+    // Cloudflare's documented answer to generate-ice-servers (developers.cloudflare.com/realtime/turn/generate-credentials)
+    const char *kCloudflareAnswer = R"({
+  "iceServers": [
+    { "urls": ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:443"] },
+    { "urls": ["turn:turn.cloudflare.com:3478?transport=udp", "turn:turn.cloudflare.com:3478?transport=tcp",
+               "turns:turn.cloudflare.com:5349?transport=tcp", "turn:turn.cloudflare.com:443?transport=udp",
+               "turn:turn.cloudflare.com:80?transport=tcp", "turns:turn.cloudflare.com:443?transport=tcp"],
+      "username": "bc91b63e2b5d759f8eb9f3b58062439e",
+      "credential": "ebd71f1d3edbc2b0edae3cd5a6d82284" }
+  ]
+})";
+
+    TEST(turn_cloudflare_answer_gives_the_relay_urls_and_credential)
+    {
+        namespace t = wotm_net::turn;
+        const auto c = t::parseIceServers(kCloudflareAnswer);
+        CHECK(c.has_value());
+        if (!c)
+            return;
+        CHECK(c->user == "bc91b63e2b5d759f8eb9f3b58062439e" && c->password == "ebd71f1d3edbc2b0edae3cd5a6d82284");
+        // relay only: the STUN entries are left out, every TURN one is kept (443 and 80 get through networks that block 3478)
+        CHECK(c->urls == std::vector<std::string>({"turn:turn.cloudflare.com:3478?transport=udp", "turn:turn.cloudflare.com:3478?transport=tcp",
+                                                   "turns:turn.cloudflare.com:5349?transport=tcp", "turn:turn.cloudflare.com:443?transport=udp",
+                                                   "turn:turn.cloudflare.com:80?transport=tcp", "turns:turn.cloudflare.com:443?transport=tcp"}));
+        CHECK(!t::parseIceServers("{}"));
+        CHECK(!t::parseIceServers(R"({"iceServers":[{"urls":["stun:x"]}]})"));
+        CHECK(!t::parseIceServers(R"({"errors":[{"message":"bad key"}]})"));
+        CHECK(!t::parseIceServers(R"({"iceServers":[{"urls":["turn:a b"],"username":"u","credential":"p"}]})"));   // one word each
+    }
+
+    // curl reads the request from its config on stdin: the token never shows in the process list, and only names that are plain words
+    // make a config (a quote could not end the value early)
+    TEST(turn_cloudflare_request_goes_to_the_key_with_the_token_as_bearer)
+    {
+        namespace t = wotm_net::turn;
+        const std::string cfg = t::curlConfig("https://rtc.live.cloudflare.com", "key123", "tok_ABC-9", 600);
+        CHECK(cfg.find("url = \"https://rtc.live.cloudflare.com/v1/turn/keys/key123/credentials/generate-ice-servers\"") != std::string::npos);
+        CHECK(cfg.find("header = \"Authorization: Bearer tok_ABC-9\"") != std::string::npos);
+        CHECK(cfg.find("header = \"Content-Type: application/json\"") != std::string::npos);
+        CHECK(cfg.find("data = \"{\\\"ttl\\\": 600}\"") != std::string::npos);
+        CHECK(t::curlConfig("https://x", "key\"1", "tok", 600).empty());
+        CHECK(t::curlConfig("https://x", "key", "to k", 600).empty());
+        CHECK(t::curlConfig("https://x", "", "tok", 600).empty());
+    }
+
+    // one credential for every page, fetched again at half its life, so a page always gets one with at least half its life left;
+    // a failed fetch is tried again soon
+    TEST(turn_cloudflare_credential_is_renewed_at_half_its_life)
+    {
+        namespace t = wotm_net::turn;
+        using std::chrono::seconds;
+        t::Cache c(600);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(c.due(t0));
+        CHECK(!c.current(t0));
+        c.store({"u1", "p1", {"turn:a"}}, t0);
+        CHECK(!c.due(t0 + seconds(299)));
+        CHECK(c.due(t0 + seconds(300)));
+        const auto got = c.current(t0 + seconds(100));
+        CHECK(got && got->user == "u1" && got->ttlLeftS == 500);
+        CHECK(!c.current(t0 + seconds(600)));   // expired: never handed out
+        c.failed(t0 + seconds(300));
+        CHECK(!c.due(t0 + seconds(300) + seconds(t::kRetryS - 1)));
+        CHECK(c.due(t0 + seconds(300) + seconds(t::kRetryS)));
+    }
+
+    // a stand-in for Cloudflare's API on localhost: answers every request with `status` and `body`, and keeps what it was asked
+    struct FakeTurnApi
+    {
+        wotm_net::Listener listener;
+        uint16_t port = 0;
+        std::atomic<bool> stop{false};
+        std::thread thread;
+        std::mutex mu;
+        std::vector<std::string> requests;   // request line, headers and body of each
+        int status = 201;
+        std::string body = kCloudflareAnswer;
+
+        bool start()
+        {
+            for (int i = 0; i < 50 && !port; ++i)
+                if (const uint16_t p = freePort(); listener.listen(p, "127.0.0.1"))
+                    port = p;
+            if (!port)
+                return false;
+            thread = std::thread([this] {
+                while (!stop)
+                {
+                    LineSocket c;
+                    if (!listener.accept(c))
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                        continue;
+                    }
+                    std::string got;
+                    for (int i = 0; i < 400 && got.find("\r\n\r\n") == std::string::npos; ++i)
+                    {
+                        c.pump();
+                        got += c.takeReceived();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    const size_t cl = got.find("Content-Length: ");
+                    const size_t want = cl == std::string::npos ? 0 : static_cast<size_t>(std::atoi(got.c_str() + cl + 16));
+                    for (int i = 0; i < 400 && got.size() - got.find("\r\n\r\n") - 4 < want; ++i)
+                    {
+                        c.pump();
+                        got += c.takeReceived();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    {
+                        std::lock_guard<std::mutex> lk(mu);
+                        requests.push_back(got);
+                    }
+                    c.sendLine("HTTP/1.1 " + std::to_string(status) + " X\r\nContent-Type: application/json\r\nContent-Length: " +
+                               std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                    for (int i = 0; i < 20; ++i)
+                        c.pump();
+                    c.close();
+                }
+            });
+            return true;
+        }
+        std::vector<std::string> seen()
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            return requests;
+        }
+        ~FakeTurnApi()
+        {
+            stop = true;
+            if (thread.joinable())
+                thread.join();
+        }
+    };
+
+    TEST(turn_cloudflare_fetch_asks_the_api_with_curl_and_reads_its_answer)
+    {
+        FakeTurnApi api;
+        CHECK(api.start());
+        std::string err;
+        const auto c = wotm_net::turn::fetch("http://127.0.0.1:" + std::to_string(api.port), "key123", "tok_ABC", 600, err);
+        CHECK(c.has_value());
+        CHECK(c && c->user == "bc91b63e2b5d759f8eb9f3b58062439e" && c->urls.size() == 6u);
+        const auto seen = api.seen();
+        CHECK(seen.size() == 1u);
+        if (seen.size() == 1u)
+        {
+            CHECK(seen[0].rfind("POST /v1/turn/keys/key123/credentials/generate-ice-servers HTTP/1.1\r\n", 0) == 0);
+            CHECK(seen[0].find("Authorization: Bearer tok_ABC\r\n") != std::string::npos);
+            CHECK(seen[0].find("{\"ttl\": 600}") != std::string::npos);
+        }
+        api.status = 401;
+        api.body = R"({"errors":[{"message":"bad token"}]})";
+        CHECK(!wotm_net::turn::fetch("http://127.0.0.1:" + std::to_string(api.port), "key123", "tok_ABC", 600, err));
+        CHECK(err.find("401") != std::string::npos && err.find("tok_ABC") == std::string::npos);   // the error never holds the token
+    }
+
+    ServerConfig cloudflareTestConfig(const FakeTurnApi &api)
+    {
+        ServerConfig c = wsTestConfig();
+        c.cloudflareUrl = "http://127.0.0.1:" + std::to_string(api.port);
+        c.cloudflareKeyId = "key123";
+        c.cloudflareToken = "tok_ABC";
+        c.turnTtlS = 600;
+        return c;
+    }
+
+    // with Cloudflare as the relay, VOICE on hands out the credential the server fetched (one for every page, renewed in the background)
+    TEST(voice_on_hands_out_the_cloudflare_credential)
+    {
+        FakeTurnApi api;
+        CHECK(api.start());
+        ServerConfig cfg = cloudflareTestConfig(api);
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        std::vector<std::string> w;
+        for (int i = 0; i < 50 && w.size() != 7u; ++i)   // the first fetch may still be on its way
+        {
+            a.sendLine("VOICE on");
+            const std::string line = readUntil(a, "VOICE " + code + " turn ", 300);
+            w = p::words(line);
+            if (w.size() != 7u)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        CHECK(w.size() == 7u);
+        if (w.size() != 7u)
+            return;
+        CHECK(std::atoi(w[3].c_str()) > 590 && std::atoi(w[3].c_str()) <= 600);
+        CHECK(w[4] == "bc91b63e2b5d759f8eb9f3b58062439e" && w[5] == "ebd71f1d3edbc2b0edae3cd5a6d82284");
+        CHECK(w[6] == "turn:turn.cloudflare.com:3478?transport=udp,turn:turn.cloudflare.com:3478?transport=tcp,"
+                      "turns:turn.cloudflare.com:5349?transport=tcp,turn:turn.cloudflare.com:443?transport=udp,"
+                      "turn:turn.cloudflare.com:80?transport=tcp,turns:turn.cloudflare.com:443?transport=tcp");
+        CHECK(api.seen().size() == 1u);   // one fetch, not one per page
+    }
+
+    TEST(voice_waits_for_the_cloudflare_credential_when_the_api_fails)
+    {
+        FakeTurnApi api;
+        api.status = 500;
+        api.body = "{}";
+        CHECK(api.start());
+        ServerConfig cfg = cloudflareTestConfig(api);
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        createLobby(a, "Lobby", "Ana", 3);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        a.sendLine("VOICE on");
+        CHECK(readUntil(a, "ERROR") == "ERROR voice: the relay is not ready, try again in a moment");
     }
 
     TEST(ws_match_clients_share_every_frame_of_input)

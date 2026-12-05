@@ -132,6 +132,12 @@ namespace wotm_net
                 cfg_.announceEveryMs / 1000);
             announcer_ = std::thread([this] { announceLoop(); });
         }
+        if (!cfg_.cloudflareKeyId.empty())
+        {
+            log("voice: relay credentials from Cloudflare TURN (%s), %d s each", cfg_.cloudflareUrl.c_str(), cfg_.turnTtlS);
+            cloudflare_ = std::make_unique<turn::CloudflareTurn>(cfg_.cloudflareUrl, cfg_.cloudflareKeyId, cfg_.cloudflareToken, cfg_.turnTtlS,
+                                                                 [this](const std::string &line) { log("%s", line.c_str()); });
+        }
         if (cfg_.world)
         {
             if (!wotm::worldstages::parseList(cfg_.worldStages, worldList_))
@@ -1672,12 +1678,22 @@ namespace wotm_net
         const std::string sub = w.size() >= 2 ? w[1] : "";
         if (sub == "on")
         {
-            if (cfg_.turnSecret.empty() || cfg_.turnUrls.empty())   // relay only: without a relay, voice would show the players' addresses
+            if (cloudflare_)   // the one credential every page shares, renewed in the background
+            {
+                const auto cred = cloudflare_->current();
+                if (!cred)
+                    return void(c.link->sendLine("ERROR voice: the relay is not ready, try again in a moment"));
+                c.link->sendLine("VOICE " + l.code + " turn " + std::to_string(cred->ttlLeftS) + " " + cred->user + " " + cred->password + " " + join(cred->urls, ","));
+            }
+            else if (cfg_.turnSecret.empty() || cfg_.turnUrls.empty())   // relay only: without a relay, voice would show the players' addresses
                 return void(c.link->sendLine("ERROR voice is not available on this server"));
-            const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-            // the id is random, so the relay's own logs never hold a player's name
-            const voice::TurnCredential cred = voice::turnCredential(cfg_.turnSecret, now + cfg_.turnTtlS, newToken().substr(0, 12));
-            c.link->sendLine("VOICE " + l.code + " turn " + std::to_string(cfg_.turnTtlS) + " " + cred.user + " " + cred.password + " " + cfg_.turnUrls);
+            else
+            {
+                const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                // the id is random, so the relay's own logs never hold a player's name
+                const voice::TurnCredential cred = voice::turnCredential(cfg_.turnSecret, now + cfg_.turnTtlS, newToken().substr(0, 12));
+                c.link->sendLine("VOICE " + l.code + " turn " + std::to_string(cfg_.turnTtlS) + " " + cred.user + " " + cred.password + " " + cfg_.turnUrls);
+            }
             if (c.voice)
                 return;   // a renewed credential: nothing changes for the others
             c.voice = true;
