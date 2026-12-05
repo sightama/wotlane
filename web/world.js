@@ -1,6 +1,7 @@
 // ABOUTME: The global world on the front panel: what the Join global world button says from the lobby list, the waiting card's status
 // ABOUTME: line from the server's WORLD line, and which species others already play. Pure functions; front.js draws them.
 import { WORLD_CODE } from './lobby.js';
+import { codeOfKeyName, readBinds } from './keybinds.js';
 
 // The world's line in the lobby list (LOBBY WRLD ...) as the button's state: `available` false when the server has no world (the
 // button stays hidden), `joinable` whether a click can get in now (a fight in progress takes no one until it empties)
@@ -33,15 +34,39 @@ export function worldStatusLine(w) {
   return `The fight starts in ${w.startIn} s${city ? ', ' + city : ''}. ${w.seats} of ${w.max} seated.`;
 }
 
-// The vote on the next city, from a WORLD line while it is open (parseWorld; `mine` is the stage this player voted for), or null when it is not
-export function voteView(w, mine) {
+// Keys that vote, in the order the cities show: the bottom row next to the WASD hand (Z and C strafe, the digits are the specials and
+// the debug menu), then the right-hand letters; a key the player gave to a button (`used`, native key names) is skipped
+const VOTE_KEY_ROW = ['X', 'V', 'B', 'N', 'M', 'Y', 'U', 'I', 'O', 'P', 'H', 'J', 'K', 'L'];
+export function voteKeys(count, used) {
+  return VOTE_KEY_ROW.filter((k) => !used.includes(k)).slice(0, count);
+}
+
+// The vote on the next city, from a WORLD line while it is open (parseWorld; `mine` is the stage this player voted for), or null when it is not.
+// Each choice gets the key that votes for it (voteKeys; `used`: the keys the player's buttons take)
+export function voteView(w, mine, used = []) {
   if (!w?.fighting || !w.vote) return null;
   const top = Math.max(0, ...w.tally.map((t) => t.votes));
+  const keys = voteKeys(w.tally.length, used);
   return {
     endsIn: w.endsIn,
     nextName: cityName(w.next),
-    choices: w.tally.map((t) => ({ stage: t.stage, name: cityName(t.stage), votes: t.votes, mine: t.stage === mine, leading: top > 0 && t.votes === top })),
+    choices: w.tally.map((t, i) => ({ stage: t.stage, name: cityName(t.stage), votes: t.votes, mine: t.stage === mine, leading: top > 0 && t.votes === top, key: keys[i] ?? null })),
   };
+}
+
+// The keys the player's buttons take (native key names), from settings.ini text (`controls`: web/controls.js CONTROLS); the defaults
+// without a file
+export function boundKeys(text, controls) {
+  return [...readBinds(text ?? '', controls).values()].flat();
+}
+
+// The choice a key event votes for (its KeyboardEvent.code against the choices' keys), or null: a key with a modifier is a browser or
+// system shortcut and stays one, and a key typed into a text field (the name box, a chat line) is that field's
+const TEXT_FIELDS = ['INPUT', 'TEXTAREA', 'SELECT'];
+export function voteKeyChoice(view, e) {
+  if (!view || e.ctrlKey || e.altKey || e.metaKey) return null;
+  if (e.target && (TEXT_FIELDS.includes(e.target.tagName) || e.target.isContentEditable)) return null;
+  return view.choices.find((c) => c.key && codeOfKeyName(c.key) === e.code) ?? null;
 }
 
 // The line as a press on `to` shows it before the server answers: the pick `from` (null: none) loses a vote and `to` gains one; the rest is the line's
@@ -50,9 +75,11 @@ export function withVote(w, from, to) {
   return { ...w, tally: w.tally.map((t) => ({ ...t, votes: t.votes + (t.stage === to ? 1 : 0) - (t.stage === from ? 1 : 0) })) };
 }
 
+// The line over the buttons: the game holds the mouse during the fight, so it says the keys vote and that Esc gives the mouse back
 export function voteLine(view) {
   const top = Math.max(0, ...view.choices.map((c) => c.votes));
-  return top > 0 ? `Next city in ${view.endsIn} s: ${view.nextName} leads.` : `Next city in ${view.endsIn} s. Vote below; with no votes it is ${view.nextName}.`;
+  const how = 'Press a city\'s key to vote (Esc frees the mouse).';
+  return top > 0 ? `Next city in ${view.endsIn} s: ${view.nextName} leads. ${how}` : `Next city in ${view.endsIn} s. ${how} With no votes it is ${view.nextName}.`;
 }
 
 // The rotation takes everyone out of the fight and the page reloads: it keeps who it was for a minute, so the reloaded page joins the world

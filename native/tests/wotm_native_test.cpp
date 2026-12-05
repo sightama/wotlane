@@ -1479,6 +1479,66 @@ namespace
         }
     }
 
+    // ---- a member's answer to the server's ask for the room's state at a frame (wotm_dropin.hpp DonorAnswer) ----
+
+    using Step = wotm::dropin::DonorAnswer::Step;
+    constexpr uint32_t kNoAsk = wotm::dropin::kNoFrame;
+
+    // without rollback the live state at the asked frame's boundary is the room's: sent there, once; a frame past it can't be sent
+    TEST(dropin_donor_without_rollback_sends_the_live_state_at_the_frame_asked)
+    {
+        wotm::dropin::DonorAnswer d;
+        CHECK(d.boundary(kNoAsk, 100, false, false, false) == Step::None);
+        CHECK(d.boundary(105, 100, false, false, false) == Step::None);
+        CHECK(d.boundary(105, 105, false, false, false) == Step::Send);
+        CHECK(d.boundary(105, 106, false, false, false) == Step::None);   // answered: the ask stays up until the state is handed over
+        CHECK(d.boundary(110, 112, false, false, false) == Step::Late);
+        CHECK(d.boundary(110, 113, false, false, false) == Step::None);
+    }
+
+    // with rollback the boundary of the frame asked may run on predicted inputs: the live state is kept there and sent only once the
+    // frame is final (every input up to it arrived and every prediction before it was checked)
+    TEST(dropin_donor_with_rollback_sends_the_kept_state_once_the_frame_is_final)
+    {
+        wotm::dropin::DonorAnswer d;
+        CHECK(d.boundary(105, 104, false, true, false) == Step::None);
+        CHECK(d.boundary(105, 105, false, true, false) == Step::Keep);
+        CHECK(d.boundary(105, 106, false, true, false) == Step::None);      // frame 105 isn't final yet
+        CHECK(d.boundary(105, 107, false, true, true) == Step::SendKept);
+        CHECK(d.boundary(105, 108, false, true, true) == Step::None);
+    }
+
+    // a redo that passes the frame asked again (a prediction before it was wrong) keeps the corrected state; redone frames past it do
+    // nothing, and the state goes out at the present once the frame is final
+    TEST(dropin_donor_with_rollback_keeps_the_state_again_when_a_redo_passes_the_frame)
+    {
+        wotm::dropin::DonorAnswer d;
+        CHECK(d.boundary(105, 105, false, true, false) == Step::Keep);
+        CHECK(d.boundary(105, 106, false, true, false) == Step::None);
+        CHECK(d.boundary(105, 104, true, true, false) == Step::None);     // the redo from frame 104
+        CHECK(d.boundary(105, 105, true, true, false) == Step::Keep);
+        CHECK(d.boundary(105, 106, true, true, false) == Step::None);
+        CHECK(d.boundary(105, 107, false, true, false) == Step::None);    // back at the present, 105 not final
+        CHECK(d.boundary(105, 108, false, true, true) == Step::SendKept);
+    }
+
+    // an ask that arrives during a redo of the frame asked is answered from that pass; one whose frame went by before the ask came is
+    // late only once that frame is final: until then a redo may still pass it (an ask delayed on the way can be answered from the redo)
+    TEST(dropin_donor_with_rollback_keeps_a_redone_frame_and_is_late_past_one_never_passed)
+    {
+        wotm::dropin::DonorAnswer d;
+        CHECK(d.boundary(105, 105, true, true, false) == Step::Keep);
+        CHECK(d.boundary(105, 109, false, true, true) == Step::SendKept);
+        wotm::dropin::DonorAnswer redo;
+        CHECK(redo.boundary(105, 107, false, true, false) == Step::None);    // the ask came past the frame, which isn't final yet
+        CHECK(redo.boundary(105, 105, true, true, false) == Step::Keep);     // a redo passes it: kept
+        CHECK(redo.boundary(105, 108, false, true, true) == Step::SendKept);
+        wotm::dropin::DonorAnswer late;
+        CHECK(late.boundary(105, 107, false, true, false) == Step::None);
+        CHECK(late.boundary(105, 108, false, true, true) == Step::Late);     // final and nothing kept: nothing to send
+        CHECK(late.boundary(105, 109, false, true, true) == Step::None);
+    }
+
     // ---- a world fight's seats 5 to 8 change hands between the game's AI and a player at a frame (wotm_seats.hpp) ----
 
     // the seat follows its input's bot mark: the AI while it carries it, the pad from the frame it doesn't; an unchanged seat writes nothing
@@ -7159,6 +7219,29 @@ TEST(health_icon_x_restores_the_right_half_origin_in_a_full_view)
     CHECK(he::healthIconX(307, true) == 307 + 320);
     CHECK(he::healthIconX(307, false) == 307);
     CHECK(he::healthIconX(-13, true) == 307);   // what the game gave for a projection at 2035 GS px: 2035 - 2048, and 2035 - 1728 for view 0
+}
+
+// The enemy bars block on the local player's quadrant shown full screen (WOTM_LOCALPLAYER in a 3 or 4 player fight) moves with the
+// center of the box it is drawn in, after the quadrant corrections; the game's raw icon center (the column's x and the row's y applied
+// twice) would put the block 320 px to the right in the right column and a row down in the bottom row
+TEST(bars_to_full_screen_follow_the_corrected_box_center)
+{
+    namespace he = wotm::hudedge;
+    float dx = 0.f, dy = 0.f;
+    // top-right quadrant (320 x 112 at 320, 0): the box center 485, 56 lands at 330, 112 on the whole screen
+    he::barsToFullShift(320.f, 0.f, 320.f, 112.f, 485.f, 56.f, dx, dy);
+    CHECK(std::fabs(dx - -155.f) < 1e-3f);
+    CHECK(std::fabs(dy - 56.f) < 1e-3f);
+    // the raw center (805: the column's 320 twice) would land at 970: 320 px right of where the monster is
+    he::barsToFullShift(320.f, 0.f, 320.f, 112.f, 805.f, 56.f, dx, dy);
+    CHECK(std::fabs(dx - 165.f) < 1e-3f);
+    // bottom-left quadrant (0, 112): a corrected center in the quadrant's band maps into the screen
+    he::barsToFullShift(0.f, 112.f, 320.f, 112.f, 160.f, 168.f, dx, dy);
+    CHECK(std::fabs(dx - 160.f) < 1e-3f);
+    CHECK(std::fabs(dy - -56.f) < 1e-3f);
+    // a full view (one view per player) moves nothing
+    he::barsToFullShift(0.f, 0.f, 640.f, 224.f, 485.f, 56.f, dx, dy);
+    CHECK(dx == 0.f && dy == 0.f);
 }
 
 // 3-player strip HUD bar (view 2, 640 x 112): its guest position is the one a 4:3 window needs, whatever the window; a wide window's

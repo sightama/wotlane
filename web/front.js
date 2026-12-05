@@ -3,7 +3,7 @@
 import { isSubmitEnter } from './enter_key.js';
 import { LobbyClient, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
-import { cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
+import { cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
@@ -125,18 +125,54 @@ function showWorldCard() {
   say(lastWorld ? worldStatusLine(lastWorld) : 'Waiting for the fight to start.');
 }
 
-// The vote on the next city, over the game while the server says it is open: one button per city with its votes, the one this player
-// picked marked; a press sends the vote (the server takes it again to move it) and gives the keyboard back to the game
+// The vote on the next city, over the game while the server says it is open: one button per city with its votes and the key that votes
+// for it, the one this player picked marked; a press or its key sends the vote (the server takes it again to move it). The game holds
+// the mouse during the fight, so the keys are the usual way: they are taken before the game's own key handlers see them (the game
+// never gets the press, so it is no input and no desync), and the line says that Esc frees the mouse for a click
 let myVote = null;
 let newestWorld = null;   // the newest WORLD line: a press shows its vote on this, not on the line the buttons were built from
 let drawnVote = '';   // what the panel's buttons show now: they are rebuilt only when it changes, so a press and the focus are not lost each second
+let shownVote = null;   // the view the panel shows (the keys listen to it)
+let voteUsedKeys = null;   // the keys the player's buttons take (settings.ini, read once; the defaults until then and if the read fails): the vote keys avoid them
+let voteKeysRead = null;
+let voteClient = null;   // the lobby connection whose vote is shown (the keys vote on it)
 function showVote(w, client) {
   newestWorld = w;
-  drawVote(voteView(w, myVote), client);
+  voteClient = client;
+  if (w?.vote && !voteKeysRead) {
+    voteKeysRead = navigator.storage?.getDirectory?.().then(readSettings).then((text) => {
+      voteUsedKeys = boundKeys(text, globalThis.CONTROLS);
+      if (newestWorld) drawVote(voteView(newestWorld, myVote, voteUsedKeys), client);
+    }).catch(() => {}) ?? Promise.resolve();
+    voteUsedKeys ??= boundKeys('', globalThis.CONTROLS);
+  }
+  drawVote(voteView(w, myVote, voteUsedKeys), client);
 }
+
+function castVote(c, client) {
+  const before = myVote;
+  myVote = c.stage;
+  client.vote(c.stage);
+  drawVote(voteView(withVote(newestWorld, before, c.stage), myVote, voteUsedKeys), client);
+}
+
+// a vote key going down or up never reaches the game; the press (not a held key's repeat) votes
+function installVoteKeys() {
+  const swallow = (e) => {
+    const c = $('vote').hidden || !voteClient ? null : voteKeyChoice(shownVote, e);
+    if (!c) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.type === 'keydown' && !e.repeat) castVote(c, voteClient);
+  };
+  window.addEventListener('keydown', swallow, true);
+  window.addEventListener('keyup', swallow, true);
+}
+installVoteKeys();
 
 function drawVote(view, client) {
   $('vote').hidden = !view;
+  shownVote = view;
   if (!view) {
     myVote = null;   // the next fight's vote starts empty
     drawnVote = '';
@@ -152,11 +188,13 @@ function drawVote(view, client) {
     b.textContent = `${c.name} ${c.votes}`;
     b.className = (c.mine ? 'mine ' : '') + (c.leading ? 'leading' : '');
     b.setAttribute('aria-pressed', String(c.mine));
+    if (c.key) {
+      b.dataset.key = c.key;   // drawn before the name (index.html), outside the text
+      b.setAttribute('aria-keyshortcuts', c.key);
+      b.title = `Press ${c.key}`;
+    }
     b.addEventListener('click', (e) => {
-      const before = myVote;
-      myVote = c.stage;
-      client.vote(c.stage);
-      drawVote(voteView(withVote(newestWorld, before, c.stage), myVote), client);
+      castVote(c, client);
       if (e.detail > 0) document.getElementById('canvas')?.focus();
     });
     return b;

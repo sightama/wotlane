@@ -693,12 +693,30 @@ namespace wotm_net
         Slot &s = m.slots[static_cast<size_t>(si)];
         if (!s.joiner || !s.bot || !s.hasState || s.gone)
             return;
-        uint32_t newest = 0;
+        // the room's pace is its first incomplete frame: a member with rollback sends inputs past it by its window and delay, so the
+        // newest input any member sent is not where a joiner pacing with the room can be
+        const uint32_t room = m.inputs.firstMissing();
+        uint32_t newest = 0, budget = 0;
         for (size_t i = 0; i < m.slots.size(); ++i)
             if (!m.slots[i].gone || m.slots[i].bot)
+            {
                 newest = std::max(newest, m.inputs.nextMissing(static_cast<int>(i)));
-        if (newest - std::min(newest, frame) > kReadyLag || !s.checked || newest - std::min(newest, s.matchedThrough) > kReadyCheckedLag)
+                budget = std::max(budget, m.slots[i].budget);
+            }
+        if (room - std::min(room, frame) > kReadyLag || !s.checked || room - std::min(room, s.matchedThrough) > kReadyCheckedLag)
+        {
+            // why it is not seated yet, once every 5 s (a joiner says ready again every 15 frames)
+            const Clock::time_point now = Clock::now();
+            if (now - s.readyHeldLoggedAt >= std::chrono::seconds(5))
+            {
+                s.readyHeldLoggedAt = now;
+                log("lobby %s: %s ready at frame %u not seated yet: the room's first incomplete frame is %u (newest input %u, largest rollback budget %u, "
+                    "its delay %u), its state %s",
+                    lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), s.name.c_str(), frame, room, newest, budget, s.advised,
+                    s.checked ? ("matched through frame " + std::to_string(s.matchedThrough)).c_str() : "unchecked");
+            }
             return;
+        }
         const uint32_t t = newest + s.advised + 2u;
         for (uint32_t f = m.inputs.nextMissing(si); f < t; ++f)
             m.inputs.set(si, f, PadState::botInput());
@@ -710,7 +728,8 @@ namespace wotm_net
         send(s.peer, proto::kControl, proto::encode(proto::Takeover{t}), true);
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
         const long ms = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - s.reservedAt).count());
-        log("lobby %s: %s takes seat %d over from frame %u (%ld ms after joining)", l.code.c_str(), s.name.c_str(), si + 1, t, ms);
+        log("lobby %s: %s takes seat %d over from frame %u (%ld ms after joining; ready at %u, the room's first incomplete frame %u, newest input %u)",
+            l.code.c_str(), s.name.c_str(), si + 1, t, ms, frame, room, newest);
         diagEvent(l, "event=drop_in_takeover player=" + s.name + " seat=" + std::to_string(si) + " frame=" + std::to_string(t) +
                          " ms=" + std::to_string(ms));
     }
@@ -774,11 +793,10 @@ namespace wotm_net
             if (!s.joiner || !s.bot)
                 continue;
             const bool late = now - s.reservedAt > std::chrono::milliseconds(cfg_.dropInLimitMs);
-            if (!late && seated && !m.rollback)
+            if (!late && seated)
                 continue;
-            const std::string why = m.rollback ? "this fight runs the rollback netcode, which takes no one in yet; try the next fight"
-                                    : late     ? "you could not catch up with the fight in time; try joining again"
-                                               : "everyone in the fight left; the world starts over";
+            const std::string why = late ? "you could not catch up with the fight in time; try joining again"
+                                         : "everyone in the fight left; the world starts over";
             log("lobby %s: %s refused (%s)", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), s.name.c_str(), why.c_str());
             if (s.peer)
                 refuse(s.peer, why);
@@ -877,9 +895,18 @@ namespace wotm_net
             return refuseWaitingJoiners(m, "no player in the fight could send its state; try again");
         }
         t.active = true;
-        // a few frames ahead of the newest every input has reached, so that no donor (one with a rollback runs ahead) is past it yet:
-        // every donor saves that very frame, and their encoded states (each relative to the same first frame) come out byte for byte
-        t.asked = m.inputs.firstMissing() + kTransferLead;
+        // ahead of the newest every input has reached by kTransferLead plus the most any donor runs past it (its rollback budget) and its
+        // round trip in frames (an ask lost on the way comes again a round trip later), so that no donor is past the frame when the ask
+        // reaches it: every donor saves that very frame, and their encoded states (each relative to the same first frame) come out byte
+        // for byte
+        uint32_t lead = kTransferLead;
+        for (int d : picked)
+        {
+            const Slot &s = m.slots[static_cast<size_t>(d)];
+            const auto rttFrames = static_cast<uint32_t>(std::ceil(rttOf(s.peer) / proto::frameMs(m.step)));
+            lead = std::max(lead, kTransferLead + s.budget + rttFrames);
+        }
+        t.asked = m.inputs.firstMissing() + lead;
         t.frame = t.total = 0;
         t.askedAt = Clock::now();
         t.reachedAt = {};
@@ -1030,7 +1057,7 @@ namespace wotm_net
                 fighters = static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; }));
             if (fighters >= cfg_.maxPlayers)
                 return "ERROR world-full all " + std::to_string(cfg_.maxPlayers) + " places in the world are taken";
-            if (l.match && (!l.match->dropIn || l.match->rollback || c.wire < proto::kWireDropIn || takeableSeat(*l.match, 0) < 0))
+            if (l.match && (!l.match->dropIn || c.wire < proto::kWireDropIn || takeableSeat(*l.match, 0) < 0))
                 return "ERROR world-busy a fight is on (" + std::to_string(fighters) + "/" + std::to_string(cfg_.maxPlayers) +
                        ") and the seats a joiner can take are all held; try again soon";
             if (!l.build.empty() && l.build != c.build)
@@ -2259,8 +2286,6 @@ namespace wotm_net
             if (!m || !proto::decode(data, w) || m->slots[static_cast<size_t>(si)].budget == w.frames)
                 break;
             Slot &s = m->slots[static_cast<size_t>(si)];
-            if (!s.joiner && !s.bot)   // only a seated member's: a joiner's would close the fight to every joiner
-                m->rollback = true;
             log("lobby %s: %s's rollback budget %u -> %u frame(s)", lobbies_[static_cast<size_t>(m->lobby)].code.c_str(), s.name.c_str(), s.budget,
                 static_cast<uint32_t>(w.frames));
             diagEvent(lobbies_[static_cast<size_t>(m->lobby)], "event=window player=" + s.name + " frames=" + std::to_string(w.frames));
