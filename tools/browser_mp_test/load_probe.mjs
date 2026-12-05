@@ -12,12 +12,14 @@ const HELP = `Usage: node tools/browser_mp_test/load_probe.mjs [options]
   --dist <dir>     the web dist to measure (default <repo>/runtime/web_dist, from tools/build_web.sh)
   --data <dir>     a folder holding game.iso and SCUS_971.97 (links will do); the chunk files and their brotli copies are made in it
                    (default <repo>/runtime/prod_site/data)
-  --browser chrome|chromium|firefox   (default chrome: the real Chrome, headless)
+  --browser chromium|firefox|chrome   (default chromium, Playwright's bundled one, headless; chrome is the installed Chrome: it takes the
+                   focus on a Mac someone is using, so only with the machine to yourself)
   --mbps N         the line's download rate, shared by every connection (default 20; 0 = no cap)
   --delay MS       one-way delay (default 15, a 30 ms round trip)
   --kind title|fight   what a visit waits for: the game's title (the front panel's Single player pressed at once) or a direct fight
                    (WOTM_MATCH=--fight, with the AI in both seats; default title)
   --fight M,M,S    the fight (default 3,1,1)
+  --env K=V        another WOTM_* switch on the game's address (repeatable; only those web/pageenv.js lets through)
   --visits LIST    comma list of: cold (fresh profile), warm (same build again), deploy (a later deploy, same wasm), (default all three)
   --later <dist>   the build the deploy visit opens (default: --dist with another page id and the same wasm); use the build of a
                    change under test, as long as its wasm is the one of --dist
@@ -38,7 +40,10 @@ if (args.includes('-h') || args.includes('--help')) { console.log(HELP); process
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
 const dist = opt('dist', join(REPO, 'runtime/web_dist'));
 const data = opt('data', join(REPO, 'runtime/prod_site/data'));
-const browserName = opt('browser', 'chrome');
+const browserName = opt('browser', 'chromium');
+const envExtra = args.map((a, i) => (args[i - 1] === '--env' ? '&' + a : '')).join('');   // more WOTM_* switches for the game (pageenv.js's list)
+const titleUrl = (d) => `/b/${pageOf(d)}/${envExtra ? '?' + envExtra.slice(1) : ''}`;
+const fightUrl = (d, spec) => `/b/${pageOf(d)}/?WOTM_MATCH=${spec}&WOTM_AIVSAI=1&PS2X_STATS=1${envExtra}`;
 const mbps = Number(opt('mbps', '20'));
 const delayMs = Number(opt('delay', '15'));
 const kind = opt('kind', 'title');
@@ -130,12 +135,12 @@ async function visit(label, path, { k = kind, dir = profile, settle = 0 } = {}) 
 
 // a player who reads the menus first: the title with the prefetch running, then each fight from a copy of that profile
 async function menuFlow() {
-  await visit('title+idle', `/b/${pageOf(dist)}/`, { k: 'title', settle: settleSecs });
+  await visit('title+idle', titleUrl(dist), { k: 'title', settle: settleSecs });
   for (const spec of fights) {
     const copy = mkdtempSync(join(tmpdir(), 'wotm-load-copy-'));
     rmSync(copy, { recursive: true, force: true });
     execFileSync('cp', ['-c', '-R', profile, copy]);
-    try { await visit(`fight ${spec}`, `/b/${pageOf(dist)}/?WOTM_MATCH=${spec}&WOTM_AIVSAI=1&PS2X_STATS=1`, { k: 'fight', dir: copy }); }
+    try { await visit(`fight ${spec}`, fightUrl(dist, spec), { k: 'fight', dir: copy }); }
     finally { rmSync(copy, { recursive: true, force: true }); }
   }
 }
@@ -143,9 +148,9 @@ async function menuFlow() {
 try {
   if (fights.length) await menuFlow();
   else {
-  if (visits.includes('cold')) await visit('cold', kind === 'fight' ? `/b/${pageOf(dist)}/?WOTM_MATCH=${fightSpec}&WOTM_AIVSAI=1&PS2X_STATS=1` : `/b/${pageOf(dist)}/`);
-  if (visits.includes('warm')) await visit('warm', kind === 'fight' ? `/b/${pageOf(dist)}/?WOTM_MATCH=${fightSpec}&WOTM_AIVSAI=1&PS2X_STATS=1` : `/b/${pageOf(dist)}/`);
-  if (visits.includes('deploy')) await visit('deploy', kind === 'fight' ? `/b/${pageOf(laterDist)}/?WOTM_MATCH=${fightSpec}&WOTM_AIVSAI=1&PS2X_STATS=1` : `/b/${pageOf(laterDist)}/`);
+  if (visits.includes('cold')) await visit('cold', kind === 'fight' ? fightUrl(dist, fightSpec) : titleUrl(dist));
+  if (visits.includes('warm')) await visit('warm', kind === 'fight' ? fightUrl(dist, fightSpec) : titleUrl(dist));
+  if (visits.includes('deploy')) await visit('deploy', kind === 'fight' ? fightUrl(laterDist, fightSpec) : titleUrl(laterDist));
   }
   const f = (x) => (x === undefined ? '   n/a' : x.toFixed(1).padStart(6));
   lines.push('visit    page usable  runtime start  ready   MiB over the line  wasm MiB  from cache  disc: game / background MiB (uncompressed)');

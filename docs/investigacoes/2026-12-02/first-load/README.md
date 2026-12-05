@@ -63,6 +63,9 @@ visits 0.0 and 0.2 MiB over the line, from the cache, in both the fight and the 
   by the host sound engine at stage load, are 11.5 MiB raw of it), monsters 3.2, ELF 0.7, wasm 3.7. Deferring the music needs a change in
   `native/wotm_snd.hpp` `playStream`, which open PR #271 rewrites: proposed, not built.
 - Whole-game prefetch does not slow a fight load (Chrome A/B, no cap: 10.6/10.0 s with it, 11.3/9.8 s without).
-- Built, committed, not pushed or reviewed: `gameChunkGroups` in `web/game_prefetch.js` (remembered or first stage, every monster's first costume, then
-  other stages). Its A/B (`--fights`, base against order) was queued; log runtime/logs/menu2.log, ends MENU2_DONE.
-- Next: read menu2.log; keep the order change only if the first fight after a menu dwell is faster; push, PR, Neon review.
+- `gameChunkGroups` in `web/game_prefetch.js` (remembered or first stage, every monster's first costume, then the other stages). A/B with
+  `--fights 3,1,1;5,7,2;9,2,8` (title, 30 s on it with the prefetch running, then each fight from a copy of that profile), Chrome, 20 Mbit/s,
+  two interleaved rounds: the fights on stages 1 and 2 went from 8.3 to 8.9 s with 11 to 12 MiB still to download to 3.7 to 4.2 s with
+  nothing left to download; the fight on stage 8 stayed at 8.4 to 9.0 s (12.5 MiB). The title visit itself did not change (8.0 to 8.5 s).
+  Kept. The run used the installed Chrome; the probe now defaults to Playwright's bundled Chromium (the installed Chrome takes the focus
+  on a Mac someone is using).
