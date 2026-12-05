@@ -1,0 +1,99 @@
+// ABOUTME: Read-only view of where the monsters and the camera are, for the page's proximity voice chat: each slot's world position
+// ABOUTME: and the local view's camera, read from guest RAM after each game frame and published for the page (wotm_web_voice).
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+
+#include "wotm_interp.hpp"
+#include "wotm_matchresult.hpp"
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
+namespace wotm::voicepos
+{
+constexpr int kSlots = matchresult::kMaxFighters;   // monster slots, in MATCH seat order (players first)
+constexpr uint32_t kCs = 0xC, kCsPos = 0x10;          // Monster: its _cs pointer; _cs: the world position (x, y, z)
+
+struct Frame
+{
+    int count = 0;             // monster slots in the fight, 0 outside a play session
+    bool has[kSlots] = {};     // the slot's monster has a position
+    float pos[kSlots][3] = {};
+    GameCamera cam;            // the local view's camera (left and right for the voices)
+};
+
+// `R` is wotm::Ram (u32, f32, ok); `cam` is the local view's camera (readGameCamera). Pointers are KSEG-masked like the game's own code
+template <class R> Frame read(const R &ram, const GameCamera &cam)
+{
+    Frame f;
+    f.cam = cam;
+    if (ram.u32(matchresult::kInSession) == 0)
+        return f;
+    const uint32_t n = ram.u32(matchresult::kNumMonsters);
+    f.count = int(n < uint32_t(kSlots) ? n : uint32_t(kSlots));
+    for (int i = 0; i < f.count; ++i)
+    {
+        const uint32_t m = ram.u32(matchresult::kMonsters + 4 * uint32_t(i)) & 0x1FFFFFFFu;
+        if (!m || !ram.ok(m + kCs))
+            continue;
+        const uint32_t cs = ram.u32(m + kCs) & 0x1FFFFFFFu;
+        if (!cs || !ram.ok(cs + kCsPos, 12))
+            continue;
+        f.has[i] = true;
+        for (int k = 0; k < 3; ++k)
+        {
+            uint32_t bits = ram.u32(cs + kCsPos + 4 * uint32_t(k));
+            float v;
+            static_assert(sizeof v == sizeof bits);
+            __builtin_memcpy(&v, &bits, 4);
+            f.pos[i][k] = v;
+        }
+    }
+    return f;
+}
+
+// The cells the page reads (wotm_web_voice): a sequence number (odd while a frame is written), the slot count, per slot whether it
+// has a position and its x, y, z, then the camera (ok, position, forward, up)
+constexpr int kSeq = 0, kCount = 1, kHas = 2, kPos = kHas + kSlots, kCamOk = kPos + 3 * kSlots, kCamPos = kCamOk + 1,
+              kCamFwd = kCamPos + 3, kCamUp = kCamFwd + 3, kCells = kCamUp + 3;
+
+inline std::atomic<float> &cell(int i)
+{
+    static std::atomic<float> cells[kCells];
+    return cells[i];
+}
+
+inline void publish(const Frame &f)
+{
+    cell(kSeq) = cell(kSeq).load() + 1.f;   // odd: being written (only the game's thread writes)
+    cell(kCount) = float(f.count);
+    for (int i = 0; i < kSlots; ++i)
+    {
+        cell(kHas + i) = f.has[i] ? 1.f : 0.f;
+        for (int k = 0; k < 3; ++k)
+            cell(kPos + 3 * i + k) = f.pos[i][k];
+    }
+    cell(kCamOk) = f.cam.ok ? 1.f : 0.f;
+    for (int k = 0; k < 3; ++k)
+    {
+        cell(kCamPos + k) = f.cam.pos[k];
+        cell(kCamFwd + k) = f.cam.fwd[k];
+        cell(kCamUp + k) = f.cam.up[k];
+    }
+    // even again: a read that saw the same even number before and after is one frame's. A float holds every integer up to 2^24
+    // exactly; past it (77 hours of frames) the count starts over
+    const float next = cell(kSeq).load() + 1.f;
+    cell(kSeq) = next >= 16777216.f ? 0.f : next;
+}
+}
+
+#ifdef __EMSCRIPTEN__
+// called by the page (web/voice_positions.js): one cell of the last published frame, 0 for an index outside them
+extern "C" EMSCRIPTEN_KEEPALIVE inline double wotm_web_voice(int which)
+{
+    return which >= 0 && which < wotm::voicepos::kCells ? wotm::voicepos::cell(which).load() : 0;
+}
+#endif

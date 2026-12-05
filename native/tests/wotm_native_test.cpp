@@ -2,6 +2,7 @@
 // ABOUTME: camera, cuts, projection), the settings profile for network matches, the mod digest, the map creator's stagemap and lock-on target cycling, the input latency stages. Build and run: tools\test_native.bat
 #include "wotm_interp.hpp"
 #include "wotm_matchresult.hpp"
+#include "wotm_voicepos.hpp"
 #include "wotm_settings.hpp"
 #include "wotm_snd.hpp"
 #include "wotm_snd_web.hpp"
@@ -8245,6 +8246,56 @@ TEST(matchresult_winner_needs_the_target_and_a_clear_lead)
     r.count = 3;
     r.fighter[2].wins = 4;
     CHECK(r.winner() == 2);   // the most wins at the target, wherever the tie is in the list
+}
+
+// the monsters' and the camera's positions for the page's voice chat (wotm_voicepos.hpp): read-only, like the score
+TEST(voicepos_reads_each_slots_position_from_its_cs)
+{
+    namespace vp = wotm::voicepos;
+    namespace mr = wotm::matchresult;
+    FakeRam ram;
+    const auto setF = [&ram](uint32_t a, float f) { uint32_t v; std::memcpy(&v, &f, 4); ram.set(a, v); };
+    wotm::GameCamera cam;
+    CHECK(vp::read(ram, cam).count == 0);   // menus: nothing
+    ram.set(mr::kInSession, 1);
+    ram.set(mr::kNumMonsters, 3);
+    ram.set(mr::kMonsters, 0x80100000u);
+    ram.set(mr::kMonsters + 4, 0x80200000u);
+    ram.set(mr::kMonsters + 8, 0x80300000u);
+    ram.set(0x100000 + vp::kCs, 0x80110000u);   // Monster + 0xC: its _cs, the world position at + 0x10
+    ram.set(0x200000 + vp::kCs, 0x80210000u);
+    ram.set(0x300000 + vp::kCs, 0x99999999u);   // a _cs outside RAM: the slot has no position
+    setF(0x110000 + 0x10, 1.f), setF(0x110000 + 0x14, 2.f), setF(0x110000 + 0x18, 3.f);
+    setF(0x210000 + 0x10, -4.f), setF(0x210000 + 0x14, 5.f), setF(0x210000 + 0x18, 6.5f);
+    cam.ok = true;
+    cam.pos[0] = 10.f, cam.fwd[1] = 1.f, cam.up[2] = 1.f;
+    const vp::Frame f = vp::read(ram, cam);
+    CHECK(f.count == 3);
+    CHECK(f.has[0] && f.pos[0][0] == 1.f && f.pos[0][1] == 2.f && f.pos[0][2] == 3.f);
+    CHECK(f.has[1] && f.pos[1][0] == -4.f && f.pos[1][2] == 6.5f);
+    CHECK(!f.has[2]);
+    CHECK(f.cam.ok && f.cam.pos[0] == 10.f);
+}
+
+// cell 0 is a sequence number, odd while a frame is being written, so the page keeps only a read whose number was even and the same
+// before and after
+TEST(voicepos_publishes_cells_behind_a_sequence_number)
+{
+    namespace vp = wotm::voicepos;
+    vp::Frame f;
+    f.count = 2;
+    f.has[0] = true, f.pos[0][0] = 1.f, f.pos[0][1] = 2.f, f.pos[0][2] = 3.f;
+    f.has[1] = false;
+    f.cam.ok = true, f.cam.pos[2] = 9.f, f.cam.fwd[0] = 1.f, f.cam.up[1] = 1.f;
+    const float seq = vp::cell(vp::kSeq).load();
+    vp::publish(f);
+    CHECK(vp::cell(vp::kSeq).load() == seq + 2.f);
+    CHECK(vp::cell(vp::kCount).load() == 2.f);
+    CHECK(vp::cell(vp::kHas + 0).load() == 1.f && vp::cell(vp::kHas + 1).load() == 0.f);
+    CHECK(vp::cell(vp::kPos + 0).load() == 1.f && vp::cell(vp::kPos + 2).load() == 3.f);
+    CHECK(vp::cell(vp::kCamOk).load() == 1.f && vp::cell(vp::kCamPos + 2).load() == 9.f);
+    CHECK(vp::cell(vp::kCamFwd + 0).load() == 1.f && vp::cell(vp::kCamUp + 1).load() == 1.f);
+    CHECK(vp::kCells == vp::kCamUp + 3);
 }
 
 TEST(matchresult_skips_a_slot_outside_ram_and_caps_the_fighters)
