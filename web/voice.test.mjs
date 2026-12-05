@@ -202,3 +202,19 @@ test('a renewed relay credential reaches every link, and the one that offered re
   assert.equal(FakePc.all[1].offers.length, 0);   // the answerer never offers
   assert.ok(sent.filter((s) => s.kind === 'offer').length === 2);
 });
+
+test('stats tell each link\'s state and the kind of candidate on both ends of the pair in use, never an address', async () => {
+  const { t } = pair();
+  for (const n of ['Ana', 'Bia']) t[n].join(ICE);
+  t.Ana.addPeer('Bia');
+  for (let i = 0; i < 5; ++i) await tick();
+  const pc = FakePc.all[0];
+  pc.connectionState = 'connected';
+  pc.getStats = async () => new Map([
+    ['T1', { id: 'T1', type: 'transport', selectedCandidatePairId: 'P1' }],
+    ['P1', { id: 'P1', type: 'candidate-pair', localCandidateId: 'L1', remoteCandidateId: 'R1', bytesReceived: 1200, bytesSent: 3400 }],
+    ['L1', { id: 'L1', type: 'local-candidate', candidateType: 'relay', address: '203.0.113.9' }],
+    ['R1', { id: 'R1', type: 'remote-candidate', candidateType: 'relay', address: '203.0.113.9' }],
+  ]);
+  assert.deepEqual(await t.Ana.stats(), [{ name: 'Bia', state: 'connected', local: 'relay', remote: 'relay', bytesReceived: 1200, bytesSent: 3400 }]);
+});

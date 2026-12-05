@@ -168,6 +168,22 @@ export class MeshTransport {
     this.signal(name, 'hear', hear ? '1' : '0');
   }
 
+  // each link: its state, the kind of candidate on both ends of the pair in use ('relay' when relay only holds) and the bytes it moved.
+  // No address: this goes into diagnostics
+  async stats() {
+    const out = [];
+    for (const [name, link] of this.links) {
+      const report = await link.pc.getStats();
+      const byId = new Map();
+      report.forEach((s) => byId.set(s.id, s));
+      let pair = null;
+      report.forEach((s) => { if (s.type === 'transport' && s.selectedCandidatePairId) pair = byId.get(s.selectedCandidatePairId); });
+      out.push({ name, state: link.pc.connectionState, local: byId.get(pair?.localCandidateId)?.candidateType ?? null,
+        remote: byId.get(pair?.remoteCandidateId)?.candidateType ?? null, bytesReceived: pair?.bytesReceived ?? 0, bytesSent: pair?.bytesSent ?? 0 });
+    }
+    return out;
+  }
+
   leave() {
     for (const name of this.peers()) {
       this.signal(name, 'bye', 'MA==');
