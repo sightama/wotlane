@@ -1176,17 +1176,18 @@ void wotmBarView(int view)
     g_barView = std::clamp(view, 0, 7);
     g_barVctx = wotm::ViewCtx{};
 }
-// WOTM_LOCALPLAYER: the local player's view bar moves with its icon to the icon's place on the whole screen, at the same size
+// WOTM_LOCALPLAYER: the local player's view bar moves with its block's center (wotmHudAnchor, after the quadrant corrections) to that
+// center's place on the whole screen, at the same size (wotm::hudedge::barsToFullShift)
 static void barToLocal(float &x0, float &y0, float &x1, float &y1)
 {
     if (g_barView < 4 && g_barView == wotm_live::localView())
     {
-        float cx = g_iconCx, cy = g_iconCy;
-        g_barVctx.toFull(cx, cy);
-        x0 += cx - g_iconCx;
-        x1 += cx - g_iconCx;
-        y0 += cy - g_iconCy;
-        y1 += cy - g_iconCy;
+        float dx, dy;
+        wotm::hudedge::barsToFullShift(g_barVctx.left(), g_barVctx.top(), g_barVctx.w, g_barVctx.h, g_iconCx, g_iconCy, dx, dy);
+        x0 += dx;
+        x1 += dx;
+        y0 += dy;
+        y1 += dy;
     }
 }
 // Cap on bar rectangles per frame: ~25 per enemy (frame, cells, portrait, strips) and up to 3 enemies per view; with the 4
@@ -1203,10 +1204,16 @@ void wotmBarRect(float x0, float y0, float x1, float y1, uint8_t r, uint8_t g, u
     }
 }
 // Health icon over a monster (EE thread, Hud::drawHealthIcon hook): projected world point (world, nullptr = none) and
-// icon center on the game screen. With bars, the bars emitted next carry the index (until wotmHudAnchor(..., false) again).
+// icon center on the game screen. With bars, the bars emitted next carry the index (until wotmHudAnchor(..., false) again) and
+// are attached to this center (barToLocal), the block's after the quadrant corrections, not the game's raw icon center.
 void wotmHudAnchor(const uint8_t *rdram, float cx, float cy, const float *world, bool bars)
 {
     wotm_live::g_barAnchor = -1;
+    if (bars)
+    {
+        g_iconCx = cx;
+        g_iconCy = cy;
+    }
     if (!world || !std::isfinite(world[0]) || !std::isfinite(world[1]) || !std::isfinite(world[2]) || wotm_live::g_pendingAnchors.size() >= 64)
         return;
     wotm::HudAnchor h;
