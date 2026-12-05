@@ -455,6 +455,8 @@ namespace wotm_net
             setLobby(ci, w);
         else if (cmd == "CHAT")
             chat(ci, line);
+        else if (cmd == "VOICE")
+            voiceLine(ci, w);
         else if (cmd == "DIAG")
             diagReport(ci, line);
         else if (cmd == "MONSTER" && w.size() >= 2)
@@ -1094,6 +1096,7 @@ namespace wotm_net
         Lobby &l = lobbies_[static_cast<size_t>(li)];
         const bool owner = l.host == ci;
         l.ghosts.push_back({c.name, c.token, c.address, c.pick, owner, Clock::now() + std::chrono::milliseconds(cfg_.lingerMs)});
+        stopVoice(ci);
         l.members.erase(std::remove(l.members.begin(), l.members.end(), ci), l.members.end());
         if (owner)
             l.host = -1;   // kept for the owner's REJOIN
@@ -1498,6 +1501,7 @@ namespace wotm_net
                     s.gone = true;
                     releaseSeat(*l.match, s);
                 }
+        stopVoice(ci);
         l.members.erase(std::remove(l.members.begin(), l.members.end(), ci), l.members.end());
         if (l.world)
             l.worldVote.drop(ci);   // the next connection to take this index must not inherit the vote
@@ -1625,6 +1629,68 @@ namespace wotm_net
         const std::string out = "CHAT " + l.code + " " + c.name + " " + text;
         for (int m : l.members)
             conns_[static_cast<size_t>(m)]->link->sendLine(out);
+    }
+
+    // ---- voice chat signaling ----
+
+    void Server::voiceLine(int ci, const std::vector<std::string> &w)
+    {
+        Conn &c = *conns_[static_cast<size_t>(ci)];
+        if (c.lobby < 0)
+            return void(c.link->sendLine("ERROR join a lobby first"));
+        Lobby &l = lobbies_[static_cast<size_t>(c.lobby)];
+        const std::string sub = w.size() >= 2 ? w[1] : "";
+        if (sub == "on")
+        {
+            if (cfg_.turnSecret.empty() || cfg_.turnUrls.empty())   // relay only: without a relay, voice would show the players' addresses
+                return void(c.link->sendLine("ERROR voice is not available on this server"));
+            const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            // the id is random, so the relay's own logs never hold a player's name
+            const voice::TurnCredential cred = voice::turnCredential(cfg_.turnSecret, now + cfg_.turnTtlS, newToken().substr(0, 12));
+            c.link->sendLine("VOICE " + l.code + " turn " + std::to_string(cfg_.turnTtlS) + " " + cred.user + " " + cred.password + " " + cfg_.turnUrls);
+            if (c.voice)
+                return;   // a renewed credential: nothing changes for the others
+            c.voice = true;
+            for (int m : l.members)
+            {
+                Conn &o = *conns_[static_cast<size_t>(m)];
+                if (m == ci || !o.voice)
+                    continue;
+                c.link->sendLine("VOICE " + l.code + " on " + o.name);
+                o.link->sendLine("VOICE " + l.code + " on " + c.name);
+            }
+            return;
+        }
+        if (sub == "off")
+            return stopVoice(ci);
+        if (sub != "to" || w.size() != 5)
+            return void(c.link->sendLine("ERROR VOICE on | off | to <name> <kind> <payload>"));
+        if (!c.voice)
+            return void(c.link->sendLine("ERROR voice: turn voice on first"));
+        if (!voice::validKind(w[3]))
+            return void(c.link->sendLine("ERROR voice: unknown signal"));
+        if (!voice::validPayload(w[4]))
+            return void(c.link->sendLine("ERROR voice: signal too long or not base64"));
+        if (!c.voiceSignals.take(Clock::now()))
+            return void(c.link->sendLine("ERROR voice: signaling too fast"));
+        const int target = memberNamed(l, w[2]);
+        if (target < 0 || target == ci || !conns_[static_cast<size_t>(target)]->voice)   // gone, or never in voice: the sender drops its link
+            return void(c.link->sendLine("VOICE " + l.code + " off " + w[2]));
+        conns_[static_cast<size_t>(target)]->link->sendLine("VOICE " + l.code + " from " + c.name + " " + w[3] + " " + w[4]);
+    }
+
+    void Server::stopVoice(int ci)
+    {
+        Conn &c = *conns_[static_cast<size_t>(ci)];
+        if (!c.voice)
+            return;
+        c.voice = false;
+        if (c.lobby < 0)
+            return;
+        const Lobby &l = lobbies_[static_cast<size_t>(c.lobby)];
+        for (int m : l.members)
+            if (m != ci && conns_[static_cast<size_t>(m)]->voice)
+                conns_[static_cast<size_t>(m)]->link->sendLine("VOICE " + l.code + " off " + c.name);
     }
 
     // ---- diagnostics ----

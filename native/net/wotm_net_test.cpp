@@ -17,6 +17,7 @@
 #include "wotm_net_server.hpp"
 #include "wotm_net_socket.hpp"
 #include "wotm_net_visitors.hpp"
+#include "wotm_net_voice.hpp"
 #include "wotm_net_ws.hpp"
 #include "wotm_world_stages.hpp"
 #include "wotm_net_wslink.hpp"
@@ -3927,6 +3928,245 @@ namespace
         auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
         ms[0]->socket.sendLine("CHAT too late");
         CHECK(readUntil(ms[0]->socket, "ERROR").rfind("ERROR chat is only open before the match", 0) == 0);
+    }
+
+    // ---- voice chat signaling (wotm_net_voice.hpp; the audio itself goes through the TURN relay, never through this server) ----
+
+    TEST(voice_hmac_sha1_matches_the_reference_vectors)
+    {
+        const auto hex = [](const std::array<uint8_t, 20> &d) {
+            std::string s;
+            for (uint8_t b : d)
+                s += "0123456789abcdef"[b >> 4], s += "0123456789abcdef"[b & 15];
+            return s;
+        };
+        CHECK(hex(wotm_net::voice::hmacSha1("key", "The quick brown fox jumps over the lazy dog")) == "de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9");
+        CHECK(hex(wotm_net::voice::hmacSha1(std::string(100, 'k'), "m")) == "014f08e9aabf7980d07a205a4c638743915ff915");   // a key longer than a block is hashed first
+    }
+
+    // coturn's shared-secret scheme (use-auth-secret): the user name is "<expiry unix time>:<id>" and the password is
+    // base64(HMAC-SHA1(secret, user name)), so coturn checks it with the secret alone and refuses it after the expiry
+    TEST(voice_turn_credential_follows_the_coturn_shared_secret_scheme)
+    {
+        const wotm_net::voice::TurnCredential c = wotm_net::voice::turnCredential("s3cret", 1700000000, "wotlane");
+        CHECK(c.user == "1700000000:wotlane");
+        CHECK(c.password == "SNN6KL4eTlBZEfLBXG8tb1kQ9Wc=");
+    }
+
+    TEST(voice_signal_kinds_and_payloads_are_checked)
+    {
+        namespace v = wotm_net::voice;
+        for (const char *k : {"offer", "answer", "ice", "bye", "hear"})
+            CHECK(v::validKind(k));
+        CHECK(!v::validKind("OFFER") && !v::validKind("") && !v::validKind("turn"));
+        CHECK(v::validPayload("eyJ0eXBlIjoib2ZmZXIifQ==") && v::validPayload("1"));
+        CHECK(!v::validPayload("") && !v::validPayload("a b") && !v::validPayload("<script>") && !v::validPayload(std::string(v::kMaxPayload + 1, 'A')));
+        CHECK(v::validPayload(std::string(v::kMaxPayload, 'A')));
+    }
+
+    // a burst for the handshake (offers and candidates to every member at once), then a steady rate
+    TEST(voice_rate_bucket_allows_a_burst_then_a_steady_rate)
+    {
+        namespace v = wotm_net::voice;
+        v::Bucket b;
+        const auto t0 = std::chrono::steady_clock::now();
+        int taken = 0;
+        while (b.take(t0))
+            ++taken;
+        CHECK(taken == v::kBurst);
+        CHECK(!b.take(t0 + std::chrono::milliseconds(100)));   // a fifth of a second's worth has not come back yet
+        CHECK(b.take(t0 + std::chrono::milliseconds(1000 / v::kPerSecond + 1)));
+        CHECK(!b.take(t0 + std::chrono::milliseconds(1000 / v::kPerSecond + 1)));
+        int later = 0;
+        while (b.take(t0 + std::chrono::seconds(60)))   // refills to the burst, never past it
+            ++later;
+        CHECK(later == v::kBurst);
+    }
+
+    ServerConfig voiceTestConfig()
+    {
+        ServerConfig c = wsTestConfig();
+        c.turnSecret = "s3cret";
+        c.turnUrls = "turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp";
+        c.turnTtlS = 600;
+        return c;
+    }
+
+    // a member that joined lobby `code` as `name`
+    void joinAs(LineSocket &s, uint16_t port, const std::string &code, const std::string &name, int monster)
+    {
+        CHECK(hello(s, port).rfind("WELCOME", 0) == 0);
+        s.sendLine("JOIN " + code + " " + name + " " + std::to_string(monster));
+        CHECK(readUntil(s, "JOINED") == "JOINED " + code);
+    }
+
+    // nothing starting with `prefix` arrives before the END of a LIST sent now (the server answers in order)
+    bool nothingBefore(LineSocket &s, const std::string &prefix)
+    {
+        s.sendLine("LIST");
+        std::string line;
+        while (s.readLine(line, 3000))
+        {
+            if (line.rfind(prefix, 0) == 0)
+                return false;
+            if (line == "END")
+                return true;
+        }
+        return false;
+    }
+
+    TEST(voice_is_refused_outside_a_lobby_and_without_a_relay)
+    {
+        ServerConfig plain = wsTestConfig();   // no TURN secret: voice would have to go peer to peer, which shows addresses
+        RunningServer rs(plain);
+        LineSocket a, stranger;
+        CHECK(hello(a, plain.port) == "WELCOME 0");
+        createLobby(a, "Lobby", "Ana", 3);
+        a.sendLine("VOICE on");
+        CHECK(readUntil(a, "ERROR") == "ERROR voice is not available on this server");
+        CHECK(hello(stranger, plain.port) == "WELCOME 1");
+        stranger.sendLine("VOICE on");
+        CHECK(readUntil(stranger, "ERROR") == "ERROR join a lobby first");
+    }
+
+    TEST(voice_on_hands_out_a_short_lived_relay_credential)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        const auto before = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        a.sendLine("VOICE on");
+        // VOICE <code> turn <ttl> <user> <password> <urls>
+        const std::vector<std::string> w = p::words(readUntil(a, "VOICE " + code + " turn "));
+        CHECK(w.size() == 7u);
+        if (w.size() != 7u)
+            return;
+        CHECK(w[3] == "600");
+        const size_t colon = w[4].find(':');
+        CHECK(colon != std::string::npos);
+        const long long expiry = std::atoll(w[4].substr(0, colon).c_str());
+        CHECK(expiry >= before + 600 && expiry <= before + 602);
+        CHECK(w[4].find("Ana") == std::string::npos);   // the relay's logs never learn a player's name
+        CHECK(w[5] == wotm_net::voice::turnCredential("s3cret", expiry, w[4].substr(colon + 1)).password);
+        CHECK(w[6] == cfg.turnUrls);
+        a.sendLine("VOICE on");   // asking again gives a fresh credential (the page renews it before it expires)
+        const std::vector<std::string> again = p::words(readUntil(a, "VOICE " + code + " turn "));
+        CHECK(again.size() == 7u && again[4] != w[4]);
+    }
+
+    // who is in voice: a member turning it on hears of everyone already in it, and they hear of it; members who never turned voice on
+    // (a native client, an older page) get no VOICE line at all
+    TEST(voice_members_learn_who_is_in_voice_and_others_hear_nothing)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        joinAs(c, cfg.port, code, "Caio", 2);
+        a.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
+        b.sendLine("VOICE on");
+        CHECK(readUntil(b, "VOICE " + code + " on ") == "VOICE " + code + " on Ana");
+        CHECK(readUntil(a, "VOICE " + code + " on ") == "VOICE " + code + " on Bia");
+        CHECK(nothingBefore(c, "VOICE"));
+        b.sendLine("VOICE off");
+        CHECK(readUntil(a, "VOICE " + code + " off ") == "VOICE " + code + " off Bia");
+        CHECK(nothingBefore(c, "VOICE"));
+    }
+
+    TEST(voice_signals_reach_only_the_named_member_in_voice)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        joinAs(c, cfg.port, code, "Caio", 2);
+        a.sendLine("VOICE on");
+        b.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " on Bia").empty());
+        b.sendLine("VOICE to Ana offer eyJ0eXBlIjoib2ZmZXIifQ==");
+        CHECK(readUntil(a, "VOICE " + code + " from ") == "VOICE " + code + " from Bia offer eyJ0eXBlIjoib2ZmZXIifQ==");
+        CHECK(nothingBefore(c, "VOICE"));
+        CHECK(nothingBefore(b, "VOICE " + code + " from"));   // not echoed to the sender
+        b.sendLine("VOICE to Ana shout aGk=");
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: unknown signal");
+        b.sendLine("VOICE to Ana ice not*base64");
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: signal too long or not base64");
+        b.sendLine("VOICE to Ana ice " + std::string(wotm_net::voice::kMaxPayload + 4, 'A'));
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: signal too long or not base64");
+        // a member that is not in voice (or not in the lobby): the sender hears it is off, so it tears that link down
+        b.sendLine("VOICE to Caio offer aGk=");
+        CHECK(readUntil(b, "VOICE " + code + " off ") == "VOICE " + code + " off Caio");
+        b.sendLine("VOICE to Nobody offer aGk=");
+        CHECK(readUntil(b, "VOICE " + code + " off ") == "VOICE " + code + " off Nobody");
+        c.sendLine("VOICE to Ana offer aGk=");   // a member not in voice can't signal anyone
+        CHECK(readUntil(c, "ERROR") == "ERROR voice: turn voice on first");
+    }
+
+    TEST(voice_signaling_is_rate_limited_per_member)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        a.sendLine("VOICE on");
+        b.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " on Bia").empty());
+        for (int i = 0; i < wotm_net::voice::kBurst + 3; ++i)
+            b.sendLine("VOICE to Ana ice aGk=");
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: signaling too fast");
+        int relayed = 0;
+        while (!readUntil(a, "VOICE " + code + " from Bia", 500).empty())
+            ++relayed;
+        CHECK(relayed >= wotm_net::voice::kBurst && relayed <= wotm_net::voice::kBurst + 1);   // a token may come back while the burst is read
+    }
+
+    // voice follows the lobby: leaving, being removed or losing the connection ends it, and the others hear so
+    TEST(voice_ends_with_the_lobby_membership)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        joinAs(c, cfg.port, code, "Caio", 2);
+        for (LineSocket *s : {&a, &b, &c})
+            s->sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " on Caio").empty());
+        b.sendLine("LEAVE");
+        CHECK(readUntil(a, "VOICE " + code + " off ") == "VOICE " + code + " off Bia");
+        a.sendLine("KICK Caio");
+        CHECK(readUntil(a, "VOICE " + code + " off ") == "VOICE " + code + " off Caio");
+        joinAs(b, cfg.port, code, "Bia", 1);   // back in the lobby, out of voice until it says so again
+        CHECK(nothingBefore(a, "VOICE"));
+        b.sendLine("VOICE on");
+        CHECK(readUntil(a, "VOICE " + code + " on ") == "VOICE " + code + " on Bia");
+        b.close();
+        CHECK(readUntil(a, "VOICE " + code + " off ") == "VOICE " + code + " off Bia");
+    }
+
+    // voice is not in lockstep: it keeps working once the match starts (unlike the text chat), over the lobby connection
+    TEST(voice_keeps_working_during_the_match)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        const std::string code = ms[0]->match.count("lobby") ? ms[0]->match.at("lobby") : "";
+        CHECK(code.size() == 4u);
+        ms[0]->socket.sendLine("VOICE on");
+        ms[1]->socket.sendLine("VOICE on");
+        CHECK(readUntil(ms[0]->socket, "VOICE " + code + " on ") == "VOICE " + code + " on Bia");
+        ms[0]->socket.sendLine("VOICE to Bia answer aGk=");
+        CHECK(readUntil(ms[1]->socket, "VOICE " + code + " from ") == "VOICE " + code + " from Ana answer aGk=");
     }
 
     TEST(ws_match_clients_share_every_frame_of_input)
