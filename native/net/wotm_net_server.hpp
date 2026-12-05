@@ -97,10 +97,12 @@ namespace wotm_net
         std::string cloudflareToken;
         std::string cloudflareUrl = "https://rtc.live.cloudflare.com";
         // Cloudflare credentials are minted per member and revoked when it leaves voice; a renewal's old one is revoked voiceRevokeGraceMs
-        // later. Caps: voiceMaxCredentials live on the whole server, voiceMintsPerHour from one client address
+        // later. Caps: voiceMaxCredentials live on the whole server; from one client address, voiceCredentialsPerAddress live and
+        // voiceMintsPerHour minted an hour
         int voiceRevokeGraceMs = 60000;
         int voiceMaxCredentials = 200;
         int voiceMintsPerHour = 60;
+        int voiceCredentialsPerAddress = 8;   // live credentials from one client address (an IPv6 /64)
         int snapshotTimeoutMs = 15000;          // a donor that hasn't sent the whole state in this time is replaced by another member
         int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
     };

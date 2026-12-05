@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace wotm_net::voice
 {
@@ -68,6 +69,35 @@ namespace wotm_net::voice
         return std::all_of(payload.begin(), payload.end(), [](char c) {
             return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
         });
+    }
+
+    // the key a client address's voice caps count under: an IPv4 address as it is, an IPv6 one by its /64 (one home network has many
+    // addresses in it)
+    inline std::string addressKey(const std::string &address)
+    {
+        if (address.find(':') == std::string::npos)
+            return address;
+        const auto split = [](const std::string &s) {
+            std::vector<std::string> out;
+            for (size_t at = 0; at <= s.size() && !s.empty();)
+            {
+                const size_t c = std::min(s.find(':', at), s.size());
+                out.push_back(s.substr(at, c - at));
+                at = c + 1;
+            }
+            return out;
+        };
+        const size_t gap = address.find("::");
+        std::vector<std::string> groups = split(address.substr(0, gap));
+        if (gap != std::string::npos)
+        {
+            const std::vector<std::string> tail = split(address.substr(gap + 2));
+            while (groups.size() + tail.size() < 8)
+                groups.push_back("0");
+            groups.insert(groups.end(), tail.begin(), tail.end());
+        }
+        groups.resize(4, "0");
+        return groups[0] + ":" + groups[1] + ":" + groups[2] + ":" + groups[3] + "::/64";
     }
 
     // a member's signals: kBurst at once, then kPerSecond (a token bucket)

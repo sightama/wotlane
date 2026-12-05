@@ -4583,6 +4583,32 @@ namespace
         CHECK(!readUntil(d, "VOICE " + code2 + " turn ").empty());
     }
 
+    // one client address holds at most voiceCredentialsPerAddress live credentials, so it cannot take the whole server's; an IPv6 client
+    // counts by its /64 (one home network)
+    TEST(voice_cloudflare_live_credentials_are_capped_per_address)
+    {
+        CHECK(wotm_net::voice::addressKey("203.0.113.9") == "203.0.113.9");
+        CHECK(wotm_net::voice::addressKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd") == "2001:db8:1:2::/64");
+        CHECK(wotm_net::voice::addressKey("2001:db8:1:2::9") == "2001:db8:1:2::/64");
+        CHECK(wotm_net::voice::addressKey("2001:db8::9") == "2001:db8:0:0::/64");
+        CHECK(wotm_net::voice::addressKey("") == "");
+        FakeTurnApi api;
+        CHECK(api.start());
+        ServerConfig cfg = cloudflareTestConfig(api);
+        cfg.voiceCredentialsPerAddress = 1;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        a.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
+        b.sendLine("VOICE on");   // the same address already holds one
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: too many voice credentials from here, try again later");
+        a.sendLine("VOICE on");   // its own renewal is not refused: it replaces the one it holds
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
+    }
+
     TEST(voice_waits_for_the_cloudflare_credential_when_the_api_fails)
     {
         FakeTurnApi api;

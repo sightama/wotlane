@@ -1743,16 +1743,28 @@ namespace wotm_net
         Conn &c = *conns_[static_cast<size_t>(ci)];
         if (c.voiceMint)
             return;   // one is on its way
-        int live = 0;
+        // live credentials on the server and from this address; a renewal replaces the member's own, so it does not count twice
+        const std::string key = voice::addressKey(c.address);
+        int live = 0, liveHere = 0;
         for (const std::unique_ptr<Conn> &o : conns_)
             if (o)
-                live += static_cast<int>(o->turnUsers.size()) + (o->voiceMint ? 1 : 0);
-        if (live >= cfg_.voiceMaxCredentials)
+            {
+                const int n = static_cast<int>(o->turnUsers.size()) + (o->voiceMint ? 1 : 0);
+                live += n;
+                liveHere += voice::addressKey(o->address) == key ? n : 0;
+            }
+        const bool renewal = !c.turnUsers.empty();
+        if (!renewal && live >= cfg_.voiceMaxCredentials)
             return void(c.link->sendLine("ERROR voice: voice is full on this server, try again later"));
         const auto now = Clock::now();
-        std::vector<Clock::time_point> &times = voiceMints_[c.address];
-        times.erase(std::remove_if(times.begin(), times.end(), [now](Clock::time_point t) { return now - t >= std::chrono::hours(1); }), times.end());
-        if (static_cast<int>(times.size()) >= cfg_.voiceMintsPerHour)
+        for (auto it = voiceMints_.begin(); it != voiceMints_.end();)   // an hour's mints per address; addresses with none go
+        {
+            auto &times = it->second;
+            times.erase(std::remove_if(times.begin(), times.end(), [now](Clock::time_point t) { return now - t >= std::chrono::hours(1); }), times.end());
+            it = times.empty() ? voiceMints_.erase(it) : std::next(it);
+        }
+        std::vector<Clock::time_point> &times = voiceMints_[key];
+        if (static_cast<int>(times.size()) >= cfg_.voiceMintsPerHour || (!renewal && liveHere >= cfg_.voiceCredentialsPerAddress))
             return void(c.link->sendLine("ERROR voice: too many voice credentials from here, try again later"));
         times.push_back(now);
         c.voiceMint = cloudflare_->mint();
