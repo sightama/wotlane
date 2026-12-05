@@ -1,4 +1,4 @@
-# ABOUTME: coturn configuration for voice chat's TURN relay on the game server's VM (tools/voice/setup_turn.sh renders it into
+# ABOUTME: coturn configuration for voice chat's fallback TURN relay on the game server's VM (tools/voice/setup_turn.sh renders it into
 # ABOUTME: /etc/turnserver.conf). Relay only: the pages reach each other through it and never peer to peer, so no player sees another's address.
 # @EXTERNAL_IP@, @INTERNAL_IP@ and @SECRET@ are filled in by setup_turn.sh; the rendered file is mode 600 (it holds the shared secret).
 

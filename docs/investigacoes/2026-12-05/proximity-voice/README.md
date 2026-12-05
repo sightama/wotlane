@@ -5,19 +5,25 @@ The build of the design in `docs/investigacoes/2026-12-03/proximity-chat/README.
 uses `iceTransportPolicy: 'relay'` through a TURN server, and the page also drops and strips every non-relay candidate both ways. The
 reference is in `docs/ONLINE.md` "Voice chat".
 
-## Relay: coturn on the existing VM, credentials from wotm_server
+## Relay: Cloudflare TURN (Lane's pick), coturn on the VM as the fallback
 
 | | coturn on the VM | Cloudflare Realtime TURN |
 |---|---|---|
-| Credentials | `wotm_server` mints them itself (HMAC-SHA1 of the expiry, coturn's shared-secret scheme): SHA-1 and base64 were already in `wotm_net_ws.hpp`, about 60 lines with tests | `wotm_server` would call Cloudflare's API over HTTPS for each credential: the server has no HTTPS client, and an API token joins the deploy's secrets |
+| Credentials | `wotm_server` mints them itself (HMAC-SHA1 of the expiry, coturn's shared-secret scheme): SHA-1 and base64 were already in `wotm_net_ws.hpp` | `wotm_server` asks Cloudflare's API for one credential every page shares, on a thread of its own with `curl` (the server has no HTTPS client), and renews it at half its life; the TURN key's id and secret are systemd credentials |
 | Infra | one package, one systemd service, UDP/TCP 3478 and UDP 49160-49999 in the firewall | none on the VM |
 | Price | VM egress: Google Cloud premium tier to the internet in North America, about $0.12 per GiB after 1 GiB free a month | $0.05 per GB after 1,000 GB free a month (shared with their SFU) |
 | Memory | about 14 MB resident idle (measured on this Mac, coturn 4.19.2) | 0 |
 | Audio through | our VM (encrypted end to end: TURN never sees inside DTLS-SRTP) | Cloudflare's edge, the same |
 
-Picked: **coturn on the VM**, the simplest that fits what exists: no vendor account, no outbound HTTPS from the server, and the
-credential is a pure function the unit tests check. The page takes whatever `iceServers` the `VOICE <code> turn` line gives it, so
-moving to Cloudflare's TURN later changes only how `wotm_server` makes that line, not the page. Prices are from Google's "Network
+This note first picked coturn (no vendor account, no outbound HTTPS from the server). Lane picked **Cloudflare TURN** on 2026-12-05:
+no daemon, port or memory on the e2-micro, a free first 1,000 GB a month, TURN on 443 and 80 for networks that block 3478, and no
+question of the VM billing its own relay hairpin. The page takes whatever the `VOICE <code> turn` line gives it, so only how
+`wotm_server` makes that line changed; coturn stays as a documented fallback (`--turn-secret-file`, `tools/voice/`).
+
+One credential for every page, not one per player: Cloudflare's credential is a random user name, so sharing it tells nobody anything,
+and one fetch per 300 s keeps the server's thread off the API. The cost is that one credential cannot be revoked for one player; a
+page holds it at most 600 s. Cloudflare TURN relays to any address, so a credential could be used as a general relay for those 600 s
+by someone who joined a lobby; the per-member rate limit bounds how often a page can ask for one. Prices are from Google's "Network
 Service Tiers pricing" and Cloudflare's "Realtime pricing" pages as read on 2026-12-05; read them again before counting on them.
 
 ## Egress per listener, measured
@@ -35,13 +41,10 @@ pair (`getStats`):
 - Range gating works on the traffic, not only on the sound: out of range the speaker's page stops sending to that listener (under 5
   packets a second in the check, 0 in practice), so a voice nobody can hear costs nothing.
 
-At $0.12 per GiB: one listener hearing one speaker for an hour is about $0.003. An 8-player fight with 3 people talking, everyone in
-range, is 21 streams, about 0.54 GB and $0.07 an hour. A 30-player world, 3 talking, 8 in range each: 24 streams, about $0.08 an hour.
-Ingress (the speakers' upload) is free.
-
-Not measured: whether GCP bills the relay's forwarding between two of its own allocations (each link has a relay allocation at both
-ends on the same server, so the relay sends to its own public address). If that leg hairpins through the external address and is
-billed, the cost doubles. The deploy owner can read it from the VM's network graph during the first voice session.
+With Cloudflare ($0.05 per GB after 1,000 GB free a month, counted as data from their edge to the TURN client, TURN overhead
+included): an 8-player fight with 3 people talking, everyone in range, is 21 streams, about 0.54 GB an hour; 1,000 GB is about 1,850
+such hours a month, after which it is about $0.03 an hour. On coturn at Google Cloud's $0.12 per GiB the same fight is about $0.07 an
+hour (and twice that if the VM's hairpin to its own address is billed, which was never measured).
 
 ## What was checked, and how
 
@@ -66,11 +69,10 @@ billed, the cost doubles. The deploy owner can read it from the VM's network gra
 
 ## Open
 
-- The production relay is not set up: `tools/voice/setup_turn.sh` on the VM, the firewall rule and the unit change it prints are for
-  the deploy owner after review.
-- The hairpin question above, and whether Brave's shields or office networks block TURN on 3478 (TURN over TLS on 443 is impossible
-  while Caddy holds it).
-- Phase 3 pieces not built: a Settings section for the radii and devices, the mic test meter, safe mode, the voice report line, the
-  per-player volume slider, the owner's `SET voice=0`, and choosing another push-to-talk key (V is free in the default keyboard layout,
-  but a player can bind it).
+- The production relay is not set up: Lane creates the TURN key in Cloudflare's dashboard, and the deploy owner puts its id and
+  secret on the VM and changes the coord unit (`docs/ONLINE.md` "Voice chat" has the steps).
+- Brave's shields and office networks against Cloudflare's TURN: not tried.
+- Phase 3 pieces not built: the voice report line, a Settings section for the radii and devices, the mic test meter, the per-player
+  volume slider, and choosing another push-to-talk key. Built: the owner's `SET voice=0`, per-player mute, and safe mode (voice is off
+  until the player turns it on in each lobby; Hide voice chat keeps it hidden in that browser).
 - Brave was not run, and the real Chrome only once; the project rule wants all three before calling it done. Firefox needs `media.peerconnection.ice.loopback` only because the check's relay is on 127.0.0.1.
