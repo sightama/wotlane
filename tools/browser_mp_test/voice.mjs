@@ -1,20 +1,21 @@
-// ABOUTME: Real-browser voice chat check: a local coturn and wotm_server --world, two muted pages with a fake microphone join the world and
-// ABOUTME: turn voice on; the links must be relay only, push to talk must carry sound, and in the fight proximity must cut a voice out of range.
-// Usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome|firefox]
+// ABOUTME: Real-browser voice chat check: a local relay (lib/voice_relay.mjs) and wotm_server --world, two muted pages with a fake
+// ABOUTME: microphone join the world and turn voice on: relay-only links, push to talk, and proximity that cuts a voice out of range.
+// Usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome|firefox] [--relay cloudflare|coturn]
 //        [--frames 400] [--deadline 900] [--keep-shots <dir>]
 // Needs native/net/build/wotm_server (sh tools/test_net.sh notest) and coturn's turnserver on the PATH (brew install coturn).
 import { spawn, execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import os from 'node:os';
 import { REPO, chromiumOptions, freePort, launchFirefox, loadPlaywright } from './lib/infra.mjs';
+import { startRelay } from './lib/voice_relay.mjs';
 import { CELLS, distance, readPositions } from '../../web/voice_space.js';
 
 const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
 const site = arg('--site'), data = arg('--data'), shots = arg('--keep-shots'), browserKind = arg('--browser') || 'chromium';
+const relayMode = arg('--relay') || 'cloudflare';
 if (!site || !data) {
-  console.log('usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome|firefox] [--frames 400] [--deadline 900] [--keep-shots <dir>]');
+  console.log('usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome|firefox] [--relay cloudflare|coturn] [--frames 400] [--deadline 900] [--keep-shots <dir>]');
   process.exit(2);
 }
 if (shots) mkdirSync(shots, { recursive: true });
@@ -24,36 +25,19 @@ const check = (name, ok, detail = '') => { results.push([name, ok]); console.log
 const note = (text) => console.log(`  ${text}`);
 
 const work = mkdtempSync(join(os.tmpdir(), 'voice-check-'));
-const [tcp, ws, web, turnPort] = [await freePort(), await freePort(), await freePort(), await freePort()];
-const relayBase = 50000 + Math.floor(Math.random() * 100) * 100;   // relay ports of its own, away from another run's
-
-// the relay: the shared secret only in files only this user reads; it relays only to its own relay addresses (both ends are relay
-// only), as the production config does (tools/voice/turnserver.conf)
-const secret = randomBytes(24).toString('hex');
-const secretFile = join(work, 'turn.secret');
-writeFileSync(secretFile, secret + '\n');
-chmodSync(secretFile, 0o600);
-const turnConf = join(work, 'turnserver.conf');
-writeFileSync(turnConf, [
-  'listening-ip=127.0.0.1', 'relay-ip=127.0.0.1', `listening-port=${turnPort}`, `min-port=${relayBase}`, `max-port=${relayBase + 99}`,
-  'use-auth-secret', `static-auth-secret=${secret}`, 'realm=wotlane.test', 'fingerprint', 'no-tls', 'no-dtls', 'no-cli', 'no-tcp-relay',
-  'no-multicast-peers', 'allow-loopback-peers', 'denied-peer-ip=0.0.0.0-255.255.255.255', 'allowed-peer-ip=127.0.0.1',
-  'user-quota=32', 'total-quota=256', 'max-bps=16000', 'log-file=stdout', 'simple-log', 'verbose', '',
-].join('\n'));
-chmodSync(turnConf, 0o600);
+const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
+// the relay: Cloudflare's path (wotm_server fetches from a stand-in of the API, which mints coturn credentials) or coturn's own
+const relay = await startRelay(work, relayMode);
 
 const wav = join(work, 'voice.wav');
 execFileSync('python3', [join(REPO, 'tools/browser_mp_test/lib/voice_wav.py'), wav, '30']);
 
 const log = openSync(join(work, 'servers.log'), 'w');
-const turnLog = openSync(join(work, 'turn.log'), 'w');
 const children = [
-  spawn('turnserver', ['-c', turnConf], { stdio: ['ignore', turnLog, turnLog] }),
-  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '45',
-    '--turn-secret-file', secretFile, '--turn-urls', `turn:127.0.0.1:${turnPort}?transport=udp`, '--turn-ttl', '600'], { stdio: ['ignore', log, log] }),
+  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '45', ...relay.serverArgs], { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', site, '--data', data], { stdio: ['ignore', log, log] }),
 ];
-const stop = () => children.forEach((c) => c.kill());
+const stop = () => { children.forEach((c) => c.kill()); relay.stop(); };
 process.on('exit', stop);
 
 const hashes = (text) => new Map([...text.matchAll(/\[net\] hash of frame (\d+): ([0-9a-f]+)/g)].map((m) => [Number(m[1]), m[2]]));
@@ -125,6 +109,9 @@ try {
   check('both pages turned voice on with a microphone and linked to each other', await linked(),
     JSON.stringify(await Promise.all(players.map((p) => p.page.evaluate(() => window.wotmVoice.state())))));
 
+  if (relayMode === 'cloudflare')   // the server's credential came from the API: one fetch for both pages, with the key's secret as bearer
+    check('wotm_server fetched one credential from the Cloudflare API stand-in, authorized, for both pages', relay.requests.length === 1 &&
+      /^Bearer /.test(relay.requests[0].auth ?? '') && JSON.parse(relay.requests[0].body).ttl === 600, JSON.stringify(relay.requests));
   // relay only: the pair each link uses is relay on both ends, and nothing a page sent carried another kind of address
   const pairs = await Promise.all(players.map((p) => statsOf(p.page)));
   check('every link\'s selected candidate pair is relay to relay', pairs.flat().every((s) => s.local === 'relay' && s.remote === 'relay'), JSON.stringify(pairs));
@@ -229,7 +216,7 @@ try {
   // voice off: the links close and the relay's sessions end (coturn logs their usage)
   for (const p of players) await p.page.evaluate(() => document.getElementById('voiceToggle').click());   // the panel is hidden in the match
   await sleep(1500);
-  const turnText = readFileSync(join(work, 'turn.log'), 'utf8');
+  const turnText = readFileSync(relay.turnLog, 'utf8');
   const allocations = (turnText.match(/ALLOCATE processed, success|new relay socket/gi) ?? []).length;
   check('the relay allocated for the voice links', allocations > 0, turnText.slice(-400));
   note(`relay: ${allocations} allocation(s); usage lines: ${(turnText.match(/usage: .*/g) ?? []).slice(-4).join(' | ')}`);
@@ -238,7 +225,6 @@ try {
   check('the run', false, e.stack || e.message);
 } finally {
   stop();
-  for (const f of [secretFile, turnConf]) rmSync(f, { force: true });   // the run's secret goes with it
 }
 const failed = results.filter(([, ok]) => !ok).length;
 console.log(`${results.length - failed} of ${results.length} checks passed (logs: ${work})`);
