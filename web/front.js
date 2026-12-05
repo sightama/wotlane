@@ -18,6 +18,7 @@ import { dismissFirefoxTip, firefoxTip } from './firefox_tip.js';
 import { lobbyBuildUrl, siteRoot } from './builds.js';
 import { mountHold } from './hold_note.js';
 import { clearRejoin, isInMatchError, isRejoinTokenError, leavingPage, peekRejoin, retryRejoin, storeRejoin } from './rematch.js';
+import { mountVoice } from './voice_ui.js';
 
 const MONSTERS = [[1, 'Congar'], [2, 'Robo-47'], [3, 'Togera'], [4, 'Ultra V'], [5, 'Preytor'], [7, 'Kineticlops'], [8, 'Magmo'],
   [9, 'Raptros'], [10, 'Agamo'], [11, 'Zorgulon']];
@@ -75,6 +76,7 @@ async function buildId() {
 const cleanName = (s) => s.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16);
 
 let lobby = null;
+let voiceUi = null;   // the voice chat controls of the lobby this page is in (web/voice_ui.js)
 let entering = false;   // a connection to a lobby is being made: Single player, Host and Join stay off until it ends
 let owner = false;
 let myName = '';
@@ -292,7 +294,7 @@ function showMemberList() {
     const who = Object.assign(document.createElement('span'), { className: 'who' });
     who.textContent = `${p.name} (${monster ? monster[1] : 'monster ' + p.monster}${skin})${p.name === members.owner ? ', owner' : ''}`;
     const chips = ['ping', 'device'].map((kind) => Object.assign(document.createElement('span'), { className: `chip ${kind}` }));
-    li.append(who, ...chips, ...(owner && p.name !== myName ? ownerControls(p.name) : []));
+    li.append(who, ...chips, ...(voiceUi?.memberControls(p.name) ?? []), ...(owner && p.name !== myName ? ownerControls(p.name) : []));
     return li;
   }));
   showMemberStatus();
@@ -457,6 +459,7 @@ function wireLobby(client, build, state) {
     const otherNames = (match.names ?? '').split(',').filter((n, i) => n && i !== you);
     const names = (match.names ?? '').split(',');
     const hold = mountHold({ doc: document, names, you });
+    voiceUi?.setMatch(names, you);   // proximity from the fight's positions (seat i is monster slot i)
     client.onHold = (h) => hold.show(h);
     const closedBefore = client.onClose;
     client.onClose = () => { hold.show(null); closedBefore?.(); };
@@ -644,6 +647,7 @@ async function enterLobby(enter, rematch = false, joinCode = '', world = false) 
     const { code, isOwner } = await enter(lobby);
     if (world) showWorldCard();
     else showLobby(code, isOwner, rematch);
+    voiceUi = mountVoice({ doc: document, win: window, client: lobby, me: myName, storage: safeLocalStorage(), onMembers: showMemberList });
     if (rematch && isOwner) showLobbySettings(lobby.settings);   // what the lobby still has, not what this page remembers
     // what the last match showed of this device, and whether it draws in software, for the other members
     const health = healthLine(rememberedHealth(localStorage), readSoftwareGl(window) === 1);
@@ -712,6 +716,8 @@ async function sendSettings() {
 // the Host/Join choice again, with `text` on the panel: after Leave, or when the owner removed this player (the server has taken them
 // out of the lobby already)
 function backToChoice(text) {
+  voiceUi?.destroy();
+  voiceUi = null;
   lobby?.close();
   lobby = null;
   clearRejoin(tabStorage());   // a player who left has no place to come back to
