@@ -32,7 +32,13 @@ namespace wotm_simab
             if (!e)
                 return false;
             if (std::strcmp(e, "vu0") == 0)
+            {
+                // either mode picks the copy the VU0 lookup returns over the old arm's, so both arms would time the same code
+                if (std::getenv("WOTM_VU0_EXACT") || std::getenv("WOTM_VU0AB"))
+                    std::fprintf(stderr, "[simab] WARNING: WOTM_VU0_EXACT or WOTM_VU0AB is set: old and new run the same copy, the "
+                                         "difference measures nothing\n");
                 return true;
+            }
             std::fprintf(stderr, "[simab] WOTM_SIMAB=%s: expected vu0; off\n", e);
             return false;
         }();
