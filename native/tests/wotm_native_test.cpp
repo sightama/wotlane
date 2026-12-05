@@ -58,6 +58,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <atomic>
 #include <thread>
 #include <iterator>
 #include <map>
@@ -1821,6 +1822,7 @@ namespace
         e.setFrameLocked(true);
         const uint32_t music = e.playStream(500, 0x400, 0, 1);
         CHECK(music != 0);
+        e.waitStreams();
         auto frames = [&](int n, std::vector<int16_t> &out) {
             for (int f = 0; f < n; ++f)
             {
@@ -1838,6 +1840,7 @@ namespace
         st.save(before, 0);
         CHECK(before.blobs.size() == 1);
         const uint32_t second = e.playStream(500, 0x200, 90, 1);
+        e.waitStreams();
         frames(4, out1);
         CHECK(e.playing(second));
         CHECK(st.load(before));
@@ -1850,6 +1853,193 @@ namespace
         CHECK(st.load(before));
         frames(4, out4);
         CHECK(out3 == out4 && std::any_of(out3.begin(), out3.end(), [](int16_t s) { return s != 0; }));
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A stream's samples arrive after it started (the browser downloads them): the sound plays silence until they are in, and ends on
+    // the same frame as one whose samples were there from the start (the game polls playing(): its state does not depend on the download)
+    TEST(sound_engine_stream_starts_before_its_data_arrives)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream();
+        std::atomic<bool> gate{true};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if ((lsn != 500 && lsn != 501) || sectors * 2048u > file.size())
+                return false;
+            if (sectors > 1)
+                while (!gate.load())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        auto frames = [&](int n, std::vector<int16_t> &out) {
+            for (int f = 0; f < n; ++f)
+            {
+                e.advanceFrame(1);
+                std::vector<int16_t> buf(2 * 800);
+                e.mix(buf.data(), 800);
+                out.insert(out.end(), buf.begin(), buf.end());
+            }
+        };
+        auto loud = [](const std::vector<int16_t> &v) { return std::any_of(v.begin(), v.end(), [](int16_t s) { return s != 0; }); };
+        auto framesToEnd = [&](uint32_t h, int already) {
+            int n = already;
+            std::vector<int16_t> drop(2 * 800);
+            while (e.playing(h) && n < 1000)
+            {
+                e.advanceFrame(1);
+                e.mix(drop.data(), 800);   // drained: what a frame queued does not reach a later test
+                ++n;
+            }
+            return n;
+        };
+        const uint32_t eager = e.playStream(500, 0x400, 0, 1);
+        CHECK(eager != 0);
+        e.waitStreams();
+        std::vector<int16_t> first;
+        frames(2, first);
+        CHECK(loud(first));
+        const int eagerEnd = framesToEnd(eager, 2);
+        CHECK(eagerEnd > 2 && eagerEnd < 1000);
+
+        gate = false;
+        const uint32_t late = e.playStream(501, 0x400, 0, 1);
+        CHECK(late != 0 && e.playing(late));
+        std::vector<int16_t> quiet, heard;
+        frames(2, quiet);
+        CHECK(!loud(quiet));
+        gate = true;
+        e.waitStreams();
+        frames(2, heard);
+        CHECK(loud(heard));
+        CHECK(framesToEnd(late, 4) == eagerEnd);
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // The engine's saved state is the same whether the stream's samples had arrived or not (the synctest compares a frame with its replay
+    // byte for byte, and a snapshot goes to a drop-in's joiner): the frames replayed after a restore with the samples in match the
+    // original frames that ran without them
+    TEST(sound_engine_stream_snapshot_is_the_same_however_much_arrived)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream();
+        std::atomic<bool> gate{false};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 502 || sectors * 2048u > file.size())
+                return false;
+            if (sectors > 1)
+                while (!gate.load())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        auto frames = [&](int n, std::vector<int16_t> &out) {
+            for (int f = 0; f < n; ++f)
+            {
+                e.advanceFrame(1);
+                std::vector<int16_t> buf(2 * 800);
+                e.mix(buf.data(), 800);
+                out.insert(out.end(), buf.begin(), buf.end());
+            }
+        };
+        auto loud = [](const std::vector<int16_t> &v) { return std::any_of(v.begin(), v.end(), [](int16_t s) { return s != 0; }); };
+        const uint32_t music = e.playStream(502, 0x400, 0, 1);
+        CHECK(music != 0);
+        std::vector<int16_t> quiet, heard;
+        frames(2, quiet);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot early, without, with;
+        st.save(early, 0);
+        frames(3, quiet);
+        st.save(without, 0);
+        CHECK(!loud(quiet));
+        CHECK(st.load(early));
+        gate = true;
+        e.waitStreams();
+        frames(3, heard);
+        st.save(with, 0);
+        CHECK(loud(heard));
+        CHECK(st.compare(without, with).equal);
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A restored stream voice plays on with the samples it had decoded, even when the engine no longer has that voice's recent
+    // history (the sound was stopped in between: the history is made again from the stream's start)
+    TEST(sound_engine_restored_stream_voice_without_its_recent_history)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream();
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 503 || sectors * 2048u > file.size())
+                return false;
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        auto frames = [&](int n, std::vector<int16_t> &out) {
+            for (int f = 0; f < n; ++f)
+            {
+                e.advanceFrame(1);
+                std::vector<int16_t> buf(2 * 800);
+                e.mix(buf.data(), 800);
+                out.insert(out.end(), buf.begin(), buf.end());
+            }
+        };
+        const uint32_t music = e.playStream(503, 0x400, 0, 1);
+        CHECK(music != 0);
+        e.waitStreams();
+        std::vector<int16_t> warm, out1, out2;
+        frames(3, warm);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before;
+        st.save(before, 0);
+        frames(4, out1);
+        e.stopAll();
+        CHECK(st.load(before));
+        frames(4, out2);
+        CHECK(out1 == out2 && std::any_of(out1.begin(), out1.end(), [](int16_t s) { return s != 0; }));
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A stream started again while its samples still load (a frame run again by a rollback) shares the samples being loaded: the two
+    // snapshots hold one blob, so they compare equal whatever has arrived in between
+    TEST(sound_engine_stream_started_again_shares_the_samples_it_loads)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> file = testStream();
+        std::atomic<bool> gate{false};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 504 || sectors * 2048u > file.size())
+                return false;
+            if (sectors > 1)
+                while (!gate.load())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::memcpy(dst, file.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        const uint32_t first = e.playStream(504, 0x400, 0, 1);
+        const uint32_t second = e.playStream(504, 0x400, 0, 1);
+        CHECK(first != 0 && second != 0 && first != second);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot both;
+        st.save(both, 0);
+        CHECK(both.blobs.size() == 1);
+        gate = true;
+        e.waitStreams();
         e.stopAll();
         e.setFrameLocked(false);
         e.setReader(nullptr);
