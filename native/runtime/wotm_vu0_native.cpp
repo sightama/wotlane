@@ -307,7 +307,9 @@ namespace
     }
 
     // madd/msub: acc +- a*b (two roundings in float), plus the product's sticky flags (calculateFmacProductSticky), from the exact
-    // values in double
+    // values in double. The two roundings can leave the float sum subnormal while the exact sum is FLT_MIN (a product that rounds on a
+    // tie, then a sum that cancels): fin4 keeps r there, so NV flushes the dest lanes to their signed zero, as N would on the next
+    // read. Every FMAC result is then normalized, which the generator relies on (an operand it knows an FMAC computed is taken as it is)
     template <int D>
     WOTM_VU0_FI __m128 madd4Exact(__m128 c, __m128 a, __m128 b, Fm &f, bool sub)
     {
@@ -316,7 +318,8 @@ namespace
         const __m128 r = saturate(sub ? _mm_sub_ps(c, pf) : _mm_add_ps(c, pf));
         const D4 e = sub ? dSub(W(c), p) : dAdd(W(c), p);
         f.ext |= flagsOf(classify4<D>(p));
-        return fin4<D>(r, e, f);
+        const __m128 v = fin4<D>(r, e, f);
+        return _mm_castsi128_ps(_mm_blendv_epi8(_mm_castps_si128(v), _mm_castps_si128(NV(v)), laneMask(D)));
     }
 
     // The same, without the exact path when the product (the float, in range or an exact zero) and the sum allow it. A lane whose product is
