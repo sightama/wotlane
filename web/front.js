@@ -847,6 +847,7 @@ function init() {
   initCreations(STAGES);
   initSettings({ remember, recall, onPage: (key, value) => { if (key === VOLUME_KEY) volume.set(value); } });
   initReport({ send: sendReport }).available(!!lastDiag());   // after a match the page has reloaded: its numbers are what the report holds
+  readSoftwareGl(window);   // before any game starts: the GPU drawing defaults read it (pageenv.js, boot.js wotmStart)
   if (window.wotmDirect) {
     leaveFront('Starting...');
     buildId().then((b) => window.wotmStart(null, b));
