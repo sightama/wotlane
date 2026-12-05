@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 
 const { pageEnv, FROM_ADDRESS, inviteCode } = createRequire(import.meta.url)('./pageenv.js');
 const fixed = { PS2X_CD_IMAGE: '/disc/game.iso', WOTM_SAVEDIR: '/save', PS2X_SKIP_MOVIES: '1' };
@@ -44,6 +45,34 @@ test('the page draws on the GPU by default: vertex math, the dust texture and th
   assert.equal(env.WOTM_GPUMESH, '1');
   assert.equal(env.WOTM_GPUDUST, '1');
   assert.equal(env.WOTM_GPUSIL, '1');
+});
+
+test('a browser that draws WebGL in software (diag.js readSoftwareGl 1) keeps the GPU drawing off', () => {
+  const env = pageEnv(params(''), fixed, { WOTM_NET: 'wss://x/match', WOTM_FIXEDSTEP: '1' }, 'wl-x', { softwareGl: 1 });
+  assert.equal(env.WOTM_GPUMESH, '0');
+  assert.equal(env.WOTM_GPUDUST, '0');
+  assert.equal(env.WOTM_GPUSIL, '0');
+});
+
+test('with software WebGL the address can still turn GPU drawing on, one switch at a time', () => {
+  const env = pageEnv(params('WOTM_GPUMESH=1'), fixed, null, null, { softwareGl: 1 });
+  assert.equal(env.WOTM_GPUMESH, '1');
+  assert.equal(env.WOTM_GPUDUST, '0');
+});
+
+test('a hardware or unknown WebGL keeps the GPU drawing defaults on', () => {
+  for (const softwareGl of [0, undefined]) {
+    const env = pageEnv(params(''), fixed, null, null, { softwareGl });
+    assert.equal(env.WOTM_GPUMESH, '1');
+    assert.equal(env.WOTM_GPUSIL, '1');
+  }
+});
+
+test('boot.js passes the WebGL check to pageEnv, and front.js makes it before any game can start', () => {
+  const boot = readFileSync(new URL('./boot.js', import.meta.url), 'utf8');
+  const front = readFileSync(new URL('./front.js', import.meta.url), 'utf8');
+  assert.match(boot, /pageEnv\(params, fixed, matchEnv, build, \{ softwareGl: window\.wotmSoftwareGl \}\)/);
+  assert.ok(front.indexOf('readSoftwareGl(window);') !== -1 && front.indexOf('readSoftwareGl(window);') < front.indexOf('if (window.wotmDirect)'));
 });
 
 test('the address turns each GPU drawing default off', () => {
