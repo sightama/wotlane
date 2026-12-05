@@ -1,5 +1,5 @@
 #!/bin/sh
-# ABOUTME: Sets up voice chat's TURN relay (coturn) on the game server's VM: package, shared secret, /etc/turnserver.conf, service, and
+# ABOUTME: Sets up voice chat's fallback TURN relay (coturn) on the game server's VM: package, shared secret, /etc/turnserver.conf, service, and
 # ABOUTME: the wotm_server flags. Run ON the VM by the deploy owner (sudo); it changes nothing in the firewall or the game server's unit.
 set -eu
 
