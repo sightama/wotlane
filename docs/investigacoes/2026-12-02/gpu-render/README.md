@@ -91,5 +91,25 @@ with the window hidden the game redraws irregularly (14 to 263 redraws per 300 f
 ## Not done
 
 - A phone or a weak integrated GPU (the GPU side was measured on an M1 Max only).
-- The remaining per-draw overhead (one `std::function` and one small allocation per piece, the uniform uploads): about 0.1 ms per
-  redraw in the profile; not worth the code yet.
+- The remaining per-draw overhead (one `std::function` and one small allocation per piece, the uniform uploads, the 2 KB palette
+  sent again for consecutive pieces of the same monster): about 0.1 ms per redraw in the profile; not worth the code yet.
+- The meshes' arena (18.9 MB, plus an orphaned copy at each reset) is never freed and nothing handles a lost WebGL context, as for
+  the VtxStream's arena and the render textures. Part of the phone follow-up.
+
+## The arena against every city stage
+
+The arena holds 2^19 vertices and takes the static pieces too, so a stage with more unique vertices than that would start it over
+at most once every 600 lists (`gpumesh::Arena`) and leave the rest to the CPU paths meanwhile. Measured with `WOTM_DRAWSTATS=1` on
+`tools/drawcheck.sh` (8 monsters, 30 Hz, 50 s, hidden window), the arena's take at the end of each run:
+
+| stage | vertices in the arena | pieces | share of 2^19 |
+|---|---|---|---|
+| 1 Midtown Park | 193704 | 1437 | 37% |
+| 2 Gamblers Gulch | 195366 | 1078 | 37% |
+| 4 Metro City | 199380 | 2031 | 38% |
+| 7 Baytown | 154338 | 1295 | 29% |
+| 9 Tsunopolis | 148410 | 1201 | 28% |
+| 11 Capitol | 202824 | 845 | 39% |
+
+No run reset the arena. The resident arena (2^20) is not used while the meshes are on.
+

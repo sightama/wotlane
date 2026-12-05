@@ -132,6 +132,7 @@ async function round(o, vr, port, browser) {
     const lines = await log();
     const secs = (b.t - a.t) / 1000, frames = b.frames - a.frames, work = b.workMs - a.workMs;
     const rate = redrawRate(lines.slice(a.nLines, b.nLines));
+    if (!(rate > 0)) console.error(`${vr.name}: no redraw rate (fewer than two of the game's 300-frame lines in ${o.seconds} s; lengthen --seconds)`);
     return {
       variant: vr.name, renderer,
       fps: frames / secs,

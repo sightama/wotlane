@@ -39,6 +39,24 @@ template <class V> void pack(const std::vector<V> &tris, uint32_t slot, bool mul
     }
 }
 
+// Bookkeeping of the vertex arena (Scene's meshVbo_): a piece's vertices are packed in once and stay until the arena is full. A
+// full arena starts over, but at most once every kResetSpacing lists: content with more unique vertices than the arena (a stage
+// whose pieces don't all fit) would otherwise refill the whole arena on every frame, and between resets the pieces that don't fit
+// stay on the CPU path (residentDraw for the static ones, emitVerts for the rest).
+struct Arena {
+    static constexpr long kResetSpacing = 600;   // drawLists (10 s of one view at 60 Hz)
+    size_t cap = 0, used = 0;
+    long resets = 0, lastReset = -kResetSpacing;   // in lists
+    bool wantReset = false;                        // the next drawList starts with the queue empty and calls reset
+    // Reserves n vertices at list `now`: their offset, or -1 when they don't fit
+    long alloc(size_t n, long now) {
+        if (used + n <= cap) { const long off = long(used); used += n; return off; }
+        if (now - lastReset >= kResetSpacing) wantReset = true;
+        return -1;
+    }
+    void reset(long now) { used = 0; wantReset = false; ++resets; lastReset = now; }
+};
+
 // Per-draw uniforms (`uniform vec4 U[kVec4s]` in the vertex shader), what Scene::emitVerts reads for a chunk:
 //   U[0..3]   rows of the object matrix (the skinned items' skinM), row 3 = translation (wotm::xform)
 //   U[4]      the vertex color multiplier (DrawItem::color)

@@ -49,6 +49,7 @@ for v in $vars; do export "$v"; done
 echo "drawcheck: match $match, step $step, ${seconds}s,$vars; log $log"
 (cd "$rt/discroot" && caffeinate -d timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
 
+[ -f "$log" ] || fail "the game left no log at $log"
 for tag in meshcheck dustcheck silcheck; do
     n=$(grep -c "^\[$tag\] view\|^\[$tag\]" "$log" || true)
     [ "$n" -gt 0 ] || continue

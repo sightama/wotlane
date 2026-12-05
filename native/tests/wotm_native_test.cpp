@@ -3037,6 +3037,38 @@ TEST(gpumesh_pack_keeps_the_slot_triangles_in_order_with_cull_runs)
     CHECK(out.size() == 15 && runs.size() == 3);
 }
 
+// The GPU meshes' arena hands out ranges until it is full, then starts over at most once every kResetSpacing lists: content that
+// does not fit at all (a stage with more unique vertices than the arena) would otherwise refill it on every frame, and between
+// resets the pieces that do not fit stay on the CPU path
+TEST(gpumesh_arena_allocates_and_resets_at_most_once_per_spacing)
+{
+    namespace gm = wotm::gpumesh;
+    gm::Arena a;
+    a.cap = 100;
+    CHECK(a.alloc(60, 0) == 0);
+    CHECK(a.alloc(30, 0) == 60);
+    CHECK(a.used == 90 && !a.wantReset);
+    CHECK(a.alloc(20, 1) < 0);   // does not fit: a reset is asked for (the first one is always allowed)
+    CHECK(a.wantReset && a.used == 90);
+    a.reset(2);
+    CHECK(a.used == 0 && !a.wantReset && a.resets == 1);
+    CHECK(a.alloc(100, 2) == 0);
+    CHECK(a.alloc(1, 3) < 0);   // full again right after the reset: no second reset until the spacing has passed
+    CHECK(!a.wantReset);
+    CHECK(a.alloc(1, 2 + gm::Arena::kResetSpacing - 1) < 0 && !a.wantReset);
+    CHECK(a.alloc(1, 2 + gm::Arena::kResetSpacing) < 0 && a.wantReset);
+    CHECK(a.alloc(0, 5) == 100);   // an empty piece always fits
+}
+
+// The mesh vertex shader translated for WebGL2: the ES version line and precisions, no desktop version line
+TEST(gpumesh_vertex_shader_translates_to_es)
+{
+    const std::string es = wotm_glsl::forTarget(wotm::gpumesh::vertexShader(), true);
+    CHECK(es.rfind("#version 300 es\nprecision highp float;\n", 0) == 0);
+    CHECK(es.find("#version 330") == std::string::npos);
+    CHECK(es.find("uniform vec4 U[29]; uniform vec4 Pal[128];") != std::string::npos);
+}
+
 // The translated game's VU0 macro ops use raw SSE intrinsics (PS2Recomp's vu_translation_helpers.cpp): VMINI/VMAX as _mm_min_ps
 // and _mm_max_ps, VFTOI as _mm_cvttps_epi32 after scaling, VITOF as _mm_cvtepi32_ps. x86 runs them natively, the browser through
 // Emscripten's SSE emulation and ARM through sse2neon, included the way ps2_runtime_macros.h includes them. Their edges (+-0, NaN,
