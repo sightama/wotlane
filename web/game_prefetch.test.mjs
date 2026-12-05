@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { wholeGameChunks, createGameWarmer, prefetchAllowed } = createRequire(import.meta.url)('./game_prefetch.js');
+const { wholeGameChunks, gameChunkGroups, createGameWarmer, prefetchAllowed } = createRequire(import.meta.url)('./game_prefetch.js');
 
 const TABLE = {
   stages: { 1: [10, 11], 4: [11, 12] },
@@ -199,4 +199,36 @@ test('the page wiring: Save-Data or a cellular link starts nothing and says so o
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(fetched, []);
   assert.equal(logs.filter((l) => /whole-game prefetch: off/.test(l)).length, 1);
+});
+
+// the order the game comes down in: the stage a player most likely plays first, the monsters (costume 0), the other stages, the rest
+const TABLE2 = {
+  stages: { 1: [10, 11], 2: [12, 13], 3: [14] },
+  monsters: { 1: { all: [20], costumes: [[21], [22]] }, 2: { all: [30], costumes: [[31], [32]] } },
+};
+const BOOT2 = { 'SCUS_971.97': [0], 'game.iso': [0, 23] };
+
+test('the game comes down stage 1 first, then every monster\'s first costume, the other stages in order, and the rest', () => {
+  const groups = gameChunkGroups(TABLE2, BOOT2);
+  assert.deepEqual(groups.map((g) => g['game.iso']), [[10, 11], [20, 21, 30, 31], [12, 13], [14], [0, 22, 23, 32]]);
+  assert.deepEqual(groups.at(-1)['SCUS_971.97'], [0]);
+});
+
+test('a remembered stage and monster come first; every chunk of the whole game is in exactly one group', () => {
+  const groups = gameChunkGroups(TABLE2, BOOT2, { stage: 3, monster: 2 });
+  assert.deepEqual(groups.map((g) => g['game.iso']), [[14], [30, 31], [10, 11], [20, 21], [12, 13], [0, 22, 23, 32]]);
+  const all = groups.flatMap((g) => g['game.iso'] ?? []).sort((a, b) => a - b);
+  assert.deepEqual(all, wholeGameChunks(TABLE2, BOOT2)['game.iso']);
+});
+
+test('a stage or monster that is not in the table is ignored', () => {
+  const groups = gameChunkGroups(TABLE2, BOOT2, { stage: 99, monster: 99 });
+  assert.deepEqual(groups.map((g) => g['game.iso']), [[10, 11], [20, 21, 30, 31], [12, 13], [14], [0, 22, 23, 32]]);
+});
+
+test('the warmer fetches the groups in the order given', async () => {
+  const w = fakeWorld();
+  w.opts.files = async () => gameChunkGroups(TABLE2, BOOT2);
+  assert.equal(await createGameWarmer(w.opts).start(), 'done');
+  assert.deepEqual(w.calls.map(([file, got]) => got), [[10, 11], [20, 21, 30, 31], [12, 13], [14], [0, 22, 23, 32], [0]]);
 });
