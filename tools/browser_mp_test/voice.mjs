@@ -1,6 +1,6 @@
 // ABOUTME: Real-browser voice chat check: a local coturn and wotm_server --world, two muted pages with a fake microphone join the world and
 // ABOUTME: turn voice on; the links must be relay only, push to talk must carry sound, and in the fight proximity must cut a voice out of range.
-// Usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome]
+// Usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome|firefox]
 //        [--frames 400] [--deadline 900] [--keep-shots <dir>]
 // Needs native/net/build/wotm_server (sh tools/test_net.sh notest) and coturn's turnserver on the PATH (brew install coturn).
 import { spawn, execFileSync } from 'node:child_process';
@@ -8,13 +8,13 @@ import { chmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writ
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import os from 'node:os';
-import { REPO, chromiumOptions, freePort, loadPlaywright } from './lib/infra.mjs';
+import { REPO, chromiumOptions, freePort, launchFirefox, loadPlaywright } from './lib/infra.mjs';
 import { CELLS, distance, readPositions } from '../../web/voice_space.js';
 
 const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
 const site = arg('--site'), data = arg('--data'), shots = arg('--keep-shots'), browserKind = arg('--browser') || 'chromium';
 if (!site || !data) {
-  console.log('usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome] [--frames 400] [--deadline 900] [--keep-shots <dir>]');
+  console.log('usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome|firefox] [--frames 400] [--deadline 900] [--keep-shots <dir>]');
   process.exit(2);
 }
 if (shots) mkdirSync(shots, { recursive: true });
@@ -93,12 +93,19 @@ const HEARD = 0.01, SILENT = 0.002;   // a heard voice is well above this floor;
 try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${web}/`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
   const pw = await loadPlaywright();
-  const opts = chromiumOptions({ browser: browserKind, unlockFrames: true });
-  opts.args.push('--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${wav}`);
-  const browser = await pw.chromium.launch(opts);
+  let browser;
+  if (browserKind === 'firefox') {   // Firefox's fake microphone is a steady tone (it takes no file); no permission prompt
+    // Firefox leaves loopback addresses out of ICE, and this run's relay is on 127.0.0.1 (a real one never is)
+    browser = await launchFirefox(pw, { prefs: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true,
+      'media.peerconnection.ice.loopback': true } });
+  } else {
+    const opts = chromiumOptions({ browser: browserKind, unlockFrames: true });
+    opts.args.push('--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${wav}`);
+    browser = await pw.chromium.launch(opts);
+  }
   const players = [];
   for (const [name, monster] of [['Ana', '3'], ['Bia', '5']]) {
-    const context = await browser.newContext({ viewport: { width: 640, height: 400 }, permissions: ['microphone'] });
+    const context = await browser.newContext({ viewport: { width: 640, height: 400 }, ...(browserKind === 'firefox' ? {} : { permissions: ['microphone'] }) });
     await context.addInitScript(RECORD);
     const page = await context.newPage();
     const errors = [];

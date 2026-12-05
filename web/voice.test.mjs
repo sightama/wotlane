@@ -2,7 +2,7 @@
 // ABOUTME: queued candidates, range gating (hear), the track sent, teardown and the renewed relay credential. Run: node --test web/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MeshTransport, decodeSignal, encodeSignal, isRelayCandidate, relayOnlySdp } from './voice.js';
+import { MAX_BITRATE, MeshTransport, decodeSignal, encodeSignal, isRelayCandidate, relayOnlySdp } from './voice.js';
 
 const RELAY = 'candidate:1 1 udp 41885439 203.0.113.9 50001 typ relay raddr 0.0.0.0 rport 0';
 const HOST = 'candidate:2 1 udp 2122260223 192.168.1.20 54400 typ host';
@@ -22,7 +22,8 @@ class FakePc {
     FakePc.all.push(this);
   }
   addTransceiver(kind, init) {
-    const t = { kind, direction: init.direction, sender: { track: null, replaceTrack(tr) { this.track = tr; return Promise.resolve(); } } };
+    const t = { kind, direction: init.direction, sender: { track: null, params: null, replaceTrack(tr) { this.track = tr; return Promise.resolve(); },
+      getParameters() { return { encodings: [{}] }; }, setParameters(p) { this.params = p; return Promise.resolve(); } } };
     this.transceivers.push(t);
     return t;
   }
@@ -217,4 +218,14 @@ test('stats tell each link\'s state and the kind of candidate on both ends of th
     ['R1', { id: 'R1', type: 'remote-candidate', candidateType: 'relay', address: '203.0.113.9' }],
   ]);
   assert.deepEqual(await t.Ana.stats(), [{ name: 'Bia', state: 'connected', local: 'relay', remote: 'relay', bytesReceived: 1200, bytesSent: 3400, packetsReceived: 12, packetsSent: 34 }]);
+});
+
+test('every sender is capped at MAX_BITRATE, so a voice costs the relay the same in every browser', async () => {
+  const { t } = pair();
+  for (const n of ['Ana', 'Bia']) t[n].join(ICE);
+  t.Ana.addPeer('Bia');
+  t.Bia.addPeer('Ana');
+  for (let i = 0; i < 10; ++i) await tick();
+  for (const pc of FakePc.all) assert.deepEqual(pc.transceivers[0].sender.params?.encodings, [{ maxBitrate: MAX_BITRATE }]);
+  assert.equal(MAX_BITRATE, 32000);
 });

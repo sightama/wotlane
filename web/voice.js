@@ -33,6 +33,10 @@ export function relayOnlySdp(sdp) {
   return String(sdp).split('\r\n').filter((line) => !line.startsWith('a=candidate:') || isRelayCandidate(line.slice(2))).join('\r\n');
 }
 
+// each sender's ceiling (bits a second): Opus voice at the design's planning figure, so a voice costs the relay about the same whatever
+// the browser would pick on its own (Firefox sends more than twice Chrome's default)
+export const MAX_BITRATE = 32000;
+
 export class MeshTransport {
   // `me`: this member's name; `signal(name, kind, payload)`: sends a VOICE to line; `RTCPeerConnection`: the browser's (a stand-in in tests)
   constructor({ me, signal, RTCPeerConnection }) {
@@ -145,7 +149,17 @@ export class MeshTransport {
       this.signal(name, 'answer', encodeSignal({ type: 'answer', sdp: relayOnlySdp(link.pc.localDescription.sdp) }));
       this.sendOutbox(name, link);
     }
+    await this.capBitrate(name, link);
     for (const c of link.pending.splice(0)) await link.pc.addIceCandidate(c).catch(() => {});
+  }
+
+  // once the link is negotiated (the sender has its encoding)
+  async capBitrate(name, link) {
+    const sender = link.transceiver?.sender;
+    if (!sender?.getParameters) return;
+    const params = sender.getParameters();
+    params.encodings = (params.encodings?.length ? params.encodings : [{}]).map((e) => ({ ...e, maxBitrate: MAX_BITRATE }));
+    await sender.setParameters(params).catch((e) => this.onError?.(name, e));
   }
 
   // the microphone's track (push to talk held, or open mic), or null: nothing is sent
