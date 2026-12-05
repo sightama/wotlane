@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 PROTOCOL = 5   # native/net/wotm_net_proto.hpp kProtocol
+WIRE = 5   # the additive wire level this tool knows (proto::kWire, docs/ONLINE.md "Wire versions"): drop-in (4) and watching (5)
 MASTER_PORT = 7778   # wotm_server --master (proto::kDefaultMasterPort)
 DEFAULT_SERVER = '35.185.58.174:7777'   # the always-on game server everyone shares (tools/launcher LobbyClient.DefaultServer)
 REPO = Path(__file__).resolve().parent.parent
@@ -42,7 +43,7 @@ class Lobby:
         self.sock.settimeout(timeout)
         self.buf = b''
         self.code = ''
-        self.send(f'HELLO {PROTOCOL} {build}')
+        self.send(f'HELLO {PROTOCOL} {build} wire={WIRE}')
         self.lobbies = int(self.expect('WELCOME').split()[1])
 
     def close(self):

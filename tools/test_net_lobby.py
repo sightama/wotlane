@@ -139,6 +139,23 @@ class LobbyTest(unittest.TestCase):
             self.assertEqual(mw['players'], '1')   # the watcher took no seat
             self.assertEqual(net_lobby.match_env(mw, '127.0.0.1')['WOTM_NETWATCH'], '1')
 
+    def test_world_fight_of_one_has_drop_in_so_a_watcher_can_come_mid_fight(self):
+        # the lobby says its wire level in HELLO: a world fight whose members all know drop-in seats bots (bots=), and only such a fight
+        # takes a watcher once started
+        self.server.kill()
+        self.server.wait()
+        self.server = subprocess.Popen([str(SERVER), '--port', str(self.port), '--world', '--world-wait', '1'], stdout=subprocess.DEVNULL)
+        time.sleep(0.3)
+        with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as a:
+            a.join('WRLD', 'Ana', 3)
+            m = a.wait_match()
+            self.assertEqual(m['players'], '8')
+            self.assertEqual(m['bots'], '1,2,3,4,5,6,7')   # the bots' seats, 0-based: Ana has seat 0
+            with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as w:
+                w.watch('WRLD', 'Wes')
+                mw = w.wait_match()
+                self.assertEqual(mw['watch'], '1')   # no join=1: the fight is in progress only once a game connects
+
     def test_server_errors_raise(self):
         with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as a, net_lobby.Lobby('127.0.0.1', self.port, 'other') as b:
             code = a.create('Sala', 'Ana', 3)
