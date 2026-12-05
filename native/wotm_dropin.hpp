@@ -319,4 +319,58 @@ inline bool decode(const rb::State &st, const rb::Snapshot &base, uint32_t paged
         return fail("cut short or too long");
     return true;
 }
+
+constexpr uint32_t kNoFrame = 0xFFFFFFFFu;
+
+// What a member does about the server's ask for the room's state at a frame, at each of rtMain's frame boundaries. Without rollback the
+// live state at the asked frame's boundary is the room's: saved and sent there (Send). With rollback that boundary may run on predicted
+// inputs, and a redo can pass it again after a wrong one: the live state is kept at every pass of that boundary (Keep, the latest pass
+// wins) and the kept one goes out once the frame is final, every input up to it arrived and every prediction before it checked
+// (SendKept). An ask whose frame this PC passed before the ask came can't be answered (Late: the server compares two members' states
+// of that very frame); with rollback that is known only once the frame is final, since a redo may still pass it. An ask is answered once; it stays up until the state is handed over.
+class DonorAnswer
+{
+public:
+    enum class Step
+    {
+        None,
+        Keep,       // save the live state of this boundary, to send later
+        Send,       // save the live state of this boundary and send it
+        SendKept,   // send the state kept at the asked frame's boundary
+        Late,       // the asked frame went by before the ask: nothing to send
+    };
+
+    // `asked`: the server's ask (kNoFrame: none); `frame`: this boundary's; `redo`: a frame run again by a rollback; `rollback`: this PC
+    // runs the rollback netcode; `askedFinal`: the asked frame is final
+    Step boundary(uint32_t asked, uint32_t frame, bool redo, bool rollback, bool askedFinal)
+    {
+        if (asked == kNoFrame || asked == answered_)
+            return Step::None;
+        if (!rollback)
+        {
+            if (redo || frame < asked)
+                return Step::None;
+            answered_ = asked;
+            return frame == asked ? Step::Send : Step::Late;
+        }
+        if (frame == asked)
+        {
+            kept_ = asked;
+            return Step::Keep;
+        }
+        if (redo || frame < asked)
+            return Step::None;
+        if (!askedFinal)   // a redo may still pass the frame asked (an ask delayed on the way)
+            return Step::None;
+        answered_ = asked;
+        if (kept_ != asked)
+            return Step::Late;
+        kept_ = kNoFrame;
+        return Step::SendKept;
+    }
+
+private:
+    uint32_t answered_ = kNoFrame;   // the ask answered last
+    uint32_t kept_ = kNoFrame;       // the frame whose live state is kept for the ask up
+};
 }   // namespace wotm::dropin

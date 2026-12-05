@@ -353,14 +353,18 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   Seats 1 to 4 are the game's player seats and stay as they started for the whole fight; a bot of seats 5 to 8 can be taken.
 - **Joining a fight in progress** (drop-in). A joiner gets a bot's seat among 5 to 8 (the one with the species it picked, else the
   lowest free one) and the fight's own `MATCH` line with `join=1`, its seat and its own token; it plays the bot's species. With all
-  four taken, a member below level 4, or a member running the rollback netcode (its `Window`: drop-in doesn't work with rollback yet,
-  and a joiner already waiting is refused) it gets `ERROR world-busy ...`, and with 8 human fighters `ERROR world-full ...`. Then:
+  four taken or a member below level 4 it gets `ERROR world-busy ...`, and with 8 human fighters `ERROR world-full ...`. Then:
   1. Its match connection arrives: `Welcome`, `Start` (the room's current delay), and the server asks two members, the donors, for
-     the state (`SnapshotAsk <frame>`: the room's first frame some input is missing for, plus 5, so that no member, one with a
-     rollback included, has passed it). Donors are desktops before phones, then the members trailing least, then the shortest round
+     the state (`SnapshotAsk <frame>`: the room's first frame some input is missing for, plus 5, plus the most any donor runs past
+     it, its rollback budget, and the frames of its round trip (an ask lost on the way comes again a round trip later), so that no
+     donor has passed the frame when the ask reaches it). Donors are desktops before phones, then the members trailing least, then the shortest round
      trips; never a joiner or a member that is away.
-  2. Each donor saves its state at exactly that frame, once every input up to it has arrived, and sends it in parts of 32 KB
-     (`SnapshotPart`: frame, total, offset, bytes; at most 64 MB, bounds checked when read). The state is encoded as what changed
+  2. Each donor saves its state at exactly that frame's boundary and sends it in parts of 32 KB. A donor with rollback ("Rollback")
+     may run that boundary on predicted inputs: it keeps the state there (again at every redo that passes the frame) and sends it
+     once the frame is final (every input up to it arrived and every prediction before it checked; `wotm::dropin::DonorAnswer`),
+     so its state is the same bytes as a lockstep member's (shown by the drop-in proof with `--first-member-env WOTM_ROLLBACK=2`, one
+     donor with rollback and one without; no unit test drives the game's donor hook). The parts are `SnapshotPart` (frame, total, offset, bytes; at most 64 MB,
+     bounds checked when read). The state is encoded as what changed
      since the fight's first frame, which every member holds alike, so two members' states of one frame are the same bytes. The
      server relays only bytes two donors sent alike: a state comes from another player's machine, and the joiner's game would load
      it. When they differ, one more member is asked with them at a new frame and two of three must agree; with nobody left to ask,
@@ -373,7 +377,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
      (`InputTimeline::startAt`) and it runs the frames as fast as it can.
      While it catches up it is out of everyone else's delay, the hold-back and the state-hash check, and nobody waits for it.
   4. Near the newest frame it says `Ready` (again every 15 frames until seated). The server seats it only on what it checked: the
-     frame it says is within 12 of the newest, and a hash of its matched the room's within 64 of it (else it waits). It picks the takeover frame T (the newest frame any seat has, plus the joiner's
+     frame it says is within 12 of the room's first incomplete frame (the pace the members' inputs run at; a member with rollback sends
+     inputs past it by its window), and a hash of its matched the room's within 64 of that frame (else it waits, and the server logs
+     why every 5 s). It picks the takeover frame T (the newest frame any seat has, plus the joiner's
      delay, plus 2), fills the seat's bot inputs up to T and tells the joiner (`Takeover T`): its own inputs fill the seat from T.
      The members learn of it from the inputs themselves, which carry no bot mark from T, so every PC switches the seat at the same
      frame.
