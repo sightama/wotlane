@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote } from './world.js';
+import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -178,4 +178,17 @@ test('a vote key press names its choice; a key with a modifier, a repeat or anot
   assert.equal(voteKeyChoice(view, { code: 'KeyV', metaKey: true }), null);
   assert.equal(voteKeyChoice(view, { code: 'KeyW' }), null);
   assert.equal(voteKeyChoice(null, { code: 'KeyV' }), null);
+  // typing in a text field (the name box, a chat line) keeps its letters: the key is nobody's there
+  assert.equal(voteKeyChoice(view, { code: 'KeyV', target: { tagName: 'INPUT' } }), null);
+  assert.equal(voteKeyChoice(view, { code: 'KeyV', target: { tagName: 'TEXTAREA' } }), null);
+  assert.equal(voteKeyChoice(view, { code: 'KeyV', target: { tagName: 'SELECT' } }), null);
+  assert.equal(voteKeyChoice(view, { code: 'KeyV', target: { tagName: 'DIV', isContentEditable: true } }), null);
+  assert.equal(voteKeyChoice(view, { code: 'KeyV', target: { tagName: 'CANVAS' } }).stage, '9');
+});
+
+test('the keys the player\'s buttons take come from settings.ini, the defaults without it or with a file that says nothing', () => {
+  const controls = [{ bind: 'STRAFE_LEFT', keys: ['Z'] }, { bind: 'BLOCK', keys: ['E', 'F'] }, { does: 'no bind' }];
+  assert.deepEqual(boundKeys('', controls), ['Z', 'E', 'F']);
+  assert.deepEqual(boundKeys(undefined, controls), ['Z', 'E', 'F']);
+  assert.deepEqual(boundKeys('KB_LAYOUT=4\nKB_STRAFE_LEFT=V\n', controls), ['V', 'E', 'F']);
 });

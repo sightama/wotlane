@@ -3,8 +3,7 @@
 import { isSubmitEnter } from './enter_key.js';
 import { LobbyClient, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
-import { cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
-import { readBinds } from './keybinds.js';
+import { cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
@@ -132,7 +131,7 @@ let myVote = null;
 let newestWorld = null;   // the newest WORLD line: a press shows its vote on this, not on the line the buttons were built from
 let drawnVote = '';   // what the panel's buttons show now: they are rebuilt only when it changes, so a press and the focus are not lost each second
 let shownVote = null;   // the view the panel shows (the keys listen to it)
-let voteUsedKeys = [];   // the keys the player's buttons take (settings.ini, read once): the vote keys avoid them
+let voteUsedKeys = null;   // the keys the player's buttons take (settings.ini, read once; the defaults until then and if the read fails): the vote keys avoid them
 let voteKeysRead = null;
 let voteClient = null;   // the lobby connection whose vote is shown (the keys vote on it)
 function showVote(w, client) {
@@ -140,9 +139,10 @@ function showVote(w, client) {
   voteClient = client;
   if (w?.vote && !voteKeysRead) {
     voteKeysRead = navigator.storage?.getDirectory?.().then(readSettings).then((text) => {
-      voteUsedKeys = [...readBinds(text, globalThis.CONTROLS).values()].flat();
+      voteUsedKeys = boundKeys(text, globalThis.CONTROLS);
       if (newestWorld) drawVote(voteView(newestWorld, myVote, voteUsedKeys), client);
     }).catch(() => {}) ?? Promise.resolve();
+    voteUsedKeys ??= boundKeys('', globalThis.CONTROLS);
   }
   drawVote(voteView(w, myVote, voteUsedKeys), client);
 }

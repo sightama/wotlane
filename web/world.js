@@ -1,7 +1,7 @@
 // ABOUTME: The global world on the front panel: what the Join global world button says from the lobby list, the waiting card's status
 // ABOUTME: line from the server's WORLD line, and which species others already play. Pure functions; front.js draws them.
 import { WORLD_CODE } from './lobby.js';
-import { codeOfKeyName } from './keybinds.js';
+import { codeOfKeyName, readBinds } from './keybinds.js';
 
 // The world's line in the lobby list (LOBBY WRLD ...) as the button's state: `available` false when the server has no world (the
 // button stays hidden), `joinable` whether a click can get in now (a fight in progress takes no one until it empties)
@@ -54,10 +54,18 @@ export function voteView(w, mine, used = []) {
   };
 }
 
+// The keys the player's buttons take (native key names), from settings.ini text (`controls`: web/controls.js CONTROLS); the defaults
+// without a file
+export function boundKeys(text, controls) {
+  return [...readBinds(text ?? '', controls).values()].flat();
+}
+
 // The choice a key event votes for (its KeyboardEvent.code against the choices' keys), or null: a key with a modifier is a browser or
-// system shortcut and stays one
+// system shortcut and stays one, and a key typed into a text field (the name box, a chat line) is that field's
+const TEXT_FIELDS = ['INPUT', 'TEXTAREA', 'SELECT'];
 export function voteKeyChoice(view, e) {
   if (!view || e.ctrlKey || e.altKey || e.metaKey) return null;
+  if (e.target && (TEXT_FIELDS.includes(e.target.tagName) || e.target.isContentEditable)) return null;
   return view.choices.find((c) => c.key && codeOfKeyName(c.key) === e.code) ?? null;
 }
 
