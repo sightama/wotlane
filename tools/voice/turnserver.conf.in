@@ -1,0 +1,40 @@
+# ABOUTME: coturn configuration for voice chat's TURN relay on the game server's VM (tools/voice/setup_turn.sh renders it into
+# ABOUTME: /etc/turnserver.conf). Relay only: the pages reach each other through it and never peer to peer, so no player sees another's address.
+# @EXTERNAL_IP@, @INTERNAL_IP@ and @SECRET@ are filled in by setup_turn.sh; the rendered file is mode 600 (it holds the shared secret).
+
+listening-port=3478
+listening-ip=@INTERNAL_IP@
+relay-ip=@INTERNAL_IP@
+# GCP gives the VM a private address behind a one-to-one NAT: the relay addresses the pages see are the public one
+external-ip=@EXTERNAL_IP@/@INTERNAL_IP@
+min-port=49160
+max-port=49999
+
+# credentials: coturn's shared-secret scheme. wotm_server mints a user "<expiry>:<random id>" with password base64(HMAC-SHA1(secret,
+# user)) on each VOICE on (--turn-ttl, 600 s), so no password is stored and a leaked one dies on its own
+use-auth-secret
+static-auth-secret=@SECRET@
+realm=playwotm.com
+fingerprint
+stale-nonce=600
+
+# no open relay: both ends of every voice link are relay addresses of this server, so it relays to its own public address and nothing else
+no-multicast-peers
+denied-peer-ip=0.0.0.0-255.255.255.255
+denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+allowed-peer-ip=@EXTERNAL_IP@
+allowed-peer-ip=@INTERNAL_IP@
+no-tcp-relay
+
+# bounds: a page holds one allocation per other member, so a lobby of n uses n(n-1): 56 for 8, 870 for 30 (past total-quota: an SFU
+# by then, docs/ONLINE.md "Voice chat"); one relay port per allocation; one voice is about 6 KB/s
+user-quota=32
+total-quota=800
+max-bps=16000
+
+# TLS is not needed: the media is already DTLS-SRTP end to end, and Caddy holds 443
+no-tls
+no-dtls
+no-cli
+log-file=syslog
+simple-log

@@ -4,7 +4,7 @@
 //        [--frames 400] [--deadline 900] [--keep-shots <dir>]
 // Needs native/net/build/wotm_server (sh tools/test_net.sh notest) and coturn's turnserver on the PATH (brew install coturn).
 import { spawn, execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import os from 'node:os';
@@ -38,7 +38,7 @@ writeFileSync(turnConf, [
   'listening-ip=127.0.0.1', 'relay-ip=127.0.0.1', `listening-port=${turnPort}`, `min-port=${relayBase}`, `max-port=${relayBase + 99}`,
   'use-auth-secret', `static-auth-secret=${secret}`, 'realm=wotlane.test', 'fingerprint', 'no-tls', 'no-dtls', 'no-cli', 'no-tcp-relay',
   'no-multicast-peers', 'allow-loopback-peers', 'denied-peer-ip=0.0.0.0-255.255.255.255', 'allowed-peer-ip=127.0.0.1',
-  'user-quota=32', 'total-quota=256', 'max-bps=16000', 'log-file=stdout', 'simple-log', '',
+  'user-quota=32', 'total-quota=256', 'max-bps=16000', 'log-file=stdout', 'simple-log', 'verbose', '',
 ].join('\n'));
 chmodSync(turnConf, 0o600);
 
@@ -216,10 +216,10 @@ try {
   check('no page threw', players.every((p) => p.errors.length === 0), players.flatMap((p) => p.errors).join('; '));
 
   // voice off: the links close and the relay's sessions end (coturn logs their usage)
-  for (const p of players) await p.page.click('#voiceToggle').catch(() => {});
+  for (const p of players) await p.page.evaluate(() => document.getElementById('voiceToggle').click());   // the panel is hidden in the match
   await sleep(1500);
   const turnText = readFileSync(join(work, 'turn.log'), 'utf8');
-  const allocations = (turnText.match(/ALLOCATE processed, success/g) ?? []).length;
+  const allocations = (turnText.match(/ALLOCATE processed, success|new relay socket/gi) ?? []).length;
   check('the relay allocated for the voice links', allocations > 0, turnText.slice(-400));
   note(`relay: ${allocations} allocation(s); usage lines: ${(turnText.match(/usage: .*/g) ?? []).slice(-4).join(' | ')}`);
   await browser.close();
@@ -227,6 +227,7 @@ try {
   check('the run', false, e.stack || e.message);
 } finally {
   stop();
+  for (const f of [secretFile, turnConf]) rmSync(f, { force: true });   // the run's secret goes with it
 }
 const failed = results.filter(([, ok]) => !ok).length;
 console.log(`${results.length - failed} of ${results.length} checks passed (logs: ${work})`);
