@@ -672,9 +672,9 @@ namespace wotm_net
                     return void(c.link->sendLine("ERROR name already taken in the lobby"));
         if (!l.watch)
             return void(c.link->sendLine("ERROR watch-off the lobby's owner turned watching off"));
-        // a fight in progress is watched from the room's state, which only a drop-in fight (every member at level 4, no rollback) can send
+        // a fight in progress is watched from the room's state, which only a drop-in fight (every member at level 4) can send
         const bool midFight = l.match && l.match->started;
-        if (midFight && (!l.match->dropIn || l.match->rollback))
+        if (midFight && !l.match->dropIn)
             return void(c.link->sendLine("ERROR watch-unsupported this fight can't send its state to a watcher (it has no drop-in); "
                                          "watch the next one from its start"));
         // with a spectate delay the state a donor saves now is live: only a kept state old enough may go to a watcher

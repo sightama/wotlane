@@ -416,8 +416,8 @@ only: nothing it does reaches the fight, and it hears the game's own mix like ev
   ownership or the world's build (it is checked against it, never sets it). It leaves as a member does (`LEFT`); the owner can `KICK` it,
   and its removals hold for watching too. A watcher's page that drops leaves no ghost (a ghost comes back as a player). Refusals:
   `ERROR watch-full` (the cap, `--spectators`, 8 by default), `ERROR watch-off` (the owner's `SET watch=0`; `SET watch=1` turns it back on),
-  `ERROR watch-unsupported` (a fight in progress that can't send its state: a private lobby's, whose members keep no first frame, a world
-  fight with the rollback netcode on, or a server with `--spectate-delay` and no kept state old enough; the next fight can be watched from
+  `ERROR watch-unsupported` (a fight in progress that can't send its state: a private lobby's, whose members keep no first frame,
+  or a server with `--spectate-delay` and no kept state old enough; the next fight can be watched from
   its start), and the usual name, password and build errors.
 - **MATCH.** A fight in progress sends the watcher its `MATCH` line at once, with `watch=1 join=1` (the state comes first) and its own token;
   `you=` is the seat to follow first (the first seat a player holds). A waiting lobby sends `MATCH ... watch=1` when the match starts, and
