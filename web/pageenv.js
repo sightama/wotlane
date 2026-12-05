@@ -16,13 +16,16 @@ const FROM_ADDRESS = ['WOTM_MATCH', 'WOTM_AIVSAI', 'PS2X_STATS', 'WOTM_MAPEDIT',
 
 // The page draws on the GPU what the native renderer otherwise computes on the page's main thread: the vertex math (WOTM_GPUMESH),
 // the composite dust texture (WOTM_GPUDUST) and the shadow silhouettes (WOTM_GPUSIL). Drawing only; each one can be turned off from
-// the address with =0 (docs/investigacoes/2026-12-02/gpu-render/README.md has the measurements)
+// the address with =0 (docs/investigacoes/2026-12-02/gpu-render/README.md has the measurements). A browser that draws WebGL in software
+// (no GPU acceleration: diag.js readSoftwareGl) would run these shaders on the CPU, slower than the native path: they stay off there,
+// unless the address turns one on (=1)
 const DRAWING_DEFAULTS = { WOTM_GPUMESH: '1', WOTM_GPUDUST: '1', WOTM_GPUSIL: '1' };
+const SOFTWARE_GL_DRAWING = { WOTM_GPUMESH: '0', WOTM_GPUDUST: '0', WOTM_GPUSIL: '0' };
 
 // `searchParams`: the address's URLSearchParams; `fixed`: values nothing may override; `matchEnv`: what an online match adds (or
-// null); `build`: the build id, the only source of WOTM_BUILDID
-function pageEnv(searchParams, fixed, matchEnv, build) {
-  const env = { ...DRAWING_DEFAULTS };
+// null); `build`: the build id, the only source of WOTM_BUILDID; `softwareGl`: diag.js readSoftwareGl (1: WebGL in software)
+function pageEnv(searchParams, fixed, matchEnv, build, { softwareGl } = {}) {
+  const env = { ...(softwareGl === 1 ? SOFTWARE_GL_DRAWING : DRAWING_DEFAULTS) };
   for (const key of FROM_ADDRESS)
     if (searchParams.has(key)) env[key] = searchParams.get(key);
   Object.assign(env, matchEnv || {});
