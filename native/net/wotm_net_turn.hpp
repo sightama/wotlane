@@ -1,11 +1,13 @@
-// ABOUTME: Voice chat's relay credentials from Cloudflare's TURN API, for wotm_server: one credential for every page, fetched with curl
-// ABOUTME: (the key's secret goes to curl on stdin, never on a command line) on a thread of its own and renewed at half its life.
+// ABOUTME: Voice chat's relay credentials from Cloudflare's TURN API, for wotm_server: minted for one member and revoked when it leaves,
+// ABOUTME: with curl on a thread of its own (the key's secret goes to curl on stdin, never on a command line or in a log).
 #pragma once
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <initializer_list>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -26,7 +28,6 @@ extern char **environ;
 
 namespace wotm_net::turn
 {
-    constexpr int kRetryS = 15;          // a failed fetch is tried again this much later
     constexpr int kCurlTimeoutS = 15;    // the most one request may take
 
     struct Credential
@@ -35,11 +36,12 @@ namespace wotm_net::turn
         std::vector<std::string> urls;   // turn: and turns: only (relay only)
     };
 
-    struct Handout
+    // the answer to one mint: its ticket, and the credential or why there is none
+    struct Minted
     {
-        std::string user, password;
-        std::vector<std::string> urls;
-        int ttlLeftS = 0;
+        uint64_t ticket = 0;
+        std::optional<Credential> cred;
+        std::string err;
     };
 
     namespace detail
@@ -151,21 +153,68 @@ namespace wotm_net::turn
         return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.'; });
     }
 
-    // curl's config (read from stdin) for one request: POST <api>/v1/turn/keys/<key id>/credentials/generate-ice-servers with the key's
-    // secret as the bearer token and {"ttl": <ttlS>}. Empty when the key id or the secret is not a plain word (a quote in it could end a
-    // value early) or the API address has a quote or a space
-    inline std::string curlConfig(const std::string &api, const std::string &keyId, const std::string &token, int ttlS)
+    // the two URLs a page gets: TURN over UDP on 3478 and TURN over TLS on 443 (it gets through networks that let only HTTPS out); the
+    // first two when those are not there. Each URL costs a page an allocation and a candidate per link
+    inline std::vector<std::string> preferredUrls(const std::vector<std::string> &urls)
+    {
+        std::vector<std::string> out;
+        for (const std::string &u : urls)
+            if (u.rfind("turn:", 0) == 0 && u.find(":3478?transport=udp") != std::string::npos)
+            {
+                out.push_back(u);
+                break;
+            }
+        for (const std::string &u : urls)
+            if (u.rfind("turns:", 0) == 0 && u.find(":443?transport=tcp") != std::string::npos)
+            {
+                out.push_back(u);
+                break;
+            }
+        if (out.size() == 2u)
+            return out;
+        return std::vector<std::string>(urls.begin(), urls.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(urls.size(), 2u)));
+    }
+
+    // curl's config (read from stdin) for one POST to <api>/v1/turn/keys/<key id>/credentials/<path> with the key's secret as the
+    // bearer token and `json` as the body (none when empty). Empty when the key id, the secret or `path`'s words are not plain words
+    // (a quote in one could end a value early) or the API address has a quote or a space
+    inline std::string requestConfig(const std::string &api, const std::string &keyId, const std::string &token, const std::string &path,
+                                     const std::string &json)
     {
         if (!configWord(keyId) || !configWord(token) || api.empty() || api.find_first_of("\" \\\n") != std::string::npos)
             return {};
-        return "url = \"" + api + "/v1/turn/keys/" + keyId + "/credentials/generate-ice-servers\"\n"
-               "header = \"Authorization: Bearer " + token + "\"\n"
-               "header = \"Content-Type: application/json\"\n"
-               "data = \"{\\\"ttl\\\": " + std::to_string(ttlS) + "}\"\n"
-               "silent\n"
-               "max-time = " + std::to_string(kCurlTimeoutS) + "\n"
-               "write-out = \"\\n%{http_code}\"\n";
+        std::string out = "url = \"" + api + "/v1/turn/keys/" + keyId + "/credentials/" + path + "\"\n"
+                          "request = \"POST\"\n"
+                          "header = \"Authorization: Bearer " + token + "\"\n";
+        if (!json.empty())
+        {
+            std::string quoted;
+            for (char c : json)
+                quoted += c == '"' ? std::string("\\\"") : std::string(1, c);
+            out += "header = \"Content-Type: application/json\"\n"
+                   "data = \"" + quoted + "\"\n";
+        }
+        return out + "silent\n"
+                     "max-time = " + std::to_string(kCurlTimeoutS) + "\n"
+                     "write-out = \"\\n%{http_code}\"\n";
     }
+
+    // a fresh credential good for `ttlS`: generate-ice-servers with {"ttl": <ttlS>}
+    inline std::string mintConfig(const std::string &api, const std::string &keyId, const std::string &token, int ttlS)
+    {
+        return requestConfig(api, keyId, token, "generate-ice-servers", "{\"ttl\": " + std::to_string(ttlS) + "}");
+    }
+
+    // the credential `user` stops working: <user>/revoke
+    inline std::string revokeConfig(const std::string &api, const std::string &keyId, const std::string &token, const std::string &user)
+    {
+        if (!configWord(user))
+            return {};
+        return requestConfig(api, keyId, token, user + "/revoke", "");
+    }
+
+    // curl's arguments: -q first, so no .curlrc of the service's user (one with trace, say) adds to the request, then the config on stdin
+    inline std::vector<std::string> curlArgs() { return {"curl", "-q", "--config", "-"}; }
 
     // Runs curl with `config` on its stdin; its stdout in `out`. False (and why in `err`) when it could not run or failed
     inline bool runCurl(const std::string &config, std::string &out, std::string &err)
@@ -191,10 +240,13 @@ namespace wotm_net::turn
             posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
             for (int fd : {in[0], in[1], outp[0], outp[1]})
                 posix_spawn_file_actions_addclose(&fa, fd);
-            char a0[] = "curl", a1[] = "--config", a2[] = "-";
-            char *argv[] = {a0, a1, a2, nullptr};
+            std::vector<std::string> args = curlArgs();
+            std::vector<char *> argv;
+            for (std::string &a : args)
+                argv.push_back(a.data());
+            argv.push_back(nullptr);
             pid_t pid = 0;
-            const int spawned = posix_spawnp(&pid, "curl", &fa, nullptr, argv, environ);
+            const int spawned = posix_spawnp(&pid, "curl", &fa, nullptr, argv.data(), environ);
             posix_spawn_file_actions_destroy(&fa);
             close(in[0]), close(outp[1]);
             in[0] = outp[1] = -1;
@@ -241,83 +293,60 @@ namespace wotm_net::turn
 #endif
     }
 
-    // One credential from Cloudflare (`api`: https://rtc.live.cloudflare.com), good for `ttlS`; nothing (and why in `err`, which never
-    // holds the secret) on failure
-    inline std::optional<Credential> fetch(const std::string &api, const std::string &keyId, const std::string &token, int ttlS, std::string &err)
+    // Runs one request with `config` (requestConfig); its HTTP code and body. False (and why in `err`, which never holds the secret) when
+    // curl could not run or the code is none of `ok`
+    inline bool request(const std::string &config, std::initializer_list<const char *> ok, std::string &body, std::string &err)
     {
-        const std::string config = curlConfig(api, keyId, token, ttlS);
         if (config.empty())
         {
-            err = "the Cloudflare TURN key id or secret is not a plain word";
-            return std::nullopt;
+            err = "the Cloudflare TURN key id, secret or user name is not a plain word";
+            return false;
         }
         std::string out;
         if (!runCurl(config, out, err))
-            return std::nullopt;
+            return false;
         const size_t nl = out.rfind('\n');
-        const std::string code = nl == std::string::npos ? out : out.substr(nl + 1), body = nl == std::string::npos ? "" : out.substr(0, nl);
-        if (code != "201" && code != "200")
+        const std::string code = nl == std::string::npos ? out : out.substr(nl + 1);
+        body = nl == std::string::npos ? "" : out.substr(0, nl);
+        if (std::none_of(ok.begin(), ok.end(), [&](const char *c) { return code == c; }))
         {
             std::string shown = body.substr(0, 200);
             std::replace(shown.begin(), shown.end(), '\n', ' ');
             err = "Cloudflare answered HTTP " + code + ": " + shown;
-            return std::nullopt;
+            return false;
         }
+        return true;
+    }
+
+    // One credential from Cloudflare (`api`: https://rtc.live.cloudflare.com), good for `ttlS`; nothing (and why in `err`) on failure
+    inline std::optional<Credential> fetch(const std::string &api, const std::string &keyId, const std::string &token, int ttlS, std::string &err)
+    {
+        std::string body;
+        if (!request(mintConfig(api, keyId, token, ttlS), {"201", "200"}, body, err))
+            return std::nullopt;
         auto c = parseIceServers(body);
         if (!c)
             err = "Cloudflare's answer has no TURN credential";
         return c;
     }
 
-    // the credential in use and when to fetch the next: at half its life, or kRetryS after a failure
-    class Cache
+    // The credential `user` stops working (Cloudflare: 204 No Content); false (and why in `err`) on failure
+    inline bool revoke(const std::string &api, const std::string &keyId, const std::string &token, const std::string &user, std::string &err)
     {
-    public:
-        using Clock = std::chrono::steady_clock;
-        explicit Cache(int ttlS) : ttlS_(ttlS) {}
+        std::string body;
+        return request(revokeConfig(api, keyId, token, user), {"204", "200"}, body, err);
+    }
 
-        bool due(Clock::time_point now) const
-        {
-            if (now < retryAt_)
-                return false;
-            return !has_ || now >= at_ + std::chrono::seconds(ttlS_ / 2);
-        }
-
-        void store(Credential c, Clock::time_point now)
-        {
-            cred_ = std::move(c);
-            at_ = now;
-            has_ = true;
-            retryAt_ = {};
-        }
-
-        void failed(Clock::time_point now) { retryAt_ = now + std::chrono::seconds(kRetryS); }
-
-        // the credential with the seconds it has left; nothing when there is none or it ran out
-        std::optional<Handout> current(Clock::time_point now) const
-        {
-            if (!has_)
-                return std::nullopt;
-            const auto left = std::chrono::duration_cast<std::chrono::seconds>(at_ + std::chrono::seconds(ttlS_) - now).count();
-            if (left <= 0)
-                return std::nullopt;
-            return Handout{cred_.user, cred_.password, cred_.urls, static_cast<int>(left)};
-        }
-
-    private:
-        int ttlS_;
-        Credential cred_;
-        Clock::time_point at_{}, retryAt_{};
-        bool has_ = false;
-    };
-
-    // Fetches and renews the credential on a thread of its own, so the server's thread never waits on Cloudflare
+    // Mints and revokes credentials on a thread of its own, so the server's thread never waits on Cloudflare: mint() returns a ticket and
+    // its answer comes back through takeMinted(); revoke() runs once its delay is over (a renewal's old credential keeps working while
+    // the page's links move to the fresh one)
     class CloudflareTurn
     {
     public:
-        // `log` gets a line on each fetch and failure (never the secret or the credential)
+        using Clock = std::chrono::steady_clock;
+        // `log` gets a line on each failure (never the secret or a credential)
         CloudflareTurn(std::string api, std::string keyId, std::string token, int ttlS, std::function<void(const std::string &)> log)
-            : api_(std::move(api)), keyId_(std::move(keyId)), token_(std::move(token)), ttlS_(ttlS), log_(std::move(log)), cache_(ttlS)
+            : api_(std::move(api)), keyId_(std::move(keyId)), token_(std::move(token)), ttlS_(ttlS), log_(std::move(log))
         {
             thread_ = std::thread([this] { loop(); });
         }
@@ -330,42 +359,86 @@ namespace wotm_net::turn
             cv_.notify_all();
             thread_.join();
         }
-        std::optional<Handout> current()
+
+        uint64_t mint()
         {
             std::lock_guard<std::mutex> lk(mu_);
-            return cache_.current(Cache::Clock::now());
+            mints_.push_back(++nextTicket_);
+            cv_.notify_all();
+            return nextTicket_;
+        }
+
+        void revoke(const std::string &user, std::chrono::milliseconds delay)
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            revokes_.push_back({Clock::now() + delay, user});
+            cv_.notify_all();
+        }
+
+        // the mints answered since the last call, in the order they were asked for
+        std::vector<Minted> takeMinted()
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            std::vector<Minted> out;
+            out.swap(minted_);
+            return out;
         }
 
     private:
+        struct Revoke
+        {
+            Clock::time_point at;
+            std::string user;
+        };
+
         void loop()
         {
             std::unique_lock<std::mutex> lk(mu_);
             while (!stop_)
             {
-                if (cache_.due(Cache::Clock::now()))
+                if (!mints_.empty())
                 {
+                    const uint64_t ticket = mints_.front();
+                    mints_.erase(mints_.begin());
+                    lk.unlock();
+                    Minted m{ticket, std::nullopt, {}};
+                    m.cred = fetch(api_, keyId_, token_, ttlS_, m.err);
+                    if (!m.cred && log_)
+                        log_("voice: Cloudflare TURN credential failed: " + m.err);
+                    lk.lock();
+                    minted_.push_back(std::move(m));
+                    continue;
+                }
+                const auto due = std::find_if(revokes_.begin(), revokes_.end(), [](const Revoke &r) { return r.at <= Clock::now(); });
+                if (due != revokes_.end())
+                {
+                    const std::string user = due->user;
+                    revokes_.erase(due);
                     lk.unlock();
                     std::string err;
-                    auto c = fetch(api_, keyId_, token_, ttlS_, err);
+                    if (!turn::revoke(api_, keyId_, token_, user, err) && log_)
+                        log_("voice: Cloudflare TURN revoke failed: " + err);
                     lk.lock();
-                    if (c)
-                        cache_.store(std::move(*c), Cache::Clock::now());
-                    else
-                        cache_.failed(Cache::Clock::now());
-                    if (log_)
-                        log_(c ? "voice: a Cloudflare TURN credential, good for " + std::to_string(ttlS_) + " s" : "voice: Cloudflare TURN credential failed: " + err);
+                    continue;
                 }
-                cv_.wait_for(lk, std::chrono::seconds(1), [this] { return stop_; });
+                auto wake = Clock::now() + std::chrono::seconds(1);
+                for (const Revoke &r : revokes_)
+                    wake = std::min(wake, r.at);
+                const size_t queued = revokes_.size();   // a revoke queued meanwhile may be due sooner than `wake`
+                cv_.wait_until(lk, wake, [this, queued] { return stop_ || !mints_.empty() || revokes_.size() != queued; });
             }
         }
 
         std::string api_, keyId_, token_;
         int ttlS_;
         std::function<void(const std::string &)> log_;
-        Cache cache_;
         std::mutex mu_;
         std::condition_variable cv_;
         bool stop_ = false;
+        uint64_t nextTicket_ = 0;
+        std::vector<uint64_t> mints_;
+        std::vector<Minted> minted_;
+        std::vector<Revoke> revokes_;
         std::thread thread_;
     };
 }

@@ -96,6 +96,11 @@ namespace wotm_net
         std::string cloudflareKeyId;
         std::string cloudflareToken;
         std::string cloudflareUrl = "https://rtc.live.cloudflare.com";
+        // Cloudflare credentials are minted per member and revoked when it leaves voice; a renewal's old one is revoked voiceRevokeGraceMs
+        // later. Caps: voiceMaxCredentials live on the whole server, voiceMintsPerHour from one client address
+        int voiceRevokeGraceMs = 60000;
+        int voiceMaxCredentials = 200;
+        int voiceMintsPerHour = 60;
         int snapshotTimeoutMs = 15000;          // a donor that hasn't sent the whole state in this time is replaced by another member
         int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
     };
@@ -148,6 +153,8 @@ namespace wotm_net
             int diagLines = 0;
             bool voice = false;           // in its lobby's voice chat (VOICE on); members that never said so get no VOICE line
             voice::Bucket voiceSignals;   // its VOICE lines' rate limit
+            uint64_t voiceMint = 0;       // the ticket of the Cloudflare credential on its way to it, 0 for none
+            std::vector<std::string> turnUsers;   // its live Cloudflare credentials (user names), revoked when it leaves voice
             // what the page last said about how this device runs a match (HEALTH): its own frames a second, ms of work per frame, game Hz,
             // and whether its browser draws WebGL in software (graphics acceleration off)
             bool softwareGl = false;
@@ -349,8 +356,13 @@ namespace wotm_net
         // VOICE on | off | to <name> <kind> <payload>: voice chat signaling between members of a lobby (wotm_net_voice.hpp), before and
         // during the match. The server relays the words and never looks inside a payload
         void voiceLine(int c, const std::vector<std::string> &w);
-        // the member leaves voice (on its own, or with the lobby): the others in voice hear VOICE <code> off <name>
+        // the member leaves voice (on its own, or with the lobby): its relay credentials are revoked, and the others in voice hear
+        // VOICE <code> off <name>
         void stopVoice(int c);
+        void grantVoice(int c);
+        void mintVoiceCredential(int c);
+        void deliverVoiceCredentials();
+        std::map<std::string, std::vector<Clock::time_point>> voiceMints_;   // Cloudflare credentials minted in the last hour, by client address
         // SETTINGS <code> stage=<n or map id> wins=<n> mods=<list>
         std::string settingsLine(const Lobby &l) const;
         void sendSettings(int lobby);

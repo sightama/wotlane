@@ -4028,7 +4028,7 @@ namespace
         CHECK(readUntil(a, "ERROR") == "ERROR voice is not available on this server");
         CHECK(hello(stranger, plain.port) == "WELCOME 1");
         stranger.sendLine("VOICE on");
-        CHECK(readUntil(stranger, "ERROR") == "ERROR join a lobby first");
+        CHECK(readUntil(stranger, "ERROR") == "ERROR voice: join a lobby first");
     }
 
     TEST(voice_on_hands_out_a_short_lived_relay_credential)
@@ -4260,7 +4260,7 @@ namespace
         if (!c)
             return;
         CHECK(c->user == "bc91b63e2b5d759f8eb9f3b58062439e" && c->password == "ebd71f1d3edbc2b0edae3cd5a6d82284");
-        // relay only: the STUN entries are left out, every TURN one is kept (443 and 80 get through networks that block 3478)
+        // relay only: the STUN entries are left out, every TURN one is kept
         CHECK(c->urls == std::vector<std::string>({"turn:turn.cloudflare.com:3478?transport=udp", "turn:turn.cloudflare.com:3478?transport=tcp",
                                                    "turns:turn.cloudflare.com:5349?transport=tcp", "turn:turn.cloudflare.com:443?transport=udp",
                                                    "turn:turn.cloudflare.com:80?transport=tcp", "turns:turn.cloudflare.com:443?transport=tcp"}));
@@ -4270,43 +4270,43 @@ namespace
         CHECK(!t::parseIceServers(R"({"iceServers":[{"urls":["turn:a b"],"username":"u","credential":"p"}]})"));   // one word each
     }
 
-    // curl reads the request from its config on stdin: the token never shows in the process list, and only names that are plain words
-    // make a config (a quote could not end the value early)
-    TEST(turn_cloudflare_request_goes_to_the_key_with_the_token_as_bearer)
+    // each URL costs a page an allocation and a candidate per link: two are kept, UDP on 3478 and TURN over TLS on 443 (it gets through
+    // networks that block everything but HTTPS); without those, the first two
+    TEST(turn_cloudflare_pages_get_udp_3478_and_tls_443_only)
     {
         namespace t = wotm_net::turn;
-        const std::string cfg = t::curlConfig("https://rtc.live.cloudflare.com", "key123", "tok_ABC-9", 600);
-        CHECK(cfg.find("url = \"https://rtc.live.cloudflare.com/v1/turn/keys/key123/credentials/generate-ice-servers\"") != std::string::npos);
-        CHECK(cfg.find("header = \"Authorization: Bearer tok_ABC-9\"") != std::string::npos);
-        CHECK(cfg.find("header = \"Content-Type: application/json\"") != std::string::npos);
-        CHECK(cfg.find("data = \"{\\\"ttl\\\": 600}\"") != std::string::npos);
-        CHECK(t::curlConfig("https://x", "key\"1", "tok", 600).empty());
-        CHECK(t::curlConfig("https://x", "key", "to k", 600).empty());
-        CHECK(t::curlConfig("https://x", "", "tok", 600).empty());
+        const auto c = t::parseIceServers(kCloudflareAnswer);
+        CHECK(c && t::preferredUrls(c->urls) == std::vector<std::string>({"turn:turn.cloudflare.com:3478?transport=udp",
+                                                                          "turns:turn.cloudflare.com:443?transport=tcp"}));
+        CHECK(t::preferredUrls({"turn:a:9?transport=udp", "turn:a:8?transport=tcp", "turn:a:7"}) ==
+              std::vector<std::string>({"turn:a:9?transport=udp", "turn:a:8?transport=tcp"}));
+        CHECK(t::preferredUrls({"turn:a:9"}) == std::vector<std::string>({"turn:a:9"}));
     }
 
-    // one credential for every page, fetched again at half its life, so a page always gets one with at least half its life left;
-    // a failed fetch is tried again soon
-    TEST(turn_cloudflare_credential_is_renewed_at_half_its_life)
+    // curl reads each request from its config on stdin: the token never shows in the process list, only plain words make a config (a
+    // quote could not end a value early), and -q comes first so no .curlrc (one with trace, say) can add to it
+    TEST(turn_cloudflare_requests_go_to_the_key_with_the_token_as_bearer)
     {
         namespace t = wotm_net::turn;
-        using std::chrono::seconds;
-        t::Cache c(600);
-        const auto t0 = std::chrono::steady_clock::now();
-        CHECK(c.due(t0));
-        CHECK(!c.current(t0));
-        c.store({"u1", "p1", {"turn:a"}}, t0);
-        CHECK(!c.due(t0 + seconds(299)));
-        CHECK(c.due(t0 + seconds(300)));
-        const auto got = c.current(t0 + seconds(100));
-        CHECK(got && got->user == "u1" && got->ttlLeftS == 500);
-        CHECK(!c.current(t0 + seconds(600)));   // expired: never handed out
-        c.failed(t0 + seconds(300));
-        CHECK(!c.due(t0 + seconds(300) + seconds(t::kRetryS - 1)));
-        CHECK(c.due(t0 + seconds(300) + seconds(t::kRetryS)));
+        const std::string mint = t::mintConfig("https://rtc.live.cloudflare.com", "key123", "tok_ABC-9", 600);
+        CHECK(mint.find("url = \"https://rtc.live.cloudflare.com/v1/turn/keys/key123/credentials/generate-ice-servers\"") != std::string::npos);
+        CHECK(mint.find("header = \"Authorization: Bearer tok_ABC-9\"") != std::string::npos);
+        CHECK(mint.find("header = \"Content-Type: application/json\"") != std::string::npos);
+        CHECK(mint.find("data = \"{\\\"ttl\\\": 600}\"") != std::string::npos);
+        CHECK(t::mintConfig("https://x", "key\"1", "tok", 600).empty());
+        CHECK(t::mintConfig("https://x", "key", "to k", 600).empty());
+        CHECK(t::mintConfig("https://x", "", "tok", 600).empty());
+        const std::string revoke = t::revokeConfig("https://rtc.live.cloudflare.com", "key123", "tok_ABC-9", "bc91b63e");
+        CHECK(revoke.find("url = \"https://rtc.live.cloudflare.com/v1/turn/keys/key123/credentials/bc91b63e/revoke\"") != std::string::npos);
+        CHECK(revoke.find("request = \"POST\"") != std::string::npos);
+        CHECK(revoke.find("header = \"Authorization: Bearer tok_ABC-9\"") != std::string::npos);
+        CHECK(revoke.find("data") == std::string::npos);
+        CHECK(t::revokeConfig("https://x", "key", "tok", "a/b").empty());
+        CHECK(t::curlArgs() == std::vector<std::string>({"curl", "-q", "--config", "-"}));
     }
 
-    // a stand-in for Cloudflare's API on localhost: answers every request with `status` and `body`, and keeps what it was asked
+    // a stand-in for Cloudflare's API on localhost: a credential with user name user<n> for each generate-ice-servers (Cloudflare's
+    // documented answer otherwise), 204 for each revoke, and every request kept. `status` overrides both answers; `delayMs` holds each
     struct FakeTurnApi
     {
         wotm_net::Listener listener;
@@ -4315,8 +4315,9 @@ namespace
         std::thread thread;
         std::mutex mu;
         std::vector<std::string> requests;   // request line, headers and body of each
-        int status = 201;
-        std::string body = kCloudflareAnswer;
+        std::atomic<int> status{0};
+        std::atomic<int> delayMs{0};
+        int minted = 0;
 
         bool start()
         {
@@ -4349,11 +4350,23 @@ namespace
                         got += c.takeReceived();
                         std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(delayMs.load()));
+                    int code = 204;
+                    std::string body;
                     {
                         std::lock_guard<std::mutex> lk(mu);
                         requests.push_back(got);
+                        if (got.find("/generate-ice-servers ") != std::string::npos)
+                        {
+                            code = 201;
+                            body = kCloudflareAnswer;
+                            const std::string user = "user" + std::to_string(++minted);
+                            body.replace(body.find("bc91b63e2b5d759f8eb9f3b58062439e"), 32, user);
+                        }
                     }
-                    c.sendLine("HTTP/1.1 " + std::to_string(status) + " X\r\nContent-Type: application/json\r\nContent-Length: " +
+                    if (status)
+                        code = status, body = R"({"errors":[{"message":"no"}]})";
+                    c.sendLine("HTTP/1.1 " + std::to_string(code) + " X\r\nContent-Type: application/json\r\nContent-Length: " +
                                std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
                     for (int i = 0; i < 20; ++i)
                         c.pump();
@@ -4367,6 +4380,15 @@ namespace
             std::lock_guard<std::mutex> lk(mu);
             return requests;
         }
+        // the users revoked so far, in order
+        std::vector<std::string> revoked()
+        {
+            std::vector<std::string> out;
+            for (const std::string &r : seen())
+                if (const size_t at = r.find("/credentials/"), end = r.find("/revoke "); at != std::string::npos && end != std::string::npos)
+                    out.push_back(r.substr(at + 13, end - at - 13));
+            return out;
+        }
         ~FakeTurnApi()
         {
             stop = true;
@@ -4375,26 +4397,62 @@ namespace
         }
     };
 
-    TEST(turn_cloudflare_fetch_asks_the_api_with_curl_and_reads_its_answer)
+    bool eventually(const std::function<bool()> &f, int ms = 5000)
+    {
+        for (int i = 0; i < ms / 20; ++i, std::this_thread::sleep_for(std::chrono::milliseconds(20)))
+            if (f())
+                return true;
+        return f();
+    }
+
+    TEST(turn_cloudflare_mint_and_revoke_ask_the_api_with_curl)
     {
         FakeTurnApi api;
         CHECK(api.start());
+        const std::string url = "http://127.0.0.1:" + std::to_string(api.port);
         std::string err;
-        const auto c = wotm_net::turn::fetch("http://127.0.0.1:" + std::to_string(api.port), "key123", "tok_ABC", 600, err);
-        CHECK(c.has_value());
-        CHECK(c && c->user == "bc91b63e2b5d759f8eb9f3b58062439e" && c->urls.size() == 6u);
+        const auto c = wotm_net::turn::fetch(url, "key123", "tok_ABC", 600, err);
+        CHECK(c && c->user == "user1" && c->urls.size() == 6u);
+        CHECK(wotm_net::turn::revoke(url, "key123", "tok_ABC", "user1", err));
         const auto seen = api.seen();
-        CHECK(seen.size() == 1u);
-        if (seen.size() == 1u)
+        CHECK(seen.size() == 2u);
+        if (seen.size() == 2u)
         {
             CHECK(seen[0].rfind("POST /v1/turn/keys/key123/credentials/generate-ice-servers HTTP/1.1\r\n", 0) == 0);
             CHECK(seen[0].find("Authorization: Bearer tok_ABC\r\n") != std::string::npos);
             CHECK(seen[0].find("{\"ttl\": 600}") != std::string::npos);
+            CHECK(seen[1].rfind("POST /v1/turn/keys/key123/credentials/user1/revoke HTTP/1.1\r\n", 0) == 0);
+            CHECK(seen[1].find("Authorization: Bearer tok_ABC\r\n") != std::string::npos);
         }
         api.status = 401;
-        api.body = R"({"errors":[{"message":"bad token"}]})";
-        CHECK(!wotm_net::turn::fetch("http://127.0.0.1:" + std::to_string(api.port), "key123", "tok_ABC", 600, err));
+        CHECK(!wotm_net::turn::fetch(url, "key123", "tok_ABC", 600, err));
         CHECK(err.find("401") != std::string::npos && err.find("tok_ABC") == std::string::npos);   // the error never holds the token
+        CHECK(!wotm_net::turn::revoke(url, "key123", "tok_ABC", "user1", err));
+        CHECK(err.find("401") != std::string::npos && err.find("tok_ABC") == std::string::npos);
+    }
+
+    // the requests run on the relay's own thread: a mint is answered later, by ticket, and a revoke can wait a while
+    TEST(turn_cloudflare_thread_mints_by_ticket_and_revokes_when_due)
+    {
+        FakeTurnApi api;
+        CHECK(api.start());
+        wotm_net::turn::CloudflareTurn cf("http://127.0.0.1:" + std::to_string(api.port), "key123", "tok_ABC", 600, nullptr);
+        const uint64_t a = cf.mint(), b = cf.mint();
+        CHECK(a != b);
+        std::vector<wotm_net::turn::Minted> got;
+        CHECK(eventually([&] {
+            for (auto &m : cf.takeMinted())
+                got.push_back(std::move(m));
+            return got.size() == 2u;
+        }));
+        CHECK(got.size() == 2u && got[0].ticket == a && got[0].cred && got[0].cred->user == "user1" && got[1].ticket == b && got[1].cred &&
+              got[1].cred->user == "user2");
+        cf.revoke("user1", std::chrono::milliseconds(400));
+        cf.revoke("user2", std::chrono::milliseconds(0));
+        CHECK(eventually([&] { return api.revoked().size() == 1u; }));
+        CHECK(api.revoked() == std::vector<std::string>({"user2"}));
+        CHECK(eventually([&] { return api.revoked().size() == 2u; }));
+        CHECK(api.revoked() == std::vector<std::string>({"user2", "user1"}));
     }
 
     ServerConfig cloudflareTestConfig(const FakeTurnApi &api)
@@ -4404,51 +4462,137 @@ namespace
         c.cloudflareKeyId = "key123";
         c.cloudflareToken = "tok_ABC";
         c.turnTtlS = 600;
+        c.voiceRevokeGraceMs = 300;
         return c;
     }
 
-    // with Cloudflare as the relay, VOICE on hands out the credential the server fetched (one for every page, renewed in the background)
-    TEST(voice_on_hands_out_the_cloudflare_credential)
+    // with Cloudflare as the relay each member gets a credential of its own, minted when it turns voice on; the others hear it is in voice
+    // only once it has one (its page can link then)
+    TEST(voice_on_mints_a_cloudflare_credential_for_each_member)
     {
         FakeTurnApi api;
         CHECK(api.start());
         ServerConfig cfg = cloudflareTestConfig(api);
         RunningServer rs(cfg);
-        LineSocket a;
+        LineSocket a, b;
         CHECK(hello(a, cfg.port) == "WELCOME 0");
         const std::string code = createLobby(a, "Lobby", "Ana", 3);
-        std::vector<std::string> w;
-        for (int i = 0; i < 50 && w.size() != 7u; ++i)   // the first fetch may still be on its way
-        {
-            a.sendLine("VOICE on");
-            const std::string line = readUntil(a, "VOICE " + code + " turn ", 300);
-            w = p::words(line);
-            if (w.size() != 7u)
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
-        CHECK(w.size() == 7u);
-        if (w.size() != 7u)
+        joinAs(b, cfg.port, code, "Bia", 1);
+        a.sendLine("VOICE on");
+        const std::vector<std::string> wa = p::words(readUntil(a, "VOICE " + code + " turn "));
+        CHECK(wa.size() == 7u);
+        if (wa.size() != 7u)
             return;
-        CHECK(std::atoi(w[3].c_str()) > 590 && std::atoi(w[3].c_str()) <= 600);
-        CHECK(w[4] == "bc91b63e2b5d759f8eb9f3b58062439e" && w[5] == "ebd71f1d3edbc2b0edae3cd5a6d82284");
-        CHECK(w[6] == "turn:turn.cloudflare.com:3478?transport=udp,turn:turn.cloudflare.com:3478?transport=tcp,"
-                      "turns:turn.cloudflare.com:5349?transport=tcp,turn:turn.cloudflare.com:443?transport=udp,"
-                      "turn:turn.cloudflare.com:80?transport=tcp,turns:turn.cloudflare.com:443?transport=tcp");
-        CHECK(api.seen().size() == 1u);   // one fetch, not one per page
+        CHECK(wa[3] == "600" && wa[4] == "user1" && wa[5] == "ebd71f1d3edbc2b0edae3cd5a6d82284");
+        CHECK(wa[6] == "turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:443?transport=tcp");
+        b.sendLine("VOICE on");
+        std::string first;
+        CHECK(b.readLine(first, 3000));
+        while (first.rfind("VOICE ", 0) != 0 && b.readLine(first, 3000))
+        {
+        }
+        CHECK(first.rfind("VOICE " + code + " turn 600 user2 ", 0) == 0);   // the credential first, then who is in voice
+        CHECK(readUntil(b, "VOICE " + code + " on ") == "VOICE " + code + " on Ana");
+        CHECK(readUntil(a, "VOICE " + code + " on ") == "VOICE " + code + " on Bia");
+    }
+
+    // a credential lives only while its member is in voice: leaving voice, the lobby or the server revokes it, and a renewal revokes the
+    // one it replaces after a grace (the page's links move to the fresh one meanwhile)
+    TEST(voice_cloudflare_credentials_are_revoked_when_their_member_leaves)
+    {
+        FakeTurnApi api;
+        CHECK(api.start());
+        ServerConfig cfg = cloudflareTestConfig(api);
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        joinAs(c, cfg.port, code, "Caio", 2);
+        a.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " turn 600 user1 ").empty());
+        a.sendLine("VOICE on");   // renewal: user2 now, user1 revoked after the grace
+        CHECK(!readUntil(a, "VOICE " + code + " turn 600 user2 ").empty());
+        CHECK(api.revoked().empty());
+        CHECK(eventually([&] { return api.revoked() == std::vector<std::string>({"user1"}); }));
+        a.sendLine("VOICE off");
+        CHECK(eventually([&] { return api.revoked() == std::vector<std::string>({"user1", "user2"}); }));
+        b.sendLine("VOICE on");
+        CHECK(!readUntil(b, "VOICE " + code + " turn 600 user3 ").empty());
+        b.sendLine("LEAVE");
+        CHECK(eventually([&] { return api.revoked().size() == 3u && api.revoked()[2] == "user3"; }));
+        c.sendLine("VOICE on");
+        CHECK(!readUntil(c, "VOICE " + code + " turn 600 user4 ").empty());
+        c.close();
+        CHECK(eventually([&] { return api.revoked().size() == 4u && api.revoked()[3] == "user4"; }));
+    }
+
+    // a member gone before Cloudflare answers never gets the credential; the server revokes it at once
+    TEST(voice_cloudflare_credential_minted_for_a_member_gone_is_revoked)
+    {
+        FakeTurnApi api;
+        api.delayMs = 400;
+        CHECK(api.start());
+        ServerConfig cfg = cloudflareTestConfig(api);
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        b.sendLine("VOICE on");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        b.sendLine("LEAVE");
+        CHECK(eventually([&] { return api.revoked() == std::vector<std::string>({"user1"}); }));
+        CHECK(nothingBefore(a, "VOICE"));   // nobody heard of Bia in voice
+    }
+
+    // minting is capped: per client address an hour, and live credentials on the whole server, so a script that joins the world and asks
+    // again and again cannot turn Lane's TURN key into a free relay
+    TEST(voice_cloudflare_credentials_are_capped_per_address_and_in_all)
+    {
+        FakeTurnApi api;
+        CHECK(api.start());
+        ServerConfig cfg = cloudflareTestConfig(api);
+        cfg.voiceMintsPerHour = 2;
+        cfg.voiceMaxCredentials = 3;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        a.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
+        b.sendLine("VOICE on");
+        CHECK(!readUntil(b, "VOICE " + code + " turn ").empty());
+        a.sendLine("VOICE on");   // both from 127.0.0.1: the address's third this hour
+        CHECK(readUntil(a, "ERROR") == "ERROR voice: too many voice credentials from here, try again later");
+        ServerConfig all = cloudflareTestConfig(api);
+        all.voiceMaxCredentials = 1;
+        RunningServer rs2(all);
+        LineSocket c, d;
+        CHECK(hello(c, all.port) == "WELCOME 0");
+        const std::string code2 = createLobby(c, "Lobby", "Caio", 3);
+        joinAs(d, all.port, code2, "Duda", 1);
+        c.sendLine("VOICE on");
+        CHECK(!readUntil(c, "VOICE " + code2 + " turn ").empty());
+        d.sendLine("VOICE on");
+        CHECK(readUntil(d, "ERROR") == "ERROR voice: voice is full on this server, try again later");
+        c.sendLine("VOICE off");   // its credential is revoked: a place frees up
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        d.sendLine("VOICE on");
+        CHECK(!readUntil(d, "VOICE " + code2 + " turn ").empty());
     }
 
     TEST(voice_waits_for_the_cloudflare_credential_when_the_api_fails)
     {
         FakeTurnApi api;
         api.status = 500;
-        api.body = "{}";
         CHECK(api.start());
         ServerConfig cfg = cloudflareTestConfig(api);
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(hello(a, cfg.port) == "WELCOME 0");
         createLobby(a, "Lobby", "Ana", 3);
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
         a.sendLine("VOICE on");
         CHECK(readUntil(a, "ERROR") == "ERROR voice: the relay is not ready, try again in a moment");
     }
