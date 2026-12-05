@@ -666,6 +666,10 @@ namespace wotm_net
         for (const Lobby::Ghost &g : l.ghosts)
             if (g.name == name)
                 return void(c.link->sendLine("ERROR name already taken in the lobby"));
+        if (l.match)   // a watcher still in the match whose lobby connection went: its name stays its own (watcherCount counts by name)
+            for (const Slot &w : l.match->watchers)
+                if (!w.gone && w.name == name)
+                    return void(c.link->sendLine("ERROR name already taken in the lobby"));
         if (!l.watch)
             return void(c.link->sendLine("ERROR watch-off the lobby's owner turned watching off"));
         // a fight in progress is watched from the room's state, which only a drop-in fight (every member at level 4, no rollback) can send

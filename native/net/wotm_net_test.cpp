@@ -6947,6 +6947,24 @@ namespace
         CHECK(watchWorld(w2, cfg.port, "Vic").rfind("ERROR watch-full", 0) == 0u);
         w2.sendLine("WATCH WRLD Wes");
         CHECK(readUntil(w2, "").rfind("ERROR name already taken", 0) == 0u);
+        // a watcher whose lobby connection closed still watches the match: its name stays taken and it still counts against the cap
+        {
+            ServerConfig one = worldConfig();
+            one.spectators = 1;
+            RunningServer rs1(one);
+            LineSocket a1, x, y;
+            std::map<std::string, std::string> fight;
+            auto ana = startWorldFight(one, a1, fight);
+            CHECK(watchWorld(x, one.port, "Wes") == "JOINED WRLD");
+            auto wes = playWatcher(one, x);
+            CHECK(waitFor([&] { return wes->frame > 10; }, 10000));
+            x.close();
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            CHECK(watchWorld(y, one.port, "Wes").rfind("ERROR name already taken", 0) == 0u);
+            y.sendLine("WATCH WRLD Vic");
+            CHECK(readUntil(y, "").rfind("ERROR watch-full", 0) == 0u);
+            CHECK(wes->client.status() == MatchClient::Status::Running && !ana->failed);
+        }
         LineSocket host, guest, w3;
         hello(host, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
         const std::string code = createLobby(host, "Lobby", "Hana", 3);
