@@ -33,6 +33,17 @@ inline int healthIconX(int x, bool rightHalfOrigin)
     return rightHalfOrigin ? x + (2048 - 1728) : x;
 }
 
+// WOTM_LOCALPLAYER with the screen in quadrants: the local player's view (`left`, `top`, `w` x `h` on the 640 x 224 game screen) fills
+// the whole screen, and the enemy bars block drawn at `cx`, `cy` in that view moves by (`dx`, `dy`) to where the view's enlargement puts
+// its center. The center is the one the block is drawn at, after the quadrant corrections (the right column's x and the bottom row's y
+// applied twice by the game, taken back); the game's raw icon center would land the block 320 px to the right or a row down. A full
+// view (one view per player) moves nothing.
+inline void barsToFullShift(float left, float top, float w, float h, float cx, float cy, float &dx, float &dy)
+{
+    dx = w > 0.f ? (cx - left) * 640.f / w - cx : 0.f;
+    dy = h > 0.f ? (cy - top) * 224.f / h - cy : 0.f;
+}
+
 // Where the 3-player strip's HUD bar goes in the game (view 2, 640 x 112). Hud::update puts the bar `p` in front of the camera with
 // the camera at `t` and `ax` its right, forward and up axes, for the quadrant projection (screen distance `fq`); the strip's is `fs`.
 // The bar moves to depth * fs / fq (its on-screen size goes back to the quadrant's) and 160 GS pixels to the left (where it would be

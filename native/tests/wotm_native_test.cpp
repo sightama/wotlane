@@ -7220,6 +7220,29 @@ TEST(health_icon_x_restores_the_right_half_origin_in_a_full_view)
     CHECK(he::healthIconX(-13, true) == 307);   // what the game gave for a projection at 2035 GS px: 2035 - 2048, and 2035 - 1728 for view 0
 }
 
+// The enemy bars block on the local player's quadrant shown full screen (WOTM_LOCALPLAYER in a 3 or 4 player fight) moves with the
+// center of the box it is drawn in, after the quadrant corrections; the game's raw icon center (the column's x and the row's y applied
+// twice) would put the block 320 px to the right in the right column and a row down in the bottom row
+TEST(bars_to_full_screen_follow_the_corrected_box_center)
+{
+    namespace he = wotm::hudedge;
+    float dx = 0.f, dy = 0.f;
+    // top-right quadrant (320 x 112 at 320, 0): the box center 485, 56 lands at 330, 112 on the whole screen
+    he::barsToFullShift(320.f, 0.f, 320.f, 112.f, 485.f, 56.f, dx, dy);
+    CHECK(std::fabs(dx - -155.f) < 1e-3f);
+    CHECK(std::fabs(dy - 56.f) < 1e-3f);
+    // the raw center (805: the column's 320 twice) would land at 970: 320 px right of where the monster is
+    he::barsToFullShift(320.f, 0.f, 320.f, 112.f, 805.f, 56.f, dx, dy);
+    CHECK(std::fabs(dx - 165.f) < 1e-3f);
+    // bottom-left quadrant (0, 112): a corrected center in the quadrant's band maps into the screen
+    he::barsToFullShift(0.f, 112.f, 320.f, 112.f, 160.f, 168.f, dx, dy);
+    CHECK(std::fabs(dx - 160.f) < 1e-3f);
+    CHECK(std::fabs(dy - -56.f) < 1e-3f);
+    // a full view (one view per player) moves nothing
+    he::barsToFullShift(0.f, 0.f, 640.f, 224.f, 485.f, 56.f, dx, dy);
+    CHECK(dx == 0.f && dy == 0.f);
+}
+
 // 3-player strip HUD bar (view 2, 640 x 112): its guest position is the one a 4:3 window needs, whatever the window; a wide window's
 // extra offset is a drawing shift
 TEST(strip_bar_position_ignores_the_window_and_the_shift_restores_wide_placement)
