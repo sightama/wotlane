@@ -10,15 +10,15 @@ import { voteKeys } from './world.js';
 const store = (o = {}) => ({ m: new Map(Object.entries(o)), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); } });
 
 test('voicePrefs: push to talk and proximity by default, the radii this browser chose when they make sense', () => {
-  assert.deepEqual(voicePrefs(store()), { openMic: false, space: { ...DEFAULT_SPACE } });
-  assert.deepEqual(voicePrefs(null), { openMic: false, space: { ...DEFAULT_SPACE } });   // storage blocked
+  assert.deepEqual(voicePrefs(store()), { openMic: false, hidden: false, space: { ...DEFAULT_SPACE } });
+  assert.deepEqual(voicePrefs(null), { openMic: false, hidden: false, space: { ...DEFAULT_SPACE } });   // storage blocked
   const p = voicePrefs(store({ 'wotlane.voiceOpenMic': '1', 'wotlane.voiceProximity': '0', 'wotlane.voiceNear': '20', 'wotlane.voiceFar': '300' }));
-  assert.deepEqual(p, { openMic: true, space: { ...DEFAULT_SPACE, proximity: false, near: 20, far: 300 } });
+  assert.deepEqual(p, { openMic: true, hidden: false, space: { ...DEFAULT_SPACE, proximity: false, near: 20, far: 300 } });
   const bad = voicePrefs(store({ 'wotlane.voiceNear': '500', 'wotlane.voiceFar': '300' }));   // near past far: both default
   assert.deepEqual(bad.space, { ...DEFAULT_SPACE });
   assert.deepEqual(voicePrefs(store({ 'wotlane.voiceFar': 'x' })).space, { ...DEFAULT_SPACE });
   const throwing = { getItem() { throw new Error('blocked'); } };
-  assert.deepEqual(voicePrefs(throwing), { openMic: false, space: { ...DEFAULT_SPACE } });
+  assert.deepEqual(voicePrefs(throwing), { openMic: false, hidden: false, space: { ...DEFAULT_SPACE } });
 });
 
 test('isTalkKey: V, not while typing in a field, not with a modifier', () => {
@@ -50,4 +50,9 @@ test('the talk key is V, and the world vote never takes it (front.js adds it to 
   const front = readFileSync(new URL('./front.js', import.meta.url), 'utf8');
   assert.match(front, /voteUsedKeys = \[\.\.\.boundKeys\([^)]*\), TALK_KEY\]/);
   assert.match(front, /voteUsedKeys \?\?= \[\.\.\.boundKeys\([^)]*\), TALK_KEY\]/);
+});
+
+test('safe mode: voice chat hidden in this browser until the player shows it again', () => {
+  assert.equal(voicePrefs(store()).hidden, false);
+  assert.equal(voicePrefs(store({ 'wotlane.voiceHidden': '1' })).hidden, true);
 });

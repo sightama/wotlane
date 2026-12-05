@@ -4192,6 +4192,52 @@ namespace
         CHECK(readUntil(ms[1]->socket, "VOICE " + code + " from ") == "VOICE " + code + " from Ana answer aGk=");
     }
 
+    // the owner of a private lobby can turn voice off for everyone in it (SET voice=0) and on again; SETTINGS says voice=0 only while
+    // it is off, so the line is unchanged for lobbies that never touch it
+    TEST(voice_can_be_turned_off_for_a_lobby_by_its_owner)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        a.sendLine("VOICE on");
+        b.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " on Bia").empty());
+        b.sendLine("SET voice=0");
+        CHECK(readUntil(b, "ERROR").rfind("ERROR only the lobby owner", 0) == 0);
+        a.sendLine("SET voice=2");
+        CHECK(readUntil(a, "ERROR") == "ERROR voice= takes 0 (off for the lobby) or 1 (on)");
+        a.sendLine("SET voice=0");
+        CHECK(readUntil(b, "SETTINGS ") == "SETTINGS " + code + " stage=1 wins=0 mods= voice=0");
+        CHECK(readUntil(a, "SETTINGS ") == "SETTINGS " + code + " stage=1 wins=0 mods= voice=0");
+        b.sendLine("VOICE to Ana offer aGk=");   // out of voice
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: turn voice on first");
+        b.sendLine("VOICE on");
+        CHECK(readUntil(b, "ERROR") == "ERROR voice is off in this lobby");
+        LineSocket c;   // a joiner learns it from its first SETTINGS
+        joinAs(c, cfg.port, code, "Caio", 2);
+        a.sendLine("SET voice=1");
+        CHECK(readUntil(b, "SETTINGS ") == "SETTINGS " + code + " stage=1 wins=0 mods=");
+        b.sendLine("VOICE on");
+        CHECK(!readUntil(b, "VOICE " + code + " turn ").empty());
+    }
+
+    TEST(voice_off_for_a_lobby_shows_in_a_joiners_settings)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        a.sendLine("SET voice=0");
+        CHECK(!readUntil(a, "SETTINGS " + code + " stage=1 wins=0 mods= voice=0").empty());
+        CHECK(hello(b, cfg.port).rfind("WELCOME", 0) == 0);
+        b.sendLine("JOIN " + code + " Bia 1");
+        CHECK(readUntil(b, "SETTINGS ") == "SETTINGS " + code + " stage=1 wins=0 mods= voice=0");
+    }
+
     // ---- the relay's credentials from Cloudflare's TURN API (wotm_net_turn.hpp) ----
 
     // Cloudflare's documented answer to generate-ice-servers (developers.cloudflare.com/realtime/turn/generate-credentials)

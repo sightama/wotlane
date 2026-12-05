@@ -15,14 +15,14 @@ function read(storage, key) {
   try { return storage?.getItem(KEY + key) ?? null; } catch { return null; }
 }
 
-// this browser's voice preferences: open mic (else push to talk), proximity on or off, and the radii (game units) when both are numbers
-// with near inside far
+// this browser's voice preferences: open mic (else push to talk), voice chat hidden (safe mode: a family browser), proximity on or off,
+// and the radii (game units) when both are numbers with near inside far
 export function voicePrefs(storage) {
   const space = { ...DEFAULT_SPACE };
   if (read(storage, 'Proximity') === '0') space.proximity = false;
   const near = Number(read(storage, 'Near') ?? space.near), far = Number(read(storage, 'Far') ?? space.far);
   if (near > 0 && far > near && Number.isFinite(far)) Object.assign(space, { near, far });
-  return { openMic: read(storage, 'OpenMic') === '1', space };
+  return { openMic: read(storage, 'OpenMic') === '1', hidden: read(storage, 'Hidden') === '1', space };
 }
 
 // the push-to-talk key (a native key name: V is in no default bind; the world vote skips it, web/front.js)
@@ -59,6 +59,9 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   const prefs = voicePrefs(storage);
   const muted = loadMuted(storage);
   let chat = null, mixer = null, ctx = null, mic = false, frame = 0, marks = 0, unsupported = false;
+  let lobbyOff = false;   // the lobby's owner turned voice off for it (SET voice=0)
+  let hidden = prefs.hidden;   // safe mode: this browser hides voice chat until the player shows it again
+  const intro = note.textContent;
   let match = null;   // the match's seats, kept for a voice turned on during it
   openMicBox.checked = prefs.openMic;
   $('voicePanel').hidden = !win.RTCPeerConnection;
@@ -66,7 +69,9 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   const show = () => {
     button.textContent = chat ? 'Voice chat: on' : 'Voice chat: off';
     button.setAttribute('aria-pressed', chat ? 'true' : 'false');
-    button.disabled = unsupported;
+    button.disabled = unsupported || lobbyOff;
+    $('voiceControls').hidden = hidden;
+    $('voiceShow').hidden = !hidden;
     const talk = !mic ? 'listening only' : chat?.openMic ? 'open mic' : chat?.talking ? 'talking' : 'hold V to talk';
     badge.hidden = !chat;
     badge.textContent = `Voice: ${talk}`;
@@ -129,7 +134,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     mixer = null;
     win.cancelAnimationFrame(frame);
     frame = 0;
-    note.textContent = '';
+    note.textContent = intro;
     show();
     onMembers();
   }
@@ -145,6 +150,14 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     if (/^voice: the relay is not ready/.test(text)) win.setTimeout(() => { if (chat) client.voiceOn(); }, RETRY_MS);   // the server is still fetching it
   };
   button.addEventListener('click', () => (chat ? stop() : start()));
+  const setHidden = (on) => {
+    hidden = on;
+    try { storage?.setItem(KEY + 'Hidden', on ? '1' : '0'); } catch { /* not kept */ }
+    if (on) stop();
+    show();
+  };
+  $('voiceHide').addEventListener('click', () => setHidden(true));
+  $('voiceShow').addEventListener('click', () => setHidden(false));
   openMicBox.addEventListener('change', () => {
     try { storage?.setItem(KEY + 'OpenMic', openMicBox.checked ? '1' : '0'); } catch { /* not kept */ }
     chat?.setOpenMic(openMicBox.checked);
@@ -192,6 +205,14 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
       stop();
       for (const [type, fn, capture] of listeners) win.removeEventListener(type, fn, capture);
       if (client.onVoice) client.onVoice = null;
+    },
+    // the lobby's SETTINGS: voice allowed in it or turned off by its owner
+    setLobbyVoice(on) {
+      if (lobbyOff === !on) return;
+      lobbyOff = !on;
+      if (lobbyOff) stop();
+      note.textContent = lobbyOff ? 'The lobby owner turned voice chat off.' : intro;
+      show();
     },
     setMatch(names, you) {
       match = { names, you };

@@ -653,3 +653,30 @@ test('voice refusals go to onVoiceError and never refuse a request that waits', 
   assert.deepEqual(voiceErrors, ['voice is not available on this server', 'voice: signaling too fast', 'unknown command: VOICE']);
   assert.deepEqual(errors, []);
 });
+
+test('SETTINGS says when the owner turned voice off; set() sends voice=0 or 1', async () => {
+  const { ws, client } = await connected();
+  const seen = [];
+  client.onSettings = (s) => seen.push(s);
+  ws.reply('SETTINGS QZXW stage=1 wins=0 mods= voice=0');
+  assert.deepEqual(seen.at(-1), { stage: '1', wins: '0', mods: '', voiceOff: true });
+  ws.reply('SETTINGS QZXW stage=1 wins=0 mods=');
+  assert.deepEqual(seen.at(-1), { stage: '1', wins: '0', mods: '' });
+  const done = client.set({ voice: false });
+  assert.equal(ws.sent.at(-1), 'SET voice=0');
+  ws.reply('SETTINGS QZXW stage=1 wins=0 mods= voice=0');
+  assert.equal((await done).voiceOff, true);
+  client.set({ voice: true });
+  assert.equal(ws.sent.at(-1), 'SET voice=1');
+});
+
+test('a refused SET voice= answers the SET, not the voice errors', async () => {
+  const { ws, client } = await connected();
+  const voiceErrors = [];
+  client.onVoiceError = (t) => voiceErrors.push(t);
+  const done = client.set({ voice: true });
+  ws.reply('ERROR voice= takes 0 (off for the lobby) or 1 (on)');
+  await assert.rejects(done, /voice= takes/);
+  ws.reply('ERROR voice is off in this lobby');
+  assert.deepEqual(voiceErrors, ['voice is off in this lobby']);
+});

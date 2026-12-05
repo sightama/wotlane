@@ -221,7 +221,7 @@ export class LobbyClient {
       return;
     }
     if (p.cmd === 'ERROR' && /^HEALTH /.test(p.rest)) return;   // a HEALTH this server refused (one from before "sw"): no request waits on it
-    if (p.cmd === 'ERROR' && /^(voice\b|VOICE |unknown command: VOICE$)/.test(p.rest)) {
+    if (p.cmd === 'ERROR' && /^(voice[ :]|VOICE |unknown command: VOICE$)/.test(p.rest)) {
       this.onVoiceError?.(p.rest);   // voice lines wait for no reply, so their refusals answer no request
       return;
     }
@@ -232,7 +232,7 @@ export class LobbyClient {
       return;
     }
     if (p.cmd === 'SETTINGS') {
-      this.settings = { stage: p.fields.stage, wins: p.fields.wins, mods: p.fields.mods ?? '' };
+      this.settings = { stage: p.fields.stage, wins: p.fields.wins, mods: p.fields.mods ?? '', ...(p.fields.voice === '0' ? { voiceOff: true } : {}) };
       this.onSettings?.(this.settings);
     } else if (p.cmd === 'MEMBERS') {
       this.onMembers?.(parseMembers(p));
@@ -310,12 +310,14 @@ export class LobbyClient {
     return joined.words[0];
   }
 
-  // owner only: stage, wins and modifiers for the next match; resolves with what the server stored
-  async set({ stage, wins, mods }) {
+  // owner only: stage, wins and modifiers for the next match, and voice chat on or off for the lobby (`voice`: a boolean); resolves with
+  // what the server stored (`voiceOff` true while voice is off)
+  async set({ stage, wins, mods, voice }) {
     const parts = [];
     if (stage !== undefined) parts.push(`stage=${stage}`);
     if (wins !== undefined) parts.push(`wins=${wins}`);
     if (mods !== undefined) parts.push(`mods=${mods}`);
+    if (voice !== undefined) parts.push(`voice=${voice ? 1 : 0}`);
     await this.request('SET ' + parts.join(' '), ['SETTINGS']);
     return this.settings;
   }

@@ -37,6 +37,8 @@ const MESSAGES = [
   [/^chat text is not valid text/, 'That message could not be sent.'],
   [/^chat too fast/, 'You are chatting too fast. Wait a few seconds.'],
   [/^voice is not available on this server/, 'Voice chat is not available on this server.'],
+  [/^voice is off in this lobby/, 'The lobby owner turned voice chat off.'],
+  [/^voice= takes/, 'Voice chat could not be changed. Try again.'],
   [/^voice: signaling too fast/, 'Voice chat is changing too fast. Wait a moment.'],
   [/^voice: the relay is not ready/, 'Voice chat is connecting. It tries again by itself.'],
   [/^(voice: turn voice on first|voice: unknown signal|voice: signal too long or not base64|VOICE on \| off)/, 'Voice chat had a hiccup. Turn it off and on again.'],

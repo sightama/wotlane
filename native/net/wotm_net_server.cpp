@@ -1390,6 +1390,8 @@ namespace wotm_net
         int mods = 0;
         if (auto it = kv.find("mods"); it != kv.end() && !wotm::modifiers::parse(it->second, mods))
             return void(c.link->sendLine("ERROR unknown modifier in \"" + it->second + "\" (known: jump, fast, turbo, glass, grow, kills)"));
+        if (auto it = kv.find("voice"); it != kv.end() && it->second != "0" && it->second != "1")
+            return void(c.link->sendLine("ERROR voice= takes 0 (off for the lobby) or 1 (on)"));
         if (auto it = kv.find("stage"); it != kv.end() && !proto::validStage(it->second))
             return void(c.link->sendLine("ERROR bad stage \"" + it->second + "\" (a stage number, or a saved map's id: a letter, then a-z, 0-9 "
                                          "and _, up to 16)"));
@@ -1399,6 +1401,14 @@ namespace wotm_net
             l.stage = it->second;
         if (auto it = kv.find("wins"); it != kv.end())
             l.wins = std::clamp(std::atoi(it->second.c_str()), 0, proto::kMaxWins);
+        if (auto it = kv.find("voice"); it != kv.end() && (it->second == "0") != l.voiceOff)
+        {
+            l.voiceOff = it->second == "0";
+            if (l.voiceOff)   // everyone in voice leaves it; SETTINGS tells their pages why
+                for (int m : l.members)
+                    stopVoice(m);
+            log("lobby %s: voice %s", l.code.c_str(), l.voiceOff ? "off" : "on");
+        }
         sendSettings(c.lobby);
     }
 
@@ -1570,6 +1580,7 @@ namespace wotm_net
         l.code.clear(), l.name.clear(), l.password.clear(), l.build.clear(), l.diagFile.clear();
         l.bans.clear();
         l.ghosts.clear();
+        l.voiceOff = false;
         l.host = -1;
         return true;
     }
@@ -1678,6 +1689,8 @@ namespace wotm_net
         const std::string sub = w.size() >= 2 ? w[1] : "";
         if (sub == "on")
         {
+            if (l.voiceOff)
+                return void(c.link->sendLine("ERROR voice is off in this lobby"));
             if (cloudflare_)   // the one credential every page shares, renewed in the background
             {
                 const auto cred = cloudflare_->current();
@@ -1951,7 +1964,7 @@ namespace wotm_net
 
     std::string Server::settingsLine(const Lobby &l) const
     {
-        return "SETTINGS " + l.code + " stage=" + l.stage + " wins=" + std::to_string(l.wins) + " mods=" + l.mods;
+        return "SETTINGS " + l.code + " stage=" + l.stage + " wins=" + std::to_string(l.wins) + " mods=" + l.mods + (l.voiceOff ? " voice=0" : "");
     }
 
     void Server::sendSettings(int li)

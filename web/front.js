@@ -252,6 +252,7 @@ function showLobbySettings(s) {
   if (s.stage !== undefined) $('lobbyStage').value = s.stage;
   if (s.wins !== undefined) $('wins').value = s.wins;
   for (const mod of MODIFIERS) $('mod_' + mod).checked = (s.mods || '').split(',').includes(mod);
+  $('lobbyVoice').checked = !s.voiceOff;
 }
 function showMembers(m) {
   if (lobby && !$('inLobby').hidden && m.owner !== myName && owner) {
@@ -476,7 +477,8 @@ function wireLobby(client, build, state) {
     // a saved map shows by its name when this browser has it (Your creations), else by its id
     const stage = [...$('lobbyStage').options].find((o) => o.value === s.stage);
     $('guestSettings').textContent = `Stage: ${stage ? stage.text : s.stage}, wins: ${s.wins === '0' ? 'endless' : s.wins}` +
-      (s.mods ? `, modifiers: ${s.mods}` : '');
+      (s.mods ? `, modifiers: ${s.mods}` : '') + (s.voiceOff ? ', voice chat off' : '');
+    voiceUi?.setLobbyVoice(!s.voiceOff);
     warmLobbyMatch(s.stage);
   };
   client.onError = (text) => {
@@ -686,6 +688,7 @@ async function enterLobby(enter, rematch = false, joinCode = '', world = false) 
     if (world) showWorldCard();
     else showLobby(code, isOwner, rematch);
     voiceUi = mountVoice({ doc: document, win: window, client: lobby, me: myName, storage: safeLocalStorage(), onMembers: showMemberList });
+    voiceUi.setLobbyVoice(!lobby.settings.voiceOff);   // the SETTINGS that came with the join
     if (rematch && isOwner) showLobbySettings(lobby.settings);   // what the lobby still has, not what this page remembers
     // what the last match showed of this device, and whether it draws in software, for the other members
     const health = healthLine(rememberedHealth(localStorage), readSoftwareGl(window) === 1);
@@ -904,6 +907,7 @@ function init() {
       $('monster').value = String(myMonster);   // the server kept the previous one
     });
   });
+  $('lobbyVoice').addEventListener('change', () => lobby?.set({ voice: $('lobbyVoice').checked }).catch((e) => say(friendlyError(e.message))));
   $('copyInvite').addEventListener('click', copyInvite);
   $('chatSend').addEventListener('click', sendChat);
   $('chatText').addEventListener('keydown', (e) => { if (isSubmitEnter(e)) sendChat(); });

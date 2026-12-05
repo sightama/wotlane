@@ -293,6 +293,7 @@ namespace wotm_net
             // the lobby's ownership from passing on
             struct Ghost { std::string name, token, address; proto::Pick pick; bool owner = false; Clock::time_point until; };
             std::vector<Ghost> ghosts;
+            bool voiceOff = false;           // the owner turned voice off for the lobby (SET voice=0)
             bool world = false;              // the server-owned global world (ServerConfig::world)
             Clock::time_point worldStartAt{};   // when its match starts (valid while members wait and no match runs)
             bool worldCounting = false;
