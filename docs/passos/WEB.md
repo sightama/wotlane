@@ -445,6 +445,18 @@ the game. `node tools/browser_mp_test/slow_note.mjs` checks a fair match, a slow
 
 `node tools/browser_mp_test/world_panel.mjs` checks the world's panel and counter on a local server in headless, muted pages without the game.
 
+**Watching from the page** (`docs/ONLINE.md` "Watching a fight"). **Watch the world's fight** (`#watchWorld`, under the world button) shows
+whenever the world is listed and the server's `WELCOME` says wire level 5 or more (`WIRE_WATCH`, `LobbyClient.serverWire`; an older server
+has no button). The line under the buttons counts the watchers (`watching=` on the `LOBBY` line). A press sends `WATCH WRLD <name>`
+(`LobbyClient.watchWorld`): the card shows the countdown with "You are watching" and a **Play instead** button (out of the world and back
+in as a player with the picked monster); with a fight on, the `MATCH` line comes at once. The watchers of a lobby are listed under its
+members (`#watchers`, from `MEMBERS watching=`). The match starts through `matchEnv` with `WOTM_NETWATCH=1` (and `WOTM_NETJOIN=1` for a
+fight in progress); the game draws the "Watching <name>" line and takes the seat keys itself, the page's kills and deaths counter follows
+the seat the watcher started on, and the vote panel stays hidden (watchers don't vote). The `watch-*` refusals have their sentences in
+`web/messages.js`. A watcher moved by the rotation comes back as a watcher (`storeWorldRejoin` keeps `watch`).
+`node tools/browser_mp_test/watch.mjs --site <built web_dist> --data <folder>` plays it with headless, muted pages (the bundled Chromium
+and Firefox).
+
 ## The public site
 The live site is https://playwotm.com/ (Cloudflare in front of Caddy on the GCP VM; the lobby and match WebSockets may use a direct hostname that skips Cloudflare, `docs/passos/DIRECT_WEBSOCKET.md`; the old https://35-185-58-174.sslip.io/ redirects to it with a 301).
 Everything that serves and deploys it lives in the private coord repo (`scripts/deploy_web.sh`, `web/Caddyfile`, notes in its README).
