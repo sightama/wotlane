@@ -66,9 +66,11 @@ async function openWorldPage(browser, name, env = []) {
   const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
   if (env.length) await context.addInitScript(envInit, Object.fromEntries(env.map((e) => e.split('='))));
   // where a page threw, kept across its reloads (Firefox's pageerror carries no stack)
-  await context.addInitScript(() => window.addEventListener('error', (e) => {
-    try { localStorage.setItem('e2e.errors', (localStorage.getItem('e2e.errors') || '') + `${e.message} at ${e.filename}:${e.lineno}:${e.colno}\n`); } catch { /* no storage */ }
-  }));
+  await context.addInitScript(() => {
+    const keep = (line) => { try { localStorage.setItem('e2e.errors', (localStorage.getItem('e2e.errors') || '') + line.replace(/\n/g, ' | ') + '\n'); } catch { /* no storage */ } };
+    window.addEventListener('error', (e) => keep(`${e.message} at ${e.filename}:${e.lineno}:${e.colno} ${e.error?.stack || ''}`));
+    window.addEventListener('unhandledrejection', (e) => keep(`unhandled rejection: ${e.reason?.message || e.reason} ${e.reason?.stack || ''}`));
+  });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.stack || e.message));
