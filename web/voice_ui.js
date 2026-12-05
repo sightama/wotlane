@@ -160,6 +160,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     state: () => ({ on: !!chat, mic, talking: !!chat?.talking, peers: chat?.transport.peers() ?? [] }),
     stats: () => chat?.transport.stats() ?? Promise.resolve([]),
     level: (name) => mixer?.level(name) ?? 0,
+    heard: (name) => mixer?.heard(name) ?? 0,
   };
 
   return {

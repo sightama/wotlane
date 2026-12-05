@@ -78,3 +78,15 @@ test('the master volume and the speaking level', () => {
   assert.equal(m.level('Bia'), 0.5);
   assert.equal(m.level('Nobody'), 0);
 });
+
+test('heard is the level after volume, proximity and side: what reaches the master', () => {
+  const ctx = new FakeCtx();
+  const m = new VoiceMixer(ctx, { attach: () => ({ remove() {} }) });
+  m.add('Bia', {});
+  const side = ctx.nodes.find((n) => n.kind === 'panner');
+  const out = side.outs.find((n) => n.kind === 'analyser');
+  assert.ok(out, 'an analyser taps the side node');
+  out.samples = [0.25, -0.25];
+  assert.equal(m.heard('Bia'), 0.25);
+  assert.equal(m.heard('Nobody'), 0);
+});
