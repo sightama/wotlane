@@ -323,6 +323,8 @@ from before it), so the wire changes only by adding, and every addition is negot
   and only to members of that match.
 - A message only clients send needs no level: a server that does not know it ignores it. `Window` (a PC's rollback budget, "Rollback"
   below) is one.
+- Voice chat needs no level: a member gets `VOICE` lines only after it sent `VOICE on` itself, and a server that does not know voice
+  answers `ERROR unknown command: VOICE`, on which the page hides its Voice button (see "Voice chat").
 - Lobbies compare the simulation id (`tools/build_id.py`): builds that compute alike play together whatever their wire level.
 
 ## The global world
@@ -397,6 +399,57 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 - **`WORLD <code> waiting|fighting seats=<n>/8 [stage=<city>] [start_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]`**
   goes to members at wire level 2 on every change, each second of a countdown and each second while the vote is open (`stage` only on a server
   that rotates). `WORLD <code> rotating stage=<city> next=<city>` is the end of a fight.
+
+## Voice chat
+
+The browser version has proximity voice chat in every lobby and in the world. It is off until a player presses **Voice chat** in the
+lobby panel; then **hold V** to talk (or tick **Open mic**). In the lobby everyone is heard at full volume; in the fight a voice is as
+loud as the two monsters are close and comes from the side of the screen it is on. A player who refuses the microphone still hears
+everyone. **Mute** on a member's row stops their audio and tells their page to stop sending it; mutes are kept in the browser by
+name (a convenience: names are not unique). Voice follows the lobby: leaving, being removed or losing the connection ends it, and it
+goes on through the match on the lobby connection (it is not in lockstep). The design is in
+`docs/investigacoes/2026-12-03/proximity-chat/README.md`.
+
+- **Relay only.** Every link goes through a TURN relay (coturn on the server's VM) and never peer to peer, so no player sees another's
+  address: the page's links use `iceTransportPolicy: 'relay'`, and it drops every candidate that is not a relay one, sent or
+  received, and strips them from the session descriptions (`web/voice.js`). Without a relay configured the server refuses voice
+  (`ERROR voice is not available on this server`).
+- **Transport** (`web/voice.js`, `MeshTransport`): one `RTCPeerConnection` per other member in voice (a mesh). Of each pair the
+  name that sorts first offers. The page keeps it behind one interface (`join`, `updateIce`, `addPeer`, `removePeer`, `receive`,
+  `send`, `setHear`, `leave`, `peers`, `stats`), so an SFU can replace the mesh with nothing above it changing.
+- **Proximity** (`web/voice_space.js`): the game publishes each monster's position and height, the local camera and the screen's
+  right after every game frame (`native/wotm_voicepos.hpp`, `wotm_web_voice`; read-only, filed `PRESENTATION`). Seat `i` of the
+  `MATCH` names is monster slot `i`. The gain is 1 up to `near`, then `near / d`, and 0 from `far` on; a voice cut at `far` is heard
+  again inside `far - hysteresis`. A cut voice is also not sent: the listener's page sends `hear 0` and the speaker's page stops
+  sending to it. Left and right come from the screen's right (the world-to-screen matrix), the distance from the listener's monster.
+  `localStorage` keys `wotlane.voiceNear`, `wotlane.voiceFar` (game units), `wotlane.voiceProximity` (`0`: everyone at full volume)
+  and `wotlane.voiceOpenMic` change them for one browser.
+- **Audio** (`web/voice_mixer.js`): a separate `AudioContext` per page; per member a chain of volume (mute), proximity gain and stereo
+  pan into a master gain. Each remote stream also sits in a muted `<audio>` element, which Chrome needs to feed it to Web Audio.
+
+Lobby lines (any time a member is in a lobby, before and during the match; nothing waits for a reply):
+
+- Client: `VOICE on` (joins voice, or asks for a fresh relay credential), `VOICE off`, `VOICE to <name> <kind> <payload>` with
+  `kind` one of `offer`, `answer`, `ice`, `bye`, `hear` and `payload` one word of base64 (a session description or candidate as JSON;
+  `0`/`1` for `hear`), at most 8192 bytes. Every `VOICE` line counts against one bucket per member: 40 at once, then 5 a second
+  (`ERROR voice: signaling too fast`).
+- Server: `VOICE <code> turn <ttl> <user> <password> <url,...>` (to the member that said `VOICE on`); `VOICE <code> on|off <name>` (who
+  is in voice: a joiner gets one `on` per member already in it); `VOICE <code> from <name> <kind> <payload>` (relayed to the named
+  member only, never looked inside, never logged). A signal to a member that is not in voice gets `VOICE <code> off <name>` back.
+- The relay credential follows coturn's shared-secret scheme: user `<expiry unix time>:<random id>` (no player name), password
+  base64(HMAC-SHA1(secret, user)), good for `--turn-ttl` seconds (600). The page asks again at 80% of that and restarts ICE with it.
+
+Server side: `wotm_server --turn-secret-file <file> --turn-urls <turn: URLs, comma-separated> [--turn-ttl 600]`; the secret is read
+from the file so it never shows in the process list. `tools/voice/setup_turn.sh` (run on the VM by the deploy owner) installs coturn
+with `tools/voice/turnserver.conf.in`: relay only to its own addresses (`denied-peer-ip` everything, `allowed-peer-ip` its own), so it
+is not an open relay; no TCP relay; per-user and total allocation quotas; 16000 bytes a second per session. It needs UDP and TCP 3478
+and UDP 49160-49999 open; it prints the firewall rule and the `wotm_server` flags (as a systemd credential, `LoadCredential=`) it
+leaves to the deploy owner.
+
+Cost: the relay's egress is one stream per listener per speaker in range, about 58 kbps on the wire (every sender is capped at 32 kbps of Opus)
+(`docs/investigacoes/2026-12-05/proximity-voice/README.md` has the measurement). `node tools/browser_mp_test/voice.mjs --site
+<web_dist> --data <folder>` checks it all in real browsers on a local coturn and server: relay-only links, push to talk, proximity
+in a world fight, and no desync with voice on.
 
 ## Diagnostics
 

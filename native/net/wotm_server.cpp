@@ -5,10 +5,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 
 namespace
@@ -22,6 +24,7 @@ namespace
                     "                   [--ws-port <port> [--ws-bind 127.0.0.1]] [--diag-dir <folder> [--diag-days 7] [--diag-max-mb 64]]\n"
                     "                   [--world [--world-mods <list>] [--world-build <simulation id>] [--world-wait <seconds>]\n"
                     "                    [--world-rotate <seconds>] [--world-vote <seconds>] [--world-stages <list>]]\n"
+                    "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>]]\n"
                     "       wotm_server --master [--port 7778]\n"
                     "  --port      TCP (lobby) and UDP (match) port; forward both in the router to play over the internet\n"
                     "              (with --master: the TCP port clients and servers reach the master on)\n"
@@ -43,6 +46,11 @@ namespace
                     "  --world-vote     seconds at the end of a fight in which the players vote for the next city (default 60)\n"
                     "  --world-stages   the cities in rotation order, stock stage numbers (default 1,2,4,7,9,11: Midtown Park, Gamblers Gulch,\n"
                     "                   Metro City, Baytown, Tsunopolis, Capitol); the first fight is on Tsunopolis (9)\n"
+                    "  --turn-secret-file  turn voice chat on: the TURN relay's shared secret (coturn static-auth-secret), read from this file\n"
+                    "                   so it never shows in the process list. Voice goes through the relay only, never peer to peer\n"
+                    "  --turn-urls      the relay's turn: URLs the pages get, comma-separated (e.g. turn:ws.playwotm.com:3478?transport=udp,\n"
+                    "                   turn:ws.playwotm.com:3478?transport=tcp)\n"
+                    "  --turn-ttl       seconds a relay credential is good for (default 600)\n"
                     "  --master    run the master server instead: the list of servers that announce themselves\n");
         return 2;
     }
@@ -105,10 +113,34 @@ int main(int argc, char **argv)
             cfg.worldVoteMs = std::max(0, std::atoi(argv[++i])) * 1000;
         else if (a == "--world-stages" && hasValue)
             cfg.worldStages = argv[++i];
+        else if (a == "--turn-secret-file" && hasValue)
+        {
+            const char *path = argv[++i];
+            std::ifstream f(path);
+            std::string secret;
+            std::getline(f, secret);
+            while (!secret.empty() && std::isspace(static_cast<unsigned char>(secret.back())))
+                secret.pop_back();
+            if (secret.empty())
+            {
+                std::fprintf(stderr, "wotm_server: no TURN secret in %s\n", path);
+                return 1;
+            }
+            cfg.turnSecret = secret;
+        }
+        else if (a == "--turn-urls" && hasValue)
+            cfg.turnUrls = argv[++i];
+        else if (a == "--turn-ttl" && hasValue)
+            cfg.turnTtlS = std::max(60, std::atoi(argv[++i]));
         else if (a == "--master")
             master = true;
         else
             return usage();
+    }
+    if (cfg.turnSecret.empty() != cfg.turnUrls.empty())
+    {
+        std::fprintf(stderr, "wotm_server: voice needs both --turn-secret-file and --turn-urls\n");
+        return 1;
     }
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
