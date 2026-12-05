@@ -1,13 +1,15 @@
-// ABOUTME: Tests for web/voice.js's mesh transport with a stand-in RTCPeerConnection: who offers, relay-only candidates both ways,
-// ABOUTME: queued candidates, range gating (hear), the track sent, teardown and the renewed relay credential. Run: node --test web/
+// ABOUTME: Tests for web/voice.js's mesh transport with a stand-in RTCPeerConnection: who offers, relay-only candidates both ways with no
+// ABOUTME: related address, whole descriptions, range gating (hear), the track sent, teardown, restarts and a mesh of 8. Run: node --test web/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_BITRATE, MeshTransport, decodeSignal, encodeSignal, isRelayCandidate, relayOnlySdp } from './voice.js';
+import { MAX_BITRATE, MeshTransport, decodeSignal, encodeSignal, isRelayCandidate, relayOnlySdp, scrubCandidate } from './voice.js';
 
 const RELAY = 'candidate:1 1 udp 41885439 203.0.113.9 50001 typ relay raddr 0.0.0.0 rport 0';
+// a relay candidate as a browser may give it: its related address is the player's own public one, as the relay saw it
+const RELAY_RADDR = 'candidate:4 1 udp 41885438 203.0.113.9 50002 typ relay raddr 198.51.100.44 rport 61000';
 const HOST = 'candidate:2 1 udp 2122260223 192.168.1.20 54400 typ host';
 const SRFLX = 'candidate:3 1 udp 1686052607 198.51.100.7 54400 typ srflx raddr 192.168.1.20 rport 54400';
-const SDP = (what) => `v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=${what}\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=${HOST}\r\na=${RELAY}\r\na=${SRFLX}\r\n`;
+const SDP = (what) => `v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=${what}\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=${HOST}\r\na=${RELAY}\r\na=${SRFLX}\r\na=${RELAY_RADDR}\r\n`;
 
 // a stand-in peer connection: records what the transport does, and plays out offers, answers, candidates and the remote track
 class FakePc {
@@ -33,12 +35,16 @@ class FakePc {
   async setLocalDescription(d) {
     this.local = d;
     this.localDescription = d;
-    // candidates come after the description: one of each kind, then the end of gathering
+    this.iceGatheringState = 'gathering';
+    // candidates come after the description: one of each kind, then the end of gathering (the description then holds them all)
     queueMicrotask(() => {
-      for (const c of [HOST, SRFLX, RELAY]) this.onicecandidate?.({ candidate: { candidate: c, sdpMid: '0', sdpMLineIndex: 0, toJSON() { return { candidate: c, sdpMid: '0', sdpMLineIndex: 0 }; } } });
+      for (const c of [HOST, SRFLX, RELAY, RELAY_RADDR]) this.onicecandidate?.({ candidate: { candidate: c, sdpMid: '0', sdpMLineIndex: 0, toJSON() { return { candidate: c, sdpMid: '0', sdpMLineIndex: 0 }; } } });
+      this.iceGatheringState = 'complete';
+      this.onicegatheringstatechange?.();
       this.onicecandidate?.({ candidate: null });
     });
   }
+  fail() { this.connectionState = 'failed'; this.onconnectionstatechange?.(); }
   async setRemoteDescription(d) {
     this.remoteDescription = d;
     if (d.type === 'offer' && !this.transceivers.length) this.addTransceiver('audio', { direction: 'recvonly' });
@@ -84,6 +90,11 @@ test('only relay candidates count: candidate lines and session descriptions lose
   assert.ok(clean.includes(RELAY));
   assert.ok(!clean.includes('192.168.1.20') && !clean.includes('198.51.100.7'));
   assert.ok(clean.endsWith('\r\n'));
+  // a relay candidate's related address is the player's own public address as the relay saw it: never passed on
+  assert.equal(scrubCandidate(RELAY_RADDR), 'candidate:4 1 udp 41885438 203.0.113.9 50002 typ relay raddr 0.0.0.0 rport 0');
+  assert.equal(scrubCandidate(RELAY), RELAY);
+  assert.ok(!clean.includes('198.51.100.44') && clean.includes(`a=${scrubCandidate(RELAY_RADDR)}\r\n`));
+  assert.equal(clean.split('\r\n').filter((l) => l.startsWith('a=candidate:')).length, 2);
 });
 
 test('the peer connection is relay only, with the servers the lobby handed out', async () => {
@@ -111,9 +122,11 @@ test('the name that sorts first offers, the other answers, both get the remote s
   assert.deepEqual(remotes.sort(), [['Ana', 'Bia', 'remote'], ['Bia', 'Ana', 'remote']]);
   for (const s of sent) {
     const body = JSON.stringify(decodeSignal(s.payload));
-    assert.ok(!body.includes('192.168.1.20') && !body.includes('198.51.100.7'), `${s.kind} carried an address: ${body}`);
+    assert.ok(!body.includes('192.168.1.20') && !body.includes('198.51.100.7') && !body.includes('198.51.100.44'), `${s.kind} carried an address: ${body}`);
   }
-  assert.ok(sent.some((s) => s.kind === 'ice' && decodeSignal(s.payload).candidate === RELAY));
+  // one whole description each way, its relay candidates inside: no trickled candidate, so a mesh's join is one line per link
+  assert.deepEqual(sent.map((s) => s.kind), ['offer', 'answer']);
+  assert.ok(decodeSignal(sent[0].payload).sdp.includes(`a=${RELAY}`));
   // what arrived was cleaned too: the answerer's remote description and the candidates it added
   const [anaPc, biaPc] = FakePc.all;
   assert.ok(!biaPc.remoteDescription.sdp.includes('192.168.1.20'));
@@ -138,6 +151,10 @@ test('a candidate that arrives before the session description waits for it', asy
   bia.receive('Ana', 'ice', encodeSignal({ candidate: HOST, sdpMid: '0', sdpMLineIndex: 0 }));   // never added
   await tick();
   assert.equal(FakePc.all[0].candidates.length, 1);
+  bia.receive('Ana', 'ice', encodeSignal({ candidate: RELAY_RADDR, sdpMid: '0', sdpMLineIndex: 0 }));   // added without its related address
+  await tick();
+  assert.equal(FakePc.all[0].candidates[1].candidate, scrubCandidate(RELAY_RADDR));
+  assert.ok(!FakePc.all[0].remoteDescription.sdp.includes('198.51.100.44'));
 });
 
 test('the microphone track goes to every peer that wants it; hear 0 stops sending to that peer and hear 1 starts again', async () => {
@@ -168,7 +185,7 @@ test('the microphone track goes to every peer that wants it; hear 0 stops sendin
   assert.equal(anaSender.track, null);
 });
 
-test('a peer that leaves voice is torn down; leaving says bye to everyone and closes every link', async () => {
+test('a peer that leaves voice is torn down; leaving closes every link and sends nothing (the server tells the others)', async () => {
   const { t, sent } = pair();
   const gone = [];
   for (const n of ['Ana', 'Bia']) { t[n].join(ICE); t[n].onGone = (name) => gone.push([n, name]); }
@@ -180,11 +197,63 @@ test('a peer that leaves voice is torn down; leaving says bye to everyone and cl
   assert.deepEqual(gone, [['Ana', 'Bia']]);
   t.Ana.addPeer('Bia');
   for (let i = 0; i < 10; ++i) await tick();
+  const before = sent.length;
   t.Ana.leave();
-  assert.ok(sent.some((s) => s.from === 'Ana' && s.kind === 'bye'));
-  for (let i = 0; i < 3; ++i) await tick();
+  assert.equal(sent.length, before);   // after VOICE off the server would refuse a signal: none is sent
   assert.deepEqual(t.Ana.peers(), []);
-  assert.deepEqual(t.Bia.peers(), []);   // Bia took the bye
+  t.Bia.removePeer('Ana');   // the server's VOICE <code> off Ana
+  assert.deepEqual(t.Bia.peers(), []);
+  t.Bia.receive('Ana', 'bye', 'MA==');   // a page from before still says bye: taken, nothing to do
+});
+
+test('a link that fails is restarted once by the one that offered', async () => {
+  const { t, sent } = pair();
+  for (const n of ['Ana', 'Bia']) t[n].join(ICE);
+  t.Ana.addPeer('Bia');
+  t.Bia.addPeer('Ana');
+  for (let i = 0; i < 10; ++i) await tick();
+  const [anaPc, biaPc] = FakePc.all;
+  biaPc.fail();
+  anaPc.fail();
+  for (let i = 0; i < 10; ++i) await tick();
+  assert.deepEqual(anaPc.offers.at(-1), { iceRestart: true });
+  assert.equal(biaPc.offers.length, 0);
+  const offers = sent.filter((s) => s.kind === 'offer').length;
+  anaPc.fail();   // failed again before it ever connected: no second restart
+  for (let i = 0; i < 10; ++i) await tick();
+  assert.equal(sent.filter((s) => s.kind === 'offer').length, offers);
+  anaPc.connectionState = 'connected';
+  anaPc.onconnectionstatechange();
+  anaPc.fail();   // a new failure after it connected: restarted again
+  for (let i = 0; i < 10; ++i) await tick();
+  assert.equal(sent.filter((s) => s.kind === 'offer').length, offers + 1);
+});
+
+// The server's bucket allows kBurst (40) VOICE lines at once, VOICE on included (native/net/wotm_net_voice.hpp): in a mesh of 8 every
+// page's join, and every page's restart on a renewed credential, stays under it, so the server never refuses a signal
+test('in a mesh of 8 no page sends more signals at once than the server takes', async () => {
+  const BURST = 40;
+  FakePc.all = [];
+  const names = ['Ana', 'Bia', 'Caio', 'Duda', 'Eva', 'Fabi', 'Gil', 'Hugo'];
+  const t = {}, count = Object.fromEntries(names.map((n) => [n, 0]));
+  for (const me of names) {
+    t[me] = new MeshTransport({ me, RTCPeerConnection: FakePc,
+      signal: (to, kind, payload) => { ++count[me]; queueMicrotask(() => t[to]?.receive(me, kind, payload)); } });
+    t[me].join(ICE);
+  }
+  for (const me of names) for (const other of names) t[me].addPeer(other);
+  for (let i = 0; i < 40; ++i) await tick();
+  for (const n of names) {
+    assert.equal(t[n].peers().length, 7);
+    assert.ok(1 + count[n] <= BURST, `${n} sent ${count[n]} at its join`);
+  }
+  assert.equal(count.Ana, 7);   // the name that sorts first offers to all 7: one line each
+  for (const n of names) count[n] = 0;
+  const fresh = [{ ...ICE[0], username: 'next', credential: 'pw2' }];
+  for (const n of names) t[n].updateIce(fresh);
+  for (let i = 0; i < 40; ++i) await tick();
+  for (const n of names) assert.ok(1 + count[n] <= BURST, `${n} sent ${count[n]} at its restart`);
+  assert.equal(count.Ana, 7);
 });
 
 test('a renewed relay credential reaches every link, and the one that offered restarts ICE with it', async () => {

@@ -28,10 +28,20 @@ export function isRelayCandidate(candidate) {
   return /\styp\s+relay(\s|$)/.test(String(candidate ?? ''));
 }
 
-// a session description without its candidate lines other than relay ones
-export function relayOnlySdp(sdp) {
-  return String(sdp).split('\r\n').filter((line) => !line.startsWith('a=candidate:') || isRelayCandidate(line.slice(2))).join('\r\n');
+// a relay candidate without its related address: that is the player's own public address as the relay saw it (a browser may leave
+// it in), and ICE does not use it
+export function scrubCandidate(candidate) {
+  return String(candidate ?? '').replace(/\sraddr\s+\S+\s+rport\s+\d+/, ' raddr 0.0.0.0 rport 0');
 }
+
+// a session description without its candidate lines other than relay ones, and those without their related address
+export function relayOnlySdp(sdp) {
+  return String(sdp).split('\r\n').filter((line) => !line.startsWith('a=candidate:') || isRelayCandidate(line.slice(2)))
+    .map((line) => (line.startsWith('a=candidate:') ? 'a=' + scrubCandidate(line.slice(2)) : line)).join('\r\n');
+}
+
+// how long a description waits for its relay candidates before it goes with what it has
+export const GATHER_MS = 3000;
 
 // each sender's ceiling (bits a second): Opus voice at the design's planning figure, so a voice costs the relay about the same whatever
 // the browser would pick on its own (Firefox sends more than twice Chrome's default)
@@ -61,7 +71,7 @@ export class MeshTransport {
     this.iceServers = iceServers;
     for (const [name, link] of this.links) {
       link.pc.setConfiguration(this.config());
-      if (link.offerer) this.offer(name, link, { iceRestart: true });
+      if (link.offerer) this.enqueue(name, link, () => this.offer(name, link, { iceRestart: true }));
     }
   }
 
@@ -71,36 +81,52 @@ export class MeshTransport {
   addPeer(name) {
     if (name === this.me || this.links.has(name)) return;
     const pc = new this.Pc(this.config());
-    const link = { pc, transceiver: null, offerer: this.me < name, pending: [], outbox: [], described: false, wantsMe: true, iHear: true };
+    const link = { pc, transceiver: null, offerer: this.me < name, pending: [], wantsMe: true, iHear: true, gathered: null, restarted: false };
     this.links.set(name, link);
-    pc.onicecandidate = (e) => {
-      if (!e.candidate || !isRelayCandidate(e.candidate.candidate)) return;
-      const c = encodeSignal(e.candidate.toJSON());
-      if (link.described) this.signal(name, 'ice', c);
-      else link.outbox.push(c);   // after the description that goes with it
-    };
+    // a description goes out whole, its relay candidates in it (gathering over, or GATHER_MS): one signal per link, never one per
+    // candidate, so a mesh's join and its restarts stay inside the server's rate limit
+    const gatheringDone = () => { if (pc.iceGatheringState === 'complete') link.gathered?.(); };
+    pc.onicegatheringstatechange = gatheringDone;
+    pc.onicecandidate = (e) => { if (!e.candidate) link.gathered?.(); };
     pc.ontrack = (e) => this.onRemote?.(name, e.streams?.[0] ?? new MediaStream([e.track]));
-    pc.onconnectionstatechange = () => this.onState?.(name, pc.connectionState);
+    pc.onconnectionstatechange = () => {
+      this.onState?.(name, pc.connectionState);
+      if (pc.connectionState === 'connected') link.restarted = false;
+      // the offerer restarts ICE once per failure (a relay allocation lost, a network change)
+      if (pc.connectionState === 'failed' && link.offerer && !link.restarted && this.links.get(name) === link) {
+        link.restarted = true;
+        this.enqueue(name, link, () => this.offer(name, link, { iceRestart: true }));
+      }
+    };
     if (link.offerer) {
       link.transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
       this.applyTrack(link);
-      this.offer(name, link);
+      this.enqueue(name, link, () => this.offer(name, link));
     }
   }
 
-  async offer(name, link, options) {
-    link.described = false;   // candidates of a restart wait for the offer that carries their ICE credentials
-    const offer = options ? await link.pc.createOffer(options) : await link.pc.createOffer();
-    await link.pc.setLocalDescription(offer);
-    if (this.links.get(name) !== link) return;
-    this.signal(name, 'offer', encodeSignal({ type: 'offer', sdp: relayOnlySdp(link.pc.localDescription.sdp) }));
-    this.sendOutbox(name, link);
+  // runs `job` after everything already queued for the link, in order; a failure goes to onError
+  enqueue(name, link, job) {
+    link.queue = (link.queue ?? Promise.resolve()).then(() => (this.links.get(name) === link ? job() : undefined)).catch((e) => this.onError?.(name, e));
+    return link.queue;
   }
 
-  // the description went out: the candidates gathered meanwhile follow it
-  sendOutbox(name, link) {
-    link.described = true;
-    for (const c of link.outbox.splice(0)) this.signal(name, 'ice', c);
+  // sets the local description and sends it once its candidates are gathered (or GATHER_MS passed)
+  async describe(name, link, description) {
+    const gathered = new Promise((resolve) => {
+      const timer = setTimeout(resolve, GATHER_MS);
+      link.gathered = () => { clearTimeout(timer); resolve(); };
+    });
+    await link.pc.setLocalDescription(description);
+    if (link.pc.iceGatheringState !== 'complete') await gathered;
+    link.gathered = null;
+    if (this.links.get(name) !== link) return;
+    this.signal(name, description.type, encodeSignal({ type: description.type, sdp: relayOnlySdp(link.pc.localDescription.sdp) }));
+  }
+
+  async offer(name, link, options) {
+    const offer = options ? await link.pc.createOffer(options) : await link.pc.createOffer();
+    await this.describe(name, link, offer);
   }
 
   removePeer(name) {
@@ -118,12 +144,10 @@ export class MeshTransport {
     if (!this.links.has(name)) this.addPeer(name);
     const link = this.links.get(name);
     if (!link) return Promise.resolve();
-    link.queue = (link.queue ?? Promise.resolve()).then(() => this.handle(name, link, kind, payload)).catch((e) => this.onError?.(name, e));
-    return link.queue;
+    return this.enqueue(name, link, () => this.handle(name, link, kind, payload));
   }
 
   async handle(name, link, kind, payload) {
-    if (this.links.get(name) !== link) return;
     if (kind === 'hear') {
       link.wantsMe = payload !== '0';
       return this.applyTrack(link);
@@ -132,8 +156,9 @@ export class MeshTransport {
     if (!msg) return;
     if (kind === 'ice') {
       if (!isRelayCandidate(msg.candidate)) return;
-      if (link.pc.remoteDescription) await link.pc.addIceCandidate(msg).catch(() => {});   // a stale one (from before a restart)
-      else link.pending.push(msg);
+      const clean = { ...msg, candidate: scrubCandidate(msg.candidate) };
+      if (link.pc.remoteDescription) await link.pc.addIceCandidate(clean).catch(() => {});   // a stale one (from before a restart)
+      else link.pending.push(clean);
       return;
     }
     if (kind !== 'offer' && kind !== 'answer') return;
@@ -142,12 +167,7 @@ export class MeshTransport {
       link.transceiver ??= link.pc.getTransceivers()[0];
       if (link.transceiver) link.transceiver.direction = 'sendrecv';
       this.applyTrack(link);
-      link.described = false;
-      const answer = await link.pc.createAnswer();
-      await link.pc.setLocalDescription(answer);
-      if (this.links.get(name) !== link) return;
-      this.signal(name, 'answer', encodeSignal({ type: 'answer', sdp: relayOnlySdp(link.pc.localDescription.sdp) }));
-      this.sendOutbox(name, link);
+      await this.describe(name, link, await link.pc.createAnswer());
     }
     await this.capBitrate(name, link);
     for (const c of link.pending.splice(0)) await link.pc.addIceCandidate(c).catch(() => {});
@@ -199,10 +219,8 @@ export class MeshTransport {
     return out;
   }
 
+  // every link closed; nothing is sent: the server tells the others this member left voice (VOICE <code> off <name>)
   leave() {
-    for (const name of this.peers()) {
-      this.signal(name, 'bye', 'MA==');
-      this.removePeer(name);
-    }
+    for (const name of this.peers()) this.removePeer(name);
   }
 }
