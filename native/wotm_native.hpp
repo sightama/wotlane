@@ -29,6 +29,7 @@
 #include "rlgl.h"
 #include "wotm_gs.hpp"
 #include "wotm_interp.hpp"   // M4, GameCamera and frame interpolation (no raylib, tested in native/tests)
+#include "wotm_bsp.hpp"   // the buildings' collision volumes read from RAM (CONTROL nodes, chase camera)
 #include "wotm_hudedge.hpp"   // how far the HUD moves to the edge of a wide window (drawHudAtEdges, drawQuads)
 #include "wotm_mods.hpp"   // .RTX palettes: mods/ wins over the disc (loadResources)
 #include "wotm_disc.hpp"   // disc files from the extracted root or the ISO (readDisc)
@@ -890,6 +891,8 @@ public:
     struct NativeEye { bool on = false; float eye[3] = {}; float target[3] = {}; };
     NativeEye nativeEye;
     mutable int ghosted = 0;   // CONTROLs that switched to the transparent version in the last collection
+    // CONTROL nodes with collision volumes met by the last collection with a native camera (nativeEye.on): what segmentBlocked tests
+    mutable std::vector<bsp::Blocker> blockers;
     // Game view that collect follows and draw draws (split screen; ViewCtx). Collection gets it from the caller; show copies it from the
     // snapshot.
     ViewCtx vctx;
@@ -2088,6 +2091,7 @@ public:
         lod_ = maxLod;
         eyeOk_ = false;
         ghosted = 0;
+        blockers.clear();
         {
             const GameCamera gc = readGameCamera(ram, vctx.view);
             cam_ = gc;
@@ -3630,27 +3634,36 @@ public:
     // The HUD (portrait, health and energy bars) at the window's edges: the game places it in front of the camera for a 4:3 picture,
     // so in a wider window it sits inside. Each element moves out by the extra width, the ones left of center to the left edge and the
     // others to the right. Drawing only: the game's state is untouched, so every PC of a network match stays identical whatever its
-    // window. A 4:3 or narrower view (split-screen halves) draws as the game placed it.
+    // window. A 4:3 or narrower view (split-screen halves) draws as the game placed it. The 3-player strip (stripView) is as wide as
+    // the screen and half as tall, so its 4:3 band is read with its own aspect (hudedge::half43); with WIDE HUD its bar goes to the
+    // window's left edge like player 1's, without it the bar goes by what a placement made for this window would add
+    // (hudedge::stripBarShift): the game places it for a 4:3 window on every PC.
     void drawHudAtEdges(const Ram &ram, bool wire) {
         const Matrix proj = rlGetMatrixProjection(), mv = rlGetMatrixModelview();
-        const float half43 = proj.m5 != 0.f ? proj.m0 * (4.f / 3.f) / proj.m5 : 1.f;   // half-width of the 4:3 picture, in NDC
-        if (!hudWide || half43 >= 0.999f || hud.empty()) { drawList(ram, hud, wire, -1); return; }
+        const bool onStrip = stripView >= 0 && curView().view == stripView;
+        const float half43 = hudedge::half43(proj.m0, proj.m5, onStrip ? curView().aspect() : 4.f / 3.f);   // half-width of the 4:3 picture, in NDC
+        const float strip = onStrip && !hudWide ? hudedge::stripBarShift(half43) : 0.f;
+        auto drawShifted = [&](const std::vector<DrawItem> &list, float dx) {   // NDC x + dx: clip x gains dx * clip w (row 0 += dx * row 3)
+            Matrix shifted = proj;
+            shifted.m0 += dx * proj.m3, shifted.m4 += dx * proj.m7, shifted.m8 += dx * proj.m11, shifted.m12 += dx * proj.m15;
+            rlDrawRenderBatchActive();
+            rlSetMatrixProjection(shifted);
+            drawList(ram, list, wire, -1);
+            rlDrawRenderBatchActive();
+            rlSetMatrixProjection(proj);
+        };
+        if (!hudWide || half43 >= 0.999f || hud.empty()) {
+            if (strip == 0.f || hud.empty()) drawList(ram, hud, wire, -1);
+            else drawShifted(hud, strip);
+            return;
+        }
         std::vector<DrawItem> sides[2];
         for (const DrawItem &it : hud) {
             const float *t = it.m.m[3];
             sides[mv.m0 * t[0] + mv.m4 * t[1] + mv.m8 * t[2] + mv.m12 > 0.f ? 1 : 0].push_back(it);   // camera-space x
         }
-        for (int side = 0; side < 2; ++side) {
-            if (sides[side].empty()) continue;
-            const float dx = hudedge::shift(half43, side == 1);
-            Matrix shifted = proj;   // NDC x + dx: clip x gains dx * clip w (row 0 += dx * row 3)
-            shifted.m0 += dx * proj.m3, shifted.m4 += dx * proj.m7, shifted.m8 += dx * proj.m11, shifted.m12 += dx * proj.m15;
-            rlDrawRenderBatchActive();
-            rlSetMatrixProjection(shifted);
-            drawList(ram, sides[side], wire, -1);
-            rlDrawRenderBatchActive();
-        }
-        rlSetMatrixProjection(proj);
+        for (int side = 0; side < 2; ++side)
+            if (!sides[side].empty()) drawShifted(sides[side], hudedge::shift(half43, side == 1));
     }
 
     void drawList(const Ram &ram, const std::vector<DrawItem> &list, bool wire, int pass = -1, bool fadeByNode = false) {
@@ -5258,61 +5271,29 @@ private:
     // cross solid (leaf != 0x200) in any volume; if it does -> child2 (which may be null = the building disappears).
     static constexpr uint32_t kLosPoints = wotm::sym::g_cameraLosPoints, kLosPerView = wotm::sym::g_cameraLosPointsPerView;
 
-    static void toLocal(const M4 &m, const float w[3], float out[3]) {
-        for (int c = 0; c < 3; ++c) {
-            const float *r = m.m[c];
-            const float n2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
-            out[c] = n2 > 1e-9f ? ((w[0] - m.m[3][0]) * r[0] + (w[1] - m.m[3][1]) * r[1] + (w[2] - m.m[3][2]) * r[2]) / n2 : 0.f;
-        }
-    }
-
-    // Leaf where the point lands (0x200 = air), same as bspPointTest.
-    static int bspPoint(const Ram &ram, uint32_t b, const float p[3]) {
-        int ret = 0x200;
-        for (int guard = 0; b && ram.ok(b, 32) && guard < 64; ++guard) {
-            const float d = ram.f32(b + 0x10) * p[0] + ram.f32(b + 0x14) * p[1] + ram.f32(b + 0x18) * p[2] - ram.f32(b + 0x1C);
-            const bool neg = d < 0.f;
-            ret = neg ? ram.u16(b + 0xE) : ram.u16(b + 0xC);
-            b = neg ? ram.u32(b + 4) : ram.u32(b);
-        }
-        return ret;
-    }
-
-    // True if the segment a->c crosses any leaf that isn't air.
-    static bool bspSegHit(const Ram &ram, uint32_t b, const float a[3], const float c[3], int depth = 0) {
-        if (depth > 64) return false;
-        if (!b || !ram.ok(b, 32)) return false;
-        const float n[3] = {ram.f32(b + 0x10), ram.f32(b + 0x14), ram.f32(b + 0x18)}, dd = ram.f32(b + 0x1C);
-        const float d0 = n[0] * a[0] + n[1] * a[1] + n[2] * a[2] - dd, d1 = n[0] * c[0] + n[1] * c[1] + n[2] * c[2] - dd;
-        const uint32_t front = ram.u32(b), back = ram.u32(b + 4);
-        auto side = [&](bool neg, const float p[3], const float q[3]) -> bool {
-            const uint32_t kid = neg ? back : front;
-            if (kid) return bspSegHit(ram, kid, p, q, depth + 1);
-            return (neg ? ram.u16(b + 0xE) : ram.u16(b + 0xC)) != 0x200;   // leaf
-        };
-        if (d0 >= 0.f && d1 >= 0.f) return side(false, a, c);
-        if (d0 < 0.f && d1 < 0.f) return side(true, a, c);
-        const float t = d0 / (d0 - d1);
-        const float mid[3] = {a[0] + (c[0] - a[0]) * t, a[1] + (c[1] - a[1]) * t, a[2] + (c[2] - a[2]) * t};
-        return d0 >= 0.f ? (side(false, a, mid) || side(true, mid, c)) : (side(true, a, mid) || side(false, mid, c));
-    }
+public:
+    // True if the segment a -> b (world) crosses a building met by the last collection (blockers), or, for a node that hides a
+    // building from a camera inside it (volType 0), ends inside it. The game's own line-of-sight test (ctrlChild), reading RAM only.
+    bool segmentBlocked(const Ram &ram, const float a[3], const float b[3]) const { return bsp::segmentBlocked(ram, blockers, a, b); }
+private:
 
     uint32_t ctrlChild(const Ram &ram, uint32_t node, const M4 &m) const {
         const uint32_t c1 = ram.u32(node + 4), c2 = ram.u32(node + 8);
         if (!eyeOk_) return c1;
         const uint32_t nvol = std::min<uint32_t>(ram.u8(node + 0xC), 16), vtype = ram.u8(node + 0xE);
         if (!nvol || !ram.ok(node, 0x20 + 4 * nvol)) return c1;
+        if (nativeEye.on) blockers.push_back({m, node});
         float eyeL[3];
-        toLocal(m, eye_, eyeL);
+        bsp::toLocal(m, eye_, eyeL);
         bool visible = true;
         if (vtype == 0) {
             for (uint32_t i = 0; i < nvol && visible; ++i)
-                if (bspPoint(ram, ram.u32(node + 0x20 + 4 * i), eyeL) != 0x200) visible = false;
+                if (bsp::pointLeaf(ram, ram.u32(node + 0x20 + 4 * i), eyeL) != 0x200) visible = false;
         } else if (nativeEye.on) {   // native camera: the segment from the eye to its monster
             float pl[3];
-            toLocal(m, nativeEye.target, pl);
+            bsp::toLocal(m, nativeEye.target, pl);
             for (uint32_t i = 0; i < nvol && visible; ++i)
-                if (bspSegHit(ram, ram.u32(node + 0x20 + 4 * i), eyeL, pl)) visible = false;
+                if (bsp::segmentHit(ram, ram.u32(node + 0x20 + 4 * i), eyeL, pl)) visible = false;
         } else {
             const uint32_t v = uint32_t(curView().view);
             const int nlos = std::min<int>(int(ram.u32(kLosPerView + 4 * v)), 2);
@@ -5322,9 +5303,9 @@ private:
                 if (!(len > 0.f) || len > 1e6f) continue;
                 const float pw[3] = {eye_[0] + ram.f32(pa) * len, eye_[1] + ram.f32(pa + 4) * len, eye_[2] + ram.f32(pa + 8) * len};
                 float pl[3];
-                toLocal(m, pw, pl);
+                bsp::toLocal(m, pw, pl);
                 for (uint32_t i = 0; i < nvol && visible; ++i)
-                    if (bspSegHit(ram, ram.u32(node + 0x20 + 4 * i), eyeL, pl)) visible = false;
+                    if (bsp::segmentHit(ram, ram.u32(node + 0x20 + 4 * i), eyeL, pl)) visible = false;
             }
         }
         if (!visible) ++ghosted;

@@ -7,8 +7,10 @@ Prints the simulation id (--full: the full id). --write writes both next to the 
 and the page send to the server and lobbies compare) and wotm.fullid (which picks the build a page loads).
 
 Two machines only simulate identically with the same code. The simulation id leaves out PRESENTATION, the files that only draw or
-present, and NOT_IN_GAME, the files that are not in the game (a drawing-only change keeps it, so players on either build share a lobby); every other file counts, and a file that mixes
-drawing with game hooks stays in. If a file is ever misfiled, the server's per-frame state hash still stops the match (desync).
+present, NOT_IN_GAME, the files that are not in the game, and SERVER_ONLY, the files only wotm_server compiles (a drawing-only or
+server-only change keeps it, so players on either build share a lobby and a server change needs no player reload); every other file
+counts, and a file that mixes drawing with game hooks stays in. If a file is ever misfiled, the server's per-frame state hash still
+stops the match (desync).
 
 The compiler is left out: game code builds with strict FP, so MSVC on Windows and clang on the Mac produce the same states, and
 the server's per-frame state hash stops any match where they don't. Paths, dates and file line endings (CRLF or LF) are left out,
@@ -31,12 +33,14 @@ PRESENTATION = (
     # drawing: Scene (reads guest RAM through the read-only Ram) and what only it includes
     'native/wotm_native.hpp', 'native/wotm_fx.hpp', 'native/wotm_gs.hpp', 'native/wotm_glsl.hpp', 'native/wotm_interp.hpp',
     'native/wotm_msaa.hpp', 'native/wotm_preview.hpp', 'native/wotm_flame.hpp', 'native/wotm_texmods.hpp', 'native/wotm_glad_web.cpp',
-    'native/wotm_silhouette.hpp', 'native/wotm_gpupass.hpp', 'native/wotm_dust.hpp', 'native/wotm_dust_gpu.hpp', 'native/wotm_gpumesh.hpp',
-    'native/wotm_flare_gpu.hpp', 'native/wotm_part_gpu.hpp',
+    'native/wotm_silhouette.hpp', 'native/wotm_gpupass.hpp', 'native/wotm_dust.hpp', 'native/wotm_dust_gpu.hpp',
+    'native/wotm_flare_gpu.hpp', 'native/wotm_part_gpu.hpp', 'native/wotm_chasecam.hpp', 'native/wotm_bsp.hpp', 'native/wotm_gpumesh.hpp',
     # (not wotm_model.hpp or wotm_tint.hpp: the creator makes the skins' PNGs with them, and mods are in the config hash)
     # presenting and measuring: the present phase, the window, the pause view, the latency probes. The present phase slews when this
     # machine's vblanks fire (g_wotmVblankSlewUs): wall-clock pacing only, since lockstep keys every input by frame index
     'native/wotm_framephase.hpp', 'native/wotm_windowfit.hpp', 'native/wotm_pauseview.hpp', 'native/wotm_latency.hpp',
+    # the browser's sound output: the AudioWorklet and the ring the engine's mixed frames go through (the engine's state is in wotm_snd.hpp)
+    'native/wotm_snd_web.hpp',
     # the autosave icon: spins in a corner of the window; it only reads the save counter and the disc's ICON.ICO
     'native/wotm_saveicon.hpp',
     # the score the page's result card reads: it only reads guest RAM and publishes copies for the page
@@ -47,19 +51,42 @@ PRESENTATION = (
 )
 
 # Not in the game: the standalone viewers and players, tests, and the build script; also the Windows resources (wotm.rc links the icon
-# and the embedded UI assets into the exe: pure visuals, kept apart from PRESENTATION because the pattern check reads C++ only).
+# and the embedded UI assets into the exe: pure visuals, kept apart from PRESENTATION because the pattern check reads C++ only), and
+# native/net's standalone programs (the netcode's test, probe and load generator, the lobby command line and its client).
 # Left out of the simulation id.
 NOT_IN_GAME = (
-    'native/fmvplay.cpp', 'native/monview.cpp', 'native/sndplay.cpp', 'native/viewer.cpp', 'native/tests', 'native/assets',
+    'native/fmvplay.cpp', 'native/monview.cpp', 'native/sndplay.cpp', 'native/sndgolden.cpp', 'native/viewer.cpp', 'native/tests', 'native/assets',
     'native/build.bat', 'native/wotm.ico', 'native/wotm.rc',
+    'native/net/wotm_net_test.cpp', 'native/net/wotm_net_probe.cpp', 'native/net/wotm_net_load.cpp', 'native/net/wotm_net_load.hpp',
+    'native/net/wotm_lobby.cpp', 'native/net/wotm_lobby_client.cpp', 'native/net/wotm_lobby_client.hpp',
+)
+
+# Only wotm_server compiles these (the match server, the master server and the headers only they include): a change here is a server
+# deploy and no player's states, so it leaves the simulation id. The clients (wotm.exe, the wasm) link the whole wotm_net library, but
+# the linker only pulls an object something they compiled refers to, and tools/test_build_id.py checks that no file the clients
+# compile includes one of these. What the clients and the server both compile (the wire in wotm_net_proto.hpp, the lockstep, the
+# modifiers, the config hash, the monster list) stays in SIMULATION: a change there forks the id on purpose. wotm_world_stages.hpp is
+# the server's choice of the world's next stage (rotation list, vote tally): the stage it picks reaches the clients as a number in the
+# protocol, so nothing in it has to agree with a client.
+SERVER_ONLY = (
+    'native/net/wotm_net_server.cpp', 'native/net/wotm_net_server.hpp', 'native/net/wotm_server.cpp', 'native/net/wotm_net_master.cpp',
+    'native/net/wotm_net_master.hpp', 'native/net/wotm_net_holdback.hpp', 'native/net/wotm_net_pacewatch.hpp', 'native/net/wotm_net_diag.hpp',
+    'native/net/wotm_net_visitors.hpp', 'native/net/wotm_net_quorum.hpp', 'native/net/wotm_world_stages.hpp',
 )
 
 # Everything else in native/ decides the game's states (or mixes drawing with game hooks) and is hashed into the simulation id.
-# tools/test_build_id.py fails for a file in native/ that is in none of the three lists or in more than one, so a new file is filed
-# on purpose: add it here (a PR that changes it then forks the id) or to PRESENTATION or NOT_IN_GAME (it does not).
+# tools/test_build_id.py fails for a file in native/ that is in none of the four lists or in more than one, so a new file is filed
+# on purpose: add it here (a PR that changes it then forks the id) or to PRESENTATION, NOT_IN_GAME or SERVER_ONLY (it does not).
+# native/net's client side is all three transports (ENet and the WebSocket over TCP in the native client, the page's WebSocket in the
+# browser build) and the WebSocket framing they share with the server (wotm_net_ws.hpp, wotm_net_wslink.hpp).
 SIMULATION = (
-    'native/net', 'native/runtime/wotm_ai.inc', 'native/runtime/wotm_arcade.inc', 'native/runtime/wotm_coop.inc',
-    'native/runtime/wotm_creator.inc', 'native/runtime/wotm_custom.inc', 'native/runtime/wotm_foto.inc', 'native/runtime/wotm_freecam.inc',
+    'native/net/CMakeLists.txt', 'native/net/wotm_camsettings.hpp', 'native/net/wotm_confighash.hpp', 'native/net/wotm_inputfile.hpp',
+    'native/net/wotm_lockstep.hpp', 'native/net/wotm_modifiers.hpp', 'native/net/wotm_monsters.hpp', 'native/net/wotm_net_client.cpp',
+    'native/net/wotm_net_client.hpp', 'native/net/wotm_net_proto.hpp', 'native/net/wotm_net_socket.hpp', 'native/net/wotm_net_transport.hpp',
+    'native/net/wotm_net_transport_enet.cpp', 'native/net/wotm_net_transport_web.cpp', 'native/net/wotm_net_transport_ws.cpp',
+    'native/net/wotm_net_ws.hpp', 'native/net/wotm_net_wslink.hpp', 'native/net/wotm_prediction.hpp',
+    'native/runtime/wotm_ai.inc', 'native/runtime/wotm_arcade.inc', 'native/runtime/wotm_coop.inc',
+    'native/runtime/wotm_creator.inc', 'native/runtime/wotm_custom.inc', 'native/runtime/wotm_dropin.inc', 'native/runtime/wotm_foto.inc', 'native/runtime/wotm_freecam.inc',
     'native/runtime/wotm_gamescreens.inc', 'native/runtime/wotm_guestcall.h', 'native/runtime/wotm_levelsel.inc',
     'native/runtime/wotm_live.inc', 'native/runtime/wotm_lms.inc', 'native/runtime/wotm_mainmenu.inc', 'native/runtime/wotm_mapedit.inc',
     'native/runtime/wotm_mapedit_view.inc', 'native/runtime/wotm_menu.inc', 'native/runtime/wotm_modes4.inc',
@@ -68,18 +95,19 @@ SIMULATION = (
     'native/runtime/wotm_overrides.cpp', 'native/runtime/wotm_pad.inc', 'native/runtime/wotm_padsel.inc',
     'native/runtime/wotm_pausemenu.inc', 'native/runtime/wotm_photo.inc', 'native/runtime/wotm_posix.cpp',
     'native/runtime/wotm_rollback.inc', 'native/runtime/wotm_rumble.inc', 'native/runtime/wotm_save.inc', 'native/runtime/wotm_scene.inc',
-    'native/runtime/wotm_skins.inc', 'native/runtime/wotm_snd.inc', 'native/runtime/wotm_split4.inc', 'native/runtime/wotm_stagemap.inc',
+    'native/runtime/wotm_simab.inc', 'native/runtime/wotm_skins.inc', 'native/runtime/wotm_snd.inc', 'native/runtime/wotm_split4.inc',
+    'native/runtime/wotm_stagemap.inc',
     'native/runtime/wotm_sync.inc', 'native/runtime/wotm_training.inc', 'native/runtime/wotm_trainview.inc',
     'native/runtime/wotm_trigcheck.inc', 'native/runtime/wotm_vu0_native.cpp', 'native/runtime/wotm_vu0_native.h',
     'native/runtime/wotm_vu1check.inc', 'native/runtime/wotm_world.inc', 'native/wotm_arcade.h', 'native/wotm_cheats.h', 'native/wotm_creator.hpp',
-    'native/wotm_detmath.cpp', 'native/wotm_detmath.hpp', 'native/wotm_disc.hpp', 'native/wotm_discchunks.hpp', 'native/wotm_embedded.hpp',
+    'native/wotm_detmath.cpp', 'native/wotm_detmath.hpp', 'native/wotm_disc.hpp', 'native/wotm_discchunks.hpp', 'native/wotm_dropin.hpp', 'native/wotm_embedded.hpp',
     'native/wotm_fightbook.hpp', 'native/wotm_fmv.hpp', 'native/wotm_freecam.h', 'native/wotm_guestmem.hpp', 'native/wotm_hudedge.hpp',
     'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_keylatch.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp',
     'native/wotm_mapedit.hpp', 'native/wotm_mapedit_live.h', 'native/wotm_memhash.hpp',
     'native/wotm_menucpus.h', 'native/wotm_model.hpp', 'native/wotm_mods.hpp', 'native/wotm_mouse.hpp',
     'native/wotm_netstatus.h', 'native/wotm_pace.hpp', 'native/wotm_pad_clock.hpp', 'native/wotm_personalpause.hpp',
     'native/wotm_prompts.h', 'native/wotm_rollback.hpp', 'native/wotm_savemirror.hpp',
-    'native/wotm_savepics.hpp', 'native/wotm_settings.hpp', 'native/wotm_snd.hpp', 'native/wotm_stagemap.cpp', 'native/wotm_stagemap.hpp',
+    'native/wotm_savepics.hpp', 'native/wotm_seats.hpp', 'native/wotm_settings.hpp', 'native/wotm_snd.hpp', 'native/wotm_stagemap.cpp', 'native/wotm_stagemap.hpp',
     'native/wotm_syms.h', 'native/wotm_tint.hpp', 'native/wotm_training.h', 'native/wotm_trig_goldens.hpp', 'native/wotm_web.h',
     'native/wotm_webdisc.cpp', 'native/wotm_webfs.cpp', 'native/wotm_websave.cpp', 'native/wotm_zip.hpp',
 )
@@ -134,8 +162,8 @@ def ps2recomp_head(runtime):
 
 
 def compute(repo, runtime, build, ps2recomp_commit=None, simulation=False):
-    """The full id, or with simulation=True the simulation id (native/ without PRESENTATION and NOT_IN_GAME)."""
-    left_out = PRESENTATION + NOT_IN_GAME
+    """The full id, or with simulation=True the simulation id (native/ without PRESENTATION, NOT_IN_GAME and SERVER_ONLY)."""
+    left_out = PRESENTATION + NOT_IN_GAME + SERVER_ONLY
     for p in left_out:
         if not p.startswith('native/') or p.endswith('/') or '\\' in p:
             raise ValueError(f'{p!r}: a left-out entry is written native/<path>, forward slashes, no trailing slash')

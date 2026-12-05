@@ -21,6 +21,10 @@ namespace wotm_monsters
 
     constexpr int kMaxList = 16;
 
+    // The most players of one monster in a lobby: the stock costumes (the fifth would repeat costume 0), and the homing bugs of Preytor all come from
+    // one pool of 12 (three each), which a fifth overflows into other globals. Created skins of the monster count too
+    constexpr int kMaxOfOne = 4;
+
     // Does the list fit what's on the disc, given the costumes that WOTM_MATCH and lobby matches hand out (userintMainDirect,
     // wotm_overrides.cpp)? `asked[i]` is the requested costume (-1, or asked null: automatic); requests are placed first (the first
     // to ask gets it), then each automatic one takes the lowest free costume of the same monster starting at firstCostume, and with

@@ -1,5 +1,5 @@
-// ABOUTME: Measures what the game's audio puts out: a probe in the page wraps the ScriptProcessor callback raylib's web audio uses and
-// ABOUTME: accumulates the loudness (RMS and peak) of every buffer, which a check reads over a window of time.
+// ABOUTME: Measures what the game's audio puts out: the loudness (RMS and peak) of what the audio worklet played, which the page keeps in
+// ABOUTME: Module.wotmAudio, or of every buffer of the ScriptProcessor raylib's web audio uses (a probe in the page), over a window of time.
 import { sleep } from './player.mjs';
 
 // Installed before the game makes its audio context (a context init script). Counts the samples the game's own handler wrote into
@@ -33,6 +33,14 @@ export function audioProbe() {
 
 // The loudness of the game's output over the next `ms`: { rms, peak, buffers } (rms -1 when no buffer came)
 export async function listen(page, ms) {
+  const mark = () => page.evaluate(() => { const a = window.Module?.wotmAudio; return a ? { frames: a.frames, sumSquares: a.sumSquares, buffers: a.buffers, peak: a.peak } : null; });
+  if (await page.evaluate(() => { const a = window.Module?.wotmAudio; if (a) a.peak = 0; return !!a; })) {   // the worklet counts on the audio thread
+    const before = await mark();
+    await sleep(ms);
+    const a = await mark();
+    const frames = a.frames - before.frames;
+    return { rms: frames ? Math.sqrt((a.sumSquares - before.sumSquares) / (2 * frames)) : -1, peak: a.peak, buffers: a.buffers - before.buffers };
+  }
   await page.evaluate(() => { window.__audio = { ...window.__audio, n: 0, sumSquares: 0, peak: 0, buffers: 0 }; });
   await sleep(ms);
   const a = await page.evaluate(() => window.__audio);

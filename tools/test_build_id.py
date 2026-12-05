@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # ABOUTME: Tests for tools/build_id.py (the build identity the netcode compares): the same input in different folders gives the same id,
-# ABOUTME: any change of code changes it, and the compiler doesn't. Run: python tools/test_build_id.py
+# ABOUTME: any change of code changes it, the compiler and the server-only files don't. Run: python tools/test_build_id.py
+import posixpath
 import re
 import sys
 import tempfile
@@ -27,6 +28,8 @@ def make_tree(root, ver='14.44.35207', native_text='int a;\n', crlf=False):
         repo / 'native' / 'a.hpp': native_text,
         repo / 'native' / 'runtime' / 'b.inc': 'void f();\n',
         repo / 'native' / 'net' / 'build' / 'junk.obj': 'ignored\n',   # build output: not part of the id
+        repo / 'native' / 'net' / 'wotm_net_proto.hpp': 'struct Hello {};\n',   # the wire: clients and server compile it
+        repo / 'native' / 'net' / 'wotm_net_server.cpp': 'void serve();\n',   # only wotm_server compiles it
         repo / 'tools' / 'runtime_patch' / 'wotm-runtime.patch': '+x\n',
         repo / 'recomp' / 'retail' / 'f_100.cpp': 'void f_100() {}\n',
         runtime / 'build_dev' / 'CMakeCache.txt': CACHE.format(ver=ver, repo=str(repo).replace('\\', '/')),
@@ -35,6 +38,58 @@ def make_tree(root, ver='14.44.35207', native_text='int a;\n', crlf=False):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(text.replace('\n', nl).encode())
     return repo, runtime
+
+
+INCLUDE = re.compile(r'^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>|(\S+))', re.M)
+
+
+def client_includes(repo=None, roots=None):
+    """Follows the include graph from the files the clients compile. Returns (reached, parents, unfollowed): the repo-relative paths
+    reached (the roots too), each included file's first includer, and the include lines the walk cannot follow (a macro).
+    Default roots: every file in native/ (as tree_digest lists them) under SIMULATION or PRESENTATION, and every include the runtime
+    patches add to PS2Recomp's sources (the + lines of tools/runtime_patch/*.patch, resolved like an include from native/).
+    An include is resolved by path (from the including file's folder, then the clients' include folders native/, native/runtime and
+    native/net, then the repo) and, failing that, by basename against the files of those three folders (a spelling the walk does not
+    know), so no spelling slips past. native/tests holds stubs of PS2Recomp's headers, so basenames are not matched there."""
+    repo = repo or build_id.REPO
+    include_dirs = ('native', 'native/runtime', 'native/net')
+    files = {p.relative_to(repo).as_posix() for p in (repo / 'native').rglob('*')
+             if p.is_file() and not {'build', '__pycache__'} & set(p.relative_to(repo).parts[:-1])}
+    by_name = {}
+    for rel in files:
+        if posixpath.dirname(rel) in include_dirs:
+            by_name.setdefault(posixpath.basename(rel), []).append(rel)
+
+    def resolve(target, from_rel):
+        for folder in (posixpath.dirname(from_rel),) + include_dirs + ('',):
+            rel = posixpath.normpath(posixpath.join(folder, target))
+            if rel in files:
+                return [rel]
+        return by_name.get(posixpath.basename(target), [])   # a system or PS2Recomp header, unless an include folder has that name
+
+    stack = []
+    if roots is None:
+        roots = [rel for rel in files if any(rel == e or rel.startswith(e + '/') for e in build_id.SIMULATION + build_id.PRESENTATION)]
+        for patch in sorted((repo / 'tools' / 'runtime_patch').glob('*.patch')):
+            for line in patch.read_text(errors='replace').splitlines():
+                if line.startswith('+') and (m := INCLUDE.match(line[1:])):
+                    for rel in resolve(m.group(1) or m.group(2) or m.group(3), 'native/'):
+                        stack.append((rel, patch.relative_to(repo).as_posix()))
+    stack += [(rel, None) for rel in sorted(roots)]
+    reached, parents, unfollowed = set(), {}, []
+    while stack:
+        rel, parent = stack.pop()
+        if rel in reached:
+            continue
+        reached.add(rel)
+        if parent is not None:
+            parents[rel] = parent
+        for quoted, angled, other in INCLUDE.findall((repo / rel).read_text(errors='replace')):
+            if other:
+                unfollowed.append(f'{rel}: #include {other}')
+                continue
+            stack += [(r, rel) for r in resolve(quoted or angled, rel) if r not in reached]
+    return reached, parents, sorted(unfollowed)
 
 
 class BuildIdTest(unittest.TestCase):
@@ -102,8 +157,9 @@ class BuildIdTest(unittest.TestCase):
 
 
 class SimulationIdTest(unittest.TestCase):
-    """The simulation id leaves out the files that only draw or present (build_id.PRESENTATION and NOT_IN_GAME): two builds that differ only there
-    compute the same states and may share a lobby; the full id still tells them apart (it picks the build a page loads)."""
+    """The simulation id leaves out the files that only draw or present (build_id.PRESENTATION), the ones not in the game (NOT_IN_GAME) and
+    the ones only wotm_server compiles (SERVER_ONLY): two builds that differ only there compute the same states and may share a lobby; the
+    full id still tells them apart (it picks the build a page loads)."""
 
     def ids(self, repo, runtime):
         return (build_id.compute(repo, runtime, 'build_dev', ps2recomp_commit='2c5fbb9', simulation=True),
@@ -143,6 +199,60 @@ class SimulationIdTest(unittest.TestCase):
             (repo / 'tools' / 'runtime_patch' / 'wotm-runtime.patch').write_text('+y\n')
             self.assertNotEqual(sim, self.ids(repo, runtime)[0])
 
+    def test_a_server_only_change_leaves_the_simulation_id(self):
+        # wotm_server is the only binary that compiles native/net's server files: a change there changes no player's states, so the
+        # players keep their build and only the server is redeployed. The wire (wotm_net_proto.hpp) is compiled by the clients too
+        # and still moves the id
+        with tempfile.TemporaryDirectory() as a:
+            repo, runtime = make_tree(Path(a))
+            sim, full = self.ids(repo, runtime)
+            (repo / 'native' / 'net' / 'wotm_net_server.cpp').write_text('void serve(int more);\n')
+            self.assertIn('native/net/wotm_net_server.cpp', build_id.SERVER_ONLY)
+            self.assertEqual(sim, self.ids(repo, runtime)[0])
+            self.assertNotEqual(full, self.ids(repo, runtime)[1])
+            (repo / 'native' / 'net' / 'wotm_net_proto.hpp').write_text('struct Hello { int version; };\n')
+            self.assertNotEqual(sim, self.ids(repo, runtime)[0])
+
+    def test_server_only_files_are_compiled_by_no_client(self):
+        # the proof that a SERVER_ONLY (or NOT_IN_GAME) file never reaches a player's build: the include graph, followed from every file
+        # the clients compile (SIMULATION and PRESENTATION, plus the includes the runtime patch adds to PS2Recomp's sources), never
+        # reaches one. The clients link the whole wotm_net static library, but the linker only pulls an object that something they
+        # compiled refers to, and that needs the object's header. A client file with an include the walk cannot follow (a macro) fails
+        reached, parents, unfollowed = client_includes()
+        self.assertEqual(unfollowed, [], 'includes the walk cannot follow')
+        for must in ('native/net/wotm_net_proto.hpp', 'native/net/wotm_net_client.hpp', 'native/net/wotm_net_wslink.hpp', 'native/wotm_syms.h'):
+            self.assertIn(must, reached, 'the walk did not reach a file the clients compile: it is broken')
+        left_out = build_id.SERVER_ONLY + build_id.NOT_IN_GAME
+        for rel in sorted(reached):
+            if any(rel == e or rel.startswith(e + '/') for e in left_out):
+                chain, at = [rel], rel
+                while at in parents:
+                    at = parents[at]
+                    chain.append(at)
+                self.fail(f'a client compiles {rel}, filed as left out: ' + ' <- '.join(chain))
+        for rel in build_id.SERVER_ONLY:
+            self.assertTrue(rel.startswith('native/net/'), f'{rel}: only native/net has server-only code')
+
+    def test_the_include_walk_follows_every_spelling(self):
+        # the forms an include takes in native/ and the patch: "x", <x>, "net/x", "../net/x", "./x", "native/net/x", a trailing comment,
+        # and a macro, which the walk refuses instead of guessing
+        with tempfile.TemporaryDirectory() as a:
+            native = Path(a) / 'native'
+            (native / 'net').mkdir(parents=True)
+            (native / 'runtime').mkdir()
+            (native / 'net' / 'a.hpp').write_text('#include <b.hpp>\n')
+            (native / 'net' / 'b.hpp').write_text('')
+            (native / 'net' / 'c.hpp').write_text('')
+            (native / 'runtime' / 'r.inc').write_text('#include "../net/c.hpp"  // comment\n# include  "./s.inc"\n#include "native/net/b.hpp"\n')
+            (native / 'runtime' / 's.inc').write_text('#include INCLUDE_MACRO\n#include <cstdio>\n')
+            (native / 'top.cpp').write_text('#include "net/a.hpp"\n#include "runtime/r.inc"\n')
+            reached, parents, unfollowed = client_includes(Path(a), ['native/top.cpp'])
+            self.assertEqual(reached, {'native/top.cpp', 'native/net/a.hpp', 'native/net/b.hpp', 'native/net/c.hpp', 'native/runtime/r.inc',
+                                       'native/runtime/s.inc'})
+            self.assertIn(parents['native/net/b.hpp'], ('native/net/a.hpp', 'native/runtime/r.inc'))   # b.hpp is included from both
+            self.assertNotIn('native/top.cpp', parents)
+            self.assertEqual(unfollowed, ['native/runtime/s.inc: #include INCLUDE_MACRO'])
+
     def test_the_simulation_id_differs_from_the_full_id(self):
         # a page compares one and loads by the other: they must never be mistaken for each other
         with tempfile.TemporaryDirectory() as a:
@@ -161,27 +271,32 @@ class SimulationIdTest(unittest.TestCase):
             self.assertEqual((out / 'wotm.fullid').read_text(), full + '\n')
 
     def test_the_core_simulation_files_are_never_left_out(self):
-        core = ('native/runtime/wotm_sync.inc', 'native/runtime/wotm_overrides.cpp', 'native/runtime/wotm_live.inc', 'native/net',
+        core = ('native/runtime/wotm_sync.inc', 'native/runtime/wotm_overrides.cpp', 'native/runtime/wotm_live.inc',
+                'native/net/wotm_net_proto.hpp', 'native/net/wotm_lockstep.hpp', 'native/net/wotm_net_client.cpp', 'native/net/wotm_modifiers.hpp',
+                'native/net/wotm_monsters.hpp', 'native/net/wotm_confighash.hpp', 'native/net/wotm_prediction.hpp', 'native/net/CMakeLists.txt',
                 'native/runtime/wotm_snd.inc', 'native/runtime/wotm_rollback.inc', 'native/wotm_detmath.cpp', 'native/wotm_lockon.hpp',
                 'native/runtime/wotm_creator.inc', 'native/wotm_model.hpp', 'native/wotm_tint.hpp', 'native/runtime/wotm_mapedit_view.inc',
                 'native/runtime/wotm_trainview.inc', 'native/runtime/wotm_orbit.inc', 'native/runtime/wotm_pad.inc',
                 'native/runtime/wotm_modifiers.inc')
         for rel in core:
-            self.assertFalse(any(rel == p or rel.startswith(p + '/') or p.startswith(rel + '/') for p in build_id.PRESENTATION + build_id.NOT_IN_GAME), rel)
+            left_out = build_id.PRESENTATION + build_id.NOT_IN_GAME + build_id.SERVER_ONLY
+            self.assertFalse(any(rel == p or rel.startswith(p + '/') or p.startswith(rel + '/') for p in left_out), rel)
+            self.assertTrue(any(rel == p or rel.startswith(p + '/') for p in build_id.SIMULATION), rel)
 
     def test_every_native_file_is_classified_exactly_once(self):
         # a new file in native/ must be filed as simulation, presentation or not in the game, or this fails: nobody picks by accident
         # (an unlisted file would count as simulation and fork the id for every PR that touches it)
-        lists = {'SIMULATION': build_id.SIMULATION, 'PRESENTATION': build_id.PRESENTATION, 'NOT_IN_GAME': build_id.NOT_IN_GAME}
+        lists = {'SIMULATION': build_id.SIMULATION, 'PRESENTATION': build_id.PRESENTATION, 'NOT_IN_GAME': build_id.NOT_IN_GAME,
+                 'SERVER_ONLY': build_id.SERVER_ONLY}
         for p in (build_id.REPO / 'native').rglob('*'):
             rel = p.relative_to(build_id.REPO).as_posix()
             if not p.is_file() or {'build', '__pycache__'} & set(rel.split('/')[:-1]):   # as tree_digest: folders, not the file's name
                 continue
             homes = [(name, e) for name, entries in lists.items() for e in entries if rel == e or rel.startswith(e + '/')]
-            self.assertEqual(len(homes), 1, f'{rel}: file it under exactly one entry of SIMULATION, PRESENTATION, NOT_IN_GAME (now {homes})')
+            self.assertEqual(len(homes), 1, f'{rel}: file it under exactly one entry of SIMULATION, PRESENTATION, NOT_IN_GAME, SERVER_ONLY (now {homes})')
 
     def test_every_listed_entry_exists(self):
-        for entries in (build_id.SIMULATION, build_id.PRESENTATION, build_id.NOT_IN_GAME):
+        for entries in (build_id.SIMULATION, build_id.PRESENTATION, build_id.NOT_IN_GAME, build_id.SERVER_ONLY):
             for rel in entries:
                 self.assertTrue((build_id.REPO / rel).exists(), f'{rel}: listed but not in the repo')
                 self.assertTrue(rel.startswith('native/') and not rel.endswith('/') and '\\' not in rel,

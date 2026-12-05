@@ -50,6 +50,8 @@
 #include "wotm_keylatch.hpp"         // pad presses during an online wait reach the samples (wotm_sync.inc)
 #include "wotm_rollback.hpp"         // snapshots of the game state and the synctest schedule (wotm_rollback.inc)
 #include "wotm_memhash.hpp"          // the desync check's block hashes (wotm_sync.inc netHash)
+#include "wotm_dropin.hpp"           // the state a late joiner gets, as what changed since the fight's first frame (wotm_dropin.inc)
+#include "wotm_seats.hpp"            // a world fight's seats 5 to 8 between the AI and a player (wotm_multi.inc)
 #ifdef __EMSCRIPTEN__
 #include "wotm_web.h"                 // browser: the tab is hidden (Away), a long network wait for the page to offer leaving (wotm_sync.inc)
 #endif
@@ -114,8 +116,8 @@ void wotmBarRect(float x0, float y0, float x1, float y1, uint8_t r, uint8_t g, u
 void wotmBarTex(float x0, float y0, float x1, float y1, uint64_t tex0, float u0, float v0, float u1, float v1);   // wotm_live.inc: portrait
 void wotmBarView(int view);   // wotm_live.inc: view of the bars that follow
 void wotmSoundFrame(unsigned fields, bool output);   // wotm_snd.inc: sound advances one game frame (deterministic mode)
+void wotmSoundBankChurn(uint32_t frame);              // wotm_snd.inc: WOTM_SND_BANKCHURN, a sound bank loaded and unloaded in the fight (a rollback check)
 wotm::rollback::Piece wotmSoundRollbackPiece();   // wotm_snd.inc: the sound engine as a rollback snapshot piece
-uint32_t wotmSoundBankGeneration();               // wotm_snd.inc: sound banks loaded and unloaded so far (a change is a barrier)
 bool wotmPersonalPause(uint16_t buttons, uint8_t ly, bool &start);   // wotm_mainmenu.inc: network match, this player's own menu (personal pause)
 bool wotmPersonalOptions();   // wotm_mainmenu.inc: the personal pause's RECOMPILED OPTIONS is open (it reads the devices itself)
 void wotmPadWaitPoll(bool on);   // wotm_pad.inc: a network wait's pad polls begin (true) and end (false)
@@ -145,6 +147,7 @@ std::atomic<uint32_t> g_wotmCheatKill{0};
 #include "wotm_detmath.hpp"   // trig with the same bits on every machine, for results that reach guest RAM (wotm_orbit.inc, lock-on)
 #include "wotm_zip.hpp"   // the stages' .TEX/.RTX unzip on the host (zipInflateCodesNative)
 #include "ps2_stubs.h"   // the runtime's host state the game reads back (wotm_rollback.inc)
+#include "wotm_vu0_native.h"   // wotmVu0UseExact, for WOTM_SIMAB (wotm_simab.inc)
 std::atomic<bool> g_wotmFreeCam{false};
 std::atomic<bool> g_wotmFreeCamPad{false};
 std::mutex g_wotmFreeCamM;
@@ -279,6 +282,13 @@ namespace
         void init(PS2Runtime &runtime);
         void installRedoSkips(PS2Runtime &runtime);   // WOTM_SYNCTEST_REDO_SKIP: after every other hook
         double g_paceWaitMs = 0.0;   // the pacing wait in this boundary (waitMinRateByVblanks): not the game's time
+    }
+    namespace wotm_dropin   // wotm_dropin.inc (after wotm_rollback.inc, whose snapshot it sends)
+    {
+        bool catchingUp();                                   // a late joiner running the frames since the state it restored: unpaced, not drawn, silent
+        void started(uint32_t delay);                        // netStart: the fight's starting delay (its neutral frames)
+        void boundary(uint8_t *rdram, R5900Context *ctx);    // rtMain's frame boundary, right after wotm_rollback::boundary
+        void init();
     }
 #include "wotm_sync.inc"
     namespace wotm_modifiers   // wotm_modifiers.inc (below, after the RAM helpers it uses)
@@ -1234,6 +1244,8 @@ namespace
         g_origTimerInit(rdram, ctx, runtime);
     }
 
+#include "wotm_simab.inc"   // WOTM_SIMAB: the two VU0 arithmetic paths timed against each other
+
     void waitMinRateByVblanks(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         // only on entry: resuming mid-function (after a sceGsSyncV in the loop) already has D_006F8DC0 updated. A rollback (WOTM_ROLLBACK)
@@ -1242,6 +1254,7 @@ namespace
         {
             // a frame run again by a rollback was drawn, logged, paced and stopped on the first time: only its state is redone
             const bool redo = wotm_rollback::resimulating();
+            wotm_simab::frameEnd(redo);   // the frame just computed, timed (WOTM_SIMAB)
             // [field] for the previous frame: this runs every frame (timerGetUpdateRate doesn't: in the menu and at the start of a stage
             // there are frames with no call, and the line added up two frames)
             if (g_fieldLog && !redo)
@@ -1252,7 +1265,7 @@ namespace
             if (!redo)
                 emitChaseHud(rdram);
             wotm_split4::trainingHudLate(rdram, ctx, runtime);   // training mode: the dummy's HUD if HUD 0's update was paused
-            if (!redo)
+            if (!redo && !wotm_dropin::catchingUp())
                 wotmCaptureFrame(rdram);
             // pause (F7/F6/F8, wotm_foto.inc): the finished frame stays on screen and the next one doesn't start. A frame with a stop counts as 1 field:
             // the stopped time doesn't become dt (without this updateRate dropped to the floor and the game took a 1/30 step on resume)
@@ -1281,7 +1294,7 @@ namespace
                 wotm_save::poll(rdram);   // what the sceGsSyncV that timer1Handler skipped would have polled (syncVTapped)
             const int frameVsyncs = wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods);
             const auto paceFrom = std::chrono::steady_clock::now();
-            if (wotm_sync::g_fixedStep && g_frameStartValid && !redo)
+            if (wotm_sync::g_fixedStep && g_frameStartValid && !redo && !wotm_dropin::catchingUp())   // a joiner catching up runs unpaced
             {
                 EeScheduler &ee = runtime->eeScheduler();
                 const uint64_t until = g_frameStartVsync + static_cast<uint64_t>(frameVsyncs);
@@ -1292,7 +1305,9 @@ namespace
 #endif
             wotm_rollback::played();               // the hybrid netcode's frame cost (WOTM_ROLLBACK)
             wotm_rollback::boundary(rdram, ctx);   // snapshot, synctest (WOTM_SYNCTEST)
+            wotm_dropin::boundary(rdram, ctx);     // drop-in: the first frame, the state for a joiner, a joiner's restore and catch-up
             wotm_sync::frame(rdram, kFieldCounter, kFieldCounterAtStart, kFieldsForAverage);   // fixed step and state hash (WOTM_FIXEDSTEP, WOTM_STATEHASH)
+            wotm_simab::frameStart();   // the next frame's variant and start time (WOTM_SIMAB)
         }
         g_origWaitMinRate(rdram, ctx, runtime);
     }
@@ -2312,6 +2327,7 @@ namespace
 
 #include "wotm_modifiers.inc"   // gameplay modifiers: Super Jump, Fast Monsters, Turbo
 #include "wotm_rollback.inc"   // rollback snapshots and WOTM_SYNCTEST (after the state it saves)
+#include "wotm_dropin.inc"     // mid-fight drop-in: the state from a member to a joiner (its snapshot is the rollback's)
 }
 
 namespace
@@ -2334,6 +2350,7 @@ namespace
     bool g_barRawOk = false;
     float g_barWorld[3] = {};    // the world point that drawHealthIcon projected (photo mode: bars and icon follow the camera)
     bool g_anchorDone = true;    // this drawHealthIcon's icon has already been recorded (wotmHudAnchor)
+    uint32_t g_iconHudView = 0;  // Hud::view of the drawHealthIcon in progress (hudedge::healthIconX)
 
     float barFrac(uint8_t *rdram, uint32_t cur, uint32_t max)
     {
@@ -2569,6 +2586,8 @@ namespace
             g_barDone = false;
             g_barRawOk = false;
             g_anchorDone = false;
+            const uint32_t hud = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
+            g_iconHudView = ramOk(hud, 4u) ? FAST_READ32(hud) : 0u;
         }
         g_origDrawHealthIcon(rdram, ctx, runtime);
         g_anchorDone = true;
@@ -2597,6 +2616,10 @@ namespace
     {
         const uint32_t ra = GPR_U32(ctx, 31);
         const bool fromIcon = ctx->pc == kAddPoly && ra >= kDrawHealthIcon && ra < kDrawHealthIcon + kDrawHealthIconSize;
+        // one full view per player: the HUD on view 1 placed its icon for the right split-screen half (wotm::hudedge::healthIconX)
+        if (fromIcon && wotm_multi::perPlayerViews() && g_iconHudView > 0u && FAST_READ32(wotm::sym::gUseUnifiedView) == 0u &&
+            FAST_READ32(kGame + 0x1203D8) == 2u)
+            SET_GPR_U32(ctx, 5, static_cast<uint32_t>(wotm::hudedge::healthIconX(static_cast<int32_t>(GPR_U32(ctx, 5)), true)));
         if (!fromIcon || !g_barMonster)
         {
             // game icon (no bars): record the center and the world point, so photo mode can carry it along with the camera
@@ -3116,6 +3139,15 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                     g_aiVsAiMask |= 1u << (*p - '1');
         }
     }
+    // a world fight (MATCH bots=, wotm_dropin.inc): its seats 1 to 4 nobody took are under the AI for the whole fight (seats 5 to 8
+    // change hands at a frame: wotm_multi.inc)
+    if (const char *b = std::getenv("WOTM_NETBOTS"); b && *b)
+    {
+        const std::vector<bool> seats = wotm_net::proto::seatList(b, 8);
+        for (int i = 0; i < 4; ++i)
+            if (seats[static_cast<size_t>(i)])
+                g_aiVsAiMask |= 1u << i;
+    }
     if (livesOverride())
     {
         runtime.registerFunction(wotm::fn::InitPlayerLives__5Shell, &initPlayerLivesFixed);
@@ -3140,6 +3172,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     wotm_multi::install(runtime);   // after the LoadLevelFiles hook (stage load), which it wraps
     wotm_sync::init(runtime);
     wotm_rollback::init(runtime);   // after wotm_sync (WOTM_SYNCTEST needs its fixed step)
+    wotm_dropin::init();            // after wotm_sync (its network match)
     wotm_modifiers::install(runtime);   // after the direct match's userintMain, which it chains
     wotm_world::install(runtime);       // before the debug cheats below, whose Monster::update and takeDamage hooks wrap its
     if ((g_origFfaOptions1P = runtime.lookupFunction(kFfaOptions1P)))

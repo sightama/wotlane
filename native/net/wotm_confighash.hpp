@@ -12,7 +12,7 @@ namespace wotm_net::confighash
     inline constexpr const char *kVars[] = {"WOTM_MATCH",    "WOTM_PLAYERS", "WOTM_AIVSAI",    "WOTM_RATEMIN", "WOTM_FIXEDSTEP",
                                             "WOTM_SEED",     "WOTM_HIGHRAM", "WOTM_ENEMYBARS", "WOTM_CHEATS",  "WOTM_CLOAK",
                                             "WOTM_SAVEJSON", "WOTM_FREECAM", "WOTM_KILLTARGET", "WOTM_30HZ",   "WOTM_MODE",
-                                            "PS2X_NOOP"};
+                                            "WOTM_NETBOTS", "PS2X_NOOP"};
 
     // "NAME=value;" for every variable in kVars, in order (unset = empty); `get` looks a variable up (std::getenv in the game)
     template <typename Getenv>

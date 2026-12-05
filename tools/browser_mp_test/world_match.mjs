@@ -1,6 +1,6 @@
 // ABOUTME: Real world match check: a local wotm_server --world and a built site, two headless muted pages join the global world through the
 // ABOUTME: front panel, the game starts on its own, state hashes agree on every shared frame and both K/D counters show the same numbers.
-// Usage: node tools/browser_mp_test/world_match.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--keep-shots <dir>] [--touch]
+// Usage: node tools/browser_mp_test/world_match.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--monsters 3,5] [--frames 400] [--deadline 420] [--keep-shots <dir>] [--touch]
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -9,8 +9,9 @@ import { REPO, freePort, launchBrowsers, loadPlaywright } from './lib/infra.mjs'
 
 const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
 const site = arg('--site'), data = arg('--data'), shots = arg('--keep-shots'), touch = process.argv.includes('--touch');
-if (!site || !data) {
-  console.log('usage: node tools/browser_mp_test/world_match.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--keep-shots <dir>]');
+const [m1, m2] = (arg('--monsters') || '3,5').split(',');
+if (!site || !data || !m1 || !m2) {
+  console.log('usage: node tools/browser_mp_test/world_match.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--monsters 3,5] [--keep-shots <dir>]');
   process.exit(2);
 }
 if (shots) mkdirSync(shots, { recursive: true });
@@ -35,7 +36,7 @@ try {
   const pw = await loadPlaywright();
   const [browser] = await launchBrowsers(pw, { n: 2, unlockFrames: true });   // muted, software GL as the other checks
   const players = [];
-  for (const [name, monster] of [['Ana', '3'], ['Bia', '5']]) {
+  for (const [name, monster] of [['Ana', m1], ['Bia', m2]]) {
     // with --touch the first player is a phone in landscape: touch controls, and the server runs the match at 30 Hz
     const phone = touch && name === 'Ana';
     const page = await (await browser.newContext(phone ? { viewport: { width: 800, height: 360 }, hasTouch: true, isMobile: true } : { viewport: { width: 640, height: 400 } })).newPage();
@@ -53,10 +54,10 @@ try {
   // the countdown ends, the match starts and the game loads on both pages (a first load downloads the disc chunks)
   const logOf = (p) => p.page.evaluate(() => (window.wotmLog || []).join('\n'));
   // the server's own view (a diag line per player every 5 s) says how far each game has run; software GL in two pages is slow
-  const FRAMES = 400;
+  const FRAMES = Number(arg('--frames') || 400);
   const framesOf = (log, name) => Math.max(0, ...[...log.matchAll(new RegExp(`src=client lobby=WRLD player=${name} [^\\n]* frame=(\\d+) `, 'g'))].map((m) => Number(m[1])));
   const readServerLog = () => readFileSync(join(work, 'servers.log'), 'utf8');
-  const until = Date.now() + 420000;
+  const until = Date.now() + 1000 * Number(arg('--deadline') || 420);   // seconds: a busy machine needs longer
   while (Date.now() < until && !players.every((p) => framesOf(readServerLog(), p.name) >= FRAMES)) await sleep(2000);
   const serverLog = readServerLog();
   check(`both games ran ${FRAMES} frames together`, players.every((p) => framesOf(serverLog, p.name) >= FRAMES), players.map((p) => `${p.name} ${framesOf(serverLog, p.name)}`).join(', '));

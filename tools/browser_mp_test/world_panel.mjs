@@ -18,7 +18,7 @@ const work = mkdtempSync(join(os.tmpdir(), 'world-panel-'));
 const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
 const log = openSync(join(work, 'servers.log'), 'w');
 const children = [
-  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '12'], { stdio: ['ignore', log, log] }),
+  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '60'], { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', join(REPO, 'web'), '--data', work], { stdio: ['ignore', log, log] }),
 ];
 const stop = () => children.forEach((c) => c.kill());
@@ -38,11 +38,11 @@ try {
   const text = (page, sel) => page.locator(sel).innerText();
   const shot = (page, name) => shots && page.screenshot({ path: join(shots, name + '.png') });
 
-  // a visitor without ?world=1 never sees the button, even though the server lists the world
+  // a visitor with ?world=0 never sees the button, even though the server lists the world
   const visitor = await (await browser.newContext({ viewport: { width: 420, height: 900 } })).newPage();
-  await visitor.goto(`http://127.0.0.1:${web}/?server=ws://127.0.0.1:${ws}`);
+  await visitor.goto(`http://127.0.0.1:${web}/?world=0&server=ws://127.0.0.1:${ws}`);
   await visitor.waitForFunction(() => !/Looking for open lobbies/.test(document.getElementById('lobbies').textContent), null, { timeout: 15000 });
-  check('a visitor without the flag does not see the world button', await visitor.locator('#joinWorld').isHidden() && await visitor.locator('#worldStatus').isHidden());
+  check('a visitor with ?world=0 does not see the world button', await visitor.locator('#joinWorld').isHidden() && await visitor.locator('#worldStatus').isHidden());
   const a = await open('Ana');
   await a.locator('#joinWorld:not([hidden])').waitFor({ timeout: 15000 });
   check('the button shows once the server lists the world', true);
@@ -58,15 +58,30 @@ try {
   const b = await open('Bia');
   await b.waitForFunction(() => /1 of 8 waiting/.test(document.getElementById('worldStatus').textContent), null, { timeout: 8000 });
   check('a second page sees the world waiting with one in it', true);
-  await b.selectOption('#monster', '5');
+  await b.selectOption('#monster', '3');
   await b.click('#joinWorld');
   await b.locator('#inLobby:not([hidden])').waitFor({ timeout: 10000 });
-  await b.waitForFunction(() => [...document.getElementById('monster').options].find((o) => o.value === '3')?.disabled, null, { timeout: 5000 });
-  check('the species another player has is greyed out in the picker', true);
-  await shot(b, 'card_second');
+  const bOpt3Disabled = await b.evaluate(() => [...document.getElementById('monster').options].find((o) => o.value === '3')?.disabled);
+  check('a second player can pick the same species and it stays enabled', !bOpt3Disabled);
+  for (const name of ['Cy', 'Dan']) {
+    const p = await open(name);
+    await p.locator('#joinWorld:not([hidden])').waitFor({ timeout: 15000 });
+    await p.selectOption('#monster', '3');
+    await p.click('#joinWorld');
+    await p.locator('#inLobby:not([hidden])').waitFor({ timeout: 10000 });
+  }
+  const e = await open('Eva');
+  await e.locator('#joinWorld:not([hidden])').waitFor({ timeout: 15000 });
+  await e.selectOption('#monster', '5');
+  await e.click('#joinWorld');
+  await e.locator('#inLobby:not([hidden])').waitFor({ timeout: 10000 });
+  await e.waitForFunction(() => [...document.getElementById('monster').options].find((o) => o.value === '3')?.disabled, null, { timeout: 5000 });
+  const bStillFree = await b.evaluate(() => ![...document.getElementById('monster').options].find((o) => o.value === '3')?.disabled);
+  check('once four others have a species it is greyed out for a fifth player, not for the four', bStillFree);
+  await shot(e, 'card_second');
 
-  // the countdown ends and the fight starts: both pages leave the front panel (the game itself is not served here)
-  await a.locator('#front[hidden]').waitFor({ state: 'attached', timeout: 15000 });
+  // the countdown ends and the fight starts: the pages leave the front panel (the game itself is not served here)
+  await a.locator('#front[hidden]').waitFor({ state: 'attached', timeout: 90000 });
   check('the fight starts on its own when the countdown ends', true);
 
   // the kills and deaths counter on a phone-width stage, fed a made-up score through the page's own mount (the game is not served here)

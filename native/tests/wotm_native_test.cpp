@@ -4,7 +4,10 @@
 #include "wotm_matchresult.hpp"
 #include "wotm_settings.hpp"
 #include "wotm_snd.hpp"
+#include "wotm_snd_web.hpp"
 #include "wotm_rollback.hpp"
+#include "wotm_dropin.hpp"
+#include "wotm_seats.hpp"
 #include "wotm_windowfit.hpp"
 #include "wotm_discchunks.hpp"
 #include "wotm_savemirror.hpp"
@@ -17,6 +20,8 @@
 #include "wotm_fightbook.hpp"
 #include "wotm_lockon.hpp"
 #include "wotm_hudedge.hpp"
+#include "wotm_chasecam.hpp"
+#include "wotm_bsp.hpp"
 #include "wotm_pace.hpp"
 #include "wotm_pad_clock.hpp"
 #include "wotm_keylatch.hpp"
@@ -53,6 +58,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <thread>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -711,6 +717,90 @@ namespace
         CHECK(!md::writeCsScale(ram.data(), static_cast<uint32_t>(ram.size()), 0xFFFFFFF0u, 2.f));          // no wrap around
     }
 
+    // Grow makes the hit volumes as big as the monster is drawn by scaling its body dimensions (m_bodyHeight 0xB4, m_heightAboveCOG 0xB8,
+    // m_rearOffset 0xC0, m_width 0xC4 and the reach at 0x2BC) for one stretch of game code. BodyScope scales the monsters it is given, once: a scope
+    // inside another does nothing; it puts the saved bits back by the addresses it was given, whatever happened in between, also when an exception
+    // leaves the stretch
+    TEST(grow_scales_the_body_for_one_stretch_and_puts_the_exact_bits_back)
+    {
+        namespace md = wotm::modifiers;
+        std::vector<uint8_t> ram(0x4000, 0);
+        const uint32_t m0 = 0x1000, m1 = 0x2000;
+        const float base[md::kBodyDims] = {10.f, 20.f, 3.f, 40.f, 7.f};
+        for (uint32_t m : {m0, m1})
+            for (uint32_t i = 0; i < md::kBodyDims; ++i)
+                std::memcpy(&ram[m + md::kBodyDimOffsets[i]], &base[i], 4);
+        const std::vector<uint8_t> before = ram;
+        auto at = [&](uint32_t m, uint32_t off) { float f; std::memcpy(&f, &ram[m + off], 4); return f; };
+        const uint32_t size = static_cast<uint32_t>(ram.size());
+        int depth = 0;
+
+        {   // both monsters scaled by their own factor; the exact bits come back at the end
+            const uint32_t addrs[2] = {m0, m1};
+            const int milli[2] = {1500, 1250};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 2);
+            CHECK(depth == 1 && scope.active());
+            for (uint32_t i = 0; i < md::kBodyDims; ++i)
+                CHECK(at(m0, md::kBodyDimOffsets[i]) == base[i] * 1.5f && at(m1, md::kBodyDimOffsets[i]) == base[i] * 1.25f);
+        }
+        CHECK(ram == before && depth == 0);
+
+        {   // the game's own size (1000) and a monster that is no monster (null-ish, or ending past the RAM) are left alone
+            const uint32_t addrs[3] = {m0, 0x10, 0x4000 - 8};
+            const int milli[3] = {1000, 1500, 1500};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 3);
+            CHECK(ram == before);
+        }
+        CHECK(ram == before && depth == 0);
+
+        {   // a scope inside a scope does nothing: the size is applied once, and only the outer one puts the bits back
+            const uint32_t addrs[1] = {m0};
+            const int milli[1] = {1500};
+            md::BodyScope outer(ram.data(), size, depth, addrs, milli, 1);
+            {
+                md::BodyScope inner(ram.data(), size, depth, addrs, milli, 1);
+                CHECK(!inner.active() && depth == 1);
+                CHECK(at(m0, 0xC4) == 40.f * 1.5f);   // not 40 * 1.5 * 1.5
+            }
+            CHECK(at(m0, 0xC4) == 40.f * 1.5f && depth == 1);
+        }
+        CHECK(ram == before && depth == 0);
+
+#ifndef __EMSCRIPTEN__   // the browser build has no C++ exceptions, so nothing unwinds through a stretch there
+        try   // an exception leaving the stretch (an unwind) still puts the bits back
+        {
+            const uint32_t addrs[1] = {m1};
+            const int milli[1] = {2000};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 1);
+            CHECK(at(m1, 0xB8) == 40.f);
+            throw 1;
+        }
+        catch (int) {}
+        CHECK(ram == before && depth == 0);
+#endif
+
+        {   // the addresses are copied when the scope opens: changing the caller's table afterwards does not move the restore
+            uint32_t addrs[1] = {m0};
+            const int milli[1] = {1500};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 1);
+            addrs[0] = m1;
+            (void)scope;
+        }
+        CHECK(ram == before);
+
+        {   // the game rewrote a dimension inside the stretch (nothing is known to: initDynamics only runs at the level's load): the base still goes back, and it is counted
+            const uint32_t addrs[1] = {m0};
+            const int milli[1] = {1500};
+            md::BodyScope scope(ram.data(), size, depth, addrs, milli, 1);
+            const float fresh = 99.f;
+            std::memcpy(&ram[m0 + 0xC4], &fresh, 4);
+            CHECK(scope.restore() == 1);
+            CHECK(at(m0, 0xC4) == 40.f && depth == 0);
+            CHECK(scope.restore() == 0);   // restoring twice does nothing more
+        }
+        CHECK(ram == before);
+    }
+
     // Fast Monsters: full speed almost at once (acceleration well above the speed factor) and every animation of a monster at
     // kFastAnim. A clip's speed changes without a jump in its time: running, its time keeps counting from the switch at the new rate;
     // paused, it stays where it was. The inverse factor gives the original speed back.
@@ -793,7 +883,7 @@ namespace
         const std::vector<std::string> want = {"WOTM_MATCH",     "WOTM_PLAYERS", "WOTM_AIVSAI", "WOTM_RATEMIN",    "WOTM_FIXEDSTEP",
                                                "WOTM_SEED",      "WOTM_HIGHRAM", "WOTM_ENEMYBARS", "WOTM_CHEATS",  "WOTM_CLOAK",
                                                "WOTM_SAVEJSON",  "WOTM_FREECAM", "WOTM_KILLTARGET", "WOTM_30HZ",   "WOTM_MODE",
-                                               "PS2X_NOOP"};
+                                               "WOTM_NETBOTS",   "PS2X_NOOP"};
         const std::vector<std::string> got(std::begin(wotm_net::confighash::kVars), std::end(wotm_net::confighash::kVars));
         CHECK(got == want);
     }
@@ -1255,6 +1345,178 @@ namespace
         CHECK(t.boundary(6) == S::SaveAndBack && t.back() == 4);
     }
 
+    // ---- mid-fight drop-in: the room's state, from a donor's PC to a joiner's (wotm_dropin.hpp) ----
+
+    constexpr uint32_t kDropInRam = PagedRam::kPages * rb::kPageBytes;   // the paged memory a joiner's restore may write
+
+    // One PC's state: paged RAM, a fixed piece, a piece whose size changes and a stream's samples (a blob). Two PCs that booted the same
+    // fight start equal: a joiner's baseline (its own fight's first frame) is the donor's
+    struct DropInPc
+    {
+        PagedRam ram;
+        uint8_t ctx[100] = {};
+        std::vector<uint8_t> items = {1, 2, 3};
+        rb::Blob stream = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(5000, 9));
+        rb::State st;
+        DropInPc()
+        {
+            ram.add(st);
+            st.add(rb::memoryPiece("context", ctx, sizeof ctx));
+            st.add({"items", [this](rb::Writer &w) { w.pod(uint32_t(items.size())); w.bytes(items.data(), items.size()); },
+                    [this](rb::Reader &r) { items.resize(r.count(1)); r.bytes(items.data(), items.size()); }});
+            st.add({"stream", [this](rb::Writer &w) { w.blob(stream); }, [this](rb::Reader &r) { stream = r.blob(); }});
+            for (uint32_t i = 0; i < ram.ram.size(); ++i)
+                ram.ram[i] = static_cast<uint8_t>(i * 13 + 1);
+        }
+        bool sameAs(const DropInPc &o) const { return ram.ram == o.ram.ram && std::memcmp(ctx, o.ctx, sizeof ctx) == 0 && items == o.items && *stream == *o.stream; }
+    };
+
+    // the donor's state at frame 900 (2 pages, the context, a longer list and a new stream changed since the baseline)
+    struct DropInPair
+    {
+        DropInPc donor, joiner;
+        rb::Snapshot donorBase, joinerBase, now;
+        wotm::dropin::Baseline baseline;
+        DropInPair()
+        {
+            donor.st.save(donorBase, 0);
+            joiner.st.save(joinerBase, 0);
+            baseline = wotm::dropin::baselineOf(donor.st, donorBase);
+            donor.ram.write(3 * rb::kPageBytes + 100, 77);
+            donor.ram.write(6 * rb::kPageBytes, 78);
+            donor.ctx[50] = 5;
+            donor.items = {4, 5, 6, 7, 8};
+            donor.stream = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(3000, 4));
+            donor.st.save(now, 900);
+        }
+    };
+
+    // the joiner rebuilds the donor's state over its own baseline and loads it: every piece equals the donor's
+    TEST(dropin_state_rebuilds_the_donors_over_the_joiners_baseline)
+    {
+        DropInPair p;
+        const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(why.empty() && got.frame == 900u);
+        CHECK(!p.joiner.sameAs(p.donor));
+        CHECK(p.joiner.st.load(got));
+        CHECK(p.joiner.sameAs(p.donor));
+    }
+
+    // only what changed since the baseline travels: the written pages and chunks, and a stream the baseline doesn't hold
+    TEST(dropin_state_sends_only_what_changed_since_the_baseline)
+    {
+        DropInPair p;
+        const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
+        CHECK(data.size() > 2u * rb::kPageBytes + 3000u);
+        CHECK(data.size() < 2u * rb::kPageBytes + 3000u + 600u);   // the 2 pages, the new stream, the small pieces and the headers
+        p.donor.stream = p.joiner.stream;   // the stream of the baseline: its hash goes, not its 5000 bytes
+        p.donor.st.save(p.now, 901);
+        CHECK(wotm::dropin::encode(p.donor.st, p.now, p.baseline).size() < 2u * rb::kPageBytes + 600u);
+    }
+
+    // a page outside the baseline's ranges (RAM in use that grew) travels whole; a joiner reading it gets the donor's ranges
+    TEST(dropin_state_carries_pages_outside_the_baseline_ranges)
+    {
+        DropInPc donor, joiner;
+        donor.ram.ranges = {{0u, 6u * rb::kPageBytes}, {7u * rb::kPageBytes, 8u * rb::kPageBytes}};
+        joiner.ram.ranges = donor.ram.ranges;
+        rb::Snapshot base, joinerBase, now;
+        donor.st.save(base, 0);
+        joiner.st.save(joinerBase, 0);
+        const wotm::dropin::Baseline b = wotm::dropin::baselineOf(donor.st, base);
+        donor.ram.ranges = {{0u, 8u * rb::kPageBytes}};
+        donor.ram.write(6u * rb::kPageBytes + 1, 33);
+        donor.st.save(now, 950);
+        const std::vector<uint8_t> data = wotm::dropin::encode(donor.st, now, b);
+        CHECK(data.size() < 2u * rb::kPageBytes + 600u);   // page 6 (outside the first frame's ranges) and the one written
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, data.data(), data.size(), got, why));
+        CHECK(got.pagedRanges == now.pagedRanges && got.paged == now.paged);
+    }
+
+    // the state comes from another player's machine: a build with other pieces, any cut and any damaged byte is refused or yields a
+    // snapshot, never a crash or a read out of bounds
+    TEST(dropin_state_from_another_build_or_damaged_is_refused)
+    {
+        DropInPair p;
+        const std::vector<uint8_t> data = wotm::dropin::encode(p.donor.st, p.now, p.baseline);
+        rb::Snapshot got;
+        std::string why;
+        uint32_t extra = 0;
+        rb::State other;
+        p.joiner.ram.add(other);
+        other.add(rb::memoryPiece("something else", &extra, sizeof extra));
+        CHECK(!wotm::dropin::decode(other, p.joinerBase, kDropInRam, data.data(), data.size(), got, why) && !why.empty());
+        for (size_t n = 0; n < data.size(); n += 7)
+            CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, data.data(), n, got, why));
+        // a paged range whose end is not a page boundary (the snapshot's ranges always are)
+        std::vector<uint8_t> unaligned = data;
+        const size_t rangeEnd = 4 + 4 + 8 + 4 + 4 + 4;   // magic, frame, layout, piece count, range count, the first range's start
+        const uint32_t odd = 8u * rb::kPageBytes - 100u;
+        std::memcpy(unaligned.data() + rangeEnd, &odd, sizeof odd);
+        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, unaligned.data(), unaligned.size(), got, why) && why == "bad paged ranges");
+        // a range past this PC's paged memory (its restore would write beyond the RAM), or a first range that doesn't start at 0
+        std::vector<uint8_t> past = data;
+        const uint32_t far = kDropInRam + rb::kPageBytes;
+        std::memcpy(past.data() + rangeEnd, &far, sizeof far);
+        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, past.data(), past.size(), got, why) && why == "bad paged ranges");
+        std::vector<uint8_t> offset = data;
+        const uint32_t page = rb::kPageBytes;
+        std::memcpy(offset.data() + rangeEnd - 4, &page, sizeof page);
+        CHECK(!wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, offset.data(), offset.size(), got, why) && why == "bad paged ranges");
+        std::mt19937 rng(5);
+        for (int i = 0; i < 300; ++i)
+        {
+            std::vector<uint8_t> bad = data;
+            for (int k = 0; k < 3; ++k)
+                bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
+            wotm::dropin::decode(p.joiner.st, p.joinerBase, kDropInRam, bad.data(), bad.size(), got, why);
+        }
+    }
+
+    // ---- a world fight's seats 5 to 8 change hands between the game's AI and a player at a frame (wotm_seats.hpp) ----
+
+    // the seat follows its input's bot mark: the AI while it carries it, the pad from the frame it doesn't; an unchanged seat writes nothing
+    TEST(seat_follows_the_bot_mark_of_its_input)
+    {
+        wotm::seats::Seat s = wotm::seats::Seat::bot();
+        const auto stay = wotm::seats::update(s, true, 0x3F000000u);
+        CHECK(stay.ai && !stay.write);
+        const auto taken = wotm::seats::update(s, false, 0x3F000000u);   // a joiner's frame: the pad, damage factor 1
+        CHECK(!taken.ai && taken.write && taken.damage == wotm::seats::kOne);
+        const auto again = wotm::seats::update(s, false, wotm::seats::kOne);
+        CHECK(!again.ai && !again.write);
+    }
+
+    // handed back, the seat gets the AI's own damage factor again (the one it had when the player took it over)
+    TEST(seat_handed_back_gets_the_ais_damage_factor_again)
+    {
+        wotm::seats::Seat s = wotm::seats::Seat::bot();
+        wotm::seats::update(s, false, 0x3F400000u);   // 0.75, the AI's
+        const auto back = wotm::seats::update(s, true, wotm::seats::kOne);
+        CHECK(back.ai && back.write && back.damage == 0x3F400000u);
+    }
+
+    // a seat a player held from the start, handed to the AI: no AI factor was ever seen, so the current one stays (its next spawn sets the AI's)
+    TEST(seat_held_from_the_start_keeps_its_factor_when_handed_back)
+    {
+        wotm::seats::Seat s = wotm::seats::Seat::player();
+        const auto back = wotm::seats::update(s, true, wotm::seats::kOne);
+        CHECK(back.ai && !back.write);
+        const auto taken = wotm::seats::update(s, false, 0x3F200000u);
+        CHECK(!taken.ai && taken.write && taken.damage == wotm::seats::kOne);
+    }
+
+    // the seats are host state a snapshot holds: plain bytes with no padding
+    TEST(seat_is_plain_bytes)
+    {
+        CHECK(std::is_trivially_copyable_v<wotm::seats::Seat> && std::has_unique_object_representations_v<wotm::seats::Seat>);
+    }
+
     // A count read from a snapshot can't ask for more items than the bytes left could hold (a damaged snapshot fails, it doesn't allocate)
     TEST(rollback_reader_counts_fit_the_bytes_left)
     {
@@ -1356,14 +1618,29 @@ namespace
         return file;
     }
 
+    // The disc as the engine's reader sees it: the test bank at LSN 700, padded to whole sectors
+    void useTestBankDisc(wotm::snd::Engine &e)
+    {
+        static std::vector<uint8_t> disc;
+        disc = testSoundBank();
+        disc.resize((disc.size() + 2047) / 2048 * 2048);
+        e.setReader([](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 700 || size_t(sectors) * 2048 > disc.size())
+                return false;
+            std::memcpy(dst, disc.data(), size_t(sectors) * 2048);
+            return true;
+        });
+    }
+
     // The sound engine is game state in a deterministic match (the game polls it: playing, tick count). A snapshot restored brings back
     // every sound, voice, handle, grain state and random draw: the same calls afterwards give the same handles, ticks and samples, and
     // a sound started after the snapshot is gone
     TEST(sound_engine_snapshot_replays_the_same_frames)
     {
         auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
         e.setFrameLocked(true);
-        const uint32_t bank = e.loadBankData(testSoundBank());
+        const uint32_t bank = e.loadBank(700, 0);
         CHECK(bank != 0);
         std::vector<int16_t> drain(2 * 800 * 4);
         auto frame = [&](std::vector<int16_t> &out) {
@@ -1414,6 +1691,7 @@ namespace
         e.stopAll();
         e.unloadBank(bank);
         e.setFrameLocked(false);
+        e.setReader(nullptr);
     }
 
     // Restoring a snapshot and saving again gives the same bytes at every frame, also while a sound still holds a voice that ended
@@ -1421,8 +1699,9 @@ namespace
     TEST(sound_engine_snapshot_saves_what_it_restored)
     {
         auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
         e.setFrameLocked(true);
-        const uint32_t bank = e.loadBankData(testSoundBank());
+        const uint32_t bank = e.loadBank(700, 0);
         CHECK(bank != 0);
         rb::State st;
         st.add(e.rollbackPiece());
@@ -1444,6 +1723,7 @@ namespace
         e.stopAll();
         e.unloadBank(bank);
         e.setFrameLocked(false);
+        e.setReader(nullptr);
     }
 
     // A .VAG stream (mono, big-endian header, ADPCM from 0x30) read through the engine's sector reader: music and voices are streams
@@ -1515,27 +1795,113 @@ namespace
         e.setReader(nullptr);
     }
 
-    // A snapshot that refers to other banks (one was loaded since) is refused, and the engine stays exactly as it was
-    TEST(sound_engine_refused_snapshot_changes_nothing)
+    // The values the mixer uses as positions, lengths or indexes (a snapshot can come from another player's machine, for a drop-in)
+    TEST(sound_engine_ranges_of_a_restored_state)
+    {
+        wotm::snd::AdpcmPos a;
+        a.size = 160, a.pos = 160, a.loop = 32;
+        CHECK(wotm::snd::readerInRange(a, 160) && !wotm::snd::readerInRange(a, 159));
+        a.pos = 161;
+        CHECK(!wotm::snd::readerInRange(a, 1000));
+        a.pos = 0, a.loop = 161;
+        CHECK(!wotm::snd::readerInRange(a, 1000));
+        CHECK(wotm::snd::groupInRange(0) && wotm::snd::groupInRange(31) && !wotm::snd::groupInRange(32) && !wotm::snd::groupInRange(-1));
+        CHECK(wotm::snd::nextGrainInRange(false, 0, 3) && wotm::snd::nextGrainInRange(false, 2, 3) && !wotm::snd::nextGrainInRange(false, 3, 3));
+        CHECK(!wotm::snd::nextGrainInRange(false, -1, 3) && wotm::snd::nextGrainInRange(true, 77, 3));   // a finished one plays no grain
+        // a position near the end of u32 (where pos + 16 wraps) reads nothing, with or without samples
+        const uint8_t one[16] = {};
+        wotm::snd::AdpcmPos far;
+        far.size = 16, far.pos = UINT32_MAX - 15;
+        int16_t out[28];
+        CHECK(!far.block(one, out) && far.ended);
+        wotm::snd::AdpcmPos none;
+        none.pos = UINT32_MAX - 15;
+        CHECK(!none.block(nullptr, out) && none.ended);
+    }
+
+    // The game unloads and loads sound banks while a prediction is outstanding, and the rollback goes back past that: the engine's state
+    // comes back with the banks of that frame (the one the game unloaded is back, with its sounds playing), and the game's loads and
+    // plays run again to the same handles and the same samples
+    TEST(sound_engine_snapshot_comes_back_across_a_bank_change)
     {
         auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
         e.setFrameLocked(true);
-        const uint32_t bank = e.loadBankData(testSoundBank());
+        const uint32_t bank = e.loadBank(700, 0);
+        CHECK(bank != 0);
+        auto frame = [&](std::vector<int16_t> &out) {
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);
+            out.insert(out.end(), buf.begin(), buf.end());
+        };
+        const uint32_t first = e.play(bank, 0, 0x400, 0, 0, 0), looping = e.play(bank, 1, 0x400, 30, 0, 0);
+        std::vector<int16_t> warm;
+        for (int f = 0; f < 3; ++f)
+            frame(warm);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before, after, again;
+        st.save(before, 0);
+        uint32_t next = 0;
+        auto run = [&](std::vector<uint32_t> &events, std::vector<int16_t> &samples) {
+            for (int f = 0; f < 24; ++f)
+            {
+                if (f == 4)
+                    e.unloadBank(bank);
+                if (f == 6)
+                    events.push_back(next = e.loadBank(700, 0));
+                if (f == 8)
+                    events.push_back(e.play(next, 1, 0x300, -1, 0, 0));
+                frame(samples);
+                events.push_back(e.tickCount());
+                events.push_back(e.playing(first) ? 1u : 0u);
+                events.push_back(e.playing(looping) ? 1u : 0u);
+            }
+        };
+        std::vector<uint32_t> ev1, ev2;
+        std::vector<int16_t> out1, out2;
+        run(ev1, out1);
+        st.save(after, 24);
+        CHECK(next != 0 && next != bank && e.bank(bank) == nullptr && !e.playing(looping));
+        CHECK(st.load(before));
+        CHECK(e.bank(bank) != nullptr && e.bank(next) == nullptr && e.playing(first) && e.playing(looping));
+        run(ev2, out2);
+        st.save(again, 24);
+        CHECK(ev1 == ev2);
+        CHECK(out1 == out2);
+        CHECK(st.compare(after, again).equal);
+        CHECK(std::any_of(out1.begin(), out1.end(), [](int16_t s) { return s != 0; }));
+        e.stopAll();
+        e.unloadBank(next);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A snapshot that needs a bank the engine let go of long ago (it keeps the banks the game unloaded for kRetireFrames frames) is
+    // refused, and the engine stays exactly as it was; so does one that breaks off midway
+    TEST(sound_engine_snapshot_of_a_forgotten_bank_is_refused_and_changes_nothing)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
         e.play(bank, 1, 0x400, 0, 0, 0);
         rb::State st;
         st.add(e.rollbackPiece());
         rb::Snapshot old, now, after;
         st.save(old, 0);
-        e.advanceFrame(1);
-        const uint32_t later = e.play(bank, 0, 0x400, 0, 0, 0);
-        const uint32_t other = e.loadBankData(testSoundBank());
+        e.unloadBank(bank);
+        for (uint32_t f = 0; f <= wotm::snd::kRetireFrames; ++f)
+            e.advanceFrame(1);
+        const uint32_t other = e.loadBank(700, 0);
+        const uint32_t later = e.play(other, 0, 0x400, 0, 0, 0);
         st.save(now, 0);
         CHECK(!st.load(old));
         st.save(after, 0);
         CHECK(st.compare(now, after).equal && e.playing(later));
-        // the same when the snapshot breaks off midway (its last sound cut short): nothing of it is applied
         rb::Snapshot cut = now;
-        e.play(bank, 1, 0x300, 90, 0, 0);
+        e.play(other, 1, 0x300, 90, 0, 0);
         rb::Snapshot changed;
         st.save(changed, 0);
         cut.bytes.resize(cut.bytes.size() - 6);
@@ -1545,8 +1911,369 @@ namespace
         CHECK(st.compare(changed, after).equal);
         e.stopAll();
         e.unloadBank(other);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A bank the port loads for itself (loadBankData: the pause panel's, the narrator's cry) is not the game's: it doesn't take the game's
+    // bank handles, and a restore leaves it loaded
+    TEST(sound_engine_snapshot_leaves_the_ports_own_banks_loaded)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t g0 = e.loadBank(700, 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before;
+        st.save(before, 0);
+        const uint32_t own = e.loadBankData(testSoundBank());
+        const uint32_t g1 = e.loadBank(700, 0);
+        CHECK(own != 0 && own != g0 && own != g1 && g1 == g0 + 1);
+        CHECK(st.load(before));
+        CHECK(e.bank(own) != nullptr && e.bank(g0) != nullptr && e.bank(g1) == nullptr);
+        e.stopAll();
+        e.unloadBank(own);
+        e.unloadBank(g0);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // The game's bank handles keep counting up with every load; a bank it keeps for the whole session (the menu's) must not block the
+    // loads that come after 32 others, and a rollback still brings back a bank whose table slot was taken over
+    TEST(sound_engine_loads_banks_past_a_bank_that_stays_loaded)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t keep = e.loadBank(700, 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        int failed = 0;
+        uint32_t last = 0;
+        for (int i = 0; i < 70; ++i)
+        {
+            const uint32_t b = e.loadBank(700, 0);
+            failed += b == 0 || e.play(b, 1, 0x400, 0, 0, 0) == 0 ? 1 : 0;
+            e.advanceFrame(1);
+            if (i == 68)
+            {
+                rb::Snapshot before;
+                st.save(before, 0);
+                e.unloadBank(b);
+                CHECK(e.bank(b) == nullptr);
+                CHECK(st.load(before) && e.bank(b) != nullptr);
+            }
+            e.unloadBank(b);
+            last = b;
+        }
+        CHECK(failed == 0 && last > keep + 64 && e.bank(keep) != nullptr);
+        e.stopAll();
+        e.unloadBank(keep);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // The engine's tables have a fixed size (its state is plain data): sounds that find them full are not started (play gives 0), and
+    // the same calls after a restore give the same answers
+    TEST(sound_engine_full_tables_refuse_new_sounds_the_same_way_every_time)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before;
+        st.save(before, 0);
+        auto fill = [&] {
+            std::vector<uint32_t> handles;
+            for (int i = 0; i < 1000; ++i)
+                handles.push_back(e.play(bank, 1 + i % 2, 0x400, 0, 0, 0));
+            return handles;
+        };
+        const std::vector<uint32_t> h1 = fill();
+        e.advanceFrame(1);
+        CHECK(std::count(h1.begin(), h1.end(), 0u) > 0 && std::count(h1.begin(), h1.end(), 0u) < 1000);
+        CHECK(st.load(before));
+        CHECK(fill() == h1);
+        e.stopAll();
         e.unloadBank(bank);
         e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // A snapshot can come from another player's machine (a drop-in), so a restore refuses what the engine can't run, and changes nothing
+    TEST(sound_engine_refuses_snapshots_it_cannot_run)
+    {
+        namespace snd = wotm::snd;
+        auto &e = snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        e.play(bank, 1, 0x400, 0, 0, 0);   // a looping sound: its voice is still there
+        e.advanceFrame(1);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot good, now, after;
+        st.save(good, 0);
+        e.unloadBank(bank);   // kept by the engine: the good snapshot can still come back
+        st.save(now, 0);
+        const size_t state = snd::kStateHeaderBytes;
+        size_t slot = 0, voice = 0;
+        while (slot < snd::kGameBanks && std::memcmp(&good.bytes[state + offsetof(snd::EngineState, bankHandle) + 4 * slot], &bank, 4) != 0)
+            ++slot;
+        while (voice < snd::kMaxVoices && !good.bytes[state + offsetof(snd::EngineState, voices) + sizeof(snd::VoiceState) * voice + offsetof(snd::VoiceState, used)])
+            ++voice;
+        CHECK(slot < snd::kGameBanks && voice < snd::kMaxVoices);
+        const size_t voiceAt = state + offsetof(snd::EngineState, voices) + sizeof(snd::VoiceState) * voice;
+        auto refused = [&](const rb::Snapshot &s) {   // refused, and the engine is exactly as it was
+            const bool no = !st.load(s);
+            st.save(after, 0);
+            return no && st.compare(now, after).equal;
+        };
+        rb::Snapshot s = good;
+        s.bytes[0] ^= 1;   // not this engine's state
+        CHECK(refused(s));
+        s = good;
+        s.bytes[4] ^= 1;   // a state of another size
+        CHECK(refused(s));
+        s = good;   // the same bank in two table slots
+        std::memcpy(&s.bytes[state + offsetof(snd::EngineState, bankHandle) + 4 * ((slot + 1) % snd::kGameBanks)],
+                    &s.bytes[state + offsetof(snd::EngineState, bankHandle) + 4 * slot], 4);
+        CHECK(refused(s));
+        s = good;   // an envelope shift the mixer would shift a 32-bit value by (past its width)
+        s.bytes[voiceAt + offsetof(snd::VoiceState, adsr) + offsetof(snd::Adsr, shift)] = 200;
+        CHECK(refused(s));
+        s = good;   // a read position past the bank's samples
+        const uint32_t far = 0x00ffffff;
+        std::memcpy(&s.bytes[voiceAt + offsetof(snd::VoiceState, src) + offsetof(snd::AdpcmPos, pos)], &far, 4);
+        CHECK(refused(s));
+        CHECK(st.load(good) && e.bank(bank) != nullptr);   // the real one still comes back
+        e.stopAll();
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // The port's own sounds (the pause panel's, the narrator's cry) play in the same engine, but the game must not feel them: the handles
+    // it gets, the random draws of its sounds (when they end) and the free SRAM it reads are the same with or without them
+    TEST(sound_engine_ports_own_sounds_do_not_change_what_the_game_sees)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        const int32_t sram = e.sramFree();
+        const uint32_t own = e.loadBankData(testSoundBank());
+        CHECK(e.sramFree() == sram);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot before;
+        st.save(before, 0);
+        auto game = [&](bool withOwn) {
+            std::vector<uint32_t> seen;
+            if (withOwn)
+                e.play(own, 0, 0x400, 0, 0, 0);
+            const uint32_t a = e.play(bank, 0, 0x400, 0, 0, 0), b = e.play(bank, 2, 0x400, 0, 0, 0);
+            seen.push_back(a);
+            seen.push_back(b);
+            for (int f = 0; f < 90; ++f)
+            {
+                e.advanceFrame(1);
+                seen.push_back(e.playing(a) ? 1u : 0u);
+                seen.push_back(e.playing(b) ? 1u : 0u);
+            }
+            return seen;
+        };
+        const std::vector<uint32_t> plain = game(false);
+        CHECK(st.load(before));
+        CHECK(game(true) == plain);
+        e.stopAll();
+        e.unloadBank(own);
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // This PC's volume and the playback mode: a restore brings back the game's state, then the voices are set to this PC's volume now
+    TEST(sound_engine_restore_applies_this_pcs_volume)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        e.setPlayerVolume(0, 50);
+        e.play(bank, 1, 0x400, 30, 0, 0);
+        e.advanceFrame(1);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot s50;
+        st.save(s50, 0);
+        auto loudness = [&](int percent) {
+            e.setPlayerVolume(0, percent);
+            CHECK(st.load(s50));
+            std::vector<int16_t> drain(2 * 48000);   // what earlier frames queued
+            e.mix(drain.data(), 48000);
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);
+            double sum = 0;
+            for (int16_t v : buf)
+                sum += double(v) * v;
+            return std::sqrt(sum);
+        };
+        const double quiet = loudness(50), loud = loudness(100);
+        CHECK(quiet > 0 && loud > 2 * quiet);
+        e.setMono(true);
+        rb::Snapshot mono;
+        st.save(mono, 0);
+        e.setMono(false);
+        CHECK(e.makeVolume(127, 0, 127, 90, 127, 0).left != e.makeVolume(127, 0, 127, 90, 127, 0).right);
+        CHECK(st.load(mono) && e.makeVolume(127, 0, 127, 90, 127, 0).left == e.makeVolume(127, 0, 127, 90, 127, 0).right);
+        e.setPlayerVolume(0, 100);
+        e.stopAll();
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // The engine keeps an unloaded bank for frames the game played, not for frames a rollback ran again: a deep synctest redoes many
+    TEST(sound_engine_keeps_unloaded_banks_through_redone_frames)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot s;
+        st.save(s, 0);
+        e.unloadBank(bank);
+        for (uint32_t f = 0; f < 2 * wotm::snd::kRetireFrames; ++f)
+            e.advanceFrame(1, false);
+        CHECK(st.load(s) && e.bank(bank) != nullptr);
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // An engine that is not locked to the game frame mixes for its output on a thread of its own: the sound's time and what the output
+    // holds do not depend on how often the game thread gets round to a frame (a stalled frame must not run the output dry)
+    TEST(sound_engine_output_thread_keeps_the_sink_fed_while_the_game_thread_is_idle)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(false);
+        const uint32_t bank = e.loadBank(700, 0);
+        e.play(bank, 1, 0x400, 0, 0, 0);
+        std::atomic<size_t> frames{0}, queued{0};
+        std::atomic<bool> drained{false};
+        e.setSink([&](const int16_t *, size_t n) { frames += n; queued += n; }, [&] { return queued.load(); }, [] { return false; }, [] {});
+        e.startOutputThread(4800);
+        const auto t0 = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the game thread does nothing at all
+        CHECK(frames.load() >= 4800 - 400);   // the head start
+        queued = 0;                           // the output plays what it holds
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(queued.load() >= 4800 - 400);   // and is filled up again, without a call from the game thread
+        e.stopOutputThread();
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        const size_t after = frames.load();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(frames.load() == after);        // stopped means stopped
+        CHECK(frames.load() <= size_t(seconds * 48000) + 3 * 4800);   // by the time that went by plus a head start for each fill: the thread does not run ahead without limit
+        e.setSink(nullptr, nullptr, nullptr, nullptr);
+        e.stopAll();
+        e.unloadBank(bank);
+        e.setReader(nullptr);
+    }
+
+    // A snapshot is the game's state only: the port's own sounds are not in it (a peer without that bank must be able to restore it, and
+    // two players' snapshots of the same game are the same bytes), and a restore leaves them playing
+    TEST(sound_engine_snapshot_leaves_out_the_ports_own_sounds)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        e.play(bank, 1, 0x400, 0, 0, 0);
+        const uint32_t own = e.loadBankData(testSoundBank());
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot plain, with;
+        e.advanceFrame(1);
+        st.save(plain, 0);
+        const uint32_t ours = e.play(own, 1, 0x400, 0, 0, 0);
+        CHECK(ours != 0);
+        st.save(with, 0);
+        CHECK(st.compare(plain, with).equal);   // the same bytes with and without the port's sound playing
+        e.advanceFrame(1);
+        CHECK(st.load(plain));
+        CHECK(e.playing(ours));                  // restoring the game does not stop the port's sound
+        e.stopAll();
+        e.unloadBank(own);
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // This PC's volume is not game state: two players with other volume settings save the same bytes
+    TEST(sound_engine_snapshot_is_the_same_bytes_at_any_volume)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        e.play(bank, 1, 0x400, 30, 0, 0);
+        e.advanceFrame(1);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot a, b;
+        e.setPlayerVolume(0, 100);
+        st.save(a, 0);
+        e.setPlayerVolume(0, 30);
+        st.save(b, 0);
+        CHECK(st.compare(a, b).equal);
+        e.setPlayerVolume(0, 100);
+        e.stopAll();
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // The browser's ring: the game thread never writes over frames the worklet has not read (a worklet that stopped reading, a hidden
+    // tab, must not get torn frames when it comes back)
+    TEST(web_ring_never_writes_over_frames_that_were_not_read)
+    {
+        namespace web = wotm::snd::web;
+        auto ring = std::make_unique<web::Ring>();
+        std::vector<int16_t> in(2 * (web::kRingFrames + 500));
+        for (size_t i = 0; i < in.size(); ++i)
+            in[i] = int16_t(i % 30000);
+        ring->push(in.data(), web::kRingFrames + 500);   // 500 frames more than fit
+        CHECK(ring->written.load() == web::kRingFrames);   // the rest was dropped
+        CHECK(ring->queued() == web::kRingFrames);
+        CHECK(std::equal(ring->pcm, ring->pcm + 2 * web::kRingFrames, in.begin()));   // what was not read is intact
+        ring->read.store(1000);   // the worklet read 1000 frames
+        ring->push(in.data(), 1500);   // room for 1000
+        CHECK(ring->written.load() == web::kRingFrames + 1000);
+        CHECK(ring->queued() == web::kRingFrames);
+    }
+
+    // A sink that can't play (the browser's worklet did not start): the engine goes to the fallback once, and its output thread ends
+    TEST(sound_engine_output_thread_ends_when_the_sink_fails)
+    {
+        auto &e = wotm::snd::Engine::get();
+        e.setFrameLocked(false);
+        std::atomic<int> fallbacks{0};
+        e.setSink([](const int16_t *, size_t) {}, [] { return size_t(0); }, [] { return true; }, [&] { ++fallbacks; });
+        e.startOutputThread(4800);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(fallbacks.load() == 1);
+        CHECK(!e.outputThreadRunning());
+        e.stopOutputThread();
+        e.setSink(nullptr, nullptr, nullptr, nullptr);
     }
 
     // A frame run again by a rollback advances the engine but queues nothing to hear
@@ -1567,18 +2294,6 @@ namespace
         e.stopAll();
         e.unloadBank(bank);
         e.setFrameLocked(false);
-    }
-
-    // A bank loaded or unloaded since the snapshot is a barrier: the engine says so, and restoring would refer to banks that changed
-    TEST(sound_engine_bank_changes_are_counted)
-    {
-        auto &e = wotm::snd::Engine::get();
-        const uint32_t g0 = e.bankGeneration();
-        const uint32_t bank = e.loadBankData(testSoundBank());
-        CHECK(e.bankGeneration() != g0);
-        const uint32_t g1 = e.bankGeneration();
-        e.unloadBank(bank);
-        CHECK(e.bankGeneration() != g1);
     }
 
     // The window at start (#6): the largest size of the frame's aspect that fits in 90% of the monitor, whatever the render resolution
@@ -1700,6 +2415,16 @@ namespace
         CHECK(pp::listKeys(0xFFFF & ~0x1000).back && pp::listKeys(0xFFFF & ~0x2000).back);
         const pp::ListKeys start = pp::listKeys(0xFFFF & ~pp::kStart);   // Start has its own edge (it closes the menu)
         CHECK(!start.up && !start.down && !start.ok && !start.back);
+    }
+
+    // Start (the keyboard's Enter is Start) on RECOMPILED OPTIONS opens the panel, as Enter confirms in every other menu; on the other
+    // rows it closes the pause, as Start closes a pause (so Start, Start still opens and closes it from CONTINUE)
+    TEST(pause_start_opens_recompiled_options_and_closes_elsewhere)
+    {
+        namespace pp = wotm::personalpause;
+        CHECK(pp::startOnRow(pp::Row::Options) == pp::StartDoes::Confirm);
+        CHECK(pp::startOnRow(pp::Row::Continue) == pp::StartDoes::Close);
+        CHECK(pp::startOnRow(pp::Row::Other) == pp::StartDoes::Close);   // PAUSE MATCH FOR EVERYONE, RESTART, QUIT: never by Start
     }
 
     // the left stick moves the list too (a gamepad's, and the keyboard's arrows, which drive the stick): past 60% of its travel
@@ -6391,6 +7116,219 @@ TEST(hud_edge_shift_reaches_the_window_edge)
     // only Hud::update's two WINS buffers go to the edge (any address segment); other text stays
     CHECK(he::isWinsText(0x006EA920u) && he::isWinsText(0x006EA938u) && he::isWinsText(0x206EA920u));
     CHECK(!he::isWinsText(0x006EA924u) && !he::isWinsText(0));
+}
+
+// Health icon of the HUD on view 1 with one full view per player (WOTM_LOCALPLAYER, 2 players): the game takes the right
+// split-screen half's origin off its x, which only that half's poly origin puts back; in a full view the x goes back up
+TEST(health_icon_x_restores_the_right_half_origin_in_a_full_view)
+{
+    namespace he = wotm::hudedge;
+    CHECK(he::healthIconX(307, true) == 307 + 320);
+    CHECK(he::healthIconX(307, false) == 307);
+    CHECK(he::healthIconX(-13, true) == 307);   // what the game gave for a projection at 2035 GS px: 2035 - 2048, and 2035 - 1728 for view 0
+}
+
+// 3-player strip HUD bar (view 2, 640 x 112): its guest position is the one a 4:3 window needs, whatever the window; a wide window's
+// extra offset is a drawing shift
+TEST(strip_bar_position_ignores_the_window_and_the_shift_restores_wide_placement)
+{
+    namespace he = wotm::hudedge;
+    CHECK(he::stripBarShift(1.f) == 0.f);
+    CHECK(he::stripBarShift(1.2f) == 0.f);   // narrower than 4:3: as placed
+    const float half43 = (4.f / 3.f) / (16.f / 9.f);
+    CHECK(he::stripBarShift(half43) == he::shift(half43, false) * 0.5f);
+    const float t[3] = {10.f, 20.f, 30.f}, ax[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, p[3] = {110.f, 520.f, 80.f};
+    const float fq = 300.f, fs = 400.f;
+    float out[3];
+    CHECK(he::stripBarPosition(p, t, ax, fq, fs, out));
+    // right = the bar's right minus 160 GS px at its depth; depth scaled by fs / fq; height kept
+    CHECK(std::fabs(out[0] - (t[0] + 100.f - 160.f / fq * 500.f)) < 1e-3f);
+    CHECK(std::fabs(out[1] - (t[1] + 500.f * fs / fq)) < 1e-3f);
+    CHECK(std::fabs(out[2] - 80.f) < 1e-3f);
+    const float behind[3] = {110.f, 10.f, 80.f};   // not in front of the camera
+    CHECK(!he::stripBarPosition(behind, t, ax, fq, fs, out));
+    // the strip's projection on a window `wide` times wider than 4:3 spans 320 * wide GS px on each side of the center; the bar's NDC x
+    // with the 4:3 placement plus the drawing shift is where a placement made for that window put it (-160 GS px)
+    for (const float wide : {1.f, 1.25f, 4.f / 3.f, 16.f / 9.f / (4.f / 3.f), 2.f})
+    {
+        float state[3];
+        CHECK(he::stripBarPosition(p, t, ax, fq, fs, state));
+        const float depth = state[1] - t[1], right = state[0] - t[0];
+        const float ndcState = right * fs / depth / (320.f * wide);
+        const float ndcWide = (100.f * fq / 500.f - 160.f * wide) / (320.f * wide);   // the quadrant's 60 GS px, minus 160 * wide: as placed for that window
+        CHECK(std::fabs(ndcState + he::stripBarShift(1.f / wide) - ndcWide) < 1e-4f);
+    }
+}
+
+// half43 as drawHudAtEdges reads it off the view's projection: for the 3-player strip (640 x 112 GS px, aspect 8/3 at 4:3, twice as
+// wide for its height as a full view) the 4:3 band is 1 / wide of the view, not the 0.5 / wide a full view's formula gives
+TEST(hud_half43_reads_the_projection_of_the_strip_and_of_a_full_view)
+{
+    namespace he = wotm::hudedge;
+    for (const float wide : {1.f, 4.f / 3.f, 16.f / 9.f / (4.f / 3.f), 21.f / 9.f / (4.f / 3.f)})
+    {
+        const float fullAspect = 4.f / 3.f * wide, stripAspect = 8.f / 3.f * wide;   // m0 = m5 / aspect
+        CHECK(std::fabs(he::half43(1.f / fullAspect, 1.f, 4.f / 3.f) - 1.f / wide) < 1e-5f);
+        CHECK(std::fabs(he::half43(1.f / stripAspect, 1.f, 8.f / 3.f) - 1.f / wide) < 1e-5f);
+        // the strip's left bar goes to the window's left edge by as much as the first view's HUD does (nothing at 4:3)
+        CHECK(std::fabs(he::shift(he::half43(1.f / stripAspect, 1.f, 8.f / 3.f), false) - he::shift(he::half43(1.f / fullAspect, 1.f, 4.f / 3.f), false)) < 1e-5f);
+    }
+    CHECK(he::half43(0.f, 0.f, 4.f / 3.f) == 1.f);   // no projection yet
+}
+
+// Chase camera of players 5 to 8 (drawing only): the eye is pulled along the line to its monster until the segment between them is
+// free of buildings, keeping a margin, and never closer than a minimum distance
+TEST(chase_camera_stops_in_front_of_a_building)
+{
+    namespace cc = wotm::chasecam;
+    // a wall: the plane y = 100 (solid for y >= 100 and x in [-50, 50]); a segment is blocked when it reaches into the solid part
+    const auto wall = [](const float a[3], const float b[3]) {
+        if (a[1] >= 100.f)
+            return a[0] >= -50.f && a[0] <= 50.f;
+        if (b[1] < 100.f)
+            return false;
+        const float x = a[0] + (b[0] - a[0]) * (100.f - a[1]) / (b[1] - a[1]);   // where it reaches y = 100
+        return x >= -50.f && x <= 50.f;
+    };
+    const float target[3] = {0.f, 0.f, 60.f};
+    float eye[3] = {0.f, -300.f, 440.f};   // behind the monster: no wall in between
+    float clear[3] = {eye[0], eye[1], eye[2]};
+    cc::pullIn(target, clear, 20.f, 80.f, wall);
+    CHECK(clear[0] == eye[0] && clear[1] == eye[1] && clear[2] == eye[2]);
+    float behind[3] = {0.f, 300.f, 440.f};   // on the other side of the wall
+    cc::pullIn(target, behind, 20.f, 80.f, wall);
+    const float d = std::sqrt(behind[0] * behind[0] + behind[1] * behind[1] + (behind[2] - 60.f) * (behind[2] - 60.f));
+    CHECK(!wall(target, behind));
+    CHECK(behind[1] > 0.f && behind[1] < 100.f);   // in front of the wall
+    CHECK(behind[0] == 0.f);
+    CHECK(std::fabs(behind[1] / (behind[2] - 60.f) - 300.f / 380.f) < 1e-4f);   // along the same line
+    const float full = std::sqrt(300.f * 300.f + 380.f * 380.f);
+    CHECK(d < full && d > 80.f);
+    // margin: the eye is about `margin` short of the wall along the line
+    const float tWall = 100.f / 300.f;
+    CHECK(std::fabs(d - (tWall * full - 20.f)) < 1.f);
+    // a wall right at the monster: the eye stops at the minimum distance
+    const auto close = [](const float a[3], const float b[3]) { (void)a; (void)b; return true; };
+    float pinned[3] = {0.f, 300.f, 440.f};
+    cc::pullIn(target, pinned, 20.f, 80.f, close);
+    const float dp = std::sqrt(pinned[0] * pinned[0] + pinned[1] * pinned[1] + (pinned[2] - 60.f) * (pinned[2] - 60.f));
+    CHECK(std::fabs(dp - 80.f) < 1e-2f);
+    CHECK(std::fabs(pinned[1] / (pinned[2] - 60.f) - 300.f / 380.f) < 1e-4f);   // still on the line
+    // an eye already closer than the minimum is left alone
+    float near[3] = {0.f, 20.f, 100.f};
+    cc::pullIn(target, near, 20.f, 80.f, close);
+    CHECK(near[1] == 20.f && near[2] == 100.f);
+    // the eye eased toward a free spot while trailing behind the wall: every frame it ends clear, it settles instead of jumping back and
+    // forth by the margin, and it reaches the spot once the way is open
+    float pos[3] = {0.f, 250.f, 400.f};
+    const float want[3] = {400.f, -300.f, 440.f};
+    float last[3] = {pos[0], pos[1], pos[2]};
+    float biggestStep = 0.f;
+    for (int frame = 0; frame < 80; ++frame)
+    {
+        for (int i = 0; i < 3; ++i)
+            pos[i] += (want[i] - pos[i]) * 0.2f;
+        cc::pullIn(target, pos, 5.f, 80.f, wall);
+        CHECK(!wall(target, pos));
+        const float step = std::sqrt((pos[0] - last[0]) * (pos[0] - last[0]) + (pos[1] - last[1]) * (pos[1] - last[1]) + (pos[2] - last[2]) * (pos[2] - last[2]));
+        biggestStep = frame > 0 && step > biggestStep ? step : biggestStep;
+        for (int i = 0; i < 3; ++i)
+            last[i] = pos[i];
+    }
+    CHECK(std::fabs(pos[0] - want[0]) < 1.f && std::fabs(pos[1] - want[1]) < 1.f && std::fabs(pos[2] - want[2]) < 1.f);
+    CHECK(biggestStep < 150.f);   // a step is the easing's, never the margin snapped back on top of it each frame
+    // a test that isn't monotonic along the line (an eye inside a building is a point test): the result is always a point it passes
+    const auto pocket = [](const float a[3], const float b[3]) {
+        const float d = std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
+        return d > 300.f || (d >= 250.f && d <= 262.f);
+    };
+    float far[3] = {0.f, 0.f, 460.f};   // 400 above the target: past 300, and 45 back from 300 is in the pocket
+    cc::pullIn(target, far, 45.f, 80.f, pocket);
+    CHECK(!pocket(target, far));
+}
+
+// The building collision queries the chase camera uses (wotm_bsp.hpp), on a small stage built in a byte array: a CONTROL node whose
+// volume is the plane y = 100 (solid for y >= 100), as in the game's layout (plane at +0x10..+0x1C, leaves at +0xC and +0xE)
+namespace
+{
+struct StageRam
+{
+    std::vector<uint8_t> bytes = std::vector<uint8_t>(0x4000, 0);
+    bool ok(uint32_t a, uint32_t n = 4) const { return a >= 0x1000 && uint64_t(a) + n <= bytes.size(); }
+    template <class T> T get(uint32_t a) const { T v{}; if (ok(a, sizeof v)) std::memcpy(&v, &bytes[a], sizeof v); return v; }
+    template <class T> void put(uint32_t a, T v) { std::memcpy(&bytes[a], &v, sizeof v); }
+    uint32_t u32(uint32_t a) const { return get<uint32_t>(a); }
+    uint16_t u16(uint32_t a) const { return get<uint16_t>(a); }
+    uint8_t u8(uint32_t a) const { return get<uint8_t>(a); }
+    float f32(uint32_t a) const { return get<float>(a); }
+    // a BSP node with one plane: front (d >= 0) and back leaves, no children
+    void plane(uint32_t at, float nx, float ny, float nz, float d, uint16_t frontLeaf, uint16_t backLeaf)
+    {
+        put<uint32_t>(at, 0), put<uint32_t>(at + 4, 0), put<uint16_t>(at + 0xC, frontLeaf), put<uint16_t>(at + 0xE, backLeaf);
+        put<float>(at + 0x10, nx), put<float>(at + 0x14, ny), put<float>(at + 0x18, nz), put<float>(at + 0x1C, d);
+    }
+    // a CONTROL node: `n` volumes and the volume type (0 = a point test for a camera inside, otherwise a segment test)
+    void control(uint32_t at, uint8_t vtype, std::initializer_list<uint32_t> volumes)
+    {
+        put<uint8_t>(at + 0xC, uint8_t(volumes.size())), put<uint8_t>(at + 0xE, vtype);
+        uint32_t k = 0;
+        for (uint32_t v : volumes)
+            put<uint32_t>(at + 0x20 + 4 * k++, v);
+    }
+};
+}
+
+TEST(bsp_segment_queries_find_buildings_on_a_stage_in_memory)
+{
+    namespace bsp = wotm::bsp;
+    StageRam ram;
+    ram.plane(0x2000, 0, 1, 0, 100.f, 1, 0x200);   // y >= 100 is solid
+    ram.control(0x2100, 1, {0x2000});
+    ram.control(0x2200, 0, {0x2000});
+    const wotm::M4 id = wotm::ident();
+    const std::vector<bsp::Blocker> segmentNode = {{id, 0x2100}}, pointNode = {{id, 0x2200}};
+    const float in[3] = {0, 50, 0}, out[3] = {0, 150, 0}, farOut[3] = {0, 300, 0};
+    CHECK(bsp::segmentBlocked(ram, segmentNode, in, out));
+    CHECK(!bsp::segmentBlocked(ram, segmentNode, in, in));
+    CHECK(bsp::segmentBlocked(ram, segmentNode, out, farOut));   // starts inside the solid
+    // a point node is about where the segment ends, not what it crosses
+    CHECK(bsp::segmentBlocked(ram, pointNode, in, out));
+    CHECK(!bsp::segmentBlocked(ram, pointNode, out, in));
+    // the node's matrix: a building moved 1000 along y has its wall at y = 1100
+    wotm::M4 moved = wotm::ident();
+    moved.m[3][1] = 1000.f;
+    CHECK(!bsp::segmentBlocked(ram, std::vector<bsp::Blocker>{{moved, 0x2100}}, in, out));
+    const float high[3] = {0, 1150, 0};
+    CHECK(bsp::segmentBlocked(ram, std::vector<bsp::Blocker>{{moved, 0x2100}}, in, high));
+    // memory that is not a BSP node: a plane of NaNs, and a node that is its own child, must end the query with "no hit"
+    StageRam junk;
+    junk.plane(0x2000, std::nanf(""), 0, 0, 0, 1, 0x200);
+    junk.control(0x2100, 1, {0x2000});
+    CHECK(!bsp::segmentBlocked(junk, segmentNode, in, out));
+    StageRam loop;
+    loop.plane(0x2000, 0, 1, 0, 100.f, 1, 0x200);
+    loop.put<uint32_t>(0x2000, 0x2000), loop.put<uint32_t>(0x2004, 0x2000);
+    loop.control(0x2100, 1, {0x2000});
+    CHECK(!bsp::segmentBlocked(loop, segmentNode, in, out));
+    // the node's bounding sphere (center +0x10, radius +0x1C, node space) skips the volumes of a building the segment can't reach; a node
+    // without a radius is always tested
+    StageRam ball = ram;
+    ball.put<float>(0x2100 + 0x10, 0.f), ball.put<float>(0x2100 + 0x14, 120.f), ball.put<float>(0x2100 + 0x18, 0.f), ball.put<float>(0x2100 + 0x1C, 40.f);
+    const float nearWall[3] = {0, 90, 0}, nearWall2[3] = {0, 130, 0}, away[3] = {5000, 90, 0}, away2[3] = {5000, 130, 0};
+    CHECK(bsp::segmentBlocked(ball, segmentNode, nearWall, nearWall2));   // inside the sphere: the wall is hit
+    CHECK(!bsp::segmentBlocked(ball, segmentNode, away, away2));          // the plane is infinite, the building is not
+    CHECK(bsp::segmentBlocked(ram, segmentNode, away, away2));            // no radius: no sphere test
+    const float graze1[3] = {-100, 90, 0}, graze2[3] = {100, 130, 0};   // passes within the radius of the center, not through it
+    CHECK(bsp::segmentBlocked(ball, segmentNode, graze1, graze2));
+    // a point node uses its end point
+    StageRam ballPoint = ball;
+    ballPoint.put<float>(0x2200 + 0x10, 0.f), ballPoint.put<float>(0x2200 + 0x14, 120.f), ballPoint.put<float>(0x2200 + 0x18, 0.f), ballPoint.put<float>(0x2200 + 0x1C, 40.f);
+    CHECK(bsp::segmentBlocked(ballPoint, pointNode, in, out));
+    CHECK(!bsp::segmentBlocked(ballPoint, pointNode, in, away2));
+    // a volume pointer outside memory is skipped
+    StageRam wild;
+    wild.control(0x2100, 1, {0xFFFFFFF0u});
+    CHECK(!bsp::segmentBlocked(wild, segmentNode, in, out));
 }
 
 // Watchdog pace window (ps2_runtime.cpp): game frames per second over a 2 s window, and whether the window counts toward SLOW

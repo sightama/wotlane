@@ -6,6 +6,7 @@ import { ServerPath, openLobby } from './server_path.js';
 import { cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
+import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
 import { lightMatchDrawing, readSettings, settingsSaved } from './settings.js';
 import { playStartupMovies } from './movies.js';
 import { DiagReporter, DiscWatch, FrameWatch, LongTaskWatch, TaskLagWatch, deviceFields, diagLine, flushSocket, installAudioWatch, joinFields, latencySource, readGame, readSoftwareGl, reportFields } from './diag.js';
@@ -162,12 +163,19 @@ function drawVote(view, client) {
 
 // the fight is over and the world moves to the next city: this page keeps who it is and reloads, and the reloaded page joins the world
 // again by itself (rejoinWorld)
+let leavingForNextCity = false;   // the lobby's line and the match's refusal both say it: the page leaves once
 function leaveForNextCity(w) {
+  if (leavingForNextCity) return;
+  leavingForNextCity = true;
   storeWorldRejoin(tabStorage(), { name: myName, monster: myMonster }, Date.now());
   say(worldStatusLine(w));
   const reload = window.wotmReloadWhenDone ?? ((work, o) => Promise.resolve(work).then(() => location.reload()));
   reload(new Promise((r) => setTimeout(r, 1200)), { ms: 3000 });
 }
+
+// the match connection's refusal ("world-rotating next=<city>") reaches the page through boot.js, sometimes before the lobby's WORLD line
+window.wotmCityName = cityName;
+window.wotmWorldRotated = (next) => leaveForNextCity({ rotating: true, next, stage: null });
 
 // the reloaded page of a player the rotation moved: the same name and monster in the world again; the world is still emptying for a moment,
 // so a refusal is tried again a few times
@@ -193,7 +201,7 @@ function resetWorldCard() {
   for (const o of $('monster').options) o.disabled = false;
 }
 
-// each species is played once in the world: the ones others have are greyed out in the picker
+// up to four players may play the same species in the world (one per stock costume): full ones are greyed out in the picker
 function showFreeSpecies() {
   const taken = takenSpecies(members, myName);
   for (const o of $('monster').options) o.disabled = taken.has(Number(o.value));
@@ -307,6 +315,16 @@ function showMemberStatus() {
 // ends (web/diag.js). It reads counters; it never touches the game. The audio watch is installed at load, before the game makes its
 // audio context
 const audioWatch = installAudioWatch(window);
+// the page's master volume (web/volume.js): on every audio context the page makes, and the boot movies; remembered in this browser
+const volume = installMasterVolume(window, { level: recall(VOLUME_KEY, DEFAULT_LEVEL), media: [$('movieVideo')] });
+volume.onChange((level) => {   // the slider that was not moved follows (the Settings slider saves its own value, settings_ui.js)
+  for (const input of [$('volume'), $('opt_VOLUME')]) if (input && Number(input.value) !== level) input.value = String(level);
+  const out = $('opt_VOLUME')?.nextElementSibling;
+  if (out) out.textContent = level + '%';
+});
+window.wotmVolume = volume;   // read by tools/browser_mp_test/page_ux.mjs
+$('volume').value = String(volume.level);
+$('volume').addEventListener('input', () => { volume.set($('volume').value); remember(VOLUME_KEY, String(volume.level)); });
 const LAST_DIAG = 'wotlane.lastdiag';
 let diagReporter = null;
 
@@ -456,7 +474,7 @@ let watching = 0;
 let refreshingFor = 0;
 
 // the Join global world button and the line under it, from the world's entry in the list (hidden where the server has no world)
-const worldOn = worldEnabled(location.search, localStorage);   // a beta: ?world=1 shows the button (kept), ?world=0 hides it again
+const worldOn = worldEnabled(location.search, localStorage);   // on for everyone; ?world=0 hides the button (kept), ?world=1 shows it again
 function showWorldButton(lobbies) {
   const world = worldSummary(lobbies);
   $('joinWorld').hidden = !worldOn || !world.available;
@@ -783,7 +801,7 @@ function init() {
     return;
   }
   initCreations(STAGES);
-  initSettings({ remember, recall });
+  initSettings({ remember, recall, onPage: (key, value) => { if (key === VOLUME_KEY) volume.set(value); } });
   initReport({ send: sendReport }).available(!!lastDiag());   // after a match the page has reloaded: its numbers are what the report holds
   if (window.wotmDirect) {
     leaveFront('Starting...');

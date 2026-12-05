@@ -104,7 +104,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   by `data_retry.js`'s `importScripts` of `disc_cache.js`) asks it over a BroadcastChannel, blocks on a SharedArrayBuffer until it
   answers, and after a read that went to the network hands it the bytes to keep. A helper that doesn't answer within 300 ms is left
   alone for 2 s and the read goes to the network, as it did before the helper. The page also fetches `wotm.wasm` from its load on, into the HTTP cache (served with an
-  ETag and `no-cache`), so `wotm.js`'s own request only revalidates it.
+  ETag and `no-cache`), so `wotm.js`'s own request only revalidates it. `web/wasm_cache.js` also keeps the wasm in the Cache API under its content hash (`version.json` `wasm`, checked against the downloaded bytes before it is kept; one copy, other hashes dropped), so a visit to a new build whose wasm is unchanged downloads nothing: a build's files have their own address, which the HTTP cache cannot match across builds. The game's load then runs from that copy (`Module.instantiateWasm`, `boot.js`); a copy the browser will not run falls back to the build's own wasm. `node tools/browser_mp_test/load_probe.mjs` times first, repeat and after-deploy visits to the title or a fight on a local copy of the site (the deploy owner's Caddyfile, brotli copies) behind a throttled line, in Chrome or Firefox (`--help`).
 - **Disc chunks:** a split site serves the disc as 1 MiB files, so that a CDN caches all of it (Cloudflare Free caches no object over
   512 MB, and the ISO is 1.2 GiB): `/data/index.json` (`{chunkBytes, files: {name: {digest, size}}}`, the digest being the first 16 hex
   digits of the file's SHA-256), `/data/<digest>/manifest.json` (`name`, `size`, `chunkBytes`, `chunks`, `sha256[]`) and
@@ -269,9 +269,9 @@ jitter) and builds each report from the difference of two samples. Its sources o
 latency window (`latencySource`: `wotm_web_latency_take` then `wotm_web_latency(i)`, once per report; the page feeds the probe each
 keydown time in `boot.js` and each pad button press in `touch.js` through `wotm_web_input_at`, which only stores a time), `FrameWatch`
 (animation frame intervals), `LongTaskWatch` (a `PerformanceObserver` for `longtask`; Firefox has none, so those fields are left out),
-and `installAudioWatch`, which adds an `audioprocess` listener to each `ScriptProcessorNode` the game's audio makes (installed when the
-page loads; a callback later than 1.5 buffers counts as a dropped buffer; a page whose audio doesn't use script processors reports no
-`au_` fields). Nothing here writes to the game, so determinism is untouched; the wasm change adds counters and an export, and changes
+and `installAudioWatch`, which reports what the audio worklet counted on the audio thread (`Module.wotmAudio`: buffers, underruns, the most frames
+queued); in a browser that falls back to raylib's ScriptProcessorNode it adds an `audioprocess` listener to each one the game's audio makes
+(a callback later than 1.5 buffers counts as a dropped buffer). A page whose game made neither reports no `au_` fields). Nothing here writes to the game, so determinism is untouched; the wasm change adds counters and an export, and changes
 the build ids like any change under `native/` outside the drawing-only files. `LobbyClient.diag()` sends a line and stops sending
 once the server answers `ERROR unknown command: DIAG`; `sendDiag()` resolves once a `LIST` sent after the line is answered, which is how the page knows the server
 read it.
@@ -319,7 +319,7 @@ During a match:
 - **Firefox:** the game takes more CPU per frame than in Chrome (it keeps 60 frames per second). The save folder in memory is also synced
   when the tab is hidden and on `pagehide`, and the game's own quit waits for the writes; a tab closed right after a save can lose it.
 - **Movies:** the game side skips every movie (no FFmpeg in the browser build, `PS2X_SKIP_MOVIES`); the page plays the two boot movies itself (Startup movies). The endings, the act intros, the credits and the menu's big-screen loop are skipped.
-- **Audio:** raylib's web audio uses a ScriptProcessorNode, which Chrome reports as deprecated.
+- **Audio:** the sound engine mixes on the game thread and writes into a ring in the wasm memory (`native/wotm_snd_web.hpp`); an AudioWorklet (`web/snd_worklet.js`) plays it on the audio thread, so the main thread never has to make a buffer in time. raylib's own audio device is still opened (the narrator and any other raylib sound use it), and in the browser that is a ScriptProcessorNode (deprecated; Chrome says so in the console) that has nothing to mix while the worklet plays. A browser whose AudioContext does not run at 48 kHz, or without AudioWorklet or SharedArrayBuffer, or where the worklet fails to start, plays the engine through raylib's stream instead. The AudioContext and the worklet node are made on the page's main thread (the game runs on a worker). The worklet needs the game thread to stay ahead of it (a 50 ms head start before it plays, 0.34 s ring, the offline game thread keeps 100 ms queued): a stall longer than that is an underrun, the same crackle a late ScriptProcessor callback made.
 - **Loading counter:** two game tabs of the same site on one computer count each other's chunks.
 
 
@@ -430,7 +430,7 @@ fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), pub
 **Next city.** The card's countdown names the city of the coming fight. In the last part of a fight (`vote=1` on the `WORLD` line) the vote panel
 (`#vote`, under the counter, `showVote` in `web/front.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
 the player's own pick marked; a press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. When the fight ends the server's
-`WORLD ... rotating` line makes the page keep its name and monster for a minute (`storeWorldRejoin`) and reload; the reloaded page joins the
+`WORLD ... rotating` line, or the match connection's refusal (`world-rotating next=<city>`, read by `boot.js` through `wotmRotationNext` in `web/log_status.js`, which also shows "Fight over: moving to <city>" in the status line and the stall panel instead of the raw refusal), makes the page keep its name and monster for a minute (`storeWorldRejoin`) and reload, once (`wotmWorldRotated`); the reloaded page joins the
 world again by itself (`rejoinWorld`, a few tries while the world empties). `node tools/browser_mp_test/world_rotation.mjs --site <built web_dist>
 --data <folder>` plays it with two headless muted pages: a vote, a rotation to the voted city, then a rotation with no vote.
 
