@@ -1,5 +1,5 @@
 // ABOUTME: Real world rotation check: a local wotm_server --world that rotates (cities 9, 4, 1) and a built site, two headless muted pages in the
-// ABOUTME: world vote for a city, both are moved there and rejoin by themselves, and a fight with no votes goes by the list's order.
+// ABOUTME: world vote for a city by its key, both are moved there and rejoin by themselves, and a fight with no votes goes by the list's order.
 // Usage: node tools/browser_mp_test/world_rotation.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--keep-shots <dir>]
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, openSync, readFileSync } from 'node:fs';
@@ -32,7 +32,7 @@ const stop = () => children.forEach((c) => c.kill());
 process.on('exit', stop);
 const readServerLog = () => readFileSync(join(work, 'servers.log'), 'utf8');
 // the stages of the matches the server made, in order
-const matchStages = () => [...readServerLog().matchAll(/lobby WRLD: match with 2 player\(s\) \((?:Ana,Bia|Bia,Ana)\), stage (\d+),/g)].map((m) => m[1]);
+const matchStages = () => [...readServerLog().matchAll(/lobby WRLD: match with \d+ player\(s\) \((?:Ana,Bia|Bia,Ana)(?:,CPU\d+)*\), stage (\d+),/g)].map((m) => m[1]);
 const waitFor = async (what, fn, ms) => {
   const until = Date.now() + ms;
   while (Date.now() < until) { if (await fn()) return true; await sleep(1000); }
@@ -65,7 +65,16 @@ try {
   if (voteOpen) {
     const choices = await players[0].page.locator('#voteChoices button').allTextContents();
     check('the choices are the other two cities, not the one being fought in', choices.length === 2 && choices.some((c) => c.startsWith('Midtown Park')) && choices.some((c) => c.startsWith('Metro City')), JSON.stringify(choices));
-    await players[0].page.locator('#voteChoices button', { hasText: 'Midtown Park' }).click();   // the rotation's next city would be Metro City (4)
+    // the vote goes by the key the button shows (the game holds the mouse in a fight; web/front.js installVoteKeys); the rotation's next
+    // city would be Metro City (4)
+    const midtown = players[0].page.locator('#voteChoices button', { hasText: 'Midtown Park' });
+    const key = await midtown.getAttribute('data-key');
+    // the choices come in the world's list order (4, then 1), so Metro City takes the first key and Midtown Park the second
+    const keys = await players[0].page.locator('#voteChoices button').evaluateAll((bs) => bs.map((b) => b.dataset.key ?? null));
+    check('each city button shows the key that votes for it', JSON.stringify(keys) === '["X","V"]' && key === 'V', JSON.stringify(keys));
+    await players[0].page.keyboard.press(key ? 'Key' + key : 'KeyX');
+    const line = await players[0].page.locator('#voteLine').textContent();
+    check('the line says the keys vote and Esc frees the mouse', /Press a city's key to vote \(Esc frees the mouse\)/.test(line), line);
     const seen = await waitFor('tally', async () => (await players[1].page.locator('#voteChoices button', { hasText: 'Midtown Park' }).textContent()).trim() === 'Midtown Park 1', 15000);
     check('the other page sees the vote in the tally', seen);
     if (shots) await players[1].page.screenshot({ path: join(shots, 'vote.png') });
@@ -73,7 +82,7 @@ try {
 
   // the fight ends: both pages are moved and rejoin by themselves, and the next fight is on the voted city
   check('the next fight is on the voted city (Midtown Park, 1), not the rotation\'s next (4)', await waitFor('second match', () => matchStages().length >= 2, (ROTATE_S + 60) * 1000) && matchStages()[1] === '1', matchStages().join(','));
-  check('both pages rejoined with no one touching them', /lobby WRLD: match with 2 player\(s\) \((?:Ana,Bia|Bia,Ana)\), stage 1,/.test(readServerLog()));
+  check('both pages rejoined with no one touching them', /lobby WRLD: match with \d+ player\(s\) \((?:Ana,Bia|Bia,Ana)(?:,CPU\d+)*\), stage 1,/.test(readServerLog()));
   // and with no vote the list's order goes on: after 1 it wraps to 9
   check('with no vote the next fight is the rotation\'s next (9)', await waitFor('third match', () => matchStages().length >= 3, (ROTATE_S + 90) * 1000) && matchStages()[2] === '9', matchStages().join(','));
   const serverLog = readServerLog();

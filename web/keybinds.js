@@ -28,6 +28,7 @@ for (let d = 0; d <= 9; d++) {
 const CODE_OF = Object.fromEntries(Object.entries(KEY_NAMES).map(([code, name]) => [name, code]));
 
 export const keyNameOfCode = (code) => KEY_NAMES[code] ?? null;
+export const codeOfKeyName = (name) => CODE_OF[name] ?? null;
 export const allKeyNames = () => Object.values(KEY_NAMES);
 
 // MouseEvent.button (0 left, 1 middle, 2 right, 3 back, 4 forward) -> native name
