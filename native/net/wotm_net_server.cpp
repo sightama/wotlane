@@ -657,6 +657,8 @@ namespace wotm_net
             return void(c.link->sendLine("ERROR empty name (use letters, digits, _ or -)"));
         if (!l.password.empty() && password != l.password)
             return void(c.link->sendLine("ERROR wrong password (the lobby has a password)"));
+        if (const std::string banned = banError(l, c, name); !banned.empty())   // the owner's removals hold for watching too
+            return void(c.link->sendLine(banned));
         for (int m : l.members)
             if (conns_[static_cast<size_t>(m)]->name == name)
                 return void(c.link->sendLine("ERROR name already taken in the lobby"));
@@ -669,6 +671,10 @@ namespace wotm_net
         const bool midFight = l.match && l.match->started;
         if (midFight && (!l.match->dropIn || l.match->rollback))
             return void(c.link->sendLine("ERROR watch-unsupported this fight can't send its state to a watcher (it has no drop-in); "
+                                         "watch the next one from its start"));
+        // with a spectate delay the state a donor saves now is live: only a kept state old enough may go to a watcher
+        if (midFight && cfg_.spectateDelayMs > 0 && !stateOldEnough(*l.match))
+            return void(c.link->sendLine("ERROR watch-unsupported this fight shows its watchers the past, and has no state old enough yet; "
                                          "watch the next one from its start"));
         if (watcherCount(l) >= cfg_.spectators)
             return void(c.link->sendLine("ERROR watch-full " + std::to_string(cfg_.spectators) + " people are watching already; try again in a minute"));
@@ -936,6 +942,11 @@ namespace wotm_net
             beginTransfer(m);   // a joiner takes a seat the live room checks, so it gets a fresh state, never the cached one
     }
 
+    bool Server::stateOldEnough(const Match &m) const
+    {
+        return m.transfer.cached && Clock::now() - m.transfer.cachedAt >= std::chrono::milliseconds(cfg_.spectateDelayMs);
+    }
+
     void Server::attachWatcher(Match &m, Slot &s)
     {
         sendStartAndDrops(m, s);
@@ -946,6 +957,8 @@ namespace wotm_net
             return;
         }
         Match::Transfer &t = m.transfer;
+        if (cfg_.spectateDelayMs > 0 && !stateOldEnough(m))   // the kept state went while it was on its way: never the live one
+            return dropWatcher(m, static_cast<size_t>(&s - m.watchers.data()), "watch-unsupported the fight has no state old enough to show; watch again");
         if (t.cached)
         {
             s.need.assign(m.slots.size(), t.frame);
@@ -1299,7 +1312,7 @@ namespace wotm_net
             keepOrDropState(m);   // everyone has it: kept for the next watcher, or the state's memory goes back
     }
 
-    std::string Server::admitError(Lobby &l, const Conn &c, const std::string &name, size_t seats)
+    std::string Server::banError(Lobby &l, const Conn &c, const std::string &name)
     {
         const auto now = Clock::now();
         l.bans.erase(std::remove_if(l.bans.begin(), l.bans.end(), [now](const Lobby::Ban &b) { return b.until <= now; }), l.bans.end());
@@ -1307,6 +1320,13 @@ namespace wotm_net
             if (b.name == name || (!b.address.empty() && b.address == c.address))
                 return "ERROR you were removed from this lobby; try again in " +
                        std::to_string((std::chrono::duration_cast<std::chrono::milliseconds>(b.until - now).count() + 999) / 1000) + " s";
+        return {};
+    }
+
+    std::string Server::admitError(Lobby &l, const Conn &c, const std::string &name, size_t seats)
+    {
+        if (const std::string banned = banError(l, c, name); !banned.empty())
+            return banned;
         if (l.world)
         {
             // the codes after ERROR are what the page tells apart: a full world and a fight that takes no one in yet
@@ -1375,7 +1395,8 @@ namespace wotm_net
     void Server::dropMember(int ci)
     {
         Conn &c = *conns_[static_cast<size_t>(ci)];
-        if (c.lobby < 0 || !c.rejoin || c.token.empty() || lobbies_[static_cast<size_t>(c.lobby)].world)   // the world keeps no ghosts
+        // the world keeps no ghosts, and neither does a watcher (a ghost comes back as a player: a watcher watches again instead)
+        if (c.lobby < 0 || !c.rejoin || c.token.empty() || lobbies_[static_cast<size_t>(c.lobby)].world || c.watcher)
             return leaveLobby(ci);
         const int li = c.lobby;
         Lobby &l = lobbies_[static_cast<size_t>(li)];

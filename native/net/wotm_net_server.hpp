@@ -337,6 +337,8 @@ namespace wotm_net
         // the ERROR line that keeps `name` out of lobby `l` (the owner's removals, a match on, a full lobby, another build), or "";
         // `seats`: the places taken (a JOIN counts the ghosts, whose players are coming back; their REJOIN counts only members)
         std::string admitError(Lobby &l, const Conn &c, const std::string &name, size_t seats);
+        // the ERROR line for a name or address the owner removed from lobby `l` (the ban still running), or ""
+        std::string banError(Lobby &l, const Conn &c, const std::string &name);
         // drops expired ghosts: an owner's passes the lobby on; a lobby with nobody left closes
         void expireGhosts();
         int lingeringLobbies() const;   // open lobbies with ghosts and no member
@@ -423,6 +425,8 @@ namespace wotm_net
         void addWatcher(Lobby &l, Match &m, Conn &c, bool midFight);
         // a watcher that reached a started fight: Start, the seats' drops, then the room's state (the shared Transfer, or its cache)
         void attachWatcher(Match &m, Slot &s);
+        // with --spectate-delay a watcher may only get a kept state at least that old (a donor's state is the live fight)
+        bool stateOldEnough(const Match &m) const;
         // the slots and watchers still waiting for the room's state (Transfer), joiners first
         std::vector<Slot *> stateWaiters(Match &m);
         // a watcher more than watchBehindMs of frames behind the newest input (its acks) is dropped; the cache expires

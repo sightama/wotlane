@@ -7056,14 +7056,15 @@ namespace
         CHECK(!ana->failed && !wes->failed && !vic->failed);
     }
 
-    // --spectate-delay: a watcher's inputs are relayed only once they are that old, so it sees the fight late and nothing else changes
+    // --spectate-delay: a watcher's inputs are relayed only once they are that old, so it sees the fight late and nothing else changes;
+    // a watcher mid-fight would get the live state, so it is refused until a kept state is old enough
     TEST(spectate_delay_relays_a_watchers_inputs_late)
     {
         ServerConfig cfg = worldConfig();
         cfg.worldStartWaitMs = 600;
         cfg.spectateDelayMs = 1000;   // 30 frames at the 8-seat fight's 30 Hz
         RunningServer rs(cfg);
-        LineSocket a, w;
+        LineSocket a, w, late;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
         std::map<std::string, std::string> fight;
@@ -7075,6 +7076,30 @@ namespace
         CHECK(waitFor([&] { return wes->frame > 60; }));
         CHECK(wes->inputsOf(40) == ana->inputsOf(40) && !wes->inputsOf(40).empty());
         CHECK(!ana->failed && !wes->failed);
+        CHECK(watchWorld(late, cfg.port, "Vic").rfind("ERROR watch-unsupported", 0) == 0u);
+    }
+
+    // the owner's removal holds for watching too, and a watcher whose page drops leaves no ghost (a ghost comes back as a player)
+    TEST(watcher_is_banned_like_a_player_and_leaves_no_ghost)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        LineSocket host, w, again;
+        hello(host, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        const std::string code = createLobby(host, "Lobby", "Hana", 3);
+        hello(w, cfg.port, "b1", "rejoin=1 wire=" + std::to_string(p::kWire));
+        w.sendLine("WATCH " + code + " Wes");
+        CHECK(readUntil(w, "") == "JOINED " + code);
+        CHECK(readUntil(host, "MEMBERS " + code + " Hana Hana:3 watching=Wes").size() > 0u);
+        w.close();   // its page went away: no place is kept, the lobby lists no watcher
+        CHECK(readUntil(host, "MEMBERS " + code + " Hana Hana:3", 3000) == "MEMBERS " + code + " Hana Hana:3");
+        hello(again, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        again.sendLine("WATCH " + code + " Wes");
+        CHECK(readUntil(again, "") == "JOINED " + code);
+        host.sendLine("KICK Wes");
+        CHECK(readUntil(again, "KICKED").size() > 0u);
+        again.sendLine("WATCH " + code + " Wes");
+        CHECK(readUntil(again, "").rfind("ERROR you were removed", 0) == 0u);
     }
 
     // a watcher's token on a client that did not ask to watch, and a seat's token on one that did: both refused (Welcome's kWatcherSlot
