@@ -22,7 +22,8 @@ test('proximityGain is full up to near, falls as near/d, and is cut at far', () 
   assert.equal(proximityGain(5000, { ...space, proximity: false }), 1);   // a party line: flat volume
 });
 
-test('the default space has a near radius well inside the far one and some hysteresis', () => {
+test('the default radii are 2, 15 and 1 monster heights (a monster is 96 units tall, measured in a world fight)', () => {
+  assert.deepEqual({ ...DEFAULT_SPACE }, { near: 192, far: 1440, hysteresis: 96, proximity: true });
   assert.ok(DEFAULT_SPACE.near > 0 && DEFAULT_SPACE.near < DEFAULT_SPACE.far);
   assert.ok(DEFAULT_SPACE.hysteresis > 0 && DEFAULT_SPACE.hysteresis < DEFAULT_SPACE.far - DEFAULT_SPACE.near);
   assert.equal(DEFAULT_SPACE.proximity, true);

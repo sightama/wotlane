@@ -9,8 +9,9 @@ const SLOTS = 8;
 
 // Radii in game units. `near`: full volume up to here (punching distance); `far`: cut beyond it (about a city block), and the sender is
 // told to stop sending; `hysteresis`: how far inside `far` a voice that was cut must come before it is heard again. `proximity` false
-// is a party line: everyone at full volume wherever they are
-export const DEFAULT_SPACE = Object.freeze({ near: 60, far: 450, hysteresis: 30, proximity: true });
+// is a party line: everyone at full volume wherever they are. The two first spawns of a Tsunopolis world fight are about 14 heights apart
+export const MONSTER_HEIGHT = 96;   // Monster::getHeight of a stock monster, in world units (wotm_web_voice's heights)
+export const DEFAULT_SPACE = Object.freeze({ near: 2 * MONSTER_HEIGHT, far: 15 * MONSTER_HEIGHT, hysteresis: MONSTER_HEIGHT, proximity: true });
 
 export function distance(a, b) {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
