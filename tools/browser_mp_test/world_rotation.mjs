@@ -32,7 +32,7 @@ const stop = () => children.forEach((c) => c.kill());
 process.on('exit', stop);
 const readServerLog = () => readFileSync(join(work, 'servers.log'), 'utf8');
 // the stages of the matches the server made, in order
-const matchStages = () => [...readServerLog().matchAll(/lobby WRLD: match with 2 player\(s\) \((?:Ana,Bia|Bia,Ana)\), stage (\d+),/g)].map((m) => m[1]);
+const matchStages = () => [...readServerLog().matchAll(/lobby WRLD: match with \d+ player\(s\) \((?:Ana,Bia|Bia,Ana)(?:,CPU\d+)*\), stage (\d+),/g)].map((m) => m[1]);
 const waitFor = async (what, fn, ms) => {
   const until = Date.now() + ms;
   while (Date.now() < until) { if (await fn()) return true; await sleep(1000); }
@@ -69,7 +69,9 @@ try {
     // city would be Metro City (4)
     const midtown = players[0].page.locator('#voteChoices button', { hasText: 'Midtown Park' });
     const key = await midtown.getAttribute('data-key');
-    check('each city button shows the key that votes for it', key === 'X' && (await players[0].page.locator('#voteChoices button[data-key]').count()) === 2, JSON.stringify(key));
+    // the choices come in the world's list order (4, then 1), so Metro City takes the first key and Midtown Park the second
+    const keys = await players[0].page.locator('#voteChoices button').evaluateAll((bs) => bs.map((b) => b.dataset.key ?? null));
+    check('each city button shows the key that votes for it', JSON.stringify(keys) === '["X","V"]' && key === 'V', JSON.stringify(keys));
     await players[0].page.keyboard.press(key ? 'Key' + key : 'KeyX');
     const line = await players[0].page.locator('#voteLine').textContent();
     check('the line says the keys vote and Esc frees the mouse', /Press a city's key to vote \(Esc frees the mouse\)/.test(line), line);
@@ -80,7 +82,7 @@ try {
 
   // the fight ends: both pages are moved and rejoin by themselves, and the next fight is on the voted city
   check('the next fight is on the voted city (Midtown Park, 1), not the rotation\'s next (4)', await waitFor('second match', () => matchStages().length >= 2, (ROTATE_S + 60) * 1000) && matchStages()[1] === '1', matchStages().join(','));
-  check('both pages rejoined with no one touching them', /lobby WRLD: match with 2 player\(s\) \((?:Ana,Bia|Bia,Ana)\), stage 1,/.test(readServerLog()));
+  check('both pages rejoined with no one touching them', /lobby WRLD: match with \d+ player\(s\) \((?:Ana,Bia|Bia,Ana)(?:,CPU\d+)*\), stage 1,/.test(readServerLog()));
   // and with no vote the list's order goes on: after 1 it wraps to 9
   check('with no vote the next fight is the rotation\'s next (9)', await waitFor('third match', () => matchStages().length >= 3, (ROTATE_S + 90) * 1000) && matchStages()[2] === '9', matchStages().join(','));
   const serverLog = readServerLog();
