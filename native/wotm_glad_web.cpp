@@ -70,6 +70,7 @@ extern "C"
     void (*glad_glUniform2i)(int, int, int) = glUniform2i;
     void (*glad_glUniform3f)(int, float, float, float) = glUniform3f;
     void (*glad_glUniform4f)(int, float, float, float, float) = glUniform4f;
+    void (*glad_glUniform4fv)(int, int, const float *) = glUniform4fv;
     void (*glad_glUniformMatrix4fv)(int, int, unsigned char, const float *) = glUniformMatrix4fv;
     void (*glad_glUseProgram)(unsigned) = glUseProgram;
     void (*glad_glVertexAttribDivisor)(unsigned, unsigned) = glVertexAttribDivisor;

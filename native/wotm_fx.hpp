@@ -423,6 +423,7 @@ extern void (*glad_glEnableVertexAttribArray)(unsigned);
 extern void (*glad_glUseProgram)(unsigned);
 extern void (*glad_glUniformMatrix4fv)(int, int, unsigned char, const float *);
 extern void (*glad_glUniform4f)(int, float, float, float, float);
+extern void (*glad_glUniform4fv)(int, int, const float *);
 extern void (*glad_glUniform1i)(int, int);
 extern void (*glad_glActiveTexture)(unsigned);
 extern void (*glad_glBindTexture)(unsigned, unsigned);
@@ -524,6 +525,7 @@ public:
     }
     // The shader rlgl has bound right now (the caller's BeginShaderMode, or the default): the one for the following commands
     void setShader(unsigned id, const int *locs) { shader_ = id; locs_ = locs; }
+    unsigned shader() const { return shader_; }
 
     // Start of a command (like rlBegin + rlSetTexture): RL_TRIANGLES or RL_LINES. Stores the current shader and MVP (the flush may
     // come after the caller changes the matrices)
@@ -616,7 +618,13 @@ public:
         v_.push_back(cur_);
         ++cmds_.back().count;
     }
-    bool empty() const { return v_.empty() && nDefer_ == 0 && nRes_ == 0; }
+    // A draw of the caller's own (Scene's GPU meshes: another program and vertex array) at this point of the queue, given the MVP
+    // current now. It runs at the flush with GL_CULL_FACE off and must leave it off; the flush binds its own program and arrays again after it.
+    void custom(std::function<void(const float *mvp)> fn) {
+        customs_.push_back(std::move(fn));
+        cmds_.push_back({Cmd::Custom, 0, 0, int(v_.size()), 0, curMvp(), 0, nullptr, int(customs_.size()) - 1, -1});
+    }
+    bool empty() const { return v_.empty() && nDefer_ == 0 && nRes_ == 0 && customs_.empty(); }
     size_t vertices() const { return v_.size(); }
 
     // Uploads and draws what has accumulated, with the queued state changes in between; clears the queue
@@ -646,9 +654,9 @@ public:
             upN = total;
             nDefer_ = 0;
         }
-        if ((!upN && !nRes_) || !ok_) {   // no vertices: only the state changes (in order)
+        if ((!upN && !nRes_ && customs_.empty()) || !ok_) {   // no vertices: only the state changes (in order)
             for (const Cmd &c : cmds_) if (c.kind == Cmd::State) ops_[size_t(c.op)]();
-            v_.clear(); cmds_.clear(); ops_.clear(); mvps_.clear();
+            v_.clear(); cmds_.clear(); ops_.clear(); mvps_.clear(); customs_.clear();
             nRes_ = 0;
             return;
         }
@@ -673,6 +681,12 @@ public:
         for (const Cmd &c : cmds_) {
             if (c.kind == Cmd::State) {
                 ops_[size_t(c.op)]();
+                bound = false;
+                continue;
+            }
+            if (c.kind == Cmd::Custom) {
+                if (cullOn) { rlDisableBackfaceCulling(); cullOn = false; }
+                customs_[size_t(c.op)](mvps_[size_t(c.mvp)].m);
                 bound = false;
                 continue;
             }
@@ -712,17 +726,18 @@ public:
         v_.clear();
         cmds_.clear();
         ops_.clear();
+        customs_.clear();
         mvps_.clear();
     }
     static inline double upMs = 0.0, drawMs = 0.0, upBytes = 0.0;   // WOTM_DRAWSTATS: upload and draws of the flushes
 
 private:
     struct Cmd {
-        enum Kind { Draw, State } kind;
+        enum Kind { Draw, State, Custom } kind;
         int mode; unsigned tex; int first, count;
         int mvp;              // index into mvps_
         unsigned shader; const int *locs;
-        int op;               // index into ops_ (State)
+        int op;               // index into ops_ (State) or customs_ (Custom)
         int job;              // deferred chunk (defer): index into bufs_, -1 = vertices in v_
         uint8_t res = 0;      // resident arena range (first is in the arena)
         uint8_t cull = 0;     // with GL_CULL_FACE (arena range of a section with culling)
@@ -787,6 +802,7 @@ private:
     size_t arenaUsed_ = 0;
     std::vector<Cmd> cmds_;
     std::vector<std::function<void()>> ops_;
+    std::vector<std::function<void(const float *)>> customs_;
     std::vector<Mvp> mvps_;
     long draws_ = 0;
     V cur_{};
