@@ -69,3 +69,14 @@ visits 0.0 and 0.2 MiB over the line, from the cache, in both the fight and the 
   nothing left to download; the fight on stage 8 stayed at 8.4 to 9.0 s (12.5 MiB). The title visit itself did not change (8.0 to 8.5 s).
   Kept. The run used the installed Chrome; the probe now defaults to Playwright's bundled Chromium (the installed Chrome takes the focus
   on a Mac someone is using).
+- Upper bound of deferring the two stage music streams (a scratch build whose `playStream` allocates the stream from the header sector but
+  reads no data, toggled by a WOTM_SND_NOSTREAM address switch; bundled Chromium, 20 Mbit/s, two interleaved rounds, machine load 17):
+  cold direct fight 3,1,1 17.8/17.8 s (34.7 MiB) -> 14.4/14.3 s (26.9 MiB); the stage 8 fight after the title and 30 s of prefetch
+  10.8/10.8 s (12.5 MiB left) -> 7.2/7.2 s (4.6 MiB). The title visit is unchanged (10.7 to 11.0 s).
+- Why the real change can't just read later: in the frame-locked engine the game thread decodes the stream on `advanceFrame`, so the ADPCM
+  history (`h1`, `h2`) and the sample fifo of a stream voice are in `EngineState`, which the synctest compares byte for byte between a frame
+  and its replay and a drop-in sends to the joiner. Data that arrives between the frame and the replay would change them. Design on the
+  table: `playStream` allocates from the header sector (same handles, same `pos`/`size`, so `playing()` is unchanged), a loader thread fills
+  the channel blobs behind an atomic watermark, a block past the watermark decodes as zeros (what a zero block decodes to: silence, history 0),
+  `saveState` zeroes the stream voices' `h1`/`h2`/fifo and `loadState` rebuilds them from a host-side ring of per-block histories (a few blocks
+  re-decoded; a miss, as in a drop-in, re-decodes from the stream's start once).
