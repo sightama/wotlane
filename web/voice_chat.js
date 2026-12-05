@@ -15,8 +15,9 @@ function micReason(e) {
 
 export class VoiceChat {
   // `lobby`: the LobbyClient (voiceOn, voiceOff, voiceSignal); `me`: this member's name; `makeTransport({ me, signal })`: a
-  // VoiceTransport; `mixer`: a VoiceMixer; `getMic()`: resolves with the microphone's audio track; `setTimer`/`clearTimer`: setTimeout's
-  constructor({ lobby, me, makeTransport, mixer, getMic, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  // VoiceTransport; `mixer`: a VoiceMixer; `getMic()`: resolves with the microphone's audio track; `setTimer`/`clearTimer`: setTimeout
+  // and clearTimeout (wrapped: the browser's refuse to be called on another `this`)
+  constructor({ lobby, me, makeTransport, mixer, getMic, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (id) => clearTimeout(id) }) {
     Object.assign(this, { lobby, me, mixer, getMic, setTimer, clearTimer });
     this.transport = makeTransport({ me, signal: (name, kind, payload) => lobby.voiceSignal(name, kind, payload) });
     this.transport.onRemote = (name, stream) => {
