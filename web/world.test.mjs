@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote } from './world.js';
+import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -105,9 +105,9 @@ test('the vote shows while it is open: the choices with their votes, yours marke
   const w = { fighting: true, vote: true, stage: '9', endsIn: 40, next: '4', tally: [{ stage: '1', votes: 0 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }] };
   assert.deepEqual(voteView(w, '11'), {
     endsIn: 40, nextName: 'Metro City',
-    choices: [{ stage: '1', name: 'Midtown Park', votes: 0, mine: false, leading: false },
-      { stage: '4', name: 'Metro City', votes: 2, mine: false, leading: true },
-      { stage: '11', name: 'Capitol', votes: 1, mine: true, leading: false }],
+    choices: [{ stage: '1', name: 'Midtown Park', votes: 0, mine: false, leading: false, key: 'X' },
+      { stage: '4', name: 'Metro City', votes: 2, mine: false, leading: true, key: 'V' },
+      { stage: '11', name: 'Capitol', votes: 1, mine: true, leading: false, key: 'B' }],
   });
   assert.equal(voteView({ ...w, vote: false }, null), null);   // not open yet
   assert.equal(voteView({ ...w, fighting: false }, null), null);   // no fight
@@ -116,8 +116,8 @@ test('the vote shows while it is open: the choices with their votes, yours marke
 
 test('the vote line says the time left and which city leads', () => {
   const w = { fighting: true, vote: true, stage: '9', endsIn: 40, next: '4', tally: [{ stage: '4', votes: 0 }] };
-  assert.equal(voteLine(voteView(w, null)), 'Next city in 40 s. Vote below; with no votes it is Metro City.');
-  assert.equal(voteLine(voteView({ ...w, tally: [{ stage: '4', votes: 2 }] }, null)), 'Next city in 40 s: Metro City leads.');
+  assert.equal(voteLine(voteView(w, null)), 'Next city in 40 s. Press a city\'s key to vote (Esc frees the mouse). With no votes it is Metro City.');
+  assert.equal(voteLine(voteView({ ...w, tally: [{ stage: '4', votes: 2 }] }, null)), 'Next city in 40 s: Metro City leads. Press a city\'s key to vote (Esc frees the mouse).');
 });
 
 test('a page sent away by a rotation rejoins the world once, for a minute, with the same name and monster', () => {
@@ -153,4 +153,29 @@ test('a press shows its vote at once: the old pick loses one, the new one gains 
   assert.equal(withVote(w, '4', '11').endsIn, 40);   // the time left is whatever the newest line said
   assert.deepEqual(withVote(w, '11', '11').tally, w.tally);   // the same city again changes nothing
   assert.deepEqual(w.tally[0], { stage: '1', votes: 0 });   // the line itself is not touched
+});
+
+test('the vote keys are letters a WASD player reaches that no button uses, one per city in the order shown', () => {
+  assert.deepEqual(voteKeys(5, []), ['X', 'V', 'B', 'N', 'M']);
+  assert.deepEqual(voteKeys(3, ['V', 'N']), ['X', 'B', 'M']);   // a key the player gave to a button is skipped
+  assert.deepEqual(voteKeys(0, []), []);
+});
+
+test('the vote view carries each choice\'s key and the line says how to vote and how to free the mouse', () => {
+  const w = { fighting: true, vote: true, stage: '9', endsIn: 24, next: '9', tally: [{ stage: '1', votes: 0 }, { stage: '9', votes: 0 }] };
+  const view = voteView(w, null, ['X']);
+  assert.deepEqual(view.choices.map((c) => c.key), ['V', 'B']);
+  assert.equal(voteLine(view), 'Next city in 24 s. Press a city\'s key to vote (Esc frees the mouse). With no votes it is Tsunopolis.');
+  assert.equal(voteLine(voteView({ ...w, tally: [{ stage: '9', votes: 2 }] }, null)), 'Next city in 24 s: Tsunopolis leads. Press a city\'s key to vote (Esc frees the mouse).');
+});
+
+test('a vote key press names its choice; a key with a modifier, a repeat or another key is nobody\'s', () => {
+  const w = { fighting: true, vote: true, stage: '9', endsIn: 24, next: '9', tally: [{ stage: '1', votes: 0 }, { stage: '9', votes: 0 }] };
+  const view = voteView(w, null, []);
+  assert.equal(voteKeyChoice(view, { code: 'KeyV' }).stage, '9');
+  assert.equal(voteKeyChoice(view, { code: 'KeyX' }).stage, '1');
+  assert.equal(voteKeyChoice(view, { code: 'KeyV', ctrlKey: true }), null);
+  assert.equal(voteKeyChoice(view, { code: 'KeyV', metaKey: true }), null);
+  assert.equal(voteKeyChoice(view, { code: 'KeyW' }), null);
+  assert.equal(voteKeyChoice(null, { code: 'KeyV' }), null);
 });

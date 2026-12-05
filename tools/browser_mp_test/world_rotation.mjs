@@ -1,5 +1,5 @@
 // ABOUTME: Real world rotation check: a local wotm_server --world that rotates (cities 9, 4, 1) and a built site, two headless muted pages in the
-// ABOUTME: world vote for a city, both are moved there and rejoin by themselves, and a fight with no votes goes by the list's order.
+// ABOUTME: world vote for a city by its key, both are moved there and rejoin by themselves, and a fight with no votes goes by the list's order.
 // Usage: node tools/browser_mp_test/world_rotation.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--keep-shots <dir>]
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, openSync, readFileSync } from 'node:fs';
@@ -65,7 +65,14 @@ try {
   if (voteOpen) {
     const choices = await players[0].page.locator('#voteChoices button').allTextContents();
     check('the choices are the other two cities, not the one being fought in', choices.length === 2 && choices.some((c) => c.startsWith('Midtown Park')) && choices.some((c) => c.startsWith('Metro City')), JSON.stringify(choices));
-    await players[0].page.locator('#voteChoices button', { hasText: 'Midtown Park' }).click();   // the rotation's next city would be Metro City (4)
+    // the vote goes by the key the button shows (the game holds the mouse in a fight; web/front.js installVoteKeys); the rotation's next
+    // city would be Metro City (4)
+    const midtown = players[0].page.locator('#voteChoices button', { hasText: 'Midtown Park' });
+    const key = await midtown.getAttribute('data-key');
+    check('each city button shows the key that votes for it', key === 'X' && (await players[0].page.locator('#voteChoices button[data-key]').count()) === 2, JSON.stringify(key));
+    await players[0].page.keyboard.press(key ? 'Key' + key : 'KeyX');
+    const line = await players[0].page.locator('#voteLine').textContent();
+    check('the line says the keys vote and Esc frees the mouse', /Press a city's key to vote \(Esc frees the mouse\)/.test(line), line);
     const seen = await waitFor('tally', async () => (await players[1].page.locator('#voteChoices button', { hasText: 'Midtown Park' }).textContent()).trim() === 'Midtown Park 1', 15000);
     check('the other page sees the vote in the tally', seen);
     if (shots) await players[1].page.screenshot({ path: join(shots, 'vote.png') });
