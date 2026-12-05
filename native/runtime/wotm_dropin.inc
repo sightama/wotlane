@@ -14,6 +14,9 @@
 //   A joiner restores it and runs the frames since without the pacing wait, the drawing capture or sound output, its seat still the
 //   bot's; near the newest frame its inputs allow it says ready, and its seat becomes its own at the takeover frame the server picks.
 //   One that falls further behind for kGiveUpSec gives up (the page tries again later).
+//   A spectator (WOTM_NETWATCH=1, docs/ONLINE.md "Watching a fight") takes the same road into a fight in progress (MATCH join=1 too) and
+//   then watches instead of taking a seat: paced, drawn and heard, every seat's inputs the room's and none of its own; one that falls
+//   kWatchBehind frames behind catches up again unpaced. From the first frame (no join=1) it needs no state at all.
 namespace wotm_dropin
 {
     namespace rb = wotm::rollback;
@@ -27,9 +30,12 @@ namespace wotm_dropin
         CatchingUp,   // a joiner running the frames since the state, unpaced
         Ready,        // a joiner that said ready, waiting for its takeover frame
         Playing,      // a member (a joiner from its takeover frame on)
+        Watching,     // a spectator, paced to the newest frame its inputs allow
     };
     Phase g_phase = Phase::Off;
     bool g_joiner = false;
+    bool g_watcher = false;
+    constexpr uint32_t kWatchBehind = 90;   // a spectator this many frames behind the newest input catches up unpaced again
     uint32_t g_firstFrameMax = 0;            // the fight's starting delay: the frames before it are neutral for everyone
     wotm::dropin::Baseline g_baseline;       // a member's: the first frame's hashes
     rb::Snapshot g_firstFrame;               // a joiner's: the whole first frame, until it rebuilt the room's state on it
@@ -66,13 +72,17 @@ namespace wotm_dropin
     {
         if (const char *t = std::getenv("WOTM_DROPIN_SELFTEST"); t && std::atoi(t) > 0 && !wotm_sync::g_net && wotm_sync::g_fixedStep)
             g_selfTest = true;
-        const char *bots = std::getenv("WOTM_NETBOTS"), *join = std::getenv("WOTM_NETJOIN");
+        const char *bots = std::getenv("WOTM_NETBOTS"), *join = std::getenv("WOTM_NETJOIN"), *watch = std::getenv("WOTM_NETWATCH");
+        g_watcher = wotm_sync::g_net && watch && std::strcmp(watch, "1") == 0;
         if (!wotm_sync::g_net || !bots)   // empty in a world fight of 8 humans: drop-in all the same
             return;
         g_joiner = join && std::strcmp(join, "1") == 0;
         g_phase = Phase::FirstFrame;
-        std::fprintf(stderr, "[dropin] on: %s (bots %s)\n", g_joiner ? "joining a fight in progress" : "a member", bots);
+        std::fprintf(stderr, "[dropin] on: %s%s (bots %s)\n", g_watcher ? "watching" : g_joiner ? "joining" : "a member",
+                     g_joiner ? " a fight in progress" : "", bots);
     }
+
+    bool watching() { return g_watcher; }
 
     // at netStart: the fight's starting delay (a joiner gets the room's in its Start)
     void started(uint32_t delay) { g_firstFrameMax = delay; }
@@ -218,7 +228,7 @@ namespace wotm_dropin
     {
         using Status = wotm_net::MatchClient::Status;
         wotm_netstatus::g_waiting = true;
-        wotm_netstatus::setMessage("Joining the fight: getting its state");
+        wotm_netstatus::setMessage(g_watcher ? "Getting the fight's state" : "Joining the fight: getting its state");
         std::vector<uint8_t> bytes;
         uint32_t frame = 0;
         const auto t0 = clk::now();
@@ -234,7 +244,7 @@ namespace wotm_dropin
         rb::Snapshot s;
         std::string why;
         if (!wotm::dropin::decode(wotm_rollback::g_state, g_firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, why))
-            return giveUp("the fight's state can't be read (" + why + "); join again");
+            return giveUp("the fight's state can't be read (" + why + "); " + (g_watcher ? "watch again" : "join again"));
         const auto t2 = clk::now();
         g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, g_firstFrame);   // once seated, it can send the state too
         const uint32_t pc = wotm_rollback::g_ctx->pc;
@@ -265,13 +275,21 @@ namespace wotm_dropin
     void catchUp(uint32_t frame)
     {
         const uint32_t newest = wotm_sync::g_net->firstMissing(), gap = newest > frame ? newest - frame : 0u;
-        wotm_netstatus::setMessage("Joining the fight: catching up (" + std::to_string(gap) + " frames to go)");
+        wotm_netstatus::setMessage((g_watcher ? "Catching up with the fight (" : "Joining the fight: catching up (") + std::to_string(gap) + " frames to go)");
         if (gap <= kReadyWithin + wotm_sync::g_net->delay())
         {
+            const double secs = ms(g_restoredAt, clk::now()) / 1000.0;
+            if (g_watcher)   // a spectator takes no seat: from here it is paced, drawn and heard
+            {
+                g_phase = Phase::Watching;
+                wotm_netstatus::setMessage("");
+                std::fprintf(stderr, "[dropin] caught up at frame %u: %u frames in %.1f s (%.2f frames a second), watching\n", frame,
+                             frame - g_restoredFrame, secs, secs > 0 ? (frame - g_restoredFrame) / secs : 0.0);
+                return;
+            }
             wotm_sync::g_net->ready(frame);
             g_phase = Phase::Ready;
             wotm_netstatus::setMessage("Joining the fight: taking your seat");
-            const double secs = ms(g_restoredAt, clk::now()) / 1000.0;
             std::fprintf(stderr, "[dropin] caught up at frame %u: %u frames in %.1f s (%.2f frames a second), ready\n", frame,
                          frame - g_restoredFrame, secs, secs > 0 ? (frame - g_restoredFrame) / secs : 0.0);
             return;
@@ -329,12 +347,27 @@ namespace wotm_dropin
             else
                 g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, s);
             std::fprintf(stderr, "[dropin] first frame %u kept (%.1f ms)\n", frame, ms(t0, clk::now()));
-            g_phase = g_joiner ? Phase::Waiting : Phase::Playing;
+            g_phase = g_joiner ? Phase::Waiting : g_watcher ? Phase::Watching : Phase::Playing;
         }
         if (g_phase == Phase::Waiting)
             return restoreRoomState();
         if (g_phase == Phase::CatchingUp)
             return catchUp(frame);
+        if (g_phase == Phase::Watching)
+        {
+            // a spectator that fell far behind (a slow stretch, a tab in the background) runs unpaced again until it is close; it is never
+            // asked for the state and takes no seat
+            const uint32_t newest = wotm_sync::g_net->firstMissing();
+            if (newest > frame + kWatchBehind)
+            {
+                g_phase = Phase::CatchingUp;
+                g_restoredAt = clk::now();
+                g_restoredFrame = frame;
+                g_gapMark = {g_restoredAt, 0xFFFFFFFFu};
+                std::fprintf(stderr, "[dropin] watching %u frames behind at frame %u: catching up\n", newest - frame, frame);
+            }
+            return;
+        }
         if (g_phase == Phase::Ready)
         {
             const uint32_t t = wotm_sync::g_net->takeoverFrame();

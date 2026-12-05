@@ -453,7 +453,8 @@ only: nothing it does reaches the fight, and it hears the game's own mix like ev
 - **Page.** `docs/passos/WEB.md`, "Watching from the page". **Check:** `node tools/browser_mp_test/watch.mjs --site <built web_dist>
   --data <folder>` (headless, muted, the bundled Chromium and Firefox): members fight, a watcher comes mid-fight, its hashes match the
   room's, the members' waits are unchanged, a second watcher gets the kept state, the cap refuses, the rotation brings the watcher back.
-  `wotm_net_test watch` has the server's and the client's unit tests.
+  `wotm_net_test watch` has the server's and the client's unit tests; `sh tools/watch_selftest.sh` runs the native check (a local world,
+  one native member whose AI fights every seat, a native watcher mid-fight; hidden and silent).
 
 ## Diagnostics
 
