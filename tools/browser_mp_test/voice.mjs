@@ -70,7 +70,11 @@ const positionsOf = async (page) => {
   const cells = await page.evaluate((n) => Array.from({ length: n }, (_, i) => window.Module?._wotm_web_voice?.(i)), CELLS.total);
   return readPositions((i) => cells[i]);
 };
-const setSpace = (page, space) => page.evaluate((s) => { for (const [k, v] of Object.entries(s)) localStorage.setItem('wotlane.voice' + k, String(v)); }, space);
+// as another tab would: the page reads its voice preferences again on a storage event
+const setSpace = (page, space) => page.evaluate((s) => {
+  for (const [k, v] of Object.entries(s)) localStorage.setItem('wotlane.voice' + k, String(v));
+  window.dispatchEvent(new StorageEvent('storage'));
+}, space);
 
 const HEARD = 0.01, SILENT = 0.002;   // a heard voice is well above this floor; a cut one well under it
 

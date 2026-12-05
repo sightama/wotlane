@@ -49,6 +49,13 @@ try {
   const errors = [];
   const open = async (name) => {
     const ctx = await browser.newContext({ viewport: { width: 480, height: 900 }, ...(browserKind === 'firefox' ? {} : { permissions: ['microphone'] }) });
+    // every microphone request, counted: a page must hold one session (and one live mic) at most
+    await ctx.addInitScript(() => {
+      window.micAsks = 0;
+      const md = navigator.mediaDevices;
+      const ask = md.getUserMedia.bind(md);
+      md.getUserMedia = (c) => { ++window.micAsks; return ask(c); };
+    });
     const page = await ctx.newPage();
     page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
     await page.goto(`http://127.0.0.1:${web}/?server=ws://127.0.0.1:${ws}`);
@@ -76,6 +83,8 @@ try {
   check('the owner\'s Voice chat box off: both pages leave voice', await until(async () => !(await state(ana)).on && !(await state(bia)).on));
   check('the guest\'s Voice button is disabled, with the reason', await bia.locator('#voiceToggle').isDisabled() &&
     (await bia.locator('#voiceNote').textContent()) === 'The lobby owner turned voice chat off.', await bia.locator('#voiceNote').textContent());
+  check('the owner\'s note says why, with no voice error (the page sent nothing the server would refuse)',
+    (await ana.locator('#voiceNote').textContent()) === 'The lobby owner turned voice chat off.', await ana.locator('#voiceNote').textContent());
   check('the guest\'s settings line says voice chat is off', /voice chat off/.test(await bia.locator('#guestSettings').textContent()), await bia.locator('#guestSettings').textContent());
   if (shots) await bia.screenshot({ path: join(shots, 'lobby_voice_off.png') });
   await ana.check('#lobbyVoice');
@@ -96,6 +105,14 @@ try {
   if (shots) await bia.screenshot({ path: join(shots, 'lobby_voice_hidden.png') });
   await bia.click('#voiceShow');
   check('Show voice chat brings the controls back, voice still off', await bia.locator('#voiceToggle').isVisible() && !(await state(bia)).on);
+  // after Leave and Join again in the same page, the Voice button runs one session: one microphone request, voice on, linked again
+  const asksBefore = await bia.evaluate(() => window.micAsks);
+  await bia.click('#voiceToggle');
+  check('voice on again after a rejoin: one session, one microphone request', await until(async () => (await state(bia)).on) &&
+    await until(() => linked([ana, bia])) && (await bia.evaluate(() => window.micAsks)) - asksBefore === 1,
+    `mic asked ${(await bia.evaluate(() => window.micAsks)) - asksBefore} time(s), state ${JSON.stringify(await state(bia))}`);
+  const notes = await Promise.all([ana, bia].map((p) => p.locator('#voiceNote').textContent()));
+  check('no voice error note on either page', notes.every((n) => !/hiccup|too fast|could not/.test(n)), JSON.stringify(notes));
   check('no page threw', errors.length === 0, errors.join('; '));
   await browser.close();
 } catch (e) {

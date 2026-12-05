@@ -56,8 +56,12 @@ const REASONS = { blocked: 'The microphone is blocked in this browser: you can l
 export function mountVoice({ doc, win, client, me, storage, onMembers = () => {} }) {
   const $ = (id) => doc.getElementById(id);
   const button = $('voiceToggle'), note = $('voiceNote'), openMicBox = $('voiceOpenMic'), badge = $('voiceBadge');
-  const prefs = voicePrefs(storage);
+  let prefs = voicePrefs(storage);
   const muted = loadMuted(storage);
+  // every listener this mount adds goes with destroy(): a page that leaves and joins again mounts afresh, and must not run two sessions
+  const mounted = new AbortController();
+  const on = (target, type, fn, capture = false) => target.addEventListener(type, fn, { capture, signal: mounted.signal });
+  let retry = 0;
   let chat = null, mixer = null, ctx = null, mic = false, frame = 0, marks = 0, unsupported = false;
   let lobbyOff = false;   // the lobby's owner turned voice off for it (SET voice=0)
   let hidden = prefs.hidden;   // safe mode: this browser hides voice chat until the player shows it again
@@ -81,7 +85,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   const loop = () => {
     frame = win.requestAnimationFrame(loop);
     if (!chat) return;
-    chat.tick(readPositions((i) => win.Module?._wotm_web_voice?.(i)), voicePrefs(storage).space);
+    chat.tick(readPositions((i) => win.Module?._wotm_web_voice?.(i)), prefs.space);
     const now = win.performance.now();
     if (now - marks < MARK_EVERY_MS) return;
     marks = now;
@@ -147,18 +151,21 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
       return show();
     }
     note.textContent = win.friendlyError?.(text) ?? text;
-    if (/^voice: the relay is not ready/.test(text)) win.setTimeout(() => { if (chat) client.voiceOn(); }, RETRY_MS);   // the server is still fetching it
+    if (/^voice: the relay is not ready/.test(text)) {   // the server is still fetching it
+      win.clearTimeout(retry);
+      retry = win.setTimeout(() => { if (chat) client.voiceOn(); }, RETRY_MS);
+    }
   };
-  button.addEventListener('click', () => (chat ? stop() : start()));
+  on(button, 'click', () => (chat ? stop() : start()));
   const setHidden = (on) => {
     hidden = on;
     try { storage?.setItem(KEY + 'Hidden', on ? '1' : '0'); } catch { /* not kept */ }
     if (on) stop();
     show();
   };
-  $('voiceHide').addEventListener('click', () => setHidden(true));
-  $('voiceShow').addEventListener('click', () => setHidden(false));
-  openMicBox.addEventListener('change', () => {
+  on($('voiceHide'), 'click', () => setHidden(true));
+  on($('voiceShow'), 'click', () => setHidden(false));
+  on(openMicBox, 'change', () => {
     try { storage?.setItem(KEY + 'OpenMic', openMicBox.checked ? '1' : '0'); } catch { /* not kept */ }
     chat?.setOpenMic(openMicBox.checked);
     show();
@@ -168,9 +175,10 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     if (chat.talking !== down) chat.talk(down);
     show();
   };
-  const listeners = [['keydown', key(true), true], ['keyup', key(false), true],
-    ['blur', () => { if (chat?.talking) { chat.talk(false); show(); } }, false]];   // blur: a release the page never saw
-  for (const [type, fn, capture] of listeners) win.addEventListener(type, fn, capture);
+  on(win, 'keydown', key(true), true);
+  on(win, 'keyup', key(false), true);
+  on(win, 'blur', () => { if (chat?.talking) { chat.talk(false); show(); } });   // a release the page never saw
+  on(win, 'storage', () => { prefs = voicePrefs(storage); });   // the radii or a switch changed in another tab (read once, not per frame)
   show();
 
   // read by tools/browser_mp_test/voice.mjs and the diagnostics: never an address
@@ -203,8 +211,10 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     // voice off and the page's listeners gone (the lobby was left)
     destroy() {
       stop();
-      for (const [type, fn, capture] of listeners) win.removeEventListener(type, fn, capture);
-      if (client.onVoice) client.onVoice = null;
+      mounted.abort();
+      win.clearTimeout(retry);
+      client.onVoice = null;
+      client.onVoiceError = null;
     },
     // the lobby's SETTINGS: voice allowed in it or turned off by its owner
     setLobbyVoice(on) {
