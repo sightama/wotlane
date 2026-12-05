@@ -420,7 +420,7 @@ namespace wotm_net
         void watchLobby(int ci, const std::vector<std::string> &w);
         // the fighters of a lobby: its members that are not watchers, in order
         std::vector<int> fighters(const Lobby &l) const;
-        int watcherCount(const Lobby &l) const;
+        int watcherCount(const Lobby &l) const;   // the lobby's watchers plus the ones still watching its match, by name
         // the member's watcher entry in the lobby's match (a token and the MATCH line); `midFight`: the room's state comes first
         void addWatcher(Lobby &l, Match &m, Conn &c, bool midFight);
         // a watcher that reached a started fight: Start, the seats' drops, then the room's state (the shared Transfer, or its cache)

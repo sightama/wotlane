@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <random>
+#include <set>
 #include <tuple>
 
 namespace wotm_net
@@ -698,9 +699,18 @@ namespace wotm_net
         return out;
     }
 
+    // the watchers in the lobby and the ones still watching its match (one whose lobby connection closed counts once, by name)
     int Server::watcherCount(const Lobby &l) const
     {
-        return static_cast<int>(std::count_if(l.members.begin(), l.members.end(), [&](int m) { return conns_[static_cast<size_t>(m)]->watcher; }));
+        std::set<std::string> names;
+        for (int m : l.members)
+            if (conns_[static_cast<size_t>(m)]->watcher)
+                names.insert(conns_[static_cast<size_t>(m)]->name);
+        if (l.match)
+            for (const Slot &w : l.match->watchers)
+                if (!w.gone)
+                    names.insert(w.name);
+        return static_cast<int>(names.size());
     }
 
     void Server::addWatcher(Lobby &l, Match &m, Conn &c, bool midFight)
@@ -1817,10 +1827,8 @@ namespace wotm_net
                     s.gone = true;
                     releaseSeat(*l.match, s);
                 }
-        if (c.watcher && l.match)   // a watcher that leaves the lobby stops watching
-            for (size_t wi = 0; wi < l.match->watchers.size(); ++wi)
-                if (!l.match->watchers[wi].gone && l.match->watchers[wi].name == c.name)
-                    dropWatcher(*l.match, wi, "you left the lobby");
+        // a watcher's match connection lives on without its lobby connection, as a seat's does (tools/net_lobby.py closes the lobby
+        // once the MATCH line came): its watching ends with the match connection
         l.members.erase(std::remove(l.members.begin(), l.members.end(), ci), l.members.end());
         if (l.world)
             l.worldVote.drop(ci);   // the next connection to take this index must not inherit the vote
