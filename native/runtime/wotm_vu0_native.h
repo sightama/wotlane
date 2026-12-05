@@ -29,8 +29,9 @@ WotmVu0Fn wotmVu0NativeLookup(const uint8_t *vu0Code, uint32_t codeSize, uint64_
 const uint8_t *wotmVu0CodeImage();
 // Runs a program with the CPU's rounding as it is (to nearest), which every build has: native x86 and ARM and WebAssembly alike.
 void wotmVu0NativeRun(WotmVu0Fn fn, VU1State &state, uint8_t *vu0Data);
-// Runs the exact-flags copies of the programs (true) or the ones with float-path flags (false, the default; WOTM_VU0_EXACT=1 starts
-// with true). Same results either way; the switch is for timing one against the other (WOTM_SIMAB). EE thread only.
-void wotmVu0UseExact(bool exact);
+// Runs the copies of the programs that normalize every operand (true) or the ones that take an operand the generator proved
+// normalized as it is (false, the default). Same results either way; the switch is for timing one against the other (WOTM_SIMAB).
+// EE thread only.
+void wotmVu0UseBase(bool base);
 
 #endif
