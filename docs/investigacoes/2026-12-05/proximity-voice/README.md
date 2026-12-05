@@ -26,7 +26,9 @@ Service Tiers pricing" and Cloudflare's "Realtime pricing" pages as read on 2026
 `lib/voice_wav.py`, local coturn and `wotm_server --world`): while Ana held V for 10 s, Bia's page read its link's selected candidate
 pair (`getStats`):
 
-- 44.2 kbps of payload, 51.0 packets a second (Chrome's Opus at its default bitrate, no DTX, 20 ms frames).
+- Chromium: 44.2 kbps of payload, 51.0 packets a second (Opus at its default bitrate, about 32 kbps, no DTX, 20 ms frames; the rest
+  is RTP and SRTP overhead). Firefox sent 76.4 kbps of payload on its own, so every sender is now capped at 32 kbps
+  (`MAX_BITRATE`, `RTCRtpSender.setParameters`): Firefox then measured 46.2 kbps of payload, 48.0 packets a second, 58.5 kbps on the wire.
 - On the wire, adding IPv4 and UDP headers (28 bytes) and TURN ChannelData (4 bytes) per packet: **57.2 kbps, about 25.8 MB an hour
   per listener per speaker**. coturn's own per-session usage lines agree in kind (`rp`/`rb`/`sp`/`sb`, received and sent packets and
   bytes per allocation, about 80 bytes per packet including the RTP and SRTP overhead).
@@ -55,7 +57,9 @@ billed, the cost doubles. The deploy owner can read it from the VM's network gra
   range; 400 frames of the fight together with voice on, no desync on the server, page hashes equal; no page error; coturn allocated.
 - The simulation id does not move: the server's voice code is `SERVER_ONLY`, `native/wotm_voicepos.hpp` is `PRESENTATION`, and the
   simulation part of `native/` hashes the same as `wip/browser` (`8ae8418fa2da9a69`).
-- Synctest (`tools/browser_mp_test/synctest.mjs`, rollback every frame) on this build: see the PR.
+- Synctest (`tools/browser_mp_test/synctest.mjs --browser chromium`, two frames back at every frame, 3 minutes) on this build with
+  the position hook publishing every frame: 7,500 checks, 0 mismatches.
+- `voice.mjs` passed 19 of 19 in bundled Chromium and in Firefox.
 
 ## Open
 
@@ -66,4 +70,5 @@ billed, the cost doubles. The deploy owner can read it from the VM's network gra
 - Phase 3 pieces not built: a Settings section for the radii and devices, the mic test meter, safe mode, the voice report line, the
   per-player volume slider, the owner's `SET voice=0`, and choosing another push-to-talk key (V is free in the default keyboard layout,
   but a player can bind it).
-- Firefox and Brave were not run (bundled Chromium only during this build); the project rule wants all three before calling it done.
+- Brave and the real Chrome were not run (bundled Chromium and Firefox, headless, during this build); the project rule wants them before
+  calling it done. Firefox needs `media.peerconnection.ice.loopback` only because the check's relay is on 127.0.0.1.

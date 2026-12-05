@@ -446,7 +446,7 @@ is not an open relay; no TCP relay; per-user and total allocation quotas; 16000 
 and UDP 49160-49999 open; it prints the firewall rule and the `wotm_server` flags (as a systemd credential, `LoadCredential=`) it
 leaves to the deploy owner.
 
-Cost: the relay's egress is one stream per listener per speaker in range, about 50 kbps on the wire
+Cost: the relay's egress is one stream per listener per speaker in range, about 58 kbps on the wire (every sender is capped at 32 kbps of Opus)
 (`docs/investigacoes/2026-12-05/proximity-voice/README.md` has the measurement). `node tools/browser_mp_test/voice.mjs --site
 <web_dist> --data <folder>` checks it all in real browsers on a local coturn and server: relay-only links, push to talk, proximity
 in a world fight, and no desync with voice on.
