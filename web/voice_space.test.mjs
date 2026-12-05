@@ -69,13 +69,15 @@ function cellsFor({ seq = 2, count = 2, slots = [[0, 0, 0], [300, 400, 0]], cam 
 }
 
 test('the cell layout is the native one', () => {
-  assert.deepEqual({ ...CELLS }, { seq: 0, slots: 1, has: 2, pos: 10, camOk: 34, camPos: 35, camFwd: 38, camUp: 41, camRight: 44, total: 47 });
+  assert.deepEqual({ ...CELLS }, { seq: 0, slots: 1, has: 2, pos: 10, camOk: 34, camPos: 35, camFwd: 38, camUp: 41, camRight: 44, height: 47, total: 55 });
 });
 
 test('readPositions keeps a read whose sequence number is even and the same before and after', () => {
   const c = cellsFor({ slots: [[1, 2, 3], null, [7, 8, 9]], count: 3 });
+  c[CELLS.height + 2] = 110;
   const p = readPositions((i) => c[i]);
   assert.deepEqual(p.slots, [[1, 2, 3], null, [7, 8, 9]]);
+  assert.deepEqual(p.heights, [0, 0, 110]);
   assert.deepEqual(p.cam, { ok: true, pos: [0, -50, 20], fwd: [0, 1, 0], up: [0, 0, 1], right: [1, 0, 0] });
   const odd = cellsFor({ seq: 3 });
   assert.equal(readPositions((i) => odd[i]), null);   // being written the whole time: no read

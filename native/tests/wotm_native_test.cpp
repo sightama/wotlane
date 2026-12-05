@@ -8267,12 +8267,14 @@ TEST(voicepos_reads_each_slots_position_from_its_cs)
     ram.set(0x300000 + vp::kCs, 0x99999999u);   // a _cs outside RAM: the slot has no position
     setF(0x110000 + 0x10, 1.f), setF(0x110000 + 0x14, 2.f), setF(0x110000 + 0x18, 3.f);
     setF(0x210000 + 0x10, -4.f), setF(0x210000 + 0x14, 5.f), setF(0x210000 + 0x18, 6.5f);
+    setF(0x100000 + vp::kBodyHeight, 90.f), setF(0x100000 + vp::kHeightAboveCog, 30.f);   // Monster::getHeight: body height plus height above the COG
     cam.ok = true;
     cam.pos[0] = 10.f, cam.fwd[1] = 1.f, cam.up[2] = 1.f;
     const vp::Frame f = vp::read(ram, cam);
     CHECK(f.count == 3);
     CHECK(f.has[0] && f.pos[0][0] == 1.f && f.pos[0][1] == 2.f && f.pos[0][2] == 3.f);
     CHECK(f.has[1] && f.pos[1][0] == -4.f && f.pos[1][2] == 6.5f);
+    CHECK(f.height[0] == 120.f && f.height[1] == 0.f);
     CHECK(!f.has[2]);
     CHECK(f.cam.ok && f.cam.pos[0] == 10.f);
 }
@@ -8288,6 +8290,7 @@ TEST(voicepos_publishes_cells_behind_a_sequence_number)
     f.has[1] = false;
     f.cam.ok = true, f.cam.pos[2] = 9.f, f.cam.fwd[0] = 1.f, f.cam.up[1] = 1.f;
     f.right[2] = -1.f;
+    f.height[1] = 75.f;
     const float seq = vp::cell(vp::kSeq).load();
     vp::publish(f);
     CHECK(vp::cell(vp::kSeq).load() == seq + 2.f);
@@ -8297,7 +8300,8 @@ TEST(voicepos_publishes_cells_behind_a_sequence_number)
     CHECK(vp::cell(vp::kCamOk).load() == 1.f && vp::cell(vp::kCamPos + 2).load() == 9.f);
     CHECK(vp::cell(vp::kCamFwd + 0).load() == 1.f && vp::cell(vp::kCamUp + 1).load() == 1.f);
     CHECK(vp::cell(vp::kCamRight + 2).load() == -1.f);
-    CHECK(vp::kCells == vp::kCamRight + 3);
+    CHECK(vp::cell(vp::kHeight + 1).load() == 75.f);
+    CHECK(vp::kHeight == vp::kCamRight + 3 && vp::kCells == vp::kHeight + vp::kSlots);
 }
 
 // the screen's right in the world, from the game's world-to-screen matrix: row 0 is 384 * right + 2048 * forward (readGameCamera),

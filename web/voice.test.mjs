@@ -212,9 +212,9 @@ test('stats tell each link\'s state and the kind of candidate on both ends of th
   pc.connectionState = 'connected';
   pc.getStats = async () => new Map([
     ['T1', { id: 'T1', type: 'transport', selectedCandidatePairId: 'P1' }],
-    ['P1', { id: 'P1', type: 'candidate-pair', localCandidateId: 'L1', remoteCandidateId: 'R1', bytesReceived: 1200, bytesSent: 3400 }],
+    ['P1', { id: 'P1', type: 'candidate-pair', localCandidateId: 'L1', remoteCandidateId: 'R1', bytesReceived: 1200, bytesSent: 3400, packetsReceived: 12, packetsSent: 34 }],
     ['L1', { id: 'L1', type: 'local-candidate', candidateType: 'relay', address: '203.0.113.9' }],
     ['R1', { id: 'R1', type: 'remote-candidate', candidateType: 'relay', address: '203.0.113.9' }],
   ]);
-  assert.deepEqual(await t.Ana.stats(), [{ name: 'Bia', state: 'connected', local: 'relay', remote: 'relay', bytesReceived: 1200, bytesSent: 3400 }]);
+  assert.deepEqual(await t.Ana.stats(), [{ name: 'Bia', state: 'connected', local: 'relay', remote: 'relay', bytesReceived: 1200, bytesSent: 3400, packetsReceived: 12, packetsSent: 34 }]);
 });

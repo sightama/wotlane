@@ -16,12 +16,14 @@ namespace wotm::voicepos
 {
 constexpr int kSlots = matchresult::kMaxFighters;   // monster slots, in MATCH seat order (players first)
 constexpr uint32_t kCs = 0xC, kCsPos = 0x10;          // Monster: its _cs pointer; _cs: the world position (x, y, z)
+constexpr uint32_t kBodyHeight = 0xB4, kHeightAboveCog = 0xB8;   // Monster: its height is their sum (Monster::getHeight, ungrown)
 
 struct Frame
 {
     int count = 0;             // monster slots in the fight, 0 outside a play session
     bool has[kSlots] = {};     // the slot's monster has a position
     float pos[kSlots][3] = {};
+    float height[kSlots] = {};   // the slot's monster height in world units (the scale of the radii), 0 when unknown
     GameCamera cam;            // the local view's camera
     float right[3] = {};       // the screen's right in the world (screenRight), what left and right of the voices follow; 0 when unknown
 };
@@ -75,6 +77,8 @@ template <class R> Frame read(const R &ram, const GameCamera &cam)
         const uint32_t m = ram.u32(matchresult::kMonsters + 4 * uint32_t(i)) & 0x1FFFFFFFu;
         if (!m || !ram.ok(m + kCs))
             continue;
+        if (ram.ok(m + kHeightAboveCog))
+            f.height[i] = bitsToFloat(ram.u32(m + kBodyHeight)) + bitsToFloat(ram.u32(m + kHeightAboveCog));
         const uint32_t cs = ram.u32(m + kCs) & 0x1FFFFFFFu;
         if (!cs || !ram.ok(cs + kCsPos, 12))
             continue;
@@ -86,9 +90,9 @@ template <class R> Frame read(const R &ram, const GameCamera &cam)
 }
 
 // The cells the page reads (wotm_web_voice): a sequence number (odd while a frame is written), the slot count, per slot whether it
-// has a position and its x, y, z, then the camera (ok, position, forward, up) and the screen's right
+// has a position and its x, y, z, then the camera (ok, position, forward, up), the screen's right and each slot's monster height
 constexpr int kSeq = 0, kCount = 1, kHas = 2, kPos = kHas + kSlots, kCamOk = kPos + 3 * kSlots, kCamPos = kCamOk + 1,
-              kCamFwd = kCamPos + 3, kCamUp = kCamFwd + 3, kCamRight = kCamUp + 3, kCells = kCamRight + 3;
+              kCamFwd = kCamPos + 3, kCamUp = kCamFwd + 3, kCamRight = kCamUp + 3, kHeight = kCamRight + 3, kCells = kHeight + kSlots;
 
 inline std::atomic<float> &cell(int i)
 {
@@ -103,6 +107,7 @@ inline void publish(const Frame &f)
     for (int i = 0; i < kSlots; ++i)
     {
         cell(kHas + i) = f.has[i] ? 1.f : 0.f;
+        cell(kHeight + i) = f.height[i];
         for (int k = 0; k < 3; ++k)
             cell(kPos + 3 * i + k) = f.pos[i][k];
     }

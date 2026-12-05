@@ -2,8 +2,9 @@
 // ABOUTME: the game publishes (wotm_web_voice, native/wotm_voicepos.hpp). Reads game state, never writes it; no audio code here.
 
 // the cells of wotm_web_voice: a sequence number (odd while the game writes a frame), the slot count, per slot whether it has a
-// position, then each slot's x, y, z, then the camera (ok, position, forward, up) and the screen's right as a world direction
-export const CELLS = Object.freeze({ seq: 0, slots: 1, has: 2, pos: 10, camOk: 34, camPos: 35, camFwd: 38, camUp: 41, camRight: 44, total: 47 });
+// position, then each slot's x, y, z, then the camera (ok, position, forward, up), the screen's right as a world direction, and each
+// slot's monster height (world units; 0 when unknown)
+export const CELLS = Object.freeze({ seq: 0, slots: 1, has: 2, pos: 10, camOk: 34, camPos: 35, camFwd: 38, camUp: 41, camRight: 44, height: 47, total: 55 });
 const SLOTS = 8;
 
 // Radii in game units. `near`: full volume up to here (punching distance); `far`: cut beyond it (about a city block), and the sender is
@@ -45,7 +46,7 @@ export function panFor(pos, cam) {
 }
 
 // One frame's positions from `cell(i)` (wotm_web_voice), or null when there is no game, no fight, or no consistent read in `tries`:
-// the sequence number must be even (not being written) and the same before and after. { slots: [[x, y, z] | null], cam }
+// the sequence number must be even (not being written) and the same before and after. { slots: [[x, y, z] | null], cam, heights }
 export function readPositions(cell, tries = 4) {
   for (let t = 0; t < tries; ++t) {
     const seq = cell(CELLS.seq);
@@ -54,10 +55,11 @@ export function readPositions(cell, tries = 4) {
     const slots = [];
     for (let i = 0; i < count; ++i)
       slots.push(cell(CELLS.has + i) ? [0, 1, 2].map((k) => cell(CELLS.pos + 3 * i + k)) : null);
+    const heights = Array.from({ length: count }, (_, i) => cell(CELLS.height + i));
     const vec = (at) => [0, 1, 2].map((k) => cell(at + k));
     const cam = { ok: cell(CELLS.camOk) === 1, pos: vec(CELLS.camPos), fwd: vec(CELLS.camFwd), up: vec(CELLS.camUp), right: vec(CELLS.camRight) };
     if (cell(CELLS.seq) !== seq) continue;
-    return count > 0 ? { slots, cam } : null;
+    return count > 0 ? { slots, cam, heights } : null;
   }
   return null;
 }
