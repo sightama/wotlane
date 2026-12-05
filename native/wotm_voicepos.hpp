@@ -22,8 +22,44 @@ struct Frame
     int count = 0;             // monster slots in the fight, 0 outside a play session
     bool has[kSlots] = {};     // the slot's monster has a position
     float pos[kSlots][3] = {};
-    GameCamera cam;            // the local view's camera (left and right for the voices)
+    GameCamera cam;            // the local view's camera
+    float right[3] = {};       // the screen's right in the world (screenRight), what left and right of the voices follow; 0 when unknown
 };
+
+inline float bitsToFloat(uint32_t bits)
+{
+    float v;
+    static_assert(sizeof v == sizeof bits);
+    __builtin_memcpy(&v, &bits, 4);
+    return v;
+}
+
+// The screen's right as a world direction, from the game's world-to-screen matrix at `matrix` (row 0 is 384 * right + 2048 * forward,
+// readGameCamera) and the camera's unit forward: row 0 without its forward part, normalized. Reading it from the matrix keeps left and
+// right true whichever way the game's axes turn. False (and `out` untouched) when the row has no right part
+template <class R> bool screenRight(const R &ram, uint32_t matrix, const float fwd[3], float out[3])
+{
+    if (!ram.ok(matrix, 12))
+        return false;
+    float r0[3], d = 0.f;
+    for (int i = 0; i < 3; ++i)
+    {
+        r0[i] = bitsToFloat(ram.u32(matrix + 4 * uint32_t(i)));
+        d += r0[i] * fwd[i];
+    }
+    float n = 0.f;
+    for (int i = 0; i < 3; ++i)
+    {
+        r0[i] -= d * fwd[i];
+        n += r0[i] * r0[i];
+    }
+    if (!(n > 1.f))   // 384 when healthy; NaN fails too
+        return false;
+    n = __builtin_sqrtf(n);
+    for (int i = 0; i < 3; ++i)
+        out[i] = r0[i] / n;
+    return true;
+}
 
 // `R` is wotm::Ram (u32, f32, ok); `cam` is the local view's camera (readGameCamera). Pointers are KSEG-masked like the game's own code
 template <class R> Frame read(const R &ram, const GameCamera &cam)
@@ -44,21 +80,15 @@ template <class R> Frame read(const R &ram, const GameCamera &cam)
             continue;
         f.has[i] = true;
         for (int k = 0; k < 3; ++k)
-        {
-            uint32_t bits = ram.u32(cs + kCsPos + 4 * uint32_t(k));
-            float v;
-            static_assert(sizeof v == sizeof bits);
-            __builtin_memcpy(&v, &bits, 4);
-            f.pos[i][k] = v;
-        }
+            f.pos[i][k] = bitsToFloat(ram.u32(cs + kCsPos + 4 * uint32_t(k)));
     }
     return f;
 }
 
 // The cells the page reads (wotm_web_voice): a sequence number (odd while a frame is written), the slot count, per slot whether it
-// has a position and its x, y, z, then the camera (ok, position, forward, up)
+// has a position and its x, y, z, then the camera (ok, position, forward, up) and the screen's right
 constexpr int kSeq = 0, kCount = 1, kHas = 2, kPos = kHas + kSlots, kCamOk = kPos + 3 * kSlots, kCamPos = kCamOk + 1,
-              kCamFwd = kCamPos + 3, kCamUp = kCamFwd + 3, kCells = kCamUp + 3;
+              kCamFwd = kCamPos + 3, kCamUp = kCamFwd + 3, kCamRight = kCamUp + 3, kCells = kCamRight + 3;
 
 inline std::atomic<float> &cell(int i)
 {
@@ -82,6 +112,7 @@ inline void publish(const Frame &f)
         cell(kCamPos + k) = f.cam.pos[k];
         cell(kCamFwd + k) = f.cam.fwd[k];
         cell(kCamUp + k) = f.cam.up[k];
+        cell(kCamRight + k) = f.right[k];
     }
     // even again: a read that saw the same even number before and after is one frame's. A float holds every integer up to 2^24
     // exactly; past it (77 hours of frames) the count starts over

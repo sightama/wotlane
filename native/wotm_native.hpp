@@ -2158,7 +2158,11 @@ public:
         sn.fog = fog_;
         matchresult::publish(matchresult::read(ram));   // read-only: the page's result card (wotm_web_result)
         sn.cam = readGameCamera(ram, vctx.view);
-        voicepos::publish(voicepos::read(ram, sn.cam));   // read-only: the page's proximity voice chat (wotm_web_voice)
+        {   // read-only: the page's proximity voice chat (wotm_web_voice)
+            voicepos::Frame vf = voicepos::read(ram, sn.cam);
+            if (sn.cam.ok) voicepos::screenRight(ram, addr::worldToScreenMat + 0x40 * vctx.view, sn.cam.fwd, vf.right);
+            voicepos::publish(vf);
+        }
         sn.vctx = vctx;
         sn.culled = culled;
         readScreenPolys(ram, sn.screenPolys);

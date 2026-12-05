@@ -8287,6 +8287,7 @@ TEST(voicepos_publishes_cells_behind_a_sequence_number)
     f.has[0] = true, f.pos[0][0] = 1.f, f.pos[0][1] = 2.f, f.pos[0][2] = 3.f;
     f.has[1] = false;
     f.cam.ok = true, f.cam.pos[2] = 9.f, f.cam.fwd[0] = 1.f, f.cam.up[1] = 1.f;
+    f.right[2] = -1.f;
     const float seq = vp::cell(vp::kSeq).load();
     vp::publish(f);
     CHECK(vp::cell(vp::kSeq).load() == seq + 2.f);
@@ -8295,7 +8296,25 @@ TEST(voicepos_publishes_cells_behind_a_sequence_number)
     CHECK(vp::cell(vp::kPos + 0).load() == 1.f && vp::cell(vp::kPos + 2).load() == 3.f);
     CHECK(vp::cell(vp::kCamOk).load() == 1.f && vp::cell(vp::kCamPos + 2).load() == 9.f);
     CHECK(vp::cell(vp::kCamFwd + 0).load() == 1.f && vp::cell(vp::kCamUp + 1).load() == 1.f);
-    CHECK(vp::kCells == vp::kCamUp + 3);
+    CHECK(vp::cell(vp::kCamRight + 2).load() == -1.f);
+    CHECK(vp::kCells == vp::kCamRight + 3);
+}
+
+// the screen's right in the world, from the game's world-to-screen matrix: row 0 is 384 * right + 2048 * forward (readGameCamera),
+// so it holds whichever way the game's axes turn
+TEST(voicepos_screen_right_comes_from_the_matrix_row_0)
+{
+    namespace vp = wotm::voicepos;
+    FakeRam ram;
+    const auto setF = [&ram](uint32_t a, float f) { uint32_t v; std::memcpy(&v, &f, 4); ram.set(a, v); };
+    const uint32_t wm = 0x150000;
+    const float fwd[3] = {0.f, 1.f, 0.f};
+    setF(wm + 0, -384.f), setF(wm + 4, 2048.f), setF(wm + 8, 0.f);   // right is -x for a camera looking down +y
+    float right[3] = {};
+    CHECK(vp::screenRight(ram, wm, fwd, right));
+    CHECK(std::fabs(right[0] + 1.f) < 1e-6f && std::fabs(right[1]) < 1e-6f && std::fabs(right[2]) < 1e-6f);
+    setF(wm + 0, 0.f), setF(wm + 4, 2048.f);   // nothing but forward: no right to give
+    CHECK(!vp::screenRight(ram, wm, fwd, right));
 }
 
 TEST(matchresult_skips_a_slot_outside_ram_and_caps_the_fighters)
