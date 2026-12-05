@@ -2,8 +2,10 @@
 // ABOUTME: player name. Run: node --test web/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { DEFAULT_SPACE } from './voice_space.js';
-import { isTalkKey, loadMuted, saveMuted, voicePrefs } from './voice_ui.js';
+import { TALK_KEY, isTalkKey, loadMuted, saveMuted, voicePrefs } from './voice_ui.js';
+import { voteKeys } from './world.js';
 
 const store = (o = {}) => ({ m: new Map(Object.entries(o)), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); } });
 
@@ -40,4 +42,12 @@ test('mutes are kept in this browser by player name, a convenience and not a gua
   saveMuted(s, new Set(Array.from({ length: 500 }, (_, i) => 'p' + i)));   // bounded
   assert.equal(loadMuted(s).size, 200);
   saveMuted(null, new Set(['x']));   // storage blocked: nothing kept, no error
+});
+
+test('the talk key is V, and the world vote never takes it (front.js adds it to the keys the vote skips)', () => {
+  assert.equal(TALK_KEY, 'V');
+  assert.deepEqual(voteKeys(2, [TALK_KEY]), ['X', 'B']);
+  const front = readFileSync(new URL('./front.js', import.meta.url), 'utf8');
+  assert.match(front, /voteUsedKeys = \[\.\.\.boundKeys\([^)]*\), TALK_KEY\]/);
+  assert.match(front, /voteUsedKeys \?\?= \[\.\.\.boundKeys\([^)]*\), TALK_KEY\]/);
 });

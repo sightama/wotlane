@@ -18,7 +18,7 @@ import { dismissFirefoxTip, firefoxTip } from './firefox_tip.js';
 import { lobbyBuildUrl, siteRoot } from './builds.js';
 import { mountHold } from './hold_note.js';
 import { clearRejoin, isInMatchError, isRejoinTokenError, leavingPage, peekRejoin, retryRejoin, storeRejoin } from './rematch.js';
-import { mountVoice } from './voice_ui.js';
+import { TALK_KEY, mountVoice } from './voice_ui.js';
 
 const MONSTERS = [[1, 'Congar'], [2, 'Robo-47'], [3, 'Togera'], [4, 'Ultra V'], [5, 'Preytor'], [7, 'Kineticlops'], [8, 'Magmo'],
   [9, 'Raptros'], [10, 'Agamo'], [11, 'Zorgulon']];
@@ -133,7 +133,7 @@ let myVote = null;
 let newestWorld = null;   // the newest WORLD line: a press shows its vote on this, not on the line the buttons were built from
 let drawnVote = '';   // what the panel's buttons show now: they are rebuilt only when it changes, so a press and the focus are not lost each second
 let shownVote = null;   // the view the panel shows (the keys listen to it)
-let voteUsedKeys = null;   // the keys the player's buttons take (settings.ini, read once; the defaults until then and if the read fails): the vote keys avoid them
+let voteUsedKeys = null;   // the keys the player's buttons take (settings.ini, read once; the defaults until then and if the read fails) and voice chat's talk key: the vote keys avoid them
 let voteKeysRead = null;
 let voteClient = null;   // the lobby connection whose vote is shown (the keys vote on it)
 function showVote(w, client) {
@@ -141,10 +141,10 @@ function showVote(w, client) {
   voteClient = client;
   if (w?.vote && !voteKeysRead) {
     voteKeysRead = navigator.storage?.getDirectory?.().then(readSettings).then((text) => {
-      voteUsedKeys = boundKeys(text, globalThis.CONTROLS);
+      voteUsedKeys = [...boundKeys(text, globalThis.CONTROLS), TALK_KEY];
       if (newestWorld) drawVote(voteView(newestWorld, myVote, voteUsedKeys), client);
     }).catch(() => {}) ?? Promise.resolve();
-    voteUsedKeys ??= boundKeys('', globalThis.CONTROLS);
+    voteUsedKeys ??= [...boundKeys('', globalThis.CONTROLS), TALK_KEY];
   }
   drawVote(voteView(w, myVote, voteUsedKeys), client);
 }

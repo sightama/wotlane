@@ -24,9 +24,12 @@ export function voicePrefs(storage) {
   return { openMic: read(storage, 'OpenMic') === '1', space };
 }
 
-// the push-to-talk key (V), unless the player is typing in a field or holds a modifier (a shortcut)
+// the push-to-talk key (a native key name: V is in no default bind; the world vote skips it, web/front.js)
+export const TALK_KEY = 'V';
+
+// the push-to-talk key, unless the player is typing in a field or holds a modifier (a shortcut)
 export function isTalkKey(e) {
-  if (e.code !== 'KeyV' || e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (e.code !== 'Key' + TALK_KEY || e.ctrlKey || e.metaKey || e.altKey) return false;
   const t = e.target ?? {};
   return !(t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
 }
