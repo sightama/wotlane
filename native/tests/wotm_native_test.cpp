@@ -30,6 +30,7 @@
 #include "wotm_framephase.hpp"
 #include "wotm_trig_goldens.hpp"
 #include "net/wotm_modifiers.hpp"
+#include "wotm_bigfight.hpp"
 #include "wotm_tint.hpp"
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
@@ -8925,6 +8926,275 @@ TEST(partgpu_shaders_convert_to_glsl_es_300)
           fs.find("uTex") != std::string::npos && fs.find("uAlphaRef") != std::string::npos &&
           fs.find("uFogColor") != std::string::npos && fs.find("uGsTrunc") != std::string::npos &&
           fs.find("uFge") != std::string::npos && fs.find("uPm") != std::string::npos);
+}
+
+// ---- fights with more than 8 monsters: the retail tables that stop the engine at 12, 13 and 15 (wotm_bigfight.hpp) ----
+
+namespace bf = wotm::bigfight;
+
+static std::vector<uint8_t> bigfightRam()
+{
+    return std::vector<uint8_t>(0x4000000, 0);
+}
+static uint32_t rd32v(const std::vector<uint8_t> &r, uint32_t a) { uint32_t v; std::memcpy(&v, r.data() + a, 4); return v; }
+static void wr32v(std::vector<uint8_t> &r, uint32_t a, uint32_t v) { std::memcpy(r.data() + a, &v, 4); }
+
+TEST(bigfight_file_table_starts_from_the_retail_struct_and_marks_itself)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    wr32v(ram, bf::kRetailFiles + 0x3C, 0xA00000);   // ngpAddr[0], ngpAddr[1]
+    wr32v(ram, bf::kRetailFiles + 0x40, 0x1000080);
+    ram[bf::kRetailFiles + 0x74] = 1;                // ngpLoaded
+    std::memcpy(r + bf::kRetailFiles + 0xB1, "central", 8);
+    CHECK(!bf::FileTable::active(r));
+    bf::FileTable::activate(r);
+    CHECK(bf::FileTable::active(r));
+    CHECK(bf::FileTable::count(r, bf::kNgp) == 1);
+    CHECK(bf::FileTable::addr(r, bf::kNgp, 0) == 0xA00000u);
+    CHECK(bf::FileTable::next(r, bf::kNgp) == 0x1000080u);
+    CHECK(std::strcmp(reinterpret_cast<const char *>(r + bf::FileTable::nameAddr(0)), "central") == 0);
+    bf::FileTable::deactivate(r);
+    CHECK(!bf::FileTable::active(r));
+}
+
+TEST(bigfight_file_table_rounds_each_end_like_the_retail_accessors)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    bf::FileTable::activate(r);
+    bf::FileTable::only(r, bf::kNgp, 0xA00000, 0x100);   // a multiple of 128: no padding
+    CHECK(bf::FileTable::next(r, bf::kNgp) == 0xA00100u);
+    bf::FileTable::add(r, bf::kNgp, 0x2000000, 0x101);   // NGP: rounded up to 128, then 0x80 more
+    CHECK(bf::FileTable::next(r, bf::kNgp) == 0x2000000u + 0x180 + 0x80);
+    bf::FileTable::add(r, bf::kTex, 0x3000000, 0x10);    // TEX and RES: rounded up, then 0x70 more
+    CHECK(bf::FileTable::next(r, bf::kTex) == 0x3000000u + 0x80 + 0x70);
+    CHECK(bf::FileTable::count(r, bf::kNgp) == 2);
+    CHECK(bf::FileTable::count(r, bf::kTex) == 1);
+}
+
+TEST(bigfight_file_table_holds_32_files_and_mirrors_the_first_14_into_the_retail_struct)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    bf::FileTable::activate(r);
+    bf::FileTable::only(r, bf::kNgp, 0xA00000, 0x80);
+    for (uint32_t i = 1; i < 32; ++i)
+        CHECK(bf::FileTable::add(r, bf::kNgp, 0x2000000 + 0x100000 * i, 0x80));
+    CHECK(bf::FileTable::count(r, bf::kNgp) == 32);
+    CHECK(!bf::FileTable::add(r, bf::kNgp, 0x3F00000, 0x80));   // the 33rd is refused
+    CHECK(bf::FileTable::count(r, bf::kNgp) == 32);
+    CHECK(ram[bf::kRetailFiles + 0x74] == 13);                    // the retail count, capped
+    CHECK(rd32v(ram, bf::kRetailFiles + 0x3C + 4 * 13) == 0x2000000u + 0x100000 * 13);
+    CHECK(rd32v(ram, bf::kRetailFiles + 0x38) == 0u);             // texLoaded byte and the next words untouched by the NGP mirror
+    CHECK(bf::FileTable::addr(r, bf::kNgp, 31) == 0x2000000u + 0x100000 * 31);
+    CHECK(bf::FileTable::addr(r, bf::kNgp, 32) == 0u);            // past the count: 0, like getNgpAddr
+}
+
+TEST(bigfight_file_table_finds_names_and_addresses_like_the_retail_lookups)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    bf::FileTable::activate(r);
+    bf::FileTable::only(r, bf::kNgp, 0xA00000, 0x80);
+    std::memcpy(r + 0x100000, "central", 8);
+    bf::FileTable::addName(r, 0x100000);
+    bf::FileTable::add(r, bf::kNgp, 0x2000000, 0x80);
+    std::memcpy(r + 0x100010, "lizard0longer", 14);   // 8 letters kept
+    bf::FileTable::addName(r, 0x100010);
+    std::memcpy(r + 0x100030, "lizard0l", 9);
+    CHECK(bf::FileTable::idxOfName(r, 0x100030) == 1);
+    std::memcpy(r + 0x100040, "lizard0", 8);
+    CHECK(bf::FileTable::idxOfName(r, 0x100040) == -1);   // "lizard0" is not "lizard0l"
+    CHECK(bf::FileTable::idxOfName(r, 0x100000) == 0);
+    bf::FileTable::only(r, bf::kTex, 0x3000000, 0x80);
+    CHECK(bf::FileTable::idxOfAddr(r, bf::kTex, 0x3000000) == 0);
+    CHECK(bf::FileTable::idxOfAddr(r, bf::kTex, 0x3000004) == -1);
+    bf::FileTable::setMax(r, bf::kMaxTexId, 5, 0x1234);
+    CHECK(bf::FileTable::max(r, bf::kMaxTexId, 5) == 0x1234);
+    bf::FileTable::clearMax(r);
+    CHECK(bf::FileTable::max(r, bf::kMaxTexId, 5) == 0);
+}
+
+TEST(bigfight_curve_evaluators_are_kept_from_before_the_15th_manager_lands_on_them)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    for (uint32_t i = 0; i < 18; ++i)
+        wr32v(ram, bf::kEvalTable + 4 * i, 0x1F2000u + 8 * i);
+    bf::EvalCopy copy;
+    CHECK(copy.capture(r));
+    wr32v(ram, bf::kEvalTable, 0x2EADDA0);   // animMgrs[14]
+    bf::EvalCopy late;
+    CHECK(!late.capture(r));                 // not code any more: nothing taken
+    CHECK(copy.evaluator(0, 0) == 0x1F2000u);
+    CHECK(copy.evaluator(5, 2) == 0x1F2000u + 8 * 17);
+    CHECK(copy.evaluator(6, 0) == 0u);       // past the table
+    CHECK(copy.evaluator(2, 3) == 0u);
+}
+
+TEST(bigfight_the_16th_enemy_row_is_swapped_in_only_while_its_users_run)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    for (uint32_t i = 0; i < bf::kRowLen; i += 4)
+        wr32v(ram, bf::kRow16 + i, 0xAAAA0000u + i);   // what lives after the table (pedestrian groups)
+    bf::RowSwap swap;
+    swap.enter(r);
+    CHECK(rd32v(ram, bf::kRow16) == 0u);               // the side buffer's (empty) row is in place
+    wr32v(ram, bf::kRow16 + 8, 0x12345678);            // EnemyInfo::update writes the row
+    swap.enter(r);                                     // a nested user
+    swap.leave(r);
+    CHECK(rd32v(ram, bf::kRow16 + 8) == 0x12345678u);  // still in place inside the outer user
+    swap.leave(r);
+    CHECK(rd32v(ram, bf::kRow16) == 0xAAAA0000u);      // the covered data is back
+    CHECK(rd32v(ram, bf::kRow16 + 8) == 0xAAAA0008u);
+    CHECK(rd32v(ram, bf::kRowSide + 8) == 0x12345678u);   // and the row is kept for the next user
+    swap.enter(r);
+    CHECK(rd32v(ram, bf::kRow16 + 8) == 0x12345678u);
+    swap.leave(r);
+}
+
+TEST(bigfight_ai_costumes_past_the_shell_table_borrow_four_words_until_init_players)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    for (uint32_t i = 0; i < 4; ++i)
+        wr32v(ram, bf::kLentCostumes + 4 * i, 0x50 + i);
+    bf::CostumeLend lend;
+    lend.lend(r);
+    wr32v(ram, bf::kLentCostumes, 2);   // m_costume[13]
+    lend.lend(r);                       // twice: still the first values saved
+    lend.giveBack(r);
+    CHECK(rd32v(ram, bf::kLentCostumes) == 0x50u);
+    CHECK(rd32v(ram, bf::kLentCostumes + 12) == 0x53u);
+    lend.giveBack(r);                   // nothing lent: nothing written
+    CHECK(rd32v(ram, bf::kLentCostumes) == 0x50u);
+}
+
+TEST(bigfight_the_monsters_on_m_costume_12_take_m_modes_value)
+{
+    // m_costume[2 + AI] in play layout; with 3 or 4 players, split4's load layout puts players 3 and 4 first
+    CHECK(bf::takesModeCostume(1, 11) == std::vector<int>{10});
+    CHECK(bf::takesModeCostume(2, 12) == std::vector<int>{10});
+    CHECK(bf::takesModeCostume(4, 12) == (std::vector<int>{8, 10}));
+    CHECK(bf::takesModeCostume(3, 12) == (std::vector<int>{9, 10}));
+    CHECK(bf::takesModeCostume(4, 8).empty());   // 12 monsters: entry 12 is never read
+    CHECK(bf::takesModeCostume(1, 10).empty());
+    CHECK(bf::takesModeCostume(4, 7) == std::vector<int>{});
+    CHECK(bf::takesModeCostume(4, 9) == std::vector<int>{8});   // load layout reaches 12, play layout only 10
+}
+
+TEST(bigfight_file_table_counts_and_guest_pointers_are_bounded)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    bf::FileTable::activate(r);
+    wr32v(ram, bf::FileTable::countAt(bf::kNgp), 0x7FFFFFFF);   // a count from a hostile state
+    CHECK(bf::FileTable::count(r, bf::kNgp) == int32_t(bf::kSlots) - 1);
+    std::memcpy(r + (0xFFFFFFF0u & bf::kRamMask), "zz", 3);
+    CHECK(bf::FileTable::idxOfName(r, 0xFFFFFFF0u) == -1);        // a pointer past the RAM: masked into it, no read outside
+    wr32v(ram, bf::FileTable::countAt(bf::kNgp), 0xFFFFFFFF);
+    CHECK(bf::FileTable::count(r, bf::kNgp) == 0);
+    bf::FileTable::addName(r, 0xFFFFFFF0u);                       // nothing to name: no write
+    CHECK(bf::FileTable::active(r));
+}
+
+TEST(bigfight_a_file_reaching_the_tables_is_refused)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    bf::FileTable::activate(r);
+    bf::FileTable::only(r, bf::kNgp, 0xA00000, 0x80);
+    CHECK(!bf::FileTable::add(r, bf::kRes, bf::kBase - 0x80, 0x81));   // its rounded end passes kBase
+    CHECK(bf::FileTable::count(r, bf::kRes) == 0);
+    CHECK(bf::FileTable::add(r, bf::kRes, bf::kBase - 0x1000, 0x80));
+    CHECK(bf::FileTable::active(r));
+}
+
+TEST(bigfight_a_pointer_into_the_16th_row_is_rebased_into_its_side_buffer)
+{
+    CHECK(bf::RowSwap::rebase(bf::kRow16) == bf::kRowSide);
+    CHECK(bf::RowSwap::rebase(bf::kRow16 + 0x30 * 14) == bf::kRowSide + 0x30 * 14);
+    CHECK(bf::RowSwap::rebase(bf::kRow16 + bf::kRowLen) == bf::kRow16 + bf::kRowLen);   // past the row: as it is
+    CHECK(bf::RowSwap::rebase(bf::kRow16 - 0x30) == bf::kRow16 - 0x30);                 // the 15th row: the table's own
+    CHECK(bf::RowSwap::rebase(0) == 0u);
+    // what the rebased pointer reads after the swap is undone is the row the users wrote
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    bf::RowSwap swap;
+    swap.enter(r);
+    wr32v(ram, bf::kRow16 + 0x30 * 3 + 0xC, 0x43480000);   // dist of the 4th entry
+    swap.leave(r);
+    CHECK(rd32v(ram, bf::RowSwap::rebase(bf::kRow16 + 0x30 * 3) + 0xC) == 0x43480000u);
+}
+
+TEST(bigfight_a_fight_turns_the_tables_on_and_gives_the_evaluators_back_when_off)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    for (uint32_t i = 0; i < 18; ++i)
+        wr32v(ram, bf::kEvalTable + 4 * i, 0x1F2000u + 8 * i);
+    bf::Fight f;
+    f.set(r, 8);
+    CHECK(!f.on && !bf::FileTable::active(r));   // 8 monsters: nothing written
+    for (uint32_t i = 0; i < 0x1000; i += 4)
+        CHECK(rd32v(ram, bf::kBase + i) == 0u);
+    f.capture(r);
+    wr32v(ram, bf::kRowSide, 0x1234);
+    f.set(r, 16);
+    CHECK(f.on && bf::FileTable::active(r));
+    CHECK(rd32v(ram, bf::kRowSide) == 0u);       // the side row starts empty
+    wr32v(ram, bf::kEvalTable, 0x2EADDA0);       // animMgrs[14]
+    f.afterAnimationInit(r);                     // animationInitGlobal cleared 0..13; 14..31 too
+    CHECK(rd32v(ram, bf::kEvalTable) == 0u && rd32v(ram, bf::kEvalTable + 4 * 17) == 0u);
+    f.set(r, 8);
+    CHECK(!f.on && !bf::FileTable::active(r));
+    CHECK(rd32v(ram, bf::kEvalTable) == 0x1F2000u);   // the evaluators are back
+    CHECK(rd32v(ram, bf::kEvalTable + 4 * 17) == 0x1F2000u + 8 * 17);
+    f.afterAnimationInit(r);                          // off: the table is the game's again, left alone
+    CHECK(rd32v(ram, bf::kEvalTable) == 0x1F2000u);
+}
+
+TEST(bigfight_the_evaluators_are_copied_when_a_big_fight_turns_on_before_any_load)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    bf::EvalCopy empty;
+    CHECK(!empty.capture(r));   // all zero: not the evaluators (not initialized yet, or cleared)
+    for (uint32_t i = 0; i < 18; ++i)
+        wr32v(ram, bf::kEvalTable + 4 * i, 0x1F2000u + 8 * i);
+    bf::Fight f;
+    f.set(r, 16);                // no animationSetGlobal yet in this process
+    f.afterAnimationInit(r);     // the level load clears the words for animMgrs[14..31]
+    CHECK(f.eval.valid && f.eval.evaluator(5, 2) == 0x1F2000u + 8 * 17);
+    CHECK(rd32v(ram, bf::kEvalTable) == 0u);
+    f.set(r, 8);
+    CHECK(rd32v(ram, bf::kEvalTable + 4 * 17) == 0x1F2000u + 8 * 17);
+}
+
+TEST(bigfight_an_ai_on_m_modes_costume_must_have_that_costume_on_the_disc)
+{
+    // players then AIs; 16 monsters with 4 players: AIs 8 and 10 take m_mode (3)
+    std::vector<int> m = {3, 1, 2, 4, 5, 7, 8, 9, 10, 11, 3, 1, 2, 4, 5, 7};
+    CHECK(bf::modeCostumeProblem(4, m, 3) == -1);
+    m[4 + 8] = 14;   // jelly: one costume
+    CHECK(bf::modeCostumeProblem(4, m, 3) == 8);
+    std::vector<int> two = {3, 1, 2, 4, 5, 7, 8, 9, 10, 11, 3, 1, 14, 4};   // 2 players, 12 AIs: AI 10 is the 13th monster
+    CHECK(bf::modeCostumeProblem(2, two, 3) == 10);
+    two[12] = 13;   // assboss: 2 costumes, none numbered 3
+    CHECK(bf::modeCostumeProblem(2, two, 3) == 10);
+    two[12] = 1;
+    CHECK(bf::modeCostumeProblem(2, two, 3) == -1);
+}
+
+TEST(bigfight_limits)
+{
+    CHECK(bf::maxMonsters(1) == 13);   // AIs live in m_monsters[4..15]: 12 of them
+    CHECK(bf::maxMonsters(2) == 14);
+    CHECK(bf::maxMonsters(4) == 16);
+    CHECK(bf::big(8) == false);
+    CHECK(bf::big(9) == true);
 }
 
 int main()
