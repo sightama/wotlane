@@ -1248,7 +1248,7 @@ public:
             // captureFlares (right after each particleDraw) marks the frame, as for the lens flare
             FlareSlot &s = flareSlot();
             std::lock_guard<std::mutex> g(s.m);
-            // re-collecting for the paused free camera (wotm_live.inc) runs after the frame's consumeFlares: there the frozen RAM is the
+            // re-collecting for the paused free camera (wotm_present.inc) runs after the frame's consumeFlares: there the frozen RAM is the
             // frame with particleDraw, and the cut wiped every fx[] particle (pedestrians, Agamo's fire) only while paused
             if (frameGate && s.used && !s.fresh) systems.clear();
         }

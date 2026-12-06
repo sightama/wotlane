@@ -50,7 +50,7 @@ enum Key
     Announcer,    // select-screen announcer (wotm_narrator.inc): 0 off, 1 the voice (MP3 with the name), 2 the monster's own roar
     SkipIntro,    // skips the two boot movies (wotm_fmv.hpp); read once, on the first movie: takes effect on the next boot
     Vibration,    // gamepad vibration (wotm_rumble.inc)
-    Interp,       // frame interpolation (wotm_live.inc, "interpolacao"), on by default: above 60 Hz (g_presentHz) or with the game at 30
+    Interp,       // frame interpolation (wotm_present.inc, "interpolacao"), on by default: above 60 Hz (g_presentHz) or with the game at 30
     SuperJump,    // gameplay modifiers (net/wotm_modifiers.hpp, wotm_modifiers.inc): 0/1 each, latched at fight start
     FastMonsters,
     Turbo,
@@ -92,7 +92,7 @@ inline std::atomic<int> g_val[kKeys] = {720, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1,
 inline std::filesystem::path g_path;   // empty: no file (WOTM_SETTINGS=0 or before load)
 inline std::mutex g_fileMutex;
 inline bool g_pathPending = false;   // load found keys from an older layout: rewrites the file at the end of load
-// Presentation rate in effect (initPresentRate, wotm_live.inc; 0 = not opened yet): the Interp option only applies above 60
+// Presentation rate in effect (initPresentRate, wotm_window.inc; 0 = not opened yet): the Interp option only applies above 60
 inline std::atomic<int> g_presentHz{0};
 
 // Network match (WOTM_NET; turned on in load): options that change game state the same way for everyone take a fixed profile, the

@@ -18,7 +18,7 @@
 // the devices directly (wotm_padsel::readDevice), on the EE thread, inside the screenGetInput hook.
 // Panel: tabs VIDEO / AUDIO / FEATURES / CAMERA / MODIFIERS / CONTROLS (L1/R1), up/down pick the row, left/right/X
 // change the value, which takes effect immediately and is saved to settings.ini (wotm_settings.hpp; video is applied on the window
-// thread by wotm_live.inc's applyVideoSettings). Drawn into a texture of our own over the whole big screen (the visible band below the menu's banner).
+// thread by wotm_window.inc's applyVideoSettings). Drawn into a texture of our own over the whole big screen (the visible band below the menu's banner).
 // CONTROLS tab (scrolls): separate keyboard, which map the list shows (keyboard or gamepads), one row per PS2 button (X waits for the
 // new key or button, Esc or 5 s cancel; square clears) and reset to defaults (map in wotm_settings.hpp, read by wotm_pad.inc).
 // Game logo on the big screen (the two sibling objects of m_movieScreen): alpha 1 only on the "press start" screen (20), 0 on the

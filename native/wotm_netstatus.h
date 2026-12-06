@@ -1,4 +1,4 @@
-// ABOUTME: Network match state shared between the game thread (wotm_sync.inc writes) and the window thread (wotm_live.inc shows the
+// ABOUTME: Network match state shared between the game thread (wotm_sync.inc writes) and the window thread (wotm_present.inc shows the
 // ABOUTME: message; online, the debug keys that affect the game are off: F1 cheats, F5 free camera, F6/F7/F8 pause and snapshots).
 #pragma once
 #include <atomic>
