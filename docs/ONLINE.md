@@ -323,6 +323,7 @@ from before it), so the wire changes only by adding, and every addition is negot
   `WATCH` line, `MATCH watch=1`, the `watching=` fields of `MEMBERS`, `WORLD` and `LOBBY`, and `Welcome` with `kWatcherSlot` on the
   match connection of a client that asked to watch. Level 6 adds the server clock (see "The server clock"): `MATCH clock=1`, in a
   world fight whose members are all at 6, with a member's own seat's sealed inputs in its `Inputs` and `ackOwn` counting its proposals.
+  Level 7 adds thin spectators (see "Thin spectators"): `HELLO thin=1`, `MATCH thin=1` and the `ScenePart` match message.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -550,6 +551,25 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   running the same inputs, a member whose uplink is held 200 ms holding nobody back, the advice waiting for a member still loading, a
   stall of the server's own taking nobody out, a member who stops taken out, an older member keeping lockstep, a joiner and one taking a
   seat whose holder proposed far ahead, the own seat predicted from its proposal until sealed).
+
+## Thin spectators
+
+With `--thin-stream` (and `--sim-exe`), a spectator whose device only draws watches a world fight without running the game: it gets
+the server's copy's drawing of each frame instead of the inputs. Design: `docs/investigacoes/2026-12-06/thin-client/README.md`.
+
+- **Asking for it:** the client says `thin=1` in its `HELLO` (and wire level 7); its `WATCH` then gets `MATCH ... watch=1 thin=1`, with
+  no `join=1` even mid-fight, since it needs no state. A client below level 7, or a server without `--thin-stream`, gets a plain
+  spectator's `MATCH`.
+- **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; a newer frame replaces one
+  not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
+  only.
+- **The server** keeps the newest whole frame and sends it to each thin spectator whose connection took everything sent before
+  (`caughtUp`), so a slow device gets fewer frames and never a growing queue. A thin spectator gets no inputs (its `need` stays
+  `kNoFrame`), holds no input back, is never "behind", and counts in the spectators' cap.
+- **The spectator** puts each frame back together (`proto::SceneAssembly`: a newer frame drops one still arriving) and takes the newest
+  (`MatchClient::takeScene`).
+- **Checks:** `wotm_net_test proto_scene` (the part bounds, splitting and assembling) and `thin_` (a thin spectator gets the copy's newest
+  frames whole and no inputs; a plain spectator, an older build and a server without the flag get none).
 
 ## Voice chat
 

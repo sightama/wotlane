@@ -441,6 +441,7 @@ namespace wotm_net
             c.halfRate = c.halfRate || proto::keyValues(w)["hz"] == "30";   // HELLO <protocol> <build> [hz=30], or a phone's User-Agent
             c.rejoin = proto::keyValues(w)["rejoin"] == "1";                // [rejoin=1]: TOKEN on join, a ghost when it drops
             c.wire = proto::wireOf(proto::keyValues(w));                    // [wire=<n>]: what this client knows
+            c.thin = proto::keyValues(w)["thin"] == "1";                     // [thin=1]: the device only draws (thin spectator)
             // [country=<XX>] [path=direct|proxied|fallback]: a page on the direct hostname has no Cloudflare header, so it says its own country
             // (Cloudflare's cdn-cgi/trace) and which path it took; the header wins over the claim
             if (c.country.empty())
@@ -741,7 +742,9 @@ namespace wotm_net
     {
         Slot s;
         s.watcher = true;
-        s.joiner = midFight;
+        // a device that only draws watches a fight the server's copy records: from any frame, with no state and no inputs
+        s.thin = c.thin && c.wire >= proto::kWireThin && cfg_.thinStream && l.world && (cfg_.simStart || !cfg_.simExe.empty());
+        s.joiner = midFight && !s.thin;
         s.token = newToken();
         s.name = c.name;
         s.reservedAt = Clock::now();
@@ -750,7 +753,7 @@ namespace wotm_net
         s.halfRate = c.halfRate;
         // a watcher of the fight from its start needs every input from frame 0; one that comes mid-fight needs them from the state's
         // frame, known once it reaches the match (until then it holds no input back)
-        s.need.assign(m.slots.size(), midFight ? kNoFrame : 0u);
+        s.need.assign(m.slots.size(), midFight || s.thin ? kNoFrame : 0u);
         s.sent = s.need;
         const auto gone = std::find_if(m.watchers.begin(), m.watchers.end(), [](const Slot &w) { return w.gone && !w.peer; });
         const size_t at = static_cast<size_t>(gone - m.watchers.begin());   // a gone watcher's place is reused (its index tags its peer)
@@ -767,7 +770,7 @@ namespace wotm_net
                 follow = i;
                 break;
             }
-        c.link->sendLine(matchLine(l, m, follow, added.token) + " watch=1" + (midFight ? " join=1" : ""));
+        c.link->sendLine(matchLine(l, m, follow, added.token) + " watch=1" + (added.thin ? " thin=1" : midFight ? " join=1" : ""));
         log("lobby %s: %s watches the fight%s (%d watching)", l.code.c_str(), c.name.c_str(), midFight ? " in progress" : "", watcherCount(l));
         diagEvent(l, "event=watch_join player=" + c.name + " mid_fight=" + (midFight ? "1" : "0") + " watching=" + std::to_string(watcherCount(l)));
     }
@@ -2555,6 +2558,8 @@ namespace wotm_net
         };
         if (m.dropIn)
             env.push_back("WOTM_NETBOTS=" + m.bots);
+        if (cfg_.thinStream)   // it records its drawing for the thin spectators
+            env.push_back("WOTM_THIN_STREAM=1");
         if (!cfg_.simIso.empty())
             env.push_back("PS2X_CD_IMAGE=" + cfg_.simIso);
         env.insert(env.end(), cfg_.simEnv.begin(), cfg_.simEnv.end());
@@ -2994,6 +2999,17 @@ namespace wotm_net
                 proto::Score s;
                 if (proto::decode(data, s))
                     onScore(*m, s);
+            }
+            else if (t == proto::Type::ScenePart && r->referee && cfg_.thinStream)   // the copy's drawing, for the thin spectators
+            {
+                proto::ScenePart part;
+                std::vector<uint8_t> bytes;
+                if (proto::decode(data, part) && m->sceneIn.add(part) && m->sceneIn.take(m->sceneFrame, bytes))
+                {
+                    m->sceneParts.clear();
+                    for (const proto::ScenePart &p : proto::splitScene(m->sceneFrame, bytes))
+                        m->sceneParts.push_back(proto::encode(p));
+                }
             }
             return;
         }
@@ -3584,6 +3600,13 @@ namespace wotm_net
                     if (s.dirty || (behind && now - s.lastSend > std::chrono::milliseconds(16)))
                         sendInputs(*m, static_cast<int>(i));
                 }
+                for (Slot &w : m->watchers)   // a thin spectator: the copy's newest frame of drawing, once its connection took the last one
+                    if (w.thin && w.peer && !w.gone && m->sceneFrame != kNoFrame && w.sceneSent != m->sceneFrame && caughtUp(w.peer))
+                    {
+                        for (const std::vector<uint8_t> &part : m->sceneParts)
+                            send(w.peer, proto::kControl, part, true);
+                        w.sceneSent = m->sceneFrame;
+                    }
                 for (size_t wi = 0; wi < m->watchers.size(); ++wi)
                 {
                     Slot &w = m->watchers[wi];

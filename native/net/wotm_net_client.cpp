@@ -29,6 +29,8 @@ namespace wotm_net
             local_ = -1;
             watching_ = false;
             controlQueue_.clear();
+            sceneQueue_.clear();
+            sceneIn_ = {};
             snapshotAsked_ = snapshotFrame_ = takeover_ = kNoFrame;
             snapshotTotal_ = 0;
             snapshot_.clear();
@@ -239,6 +241,13 @@ namespace wotm_net
             }
             break;
         }
+        case proto::Type::ScenePart:
+        {
+            proto::ScenePart p;
+            if (proto::decode(data, p))
+                sceneIn_.add(p);
+            break;
+        }
         case proto::Type::Takeover:
         {
             proto::Takeover t;
@@ -273,13 +282,14 @@ namespace wotm_net
         std::vector<proto::Away> aways;
         std::vector<proto::Hash> hashes;
         std::vector<proto::Window> windows;
-        std::vector<std::vector<uint8_t>> controls;
+        std::vector<std::vector<uint8_t>> controls, scene;
         {
             std::lock_guard<std::mutex> lk(mu_);
             hashes.swap(hashQueue_);
             aways.swap(awayQueue_);
             windows.swap(windowQueue_);
             controls.swap(controlQueue_);
+            scene.swap(sceneQueue_);
             if (status_ == Status::Running && (local_ >= 0 || watching_))
             {
                 // a late joiner's seat is the bot's until its takeover frame: nothing of its own goes out before; a spectator has no
@@ -318,6 +328,8 @@ namespace wotm_net
         for (const proto::Window &w : windows)
             net_->send(proto::kControl, proto::encode(w), true);
         for (const std::vector<uint8_t> &c : controls)
+            net_->send(proto::kControl, c, true);
+        for (const std::vector<uint8_t> &c : scene)
             net_->send(proto::kControl, c, true);
         if (!packet.empty() && !(cfg_.dropInputPercent > 0 && static_cast<int>(rng_() % 100u) < cfg_.dropInputPercent))
         {
@@ -548,6 +560,22 @@ namespace wotm_net
     {
         std::lock_guard<std::mutex> lk(mu_);
         controlQueue_.push_back(proto::encode(proto::Score{frame, kills, deaths}));
+    }
+
+    void MatchClient::sendScene(uint32_t frame, const std::vector<uint8_t> &bytes)
+    {
+        std::vector<std::vector<uint8_t>> parts;
+        if (bytes.size() <= proto::kMaxScene)
+            for (const proto::ScenePart &p : proto::splitScene(frame, bytes))
+                parts.push_back(proto::encode(p));
+        std::lock_guard<std::mutex> lk(mu_);
+        sceneQueue_ = std::move(parts);
+    }
+
+    bool MatchClient::takeScene(uint32_t &frame, std::vector<uint8_t> &bytes)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return sceneIn_.take(frame, bytes);
     }
 
     bool MatchClient::waitAcked(int ms)

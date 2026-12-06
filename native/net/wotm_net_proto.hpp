@@ -25,11 +25,13 @@ namespace wotm_net::proto
     // 4: world drop-in (MATCH bots= and join=1, and the SnapshotAsk, SnapshotPart, Ready and Takeover match messages), only in a
     // world fight whose members are all at 4; 5: spectators (the WATCH line, MATCH watch=1, MEMBERS watching=, WORLD and LOBBY
     // watching=, and Welcome with kWatcherSlot on the match connection of a client that asked to watch); 6: the server clock (MATCH
-    // clock=1: the member's own inputs are proposals, and the server sends it its own seat's sealed inputs too)
-    constexpr int kWire = 6;
+    // clock=1: the member's own inputs are proposals, and the server sends it its own seat's sealed inputs too); 7: thin spectators
+    // (HELLO thin=1, MATCH thin=1, and the ScenePart match message: the server copy's drawing instead of inputs)
+    constexpr int kWire = 7;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
     constexpr int kWireClock = 6;
+    constexpr int kWireThin = 7;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kMaxPlayers = 8;   // 4 in the game's player slots and 4 in AI slots driven by the network (wotm_multi.inc)
     constexpr uint16_t kDefaultPort = 7777;
@@ -75,6 +77,8 @@ namespace wotm_net::proto
         Takeover,     // server -> joiner: its seat's inputs are its own from this frame (before it, the server's bot inputs)
         Score,        // the server's copy of a world fight -> server: every seat's kills and deaths (docs/investigacoes/2026-12-05/server-sim);
                       // a member's is never heard. Only clients send it, so it needs no wire level
+        ScenePart,    // the server's copy -> server -> a thin spectator: one part of a frame of the copy's drawing (docs/investigacoes/
+                      // 2026-12-06/thin-client), in order; only a spectator at wire level 7 that asked for it gets any
     };
 
     struct Join
@@ -162,6 +166,16 @@ namespace wotm_net::proto
     {
         uint32_t frame = 0;    // the frame the state was saved at
         uint32_t total = 0;    // bytes in the whole snapshot
+        uint32_t offset = 0;   // where this part's bytes go
+        std::vector<uint8_t> data;
+    };
+    // a frame of the copy's drawing (a recorded wotm::Snapshot, native/runtime/wotm_thin.inc) travels in parts of at most
+    // kSnapshotPartBytes, the whole at most kMaxScene
+    constexpr uint32_t kMaxScene = 2u * 1024u * 1024u;
+    struct ScenePart
+    {
+        uint32_t frame = 0;    // the copy's game frame
+        uint32_t total = 0;    // bytes in the whole frame
         uint32_t offset = 0;   // where this part's bytes go
         std::vector<uint8_t> data;
     };
@@ -547,24 +561,90 @@ namespace wotm_net::proto
         return r.done();
     }
 
-    inline std::vector<uint8_t> encode(const SnapshotPart &m)
+    // a part of a whole that travels in pieces (a saved state, a frame of the copy's drawing): `maxTotal` bounds the whole
+    template <class P, Type T> std::vector<uint8_t> encodePart(const P &m)
     {
-        Writer w(Type::SnapshotPart);
+        Writer w(T);
         w.u32(m.frame), w.u32(m.total), w.u32(m.offset), w.u32(static_cast<uint32_t>(m.data.size()));
         std::vector<uint8_t> out = w.take();
         out.insert(out.end(), m.data.begin(), m.data.end());
         return out;
     }
-    inline bool decode(const std::vector<uint8_t> &b, SnapshotPart &m)
+    template <class P, Type T, uint32_t maxTotal> bool decodePart(const std::vector<uint8_t> &b, P &m)
     {
-        Reader r(b, Type::SnapshotPart);
+        Reader r(b, T);
         m.frame = r.u32(), m.total = r.u32(), m.offset = r.u32();
         const uint32_t n = r.u32();
-        if (!r.ok() || m.total > kMaxSnapshot || n > kSnapshotPartBytes || m.offset > m.total || n > m.total - m.offset)
+        if (!r.ok() || m.total > maxTotal || n > kSnapshotPartBytes || m.offset > m.total || n > m.total - m.offset)
             return false;
         m.data = r.bytes(n);
         return r.done();
     }
+    inline std::vector<uint8_t> encode(const SnapshotPart &m) { return encodePart<SnapshotPart, Type::SnapshotPart>(m); }
+    inline bool decode(const std::vector<uint8_t> &b, SnapshotPart &m) { return decodePart<SnapshotPart, Type::SnapshotPart, kMaxSnapshot>(b, m); }
+    inline std::vector<uint8_t> encode(const ScenePart &m) { return encodePart<ScenePart, Type::ScenePart>(m); }
+    inline bool decode(const std::vector<uint8_t> &b, ScenePart &m) { return decodePart<ScenePart, Type::ScenePart, kMaxScene>(b, m); }
+
+    // a frame of the copy's drawing in the parts it travels in
+    inline std::vector<ScenePart> splitScene(uint32_t frame, const std::vector<uint8_t> &bytes)
+    {
+        std::vector<ScenePart> out;
+        const uint32_t total = static_cast<uint32_t>(bytes.size());
+        for (uint32_t at = 0; at < total || out.empty(); at += kSnapshotPartBytes)
+        {
+            const uint32_t n = std::min(kSnapshotPartBytes, total - at);
+            out.push_back({frame, total, at, std::vector<uint8_t>(bytes.begin() + at, bytes.begin() + at + n)});
+        }
+        return out;
+    }
+
+    // The newest frame of the copy's drawing, put back together from its parts: a part of a newer frame drops an older one still
+    // coming, and a part out of place (a gap, another total, an older frame) drops the frame it belongs to. A receiver draws only the
+    // newest frame, so nothing is ever waited for
+    class SceneAssembly
+    {
+    public:
+        // true once this part completes its frame
+        bool add(const ScenePart &p)
+        {
+            if ((done_ != kNone && p.frame <= done_) || (frame_ != kNone && p.frame < frame_))
+                return false;
+            if (p.frame != frame_ || p.offset == 0)
+            {
+                if (p.offset != 0)
+                    return drop();
+                frame_ = p.frame, total_ = p.total;
+                bytes_.clear();
+            }
+            if (p.total != total_ || p.offset != bytes_.size())
+                return drop();
+            bytes_.insert(bytes_.end(), p.data.begin(), p.data.end());
+            if (bytes_.size() < total_)
+                return false;
+            done_ = frame_, complete_ = std::move(bytes_), fresh_ = true;
+            frame_ = kNone, bytes_.clear();
+            return true;
+        }
+        // the newest complete frame, once: false when there is none newer than the last one taken
+        bool take(uint32_t &frame, std::vector<uint8_t> &bytes)
+        {
+            if (!fresh_)
+                return false;
+            frame = done_, bytes = complete_, fresh_ = false;
+            return true;
+        }
+
+    private:
+        static constexpr uint32_t kNone = 0xFFFFFFFFu;
+        bool drop()
+        {
+            frame_ = kNone, bytes_.clear();
+            return false;
+        }
+        uint32_t frame_ = kNone, total_ = 0, done_ = kNone;
+        std::vector<uint8_t> bytes_, complete_;
+        bool fresh_ = false;
+    };
 
     // fields per game frame (WOTM_FIXEDSTEP) in a match of this many players: 3 or more, or a member whose device can't compute 60 game
     // frames a second (a phone, HELLO hz=30), switch the game to its own 30 Hz mode. A frame is always one step of game time, so a

@@ -1644,6 +1644,46 @@ namespace
         CHECK(!p::decode(cut, out));
     }
 
+    // a frame of the copy's drawing travels in parts like a saved state, the whole at most kMaxScene: the reader refuses past those
+    TEST(proto_scene_part_bounds_are_checked_when_read)
+    {
+        p::ScenePart out;
+        p::ScenePart past{1, 1000, 900, std::vector<uint8_t>(200, 1)};
+        CHECK(!p::decode(p::encode(past), out));
+        p::ScenePart huge{1, p::kMaxScene + 1u, 0, std::vector<uint8_t>(10, 1)};
+        CHECK(!p::decode(p::encode(huge), out));
+        p::ScenePart big{1, p::kMaxScene, 0, std::vector<uint8_t>(p::kSnapshotPartBytes + 1u, 1)};
+        CHECK(!p::decode(p::encode(big), out));
+        p::ScenePart last{7, 1000, 900, std::vector<uint8_t>(100, 3)};
+        CHECK(p::decode(p::encode(last), out) && out.frame == 7u && out.total == 1000u && out.offset == 900u && out.data == last.data);
+        std::vector<uint8_t> cut = p::encode(last);
+        cut.pop_back();
+        CHECK(!p::decode(cut, out));
+    }
+
+    // a frame splits into parts in order, and they put it back together; a part of a newer frame drops an older one still coming, and
+    // a part out of place (a gap, another total) drops the frame
+    TEST(proto_scene_parts_split_and_assemble_newest_first)
+    {
+        std::vector<uint8_t> a(70000), b(100);
+        for (size_t i = 0; i < a.size(); ++i)
+            a[i] = static_cast<uint8_t>(i * 13 + 1);
+        const std::vector<p::ScenePart> pa = p::splitScene(5, a), pb = p::splitScene(6, b);
+        CHECK(pa.size() == 3u && pb.size() == 1u && pa[2].offset == 2u * p::kSnapshotPartBytes);
+        p::SceneAssembly s;
+        uint32_t frame = 0;
+        std::vector<uint8_t> got;
+        CHECK(!s.add(pa[0]) && !s.add(pa[1]) && s.add(pa[2]) && s.take(frame, got) && frame == 5u && got == a);
+        CHECK(!s.take(frame, got));   // taken: nothing newer
+        CHECK(!s.add(pa[0]) && s.add(pb[0]) && s.take(frame, got) && frame == 6u && got == b);   // frame 6 over 5's parts
+        CHECK(!s.add(pa[0]) && !s.add(pa[2]) && !s.add(pa[1]));   // a gap drops frame 5 (and it is older than 6 anyway)
+        p::SceneAssembly t;
+        CHECK(!t.add(pa[0]) && !t.add(pa[2]) && !t.add(pa[1]) && !t.take(frame, got));   // the gap: no frame
+        p::ScenePart other = pa[1];
+        other.total += 1u;
+        CHECK(!t.add(pa[0]) && !t.add(other) && !t.add(pa[2]) && !t.take(frame, got));   // another total: no frame
+    }
+
     TEST(proto_rtt_roundtrip)
     {
         p::Rtt a{187};
@@ -8856,6 +8896,123 @@ namespace
                 landed = ana.arrived(me, g, got) && got == pressed(0x10);
             return landed;
         }, 3000));
+    }
+
+    // ---- Thin spectators: the copy's drawing streamed (docs/investigacoes/2026-12-06/thin-client) ----
+
+    ServerConfig thinConfig(CopyStarts &starts)
+    {
+        ServerConfig c = copyConfig(starts);
+        c.thinStream = true;
+        return c;
+    }
+
+    // the bytes the test copy sends as the drawing of frame `f`: three parts long, its content tied to the frame
+    std::vector<uint8_t> sceneOf(uint32_t f)
+    {
+        std::vector<uint8_t> b(70000);
+        for (size_t i = 0; i < b.size(); ++i)
+            b[i] = static_cast<uint8_t>(f * 31u + i);
+        return b;
+    }
+
+    // the test copy's drawing, sent every 30 ms while it plays, as the game's copy sends each frame's (WOTM_THIN_STREAM)
+    struct SceneSender
+    {
+        std::atomic<bool> stop{false};
+        std::thread thread;
+        explicit SceneSender(WorldMember &copy)
+        {
+            thread = std::thread([this, &copy] {
+                while (!stop)
+                {
+                    const uint32_t f = copy.frame;
+                    copy.client.sendScene(f, sceneOf(f));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                }
+            });
+        }
+        ~SceneSender()
+        {
+            stop = true;
+            thread.join();
+        }
+    };
+
+    // a spectator that only draws (HELLO thin=1): its MATCH says watch=1 thin=1 and no join=1 (it needs no state)
+    std::map<std::string, std::string> watchThin(const ServerConfig &cfg, LineSocket &s, const std::string &name, int wire = p::kWire)
+    {
+        hello(s, cfg.port, "b1", "wire=" + std::to_string(wire) + " thin=1");
+        s.sendLine("WATCH WRLD " + name);
+        CHECK(readUntil(s, "") == "JOINED WRLD");
+        return p::keyValues(p::words(readUntil(s, "MATCH")));
+    }
+
+    // with --thin-stream a spectator that asked to only draw gets the newest frame of the copy's drawing, whole, and no inputs; the copy
+    // is started with WOTM_THIN_STREAM=1
+    TEST(thin_spectator_gets_the_copys_drawing_and_no_inputs)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        const auto env = starts.wait();
+        CHECK(env.count("WOTM_THIN_STREAM") && env.at("WOTM_THIN_STREAM") == "1");
+        auto copy = playCopy(env);
+        SceneSender sender(*copy);
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        const auto match = watchThin(cfg, w, "Wes");
+        CHECK(match.count("watch") && match.at("watch") == "1" && match.count("thin") && match.at("thin") == "1" && !match.count("join"));
+        MatchClient wes;
+        ClientConfig c = joinerConfig(cfg, match);
+        c.watch = true;
+        std::string err;
+        CHECK(wes.start(c, err) && wes.waitStarted(5000));
+        const uint32_t startFrames = wes.newestFrame();   // the start delay's neutral frames, from Start
+        uint32_t frame = 0, first = 0;
+        std::vector<uint8_t> got;
+        CHECK(waitFor([&] { return wes.takeScene(first, got); }, 5000));
+        CHECK(got == sceneOf(first));
+        CHECK(waitFor([&] { return wes.takeScene(frame, got) && frame > first + 20u; }, 5000));
+        CHECK(got == sceneOf(frame));
+        CHECK(wes.newestFrame() == startFrames && startFrames < 16u && wes.status() == MatchClient::Status::Running);   // 16: past any delay
+        CHECK(!ana->failed && !copy->failed);
+    }
+
+    // a watcher that did not ask to only draw, one whose build is older than the thin stream, and any watcher of a server without
+    // --thin-stream get no drawing: they run the fight
+    TEST(thin_stream_goes_only_to_spectators_that_asked_and_know_it)
+    {
+        {
+            CopyStarts starts;
+            ServerConfig cfg = thinConfig(starts);
+            RunningServer rs(cfg);
+            LineSocket a, w, o;
+            std::map<std::string, std::string> fight;
+            auto ana = startWorldFight(cfg, a, fight);
+            auto copy = playCopy(starts.wait());
+            SceneSender sender(*copy);
+            CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+            CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+            auto wes = playWatcher(cfg, w);
+            CHECK(!watchThin(cfg, o, "Old", p::kWireThin - 1).count("thin"));
+            CHECK(waitFor([&] { return wes->frame > 60; }, 15000));
+            uint32_t f = 0;
+            std::vector<uint8_t> got;
+            CHECK(!wes->client.takeScene(f, got));
+            CHECK(!ana->failed && !wes->failed && !copy->failed);
+        }
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(!starts.wait().count("WOTM_THIN_STREAM"));
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        CHECK(!watchThin(cfg, w, "Wes").count("thin"));
     }
 
     // ---- The child process the server starts for its own copy of a world fight (wotm_child_process.hpp) ----
