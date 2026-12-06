@@ -81,7 +81,7 @@ export class MeshTransport {
   addPeer(name) {
     if (name === this.me || this.links.has(name)) return;
     const pc = new this.Pc(this.config());
-    const link = { pc, transceiver: null, offerer: this.me < name, pending: [], wantsMe: true, iHear: true, gathered: null, restarted: false };
+    const link = { pc, transceiver: null, offerer: this.me < name, pending: [], wantsMe: true, iHear: true, gathered: null, restarted: false, asked: null };
     this.links.set(name, link);
     // a description goes out whole, its relay candidates in it (gathering over, or GATHER_MS): one signal per link, never one per
     // candidate, so a mesh's join and its restarts stay inside the server's rate limit
@@ -100,7 +100,7 @@ export class MeshTransport {
     };
     if (link.offerer) {
       link.transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
-      this.applyTrack(link);
+      this.applyTrack(name, link);
       this.enqueue(name, link, () => this.offer(name, link));
     }
   }
@@ -152,7 +152,7 @@ export class MeshTransport {
   async handle(name, link, kind, payload) {
     if (kind === 'hear') {
       link.wantsMe = payload !== '0';
-      return this.applyTrack(link);
+      return this.applyTrack(name, link);
     }
     const msg = decodeSignal(payload);
     if (!msg) return;
@@ -168,7 +168,7 @@ export class MeshTransport {
     if (kind === 'offer') {
       link.transceiver ??= link.pc.getTransceivers()[0];
       if (link.transceiver) link.transceiver.direction = 'sendrecv';
-      this.applyTrack(link);
+      this.applyTrack(name, link);
       await this.describe(name, link, await link.pc.createAnswer());
     }
     await this.capBitrate(name, link);
@@ -187,12 +187,20 @@ export class MeshTransport {
   // the microphone's track (push to talk held, or open mic), or null: nothing is sent
   send(track) {
     this.track = track;
-    for (const link of this.links.values()) this.applyTrack(link);
+    for (const [name, link] of this.links) this.applyTrack(name, link);
   }
 
-  applyTrack(link) {
+  // compares with the track last asked for, not sender.track: that changes only once replaceTrack lands, and a press right after a
+  // release (or a hear 1 right after a hear 0) would see the old track there and ask for nothing, leaving the sender silent (#331).
+  // A refused replaceTrack goes to onError and forgets what was asked, so the next press or hear asks again
+  applyTrack(name, link) {
     const want = link.wantsMe ? this.track : null;
-    if (link.transceiver && link.transceiver.sender.track !== want) link.transceiver.sender.replaceTrack(want);
+    if (!link.transceiver || link.asked === want) return;
+    link.asked = want;
+    link.transceiver.sender.replaceTrack(want).catch((e) => {
+      if (link.asked === want) link.asked = undefined;
+      this.onError?.(name, e);
+    });
   }
 
   // whether this page wants `name`'s audio (range gating, or a mute): the other end stops or starts sending, which saves its upload
