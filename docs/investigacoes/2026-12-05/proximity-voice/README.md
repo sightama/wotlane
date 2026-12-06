@@ -44,10 +44,17 @@ pair (`getStats`):
 - Range gating works on the traffic, not only on the sound: out of range the speaker's page stops sending to that listener (under 5
   packets a second in the check, 0 in practice), so a voice nobody can hear costs nothing.
 
-With Cloudflare ($0.05 per GB after 1,000 GB free a month, counted as data from their edge to the TURN client, TURN overhead
-included): an 8-player fight with 3 people talking, everyone in range, is 21 streams, about 0.54 GB an hour; 1,000 GB is about 1,850
-such hours a month, after which it is about $0.03 an hour. On coturn at Google Cloud's $0.12 per GiB the same fight is about $0.07 an
-hour (and twice that if the VM's hairpin to its own address is billed, which was never measured).
+At Google Cloud's $0.12 per GiB (1 GiB free a month): an 8-player fight with 3 people talking, everyone in range, is 21 streams, about
+0.54 GB and $0.07 an hour; a 30-player world, 3 talking, 8 in range each, 24 streams, about $0.08 an hour. Ingress (the speakers'
+upload) is free. Both ends of every link are relay addresses of the VM, so the relay also sends each packet to its own public address;
+whether Google Cloud carries (and bills) that leg as egress was not measured: if it does, the figures double. The deploy owner reads it
+from the VM's network graph in the first voice session (`tools/voice/setup_turn.sh` step 4 is the check that the leg works at all).
+
+coturn's CPU, measured (`tools/browser_mp_test/voice_mesh.mjs`, this Mac, coturn 4.19.2): 8 pages all on open mic, 56 streams, 3,448
+packets a second delivered to the pages: 16.7% of one core, about 0.24% per stream. The e2-micro's vCPU is slower and shared (about a
+quarter of a vCPU sustained, server-sizing), so the realistic fight (3 talking, 21 streams, about 5% of a core here) costs a noticeable
+share of it next to the match relay and Caddy; everyone talking at once in a full lobby would not fit. Measure on the VM in the first
+session (`top -p $(pidof turnserver)`).
 
 ## What was checked, and how
 
@@ -69,12 +76,20 @@ hour (and twice that if the VM's hairpin to its own address is billed, which was
   merged with `wip/browser`. The proximity check reads the gain the page applied (0.250 for near/d = 0.250), not a ratio of two peak
   levels: one Chromium run read 0.098 for that ratio with the gain right, because two 3 s windows of a varying signal peak differently.
 - `world_rotation.mjs` passed 12 of 12 with the vote keys skipping V (X and B on the two cities).
+- After the review of PR #297 (relay coturn, closed): `voice.mjs` 21 of 21 in Chromium and Firefox, now also checking that no IPv4
+  address but the relay's (or 0.0.0.0) is in any signal and that no candidate was trickled; `voice_lobby.mjs` 15 of 15 in both (one
+  session and one microphone request after Leave and Join again, the owner's note); `voice_mesh.mjs` 11 of 11 (8 pages, 28 links
+  relay to relay in 7 s, every link back after a credential renewal, no signal refused); `voice_relay_check.mjs` 10 of 10.
+- The mesh found a bug the 2-page runs could not: after a renewal no link came back. On an ICE restart the gathering state still says
+  the last round's `complete` when `setLocalDescription` resolves, so the description went out with none of the new candidates, and
+  with no trickle they never came. A description now always waits for the gathering it starts.
 
 ## Open
 
-- The production relay is not set up: Lane creates the TURN key in Cloudflare's dashboard, and the deploy owner puts its id and
-  secret on the VM and changes the coord unit (`docs/ONLINE.md` "Voice chat" has the steps).
-- Brave's shields and office networks against Cloudflare's TURN: not tried.
+- The production relay is not set up: `tools/voice/setup_turn.sh` on the VM, the firewall rule and the coord unit lines it prints are
+  for the deploy owner after review; `--check` and its step 4 confirm it.
+- Not measured: whether Google Cloud carries (and bills) the relay's packets to its own public address; coturn's CPU on the e2-micro.
+- Networks that block UDP and TCP 3478 get no voice (TURN over TLS on 443 is impossible while Caddy holds it). Brave not tried.
 - Phase 3 pieces not built: the voice report line, a Settings section for the radii and devices, the mic test meter, the per-player
   volume slider, and choosing another push-to-talk key. Built: the owner's `SET voice=0`, per-player mute, and safe mode (voice is off
   until the player turns it on in each lobby; Hide voice chat keeps it hidden in that browser).
