@@ -7565,7 +7565,7 @@ namespace
     {
         ServerConfig cfg = worldConfig();
         cfg.worldStartWaitMs = 1500;
-        cfg.watchBehindMs = 1000;
+        cfg.watchBehindMs = 3000;   // short, so a watcher whose acks go unheard is dropped within the test; long enough for 33 to attach
         cfg.spectators = 40;
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<LineSocket>> lines;
@@ -7577,11 +7577,24 @@ namespace
         LineSocket a;
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
+        // every watcher's client starts before any waits for the fight (33 at once: one by one would leave the last too far behind)
         std::vector<std::unique_ptr<WorldMember>> watchers;
         for (auto &l : lines)
-            watchers.push_back(playWatcher(cfg, *l));
-        CHECK(waitFor([&] { return std::all_of(watchers.begin(), watchers.end(), [](const auto &w) { return w->frame > 60; }); }, 10000));
-        std::this_thread::sleep_for(std::chrono::milliseconds(2000));   // twice the lag limit
+        {
+            const auto match = p::keyValues(p::words(readUntil(*l, "MATCH")));
+            watchers.push_back(std::make_unique<WorldMember>());
+            ClientConfig c = joinerConfig(cfg, match);
+            c.watch = true;
+            std::string err;
+            CHECK(match.count("watch") && watchers.back()->client.start(c, err));
+        }
+        for (auto &w : watchers)
+        {
+            CHECK(w->client.waitStarted(10000));
+            w->play();
+        }
+        CHECK(waitFor([&] { return std::all_of(watchers.begin(), watchers.end(), [](const auto &w) { return w->frame > 60; }); }, 15000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(6000));   // twice the lag limit
         for (const auto &w : watchers)
             CHECK(w->client.status() == MatchClient::Status::Running && !w->failed);
         CHECK(!ana->failed);
