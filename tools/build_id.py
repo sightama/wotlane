@@ -45,6 +45,8 @@ PRESENTATION = (
     'native/wotm_saveicon.hpp',
     # the score the page's result card reads: it only reads guest RAM and publishes copies for the page
     'native/wotm_matchresult.hpp',
+    # the monsters' and the camera's positions for the page's proximity voice chat: it only reads guest RAM and publishes copies
+    'native/wotm_voicepos.hpp',
     # drawn screens: the menu font, the legend and prompts (not the map editor's view, which hands the pad to the free camera, nor the
     # training view, which resets the training state it shares with the hooks)
     'native/runtime/wotm_menufont.inc', 'native/runtime/wotm_legend.inc', 'native/runtime/wotm_prompts.inc',
@@ -71,7 +73,7 @@ NOT_IN_GAME = (
 SERVER_ONLY = (
     'native/net/wotm_net_server.cpp', 'native/net/wotm_net_server.hpp', 'native/net/wotm_server.cpp', 'native/net/wotm_net_master.cpp',
     'native/net/wotm_net_master.hpp', 'native/net/wotm_net_holdback.hpp', 'native/net/wotm_net_pacewatch.hpp', 'native/net/wotm_net_diag.hpp',
-    'native/net/wotm_net_visitors.hpp', 'native/net/wotm_net_quorum.hpp', 'native/net/wotm_world_stages.hpp',
+    'native/net/wotm_net_visitors.hpp', 'native/net/wotm_net_quorum.hpp', 'native/net/wotm_world_stages.hpp', 'native/net/wotm_net_voice.hpp',
     'native/net/wotm_child_process.cpp', 'native/net/wotm_child_process.hpp',
 )
 

@@ -1,12 +1,13 @@
 # The browser version
 
 The whole port (the recompiled game, the PS2Recomp runtime and `native/`) built with Emscripten into one WebAssembly module, plus a
-page in `web/`. It runs in Chrome, Edge, Brave and Firefox on a computer and in Chrome on an Android phone. The disc is never part of the build or the repo: the page reads it from a `data/`
+page in `web/`. It runs in Chrome, Edge, Brave, Firefox and Safari 27 on a computer, in Chrome on an Android phone and on an iPhone or iPad with iOS 27. The disc is never part of the build or the repo: the page reads it from a `data/`
 folder its server provides.
 
 **Direction: browser first.** The browser version is the product. Mac-native features, Mac friends zips and browser-versus-Mac cross-play
 runs are not release gates. The native build and its tests stay in CI because the browser game is built from the same code. Chrome and
-Firefox on a computer are supported (Edge works too); Safari is not a goal.
+Firefox on a computer are supported (Edge works too), and so are Safari 27 on a Mac and iPhones and iPads with iOS 27 (JSPI arrived in
+WebKit 27).
 
 ## Build
 `sh tools/build_web.sh` configures `<runtime>/build_web` once (the same game flags as `build_dev`, raylib's web platform on WebGL2, no
@@ -58,7 +59,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
 - **Front panel layout:** the panel is the page's `<main>`. Home has Name and Monster, one filled button (Single player) and a "Play online"
   region (Host online, join with a code, open lobbies). The lobby shows its code large next to Copy invite link, the members as rows with
   their ping and device chips, Stage and Wins side by side, the Rules group, then Start (the owner only) beside Leave, then the chat. A
-  browser that cannot run the game (Safari, an iPhone) sees only the reason, as a note, and no controls. The status bar under the panel is
+  browser that cannot run the game (Safari before 27, an iPhone before iOS 27) sees only the reason, as a note, and no controls. The status bar under the panel is
   not drawn while the panel covers the stage. Colour scheme is dark (`color-scheme`), so selects, scrollbars and checkboxes match.
 - **Disc:** `/disc` is a WASMFS fetch backend over `data/`: the game's reads become 1 MiB range requests, each fetched once
   (`native/wotm_webfs.cpp`). `web/data_retry.js` retries network and 5xx failures in every thread and reports each chunk, which
@@ -76,8 +77,11 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   `python3 tools/web_boot_chunks.py <boot log> <SCUS_971.97>` from a boot to the title); the game starts once they are in. For an online match
   `web/match_prefetch.js` fetches the chunks of the lobby's stage and of each member's monster and costume (`web/match_chunks.json`)
   once the lobby's choices have held still for 1 s, four at a time, a new choice stopping the fetch of the one it replaces; the
-  game's boot asks again at once for what is still missing. A fight's load reads the stage, its two music tracks whole and each
-  monster one file after another, so on a slow line a match waits at its first frames for the slowest player's download. `match_chunks.json` comes from fight logs: `node tools/web_match_logs.mjs` (one direct fight per monster with that monster
+  game's boot asks again at once for what is still missing. A fight's load reads the stage and each monster one file after another, so
+  on a slow line a match waits at its first frames for the slowest player's download; the stage's two music tracks (11.5 MiB) start from
+  their header sector and load on the sound engine's loader thread while the fight runs (`Engine::playStream`, silence until they are in;
+  on the range-read disc the loader reads outside the file system's lock, `wotmWebRangeDiscRead`, because Firefox serves no worker's
+  request while the main thread waits on one). `match_chunks.json` comes from fight logs: `node tools/web_match_logs.mjs` (one direct fight per monster with that monster
   in both seats on stage 1, one per stage) then `python3 tools/web_match_chunks.py <data>/game.iso runtime/match_logs`: a file read in
   every monster's fight is the stage's, the rest of a monster's fight is the monster's, and its costumes follow the disc's file names
   (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`). A map of the player's own (a map id as the stage) prefetches its monsters
@@ -176,7 +180,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   self time in a CPU profile. `WOTM_BRAVE` names Brave's binary, `WOTM_BROWSER_ARGS` adds browser flags (`--disable-gpu`: software WebGL).
 - **Address switches** (`web/pageenv.js`, tested in `pageenv.test.mjs`): only `WOTM_MATCH`, `WOTM_AIVSAI`, `PS2X_STATS`, `WOTM_MAPEDIT` (the Settings page's Mods tab, Your creations, has a Map editor row that opens the page with it, on a stock stage), `WOTM_VBLANK_SPIN` (a lone `0`: the vblank clock without its spin, for A/B runs; any other value keeps the spin), `WOTM_PRESENT_PHASE` (a lone `0`: the vblank grid keeps its phase against the display), `WOTM_GPUMESH`, `WOTM_GPUDUST` and `WOTM_GPUSIL` (the vertex math, the composite dust texture and the shadow silhouettes on the GPU: on by default in the page, `DRAWING_DEFAULTS`; `0` turns each off), `WOTM_DUSTCHECK` (with `WOTM_GPUDUST`, each dust texture checked against the CPU raster, `[dustcheck]` lines; `NATIVO.md`), `WOTM_GPUFLARE` (`1`: turns on GPU depth-texture lens flares in the browser; off by default), `WOTM_INSTPART` (`0`: rlgl immediate-mode particles instead of instanced draws, for A/B runs), `WOTM_ROLLBACK` and `WOTM_ROLLBACK_WINDOW` (the rollback netcode for this player, `docs/ONLINE.md` "Rollback") are read from the page address; the disc, save and renderer
   settings always win.
-- **Browser check:** `web/support.js` gives Safari, browsers without JSPI and iPhones and iPads (every browser there is WebKit) a plain message and disables the play buttons; the front panel says Chrome, Firefox and Edge on a computer or an Android phone work.
+- **Browser check:** `web/support.js` lets through Chromium-based browsers, Firefox and Safari with JSPI, and iPhones and iPads with JSPI (iOS 27: every browser there is WebKit, so the check reads JSPI, not the browser's name); the rest get a plain message (update Safari or iOS to 27, update Firefox or Chrome, or use one of those) and the play buttons stay disabled. The front panel's `#supported` line names them. Everything but Chromium reads the disc and saves on the main thread (`mainThreadFiles`).
 - **Settings page:** the front panel's Settings button swaps the panel for a card of tabs (Online, Game, Display, Mods, Controls;
   `web/settings_ui.js`, the list of options in `web/settings.js`). Every option is a `settings.ini` key of `native/wotm_settings.hpp`, so
   the page and the game's own "Recompiled options" panel edit one file: `settings.ini` at the root of the browser's private file system
@@ -315,7 +319,10 @@ During a match:
 - after 60 s waiting for a player the page offers Keep waiting (asks again 60 s later) or Leave the match (`web/stall.js`);
 - a match that stops (refused, desync, connection lost) shows the reason with a way back to the front panel, the lobby code filled in.
 
-- **Safari:** not supported, and not a goal (Safari before 27 lacks JSPI). The page says so in a plain message; the front panel names Chrome, Firefox and Edge on a computer as the supported browsers.
+- **Safari and iOS:** Safari 27 and iOS 27 have JSPI, so the same wasm runs there, on the main-thread disc and save path Firefox uses. Older Safari and iOS get a message asking to update. WebGL2 there names its renderer "Apple GPU" and gives the performance-caveat context, so the GPU drawing defaults stay on. `tools/browser_mp_test/webkit_check.mjs` checks a dist in Playwright's WebKit (a Mac view and an iPhone view, each in a persistent profile: Playwright's throwaway contexts refuse OPFS). `tools/safari_run.py` runs the real Safari on a Mac without WebDriver (`open -a Safari` and a
+collector script that posts the game's log back; a visible window, so only while nobody is at the Mac, and `--front`: a window behind
+others gets no animation frames and the game presents nothing). In Safari 27.2 on an M1 Max a 1v1 AI fight runs at 60 frames a
+second with the synctest's present frame at about 5 ms, as in Chrome. What only a real device shows (memory limits on an iPhone, touch feel, sound after the first tap, the ring/silent switch, frame rate) goes through the tester checklist in `docs/SAFARI_IOS_TEST.md`.
 - **Firefox:** the game takes more CPU per frame than in Chrome (it keeps 60 frames per second). The save folder in memory is also synced
   when the tab is hidden and on `pagehide`, and the game's own quit waits for the writes; a tab closed right after a save can lose it.
 - **Movies:** the game side skips every movie (no FFmpeg in the browser build, `PS2X_SKIP_MOVIES`); the page plays the two boot movies itself (Startup movies). The endings, the act intros, the credits and the menu's big-screen loop are skipped.
@@ -356,7 +363,9 @@ connected pad. Everything that feeds it lives in the page (`web/pads.js`, `web/t
   2); a touch brings them back unless a real pad is connected. While they are shown the page refuses the game's pointer lock (the mouse
   camera) and leaves any lock, which would zero every touch's coordinates.
 - **Fullscreen and landscape:** the first tap on a button on a touch device asks for fullscreen on the whole page and a landscape orientation
-  lock (the browser may refuse either); the gear panel has a Fullscreen button. In portrait the controls are replaced by "Turn your phone
+  lock (the browser may refuse either); the gear panel has a Fullscreen button. Safari on an iPhone has no fullscreen for a page
+  (`document.fullscreenEnabled` is not set), so there the button shows a tip instead (`fullscreenTip`): Share, Add to Home Screen, and open
+  the game from its icon (the site's manifest opens it full screen). Opened that way, no tip is shown. In portrait the controls are replaced by "Turn your phone
   sideways to play". The screen is kept awake while the controls are up (Wake Lock, where the browser has it).
 - **Phones:** the same game runs in Chrome on Android; there is no phone-specific build. Frame size is the game's 720 lines; the in-game
   VIDEO options (resolution, render scale) are the lever on a slow phone. Online, a phone's lobby `HELLO` carries `hz=30` and its matches
@@ -365,7 +374,7 @@ connected pad. Everything that feeds it lives in the page (`web/pads.js`, `web/t
   page or a pad as the input still gets 30 Hz. In a match a phone, or a computer measured too slow for its matches (`web/rate.js`),
   also draws at 60 (no in-between frames) and at 75% render scale
   (`web/settings.js` `lightMatchDrawing`), leaving its fast cores to the game; a player who set Frame rate or Render scale keeps theirs.
-  iPhones and iPads cannot run it (no JSPI before Safari 27).
+  iPhones and iPads with iOS 27 run the same page; an iPhone counts as a phone here (its user agent says Mobile).
 - **Tests:** `node --test web/` (`pads.test.mjs`: layouts, slots, hot-plug, events; `touch.test.mjs`: every PS2 button reachable, nothing
   overlapping or off screen on five phone-sized screens at three control sizes, settings); `node tools/browser_touch_test/run.mjs`
   (`tools/browser_touch_test/README.md`): a phone-sized Chromium with multi-touch through the DevTools protocol and a mocked Gamepad API
@@ -431,7 +440,7 @@ fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), pub
 (`#vote`, under the counter, `showVote` in `web/front.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
 the player's own pick marked; a press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. The game holds the mouse in a
 fight, so each button also shows the key that votes for it (`voteKeys`: X, V, B, N, M, then Y, U, I, O, P, H, J, K, L, skipping any key the
-player's buttons take in `settings.ini`, the defaults until that file is read and if it can't be; the digits are the specials and the debug menu, Z and C strafe) and the line says Esc frees the mouse for
+player's buttons take in `settings.ini`, the defaults until that file is read and if it can't be, and V, voice chat's talk key; the digits are the specials and the debug menu, Z and C strafe) and the line says Esc frees the mouse for
 a click. A vote key is taken on `window` in the capture phase before the game's GLFW handler (`installVoteKeys`, like `movies.js`), so the game
 never sees it as input, and a key typed into a text field (the name box, a chat line) stays that field's; a gamepad has no vote button. When the fight ends the server's
 `WORLD ... rotating` line, or the match connection's refusal (`world-rotating next=<city>`, read by `boot.js` through `wotmRotationNext` in `web/log_status.js`, which also shows "Fight over: moving to <city>" in the status line and the stall panel instead of the raw refusal), makes the page keep its name and monster for a minute (`storeWorldRejoin`) and reload, once (`wotmWorldRotated`); the reloaded page joins the

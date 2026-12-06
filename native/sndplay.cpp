@@ -92,6 +92,7 @@ int main(int argc, char **argv) {
             return true;
         });
         h = e.playStream(0, 0x400, 0, 15);
+        e.waitStreams();
     } else {
         const u32 b = e.loadBankData(file);
         h = b ? e.play(b, std::atoi(which.c_str()), 0x400, -1, 0, 0) : 0;

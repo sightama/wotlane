@@ -211,3 +211,12 @@ test('a placed control comes back on screen when the screen or the size shrinks;
   const fine = { ...placed, y: 2 };
   assert.deepEqual(fitOnScreen(fine, 998, 448, unitFor(448, 1)), fine);
 });
+
+const { fullscreenTip } = require('./touch.js');
+
+test('an iPhone (no fullscreen for a page) is told how to get the game full screen: Add to Home Screen; nothing elsewhere', () => {
+  assert.match(fullscreenTip({ canFullscreen: false, ios: true, standalone: false }), /Share.*Add to Home Screen/);
+  assert.equal(fullscreenTip({ canFullscreen: false, ios: true, standalone: true }), '');   // already opened from the Home Screen
+  assert.equal(fullscreenTip({ canFullscreen: true, ios: true, standalone: false }), '');    // an iPad: the page goes fullscreen itself
+  assert.equal(fullscreenTip({ canFullscreen: false, ios: false, standalone: false }), '');  // another browser without fullscreen: nothing to suggest
+});

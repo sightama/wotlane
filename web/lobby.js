@@ -137,6 +137,17 @@ export function parseChat(parsed) {
   return { name, text };
 }
 
+// VOICE <code> turn <ttl> <user> <password> <url,...> (the relay credential for this member) | VOICE <code> on|off <name> (who is in
+// voice) | VOICE <code> from <name> <signal> <payload> (a signal from that member, base64); null for anything else
+export function parseVoice(parsed) {
+  const [code, kind, ...w] = parsed.words;
+  if (kind === 'turn' && w.length === 4)
+    return { code, kind, ttl: Number(w[0]), user: w[1], password: w[2], urls: w[3].split(',').filter(Boolean) };
+  if ((kind === 'on' || kind === 'off') && w.length === 1) return { code, kind, name: w[0] };
+  if (kind === 'from' && w.length === 3) return { code, kind: 'signal', name: w[0], signal: w[1], payload: w[2] };
+  return null;
+}
+
 // the address a friend opens to land in the lobby `code`: this page with only the code
 // a build's own address (/b/<build id>/) gives the site's entry page instead, which loads the newest build (web/builds.js)
 export function inviteLink(location, code) {
@@ -186,6 +197,8 @@ export class LobbyClient {
     this.onKicked = null;   // the owner removed this member: { code, seconds (before it can join that lobby again) }
     this.onToken = null;    // the rejoin token for this lobby: { code, token } (quick rematch, web/rematch.js keeps it)
     this.onChat = null;
+    this.onVoice = null;        // a VOICE line (parseVoice)
+    this.onVoiceError = null;   // the server refused a voice line (or does not know voice)
     this.onClose = null;
     this.onError = null;   // an ERROR no request waits for
     this.serverWire = 0;   // the server's wire level (WELCOME wire=): what it knows how to send, the Watch button among it (WIRE_WATCH)
@@ -221,6 +234,10 @@ export class LobbyClient {
       return;
     }
     if (p.cmd === 'ERROR' && /^HEALTH /.test(p.rest)) return;   // a HEALTH this server refused (one from before "sw"): no request waits on it
+    if (p.cmd === 'ERROR' && /^(voice[ :]|VOICE |unknown command: VOICE$)/.test(p.rest)) {
+      this.onVoiceError?.(p.rest);   // voice lines wait for no reply, so their refusals answer no request
+      return;
+    }
     if (p.cmd === 'ERROR') {
       const w = this.waiting.shift();
       if (w) w.reject(new Error(p.rest));
@@ -230,7 +247,7 @@ export class LobbyClient {
     if (p.cmd === 'WELCOME') {
       this.serverWire = Number(p.fields.wire ?? 0);
     } else if (p.cmd === 'SETTINGS') {
-      this.settings = { stage: p.fields.stage, wins: p.fields.wins, mods: p.fields.mods ?? '' };
+      this.settings = { stage: p.fields.stage, wins: p.fields.wins, mods: p.fields.mods ?? '', ...(p.fields.voice === '0' ? { voiceOff: true } : {}) };
       this.onSettings?.(this.settings);
     } else if (p.cmd === 'MEMBERS') {
       this.onMembers?.(parseMembers(p));
@@ -247,6 +264,9 @@ export class LobbyClient {
       this.onKicked?.({ code: p.words[0], seconds: Number(p.words[1]) });
     } else if (p.cmd === 'CHAT') {
       this.onChat?.(parseChat(p));
+    } else if (p.cmd === 'VOICE') {
+      const v = parseVoice(p);
+      if (v) this.onVoice?.(v);
     } else if (p.cmd === 'MATCH') {
       this.onMatch?.(p.fields);
     } else if (p.cmd === 'LOBBY') {
@@ -314,12 +334,14 @@ export class LobbyClient {
     return joined.words[0];
   }
 
-  // owner only: stage, wins and modifiers for the next match; resolves with what the server stored
-  async set({ stage, wins, mods }) {
+  // owner only: stage, wins and modifiers for the next match, and voice chat on or off for the lobby (`voice`: a boolean); resolves with
+  // what the server stored (`voiceOff` true while voice is off)
+  async set({ stage, wins, mods, voice }) {
     const parts = [];
     if (stage !== undefined) parts.push(`stage=${stage}`);
     if (wins !== undefined) parts.push(`wins=${wins}`);
     if (mods !== undefined) parts.push(`mods=${mods}`);
+    if (voice !== undefined) parts.push(`voice=${voice ? 1 : 0}`);
     await this.request('SET ' + parts.join(' '), ['SETTINGS']);
     return this.settings;
   }
@@ -334,6 +356,14 @@ export class LobbyClient {
 
   // a line of lobby chat, before the match; the server sends it back to everyone, this member included (or an ERROR: too fast)
   chat(text) { this.socket.send(`CHAT ${text}`); }
+
+  // voice chat signaling (web/voice.js), before and during the match; nothing waits for a reply: the relay credential, who is in voice
+  // and the others' signals come to onVoice, a refusal to onVoiceError
+  voiceOn() { this.socket.send('VOICE on'); }
+
+  voiceOff() { this.socket.send('VOICE off'); }
+
+  voiceSignal(name, kind, payload) { this.socket.send(`VOICE to ${name} ${kind} ${payload}`); }
 
   // this device's health (rate.js healthLine), for the other members; the server never answers it. False, and nothing sent, once the server
   // has said it doesn't know it

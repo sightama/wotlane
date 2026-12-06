@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 
 const read = (name) => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
 const html = read('index.html');
@@ -182,4 +183,23 @@ test('the match wraps the lobby close handler without losing its event, and a pa
   assert.match(front, /client\.onClose = \((\w+)\) => \{ hold\.show\(null\); closedBefore\?\.\(\1\); \};/);
   // Play instead leaves the lobby; a MATCH that was already on its way (watch=1) must not start the fight on this page
   assert.match(front, /client\.onMatch = async \(match\) => \{\n\s+if \(lobby !== client\) return;/);
+  // a watcher never reaches the players: no voice controls are mounted for it (the server refuses its VOICE too)
+  assert.match(front, /voiceUi = spectating \? null : mountVoice\(/);
+});
+
+test('the front panel names where the game runs: Safari 27 on a Mac and iOS 27 on an iPhone or iPad among them', () => {
+  const supported = /<p id="supported">([^<]*)<\/p>/.exec(body)?.[1] ?? '';
+  for (const name of [/Chrome/, /Firefox/, /Edge/, /Safari 27/, /Android/, /iPhone or iPad with iOS 27/]) assert.match(supported, name);
+  assert.match(html, /"operatingSystem": "[^"]*Safari 27[^"]*iOS 27/);
+});
+
+test('the classic scripts share one global scope: parsed together, in the page\'s order, no top-level name is declared twice in a way that stops a script', () => {
+  // every classic script (inline or by src; not modules or data), joined into one script: the parser rejects a const, let or class whose
+  // name another script already declared, as the page would at run time, and allows what the page allows (two functions or vars)
+  const classic = [...html.matchAll(/<script(?<attrs>[^>]*)>(?<inline>[\s\S]*?)<\/script>/g)]
+    .filter((m) => !/type=/.test(m.groups.attrs));
+  const sources = classic.map((m) => /src="([^"]+)"/.exec(m.groups.attrs)?.[1] ?? null);
+  assert.ok(sources.includes('support.js') && sources.includes('touch.js'));
+  const code = classic.map((m, i) => (sources[i] ? read(sources[i]) : m.groups.inline)).join('\n;\n');
+  assert.doesNotThrow(() => new vm.Script(code));
 });

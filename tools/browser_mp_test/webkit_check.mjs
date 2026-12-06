@@ -1,0 +1,170 @@
+// ABOUTME: Checks a built web dist in Playwright's WebKit (Safari's engine, headless and muted): as Safari on a Mac and as an iPhone held
+// ABOUTME: sideways, it boots an AI vs AI fight and prints a table: support check, fight start, frames, GPU drawing, saves, touch controls.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { REPO, freePort, loadPlaywright } from './lib/infra.mjs';
+
+const USAGE = `usage: node tools/browser_mp_test/webkit_check.mjs [--site DIR] [--data DIR] [--secs N] [--view mac|iphone|both] [--out DIR]
+  --site   built page (default <runtime>/web_dist)        --data  game.iso and SCUS_971.97 (default <runtime>/web_data)
+  --secs   how long the fight runs after it starts, at least 10 (default 30)   --view  which views to run (default both)
+  --out    where screenshots and logs go (default a new folder under the OS temp dir)
+Each view runs in its own new WebKit profile (persistent, so OPFS works as in Safari: Playwright's throwaway contexts refuse OPFS).
+The game is muted (WOTM_MUTE=1 and the page volume at 0): WebKit has no mute switch. Exit 1 when a check fails.
+Run it under heavy-run: it boots the whole game.`;
+
+function args() {
+  const o = { site: '', data: '', secs: 30, view: 'both', out: '' };
+  const a = process.argv.slice(2);
+  for (let i = 0; i < a.length; i++) {
+    const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
+    if (k === '-h' || k === '--help') { console.log(USAGE); process.exit(0); }
+    else if (k === '--site') o.site = v();
+    else if (k === '--data') o.data = v();
+    else if (k === '--secs') o.secs = Number(v());
+    else if (k === '--view') o.view = v();
+    else if (k === '--out') o.out = v();
+    else { console.error(USAGE); process.exit(2); }
+  }
+  if (!['mac', 'iphone', 'both'].includes(o.view) || !(o.secs >= 10)) { console.error(USAGE); process.exit(2); }
+  const rt = join(REPO, 'runtime');
+  o.site = resolve(o.site || join(rt, 'web_dist'));
+  o.data = resolve(o.data || join(rt, 'web_data'));
+  o.out = resolve(o.out || mkdtempSync(join(tmpdir(), 'webkit_check_')));
+  mkdirSync(o.out, { recursive: true });
+  return o;
+}
+
+// the game's environment before boot.js runs it, and the page's master volume at 0 (web/volume.js KEY, front.js 'wotlane.' prefix)
+function muteInit() {
+  try { localStorage.setItem('wotlane.volume', '0'); } catch { /* no storage */ }
+  let module;
+  Object.defineProperty(window, 'Module', {
+    configurable: true,
+    get() { return module; },
+    set(v) {
+      module = v;
+      if (v && Array.isArray(v.preRun)) v.preRun.push(() => Object.assign(v.ENV, { WOTM_MUTE: '1' }));
+    },
+  });
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const FRAME = /\[native\] frame (\d+) redraws=/;
+
+async function runView(pw, o, port, view) {
+  const rows = [];
+  const check = (name, ok, detail = '') => rows.push({ name: `[${view}] ${name}`, ok, detail: String(detail) });
+  const profile = mkdtempSync(join(tmpdir(), 'webkit_profile_'));
+  const device = view === 'iphone' ? pw.devices['iPhone 13 landscape'] : { viewport: { width: 1280, height: 720 } };
+  const context = await pw.webkit.launchPersistentContext(profile, { headless: true, ...device });
+  const errors = [];
+  try {
+    await context.addInitScript(muteInit);
+    const page = context.pages()[0] ?? await context.newPage();
+    page.on('pageerror', (e) => errors.push(e.message));
+    for (let t = 0; t < 60; t++) {   // the page server takes a moment
+      try { await page.goto(`http://127.0.0.1:${port}/?WOTM_MATCH=3,1,1&WOTM_AIVSAI=1&PS2X_STATS=1`); break; } catch { await sleep(500); }
+    }
+    const problem = await page.evaluate(() => (typeof window.wotmSupportProblem === 'function' ? window.wotmSupportProblem() : 'no support.js'));
+    check('the support check lets the game run', problem === null, problem ?? '');
+
+    const log = () => page.evaluate(() => window.wotmLog || []);
+    const t0 = Date.now();
+    let started = false;
+    while (Date.now() - t0 < 240000) {
+      if ((await log()).some((l) => FRAME.test(l))) { started = true; break; }
+      if ((await page.evaluate(() => document.getElementById('status')?.textContent || '')).startsWith('Stopped:')) break;
+      await sleep(1000);
+    }
+    check('the fight starts', started, started ? `${((Date.now() - t0) / 1000).toFixed(1)} s` : (await log()).slice(-3).join(' | '));
+    if (started) {
+      // the game frame from the last [native] line (one every 300 game frames), read at the start, half way and the end: it must go up
+      // in both halves (a fight that stalls or stops after a few seconds fails), and the page must not have stopped
+      const lastFrame = async () => Number(FRAME.exec((await log()).filter((l) => FRAME.test(l)).at(-1) ?? '')?.[1] ?? -1);
+      const at = [await lastFrame()];
+      for (let i = 0; i < 2; i++) { await sleep(o.secs * 500); at.push(await lastFrame()); }
+      const status = await page.evaluate(() => document.getElementById('status')?.textContent || '');
+      check(`the fight keeps running for ${o.secs} s`, at[1] > at[0] && at[2] > at[1] && !status.startsWith('Stopped:'),
+        `game frame ${at.join(' -> ')}${status.startsWith('Stopped:') ? `; ${status}` : ''}`);
+    }
+
+    const env = await page.evaluate(() => window.Module?.ENV ?? null).catch(() => null);
+    const sw = await page.evaluate(() => window.wotmSoftwareGl).catch(() => undefined);
+    check('WebGL2 is not in software (diag.js readSoftwareGl 0)', sw === 0, `gl_sw=${sw} gpu=${await page.evaluate(() => window.wotmGpu).catch(() => '?')}`);
+    check('GPU drawing is on (WOTM_GPUMESH, WOTM_GPUDUST, WOTM_GPUSIL)', ['WOTM_GPUMESH', 'WOTM_GPUDUST', 'WOTM_GPUSIL'].every((k) => env?.[k] === '1'),
+      env ? ['WOTM_GPUMESH', 'WOTM_GPUDUST', 'WOTM_GPUSIL'].map((k) => `${k}=${env[k]}`).join(' ') : 'no Module.ENV');
+    const lines = await log();
+    const saveTrouble = lines.filter((l) => /saved files failed|OPFS|\[save\].*(fail|error)/i.test(l));
+    check('the save folder reads and writes (no OPFS errors in the log)', saveTrouble.length === 0, saveTrouble[0] ?? '');
+    const opfs = await page.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      const names = [];
+      for await (const name of root.keys()) names.push(name);
+      return names;
+    }).catch((e) => `error ${e.message}`);
+    // the page writes OPFS before the game starts (web/builtin_mods.js mirrors mods/ with createWritable); the game's own /save writes
+    // back only what changed, and an AI fight changes nothing
+    check('OPFS takes the page\'s writes (the built-in mods mirrored)', Array.isArray(opfs) && opfs.includes('mods'),
+      Array.isArray(opfs) ? `${opfs.length} entries: ${opfs.slice(0, 6).join(', ')}` : opfs);
+    const memoryMb = await page.evaluate(() => (window.Module?.HEAPF32 ? window.Module.HEAPF32.buffer.byteLength / 1048576 : null)).catch(() => null);
+    check('wasm memory (MB)', memoryMb !== null, memoryMb ?? '?');
+
+    if (view === 'iphone') {
+      const touch = await page.evaluate(() => ({
+        on: document.getElementById('touchpad')?.classList.contains('on') ?? false,
+        buttons: [...document.querySelectorAll('#touchpad .tp-ctl')].filter((b) => b.offsetParent !== null).length,
+      }));
+      check('the touch controls are up', touch.on && touch.buttons > 10, `${touch.buttons} buttons shown`);
+      const cross = page.locator('#touchpad .tp-ctl[data-id=cross]');
+      let pressed = false;
+      const box = (await cross.count()) ? await cross.boundingBox() : null;   // null while the controls are hidden
+      if (box) {
+        const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        await page.evaluate(({ x, y }) => {
+          document.elementFromPoint(x, y)?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', clientX: x, clientY: y, isPrimary: true }));
+        }, point);
+        await sleep(100);
+        pressed = await page.evaluate(() => navigator.getGamepads().some((p) => p?.buttons?.[0]?.pressed));
+        await page.evaluate(({ x, y }) => {
+          document.elementFromPoint(x, y)?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 7, pointerType: 'touch', clientX: x, clientY: y, isPrimary: true }));
+        }, point);
+      }
+      check('a touch on the cross button presses the virtual pad', pressed);
+      const tip = await page.evaluate(async () => {
+        if (!window.wotTouch) return 'no touch overlay (touch.js did not run)';
+        await window.wotTouch.overlay.enterFullscreen();
+        return document.getElementById('toast')?.textContent ?? '';
+      });
+      check('Fullscreen on an iPhone shows the Add to Home Screen tip', /Add to Home Screen/.test(tip), tip);
+    }
+    await page.screenshot({ path: join(o.out, `${view}.png`) });
+    writeFileSync(join(o.out, `${view}.log`), (await log()).join('\n') + '\n');
+    check('no page errors', errors.length === 0, errors[0] ?? '');
+  } finally {
+    await context.close().catch(() => {});
+    rmSync(profile, { recursive: true, force: true });
+  }
+  return rows;
+}
+
+async function main() {
+  const o = args();
+  const port = await freePort();
+  const web = spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(port), '--site', o.site, '--data', o.data], { stdio: 'ignore' });
+  const pw = await loadPlaywright();
+  const rows = [];
+  try {
+    for (const view of o.view === 'both' ? ['mac', 'iphone'] : [o.view]) rows.push(...await runView(pw, o, port, view));
+  } finally {
+    web.kill();
+  }
+  console.log(`\nWebKit ${pw.webkit.name()} (${o.site})`);
+  for (const r of rows) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  [${r.detail}]` : ''}`);
+  const bad = rows.filter((r) => !r.ok).length;
+  console.log(`\n${rows.length - bad}/${rows.length} passed; screenshots and logs in ${o.out}`);
+  process.exit(bad ? 1 : 0);
+}
+
+main();
