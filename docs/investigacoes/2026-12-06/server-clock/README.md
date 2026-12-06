@@ -168,3 +168,26 @@ waits for too: lockstep members make it up by waiting for each other, which the 
 3. **The game and the pages**: `WOTM_NETCLOCK`, the catch-up rule, rollback's own-seat prediction, `net_lobby.py` and `lobby.js`;
    `copy_selftest.sh --clock`. Proofs 8.2 and 8.3.
 4. **Proofs across browsers and the far member** (8.4, 8.5), with the felt delay measured per member before and after.
+
+## 10. Measured
+
+On the M1 Max, with the proofs above (`tools/copy_selftest.sh --clock`, `tools/browser_mp_test/server_copy.mjs --clock`,
+`tools/browser_mp_test/latency.mjs --world` and `--clock`), after three review rounds:
+
+- **Bit for bit:** native members and a joiner, with and without rollback (`WOTM_ROLLBACK=2`, mispredicting), their state hashes equal
+  to the copy's on every window; a member made to desync at frame 600 is taken out and the rest play on; `tools/synctest.sh`: 2100
+  checks, no mismatch. Real Chrome, Firefox and native in one clock fight with a joiner: 15 of 15 checks; three Chrome members with one
+  made to desync: 11 of 11.
+- **Felt delay, the far member** (`latency.mjs`, three players, round trips 20, 20 and 200 ms through the lag proxy, 5 ms jitter, two
+  Chrome pages and Firefox as the far one, 90 s, about 105 presses each; press to screen, the mean of the windows' medians):
+
+  | Player | Lockstep (today) | Server clock |
+  |---|---|---|
+  | Near (Chrome, 20 ms) | 187 ms, delay 4 | 127 ms, delay 2 (1 to 4) |
+  | Near (Chrome, 20 ms) | 187 ms, delay 4 | 125 ms, delay 2 (2 to 4) |
+  | Far (Firefox, 200 ms) | 186 ms, delay 4 | 308 ms, delay 8 (7 to 10, the slack adding up to 2) |
+
+  The near players gain about 60 ms; the far one pays about 120 ms, as section 3 expects.
+- **A slow page** (headless Chromium drawing in software, its main thread at 1 to 13 animation frames a second): its proposals leave in
+  bursts up to a second late, so its slack takes its delay to 15, and as a joiner it stays a second behind the sealed frames and is never
+  seated. Nobody else is held back. Today's lockstep would slow the whole fight to it.
