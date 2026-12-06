@@ -6669,6 +6669,26 @@ namespace
         CHECK(wotm_net::load::summary(r, o).find("; frame rate min ") != std::string::npos);
     }
 
+    TEST(load_generator_adds_watchers_that_get_every_frame_and_cost_the_members_nothing)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        wotm_net::load::Options o;
+        o.port = cfg.port;
+        o.groups = 2;
+        o.bots = 3;
+        o.watchers = 2;
+        o.seconds = 1;
+        const wotm_net::load::Result r = wotm_net::load::run(o);
+        CHECK(r.matchesFailed == 0 && r.matchesStarted == 2);
+        CHECK(r.failures.empty());
+        CHECK(r.waitMs.size() == r.frames);   // the members' waits only: a watcher's wait is its own
+        CHECK(r.watcherFrames == r.frames / 3u * 2u);   // every watcher got every frame its members played
+        CHECK(r.rttMs.size() == 6u);
+        CHECK(wotm_net::load::summary(r, o).find("2 match(es) played, 0 failed") == 0u);
+        CHECK(wotm_net::load::summary(r, o).find(" + 2 watcher(s)") != std::string::npos);
+    }
+
     TEST(load_summary_reports_the_slowest_match_against_the_nominal_rate)
     {
         wotm_net::load::Result r;
