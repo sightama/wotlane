@@ -13,7 +13,7 @@ A checklist for a person testing the game on a real iPhone (or iPad). It covers 
 
 ## Where to go
 
-Open this address in Safari: **{PREVIEW_URL}** (a preview of the next version; Lane sends the exact address with this list). Type the
+Open this address in Safari: **https://playwotm.com** (the live site). Type the
 same name in the name box every time (for example your first name): it is how your reports are found.
 
 ## Steps
