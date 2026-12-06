@@ -16,6 +16,8 @@
 //   WOTM_NET=<host>:<port>, WOTM_NETTOKEN=<token>, WOTM_NETNAME=<name>: network match through wotm_server (see "Network match" below).
 //   WOTM_NETBOTS=<seats>, WOTM_NETJOIN=1: a world fight's bot seats (MATCH bots=) and a late joiner's join (MATCH join=1; wotm_dropin.inc).
 //   WOTM_NETWATCH=1: a spectator (MATCH watch=1): it runs the fight from every seat's inputs and sends none of its own (wotm_dropin.inc).
+//   WOTM_NETCLOCK=1: a fight on the server clock (MATCH clock=1): this PC's inputs are proposals, every seat's comes back sealed by the
+//     server, its own included, and the game catches up unpaced when it falls behind the server's frames (clockBehind).
 namespace wotm_sync
 {
     constexpr uint32_t kGuestRam = 32u * 1024u * 1024u, kBlocks = 256u, kBlockSize = kGuestRam / kBlocks;
@@ -74,6 +76,12 @@ namespace wotm_sync
     // Before the level load the input is neutral (the boot is the same everywhere), and a frame only starts once it has everyone's
     // inputs for it (netWaitFrame).
     std::unique_ptr<wotm_net::MatchClient> g_net;
+    bool g_netClock = false;   // WOTM_NETCLOCK=1: the fight runs on the server's frames (docs/ONLINE.md "The server clock")
+
+    // On the server clock nobody waits for this PC: one that stalled (a hidden tab, a slow stage load) is behind the server's frames for
+    // good unless it runs faster for a while. `index` is the frame that just ran: when the frames after the next are already sealed,
+    // the pacing wait is skipped (wotm_overrides.cpp waitMinRateByVblanks), as a joiner catching up does
+    bool clockBehind(uint32_t index) { return g_net && g_netClock && g_net->firstMissing() > index + 2u; }
 
     wotm_net::PadState inputFor(int controller, uint32_t frame)
     {
@@ -840,6 +848,7 @@ namespace wotm_sync
         c.bots = wotm_net::proto::seatList(std::getenv("WOTM_NETBOTS") ? std::getenv("WOTM_NETBOTS") : "", kControllers);
         c.lateJoin = std::getenv("WOTM_NETJOIN") && std::strcmp(std::getenv("WOTM_NETJOIN"), "1") == 0;
         c.watch = std::getenv("WOTM_NETWATCH") && std::strcmp(std::getenv("WOTM_NETWATCH"), "1") == 0;   // a spectator (MATCH watch=1)
+        c.clock = g_netClock = std::getenv("WOTM_NETCLOCK") && std::strcmp(std::getenv("WOTM_NETCLOCK"), "1") == 0;   // MATCH clock=1
         g_net = std::make_unique<wotm_net::MatchClient>();
         std::string err;
         if (!g_net->start(c, err))

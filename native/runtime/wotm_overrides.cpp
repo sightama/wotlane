@@ -1297,8 +1297,10 @@ namespace
                 wotm_save::poll(rdram);   // what the sceGsSyncV that timer1Handler skipped would have polled (syncVTapped)
             const int frameVsyncs = wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods);
             const auto paceFrom = std::chrono::steady_clock::now();
-            // a joiner catching up runs unpaced, and so does a headless game (its frames start as soon as their inputs are in)
-            if (wotm_sync::g_fixedStep && g_frameStartValid && !redo && !wotm_dropin::catchingUp() && !wotmHeadless())
+            // a joiner catching up runs unpaced, and so does a headless game (its frames start as soon as their inputs are in) and a
+            // game behind the server clock's frames
+            if (wotm_sync::g_fixedStep && g_frameStartValid && !redo && !wotm_dropin::catchingUp() && !wotmHeadless() &&
+                !wotm_sync::clockBehind(wotm_sync::g_index))
             {
                 EeScheduler &ee = runtime->eeScheduler();
                 const uint64_t until = g_frameStartVsync + static_cast<uint64_t>(frameVsyncs);

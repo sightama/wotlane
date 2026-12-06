@@ -57,6 +57,8 @@ export function matchEnv(match, matchUrl) {
     ...(match.join === '1' ? { WOTM_NETJOIN: '1' } : {}),
     // a spectator (docs/ONLINE.md "Watching a fight"): no seat, every input the room's; `you` is the seat it follows first
     ...(match.watch === '1' ? { WOTM_NETWATCH: '1' } : {}),
+    // a fight on the server clock (docs/ONLINE.md "The server clock"): the game proposes its inputs and takes its own seat's from the server
+    ...(match.clock === '1' ? { WOTM_NETCLOCK: '1' } : {}),
   };
 }
 

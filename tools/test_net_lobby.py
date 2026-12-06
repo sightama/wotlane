@@ -43,6 +43,11 @@ class MatchEnvTest(unittest.TestCase):
         self.assertEqual(watcher['WOTM_NETWATCH'], '1')
         self.assertEqual(watcher['WOTM_NETJOIN'], '1')
         del match['watch']
+        match['clock'] = '1'   # a fight on the server clock: the game proposes its inputs and takes its own seat's from the server
+        self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_NETCLOCK'], '1')
+        self.assertGreaterEqual(net_lobby.WIRE, 6)   # wire level 6 added the server clock (proto::kWireClock)
+        del match['clock']
+        self.assertNotIn('WOTM_NETCLOCK', net_lobby.match_env(match, '127.0.0.1'))
         del match['bots'], match['join']
         env = net_lobby.match_env(match, '127.0.0.1')
         self.assertNotIn('WOTM_NETBOTS', env)
