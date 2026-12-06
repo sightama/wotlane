@@ -1,0 +1,10 @@
+# Runs wotlane-accounts-backup.service once a day.
+[Unit]
+Description=wotlane accounts nightly backup
+
+[Timer]
+OnCalendar=*-*-* 04:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
