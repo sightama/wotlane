@@ -59,6 +59,8 @@ export function matchEnv(match, matchUrl) {
     ...(match.watch === '1' ? { WOTM_NETWATCH: '1' } : {}),
     // a fight on the server clock (docs/ONLINE.md "The server clock"): the game proposes its inputs and takes its own seat's from the server
     ...(match.clock === '1' ? { WOTM_NETCLOCK: '1' } : {}),
+    // a thin spectator (docs/ONLINE.md "Thin spectators"): the game loads the fight's level, then only draws the server's frames
+    ...(match.thin === '1' ? { WOTM_THIN: '1' } : {}),
   };
 }
 
@@ -176,16 +178,22 @@ export function phoneDevice(win) {
   return !!win.matchMedia?.('(pointer: coarse)').matches;
 }
 
+// The page was opened as a thin spectator (?thin=1): watching, it draws the server's frames and runs no game (wotm_server --thin-stream)
+export function thinSpectator(search) {
+  return new URLSearchParams(search).get('thin') === '1';
+}
+
 // One lobby connection. Requests wait for their reply (or the ERROR that refuses them), in order; MEMBERS, SETTINGS and MATCH can
 // arrive at any time and go to onMembers, onSettings and onMatch. `socket` is a WebSocket (or anything with send, close and the
-// on* handlers). `halfRate`: this device's matches run at 30 Hz (halfRateDevice).
+// on* handlers). `halfRate`: this device's matches run at 30 Hz (halfRateDevice). `thin`: as a spectator it only draws the server's
+// frames (thinSpectator).
 // what a request is refused with when the socket closes under it
 export const LOST_CONNECTION = 'lost the connection to the game server';
 // and when the page closes the client itself (the panel moved on): not a sign that the path is bad
 export const CLOSED_BY_PAGE = 'the page closed the connection';
 
 export class LobbyClient {
-  constructor(socket, build, { halfRate = false, path = '', country = '' } = {}) {
+  constructor(socket, build, { halfRate = false, path = '', country = '', thin = false } = {}) {
     this.socket = socket;
     this.settings = {};
     this.code = '';
@@ -214,7 +222,7 @@ export class LobbyClient {
     this.ready = this.expect(['WELCOME']);
     this.ready.catch(() => this.close());   // a refused HELLO leaves nothing to keep open
     // rejoin=1: a token after the join, so the page that reloads after a match can come back to the same lobby (REJOIN, quick rematch)
-    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}`);
+    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}${thin ? ' thin=1' : ''}`);
   }
 
   expect(replies) {

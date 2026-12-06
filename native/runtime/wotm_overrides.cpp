@@ -298,14 +298,6 @@ namespace
     }
 #include "wotm_sync.inc"
 
-// the match connection's part of thin spectators (wotm_thin.inc): the copy's drawing out, a thin spectator's in
-void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes)
-{
-    if (wotm_sync::g_net)
-        wotm_sync::g_net->sendScene(frame, bytes);
-}
-bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes) { return wotm_sync::g_net && wotm_sync::g_net->takeScene(frame, bytes); }
-bool wotmNetRunning() { return wotm_sync::g_net && wotm_sync::g_net->status() == wotm_net::MatchClient::Status::Running; }
     namespace wotm_modifiers   // wotm_modifiers.inc (below, after the RAM helpers it uses)
     {
         void fightStart(uint8_t *rdram);
@@ -3318,3 +3310,12 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     else
         std::fprintf(stderr, "[wotm] updateRate unclamped (WOTM_RATEMIN=0)\n");
 }
+
+// the match connection's part of thin spectators (wotm_thin.inc): the copy's drawing out, a thin spectator's in
+void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes)
+{
+    if (wotm_sync::g_net)
+        wotm_sync::g_net->sendScene(frame, bytes);
+}
+bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes) { return wotm_sync::g_net && wotm_sync::g_net->takeScene(frame, bytes); }
+bool wotmNetRunning() { return wotm_sync::g_net && wotm_sync::g_net->status() == wotm_net::MatchClient::Status::Running; }

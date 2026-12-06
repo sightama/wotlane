@@ -16,6 +16,8 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
   --native             one more member: the native game of the runtime (hidden, silent)
   --desync-at F        the last browser member's state is made to differ at fight frame F (WOTM_DESYNC_AT): the copy must take it out
   --clock              the server clock (wotm_server --server-clock): the fight runs on the server's frames
+  --thin               a thin spectator (wotm_server --thin-stream; docs/ONLINE.md "Thin spectators"): a phone-sized page (--browser)
+                       that watches with ?thin=1 and draws the copy's frames with no game; its rate, bytes and a screenshot
   --copy-exe <program>  what the server runs as its copy (default: the runtime's wotm; tools/linux_copy.sh: the x86-64 Linux build)
   --join-after S       seconds of fight before a joiner page comes (default 30; 0: none): its state must come from the copy alone
   --run S              seconds of fight after that (default 60)    --delay F  the server's fixed input delay (default 3)
@@ -27,7 +29,7 @@ const { values: v } = parseArgs({
     site: { type: 'string' }, data: { type: 'string' }, runtime: { type: 'string' }, members: { type: 'string', default: '2' },
     firefox: { type: 'string', default: '0' }, browser: { type: 'string', default: 'chromium' }, native: { type: 'boolean', default: false },
     'desync-at': { type: 'string' }, 'join-after': { type: 'string', default: '30' }, run: { type: 'string', default: '60' }, 'copy-exe': { type: 'string' },
-    clock: { type: 'boolean', default: false },
+    clock: { type: 'boolean', default: false }, thin: { type: 'boolean', default: false },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, help: { type: 'boolean', default: false },
   },
 });
@@ -53,6 +55,7 @@ const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
 const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', '--diag-dir', join(work, 'diag'),
   ...(v.clock ? ['--server-clock'] : []),
+  ...(v.thin ? ['--thin-stream'] : []),
   ...(Number(v.delay) > 0 && !v.clock ? ['--delay', v.delay] : []), '--sim-exe', v['copy-exe'] ?? exe, '--sim-elf', elf, '--sim-iso', iso, '--sim-log', work];
 const children = [
   spawn(join(REPO, 'native/net/build/wotm_server'), serverArgs, { stdio: ['ignore', log, log] }),
@@ -79,6 +82,19 @@ async function joinWorld(browser, name, monster, env = {}) {
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
   await page.selectOption('#monster', monster);
   await page.click('#joinWorld');
+  return { name, page, errors, gameLog: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
+}
+
+// a thin spectator: a phone-sized page (touch, mobile) that watches the world's fight with ?thin=1, so it draws the copy's frames
+async function watchThin(browser, name) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.stack || e.message));
+  await page.goto(`http://127.0.0.1:${web}/?world=1&thin=1&server=ws://127.0.0.1:${ws}`, { timeout: 120000 });
+  await page.fill('#name', name);
+  await page.locator('#watchWorld:not([hidden]):not([disabled])').waitFor({ timeout: 60000 });
+  await page.click('#watchWorld');
   return { name, page, errors, gameLog: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
 }
 
@@ -125,6 +141,19 @@ try {
     /event=watch_attached player=\(server\) from=0/.test(diagText()));
   check('the copy runs headless', /^\[boot\].*no window \(WOTM_HEADLESS\)/m.test(copyLog()));
 
+  let thin = null;
+  if (v.thin) {
+    thin = await watchThin(await browserFor(v.browser), 'T1');
+    const until = Date.now() + 240000;
+    while (Date.now() < until && !/\[thin\] frame \d+: 300 frames drawn/.test(await thin.gameLog())) await sleep(2000);
+    check('the thin spectator got its MATCH thin=1 and stopped its game at the fight\'s first frame',
+      /\[thin\] the fight's level is loaded/.test(await thin.gameLog()));
+    check('it draws the copy\'s frames', /\[thin\] frame \d+: 300 frames drawn/.test(await thin.gameLog()),
+      /\[thin\] frame [^\n]*/.exec(await thin.gameLog())?.[0] ?? '');
+    check('the copy records and sends its frames', /\[thin\] stream: 300 frames recorded/.test(copyLog()),
+      /\[thin\] stream:[^\n]*/.exec(copyLog())?.[0] ?? '');
+  }
+
   let joiner = null;
   if (joinAfter > 0) {
     await sleep(joinAfter * 1000);
@@ -162,6 +191,20 @@ try {
     .map((m) => ({ frame: Number(m[1]), fps: Number(m[2]), cpuMs: Number(m[3]) }));
   check('the copy kept pace and reported its cost', headless.length > 0, JSON.stringify(headless.slice(-3)));
 
+  const thinStats = [];
+  if (thin) {
+    const log = await thin.gameLog();
+    for (const m of log.matchAll(/\[thin\] frame (\d+): 300 frames drawn in ([\d.]+) s \(([\d.]+) a second\), (\d+) kbit\/s, play ([\d.]+) ms, (\d+) refused/g))
+      thinStats.push({ frame: Number(m[1]), fps: Number(m[3]), kbits: Number(m[4]), playMs: Number(m[5]), refused: Number(m[6]) });
+    await thin.page.screenshot({ path: join(work, 'thin.png') }).catch(() => {});
+    check('the thin spectator kept drawing to the end', thinStats.length >= 2 && thinStats.every((s) => s.refused === 0),
+      JSON.stringify(thinStats.slice(-3)));
+    check('it ran no game of its own (no state hashes)', !/\[net\] hash of frame [1-9]/.test(log));
+    players.push(thin);
+  }
+  const copyStream = [...copyLog().matchAll(/\[thin\] stream: 300 frames recorded, ([\d.]+) KB a frame \(largest ([\d.]+)\), record ([\d.]+) ms/g)]
+    .map((m) => ({ kb: Number(m[1]), largestKb: Number(m[2]), recordMs: Number(m[3]) }));
+
   // the members leave: the match ends and the copy with it, after deciding frames
   for (const b of browsers) await b.close().catch(() => {});
   browsers.length = 0;
@@ -176,7 +219,8 @@ try {
   const errors = players.flatMap((p) => p.errors.filter((e) => !/pointer lock/i.test(e)));
   check('no page threw', errors.length === 0, errors.join('; '));
   const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), members, firefoxMembers, browser: v.browser, native: v.native,
-    desyncAt: desyncAt ?? null, joinAfter, decided: decided ? Number(decided[1]) : 0, headless };
+    desyncAt: desyncAt ?? null, joinAfter, decided: decided ? Number(decided[1]) : 0, headless,
+    ...(thin ? { thin: thinStats, copyStream } : {}) };
   console.log(JSON.stringify(summary));
   writeFileSync(join(work, 'results.json'), JSON.stringify({ summary, checks: results }, null, 2));
 } catch (e) {

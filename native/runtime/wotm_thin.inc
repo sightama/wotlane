@@ -39,12 +39,20 @@ template <class A, class S> IfIs<S, DrawItem> io(A &a, S &s)
         a(s.env), a(s.envK), a(s.hudId), a(s.btnId), a(s.cs), a(s.aref), a(s.zmsk), a(s.lodX), a(s.ptN), a(s.ptRel), a(s.ptCol), a(s.ptFall),
         a(s.palBlk);
 }
-#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu   // the 64-bit builds; wasm32 has the same fields
-static_assert(sizeof(GameCamera) == 44 && sizeof(ViewCtx) == 24 && sizeof(ParaLights) == 84 && sizeof(Fog) == 24 &&
-              sizeof(HudAnchor) == 24 && sizeof(Sprite) == 104 && sizeof(TextQuad) == 56 && sizeof(ScreenRect) == 56 &&
-              sizeof(DrawItem) == 360 && sizeof(ShadowBlocker) == 80,
-              "a struct the drawing reads changed: update its field list in wotm_thin.inc");
+#define WOTM_THIN_FIELDS(T, n) static_assert(sizeof(T) == (n), #T " changed: update its field list in wotm_thin.inc")
+WOTM_THIN_FIELDS(GameCamera, 44);
+WOTM_THIN_FIELDS(ViewCtx, 24);
+WOTM_THIN_FIELDS(ParaLights, 84);
+WOTM_THIN_FIELDS(Fog, 24);
+WOTM_THIN_FIELDS(HudAnchor, 24);
+WOTM_THIN_FIELDS(Sprite, 96);
+WOTM_THIN_FIELDS(TextQuad, 56);
+WOTM_THIN_FIELDS(ScreenRect, 56);
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu   // with a shared_ptr or a vector inside: the 64-bit builds (wasm32 has the same fields)
+WOTM_THIN_FIELDS(DrawItem, 296);
+WOTM_THIN_FIELDS(ShadowBlocker, 72);
 #endif
+#undef WOTM_THIN_FIELDS
 }
 
 namespace wotm_thin
