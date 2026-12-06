@@ -1,5 +1,5 @@
 diff --git a/native/runtime/wotm_live.inc b/native/runtime/wotm_live.inc
-index f646ce1f..9a2e9194 100644
+index f646ce1f..835e1bfa 100644
 --- a/native/runtime/wotm_live.inc
 +++ b/native/runtime/wotm_live.inc
 @@ -292,6 +292,7 @@ static void wotmBootPresent(uint32_t eePc, uint64_t vsync)
@@ -10,7 +10,23 @@ index f646ce1f..9a2e9194 100644
  #include "wotm_msaa.hpp"   // frame MSAA (ANTI-ALIASING option)
  #include "wotm_windowfit.hpp"   // window size at start (fitWindow)
  #include "wotm_personalpause.hpp"   // network match: Start opens this player's own menu (wotm_mainmenu.inc)
-@@ -1660,6 +1661,7 @@ void wotmCaptureFrame(const uint8_t *rdram)
+@@ -1430,6 +1431,7 @@ void wotmCaptureScene(const uint8_t *rdram, int view)
+     }
+     cap.csColorAtDraw = wotm_live::g_pendingCsColor;   // pick-up tint written by this frame's enableHighlights (same as RAM now)
+     cap.cullMargin = wotm_live::g_interpCull.load(std::memory_order_relaxed) ? 1.2f : 1.f;
++    if (view == 0 && wotm::scenebytes::allScene()) { cap.fovCull = false; cap.fx.fovCull = false; }   // scale measurement
+     cap.collect(ram);
+     wotm_live::g_sceneSnap[view] = cap.takeSnapshot(ram, ram.u32(wotm::sym::g_frame));
+     wotm_live::g_sceneFresh[view] = true;
+@@ -1557,6 +1559,7 @@ void wotmCaptureFrame(const uint8_t *rdram)
+     } else {   // frame without hier(0, 0) (movie, load): everything from now
+         cap.csColorAtDraw = std::move(csColor);
+         cap.vctx = wotm::readViewCtx(ram, 0);
++        if (wotm::scenebytes::allScene()) { cap.fovCull = false; cap.fx.fovCull = false; }   // scale measurement
+         cap.collect(ram);
+         sn = cap.takeSnapshot(ram, ram.u32(wotm::sym::g_frame));
+         sn.screenPolys.clear();   // same (takeSnapshot reads s_polyBuffer, which is for replay)
+@@ -1660,6 +1663,7 @@ void wotmCaptureFrame(const uint8_t *rdram)
          sn.chase->fields = sn.fields;
          sn.chase->hostT = sn.hostT;
      }
@@ -19,10 +35,18 @@ index f646ce1f..9a2e9194 100644
      c.publish(std::move(sn));
  }
 diff --git a/native/runtime/wotm_overrides.cpp b/native/runtime/wotm_overrides.cpp
-index 8b294f7e..6698a669 100644
+index 8b294f7e..d07bd783 100644
 --- a/native/runtime/wotm_overrides.cpp
 +++ b/native/runtime/wotm_overrides.cpp
-@@ -359,9 +359,9 @@ namespace
+@@ -173,6 +173,7 @@ WotmFreeCamPose g_wotmFreeCamPose;
+ #include "wotm_training.inc"
+ // The game's sine and cosine against retail, bit for bit (WOTM_TRIGCHECK): what a Windows vs Mac match needs
+ #include "wotm_trigcheck.inc"
++#include "wotm_scale16.inc"   // scale measurement: 32-slot fileStatus and AI costumes past m_costume (WOTM_SCALE16)
+ #include "wotm_mapedit_live.h"   // map editor state shared with the window (wotm_mapedit_view.inc)
+ // Map creator: stage image hash at LoadLevelDB, the active map's edits at dbInitDb (WOTM_MATCH's map id, WOTM_STAGE_DUMP)
+ #include "wotm_stagemap.inc"
+@@ -359,9 +360,9 @@ namespace
      // Up to 7 AIs (8 monsters): m_monsterSel[4 + i] runs past the header's [8] and lands in pad2958 (unused; retail Endurance already writes
      // m_monsterSel[8] with 5 AIs), m_costume[2 + i] goes up to index 8 (before m_mode at 0x2C10), m_monsters[4 + i] up to 10 (16 fit),
      // and stage + 8 monsters take 9 of fileStatus's 13 files. The practical ceiling is RAM: see wotmCheckLoadEnd.
@@ -35,16 +59,18 @@ index 8b294f7e..6698a669 100644
      int g_matchAIs = 0, g_matchLevel = -1;
      std::string g_matchMap;   // the stage field's map id, if any: made active on each direct match (the menus' load clears it)
      // WOTM_PLAYERS=2: the first two WOTM_MATCH monsters are players 1 and 2 (m_monsterSel[1], m_costume[1], m_numPlayers 2:
-@@ -445,6 +445,8 @@ namespace
+@@ -445,6 +446,10 @@ namespace
              WRITE32(kShell + 0x2938 + 4 * slot, static_cast<uint32_t>(g_matchMonsters[i] << 5));   // (monster << 5) | variant
              if (player && i >= 2)   // players 3 and 4: m_costume[2..] belongs to the AIs (wotm_split4.inc loads them through the AI path)
                  wotm_split4::g_extraCostume[i - 2] = costume;
-+            else if (costumeSlot >= 12)   // scale measurement: m_costume[12] is m_mode; AIs 11+ read whatever lies there
++            else if (costumeSlot >= 13 && costumeSlot <= 16)   // scale measurement: AIs 11 to 14 through the lent words (wotm_scale16.inc)
++                wotm_scale16::g_aiCostume[costumeSlot - 13] = costume;
++            else if (costumeSlot >= 12)   // scale measurement: m_costume[12] is m_mode; that AI takes m_mode's value
 +                std::fprintf(stderr, "[scale] AI %u: no m_costume slot (wanted %u)\n", ai, costume);
              else
                  WRITE32(kShell + 0x2BE0 + 4 * costumeSlot, costume);
          }
-@@ -571,7 +573,7 @@ namespace
+@@ -571,7 +576,7 @@ namespace
          if (ctx->pc == kEvaluateGameStatus)
          {
              std::fprintf(stderr, "[match] round %u ended (rtMain returned %d):", ++g_rounds, static_cast<int32_t>(GPR_U32(ctx, 5)));
@@ -53,12 +79,276 @@ index 8b294f7e..6698a669 100644
              {
                  if (slot < 4u && slot >= static_cast<uint32_t>(std::max(g_matchPlayers, 1)))
                      continue;
+@@ -1494,9 +1499,9 @@ namespace
+     {
+         if (ctx->pc == kLoadMonstersDB)
+         {
+-            const uint32_t ngpN = READ8(kFileStatus + 0x74);
+-            const uint32_t slot = kFileStatus + 0x3C + 4 * ngpN;
+-            if (ngpN >= 1 && ngpN <= 13 && READ32(slot) < kHighBase)
++            const uint32_t ngpN = wotm_scale16::g_on ? uint32_t(wotm_scale16::ngpCount(rdram)) : READ8(kFileStatus + 0x74);
++            const uint32_t slot = wotm_scale16::g_on ? wotm_scale16::nextNgpSlot(rdram) : kFileStatus + 0x3C + 4 * ngpN;
++            if (ngpN >= 1 && ngpN <= 31 && READ32(slot) < kHighBase)
+                 WRITE32(slot, kHighBase);
+         }
+         g_origLoadMonstersDB(rdram, ctx, runtime);
+@@ -3289,6 +3294,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
+         runtime.registerFunction(wotm::fn::displayDialog__Fi, &dialogAdventure);   // after the pause's one (wotm_pausemenu.inc)
+     wotmCustomInstall(runtime);  // after the skins: wraps their SetAIMonster
+     wotmTrainingInstall(runtime);   // last: the outermost hook on update/takeHit/takeDamage (sees the damage the cheats let through)
++    wotm_scale16::install(runtime);   // after the 64 MB loader and the skins: it wraps their loader hooks
+     wotmArcadeInstall(runtime);   // after everything: its userintMain is outside the WOTM_MATCH's
+     wotmLmsInstall(runtime);      // after the arcade: its end-of-fight hooks are outside the arcade's
+     wotmTrigCheckInstall(runtime);
+diff --git a/native/runtime/wotm_scale16.inc b/native/runtime/wotm_scale16.inc
+new file mode 100644
+index 00000000..784775f4
+--- /dev/null
++++ b/native/runtime/wotm_scale16.inc
+@@ -0,0 +1,237 @@
++// ABOUTME: Scale measurement only (never merged): fileStatus with 32 slots in guest RAM behind the 27 file.cpp accessors, and the costumes
++// ABOUTME: of AIs 12 to 15 lent to Shell words the loaders don't read, so a direct match can load and fight with up to 16 monsters.
++//
++// Retail fileStatus (0x445390, 0x184 bytes) has 14 slots: stage, 12 monster files, the end mark. Every reader and writer is one of the
++// file.cpp accessors (checked in the translated game: nothing else uses its addresses), so they all run here on a 32-slot copy at
++// kFs32 (the last page of the map creator's reserve, unused without a map). Slots 0 to 13 are mirrored back into the retail struct
++// after each change, with the counts capped at 13, for the native layer's readers (textures, load end): monsters past the 12th load and
++// play, but the native drawing has no textures for them.
++// Costumes: m_costume (Shell+0x2BE0) has 12 entries and AI i reads entry 2 + i; AI 10's is m_mode (read by the loaders, so it stays: that
++// AI takes costume m_mode), AIs 11 to 14 read 0x2C14 to 0x2C20 (three unnamed words and m_mono, which the four loaders don't read). Around
++// LoadMonstersDB, LoadTexture, LoadResTexture and InitPlayers those words hold the asked costumes; they are put back on return.
++namespace wotm_scale16
++{
++    constexpr uint32_t kSlots = 33;   // 32 files and the end mark
++    constexpr uint32_t kFs32 = 0x3FFE000u;
++    constexpr uint32_t kTex = kFs32, kTexN = kFs32 + 4 * kSlots, kNgp = kTexN + 4, kNgpN = kNgp + 4 * kSlots, kRes = kNgpN + 4,
++                       kResN = kRes + 4 * kSlots, kNames = kResN + 4, kMaxTexId = kNames + 9 * kSlots + 1, kMaxTexAddr = kMaxTexId + 2 * kSlots,
++                       kMaxResAddr = kMaxTexAddr + 2 * kSlots, kEnd = kMaxResAddr + 2 * kSlots;
++    static_assert(kEnd <= 0x3FFF000u, "the table stays below the top-of-RAM slots");
++    constexpr uint32_t kRetail = wotm::sym::fileStatus;
++    constexpr uint32_t kShellObj = wotm::sym::shellInfo, kLent = kShellObj + 0x2C14;   // AIs 11 to 14: 0x2C14, 0x2C18, 0x2C1C, 0x2C20
++    uint32_t g_aiCostume[4] = {0, 0, 0, 0};   // the asked costumes of AIs 11 to 14 (userintMainDirect)
++    bool g_on = false;   // WOTM_SCALE16=1
++
++    int32_t count(uint8_t *rdram, uint32_t at) { return static_cast<int8_t>(FAST_READ8(at)); }
++
++    void mirror(uint8_t *rdram)
++    {
++        for (uint32_t i = 0; i < 14; ++i)
++        {
++            FAST_WRITE32(kRetail + 4 * i, FAST_READ32(kTex + 4 * i));
++            FAST_WRITE32(kRetail + 0x3C + 4 * i, FAST_READ32(kNgp + 4 * i));
++            FAST_WRITE32(kRetail + 0x78 + 4 * i, FAST_READ32(kRes + 4 * i));
++            for (uint32_t k = 0; k < 9; ++k)
++                FAST_WRITE8(kRetail + 0xB1 + 9 * i + k, FAST_READ8(kNames + 9 * i + k));
++            FAST_WRITE16(kRetail + 0x130 + 2 * i, FAST_READ16(kMaxTexId + 2 * i));
++            FAST_WRITE16(kRetail + 0x14C + 2 * i, FAST_READ16(kMaxTexAddr + 2 * i));
++            FAST_WRITE16(kRetail + 0x168 + 2 * i, FAST_READ16(kMaxResAddr + 2 * i));
++        }
++        FAST_WRITE8(kRetail + 0x38, std::min(count(rdram, kTexN), 13));
++        FAST_WRITE8(kRetail + 0x74, std::min(count(rdram, kNgpN), 13));
++        FAST_WRITE8(kRetail + 0xB0, std::min(count(rdram, kResN), 13));
++    }
++
++    void ret(R5900Context *ctx, int32_t v)
++    {
++        SET_GPR_S32(ctx, 2, v);
++        ctx->pc = GPR_U32(ctx, 31);
++    }
++    uint32_t a0(R5900Context *ctx) { return GPR_U32(ctx, 4); }
++    uint32_t a1(R5900Context *ctx) { return GPR_U32(ctx, 5); }
++
++    // fileAdd*File: the slot gets addr, the next one addr + size rounded up to 128 plus `extra` (0x80 for NGP, 0x70 for TEX and RES)
++    void add(uint8_t *rdram, uint32_t arr, uint32_t n, uint32_t addr, uint32_t size, uint32_t extra)
++    {
++        const int32_t i = count(rdram, n);
++        if (i + 1 >= static_cast<int32_t>(kSlots))
++        {
++            std::fprintf(stderr, "[scale] fileStatus: more than %u files\n", kSlots - 1);
++            return;
++        }
++        FAST_WRITE32(arr + 4 * i, addr);
++        uint32_t end = addr + size;
++        if (end & 0x7F)
++            end += 0x80 - (end & 0x7F) + extra;
++        FAST_WRITE32(arr + 4 * (i + 1), end);
++        FAST_WRITE8(n, i + 1);
++    }
++    void only(uint8_t *rdram, uint32_t arr, uint32_t n, uint32_t addr, uint32_t size, uint32_t extra)
++    {
++        FAST_WRITE8(n, 0);
++        add(rdram, arr, n, addr, size, extra);
++    }
++
++    void texFilesLoaded(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { ret(ctx, count(rdram, kTexN)); }
++    void ngpFilesLoaded(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { ret(ctx, count(rdram, kNgpN)); }
++    void resFilesLoaded(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { ret(ctx, count(rdram, kResN)); }
++    void nextNgp(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { ret(ctx, FAST_READ32(kNgp + 4 * count(rdram, kNgpN))); }
++    void nextTex(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { ret(ctx, FAST_READ32(kTex + 4 * count(rdram, kTexN))); }
++    void nextRes(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { ret(ctx, FAST_READ32(kRes + 4 * count(rdram, kResN))); }
++    void ngpAddr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
++    {
++        const int32_t i = static_cast<int32_t>(a0(ctx));
++        ret(ctx, i < count(rdram, kNgpN) ? FAST_READ32(kNgp + 4 * i) : 0);
++    }
++    void texAddr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
++    {
++        const int32_t i = static_cast<int32_t>(a0(ctx));
++        ret(ctx, i < count(rdram, kTexN) ? FAST_READ32(kTex + 4 * i) : 0);
++    }
++    void resAddr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
++    {
++        const int32_t i = static_cast<int32_t>(a0(ctx));
++        ret(ctx, i < count(rdram, kResN) ? FAST_READ32(kRes + 4 * i) : 0);
++    }
++    void genericName(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
++    {
++        const int32_t i = static_cast<int32_t>(a0(ctx));
++        ret(ctx, i < count(rdram, kNgpN) ? static_cast<int32_t>(kNames + 9 * i) : 0);
++    }
++    void maxTexId(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { ret(ctx, FAST_READ16(kMaxTexId + 2 * a0(ctx))); }
++    void maxTexAddr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { ret(ctx, FAST_READ16(kMaxTexAddr + 2 * a0(ctx))); }
++    void maxResAddr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { ret(ctx, FAST_READ16(kMaxResAddr + 2 * a0(ctx))); }
++    void setMaxTexId(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { FAST_WRITE16(kMaxTexId + 2 * a0(ctx), a1(ctx)); mirror(rdram); ctx->pc = GPR_U32(ctx, 31); }
++    void setMaxTexAddr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { FAST_WRITE16(kMaxTexAddr + 2 * a0(ctx), a1(ctx)); mirror(rdram); ctx->pc = GPR_U32(ctx, 31); }
++    void setMaxResAddr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { FAST_WRITE16(kMaxResAddr + 2 * a0(ctx), a1(ctx)); mirror(rdram); ctx->pc = GPR_U32(ctx, 31); }
++    void idxOf(uint8_t *rdram, R5900Context *ctx, uint32_t arr, uint32_t n)
++    {
++        for (int32_t i = 0; i < count(rdram, n); ++i)
++            if (FAST_READ32(arr + 4 * i) == a0(ctx))
++                return ret(ctx, i);
++        ret(ctx, -1);
++    }
++    void idxOfAddr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { idxOf(rdram, ctx, kTex, kTexN); }
++    void idxOfResAddr(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { idxOf(rdram, ctx, kRes, kResN); }
++    void idxOfName(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)   // fileStringCompare: equal up to the terminator, within 16 bytes
++    {
++        for (int32_t i = 0; i < count(rdram, kNgpN); ++i)
++            for (uint32_t k = 0; k < 16; ++k)
++            {
++                const uint8_t x = FAST_READ8(a0(ctx) + k), y = FAST_READ8(kNames + 9 * i + k);
++                if (x != y)
++                    break;
++                if (!x)
++                    return ret(ctx, i);
++            }
++        ret(ctx, -1);
++    }
++    void addNgp(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { add(rdram, kNgp, kNgpN, a0(ctx), a1(ctx), 0x80); mirror(rdram); ctx->pc = GPR_U32(ctx, 31); }
++    void addTex(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { add(rdram, kTex, kTexN, a0(ctx), a1(ctx), 0x70); mirror(rdram); ctx->pc = GPR_U32(ctx, 31); }
++    void addRes(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
++    {
++        const int32_t i = count(rdram, kResN);
++        FAST_WRITE16(kMaxResAddr + 2 * i, 0);
++        FAST_WRITE16(kMaxTexAddr + 2 * i, 0);
++        FAST_WRITE16(kMaxTexId + 2 * i, 0);
++        add(rdram, kRes, kResN, a0(ctx), a1(ctx), 0x70);
++        mirror(rdram);
++        ctx->pc = GPR_U32(ctx, 31);
++    }
++    void addName(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
++    {
++        const uint32_t at = kNames + 9 * uint32_t(count(rdram, kNgpN) - 1);
++        for (uint32_t k = 0; k < 9; ++k)
++            FAST_WRITE8(at + k, 0);
++        for (uint32_t k = 0; k < 8; ++k)
++        {
++            const uint8_t c = FAST_READ8(a0(ctx) + k);
++            if (!c)
++                break;
++            FAST_WRITE8(at + k, c);
++        }
++        mirror(rdram);
++        ctx->pc = GPR_U32(ctx, 31);
++    }
++    void onlyNgp(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { only(rdram, kNgp, kNgpN, a0(ctx), a1(ctx), 0x80); mirror(rdram); ctx->pc = GPR_U32(ctx, 31); }
++    void onlyTex(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { only(rdram, kTex, kTexN, a0(ctx), a1(ctx), 0x70); mirror(rdram); ctx->pc = GPR_U32(ctx, 31); }
++    void onlyRes(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { only(rdram, kRes, kResN, a0(ctx), a1(ctx), 0x70); mirror(rdram); ctx->pc = GPR_U32(ctx, 31); }
++    void initBeforeDbLoad(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
++    {
++        for (uint32_t i = 0; i < kSlots; ++i)
++        {
++            FAST_WRITE16(kMaxTexId + 2 * i, 0);
++            FAST_WRITE16(kMaxTexAddr + 2 * i, 0);
++            FAST_WRITE16(kMaxResAddr + 2 * i, 0);
++        }
++        mirror(rdram);
++        ctx->pc = GPR_U32(ctx, 31);
++    }
++
++    // Shell::LoadMonstersDB's next NGP address (the 64 MB loader moves it above 32 MB): the slot after the last NGP
++    uint32_t nextNgpSlot(uint8_t *rdram) { return kNgp + 4 * uint32_t(count(rdram, kNgpN)); }
++    int32_t ngpCount(uint8_t *rdram) { return count(rdram, kNgpN); }
++
++    // the four Shell loaders that read the AI costumes: the asked ones in 0x2C14..0x2C20 while they run
++    PS2Runtime::RecompiledFunction g_orig[4] = {nullptr, nullptr, nullptr, nullptr};
++    template <int K>
++    void lent(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        uint32_t saved[4];
++        for (uint32_t i = 0; i < 4; ++i)
++        {
++            saved[i] = FAST_READ32(kLent + 4 * i);
++            FAST_WRITE32(kLent + 4 * i, g_aiCostume[i]);
++        }
++        g_orig[K](rdram, ctx, runtime);
++        for (uint32_t i = 0; i < 4; ++i)
++            FAST_WRITE32(kLent + 4 * i, saved[i]);
++        {
++            static const char *const kNamesK[4] = {"LoadMonstersDB", "LoadTexture", "LoadResTexture", "InitPlayers"};
++            std::fprintf(stderr, "[scale] after %s, slot: ngp tex res name\n", kNamesK[K]);
++            for (int32_t i = 0; i <= std::max({count(rdram, kNgpN), count(rdram, kTexN), count(rdram, kResN)}); ++i)
++                std::fprintf(stderr, "[scale]   %2d: %07x %07x %07x %.8s\n", i, FAST_READ32(kNgp + 4 * i), FAST_READ32(kTex + 4 * i),
++                             FAST_READ32(kRes + 4 * i), reinterpret_cast<const char *>(rdram + kNames + 9 * i));
++        }
++        if (K == 0)
++        {
++            uint32_t end = 0;
++            for (int32_t i = 0; i < count(rdram, kResN); ++i)
++                end = std::max(end, FAST_READ32(kRes + 4 * (i + 1)));
++            std::fprintf(stderr, "[scale] after LoadMonstersDB: %d NGP, %d TEX, %d RES files; RES ends at 0x%07x\n", count(rdram, kNgpN),
++                         count(rdram, kTexN), count(rdram, kResN), end);
++        }
++    }
++
++    void install(PS2Runtime &runtime)
++    {
++        const char *e = std::getenv("WOTM_SCALE16");
++        if (!e || e[0] != '1')
++            return;
++        g_on = true;
++        struct Hook { uint32_t addr; PS2Runtime::RecompiledFunction fn; };
++        const Hook hooks[] = {
++            {wotm::fn::getTexFilesLoaded__Fv, &texFilesLoaded}, {wotm::fn::getNgpFilesLoaded__Fv, &ngpFilesLoaded},
++            {wotm::fn::getResFilesLoaded__Fv, &resFilesLoaded}, {wotm::fn::getNextNgpLoadAddr__Fv, &nextNgp},
++            {wotm::fn::getNextTexLoadAddr__Fv, &nextTex}, {wotm::fn::getNextResLoadAddr__Fv, &nextRes},
++            {wotm::fn::getNgpAddr__Fi, &ngpAddr}, {wotm::fn::getTexAddr__Fi, &texAddr}, {wotm::fn::getResAddr__Fi, &resAddr},
++            {wotm::fn::getGenericName__Fi, &genericName}, {wotm::fn::getMaxTexId__Fi, &maxTexId}, {wotm::fn::getMaxTexAddr__Fi, &maxTexAddr},
++            {wotm::fn::getMaxResAddr__Fi, &maxResAddr}, {wotm::fn::setMaxTexId__FiUs, &setMaxTexId},
++            {wotm::fn::setMaxTexAddr__FiUs, &setMaxTexAddr}, {wotm::fn::setMaxResAddr__FiUs, &setMaxResAddr},
++            {wotm::fn::getIdxOfAddr__FPc, &idxOfAddr}, {wotm::fn::getIdxOfResAddr__FPc, &idxOfResAddr}, {wotm::fn::getIdxOfName__FPc, &idxOfName},
++            {wotm::fn::fileAddNgpFile__FPci, &addNgp}, {wotm::fn::fileAddTexFile__FPci, &addTex}, {wotm::fn::fileAddResFile__FPci, &addRes},
++            {wotm::fn::fileAddName__FPc, &addName}, {wotm::fn::fileOnlyNgpFile__FPci, &onlyNgp}, {wotm::fn::fileOnlyTexFile__FPci, &onlyTex},
++            {wotm::fn::fileOnlyResFile__FPci, &onlyRes}, {wotm::fn::fileInitBeforeDbLoad__Fv, &initBeforeDbLoad},
++        };
++        for (const Hook &h : hooks)
++            runtime.registerFunction(h.addr, h.fn);
++        const uint32_t loaders[4] = {wotm::fn::LoadMonstersDB__5Shell, wotm::fn::LoadTexture__5Shell, wotm::fn::LoadResTexture__5Shell,
++                                     wotm::fn::InitPlayers__5Shell};
++        const PS2Runtime::RecompiledFunction wraps[4] = {&lent<0>, &lent<1>, &lent<2>, &lent<3>};
++        for (int k = 0; k < 4; ++k)
++            if ((g_orig[k] = runtime.lookupFunction(loaders[k])))
++                runtime.registerFunction(loaders[k], wraps[k]);
++        std::fprintf(stderr, "[scale] WOTM_SCALE16: fileStatus with %u slots at 0x%07x, costumes of AIs 11 to 14 lent to Shell+0x2C14\n",
++                     kSlots - 1, kFs32);
++    }
++}
 diff --git a/native/wotm_scenebytes.hpp b/native/wotm_scenebytes.hpp
 new file mode 100644
-index 00000000..bbccbed6
+index 00000000..ddcf6f74
 --- /dev/null
 +++ b/native/wotm_scenebytes.hpp
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,144 @@
 +// ABOUTME: WOTM_SCENEBYTES=<file>: appends every published Scene snapshot to a file as a flat record of what the drawing reads,
 +// ABOUTME: to size a server-to-client scene stream (tools/scene_bytes.py reads it: raw, zstd, delta + zstd, brotli bytes per frame).
 +#pragma once
@@ -166,11 +456,30 @@ index 00000000..bbccbed6
 +        for (const WorldEmitter &e : s.emitters) w.put(e);
 +        w.close(at);
 +    }
++    {   // the monsters (TheGame::m_monsters[0..15]): slot, the Monster, its _cs and the _cs position, for area of interest per client
++        uint32_t n = 0;
++        for (uint32_t k = 0; k < 16; ++k) n += ram.ok(ram.u32(sym::shellGame + 0x120380u + 4u * k), 0x100) ? 1u : 0u;
++        const size_t at = w.open(17, n);
++        for (uint32_t k = 0; k < 16; ++k) {
++            const uint32_t m = ram.u32(sym::shellGame + 0x120380u + 4u * k);
++            if (!ram.ok(m, 0x100)) continue;
++            const uint32_t cs = ram.u32(m + 0xC);
++            const float p[3] = {ram.f32(cs + 0x10), ram.f32(cs + 0x14), ram.f32(cs + 0x18)};
++            w.put(k); w.put(m); w.put(cs); w.put(p);
++        }
++        w.close(at);
++    }
 +    for (int v = 0; v < 3; ++v)
 +        if (s.views[v]) { const size_t at = w.open(uint8_t(20 + v), 1); record(w, *s.views[v], ram); w.close(at); }
 +    if (s.chase) { const size_t at = w.open(30, 1); record(w, *s.chase, ram); w.close(at); }
 +    const uint32_t n = uint32_t(w.b.size() - body);
 +    std::memcpy(w.b.data() + body - 4, &n, 4);
++}
++
++// WOTM_SCENEBYTES_ALL=1: view 0 is collected without the game view's culling (the whole scene, what a server would have to send from)
++inline bool allScene() {
++    static const bool on = [] { const char *e = std::getenv("WOTM_SCENEBYTES_ALL"); return e && e[0] == '1'; }();
++    return on;
 +}
 +
 +// Called on the EE thread with each snapshot it publishes. Off unless WOTM_SCENEBYTES names a file.
