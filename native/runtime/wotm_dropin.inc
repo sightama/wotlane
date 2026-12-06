@@ -188,7 +188,7 @@ namespace wotm_dropin
                 return "co-op: view map";
         for (const wotm::seats::Seat &s : wotm_multi::g_seats)
             if (s.ai > 1u || s.haveAiDamage > 1u)
-                return "seats 5 to 8: AI or player";
+                return "seats 5 to 16: AI or player";
         return {};
     }
 
@@ -224,7 +224,7 @@ namespace wotm_dropin
         refused("split screen: HUD update paused", saved([] { wotm_split4::g_hudPending.on = true; }), "split screen");
         refused("co-op: views", saved([] { wotm_coop::g_views = 9; }), "co-op: views");
         refused("co-op: view map", saved([] { wotm_coop::g_map[2] = -1; }), "co-op: view map");
-        refused("seats 5 to 8", saved([] { wotm_multi::g_seats[3].ai = 2; }), "seats 5 to 8: AI or player");
+        refused("seats 5 to 16", saved([] { wotm_multi::g_seats[3].ai = 2; }), "seats 5 to 16: AI or player");
         refused("lms: fight book count", [&](rb::Snapshot &bad) {   // its count is private: written over the saved bytes (the last field)
             bad = good;
             for (size_t i = 0; i < st.size(); ++i)

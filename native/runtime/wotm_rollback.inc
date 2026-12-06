@@ -444,7 +444,8 @@ namespace wotm_rollback
         add(rb::memoryPiece("co-op: HUD swap", &wotm_coop::g_hudSwap, sizeof wotm_coop::g_hudSwap));
         add(rb::memoryPiece("co-op: InitPlayers state", &wotm_coop::g_initAfter, sizeof wotm_coop::g_initAfter));
         add(rb::memoryPiece("split4: co-op views", &wotm_split4::g_coopViews, sizeof wotm_split4::g_coopViews));
-        add(wotm_multi::seatsPiece());   // a world fight's seats 5 to 8: the AI's or a player's
+        add(wotm_multi::seatsPiece());       // a world fight's seats 5 to 16: the AI's or a player's
+        add(wotm_multi::padPortsPiece());    // seats 9 to 16: their words of the input library (wotm_padports.hpp)
         add(wotmSoundRollbackPiece());
         std::fprintf(stderr, "[synctest] snapshot: %zu pieces:", g_state.size());
         for (size_t i = 0; i < g_state.size(); ++i)
