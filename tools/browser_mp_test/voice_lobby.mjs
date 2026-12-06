@@ -77,6 +77,18 @@ try {
   check('voice on again after a rejoin: one session, one microphone request', await until(async () => (await state(bia)).on) &&
     await until(() => linked([ana, bia])) && (await bia.evaluate(() => window.micAsks)) - asksBefore === 1,
     `mic asked ${(await bia.evaluate(() => window.micAsks)) - asksBefore} time(s), state ${JSON.stringify(await state(bia))}`);
+  // voice turned off while the browser still asks about the microphone: once allowed, the mic is stopped at once, the page throws
+  // nothing and the others never see this player in voice
+  await bia.click('#voiceToggle');   // off
+  check('voice off again', await until(async () => !(await state(bia)).on));
+  await bia.evaluate(() => { window.micDelayMs = 1500; });
+  await bia.click('#voiceToggle');   // on: the prompt is open
+  await bia.click('#voiceToggle');   // off before it is answered
+  await sleep(2500);
+  const live = await bia.evaluate(() => window.micTracks.filter((t) => t.readyState === 'live').length);
+  check('off while the mic prompt is open: no live microphone afterwards, voice off, Ana has no link to Bia', live === 0 &&
+    !(await state(bia)).on && !(await state(ana)).peers.includes('Bia'), `${live} live track(s), ${JSON.stringify(await state(bia))}, Ana ${JSON.stringify(await state(ana))}`);
+  await bia.evaluate(() => { window.micDelayMs = 0; });
   const notes = await Promise.all([ana, bia].map((p) => p.locator('#voiceNote').textContent()));
   check('no voice error note on either page', notes.every((n) => !/hiccup|too fast|could not/.test(n)), JSON.stringify(notes));
   check('no page threw', errors.length === 0, errors.join('; '));

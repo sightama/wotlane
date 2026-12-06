@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { VoiceChat, RENEW_AT } from './voice_chat.js';
 
-function stands({ mic = true } = {}) {
+function stands({ mic = true, getMic = null } = {}) {
   const calls = [];
   const lobby = { voiceOn: () => calls.push('on'), voiceOff: () => calls.push('off'), voiceSignal: (...a) => calls.push(['signal', ...a]) };
   const transport = {
@@ -25,7 +25,7 @@ function stands({ mic = true } = {}) {
   const timers = [];
   const chat = new VoiceChat({
     lobby, me: 'Ana', makeTransport: (opts) => { transport.opts = opts; return transport; }, mixer,
-    getMic: mic ? async () => track : async () => { throw Object.assign(new Error('denied'), { name: 'NotAllowedError' }); },
+    getMic: getMic ? () => getMic(track) : mic ? async () => track : async () => { throw Object.assign(new Error('denied'), { name: 'NotAllowedError' }); },
     setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimer: (id) => { if (timers[id - 1]) timers[id - 1].cleared = true; },
   });
   return { chat, calls, lobby, transport, mixer, track, timers };
@@ -140,14 +140,15 @@ test('turning voice off tells the lobby, closes every link and releases the micr
   assert.deepEqual(transport.peers(), []);
 });
 
-test('a renewal that brings the same credential (the relay\'s shared one, still good) changes nothing on the links', async () => {
-  const { chat, calls, timers } = stands();
-  await chat.start();
-  const turn = { kind: 'turn', ttl: 600, user: 'u', password: 'p', urls: ['turn:h:3478?transport=udp'] };
-  chat.voice(turn);
-  chat.voice({ ...turn, ttl: 120 });
-  assert.equal(calls.filter((c) => Array.isArray(c) && c[0] === 'updateIce').length, 0);
-  assert.equal(timers.at(-1).ms, 120 * 1000 * RENEW_AT);   // asks again sooner: the shared one has less life left
-  chat.voice({ ...turn, user: 'u2', password: 'p2' });
-  assert.equal(calls.filter((c) => Array.isArray(c) && c[0] === 'updateIce').length, 1);
+test('turned off while the microphone prompt is open: the mic it gets afterwards is stopped at once and nothing is sent', async () => {
+  let allow;
+  const { chat, calls, transport, track } = stands({ getMic: (tr) => new Promise((resolve) => { allow = () => resolve(tr); }) });
+  const started = chat.start();
+  chat.stop();   // the player changed their mind (or left the lobby) before answering the prompt
+  allow();       // then allowed the microphone
+  assert.deepEqual(await started, { on: false, mic: false, reason: 'stopped' });
+  assert.equal(track.stopped, true);   // the browser's mic indicator goes off
+  assert.equal(chat.on, false);
+  assert.ok(!calls.includes('on'));    // the server never hears of it
+  assert.equal(transport.sent, undefined);
 });

@@ -118,7 +118,9 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     chat.setOpenMic(openMicBox.checked);
     client.onVoice = (v) => chat?.voice(v);
     show();
-    const state = await chat.start();
+    const session = chat;
+    const state = await session.start();
+    if (chat !== session) return;   // turned off (or the lobby left) while the browser asked about the microphone
     mic = state.mic;
     note.textContent = state.mic ? (chat.openMic ? 'Open mic: everyone in range hears you. Headphones recommended.' : 'Hold V to talk. Headphones recommended.')
       : REASONS[state.reason];

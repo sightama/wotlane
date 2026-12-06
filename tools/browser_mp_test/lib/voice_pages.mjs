@@ -18,11 +18,20 @@ export async function launchVoiceBrowser(pw, kind = 'chromium') {
 // microphone requests: a page must hold one session (and one live mic) at most
 export async function openVoicePage(browser, kind, url, name, errors) {
   const ctx = await browser.newContext({ viewport: { width: 480, height: 900 }, ...(kind === 'firefox' ? {} : { permissions: ['microphone'] }) });
+  // window.micDelayMs holds the answer back (a permission prompt left open); window.micTracks keeps every track handed out
   await ctx.addInitScript(() => {
     window.micAsks = 0;
+    window.micDelayMs = 0;
+    window.micTracks = [];
     const md = navigator.mediaDevices;
     const ask = md.getUserMedia.bind(md);
-    md.getUserMedia = (c) => { ++window.micAsks; return ask(c); };
+    md.getUserMedia = async (c) => {
+      ++window.micAsks;
+      await new Promise((r) => setTimeout(r, window.micDelayMs));
+      const s = await ask(c);
+      window.micTracks.push(...s.getAudioTracks());
+      return s;
+    };
   });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));

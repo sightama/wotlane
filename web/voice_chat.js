@@ -33,19 +33,26 @@ export class VoiceChat {
     this.muted = new Set();
     this.match = null;      // { names (seats in order), you }
     this.gates = new Map();
-    this.credential = '';   // the relay credential in use (user and password)
+    this.stopped = false;   // stop() came (start() checks it once the browser answers about the microphone)
     this.renewTimer = 0;
   }
 
   // turns voice on: asks for the microphone (a refusal leaves voice on, receive only) and joins the lobby's voice.
-  // Resolves with { on, mic, reason }
+  // Resolves with { on, mic, reason }; a stop() while the browser still asks about the microphone wins: the microphone it then gets is
+  // stopped at once and the lobby hears nothing ({ on: false, reason: 'stopped' })
   async start() {
-    let reason = '';
+    this.stopped = false;
+    let reason = '', track = null;
     try {
-      this.track = await this.getMic();
+      track = await this.getMic();
     } catch (e) {
       reason = micReason(e);
     }
+    if (this.stopped) {
+      track?.stop();
+      return { on: false, mic: false, reason: 'stopped' };
+    }
+    this.track = track;
     this.on = true;
     this.lobby.voiceOn();
     this.applyTalk();
@@ -53,10 +60,10 @@ export class VoiceChat {
   }
 
   stop() {
+    this.stopped = true;
     if (!this.on) return;
     this.on = false;
     this.joined = false;
-    this.credential = '';
     this.clearTimer(this.renewTimer);
     this.lobby.voiceOff();
     this.transport.leave();
@@ -70,10 +77,8 @@ export class VoiceChat {
     if (!this.on) return;
     if (v.kind === 'turn') {
       const ice = [{ urls: v.urls, username: v.user, credential: v.password }];
-      const same = this.credential === `${v.user} ${v.password}`;   // the relay's shared credential, still good: the links keep it
-      this.credential = `${v.user} ${v.password}`;
-      if (!this.joined) this.transport.join(ice);
-      else if (!same) this.transport.updateIce(ice);
+      if (this.joined) this.transport.updateIce(ice);   // each renewal is a fresh credential: the links restart with it
+      else this.transport.join(ice);
       this.joined = true;
       this.clearTimer(this.renewTimer);
       this.renewTimer = this.setTimer(() => { if (this.on) this.lobby.voiceOn(); }, v.ttl * 1000 * RENEW_AT);
