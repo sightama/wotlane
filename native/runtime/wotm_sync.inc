@@ -570,6 +570,11 @@ namespace wotm_sync
 #endif
         if (g_net && g_net->status() == wotm_net::MatchClient::Status::Desynced)
             netLogBlocks(g_net->desyncFrame());
+        if (wotmHeadless())   // no window to close: the server's copy of the fight ends with its match (exit status 3)
+        {
+            std::fflush(stderr);
+            std::_Exit(3);
+        }
         wotm_netstatus::setMessage(why + "  (close the window)");
         wotm_netstatus::g_waiting = true;
         if (!g_ring.empty())
@@ -996,6 +1001,38 @@ namespace wotm_sync
             std::fflush(g_inputRec);
     }
 
+    // WOTM_HEADLESS: every kHeadlessEvery fight frames, how fast the game ran them and the process CPU they took (what the server pays
+    // per fight; the waits for inputs cost none). Offline the fight runs unpaced, so frames/s is the most this machine computes
+    constexpr uint32_t kHeadlessEvery = 600u;
+    double processCpuMs()
+    {
+#ifdef _WIN32
+        return 0.0;   // the server's copy of a fight runs on POSIX; the line then reports the rate only
+#else
+        timespec t{};
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+        return static_cast<double>(t.tv_sec) * 1000.0 + static_cast<double>(t.tv_nsec) / 1e6;
+#endif
+    }
+
+    void headlessProgress(uint32_t index)
+    {
+        static std::chrono::steady_clock::time_point at{};
+        static double cpuAt = 0.0;
+        if (!wotmHeadless() || !g_levelLoaded || index % kHeadlessEvery != 0u)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        const double cpu = processCpuMs();
+        if (index > 0u && at != std::chrono::steady_clock::time_point{})
+        {
+            const double wallMs = std::chrono::duration<double, std::milli>(now - at).count();
+            std::fprintf(stderr, "[headless] fight frame %u: %.1f frames/s, %.2f ms of process CPU per frame over the last %u\n", index,
+                         wallMs > 0.0 ? kHeadlessEvery * 1000.0 / wallMs : 0.0, (cpu - cpuAt) / kHeadlessEvery, kHeadlessEvery);
+        }
+        at = now;
+        cpuAt = cpu;
+    }
+
     // fieldCounterAtStart/fieldCounter: D_006F8DC0/D_006F8DBC; fieldsForAverage: D_006F8DE4 (fields since timerSetFrameStart)
     void frame(uint8_t *rdram, uint32_t fieldCounter, uint32_t fieldCounterAtStart, uint32_t fieldsForAverage)
     {
@@ -1010,7 +1047,8 @@ namespace wotm_sync
             // sound advances by the frame's real length, on the game thread (when each sound ends becomes a function of the frames);
             // in a turbo fight that is 1 vsync for 2 fields, so sound keeps its normal speed instead of overfilling the output
             wotmSoundBankChurn(g_index);
-            wotmSoundFrame(static_cast<unsigned>(wotm::modifiers::vsyncsPerFrame(g_fixedStep, g_mods)), !redo && !wotm_dropin::catchingUp());
+            wotmSoundFrame(static_cast<unsigned>(wotm::modifiers::vsyncsPerFrame(g_fixedStep, g_mods)),
+                           !redo && !wotm_dropin::catchingUp() && !wotmHeadless());
             if (!redo && !(g_net && wotm_rollback::on()))   // a rollback records final frames only (wotm_rollback.inc netFrame)
                 recordInputs(g_index);
             if (!redo)
@@ -1025,6 +1063,7 @@ namespace wotm_sync
         }
         if (!(g_net && wotm_rollback::on() && g_levelLoaded && g_fixedStep))   // a rollback writes final frames only (wotm_rollback.inc netFrame)
             stateHash(rdram, index);
+        headlessProgress(index);
         if (g_net && g_levelLoaded && g_fixedStep)
         {
             if (wotm_rollback::on())   // hashes final frames only, and runs ahead of the inputs (wotm_rollback.inc netFrame)
