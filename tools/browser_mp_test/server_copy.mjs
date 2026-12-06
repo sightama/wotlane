@@ -15,6 +15,7 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
   --browser chromium|chrome   the other members' browser (default chromium: Playwright's bundled one; chrome: the installed Chrome)
   --native             one more member: the native game of the runtime (hidden, silent)
   --desync-at F        the last browser member's state is made to differ at fight frame F (WOTM_DESYNC_AT): the copy must take it out
+  --clock              the server clock (wotm_server --server-clock): the fight runs on the server's frames
   --copy-exe <program>  what the server runs as its copy (default: the runtime's wotm; tools/linux_copy.sh: the x86-64 Linux build)
   --join-after S       seconds of fight before a joiner page comes (default 30; 0: none): its state must come from the copy alone
   --run S              seconds of fight after that (default 60)    --delay F  the server's fixed input delay (default 3)
@@ -26,6 +27,7 @@ const { values: v } = parseArgs({
     site: { type: 'string' }, data: { type: 'string' }, runtime: { type: 'string' }, members: { type: 'string', default: '2' },
     firefox: { type: 'string', default: '0' }, browser: { type: 'string', default: 'chromium' }, native: { type: 'boolean', default: false },
     'desync-at': { type: 'string' }, 'join-after': { type: 'string', default: '30' }, run: { type: 'string', default: '60' }, 'copy-exe': { type: 'string' },
+    clock: { type: 'boolean', default: false },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, help: { type: 'boolean', default: false },
   },
 });
@@ -50,7 +52,8 @@ const iso = readFileSync(join(v.runtime, '.wotm_iso'), 'utf8').trim();
 const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
 const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', '--diag-dir', join(work, 'diag'),
-  ...(Number(v.delay) > 0 ? ['--delay', v.delay] : []), '--sim-exe', v['copy-exe'] ?? exe, '--sim-elf', elf, '--sim-iso', iso, '--sim-log', work];
+  ...(v.clock ? ['--server-clock'] : []),
+  ...(Number(v.delay) > 0 && !v.clock ? ['--delay', v.delay] : []), '--sim-exe', v['copy-exe'] ?? exe, '--sim-elf', elf, '--sim-iso', iso, '--sim-log', work];
 const children = [
   spawn(join(REPO, 'native/net/build/wotm_server'), serverArgs, { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', v.site, '--data', v.data], { stdio: ['ignore', log, log] }),

@@ -16,10 +16,10 @@ This is the design and the plan of the PR series; the measurements come with the
   covers **its own** round trip to the server only, so a far player no longer raises everyone's delay, and a slow device falls behind
   alone instead of slowing the match.
 - **What it costs.** A player's own input is no longer final on its own PC: the server may stamp it a frame or more later than proposed
-  (a late packet). A PC without rollback waits for its own inputs to come back sealed, so its felt delay is its own round trip (today:
-  the average of its round trip and the slowest other player's). A far player therefore feels more delay than today, and a near one
-  less. A PC with rollback runs its own input at once on its proposed frame and corrects when the stamp differs: its felt delay is its
-  own round trip less its window (section 3).
+  (a late packet). A PC without rollback waits for its own inputs to come back sealed, so its felt delay is its own round trip and a
+  frame (today: the average of its round trip and the slowest other player's). A far player therefore feels more delay than today, and
+  a near one less. A PC with rollback runs its own input at once on its proposed frame and corrects when the stamp differs: its felt
+  delay is that less its window (section 3).
 - **Where.** Only world fights on a server with `--server-clock` and its copy (`--sim-exe`), and only when every member's build knows it
   (wire level 6). Everything else plays today's lockstep.
 
@@ -71,25 +71,30 @@ the delay moves one frame at a time, on a frame whose buttons did not change). T
 member's own figures only:
 
 - **Its own path.** A proposal for frame I sent while the member runs frame G reaches the server half a round trip later. A PC without
-  rollback runs G once the server's G came back to it, so its proposal is on time when `I - G >= (round trip + margin) / period`. A PC
-  with rollback runs up to its window W frames past its newest sealed frame, so W frames less. The advice:
-  `delay = clamp(ceil((rtt + kClockMarginMs) / period) - W, 1, 15)`, with the member's own round trip level (`RttWindow`, as today)
-  and its own window (`proto::Window`, as today). `proto::delayCut`, which cut each delay by the *others'* windows, does not apply.
+  rollback runs G once the server's G came back to it and samples its input at G's end, a frame later, so its proposal is on time when
+  `I - G >= 1 + (round trip + margin) / period`. A PC with rollback runs up to its window W frames past its newest sealed frame, so W
+  frames less. The advice: `delay = clamp(1 + ceil((rtt + kClockMarginMs) / period) - W, 1, 15)`, with the member's own round trip
+  level (`RttWindow`, as today) and its own window (`proto::Window`, as today). `proto::delayCut`, which cut each delay by the
+  *others'* windows, does not apply. As today, the advice waits for every member's first second of the fight (what each proposed, since
+  every seat is sealed whether its member runs or not).
 - **Its measured slack.** The server also measures, for every proposal, how long before its deadline it arrived. A member whose
-  proposals arrive late more than once in the last 8 s is advised one frame more at once; one whose proposals all arrived with more than
-  a frame plus the margin to spare in the last 8 s is advised one frame less. This corrects the formula for what it does not see
-  (the member's own frame time, its send loop, jitter on its uplink), and it is the member's own figure too.
+  proposals arrive late more than once in the last 8 s is advised one frame more at once, unless its round trip rose at the same time
+  (the path's part covers that); one whose proposals all arrived with more than a frame plus the margin to spare in the last 8 s (at
+  least a quarter of its frames' proposals) is advised one frame less. After its delay moves, the next 2 s of proposals (made before
+  the move) do not count. This corrects the formula for what it does not see (the member's own frame time, its send loop, jitter on its
+  uplink), and it is the member's own figure too.
 
 **Felt delay** (netcode only, 30 Hz, a frame is 33.3 ms; the local sampling and drawing come on top in both):
 
-| Members' round trips | Today (each: half its own plus half the slowest other's, + 3 ms) | Server clock, no rollback (own round trip) | Server clock, window 2 |
+| Members' round trips | Today (each: half its own plus half the slowest other's, + 3 ms) | Server clock, no rollback (own round trip and a frame) | Server clock, window 2 |
 |---|---|---|---|
-| all 60 ms | 2 frames each (67 ms) | 2 each (67 ms) | 1 each (33 ms; the delay is at least 1) |
-| 20, 20, 200 ms | near: 4 (133 ms), far: 4 (133 ms) | near: 1 (33 ms), far: 7 (233 ms) | near: 1, far: 5 (167 ms) |
+| all 60 ms | 2 frames each (67 ms) | 3 each (100 ms) | 1 each (33 ms; the delay is at least 1) |
+| 20, 20, 200 ms | near: 4 (133 ms), far: 4 (133 ms) | near: 2 (67 ms), far: 8 (267 ms) | near: 1, far: 6 (200 ms) |
 | 20, 20 ms and a device at 80% of real time | everyone at 80% speed (holdback needs under 75% for 15 s) | full speed; the slow device behind and dropped (section 6) | the same |
 
 The near players gain the most; a far player loses against today's average, which is the price of nobody waiting for it (architecture
-report D3, "Risks"). Rollback windows win back up to W frames for each PC that affords them.
+report D3, "Risks"). Rollback windows win back up to W frames for each PC that affords them. Today's rule leaves out the frame a sample
+waits for too: lockstep members make it up by waiting for each other, which the table does not show.
 
 ## 4. The members' games
 
@@ -102,10 +107,12 @@ report D3, "Risks"). Rollback windows win back up to W frames for each PC that a
   of the newest sealed one: `MatchClient::prediction(player, frame)`. A press shows at once on its proposed frame; when the sealed stream
   stamps it elsewhere (a late packet) or another seat's input differs from its prediction, the rollback restores and redoes the frames,
   as today. The window W the PC affords (`affordableWindow`, unchanged) is declared to the server as today and lowers its own delay.
-- **Catching up.** Today a frame that ran late never gets the time back (the next frame still ends on the vsync grid), which is fine
-  when everyone waits for everyone. On the server's clock a PC that stalled (a hidden tab, a garbage collection, a stage load slower than
-  the others) is behind for good unless it runs faster for a while. So in a clock fight the pacing wait is skipped while the inputs of
-  the frame after next are already sealed (the PC is at least two frames behind the server), as a joiner catching up does today.
+- **Paced by the sealed frames.** Today a frame that ran late never gets the time back (the next frame still ends on the vsync grid),
+  which is fine when everyone waits for everyone. On the server's clock the vsync grid drifts against the server's frames, and a PC that
+  stalled (a hidden tab, a garbage collection, a stage load slower than the others) would be behind for good. So in a clock fight the
+  sealed frames pace the game: the vsync pacing wait is skipped while the next frame is already sealed (a PC with rollback: while it is
+  less than its window past the sealed frames), as a joiner catching up does today. A PC without rollback runs each frame as soon as it
+  is sealed; one with rollback stays its window ahead.
 
 ## 5. What changes on the server
 
@@ -161,3 +168,26 @@ report D3, "Risks"). Rollback windows win back up to W frames for each PC that a
 3. **The game and the pages**: `WOTM_NETCLOCK`, the catch-up rule, rollback's own-seat prediction, `net_lobby.py` and `lobby.js`;
    `copy_selftest.sh --clock`. Proofs 8.2 and 8.3.
 4. **Proofs across browsers and the far member** (8.4, 8.5), with the felt delay measured per member before and after.
+
+## 10. Measured
+
+On the M1 Max, with the proofs above (`tools/copy_selftest.sh --clock`, `tools/browser_mp_test/server_copy.mjs --clock`,
+`tools/browser_mp_test/latency.mjs --world` and `--clock`), after three review rounds:
+
+- **Bit for bit:** native members and a joiner, with and without rollback (`WOTM_ROLLBACK=2`, mispredicting), their state hashes equal
+  to the copy's on every window; a member made to desync at frame 600 is taken out and the rest play on; `tools/synctest.sh`: 2100
+  checks, no mismatch. Real Chrome, Firefox and native in one clock fight with a joiner: 15 of 15 checks; three Chrome members with one
+  made to desync: 11 of 11.
+- **Felt delay, the far member** (`latency.mjs`, three players, round trips 20, 20 and 200 ms through the lag proxy, 5 ms jitter, two
+  Chrome pages and Firefox as the far one, 90 s, about 105 presses each; press to screen, the mean of the windows' medians):
+
+  | Player | Lockstep (today) | Server clock |
+  |---|---|---|
+  | Near (Chrome, 20 ms) | 187 ms, delay 4 | 127 ms, delay 2 (1 to 4) |
+  | Near (Chrome, 20 ms) | 187 ms, delay 4 | 125 ms, delay 2 (2 to 4) |
+  | Far (Firefox, 200 ms) | 186 ms, delay 4 | 308 ms, delay 8 (7 to 10, the slack adding up to 2) |
+
+  The near players gain about 60 ms; the far one pays about 120 ms, as section 3 expects.
+- **A slow page** (headless Chromium drawing in software, its main thread at 1 to 13 animation frames a second): its proposals leave in
+  bursts up to a second late, so its slack takes its delay to 15, and as a joiner it stays a second behind the sealed frames and is never
+  seated. Nobody else is held back. Today's lockstep would slow the whole fight to it.

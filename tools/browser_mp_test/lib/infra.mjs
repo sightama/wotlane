@@ -39,7 +39,7 @@ async function waitHttp(url, ms = 15000) {
 // Local target. `site` is a built web_dist folder, `data` a folder with game.iso and SCUS_971.97, `server` the wotm_server binary
 // (native/net/build/wotm_server, built by `sh tools/test_net.sh notest`); `diagDir` makes the server keep the players' diagnostics reports
 // there (--diag-dir, one file per match).
-export async function startLocal({ site, data, server, outDir, maxPlayers = 8, diagDir }) {
+export async function startLocal({ site, data, server, outDir, maxPlayers = 8, diagDir, serverArgs = [] }) {
   for (const [what, p] of [['site', join(site, 'index.html')], ['data', join(data, 'game.iso')], ['server', server]])
     if (!existsSync(p)) throw new Error(`local target: ${what} not found at ${p}`);
   mkdirSync(outDir, { recursive: true });
@@ -52,7 +52,8 @@ export async function startLocal({ site, data, server, outDir, maxPlayers = 8, d
     children.push(c);
     return c;
   };
-  run(server, ['--port', String(tcp), '--ws-port', String(ws), '--players', String(maxPlayers), '--lobbies', '64', ...(diagDir ? ['--diag-dir', diagDir] : [])], serverLog);
+  run(server, ['--port', String(tcp), '--ws-port', String(ws), '--players', String(maxPlayers), '--lobbies', '64', ...(diagDir ? ['--diag-dir', diagDir] : []),
+    ...serverArgs], serverLog);
   run('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', site, '--data', data], 'ignore');
   await waitHttp(`http://127.0.0.1:${web}/version.json`);
   const pageUrl = `http://127.0.0.1:${web}/?server=ws://127.0.0.1:${ws}`;

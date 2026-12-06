@@ -7,7 +7,7 @@ set -eu
 usage() {
     cat <<EOF
 usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>]
-                              [--no-copy-hash] [--out <dir>]
+                              [--no-copy-hash] [--clock] [--member-env NAME=value]... [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
   --desync-at   the second member's state is made to differ at this fight frame (WOTM_DESYNC_AT; needs --members 2): the copy
                 must take that member out while the first member and the copy play on
@@ -17,6 +17,10 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
   --copy-exe    what the server runs as its copy (default: the build's wotm; tools/linux_copy.sh runs the x86-64 Linux build in its container)
   --no-copy-hash  the copy writes no per-frame state hash (WOTM_STATEHASH hashes 32 MB a frame), as on the server: its [headless]
                 lines are then what the fight costs; the frame-by-frame comparison with the copy is left out
+  --clock       the server clock (wotm_server --server-clock, docs/ONLINE.md "The server clock"): the fight runs on the server's frames,
+                each member's delay from its own path (no fixed --delay); checks that the frames ran on the clock
+  --member-env  one more variable for every member's and the joiner's game (repeatable), e.g. WOTM_ROLLBACK=2; NAME=value with no
+                spaces or wildcards in it
   --out         where the logs go (default <runtime>/copy_selftest_<pid>)
 A local wotm_server --world (native/net/build, sh tools/test_net.sh notest) with a 5 s countdown and --sim-exe: the server starts the
 headless game as its copy of the fight. Every game (members, joiner, copy) writes its per-frame state hash (WOTM_STATEHASH) and runs
@@ -28,9 +32,9 @@ Exit status 0 when every check passes.
 EOF
 }
 
-members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 out=
+members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= member_env= out=
 while [ $# -gt 0 ]; do
-    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
+    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
         -h|--help) usage; exit 0 ;;
         --members) members=$2; shift 2 ;;
@@ -40,6 +44,12 @@ while [ $# -gt 0 ]; do
         --build) build=$2; shift 2 ;;
         --copy-exe) copy_exe=$2; shift 2 ;;
         --no-copy-hash) copy_hash=; shift ;;
+        --clock) clock=1; shift ;;
+        --member-env)
+            case $2 in   # the last pattern: no "=" in it
+                *[[:space:]*?[]*|=*|"${2%%=*}") echo "copy_selftest.sh: --member-env takes NAME=value with no spaces or wildcards: $2" >&2; exit 2 ;;
+            esac
+            member_env="$member_env $2"; shift 2 ;;
         --out) out=$2; shift 2 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -76,7 +86,10 @@ caffeinate -d -u -w $$ &   # hidden game windows hang at "opening the window" on
 pids="$pids $!"
 
 echo "== server on port $port with its copy (logs in $out)"
-"$server" --port "$port" --world --world-wait 5 --delay 3 --diag-dir "$out/diag" \
+timing="--delay 3"   # lockstep with a fixed delay of 3 frames; on the clock each member's delay comes from its own path
+[ -z "$clock" ] || timing="--server-clock"
+# shellcheck disable=SC2086
+"$server" --port "$port" --world --world-wait 5 $timing --diag-dir "$out/diag" \
     --sim-exe "${copy_exe:-$exe}" --sim-elf "$elf" --sim-iso "$PS2X_CD_IMAGE" --sim-log "$out" \
     --sim-env WOTM_AIVSAI=1 ${copy_hash:+--sim-env "WOTM_STATEHASH=$out/copy.hash"} >"$out/server.log" 2>&1 &
 pids="$pids $!"
@@ -117,10 +130,12 @@ lobby Ana 3
 [ "$members" -eq 2 ] && lobby Bia 2
 lobby_wait Ana
 [ "$members" -eq 2 ] && lobby_wait Bia
-ana_pid=$(run_game Ana "WOTM_STATEHASH=$out/ana.hash")
+# shellcheck disable=SC2086
+ana_pid=$(run_game Ana "WOTM_STATEHASH=$out/ana.hash" $member_env)
 pids="$pids $ana_pid"   # run_game runs in a subshell: its own pids list is lost
 bia_pid=
-[ "$members" -eq 2 ] && bia_pid=$(run_game Bia "WOTM_STATEHASH=$out/bia.hash" ${desync_at:+"WOTM_DESYNC_AT=$desync_at"})
+# shellcheck disable=SC2086
+[ "$members" -eq 2 ] && bia_pid=$(run_game Bia "WOTM_STATEHASH=$out/bia.hash" ${desync_at:+"WOTM_DESYNC_AT=$desync_at"} $member_env)
 pids="$pids $bia_pid"
 for i in $(seq 1 120); do has '^\[net\] start: player' "$out/Ana.err.log" && break; sleep 1; done
 has '^\[net\] start: player' "$out/Ana.err.log" || { tail -20 "$out/Ana.err.log" >&2; fail "Ana's game never reached the fight"; }
@@ -133,7 +148,8 @@ if [ "$join_after" -gt 0 ]; then
     lobby Cy 4
     lobby_wait Cy
     has '^WOTM_NETJOIN=1' "$out/Cy.env" || fail "Cy's MATCH line has no join=1"
-    cy_pid=$(run_game Cy "WOTM_STATEHASH=$out/cy.hash")
+    # shellcheck disable=SC2086
+    cy_pid=$(run_game Cy "WOTM_STATEHASH=$out/cy.hash" $member_env)
     pids="$pids $cy_pid"
 fi
 left=$((run - ($(date +%s) - t0)))
@@ -142,6 +158,10 @@ left=$((run - ($(date +%s) - t0)))
 copy_log=$out/copy-WRLD.log
 check "the server started its copy" "$(yes_if "the server's copy of the fight starts \(pid" "$out/server.log")"
 check "the copy reached the fight" "$(yes_if '\(server\) reached the match \(watching\)' "$out/server.log")"
+if [ -n "$clock" ]; then
+    check "the fight ran on the server clock" "$(yes_if 'the server clock starts at frame' "$out/server.log")"
+    check "the members were on the clock" "$(yes_if '^WOTM_NETCLOCK=1' "$out/Ana.env")"
+fi
 check "the copy runs headless" "$(yes_if '^\[boot\].*no window \(WOTM_HEADLESS\)' "$copy_log")"
 check "the copy stayed in the fight" "$(no_if "copy of the fight is out" "$out/server.log")"
 check "no member's state left the copy alone" "$(no_if 'event=sim_desync' "$out"/diag/*)"

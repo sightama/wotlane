@@ -884,6 +884,7 @@ namespace wotm_rollback
     }
 
     bool on() { return hybrid::on(); }
+    uint32_t window() { return hybrid::on() && !hybrid::g_lockstep ? hybrid::g_window : 0u; }
 
     // a frame that is final (every input up to it arrived and every prediction before it was checked) and went into the desync hash:
     // no rollback can go back before it
@@ -910,7 +911,7 @@ namespace wotm_rollback
         wotm_net::PadState s;
         if (hybrid::g_predicted.used(frame, controller, s) || wotm_sync::g_net->arrived(controller, frame, s))
             return s;
-        s = wotm_sync::g_net->prediction(controller);
+        s = wotm_sync::g_net->prediction(controller, frame);   // on the server clock this PC's own seat is a prediction too: its proposal
         if (hybrid::g_mispredict)
             s.buttons ^= 0x0001u;   // L2 (active low): pressed or released the other way
         hybrid::g_predicted.predicted(frame, controller, s);

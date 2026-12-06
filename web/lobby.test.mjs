@@ -59,6 +59,14 @@ test('matchEnv passes a spectator\'s watch to the game, with the seat it follows
   assert.equal('WOTM_NETWATCH' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match'), false);
 });
 
+test('matchEnv puts a fight on the server clock (clock=1) into the game, and says the wire level that added it', () => {
+  const line = 'MATCH lobby=WRLD players=8 stage=9 wins=0 mods= monsters=3,1,2,4,5,7,8,9 names=Ana,CPU2,CPU3,CPU4,Bia,CPU6,CPU7,CPU8 '
+    + 'seed=5 step=2 bots=1,2,3,5,6,7 clock=1 you=0 token=t port=7777';
+  assert.equal(matchEnv(parseLine(line).fields, 'wss://example.org/match').WOTM_NETCLOCK, '1');
+  assert.equal('WOTM_NETCLOCK' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match'), false);
+  assert.ok(WIRE >= 6);   // the server clock is wire level 6 (proto::kWireClock): the page knows it
+});
+
 test('LobbyClient.watch sends WATCH and resolves with the code; the server\'s wire level is read from WELCOME', async () => {
   const { ws, client } = await connected();
   assert.equal(client.serverWire, 0);   // a WELCOME with no wire= (a server from before levels)
