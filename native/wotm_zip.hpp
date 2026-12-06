@@ -13,7 +13,7 @@ namespace wotm::zip
 constexpr uint32_t kReadBuf = 0x01F7F840u;   // ZIP_BUF: the 512 KB read window at the top of RAM
 constexpr uint32_t kReadBufSize = 0x80000u;
 constexpr uint32_t kWindow = 0x80000u;   // WSIZE: output flushed by zipFlush every 512 KB
-constexpr uint32_t kRamMask = 0x03FFFFFFu;   // the runtime's 64 MB of guest RAM (PS2_RAM_MASK): the stages unzip above 32 MB
+constexpr uint32_t kRamMask = wotm::guestmem::kRamMask;   // the runtime's guest RAM (PS2_RAM_MASK): the stages unzip above 32 MB
 
 // The game's inflate globals (common/zip.cpp) that zipInflateCodes and zipFlush read and write
 struct State

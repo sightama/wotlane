@@ -1122,7 +1122,7 @@ void actuatorHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 
 // ------------------------------------------------------------------ spawn
 
-constexpr uint32_t kVec = PS2_RAM_SIZE - 0x3C0;   // _fvector for setTrans and the hdHatTest normal (split4's and modes4's are at -0x400 and -0x3E0)
+constexpr uint32_t kVec = wotm::guestmem::kLayoutTop - 0x3C0;   // _fvector for setTrans and the hdHatTest normal (split4's and modes4's are at -0x400 and -0x3E0)
 
 // hdHatTest(pos, normal, 5, false, 4096): distance from pos down to the ground below (gameGetStartPoint uses it to settle a point)
 float hatTest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t pos, uint32_t normal)

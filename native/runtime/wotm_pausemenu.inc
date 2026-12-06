@@ -27,9 +27,9 @@ constexpr int kItems = 5;   // the game's items: CONTINUE, RESTART, VIBRATION, C
 constexpr int kRestart = 1, kVibration = 2, kOptions = 3, kQuit = 4, kTrainItem = 5, kMoveItem = 6;   // logical items
 constexpr int kOptRow = 2, kTrainRow = 3, kMoveRow = 4;   // screen rows (QUIT is the last one: quitRow)
 constexpr int kLine0 = 0x55, kLineStep = 9;               // y of the first row of the game's 5-item list, and the step
-constexpr uint32_t kTrainText = PS2_RAM_SIZE - 0x380;   // "TRAINING OPTIONS" for fontSpritePrintCenteredXY (the other slots at the top: -0x800..-0x3E0)
-constexpr uint32_t kResetText = PS2_RAM_SIZE - 0x360;   // "RESET POSITIONS" in place of RESTART
-constexpr uint32_t kMoveText = PS2_RAM_SIZE - 0x3A0;    // "MOVE LIST" (between the _fvector at -0x3E0 and TRAINING OPTIONS)
+constexpr uint32_t kTrainText = wotm::guestmem::kLayoutTop - 0x380;   // "TRAINING OPTIONS" for fontSpritePrintCenteredXY (the other slots at the top: -0x800..-0x3E0)
+constexpr uint32_t kResetText = wotm::guestmem::kLayoutTop - 0x360;   // "RESET POSITIONS" in place of RESTART
+constexpr uint32_t kMoveText = wotm::guestmem::kLayoutTop - 0x3A0;    // "MOVE LIST" (between the _fvector at -0x3E0 and TRAINING OPTIONS)
 static bool training() { return wotm_training::g_on.load(std::memory_order_relaxed); }
 static int items() { return training() ? 6 : 4; }
 static int quitRow() { return items() - 1; }

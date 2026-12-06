@@ -56,7 +56,7 @@ namespace wotm_split4
                        kCamCs = 0xCF0, kCamMonster = 0xCF4, kCamPov = 0xCF8;
     constexpr uint32_t kDefSize = 0xC0, kDbSize = 0x360;
     constexpr uint32_t kDbScissor[4] = {0xC0, 0x140, 0x230, 0x2B0};
-    constexpr uint32_t kQuadDefs = PS2_RAM_SIZE - 0x1000;   // the 4 quadrant ViewDefs
+    constexpr uint32_t kQuadDefs = wotm::guestmem::kLayoutTop - 0x1000;   // the 4 quadrant ViewDefs
 
     constexpr uint32_t kReestablish = wotm::fn::gameReestablishViews__7TheGame, kGrapple = wotm::fn::viewGrappleConfig__Fv,
                        kOkToUnify = wotm::fn::SetOkToUnify__7TheGame, kResetLevel = wotm::fn::ResetLevel__7TheGame,
@@ -1005,7 +1005,7 @@ namespace wotm_split4
     // Still on top of another after list 2 (dodgeball, mode 7, only uses list 1, with 2 points, and the arena has no others): the
     // point where it landed rotated around the center of list 1's points, 90 degrees for player 3 and -90 for player 4 (or 180), a little
     // higher; Monster::setTrans and hdReparentCsGrid as gameGetStartPoint does, and gravity settles it.
-    constexpr uint32_t kStartVec = PS2_RAM_SIZE - 0x400;   // _fvector for setTrans (below wotm_modes4.inc's text)
+    constexpr uint32_t kStartVec = wotm::guestmem::kLayoutTop - 0x400;   // _fvector for setTrans (below wotm_modes4.inc's text)
     void rotatedStart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t m, int who, bool log)
     {
         const uint32_t pts = FAST_READ32(kPointTypes + 16u) & 0x1FFFFFFFu, n = FAST_READ32(kPointTypes + 16u + 4u);

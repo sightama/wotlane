@@ -66,9 +66,9 @@ namespace wotm_bigfight
     WOTM_BF_HOOK(0, texFilesLoaded, ret(ctx, bf::FileTable::count(rdram, bf::kTex)))
     WOTM_BF_HOOK(1, ngpFilesLoaded, ret(ctx, bf::FileTable::count(rdram, bf::kNgp)))
     WOTM_BF_HOOK(2, resFilesLoaded, ret(ctx, bf::FileTable::count(rdram, bf::kRes)))
-    WOTM_BF_HOOK(3, nextNgp, ret(ctx, static_cast<int32_t>(bf::FileTable::next(rdram, bf::kNgp))))
-    WOTM_BF_HOOK(4, nextTex, ret(ctx, static_cast<int32_t>(bf::FileTable::next(rdram, bf::kTex))))
-    WOTM_BF_HOOK(5, nextRes, ret(ctx, static_cast<int32_t>(bf::FileTable::next(rdram, bf::kRes))))
+    WOTM_BF_HOOK(3, nextNgp, ret(ctx, static_cast<int32_t>(bf::FileTable::loadAddr(rdram, bf::kNgp, PS2_RAM_SIZE))))
+    WOTM_BF_HOOK(4, nextTex, ret(ctx, static_cast<int32_t>(bf::FileTable::loadAddr(rdram, bf::kTex, PS2_RAM_SIZE))))
+    WOTM_BF_HOOK(5, nextRes, ret(ctx, static_cast<int32_t>(bf::FileTable::loadAddr(rdram, bf::kRes, PS2_RAM_SIZE))))
     WOTM_BF_HOOK(6, ngpAddr, ret(ctx, static_cast<int32_t>(bf::FileTable::addr(rdram, bf::kNgp, static_cast<int32_t>(a0(ctx))))))
     WOTM_BF_HOOK(7, texAddr, ret(ctx, static_cast<int32_t>(bf::FileTable::addr(rdram, bf::kTex, static_cast<int32_t>(a0(ctx))))))
     WOTM_BF_HOOK(8, resAddr, ret(ctx, static_cast<int32_t>(bf::FileTable::addr(rdram, bf::kRes, static_cast<int32_t>(a0(ctx))))))
@@ -96,6 +96,15 @@ namespace wotm_bigfight
 
     void addFile(uint8_t *rdram, PS2Runtime *runtime, bf::Kind k, uint32_t addr, uint32_t size)
     {
+        // a file that ended past the end of RAM wrapped to its bottom: the stage's RTX and TEX unzip (zipInflateAll) without the
+        // read guard below seeing them, so this is where it shows. Stop rather than play on
+        if (uint64_t(addr & 0x1FFFFFFFu) + size > PS2_RAM_SIZE)
+        {
+            std::fprintf(stderr, "[bigfight] ERROR: a file at 0x%07x (%u bytes) runs past the end of RAM (%u MB); stopping\n",
+                         addr & 0x1FFFFFFFu, size, PS2_RAM_SIZE >> 20);
+            runtime->requestStop();
+            return;
+        }
         if (bf::FileTable::add(rdram, k, addr, size))
             return;
         // a file the table can't hold would leave the loader's next address (and the drawing) without it: stop rather than play on
@@ -234,20 +243,26 @@ namespace wotm_bigfight
     }
 
     // ---- sceCdRead(lsn, sectors, buf, mode): every disc file the game loads goes through it. In a big fight a read onto the tables'
-    // page is refused before its bytes land (the fight's file table and 16th row would be gone) and the runtime stops. The read reports
-    // success, so the game's read loops (fileReadf retries a failed read forever) return to where the stop takes effect.
+    // page (the fight's file table and 16th row would be gone) or past the end of RAM (the address would wrap) is refused before its
+    // bytes land and the runtime stops. The read reports success, so the game's read loops (fileReadf retries a failed read forever)
+    // return to where the stop takes effect.
     Fn g_origCdRead = nullptr;
 
     void cdRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t sectors = GPR_U32(ctx, 5), buf = GPR_U32(ctx, 6);
-        if (!g_on || !bf::readReachesTables(buf, sectors))
+        const bool tables = bf::readReachesTables(buf, sectors), past = bf::readPastRam(buf, sectors, PS2_RAM_SIZE);
+        if (!g_on || (!tables && !past))
         {
             g_origCdRead(rdram, ctx, runtime);
             return;
         }
-        std::fprintf(stderr, "[bigfight] ERROR: a disc read of %u sectors into 0x%07x would overwrite the big-fight tables at 0x%07x; "
-                             "stopping\n", sectors, buf & bf::kRamMask, bf::kBase);
+        if (tables)
+            std::fprintf(stderr, "[bigfight] ERROR: a disc read of %u sectors into 0x%07x would overwrite the big-fight tables at 0x%07x; "
+                                 "stopping\n", sectors, buf & bf::kRamMask, bf::kBase);
+        else   // the address would wrap to the bottom of RAM
+            std::fprintf(stderr, "[bigfight] ERROR: a disc read of %u sectors into 0x%07x runs past the end of RAM (%u MB); stopping\n",
+                         sectors, buf & 0x1FFFFFFFu, PS2_RAM_SIZE >> 20);
         runtime->requestStop();
         ret(ctx, 1);
     }

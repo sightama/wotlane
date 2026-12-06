@@ -212,7 +212,7 @@ index 0000000..9095b52
 +    }
 +}
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index 589d768..0a672df 100644
+index 589d768..717638d 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
 @@ -393,6 +393,7 @@ add_library(ps2_runtime STATIC
@@ -223,7 +223,19 @@ index 589d768..0a672df 100644
      src/lib/games_database.cpp
  )
  
-@@ -432,13 +433,26 @@ target_compile_definitions(ps2_runtime PRIVATE
+@@ -409,6 +410,11 @@ if(PS2X_ENABLE_AGRESSIVE_LOGS)
+     )
+ endif()
+ 
++# WotM: the runtime's RAM in MB (PS2_RAM_SIZE, runtime/ps2_memory.h). 64 for every game; 128 only for a server-only build of the
++# server's copy, whose fights can load more monster files than 64 MB holds (they continue at 0x4000000, native/runtime/wotm_bigfight.inc)
++set(WOTM_GUEST_RAM_MB 64 CACHE STRING "WoTM: runtime RAM in MB (64, or 128 for the server's copy)")
++target_compile_definitions(ps2_runtime PUBLIC WOTM_GUEST_RAM_MB=${WOTM_GUEST_RAM_MB})
++
+ if(PS2X_ENABLE_IOP_RPC_TRACE)
+     target_compile_definitions(ps2_runtime PUBLIC
+         PS2X_ENABLE_IOP_RPC_TRACE=1
+@@ -432,13 +438,26 @@ target_compile_definitions(ps2_runtime PRIVATE
  file(GLOB_RECURSE KERNEL_SRC_FILES CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/Kernel/*.cpp"
  )
@@ -251,7 +263,7 @@ index 589d768..0a672df 100644
  )
  
  set(RUNNER_MAIN_CPP "${CMAKE_CURRENT_SOURCE_DIR}/src/runner/main.cpp")
-@@ -456,14 +470,27 @@ if(PS2X_IS_ANDROID)
+@@ -456,14 +475,27 @@ if(PS2X_IS_ANDROID)
      )
  
      target_link_options(ps2EntryRunner PRIVATE "-Wl,--undefined=ANativeActivity_onCreate")
@@ -281,7 +293,7 @@ index 589d768..0a672df 100644
          UNITY_BUILD ON
          UNITY_BUILD_BATCH_SIZE "${PS2X_RUNNER_UNITY_BUILD_BATCH_SIZE}"
      )
-@@ -476,8 +503,8 @@ if(PS2X_ENABLE_RUNNER_PCH)
+@@ -476,8 +508,8 @@ if(PS2X_ENABLE_RUNNER_PCH)
      )
  
      foreach(PS2X_RUNNER_GENERATED_HEADER IN ITEMS
@@ -292,7 +304,7 @@ index 589d768..0a672df 100644
          if(EXISTS "${PS2X_RUNNER_GENERATED_HEADER}")
              list(APPEND PS2X_RUNNER_PCH_HEADERS "${PS2X_RUNNER_GENERATED_HEADER}")
          endif()
-@@ -488,7 +515,7 @@ if(PS2X_ENABLE_RUNNER_PCH)
+@@ -488,7 +520,7 @@ if(PS2X_ENABLE_RUNNER_PCH)
          "${CMAKE_CURRENT_SOURCE_DIR}/include/ps2_stubs.h"
      )
  
@@ -301,7 +313,7 @@ index 589d768..0a672df 100644
  endif()
  
  if(PS2X_DEFAULT_BOOT_ELF_DEFINE)
-@@ -499,6 +526,7 @@ endif()
+@@ -499,6 +531,7 @@ endif()
  
  if(MSVC)
      target_compile_options(ps2EntryRunner PRIVATE /FS)
@@ -309,7 +321,7 @@ index 589d768..0a672df 100644
  endif()
  
  target_include_directories(ps2_runtime PUBLIC
-@@ -506,6 +534,12 @@ target_include_directories(ps2_runtime PUBLIC
+@@ -506,6 +539,12 @@ target_include_directories(ps2_runtime PUBLIC
      ${CMAKE_CURRENT_SOURCE_DIR}/src/lib/Kernel
  )
  
@@ -322,7 +334,7 @@ index 589d768..0a672df 100644
  target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ffmpeg ps2_iop)
  target_link_libraries(ps2EntryRunner
      PRIVATE
-@@ -557,6 +591,9 @@ endif()
+@@ -557,6 +596,9 @@ endif()
  if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
      EnableFastReleaseMode(ps2_runtime)
      EnableFastReleaseMode(ps2EntryRunner)
@@ -332,7 +344,7 @@ index 589d768..0a672df 100644
  
      if(WIN32 AND NOT PS2X_SHOW_WINDOWS_CONSOLE)
          if(MSVC)
-@@ -608,3 +645,114 @@ endif()
+@@ -608,3 +650,114 @@ endif()
  install(DIRECTORY include/
      DESTINATION include
  )
@@ -1408,10 +1420,10 @@ index f7689e0..2376b51 100644
      if (Ps2IsKseg23Address(addr))
          return true;
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
-index ea86a9c..a0535c8 100644
+index ea86a9c..f326bf3 100644
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
 +++ b/ps2xRuntime/include/runtime/ps2_memory.h
-@@ -23,8 +23,30 @@
+@@ -23,8 +23,35 @@
  
  class GS;
  
@@ -1437,14 +1449,19 @@ index ea86a9c..a0535c8 100644
 +extern uint32_t g_wotmVif1Bad;   // invalid VIF1 codes since boot (stream out of step); the VU1-vs-native check shows it
 +
 +// WotM: the host RAM is 64 MB, but the game still sees 32 MB (stack, heap, GetMemorySize: PS2_GUEST_RAM_SIZE). The upper 32 MB
-+// are an extra area that only the WotM hooks use (monster loading above 0x2000000, native/runtime/wotm_overrides.cpp).
-+constexpr uint32_t PS2_RAM_SIZE = 64u * 1024u * 1024u; // 64MB
++// are an extra area that only the WotM hooks use (monster loading above 0x2000000, native/runtime/wotm_overrides.cpp). A server-only
++// build of the server's copy can have 128 (CMake WOTM_GUEST_RAM_MB): its fights' files continue at 0x4000000 (wotm_bigfight.inc).
++#ifndef WOTM_GUEST_RAM_MB
++#define WOTM_GUEST_RAM_MB 64
++#endif
++static_assert(WOTM_GUEST_RAM_MB == 64 || WOTM_GUEST_RAM_MB == 128, "WOTM_GUEST_RAM_MB is 64 or 128");
++constexpr uint32_t PS2_RAM_SIZE = WOTM_GUEST_RAM_MB * 1024u * 1024u;
 +constexpr uint32_t PS2_RAM_MASK = PS2_RAM_SIZE - 1u;
 +constexpr uint32_t PS2_GUEST_RAM_SIZE = 32u * 1024u * 1024u; // what the game sees (the real PS2)
  constexpr uint32_t PS2_RAM_BASE = 0x00000000;          // Physical base of RDRAM
  constexpr uint32_t PS2_SCRATCHPAD_BASE = 0x70000000;
  constexpr uint32_t PS2_SCRATCHPAD_ALIAS_BASE = 0xF0000000;
-@@ -70,6 +92,24 @@ inline constexpr uint32_t PS2_FIO_S_IFREG = 0x2000;
+@@ -70,6 +97,24 @@ inline constexpr uint32_t PS2_FIO_S_IFREG = 0x2000;
  static_assert((PS2_RAM_SIZE & (PS2_RAM_SIZE - 1u)) == 0u, "PS2_RAM_SIZE must be a power of two");
  static_assert(PS2_RAM_MASK == (PS2_RAM_SIZE - 1u), "PS2_RAM_MASK must match PS2_RAM_SIZE");
  
@@ -1469,7 +1486,7 @@ index ea86a9c..a0535c8 100644
  inline std::atomic<uint8_t *> &ps2ScratchpadHostPtrStorage()
  {
      static std::atomic<uint8_t *> ptr{nullptr};
-@@ -162,6 +202,7 @@ inline uint8_t *getMemPtr(uint8_t *rdram, uint32_t addr)
+@@ -162,6 +207,7 @@ inline uint8_t *getMemPtr(uint8_t *rdram, uint32_t addr)
          uint8_t *scratchpad = ps2GetScratchpadHostPtr();
          return scratchpad ? (scratchpad + offset) : nullptr;
      }
@@ -1477,7 +1494,7 @@ index ea86a9c..a0535c8 100644
      return rdram + offset;
  }
  
-@@ -345,6 +386,7 @@ public:
+@@ -345,6 +391,7 @@ public:
      void processVIF1Data(const uint8_t *data, uint32_t sizeBytes);
      void processPendingTransfers();
      std::vector<uint32_t> consumeCompletedDmacCauses();
@@ -1485,7 +1502,7 @@ index ea86a9c..a0535c8 100644
  
      int pollDmaRegisters();
  
-@@ -417,12 +459,15 @@ public:
+@@ -417,12 +464,15 @@ public:
          uint32_t srcAddr = 0;
          uint32_t qwc = 0;
          std::vector<uint8_t> chainData;

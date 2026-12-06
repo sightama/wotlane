@@ -9797,6 +9797,51 @@ TEST(bigfight_an_ai_on_m_modes_costume_must_have_that_costume_on_the_disc)
     CHECK(bf::modeCostumeProblem(2, two, 3) == -1);
 }
 
+// a runtime with 128 MB (the server's copy): files that would come near the tables go above the 64 MB layout instead, all of them after
+// the highest file already there, whatever their kind; a 64 MB runtime never moves one
+TEST(bigfight_files_past_the_64_mb_layout_continue_above_it_in_a_larger_runtime)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    constexpr uint32_t k128 = 0x8000000u, k64 = 0x4000000u, top = wotm::guestmem::kLayoutTop;
+    bf::FileTable::activate(r);
+    bf::FileTable::only(r, bf::kNgp, 0xA00000, 0x100000);   // the stage, below 32 MB
+    CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k128) == bf::FileTable::next(r, bf::kNgp));
+    CHECK(bf::FileTable::add(r, bf::kNgp, 0x2000000, 0x1000000));
+    const uint32_t nearTables = bf::kBase - bf::kSpillMargin + 0x80u;   // less than the margin left under the tables
+    CHECK(bf::FileTable::add(r, bf::kNgp, bf::FileTable::next(r, bf::kNgp), nearTables - bf::FileTable::next(r, bf::kNgp)));
+    CHECK(bf::FileTable::next(r, bf::kNgp) >= nearTables);
+    CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k64) == bf::FileTable::next(r, bf::kNgp));   // 64 MB: as the table says
+    CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k128) == top);                                // 128 MB: above the layout
+    CHECK(bf::FileTable::add(r, bf::kNgp, top, 0x200000));
+    CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k128) == top + 0x200000u);
+    bf::FileTable::only(r, bf::kTex, nearTables, 0x10);   // another kind near the tables: after the highest file up there
+    CHECK(bf::FileTable::loadAddr(r, bf::kTex, k128) == top + 0x200000u);
+    CHECK(bf::FileTable::add(r, bf::kTex, top + 0x200000u, 0x100000));
+    CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k128) == top + 0x200000u);   // its own next is up there already
+    CHECK(bf::FileTable::loadAddr(r, bf::kRes, k128) == bf::FileTable::next(r, bf::kRes));   // far below the tables: stays
+}
+
+TEST(bigfight_a_cd_read_past_the_end_of_ram_is_caught)
+{
+    CHECK(!bf::readPastRam(0x4000000u - 0x800u, 1, 0x4000000u));
+    CHECK(bf::readPastRam(0x4000000u - 0x800u, 2, 0x4000000u));
+    CHECK(!bf::readPastRam(0x4000000u, 4, 0x8000000u));       // above the 64 MB layout, inside 128 MB
+    CHECK(bf::readPastRam(0x8000100u, 1, 0x8000000u));         // starts past the end: it would wrap to the bottom of RAM
+    CHECK(bf::readPastRam(0x80000000u | 0x8000000u, 1, 0x8000000u));   // the same through KSEG0
+    CHECK(!bf::readPastRam(0x80000000u | 0x7FFF800u, 1, 0x8000000u));
+}
+
+TEST(bigfight_a_file_exactly_the_margin_under_the_tables_stays)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    bf::FileTable::activate(r);
+    bf::FileTable::only(r, bf::kNgp, 0x2000000, bf::kBase - bf::kSpillMargin - 0x2000000);
+    CHECK(bf::FileTable::next(r, bf::kNgp) == bf::kBase - bf::kSpillMargin);
+    CHECK(bf::FileTable::loadAddr(r, bf::kNgp, 0x8000000u) == bf::kBase - bf::kSpillMargin);   // room for the largest file: stays
+}
+
 TEST(bigfight_a_cd_read_onto_the_tables_is_caught_before_it_lands)
 {
     CHECK(!bf::readReachesTables(bf::kBase - 0x800, 1));       // its last byte is just under the tables
