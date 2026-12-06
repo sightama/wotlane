@@ -8,6 +8,7 @@
 #include "raylib.h"   // before the engine: enables Engine::startOutput (AudioStream)
 #include "wotm_syms.h"   // wotm::sym / wotm::fn: ELF addresses by name (tools/native_syms.py --gen)
 #include "wotm_snd.hpp"
+#include "wotm_soundstream.hpp"   // what the game has playing, for a thin spectator's frames (wotm_thin.inc)
 #include "wotm_mods.hpp"   // fake LSNs for the files in mods/
 #include "wotm_disc.hpp"   // Shell bank for the pause panel (panelShellBank)
 #include "../wotm_settings.hpp"   // this PC's effects and music volume (wotmApplyAudioSettings)
@@ -26,6 +27,15 @@ using wotm::snd::Engine;
 
 static bool g_log = false;
 static PS2Runtime::RecompiledFunction g_origLoadModule = nullptr;
+// What the game has playing, kept from its calls when this game sends a thin spectator's frames (WOTM_THIN_STREAM) or checks them
+// (WOTM_THIN_SELFTEST): wotm_soundstream.hpp, read by wotmSoundLive
+static wotm::soundstream::Tracker g_live;
+static bool g_track = false;
+template <class F> inline void track(F f)
+{
+    if (g_track)
+        f(g_live);
+}
 
 inline uint32_t arg(R5900Context *ctx, int i) { return getRegU32(ctx, 4 + i); }   // a0..a3, t0..t3 (EABI: 8 in registers)
 inline int32_t sarg(R5900Context *ctx, int i) { return static_cast<int32_t>(getRegU32(ctx, 4 + i)); }
@@ -168,9 +178,14 @@ void setMasterVolume(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
     SND_LOG("SetMasterVolume group %d = %#x\n", sarg(ctx, 0), sarg(ctx, 1));
     Engine::get().setMasterVolume(sarg(ctx, 0), sarg(ctx, 1));
+    track([&](auto &t) { t.master(sarg(ctx, 0), sarg(ctx, 1)); });
 }
 void getMasterVolume(uint8_t *, R5900Context *ctx, PS2Runtime *) { setReturnS32(ctx, Engine::get().masterVolume(sarg(ctx, 0))); }
-void setPlaybackMode(uint8_t *, R5900Context *ctx, PS2Runtime *) { Engine::get().setMono(sarg(ctx, 0) == 1); }
+void setPlaybackMode(uint8_t *, R5900Context *ctx, PS2Runtime *)
+{
+    Engine::get().setMono(sarg(ctx, 0) == 1);
+    track([&](auto &t) { t.mono(sarg(ctx, 0) == 1); });
+}
 
 // --- effects: snd_PlaySoundVolPanPMPB(bank, sound, vol, pan, pitchMod, pitchBend) [, cb, user]
 inline uint32_t playFromArgs(R5900Context *ctx)
@@ -178,6 +193,7 @@ inline uint32_t playFromArgs(R5900Context *ctx)
     const uint32_t h = Engine::get().play(arg(ctx, 0), sarg(ctx, 1), sarg(ctx, 2), sarg(ctx, 3), sarg(ctx, 4), sarg(ctx, 5));
     SND_LOG("Play bank %#x sound %d vol %#x pan %d pm %d pb %d -> %u\n", arg(ctx, 0), sarg(ctx, 1), sarg(ctx, 2), sarg(ctx, 3),
             sarg(ctx, 4), sarg(ctx, 5), h);
+    track([&](auto &t) { t.play(h, Engine::get().bankLsn(arg(ctx, 0)), sarg(ctx, 1), sarg(ctx, 2), sarg(ctx, 3), sarg(ctx, 4), sarg(ctx, 5)); });
     return h;
 }
 void playSound(uint8_t *, R5900Context *ctx, PS2Runtime *) { setReturnU32(ctx, playFromArgs(ctx)); }
@@ -187,12 +203,40 @@ void playSoundCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     const uint32_t h = playFromArgs(ctx);
     callGuest(rdram, ctx, rt, cb, h, user);
 }
-void stopSound(uint8_t *, R5900Context *ctx, PS2Runtime *) { SND_LOG("Stop %u\n", arg(ctx, 0)); Engine::get().stop(arg(ctx, 0)); }
-void pauseSound(uint8_t *, R5900Context *ctx, PS2Runtime *) { Engine::get().pause(arg(ctx, 0), true); }
-void continueSound(uint8_t *, R5900Context *ctx, PS2Runtime *) { Engine::get().pause(arg(ctx, 0), false); }
-void stopAllSounds(uint8_t *, R5900Context *, PS2Runtime *) { SND_LOG("StopAllSounds\n"); Engine::get().stopAll(); }
-void pauseGroups(uint8_t *, R5900Context *ctx, PS2Runtime *) { SND_LOG("PauseAllSoundsInGroup %#x\n", arg(ctx, 0)); Engine::get().pauseGroups(arg(ctx, 0), true); }
-void continueGroups(uint8_t *, R5900Context *ctx, PS2Runtime *) { SND_LOG("ContinueAllSoundsInGroup %#x\n", arg(ctx, 0)); Engine::get().pauseGroups(arg(ctx, 0), false); }
+void stopSound(uint8_t *, R5900Context *ctx, PS2Runtime *)
+{
+    SND_LOG("Stop %u\n", arg(ctx, 0));
+    Engine::get().stop(arg(ctx, 0));
+    track([&](auto &t) { t.stop(arg(ctx, 0)); });
+}
+void pauseSound(uint8_t *, R5900Context *ctx, PS2Runtime *)
+{
+    Engine::get().pause(arg(ctx, 0), true);
+    track([&](auto &t) { t.pause(arg(ctx, 0), true); });
+}
+void continueSound(uint8_t *, R5900Context *ctx, PS2Runtime *)
+{
+    Engine::get().pause(arg(ctx, 0), false);
+    track([&](auto &t) { t.pause(arg(ctx, 0), false); });
+}
+void stopAllSounds(uint8_t *, R5900Context *, PS2Runtime *)
+{
+    SND_LOG("StopAllSounds\n");
+    Engine::get().stopAll();
+    track([&](auto &t) { t.stopAll(); });
+}
+void pauseGroups(uint8_t *, R5900Context *ctx, PS2Runtime *)
+{
+    SND_LOG("PauseAllSoundsInGroup %#x\n", arg(ctx, 0));
+    Engine::get().pauseGroups(arg(ctx, 0), true);
+    track([&](auto &t) { t.pauseGroups(arg(ctx, 0), true); });
+}
+void continueGroups(uint8_t *, R5900Context *ctx, PS2Runtime *)
+{
+    SND_LOG("ContinueAllSoundsInGroup %#x\n", arg(ctx, 0));
+    Engine::get().pauseGroups(arg(ctx, 0), false);
+    track([&](auto &t) { t.pauseGroups(arg(ctx, 0), false); });
+}
 // "still playing": returns the handle itself, or 0 once the sound has finished
 void isPlaying(uint8_t *, R5900Context *ctx, PS2Runtime *) { setReturnU32(ctx, Engine::get().playing(arg(ctx, 0)) ? arg(ctx, 0) : 0u); }
 void isPlayingCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
@@ -200,13 +244,26 @@ void isPlayingCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     const uint32_t h = arg(ctx, 0);
     callGuest(rdram, ctx, rt, arg(ctx, 1), Engine::get().playing(h) ? h : 0u, arg(ctx, 2));
 }
-void setVolPan(uint8_t *, R5900Context *ctx, PS2Runtime *) { Engine::get().setVolPan(arg(ctx, 0), sarg(ctx, 1), sarg(ctx, 2)); }
-void setPitchBend(uint8_t *, R5900Context *ctx, PS2Runtime *) { Engine::get().setPBend(arg(ctx, 0), sarg(ctx, 1)); }
-void setPitchMod(uint8_t *, R5900Context *ctx, PS2Runtime *) { Engine::get().setPMod(arg(ctx, 0), sarg(ctx, 1)); }
+void setVolPan(uint8_t *, R5900Context *ctx, PS2Runtime *)
+{
+    Engine::get().setVolPan(arg(ctx, 0), sarg(ctx, 1), sarg(ctx, 2));
+    track([&](auto &t) { t.volPan(arg(ctx, 0), sarg(ctx, 1), sarg(ctx, 2)); });
+}
+void setPitchBend(uint8_t *, R5900Context *ctx, PS2Runtime *)
+{
+    Engine::get().setPBend(arg(ctx, 0), sarg(ctx, 1));
+    track([&](auto &t) { t.pBend(arg(ctx, 0), sarg(ctx, 1)); });
+}
+void setPitchMod(uint8_t *, R5900Context *ctx, PS2Runtime *)
+{
+    Engine::get().setPMod(arg(ctx, 0), sarg(ctx, 1));
+    track([&](auto &t) { t.pMod(arg(ctx, 0), sarg(ctx, 1)); });
+}
 // snd_SetSoundParams(handle, mask, vol, pan, pitchMod, pitchBend) [, cb, user]
 void setParams(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
     Engine::get().setParams(arg(ctx, 0), arg(ctx, 1), sarg(ctx, 2), sarg(ctx, 3), sarg(ctx, 4), sarg(ctx, 5));
+    track([&](auto &t) { t.params(arg(ctx, 0), arg(ctx, 1), sarg(ctx, 2), sarg(ctx, 3), sarg(ctx, 4), sarg(ctx, 5)); });
 }
 void setParamsCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
@@ -223,6 +280,7 @@ inline uint32_t playStreamFromArgs(uint8_t *rdram, R5900Context *ctx)
                      arg(ctx, 3), arg(ctx, 7));
     SND_LOG("PlayVAGStream lsn %u vol %#x pan %d group %d flags %#x -> %u\n", arg(ctx, 0), sarg(ctx, 4), sarg(ctx, 5), sarg(ctx, 6),
             stackArg(rdram, ctx, 0), h);
+    track([&](auto &t) { t.stream(h, arg(ctx, 0), sarg(ctx, 4), sarg(ctx, 5), sarg(ctx, 6)); });
     return h;
 }
 void playStream(uint8_t *rdram, R5900Context *ctx, PS2Runtime *) { setReturnU32(ctx, playStreamFromArgs(rdram, ctx)); }
@@ -232,7 +290,12 @@ void playStreamCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     const uint32_t h = playStreamFromArgs(rdram, ctx);
     callGuest(rdram, ctx, rt, cb, h, user);
 }
-void stopAllStreams(uint8_t *, R5900Context *, PS2Runtime *) { SND_LOG("StopAllStreams\n"); Engine::get().stopAllStreams(); }
+void stopAllStreams(uint8_t *, R5900Context *, PS2Runtime *)
+{
+    SND_LOG("StopAllStreams\n");
+    Engine::get().stopAllStreams();
+    track([&](auto &t) { t.stopAllStreams(); });
+}
 // Streaming init: doesn't set the lib's gStreamingInited, so snd_StreamSafeCd* keep going straight to sceCdRead
 void initVagStreaming(uint8_t *, R5900Context *ctx, PS2Runtime *) { setReturnS32(ctx, 1); }
 void isStreamBufferedCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) { callGuest(rdram, ctx, rt, arg(ctx, 1), 1, arg(ctx, 2)); }
@@ -351,6 +414,9 @@ void wotmSndInstall(PS2Runtime &runtime)
 {
     using namespace wotm_snd_hooks;
     g_log = std::getenv("PS2X_SND_LOG") != nullptr;
+    for (const char *name : {"WOTM_THIN_STREAM", "WOTM_THIN_SELFTEST"})
+        if (const char *e = std::getenv(name); e && e[0] == '1')
+            g_track = true;
     Engine::get().setReader(&readLsn);
     // deterministic mode (WOTM_FIXEDSTEP, netcode): the engine is mixed on the game thread, one frame at a time (wotmSoundFrame)
     if (const char *e = std::getenv("WOTM_FIXEDSTEP"); e && *e)
@@ -423,6 +489,21 @@ wotm::rollback::Piece wotmSoundRollbackPiece() { return wotm::snd::Engine::get()
 bool wotmSoundStreamsLoaded() { return wotm::snd::Engine::get().streamsLoaded(); }
 // This PC's effects and music volume (AUDIO tab, WOTM_VOL_SFX / WOTM_VOL_MUSIC) into the engine; every presented frame (wotm_window.inc),
 // so a panel change is heard at once. The engine only refreshes the playing sounds when a value changes.
+// Thin spectators (wotm_thin.inc): what the game has playing now, for the frame the copy sends (what ended since is taken out)
+const wotm::soundstream::State &wotmSoundLive()
+{
+    wotm_snd_hooks::g_live.prune([](uint32_t h) { return wotm::snd::Engine::get().playing(h); });
+    return wotm_snd_hooks::g_live.state();
+}
+// A thin spectator: this engine brought to the copy's sounds of a frame; how many of them it plays
+size_t wotmSoundFollow(const wotm::soundstream::State &s)
+{
+    static wotm::soundstream::Follower f;
+    f.follow(wotm::snd::Engine::get(), s);
+    return f.playing();
+}
+// and its own game's sounds stopped, when its game stops at the fight's first frame
+void wotmSoundStopAll() { wotm::snd::Engine::get().stopAll(); }
 void wotmApplyAudioSettings()
 {
     namespace st = wotm::settings;
@@ -451,4 +532,12 @@ wotm::rollback::Piece wotmSoundRollbackPiece() { return {"sound engine", [](wotm
 #endif
 bool wotmSoundStreamsLoaded() { return true; }
 void wotmApplyAudioSettings() {}
+#include "wotm_soundstream.hpp"
+const wotm::soundstream::State &wotmSoundLive()
+{
+    static const wotm::soundstream::State none;
+    return none;
+}
+size_t wotmSoundFollow(const wotm::soundstream::State &) { return 0; }
+void wotmSoundStopAll() {}
 #endif

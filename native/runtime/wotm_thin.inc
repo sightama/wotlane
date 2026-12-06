@@ -1,6 +1,7 @@
 // ABOUTME: Thin spectators (docs/investigacoes/2026-12-06/thin-client): the captured frame's drawing recorded as bytes and played back,
 // ABOUTME: the server's copy sending it (WOTM_THIN_STREAM), a spectator drawing it with no game (WOTM_THIN), a round-trip check (WOTM_THIN_SELFTEST).
 #include "wotm_scenestream.hpp"
+#include "wotm_soundstream.hpp"   // what the copy's game has playing (wotm_snd.inc: wotmSoundLive, wotmSoundFollow)
 #include "wotm_net_scenezip.hpp"   // the round trip measures the frames packed as the server packs them for a thin spectator
 
 // the match connection (wotm_overrides.cpp, wotm_sync::g_net): the copy's drawing out, a thin spectator's in
@@ -224,6 +225,7 @@ static uint64_t layout()
         sh(s.sprites), sh(uint32_t{}), sh(wotm::ShadowBlocker{});   // sprites, shadows
         sh(s.screenRects), sh(s.screenPolys), sh(std::vector<wotm::TextQuad>{});   // bars and fades, HUD polygons, text
         sh(s.fx), sh(uint32_t{}), sh(uint32_t{}), sh(uint32_t{}), sh(uint8_t{}), wotm::particlePos(sh, v), wotm::particleVel(sh, v);   // particles
+        sh(wotm::soundstream::State{});   // sounds
         sh(s.anchors), sh(s.lights), sh(s.fog), sh(s.cam), sh(s.vctx), sh(s.g), sh(s.fields), sh(s.culled), sh(s.valid), sh(s.paused);
         return sh.id();
     }();
@@ -234,16 +236,22 @@ static uint64_t layout()
 // them), and how many things it holds
 struct Sections
 {
-    enum Part { kPalettes, kItems, kSprites, kShadows, kRects, kPolys, kText, kParticles, kRest, kParts };
+    enum Part { kPalettes, kItems, kSprites, kShadows, kRects, kPolys, kText, kParticles, kSound, kRest, kParts };
     size_t end[kParts] = {}, count[kParts] = {};
 };
 
-// The frame's drawing as bytes: what the present draws from a snapshot, the game text the font hooks sent last (`text`) and the
-// particles (the systems the view draws and what their drawing reads of the particle RAM: Particles::forEachRange, from the frame's
-// shadow copy), without the lens flares, photo mode's lights and emitters, other views and the chase view
-// (docs/investigacoes/2026-12-06/thin-client, section 3)
+// What a thin frame carries besides the snapshot: the game text the font hooks sent last and what the game has playing
+struct TextAndSound
+{
+    std::vector<wotm::TextQuad> text;
+    wotm::soundstream::State sound;
+};
+
+// The frame's drawing as bytes: what the present draws from a snapshot, its text and sound (`more`) and the particles (the systems the
+// view draws and what their drawing reads of the particle RAM: Particles::forEachRange, from the frame's shadow copy), without the lens
+// flares, photo mode's lights and emitters, other views and the chase view (docs/investigacoes/2026-12-06/thin-client, section 3)
 // `view`: the local view whose enemy bars go (the copy's; -1 = all)
-static std::vector<uint8_t> record(const wotm::Snapshot &s, const std::vector<wotm::TextQuad> &text, int view, Sections *sections = nullptr)
+static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &more, int view, Sections *sections = nullptr)
 {
     Palettes pals;
     for (const auto *v : {&s.items, &s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
@@ -287,8 +295,8 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const std::vector<wo
     mark(Sections::kRects, rects);
     o(s.screenPolys);
     mark(Sections::kPolys, s.screenPolys.size());
-    o(text);
-    mark(Sections::kText, text.size());
+    o(more.text);
+    mark(Sections::kText, more.text.size());
     static const std::vector<wotm::FxSystem> kNone;
     // no shadow copy (WOTM_FXLIVE): no particles; and no systems in this view, no RAM (the copy's other views can have some)
     const std::vector<wotm::FxSystem> &fx = s.fxRam && !s.fx.empty() ? s.fx : kNone;
@@ -303,6 +311,8 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const std::vector<wo
     for (const wotm::FxSystem &f : fx)
         particles += static_cast<size_t>(std::max(f.n, 0));
     mark(Sections::kParticles, particles);
+    o(more.sound);
+    mark(Sections::kSound, more.sound.live.size());
     o(s.anchors), o(s.lights), o(s.fog), o(s.cam), o(s.vctx);
     o(s.g), o(s.fields), o(s.culled), o(s.valid), o(s.paused);
     mark(Sections::kRest, 0);
@@ -311,7 +321,7 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const std::vector<wo
 
 // back into a snapshot; false (and `s` not to be drawn) for bytes that are not a whole recorded frame
 // false for another build's layout (`otherLayout` then true): its records are not this build's to read
-static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, std::vector<wotm::TextQuad> &text, bool *otherLayout = nullptr)
+static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSound &more, bool *otherLayout = nullptr)
 {
     In in(bytes);
     uint32_t magic = 0, n = 0;
@@ -341,7 +351,7 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, std::vect
         playItems(in, b.casters, pals, kWorld);
         s.shadows.push_back(std::move(b));
     }
-    in(s.screenRects), in(s.screenPolys), in(text);
+    in(s.screenRects), in(s.screenPolys), in(more.text);
     // the particle RAM ranges go into this spectator's own copy of the RAM (never the game's), and its drawing reads a shadow copy of it
     in(s.fx);
     for (const wotm::FxSystem &f : s.fx)   // a system of fx[], with no more particles than the capture keeps
@@ -352,6 +362,7 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, std::vect
     uint8_t *fxRam = particleRam();
     for (uint32_t i = 0; i < n && in.ok(); ++i)
         playRange(in, fxRam, PS2_RAM_SIZE);
+    in(more.sound);
     in(s.anchors), in(s.lights), in(s.fog), in(s.cam), in(s.vctx);
     in(s.g), in(s.fields), in(s.culled), in(s.valid), in(s.paused);
     if (!in.done())
@@ -404,10 +415,11 @@ static void captured(wotm::Snapshot &s)
     static double partRaw[Sections::kParts] = {}, partPacked[Sections::kParts] = {}, partCount[Sections::kParts] = {};
     Sections sections;
     const auto t0 = std::chrono::steady_clock::now();
-    std::vector<wotm::TextQuad> text;
-    wotm_live::liveText(text);
+    TextAndSound more;
+    wotm_live::liveText(more.text);
+    more.sound = wotmSoundLive();
     const int view = wotm_live::localView();   // once: a spectator's keys can change it meanwhile
-    std::vector<uint8_t> bytes = record(s, text, view, &sections);
+    std::vector<uint8_t> bytes = record(s, more, view, &sections);
     recordMs += msSince(t0);
     bytesSum += static_cast<double>(bytes.size());
     bytesMax = std::max(bytesMax, static_cast<double>(bytes.size()));
@@ -418,10 +430,10 @@ static void captured(wotm::Snapshot &s)
     {
         const auto t1 = std::chrono::steady_clock::now();
         wotm::Snapshot back;
-        std::vector<wotm::TextQuad> backText;
-        const bool ok = play(bytes, back, backText);
+        TextAndSound backMore;
+        const bool ok = play(bytes, back, backMore);
         playMs += msSince(t1);
-        if (!ok || record(back, backText, view) != bytes)
+        if (!ok || record(back, backMore, view) != bytes)
             ++bad;
         else
         {
@@ -462,7 +474,7 @@ static void captured(wotm::Snapshot &s)
                          playMs / 300.0, bad, packedSum / 300.0 / 1024.0, packedSum / 300.0 * 8.0 * 30.0 / 1e6, packMs / 300.0);
             static const char *const kNames[Sections::kParts] = {"palettes",       "draw items",   "sprites", "shadows",
                                                                  "bars and fades", "HUD polygons", "text",    "particles",
-                                                                 "the rest"};
+                                                                 "sounds",         "the rest"};
             std::string line;
             char part[96];
             for (int p = 0; p < Sections::kParts; ++p)
@@ -495,15 +507,29 @@ void wotmThinWatch(uint8_t *rdram)
     if (!wotmNetRunning())   // the match is over (or never ran): the game goes on as a plain spectator's would
         return;
     std::fprintf(stderr, "[thin] the fight's level is loaded: drawing the server's frames from here, with no game\n");
+    wotmSoundStopAll();   // its own game's: from here it plays the copy's (wotmSoundFollow)
     unsigned shown = 0, bad = 0;
+    size_t sounds = 0;   // the copy's sounds this engine plays
     bool saidLayout = false;
     uint64_t wireAt = wotmNetSceneWireBytes(), unopenedAt = wotmNetSceneUnopened();
     double bytes = 0, playMs = 0;
     auto since = std::chrono::steady_clock::now();
     uint32_t frame = 0;
     std::vector<uint8_t> b;
+    // The sound engine runs on time, frames or not (a locked engine is stepped by the game's frames, and this game has none): 60 fields a
+    // second, at most 12 at a time after a stall
+    auto soundAt = std::chrono::steady_clock::now();
+    double fieldsDue = 0;
     while (wotmNetRunning())
     {
+        fieldsDue = std::min(fieldsDue + wotm_thin::msSince(soundAt) * 0.06, 12.0);
+        soundAt = std::chrono::steady_clock::now();
+        if (fieldsDue >= 1.0)
+        {
+            const unsigned fields = static_cast<unsigned>(fieldsDue);
+            wotmSoundFrame(fields, true);
+            fieldsDue -= fields;
+        }
         if (!wotmNetTakeScene(frame, b))
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -511,9 +537,9 @@ void wotmThinWatch(uint8_t *rdram)
         }
         const auto t0 = std::chrono::steady_clock::now();
         wotm::Snapshot s;
-        std::vector<wotm::TextQuad> text;
+        wotm_thin::TextAndSound more;
         bool otherLayout = false;
-        if (!wotm_thin::play(b, s, text, &otherLayout))
+        if (!wotm_thin::play(b, s, more, &otherLayout))
         {
             ++bad;
             if (otherLayout && !saidLayout)
@@ -522,7 +548,8 @@ void wotmThinWatch(uint8_t *rdram)
             continue;
         }
         wotm::guestmem::put(rdram, wotm::sym::g_frame, s.g);
-        wotm_live::setLiveText(std::move(text));
+        wotm_live::setLiveText(std::move(more.text));
+        sounds = wotmSoundFollow(more.sound);
         playMs += wotm_thin::msSince(t0);
         bytes += static_cast<double>(b.size());
         s.hostT = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();   // as wotm_live::hostNow
@@ -537,9 +564,9 @@ void wotmThinWatch(uint8_t *rdram)
             const uint64_t wire = wotmNetSceneWireBytes(), unopened = wotmNetSceneUnopened();
             const double wireKbit = wire >= wireAt ? static_cast<double>(wire - wireAt) * 8.0 / 1000.0 / secs : 0.0;
             std::fprintf(stderr, "[thin] frame %u: 300 frames drawn in %.1f s (%.1f a second), %.0f kbit/s on the wire (%.0f opened), play %.2f ms, "
-                                 "%u refused, %llu that did not open\n",
+                                 "%u refused, %llu that did not open, %zu of the copy's sounds playing\n",
                          frame, secs, 300.0 / secs, wireKbit, bytes * 8.0 / 1000.0 / secs, playMs / 300.0, bad,
-                         static_cast<unsigned long long>(unopened >= unopenedAt ? unopened - unopenedAt : 0u));
+                         static_cast<unsigned long long>(unopened >= unopenedAt ? unopened - unopenedAt : 0u), sounds);
             wireAt = wire, unopenedAt = unopened;
             since = std::chrono::steady_clock::now();
             bytes = playMs = 0;

@@ -491,6 +491,19 @@ public:
         st_.cycle[size_t(slot)].fill(0);
     }
     const Bank *bank(u32 h) const { const int slot = slotOf(h); return slot < 0 ? nullptr : slots_[size_t(slot)].bank.get(); }
+    // The game bank loaded from sector `lsn` (0: none), and a game bank's sector (0: no such bank): a thin spectator plays the server
+    // copy's sounds by bank sector, since its own handles differ (wotm_soundstream.hpp)
+    u32 bankByLsn(u32 lsn) const {
+        std::lock_guard<std::mutex> g(m_);
+        for (int i = 0; i < kGameBanks; ++i)
+            if (slots_[size_t(i)].handle && slots_[size_t(i)].lsn == lsn) return slots_[size_t(i)].handle;
+        return 0;
+    }
+    u32 bankLsn(u32 h) const {
+        std::lock_guard<std::mutex> g(m_);
+        const int slot = slotOf(h);
+        return slot >= 0 && slot < kGameBanks ? slots_[size_t(slot)].lsn : 0;
+    }
 
     // snd_PlaySoundVolPanPMPB: vol 0..0x400 (0x400 = the bank's volume), pan in degrees (-1 = the bank's), pm/pb = pitch mod/bend. 0 when
     // the sound can't start (no such sound, or the engine's tables are full)
