@@ -1,7 +1,8 @@
-// ABOUTME: WOTM_SIMAB: times two ways of running the VU0 programs against each other in one fixed-step run, alternating them every
+// ABOUTME: WOTM_SIMAB: times two equivalent ways of running one part of the game against each other in one fixed-step run, alternating every
 // ABOUTME: frame and logging each one's game-thread CPU time per frame. Included by wotm_overrides.cpp; called at the frame boundary.
 // WOTM_SIMAB=vu0: the arithmetic (old: every operand normalized, vu0base; new: an operand the generator proved normalized taken as it
-// is, vu0fast). WOTM_SIMAB=wrap: the wrapper (old: the whole VU1State cleared before the registers are copied in; new: only the copy).
+// is, vu0fast). WOTM_SIMAB=wrap: the VU0 wrapper (old: the whole VU1State cleared before the registers are copied in; new: only the
+// copy). WOTM_SIMAB=snd: a frame no one hears (old: its sound mixed and thrown away; new: the sound engine only advanced).
 // Either pair leaves the same bits, so they can alternate frame by frame inside one game: other load on the machine hits both alike. Every 600 played frames a [simab]
 // line gives each path's mean per played and per redone frame (a rollback's or the synctest's) and the mean difference of consecutive
 // old/new pairs of played frames with its spread. tools/simspeed.sh runs it.
@@ -27,7 +28,7 @@ namespace wotm_simab
     }
 
     // what alternates: "vu0" (the arithmetic paths), "wrap" (the wrapper clearing the state before its copy, old, or only copying,
-    // new), or nullptr (off)
+    // new), "snd" (an unheard frame's sound mixed, old, or only advanced, new), or nullptr (off)
     const char *what()
     {
         static const char *const s_what = []() -> const char * {
@@ -44,7 +45,9 @@ namespace wotm_simab
             }
             if (std::strcmp(e, "wrap") == 0)
                 return "wrap";
-            std::fprintf(stderr, "[simab] WOTM_SIMAB=%s: expected vu0 or wrap; off\n", e);
+            if (std::strcmp(e, "snd") == 0)
+                return "snd";
+            std::fprintf(stderr, "[simab] WOTM_SIMAB=%s: expected vu0, wrap or snd; off\n", e);
             return nullptr;
         }();
         return s_what;
@@ -115,6 +118,8 @@ namespace wotm_simab
         g_new = (g_played & 1u) != 0;
         if (std::strcmp(what(), "wrap") == 0)
             g_wotmVu0ClearState = !g_new;
+        else if (std::strcmp(what(), "snd") == 0)
+            wotmSoundMixUnheard(!g_new);
         else
             wotmVu0UseBase(!g_new);
         g_start = threadCpuMs();

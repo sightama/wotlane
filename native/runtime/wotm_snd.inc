@@ -398,6 +398,11 @@ void wotmSoundFrame(unsigned fields, bool output)
         std::fprintf(stderr, "[snd] tables: most sounds at once %u of %d, most voices %u of %d, %u refused\n", e.peakSounds(), wotm::snd::kMaxSounds,
                      e.peakVoices(), wotm::snd::kMaxVoices, e.refused());
 }
+// WOTM_SIMAB=snd: a frame no one hears is mixed all the same (true) or only advanced (false, the default)
+void wotmSoundMixUnheard(bool on)
+{
+    wotm::snd::Engine::get().setMixUnheard(on);
+}
 // WOTM_SND_BANKCHURN=<frame>: a check for rollback across sound bank changes. At that fight frame the engine loads one more copy of the
 // bank the game loaded last, and 3 frames later unloads it. The game never holds its handle, so the fight plays on unchanged, but a
 // state kept before the frame and restored after it must bring the banks back as they were (the redone frames run the same calls again)
@@ -438,6 +443,7 @@ void wotmSndInstall(PS2Runtime &)
     std::fprintf(stderr, "[snd] native sound off: native/wotm_snd.hpp is missing (WOTM_NATIVE_DIR)\n");
 }
 void wotmSoundFrame(unsigned, bool) {}
+void wotmSoundMixUnheard(bool) {}
 void wotmSoundBankChurn(uint32_t) {}
 #if __has_include("wotm_rollback.hpp")
 #include "wotm_rollback.hpp"

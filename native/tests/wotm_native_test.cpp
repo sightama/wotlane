@@ -1911,6 +1911,92 @@ namespace
         e.setReader(nullptr);
     }
 
+    // A frame no one hears (a rollback's redone frame, a drop-in catch-up, the headless copy) advances the engine without mixing its
+    // samples. From the same snapshot the same script (bank sounds with envelopes, a stream without one) reaches the same engine state
+    // frame by frame whether its frames are heard, unheard, or unheard but mixed anyway (setMixUnheard, WOTM_SIMAB=snd's old arm); an
+    // unheard frame queues nothing to hear; and frames heard after unheard ones sound exactly as in the run heard throughout
+    TEST(sound_engine_unheard_frames_reach_the_same_state)
+    {
+        auto &e = wotm::snd::Engine::get();
+        static std::vector<uint8_t> disc;
+        disc = testSoundBank();
+        disc.resize((disc.size() + 2047) / 2048 * 2048);
+        const std::vector<uint8_t> stream = testStream();
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const std::vector<uint8_t> &src = lsn == 700 ? disc : stream;
+            if ((lsn != 700 && lsn != 500) || size_t(sectors) * 2048 > src.size())
+                return false;
+            std::memcpy(dst, src.data(), size_t(sectors) * 2048);
+            return true;
+        });
+        e.setFrameLocked(true);
+        const uint32_t bank = e.loadBank(700, 0);
+        CHECK(bank != 0);
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot start;
+        st.save(start, 0);
+        struct Run
+        {
+            std::vector<rb::Snapshot> states;
+            std::vector<std::vector<int16_t>> pcm;
+        };
+        // frames before `heardFrom` are not heard; `mixUnheard` mixes them all the same
+        auto run = [&](int heardFrom, bool mixUnheard) {
+            CHECK(st.load(start));
+            e.setMixUnheard(mixUnheard);
+            Run out;
+            uint32_t looping = 0;
+            for (int f = 0; f < 120; ++f)
+            {
+                if (f == 0)
+                    CHECK(e.play(bank, 0, 0x400, 0, 0, 0) != 0);
+                if (f == 1)
+                {
+                    CHECK(e.playStream(500, 0x300, 20, 1) != 0);
+                    e.waitStreams();
+                }
+                if (f == 3)
+                    CHECK((looping = e.play(bank, 1, 0x300, 40, 0, 0)) != 0);
+                if (f == 7)
+                    CHECK(e.play(bank, 2, 0x380, -30, 0, 50) != 0);
+                if (f == 20)
+                    e.setVolPan(looping, 0x200, 45);
+                if (f == 60)
+                    e.stop(looping);
+                const unsigned fields = 1 + f % 2;
+                e.advanceFrame(fields, f >= heardFrom);
+                std::vector<int16_t> buf(size_t(2) * 800 * fields);
+                e.mix(buf.data(), 800 * fields);
+                out.pcm.push_back(std::move(buf));
+                out.states.emplace_back();
+                st.save(out.states.back(), uint32_t(f));
+            }
+            e.setMixUnheard(false);
+            e.stopAll();
+            return out;
+        };
+        constexpr int kSwitch = 40;
+        const Run heard = run(0, false), unheard = run(1000, false), mixedUnheard = run(1000, true), late = run(kSwitch, false);
+        const auto silent = [](const std::vector<int16_t> &b) { return std::all_of(b.begin(), b.end(), [](int16_t s) { return s == 0; }); };
+        int stateDiffers = 0, queued = 0, lateDiffers = 0, heardSamples = 0;
+        for (size_t f = 0; f < heard.states.size(); ++f)
+        {
+            stateDiffers += (st.compare(heard.states[f], unheard.states[f]).equal && st.compare(heard.states[f], mixedUnheard.states[f]).equal &&
+                             st.compare(heard.states[f], late.states[f]).equal) ? 0 : 1;
+            queued += (silent(unheard.pcm[f]) && silent(mixedUnheard.pcm[f]) && (int(f) >= kSwitch || silent(late.pcm[f]))) ? 0 : 1;
+            lateDiffers += (int(f) < kSwitch || late.pcm[f] == heard.pcm[f]) ? 0 : 1;
+            heardSamples += silent(heard.pcm[f]) ? 0 : 1;
+        }
+        CHECK(stateDiffers == 0);
+        CHECK(queued == 0);
+        CHECK(lateDiffers == 0);
+        CHECK(heardSamples > 100);   // the heard run is not silence
+        e.unloadBank(bank);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     // A two-channel .VPK whose last turn is partial (every one on the disc): the left channel's last piece is padded to a whole turn on
     // the disc and the right channel's comes after the padding. Both channels load whole
     TEST(sound_engine_stream_loads_both_channels_of_a_partial_last_turn)
