@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 
 const read = (name) => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
 const html = read('index.html');
@@ -174,4 +175,21 @@ test('a match\'s diagnostics start after the direct path is rechecked and say th
   assert.ok(onMatch.indexOf('serverPath.recheck()') < onMatch.indexOf('startDiag('), 'recheck before startDiag');
   assert.ok(onMatch.indexOf('serverPath.recheck()') < onMatch.indexOf('window.wotmStart('), 'recheck before the game gets its address');
   assert.match(front, /\['path', serverPath\.hello\(\)\.path\]/);
+});
+
+test('the front panel names where the game runs: Safari 27 on a Mac and iOS 27 on an iPhone or iPad among them', () => {
+  const supported = /<p id="supported">([^<]*)<\/p>/.exec(body)?.[1] ?? '';
+  for (const name of [/Chrome/, /Firefox/, /Edge/, /Safari 27/, /Android/, /iPhone or iPad with iOS 27/]) assert.match(supported, name);
+  assert.match(html, /"operatingSystem": "[^"]*Safari 27[^"]*iOS 27/);
+});
+
+test('the classic scripts share one global scope: parsed together, in the page\'s order, no top-level name is declared twice in a way that stops a script', () => {
+  // every classic script (inline or by src; not modules or data), joined into one script: the parser rejects a const, let or class whose
+  // name another script already declared, as the page would at run time, and allows what the page allows (two functions or vars)
+  const classic = [...html.matchAll(/<script(?<attrs>[^>]*)>(?<inline>[\s\S]*?)<\/script>/g)]
+    .filter((m) => !/type=/.test(m.groups.attrs));
+  const sources = classic.map((m) => /src="([^"]+)"/.exec(m.groups.attrs)?.[1] ?? null);
+  assert.ok(sources.includes('support.js') && sources.includes('touch.js'));
+  const code = classic.map((m, i) => (sources[i] ? read(sources[i]) : m.groups.inline)).join('\n;\n');
+  assert.doesNotThrow(() => new vm.Script(code));
 });
