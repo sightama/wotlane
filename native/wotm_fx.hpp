@@ -951,6 +951,9 @@ inline const char *fxTypeName(uint32_t t) {
 }
 
 // A particle system ready to draw
+// What a particle RAM range holds (Particles::forEachRange): a thin frame quantizes positions and velocities (wotm_thin.inc)
+enum class FxBytes : uint8_t { raw, positions, velocities };
+
 struct FxSystem {
     uint32_t base = 0;     // address of the _ParticleType
     uint32_t index = 0;    // index into fx[]
@@ -1381,12 +1384,17 @@ public:
 
     // The ranges draw reads (shadowRam), copied from src (live RAM or another shadow copy) into dst, of the same size
     static void copyRanges(uint8_t *dst, const Ram &ram, const std::vector<FxSystem> &systems) {
-        auto copy = [&](uint32_t a, uint32_t n) {
-            if (a < 0x1000 || a >= ram.size) return;
-            n = uint32_t(std::min<uint64_t>(n, ram.size - a));
-            std::memcpy(dst + a, ram.p + a, n);
+        forEachRange(ram, systems, true, [&](uint32_t a, uint32_t n, FxBytes) { std::memcpy(dst + a, ram.p + a, n); });
+    }
+    // The same ranges as fn(address, bytes, what they hold), each within `ram`. Of fx[], all of it (`whole`: one copy for the shadow) or
+    // only what each listed system's drawing reads of its _ParticleType: its fields from uvI on, its packet from 0x400 bytes before pos,
+    // pos, vel, age and prevViewMat (a thin spectator's frame, wotm_thin.inc)
+    template <class F> static void forEachRange(const Ram &ram, const std::vector<FxSystem> &systems, bool whole, F fn) {
+        auto copy = [&](uint32_t a, uint32_t n, FxBytes holds = FxBytes::raw) {
+            if (a < 0x1000 || a >= ram.size || !n) return;
+            fn(a, uint32_t(std::min<uint64_t>(n, ram.size - a)), holds);
         };
-        copy(fxaddr::fx, fxaddr::count * fxaddr::stride);   // pos/vel/age and packets (wake, arc, sprine headers) live inside fx[i]
+        if (whole) copy(fxaddr::fx, fxaddr::count * fxaddr::stride);   // pos/vel/age and packets (wake, arc, sprine headers) live inside fx[i]
         copy(fxaddr::textureInfo, 128 * 8);
         copy(fxaddr::texId, 128 * 2);
         copy(fxaddr::tex0, 128 * 8);
@@ -1405,6 +1413,15 @@ public:
             if (ram.u32(b + fxoff::infoAttribs) & 0x200) copy(ram.u32(b + fxoff::useThisColor), 16);
             // pointers that point outside fx[] (never seen so far): the range draw reads around them
             const uint32_t pos = ram.u32(b + fxoff::pos), vel = ram.u32(b + fxoff::vel), age = ram.u32(b + fxoff::age), pm = ram.u32(b + 0x2EC0);
+            if (!whole) {
+                copy(b + fxoff::uvI, fxaddr::stride - fxoff::uvI);
+                copy(pos - 0x400, 0x400);
+                copy(pos, 16 * n, FxBytes::positions);
+                copy(vel, 16 * n, FxBytes::velocities);
+                copy(age, 4 * n);
+                if (pm) copy(pm, 64);
+                continue;
+            }
             if (outside(pos - 0x400, 0x400 + 16 * n)) copy(pos - 0x400, 0x400 + 16 * n);
             if (outside(vel, 16 * n)) copy(vel, 16 * n);
             if (outside(age, 4 * n)) copy(age, 4 * n);

@@ -129,6 +129,8 @@ namespace wotm::scenestream
             if (p)
                 (*this)(*p);
         }
+        // raw bytes as they are (a thin frame's particle RAM)
+        void bytes(const uint8_t *p, size_t n) { b_.insert(b_.end(), p, p + n); }
         size_t size() const { return b_.size(); }
         std::vector<uint8_t> take() { return std::move(b_); }
 
@@ -148,6 +150,17 @@ namespace wotm::scenestream
         bool done() const { return ok_ && p_ == e_; }
         size_t left() const { return static_cast<size_t>(e_ - p_); }
         void fail() { ok_ = false; }   // the caller found the bytes wrong (a count or an index out of bounds)
+        // raw bytes into `p`; past the end it fails and leaves `p` as it was
+        void bytes(uint8_t *p, size_t n)
+        {
+            if (!ok_ || left() < n)
+            {
+                ok_ = false;
+                return;
+            }
+            std::memcpy(p, p_, n);
+            p_ += n;
+        }
 
         template <class T> void operator()(T &v)
         {
