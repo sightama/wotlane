@@ -88,12 +88,50 @@ A frame at 30 Hz (3 or more players) has 33.3 ms. Players' Windows PCs measured 
 25 ms per 1 vs 1 frame against 5.5 here (3 to 4.5 times), which would put 16 monsters near 55 to 80 ms in Firefox there, past the
 30 Hz budget before any rollback redo.
 
-## Next
-
-1. The PR (`sightama/vu0-float-flags`, #262): same bits as the old arithmetic, so no desync risk between the two; the simulation
-   id changes anyway (it hashes the native files), so every client updates together. The 8-player browser matrix is still to run
-   on a quiet machine.
-2. Further VU0 savings the same way (timed by `WOTM_SIMAB`, checked by `WOTM_VU0AB`): operand normalization, then the wrapper's
-   state copies per call (`executeVU0Microprogram`, a PS2Recomp seam).
+#262 merged (ca4e660b): same bits as the old arithmetic, so no desync risk between the two; the simulation id changes anyway (it
+hashes the native files), so every client updates together.
 
 All heavy runs go through `heavy-run`; timings are interleaved A/B inside one run, never exclusive.
+
+## 3. Operand normalization only where the generator can't prove it (`sightama/vu0-savings-2`, from `wip/browser` at 5eb0e5a0)
+
+Profile first (`tools/sample_game.sh`, native arm64, 1 vs 1, after #262): the VU0 call is 12.3% of the game thread; the programs
+themselves about 8%, the wrapper (`executeVU0Microprogram`'s state copies and memset, the lookup) about 4%.
+
+Every operand used to go through `N`/`NV` (subnormal to signed zero, infinity and NaN to the largest float). `tools/vu0native.py` now
+tracks, in the pipeline state it already specializes blocks by, which lanes hold a result the program computed (FMAC, max/mini,
+itof0, a copy of one by move/mr32, vf0, a loi) and emits those operands as `KN`, the identity in `vu0fast`. A load, an ftoi0 result
+and the call's entry values stay normalized. 922 of the 1450 normalizations in the 14 programs go away; node count unchanged except
+one program (10 to 12 blocks). `vu0exact` keeps normalizing everything, so `WOTM_VU0AB` also checks the elision; a third copy,
+`vu0base` (everything normalized, float-path flags) is `WOTM_SIMAB`'s old arm, so the saving is timed interleaved frame by frame.
+Cost: the VU0 object grows from 0.71 to 1.14 MB native and to 1.20 MB in wasm (the third copy).
+
+- Bit-exactness: `tools/vu0bench.sh --samples ~/wotm_private/vu0rec_base`: 840 kept calls, 0 differ, native and wasm.
+  `WOTM_VU0AB`: 21 million calls 1 vs 1, 18 million with 8 monsters at 30 Hz, 0 mismatches. Every synctest below: 0 mismatches
+  (native 1 vs 1 17,700 checks, 8 monsters 6,900; Firefox 8,700 and 3,900; Chrome 13,800 and 2,100). Desync matrix (`desync.mjs
+  --cases 3,4,8 --scenarios baseline,pause --firefox 1`, headless Chromium plus one Firefox tab per lobby, host load 26 to 40): 3 PASS
+  (3 baseline, 3 pause, 8 pause), 3 OVERLOAD (inconclusive: the server took a tab out for not keeping up), no state difference in any
+  trial. The 4 and 8 baseline trials are owed on a quiet machine.
+- Per call (`vu0bench --time 50 --ref HEAD`, 3 interleaved rounds, load average 10): native 29.6 / 41.1 / 50.3 ns against
+  69.5 / 60.8 / 60.2 ns before; the wasm rounds under node were too noisy to read (159 to 442 ns, both arms).
+- Per frame (`WOTM_SIMAB=vu0`, old = `vu0base`, new = `vu0fast`, synctest back 2, 5 minutes each; native by thread CPU, browsers by
+  wall clock, redone frames):
+
+| redone frame, ms | 1 vs 1 | 8 monsters, 30 Hz |
+|---|---|---|
+| native | 2.461 -> 2.419 (-1.7%) | 5.276 -> 5.194 (-1.6%) |
+| Firefox | 6.029 -> 5.907 (-2.0%) | 11.495 -> 11.172 (-2.8%) |
+| Chrome | 3.523 -> 3.515 (-0.2%) | 7.063 -> 6.973 (-1.3%) |
+
+Native played-frame pairs: 1 vs 1 -0.005 ms (se 0.031), 8 monsters -0.167 ms (se 0.084). The browsers' played pairs are unusable as
+before (sd 25 to 87 ms). A small gain: the normalizations were a smaller share of the programs in a real frame than the per-call
+bench under load suggested.
+
+## Next
+
+The wrapper is now the larger VU0 cost (about 4% of the native frame against about 6% for the programs): `executeVU0Microprogram`
+memsets the 600-byte `VU1State` and copies 32 vf registers, 16 vi and the rest each way on every call (`copyVu0ContextToState`,
+`copyVu0StateToContext` in `ps2_runtime.cpp`, a PS2Recomp seam: `tools/regen_runtime_patch.sh`). Cheapest first step: drop the memset
+(zero only the fields the copy doesn't set) and copy vf with 16-byte moves. Beyond it, the generated programs could read and write the
+EE context's `vu0_vf` directly and skip both copies, with the lookup's per-call work (`readModes`, counters) hoisted to the generation
+change.

@@ -31,6 +31,7 @@ def make_tree(root, ver='14.44.35207', native_text='int a;\n', crlf=False):
         repo / 'native' / 'net' / 'wotm_net_proto.hpp': 'struct Hello {};\n',   # the wire: clients and server compile it
         repo / 'native' / 'net' / 'wotm_net_server.cpp': 'void serve();\n',   # only wotm_server compiles it
         repo / 'tools' / 'runtime_patch' / 'wotm-runtime.patch': '+x\n',
+        repo / 'tools' / 'vu0native.py': 'CODE_SIZE = 4096\n',   # generates the VU0 programs the game runs
         repo / 'recomp' / 'retail' / 'f_100.cpp': 'void f_100() {}\n',
         runtime / 'build_dev' / 'CMakeCache.txt': CACHE.format(ver=ver, repo=str(repo).replace('\\', '/')),
     }
@@ -197,6 +198,15 @@ class SimulationIdTest(unittest.TestCase):
             (repo / 'native' / 'runtime' / 'b.inc').write_text('void g();\n')
             self.assertNotEqual(sim, self.ids(repo, runtime)[0])
             (repo / 'tools' / 'runtime_patch' / 'wotm-runtime.patch').write_text('+y\n')
+            self.assertNotEqual(sim, self.ids(repo, runtime)[0])
+
+    def test_a_vu0_generator_change_moves_the_simulation_id(self):
+        # the VU0 programs are generated at build time from tools/vu0native.py: a change there changes the game's states with no
+        # file in native/ changing
+        with tempfile.TemporaryDirectory() as a:
+            repo, runtime = make_tree(Path(a))
+            sim, _ = self.ids(repo, runtime)
+            (repo / 'tools' / 'vu0native.py').write_text('CODE_SIZE = 4096\nKNOWN = 1\n')
             self.assertNotEqual(sim, self.ids(repo, runtime)[0])
 
     def test_a_server_only_change_leaves_the_simulation_id(self):
