@@ -39,6 +39,7 @@
 #include "wotm_guestmem.hpp"
 #include "wotm_mapedit.hpp"
 #include "wotm_mouse.hpp"
+#include "wotm_scenestream.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
 #include "net/wotm_inputfile.hpp"
@@ -8926,6 +8927,125 @@ TEST(partgpu_shaders_convert_to_glsl_es_300)
           fs.find("uTex") != std::string::npos && fs.find("uAlphaRef") != std::string::npos &&
           fs.find("uFogColor") != std::string::npos && fs.find("uGsTrunc") != std::string::npos &&
           fs.find("uFge") != std::string::npos && fs.find("uPm") != std::string::npos);
+}
+
+// ---- the recorded drawing's bytes (wotm_scenestream.hpp): one field list per struct, read back with bounds checks
+namespace scenestream_test
+{
+    struct Bone { float m[2][3] = {}; };
+    struct Item
+    {
+        float pos[3] = {};
+        uint16_t id = 0;
+        bool flag = false;
+        int8_t view = 0;
+        std::vector<Bone> bones;
+        std::shared_ptr<std::vector<float>> shared;
+    };
+    template <class A, class S> std::enable_if_t<std::is_same_v<std::remove_const_t<S>, Bone>> io(A &a, S &s) { a(s.m); }
+}
+namespace scenestream_test
+{
+    template <class A, class S> void ioItem(A &a, S &s)
+    {
+        a(s.pos), a(s.id), a(s.flag), a(s.view), a(s.bones), a(s.shared);
+    }
+}
+
+TEST(scenestream_records_values_arrays_vectors_and_shared_values)
+{
+    using namespace scenestream_test;
+    Item it;
+    it.pos[0] = 1.5f, it.pos[2] = -3.f;
+    it.id = 0xBEEF, it.flag = true, it.view = -2;
+    it.bones.resize(2);
+    it.bones[1].m[1][2] = 7.25f;
+    it.shared = std::make_shared<std::vector<float>>(std::vector<float>{1.f, 2.f});
+    wotm::scenestream::Out out;
+    ioItem(out, static_cast<const Item &>(it));
+    const std::vector<uint8_t> bytes = out.take();
+    CHECK(bytes.size() == 12u + 2u + 1u + 1u + 4u + 2u * 24u + 1u + 4u + 8u);
+    Item back;
+    wotm::scenestream::In in(bytes);
+    ioItem(in, back);
+    CHECK(in.done() && back.pos[0] == 1.5f && back.pos[2] == -3.f && back.id == 0xBEEF && back.flag && back.view == -2);
+    CHECK(back.bones.size() == 2u && back.bones[1].m[1][2] == 7.25f && back.shared && *back.shared == *it.shared);
+    Item none;
+    wotm::scenestream::Out out2;
+    ioItem(out2, static_cast<const Item &>(none));
+    Item back2;
+    back2.shared = std::make_shared<std::vector<float>>();
+    const std::vector<uint8_t> bytes2 = out2.take();
+    wotm::scenestream::In in2(bytes2);
+    ioItem(in2, back2);
+    CHECK(in2.done() && !back2.shared && back2.bones.empty());
+}
+
+TEST(scenestream_refuses_short_and_hostile_bytes)
+{
+    using namespace scenestream_test;
+    Item it;
+    it.bones.resize(3);
+    wotm::scenestream::Out out;
+    ioItem(out, static_cast<const Item &>(it));
+    std::vector<uint8_t> bytes = out.take();
+    std::vector<uint8_t> cut(bytes.begin(), bytes.end() - 1);
+    Item back;
+    wotm::scenestream::In in(cut);
+    ioItem(in, back);
+    CHECK(!in.ok());
+    std::vector<uint8_t> hostile = bytes;
+    hostile[16] = 0xFF, hostile[17] = 0xFF, hostile[18] = 0xFF, hostile[19] = 0x7F;   // the bones' count, past the bytes there are
+    wotm::scenestream::In in2(hostile);
+    ioItem(in2, back);
+    CHECK(!in2.ok() && back.bones.empty());
+    std::vector<uint8_t> flag = bytes;
+    flag.back() = 2;   // the shared value's present flag is 0 or 1
+    wotm::scenestream::In in3(flag);
+    ioItem(in3, back);
+    CHECK(!in3.ok() && !back.shared);
+}
+
+TEST(scenestream_reads_a_bool_only_as_0_or_1)
+{
+    for (uint8_t b : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{255}})
+    {
+        const std::vector<uint8_t> bytes{b};
+        wotm::scenestream::In in(bytes);
+        bool v = true;
+        in(v);
+        CHECK(in.ok() == (b <= 1) && v == (b == 1));
+    }
+}
+
+// a count far past the bytes there are fails without making room for it first: the elements are read one by one
+TEST(scenestream_grows_a_vector_only_as_its_elements_are_read)
+{
+    using namespace scenestream_test;
+    std::vector<uint8_t> bytes(4 + 3 * 24, 0);
+    bytes[0] = 0xFF, bytes[1] = 0xFF, bytes[2] = 0x0F;   // about a million bones, with three of them there
+    wotm::scenestream::In in(bytes);
+    std::vector<Bone> bones;
+    in(bones);
+    CHECK(!in.ok() && bones.empty());
+}
+
+// the shape of a field list (the size of each field, in order) tells two layouts apart, so a reader refuses a record of another build
+TEST(scenestream_shape_tells_field_lists_apart)
+{
+    using namespace scenestream_test;
+    Item a;
+    wotm::scenestream::Shape s1, s2, s3;
+    ioItem(s1, static_cast<const Item &>(a));
+    ioItem(s2, static_cast<const Item &>(a));
+    CHECK(s1.id() == s2.id());
+    ioItem(s3, static_cast<const Item &>(a));
+    s3(uint8_t{0});   // one more field
+    CHECK(s3.id() != s1.id());
+    wotm::scenestream::Shape s4;
+    s4(a.pos), s4(a.flag), s4(a.id), s4(a.view), s4(a.bones), s4(a.shared);   // two fields swapped, of different sizes
+    CHECK(s4.id() != s1.id());
+    CHECK((!std::is_constructible_v<wotm::scenestream::In, std::vector<uint8_t> &&>));   // never over a temporary's bytes
 }
 
 // ---- fights with more than 8 monsters: the retail tables that stop the engine at 12, 13 and 15 (wotm_bigfight.hpp) ----

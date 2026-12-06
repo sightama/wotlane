@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROTOCOL, WIRE, WIRE_WATCH, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseVoice, parseWorld, worldRefusal, watchRefusal, LobbyClient, halfRateDevice, phoneDevice, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
+import { PROTOCOL, WIRE, WIRE_WATCH, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseVoice, parseWorld, worldRefusal, watchRefusal, LobbyClient, halfRateDevice, phoneDevice, thinSpectator, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
 
 const MATCH_LINE = 'MATCH lobby=QZXW players=2 stage=9 wins=2 mods=jump,turbo monsters=5,1 names=Ana,Bia ' +
   'seed=12345 step=1 you=1 token=00aa11bb22cc33dd port=7777';
@@ -65,6 +65,23 @@ test('matchEnv puts a fight on the server clock (clock=1) into the game, and say
   assert.equal(matchEnv(parseLine(line).fields, 'wss://example.org/match').WOTM_NETCLOCK, '1');
   assert.equal('WOTM_NETCLOCK' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match'), false);
   assert.ok(WIRE >= 6);   // the server clock is wire level 6 (proto::kWireClock): the page knows it
+});
+
+test('a thin spectator (?thin=1) says so in its HELLO, and its MATCH thin=1 puts the game in thin mode (WOTM_THIN)', () => {
+  assert.equal(thinSpectator('?thin=1'), true);
+  assert.equal(thinSpectator('?thin=0'), false);
+  assert.equal(thinSpectator(''), false);
+  const ws = new FakeSocket();
+  new LobbyClient(ws, 'wl-1', { thin: true });
+  ws.open();
+  assert.equal(ws.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} thin=1`);
+  const line = 'MATCH lobby=WRLD players=8 stage=9 wins=0 mods= monsters=3,1,2,4,5,7,8,9 names=Ana,CPU2,CPU3,CPU4,Bia,CPU6,CPU7,CPU8 '
+    + 'seed=5 step=2 bots=1,2,3,5,6,7 you=0 token=t port=7777 watch=1 thin=1';
+  const env = matchEnv(parseLine(line).fields, 'wss://example.org/match');
+  assert.equal(env.WOTM_THIN, '1');
+  assert.equal(env.WOTM_NETWATCH, '1');
+  assert.equal('WOTM_THIN' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match'), false);
+  assert.ok(WIRE >= 7);   // thin spectators are wire level 7 (proto::kWireThin)
 });
 
 test('LobbyClient.watch sends WATCH and resolves with the code; the server\'s wire level is read from WELCOME', async () => {

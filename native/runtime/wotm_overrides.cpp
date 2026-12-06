@@ -86,6 +86,8 @@ extern uint64_t g_wotmProfCyc[4096];
 extern uint32_t g_wotmFreeSpinPc;
 extern void (*g_wotmCallTrace)(const R5900Context *ctx, uint32_t targetPc);   // ps2_runtime.cpp (dispatchGuestBranch), WOTM_CALLTRACE
 bool wotmHeadless();   // wotm_live.inc: WOTM_HEADLESS=1, no window or audio device: fight frames unpaced, sound with no output
+bool wotmThin();         // wotm_thin.inc: WOTM_THIN=1, a thin spectator: it draws the server copy's frames with no game of its own
+void wotmThinWatch(uint8_t *rdram);   // wotm_thin.inc: the thin spectator's drawing of the server's frames, until the match ends
 void wotmCaptureFrame(const uint8_t *rdram);   // wotm_live.inc: copies the finished frame for native drawing
 void wotmCaptureDrop();   // wotm_framecapture.inc: drops what the hooks queued for the frame being built (a rollback goes back over it)
 void wotmCaptureScene(const uint8_t *rdram, int view);   // wotm_framecapture.inc: scene (objects, palettes, camera) on exit from hier(v, 0)
@@ -296,6 +298,7 @@ namespace
         void init();
     }
 #include "wotm_sync.inc"
+
     namespace wotm_modifiers   // wotm_modifiers.inc (below, after the RAM helpers it uses)
     {
         void fightStart(uint8_t *rdram);
@@ -1319,6 +1322,9 @@ namespace
             }
             wotm_rollback::g_paceWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - paceFrom).count();
 #endif
+            // a thin spectator: from the fight's first frame (rtMain's) it only draws the server's
+            if (wotmThin() && wotm_sync::g_levelLoaded && !redo && GPR_U32(ctx, 31) - kFightLoop < kFightLoopSize)
+                wotmThinWatch(rdram);
             wotm_rollback::played();               // the hybrid netcode's frame cost (WOTM_ROLLBACK)
             wotm_rollback::boundary(rdram, ctx);   // snapshot, synctest (WOTM_SYNCTEST)
             wotm_dropin::boundary(rdram, ctx);     // drop-in: the first frame, the state for a joiner, a joiner's restore and catch-up
@@ -3343,4 +3349,16 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         std::fprintf(stderr, "[wotm] updateRate >= %d (dt <= 1/%d) for the whole game (WOTM_RATEMIN)\n", g_minRate, g_minRate);
     else
         std::fprintf(stderr, "[wotm] updateRate unclamped (WOTM_RATEMIN=0)\n");
+}
+
+// the match connection's part of thin spectators (wotm_thin.inc): the copy's drawing out, a thin spectator's in
+void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes)
+{
+    if (wotm_sync::g_net)
+        wotm_sync::g_net->sendScene(frame, bytes);
+}
+bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes) { return wotm_sync::g_net && wotm_sync::g_net->takeScene(frame, bytes); }
+bool wotmNetRunning()   // and the window not closing
+{
+    return wotm_sync::g_net && wotm_sync::g_net->status() == wotm_net::MatchClient::Status::Running && !wotm_sync::stopRequested();
 }
