@@ -74,32 +74,35 @@ def main():
     out.write_bytes(b'')
 
     tmp = Path(tempfile.mkdtemp(prefix='safari_run_'))
-    site = tmp / 'site'
-    shutil.copytree(a.site, site)
-    shutil.copy(REPO / 'tools' / 'safari_collect.js', site / 'safari_collect.js')
-    index = (site / 'index.html').read_text()
-    marker = '<script src="support.js"></script>'
-    if marker not in index:
-        sys.exit('error: index.html has no support.js script tag to put the collector before')
-    (site / 'index.html').write_text(index.replace(marker, '<script src="safari_collect.js"></script>\n' + marker, 1))
-
-    handler = collecting_handler(out)
-    server = serve_web.Server(('127.0.0.1', 0), lambda *args, **kw: handler(*args, site=site, data=a.data, **kw))
-    port = server.server_address[1]
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-
+    server = None
     was_running = subprocess.run(['pgrep', '-x', 'Safari'], capture_output=True).returncode == 0
-    url = f'http://127.0.0.1:{port}/?WOTM_MATCH={a.match}&WOTM_AIVSAI=1&__env={urllib.parse.quote(json.dumps(env))}'
-    print(f'safari_run: {a.site.name}, match {a.match}, {a.minutes} min, env {env}; log {out}')
-    subprocess.run(['open', *([] if a.front else ['-g']), '-a', 'Safari', url], check=True)   # -g: do not bring it to the front
-    time.sleep(a.minutes * 60)
+    try:
+        site = tmp / 'site'
+        shutil.copytree(a.site, site)
+        shutil.copy(REPO / 'tools' / 'safari_collect.js', site / 'safari_collect.js')
+        index = (site / 'index.html').read_text()
+        marker = '<script src="support.js"></script>'
+        if marker not in index:
+            sys.exit('error: index.html has no support.js script tag to put the collector before')
+        (site / 'index.html').write_text(index.replace(marker, '<script src="safari_collect.js"></script>\n' + marker, 1))
 
-    server.shutdown()
-    if not was_running and not a.keep_safari:
-        pid = subprocess.run(['pgrep', '-x', 'Safari'], capture_output=True, text=True).stdout.split()
-        for p in pid:
-            subprocess.run(['kill', p])   # Safari was not running before this script started it
-    shutil.rmtree(tmp, ignore_errors=True)
+        handler = collecting_handler(out)
+        server = serve_web.Server(('127.0.0.1', 0), lambda *args, **kw: handler(*args, site=site, data=a.data, **kw))
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        url = f'http://127.0.0.1:{port}/?WOTM_MATCH={a.match}&WOTM_AIVSAI=1&__env={urllib.parse.quote(json.dumps(env))}'
+        print(f'safari_run: {a.site.name}, match {a.match}, {a.minutes} min, env {env}; log {out}')
+        subprocess.run(['open', *([] if a.front else ['-g']), '-a', 'Safari', url], check=True)   # -g: do not bring it to the front
+        time.sleep(a.minutes * 60)
+    finally:   # also on an error or Ctrl-C: the server stops, a Safari this started ends, the copy of the site goes
+        if server:
+            server.shutdown()
+        if not was_running and not a.keep_safari:
+            pid = subprocess.run(['pgrep', '-x', 'Safari'], capture_output=True, text=True).stdout.split()
+            for p in pid:
+                subprocess.run(['kill', p])   # Safari was not running before this script started it
+        shutil.rmtree(tmp, ignore_errors=True)
 
     text = out.read_text(errors='replace')
     print('\n'.join(l[:300] for l in text.splitlines() if '[safari]' in l or '[page' in l)[:2000])

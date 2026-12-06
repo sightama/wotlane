@@ -15,13 +15,18 @@
       if (v && Array.isArray(v.preRun)) v.preRun.push(() => Object.assign(v.ENV, env));
     },
   });
-  const post = (text) => fetch('/__collect', { method: 'POST', body: text, keepalive: true }).catch(() => {});
+  // resolves true once the server has the text (no keepalive: it refuses bodies over 64 KiB, and a busy boot logs more than that)
+  const post = (text) => fetch('/__collect', { method: 'POST', body: text }).then((r) => r.ok, () => false);
   post(`[safari] ${navigator.userAgent} isolated=${globalThis.crossOriginIsolated} jspi=${typeof WebAssembly.Suspending} ` +
     `sab=${typeof SharedArrayBuffer} env=${JSON.stringify(env)}`);
-  let seen = 0;
+  let seen = 0, sending = false;   // log lines the server has; a batch in flight (the next one waits for it, so none is lost or sent twice)
   setInterval(() => {
     const log = window.wotmLog || [];
-    if (log.length > seen) { post(log.slice(seen).join('\n')); seen = log.length; }
+    if (!sending && log.length > seen) {
+      const upto = log.length;
+      sending = true;
+      post(log.slice(seen, upto).join('\n')).then((ok) => { if (ok) seen = upto; sending = false; });
+    }
     if (globalThis.wotmFrames) post(`[frames] ${JSON.stringify(globalThis.wotmFrames)} t=${performance.now().toFixed(0)}`);
     const heap = window.Module && window.Module.HEAPF32;
     post(`[device] gl_sw=${window.wotmSoftwareGl} gpu=${window.wotmGpu} wasm_mb=${heap ? heap.buffer.byteLength / 1048576 : '?'} ` +

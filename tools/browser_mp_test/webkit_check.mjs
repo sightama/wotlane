@@ -1,6 +1,6 @@
 // ABOUTME: Checks a built web dist in Playwright's WebKit (Safari's engine, headless and muted): as Safari on a Mac and as an iPhone held
 // ABOUTME: sideways, it boots an AI vs AI fight and prints a table: support check, fight start, frames, GPU drawing, saves, touch controls.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -8,7 +8,7 @@ import { REPO, freePort, loadPlaywright } from './lib/infra.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/webkit_check.mjs [--site DIR] [--data DIR] [--secs N] [--view mac|iphone|both] [--out DIR]
   --site   built page (default <runtime>/web_dist)        --data  game.iso and SCUS_971.97 (default <runtime>/web_data)
-  --secs   how long the fight runs after it starts (default 30)   --view  which views to run (default both)
+  --secs   how long the fight runs after it starts, at least 10 (default 30)   --view  which views to run (default both)
   --out    where screenshots and logs go (default a new folder under the OS temp dir)
 Each view runs in its own new WebKit profile (persistent, so OPFS works as in Safari: Playwright's throwaway contexts refuse OPFS).
 The game is muted (WOTM_MUTE=1 and the page volume at 0): WebKit has no mute switch. Exit 1 when a check fails.
@@ -27,11 +27,12 @@ function args() {
     else if (k === '--out') o.out = v();
     else { console.error(USAGE); process.exit(2); }
   }
-  if (!['mac', 'iphone', 'both'].includes(o.view) || !(o.secs >= 0)) { console.error(USAGE); process.exit(2); }
+  if (!['mac', 'iphone', 'both'].includes(o.view) || !(o.secs >= 10)) { console.error(USAGE); process.exit(2); }
   const rt = join(REPO, 'runtime');
   o.site = resolve(o.site || join(rt, 'web_dist'));
   o.data = resolve(o.data || join(rt, 'web_data'));
   o.out = resolve(o.out || mkdtempSync(join(tmpdir(), 'webkit_check_')));
+  mkdirSync(o.out, { recursive: true });
   return o;
 }
 
@@ -79,10 +80,14 @@ async function runView(pw, o, port, view) {
     }
     check('the fight starts', started, started ? `${((Date.now() - t0) / 1000).toFixed(1)} s` : (await log()).slice(-3).join(' | '));
     if (started) {
-      const before = (await log()).filter((l) => FRAME.test(l)).length;
-      await sleep(o.secs * 1000);
-      const frames = (await log()).filter((l) => FRAME.test(l));
-      check(`the fight keeps running for ${o.secs} s (a [native] frame line every 300 game frames)`, frames.length > before, frames.at(-1) ?? 'none');
+      // the game frame from the last [native] line (one every 300 game frames), read at the start, half way and the end: it must go up
+      // in both halves (a fight that stalls or stops after a few seconds fails), and the page must not have stopped
+      const lastFrame = async () => Number(FRAME.exec((await log()).filter((l) => FRAME.test(l)).at(-1) ?? '')?.[1] ?? -1);
+      const at = [await lastFrame()];
+      for (let i = 0; i < 2; i++) { await sleep(o.secs * 500); at.push(await lastFrame()); }
+      const status = await page.evaluate(() => document.getElementById('status')?.textContent || '');
+      check(`the fight keeps running for ${o.secs} s`, at[1] > at[0] && at[2] > at[1] && !status.startsWith('Stopped:'),
+        `game frame ${at.join(' -> ')}${status.startsWith('Stopped:') ? `; ${status}` : ''}`);
     }
 
     const env = await page.evaluate(() => window.Module?.ENV ?? null).catch(() => null);
@@ -114,18 +119,17 @@ async function runView(pw, o, port, view) {
       check('the touch controls are up', touch.on && touch.buttons > 10, `${touch.buttons} buttons shown`);
       const cross = page.locator('#touchpad .tp-ctl[data-id=cross]');
       let pressed = false;
-      if (await cross.count()) {
-        const box = await cross.boundingBox();
-        const cdp = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      const box = (await cross.count()) ? await cross.boundingBox() : null;   // null while the controls are hidden
+      if (box) {
+        const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
         await page.evaluate(({ x, y }) => {
-          const el = document.elementFromPoint(x, y);
-          el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', clientX: x, clientY: y, isPrimary: true }));
-        }, cdp);
+          document.elementFromPoint(x, y)?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 7, pointerType: 'touch', clientX: x, clientY: y, isPrimary: true }));
+        }, point);
         await sleep(100);
         pressed = await page.evaluate(() => navigator.getGamepads().some((p) => p?.buttons?.[0]?.pressed));
         await page.evaluate(({ x, y }) => {
-          document.elementFromPoint(x, y).dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 7, pointerType: 'touch', clientX: x, clientY: y, isPrimary: true }));
-        }, cdp);
+          document.elementFromPoint(x, y)?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 7, pointerType: 'touch', clientX: x, clientY: y, isPrimary: true }));
+        }, point);
       }
       check('a touch on the cross button presses the virtual pad', pressed);
       const tip = await page.evaluate(async () => {
