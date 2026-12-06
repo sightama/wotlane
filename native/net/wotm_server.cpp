@@ -45,7 +45,7 @@ namespace
                     "  --world-stages   the cities in rotation order, stock stage numbers (default 1,2,4,7,9,11: Midtown Park, Gamblers Gulch,\n"
                     "                   Metro City, Baytown, Tsunopolis, Capitol); the first fight is on Tsunopolis (9)\n"
                     "  --spectators     watchers a lobby takes at most (WATCH; default 8); 0 refuses every watcher\n"
-                    "  --spectate-delay seconds the watchers see the fight late (default 0; under 7), against stream sniping\n"
+                    "  --spectate-delay seconds the watchers see the fight late (default 0, at most 7), against stream sniping\n"
                     "  --master    run the master server instead: the list of servers that announce themselves\n");
         return 2;
     }
