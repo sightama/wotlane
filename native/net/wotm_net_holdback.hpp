@@ -66,6 +66,15 @@ namespace wotm_net
             awaySince_.resize(members.size(), -1.0);
             awaySamples_.resize(members.size(), 0);
             awayBack_.resize(members.size(), 0);
+            int active = 0;
+            for (const Member &m : members)
+                active += m.active;
+            // with two players nobody can be named: when a third takes a seat (in a world fight of two people and bots, a joiner), the
+            // pace before it does not count, and the window starts over
+            const bool judgeable = active > 2;
+            if (judgeable && !judgeable_)
+                restart();
+            judgeable_ = judgeable;
             const int back = aloneAtBack(members, members);
             for (size_t i = 0; i < members.size(); ++i)
             {
@@ -79,15 +88,6 @@ namespace wotm_net
                 ++awaySamples_[i];
                 awayBack_[i] += back == static_cast<int>(i);
             }
-            int active = 0;
-            for (const Member &m : members)
-                active += m.active;
-            // with two players nobody can be named: when a third takes a seat (in a world fight of two people and bots, a joiner), the
-            // pace before it does not count, and the window starts over
-            const bool judgeable = active > 2;
-            if (judgeable && !judgeable_)
-                restart();
-            judgeable_ = judgeable;
             samples_.push_back({t, frame, members});
             // the window starts at the newest sample that is at least kSlowWindowSec old (samples come every 100 ms or a little more)
             while (samples_.size() > 1 && samples_[1].t <= t - kSlowWindowSec + 1e-6)
