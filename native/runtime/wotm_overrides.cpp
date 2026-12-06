@@ -354,7 +354,7 @@ namespace
     // Direct match, WOTM_MATCH="<player monster>[,<AI>...up to 12],<stage>" (indices into MonsterLongNames and GameLevelNames;
     // "3,1,1" = lizard vs monkey in central; "3,1,2,5,1" = lizard vs monkey, robot and mantis): userintMain (0x1D9868) doesn't open
     // the menu and returns 0 (start the session) with the shell set up the way the menu leaves it for "1 player vs CPU" (measured with dumps at
-    // the end of the -Auto script's menu): challenge (m_mode 2), 1 player + 0 to 7 AIs (m_monsterSel[4 + i], m_costume[2 + i]), 3 lives. Each monster
+    // the end of the -Auto script's menu): challenge (m_mode 2), 1 player + 0 to 12 AIs (m_monsterSel[4 + i], m_costume[2 + i]; past 8 monsters wotm_bigfight.inc), 3 lives. Each monster
     // accepts a costume as "<monster>:<0-3>" ("3:2,1:1,1"); without ":" or with a costume already taken by the same monster, it gets the lowest
     // free one (the menu doesn't allow two of the same in the same costume). The one difference is m_killTarget 0 (the menu sets 1): with no
     // win target, EvaluateOnePlayerChallengeStatus just revives the knocked-down monster and the fight goes on, without the "PLAY AGAIN" dialog
@@ -469,6 +469,7 @@ namespace
             else if (costumeSlot != 12)   // m_costume[12] is m_mode (written below); 13 to 16 are wotm_bigfight's borrowed words
                 WRITE32(kShell + 0x2BE0 + 4 * costumeSlot, costume);
         }
+        wotm_bigfight::keepCostumeWords(rdram);   // m_costume[13..16], lent again around a retry's InitPlayers
         WRITE32(kShell + 0x2A44, static_cast<uint32_t>(g_matchKillTarget));   // m_killTarget
         WRITE32(kShell + 0x2BB0, static_cast<uint32_t>(g_matchLevel));   // m_levelNum
         wotm_stagemap::setActive(g_matchMap);                            // after Shell::LoadUserintDB cleared it (wotm_stagemap.inc)
@@ -1518,7 +1519,7 @@ namespace
         {
             const uint32_t ngpN = wotm_bigfight::ngpCount(rdram, READ8(kFileStatus + 0x74));
             const uint32_t slot = wotm_bigfight::nextNgpSlot(rdram, kFileStatus + 0x3C + 4 * ngpN);   // a big fight's table (wotm_bigfight.inc)
-            if (ngpN >= 1 && ngpN <= 31 && READ32(slot) < kHighBase)
+            if (ngpN >= 1 && ngpN <= (wotm_bigfight::active() ? 31u : 13u) && READ32(slot) < kHighBase)
                 WRITE32(slot, kHighBase);
         }
         g_origLoadMonstersDB(rdram, ctx, runtime);
@@ -2467,7 +2468,7 @@ namespace
     {
         uint32_t lo = 0, hi = 0;
         uint64_t tex0 = 0;
-    } g_portraits[16];
+    } g_portraits[wotm::bigfight::kSlots];   // one per loaded NGP file: up to 32 in a big fight
     unsigned g_portraitGen = 0;
 
     uint64_t monsterPortrait(uint8_t *rdram, uint32_t m)
@@ -2484,16 +2485,19 @@ namespace
         if (!ramOk(cs, 4u))
             return 0;
         const uint32_t ep = FAST_READ32(cs) & 0x1FFFFFFFu;
-        const uint32_t n = FAST_READ8(kFileStatus + 0x74);
-        for (uint32_t i = 1; i < n && i < 13; ++i)
+        namespace bf = wotm::bigfight;
+        const bool big = bf::FileTable::active(rdram);   // a fight of more than 8 monsters: the 32-file table (wotm_bigfight.inc)
+        const uint32_t n = big ? uint32_t(bf::FileTable::count(rdram, bf::kNgp)) : FAST_READ8(kFileStatus + 0x74);
+        const uint32_t ngp = big ? bf::FileTable::arrayAt(bf::kNgp) : kFileStatus + 0x3C;
+        for (uint32_t i = 1; i < n && i < (big ? bf::kSlots - 1 : 13u); ++i)
         {
-            const uint32_t lo = FAST_READ32(kFileStatus + 0x3C + 4 * i), hi = FAST_READ32(kFileStatus + 0x3C + 4 * (i + 1));
+            const uint32_t lo = FAST_READ32(ngp + 4 * i), hi = FAST_READ32(ngp + 4 * (i + 1));
             if (ep < lo || ep >= hi || !ramOk(lo, hi - lo))
                 continue;
             for (const PortraitCache &c : g_portraits)
                 if (c.lo == lo && c.hi == hi)
                     return c.tex0;
-            const uint32_t resBase = FAST_READ16(kFileStatus + 0x168 + 2 * (i - 1));
+            const uint32_t resBase = big ? bf::FileTable::max(rdram, bf::kMaxResAddr, i - 1) : FAST_READ16(kFileStatus + 0x168 + 2 * (i - 1));
             uint64_t found = 0;
             for (uint32_t a = (lo + 7u) & ~7u; a + 8u <= hi && !found; a += 8u)
             {

@@ -27,10 +27,19 @@ namespace wotm_bigfight
     // the match setup writes m_costume[13..16] into the four borrowed Shell words: their own values are kept first
     void lendCostumeWords(uint8_t *rdram)
     {
-        if (g_on)
-            g_fight.costumes.lend(rdram, wotm::sym::shellInfo);
+        if (!g_on)
+            return;
+        g_fight.costumes.giveBack(rdram, wotm::sym::shellInfo);   // a fight whose load never reached InitPlayers
+        g_fight.costumes = bf::CostumeLend{};
+        g_fight.costumes.lend(rdram, wotm::sym::shellInfo);
     }
-    void addFile(uint8_t *rdram, bf::Kind k, uint32_t addr, uint32_t size);
+    // after the match setup wrote them: the fight's costumes, lent again around every later InitPlayers (a retry or rematch calls it in place)
+    void keepCostumeWords(uint8_t *rdram)
+    {
+        if (g_on)
+            g_fight.costumes.keep(rdram, wotm::sym::shellInfo);
+    }
+    void addFile(uint8_t *rdram, PS2Runtime *runtime, bf::Kind k, uint32_t addr, uint32_t size);
 
     // ---- the 27 file.cpp accessors ----
     Fn g_orig[27] = {};
@@ -75,9 +84,9 @@ namespace wotm_bigfight
     WOTM_BF_HOOK(16, idxOfAddr, ret(ctx, bf::FileTable::idxOfAddr(rdram, bf::kTex, a0(ctx))))
     WOTM_BF_HOOK(17, idxOfResAddr, ret(ctx, bf::FileTable::idxOfAddr(rdram, bf::kRes, a0(ctx))))
     WOTM_BF_HOOK(18, idxOfName, ret(ctx, bf::FileTable::idxOfName(rdram, a0(ctx))))
-    WOTM_BF_HOOK(19, addNgp, addFile(rdram, bf::kNgp, a0(ctx), a1(ctx)); ctx->pc = GPR_U32(ctx, 31))
-    WOTM_BF_HOOK(20, addTex, addFile(rdram, bf::kTex, a0(ctx), a1(ctx)); ctx->pc = GPR_U32(ctx, 31))
-    WOTM_BF_HOOK(21, addRes, addFile(rdram, bf::kRes, a0(ctx), a1(ctx)); ctx->pc = GPR_U32(ctx, 31))
+    WOTM_BF_HOOK(19, addNgp, addFile(rdram, runtime, bf::kNgp, a0(ctx), a1(ctx)); ctx->pc = GPR_U32(ctx, 31))
+    WOTM_BF_HOOK(20, addTex, addFile(rdram, runtime, bf::kTex, a0(ctx), a1(ctx)); ctx->pc = GPR_U32(ctx, 31))
+    WOTM_BF_HOOK(21, addRes, addFile(rdram, runtime, bf::kRes, a0(ctx), a1(ctx)); ctx->pc = GPR_U32(ctx, 31))
     WOTM_BF_HOOK(22, addName, bf::FileTable::addName(rdram, a0(ctx)); ctx->pc = GPR_U32(ctx, 31))
     WOTM_BF_HOOK(23, onlyNgp, bf::FileTable::only(rdram, bf::kNgp, a0(ctx), a1(ctx)); ctx->pc = GPR_U32(ctx, 31))
     WOTM_BF_HOOK(24, onlyTex, bf::FileTable::only(rdram, bf::kTex, a0(ctx), a1(ctx)); ctx->pc = GPR_U32(ctx, 31))
@@ -85,13 +94,17 @@ namespace wotm_bigfight
     WOTM_BF_HOOK(26, initBeforeDbLoad, bf::FileTable::clearMax(rdram); ctx->pc = GPR_U32(ctx, 31))
 #undef WOTM_BF_HOOK
 
-    void addFile(uint8_t *rdram, bf::Kind k, uint32_t addr, uint32_t size)
+    void addFile(uint8_t *rdram, PS2Runtime *runtime, bf::Kind k, uint32_t addr, uint32_t size)
     {
         if (bf::FileTable::add(rdram, k, addr, size))
             return;
-        // refused: past the 32nd file, or the file would reach the tables (it would overwrite them); the fight can't load right
-        std::fprintf(stderr, "[bigfight] ERROR: fileStatus file left out (kind %u at 0x%07x, %u bytes): %s\n", unsigned(k), addr, size,
-                     bf::FileTable::count(rdram, k) + 1 >= int32_t(bf::kSlots) ? "past the 32nd" : "it reaches the big-fight tables");
+        // a file the table can't hold would leave the loader's next address (and the drawing) without it: stop rather than play on
+        if (bf::FileTable::count(rdram, k) + 1 >= int32_t(bf::kSlots))
+            std::fprintf(stderr, "[bigfight] ERROR: fileStatus: a file past the 32nd (kind %u at 0x%07x); stopping\n", unsigned(k), addr);
+        else   // its bytes stopped short (cdRead below lets no read onto the tables), but its rounded end, the next load address, reaches them
+            std::fprintf(stderr, "[bigfight] ERROR: a file at 0x%07x (%u bytes) ends inside the big-fight tables at 0x%07x; stopping\n",
+                         addr, size, bf::kBase);
+        runtime->requestStop();
     }
 
     // Shell::LoadMonstersDB's next NGP slot (the 64 MB loader moves it above 32 MB): the table's in a big fight
@@ -200,7 +213,7 @@ namespace wotm_bigfight
         if (ctx->pc != ra)
             std::fprintf(stderr, "[bigfight] EnemyInfo user 0x%06x left at pc 0x%06x, not its return 0x%06x: the 16th row may be out of place\n",
                          kEnemyInfoUsers[K], ctx->pc, ra);
-        else if (K == kGetInfo)   // its callers read the Info after the row went back: one in the 16th row is read from the side buffer
+        else if (K == kGetInfo && g_fight.rows.depth == 0)   // its callers read the Info after the row went back: one in the 16th row is read from the side buffer
         {
             const uint32_t v0 = GPR_U32(ctx, 2), rebased = bf::RowSwap::rebase(v0);
             g_rebased += rebased != v0;
@@ -214,11 +227,32 @@ namespace wotm_bigfight
     Fn g_origInitPlayers = nullptr;
     void initPlayers(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        if (g_on)   // still lent from the match setup on the first; lent again on a retry or rematch
+            g_fight.costumes.lendAgain(rdram, wotm::sym::shellInfo);
         g_origInitPlayers(rdram, ctx, runtime);
         g_fight.costumes.giveBack(rdram, wotm::sym::shellInfo);
     }
 
-    // After the 64 MB loader and every other hook on these functions: these wrap theirs
+    // ---- sceCdRead(lsn, sectors, buf, mode): every disc file the game loads goes through it. In a big fight a read onto the tables'
+    // page is refused before its bytes land (the fight's file table and 16th row would be gone) and the runtime stops. The read reports
+    // success, so the game's read loops (fileReadf retries a failed read forever) return to where the stop takes effect.
+    Fn g_origCdRead = nullptr;
+
+    void cdRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t sectors = GPR_U32(ctx, 5), buf = GPR_U32(ctx, 6);
+        if (!g_on || !bf::readReachesTables(buf, sectors))
+        {
+            g_origCdRead(rdram, ctx, runtime);
+            return;
+        }
+        std::fprintf(stderr, "[bigfight] ERROR: a disc read of %u sectors into 0x%07x would overwrite the big-fight tables at 0x%07x; "
+                             "stopping\n", sectors, buf & bf::kRamMask, bf::kBase);
+        runtime->requestStop();
+        ret(ctx, 1);
+    }
+
+    // After the 64 MB loader, the mods' sceCdRead and every other hook on these functions: these wrap theirs
     void install(PS2Runtime &runtime)
     {
         struct Hook { uint32_t addr; Fn fn; };
@@ -251,5 +285,7 @@ namespace wotm_bigfight
                 runtime.registerFunction(kEnemyInfoUsers[k], users[k]);
         if ((g_origInitPlayers = runtime.lookupFunction(wotm::fn::InitPlayers__5Shell)))
             runtime.registerFunction(wotm::fn::InitPlayers__5Shell, &initPlayers);
+        if ((g_origCdRead = runtime.lookupFunction(wotm::fn::sceCdRead)))
+            runtime.registerFunction(wotm::fn::sceCdRead, hostLeaf<cdRead>);
     }
 }

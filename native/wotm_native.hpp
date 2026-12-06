@@ -7,6 +7,7 @@
 // Game conventions (PS2): row vectors (p' = p * M), world is Z-up, float32 little-endian.
 #pragma once
 #include "wotm_syms.h"   // wotm::sym / wotm::fn: ELF addresses by name (tools/native_syms.py --gen)
+#include "wotm_fileview.hpp"   // the loaded files: fileStatus, or a big fight's 32-file table in its place
 #include "wotm_glsl.hpp"   // the shaders below are GLSL 330; the browser build needs GLSL ES
 
 #include <algorithm>
@@ -960,19 +961,19 @@ public:
             return png && texmods::loadPng(*png, what, 1u << t0.tw, 1u << t0.th, rawAlpha, tcc, px, w, h, hiAlpha);
         }
         if (!texId || texId >= 1000) return false;
-        const uint32_t fs = addr::fileStatus;
+        const FileView fv(ram);
         const uint32_t ptr = ram.u32(addr::texInfo + 16 * texId) & 0x0FFFFFFF;
-        const int nNames = ram.u8(fs + 0x74);
-        // .TEX (texAddr @0x00, texLoaded @0x38) and, for the regular textures that live in the .RTX, resAddr @0x78 / resLoaded @0xB0
+        const int nNames = fv.count(1);
+        // .TEX (texAddr, texLoaded) and, for the regular textures that live in the .RTX, resAddr / resLoaded
         for (const bool rtx : {false, true}) {
-            const uint32_t tab = rtx ? fs + 0x78 : fs;
-            const int n = std::min<int>(ram.u8(rtx ? fs + 0xB0 : fs + 0x38), std::min(nNames, 14));
+            const int kind = rtx ? 2 : 0;
+            const int n = std::min<int>(fv.count(kind), std::min(nNames, fv.slots()));
             for (int i = 0; i < n; ++i) {
-                const uint32_t a = ram.u32(tab + 4 * uint32_t(i)) & 0x0FFFFFFF, b = ram.u32(tab + 4 * uint32_t(i + 1)) & 0x0FFFFFFF;
+                const uint32_t a = fv.addr(kind, i) & 0x0FFFFFFF, b = fv.addr(kind, i + 1) & 0x0FFFFFFF;
                 if (ptr < a || ptr >= b) continue;
                 std::string stem;
                 for (int c = 0; c < 8; ++c) {
-                    const char ch = char(ram.u8(fs + 0xB1 + 9 * uint32_t(i) + uint32_t(c)));
+                    const char ch = char(fv.nameChar(i, c));
                     if (!ch) break;
                     stem += char(std::toupper(static_cast<unsigned char>(ch)));
                 }
@@ -1009,19 +1010,19 @@ public:
     // Loads the level and monsters of the current game from the extracted disc (`root` contains LVL/ and MON/). Idempotent: only redoes
     // it when the names/bases in fileStatus change. Returns true if it found at least the level file.
     bool loadResources(const Ram &ram, const std::string &rootArg, std::string *log = nullptr) {
-        const uint32_t fs = addr::fileStatus;
-        const int n = ram.u8(fs + 0xB0);
-        if (n < 1 || n > 14) return false;
+        const FileView fv(ram);
+        const int n = fv.count(2);
+        if (n < 1 || n > fv.slots()) return false;
         uint32_t sig = ram.u32(addr::tempVramTexAddr) * 2654435761u;
         std::vector<std::string> names;
         names.resize(size_t(n));
         for (int i = 0; i < n; ++i) {
             for (int c = 0; c < 8; ++c) {
-                const char ch = char(ram.u8(fs + 0xB1 + 9 * i + c));
+                const char ch = char(fv.nameChar(i, c));
                 if (!ch) break;
                 names[size_t(i)] += char(std::toupper(static_cast<unsigned char>(ch)));
             }
-            sig = (sig ^ ram.u16(fs + 0x14C + 2 * i)) * 16777619u;
+            sig = (sig ^ fv.max(1, i)) * 16777619u;
             for (char ch : names[size_t(i)]) sig = (sig ^ uint8_t(ch)) * 16777619u;
         }
         if (resSig_ == sig && !rtxPal.empty()) return true;
@@ -1045,8 +1046,8 @@ public:
         if (log) *log = names[0] + (lvl ? "" : " (not found)");
         for (int i = 1; i < n; ++i) {
             if (names[size_t(i)].empty()) continue;
-            const bool ok = rtx("MON/" + names[size_t(i)] + ".RTX", ram.u16(fs + 0x14C + 2 * (i - 1)), true,
-                                ram.u16(fs + 0x168 + 2 * (i - 1)));   // the previous file's maxTexAddr and maxResAddr
+            const bool ok = rtx("MON/" + names[size_t(i)] + ".RTX", fv.max(1, i - 1), true,
+                                fv.max(2, i - 1));   // the previous file's maxTexAddr and maxResAddr
             if (log) *log += " " + names[size_t(i)] + (ok ? "" : "(?)");
         }
         invalidate();
