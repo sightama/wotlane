@@ -530,20 +530,26 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   none, its previous input with no mouse motion; a bot's seat and a joiner's before its takeover, bot inputs; a seat that left,
   neutral. A proposal more than 2 s ahead of the sealed frames is refused. Every member gets every seat's sealed inputs, its own
   included.
-- **Each member's delay** covers its own path only: `clock::adviseDelay` is its own round trip plus 5 ms in frames, less its rollback
-  window (`Window`), between 1 and 15; the others' windows and round trips do not count. It is corrected by the member's slack (how long
-  before its frame's deadline each proposal arrived): one frame more as soon as two came late, one less after a full 8 s where every
-  one came with more than a frame plus the margin to spare. `event=delay ... clock=1` in the diagnostics.
+- **Each member's delay** covers its own path only: `clock::adviseDelay` is a frame (its sample is taken at its frame's end) plus its
+  own round trip plus 5 ms in frames, less its rollback window (`Window`), between 1 and 15; the others' windows and round trips do not
+  count. It is corrected by the member's slack (how long before its frame's deadline each proposal arrived): one frame more as soon as
+  two came late (none while its round trip rises: that part covers it), one less after a full 8 s where every one came with more than a
+  frame plus the margin to spare. The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
+  diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones, by its proposals)
+  and `slack_min_ms`, `slack_med_ms` (its proposals' slack in the window).
 - **Nobody holds the match back.** The holdback and the `HOLD` note are off. A member whose proposals trail the sealed frames by
   `clockBehindMs` (5 s; not in the first `clockGraceMs`, 10 s, of the frames moving) is taken out with "your device or connection could
   not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time.
 - **The member's game** (`MatchClient` with `ClientConfig::clock`): its own samples are proposals sent to the server, its own seat's
   inputs in the timeline are the sealed ones, and `prediction(player, frame)` predicts its own seat by what it proposed for that frame.
-  A joiner of a clock fight must be at level 6 (else `ERROR world-busy`).
+  The sealed frames pace the game (`wotm_sync::clockBehind`): the vsync pacing wait is skipped while the next frame is already sealed,
+  or with rollback while it is less than its window past the sealed frames. A joiner of a clock fight must be at level 6 (else
+  `ERROR world-busy`), and gets nothing of its seat's last holder (no proposals, slack or delay).
 - **Diagnostics:** `event=clock_start frame= ms= all=` when the frames start moving.
 - **Checks:** `wotm_net_test clock_` (the seal's rules, the delay and slack, a fight on the server's frames at 30 Hz with the copy
-  running the same inputs, a member whose uplink is held 200 ms holding nobody back, a member who stops taken out, an older member
-  keeping lockstep, a joiner, the own seat predicted from its proposal until sealed).
+  running the same inputs, a member whose uplink is held 200 ms holding nobody back, the advice waiting for a member still loading, a
+  stall of the server's own taking nobody out, a member who stops taken out, an older member keeping lockstep, a joiner and one taking a
+  seat whose holder proposed far ahead, the own seat predicted from its proposal until sealed).
 
 ## Voice chat
 
