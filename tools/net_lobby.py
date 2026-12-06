@@ -11,6 +11,8 @@
       creates the lobby (you are the owner; the code goes to stderr), starts the match once <players> are in it and prints NAME=value
   python tools/net_lobby.py --server <host>:<port> --code <code> --name Bia --monster 1 [--password <password>]
       joins the lobby by code, waits for the owner to start and prints NAME=value, one per line
+      (with --stay the lobby connection stays open after that until the tool is stopped: the world frees a mid-fight joiner's
+      reserved seat when its lobby connection goes before its game reaches the fight)
   python tools/net_lobby.py --server <host>:<port> --group Ana,Bia --monsters 3,1 --stage 1 [--wins N] --env-dir <folder>
       joins with several names at once (testing on one PC: the first creates and starts) and writes <folder>/env_<n>.txt per player
 
@@ -260,6 +262,7 @@ def main():
     ap.add_argument('--create', metavar='LOBBY')
     ap.add_argument('--code')
     ap.add_argument('--watch', action='store_true', help='with --code: watch the lobby (no seat) instead of joining it')
+    ap.add_argument('--stay', action='store_true', help='after printing the environment, keep the lobby connection open until stopped')
     ap.add_argument('--password')
     ap.add_argument('--name')
     ap.add_argument('--monster', default='0')   # a number, or <monster>:<skin id> (a mod skin)
@@ -319,6 +322,14 @@ def main():
                 m.join(a.code, a.name, a.monster, a.password)
             for k, v in match_env(m.wait_match(), host).items():
                 print(f'{k}={v}')
+            if a.stay:
+                sys.stdout.flush()
+                m.sock.settimeout(None)
+                try:
+                    while True:   # the server's lines (WORLD, PINGS...) are read and dropped, so they never pile up
+                        m.read()
+                except (LobbyError, OSError):
+                    pass
         return 0
     except (LobbyError, OSError) as e:
         print(f'lobby: {e}', file=sys.stderr)

@@ -156,6 +156,33 @@ class LobbyTest(unittest.TestCase):
                 mw = w.wait_match()
                 self.assertEqual(mw['watch'], '1')   # no join=1: the fight is in progress only once a game connects
 
+    def test_stay_keeps_the_lobby_connection_after_the_environment(self):
+        # --stay: the environment comes out as usual and the lobby connection stays until the tool is stopped (the world frees a
+        # joiner's reserved seat when its lobby connection goes before its game reaches the fight)
+        self.server.kill()
+        self.server.wait()
+        self.server = subprocess.Popen([str(SERVER), '--port', str(self.port), '--world', '--world-wait', '1'], stdout=subprocess.DEVNULL)
+        time.sleep(0.3)
+        tool = [sys.executable, str(REPO / 'tools' / 'net_lobby.py'), '--server', f'127.0.0.1:{self.port}', '--build', 'b1']
+        ana = subprocess.Popen(tool + ['--code', 'WRLD', '--name', 'Ana', '--monster', '3', '--stay'], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+        try:
+            env = {}
+            deadline = time.time() + 10
+            while 'WOTM_NETBOTS' not in env and time.time() < deadline:
+                line = ana.stdout.readline()
+                if '=' in line:
+                    env[line.split('=', 1)[0]] = line.split('=', 1)[1].strip()
+            self.assertEqual(env.get('WOTM_NETBOTS'), '1,2,3,4,5,6,7')
+            time.sleep(1.0)
+            self.assertIsNone(ana.poll())   # still running, its connection still open
+            with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as o:
+                world = [l for l in o.list() if l['code'] == 'WRLD'][0]
+                self.assertIn('Ana', world['names'])
+        finally:
+            ana.terminate()
+            ana.communicate(timeout=10)
+
     def test_server_errors_raise(self):
         with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as a, net_lobby.Lobby('127.0.0.1', self.port, 'other') as b:
             code = a.create('Sala', 'Ana', 3)
