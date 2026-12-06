@@ -26,6 +26,7 @@ public:
     // the frame's sample: `btns` as the pad has them now, returned as the sample to send
     uint16_t sample(uint16_t btns, double nowMs)
     {
+        releasedInWait_ = static_cast<uint16_t>(shown_ & ~held_);   // shown by the last sample, seen let go by a poll since
         note(btns, nowMs);
         pressAt_ = 0.0;
         live_ = false;
@@ -79,7 +80,11 @@ private:
             live_ = true;
             return btns;
         }
-        if (taps_.front().buttons & shown_)   // its button was down in the last sample: a sample without it first, so it is a new press
+        // its button was down in the last sample, or a button the last sample showed down was let go during a wait (the press waited in
+        // the queue, or a poll saw the release): a sample without them first. The game's menus take one press per player until a frame
+        // with no button down (inputGetInput's latch, cleared by inputUpdate), so a press that follows another with no such frame
+        // between is not seen (#334). A roll from one button to another within one sample, with no wait, goes out as the pad has it
+        if ((taps_.front().buttons & shown_) || ((shown_ & ~live) && (taps_.front().atMs != nowMs || releasedInWait_)))
             return static_cast<uint16_t>(btns | waiting());
         const Tap tap = taps_.front();
         taps_.pop_front();
@@ -122,6 +127,7 @@ private:
     uint16_t held_ = 0;      // active high: the buttons down at the last poll or sample
     uint16_t release_ = 0;   // active high: buttons the next sample shows released
     uint16_t shown_ = 0;     // active high: the buttons the last sample showed down
+    uint16_t releasedInWait_ = 0;   // active high: of those, the ones a poll saw let go before this sample
     double pressAt_ = 0.0;   // pressAt()
     bool live_ = true;       // live()
 };
