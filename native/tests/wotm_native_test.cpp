@@ -8974,7 +8974,8 @@ TEST(scenestream_records_values_arrays_vectors_and_shared_values)
     ioItem(out2, static_cast<const Item &>(none));
     Item back2;
     back2.shared = std::make_shared<std::vector<float>>();
-    wotm::scenestream::In in2(out2.take());
+    const std::vector<uint8_t> bytes2 = out2.take();
+    wotm::scenestream::In in2(bytes2);
     ioItem(in2, back2);
     CHECK(in2.done() && !back2.shared && back2.bones.empty());
 }
@@ -9002,6 +9003,48 @@ TEST(scenestream_refuses_short_and_hostile_bytes)
     wotm::scenestream::In in3(flag);
     ioItem(in3, back);
     CHECK(!in3.ok() && !back.shared);
+}
+
+TEST(scenestream_reads_a_bool_only_as_0_or_1)
+{
+    for (uint8_t b : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{255}})
+    {
+        const std::vector<uint8_t> bytes{b};
+        wotm::scenestream::In in(bytes);
+        bool v = true;
+        in(v);
+        CHECK(in.ok() == (b <= 1) && v == (b == 1));
+    }
+}
+
+// a count far past the bytes there are fails without making room for it first: the elements are read one by one
+TEST(scenestream_grows_a_vector_only_as_its_elements_are_read)
+{
+    using namespace scenestream_test;
+    std::vector<uint8_t> bytes(4 + 3 * 24, 0);
+    bytes[0] = 0xFF, bytes[1] = 0xFF, bytes[2] = 0x0F;   // about a million bones, with three of them there
+    wotm::scenestream::In in(bytes);
+    std::vector<Bone> bones;
+    in(bones);
+    CHECK(!in.ok() && bones.empty());
+}
+
+// the shape of a field list (the size of each field, in order) tells two layouts apart, so a reader refuses a record of another build
+TEST(scenestream_shape_tells_field_lists_apart)
+{
+    using namespace scenestream_test;
+    Item a;
+    wotm::scenestream::Shape s1, s2, s3;
+    ioItem(s1, static_cast<const Item &>(a));
+    ioItem(s2, static_cast<const Item &>(a));
+    CHECK(s1.id() == s2.id());
+    ioItem(s3, static_cast<const Item &>(a));
+    s3(uint8_t{0});   // one more field
+    CHECK(s3.id() != s1.id());
+    wotm::scenestream::Shape s4;
+    s4(a.pos), s4(a.flag), s4(a.id), s4(a.view), s4(a.bones), s4(a.shared);   // two fields swapped, of different sizes
+    CHECK(s4.id() != s1.id());
+    CHECK((!std::is_constructible_v<wotm::scenestream::In, std::vector<uint8_t> &&>));   // never over a temporary's bytes
 }
 
 int main()

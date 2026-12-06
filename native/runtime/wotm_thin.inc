@@ -68,7 +68,7 @@ namespace wotm_thin
 {
 using wotm::scenestream::In;
 using wotm::scenestream::Out;
-constexpr uint32_t kMagic = 0x31535457u;   // "WTS1": the recorded frame's layout; a reader refuses any other
+constexpr uint32_t kMagic = 0x31535457u;   // "WTS1": a recorded frame (its layout follows: layout())
 
 using Palette = std::vector<wotm::M4>;
 // the palettes of a frame's items, each once, by the block it was copied from (DrawItem::pal shares one copy per block)
@@ -93,30 +93,51 @@ static void recordItems(Out &o, const std::vector<wotm::DrawItem> &items, const 
         o(d.pal ? pals.index.at(d.pal.get()) : 0u);   // 0: none (the drawing reads it from RAM)
     }
 }
+// a count read from the bytes, refused past what they could hold (every element takes more than a byte); the elements are then read
+// one by one, so a false count never makes room for itself
+static bool count(In &in, uint32_t &n)
+{
+    in(n);
+    if (n > in.left())
+        in.fail();
+    return in.ok();
+}
+
 static void playItems(In &in, std::vector<wotm::DrawItem> &items, const std::vector<std::shared_ptr<Palette>> &pals)
 {
+    items.clear();
     uint32_t n = 0;
-    in(n);
-    if (n > in.left())   // every item takes more than a byte
-    {
-        in.fail();
-        items.clear();
+    if (!count(in, n))
         return;
-    }
-    items.resize(n);
-    for (wotm::DrawItem &d : items)
+    for (uint32_t i = 0; i < n && in.ok(); ++i)
     {
+        wotm::DrawItem d;
         in(d);
         uint32_t p = 0;
         in(p);
         if (p > pals.size())
-        {
             in.fail();
-            items.clear();
-            return;
+        if (in.ok())
+        {
+            d.pal = p ? pals[p - 1] : nullptr;
+            items.push_back(std::move(d));
         }
-        d.pal = p ? pals[p - 1] : nullptr;
     }
+}
+
+// The layout this build's field lists write (wotm_scenestream.hpp Shape): a record carries it, and a reader of another build refuses
+// the record instead of reading shifted fields. The draw item is taken with its own lights and three point lights, so its whole list counts
+static uint64_t layout()
+{
+    static const uint64_t id = [] {
+        wotm::scenestream::Shape sh;
+        wotm::DrawItem d;
+        d.ownLight = true, d.ptN = 3;
+        sh(Palette{wotm::M4{}}), sh(static_cast<const wotm::DrawItem &>(d)), sh(wotm::Sprite{}), sh(wotm::ScreenRect{}), sh(wotm::TextQuad{}),
+            sh(wotm::HudAnchor{}), sh(wotm::ParaLights{}), sh(wotm::Fog{}), sh(wotm::GameCamera{}), sh(wotm::ViewCtx{});
+        return sh.id();
+    }();
+    return id;
 }
 
 // The frame's drawing as bytes: what the present draws from a snapshot, without the particles (they draw from a copy of the particle
@@ -130,7 +151,7 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s)
     for (const wotm::ShadowBlocker &b : s.shadows)
         pals.add(b.casters);
     Out o;
-    o(kMagic);
+    o(kMagic), o(layout());
     o(static_cast<uint32_t>(pals.list.size()));
     for (const Palette *p : pals.list)
         o(*p);
@@ -149,30 +170,35 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s)
 }
 
 // back into a snapshot; false (and `s` not to be drawn) for bytes that are not a whole recorded frame
-static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s)
+// false for another build's layout (`otherLayout` then true): its records are not this build's to read
+static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, bool *otherLayout = nullptr)
 {
     In in(bytes);
     uint32_t magic = 0, n = 0;
-    in(magic), in(n);
-    if (magic != kMagic || !in.ok() || n > in.left())
+    uint64_t shape = 0;
+    in(magic), in(shape);
+    if (otherLayout)
+        *otherLayout = in.ok() && magic == kMagic && shape != layout();
+    if (magic != kMagic || shape != layout() || !count(in, n))
         return false;
-    std::vector<std::shared_ptr<Palette>> pals(n);
-    for (auto &p : pals)
+    std::vector<std::shared_ptr<Palette>> pals;
+    for (uint32_t i = 0; i < n && in.ok(); ++i)
     {
-        p = std::make_shared<Palette>();
+        auto p = std::make_shared<Palette>();
         in(*p);
+        pals.push_back(std::move(p));
     }
     for (auto *v : {&s.items, &s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
         playItems(in, *v, pals);
     in(s.sprites);
-    in(n);
-    if (!in.ok() || n > in.left())
+    if (!count(in, n))
         return false;
-    s.shadows.resize(n);
-    for (wotm::ShadowBlocker &b : s.shadows)
+    for (uint32_t i = 0; i < n && in.ok(); ++i)
     {
+        wotm::ShadowBlocker b;
         in(b.index), in(b.origin), in(b.extent), in(b.shadowCs), in(b.casterNodes);
         playItems(in, b.casters, pals);
+        s.shadows.push_back(std::move(b));
     }
     in(s.screenRects), in(s.screenPolys), in(s.anchors), in(s.lights), in(s.fog), in(s.cam), in(s.vctx);
     in(s.g), in(s.fields), in(s.culled), in(s.valid), in(s.paused);
@@ -217,8 +243,9 @@ static void captured(wotm::Snapshot &s)
     recordMs += msSince(t0);
     bytesSum += static_cast<double>(bytes.size());
     bytesMax = std::max(bytesMax, static_cast<double>(bytes.size()));
+    static uint32_t sent = 0;   // the frames' own count: the game's frame counter (g_frame) starts again with every round
     if (streaming())
-        wotmNetSendScene(s.g, bytes);
+        wotmNetSendScene(++sent, bytes);
     if (selftest())
     {
         const auto t1 = std::chrono::steady_clock::now();
@@ -255,10 +282,15 @@ bool wotmThin()
     return on;
 }
 
-void wotmThinWatch()
+// `rdram`: the game's RAM, frozen from here but for the frame counter (g_frame), set to each drawn frame's: the runtime's watchdog reads
+// it to tell a stuck game from a running one
+void wotmThinWatch(uint8_t *rdram)
 {
+    if (!wotmNetRunning())   // the match is over (or never ran): the game goes on as a plain spectator's would
+        return;
     std::fprintf(stderr, "[thin] the fight's level is loaded: drawing the server's frames from here, with no game\n");
     unsigned shown = 0, bad = 0;
+    bool saidLayout = false;
     double bytes = 0, playMs = 0;
     auto since = std::chrono::steady_clock::now();
     uint32_t frame = 0;
@@ -272,11 +304,16 @@ void wotmThinWatch()
         }
         const auto t0 = std::chrono::steady_clock::now();
         wotm::Snapshot s;
-        if (!wotm_thin::play(b, s))
+        bool otherLayout = false;
+        if (!wotm_thin::play(b, s, &otherLayout))
         {
             ++bad;
+            if (otherLayout && !saidLayout)
+                std::fprintf(stderr, "[thin] the server's frames are in another build's layout: nothing to draw (reload the page)\n");
+            saidLayout = saidLayout || otherLayout;
             continue;
         }
+        wotm::guestmem::put(rdram, wotm::sym::g_frame, s.g);
         playMs += wotm_thin::msSince(t0);
         bytes += static_cast<double>(b.size());
         s.hostT = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();   // as wotm_live::hostNow
