@@ -6524,6 +6524,28 @@ namespace
     }
 
     // a joiner that leaves after the takeover gives its seat back to the bot: the server's bot inputs carry on, no member hears of a drop
+    // a seat's next holder is not in the background because its last holder left while it was: the others hear the seat is back
+    TEST(world_joiner_is_not_away_for_its_seats_last_holder)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        const int seat = bia->client.localPlayer();
+        bia->client.setAway(true);
+        CHECK(waitFor([&] { return ana->client.away(seat); }));
+        bia->halt();
+        bia->client.stop();
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(cy->client.localPlayer() == seat && waitFor([&] { return !ana->client.away(seat); }));
+        CHECK(!ana->failed && !cy->failed);
+    }
+
     TEST(world_joiner_leaving_hands_its_seat_back_to_the_bot)
     {
         ServerConfig cfg = worldConfig();

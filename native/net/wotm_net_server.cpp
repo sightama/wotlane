@@ -801,7 +801,9 @@ namespace wotm_net
         s.stats = {};
         s.endedAt = s.seatedAt = {};
         s.halfRate = c.halfRate;
-        s.rtt = {}, s.budget = 0, s.away = false;   // the new holder's figures are its own
+        s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
+        if (s.away)
+            setAway(m, seat, false);
         if (m.clock.on && m.started)   // before the start every seat's clock figures are made fresh then
             m.clock.resetSeat(static_cast<size_t>(seat));
         proto::parsePick(m.monsters[static_cast<size_t>(seat)], c.pick);
@@ -3092,11 +3094,7 @@ namespace wotm_net
             proto::Away a;
             if (!m || !proto::decode(data, a) || m->slots[static_cast<size_t>(si)].away == a.away)
                 break;
-            m->slots[static_cast<size_t>(si)].away = a.away;
-            a.player = static_cast<uint8_t>(si);
-            for (size_t q = 0; q < m->slots.size(); ++q)
-                if (static_cast<int>(q) != si && m->slots[q].peer && !m->slots[q].gone)
-                    send(m->slots[q].peer, proto::kControl, proto::encode(a), true);
+            setAway(*m, si, a.away);
             log("lobby %s: %s's game %s", lobbies_[static_cast<size_t>(m->lobby)].code.c_str(), m->slots[static_cast<size_t>(si)].name.c_str(),
                 a.away ? "went to the background" : "is back");
             diagEvent(lobbies_[static_cast<size_t>(m->lobby)], "event=away player=" + m->slots[static_cast<size_t>(si)].name + " away=" + (a.away ? "1" : "0"));
@@ -3105,6 +3103,17 @@ namespace wotm_net
         default:
             break;
         }
+    }
+
+    void Server::setAway(Match &m, int si, bool away)
+    {
+        m.slots[static_cast<size_t>(si)].away = away;
+        proto::Away a;
+        a.player = static_cast<uint8_t>(si);
+        a.away = away;
+        for (size_t q = 0; q < m.slots.size(); ++q)
+            if (static_cast<int>(q) != si && m.slots[q].peer && !m.slots[q].gone)
+                send(m.slots[q].peer, proto::kControl, proto::encode(a), true);
     }
 
     void Server::refuse(PeerRef peer, const std::string &why)

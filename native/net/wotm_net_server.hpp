@@ -604,6 +604,8 @@ namespace wotm_net
         void onReceive(PeerRef peer, const std::vector<uint8_t> &data);
         void onDisconnect(PeerRef peer);
         void refuse(PeerRef peer, const std::string &why);   // sends Reject{why} and closes the connection
+        // seat `si`'s game went to the background or is back: kept for the seat, and every other member is told (proto::Away)
+        void setAway(Match &m, int si, bool away);
         void onJoin(PeerRef peer, const proto::Join &j);
         // out of the match as if it left; `recheck` false leaves the state hash check to the caller (several members taken out at once)
         void dropSlot(Match &m, int slot, bool recheck = true);
