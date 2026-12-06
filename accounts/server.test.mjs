@@ -6,6 +6,7 @@ import { generateKeyPairSync, createSign } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { connect } from 'node:net';
 import { Store } from './store.mjs';
 import { createAccountsServer } from './server.mjs';
 
@@ -25,7 +26,7 @@ function idToken(over = {}) {
 
 async function start(t, opts = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'wl-accounts-http-'));
-  const store = new Store(dir);
+  const store = new Store(dir, opts.storeNow ? { now: opts.storeNow } : {});
   const server = createAccountsServer({ store, keys: { get: async () => KEYS }, clientId: CLIENT, ...opts });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -249,4 +250,37 @@ test('unknown paths and methods answer 404 or 405, all with no-store', async (t)
   assert.equal(nope.status, 404);
   assert.equal(nope.headers.get('cache-control'), 'no-store');
   assert.equal((await call('/api/config', { method: 'POST', headers: { 'x-wotlane': '1' } })).status, 405);
+});
+
+test('a request line the URL parser refuses gets 400 and the service keeps running', async (t) => {
+  const { base, call } = await start(t);
+  const { port } = new URL(base);
+  const answer = await new Promise((resolve, reject) => {
+    const s = connect(Number(port), '127.0.0.1', () => s.write('GET // HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
+    let out = '';
+    s.on('data', (d) => { out += d; });
+    s.on('end', () => resolve(out));
+    s.on('error', reject);
+  });
+  assert.match(answer, /^HTTP\/1\.1 400/);
+  assert.equal((await call('/api/config')).status, 200);
+});
+
+test('a session renewed on use sends a fresh cookie with it', async (t) => {
+  let clock = Date.now();
+  const { call } = await start(t, { devIdentity: true, storeNow: () => clock });
+  const token = await devSignIn(call);
+  assert.equal((await call('/api/me', { headers: authed(token) })).headers.get('set-cookie'), null);
+  clock += 86400_000 + 1000;
+  const renewed = await call('/api/me', { headers: authed(token) });
+  assert.equal(renewed.status, 200);
+  assert.match(renewed.headers.get('set-cookie'), new RegExp(`wl_account=${token};.*Max-Age=2592000`));
+});
+
+test('the client address comes from CF-Connecting-IP only when it is an address; anything else counts as the peer', async (t) => {
+  const { call } = await start(t, { signInsPerMinute: 2 });
+  assert.ok(cookieOf(await googleSignIn(call, { ip: 'not-an-ip' })));
+  assert.ok(cookieOf(await googleSignIn(call, { ip: 'also not one' })));
+  assert.equal(cookieOf(await googleSignIn(call)), undefined, 'both junk values were the peer, 127.0.0.1, whose limit is now spent');
+  assert.ok(cookieOf(await googleSignIn(call, { ip: '2001:db8::1' })));
 });

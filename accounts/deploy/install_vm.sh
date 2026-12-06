@@ -32,6 +32,9 @@ install -d -m 700 /var/backups/wotlane-accounts
 systemctl daemon-reload
 systemctl enable --now wotlane-accounts.service wotlane-accounts-backup.timer
 systemctl restart wotlane-accounts.service
-sleep 1
-curl -fsS http://127.0.0.1:7791/api/config && echo
+for try in 1 2 3 4 5 6 7 8 9 10; do
+  curl -fsS http://127.0.0.1:7791/api/config && echo && break
+  [ "$try" = 10 ] && { echo "error: the service does not answer; journalctl -u wotlane-accounts" >&2; exit 1; }
+  sleep 1
+done
 echo "ok: wotlane-accounts runs; add accounts/deploy/accounts.caddy to the Caddyfile to open /api/*"

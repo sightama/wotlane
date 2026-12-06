@@ -84,45 +84,59 @@ export class Store {
     return token;
   }
 
-  // the account id a session token belongs to, or null (unknown, ended, expired, or the account is gone). A session used a day after its
-  // last renewal is renewed for another SESSION_DAYS
-  async sessionAccount(token) {
-    if (!TOKEN.test(String(token))) return null;
+  // {account, renewed} for a session token, or null (unknown, ended, expired, or the account is gone). A session used a day after its
+  // last renewal is renewed for another SESSION_DAYS (`renewed`: this call did it, so the cookie can follow). Serialized per token, so an
+  // end never races a renewal back to life
+  session(token) {
+    if (!TOKEN.test(String(token))) return Promise.resolve(null);
     const file = this.sessionFile(token);
-    const s = await readJson(file);
-    const now = this.now();
-    if (!s || now >= s.expires || !(await this.account(s.account))) return null;
-    if (now - s.renewed >= DAY) await writeAtomic(file, JSON.stringify({ ...s, renewed: now, expires: now + SESSION_DAYS * DAY }));
-    return s.account;
+    return this.serial(file, async () => {
+      const s = await readJson(file);
+      const now = this.now();
+      if (!s || now >= s.expires || !(await this.account(s.account))) return null;
+      const renewed = now - s.renewed >= DAY;
+      if (renewed) await writeAtomic(file, JSON.stringify({ ...s, renewed: now, expires: now + SESSION_DAYS * DAY }));
+      return { account: s.account, renewed };
+    });
   }
 
-  async endSession(token) {
-    if (TOKEN.test(String(token))) await rm(this.sessionFile(token), { force: true });
+  async sessionAccount(token) { return (await this.session(token))?.account ?? null; }
+
+  endSession(token) {
+    if (!TOKEN.test(String(token))) return Promise.resolve();
+    const file = this.sessionFile(token);
+    return this.serial(file, () => rm(file, { force: true }));
   }
 
   // {version, size, hash, uploaded} of the newest saves, or null before the first upload
   savesMeta(id) { return readJson(join(this.accountDir(id), 'saves.json')); }
 
-  async readSaves(id, { previous = false } = {}) {
+  // the zip of a version (default: the newest; `previous`: the one before it), or null when it is not kept. Each version has its own
+  // file, written before saves.json names it and removed only two versions later, so a read never sees a half-replaced file
+  async readSaves(id, { previous = false, version } = {}) {
+    const meta = await this.savesMeta(id);
+    const v = version ?? (meta && meta.version - (previous ? 1 : 0));
+    if (!meta || !(v >= 1 && v <= meta.version && v >= meta.version - 1)) return null;
     try {
-      return new Uint8Array(await readFile(join(this.accountDir(id), previous ? 'saves.prev.zip' : 'saves.zip')));
+      return new Uint8Array(await readFile(join(this.accountDir(id), `saves-${v}.zip`)));
     } catch (e) {
       if (missing(e)) return null;
       throw e;
     }
   }
 
-  // Replaces the saves when the server's version is still `ifMatch` (null: there are none yet); the copy it replaces stays as the
-  // previous one. Returns the new meta; throws an Error with code 'conflict' (and the server's version) otherwise
+  // Replaces the saves when the server's version is still `ifMatch` (null: there are none yet); the one it replaces stays as the
+  // previous one. saves.json is the commit point: a crash before it leaves the old version whole (and a stray zip the next upload
+  // writes over). Returns the new meta; throws an Error with code 'conflict' (and the server's version) otherwise
   writeSaves(id, bytes, { ifMatch, hash }) {
     return this.serial(id, async () => {
       const dir = this.accountDir(id);
       const meta = await this.savesMeta(id);
       if ((meta?.version ?? null) !== ifMatch) throw new Conflict(meta?.version ?? null);
-      if (meta) await rename(join(dir, 'saves.zip'), join(dir, 'saves.prev.zip'));
-      await writeAtomic(join(dir, 'saves.zip'), bytes);
       const next = { version: (meta?.version ?? 0) + 1, size: bytes.length, hash, uploaded: this.now() };
+      await writeAtomic(join(dir, `saves-${next.version}.zip`), bytes);
       await writeAtomic(join(dir, 'saves.json'), JSON.stringify(next));
+      if (next.version > 2) await rm(join(dir, `saves-${next.version - 2}.zip`), { force: true });
       return next;
     });
   }
@@ -151,7 +165,7 @@ export class Store {
     }
   }
 
-  // bytes of every account's saves, newest and previous
+  // bytes of every account's saves files (the newest and previous versions, and any stray zip a crash left)
   async savesBytes() {
     let ids;
     try {
@@ -162,7 +176,9 @@ export class Store {
     }
     let total = 0;
     for (const id of ids.filter((n) => ID.test(n))) {
-      for (const f of ['saves.zip', 'saves.prev.zip']) total += await stat(join(this.dir, 'accounts', id, f)).then((s) => s.size, () => 0);
+      const dir = join(this.dir, 'accounts', id);
+      const zips = (await readdir(dir).catch(() => [])).filter((f) => /^saves-\d+\.zip$/.test(f));
+      for (const f of zips) total += await stat(join(dir, f)).then((s) => s.size, () => 0);
     }
     return total;
   }

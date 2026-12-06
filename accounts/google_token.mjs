@@ -21,7 +21,7 @@ export function verifyIdToken(jwt, { clientId, keys, now }) {
   if (parts.length !== 3 || parts.some((p) => !p)) fail('not a token');
   const header = part(parts[0], 'header');
   const claims = part(parts[1], 'body');
-  if (header.alg !== 'RS256') fail(`algorithm ${header.alg} is not RS256`);
+  if (header.alg !== 'RS256') fail('the algorithm is not RS256');
   const jwk = keys?.keys?.find((k) => k.kid === header.kid);
   if (!jwk) fail('signed with a key Google does not list');
   const signed = createVerify('RSA-SHA256').update(`${parts[0]}.${parts[1]}`)
@@ -37,7 +37,11 @@ export function verifyIdToken(jwt, { clientId, keys, now }) {
 }
 
 // Google's keys, fetched on first use and again once their Cache-Control max-age has passed (Google rotates them). A failed refetch keeps
-// the keys it had, so a short outage at Google does not stop sign-ins with keys that are still good
+// the keys it had, so a short outage at Google does not stop sign-ins with keys that are still good, and the next try waits RETRY_S.
+// Each fetch gives up after FETCH_MS, so a hung connection never holds sign-ins for long
+const RETRY_S = 60;
+const FETCH_MS = 5000;
+
 export class GoogleKeys {
   constructor({ fetchFn = fetch, now = () => Date.now() / 1000, url = GOOGLE_KEYS_URL } = {}) {
     Object.assign(this, { fetchFn, now, url });
@@ -48,7 +52,7 @@ export class GoogleKeys {
   async get() {
     if (this.keys && this.now() < this.until) return this.keys;
     try {
-      const res = await this.fetchFn(this.url);
+      const res = await this.fetchFn(this.url, { signal: AbortSignal.timeout(FETCH_MS) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const keys = await res.json();
       if (!Array.isArray(keys?.keys)) throw new Error('no key list');
@@ -57,6 +61,7 @@ export class GoogleKeys {
       this.until = this.now() + maxAge;
     } catch (e) {
       if (!this.keys) throw new Error(`Google's keys could not be fetched: ${e.message}`);
+      this.until = this.now() + RETRY_S;
     }
     return this.keys;
   }

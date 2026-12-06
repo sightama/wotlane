@@ -2,7 +2,7 @@
 // ABOUTME: saves with versions and compare-and-swap, the previous copy, delete-my-data, and that nothing on disk names the sub or token.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, SESSION_DAYS } from './store.mjs';
@@ -129,4 +129,46 @@ test('total disk use counts the saves of every account', async (t) => {
   await store.writeSaves(a, new Uint8Array(500), { ifMatch: 1, hash: HASH });
   await store.writeSaves(b, new Uint8Array(200), { ifMatch: null, hash: HASH });
   assert.equal(await store.savesBytes(), 1700);
+});
+
+test('a zip a crash left behind before its version was recorded does not get in the way of the next upload', async (t) => {
+  const { dir, store } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  await store.writeSaves(id, bytes('one'), { ifMatch: null, hash: HASH });
+  writeFileSync(join(dir, 'accounts', id, 'saves-2.zip'), 'half written');
+  assert.equal((await store.savesMeta(id)).version, 1);
+  assert.deepEqual(await store.readSaves(id), bytes('one'));
+  await store.writeSaves(id, bytes('two'), { ifMatch: 1, hash: HASH });
+  assert.deepEqual(await store.readSaves(id), bytes('two'));
+  assert.deepEqual(await store.readSaves(id, { previous: true }), bytes('one'));
+});
+
+test('the zip of a version stays readable while the next one is written, so a read never pairs one version with another\'s bytes', async (t) => {
+  const { store } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  await store.writeSaves(id, bytes('one'), { ifMatch: null, hash: HASH });
+  const meta = await store.savesMeta(id);
+  await store.writeSaves(id, bytes('two'), { ifMatch: 1, hash: HASH });
+  await store.writeSaves(id, bytes('three'), { ifMatch: 2, hash: HASH });
+  assert.equal(await store.readSaves(id, { version: meta.version }), null, 'only the newest and the previous are kept');
+  assert.deepEqual(await store.readSaves(id, { version: 2 }), bytes('two'));
+});
+
+test('session() says when it renewed the session, so the cookie can be renewed with it', async (t) => {
+  const { store, tick } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  const token = await store.startSession(id);
+  assert.deepEqual(await store.session(token), { account: id, renewed: false });
+  tick(DAY + 1);
+  assert.deepEqual(await store.session(token), { account: id, renewed: true });
+  assert.deepEqual(await store.session(token), { account: id, renewed: false });
+});
+
+test('a session ended while it is being renewed stays ended', async (t) => {
+  const { store, tick } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  const token = await store.startSession(id);
+  tick(DAY + 1);
+  await Promise.all([store.session(token), store.endSession(token)]);
+  assert.equal(await store.session(token), null);
 });

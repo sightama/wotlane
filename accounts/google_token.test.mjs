@@ -98,3 +98,29 @@ test('GoogleKeys keeps the old keys when a refetch fails, and throws when it nev
   const empty = new GoogleKeys({ fetchFn: async () => new Response('nope', { status: 500 }), now: () => 0 });
   await assert.rejects(empty.get(), /Google's keys/);
 });
+
+test('after a failed refetch GoogleKeys waits a minute before asking Google again, and every fetch has a time limit', async () => {
+  let calls = 0, fail = false, clock = 0, signal = null;
+  const fetchFn = async (url, init) => {
+    calls++;
+    signal = init?.signal;
+    if (fail) throw new Error('offline');
+    return new Response(JSON.stringify(KEYS), { headers: { 'cache-control': 'max-age=10' } });
+  };
+  const keys = new GoogleKeys({ fetchFn, now: () => clock });
+  await keys.get();
+  assert.ok(signal instanceof AbortSignal, 'the fetch carries a timeout signal');
+  fail = true;
+  clock = 20;
+  await keys.get();
+  clock = 50;
+  await keys.get();
+  assert.equal(calls, 2, 'no second try within the minute');
+  clock = 81;
+  await keys.get();
+  assert.equal(calls, 3);
+});
+
+test("a refused algorithm is not echoed back in the error (the token's header is the sender's text)", () => {
+  assert.throws(() => verify(sign(good(), { header: { alg: 'evil\nline' } })), (e) => !e.message.includes('evil'));
+});

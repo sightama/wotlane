@@ -235,18 +235,19 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   Both actions are refused while another tab's game runs (the game lock above). Creations export and import stay in the Mods tab.
   `saves.test.mjs` covers the file logic on a fake file system; `browser_mp_test`'s `saves` session drives the tab in a real browser.
 - **Accounts service (optional sign-in that keeps saves):** `accounts/wotlane_accounts.mjs` (Node 18 or later, no packages) on
-  `127.0.0.1:7791`, with Caddy sending `/api/*` to it (`accounts/deploy/accounts.caddy`). Sign-in is Google's (Sign In With Google in
+  `127.0.0.1:7791`, with Caddy sending `/api/*` to it and leaving the sign-in page out of cross-origin isolation
+  (`accounts/deploy/accounts.caddy`; `sh accounts/deploy/test_caddy.sh` checks both against the site's header block in a local Caddy). Sign-in is Google's (Sign In With Google in
   redirect mode, on the service's own page `/api/signin`; `WOTLANE_GOOGLE_CLIENT_ID` is the OAuth client id, which is public): Google posts
   an ID token to `/api/auth/google`, the service checks it (`accounts/google_token.mjs`: signature by Google's published keys, audience,
   issuer, expiry, verified email, plus the `g_csrf_token` double submit) and sets the session cookie `wl_account` (`HttpOnly; Secure;
-  SameSite=Lax; Path=/api`, 30 days, renewed when used a day after its last renewal). Routes: `GET /api/config` (the client id; 404 when
+  SameSite=Lax; Path=/api`, 30 days; a session used a day after its last renewal is renewed, cookie included). Routes: `GET /api/config` (the client id; 404 when
   sign-in is off), `GET /api/me` (email and the saves' version, size, hash, upload time), `GET /api/saves` (the zip, `ETag` its version),
   `PUT /api/saves` (a zip of at most 512 KB with `X-Saves-Hash` and `If-Match: "<version>"` or `If-None-Match: *`; 412 with the server's
   version when another upload came first), `POST /api/auth/logout`, `DELETE /api/me` (delete my data: account, saves and every session).
   Every request that changes something sends `X-Wotlane: 1`. Limits: 10 sign-ins a minute per address, 20 new accounts a day per address,
   30 uploads an hour per account, 2 GB of saves in all (then 507). Storage (`accounts/store.mjs`): one folder per account named by a hash
-  of Google's `sub` (`account.json` with the email, `saves.zip`, `saves.prev.zip`, `saves.json`), sessions as files named by a hash of the
-  token; nothing on disk holds the `sub` or a token. `--dev-identity` adds `POST /api/auth/dev` (any email signs in, no Google) for local
+  of Google's `sub` (`account.json` with the email; `saves-<version>.zip` for the newest and previous versions, written before `saves.json`
+  names the newest, so a crash never leaves half a version), sessions as files named by a hash of the token; nothing on disk holds the `sub` or a token. `--dev-identity` adds `POST /api/auth/dev` (any email signs in, no Google) for local
   tests: it starts only on a loopback address with a local `--origin`, and refuses any request that came through Caddy. VM install:
   `accounts/deploy/install_vm.sh <client id>` (Debian's `nodejs`, the unit `wotlane-accounts.service`, a nightly backup timer keeping 14
   days); the Google Cloud steps are in `docs/investigacoes/2026-12-06/login-save/README.md`. Tests: `node --test accounts/`.

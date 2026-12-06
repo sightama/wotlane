@@ -56,7 +56,9 @@ if (!clientId && !opts.devIdentity) fail('set WOTLANE_GOOGLE_CLIENT_ID or pass -
 if (opts.devIdentity && !loopback(opts.bind)) fail('--dev-identity lets anyone sign in as anyone: it only runs on a loopback address');
 if (opts.devIdentity && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(opts.origin)) fail('--dev-identity needs a local --origin (http://127.0.0.1:<port>): it must never sit behind the public site');
 
-const log = (line) => process.stderr.write(`${line}\n`);
+// one line per entry: control characters (a newline in text a client sent) never start a line of their own
+const log = (line) => process.stderr.write(`${String(line).replace(/[\u0000-\u001f\u007f]+/g, ' ')}\n`);
+process.on('unhandledRejection', (e) => log(`unhandled: ${e?.stack ?? e}`));
 const store = new Store(opts.data);
 const server = createAccountsServer({ store, keys: new GoogleKeys(), clientId, devIdentity: opts.devIdentity, origin: opts.origin, log });
 server.listen(opts.port, opts.bind, () => {

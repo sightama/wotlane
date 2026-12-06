@@ -1,6 +1,7 @@
 // ABOUTME: The accounts service's HTTP routes under /api: sign in with Google (its form POST) or the dev identity, sessions in a cookie,
 // ABOUTME: the account's saves with versions, sign out and delete my data. Caps, rate limits and CSRF checks are here; storage is store.mjs.
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { verifyIdToken } from './google_token.mjs';
 import { signinPage } from './signin_page.mjs';
 
@@ -23,6 +24,7 @@ class RateLimit {
   constructor(limit, windowMs, now) {
     Object.assign(this, { limit, windowMs, now });
     this.seen = new Map();
+    this.pruned = now();
   }
 
   allow(key) {
@@ -34,11 +36,13 @@ class RateLimit {
     }
     recent.push(now);
     this.seen.set(key, recent);
-    if (this.seen.size > 10000) this.prune(now);
+    if (now - this.pruned >= this.windowMs) this.prune(now);
     return true;
   }
 
+  // drops the keys with nothing left in the window, once a window, so the map holds only recent clients
   prune(now) {
+    this.pruned = now;
     for (const [key, times] of this.seen) if (!times.some((t) => now - t < this.windowMs)) this.seen.delete(key);
   }
 }
@@ -79,17 +83,25 @@ export function createAccountsServer({
   const uploads = new RateLimit(uploadsPerHour, 3600_000, now);
   const on = Boolean(clientId || devIdentity);
 
-  // the client's address: Caddy puts it in CF-Connecting-IP (scripts' Caddyfile); straight connections use the peer
-  const address = (req) => String(req.headers['cf-connecting-ip'] ?? req.socket.remoteAddress ?? '');
+  // the client's address: what Caddy (a peer on this machine) puts in CF-Connecting-IP, when that is an address; otherwise the peer
+  const address = (req) => {
+    const peer = String(req.socket.remoteAddress ?? '');
+    const said = String(req.headers['cf-connecting-ip'] ?? '');
+    const local = peer === '::1' || peer.startsWith('127.') || peer.startsWith('::ffff:127.');
+    return local && isIP(said) ? said : peer;
+  };
 
   function needHeader(req) {
     if (req.headers['x-wotlane'] !== '1') throw new HttpError(403, 'missing X-Wotlane header');
   }
 
-  async function account(req) {
-    const id = await store.sessionAccount(cookies(req)[COOKIE]);
-    if (!id) throw new HttpError(401, 'not signed in');
-    return id;
+  // the signed-in account's id; a session the store just renewed gets a fresh cookie on `res`
+  async function account(req, res) {
+    const token = cookies(req)[COOKIE];
+    const s = await store.session(token);
+    if (!s) throw new HttpError(401, 'not signed in');
+    if (s.renewed) res.setHeader('set-cookie', sessionCookie(token, SESSION_SECONDS));
+    return s.account;
   }
 
   // signs `sub` in (a new account counts against the address's daily cap) and returns the Set-Cookie of a new session
@@ -128,23 +140,25 @@ export function createAccountsServer({
   }
 
   async function me(req, res) {
-    const id = await account(req);
+    const id = await account(req, res);
     if (req.method === 'DELETE') {
       needHeader(req);
       await store.deleteAccount(id);
       log('account deleted');
       return res.writeHead(204, { 'set-cookie': sessionCookie('', 0) }).end();
     }
-    const { email } = await store.account(id);
+    const who = await store.account(id);
+    if (!who) throw new HttpError(401, 'not signed in');   // deleted since the session was read
+    const { email } = who;
     const meta = await store.savesMeta(id);
     json(res, 200, { email, saves: meta && { version: meta.version, size: meta.size, hash: meta.hash, uploaded: meta.uploaded } });
   }
 
   async function saves(req, res) {
-    const id = await account(req);
+    const id = await account(req, res);
     if (req.method === 'GET') {
       const meta = await store.savesMeta(id);
-      const bytes = meta && (await store.readSaves(id));
+      const bytes = meta && (await store.readSaves(id, { version: meta.version }));
       if (!bytes) throw new HttpError(404, 'no saves');
       return res.writeHead(200, { 'content-type': 'application/zip', etag: `"${meta.version}"` }).end(bytes);
     }
@@ -157,6 +171,8 @@ export function createAccountsServer({
     if (!uploads.allow(id)) throw new HttpError(429, 'too many uploads');
     const bytes = await body(req, maxSaves);
     if (bytes.length < 4 || ZIP_MAGIC.some((b, i) => bytes[i] !== b)) throw new HttpError(400, 'not a zip');
+    // a soft cap: uploads of different accounts that pass this check together can go over it by a few maxSaves, which is fine for a
+    // limit that only keeps the disk from filling
     if ((await store.savesBytes()) + bytes.length > maxTotal) {
       log('disk cap reached: upload refused');
       throw new HttpError(507, 'the server has no room for saves now');
@@ -194,9 +210,10 @@ export function createAccountsServer({
 
   return createServer(async (req, res) => {
     res.setHeader('cache-control', 'no-store');
-    const path = new URL(req.url, 'http://x').pathname;
-    const route = on ? routes[path] : null;
+    let path = '';
     try {
+      try { path = new URL(req.url, 'http://x').pathname; } catch { throw new HttpError(400, 'bad request'); }
+      const route = on ? routes[path] : null;
       if (!route) throw new HttpError(404, 'not found');
       const handler = route[req.method];
       if (!handler) throw new HttpError(405, 'method not allowed');
