@@ -32,6 +32,7 @@
 #include "net/wotm_modifiers.hpp"
 #include "wotm_bigfight.hpp"
 #include "wotm_fileview.hpp"
+#include "wotm_padports.hpp"
 #include "wotm_tint.hpp"
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
@@ -9610,6 +9611,41 @@ TEST(bigfight_limits)
     CHECK(bf::maxMonsters(4) == 16);
     CHECK(bf::big(8) == false);
     CHECK(bf::big(9) == true);
+}
+
+// ---- seats 9 to 16: their pad read through the input library's port 7, borrowed around loadPadInputs (wotm_padports.hpp) ----
+
+namespace pp = wotm::padports;
+
+TEST(padports_a_seat_past_8_borrows_port_7_and_gives_it_back_byte_for_byte)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    for (uint32_t i = 0; i < 0x400; ++i)   // every table of the library, ports 0 to 7, with recognisable bytes
+        r[pp::kPadData + i] = static_cast<uint8_t>(i * 7 + 3);
+    const std::vector<uint8_t> before(r + pp::kPadData, r + pp::kPadData + 0x400);
+    pp::Seat seat = pp::Seat::fresh();
+    CHECK(seat.latch == 0u && seat.count == 0u && seat.after == 300u);   // as inputSetInputMode(0) leaves a port
+    seat.latch = 1;
+    seat.count = 5;
+    pp::Borrow b;
+    b.begin(r, seat);
+    CHECK(rd32v(ram, pp::kLatch + 4 * pp::kPort) == 1u);
+    CHECK(rd32v(ram, pp::kRepeatCount + 4 * pp::kPort) == 5u);
+    CHECK(rd32v(ram, pp::kRepeatAfter + 4 * pp::kPort) == 300u);
+    // what loadPadInputs and the stub do meanwhile: the seat's pad data in port 7's buffer, the latch taken
+    std::memset(r + pp::kPadData + 32 * pp::kPort, 0x5A, 32);
+    wr32v(ram, pp::kLatch + 4 * pp::kPort, 0u);
+    b.end(r, seat);
+    CHECK(seat.latch == 0u && seat.count == 5u && seat.after == 300u);
+    CHECK(std::memcmp(before.data(), r + pp::kPadData, before.size()) == 0);   // port 7 (and every other) as it was
+}
+
+TEST(padports_seats_and_ports)
+{
+    CHECK(pp::kPort == 7u && pp::kPadPort == 1u && pp::kPadSlot == 3u);   // library port = pad port + 2 x slot
+    CHECK(pp::kPadData == 0x779D00u && pp::kLatch == 0x779F00u && pp::kRepeatCount == 0x779EE0u && pp::kRepeatAfter == 0x779EC0u);
+    CHECK(!pp::borrows(0) && !pp::borrows(3) && pp::borrows(4) && pp::borrows(11));   // pad AI k drives seat 5 + k
 }
 
 int main()

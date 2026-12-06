@@ -55,7 +55,7 @@ namespace wotm_sync
     //   WOTM_INPUTREC=<file>: writes {frame, controller, state} of the input applied in every frame since the level load.
     //   WOTM_INPUTPLAY=<file>: the game sees the recorded input (by frame index) instead of the devices'.
     constexpr uint32_t kPadRead = wotm::fn::scePadRead;
-    constexpr int kControllers = 8;   // 2 ports x 4 multitap slots: players 1..8 (5..8 on the AIs, wotm_multi.inc)
+    constexpr int kControllers = 16;   // 2 ports x 4 multitap slots: players 1..8 (5..8 on the AIs); 9..16 on AIs only (wotm_multi.inc)
     using wotm_net::InputRecord;   // the recording file's format: wotm_inputfile.hpp
     PS2Runtime *g_runtime = nullptr;
     PS2Runtime::RecompiledFunction g_origPadRead = nullptr;
@@ -162,7 +162,7 @@ namespace wotm_sync
     {
         uint8_t d[32];
         wotm_net::PadState s;
-        if (g_runtime && g_runtime->padBackend().readState(controller & 1, controller >> 1, d, sizeof d))
+        if (controller < 8 && g_runtime && g_runtime->padBackend().readState(controller & 1, controller >> 1, d, sizeof d))   // no local pad past 8
         {
             s.buttons = static_cast<uint16_t>(d[2] | (d[3] << 8));
             s.rx = d[4];
