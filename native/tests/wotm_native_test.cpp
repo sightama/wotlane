@@ -1858,6 +1858,46 @@ namespace
         e.setReader(nullptr);
     }
 
+    // A two-channel .VPK whose last turn is partial (every one on the disc): the left channel's last piece is padded to a whole turn on
+    // the disc and the right channel's comes after the padding. Both channels load whole
+    TEST(sound_engine_stream_loads_both_channels_of_a_partial_last_turn)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const uint32_t start = 0x800, pair = 0x40, inter = pair / 2, perCh = inter + 16;
+        std::vector<uint8_t> file(2048 * 2, 0);
+        std::memcpy(file.data(), " KPV", 4);
+        const uint32_t fields[5] = {perCh, start, pair, 24000, 2};
+        std::memcpy(file.data() + 4, fields, sizeof fields);
+        std::vector<uint8_t> left(perCh), right(perCh);
+        for (uint32_t i = 0; i < perCh; ++i)
+            left[i] = uint8_t(0x10 + i), right[i] = uint8_t(0x80 + i);
+        for (uint32_t o = 0; o < perCh; o += inter)   // turn k: left at k * pair, right at k * pair + inter
+        {
+            const uint32_t n = std::min(inter, perCh - o), at = start + (o / inter) * pair;
+            std::memcpy(file.data() + at, left.data() + o, n);
+            std::memcpy(file.data() + at + inter, right.data() + o, n);
+        }
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn < 700 || (lsn - 700 + sectors) * 2048u > file.size())
+                return false;
+            std::memcpy(dst, file.data() + (lsn - 700) * 2048u, sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        const uint32_t music = e.playStream(700, 0x400, 0, 1);
+        CHECK(music != 0);
+        e.waitStreams();
+        rb::State st;
+        st.add(e.rollbackPiece());
+        rb::Snapshot snap;
+        st.save(snap, 0);
+        CHECK(snap.blobs.size() == 2);
+        CHECK(snap.blobs.size() == 2 && *snap.blobs[0] == left && *snap.blobs[1] == right);
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     // A stream's samples arrive after it started (the browser downloads them): the sound plays silence until they are in, and ends on
     // the same frame as one whose samples were there from the start (the game polls playing(): its state does not depend on the download)
     TEST(sound_engine_stream_starts_before_its_data_arrives)

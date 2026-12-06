@@ -1175,7 +1175,9 @@ private:
         }
     }
     static void fillStream(StreamLoad &l) {
-        const size_t total = size_t(l.perCh) * l.nch, pair = size_t(l.inter) * l.nch;
+        // the data region ends with the last channel's last piece: each channel's piece of the last turn is padded to a whole turn
+        const size_t pair = size_t(l.inter) * l.nch, turns = (size_t(l.perCh) + l.inter - 1) / l.inter;
+        const size_t total = (turns - 1) * pair + size_t(l.nch - 1) * l.inter + (size_t(l.perCh) - (turns - 1) * l.inter);
         const u32 firstSector = l.start / 2048, skip = l.start % 2048;
         const u32 sectors = u32((size_t(l.start) + total + 2047) / 2048);
         std::vector<u8> buf(size_t(kLoadRunSectors) * 2048);
