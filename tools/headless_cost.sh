@@ -39,13 +39,15 @@ done
 rt=$(runtime_dir)
 [ -n "$exe" ] || exe=$rt/build_dev/ps2xRuntime/wotm
 [ -x "$exe" ] || fail "no $exe (sh tools/build_runtime.sh)"
-case $exe in /*) ;; *) exe=$PWD/$exe ;; esac   # the game runs in discroot
+case $exe in /*) ;; *) exe=$PWD/$exe ;; esac   # the game runs in discroot: every path it gets is absolute
+rt=$(cd "$rt" && pwd)
 elf=$rt/discroot/SCUS_971.97
 [ -f "$elf" ] || fail "no $elf (sh tools/setup_runtime.sh)"
 if [ -z "${PS2X_CD_IMAGE:-}" ]; then
     [ -f "$rt/.wotm_iso" ] || fail "no ISO: set PS2X_CD_IMAGE (or run sh tools/setup_runtime.sh)"
     PS2X_CD_IMAGE=$(cat "$rt/.wotm_iso")
 fi
+case $PS2X_CD_IMAGE in /*) ;; *) PS2X_CD_IMAGE=$PWD/$PS2X_CD_IMAGE ;; esac
 [ -n "$log" ] || log=$rt/headless_cost_$$.err.log
 case $log in /*) ;; *) log=$PWD/$log ;; esac   # the game runs in discroot
 
@@ -56,7 +58,7 @@ for v in $vars; do export "$v"; done
 echo "headless cost: match $match, $players players, step $step, ${seconds}s; log $log"
 (cd "$rt/discroot" && exec "$exe" "$elf" 2>"$log" >/dev/null) &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true' EXIT
+trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true' EXIT
 trap 'exit 130' INT TERM   # the game runs unpaced: an interrupted measurement must not leave it running
 peak=0
 i=0
@@ -70,6 +72,7 @@ threads=
 if [ "$(uname)" = Darwin ]; then threads=$(ps -M -p "$pid" 2>/dev/null || true); fi
 kill "$pid" 2>/dev/null || true
 wait "$pid" 2>/dev/null || true
+pid=   # reaped: its number may be another process's by the time this script exits
 grep '^\[headless\]' "$log" || echo "no [headless] line (see $log)"
 lines=$(grep -c '^\[headless\]' "$log" || true)
 if [ "${lines:-0}" -gt 0 ]; then
