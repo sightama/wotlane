@@ -6,7 +6,8 @@ instant, as in modern shooters: the device predicts, the server corrects. This r
 game code allows, what each costs, and which to build first.
 
 Research spike: no code merged. Base `origin/wip/browser` at `c40c7cc8`. Two throwaway measurements were run on the native build of that
-commit (section 4); every other number cites a file, a doc or a commit. "est" marks my own estimate.
+commit (section 4), and the DM offline replay prototype after it (section 7, tooling on a scratch branch); every other number cites a
+file, a doc or a commit. "est" marks my own estimate.
 
 ## Summary
 
@@ -24,12 +25,14 @@ commit (section 4); every other number cites a file, a doc or a commit. "est" ma
 4. **C, presentation only, is cheap and flat in cost:** the camera turns locally (today it waits for the input delay), presses echo at
    once, gameplay comes from the server at about today's lockstep delay (80 to 115 ms of netcode at a 60 ms round trip, against 67).
    Starting an attack locally is not possible without the game's state machine.
-5. **DM, a native movement model, is the only way found to make movement instant on a thin client;** how often it is wrong is unknown.
+5. **DM, a native movement model, is the only way found to make movement instant on a thin client.** The replay prototype (section 7)
+   measured how often it is wrong: walking, running and dashing are at the suggested bar for a 67 ms round trip (p95 0.086 to 0.106 of a
+   monster's height) and fail it at 133 ms (0.21 to 0.25), and the states it cannot know take 18 to 29% of fight time against a 15% bar.
 6. **Recommendation:** two tiers on one server: A for devices that afford it (up to 8 monsters), C for everyone else, DM added to C only
    after an offline prototype passes. Not B.
 7. **Plain limit:** instant attacks on ordinary PCs in 16 to 30 monster fights are out of reach with this engine's code as it is.
 8. **Smallest prototype:** DM offline replay (about 350 lines, no network): record the real movement, replay the model from the state
-   K frames back, measure the error per state.
+   K frames back, measure the error per state. Built and run (section 7): DM as specified does not pass the suggested bar.
 
 ## Sources
 
@@ -308,7 +311,8 @@ after its prototype passes. Do not build B.**
    the server. Gameplay delay is about today's lockstep (80 to 115 ms of netcode at a 60 ms round trip, against 67 today), and it no
    longer depends on anyone else's device or link.
 4. **Movement for tier 2 is DM, gated on a prototype** (section 6). It is the only way found to make walking and running instant on a
-   device that cannot run the game's code.
+   device that cannot run the game's code. The prototype did not pass the suggested bar (section 7); by the rule in section 6 tier 2
+   stays C unless Lane changes the bar.
 5. **Not B.** Its local-only frame still costs half to most of a full frame (60% with 8 monsters, measured; about 46% at 30), because
    the walk, animation and world run for every monster on the stage. It does not fit players' Windows PCs at any monster count, it
    needs the RAM stream (section 4.2: 0.75 to 2.1 MB/s per player with 8 monsters), and its corrections are the same kind as DM's. On a
@@ -345,6 +349,98 @@ not know under about 15% of play time. If it fails, tier 2 stays C and the money
 **A cheap check for tier 1, no code:** today's rollback at 8 players,
 `node tools/browser_mp_test/latency.mjs --players 8 --rtt 60 --env WOTM_ROLLBACK=3 --firefox 4` against the same run without `--env`.
 `LAT` measured 2 players only; this reads the window real devices pick with 8 monsters at 30 Hz and the delay it saves.
+
+---
+
+## 7. The DM offline replay: results
+
+Run on the night of 2026-12-05, after Lane accepted the two-tier plan. Tooling on the scratch branch `sightama/dm-replay-scratch` at
+`7e0c5e02`, not for merge: the log hook sits in `native/runtime/wotm_world.inc`, which counts in the simulation id, so nothing of it is
+in this PR and the sim id does not move. `WOTM_MOVELOG=<file>` (the hook, about 30 lines), `tools/dm_movelog.sh` (the runs),
+`tools/dm_padscript.py` (the scripted pad) and `tools/dm_replay.py` (the replay and report, about 310 lines). The hook only reads guest
+RAM: a fight rerun with it gave the same 35,000 lines as the run before it gained a column.
+
+**Runs.** Native arm64, M1 Max, 30 Hz (`WOTM_FIXEDSTEP=2`), 150 s per fight, hidden window, muted, through `heavy-run`:
+- AI vs AI, 1 vs 1 (Togera against Congar): Midtown Park seeds 7, 11 and 23, Gamblers Gulch seed 7.
+- AI vs AI, 8 monsters (types 3, 1, 2, 4, 5, 7, 8 and 9): the same four.
+- Player 1 on a scripted D-pad (`PS2X_PAD` from `dm_padscript.py` seeds 5 and 6: forward, diagonals, turns and back held 0.3 to 2.5 s,
+  pauses, a jump tap now and then) against 1 and against 7 AIs in Midtown Park; only player 1 is scored. The script never attacks.
+
+**Method.** One log line per monster per frame: position, heading, velocity, turn rate, state, the pad entry it moved on and the
+movement tunables. For every frame t and monster, the position at t is predicted from the true states at t - K and t - K - 1 (what the
+server sent a round trip ago) plus the device's own pad entries since, and compared with the truth at t (3D distance). K = 2 (67 ms)
+and 4 (133 ms). Two predictors:
+- **hold**, the position at t - K: what C draws.
+- **dm**, the design in section 2. In idle and run it ports the foot movement (`MonsterDynamics::updateFootMotion`: target speed from
+  the stick, speed chasing it, velocity along facing and motion vector), dead-reckoning while the stick holds steady and stepping the
+  model once the player's stick changed; in every other state it dead-reckons, with gravity in the air. Every move is clipped against
+  the wall the monster pushed into on its last known frame, a stand-in for the collision volumes.
+
+`Monster::getHeight` is 96 units for every type, so the bar's tenth of a height is 9.6 units; one frame of top run is 13.2 to 13.4.
+
+| At 30 Hz | 1 vs 1, AI | 8 monsters, AI | Scripted pad, player 1 |
+|---|---|---|---|
+| Windows at K = 2 | 32,646 | 132,413 | 15,391 |
+| Walk, run and dash: dm p95 in heights, K = 2 (bar 0.1) | **0.095** (per fight 0.082 to 0.109) | **0.086** (0.071 to 0.104) | **0.106** |
+| The same at K = 4 | 0.213 | 0.215 | 0.248 |
+| The same in units, hold and dm, K = 2 | 28.4, 9.1 | 26.4, 8.3 | 26.5, 10.2 |
+| The same in units, hold and dm, K = 4 | 56.7, 20.4 | 52.8, 20.7 | 53.0, 23.8 |
+| Time in states the model does not know (bar about 15%) | **28.5%** | **25.1%** | **17.9%** |
+| Time in states it only dead-reckons (dash, jump, flight) | 3.1% | 20.5% | 6.8% |
+| Time running pinned on a wall (below) | 18.4% | 4.3% | 6.6% |
+| All states: windows with a dm error over a tenth of a height, K = 2 and 4 | 11.4%, 27.7% | 6.1%, 23.9% | 4.7%, 20.2% |
+| Walk, run and dash: heading p95 at K = 2 (degrees) | 5.5 | 6.0 | 21.4 |
+
+p95 in units at K = 2 by state (the state at t; filing by the state at t - K moves the K = 2 pass-bar figures by under 0.005):
+
+| State | 1 vs 1: share, hold, dm | 8 monsters: share, hold, dm |
+|---|---|---|
+| Run (walking included) | 45.6%, 28.2, 9.1 | 45.8%, 26.4, 8.3 |
+| Run, pinned on a wall | 18.4%, 20.8, 26.8 | 4.3%, 17.5, 22.8 |
+| Attack | 11.9%, 20.1, 13.5 | 8.0%, 20.9, 14.9 |
+| Hit (recoil, knockback, stunned, shocked) | 10.3%, 13.3, 7.9 | 7.5%, 23.9, 10.6 |
+| Idle | 4.4%, 10.1, 6.4 | 4.4%, 10.4, 6.4 |
+| Grab | 2.2%, 17.7, 6.1 | 4.1%, 21.0, 7.0 |
+| Jump | 2.1%, 50.5, 12.4 | 11.4%, 44.9, 18.0 |
+| Flight | | 8.5%, 46.1, 17.0 |
+| Block | 1.3%, 8.8, 5.0 | 2.5%, 5.9, 4.7 |
+| Dash | 1.0%, 66.1, 9.4 | 0.5%, 66.1, 7.2 |
+| Dead | 1.8%, 0, 0 | 2.1%, 0, 0 |
+
+**Result: DM as specified does not pass the suggested bar.** The states it cannot know (attacks, hits, grabs, blocks, death, climbing)
+take 25 to 29% of AI fight time and 18% for a pad that never attacks, against about 15%. Walking, running and dashing pass at K = 2 only
+narrowly (in each AI set one fight in four is over 0.1, and so is the scripted pad) and fail at K = 4 everywhere.
+
+What the replay also shows:
+- **Where it applies, DM removes most of the visible lag.** At K = 2 the walk and run p95 drops from 26 to 28 units (two frames of top
+  run, what C draws) to 8 to 10. In the states it does not know, dead reckoning keeps the p95 at 5 to 17 units (0.05 to 0.18 heights),
+  at most about 1.5 times running's (climbing, 0.6% of the time, is the 17).
+- **Walls decide it.** Without the last-known-wall clip the walk, run and dash p95 at K = 2 is 0.217 to 0.277 heights: a blocked monster
+  keeps its full velocity in the game. A real DM needs the building collision (`Scene::segmentBlocked`, the chase camera's volumes) in its
+  step. The clip only knows the wall touched at t - K; a collision step also catches walls first touched inside the window.
+- **The model has to step like the game:** a frame moves the monster by the previous frame's velocity, then steers. Stepping the other
+  way answered a press a frame early and nearly doubled the p95 on stick changes.
+- **Heading is the weak part:** 5.5 to 6 degrees p95 for the AI, 21 for the pad (40 in the windows after a D-pad press or release).
+  The ported `MonsterDynamics::updateTurnMotion` predicts the logged turn rates no better than holding the last one (worse for the AI,
+  which barely uses the turn input), so the replay holds it. In some frames the logged turn rate holds at 5 to 8 rad/s with no turn
+  input, so something else turns the monster there. Which code is not established (`StateRun::update` also handles turning in place and
+  calls `Monster::updateLock`, still assembly); a DM that draws the facing right needs it found and ported.
+- **Pinned runs:** at 30 Hz the AI often runs into a wall for a second or more (in one 1 vs 1, a third of the fight). The game's velocity
+  stays at full speed and the true position saw-tooths (in one case 14 units back every third frame), which no predictor follows. A pad
+  held forward into a building does it too. The tables report them apart from free running; counted in, the walk, run and dash p95 at
+  K = 2 is 0.100 to 0.160.
+
+**Limits of the replay.** Offline: no jitter, loss or smoothing, so the error is the correction before any blending. The pad is digital
+and scripted; analog sticks, camera turns and a human's attacks are not in it, and a human who attacks spends more time in states the
+model does not know. 30 Hz only, one machine, two stages for the AI and one for the pad.
+
+Reproduce (on the scratch branch, after `sh tools/build_runtime.sh build_dev wotm`):
+
+```sh
+sh tools/dm_movelog.sh <dir> 150 2 3,1,1 7 11 23    # also 3,1,2,4,5,7,8,9,1 (same seeds), 3,1,2 and 3,1,2,4,5,7,8,9,2 (seed 7)
+WOTM_AIVSAI=0 PS2X_PAD="$(python3 tools/dm_padscript.py 5 150)" sh tools/dm_movelog.sh <pad dir> 150 2 3,1,1 7
+python3 tools/dm_replay.py <dir>/3-1-1_*.movelog --step 2 --turn reckon            # --who human for the pad runs
+```
 
 ---
 
