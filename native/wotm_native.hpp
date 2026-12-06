@@ -848,6 +848,8 @@ struct Snapshot {
     std::vector<DrawItem> items, sky, overlay, hud, hp, hpOverlay;
     std::vector<FxSystem> fx;
     std::shared_ptr<const uint8_t> fxRam;  // shadow copy of the particle RAM (Particles::shadowRam, live); nullptr = read the RAM passed to draw
+    // the dust texture's inputs are read from fxRam too: a thin spectator's frame, whose game's RAM is stopped (wotm_thin.inc)
+    bool fxDust = false;
     size_t fxRamSize = 0;                  // size of the fxRam buffer (the RAM's)
     Particles::FlareFrame flares;       // the frame's lens flare (Particles::collectFlares); without it the drawing side has no list
     std::vector<ShadowBlocker> shadows;
@@ -1297,15 +1299,16 @@ public:
     // and the view's target and shader put back after it; a texture found by its hash makes no GL call. A regeneration while the
     // particles draw (gpu false) is rasterized on the CPU.
     unsigned dustTexture(const Ram &ram, bool gpu = false) {
-        constexpr uint32_t kPkt = 0x0078F6E0u, kParams = 0x006F8DA4u, kNormals = 0x006F8D9Cu, kColors = 0x006F8DA0u, kCtx = 0x00256B90u;
-        const uint32_t pa = ram.u32(kParams), na = ram.u32(kNormals), ca = ram.u32(kColors);
-        if (!ram.ok(pa - 16, 48) || !ram.ok(na, 48) || !ram.ok(ca, 80) || !ram.ok(kPkt + 0xB4, 128)) return dustId_[dustLast_];
+        constexpr uint32_t kPkt = fxaddr::dustPkt, kCtx = fxaddr::dustCtx;
+        const Ram at = dustFromShadow_ && fxRam_ ? Ram{fxRam_.get(), ram.size} : ram;   // where the inputs are (the textures: `ram`)
+        const uint32_t pa = at.u32(fxaddr::dustParams), na = at.u32(fxaddr::dustNormals), ca = at.u32(fxaddr::dustColors);
+        if (!at.ok(pa - 16, 48) || !at.ok(na, 48) || !at.ok(ca, 80) || !at.ok(kPkt + 0xB4, 128)) return dustId_[dustLast_];
         dust::Inputs in;
-        for (int i = 0; i < 8; ++i) in.P[i] = ram.f32(pa + 4 * uint32_t(i));
-        for (int r = 0; r < 3; ++r) for (int i = 0; i < 4; ++i) in.L[r][i] = ram.f32(na + 16 * uint32_t(r) + 4 * uint32_t(i));
-        for (int k = 0; k < 5; ++k) for (int i = 0; i < 3; ++i) in.C[k][i] = ram.f32(ca + 16 * uint32_t(k) + 4 * uint32_t(i));
-        for (int q = 0; q < 8; ++q) for (int i = 0; i < 4; ++i) in.ctx[q][i] = ram.f32(kCtx + 16 * uint32_t(q) + 4 * uint32_t(i));
-        in.nloop = ram.u32(pa - 16); in.seed = ram.u32(pa - 4);
+        for (int i = 0; i < 8; ++i) in.P[i] = at.f32(pa + 4 * uint32_t(i));
+        for (int r = 0; r < 3; ++r) for (int i = 0; i < 4; ++i) in.L[r][i] = at.f32(na + 16 * uint32_t(r) + 4 * uint32_t(i));
+        for (int k = 0; k < 5; ++k) for (int i = 0; i < 3; ++i) in.C[k][i] = at.f32(ca + 16 * uint32_t(k) + 4 * uint32_t(i));
+        for (int q = 0; q < 8; ++q) for (int i = 0; i < 4; ++i) in.ctx[q][i] = at.f32(kCtx + 16 * uint32_t(q) + 4 * uint32_t(i));
+        in.nloop = at.u32(pa - 16); in.seed = at.u32(pa - 4);
         uint64_t hash = 1469598103934665603ull;
         auto mix = [&](const void *d, size_t n) { for (size_t i = 0; i < n; ++i) hash = (hash ^ static_cast<const uint8_t *>(d)[i]) * 1099511628211ull; };
         mix(in.P, sizeof in.P); mix(in.L, sizeof in.L); mix(in.C, sizeof in.C); mix(in.ctx, sizeof in.ctx); mix(&in.nloop, 4); mix(&in.seed, 4);
@@ -1327,7 +1330,7 @@ public:
         if (!source(32, src1) || !source(33, src2)) return dustId_[dustLast_];
         const double startTime = GetTime();   // diagnostics (WOTM_DUSTLOG): cost of the math, excluding decoding the sources
         for (uint32_t k = 0; k < 16; ++k)
-            for (uint32_t c = 0; c < 4; ++c) in.uvtab[k][c] = ram.s16(kPkt + 0xB4 + 8 * k + 2 * c);
+            for (uint32_t c = 0; c < 4; ++c) in.uvtab[k][c] = at.s16(kPkt + 0xB4 + 8 * k + 2 * c);
         int bg[3];
         dust::sprites(in, dustSpr_, bg);
         const int g1 = int(in.P[4]);
@@ -1437,7 +1440,8 @@ public:
     unsigned dustId_[kDustSlots]{};
     uint64_t dustHash_[kDustSlots]{};
     int dustNext_ = 0, dustLast_ = 0;
-    unsigned dustView_ = 0;   // the dust texture prepareDust made for the particles the view is drawing (0: they make it as they draw)
+    unsigned dustView_ = 0;
+    bool dustFromShadow_ = false;   // the displayed frame's Snapshot::fxDust   // the dust texture prepareDust made for the particles the view is drawing (0: they make it as they draw)
 
     Particles fx;   // the frame's particle systems (collected along with the scene, drawn after the translucent pass)
 
@@ -2200,6 +2204,7 @@ public:
         sprites = s.sprites;
         fx.systems = s.fx;
         fxRam_ = s.fxRam;
+        dustFromShadow_ = s.fxDust;
         if (s.fxCam.ok && s.fxRam && s.fxRamSize) {   // particles built with another camera (chase view)
             uint8_t *dst = fxMixBuffer(s.fxRamSize);
             Particles::copyRanges(dst, Ram{s.fxRam.get(), s.fxRamSize}, fx.systems);

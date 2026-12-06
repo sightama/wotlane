@@ -207,19 +207,24 @@ static void playItems(In &in, std::vector<wotm::DrawItem> &items, const std::vec
     }
 }
 
-// The layout this build's field lists write (wotm_scenestream.hpp Shape): a record carries it, and a reader of another build refuses
-// the record instead of reading shifted fields. The draw item is taken with its own lights and three point lights, so its whole list counts
+// The layout this build's records have (wotm_scenestream.hpp Shape): every part in the order record writes it, each with its field list,
+// so a part added, moved or changed changes it; a reader of another build refuses the record instead of reading shifted fields. The
+// draw item is taken with its own lights and three point lights, so its whole list counts
 static uint64_t layout()
 {
     static const uint64_t id = [] {
         wotm::scenestream::Shape sh;
+        const wotm::Snapshot s{};
+        const wotm::M4 m{};
         wotm::DrawItem d;
         d.ownLight = true, d.ptN = 3;
-        sh(Palette{wotm::M4{}}), sh(wotm::M4{}), sh(wotm::M4{}.m), sh(static_cast<const wotm::DrawItem &>(d)), sh(wotm::Sprite{}),
-            sh(wotm::ScreenRect{}), sh(wotm::TextQuad{}), sh(wotm::HudAnchor{}), sh(wotm::ParaLights{}), sh(wotm::Fog{}), sh(wotm::GameCamera{}),
-            sh(wotm::ViewCtx{}), sh(wotm::ShadowBlocker{}), sh(wotm::FxSystem{});
         float v[4] = {};
-        sh(uint32_t{}), sh(uint32_t{}), sh(uint8_t{}), wotm::particlePos(sh, v), wotm::particleVel(sh, v);   // a particle RAM range
+        sh(Palette{m});   // the palettes
+        sh(uint32_t{}), sh(m), sh(m.m), sh(static_cast<const wotm::DrawItem &>(d)), sh(uint32_t{});   // a list of items (recordItems)
+        sh(s.sprites), sh(uint32_t{}), sh(wotm::ShadowBlocker{});   // sprites, shadows
+        sh(s.screenRects), sh(s.screenPolys), sh(std::vector<wotm::TextQuad>{});   // bars and fades, HUD polygons, text
+        sh(s.fx), sh(uint32_t{}), sh(uint32_t{}), sh(uint32_t{}), sh(uint8_t{}), wotm::particlePos(sh, v), wotm::particleVel(sh, v);   // particles
+        sh(s.anchors), sh(s.lights), sh(s.fog), sh(s.cam), sh(s.vctx), sh(s.g), sh(s.fields), sh(s.culled), sh(s.valid), sh(s.paused);
         return sh.id();
     }();
     return id;
@@ -359,6 +364,7 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, std::vect
     if (!s.fxRam)
         s.fx.clear();
     s.fxRamSize = s.fxRam ? PS2_RAM_SIZE : 0;
+    s.fxDust = s.fxRam != nullptr;   // the dust texture's inputs came in the ranges
     return true;
 }
 

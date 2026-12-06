@@ -890,6 +890,9 @@ constexpr uint32_t colors = 0x00256C10;       // RGBA (0x80 = 1.0), indexed by v
 // D_0078F5A0 (particle.bss): float[5][16], the view matrix in the previous particleDraw(v). particleDraw copies view v's into
 // each system's packet (fx + 0x2EC0) and at the end stores the current one (D_00256B90) there
 constexpr uint32_t viewPrevMat = 0x0078F5A0;
+// The composite dust/smoke texture's inputs (Scene::dustTexture): pointers to its parameters, lighting normals and colors, the view
+// matrix it is lit for, and its packet (the UV table at +0xB4)
+constexpr uint32_t dustParams = 0x006F8DA4, dustNormals = 0x006F8D9C, dustColors = 0x006F8DA0, dustCtx = 0x00256B90, dustPkt = 0x0078F6E0;
 }
 
 // Offsets inside _ParticleType (include/hieri_types.h)
@@ -1403,6 +1406,9 @@ public:
         copy(addr::vu1FogParams, 16);
         copy(fxaddr::viewPrevMat, 4 * 64);
         copy(wotm::sym::Gusts, 16);   // wind gusts (stepBack)
+        copy(fxaddr::dustNormals, 12);   // the dust texture's inputs: its three pointers, what they point to, the view, the UV table
+        copy(ram.u32(fxaddr::dustParams) - 16, 48), copy(ram.u32(fxaddr::dustNormals), 48), copy(ram.u32(fxaddr::dustColors), 80);
+        copy(fxaddr::dustCtx, 8 * 16), copy(fxaddr::dustPkt + 0xB4, 128);
         const uint32_t lo = fxaddr::fx, hi = fxaddr::fx + fxaddr::count * fxaddr::stride;
         auto outside = [&](uint32_t a, uint32_t n) { return a < lo || uint64_t(a) + n > hi; };
         for (const FxSystem &s : systems) {
@@ -1416,7 +1422,7 @@ public:
             if (!whole) {
                 copy(b + fxoff::uvI, fxaddr::stride - fxoff::uvI);
                 copy(pos - 0x400, 0x400);
-                copy(pos, 16 * n, FxBytes::positions);
+                copy(pos, 16 * n, joined(s.type) ? FxBytes::raw : FxBytes::positions);
                 copy(vel, 16 * n, FxBytes::velocities);
                 copy(age, 4 * n);
                 if (pm) copy(pm, 64);
@@ -2068,6 +2074,11 @@ public:
     }
 
     static bool isStrip(uint32_t type) { return type == FX_STRIPE || type == FX_SWEEPTRAIL; }
+    // A system whose drawing joins neighbouring points (strips, trails, arcs, sprine, chains): a thin frame sends its positions whole,
+    // since rounding could make two neighbours one point and drop the segment between them
+    static bool joined(uint32_t type) {
+        return isStrip(type) || type == FX_ARC || type == FX_ARC2 || type == FX_SPRINE || type == FX_CHAIN;
+    }
 
     // Particle fog: the microprograms' common context (qwords 0-7, from 0x256B90) carries fogFA in q4.w and fogFB in q5.w, the
     // same as vu1FogParams; VU1 computes F = min(fogFA + fogFB / W, 255) and drops the particle with F < 1 (CLIP), with or without FGE.

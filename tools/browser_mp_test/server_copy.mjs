@@ -91,6 +91,7 @@ async function joinWorld(browser, name, monster, env = {}) {
 // a thin spectator: a phone-sized page (touch, mobile) that watches the world's fight with ?thin=1, so it draws the copy's frames
 async function watchThin(browser, name) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  await context.addInitScript(envInit, { WOTM_DUSTLOG: '1' });   // a line per rebuild of the smoke texture (its phase)
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.stack || e.message));
@@ -155,6 +156,9 @@ try {
       /\[thin\] frame [^\n]*/.exec(await thin.gameLog())?.[0] ?? '');
     check('the copy records and sends its frames', /\[thin\] stream: 300 frames recorded/.test(copyLog()),
       /\[thin\] stream:[^\n]*/.exec(copyLog())?.[0] ?? '');
+    // the smoke texture follows the copy's frames, not this page's stopped game: it is rebuilt at more than one phase
+    const phases = new Set([...(await thin.gameLog()).matchAll(/\[dust\] phase ([-\d.]+)/g)].map((m) => m[1]));
+    check('its smoke texture follows the copy', phases.size >= 2, `${phases.size} phase(s) of the smoke texture drawn`);
     // following another seat (key 2) it still draws the copy's view and that view's enemy bars: a screenshot before and after
     await thin.page.screenshot({ path: join(work, 'thin_seat1.png') }).catch(() => {});
     await thin.page.focus('#canvas').catch(() => {});
