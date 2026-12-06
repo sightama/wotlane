@@ -23,7 +23,17 @@ struct State
     uint32_t outBuf = 0;    // outFileBuf: start of the current output window
     uint32_t outWindow = 0;   // outFileWindow: the window the last copy read from
     uint64_t crc = 0, outSize = 0;   // G_crc32val, G_outSize (unsigned long: 64-bit on the EE)
+    // the host's guard, not the game's: a window of output must end by ramEnd (0: no limit; the guest's addresses wrap) and stay out
+    // of keepLo..keepHi (empty when equal: a big fight's tables, wotm_bigfight.hpp)
+    uint32_t ramEnd = 0, keepLo = 0, keepHi = 0;
 };
+
+// The output window at outBuf (taken without the KSEG bits, never folded into the RAM) fits the guard
+inline bool windowOk(const State &s)
+{
+    const uint64_t a = s.outBuf & 0x1FFFFFFFu, end = a + kWindow;
+    return (!s.ramEnd || end <= s.ramEnd) && (s.keepHi <= s.keepLo || end <= s.keepLo || a >= s.keepHi);
+}
 
 // zipCrc32: zlib's CRC-32 over guest bytes with the game's table (crc_32_tab, 64-bit entries)
 inline uint64_t crc32(const uint64_t *table, uint64_t crc, const uint8_t *ram, uint32_t addr, int64_t len)
@@ -50,7 +60,8 @@ inline void flush(const uint8_t *ram, const uint64_t *table, State &s, uint32_t 
 // zipInflateCodes(tl, td, bl, bd): decodes one deflate block with the Huffman tables at guest addresses tl/td (struct huft, 8 bytes: e, b,
 // then v.n or v.t at +4) and the game's mask_bits at guest address maskBits. `refill` is zipGetChar's read of the next 512 KB block
 // into kReadBuf (fileReads with whichHalfMeg++); fileBuf goes back to kReadBuf after it. Returns 1 on an invalid code (leaving the
-// bit state and window position unsaved, as the game does) and 0 at the end of the block.
+// bit state and window position unsaved, as the game does), 2 when the next window of output fails the guard (windowOk; nothing of
+// it written) and 0 at the end of the block.
 inline int inflateCodes(uint8_t *ram, const uint64_t *crcTable, uint32_t maskBits, State &s, uint32_t tl, uint32_t td, int bl,
                         int bd, const std::function<void()> &refill)
 {
@@ -68,6 +79,8 @@ inline int inflateCodes(uint8_t *ram, const uint64_t *crcTable, uint32_t maskBit
         return u8(s.fileBuf++);
     };
 
+    if (!windowOk(s))
+        return 2;
     // every write below lands in the output window at outBuf (flush marks the next one): marked once here instead of per byte
     wotm::guestmem::markWritten(s.outBuf & kRamMask, kWindow);
     uint64_t b = s.bitBucket;
@@ -113,6 +126,8 @@ inline int inflateCodes(uint8_t *ram, const uint64_t *crcTable, uint32_t maskBit
             {
                 flush(ram, crcTable, s, w);
                 w = 0;
+                if (!windowOk(s))
+                    return 2;
             }
             continue;
         }
@@ -155,6 +170,8 @@ inline int inflateCodes(uint8_t *ram, const uint64_t *crcTable, uint32_t maskBit
             {
                 flush(ram, crcTable, s, w);
                 w = 0;
+                if (!windowOk(s))
+                    return 2;
             }
         } while (n);
     }

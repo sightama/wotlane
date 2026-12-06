@@ -2897,6 +2897,11 @@ namespace
         st.outWindow = zipRead32(rdram, s::outFileWindow);
         st.crc = zipRead64(rdram, s::G_crc32val);
         st.outSize = zipRead64(rdram, s::G_outSize);
+        // no window of output past the end of RAM (it would wrap to the bottom) or into a big fight's tables: the stages' RTX and TEX
+        // come through here, not through sceCdRead and its guard (wotm_bigfight.inc)
+        st.ramEnd = PS2_RAM_SIZE;
+        if (wotm_bigfight::active())
+            st.keepLo = wotm::bigfight::kBase, st.keepHi = wotm::bigfight::kBase + 0x1000u;
 
         // zipGetChar at the end of the read window: fileReads(G_FileName, ZIP_BUF, whichHalfMeg++), its stack frame where the game's
         // would be (below zipInflateCodes' 0xC0 bytes and zipGetChar's 0x10)
@@ -2925,6 +2930,12 @@ namespace
         zipWrite32(rdram, s::outFileWindow, st.outWindow);
         zipWrite64(rdram, s::G_crc32val, st.crc);
         zipWrite64(rdram, s::G_outSize, st.outSize);
+        if (r == 2)
+        {
+            std::fprintf(stderr, "[zip] ERROR: an unzipped file's output at 0x%07x would run past the end of RAM (%u MB) or into the big-fight "
+                                 "tables; stopping before it is written\n", st.outBuf & 0x1FFFFFFFu, PS2_RAM_SIZE >> 20);
+            runtime->requestStop();
+        }
         SET_GPR_U32(ctx, 2, r);
         ctx->pc = GPR_U32(ctx, 31);
     }
