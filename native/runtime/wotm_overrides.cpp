@@ -52,7 +52,8 @@
 #include "wotm_rollback.hpp"         // snapshots of the game state and the synctest schedule (wotm_rollback.inc)
 #include "wotm_memhash.hpp"          // the desync check's block hashes (wotm_sync.inc netHash)
 #include "wotm_dropin.hpp"           // the state a late joiner gets, as what changed since the fight's first frame (wotm_dropin.inc)
-#include "wotm_seats.hpp"            // a world fight's seats 5 to 8 between the AI and a player (wotm_multi.inc)
+#include "wotm_seats.hpp"            // a world fight's seats 5 to 16 between the AI and a player (wotm_multi.inc)
+#include "wotm_padports.hpp"         // seats 9 to 16 borrow the input library's port 7 (wotm_multi.inc)
 #ifdef __EMSCRIPTEN__
 #include "wotm_web.h"                 // browser: the tab is hidden (Away), a long network wait for the page to offer leaving (wotm_sync.inc)
 #endif
@@ -3119,7 +3120,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                 break;
             }
         }
-        if (const char *pl = std::getenv("WOTM_PLAYERS"); pl && std::atoi(pl) >= 2 && std::atoi(pl) <= 8)
+        if (const char *pl = std::getenv("WOTM_PLAYERS"); pl && std::atoi(pl) >= 2 && std::atoi(pl) <= 16)   // past 8: pad AIs of a big fight
         {
             g_matchPlayers = std::min(std::atoi(pl), 4);
             g_padAIs = std::atoi(pl) - g_matchPlayers;

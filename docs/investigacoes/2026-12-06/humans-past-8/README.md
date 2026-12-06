@@ -65,6 +65,11 @@ The same as seats 5 to 8, extended to the index: the native chase camera on the 
 `Snapshot::chase`), its bars (`emitChaseHud` with `local` up to `4 + g_padAIs`), and a spectator's keys reaching seats 9 to 16
 (the page's seat list; on the native window, Shift + 1 to 8). The chase scene is collected once, for the one followed seat, as today.
 
+The game's own views stay at most 4, as the headless profile found (`docs/investigacoes/2026-12-06/headless-profile/README.md`): with 3
+or more players it walks 4 views every frame, and those walks are game state (random draws, effects, `EnemyInfo`'s per-player "in my
+view" flag for lock-on and targeting, which pedestrian groups update). Seats 5 to 16 have no game view, so the game's lock-on and
+targeting that need one stay with seats 1 to 4, as they already are for seats 5 to 8.
+
 ## 4. Protocol and server
 
 - **Seats:** `kMaxPlayers` 16. `--players` up to 16, gated like `--world-monsters`: past 8 the server needs `--world-build` (only a

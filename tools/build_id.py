@@ -119,7 +119,7 @@ SIMULATION = (
     'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_keylatch.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp',
     'native/wotm_mapedit.hpp', 'native/wotm_mapedit_live.h', 'native/wotm_memhash.hpp',
     'native/wotm_menucpus.h', 'native/wotm_model.hpp', 'native/wotm_mods.hpp', 'native/wotm_mouse.hpp',
-    'native/wotm_netstatus.h', 'native/wotm_pace.hpp', 'native/wotm_pad_clock.hpp', 'native/wotm_personalpause.hpp',
+    'native/wotm_netstatus.h', 'native/wotm_pace.hpp', 'native/wotm_pad_clock.hpp', 'native/wotm_padports.hpp', 'native/wotm_personalpause.hpp',
     'native/wotm_prompts.h', 'native/wotm_rollback.hpp', 'native/wotm_savemirror.hpp',
     'native/wotm_savepics.hpp', 'native/wotm_seats.hpp', 'native/wotm_settings.hpp', 'native/wotm_snd.hpp', 'native/wotm_stagemap.cpp', 'native/wotm_stagemap.hpp',
     'native/wotm_syms.h', 'native/wotm_tint.hpp', 'native/wotm_training.h', 'native/wotm_trig_goldens.hpp', 'native/wotm_web.h',
