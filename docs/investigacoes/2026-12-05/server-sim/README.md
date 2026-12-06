@@ -184,8 +184,25 @@ failed only because that `build_dev` was from an older commit, which does not ch
 | `c4d-standard-2` (AMD EPYC 9B45, 1 core, 2 threads) | 8.19 ms (7.25 to 8.78), 124 frames/s | 11.86 and 11.90 ms (the two threads of one core) | 1.00 times | 158 to 162 MB |
 | `c4-standard-2` (Intel Xeon Platinum 8581C, 1 core, 2 threads) | 9.68 ms (8.45 to 10.27), 106 frames/s | 15.22 and 15.23 ms (the two threads of one core) | 1.18 times | 160 to 164 MB |
 
+| `c4d-standard-4` (AMD EPYC 9B45, 2 cores, 2 threads each) | 8.35 ms (7.25 to 8.95), 122 frames/s | 8.39 and 8.39 ms (one per core) | 1.02 times | 147 to 148 MB |
+
 So a C4D core runs this code as fast as an M1 Max core and a T2D core at 1.64 times its CPU per frame; on the 2-vCPU C4D and C4 shapes
-two copies share one core's two threads and each costs 45% to 57% more. 12 monsters were not run: the stock `WOTM_MATCH` takes 8 (the
+two copies share one core's two threads and each costs 45% to 57% more, while on `c4d-standard-4` (two cores) they do not slow each
+other.
+
+**Online on a C4D core** (`c4d-standard-4`, the Linux builds of #311 `9d696cd7`: `wotm_server --world --sim-exe` and the game): the
+server and its copy pinned to one core (`taskset`), one member (net_lobby.py, the AI on every seat) on the other, so the copy has its
+core alone; the world filled the other 7 seats with bots (8 monsters, Tsunopolis, 30 Hz), 150 s:
+
+| Member | The copy's pace | The copy's CPU per frame (600-frame windows) | Online / offline on that machine |
+|---|---|---|---|
+| windowed, drawing into Xvfb (software GL), paced like a player's game | 29.9 to 30.1 frames/s | 13.26 ms median (12.44 to 13.87), 40% of a core | 1.59 |
+| headless (its fight frames run unpaced, so the whole room did) | 93 to 113 frames/s | 10.29 ms median (9.10 to 10.97) | 1.23 |
+
+So the online factor on a dedicated cloud core, paced at 30 Hz, is 1.59, close to the Mac's 13.5 / 8.2 = 1.65: the extra cost of a
+paced copy is not this Mac's doing. Run unpaced it is 1.23, so most of the extra comes with the pacing (a thread that waits between
+frames), not with the network work. The windowed member's log ends with the boot watchdog's "still in sound" note for its last 24 s;
+every window of the copy up to frame 4,200 (140 s) kept 30 frames/s. 12 monsters were not run: the stock `WOTM_MATCH` takes 8 (the
 12-monster runs used the probe patch of `docs/investigacoes/2026-12-05/scale-measurements/README.md`).
 
 **16 monsters** (an estimate: the engine runs 12 at most until D2 part 1, `docs/investigacoes/2026-12-05/scale-measurements/README.md`).
@@ -205,13 +222,13 @@ and the ISO in place) gives the offline 8-monster frame; multiply it by 13.5 / 8
 under 16 ms a frame (half a core at 30 Hz) for 8 monsters, and the 16-monster estimate (1.9 times the game thread) is under 33 ms with
 room to spare.
 
-**Measured (section 9), with the Mac's online factor 13.5 / 8.2:**
+**Measured (section 9): offline on each shape, times the online factor measured on a C4D core (1.59):**
 
 | Machine | Copy online, 8 monsters | 16 monsters (game thread x 1.82 to 1.93, plus clock and network) | Price a month |
 |---|---|---|---|
-| `t2d-standard-2` | about 22 ms: misses the 16 ms bar | 36 to 38 ms: more than a 33 ms frame | $61.68 |
-| `c4d-standard-2` | about 13.5 ms: under the bar | 22 to 23 ms: fits, two thirds of a core | $65.61 |
-| `c4-standard-2` | about 15.9 ms: just at the bar | 26 to 27 ms: fits, little room | $70.71 |
+| `t2d-standard-2` | about 21 ms: misses the 16 ms bar | 36 to 38 ms: more than a 33 ms frame | $61.68 |
+| `c4d-standard-2` | 13.26 ms measured online (on `c4d-standard-4`, the copy alone on its core): under the bar | 22 to 23 ms: fits, two thirds of a core | $65.61 |
+| `c4-standard-2` | about 15.4 ms: just under the bar | 26 to 27 ms: fits, little room | $70.71 |
 | `c4d-standard-4` (2 cores) | as `c4d-standard-2`, one copy per core | as `c4d-standard-2` | $133.77 |
 | `c4d-highcpu-2` (same core, 3 GB) | as `c4d-standard-2` (not run) | as `c4d-standard-2` | $55.40 |
 
@@ -220,9 +237,9 @@ service `6F81-5844-456A`: the "T2D AMD", "C4D" and "C4 Instance Core/Ram running
 with each shape's vCPUs and memory from `gcloud compute machine-types describe`. C4D and C4 boot only from Hyperdisk, billed apart.
 
 So one room of 8 (and of 16 after D2) fits one C4D core: `c4d-standard-2` or `c4d-highcpu-2` (the copy uses 160 MB). Two copies on a
-2-vCPU C4D share one core (11.9 ms each offline, about 19.6 ms online, over the bar), so two rooms want `c4d-standard-4`, two cores.
-T2D misses for one room. Not measured: the online factor on a dedicated core (the Mac's may be high, section 9) and the clock thread's
-yield spin cut (about 7% of a core).
+2-vCPU C4D share one core (11.9 ms each offline, about 18.9 ms online, over the bar), so two rooms want `c4d-standard-4`, two cores.
+T2D misses for one room. Not measured: the clock thread's yield spin cut (about 7% of a core, most of the paced extra may be there:
+unpaced the factor is 1.23) and 12 or 16 monsters on a cloud core.
 
 **Machine types** (GCP `us-east1`, where `wotlane-server` runs now; on-demand per month, 730 h, from the billing catalog through
 gcloud-compute.com; to check when provisioning):
