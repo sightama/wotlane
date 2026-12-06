@@ -427,7 +427,7 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 
 A spectator runs the whole fight like a member and sends none of its own inputs: it is a drop-in that never takes a seat. It sees exactly
 what the seat it follows sees (the game's camera and HUD for seats 1 to 4, the native chase camera and HUD for seats 5 to 8, `WOTM_LOCALPLAYER`
-in `docs/passos/NATIVO.md`) and switches seats with the keys 1 to 8 (0: every view as the game composes them, Tab: the next seat); the corner
+in `docs/passos/NATIVO.md`) and switches seats with the keys 1 to 8 (Shift + 1 to 8: seats 9 to 16; 0: every view as the game composes them, Tab: the next seat); the corner
 shows who it follows and how many frames behind the newest input it runs ("live" under 5). Its keyboard, mouse and pad drive the view switch
 only: nothing it does reaches the fight, and it hears the game's own mix like everyone.
 

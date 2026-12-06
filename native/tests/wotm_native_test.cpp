@@ -33,6 +33,7 @@
 #include "wotm_bigfight.hpp"
 #include "wotm_fileview.hpp"
 #include "wotm_padports.hpp"
+#include "wotm_netstatus.h"
 #include "wotm_tint.hpp"
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
@@ -9696,6 +9697,17 @@ TEST(padports_two_seats_keep_their_own_latch_through_port_7)
     b.end(r, ten);
     CHECK(nine.latch == 1u && ten.latch == 0u);
     CHECK(rd32v(ram, pp::kLatch + 4 * pp::kPort) == 7u);
+}
+
+TEST(netstatus_local_view_reaches_seats_9_to_16)
+{
+    CHECK(wotm_netstatus::localViewOf(nullptr) == -1);
+    CHECK(wotm_netstatus::localViewOf("0") == -1);
+    CHECK(wotm_netstatus::localViewOf("1") == 0);
+    CHECK(wotm_netstatus::localViewOf("8") == 7);
+    CHECK(wotm_netstatus::localViewOf("9") == 8);     // seat 9: the chase camera on m_monsters[8]
+    CHECK(wotm_netstatus::localViewOf("16") == 15);
+    CHECK(wotm_netstatus::localViewOf("17") == -1);
 }
 
 TEST(padports_seats_and_ports)
