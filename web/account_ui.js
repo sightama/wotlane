@@ -13,6 +13,7 @@ const brief = (s) => (s.files ? `${plural(s.slots.length, 'adventure slot', 'adv
 export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory = globalThis.localStorage }) {
   const say = (text) => { $('accountMsg').textContent = text; };
   let email = null;
+  let pending = null;   // the conflict the choice on screen answers
 
   const RESULT = {
     'in-sync': 'Your saves match your account.',
@@ -30,6 +31,7 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
   }
 
   function ask(conflict) {
+    pending = conflict;
     $('accountConflictText').textContent = `This browser and your account both have progress the other lacks. This browser: ` +
       `${brief(conflict.local)}. Your account: ${brief(conflict.server)}. Which one do you keep? The other is kept as a backup.`;
     $('accountConflict').hidden = false;
@@ -46,14 +48,16 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
     show(await api.me().catch(() => null));
   }
 
-  // the saves change only on the front panel, never while a game runs in this browser, one sync at a time across its tabs
+  // the saves change only on the front panel, never while a game runs in this browser, one sync at a time across its tabs. A game
+  // started meanwhile waits for `wotlane-saves` before it reads its saves (web/boot.js)
+  const BUSY = { state: 'error', message: 'a game is running in a tab of this browser. Close it to sync your saves.' };
   async function exclusive(work) {
-    if (await gameRunningElsewhere(navigator.locks)) {
-      say('A game is running in another tab of this browser. Close it to sync your saves.');
-      return;
+    const guarded = async () => ((await gameRunningElsewhere(navigator.locks)) ? BUSY : work());
+    try {
+      await report(await (navigator.locks ? navigator.locks.request('wotlane-saves', guarded) : guarded()));
+    } catch (e) {
+      say(`Could not sync: ${e.message}`);
     }
-    const result = await (navigator.locks ? navigator.locks.request('wotlane-saves', work) : work());
-    await report(result);
   }
 
   const syncNow = async () => syncSaves({ root: await root(), api, memory });
@@ -62,17 +66,17 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
   $('syncNow').addEventListener('click', () => { say('Syncing...'); exclusive(syncNow); });
   const settle = (keep) => {
     say('Syncing...');
-    exclusive(async () => settleConflict({ root: await root(), api, memory, keep }));
+    exclusive(async () => settleConflict({ root: await root(), api, memory, keep, conflict: pending }));
   };
   $('keepLocal').addEventListener('click', () => settle('local'));
   $('keepServer').addEventListener('click', () => settle('server'));
   $('signOut').addEventListener('click', async () => {
     try {
       await api.logout();
-      say('Signed out. Your saves stay in this browser.');
     } catch (e) {
-      say(`Could not sign out: ${e.message}`);
+      return say(`Could not sign out: ${e.message}`);
     }
+    say('Signed out. Your saves stay in this browser.');
     $('accountConflict').hidden = true;
     $('cloudNote').hidden = true;
     show(null);

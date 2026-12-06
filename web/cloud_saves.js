@@ -51,7 +51,9 @@ export function accountsApi(fetchFn = (...a) => fetch(...a)) {
     async download() {
       const res = await send('/api/saves');
       if (!res.ok) throw await failed(res);
-      return { bytes: new Uint8Array(await res.arrayBuffer()), version: Number(/\d+/.exec(res.headers.get('etag') ?? '')?.[0]) };
+      const version = Number(/^"(\d+)"$/.exec(res.headers.get('etag') ?? '')?.[1]);
+      if (!version) throw new Error('the server did not say which version its saves are');
+      return { bytes: new Uint8Array(await res.arrayBuffer()), version };
     },
     // `base`: the account's version these saves replace (null: it has none). {version, ...} or {conflict: true, version}
     async upload(bytes, { base, hash }) {
@@ -93,6 +95,7 @@ async function local(root) {
 }
 
 async function upload({ root, api, memory, me, mine, base }) {
+  if (!mine.entries.length) throw new Error('this browser has no saves to send');
   const r = await api.upload(await backupZip(mine.entries), { base, hash: mine.hash });
   if (r.conflict) return conflict({ api, me, mine });
   remember(memory, me.email, r.version, mine.hash);
@@ -100,8 +103,10 @@ async function upload({ root, api, memory, me, mine, base }) {
 }
 
 // the account's saves in place of this browser's, which are kept as an automatic backup first
-async function download({ root, api, memory, me, mine }) {
+// `expect`: the version the player chose (a conflict's), so a newer one that arrived since is asked about instead
+async function download({ root, api, memory, me, mine, expect }) {
   const { bytes, version } = await api.download();
+  if (expect !== undefined && version !== expect) return conflict({ api, me, mine });
   const incoming = await readBackup(bytes);
   if (mine.entries.length) await keepAutoBackup(root, await backupZip(mine.entries), stamp(new Date()));
   await replaceSaves(root, incoming.entries);
@@ -110,8 +115,9 @@ async function download({ root, api, memory, me, mine }) {
 }
 
 async function conflict({ api, me, mine }) {
-  const theirs = await readBackup((await api.download()).bytes);
-  return { state: 'conflict', email: me.email, local: summarize(mine.entries), server: summarize(theirs.entries) };
+  const { bytes, version } = await api.download();
+  const theirs = await readBackup(bytes);
+  return { state: 'conflict', email: me.email, version, local: summarize(mine.entries), server: summarize(theirs.entries) };
 }
 
 // One sync of `root` (the browser's private file system) with the signed-in account. Returns {state, ...}: 'signed-out', 'in-sync',
@@ -137,15 +143,16 @@ export async function syncSaves({ root, api, memory }) {
   }
 }
 
-// The player's answer to a conflict: keep 'local' (this browser's saves go up; the account keeps its old copy as the previous one) or
-// 'server' (the account's come down; this browser's are kept as an automatic backup)
-export async function settleConflict({ root, api, memory, keep }) {
+// The player's answer to `conflict` (what syncSaves returned): keep 'local' (this browser's saves go up; the account keeps its old copy
+// as the previous one) or 'server' (the account's come down; this browser's are kept as an automatic backup). Either applies only to the
+// account's version the player saw: a newer one turns into a new conflict
+export async function settleConflict({ root, api, memory, keep, conflict: seen }) {
   try {
     const me = await api.me();
     if (!me) return { state: 'signed-out' };
     const ctx = { root, api, memory, me, mine: await local(root) };
-    if (keep === 'local') return await upload({ ...ctx, base: me.saves?.version ?? null });
-    return await download(ctx);
+    if (keep === 'local') return await upload({ ...ctx, base: seen.version });
+    return await download({ ...ctx, expect: seen.version });
   } catch (e) {
     return { state: 'error', message: e.message };
   }

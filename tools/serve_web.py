@@ -91,6 +91,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             res = urllib.request.build_opener(NoRedirect).open(req, timeout=30)
         except urllib.error.HTTPError as e:
             res = e
+        except OSError as e:   # the service is down or does not answer: the page sees what Caddy would answer
+            self.send_error(502, f'the accounts service at {self.api} did not answer: {e}')
+            return
         data = res.read()
         self.send_response(res.status if hasattr(res, 'status') else res.code)
         for k, v in res.headers.items():
@@ -115,7 +118,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             super().do_GET()
 
     def do_HEAD(self):
-        if self.path.startswith('/data/'):
+        if self.is_api():
+            self.proxy()
+        elif self.path.startswith('/data/'):
             self.send_data(head=True)
         else:
             super().do_HEAD()

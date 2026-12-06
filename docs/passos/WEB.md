@@ -238,11 +238,11 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   only when `/api/config` answers, so a site without the accounts service below shows nothing. Signed out it offers Sign in (the service's
   `/api/signin`, which comes back to the page); signed in it names the account and offers Sync now, Sign out and Delete my account and
   saves (the tab's confirmation; this browser's saves stay). At page load and on Sync now, with no game running in this browser and one
-  sync at a time across its tabs (Web Lock `wotlane-saves`), it compares this browser's saves (a SHA-256 of every file's name and bytes),
+  sync at a time across its tabs (Web Lock `wotlane-saves`, which a game started meanwhile waits for before it reads its saves, `web/boot.js`), it compares this browser's saves (a SHA-256 of every file's name and bytes),
   the account's (version and hash) and what the two last agreed on (`localStorage` `wotlane.cloudSaves`, per email): only this browser
   changed, it uploads (`If-Match` the agreed version); only the account changed, or this browser has no saves, it downloads (checked by
   `readBackup`, this browser's saves kept as an automatic backup first); both changed, or a first sign-in where they differ, or an upload
-  that lost to another browser's (412), it asks: "Keep this browser's" or "Keep the account's", with the front panel's `#cloudNote` saying
+  that lost to another browser's (412), it asks (a choice applies only to the account's version it showed; a newer one asks again): "Keep this browser's" or "Keep the account's", with the front panel's `#cloudNote` saying
   a choice waits. A browser's saves never give way to no saves. `cloud_saves.test.mjs` runs the sync between fake file systems and the
   real service; `node tools/browser_mp_test/account_saves.mjs [--browser chromium|chrome|firefox]` signs two muted browser profiles in
   with the dev identity (`tools/serve_web.py --api` sends `/api/*` to the service and leaves `/api/signin` out of isolation, as the

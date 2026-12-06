@@ -224,7 +224,7 @@ class ApiProxyTest(unittest.TestCase):
                 self.send_header('Content-Type', 'application/json')
                 self.end_headers()
                 self.wfile.write(b'{"ok":1}')
-            do_GET = do_POST = do_PUT = do_DELETE = answer
+            do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = answer
 
             def log_message(self, *a):
                 pass
@@ -278,6 +278,25 @@ class ApiProxyTest(unittest.TestCase):
     def test_page_is_still_served(self):
         r, _ = self.call('GET', '/')
         self.assertEqual(r.status, 200)
+
+    def test_head_goes_to_the_api(self):
+        r, data = self.call('HEAD', '/api/config')
+        self.assertEqual(self.seen[-1][:2], ('HEAD', '/api/config'))
+        self.assertEqual(data, b'')
+
+    def test_an_api_that_does_not_answer_gives_502(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'index.html').write_text('x')
+            server = serve_web.make_server('127.0.0.1', 0, Path(d), Path(d), api='http://127.0.0.1:9')
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                c = http.client.HTTPConnection('127.0.0.1', server.server_address[1], timeout=5)
+                c.request('GET', '/api/config')
+                self.assertEqual(c.getresponse().status, 502)
+                c.close()
+            finally:
+                server.shutdown()
+                server.server_close()
 
     def test_without_api_the_path_is_a_plain_404(self):
         with tempfile.TemporaryDirectory() as d:

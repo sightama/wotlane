@@ -133,15 +133,16 @@ test('progress on both sides since the last sync is a conflict; either choice se
   assert.equal(c.server.tokens, 300);
   assert.equal(await tokensOf(laptop), 200, 'nothing changes before the player picks');
 
-  assert.equal((await settleConflict({ root: laptop, api: laptopApi, memory: laptopMem, keep: 'local' })).state, 'uploaded');
+  assert.equal((await settleConflict({ root: laptop, api: laptopApi, memory: laptopMem, keep: 'local', conflict: c })).state, 'uploaded');
   assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'downloaded');
   assert.equal(await tokensOf(phone), 200);
 
   await put(phone, 'save.json', save(400));
   await syncSaves({ root: phone, api: phoneApi, memory: phoneMem });
   await put(laptop, 'save.json', save(210));
-  assert.equal((await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem })).state, 'conflict');
-  assert.equal((await settleConflict({ root: laptop, api: laptopApi, memory: laptopMem, keep: 'server' })).state, 'downloaded');
+  const c2 = await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem });
+  assert.equal(c2.state, 'conflict');
+  assert.equal((await settleConflict({ root: laptop, api: laptopApi, memory: laptopMem, keep: 'server', conflict: c2 })).state, 'downloaded');
   assert.equal(await tokensOf(laptop), 400);
   assert.ok((await listAutoBackups(laptop)).length >= 1, "this browser's progress is kept as an automatic backup");
 });
@@ -185,4 +186,41 @@ test('a download that is not a valid saves zip is refused and the local saves st
   assert.equal(r.state, 'error');
   assert.match(r.message, /zip|saves/i);
   assert.equal((await readSaves(root)).entries.length, 0);
+});
+
+// laptop and phone of one account, synced once, then both make progress: the laptop's next sync is a conflict
+async function conflicted(t) {
+  const open = await service(t);
+  const laptop = await browser(100), phone = await browser();
+  const laptopMem = memoryStore(), phoneMem = memoryStore();
+  const laptopApi = await open('ana@example.com'), phoneApi = await open('ana@example.com');
+  await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem });
+  await syncSaves({ root: phone, api: phoneApi, memory: phoneMem });
+  await put(phone, 'save.json', save(300));
+  await syncSaves({ root: phone, api: phoneApi, memory: phoneMem });
+  await put(laptop, 'save.json', save(200));
+  const conflict = await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem });
+  assert.equal(conflict.state, 'conflict');
+  return { laptop, phone, laptopMem, phoneMem, laptopApi, phoneApi, conflict };
+}
+
+test('a choice made on a conflict the account has moved past since asks again with what it holds now', async (t) => {
+  for (const keep of ['local', 'server']) {
+    const { laptop, phone, laptopMem, phoneMem, laptopApi, phoneApi, conflict } = await conflicted(t);
+    await put(phone, 'save.json', save(350));
+    await syncSaves({ root: phone, api: phoneApi, memory: phoneMem });
+    const again = await settleConflict({ root: laptop, api: laptopApi, memory: laptopMem, keep, conflict });
+    assert.equal(again.state, 'conflict', keep);
+    assert.equal(again.server.tokens, 350, keep);
+    assert.equal(await tokensOf(laptop), 200, keep);
+  }
+});
+
+test("keeping this browser's saves after they were deleted elsewhere uploads nothing", async (t) => {
+  const { laptop, laptopMem, laptopApi, phoneApi, conflict } = await conflicted(t);
+  await laptop.removeEntry('save.json');
+  await laptop.removeEntry('mc0', { recursive: true });
+  const r = await settleConflict({ root: laptop, api: laptopApi, memory: laptopMem, keep: 'local', conflict });
+  assert.equal(r.state, 'error');
+  assert.equal((await phoneApi.me()).saves.version, 2, 'the account keeps its saves');
 });
