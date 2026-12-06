@@ -1419,6 +1419,37 @@ namespace
         CHECK(wotm::dropin::encode(p.donor.st, p.now, p.baseline).size() < 2u * rb::kPageBytes + 600u);
     }
 
+    // a stream's samples load while it plays (the sound engine's loader), so at the fight's first frame one donor may hold all of them and
+    // another none yet: once the samples are in, both send the same state, the stream as held, and a joiner rebuilds it from its own
+    TEST(dropin_state_is_the_same_however_much_of_a_stream_each_donor_had_at_the_first_frame)
+    {
+        DropInPc a, b, joiner;
+        const auto loading = [](DropInPc &pc) {   // the stream as the loader sees it: zeros until it fills them in place
+            auto bytes = std::make_shared<std::vector<uint8_t>>(5000, 0);
+            pc.stream = bytes;
+            return bytes;
+        };
+        const auto aBytes = loading(a), bBytes = loading(b), joinerBytes = loading(joiner);
+        rb::Snapshot aBase, bBase, joinerBase, aNow, bNow;
+        std::fill(bBytes->begin(), bBytes->end(), 9);   // b's download was done by the first frame, a's and the joiner's not
+        a.st.save(aBase, 0);
+        b.st.save(bBase, 0);
+        joiner.st.save(joinerBase, 0);
+        const wotm::dropin::Baseline aBaseline = wotm::dropin::baselineOf(a.st, aBase), bBaseline = wotm::dropin::baselineOf(b.st, bBase);
+        std::fill(aBytes->begin(), aBytes->end(), 9);
+        std::fill(joinerBytes->begin(), joinerBytes->end(), 9);
+        a.ctx[10] = b.ctx[10] = 7;
+        a.st.save(aNow, 900);
+        b.st.save(bNow, 900);
+        const std::vector<uint8_t> fromA = wotm::dropin::encode(a.st, aNow, aBaseline), fromB = wotm::dropin::encode(b.st, bNow, bBaseline);
+        CHECK(fromA == fromB);
+        CHECK(fromA.size() < 600u);   // the stream is held: its hash travels, not its 5000 bytes
+        rb::Snapshot got;
+        std::string why;
+        CHECK(wotm::dropin::decode(joiner.st, joinerBase, kDropInRam, fromA.data(), fromA.size(), got, why));
+        CHECK(joiner.st.load(got) && joiner.sameAs(a));
+    }
+
     // a page outside the baseline's ranges (RAM in use that grew) travels whole; a joiner reading it gets the donor's ranges
     TEST(dropin_state_carries_pages_outside_the_baseline_ranges)
     {

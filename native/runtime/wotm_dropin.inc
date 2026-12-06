@@ -106,6 +106,7 @@ namespace wotm_dropin
             g_encoder.thread.join();
         g_encoder.thread = std::thread([k] {
             const auto t1 = clk::now();
+            wotmSoundWaitStreams();   // a stream's hash is of all its samples: every donor sends the same state
             const std::vector<uint8_t> bytes = wotm::dropin::encode(wotm_rollback::g_state, *k.state, g_baseline);
             wotm_sync::g_net->sendSnapshot(k.state->frame, bytes);
             std::fprintf(stderr, "[dropin] sent the state of frame %u: %zu bytes (save %.1f ms, encode %.1f ms)\n", k.state->frame, bytes.size(),
@@ -232,7 +233,10 @@ namespace wotm_dropin
         std::vector<uint8_t> bytes;
         uint32_t frame = 0;
         const auto t0 = clk::now();
-        while (!wotm_sync::g_net->snapshot(bytes, frame))
+        // the state's streams match this PC's own by the hash of all their samples: its downloads finish first (polled: in the browser
+        // this is the main thread, which must not block on the sound engine's loader)
+        bool got = false;   // the state, copied once
+        while (!(got = got || wotm_sync::g_net->snapshot(bytes, frame)) || !wotmSoundStreamsLoaded())
         {
             if (wotm_sync::stopRequested())
                 return;
