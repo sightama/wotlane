@@ -30,8 +30,10 @@ Google shows its own account picker, and Google POSTs a signed ID token (a JWT) 
 
 - **Why a separate sign-in page.** The game page is cross-origin isolated (COOP `same-origin`, COEP `require-corp`). Google documents that
   its popup flow needs COOP `same-origin-allow-popups` when FedCM is off, and says nothing about COEP `require-corp` (its script and button
-  iframe are cross-origin). Rather than loosen the game page, the button lives on `/signin.html`, served without the isolation headers. The
-  game page never loads a Google script, which also keeps Google's code away from the page the game runs in.
+  iframe are cross-origin; today both send `Cross-Origin-Resource-Policy: cross-origin`, and the button frame its own COEP, so they would
+  probably load, but nothing promises it). Rather than loosen the game page, the button lives on the accounts service's own page
+  `/api/signin`, which Caddy serves without the isolation headers (`accounts/deploy/accounts.caddy`). The game page never loads a Google
+  script, which also keeps Google's code away from the page the game runs in, and the page's address does not depend on which build is live.
 - **Why redirect mode.** The credential arrives as a top-level form POST to `https://playwotm.com/api/auth/google`
   (`credential=<JWT>&g_csrf_token=<random>`, plus a `g_csrf_token` cookie set by Google's script). The server answers with the session
   cookie and a redirect back to the game page. No popup, so no COOP question at all, and it works the same in Chrome, Firefox and Safari.
@@ -62,17 +64,19 @@ Plain files on the VM's disk, one folder per account, written by one process:
 
 ```
 /var/lib/wotlane-accounts/
-  accounts/<sha256(sub) hex>/account.json   {sub, email, created, seen}
-  accounts/<sha256(sub) hex>/saves.zip      the newest saves
-  accounts/<sha256(sub) hex>/saves.prev.zip the copy before it
-  accounts/<sha256(sub) hex>/saves.json     {version, size, sha256, uploaded}
-  sessions/<sha256(token) hex>.json         {account, created, expires}
+  accounts/<sha256("google:" sub) hex>/account.json        {email, created, seen}
+  accounts/<sha256("google:" sub) hex>/saves-<version>.zip the newest saves and the version before them
+  accounts/<sha256("google:" sub) hex>/saves.json          {version, size, hash, uploaded}
+  sessions/<sha256(token) hex>.json                       {account, renewed, expires}
 ```
 
-Every write goes to a temporary file and is renamed over the old one, so a crash never leaves half a file. One process and one request at a
+Every write goes to a temporary file and is renamed over the old one, so a crash never leaves half a file. A new version's zip is written
+before `saves.json` names it, and the one two versions back is removed after, so a crash mid-upload leaves the old version whole. One process and one request at a
 time per account (an in-process queue) means no locks. A database (SQLite) buys nothing at this size: a few hundred players means a few
-hundred folders and some tens of MB. Backups: a nightly `tar` of the folder to a Cloud Storage bucket, or a GCP disk snapshot schedule on the
-VM's disk (no code: one console setting; the snapshot route is simplest).
+hundred folders and some tens of MB. Backups: a nightly `tar` of the folder kept 14 days on the VM (`wotlane-accounts-backup.timer`; guards
+against a bug or a bad write), and a GCP snapshot schedule on the VM's disk with a retention of 14 days or less (guards against losing the
+disk; one console setting). Both must stay at 14 days or less, because the privacy text promises that a deleted account leaves the backups
+within 14 days. Restoring a backup would bring deleted accounts back: a restore must delete them again (the service logs each deletion).
 
 ## The service
 
@@ -89,6 +93,7 @@ Endpoints (JSON unless said):
 | Method and path | Does |
 | --- | --- |
 | `GET /api/config` | `{google_client_id}`, or 404 when sign-in is off. The page shows the account section only when this answers. |
+| `GET /api/signin` | the sign-in page: Google's button in redirect mode (or the dev email box), the reason a sign-in was refused, the privacy text (`#privacy`) |
 | `POST /api/auth/google` | form POST from GIS; checks as above, creates the account on first sign-in, sets the session cookie, 303 to the game page |
 | `POST /api/auth/dev` | test identity provider: `{email}` signs in as that address; exists only when the service starts with `--dev-identity`, which refuses to start unless it listens on 127.0.0.1 |
 | `GET /api/me` | `{email, saves: {version, size, uploaded} or null}`, 401 when not signed in |
@@ -112,7 +117,7 @@ Per-account versions with compare-and-swap, never a silent overwrite of a differ
   - only the server changed (played elsewhere): download, check with `readBackup`, keep the local saves as an automatic backup, replace.
   - both changed: ask. "This browser and your account both have newer progress" with the summary of each (`summarize`: slots, levels, tokens)
     and two buttons, Keep this browser's or Keep the account's. The side that loses is kept: as an automatic backup locally, or as
-    `saves.prev.zip` on the server.
+    the previous version on the server.
 - A 412 on upload (another device uploaded in between) turns into the "both changed" question.
 - **Never replace progress with nothing:** a page with no local saves (a fresh browser) that meets an account with saves takes the account's.
   An empty upload is refused by the server.
@@ -121,17 +126,17 @@ Per-account versions with compare-and-swap, never a silent overwrite of a differ
 ## Privacy
 
 - Kept: Google's `sub`, the email, timestamps, the save files. No name, no picture, no address, no IP in any file or log line.
-- Scopes: only `openid email` (GIS's default; no sensitive scope).
+- Scopes: GIS's default `openid`, `email` and `profile` (no sensitive scope); only the email is kept.
 - Delete my data: a button in the account section (`DELETE /api/me`) removes the folder and every session at once, then signs out. The
-  nightly backup ages out within its retention (say 14 days); the privacy text says so.
-- No tracking: no analytics, no third-party script on the game page; Google's script loads only on `/signin.html` when the player chooses
+  backups age out within 14 days (see Storage); the privacy text says so.
+- No tracking: no analytics, no third-party script on the game page; Google's script loads only on `/api/signin` when the player chooses
   to sign in. The session cookie is first-party and used for nothing else.
 - A short privacy section on the sign-in page says all this (Google's Branding page also asks for a privacy policy link).
 
 ## Security
 
-- **Session:** 32 random bytes, sent as cookie `wl_account` with `HttpOnly; Secure; SameSite=Lax; Path=/api`, 30 days, renewed on use
-  after a day. The server keeps only the token's SHA-256, so a copy of the disk does not give anyone a working session.
+- **Session:** 32 random bytes, sent as cookie `wl_account` with `HttpOnly; Secure; SameSite=Lax; Path=/api`, 30 days, renewed (cookie
+  included) when used a day after its last renewal. The server keeps only the token's SHA-256, so a copy of the disk does not give anyone a working session.
 - **CSRF:** `SameSite=Lax` already keeps the cookie off cross-site POST, PUT and DELETE; on top, every state-changing request except Google's
   own POST must send `X-Wotlane: 1` (a cross-site form cannot set a header, and a cross-site fetch with it needs a preflight that the
   service never grants). Google's POST is checked by the `g_csrf_token` double submit.
@@ -145,10 +150,10 @@ Per-account versions with compare-and-swap, never a silent overwrite of a differ
 ## Page
 
 - An **Account** section on the Settings card's Saves tab: "Sign in with Google to keep your saves on the server and play your campaign from
-  any browser" and a Sign in button (a link to `/signin.html`); once signed in, "Signed in as x@y", the last sync, Sync now, Sign out,
+  any browser" and a Sign in button (a link to `/api/signin`); once signed in, "Signed in as x@y", the last sync, Sync now, Sign out,
   Delete my account and saves.
 - The section shows only when `GET /api/config` answers, so the page ships dark: no service, no section. That is the flag. For local tests
-  the service runs with `--dev-identity`, and `/signin.html` then shows an email box instead of Google's button.
+  the service runs with `--dev-identity`, and `/api/signin` then shows an email box instead of Google's button.
 
 ## What Lane does (no secret involved)
 
@@ -156,7 +161,7 @@ In the Google Cloud console, in the project that runs the VM (or a new one):
 
 1. Open **Google Auth Platform** (https://console.cloud.google.com/auth/overview) and press **Get started** if it asks.
 2. **Branding:** app name `wotlane`, user support email (yours), app home page `https://playwotm.com`, privacy policy
-   `https://playwotm.com/signin.html#privacy`, authorized domain `playwotm.com`, developer contact email. Skip the logo: a logo makes Google
+   `https://playwotm.com/api/signin#privacy`, authorized domain `playwotm.com`, developer contact email. Skip the logo: a logo makes Google
    review the branding before it shows.
 3. **Audience:** user type **External**, then **Publish app** (move it from Testing to In production, otherwise only listed test users can
    sign in). With only the default scopes no verification is needed to publish; Google's page at
@@ -169,8 +174,9 @@ In the Google Cloud console, in the project that runs the VM (or a new one):
      never goes anywhere.
 6. Give the Client ID to the deploy (it is public; it goes in `/etc/wotlane/accounts.env` as `WOTLANE_GOOGLE_CLIENT_ID`).
 
-The deploy itself (owner's coord repo, not built here): install Node on the VM, a `wotlane-accounts.service`, a Caddy `handle /api/*` route
-to `127.0.0.1:7791` and a `/signin.html` route without the COOP/COEP headers, the disk snapshot schedule.
+The deploy itself (owner's coord repo, not built here): install Node on the VM, a `wotlane-accounts.service`, the Caddy lines of
+`accounts/deploy/accounts.caddy` (an `/api/*` route to `127.0.0.1:7791` and a matcher that leaves `/api/signin` out of the site's isolation
+headers), the disk snapshot schedule (14 days). `accounts/deploy/install_vm.sh` does the VM part.
 
 ## Size
 
