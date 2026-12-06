@@ -190,7 +190,9 @@ to the console) and starts once that many players are in; `--code <code> --name 
   ("your device or connection could not keep up", or "your game was in the background"); the server logs it and writes `event=dropped`
   to the match's diagnostics. Not in the first 10 s after the match starts moving (a page still loading the stage holds every frame
   back without being slow), so a slow drop comes 25 s in at the earliest; a member's trail is counted less the frames its longer path
-  to the server alone accounts for (a far but healthy player is not named). Never down to one player: a 2-player match is never cut.
+  to the server alone accounts for (a far but healthy player is not named). Never down to one player: a match with two people in it
+  (bots don't count) is never cut, and when a third takes a seat (a joiner in a world fight of two people and bots) the window starts
+  over, so a member is judged only on the pace since the match could cut anyone.
   Two slow members in one match take turns at the back, so neither is named.
 - **5 to 8 players:** the game itself only has 4 player slots and 4 cameras. Players 5 to 8 drive monsters in the computer-player slots
   (same controls and moves as players 1 to 4), and their screen uses a camera made by wotlane that follows from behind and above, since

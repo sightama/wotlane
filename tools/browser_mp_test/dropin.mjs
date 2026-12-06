@@ -69,12 +69,17 @@ async function joinWorld(browser, name, monster, env = []) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // a page that goes away mid-fight (its renderer crashed, or it navigated) closes its sockets: the server only sees "the page closed it"
+  const gone = [];
+  page.on('crash', () => gone.push(`${name}'s page crashed`));
+  page.on('close', () => gone.push(`${name}'s page closed`));
   await page.goto(`http://127.0.0.1:${web}/?world=1&server=ws://127.0.0.1:${ws}`);
+  page.on('framenavigated', (f) => { if (f === page.mainFrame()) gone.push(`${name}'s page navigated to ${f.url()}`); });
   await page.fill('#name', name);
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
   await page.selectOption('#monster', monster);
   await page.click('#joinWorld');
-  return { name, page, errors, gameLog: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
+  return { name, page, errors, gone, gameLog: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
 }
 
 const players = [];
@@ -167,6 +172,10 @@ try {
   const caught = /\[dropin\] caught up at frame (\d+): (\d+) frames in ([\d.]+) s \(([\d.]+) frames a second\)/.exec(joinerLog);
   const sent = [...(await Promise.all(players.map((p) => p.gameLog()))).join('\n').matchAll(/\[dropin\] sent the state of frame (\d+): (\d+) bytes \(save ([\d.]+) ms, encode ([\d.]+) ms\)/g)].map((m) => m[0]);
   check('no page threw', [...players, joiner].every((p) => p.errors.length === 0), [...players, joiner].flatMap((p) => p.errors).join('; '));
+  check('no page crashed or went away', [...players, joiner].every((p) => p.gone.length === 0), [...players, joiner].flatMap((p) => p.gone).join('; '));
+  // the server takes out a member that holds the match back (too slow, or in the background): its line says who and why
+  const dropped = [...end.matchAll(/lobby WRLD: (\S+) held the match back \(([^)]*)\): taken out/g)].map((m) => `${m[1]} (${m[2]})`);
+  check('the server took nobody out of the fight', dropped.length === 0, dropped.join('; '));
   const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), delay: Number(v.delay), browser: v.browser, members, firefoxMembers, joiner: v.joiner, joinAfter,
     takeover: t?.slice(1), state: state?.slice(1), restored: restored?.slice(1),
     caught: caught?.slice(1), sent, waits, joinS: Math.round((takenAt - joinedAt) / 1000), foughtS: Math.round((joinedAt - ranFrom) / 1000) };
