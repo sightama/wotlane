@@ -19,7 +19,8 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
                 lines are then what the fight costs; the frame-by-frame comparison with the copy is left out
   --clock       the server clock (wotm_server --server-clock, docs/ONLINE.md "The server clock"): the fight runs on the server's frames,
                 each member's delay from its own path (no fixed --delay); checks that the frames ran on the clock
-  --member-env  one more variable for every member's and the joiner's game (repeatable), e.g. WOTM_ROLLBACK=2
+  --member-env  one more variable for every member's and the joiner's game (repeatable), e.g. WOTM_ROLLBACK=2; NAME=value with no
+                spaces or wildcards in it
   --out         where the logs go (default <runtime>/copy_selftest_<pid>)
 A local wotm_server --world (native/net/build, sh tools/test_net.sh notest) with a 5 s countdown and --sim-exe: the server starts the
 headless game as its copy of the fight. Every game (members, joiner, copy) writes its per-frame state hash (WOTM_STATEHASH) and runs
@@ -44,7 +45,11 @@ while [ $# -gt 0 ]; do
         --copy-exe) copy_exe=$2; shift 2 ;;
         --no-copy-hash) copy_hash=; shift ;;
         --clock) clock=1; shift ;;
-        --member-env) member_env="$member_env $2"; shift 2 ;;
+        --member-env)
+            case $2 in   # the last pattern: no "=" in it
+                *[[:space:]*?[]*|=*|"${2%%=*}") echo "copy_selftest.sh: --member-env takes NAME=value with no spaces or wildcards: $2" >&2; exit 2 ;;
+            esac
+            member_env="$member_env $2"; shift 2 ;;
         --out) out=$2; shift 2 ;;
         *) usage >&2; exit 2 ;;
     esac
