@@ -2,7 +2,7 @@
 # ABOUTME: Runs the game in the real Safari on this Mac without WebDriver: serves a copy of a built web_dist with a collector script,
 # ABOUTME: opens the page with `open -a Safari`, collects the game's log for a while and prints the synctest cost lines. Opens a visible window.
 """Usage: python3 tools/safari_run.py [--site DIR] [--data DIR] [--match 3,1,1] [--minutes 2] [--env K=V ...] [--out FILE] [--keep-safari]
-  Needs the page's own game environment from --env (WOTM_SYNCTEST=1 gives the cost lines; WOTM_FIXEDSTEP, WOTM_SEED and WOTM_MUTE=1 are
+  Needs the page's own game environment from --env (WOTM_SYNCTEST=1 gives the cost lines; WOTM_FIXEDSTEP, WOTM_SEED, WOTM_MUTE=1 and PS2X_STATS=1 are
   set by default). Safari must not be running with tabs you care about: if it was not running, this starts it and ends it afterwards (by
   PID); if it was, the page opens as a new tab in it and stays open. A visible window: only while nobody is at the machine.
   The collected log goes to --out (default <runtime>/async_ab/safari_<site name>.log).
@@ -61,8 +61,10 @@ def main():
     ap.add_argument('--out', type=Path)
     ap.add_argument('--min-idle', type=float, default=120, help='seconds without keyboard or mouse input before a window may open')
     ap.add_argument('--keep-safari', action='store_true', help='leave Safari running even when this started it')
+    ap.add_argument('--front', action='store_true',
+                    help='bring Safari to the front: a window left behind others gets no animation frames, so the game presents nothing')
     a = ap.parse_args()
-    env = {'WOTM_FIXEDSTEP': '1', 'WOTM_SEED': '7', 'WOTM_MUTE': '1'}
+    env = {'WOTM_FIXEDSTEP': '1', 'WOTM_SEED': '7', 'WOTM_MUTE': '1', 'PS2X_STATS': '1'}
     env.update(dict(kv.split('=', 1) for kv in a.env))
     idle = idle_seconds()
     if idle < a.min_idle:
@@ -89,7 +91,7 @@ def main():
     was_running = subprocess.run(['pgrep', '-x', 'Safari'], capture_output=True).returncode == 0
     url = f'http://127.0.0.1:{port}/?WOTM_MATCH={a.match}&WOTM_AIVSAI=1&__env={urllib.parse.quote(json.dumps(env))}'
     print(f'safari_run: {a.site.name}, match {a.match}, {a.minutes} min, env {env}; log {out}')
-    subprocess.run(['open', '-g', '-a', 'Safari', url], check=True)   # -g: do not bring it to the front
+    subprocess.run(['open', *([] if a.front else ['-g']), '-a', 'Safari', url], check=True)   # -g: do not bring it to the front
     time.sleep(a.minutes * 60)
 
     server.shutdown()
@@ -101,6 +103,13 @@ def main():
 
     text = out.read_text(errors='replace')
     print('\n'.join(l[:300] for l in text.splitlines() if '[safari]' in l or '[page' in l)[:2000])
+    device = [l for l in text.splitlines() if '[device]' in l]
+    if device:
+        print(device[-1][:300])
+    for l in [l for l in text.splitlines() if 'saved files failed' in l][:1]:
+        print(l[:300])
+    frames_seen = [l for l in text.splitlines() if re.search(r'\[native\] frame \d+ redraws=', l)]
+    print(frames_seen[-1][:300] if frames_seen else 'no [native] frame line (the fight did not start?)')
     pres = [float(m.group(1)) for m in re.finditer(r'present frame ([\d.]+)/', text)]
     mism = len(re.findall(r'\[synctest\] MISMATCH', text))
     frames = re.findall(r'\[frames\] (\{.*?\})', text)

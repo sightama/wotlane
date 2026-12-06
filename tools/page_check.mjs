@@ -55,23 +55,22 @@ async function openPage(viewport, opts = {}, { refuseFullscreen = false } = {}) 
   return { ctx, page };
 }
 
-// ---- Safari (WebKit): the game cannot run there, so the page must say so and stay tidy
+// ---- Safari (WebKit 27, with JSPI): the game runs there, on a Mac and on an iPhone, so the page offers it and stays tidy
 if (browserName === 'webkit') {
   const pw = await loadPlaywright();
-  for (const [view, ctxOpts, wanted] of [['Safari on a Mac', { viewport: { width: 1280, height: 800 } }, /Chrome, Firefox or Edge/], ['Safari on an iPhone', { ...pw.devices['iPhone 13'] }, /iPhone or iPad/]]) {
+  for (const [view, ctxOpts] of [['Safari on a Mac', { viewport: { width: 1280, height: 800 } }], ['Safari on an iPhone', { ...pw.devices['iPhone 13'] }]]) {
     const ctx = await browser.newContext(ctxOpts);
     const page = await ctx.newPage();
     await page.goto(pageUrl, { waitUntil: 'load' });
     await page.waitForSelector('#home:not([hidden])');
     await sleep(800);
-    await check(`[${view}] the page says why the game cannot run`, async () => {
-      const msg = await page.locator('#frontMsg').innerText();
-      expect(wanted.test(msg), `message: ${msg}`);
-      return msg.slice(0, 60);
+    await check(`[${view}] the support check lets the game run`, async () => {
+      const problem = await page.evaluate(() => window.wotmSupportProblem());
+      expect(problem === null, `message: ${problem}`);
     });
-    await check(`[${view}] nothing is offered that cannot work (no name, monster, play or settings controls)`, async () => {
-      const shown = await page.evaluate(() => ['name', 'monster', 'single', 'host', 'join', 'openSettings'].filter((id) => document.getElementById(id).offsetParent !== null));
-      expect(shown.length === 0, `still shown: ${shown}`);
+    await check(`[${view}] the name, monster, play and settings controls are offered`, async () => {
+      const hidden = await page.evaluate(() => ['name', 'monster', 'single', 'host', 'join', 'openSettings'].filter((id) => document.getElementById(id).offsetParent === null));
+      expect(hidden.length === 0, `hidden: ${hidden}`);
     });
     await check(`[${view}] one main landmark, and nothing runs off the screen sideways`, async () => {
       expect(await page.getByRole('main').count() === 1, 'no single main landmark');
