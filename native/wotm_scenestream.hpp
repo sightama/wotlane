@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <type_traits>
 #include <vector>
@@ -68,17 +69,31 @@ namespace wotm::scenestream
         return f;
     }
 
+    // the largest finite half: a float past it would come back as infinity
+    constexpr float kHalfMax = 65504.f;
+    inline bool halfFit(float v) { return std::fabs(v) <= kHalfMax; }
+
     // A position in sixteenths of a unit (a stage is about 2,800 units across): exact back and forth within kSixteenthsReach; past it,
-    // or not a number, it is held at the edge (or 0)
+    // it is held at the edge. Infinity and not a number have codes of their own past the edge, so a position the drawing skips stays one
     constexpr float kSixteenthsReach = 1048576.f;
-    inline bool sixteenthsFit(float v) { return std::isfinite(v) && std::fabs(v) < kSixteenthsReach; }
+    constexpr int32_t kSixteenthsNaN = std::numeric_limits<int32_t>::min(), kSixteenthsInf = std::numeric_limits<int32_t>::max();
+    inline bool sixteenthsFit(float v) { return std::fabs(v) < kSixteenthsReach; }
     inline int32_t toSixteenths(float v)
     {
-        if (!std::isfinite(v))
-            return 0;
-        return static_cast<int32_t>(std::lround(std::clamp(v, -kSixteenthsReach + 1.f, kSixteenthsReach - 1.f) * 16.f));
+        if (std::isnan(v))
+            return kSixteenthsNaN;
+        if (std::isinf(v))
+            return v > 0.f ? kSixteenthsInf : -kSixteenthsInf;
+        return static_cast<int32_t>(std::lround(std::clamp(v, -kSixteenthsReach, kSixteenthsReach) * 16.f));
     }
-    inline float fromSixteenths(int32_t q) { return static_cast<float>(q) / 16.f; }
+    inline float fromSixteenths(int32_t q)
+    {
+        if (q == kSixteenthsNaN)
+            return std::numeric_limits<float>::quiet_NaN();
+        if (q == kSixteenthsInf || q == -kSixteenthsInf)
+            return q > 0 ? std::numeric_limits<float>::infinity() : -std::numeric_limits<float>::infinity();
+        return static_cast<float>(q) / 16.f;
+    }
 
     // A struct is recorded by one function that names its fields, `template <class A, class S> void io(A &a, S &s)` (S is the struct,
     // const when writing), so the writer and the reader can never disagree. Numbers go as they are in memory: little-endian on every
@@ -206,15 +221,19 @@ namespace wotm::scenestream
         bool ok_ = true;
     };
 
-    // The layout a set of field lists writes, as a number (FNV-1a over each field's size in order, a vector's and a shared value's element
-    // once): a record says it, and a reader with other lists (another build) refuses it instead of reading shifted fields
+    // The layout a set of field lists writes, as a number (FNV-1a over each field's kind, float or integer, and size in order, a vector's
+    // and a shared value's element once): a record says it, and a reader with other lists (another build) refuses it instead of reading
+    // shifted fields
     class Shape
     {
     public:
         template <class T> void operator()(const T &v)
         {
             if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>)
+            {
+                mix(std::is_floating_point_v<T> ? 'f' : 'i');
                 mix(static_cast<uint8_t>(sizeof v));
+            }
             else if constexpr (std::is_array_v<T>)
             {
                 for (size_t i = 0; i < std::extent_v<T>; ++i)
@@ -239,4 +258,66 @@ namespace wotm::scenestream
         void mix(uint8_t b) { h_ = (h_ ^ b) * 0x100000001B3ull; }
         uint64_t h_ = 0xCBF29CE484222325ull;
     };
+
+    template <class A> constexpr bool kReading = std::is_same_v<A, In>;
+    template <class A> constexpr bool kWriting = std::is_same_v<A, Out>;
+
+    // Quantized fields (exact back and forth after the first time, so a frame recorded from one played back has the same bytes): a float
+    // as a half, a position in sixteenths of a unit; arrays element by element
+    template <class A, class F> void half(A &a, F &v)
+    {
+        if constexpr (std::is_array_v<std::remove_const_t<F>>)
+            for (auto &e : v)
+                half(a, e);
+        else if constexpr (kReading<A>)
+        {
+            uint16_t h = 0;
+            a(h);
+            v = fromHalf(h);
+        }
+        else
+            a(toHalf(v));
+    }
+    template <class A, class F> void sixteenths(A &a, F &v)
+    {
+        if constexpr (std::is_array_v<std::remove_const_t<F>>)
+            for (auto &e : v)
+                sixteenths(a, e);
+        else if constexpr (kReading<A>)
+        {
+            int32_t q = 0;
+            a(q);
+            v = fromSixteenths(q);
+        }
+        else
+            a(toSixteenths(v));
+    }
+
+    // A 4 x 4 matrix (translation in row 3): an affine one (last column 0, 0, 0, 1) whose 3 x 3 part fits in halves and whose translation
+    // is within reach goes as 9 halves and 3 sixteenths after a flag byte 1, 31 bytes for 64; any other as its 16 floats after a flag byte 0.
+    // A layout (Shape) takes both ways
+    template <class A, class M> void matrix(A &a, M &m)
+    {
+        uint8_t affine = 1;
+        if constexpr (kWriting<A>)
+        {
+            bool fits = m[0][3] == 0.f && m[1][3] == 0.f && m[2][3] == 0.f && m[3][3] == 1.f;
+            for (int i = 0; i < 3; ++i)
+                fits = fits && halfFit(m[i][0]) && halfFit(m[i][1]) && halfFit(m[i][2]) && sixteenthsFit(m[3][i]);
+            affine = fits ? 1 : 0;
+        }
+        a(affine);
+        if constexpr (kReading<A>)
+            if (affine > 1)
+                a.fail();
+        if constexpr (!kReading<A> && !kWriting<A>)
+            a(m);
+        if (!affine)
+            return a(m);
+        for (int i = 0; i < 3; ++i)
+            half(a, m[i][0]), half(a, m[i][1]), half(a, m[i][2]);
+        sixteenths(a, m[3][0]), sixteenths(a, m[3][1]), sixteenths(a, m[3][2]);
+        if constexpr (kReading<A>)
+            m[0][3] = m[1][3] = m[2][3] = 0.f, m[3][3] = 1.f;
+    }
 }

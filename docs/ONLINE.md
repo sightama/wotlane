@@ -563,10 +563,11 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   `--spectate-delay` (the drawing is live, and the delay is there against ghosting) gives a plain spectator's `MATCH`.
 - **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; a newer frame replaces one
   not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
-  only. A frame is recorded quantized (`native/runtime/wotm_thin.inc`): an affine matrix as its 3 x 3 part in half floats and its
-  translation in sixteenths of a unit, sprite and shadow positions in sixteenths, colors, UVs and the other floats of a draw item or a
-  sprite as halves (screen positions of the HUD stay full floats); each comes back the same once quantized, so a frame recorded again
-  from one played back has the same bytes.
+  only. A frame is recorded quantized (`native/runtime/wotm_thin.inc`, `wotm_scenestream.hpp`): a world item's affine matrix as its
+  3 x 3 part in half floats and its translation in sixteenths of a unit (a matrix past what those hold goes whole), sprite and shadow
+  positions in sixteenths, colors and the other floats of a draw item or a sprite as halves. What stays whole: the matrices of the
+  lists the game places in front of the camera (sky, buttons, HUD), a draw item's fade and UV offset, and the HUD's screen positions.
+  Each value comes back the same once quantized, so a frame recorded again from one played back has the same bytes.
 - **The server** keeps the newest whole frame, while some thin spectator watches, and sends each one a frame a part at a time, every
   part once its connection took the one before (`Server::sendScenes`, as the state's parts go: a WebSocket may hold
   `LineSocket::kMaxQueued`, 256 KB, and a frame can be bigger); a frame on its way is finished, then the newest goes. A slow device gets

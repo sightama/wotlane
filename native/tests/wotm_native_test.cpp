@@ -9021,6 +9021,16 @@ TEST(scenestream_half_rounds_once_and_comes_back_the_same)
         CHECK(ss::toHalf(ss::fromHalf(h)) == h);
         CHECK(std::fabs(ss::fromHalf(h) - v) <= std::fabs(v) / 1024.f + 6e-8f);
     }
+    int changed = 0;   // every half: the same again, and a not-a-number one still not a number
+    for (uint32_t h = 0; h <= 0xFFFFu; ++h)
+    {
+        const bool nan = (h & 0x7C00u) == 0x7C00u && (h & 0x3FFu) != 0u;
+        const uint16_t again = ss::toHalf(ss::fromHalf(static_cast<uint16_t>(h)));
+        changed += nan ? !((again & 0x7C00u) == 0x7C00u && (again & 0x3FFu) != 0u) : again != h;
+    }
+    CHECK(changed == 0);
+    CHECK(ss::halfFit(65504.f) && ss::halfFit(-65504.f) && !ss::halfFit(65505.f) && !ss::halfFit(70000.f) &&
+          !ss::halfFit(std::numeric_limits<float>::infinity()) && !ss::halfFit(std::nanf("")));
 }
 
 // a position in sixteenths of a unit: through it once, a value comes back the same every time after
@@ -9033,6 +9043,53 @@ TEST(scenestream_sixteenths_round_once_and_come_back_the_same)
         CHECK(ss::toSixteenths(ss::fromSixteenths(q)) == q && std::fabs(ss::fromSixteenths(q) - v) <= 1.f / 32.f + 1e-4f);
     }
     CHECK(ss::sixteenthsFit(500000.f) && !ss::sixteenthsFit(2e6f) && !ss::sixteenthsFit(std::nanf("")));
+    CHECK(ss::sixteenthsFit(1048575.9375f) && ss::fromSixteenths(ss::toSixteenths(1048575.9375f)) == 1048575.9375f);   // the edge
+    CHECK(ss::fromSixteenths(ss::toSixteenths(2e6f)) == ss::kSixteenthsReach && ss::fromSixteenths(ss::toSixteenths(-2e6f)) == -ss::kSixteenthsReach);
+    const float inf = std::numeric_limits<float>::infinity();   // not a number and infinity come back as they went, not as a position
+    CHECK(std::isnan(ss::fromSixteenths(ss::toSixteenths(std::nanf("")))) && ss::fromSixteenths(ss::toSixteenths(inf)) == inf &&
+          ss::fromSixteenths(ss::toSixteenths(-inf)) == -inf);
+    CHECK(ss::toSixteenths(ss::fromSixteenths(ss::kSixteenthsNaN)) == ss::kSixteenthsNaN);
+}
+
+// a 4 x 4 matrix: an affine one that halves can hold goes quantized (31 bytes), any other whole (65), and each comes back the same
+// after the first time; a flag byte other than 0 or 1 is no matrix
+TEST(scenestream_matrix_goes_quantized_only_when_it_fits)
+{
+    namespace ss = wotm::scenestream;
+    auto there = [](const float (&m)[4][4], float (&back)[4][4]) {
+        ss::Out out;
+        ss::matrix(out, m);
+        const std::vector<uint8_t> bytes = out.take();
+        ss::In in(bytes);
+        ss::matrix(in, back);
+        return in.done() ? bytes.size() : size_t{0};
+    };
+    const float c = std::cos(0.3f), s = std::sin(0.3f);
+    const float turned[4][4] = {{c, 0.f, -s, 0.f}, {0.f, 1.f, 0.f, 0.f}, {s, 0.f, c, 0.f}, {1234.567f, -20.01f, 801.5f, 1.f}};
+    float back[4][4] = {}, again[4][4] = {};
+    CHECK(there(turned, back) == 31u);
+    bool near = true;
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            near = near && std::fabs(back[i][j] - turned[i][j]) <= (i == 3 ? 1.f / 32.f : 1.f / 1024.f);
+    CHECK(near && there(back, again) == 31u && std::memcmp(back, again, sizeof back) == 0);
+    auto whole = [&](const float (&m)[4][4]) {
+        float b[4][4] = {};
+        return there(m, b) == 65u && std::memcmp(b, m, sizeof b) == 0;
+    };
+    float scaled[4][4] = {{70000.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {0.f, 0.f, 0.f, 1.f}};   // past a half
+    CHECK(whole(scaled));
+    float far[4][4] = {{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {2e6f, 0.f, 0.f, 1.f}};   // past the reach
+    CHECK(whole(far));
+    float projective[4][4] = {{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {0.f, 0.f, 0.f, 0.5f}};
+    CHECK(whole(projective));
+    ss::Out out;
+    ss::matrix(out, turned);
+    std::vector<uint8_t> bytes = out.take();
+    bytes[0] = 2;
+    ss::In in(bytes);
+    ss::matrix(in, back);
+    CHECK(!in.ok());
 }
 
 TEST(scenestream_reads_a_bool_only_as_0_or_1)
@@ -9074,6 +9131,9 @@ TEST(scenestream_shape_tells_field_lists_apart)
     wotm::scenestream::Shape s4;
     s4(a.pos), s4(a.flag), s4(a.id), s4(a.view), s4(a.bones), s4(a.shared);   // two fields swapped, of different sizes
     CHECK(s4.id() != s1.id());
+    wotm::scenestream::Shape f, i;   // a float and an integer of the same size
+    f(1.f), i(int32_t{1});
+    CHECK(f.id() != i.id());
     CHECK((!std::is_constructible_v<wotm::scenestream::In, std::vector<uint8_t> &&>));   // never over a temporary's bytes
 }
 
