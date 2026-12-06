@@ -5,6 +5,7 @@ import {
 } from './saves.js';
 import { gameRunningElsewhere } from './gamelock.js';
 import { download } from './creations_ui.js';
+import { initAccount } from './account_ui.js';
 
 const $ = (id) => document.getElementById(id);
 const root = () => navigator.storage.getDirectory();
@@ -169,6 +170,8 @@ export function initSaves() {
     await refresh();
   });
   $('savesConfirmCancel').addEventListener('click', () => { settle(); say(''); });
+
+  initAccount({ confirm, refreshSaves: refresh });
 
   return { refresh };
 }
