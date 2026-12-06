@@ -12,7 +12,7 @@ usage: sudo sh setup_turn.sh --external-ip <VM public IP> [--internal-ip <VM pri
   deploy owner, which this script does not do: the firewall rule, and the wotm_server flags (docs/ONLINE.md "Voice chat").
   --internal-ip  default: the first address of \`hostname -I\`
   --dry-run      print the rendered config with the secret masked; change nothing
-  --check        change nothing; with the relay running, mint a credential from the secret as wotm_server does and ask the relay
+  --check        change nothing; with the relay running (needs python3), mint a credential from the secret as wotm_server does and ask the relay
                  (coturn's turnutils_uclient) to relay to a public address: it must refuse it (403), which also shows the credential works
 EOF
 }
@@ -31,16 +31,20 @@ done
 [ -n "$ext" ] || { usage >&2; echo "setup_turn: --external-ip is required" >&2; exit 2; }
 [ -n "$int" ] || int=$(hostname -I 2>/dev/null | awk '{print $1}')
 [ -n "$int" ] || { echo "setup_turn: no private address found; pass --internal-ip" >&2; exit 1; }
+# both go into the relay's allowed peer and listening addresses: a typo must stop here
+ipv4() { printf %s "$1" | awk -F. 'NF == 4 { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i > 255) exit 1; ok = 1 } END { exit !ok }'; }
+ipv4 "$ext" || { echo "setup_turn: --external-ip $ext is not an IPv4 address" >&2; exit 2; }
+ipv4 "$int" || { echo "setup_turn: --internal-ip $int is not an IPv4 address" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 template=$here/turnserver.conf.in
 [ -f "$template" ] || { echo "setup_turn: $template not found" >&2; exit 1; }
 
-render() {   # render <secret>
-    sed -e "s|@EXTERNAL_IP@|$ext|g" -e "s|@INTERNAL_IP@|$int|g" -e "s|@SECRET@|$1|g" "$template"
+render() {   # render, with the secret in $TURN_SECRET (the environment, never a command line another user could read in ps)
+    sed -e "s|@EXTERNAL_IP@|$ext|g" -e "s|@INTERNAL_IP@|$int|g" "$template" | awk '{ gsub(/@SECRET@/, ENVIRON["TURN_SECRET"]) } 1'
 }
 
 if [ "$dry" = 1 ]; then
-    render '<secret>'
+    TURN_SECRET='<secret>' render
     exit 0
 fi
 [ "$(id -u)" = 0 ] || { echo "setup_turn: run with sudo" >&2; exit 1; }
@@ -48,9 +52,9 @@ fi
 if [ "$check" = 1 ]; then
     [ -s /etc/wotlane/turn.secret ] || { echo "setup_turn: no /etc/wotlane/turn.secret: run without --check first" >&2; exit 1; }
     command -v turnutils_uclient >/dev/null 2>&1 || { echo "setup_turn: turnutils_uclient not found (it comes with the coturn package)" >&2; exit 1; }
-    secret=$(tr -d '\n' </etc/wotlane/turn.secret)
     user="$(( $(date +%s) + 120 )):setupcheck"
-    pass=$(printf %s "$user" | openssl dgst -sha1 -hmac "$secret" -binary | base64)
+    # the HMAC as wotm_server makes it; the secret is read from its file, never put on a command line
+    pass=$(python3 -c 'import base64, hashlib, hmac, sys; k = open("/etc/wotlane/turn.secret").read().strip().encode(); print(base64.b64encode(hmac.new(k, sys.argv[1].encode(), hashlib.sha1).digest()).decode())' "$user")
     out=$(timeout 10 turnutils_uclient -u "$user" -w "$pass" -p 3478 -e 8.8.8.8 -r 53 -n 1 -c -X "$int" 2>&1 || true)
     if printf %s "$out" | grep -q 'error 403'; then
         echo "ok: the relay took the credential and refused a public peer (403): it is a closed relay"
@@ -62,20 +66,23 @@ if [ "$check" = 1 ]; then
 fi
 
 command -v turnserver >/dev/null 2>&1 || { apt-get update -q && apt-get install -y -q coturn; }
-install -d -m 755 /etc/wotlane
+[ -d /etc/wotlane ] || install -d -m 755 /etc/wotlane   # an existing one keeps its mode (server.env lives there)
 if [ ! -s /etc/wotlane/turn.secret ]; then
     umask 077
     head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >/etc/wotlane/turn.secret
     echo >>/etc/wotlane/turn.secret
 fi
 chmod 600 /etc/wotlane/turn.secret
-secret=$(tr -d '\n' </etc/wotlane/turn.secret)
 umask 077
-render "$secret" >/etc/turnserver.conf.new
+TURN_SECRET=$(tr -d '\n' </etc/wotlane/turn.secret) render >/etc/turnserver.conf.new
 chown root:turnserver /etc/turnserver.conf.new 2>/dev/null && chmod 640 /etc/turnserver.conf.new || chmod 600 /etc/turnserver.conf.new
 mv /etc/turnserver.conf.new /etc/turnserver.conf
 # Debian's package starts coturn only with TURNSERVER_ENABLED=1 in /etc/default/coturn (older packages)
 [ -f /etc/default/coturn ] && sed -i 's/^#\?TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn
+# the game server comes first on this small VM: coturn runs at a lower CPU priority and a smaller CPU share than wotm_server
+install -d -m 755 /etc/systemd/system/coturn.service.d
+printf '[Service]\nNice=10\nCPUWeight=20\n' >/etc/systemd/system/coturn.service.d/wotlane.conf
+systemctl daemon-reload
 systemctl enable coturn >/dev/null 2>&1 || true
 systemctl restart coturn
 sleep 1
