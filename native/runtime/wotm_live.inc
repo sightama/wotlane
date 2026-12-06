@@ -310,6 +310,31 @@ static WotmDebugMenu wotmDebugMenuKeys()
     return {open, killWho, c};
 }
 
+// The name of the confirm button on the current device ("ENTER", "A", "CROSS"...), for the save list's "press ... again to overwrite",
+// which wotm_save.inc writes into the game's text on the EE thread. Set on every present (wotm_present.inc); returns the button's icon.
+static wotm_legend::Icon wotmPublishConfirmLabel()
+{
+    namespace st = wotm::settings;
+    const wotm_legend::Icon ok = wotm_legend::bind(st::BCross);
+    const int style = wotm_prompts::currentStyle();
+    std::string lbl = "X";
+    if (style == st::PromptKeyboard && ok.key)
+    {
+        lbl = ok.key;
+        std::replace(lbl.begin(), lbl.end(), '_', ' ');
+    }
+    else if (ok.pad >= GAMEPAD_BUTTON_RIGHT_FACE_UP && ok.pad <= GAMEPAD_BUTTON_RIGHT_FACE_LEFT)
+    {
+        static const char *const kNames[3][4] = {{"Y", "B", "A", "X"}, {"TRIANGLE", "CIRCLE", "CROSS", "SQUARE"}, {"X", "A", "B", "Y"}};
+        lbl = kNames[style == st::PromptXbox ? 0 : style == st::PromptNintendo ? 2 : 1][ok.pad - GAMEPAD_BUTTON_RIGHT_FACE_UP];
+    }
+    {
+        std::lock_guard<std::mutex> lk(wotm::mouse::g_lblM);
+        wotm::mouse::g_confirmLabel = lbl;
+    }
+    return ok;
+}
+
 #include "wotm_present.inc"   // the present (wotmDrawNative) and the lens flare capture
 #else
 namespace wotm_live

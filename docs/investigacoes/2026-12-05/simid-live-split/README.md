@@ -21,11 +21,16 @@ both changed only drawing). Of its last 60 commits, 115 hunks were in `wotmDrawN
 - Kept in `wotm_live.inc` (they change the game, or write state the simulation reads): the FMV and VU0 hooks, the `Capture` hand-off
   (in the browser it adds to `g_wotmVblankSlewUs`, which the runtime's vblank clock reads), `wotmFontSetTexId` (sets
   `wotm_training::g_fontTex0`), `wotmCaptureFrame`'s first line (`wotmMainMenuLogoFrame` writes guest RAM; the rest of the capture is
-  `wotmCollectFrame`) and the debug menu's keys (`wotmDebugMenuKeys` writes the cheats; the present draws the menu from what it returns).
+  `wotmCollectFrame`) and the debug menu's keys (`wotmDebugMenuKeys` writes the cheats; the present draws the menu from what it returns) and the confirm button's
+  name (`wotmPublishConfirmLabel`: `wotm_save.inc` writes it into the game's save-screen text).
 - `tools/build_id.py`: the four files under `PRESENTATION`.
 - `tools/test_build_id.py`:
-  - the presentation write check reads `const uint8_t *rdram` as a read (a `const_cast` or a writable `uint8_t *rdram` still fails) and
-    lets a presentation file write an atomic that no simulation file and no runtime patch mentions (`game_state_write`, with its own test);
+  - the presentation write check (`game_state_write`, with its own test) reads `const uint8_t *rdram` as a read; it fails on a writable
+    `uint8_t *rdram` (any spacing), any `const_cast`, a C cast of `rdram` to a pointer, an index store or `++`/`--` into `rdram`,
+    `wotm::guestmem` writers, and a write (atomic `store`/`fetch_*`/`exchange`/`compare_exchange_*`, `=`, compound assignment,
+    `++`/`--`) to a `g_` global that a simulation file or runtime patch mentions. An assignment to a global a presentation file defines
+    (its own, even when a simulation file has one of the same name in its namespace) passes; an atomic write is checked by name alone.
+    Comments are stripped, string literals kept.
   - `test_the_live_layer_keeps_only_simulation_code` fails when `wotm_live.inc` makes a drawing or window call (raylib `Draw*`, `Begin*Mode`,
     `rl*`, `SetWindow*`...): drawing code goes in a presentation file;
   - `test_a_change_in_the_live_presentation_files_leaves_the_simulation_id`.
@@ -74,6 +79,13 @@ which collects and draws each frame natively from the saved RAM through the move
 - `sh tools/synctest.sh --seconds 120` (native): 6300 checks, 0 mismatches.
 - `sh tools/build_web.sh` and `sh tools/test_web.sh`: built; 800 tests pass, page id PASSED.
 - `node tools/browser_mp_test/synctest.mjs --browser chrome --minutes 3` (real Chrome, muted): 8700 checks, 0 mismatches.
+
+## Review (Neon high, cross-family)
+Three findings taken: the first version of the write check let through what the old one caught (`uint8_t* rdram`, C casts, `const_cast`
+to other types, guestmem writers, plain assignments and compare_exchange to simulation-read globals), and stripped `//` inside string
+literals; all fixed with a test per bypass. The tightened check then caught a real case: the present set `wotm::mouse::g_confirmLabel`,
+which `wotm_save.inc` writes into the game's text, so that computation went back to `wotm_live.inc` (`wotmPublishConfirmLabel`). Not
+taken: moving `wotmFontSetTexId` out (it sets `wotm_training::g_fontTex0`, which `wotm_trainview.inc`, a simulation file, reads).
 
 ## Not done
 `Capture` (its browser vblank slew) stays simulation: `g_wotmVblankSlewUs` is read by the runtime patch, so the write check refuses it in

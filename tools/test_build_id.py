@@ -46,16 +46,20 @@ LIVE_PRESENTATION = ('native/runtime/wotm_bootscreen.inc', 'native/runtime/wotm_
                      'native/runtime/wotm_present.inc')
 
 # The ways code changes what the game computes: a writable pointer to guest RAM (a hook's uint8_t *rdram; a const one only reads), a
-# cast that drops const, a write into guest RAM, the EE's context, the runtime, a hook it registers, a g_wotm* global it sets
-WRITES = re.compile(r'(?<!const )\buint8_t \*rdram|const_cast<uint8_t|rdram\[[^\]]*\]\s*(=[^=]|\|=|&=|\+=|-=)|R5900Context|ctx->|'
-                    r'runtime->|PS2Runtime &|registerFunction|hostLeaf|ps2_stubs::|setReturn|setReg|'
-                    r'g_wotm\w*\s*(=[^=]|\|=|&=|\+=|-=)|\+\+g_wotm|g_wotm\w*\+\+')
-# and an atomic write to a global the simulation reads
-ATOMIC_WRITE = re.compile(r'\b(g_\w+)\.(store|fetch_\w+|exchange)\(')
+# cast that drops const (const_cast, or a C cast of rdram to a pointer), a write into guest RAM (an index store, the guestmem writers),
+# the EE's context, the runtime, a hook it registers, a g_wotm* global it sets
+ASSIGN = r'\s*(=(?!=)|[-+|&^]=|<<=|>>=|\+\+|--)'
+WRITES = re.compile(r'(?<!const )\buint8_t\s*\*\s*rdram|const_cast<|\(\s*[\w:]+\s*\*\s*\)\s*rdram\b|rdram\[[^;]*\]' + ASSIGN + r'|'
+                    r'(\+\+|--)\s*rdram\[|guestmem::|R5900Context|ctx->|runtime->|PS2Runtime &|registerFunction|hostLeaf|ps2_stubs::|'
+                    r'setReturn|setReg|g_wotm\w*' + ASSIGN + r'|(\+\+|--)\s*g_wotm')
+# and a write to a global the simulation reads: an atomic's store, fetch_*, exchange or compare_exchange_*, an assignment, ++ or --
+GLOBAL_WRITE = re.compile(r'\b(g_\w+)(\.(store|fetch_\w+|exchange|compare_exchange_\w+)\(|' + ASSIGN + r')|(\+\+|--)\s*(g_\w+)')
+LITERAL_OR_COMMENT = re.compile(r'"(\\.|[^"\\\n])*"|\'(\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.S)
 
 
 def strip_comments(text):
-    return re.sub(r'//[^\n]*|/\*.*?\*/', '', text, flags=re.S)
+    """The text without comments; string and character literals stay (a // or /* inside one is not a comment)."""
+    return LITERAL_OR_COMMENT.sub(lambda m: m.group(0) if m.group(0)[0] in '"\'' else '', text)
 
 
 _sim_reads = None
@@ -79,15 +83,47 @@ def simulation_reads():
     return _sim_reads
 
 
-def game_state_write(text, sim_reads=None):
-    """The first way the text changes what the game computes (WRITES, or ATOMIC_WRITE to a name in sim_reads, by default
-    simulation_reads()), or None. A pattern check, not a proof."""
+def defines(text, m):
+    """Whether GLOBAL_WRITE's match m defines its name ('constexpr uint32_t g_x = ...', 'static int *g_x = ...': a type right before
+    it) instead of writing it."""
+    before = re.search(r'(\w+|[>*&])\s*$', text[max(0, m.start() - 80):m.start()])
+    return bool(m.group(1) and m.group(4) == '=' and before and before.group(1) not in ('return', 'else', 'do', 'co_return'))
+
+
+def definitions(text):
+    """The g_ globals the text (comments stripped) defines with an initializer."""
+    return {m.group(1) for m in GLOBAL_WRITE.finditer(text) if defines(text, m)}
+
+
+_presentation_globals = None
+
+
+def presentation_globals():
+    """The g_ globals the PRESENTATION files define: theirs to assign, whoever else mentions the name."""
+    global _presentation_globals
+    if _presentation_globals is None:
+        names = set()
+        for rel in build_id.PRESENTATION:
+            root = build_id.REPO / rel
+            for p in ([root] if root.is_file() else [q for q in root.rglob('*') if q.suffix in ('.hpp', '.h', '.cpp', '.inc')]):
+                names |= definitions(strip_comments(p.read_text(errors='replace')))
+        _presentation_globals = names
+    return _presentation_globals
+
+
+def game_state_write(text, sim_reads=None, own=None):
+    """The first way the text changes what the game computes (WRITES, or GLOBAL_WRITE to a name in sim_reads, by default
+    simulation_reads()), or None. An assignment, ++ or -- to a global in own (by default presentation_globals()) or defined in the
+    text itself is presentation's (a simulation file's global of the same name, in its own namespace, is another variable); an
+    atomic's store, fetch_*, exchange or compare_exchange_* is checked by name alone. A pattern check, not a proof."""
     text = strip_comments(text)
     if m := WRITES.search(text):
         return m.group(0)
     reads = simulation_reads() if sim_reads is None else sim_reads
-    for m in ATOMIC_WRITE.finditer(text):
-        if m.group(1) in reads:
+    own = (presentation_globals() if own is None else own) | definitions(text)
+    for m in GLOBAL_WRITE.finditer(text):
+        name = m.group(1) or m.group(6)
+        if not defines(text, m) and name in reads and (m.group(3) or name not in own):
             return m.group(0)
     return None
 
@@ -385,11 +421,20 @@ class SimulationIdTest(unittest.TestCase):
         # a hook that takes the guest RAM read-only (const) only reads it; an atomic that only presentation code reads is the
         # window's business; an atomic the simulation reads, a writable RAM pointer, a const_cast and a cheat are the game's
         sim_reads = {'g_simRead'}
-        self.assertIsNone(game_state_write('void wotmHudAnchor(const uint8_t *rdram, float cx) { if (!rdram) return; }', sim_reads))
-        self.assertIsNone(game_state_write('static std::atomic<bool> g_drawOnly{false};\nvoid f() { g_drawOnly.store(true); }', sim_reads))
+        self.assertIsNone(game_state_write('void wotmHudAnchor(const uint8_t *rdram, float cx) { if (!rdram) return; }', sim_reads, set()))
+        self.assertIsNone(game_state_write('static std::atomic<bool> g_drawOnly{false};\nvoid f() { g_drawOnly.store(true); }', sim_reads, set()))
+        self.assertIsNone(game_state_write('const char *u = "http://x"; /* note */ int a = 1;', sim_reads, set()))
+        self.assertIsNone(game_state_write('constexpr uint32_t g_simRead = 0x6F8770;\nstatic int *g_simRead = nullptr;', sim_reads, set()))
+        self.assertIsNotNone(game_state_write('return g_simRead = 1;', sim_reads, set()))
+        # a file's own global, named like one a simulation file reads in its own namespace, is the file's to write; its atomic is not
+        self.assertIsNone(game_state_write('static float g_simRead = 0.f;\nvoid post(float a) { g_simRead = a; ++g_simRead; }', sim_reads, set()))
+        self.assertIsNotNone(game_state_write('static float g_simRead = 0.f;\nvoid f() { g_simRead.store(1); }', sim_reads, set()))
         for text in ('void hook(uint8_t *rdram, R5900Context *c);', 'f(const_cast<uint8_t *>(rdram));', 'g_simRead.store(1);',
-                     'g_simRead.exchange(2);', 'g_wotmCheats = n;', 'g_wotmCheatKill |= 1;'):
-            self.assertIsNotNone(game_state_write(text, sim_reads), text)
+                     'g_simRead.exchange(2);', 'g_wotmCheats = n;', 'g_wotmCheatKill |= 1;',
+                     'void hook(uint8_t* rdram);', 'f((uint8_t *)rdram);', 'f(const_cast<void *>(p));', 'wotm::guestmem::put(ram, a, 1);',
+                     'g_simRead = 1;', 'g_simRead += 2;', '++g_simRead;', 'g_simRead--;', 'g_simRead.compare_exchange_weak(a, b);',
+                     'const char *u = "http://x"; g_simRead.store(1);', 'const char *s = "/*"; g_simRead.store(1); // */'):
+            self.assertIsNotNone(game_state_write(text, sim_reads, set()), text)
 
     def test_the_live_layer_keeps_only_simulation_code(self):
         # wotm_live.inc is simulation (it installs hooks, writes the debug menu's cheats, takes the menu logo out of RAM and slews the
