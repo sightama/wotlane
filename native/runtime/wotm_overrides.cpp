@@ -88,6 +88,7 @@ extern uint32_t g_wotmFreeSpinPc;
 extern void (*g_wotmCallTrace)(const R5900Context *ctx, uint32_t targetPc);   // ps2_runtime.cpp (dispatchGuestBranch), WOTM_CALLTRACE
 bool wotmHeadless();   // wotm_live.inc: WOTM_HEADLESS=1, no window or audio device: fight frames unpaced, sound with no output
 bool wotmThin();         // wotm_thin.inc: WOTM_THIN=1, a thin spectator: it draws the server copy's frames with no game of its own
+uint8_t wotmThinSeats();   // wotm_thin.inc: the seats thin spectators follow on the server's copy (bit n: seat n + 1)
 void wotmThinWatch(uint8_t *rdram);   // wotm_thin.inc: the thin spectator's drawing of the server's frames, until the match ends
 void wotmCaptureFrame(const uint8_t *rdram);   // wotm_live.inc: copies the finished frame for native drawing
 void wotmCaptureDrop();   // wotm_framecapture.inc: drops what the hooks queued for the frame being built (a rollback goes back over it)
@@ -2610,19 +2611,24 @@ namespace
 
     // HUD for player 5..16 on their own PC (WOTM_LOCALPLAYER): the game has no HUD for the AIs, so the chase view (bars 4 + k) shows
     // the emitBars block (portrait, health, special, energy) of the monster itself (AI m_monsters[4 + k]), bigger, in the top-left
-    // corner, like player 1's. Once per frame, at the frame boundary (before the capture).
+    // corner, like player 1's. On the server's copy, for every such seat a thin spectator follows too (wotmThinSeats). Once per
+    // frame, at the frame boundary (before the capture).
     void emitChaseHud(uint8_t *rdram)
     {
         const int local = wotm_netstatus::g_localView.load(std::memory_order_relaxed) + 1;   // WOTM_LOCALPLAYER, or the seat a spectator follows now
-        if (local < 5 || local > 4 + g_padAIs)
-            return;
+        const uint8_t followed = wotmThinSeats();
         constexpr float kScale = 3.f, kLeft = 18.f, kTop = 10.f, kHalfW = 30.f * kScale, kHalfH = 3.6f * kScale;
         const float box[4] = {kLeft + kHalfW - 1.f, kTop + kHalfH - 1.f, kLeft + kHalfW + 1.f, kTop + kHalfH + 1.f};
-        if (const uint32_t m = FAST_READ32(kGame + 0x120380 + 4 * (local - 1)))
+        for (int seat = 5; seat <= 4 + g_padAIs && seat <= 8; ++seat)
         {
-            wotmBarView(local - 1);
-            emitBars(rdram, m, box, kScale);
-            wotmBarView(0);
+            if (seat != local && !((followed >> (seat - 1)) & 1u))
+                continue;
+            if (const uint32_t m = FAST_READ32(kGame + 0x120380 + 4 * (seat - 1)))
+            {
+                wotmBarView(seat - 1);
+                emitBars(rdram, m, box, kScale);
+                wotmBarView(0);
+            }
         }
     }
 
@@ -3377,12 +3383,21 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
 }
 
 // the match connection's part of thin spectators (wotm_thin.inc): the copy's drawing out, a thin spectator's in
-void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes)
+void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat)
 {
     if (wotm_sync::g_net)
-        wotm_sync::g_net->sendScene(frame, bytes);
+        wotm_sync::g_net->sendScene(frame, bytes, seat);
 }
-bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes) { return wotm_sync::g_net && wotm_sync::g_net->takeScene(frame, bytes); }
+uint8_t wotmNetSceneSeats() { return wotm_sync::g_net ? wotm_sync::g_net->sceneSeats() : 0u; }
+void wotmNetSendSceneSeat(uint8_t seat)
+{
+    if (wotm_sync::g_net)
+        wotm_sync::g_net->sendSceneSeat(seat);
+}
+bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes, uint8_t &seat)
+{
+    return wotm_sync::g_net && wotm_sync::g_net->takeScene(frame, bytes, &seat);
+}
 uint64_t wotmNetSceneWireBytes() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().wireBytes : 0u; }
 uint64_t wotmNetSceneUnopened() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().refused : 0u; }
 bool wotmNetRunning()   // and the window not closing

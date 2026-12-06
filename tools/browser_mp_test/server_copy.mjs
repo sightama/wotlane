@@ -207,6 +207,29 @@ try {
     await thin.page.keyboard.up('Digit2');
     await sleep(3000);
     await thin.page.screenshot({ path: join(work, 'thin_seat2.png') }).catch(() => {});
+    // following seat 2, the copy draws seat 2's view for it (its game view 1) as well as its own
+    const seatsUntil = Date.now() + 20000;
+    while (Date.now() < seatsUntil && !/\[thin\] other seats: \d+ frames drawn/.test(copyLog())) await sleep(1000);
+    check('the copy draws the seat it follows', /\[thin\] other seats: \d+ frames drawn/.test(copyLog()),
+      /\[thin\] other seats:[^\n]*/.exec(copyLog())?.[0] ?? 'no other seat drawn');
+    const seat2Until = Date.now() + 25000;
+    const drawsSeat2 = async () => /seat 2's view/.test(await thin.gameLog());
+    while (Date.now() < seat2Until && !(await drawsSeat2())) await sleep(1000);
+    check('it draws seat 2\'s frames', await drawsSeat2(), [...(await thin.gameLog()).matchAll(/\[thin\] frame [^\n]*/g)].pop()?.[0] ?? 'none');
+    // seat 5 has no game view: the copy draws its chase camera's
+    await thin.page.keyboard.down('Digit5');
+    await sleep(200);
+    await thin.page.keyboard.up('Digit5');
+    const chased = () => [...copyLog().matchAll(/(\d+) chase views collected/g)].some((m) => Number(m[1]) > 0);
+    const chaseUntil = Date.now() + 25000;
+    while (Date.now() < chaseUntil && !chased()) await sleep(1000);
+    await thin.page.screenshot({ path: join(work, 'thin_seat5.png') }).catch(() => {});
+    check('the copy draws a followed chase seat', chased(), [...copyLog().matchAll(/\[thin\] other seats:[^\n]*/g)].pop()?.[0] ?? 'none');
+    // and the page draws seat 5's frames, not seat 1's fallback (its next 300-frame line names the seat of the newest frame)
+    const seatUntil = Date.now() + 25000;
+    const drawsSeat5 = async () => /seat 5's view/.test(await thin.gameLog());
+    while (Date.now() < seatUntil && !(await drawsSeat5())) await sleep(1000);
+    check('it draws seat 5\'s frames', await drawsSeat5(), [...(await thin.gameLog()).matchAll(/\[thin\] frame [^\n]*/g)].pop()?.[0] ?? 'none');
   }
 
   let joiner = null;
