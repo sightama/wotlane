@@ -398,9 +398,9 @@ static void barToLocal(float &x0, float &y0, float &x1, float &y1)
         y1 += dy;
     }
 }
-// Cap on bar rectangles per frame: ~25 per enemy (frame, cells, portrait, strips) and up to 3 enemies per view; with the 4
-// quadrant views the previous 512 ran out before view 3, which was left without bars
-constexpr size_t kMaxPendingBars = 2048;
+// Cap on bar rectangles per frame: 59 to 68 per enemy (frame, cells, portrait, strips) for every enemy in each of the 4 quadrant
+// views, built in view order, so a cap that runs out leaves the last views without bars (16 monsters take about 4,100; 30, 8,000)
+constexpr size_t kMaxPendingBars = 8192;
 void wotmBarRect(float x0, float y0, float x1, float y1, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 {
     barToLocal(x0, y0, x1, y1);
