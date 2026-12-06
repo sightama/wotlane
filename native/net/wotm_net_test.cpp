@@ -1675,8 +1675,11 @@ namespace
         std::vector<uint8_t> got;
         CHECK(!s.add(pa[0]) && !s.add(pa[1]) && s.add(pa[2]) && s.take(frame, got) && frame == 5u && got == a);
         CHECK(!s.take(frame, got));   // taken: nothing newer
-        CHECK(!s.add(pa[0]) && s.add(pb[0]) && s.take(frame, got) && frame == 6u && got == b);   // frame 6 over 5's parts
-        CHECK(!s.add(pa[0]) && !s.add(pa[2]) && !s.add(pa[1]));   // a gap drops frame 5 (and it is older than 6 anyway)
+        CHECK(!s.add(pa[0]) && s.add(pb[0]) && s.take(frame, got) && frame == 6u && got == b);   // 5 again: already taken
+        CHECK(!s.add(pa[0]) && !s.add(pa[2]) && !s.add(pa[1]));   // older than the newest taken
+        const std::vector<p::ScenePart> p7 = p::splitScene(7, a), p8 = p::splitScene(8, b);
+        CHECK(!s.add(p7[0]) && s.add(p8[0]) && !s.add(p7[1]) && !s.add(p7[2]));   // 8 starts while 7 is arriving: 7 is dropped
+        CHECK(s.take(frame, got) && frame == 8u && got == b && !s.take(frame, got));
         p::SceneAssembly t;
         CHECK(!t.add(pa[0]) && !t.add(pa[2]) && !t.add(pa[1]) && !t.take(frame, got));   // the gap: no frame
         p::ScenePart other = pa[1];
@@ -9028,7 +9031,147 @@ namespace
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         const auto match = watchThin(cfg, w, "Wes");   // its MATCH comes with the fight's start
         CHECK(match.count("watch") && !match.count("thin"));
-        CHECK(!starts.wait().empty());
+        const auto env = starts.wait();
+        CHECK(!env.empty() && !env.count("WOTM_THIN_STREAM"));   // nobody to draw for: the copy records nothing
+    }
+
+    // the test copy's drawing of `bytes` bytes a frame, sent every `everyMs`
+    struct BigSceneSender
+    {
+        std::atomic<bool> stop{false};
+        std::thread thread;
+        BigSceneSender(WorldMember &copy, size_t bytes, int everyMs)
+        {
+            thread = std::thread([this, &copy, bytes, everyMs] {
+                while (!stop)
+                {
+                    const uint32_t f = copy.frame;
+                    std::vector<uint8_t> b(bytes);
+                    for (size_t i = 0; i < b.size(); ++i)
+                        b[i] = static_cast<uint8_t>(f * 7u + i * 3u);
+                    copy.client.sendScene(f, b);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(everyMs));
+                }
+            });
+        }
+        ~BigSceneSender()
+        {
+            stop = true;
+            thread.join();
+        }
+    };
+
+    // a thin spectator in a browser (WebSocket) gets frames far bigger than what the server may queue for a WebSocket (256 KB) whole: the
+    // parts go one by one as its connection takes them (Server::sendScenes, as the state's parts do). On loopback the system's socket
+    // buffers take even a whole burst, so this shows the big frames arrive, not the slow link a burst would close
+    TEST(thin_spectator_over_websocket_gets_frames_bigger_than_the_send_queue)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinConfig(starts);
+        cfg.wsPort = freePort();
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        BigSceneSender sender(*copy, 1500000, 100);
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        const auto match = watchThin(cfg, w, "Wes");
+        CHECK(match.count("thin"));
+        MatchClient wes;
+        ClientConfig c = joinerConfig(cfg, match);
+        c.watch = true;
+        c.host = wsUrl(cfg, "/match");
+        std::string err;
+        CHECK(wes.start(c, err) && wes.waitStarted(5000));
+        uint32_t first = 0, frame = 0;
+        std::vector<uint8_t> got;
+        CHECK(waitFor([&] { return wes.takeScene(first, got); }, 10000));
+        CHECK(got.size() == 1500000u && got[1000] == static_cast<uint8_t>(first * 7u + 3000u));
+        CHECK(waitFor([&] { return wes.takeScene(frame, got) && frame > first; }, 10000));
+        CHECK(wes.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // past ServerConfig::thinSpectators a spectator that asks to only draw watches as a plain one
+    TEST(thin_spectators_are_capped)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinConfig(starts);
+        cfg.thinSpectators = 1;
+        RunningServer rs(cfg);
+        LineSocket a, w1, w2;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        CHECK(watchThin(cfg, w1, "Wes").count("thin"));
+        CHECK(!watchThin(cfg, w2, "Xia").count("thin"));
+        CHECK(!ana->failed && !copy->failed);
+    }
+
+    // without the server's copy there is no drawing: a thin spectator of a fight whose copy could not start watches as a plain one, and
+    // one watching when the copy leaves is told so and taken out (it can watch again, as a plain one)
+    TEST(thin_spectator_needs_the_copy)
+    {
+        {
+            CopyStarts starts;
+            starts.startable = false;
+            ServerConfig cfg = thinConfig(starts);
+            RunningServer rs(cfg);
+            LineSocket a, w;
+            std::map<std::string, std::string> fight;
+            auto ana = startWorldFight(cfg, a, fight);
+            CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+            CHECK(!watchThin(cfg, w, "Wes").count("thin"));
+        }
+        CopyStarts starts;
+        ServerConfig cfg = thinConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        auto sender = std::make_unique<SceneSender>(*copy);
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        const auto match = watchThin(cfg, w, "Wes");
+        MatchClient wes;
+        ClientConfig c = joinerConfig(cfg, match);
+        c.watch = true;
+        std::string err;
+        CHECK(match.count("thin") && wes.start(c, err) && wes.waitStarted(5000));
+        uint32_t f = 0;
+        std::vector<uint8_t> got;
+        CHECK(waitFor([&] { return wes.takeScene(f, got); }, 5000));
+        sender.reset();
+        copy->halt();
+        copy->client.stop();
+        CHECK(waitFor([&] { return wes.status() == MatchClient::Status::Rejected; }, 10000));
+        CHECK(wes.message().find("drawing") != std::string::npos);
+        CHECK(!ana->failed && ana->client.status() == MatchClient::Status::Running);
+    }
+
+    // a thin spectator needs no state, so a fight that cannot send one (a member below drop-in's wire level) still takes it mid-fight
+    TEST(thin_spectator_needs_no_drop_in)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        hello(a, cfg.port, "b1", "wire=" + std::to_string(p::kWireDropIn - 1));
+        a.sendLine("JOIN WRLD Ana 3");
+        CHECK(readUntil(a, "") == "JOINED WRLD");
+        Member mm;
+        mm.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        ClientConfig c = clientFor(cfg.port, mm);
+        c.bots = p::seatList(mm.match.count("bots") ? mm.match.at("bots") : "", 8);
+        WorldMember ana;
+        std::string err;
+        CHECK(ana.client.start(c, err) && ana.client.waitStarted(5000));
+        ana.play();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana.frame > 30; }, 10000));
+        CHECK(watchThin(cfg, w, "Wes").count("thin"));
+        CHECK(!ana.failed && !copy->failed);
     }
 
     // ---- The child process the server starts for its own copy of a world fight (wotm_child_process.hpp) ----

@@ -563,13 +563,20 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
 - **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; a newer frame replaces one
   not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
   only.
-- **The server** keeps the newest whole frame and sends it to each thin spectator whose connection took everything sent before
-  (`caughtUp`), so a slow device gets fewer frames and never a growing queue. A thin spectator gets no inputs (its `need` stays
-  `kNoFrame`), holds no input back, is never "behind", and counts in the spectators' cap.
+- **The server** keeps the newest whole frame, while some thin spectator watches, and sends each one a frame a part at a time, every
+  part once its connection took the one before (`Server::sendScenes`, as the state's parts go: a WebSocket may hold
+  `LineSocket::kMaxQueued`, 256 KB, and a frame can be bigger); a frame on its way is finished, then the newest goes. A slow device gets
+  fewer frames and the server never queues more than a part for it. A thin spectator gets no inputs (its `need` stays `kNoFrame`), holds
+  no input back, is never "behind", and counts in the spectators' cap; at most `thinSpectators` (2) per fight, the rest watch as plain
+  ones. It needs the copy live: a fight whose copy did not start gives a plain spectator, and when the copy leaves, each thin spectator
+  is taken out ("the server's drawing of this fight stopped; watch again"). It needs no state, so a fight without drop-in takes it
+  mid-fight.
+- **The copy** sends a frame only once the one before has left (`Transport::drained`), so no queue of frames builds behind a slow server.
 - **The spectator** puts each frame back together (`proto::SceneAssembly`: a newer frame drops one still arriving) and takes the newest
   (`MatchClient::takeScene`).
-- **Checks:** `wotm_net_test proto_scene` (the part bounds, splitting and assembling) and `thin_` (a thin spectator gets the copy's newest
-  frames whole and no inputs; a plain spectator, an older build and a server without the flag get none).
+- **Checks:** `wotm_net_test proto_scene` (the part bounds, splitting and assembling, a newer frame dropping one still arriving) and `thin_`
+  (a thin spectator gets the copy's newest frames whole and no inputs, over WebSocket too with frames past the queue's 256 KB; a plain
+  spectator, an older build, a server without the flag or with a spectate delay get none; the cap; the copy needed; no drop-in needed).
 
 ## Voice chat
 

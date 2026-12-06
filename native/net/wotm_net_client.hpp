@@ -169,7 +169,8 @@ namespace wotm_net
         std::vector<proto::Away> awayQueue_;
         std::vector<proto::Window> windowQueue_;
         std::vector<std::vector<uint8_t>> controlQueue_;   // encoded control messages from the game's thread (snapshot parts, ready)
-        std::vector<std::vector<uint8_t>> sceneQueue_;     // the newest frame of the copy's drawing not sent yet, in parts
+        std::vector<std::vector<uint8_t>> sceneQueue_;     // the newest frame of the copy's drawing not sent yet, in parts (sent once
+                                                           // the frame before has left: Transport::drained)
         proto::SceneAssembly sceneIn_;                     // the copy's drawing arriving (a thin spectator)
         uint32_t snapshotAsked_ = kNoFrame;
         uint32_t snapshotFrame_ = kNoFrame, snapshotTotal_ = 0;   // the state arriving (late joiner)

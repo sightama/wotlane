@@ -121,6 +121,7 @@ namespace wotm_net
         // HELLO thin=1 gets the copy's drawing (proto::ScenePart, the newest frame its connection can take) instead of the inputs, and
         // runs no game during the fight; the copy records it (WOTM_THIN_STREAM=1)
         bool thinStream = false;
+        int thinSpectators = 2;   // at most this many thin spectators per fight (each costs the server a frame of drawing a frame)
         // the server clock (docs/investigacoes/2026-12-06/server-clock): world fights with the server's copy run on the server's frames,
         // sealed at their deadlines with the inputs that came (wotm_net_clock.hpp); nobody waits for anybody. Members below
         // proto::kWireClock get today's lockstep. clockStartTimeoutMs: the frames start moving once every member's first input came, or
@@ -219,9 +220,12 @@ namespace wotm_net
             // only Score heard
             bool referee = false;
             // a thin spectator (ServerConfig::thinStream): it gets the copy's drawing, never inputs (its `need` stays kNoFrame, so it
-            // holds no input back and is never behind), and no state; sceneSent: the newest frame of drawing it was sent
+            // holds no input back and is never behind), and no state. sceneOut: the frame of drawing going to it, a part at a time as
+            // its connection takes them (scenePart: the next), and sceneFrame that frame's number
             bool thin = false;
-            uint32_t sceneSent = 0xFFFFFFFFu;
+            std::shared_ptr<const std::vector<std::vector<uint8_t>>> sceneOut;
+            size_t scenePart = 0;
+            uint32_t sceneFrame = 0xFFFFFFFFu;
             std::string config;              // a watcher's config hash, checked against the fight's once that is known
             // a world seat under the game's AI: nobody's (gone), and the server makes its inputs (bot inputs) up to the room's newest
             bool bot = false;
@@ -337,7 +341,7 @@ namespace wotm_net
             // goes to thin spectators in (sceneFrame kNoFrame: none yet)
             proto::SceneAssembly sceneIn;
             uint32_t sceneFrame = 0xFFFFFFFFu;
-            std::vector<std::vector<uint8_t>> sceneParts;
+            std::shared_ptr<const std::vector<std::vector<uint8_t>>> sceneParts;
             std::vector<proto::Score> scores;
             // the server clock (ServerConfig::serverClock): `inputs` holds the sealed frames only, what members send waits in `proposals`
             struct ClockState
@@ -557,6 +561,11 @@ namespace wotm_net
         // the copy while it referees: started and not out of the fight (until its game reaches the match the judging waits for it, which
         // ServerConfig::copyBehindMs bounds); it donates once its connection is there. Null otherwise
         Slot *refereeOf(Match &m);
+        // a spectator from this connection only draws (ServerConfig::thinStream): it asked, its build knows it, and the fight has its
+        // copy live, no spectate delay and room for one more
+        bool thinFor(const Lobby &l, Match &m, const Conn &c);
+        // the thin spectators' frames of the copy's drawing, a part at a time as each one's connection takes them
+        void sendScenes(Match &m);
         // the copy is out of the fight (`why` to it, `desyncFrame` for a state that differs): the fight goes on as without it
         void dropReferee(Match &m, const std::string &why, uint32_t desyncFrame = kNoFrame);
         // its kills and deaths (Score): kept for the summary, a diagnostics line when they change

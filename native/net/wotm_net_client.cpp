@@ -289,7 +289,8 @@ namespace wotm_net
             aways.swap(awayQueue_);
             windows.swap(windowQueue_);
             controls.swap(controlQueue_);
-            scene.swap(sceneQueue_);
+            if (net_->drained())   // the frame of drawing before has left: no queue of them builds up behind a slow server
+                scene.swap(sceneQueue_);
             if (status_ == Status::Running && (local_ >= 0 || watching_))
             {
                 // a late joiner's seat is the bot's until its takeover frame: nothing of its own goes out before; a spectator has no
