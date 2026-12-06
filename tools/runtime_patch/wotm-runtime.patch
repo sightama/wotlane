@@ -2020,10 +2020,10 @@ index c5e31c4..8eedff0 100644
  bool EeScheduler::hasReadyAtOrAbovePriority(int priority) const
 diff --git a/ps2xRuntime/src/lib/Kernel/EeSchedulerGame.cpp b/ps2xRuntime/src/lib/Kernel/EeSchedulerGame.cpp
 new file mode 100644
-index 0000000..5394b1c
+index 0000000..90e6559
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/Kernel/EeSchedulerGame.cpp
-@@ -0,0 +1,1373 @@
+@@ -0,0 +1,1374 @@
 +// WoTM (step 10 of docs/passos/FRONTEIRA.md in the WoTM repo): EeScheduler for the game executable (wotm), replacing EeScheduler.cpp.
 +// Measured in step 8: WotM uses a single thread (the main one), no INTC handler, one DMAC handler (hierSetDmaIntHandler,
 +// channel 1) and the vblank (sceGsSyncV); no semaphore, event flag, sleep or alarm in use. So there is no ready queue, time
@@ -2287,8 +2287,9 @@ index 0000000..5394b1c
 +            if (m_stopRequested.load(std::memory_order_acquire))
 +                break;
 +            const Clock::time_point now = Clock::now();
-+            const long long slewUs = std::clamp(g_wotmVblankSlewUs.load(std::memory_order_relaxed), -EeVBlankClock::kMaxSlew.count(),
-+                                                EeVBlankClock::kMaxSlew.count());
++            // one type for all three (Linux's microseconds count is long, the atomic is long long)
++            const long long slewUs = std::clamp<long long>(g_wotmVblankSlewUs.load(std::memory_order_relaxed), -EeVBlankClock::kMaxSlew.count(),
++                                                           EeVBlankClock::kMaxSlew.count());
 +            if (!G.vblank.fire(now, std::chrono::microseconds(slewUs)))   // a slice before the vblank, or woke early
 +                continue;
 +            g_wotmVblankSlewUs.fetch_sub(slewUs, std::memory_order_relaxed);   // what was applied; a slew added meanwhile stays
