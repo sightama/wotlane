@@ -7,9 +7,12 @@
 // for the rounding: IEEE round to nearest, which every build does in hardware, where the PS2 and the interpreter round toward zero.
 // So results can differ from the PS2's in the last bit, and every PC in a match (native x86, ARM, the browser) gets the same bits;
 // tools/vu0bench.sh checks the native and wasm builds against each other on recorded calls.
-// The programs are compiled twice: vu0fast, which runs, takes each operation's flags from its float result wherever that provably
-// gives the exact value's flags and falls back to the double for the rest (addFast4 and friends); vu0exact always classifies in
-// double. Their results are the same bits by construction; WOTM_VU0AB checks it on every call of a game.
+// The programs are compiled three times. vu0fast, which runs, takes each operation's flags from its float result wherever that
+// provably gives the exact value's flags and falls back to the double for the rest (addFast4 and friends), and normalizes only the
+// operands the generator could not prove normalized already (an operand the program itself computed, copied from one, vf0 or a loi is
+// emitted as KN, the identity here). vu0exact normalizes every operand and always classifies in double. vu0base normalizes every
+// operand with the float-path flags: the old arm of WOTM_SIMAB, to time the normalization saved. All three give the same bits by
+// construction; WOTM_VU0AB checks vu0fast against vu0exact on every call of a game.
 // A program only runs if the hash of its bytes in VU0 code memory matches the generator's.
 #include "wotm_vu0_native.h"
 
@@ -304,7 +307,9 @@ namespace
     }
 
     // madd/msub: acc +- a*b (two roundings in float), plus the product's sticky flags (calculateFmacProductSticky), from the exact
-    // values in double
+    // values in double. The two roundings can leave the float sum subnormal while the exact sum is FLT_MIN (a product that rounds on a
+    // tie, then a sum that cancels): fin4 keeps r there, so NV flushes the dest lanes to their signed zero, as N would on the next
+    // read. Every FMAC result is then normalized, which the generator relies on (an operand it knows an FMAC computed is taken as it is)
     template <int D>
     WOTM_VU0_FI __m128 madd4Exact(__m128 c, __m128 a, __m128 b, Fm &f, bool sub)
     {
@@ -313,7 +318,8 @@ namespace
         const __m128 r = saturate(sub ? _mm_sub_ps(c, pf) : _mm_add_ps(c, pf));
         const D4 e = sub ? dSub(W(c), p) : dAdd(W(c), p);
         f.ext |= flagsOf(classify4<D>(p));
-        return fin4<D>(r, e, f);
+        const __m128 v = fin4<D>(r, e, f);
+        return _mm_castsi128_ps(_mm_blendv_epi8(_mm_castps_si128(v), _mm_castps_si128(NV(v)), laneMask(D)));
     }
 
     // The same, without the exact path when the product (the float, in range or an exact zero) and the sum allow it. A lane whose product is
@@ -381,9 +387,12 @@ namespace
 }
 
 #if __has_include("wotm_vu0_native.gen.inc")
-// The programs as they run: flags from the float results where that gives the exact values' flags (addFast4 and friends)
+// The programs as they run: flags from the float results where that gives the exact values' flags (addFast4 and friends), and an
+// operand the generator knows normalized (KN) taken as it is
 namespace vu0fast
 {
+    WOTM_VU0_FI __m128 KN(__m128 v) { return v; }
+    WOTM_VU0_FI float KN(float v) { return v; }
     template <int D>
     WOTM_VU0_FI __m128 ADD4(__m128 a, __m128 b, Fm &f) { return addFast4<D>(a, b, f); }
     template <int D>
@@ -394,10 +403,12 @@ namespace vu0fast
     WOTM_VU0_FI __m128 MADD4(__m128 c, __m128 a, __m128 b, Fm &f, bool sub) { return maddFast4<D>(c, a, b, f, sub); }
 #include "wotm_vu0_native.gen.inc"
 }
-// The same programs with every operation's flags from the exact values in double (no float-only path): what WOTM_VU0AB checks the
-// programs above against, call by call
+// The same programs with every operand normalized and every operation's flags from the exact values in double (no float-only path):
+// what WOTM_VU0AB checks the programs above against, call by call
 namespace vu0exact
 {
+    WOTM_VU0_FI __m128 KN(__m128 v) { return NV(v); }
+    WOTM_VU0_FI float KN(float v) { return N(v); }
     template <int D>
     WOTM_VU0_FI __m128 ADD4(__m128 a, __m128 b, Fm &f) { return addExact4<D>(a, b, f); }
     template <int D>
@@ -407,6 +418,24 @@ namespace vu0exact
     template <int D>
     WOTM_VU0_FI __m128 MADD4(__m128 c, __m128 a, __m128 b, Fm &f, bool sub) { return madd4Exact<D>(c, a, b, f, sub); }
 #define WOTM_VU0_SKIP_IMAGE   // the code memory image comes from vu0fast's copy
+#include "wotm_vu0_native.gen.inc"
+#undef WOTM_VU0_SKIP_IMAGE
+}
+// The programs with every operand normalized and the float-path flags: the old arm of WOTM_SIMAB (wotm_simab.inc), which times what
+// the normalization the generator leaves out costs
+namespace vu0base
+{
+    WOTM_VU0_FI __m128 KN(__m128 v) { return NV(v); }
+    WOTM_VU0_FI float KN(float v) { return N(v); }
+    template <int D>
+    WOTM_VU0_FI __m128 ADD4(__m128 a, __m128 b, Fm &f) { return addFast4<D>(a, b, f); }
+    template <int D>
+    WOTM_VU0_FI __m128 SUB4(__m128 a, __m128 b, Fm &f) { return subFast4<D>(a, b, f); }
+    template <int D>
+    WOTM_VU0_FI __m128 MUL4(__m128 a, __m128 b, Fm &f) { return mulFast4<D>(a, b, f); }
+    template <int D>
+    WOTM_VU0_FI __m128 MADD4(__m128 c, __m128 a, __m128 b, Fm &f, bool sub) { return maddFast4<D>(c, a, b, f, sub); }
+#define WOTM_VU0_SKIP_IMAGE
 #include "wotm_vu0_native.gen.inc"
 #undef WOTM_VU0_SKIP_IMAGE
 }
@@ -486,7 +515,8 @@ namespace
         bool read = false;
         bool interp = false;   // WOTM_VU0_INTERP: no native programs
         bool check = false;    // WOTM_VU0AB: the float-path program and the exact one on every call, compared
-        bool exact = false;    // WOTM_VU0_EXACT, or wotmVu0UseExact: the exact-flags copies
+        bool exact = false;    // WOTM_VU0_EXACT: the exact-flags copies
+        bool base = false;     // wotmVu0UseBase: the copies that normalize every operand (WOTM_SIMAB's old arm)
     } g_modes;
 
     void readModes()
@@ -507,7 +537,7 @@ WotmVu0Fn wotmVu0NativeLookup(const uint8_t *vu0Code, uint32_t codeSize, uint64_
 {
     static WotmVu0Fn s_byPc[512];
 #ifdef WOTM_VU0_HAVE_EXACT
-    static WotmVu0Fn s_exactByPc[512];
+    static WotmVu0Fn s_exactByPc[512], s_baseByPc[512];
 #endif
     static uint64_t s_generation = ~0ull;
     static uint32_t s_lookups = 0;
@@ -523,6 +553,7 @@ WotmVu0Fn wotmVu0NativeLookup(const uint8_t *vu0Code, uint32_t codeSize, uint64_
         std::memset(s_byPc, 0, sizeof(s_byPc));
 #ifdef WOTM_VU0_HAVE_EXACT
         std::memset(s_exactByPc, 0, sizeof(s_exactByPc));
+        std::memset(s_baseByPc, 0, sizeof(s_baseByPc));
 #endif
         for (size_t k = 0; k < kProgramCount; ++k)
         {
@@ -532,13 +563,19 @@ WotmVu0Fn wotmVu0NativeLookup(const uint8_t *vu0Code, uint32_t codeSize, uint64_
                 s_byPc[(p.start >> 3) & 511u] = p.fn;
 #ifdef WOTM_VU0_HAVE_EXACT
                 s_exactByPc[(p.start >> 3) & 511u] = vu0exact::kPrograms[k].fn;   // the same program, same place in its table
+                s_baseByPc[(p.start >> 3) & 511u] = vu0base::kPrograms[k].fn;
 #endif
             }
         }
     }
 #ifdef WOTM_VU0_HAVE_EXACT
-    if (g_modes.exact && !g_modes.check)   // the check runs the float-path program and the exact one itself
-        return s_exactByPc[(pc >> 3) & 511u];
+    if (!g_modes.check)   // the check runs the float-path program and the exact one itself
+    {
+        if (g_modes.exact)
+            return s_exactByPc[(pc >> 3) & 511u];
+        if (g_modes.base)
+            return s_baseByPc[(pc >> 3) & 511u];
+    }
 #endif
     return s_byPc[(pc >> 3) & 511u];
 }
@@ -591,10 +628,10 @@ namespace
 #endif
 }
 
-void wotmVu0UseExact(bool exact)
+void wotmVu0UseBase(bool base)
 {
     readModes();
-    g_modes.exact = exact;
+    g_modes.base = base;
 }
 
 // Called on the EE thread only, with a program from wotmVu0NativeLookup (the exact-flags copy there under WOTM_VU0_EXACT=1, to tell a

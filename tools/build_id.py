@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # ABOUTME: Build identity for the netcode: the simulation id (what decides the game's states: native/ less its presentation and not-in-the-game files,
-# ABOUTME: runtime patches, PS2Recomp commit, recompiled game, build folder) that lobbies compare, and the full id of the whole build.
+# ABOUTME: runtime patches, the VU0 generator, PS2Recomp commit, recompiled game, build folder) that lobbies compare, and the full id of the whole build.
 """Usage: python tools/build_id.py [--runtime <folder>] [--build build_dev] [--full] [--write]
 
 Prints the simulation id (--full: the full id). --write writes both next to the exe: wotm.buildid (the simulation id, which wotm.exe
@@ -174,6 +174,7 @@ def compute(repo, runtime, build, ps2recomp_commit=None, simulation=False):
         'id': 'simulation' if simulation else 'full',   # never the same value for the two kinds
         'native': tree_digest(repo / 'native', skip_dirs=('build', '__pycache__'), skip=skip),   # build outputs (net, tests)
         'patches': tree_digest(repo / 'tools' / 'runtime_patch'),
+        'vu0': text_digest(repo / 'tools' / 'vu0native.py'),   # generates the VU0 programs at build time, from the game's microcode
         'ps2recomp': ps2recomp_commit or ps2recomp_head(runtime),
         'recomp': recomp_digest(repo / 'recomp' / 'retail', runtime),
         # build_dev (no LTCG) and build (LTCG) generate different code; build_web is build_dev's code for the browser (VU0 rounds to

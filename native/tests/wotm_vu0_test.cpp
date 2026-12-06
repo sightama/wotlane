@@ -77,7 +77,8 @@ namespace
 
     // The float-path helpers (addFast4 and friends) against the exact ones in double, operation by operation: the same result bits and
     // the same flags. The grid adds values at the float path's limits to the sweep's: around FLT_MIN and FLT_MAX, the madd margins
-    // (2^-124, 2^126), products that underflow or overflow, and sums that cancel down to tiny values
+    // (2^-124, 2^126), products that underflow or overflow, and sums that cancel down to tiny values. Both results' dest lanes must
+    // also be normalized (N leaves them as they are): the generator emits an FMAC result read later as KN, taken as it is
     int fastEqualsExact()
     {
         const float g[] = {0.0f, -0.0f, FLT_MIN, -FLT_MIN, 0x1.000002p-126f, 0x1.000004p-126f, 0x1p-125f, 0x1.fffffep-125f, 0x1p-124f,
@@ -86,44 +87,56 @@ namespace
                            0x1p126f, -0x1p126f, 0x1p103f, 0x1.fffffcp+127f, FLT_MAX, -FLT_MAX, 12345.678f, -1e30f};
         const size_t n = sizeof g / sizeof g[0];
         auto vec = [&](size_t k) { return _mm_setr_ps(g[k % n], g[(k + 5) % n], g[(k + 11) % n], g[(k + 17) % n]); };
-        uint64_t ops = 0, bad = 0;
+        uint64_t ops = 0, bad = 0, unnormalized = 0;
         const Fm kFlagsBefore{0x1234u, 0x5u, 0x8u};   // what earlier operations left: the helpers add to it
-        auto same = [&](__m128 x, const Fm &fx, __m128 y, const Fm &fy, const char *what, size_t i, size_t j, size_t k) {
+        // whether NV leaves the lanes in d of v unchanged
+        auto normalized = [](__m128 v, int d) {
+            uint32_t a[4], b[4];
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(a), _mm_castps_si128(v));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(b), _mm_castps_si128(NV(v)));
+            for (int c = 0; c < 4; ++c)
+                if ((d >> c & 1) && a[c] != b[c])
+                    return false;
+            return true;
+        };
+        auto same = [&](__m128 x, const Fm &fx, __m128 y, const Fm &fy, int d, const char *what, size_t i, size_t j, size_t k) {
             ++ops;
+            if (!(normalized(x, d) && normalized(y, d)) && ++unnormalized <= 5)
+                std::printf("     %s gives a lane N would change at grid %zu, %zu, %zu\n", what, i, j, k);
             if (std::memcmp(&x, &y, 16) == 0 && fx.mac == fy.mac && fx.cur == fy.cur && fx.ext == fy.ext)
                 return;
             if (++bad <= 5)
                 std::printf("     %s differs at grid %zu, %zu, %zu: mac %x/%x cur %x/%x ext %x/%x (float path/exact)\n", what, i, j, k, fx.mac,
                             fy.mac, fx.cur, fy.cur, fx.ext, fy.ext);
         };
-#define WOTM_VU0_TEST_BOTH(fast, exact, what, ...)                                                                                     \
+#define WOTM_VU0_TEST_BOTH(D, fast, exact, what, ...)                                                                                  \
     {                                                                                                                                  \
         Fm fx = kFlagsBefore, fy = kFlagsBefore;                                                                                       \
-        const __m128 x = fast(__VA_ARGS__, fx), y = exact(__VA_ARGS__, fy);                                                            \
-        same(x, fx, y, fy, what, i, j, k);                                                                                             \
+        const __m128 x = fast<D>(__VA_ARGS__, fx), y = exact<D>(__VA_ARGS__, fy);                                                      \
+        same(x, fx, y, fy, D, what, i, j, k);                                                                                          \
     }
-#define WOTM_VU0_TEST_MADD(fast, exact, what, c, a, b, sub)                                                                           \
+#define WOTM_VU0_TEST_MADD(D, what, c, a, b, sub)                                                                                      \
     {                                                                                                                                  \
         Fm fx = kFlagsBefore, fy = kFlagsBefore;                                                                                       \
-        const __m128 x = fast(c, a, b, fx, sub), y = exact(c, a, b, fy, sub);                                                          \
-        same(x, fx, y, fy, what, i, j, k);                                                                                             \
+        const __m128 x = maddFast4<D>(c, a, b, fx, sub), y = madd4Exact<D>(c, a, b, fy, sub);                                          \
+        same(x, fx, y, fy, D, what, i, j, k);                                                                                          \
     }
         for (size_t i = 0; i < n; ++i)
             for (size_t j = 0; j < n; ++j)
             {
                 const __m128 a = vec(i), b = vec(j);
                 const size_t k = 0;
-                WOTM_VU0_TEST_BOTH(addFast4<15>, addExact4<15>, "add", a, b)
-                WOTM_VU0_TEST_BOTH(subFast4<15>, subExact4<15>, "sub", a, b)
-                WOTM_VU0_TEST_BOTH(mulFast4<15>, mulExact4<15>, "mul", a, b)
-                WOTM_VU0_TEST_BOTH(addFast4<1>, addExact4<1>, "add.x", a, b)
-                WOTM_VU0_TEST_BOTH(mulFast4<6>, mulExact4<6>, "mul.yz", a, b)
+                WOTM_VU0_TEST_BOTH(15, addFast4, addExact4, "add", a, b)
+                WOTM_VU0_TEST_BOTH(15, subFast4, subExact4, "sub", a, b)
+                WOTM_VU0_TEST_BOTH(15, mulFast4, mulExact4, "mul", a, b)
+                WOTM_VU0_TEST_BOTH(1, addFast4, addExact4, "add.x", a, b)
+                WOTM_VU0_TEST_BOTH(6, mulFast4, mulExact4, "mul.yz", a, b)
                 for (size_t k = 0; k < n; ++k)
                 {
                     const __m128 c = vec(k);
-                    WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "madd", c, a, b, false)
-                    WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "msub", c, a, b, true)
-                    WOTM_VU0_TEST_MADD(maddFast4<9>, madd4Exact<9>, "madd.xw", c, a, b, false)
+                    WOTM_VU0_TEST_MADD(15, "madd", c, a, b, false)
+                    WOTM_VU0_TEST_MADD(15, "msub", c, a, b, true)
+                    WOTM_VU0_TEST_MADD(9, "madd.xw", c, a, b, false)
                 }
             }
         // sums that cancel: c = -(a*b) rounded, so the exact sum is the product's rounding error (tiny, or zero)
@@ -132,8 +145,8 @@ namespace
             {
                 const size_t k = 0;
                 const __m128 a = vec(i), b = vec(j), c = NV(_mm_sub_ps(_mm_setzero_ps(), _mm_mul_ps(a, b)));
-                WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "madd cancelling", c, a, b, false)
-                WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "msub cancelling", NV(_mm_sub_ps(_mm_setzero_ps(), c)), a, b, true)
+                WOTM_VU0_TEST_MADD(15, "madd cancelling", c, a, b, false)
+                WOTM_VU0_TEST_MADD(15, "msub cancelling", NV(_mm_sub_ps(_mm_setzero_ps(), c)), a, b, true)
             }
         // the madd margin's edges: a sum of 2^-124 and 2^126 (and just past them), with a product 2^21 and 2^22 times the sum (the
         // float path takes the first and leaves the second to the double path), the sum a cancellation of the product
@@ -145,14 +158,26 @@ namespace
                     const float prod = sum * ratio;   // exact: powers of two and short mantissas
                     const __m128 a = _mm_set1_ps(a1), b = NV(_mm_set1_ps(prod / a1));
                     const __m128 c = NV(_mm_sub_ps(_mm_set1_ps(sum), _mm_mul_ps(a, b)));
-                    WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "madd at the margin", c, a, b, false)
-                    WOTM_VU0_TEST_MADD(maddFast4<15>, madd4Exact<15>, "msub at the margin", NV(_mm_sub_ps(_mm_setzero_ps(), c)), a, b, true)
+                    WOTM_VU0_TEST_MADD(15, "madd at the margin", c, a, b, false)
+                    WOTM_VU0_TEST_MADD(15, "msub at the margin", NV(_mm_sub_ps(_mm_setzero_ps(), c)), a, b, true)
                 }
+        // a product that rounds on a tie, then a sum that cancels: the float sum (two roundings) is below FLT_MIN while the exact sum
+        // (one rounding, in double) is FLT_MIN, so fin4 classifies a normal result. a*b = 2^-110 (1 + 2^-24) rounds to 2^-110; the
+        // float sum is 2^-126 - 2^-134
+        {
+            const size_t i = 0, j = 0, k = 0;
+            const __m128 a = _mm_set1_ps(11069504.0f * 0x1p-23f), b = _mm_set1_ps(std::ldexp(12713984.0f, -134));
+            const __m128 c = _mm_set1_ps(std::ldexp(-16776961.0f, -134));   // -(2^-110 - 2^-126 + 2^-134)
+            WOTM_VU0_TEST_MADD(15, "madd: product tie, sum cancels to just under FLT_MIN", c, a, b, false)
+            WOTM_VU0_TEST_MADD(15, "msub: product tie, sum cancels to just under FLT_MIN", NV(_mm_sub_ps(_mm_setzero_ps(), c)), a, b, true)
+        }
 #undef WOTM_VU0_TEST_BOTH
 #undef WOTM_VU0_TEST_MADD
         std::printf("%s the float-path flags give the exact path's result and flags (%llu operations, %llu differ)\n", bad ? "FAIL" : "ok  ",
                     static_cast<unsigned long long>(ops), static_cast<unsigned long long>(bad));
-        return bad ? 1 : 0;
+        std::printf("%s every result lane is normalized, as the generator assumes of FMAC results (%llu operations, %llu not)\n",
+                    unnormalized ? "FAIL" : "ok  ", static_cast<unsigned long long>(ops), static_cast<unsigned long long>(unnormalized));
+        return (bad || unnormalized) ? 1 : 0;
     }
 
 #if !defined(__EMSCRIPTEN__)

@@ -66,6 +66,15 @@ namespace wotm_net
             awaySince_.resize(members.size(), -1.0);
             awaySamples_.resize(members.size(), 0);
             awayBack_.resize(members.size(), 0);
+            int active = 0;
+            for (const Member &m : members)
+                active += m.active;
+            // with two players nobody can be named: when a third takes a seat (in a world fight of two people and bots, a joiner), the
+            // pace before it does not count, and the window starts over
+            const bool judgeable = active > 2;
+            if (judgeable && !judgeable_)
+                restart();
+            judgeable_ = judgeable;
             const int back = aloneAtBack(members, members);
             for (size_t i = 0; i < members.size(); ++i)
             {
@@ -85,10 +94,7 @@ namespace wotm_net
                 samples_.pop_front();
             if (t - start_ < kGraceSec)
                 return {};
-            int active = 0;
-            for (const Member &m : members)
-                active += m.active;
-            if (active <= 2)
+            if (!judgeable)
                 return {};
             for (size_t i = 0; i < members.size(); ++i)
                 if (awaySince_[i] >= 0 && t - awaySince_[i] > kAwaySec && awayBack_[i] >= kLastShare * awaySamples_[i])
@@ -181,14 +187,20 @@ namespace wotm_net
         // a decision starts a fresh window: the match's pace after a drop is a new measurement
         Decision named(int slot, Reason reason, double pace)
         {
+            restart();
+            return {slot, reason, pace};
+        }
+        // a fresh window: the pace and the time away are measured from now on
+        void restart()
+        {
             samples_.clear();
             awaySince_.assign(awaySince_.size(), -1.0);
             awaySamples_.assign(awaySamples_.size(), 0);
             awayBack_.assign(awayBack_.size(), 0);
-            return {slot, reason, pace};
         }
 
         bool seen_ = false, started_ = false;
+        bool judgeable_ = false;        // the last sample had more than two members active
         uint32_t firstFrame_ = 0;
         double firstSeen_ = 0;
         double start_ = 0;

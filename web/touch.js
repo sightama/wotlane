@@ -3,6 +3,7 @@
 'use strict';
 
 const Pads = typeof module !== 'undefined' && module.exports ? require('./pads.js') : globalThis.WotPads;
+const Support = typeof module !== 'undefined' && module.exports ? require('./support.js') : { isIos: globalThis.wotmIsIos };
 
 // Where the two thumbs go. Positions are in units `u` (about a thumb's width: unitFor) from an anchor on the screen: br, bl, tr, tl are
 // corners and tc the middle of the top edge (x is then from the middle). x and y are the control's centre, w and h its size.
@@ -115,6 +116,14 @@ function loadSettings(storage) {
 }
 function saveSettings(storage, settings) {
   try { storage.setItem(STORAGE_KEY, JSON.stringify(settings)); } catch { /* storage blocked: the settings last until the page closes */ }
+}
+
+// What to tell a player whose browser can't put the page full screen: Safari on an iPhone has no fullscreen for a page, but the site's
+// manifest opens it full screen from the Home Screen. `canFullscreen`: document.fullscreenEnabled; `ios`: an iPhone or iPad (support.js);
+// `standalone`: the page was opened from the Home Screen. '' when there is nothing to suggest
+function fullscreenTip({ canFullscreen, ios, standalone }) {
+  if (canFullscreen || !ios || standalone) return '';
+  return 'For full screen on an iPhone: tap Share, then Add to Home Screen, and open the game from its icon.';
 }
 
 // the Controls card's rows for a touch screen: [what it does, where it is]
@@ -471,8 +480,16 @@ class TouchOverlay {
     w.setInterval(() => { this.update(); this.keepAwake(); }, 250);
   }
 
-  // fullscreen and landscape where the browser allows them (both need a tap; neither is available everywhere)
+  // fullscreen and landscape where the browser allows them (both need a tap; neither is available everywhere); an iPhone gets the way
+  // round it instead
   async enterFullscreen() {
+    const nav = this.navigator, win = this.window;
+    const tip = fullscreenTip({
+      canFullscreen: !!this.document.fullscreenEnabled,
+      ios: Support.isIos(nav),
+      standalone: nav.standalone === true || !!win.matchMedia?.('(display-mode: fullscreen), (display-mode: standalone)').matches,
+    });
+    if (tip) { this.toast(tip); return; }
     try {
       if (!this.document.fullscreenElement) await this.document.documentElement.requestFullscreen({ navigationUI: 'hide' });
       await this.window.screen?.orientation?.lock?.('landscape');
@@ -528,7 +545,7 @@ function start() {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { fitOnScreen, layoutFor, placeFromPoint, zonesFor, LAYOUT, ZONE, SCALE_RANGE, unitFor, rectOf, clampSettings, loadSettings, saveSettings, touchRows, isTap, ICONS, TouchOverlay };
+  module.exports = { fullscreenTip, fitOnScreen, layoutFor, placeFromPoint, zonesFor, LAYOUT, ZONE, SCALE_RANGE, unitFor, rectOf, clampSettings, loadSettings, saveSettings, touchRows, isTap, ICONS, TouchOverlay };
 } else {
   Object.assign(globalThis, { wotTouchRows: touchRows });
   start();

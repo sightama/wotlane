@@ -9,7 +9,7 @@ const USAGE = `usage: node tools/page_shots.mjs --out <folder> [--browser firefo
   --site     the page to shoot (default: web/ in this repo); pass an older copy of web/ for the "before" set
   --label    name prefix (default: shot)
   Views: home, loading (starting, downloading, from cache: the screen over the game, drawn from a LoadingProgress, no game loaded), lobby (host with one guest), settings, controls (settings tab), and on the phone held sideways the touch layout panel
-  and its Move buttons mode. WebKit shoots the home view only, and the game's "can't run here" message on an iPhone.
+  and its Move buttons mode. WebKit (Safari) shoots the home view only, on a Mac and on an iPhone, and prints the support check's answer.
   Needs wotm_server (sh tools/test_net.sh notest) and playwright. Chrome, Brave and Firefox start muted; WebKit has no mute switch and
   nothing here makes a sound: the game is never started.`;
 
@@ -49,7 +49,7 @@ async function loadingView(device, kind) {
 }
 
 if (browserName === 'webkit') {
-  // Safari desktop, then an iPhone: the page and the message that says the game cannot run here
+  // Safari desktop, then an iPhone: the home view, and what the support check says there (null: the game runs)
   const d = await open(DEVICES.desktop);
   await shot(d.page, 'desktop', 'home');
   await d.ctx.close();
@@ -59,7 +59,7 @@ if (browserName === 'webkit') {
   await page.goto(env.pageUrl, { waitUntil: 'load' });
   await page.waitForSelector('#home:not([hidden])');
   await shot(page, 'phone', 'home');
-  console.log(`iPhone message: ${await page.locator('#frontMsg').innerText()}`);
+  console.log(`iPhone support check: ${await page.evaluate(() => window.wotmSupportProblem())}`);
   await ctx.close();
 } else {
   for (const device of ['phone', 'desktop']) {
