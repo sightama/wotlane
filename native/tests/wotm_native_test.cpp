@@ -9826,7 +9826,20 @@ TEST(bigfight_a_cd_read_past_the_end_of_ram_is_caught)
 {
     CHECK(!bf::readPastRam(0x4000000u - 0x800u, 1, 0x4000000u));
     CHECK(bf::readPastRam(0x4000000u - 0x800u, 2, 0x4000000u));
-    CHECK(!bf::readPastRam(0x4000000u, 4, 0x8000000u));
+    CHECK(!bf::readPastRam(0x4000000u, 4, 0x8000000u));       // above the 64 MB layout, inside 128 MB
+    CHECK(bf::readPastRam(0x8000100u, 1, 0x8000000u));         // starts past the end: it would wrap to the bottom of RAM
+    CHECK(bf::readPastRam(0x80000000u | 0x8000000u, 1, 0x8000000u));   // the same through KSEG0
+    CHECK(!bf::readPastRam(0x80000000u | 0x7FFF800u, 1, 0x8000000u));
+}
+
+TEST(bigfight_a_file_exactly_the_margin_under_the_tables_stays)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    bf::FileTable::activate(r);
+    bf::FileTable::only(r, bf::kNgp, 0x2000000, bf::kBase - bf::kSpillMargin - 0x2000000);
+    CHECK(bf::FileTable::next(r, bf::kNgp) == bf::kBase - bf::kSpillMargin);
+    CHECK(bf::FileTable::loadAddr(r, bf::kNgp, 0x8000000u) == bf::kBase - bf::kSpillMargin);   // room for the largest file: stays
 }
 
 TEST(bigfight_a_cd_read_onto_the_tables_is_caught_before_it_lands)

@@ -355,11 +355,16 @@ namespace wotm_rollback
         auto ranges = upperRamRanges;
         return {"upper RAM",
                 [rdram, ranges](rb::Writer &w) {
-                    for (const auto &[from, to] : ranges())
+                    const rb::Ranges rs = ranges();
+                    w.pod(static_cast<uint32_t>(rs.size()));   // the count saved: the ranges can differ by the time of the restore
+                    for (const auto &[from, to] : rs)
                         w.pod(from), w.pod(to), w.bytes(rdram + from, to - from);
                 },
-                [rdram, ranges](rb::Reader &r) {
-                    for (size_t n = ranges().size(); n > 0 && r.ok; --n)
+                [rdram](rb::Reader &r) {
+                    const uint32_t count = r.pod<uint32_t>();
+                    if (count > 8u)
+                        r.ok = false;
+                    for (uint32_t n = count; n > 0 && r.ok; --n)
                     {
                         const uint32_t from = r.pod<uint32_t>(), to = r.pod<uint32_t>();
                         if (from < kHighBase || to > PS2_RAM_SIZE || to < from)
@@ -400,7 +405,7 @@ namespace wotm_rollback
     {
         PS2Memory &mem = g_runtime->memory();
         if (g_fullRam)
-            add(rb::memoryPiece("RAM (64 MB)", rdram, PS2_RAM_SIZE, 0u));
+            add(rb::memoryPiece("RAM (all of the runtime's)", rdram, PS2_RAM_SIZE, 0u));
         else if (pagedRam())
             g_state.addPaged("RAM", rdram, g_ps2WrittenPages, ramRanges, 0u);
         else

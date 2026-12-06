@@ -96,6 +96,15 @@ namespace wotm_bigfight
 
     void addFile(uint8_t *rdram, PS2Runtime *runtime, bf::Kind k, uint32_t addr, uint32_t size)
     {
+        // a file that ended past the end of RAM wrapped to its bottom: the stage's RTX and TEX unzip (zipInflateAll) without the
+        // read guard below seeing them, so this is where it shows. Stop rather than play on
+        if (uint64_t(addr & 0x1FFFFFFFu) + size > PS2_RAM_SIZE)
+        {
+            std::fprintf(stderr, "[bigfight] ERROR: a file at 0x%07x (%u bytes) runs past the end of RAM (%u MB); stopping\n",
+                         addr & 0x1FFFFFFFu, size, PS2_RAM_SIZE >> 20);
+            runtime->requestStop();
+            return;
+        }
         if (bf::FileTable::add(rdram, k, addr, size))
             return;
         // a file the table can't hold would leave the loader's next address (and the drawing) without it: stop rather than play on
@@ -253,7 +262,7 @@ namespace wotm_bigfight
                                  "stopping\n", sectors, buf & bf::kRamMask, bf::kBase);
         else   // the address would wrap to the bottom of RAM
             std::fprintf(stderr, "[bigfight] ERROR: a disc read of %u sectors into 0x%07x runs past the end of RAM (%u MB); stopping\n",
-                         sectors, buf & bf::kRamMask, PS2_RAM_SIZE >> 20);
+                         sectors, buf & 0x1FFFFFFFu, PS2_RAM_SIZE >> 20);
         runtime->requestStop();
         ret(ctx, 1);
     }

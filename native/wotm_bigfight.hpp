@@ -191,14 +191,15 @@ struct FileTable
     }
 };
 
-// A CD read of `sectors` 2048-byte sectors into buf would write over these tables' page (sceCdRead: every disc file the game loads
-// goes through it, so this is seen before the bytes land)
-// a read of `sectors` sectors into buf would run past the runtime's RAM (`ramSize`: the end of the area above the 64 MB layout)
+// A CD read of `sectors` 2048-byte sectors into buf would run past the runtime's RAM (`ramSize`), where the runtime's mask would wrap it
+// to the bottom of RAM: the address is taken without the KSEG bits only, never folded into the RAM
 inline bool readPastRam(uint32_t buf, uint32_t sectors, uint32_t ramSize)
 {
-    return uint64_t(buf & kRamMask) + uint64_t(sectors) * 2048u > ramSize;
+    return uint64_t(buf & 0x1FFFFFFFu) + uint64_t(sectors) * 2048u > ramSize;
 }
 
+// A CD read of `sectors` 2048-byte sectors into buf would write over these tables' page (sceCdRead: every disc file the game loads
+// goes through it, so this is seen before the bytes land)
 inline bool readReachesTables(uint32_t buf, uint32_t sectors)
 {
     const uint64_t a = buf & kRamMask, end = a + uint64_t(sectors) * 2048u;

@@ -43,7 +43,8 @@ only; a fight past 16 runs on the copy alone (thin players), so nothing compares
 
 | Run | Result |
 |---|---|
-| 64 MB and 128 MB builds, the same fight, `WOTM_STATEHASH` | identical state on all 1,851 frames both hold; synctest 1,800 checks each, 0 mismatches |
+| 64 MB and 128 MB builds, the same fight, `WOTM_STATEHASH` | identical state on all 1,845 frames both hold; synctest 1,800 checks each, 0 mismatches |
+| the same with the snapshot kept whole (`WOTM_ROLLBACK_PAGED=0`), 128 MB, files pushed 8 MB up | synctest 1,800 checks, 0 mismatches |
 | 128 MB, `WOTM_LOADSKIP_MB=8` (the room of about 22.7 monsters) | 17 files, the last ones above the layout, ending at 0x43E8780 (3.9 MB there); synctest 2,400 checks, 0 mismatches |
 | 64 MB, `WOTM_LOADSKIP_MB=8` | stops before the read lands: "a disc read of 70 sectors into 0x3bf1780 would overwrite the big-fight tables" |
 

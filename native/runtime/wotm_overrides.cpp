@@ -1562,7 +1562,7 @@ namespace
             std::fprintf(stderr, "[wotm] stage load: %u of 1000 texIds%s\n", maxTex,
                          maxTex >= 1000 ? " -- PAST texInfo, expect corruption" : maxTex >= 900 ? " -- near the texInfo ceiling" : "");
         }
-        if (end > wotm::guestmem::kLayoutTop)
+        if (end > wotm::guestmem::kLayoutTop && PS2_RAM_SIZE > wotm::guestmem::kLayoutTop)
         {   // a runtime with more RAM (the server's copy): the files past what fits under the big-fight tables went above the 64 MB layout
             std::fprintf(stderr, "[wotm] stage load: %u files, the last ones above the 64 MB layout: they end at 0x%07X (%.1f of %u MB there)%s\n",
                          ngpN, end, (end - wotm::guestmem::kLayoutTop) / 1048576.0, (PS2_RAM_SIZE - wotm::guestmem::kLayoutTop) >> 20,
