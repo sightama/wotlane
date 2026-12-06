@@ -167,6 +167,7 @@ thread 0.10 s, the main thread none. A 2 s stack sample (`sample`) shows:
 - the clock thread spends a fifth of its samples in a yield spin (`cthread_yield`) before each vblank: a precision the headless game
   does not need. The server now gives the copy `WOTM_VBLANK_SPIN=0` (the clock thread sleeps to each vblank): offline 8 monsters,
   the clock thread then takes 0.23 s of the 90 s instead of 8.4 s, and the frame 7.35 ms instead of 8.2 (about 9% of a core less);
+  online (`copy_selftest.sh --members 2 --join-after 30 --no-copy-hash`) the copy then costs 11.0 to 11.5 ms a frame, 34% of a core;
 - the game thread's own extra online work is small: the hash for each hash window (`netHash`, about 3% of its samples) and nothing
   else of the network. The sound engine mixes headless too, as it must (when a sound ends is part of the state), offline as well.
   Its remaining 2 to 3 ms a frame above offline are not explained by the sample; a thread busy a third of the time may run slower on
