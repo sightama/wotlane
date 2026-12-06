@@ -9511,7 +9511,10 @@ namespace
         CHECK(wes.start(c, err) && wes.waitStarted(5000));
         uint32_t frame = 0;
         std::vector<uint8_t> got;
-        auto shows = [&](uint8_t seat) { return waitFor([&] { return wes.takeScene(frame, got) && got == sceneOf(frame, seat); }, 5000); };
+        uint8_t seatGot = 0xFF;   // the seat the frame says it is drawn for
+        auto shows = [&](uint8_t seat) {
+            return waitFor([&] { return wes.takeScene(frame, got, &seatGot) && got == sceneOf(frame, seat) && seatGot == seat; }, 5000);
+        };
         CHECK(shows(0));
         wes.sendSceneSeat(2);
         CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x4u; }, 5000));

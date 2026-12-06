@@ -266,7 +266,7 @@ namespace wotm_net
                     ++sceneStats_.refused;
                     break;
                 }
-                scene_ = std::move(raw), sceneFrame_ = frame, sceneFresh_ = true;
+                scene_ = std::move(raw), sceneFrame_ = frame, sceneSeat_ = p.seat, sceneFresh_ = true;
                 ++sceneStats_.frames;
             }
             break;
@@ -612,12 +612,14 @@ namespace wotm_net
         controlQueue_.push_back(proto::encode(proto::SceneSeat{seat}));
     }
 
-    bool MatchClient::takeScene(uint32_t &frame, std::vector<uint8_t> &bytes)
+    bool MatchClient::takeScene(uint32_t &frame, std::vector<uint8_t> &bytes, uint8_t *seat)
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (!sceneFresh_)
             return false;
         frame = sceneFrame_, bytes = scene_, sceneFresh_ = false;
+        if (seat)
+            *seat = sceneSeat_;
         return true;
     }
 
