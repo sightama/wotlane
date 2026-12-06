@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -84,6 +85,7 @@ extern uint32_t g_wotmProfPc[4096];
 extern uint64_t g_wotmProfCyc[4096];
 extern uint32_t g_wotmFreeSpinPc;
 extern void (*g_wotmCallTrace)(const R5900Context *ctx, uint32_t targetPc);   // ps2_runtime.cpp (dispatchGuestBranch), WOTM_CALLTRACE
+bool wotmHeadless();   // wotm_live.inc: WOTM_HEADLESS=1, no window or audio device: fight frames unpaced, sound with no output
 void wotmCaptureFrame(const uint8_t *rdram);   // wotm_live.inc: copies the finished frame for native drawing
 void wotmCaptureDrop();   // wotm_live.inc: drops what the hooks queued for the frame being built (a rollback goes back over it)
 void wotmCaptureScene(const uint8_t *rdram, int view);   // wotm_live.inc: scene (objects, palettes, camera) on exit from hier(v, 0)
@@ -1294,7 +1296,8 @@ namespace
                 wotm_save::poll(rdram);   // what the sceGsSyncV that timer1Handler skipped would have polled (syncVTapped)
             const int frameVsyncs = wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods);
             const auto paceFrom = std::chrono::steady_clock::now();
-            if (wotm_sync::g_fixedStep && g_frameStartValid && !redo && !wotm_dropin::catchingUp())   // a joiner catching up runs unpaced
+            // a joiner catching up runs unpaced, and so does a headless game (its frames start as soon as their inputs are in)
+            if (wotm_sync::g_fixedStep && g_frameStartValid && !redo && !wotm_dropin::catchingUp() && !wotmHeadless())
             {
                 EeScheduler &ee = runtime->eeScheduler();
                 const uint64_t until = g_frameStartVsync + static_cast<uint64_t>(frameVsyncs);
