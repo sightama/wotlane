@@ -19,11 +19,19 @@ endif()
 
 find_package(Threads REQUIRED)   # the client runs on a thread; on Linux g++ needs -pthread
 
+# zstd, vendored (native/third_party/zstd/README.md): the thin spectators' stream is compressed with it. Plain C on every target (no
+# assembly), single-threaded
+set(WOTM_ZSTD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/zstd/lib")
+file(GLOB WOTM_ZSTD_SOURCES "${WOTM_ZSTD_DIR}/common/*.c" "${WOTM_ZSTD_DIR}/compress/*.c" "${WOTM_ZSTD_DIR}/decompress/*.c")
+add_library(wotm_zstd STATIC ${WOTM_ZSTD_SOURCES})
+target_include_directories(wotm_zstd PUBLIC "${WOTM_ZSTD_DIR}")
+target_compile_definitions(wotm_zstd PRIVATE ZSTD_DISABLE_ASM)
+
 # the match transports: ENet (native), WebSocket over TCP (native, tests) and the page's WebSocket (browser build only)
 add_library(wotm_net STATIC wotm_child_process.cpp wotm_lobby_client.cpp wotm_net_client.cpp wotm_net_master.cpp wotm_net_server.cpp wotm_net_transport_enet.cpp
     wotm_net_transport_ws.cpp wotm_net_transport_web.cpp)
 target_include_directories(wotm_net PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${enet_SOURCE_DIR}/include")
-target_link_libraries(wotm_net PUBLIC enet Threads::Threads)
+target_link_libraries(wotm_net PUBLIC enet wotm_zstd Threads::Threads)
 if(WIN32)
     target_compile_definitions(wotm_net PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()

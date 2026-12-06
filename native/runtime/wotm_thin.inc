@@ -1,11 +1,14 @@
 // ABOUTME: Thin spectators (docs/investigacoes/2026-12-06/thin-client): the captured frame's drawing recorded as bytes and played back,
 // ABOUTME: the server's copy sending it (WOTM_THIN_STREAM), a spectator drawing it with no game (WOTM_THIN), a round-trip check (WOTM_THIN_SELFTEST).
 #include "wotm_scenestream.hpp"
+#include "wotm_net_scenezip.hpp"   // the round trip measures the frames packed as the server packs them for a thin spectator
 
 // the match connection (wotm_overrides.cpp, wotm_sync::g_net): the copy's drawing out, a thin spectator's in
 void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes);
 bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes);
 bool wotmNetRunning();
+uint64_t wotmNetSceneWireBytes();      // a thin spectator's frames of drawing as they came, packed (MatchClient::sceneStats)
+uint64_t wotmNetSceneUnopened();       // and whole frames that did not open
 
 namespace wotm
 {
@@ -237,7 +240,7 @@ static void captured(wotm::Snapshot &s)
     if (!recording())
         return;
     static unsigned frames = 0, bad = 0;
-    static double bytesSum = 0, bytesMax = 0, recordMs = 0, playMs = 0;
+    static double bytesSum = 0, bytesMax = 0, recordMs = 0, playMs = 0, packedSum = 0, packMs = 0;
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<uint8_t> bytes = record(s);
     recordMs += msSince(t0);
@@ -260,6 +263,15 @@ static void captured(wotm::Snapshot &s)
             back.fxCam = s.fxCam;
             s = std::move(back);
         }
+        // as the server packs each frame for a thin spectator, against the one before (here the frame captured before: a spectator that
+        // gets fewer frames than are captured packs each against an older one, a little bigger)
+        static wotm_net::scenezip::Packer packer;
+        static uint32_t packed = 0;
+        std::vector<uint8_t> out;
+        const auto t2 = std::chrono::steady_clock::now();
+        if (packer.pack(++packed, bytes, out))
+            packedSum += static_cast<double>(out.size());
+        packMs += msSince(t2);
     }
     if (++frames % 300u == 0u)
     {
@@ -267,8 +279,10 @@ static void captured(wotm::Snapshot &s)
                      streaming() ? "stream" : "round trip", bytesSum / 300.0 / 1024.0, bytesMax / 1024.0, recordMs / 300.0,
                      selftest() ? "" : "\n");
         if (selftest())
-            std::fprintf(stderr, ", play %.2f ms, %u that did not come back the same\n", playMs / 300.0, bad);
-        bytesSum = bytesMax = recordMs = playMs = 0;
+            std::fprintf(stderr, ", play %.2f ms, %u that did not come back the same; packed %.1f KB a frame (%.2f Mbit/s at 30 a second), "
+                                 "pack %.2f ms\n",
+                         playMs / 300.0, bad, packedSum / 300.0 / 1024.0, packedSum / 300.0 * 8.0 * 30.0 / 1e6, packMs / 300.0);
+        bytesSum = bytesMax = recordMs = playMs = packedSum = packMs = 0;
         bad = 0;
     }
 }
@@ -291,6 +305,7 @@ void wotmThinWatch(uint8_t *rdram)
     std::fprintf(stderr, "[thin] the fight's level is loaded: drawing the server's frames from here, with no game\n");
     unsigned shown = 0, bad = 0;
     bool saidLayout = false;
+    uint64_t wireAt = wotmNetSceneWireBytes(), unopenedAt = wotmNetSceneUnopened();
     double bytes = 0, playMs = 0;
     auto since = std::chrono::steady_clock::now();
     uint32_t frame = 0;
@@ -325,8 +340,13 @@ void wotmThinWatch(uint8_t *rdram)
         if (++shown % 300u == 0u)
         {
             const double secs = wotm_thin::msSince(since) / 1000.0;
-            std::fprintf(stderr, "[thin] frame %u: 300 frames drawn in %.1f s (%.1f a second), %.0f kbit/s, play %.2f ms, %u refused\n", frame,
-                         secs, 300.0 / secs, bytes * 8.0 / 1000.0 / secs, playMs / 300.0, bad);
+            const uint64_t wire = wotmNetSceneWireBytes(), unopened = wotmNetSceneUnopened();
+            const double wireKbit = wire >= wireAt ? static_cast<double>(wire - wireAt) * 8.0 / 1000.0 / secs : 0.0;
+            std::fprintf(stderr, "[thin] frame %u: 300 frames drawn in %.1f s (%.1f a second), %.0f kbit/s on the wire (%.0f opened), play %.2f ms, "
+                                 "%u refused, %llu that did not open\n",
+                         frame, secs, 300.0 / secs, wireKbit, bytes * 8.0 / 1000.0 / secs, playMs / 300.0, bad,
+                         static_cast<unsigned long long>(unopened >= unopenedAt ? unopened - unopenedAt : 0u));
+            wireAt = wire, unopenedAt = unopened;
             since = std::chrono::steady_clock::now();
             bytes = playMs = 0;
             bad = 0;
