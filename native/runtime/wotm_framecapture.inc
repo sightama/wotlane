@@ -48,6 +48,11 @@ static std::vector<wotm::ScreenRect> g_pendingBars;
 // Health icons since the last capture (wotmHudAnchor): the world point and the screen center; g_barAnchor = the one for the icon whose
 // bars are being emitted now (wotmBarRect/wotmBarTex store it in ScreenRect::anchor)
 static std::vector<wotm::HudAnchor> g_pendingAnchors;
+// The HUD of the game views whose seats thin spectators follow (wotm_thin::seatHud: the server's copy only), since the last capture:
+// each view's fades and health-icon quads moved to the whole screen, as that seat's player sees them; the capture gives them to that
+// view's snapshot
+static std::vector<wotm::ScreenRect> g_pendingViewRects[4];
+static std::vector<wotm::TextQuad> g_pendingViewPolys[4];
 static int g_barAnchor = -1;
 // colorQuad of the highlighted pick-ups as enableHighlights left it, before hier (Scene::csColorAtDraw); the capture passes them to the collection.
 static std::vector<wotm::Scene::CsColorAtDraw> g_pendingCsColor;
@@ -62,6 +67,7 @@ static int g_shellFadeStart = 0, g_shellFadeEnd = 0, g_shellFadeStep = 0, g_shel
 static wotm::FontText g_font;
 static std::mutex g_textM;
 static std::vector<wotm::TextQuad> g_textSent;   // guarded by g_textM
+static std::vector<wotm::TextQuad> g_viewText[4];   // the latest text of each view (split screen; a followed seat's), EE thread
 static std::atomic<bool> g_textHooked{false};    // some fontDmaFontData went through the hook
 // Live text (hooks); false in replay (--vu1cmp: no game, the text comes from the snapshot's fontPacket) or before the first frame.
 static bool liveText(std::vector<wotm::TextQuad> &out)
@@ -71,6 +77,11 @@ static bool liveText(std::vector<wotm::TextQuad> &out)
     std::lock_guard<std::mutex> lk(g_textM);
     out = g_textSent;
     return true;
+}
+// The latest text of game view `view` (0 to 3) on the whole screen (wotm_thin.inc: a followed seat's frame), EE thread
+static void viewText(int view, std::vector<wotm::TextQuad> &out)
+{
+    out = view >= 0 && view < 4 ? g_viewText[view] : std::vector<wotm::TextQuad>{};
 }
 // A thin spectator's text (wotm_thin.inc): the server copy's, frame by frame, in place of the font hooks' (its own game is stopped)
 static void setLiveText(std::vector<wotm::TextQuad> text)
@@ -165,16 +176,20 @@ static void pushRect(const wotm::ScreenRect &r, uint8_t state)
 }
 }
 // WOTM_LOCALPLAYER with several views: the local player's view rectangle goes to the whole screen; the other views' are left out
+// A followed seat's view (the server's copy) keeps its rectangle too, on the whole screen, apart (g_pendingViewRects)
 static bool viewRectToLocal(const wotm::Ram &ram, int view, wotm::ScreenRect &r)
 {
     if (wotm_live::localView() < 0 || !wotm::readViewCtx(ram, 0).shared())
         return true;
-    if (view != wotm_live::localView())
+    const bool local = view == wotm_live::localView();
+    if (!local && !wotm_thin::seatHud(view))
         return false;
     const wotm::ViewCtx vc = wotm::readViewCtx(ram, view);
     vc.toFull(r.x0, r.y0);
     vc.toFull(r.x1, r.y1);
-    return true;
+    if (!local)
+        wotm_live::g_pendingViewRects[view].push_back(r);
+    return local;
 }
 // Black fade of the whole view, from the emitter's arguments: rtFadeScreen(view, amount) and uiFadeScreen(amount) write alpha
 // 0x80 - amount (32 bits); TheGame's fades, its level. queued: goes through the gsPkt queue (AddCallToQueue), otherwise sent directly.
@@ -274,7 +289,7 @@ void wotmFontDma(const uint8_t *rdram)
     std::vector<wotm::TextQuad> q;
     if (!rdram || !wotm_live::g_font.sent(wotm::Ram{rdram, PS2_RAM_SIZE}, q))
         return;
-    static std::vector<wotm::TextQuad> text[4];   // latest text of each view (split screen)
+    auto &text = wotm_live::g_viewText;   // latest text of each view (split screen)
     static unsigned sentSince0 = 0;               // bits: views that sent text since view 0's last
     const wotm::Ram ram{rdram, PS2_RAM_SIZE};
     const uint32_t view = ram.u32(wotm::sym::viewCurView);
@@ -363,9 +378,12 @@ void wotmScreenPoly(const uint8_t *rdram, int src, int x, int y, uint32_t pd)
     if (wotm_live::localView() >= 0 && wotm::readViewCtx(ram, 0).shared())
     {
         const uint32_t view = std::min(ram.u32(wotm::sym::viewCurView), 3u);
-        if (static_cast<int>(view) != wotm_live::localView())
+        const bool local = static_cast<int>(view) == wotm_live::localView();
+        if (!local && !wotm_thin::seatHud(static_cast<int>(view)))
             return;
         wotm::readViewCtx(ram, static_cast<int>(view)).boxToFull(t.x0, t.y0, t.x1, t.y1);
+        if (!local)   // a followed seat's (the server's copy): apart, for that view's snapshot
+            return wotm_live::g_pendingViewPolys[view].push_back(t);
     }
     wotm_live::g_pendingPolys.push_back(t);
 }
@@ -395,7 +413,7 @@ void wotmBarView(int view)
 // center's place on the whole screen, at the same size (wotm::hudedge::barsToFullShift)
 static void barToLocal(float &x0, float &y0, float &x1, float &y1)
 {
-    if (g_barView < 4 && g_barView == wotm_live::localView())
+    if (g_barView < 4 && (g_barView == wotm_live::localView() || wotm_thin::seatHud(g_barView)))
     {
         float dx, dy;
         wotm::hudedge::barsToFullShift(g_barVctx.left(), g_barVctx.top(), g_barVctx.w, g_barVctx.h, g_iconCx, g_iconCy, dx, dy);
@@ -684,6 +702,8 @@ struct Pending {
     std::vector<wotm::TextQuad> polys;
     std::vector<wotm::HudAnchor> anchors;
     std::vector<wotm::Scene::CsColorAtDraw> csColor;
+    std::vector<wotm::ScreenRect> viewRects[kMaxViews];   // followed seats' views' fades and quads (g_pendingViewRects)
+    std::vector<wotm::TextQuad> viewPolys[kMaxViews];
     bool haveScene = false;                // this frame's hier(0, 0) scene (g_sceneSnap[0])
     bool haveView[kMaxViews] = {};         // views 1 to 3 of this frame (split screen)
 };
@@ -696,6 +716,8 @@ static Pending takePending()
     g_pendingState.clear();
     p.polys.swap(g_pendingPolys);
     p.anchors.swap(g_pendingAnchors);
+    for (int v = 0; v < kMaxViews; ++v)
+        p.viewRects[v].swap(g_pendingViewRects[v]), p.viewPolys[v].swap(g_pendingViewPolys[v]);
     p.csColor.swap(g_pendingCsColor);
     g_shellFade.store(-1, std::memory_order_relaxed);
     p.haveScene = g_sceneFresh[0];
@@ -760,8 +782,8 @@ static void wotmCollectFrame(const uint8_t *rdram)
             vs->fx = capv.fx.systems;
             vs->flares = capv.fx.flares;
             vs->sprites = capv.sprites;
-            vs->screenPolys.clear();
-            vs->screenRects.clear();
+            vs->screenPolys = std::move(pending.viewPolys[v]);   // empty but for a followed seat's view (the server's copy)
+            vs->screenRects = std::move(pending.viewRects[v]);
             vs->g = sn.g;
             for (const wotm::FxSystem &s : vs->fx)
                 if (std::none_of(fxAll.begin(), fxAll.end(), [&](const wotm::FxSystem &e) { return e.base == s.base; }))

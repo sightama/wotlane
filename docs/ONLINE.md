@@ -324,7 +324,9 @@ from before it), so the wire changes only by adding, and every addition is negot
   match connection of a client that asked to watch. Level 6 adds the server clock (see "The server clock"): `MATCH clock=1`, in a
   world fight whose members are all at 6, with a member's own seat's sealed inputs in its `Inputs` and `ackOwn` counting its proposals.
   Level 7 adds thin spectators (see "Thin spectators"): `HELLO thin=1`, `MATCH thin=1` and the `ScenePart` match message; at level 8
-  a thin spectator's frames come packed (`wotm_net_scenezip.hpp`), and only a client at 8 is one.
+  a thin spectator's frames come packed (`wotm_net_scenezip.hpp`); at level 9 a thin spectator follows a seat (`SceneSeat`), each
+  `ScenePart` names the seat it is drawn for, and the server tells its copy the seats followed (`SceneSeats`). Only a client at 9 is
+  one.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -570,9 +572,18 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
 With `--thin-stream` (and `--sim-exe`), a spectator whose device only draws watches a world fight without running the game: it gets
 the server's copy's drawing of each frame instead of the inputs. Design: `docs/investigacoes/2026-12-06/thin-client/README.md`.
 
-- **Asking for it:** the client says `thin=1` in its `HELLO` (and wire level 8); its `WATCH` then gets `MATCH ... watch=1 thin=1`, with
-  no `join=1` even mid-fight, since it needs no state. A client below level 8, a server without `--thin-stream`, or one with
-  `--spectate-delay` (the drawing is live, and the delay is there against ghosting) gives a plain spectator's `MATCH`.
+- **Asking for it:** the client says `thin=1` in its `HELLO` (and wire level 9); its `WATCH` then gets `MATCH ... watch=1 thin=1`, with
+  no `join=1` even mid-fight, since it needs no state. A client below level 9, a server without `--thin-stream`, or one with
+  `--spectate-delay` (the drawing is live, and the delay is there against ghosting) gives a plain spectator's `MATCH`. Deploy the
+  server before the page: a page at 9 reads the seat in each `ScenePart`, which a server at 8 does not send.
+- **Following a seat:** a thin spectator's keys pick the seat it follows (1 to 8), and it says so (`SceneSeat`); the server tells its
+  copy every seat followed (`SceneSeats`). The copy draws seat 1's view always and every followed seat's besides, each `ScenePart`
+  naming its seat: seats 2 to 4 from its game views 1 to 3 (the quadrants), each with its own HUD (the hooks keep a followed seat's
+  fades, health-icon quads, text and enemy bars apart, moved to the whole screen as that seat's player sees them; from the frame after
+  the seat is followed). A spectator gets its seat's frames while they keep up with seat 1's (within `kSceneStale`, 15 of the copy's
+  frames), and seat 1's otherwise: before the copy draws that seat, or when it stops (a frame without that view). A seat nobody
+  follows any more has its frames dropped. Each extra seat costs the copy about 0.1 to 0.2 ms a frame at 8 to 16 monsters. The sound
+  is the copy's mix, for one listener.
 - **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; a newer frame replaces one
   not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
   only. A frame is recorded quantized (`native/runtime/wotm_thin.inc`, `wotm_scenestream.hpp`): a world item's affine matrix as its

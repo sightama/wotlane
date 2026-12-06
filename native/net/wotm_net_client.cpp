@@ -30,6 +30,7 @@ namespace wotm_net
             watching_ = false;
             controlQueue_.clear();
             sceneQueue_.clear();
+            sceneSeats_ = 0;
             sceneIn_ = {};
             sceneZip_.reset();
             scene_.clear(), sceneFresh_ = false, sceneStats_ = {};
@@ -243,6 +244,13 @@ namespace wotm_net
             }
             break;
         }
+        case proto::Type::SceneSeats:
+        {
+            proto::SceneSeats s;
+            if (proto::decode(data, s))
+                sceneSeats_ = s.seats;
+            break;
+        }
         case proto::Type::ScenePart:
         {
             proto::ScenePart p;
@@ -304,8 +312,12 @@ namespace wotm_net
             aways.swap(awayQueue_);
             windows.swap(windowQueue_);
             controls.swap(controlQueue_);
-            if (net_->drained())   // the frame of drawing before has left: no queue of them builds up behind a slow server
-                scene.swap(sceneQueue_);
+            if (net_->drained())   // the frames of drawing before have left: no queue of them builds up behind a slow server
+            {
+                for (auto &seat : sceneQueue_)
+                    scene.insert(scene.end(), std::make_move_iterator(seat.second.begin()), std::make_move_iterator(seat.second.end()));
+                sceneQueue_.clear();
+            }
             if (status_ == Status::Running && (local_ >= 0 || watching_))
             {
                 // a late joiner's seat is the bot's until its takeover frame: nothing of its own goes out before; a spectator has no
@@ -578,14 +590,26 @@ namespace wotm_net
         controlQueue_.push_back(proto::encode(proto::Score{frame, kills, deaths}));
     }
 
-    void MatchClient::sendScene(uint32_t frame, const std::vector<uint8_t> &bytes)
+    void MatchClient::sendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat)
     {
         std::vector<std::vector<uint8_t>> parts;
         if (bytes.size() <= proto::kMaxScene)
-            for (const proto::ScenePart &p : proto::splitScene(frame, bytes))
+            for (const proto::ScenePart &p : proto::splitScene(frame, bytes, seat))
                 parts.push_back(proto::encode(p));
         std::lock_guard<std::mutex> lk(mu_);
-        sceneQueue_ = std::move(parts);
+        sceneQueue_[seat] = std::move(parts);
+    }
+
+    uint8_t MatchClient::sceneSeats() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return sceneSeats_;
+    }
+
+    void MatchClient::sendSceneSeat(uint8_t seat)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        controlQueue_.push_back(proto::encode(proto::SceneSeat{seat}));
     }
 
     bool MatchClient::takeScene(uint32_t &frame, std::vector<uint8_t> &bytes)

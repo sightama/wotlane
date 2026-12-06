@@ -207,6 +207,11 @@ try {
     await thin.page.keyboard.up('Digit2');
     await sleep(3000);
     await thin.page.screenshot({ path: join(work, 'thin_seat2.png') }).catch(() => {});
+    // following seat 2, the copy draws seat 2's view for it (its game view 1) as well as its own
+    const seatsUntil = Date.now() + 20000;
+    while (Date.now() < seatsUntil && !/\[thin\] other seats: \d+ frames drawn/.test(copyLog())) await sleep(1000);
+    check('the copy draws the seat it follows', /\[thin\] other seats: \d+ frames drawn/.test(copyLog()),
+      /\[thin\] other seats:[^\n]*/.exec(copyLog())?.[0] ?? 'no other seat drawn');
   }
 
   let joiner = null;

@@ -793,6 +793,7 @@ namespace wotm_net
                 follow = i;
                 break;
             }
+        m.watchers[at].sceneSeat = static_cast<uint8_t>(follow);   // a thin spectator's frames are that seat's from the first
         c.link->sendLine(matchLine(l, m, follow, added.token) + " watch=1" + (added.thin ? " thin=1" : midFight ? " join=1" : ""));
         log("lobby %s: %s watches the fight%s (%d watching)", l.code.c_str(), c.name.c_str(), midFight ? " in progress" : "", watcherCount(l));
         diagEvent(l, "event=watch_join player=" + c.name + " mid_fight=" + (midFight ? "1" : "0") + " watching=" + std::to_string(watcherCount(l)));
@@ -1180,8 +1181,8 @@ namespace wotm_net
             diagEvent(l, "event=sim_gone refereed=" + std::to_string(m.refereed) + (why.empty() ? std::string() : " why=" + why.substr(0, why.find(' '))));
             // one told its state differs ends by itself, writing what it keeps for a desync first; any other is stopped now
             retireCopy(m, told && desyncFrame != kNoFrame ? kCopyToldMs : 0);
-            m.scene.reset();   // its drawing goes with it: a thin spectator can watch again, as a plain one
-            m.sceneFrame = kNoFrame;
+            for (size_t seat = 0; seat < proto::kMaxPlayers; ++seat)   // its drawing goes with it: a thin spectator can watch again, as a plain one
+                m.scene[seat].reset(), m.sceneFrame[seat] = kNoFrame;
             for (size_t ti = 0; ti < m.watchers.size(); ++ti)
                 if (m.watchers[ti].thin && !m.watchers[ti].gone)
                     dropWatcher(m, ti, "the server's drawing of this fight stopped; watch again");
@@ -2681,21 +2682,42 @@ namespace wotm_net
         return std::count_if(m.watchers.begin(), m.watchers.end(), [](const Slot &w) { return w.thin && !w.gone; }) < cfg_.thinSpectators;
     }
 
+    // a seat's newest frame of drawing this many of the copy's frames behind seat 0's is stale: the copy stopped drawing that seat
+    constexpr uint32_t kSceneStale = 15;
+
     void Server::sendScenes(Match &m)
     {
+        // the copy draws every seat a thin spectator follows (and seat 0's always): told again when that changes or another copy referees
+        uint8_t seats = 0;
+        for (const Slot &w : m.watchers)
+            if (w.thin && !w.gone)
+                seats |= static_cast<uint8_t>(1u << w.sceneSeat);
+        if (Slot *r = refereeOf(m); r && r->peer && (seats != m.sceneSeats || m.referee != m.sceneSeatsTo))
+        {
+            send(r->peer, proto::kControl, proto::encode(proto::SceneSeats{seats}), true);
+            m.sceneSeats = seats, m.sceneSeatsTo = m.referee;
+        }
+        for (size_t seat = 1; seat < proto::kMaxPlayers; ++seat)   // a seat nobody follows any more: its frames go
+            if (!((seats >> seat) & 1u) && m.scene[seat])
+                m.scene[seat].reset(), m.sceneFrame[seat] = kNoFrame, m.sceneIn[seat] = {};
         for (Slot &w : m.watchers)
         {
             if (!w.thin || !w.peer || w.gone)
                 continue;
-            // a frame on its way is finished first; then the newest, if newer, packed against the one this spectator got before
-            if (w.scenePart >= w.sceneOut.size() && m.scene && m.sceneFrame != w.sceneFrame)
+            // a frame on its way is finished first; then the newest of its seat while that seat's keep up with seat 0's (seat 0's until
+            // the copy draws that one, and when it stops: a view it no longer has), if newer than the last it got, packed against the one
+            // before of the same seat (a new seat's first frame goes alone)
+            const bool fresh = m.scene[w.sceneSeat] && (m.sceneFrame[0] == kNoFrame || m.sceneFrame[w.sceneSeat] + kSceneStale >= m.sceneFrame[0]);
+            const uint8_t seat = fresh ? w.sceneSeat : 0;
+            const uint32_t newest = m.sceneFrame[seat];
+            if (w.scenePart >= w.sceneOut.size() && m.scene[seat] && (w.sceneFrame == kNoFrame || newest > w.sceneFrame))
             {
-                if (!w.scenePack)
-                    w.scenePack = std::make_shared<scenezip::Packer>();
+                if (!w.scenePack || w.packSeat != seat)
+                    w.scenePack = std::make_shared<scenezip::Packer>(), w.packSeat = seat;
                 std::vector<uint8_t> packed;
-                w.sceneOut.clear(), w.scenePart = 0, w.sceneFrame = m.sceneFrame;
-                if (w.scenePack->pack(m.sceneFrame, *m.scene, packed))
-                    for (const proto::ScenePart &p : proto::splitScene(m.sceneFrame, packed))
+                w.sceneOut.clear(), w.scenePart = 0, w.sceneFrame = newest;
+                if (w.scenePack->pack(newest, *m.scene[seat], packed))
+                    for (const proto::ScenePart &p : proto::splitScene(newest, packed, seat))
                         w.sceneOut.push_back(proto::encode(p));
             }
             // a part only once the connection took the one before: a WebSocket may hold LineSocket::kMaxQueued at most, and a frame
@@ -3084,8 +3106,14 @@ namespace wotm_net
             {   // the copy's drawing, put together only while some thin spectator watches
                 proto::ScenePart part;
                 std::vector<uint8_t> bytes;
-                if (proto::decode(data, part) && m->sceneIn.add(part) && m->sceneIn.take(m->sceneFrame, bytes))
-                    m->scene = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+                if (proto::decode(data, part) && m->sceneIn[part.seat].add(part) && m->sceneIn[part.seat].take(m->sceneFrame[part.seat], bytes))
+                    m->scene[part.seat] = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+            }
+            else if (t == proto::Type::SceneSeat && r->thin)   // the seat a thin spectator follows (sendScenes tells the copy)
+            {
+                proto::SceneSeat s;
+                if (proto::decode(data, s))
+                    r->sceneSeat = s.seat;
             }
             return;
         }

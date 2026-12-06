@@ -1666,15 +1666,26 @@ namespace
         CHECK(!p::decode(p::encode(huge), out));
         p::ScenePart big{1, p::kMaxScene, 0, std::vector<uint8_t>(p::kSnapshotPartBytes + 1u, 1)};
         CHECK(!p::decode(p::encode(big), out));
-        p::ScenePart last{7, 1000, 900, std::vector<uint8_t>(100, 3)};
-        CHECK(p::decode(p::encode(last), out) && out.frame == 7u && out.total == 1000u && out.offset == 900u && out.data == last.data);
+        p::ScenePart last{7, 1000, 900, std::vector<uint8_t>(100, 3), 5};
+        CHECK(p::decode(p::encode(last), out) && out.frame == 7u && out.total == 1000u && out.offset == 900u && out.data == last.data &&
+              out.seat == 5u);
         std::vector<uint8_t> cut = p::encode(last);
         cut.pop_back();
         CHECK(!p::decode(cut, out));
+        p::ScenePart noSeat{7, 1000, 900, std::vector<uint8_t>(100, 3), p::kMaxPlayers};   // a seat the fight cannot have
+        CHECK(!p::decode(p::encode(noSeat), out));
     }
 
-    // a frame splits into parts in order, and they put it back together; a part of a newer frame drops an older one still coming, and
-    // a part out of place (a gap, another total) drops the frame
+    // a thin spectator says the seat it follows, and the server tells its copy every seat followed
+    TEST(proto_scene_seats_round_trip)
+    {
+        p::SceneSeat a;
+        CHECK(p::decode(p::encode(p::SceneSeat{6}), a) && a.seat == 6u);
+        CHECK(!p::decode(p::encode(p::SceneSeat{p::kMaxPlayers}), a));
+        p::SceneSeats m;
+        CHECK(p::decode(p::encode(p::SceneSeats{0x85}), m) && m.seats == 0x85u);
+    }
+
     // a frame of drawing like the copy's, `n` bytes: mostly what the frame before had (not compressible alone), a little moved
     std::vector<uint8_t> drawingOf(uint32_t f, size_t n = 60000)
     {
@@ -1740,6 +1751,8 @@ namespace
         CHECK(unpack.unpack(2, msg, raw) && raw == drawingOf(2));   // the real one still opens: the base did not move
     }
 
+    // a frame splits into parts in order, and they put it back together; a part of a newer frame drops an older one still coming, and
+    // a part out of place (a gap, another total) drops the frame
     TEST(proto_scene_parts_split_and_assemble_newest_first)
     {
         std::vector<uint8_t> a(70000), b(100);
@@ -9447,6 +9460,108 @@ namespace
             thread.join();
         }
     };
+
+    // the test copy as the game's draws for thin spectators: seat 0's frame always, and one for every seat the server says is followed
+    std::vector<uint8_t> sceneOf(uint32_t f, uint8_t seat) { return drawingOf(f * 8u + seat, 70000); }
+    struct SeatSceneSender
+    {
+        std::atomic<bool> stop{false};
+        std::atomic<uint8_t> draws{0xFF};   // the seats this copy can draw (the game's copy draws a seat only from a view it has)
+        std::thread thread;
+        explicit SeatSceneSender(WorldMember &copy)
+        {
+            thread = std::thread([this, &copy] {
+                while (!stop)
+                {
+                    const uint32_t f = copy.frame;
+                    const uint8_t seats = (copy.client.sceneSeats() & draws) | 1u;
+                    for (uint8_t seat = 0; seat < p::kMaxPlayers; ++seat)
+                        if (seats & (1u << seat))
+                            copy.client.sendScene(f, sceneOf(f, seat), seat);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                }
+            });
+        }
+        ~SeatSceneSender()
+        {
+            stop = true;
+            thread.join();
+        }
+    };
+
+    // a thin spectator gets the frames of the seat it follows (SceneSeat): seat 0's until it says another, then that seat's once its
+    // copy draws it (the server tells the copy every seat followed: SceneSeats), and seat 0's again when it goes back
+    TEST(thin_spectator_gets_the_frames_of_the_seat_it_follows)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        SeatSceneSender sender(*copy);
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        const auto match = watchThin(cfg, w, "Wes");
+        CHECK(match.count("thin"));
+        MatchClient wes;
+        ClientConfig c = joinerConfig(cfg, match);
+        c.watch = true;
+        std::string err;
+        CHECK(wes.start(c, err) && wes.waitStarted(5000));
+        uint32_t frame = 0;
+        std::vector<uint8_t> got;
+        auto shows = [&](uint8_t seat) { return waitFor([&] { return wes.takeScene(frame, got) && got == sceneOf(frame, seat); }, 5000); };
+        CHECK(shows(0));
+        wes.sendSceneSeat(2);
+        CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x4u; }, 5000));
+        CHECK(shows(2));
+        wes.sendSceneSeat(0);
+        CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x1u; }, 5000));
+        CHECK(shows(0));
+        CHECK(wes.sceneStats().refused == 0u && !ana->failed && !copy->failed);
+    }
+
+    // two thin spectators on different seats each get their own seat's frames, and the copy is told both; a seat the copy stops drawing
+    // (its last frame going stale) gives seat 0's frames again; a spectator that leaves takes its seat out of what the copy is told
+    TEST(thin_spectators_on_different_seats_each_get_their_own)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, w1, w2;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        SeatSceneSender sender(*copy);
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        MatchClient wes, xia;
+        std::string err;
+        for (auto [w, c, name] : {std::tuple{&w1, &wes, "Wes"}, std::tuple{&w2, &xia, "Xia"}})
+        {
+            const auto match = watchThin(cfg, *w, name);
+            CHECK(match.count("thin"));
+            ClientConfig cc = joinerConfig(cfg, match);
+            cc.watch = true;
+            CHECK(c->start(cc, err) && c->waitStarted(5000));
+        }
+        uint32_t frame = 0;
+        std::vector<uint8_t> got;
+        auto shows = [&](MatchClient &c, uint8_t seat) {
+            return waitFor([&] { return c.takeScene(frame, got) && got == sceneOf(frame, seat); }, 5000);
+        };
+        sender.draws = 0x7;   // seat 3 not yet: its spectator gets seat 0's
+        wes.sendSceneSeat(2), xia.sendSceneSeat(3);
+        CHECK(waitFor([&] { return copy->client.sceneSeats() == 0xCu; }, 5000));
+        CHECK(shows(wes, 2) && shows(xia, 0));
+        sender.draws = 0xF;
+        CHECK(shows(xia, 3));
+        sender.draws = 0x7;   // the copy stops drawing seat 3: its last frame goes stale
+        CHECK(shows(xia, 0) && shows(wes, 2));
+        xia.stop();
+        CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x4u; }, 5000));
+        CHECK(shows(wes, 2) && wes.sceneStats().refused == 0u && !ana->failed && !copy->failed);
+    }
 
     // a thin spectator in a browser (WebSocket) gets frames far bigger than what the server may queue for a WebSocket (256 KB) whole: the
     // parts go one by one as its connection takes them (Server::sendScenes, as the state's parts do). On loopback the system's socket
