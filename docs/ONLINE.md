@@ -481,8 +481,9 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   from another simulation id is refused, and so is one whose config hash differs from the fight's (checked once the first seat sets it,
   whichever arrives first). It ends with its match: refused like every watcher (the headless game then exits with status 3), and the
   process is sent `SIGTERM` and, 2 s later, `SIGKILL` if it is still there; the server never waits on it. A copy taken out mid-fight is
-  stopped the same way: at once if it never reached the fight, 5 s after it was told otherwise (it ends by itself, writing what it keeps
-  for a desync first). A watcher entry taken out before its game came refuses that game when it comes.
+  stopped the same way, at once; one told its state differs gets 5 s to end by itself first (it writes what it keeps
+  for a desync). A watcher entry taken out before its game came refuses that game when it comes. The frames that waited for a copy
+  that left are judged on the next tick.
 - **Pace.** It runs every seat's inputs from the first frame, each frame as soon as its inputs are in (headless fight frames are
   unpaced), so it trails the members' frontier by its loopback hop. `--spectate-delay` does not apply to it. Nobody waits for it: it is
   out of the delay, the holdback and the pace note. Its connection acks every input even when its game is slow, so its lag is read from
