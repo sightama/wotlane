@@ -4,9 +4,9 @@ Step D4 of the architecture report (`sightama/architecture-report:docs/investiga
 Lane approved the server running the game (a dedicated-core VM, tens of dollars a month). This is the design and the plan of the PR
 series; the measurements are in section 9.
 
-Base: `sightama/spectate` (#301, spectators) merged with `origin/wip/browser` at `c47ae5bf`. The server's copy of a fight is a
-spectator with three extra jobs, and #301 already has every piece a spectator needs on the server (a match peer with no seat that gets
-every input and sends acks and hashes), so the series builds on it rather than next to it.
+Base: the headless game, its Linux build and this design are on `wip/browser`; the server's copy of a fight is on `sightama/spectate`
+(#301, spectators). The copy is a spectator with three extra jobs, and #301 already has every piece a spectator needs on the server (a
+match peer with no seat that gets every input and sends acks and hashes), so the series builds on it rather than next to it.
 
 ## Summary
 
@@ -20,9 +20,10 @@ every input and sends acks and hashes), so the series builds on it rather than n
   same bits (the desync matrix plays them against each other); the proofs below compare the server's copy with both, on every
   hash window.
 - **Pace.** It runs each frame as soon as every seat's input for it is in (the lockstep frontier), never earlier and never slower than
-  the room unless the CPU is short. Nobody waits for it: it is not a seat. A copy that falls 15 s behind is dropped and the match goes
-  on as today (quorum, member donors).
-- **Cost.** One 8-monster world fight at 30 Hz costs the numbers in section 9. Recommendation for 1 to 2 rooms in section 10.
+  the room unless the CPU is short. Nobody waits for it: it is not a seat. A copy whose hash for a frame comes 5 s after the members'
+  is out, and the match goes on as today (quorum, member donors).
+- **Cost.** On this M1 Max an 8-monster world fight at 30 Hz costs the copy 12.4 to 14.2 ms of CPU per frame, about 40% of one core,
+  and 150 MB (section 9). Recommendation for 1 to 2 rooms: section 10.
 
 ## 1. Process model
 
@@ -47,17 +48,18 @@ every input and sends acks and hashes), so the series builds on it rather than n
   and the fight goes on without it.
 - **Files on the VM:** the `wotm` binary, the ELF (`discroot/SCUS_971.97`), the ISO and the `mods/` folder the pages use. This is the
   game on the server (Lane accepted the exposure); none of it goes into the repo.
-- **Server flags** (`wotm_server`): `--sim-exe <wotm>`, `--sim-elf <SCUS_971.97>`, `--sim-iso <iso>`, `--sim-log <dir>` (one stderr log
-  per fight, the last few kept). Without `--sim-exe` nothing changes.
+- **Server flags** (`wotm_server`): `--sim-exe <wotm>`, `--sim-elf <SCUS_971.97>`, `--sim-iso <iso>`, `--sim-log <dir>` (the fight's
+  output in `copy-<lobby>.log`, the fight before's in `copy-<lobby>.prev.log`) and, for checks, `--sim-env NAME=value`. Paths are
+  made absolute (the copy runs in the ELF's folder). Without `--sim-exe` nothing changes.
 
 ## 2. Threads
 
 - `wotm_server`: unchanged, one loop. Starting and reaping the child is a `fork`/`execve` and a `waitpid(WNOHANG)` per tick.
 - The child: the game thread (the whole simulation, as on every PC), one more thread of the runtime's that wakes on the vblank clock,
   the net client's thread (ENet) when it plays online, and a main thread that only sleeps until the game thread ends
-  (`ps2_runtime.cpp` `run`, headless). Measured offline (`ps -M` at the end of `tools/headless_cost.sh`): three threads, the game
-  thread 69 s of CPU, the other two under a second together. The game is one thread by nature (architecture report, section A), so
-  one fight costs one core's share of the numbers in section 9, never more.
+  (`ps2_runtime.cpp` `run`, headless). Measured (section 9): the game thread does nearly all the work; the clock thread costs 7% to
+  9% of a core whatever the frame rate (a yield spin before each vblank); the network and main threads almost nothing. The game is one
+  thread by nature (architecture report, section A), so one fight costs about one core's share of the numbers in section 9, never more.
 
 ## 3. Memory
 
@@ -69,7 +71,8 @@ resident size: section 9.
 
 Through the match connection, exactly as a spectator of #301: the server relays every seat's input runs (bots' too) and the child acks
 them. Its acks pin the input history like any receiver's (`Server::tickMatches` discards only what every receiver acknowledged); a copy
-15 s behind is dropped (`watchBehindMs`), so it never pins the history for long.
+behind is out within seconds (section 5), so it never pins the history for long. The spectators' delay (`--spectate-delay`) does not
+apply to it.
 
 ## 5. How it keeps pace
 
@@ -80,10 +83,15 @@ them. Its acks pin the input history like any receiver's (`Server::tickMatches` 
   frame 0 first. If it starts late or stalls (the VM's CPU stolen for a moment), it catches up unpaced at the most this CPU does
   (section 9: several times real time).
 - Nobody waits for it: it is not a seat, it is out of the delay, the holdback and the pace note.
+- Its lag is read from its hashes, not its acks: its connection acks every input on the network thread even when its game is slow (an
+  emulated x86-64 copy ran 16 frames a second in a 30 Hz room and was never "behind" by its acks). A frame every member has hashed
+  waits at most `copyBehindMs` (5 s, timed from when the last member hashed it, checked on every hash and on the server's tick) for the
+  copy's hash; past that the copy is out (`event=sim_gone why=behind`) and the members judge the frame. 5 s covers a copy that boots a
+  little after the members and catches up unpaced.
 
 ## 6. The three jobs
 
-**Donor.** `pickDonor` takes the server's copy first. Its state is taken alone (no second donor, no byte comparison): it is the server's
+**Donor.** A transfer asks the server's copy first (`beginTransfer`). Its state is taken alone (no second donor, no byte comparison): it is the server's
 own computation. Members are asked only when the copy is gone, behind or refused, with today's two-donor rule. A transfer from the copy
 crosses loopback, so the joiner waits only for its own download.
 
@@ -92,23 +100,26 @@ hash is the truth: every member that differs is taken out (as today's minority i
 end a match for everyone today (two players who disagree, two against two). When no member agrees with the copy, the copy is the one
 out: it stops refereeing (logged as `event=sim_desync` with the differing blocks, the alarm for a bit-exactness bug between platforms)
 and the match goes on under today's quorum. A copy that is gone or behind is simply not waited for. Its hash arrives a few frames after
-the members' (it runs behind the frontier), so judging waits for it while it is healthy.
+the members' (it runs behind the frontier), so judging waits for it while it is healthy, at most `copyBehindMs`.
 
 **Kills and deaths.** The world counts kills and deaths per slot in the fight book (`native/runtime/wotm_world.inc`, `wotm_lms::g_book`).
 The copy sends a `Score` match message (frame, per seat kills and deaths) whenever the book changes. Only the copy's peer is listened
-to; the server keeps the last one and writes `kills=` and `deaths=` into each player's line of the match summary
-(`Server::writeSummary`) and an `event=score` diagnostics line. A leaderboard reads those later; none is built here.
+to; the server keeps every change in frame order and writes into each player's line of the match summary (`Server::writeSummary`)
+the `kills=` and `deaths=` of the frames that player held the seat (a joiner from its takeover, so it never gets the bot's or the
+previous holder's), and an `event=score` diagnostics line per change. A leaderboard reads those later; none is built here.
 
 ## 7. Failure modes
 
 | What fails | What happens |
 |---|---|
-| The copy crashes or exits | Its connection drops: the server logs `event=sim_gone` with the exit status, the match goes on with today's quorum and member donors. A later PR restarts it through the spectator's road in (the room's state from two members, then refereeing again once its hashes match the room's) |
-| The copy falls 15 s behind (CPU starved) | Dropped as a spectator is; same as above |
+| The copy crashes or exits | Out at once (`event=sim_exit status=`, then `sim_gone why=exited`); the frames that waited for it are judged on the next tick and the match goes on with today's quorum and member donors. A later PR restarts it through the spectator's road in (the room's state from two members, then refereeing again once its hashes match the room's) |
+| The copy falls behind (CPU starved) or hangs | Out once a frame waits `copyBehindMs` (5 s) for its hash (`why=behind`), and its process is stopped (`SIGTERM`, then `SIGKILL` 2 s later); same as above |
+| The copy never reaches the fight | Out after the join timeout, its process stopped; a late connection of it is refused |
 | The copy's state differs from every member's | It stops refereeing (`event=sim_desync`), see section 6; the match goes on |
 | A member's state differs from the copy's while another member agrees with it | That member is taken out with today's desync message |
 | Wrong build or config on the server | Refused at join, logged; the fight goes on without it |
-| The binary or the ISO is missing | `wotm_server` logs the start failure once per fight and goes on without it |
+| The binary is missing | `wotm_server` logs the start failure once per fight (`event=sim_failed`) and goes on without it |
+| The ELF or the ISO is missing | The game exits at boot: out at once, as a crash is |
 | The server restarts | Every match ends anyway (today's behaviour) |
 
 ## 8. Bits: native x86-64 against wasm and Apple silicon
@@ -116,19 +127,86 @@ to; the server keeps the last one and writes `kills=` and `deaths=` into each pl
 The copy runs the same `wotm` players build. Native Windows and macOS builds already play lockstep with browsers (the desync matrix and
 the cross-play checks compare their hashes); the recompiled code builds with `-ffp-contract=off -fno-fast-math`
 (`tools/runtime_patch/wotm-runtime.patch`) so no compiler fuses a multiply and an add on one platform only, and the VU0 float edge cases
-are unit tested on Linux, Windows and wasm in CI. What has not been run before is the Linux x86-64 build in a match: the proofs run it
-in an x86-64 Linux container against native and browser members. Running the wasm build under node instead would give the browsers'
-exact bits, but it links JSPI, WebGL2 and WASMFS and would be several times slower per frame (Chrome's 7.45 ms against native's 4.71 ms
-per 8-monster frame, `docs/investigacoes/2026-12-01/sim-speed/README.md`), so the native build is the choice.
+are unit tested on Linux, Windows and wasm in CI. Running the wasm build under node instead would give the browsers' exact bits, but it
+links JSPI, WebGL2 and WASMFS and would be several times slower per frame (Chrome's 7.45 ms against native's 4.71 ms per 8-monster
+frame, `docs/investigacoes/2026-12-01/sim-speed/README.md`), so the native build is the choice.
+
+The x86-64 Linux build (`tools/build_runtime_linux.sh`, in a container; `tools/build_id.py` gives it build_dev's simulation id) had
+never run a fight before this series. Measured on this Mac, where the container emulates x86-64:
+- `tools/linux_bits.sh`: one offline headless 8-monster fight at 30 Hz on build_dev (arm64) and on build_linux (x86-64): the same
+  state, all 32 MB of guest RAM hashed, on all 2,921 frames the emulated run reached.
+- `tools/copy_selftest.sh --copy-exe tools/linux_copy.sh`: the Linux build as the server's copy of a world fight with a native member
+  on this Mac: the same state as the member on all 1,412 frames it ran. Emulated, it ran 16 frames a second (67 to 74 ms of CPU a
+  frame) in a 30 Hz room, so it fell behind; that run is what showed the copy's lag must be read from its hashes (section 5).
+The browsers' bits against the copy's come from the browser proofs (section 12): Chrome and Firefox members judged against the
+copy's hash on every hash window of the fight.
 
 ## 9. Measured on this Mac
 
-Pending (filled in by this PR before it is opened): process CPU per fight frame of the headless copy, 8 monsters at 30 Hz, from its
-`[headless]` lines; frames per second it reaches unpaced; peak resident memory.
+An M1 Max shared with other agents. Every run below held every `heavy-run` slot (`--exclusive`); load average 5 to 20. CPU is the
+process's (all threads, `CLOCK_PROCESS_CPUTIME_ID`, the `[headless]` lines), median of 600-frame windows.
+
+**Offline** (`tools/headless_cost.sh`: AI on every seat, unpaced, no state hash file):
+
+| Fight | Rate | Unpaced | CPU per frame | One core at the fight's rate | Resident |
+|---|---|---|---|---|---|
+| 8 monsters on Tsunopolis | 30 Hz | 125 to 129 frames/s | 8.1 to 8.3 ms | 25% | 147 to 150 MB |
+| the same with the world's rules (`glass,grow,kills`, no kill target) | 30 Hz | 125 frames/s | 8.3 ms | 25% | 151 MB |
+| two 8-monster fights at once | 30 Hz | 128 frames/s each | 8.2 and 8.3 ms | 25% each | 150 MB each |
+| 2 monsters | 30 Hz | 356 frames/s | 2.9 ms | 9% | 148 MB |
+| 2 monsters | 60 Hz | 442 frames/s | 2.4 ms | 14% | 146 MB |
+
+Threads, offline 8 monsters (`ps -M` at the end): the game thread 84.7 s of the 90 s, the runtime's clock thread (`EeScheduler::run`)
+8.4 s, the main thread under 0.1 s.
+
+**Online, the copy in a world fight** (`tools/copy_selftest.sh --no-copy-hash`: 2 native members and 6 bots, 8 monsters, 30 Hz, the
+world's rules; and the browser proofs): the copy keeps the room's 29.9 to 30.2 frames/s at 12.4 to 14.2 ms of CPU per frame, 37% to
+43% of one core. Per thread over 10 s: the game thread 3.16 s (10.5 ms a frame), the clock thread 0.74 s (7% of a core), the network
+thread 0.10 s, the main thread none. A 2 s stack sample (`sample`) shows:
+- the clock thread spends a fifth of its samples in a yield spin (`cthread_yield`) before each vblank: a precision the headless game
+  does not need. Cutting it saves about 7% of a core per copy (a follow-up; it is in the runtime patch);
+- the game thread's own extra online work is small: the hash for each hash window (`netHash`, about 3% of its samples) and nothing
+  else of the network. The sound engine mixes headless too, as it must (when a sound ends is part of the state), offline as well.
+  Its remaining 2 to 3 ms a frame above offline are not explained by the sample; a thread busy a third of the time may run slower on
+  this Mac than one busy all the time (clock and core choice), which a VM's dedicated core would not do. Not measured.
+- With `WOTM_STATEHASH` (32 MB hashed and written every frame, checks only) the copy costs 18.4 to 19.4 ms a frame.
+
+**The x86-64 Linux build** ran emulated in Docker on this Mac at 67 to 74 ms a frame: correctness only (section 8), never a speed.
+
+**16 monsters** (an estimate: the engine runs 12 at most until D2 part 1, `docs/investigacoes/2026-12-05/scale-measurements/README.md`).
+Those measurements put a 16-monster frame at 1.82 to 1.93 times an 8-monster one (native). Applied to the copy's game thread online
+(10.5 ms, so 19.1 to 20.3 ms) plus the clock and network threads (2.8 ms a frame at 30 Hz): 22 to 23 ms of CPU a frame, about two
+thirds of an M1 Max core.
 
 ## 10. VM recommendation
 
-Pending the numbers above.
+**What a copy needs:** one thread that keeps 30 frames a second with room to catch up after a stall (a copy whose hash comes 5 s late
+is out), so its busy share must stay well under one core, about half at most; the clock and network threads add about 8% of a core.
+The server program itself is light (`docs/investigacoes/2026-12-02/server-sizing/README.md`: about 3.4% of a core per 8-player room). Memory is
+150 MB per copy; disk is the ISO (1.26 GB), the Linux game (55 MB), the ELF and `mods/`, about 1.5 GB in all.
+
+**Unknown here:** how fast one cloud vCPU runs this code against an M1 Max core. It decides everything below, and it takes 2 minutes
+to measure: on the provisioned VM, `sh tools/headless_cost.sh` (the Linux build, the ELF and the ISO in place) gives the offline
+8-monster frame; multiply it by 13.5 / 8.2 for the copy online. The VM is right when that is under 16 ms a frame (half a core at
+30 Hz) for 8 monsters, and the 16-monster estimate (1.9 times the game thread) is under 33 ms with room to spare.
+
+**Machine types** (GCP `us-east1`, where `wotlane-server` runs now; on-demand per month, 730 h, from the billing catalog through
+gcloud-compute.com; to check when provisioning):
+- **T2D** (AMD EPYC Milan, 2.8 GHz all cores, 3.5 GHz max): one vCPU is one whole core (no SMT), so each copy gets a core of its own.
+  `t2d-standard-2` (2 cores, 8 GB) $61.68, `t2d-standard-4` $123.36. No sustained-use discount.
+- **C4D** (AMD EPYC Turin, 3.5 GHz all cores, 4.1 GHz max): the fastest single thread of these, but SMT: `c4d-standard-2` ($66.93) is
+  two threads of one core, room for one copy only.
+- **E2 standard** (`e2-standard-2`, $48.92): vCPUs are hardware threads on whatever CPU generation the host has, shared by Google's
+  dynamic resource management; a busy thread can wait for a core. Not for a copy that referees.
+- The current `e2-micro` (a shared core, a quarter of a vCPU sustained) cannot run a copy.
+
+| Rooms | 8 monsters | 16 monsters (after D2) |
+|---|---|---|
+| 1 | `t2d-standard-2`, $62 a month: the copy on one core, `wotm_server` and the system on the other | `t2d-standard-2` if the measurement above clears 16 monsters on a T2D core; else `c4d-standard-2` (one faster core) |
+| 2 | `t2d-standard-2`: one core per copy, the server's few percent beside them | `t2d-standard-4`, $123 a month (two cores for the copies, two spare) |
+
+So 1 to 2 rooms of 8 is about $62 a month on one VM. Two rooms of 16 is about twice that, above "tens of dollars"; that choice waits
+for D2 and the VM measurement.
 
 ## 11. Toward the server clock (D3) and prediction (D5)
 
@@ -153,12 +231,22 @@ where the inputs already are:
 
 ## 12. Plan of the series
 
-1. **Headless game** (`WOTM_HEADLESS`): the runtime seam, unpaced frames, no sound output, a `[headless]` cost line; proof
-   `tools/headless_check.sh` (the same state frame by frame as a hidden-window run); this design with its measurements.
-2. **The server's copy on the net side**: `quorum::judge` with a referee, the copy as the first donor, the `Score` message, all with
-   unit tests in `wotm_net_test.cpp`; the spectator entry the server makes for it; the child process (start, stop, reap, log) with its
-   own unit test on a stand-in process.
-3. **Proofs end to end**: a native world with the server's copy (every hash window equal), a browser world with it (Chrome, headless,
-   muted), a joiner whose state comes from the copy only, a desync referee check (one member made to differ is taken out, the copy and
-   the others play on), and the x86-64 Linux build in a match.
-4. Then: restart a crashed copy through the spectator's road in; the world fighting with bots and no human (the always-on world).
+1. **Headless game and its Linux build** (this design's PR, on `wip/browser`): `WOTM_HEADLESS` (the runtime seam, unpaced frames, no
+   sound output, a `[headless]` cost line, the exit with its match), the GCC build of the runtime, `tools/build_runtime_linux.sh`,
+   build_linux's simulation id, `tools/headless_cost.sh`. Proof: `tools/headless_check.sh`, the same state on every compared frame as
+   a hidden-window run (1,719 frames).
+2. **The server's copy** (on `sightama/spectate`, #301): `quorum::judge` with a referee, the copy as the only donor, the `Score`
+   message and each holder's kills and deaths, the spectator entry the server makes for it, the child process, the lag and failure
+   rules of sections 5 and 7. Unit tests in `wotm_net_test.cpp` (`servers_copy`, `child_process`, `quorum_referee`, `proto_score`).
+   Proofs end to end, all on this Mac, silent:
+   - `tools/copy_selftest.sh --members 2 --join-after 30`: two native members and a native joiner; each one's state equal to the
+     copy's on every frame both ran (2,676, 2,678 and 1,746 frames, 32 MB hashed per frame), the joiner's state from the copy alone, no
+     member upload.
+   - `tools/copy_selftest.sh --members 2 --desync-at 600`: the member made to differ is taken out by the copy's verdict, the other
+     member and the copy play on.
+   - `tools/browser_mp_test/server_copy.mjs --members 2 --browser chrome --firefox 1 --native`: the installed Chrome, Firefox and a
+     native member, then a Chrome joiner: no desync on any hash window, the joiner's state from the copy alone, 15 of 15 checks.
+   - `server_copy.mjs --members 3 --browser chrome --desync-at 600`: the Chrome member made to differ is taken out, 11 of 11 checks.
+   - `tools/linux_bits.sh` and the Linux build as the copy in a match (section 8).
+3. Then: restart a copy that left through the spectator's road in (the room's state from two members, refereeing again once its
+   hashes match); the world fighting with bots and no human (the always-on world); the server clock (section 11).
