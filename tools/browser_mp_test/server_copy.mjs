@@ -3,7 +3,7 @@
 // ABOUTME: built site; the copy must match every member's state, donate a joiner's state alone and take out a member made to desync.
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import os from 'node:os';
 import { parseArgs } from 'node:util';
 import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO } from './lib/infra.mjs';
@@ -33,6 +33,8 @@ if (v.help || !v.site || !v.data || !v.runtime) {
   console.log(USAGE);
   process.exit(v.help ? 0 : 2);
 }
+// the server runs its copy in the ELF's folder and this script runs the native member there: every path is made absolute
+for (const k of ['site', 'data', 'runtime', 'copy-exe']) if (v[k]) v[k] = resolve(v[k]);
 const members = Number(v.members), firefoxMembers = Number(v.firefox), joinAfter = Number(v['join-after']), runS = Number(v.run);
 const desyncAt = v['desync-at'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

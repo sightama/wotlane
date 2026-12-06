@@ -160,6 +160,7 @@ if [ -n "$desync_at" ]; then
     check "nobody else was taken out" "$(no_if "DESYNC frame .*: (Ana|Cy)'s state" "$out/server.log")"
 fi
 echo "== state hashes, frame by frame"
+[ -z "$copy_hash" ] || check "the copy wrote its state hashes" "$(if [ -s "$out/copy.hash" ]; then echo 0; else echo 1; fi)"
 for who in ana bia cy; do
     [ -f "$out/$who.hash" ] && [ -f "$out/copy.hash" ] || continue
     after=-1   # matched by frame: a joiner's own first frames are compared from the state it restored on
@@ -171,7 +172,7 @@ for who in ana bia cy; do
         check "bia and the copy: the same state up to frame $desync_at, where Bia was made to differ" $d
         continue
     fi
-    case $diff in identical*) d=0 ;; *) d=1 ;; esac
+    case $diff in "identical for 0 frames"*) d=1 ;; identical*) d=0 ;; *) d=1 ;; esac   # no frame compared proves nothing
     check "$who and the copy: the same state on every frame both ran" $d
 done
 echo "== the members leave: the match ends and the copy with it"
