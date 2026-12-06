@@ -26,7 +26,8 @@ class FakePc {
     FakePc.all.push(this);
   }
   addTransceiver(kind, init) {
-    const t = { kind, direction: init.direction, sender: { track: null, params: null, replaceTrack(tr) { this.track = tr; return Promise.resolve(); },
+    // as a browser does: the sender's track changes only when replaceTrack resolves, a little later, in the order the calls came
+    const t = { kind, direction: init.direction, sender: { track: null, params: null, replaceTrack(tr) { return new Promise((r) => setTimeout(() => { this.track = tr; r(); }, 5)); },
       getParameters() { return { encodings: [{}] }; }, setParameters(p) { this.params = p; return Promise.resolve(); } } };
     this.transceivers.push(t);
     return t;
@@ -65,6 +66,7 @@ FakePc.all = [];
 
 const ICE = [{ urls: ['turn:relay.example:3478?transport=udp'], username: '1700000600:ab', credential: 'pw' }];
 const tick = () => new Promise((r) => setTimeout(r, 0));
+const landed = () => new Promise((r) => setTimeout(r, 20));   // long enough for the stand-in's replaceTrack to land
 
 // two transports wired to each other through a stand-in of the lobby server (signals delivered in order, as the server does)
 function pair(a = 'Ana', b = 'Bia') {
@@ -172,10 +174,10 @@ test('the microphone track goes to every peer that wants it; hear 0 stops sendin
   const mic = { kind: 'audio', id: 'mic' };
   t.Ana.send(mic);
   const anaSender = FakePc.all[0].transceivers[0].sender;
-  await tick();
+  await landed();
   assert.equal(anaSender.track, mic);
   t.Bia.setHear('Ana', false);   // Ana's monster is out of Bia's range
-  for (let i = 0; i < 3; ++i) await tick();
+  await landed();
   assert.equal(sent.at(-1).kind, 'hear');
   assert.equal(anaSender.track, null);
   t.Bia.setHear('Ana', false);   // no change: nothing sent
@@ -184,10 +186,10 @@ test('the microphone track goes to every peer that wants it; hear 0 stops sendin
   t.Bia.setHear('Ana', false);
   assert.equal(sent.length, before);
   t.Bia.setHear('Ana', true);
-  for (let i = 0; i < 3; ++i) await tick();
+  await landed();
   assert.equal(anaSender.track, mic);
   t.Ana.send(null);   // push to talk released or the mic off
-  await tick();
+  await landed();
   assert.equal(anaSender.track, null);
 });
 
@@ -307,4 +309,27 @@ test('every sender is capped at MAX_BITRATE, so a voice costs the relay the same
   for (let i = 0; i < 10; ++i) await tick();
   for (const pc of FakePc.all) assert.deepEqual(pc.transceivers[0].sender.params?.encodings, [{ maxBitrate: MAX_BITRATE }]);
   assert.equal(MAX_BITRATE, 32000);
+});
+
+// issue #331: push to talk released and pressed again before the release's replaceTrack(null) has landed (the sender still shows the
+// mic): the press must still put the mic back, or the sender stays silent until something else applies the track
+test('released and pressed again at once, the sender ends with the mic (replaceTrack lands later)', async () => {
+  const { t } = pair();
+  for (const n of ['Ana', 'Bia']) t[n].join(ICE);
+  t.Ana.addPeer('Bia');
+  t.Bia.addPeer('Ana');
+  for (let i = 0; i < 10; ++i) await tick();
+  const mic = { kind: 'audio', id: 'mic' };
+  const sender = FakePc.all[0].transceivers[0].sender;
+  t.Ana.send(mic);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sender.track, mic);
+  t.Ana.send(null);   // V up
+  t.Ana.send(mic);    // V down, before the null has landed
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sender.track, mic);
+  t.Bia.setHear('Ana', false);   // and the same for a hear 0 then 1 at once
+  t.Bia.setHear('Ana', true);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(sender.track, mic);
 });
