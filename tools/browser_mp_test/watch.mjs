@@ -18,6 +18,7 @@ const USAGE = `Usage: node tools/browser_mp_test/watch.mjs --site <built web_dis
   --rotate S           the server rotates the world after S seconds of fight (default 0: never): the run then checks that the watcher's
                        page comes back as a watcher of the next fight
   --delay F            the server's fixed input delay in frames (default 3)    --timeout S  the longest a watcher may take to catch up (default 240)
+  --server-arg A       one more wotm_server argument (repeatable: --server-arg=--world-monsters --server-arg=16 for a 16-monster world)
   --out <dir>          logs and results.json (default: a temporary folder)
 Browsers are Playwright's bundled Chromium (software GL) and Firefox, headless and muted. Exit code 0 when every check passed.`;
 const { values: v } = parseArgs({
@@ -25,7 +26,7 @@ const { values: v } = parseArgs({
     site: { type: 'string' }, data: { type: 'string' }, members: { type: 'string', default: '2' }, firefox: { type: 'string', default: '0' },
     watcher: { type: 'string', default: 'firefox' }, 'watch-after': { type: 'string', default: '20' }, 'run-after': { type: 'string', default: '40' },
     'watcher-env': { type: 'string', multiple: true, default: [] }, 'member-env': { type: 'string', multiple: true, default: [] }, rotate: { type: 'string', default: '0' }, delay: { type: 'string', default: '3' },
-    timeout: { type: 'string', default: '240' }, out: { type: 'string' }, help: { type: 'boolean', default: false },
+    timeout: { type: 'string', default: '240' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] }, help: { type: 'boolean', default: false },
   },
 });
 if (v.help || !v.site || !v.data) {
@@ -46,7 +47,7 @@ const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
 // two watchers at most: the third is refused by the cap
 const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', '--spectators', '2',
-  ...(Number(v.delay) > 0 ? ['--delay', v.delay] : []), ...(rotateS > 0 ? ['--world-rotate', String(rotateS), '--world-vote', '0'] : [])];
+  ...(Number(v.delay) > 0 ? ['--delay', v.delay] : []), ...(rotateS > 0 ? ['--world-rotate', String(rotateS), '--world-vote', '0'] : []), ...v['server-arg']];
 const children = [
   spawn(join(REPO, 'native/net/build/wotm_server'), serverArgs, { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', v.site, '--data', v.data], { stdio: ['ignore', log, log] }),

@@ -6084,6 +6084,39 @@ namespace
             CHECK(six[i].at("you") == std::to_string(i) && six[i].at("bots") == "6,7" && six[i].at("players") == "8");
     }
 
+    // --world-monsters 16: still 8 seats, and 8 more monsters with no seat after them (the game's own AIs, never anyone's), each species
+    // at most 4 times (wotm_monsters::kMaxOfOne)
+    TEST(world_with_sixteen_monsters_adds_eight_unseated_ones_after_the_seats)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 200;
+        cfg.worldMonsters = 16;
+        RunningServer rs(cfg);
+        LineSocket s;
+        CHECK(joinWorld(s, cfg.port, "P0", kWorldPicks[0]) == "JOINED WRLD");
+        const auto m = p::keyValues(p::words(readUntil(s, "MATCH")));
+        CHECK(m.at("players") == "8" && m.at("you") == "0");
+        CHECK(m.at("bots") == "1,2,3,4,5,6,7");   // the seats; the unseated monsters are no seat at all
+        CHECK(splitList(m.at("names")).size() == 8u);
+        const std::vector<std::string> monsters = splitList(m.at("monsters"));
+        CHECK(monsters.size() == 16u && monsters[0] == "1");
+        std::map<int, int> perSpecies;
+        for (const std::string &x : monsters)
+        {
+            CHECK(wotm_monsters::playable(std::atoi(x.c_str())));
+            ++perSpecies[std::atoi(x.c_str())];
+        }
+        for (const auto &kv : perSpecies)
+            CHECK(kv.second <= wotm_monsters::kMaxOfOne);
+    }
+
+    TEST(world_monsters_setting_is_eight_or_up_to_sixteen)
+    {
+        CHECK(ServerConfig{}.worldMonsters == 8);
+        CHECK(Server::worldMonstersFor(0) == 8 && Server::worldMonstersFor(7) == 8 && Server::worldMonstersFor(12) == 12);
+        CHECK(Server::worldMonstersFor(16) == 16 && Server::worldMonstersFor(40) == 16);
+    }
+
     TEST(world_with_eight_seated_starts_without_waiting_for_the_countdown)
     {
         ServerConfig cfg = worldConfig();

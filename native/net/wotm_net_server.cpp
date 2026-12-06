@@ -2436,6 +2436,21 @@ namespace wotm_net
         }
     }
 
+    int Server::leastUsedSpecies(const std::vector<std::string> &monsters)
+    {
+        int best = 0, bestCount = wotm_monsters::kMaxOfOne;
+        for (int species = 1; species < 16; ++species)
+        {
+            if (!wotm_monsters::playable(species))
+                continue;
+            const int n = static_cast<int>(std::count_if(monsters.begin(), monsters.end(),
+                                                         [&](const std::string &x) { return std::atoi(x.c_str()) == species; }));
+            if (n < bestCount)
+                best = species, bestCount = n;
+        }
+        return best;
+    }
+
     std::string Server::settingsLine(const Lobby &l) const
     {
         return "SETTINGS " + l.code + " stage=" + l.stage + " wins=" + std::to_string(l.wins) + " mods=" + l.mods + (l.voiceOff ? " voice=0" : "");
@@ -2508,6 +2523,10 @@ namespace wotm_net
             botSeats.push_back(std::to_string(k));
         }
         m->bots = join(botSeats, ",");
+        if (m->dropIn)   // --world-monsters past the seats: the game's own AIs after them, on no seat
+            for (int k = players; k < cfg_.worldMonsters; ++k)
+                if (const int species = leastUsedSpecies(m->monsters))
+                    m->monsters.push_back(std::to_string(species));
         for (Slot &s : m->slots)
         {
             s.need.assign(static_cast<size_t>(players), 0u);

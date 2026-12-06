@@ -23,13 +23,14 @@ const USAGE = `Usage: node tools/browser_mp_test/dropin.mjs --site <built web_di
   --delay F            the server's fixed input delay in frames (default 3, about an internet room's; 0: from ping, which on one
                        machine is 1 frame, shorter than headless pages relay inputs in, so the room paces itself down)
   --timeout S          the longest the join may take (default 240)    --out <dir>  logs and results.json (default: a temporary folder)
+  --server-arg A       one more wotm_server argument (repeatable: --server-arg=--world-monsters --server-arg=16 for a 16-monster world)
 Exit code 0 when every check passed.`;
 const { values: v } = parseArgs({
   options: {
     site: { type: 'string' }, data: { type: 'string' }, members: { type: 'string', default: '2' }, firefox: { type: 'string', default: '0' },
     joiner: { type: 'string', default: 'firefox' }, browser: { type: 'string', default: 'chrome' }, 'join-after': { type: 'string', default: '20' }, 'run-after': { type: 'string', default: '40' },
     'joiner-env': { type: 'string', multiple: true, default: [] }, 'member-env': { type: 'string', multiple: true, default: [] }, 'first-member-env': { type: 'string', multiple: true, default: [] }, expect: { type: 'string', default: 'seat' }, timeout: { type: 'string', default: '240' },
-    delay: { type: 'string', default: '3' }, out: { type: 'string' }, help: { type: 'boolean', default: false },
+    delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] }, help: { type: 'boolean', default: false },
   },
 });
 if (v.help || !v.site || !v.data) {
@@ -48,7 +49,7 @@ const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
 const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
 const children = [
-  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', ...(Number(v.delay) > 0 ? ['--delay', v.delay] : [])], { stdio: ['ignore', log, log] }),
+  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', ...(Number(v.delay) > 0 ? ['--delay', v.delay] : []), ...v['server-arg']], { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', v.site, '--data', v.data], { stdio: ['ignore', log, log] }),
 ];
 const stop = () => children.forEach((c) => c.kill());
