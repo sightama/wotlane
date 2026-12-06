@@ -77,10 +77,12 @@ VM's disk (no code: one console setting; the snapshot route is simplest).
 ## The service
 
 A small HTTP service of its own, `wotlane-accounts`, in Node (built-in `node:http`, `node:crypto` for RS256 and `node:fs`; no packages), on
-`127.0.0.1:7790`, with Caddy sending `/api/*` to it. It stays out of `wotm_server` on purpose: the match server is one C++ thread tuned for
+`127.0.0.1:7791`, with Caddy sending `/api/*` to it. It stays out of `wotm_server` on purpose: the match server is one C++ thread tuned for
 lockstep timing and has no TLS or crypto library; verifying RSA signatures and writing files there would add OpenSSL and disk waits to the
 loop every match runs in, and restarting it to change accounts would drop matches. Node is already what the page's tests run on, so the
-service's tests run beside them with `node --test`.
+service's tests run beside them with `node --test`. The VM's other helper, the password gate (`wotlane-gate`, Python stdlib), already
+holds port 7790 and the cookie name `wl_session`, hence 7791 and `wl_account`; Python's standard library cannot check an RSA signature
+without a package, which is why this one is Node.
 
 Endpoints (JSON unless said):
 
@@ -128,7 +130,7 @@ Per-account versions with compare-and-swap, never a silent overwrite of a differ
 
 ## Security
 
-- **Session:** 32 random bytes, sent as cookie `wl_session` with `HttpOnly; Secure; SameSite=Lax; Path=/api`, 30 days, renewed on use
+- **Session:** 32 random bytes, sent as cookie `wl_account` with `HttpOnly; Secure; SameSite=Lax; Path=/api`, 30 days, renewed on use
   after a day. The server keeps only the token's SHA-256, so a copy of the disk does not give anyone a working session.
 - **CSRF:** `SameSite=Lax` already keeps the cookie off cross-site POST, PUT and DELETE; on top, every state-changing request except Google's
   own POST must send `X-Wotlane: 1` (a cross-site form cannot set a header, and a cross-site fetch with it needs a preflight that the
@@ -168,7 +170,7 @@ In the Google Cloud console, in the project that runs the VM (or a new one):
 6. Give the Client ID to the deploy (it is public; it goes in `/etc/wotlane/accounts.env` as `WOTLANE_GOOGLE_CLIENT_ID`).
 
 The deploy itself (owner's coord repo, not built here): install Node on the VM, a `wotlane-accounts.service`, a Caddy `handle /api/*` route
-to `127.0.0.1:7790` and a `/signin.html` route without the COOP/COEP headers, the disk snapshot schedule.
+to `127.0.0.1:7791` and a `/signin.html` route without the COOP/COEP headers, the disk snapshot schedule.
 
 ## Size
 
