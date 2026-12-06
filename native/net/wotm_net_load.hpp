@@ -56,6 +56,14 @@ namespace wotm_net::load
         return v[std::min(v.size() - 1, static_cast<size_t>(q * static_cast<double>(v.size())))];
     }
 
+    // a bot's buttons at frame `f` (active low): varied, so the server relays real changes, but never Start or Select (a seat of 1 to 4
+    // pressing Start pauses everyone's fight; a real client turns its own Start into the personal pause and sends none)
+    inline uint16_t buttonsOf(uint32_t f)
+    {
+        constexpr uint16_t kStartSelect = 0x0009;
+        return static_cast<uint16_t>((0xFFFFu & ~(f * 2654435761u >> 8)) | kStartSelect);
+    }
+
     namespace detail
     {
         constexpr int kMonsters[8] = {1, 2, 3, 4, 5, 7, 8, 9};   // eight playable species (wotm_monsters.hpp)
@@ -229,7 +237,7 @@ namespace wotm_net::load
             {
                 std::this_thread::sleep_until(t0 + frame * f);
                 PadState s;
-                s.buttons = static_cast<uint16_t>(0xFFFFu & ~(f * 2654435761u >> 8));   // varied, so the server relays real changes
+                s.buttons = buttonsOf(f);
                 for (auto &c : clients)
                     c->pushSample(s);
                 for (size_t i = 0; i < clients.size(); ++i)

@@ -7733,6 +7733,21 @@ namespace
         CHECK(wotm_net::load::summary(r, o).find(" + 2 watcher(s)") != std::string::npos);
     }
 
+    // the load bots press varied buttons, never Start or Select: a seat of 1 to 4 pressing Start pauses everyone's fight (a real client
+    // turns its own Start into the personal pause and sends none), and Select is not a fighting button
+    TEST(load_bots_never_press_start_or_select)
+    {
+        constexpr uint16_t kStart = 0x0008, kSelect = 0x0001;   // pressed = bit clear (active low)
+        uint16_t changed = 0;
+        for (uint32_t f = 0; f < 10000; ++f)
+        {
+            const uint16_t b = wotm_net::load::buttonsOf(f);
+            CHECK((b & kStart) != 0 && (b & kSelect) != 0);
+            changed |= static_cast<uint16_t>(b ^ wotm_net::load::buttonsOf(f + 1));
+        }
+        CHECK((changed & 0xFFF6u) == 0xFFF6u);   // every other button still changes
+    }
+
     TEST(load_summary_reports_the_slowest_match_against_the_nominal_rate)
     {
         wotm_net::load::Result r;
