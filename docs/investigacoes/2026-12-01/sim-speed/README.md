@@ -127,11 +127,59 @@ Native played-frame pairs: 1 vs 1 -0.005 ms (se 0.031), 8 monsters -0.167 ms (se
 before (sd 25 to 87 ms). A small gain: the normalizations were a smaller share of the programs in a real frame than the per-call
 bench under load suggested.
 
+## 4. The wrapper without the memset (`sightama/vu0-wrapper`, from `wip/browser`)
+
+`executeVU0Microprogram` memsets the 600-byte `VU1State` and copies 32 vf registers, 16 vi and the rest each way on every call
+(`copyVu0ContextToState`, `copyVu0StateToContext`, a PS2Recomp seam). Profile (`tools/sample_game.sh`, native arm64, 1 vs 1), samples
+below `executeVU0Microprogram` (11% of the game thread): the wrapper's own code 16.1%, `_platform_memset` 8.3%, the lookup 1.4%, the
+programs the rest.
+
+Two versions, each timed with `WOTM_SIMAB=wrap` (the old wrapper and the new one alternate every frame; synctest back 2, 5 minutes;
+native by thread CPU, browsers by wall clock, redone frames):
+
+- A, masked copies: the generator recorded, per program, the vf registers it reads or writes (copied in) and writes (copied back),
+  from its pipeline model's register usage, checked against the registers the emitted code names; the wrapper copied only those, with no
+  memset. `WOTM_VU0AB` checked the masks on every call (the registers outside the in-mask filled with garbage): a mask with one register
+  removed by hand gave 2 million mismatches in 7 million calls, the real masks none. The programs touch 6 to 31 of the 32 registers.
+- B, the full copy without the memset: the seam splits `copyVu0RegistersToState` out of `copyVu0ContextToState` and the native path
+  calls it alone. A program reads only the registers and flags, sets the pc and cycles it ends with, and never sets the stop causes the
+  copy back reads, so the clearing changes nothing it sees.
+
+| redone frame, old -> new | A, masked copies | B, no memset |
+|---|---|---|
+| native 1 vs 1 | 3.045 -> 3.016 ms (-1.0%) | 4.125 -> 4.097 ms (-0.7%) |
+| native 8 monsters, 30 Hz | 5.832 -> 5.768 ms (-1.1%) | 7.673 -> 7.603 ms (-0.9%) |
+| Chromium 1 vs 1 | 3.737 -> 3.838 ms (+2.7%) | 4.023 -> 4.005 ms (-0.4%) |
+| Chromium 8 monsters | 7.527 -> 7.727 ms (+2.7%) | 8.100 -> 8.039 ms (-0.8%) |
+| Chrome 1 vs 1 | 4.008 -> 4.122 ms (+2.8%) | |
+| Chrome 8 monsters | 8.218 -> 8.397 ms (+2.2%) | |
+| Firefox 1 vs 1 | 6.725 -> 6.598 ms (-1.9%) | 8.837 -> 8.715 ms (-1.4%) |
+| Firefox 8 monsters | 12.207 -> 11.996 ms (-1.7%) | 16.105 -> 15.848 ms (-1.6%) |
+
+The machine's load differed between the runs (other workers), so compare within a column. An A/A run in Chromium (`WOTM_SIMAB=vu0`
+with `WOTM_VU0_EXACT=1`: both arms the same code) gave +0.2% (1 vs 1) and +0.1% (8 monsters) on the redone frames, so A's +2.7% in V8
+is real: the masked loop (a count-trailing-zeros loop per register) costs more there than the straight 32-register copy. Natively A
+and B save about the same; the profile after A shows the memset gone and the wrapper's own code no cheaper. B is the change: same
+gain or better on every engine, a few lines in the seam and nothing in the generator.
+
+B again, rebased on `wip/browser` at 668c000e (the commit in the PR), the same runs:
+
+| redone frame, old -> new | 1 vs 1 | 8 monsters, 30 Hz |
+|---|---|---|
+| native (thread CPU) | 2.707 -> 2.684 ms (-0.8%) | 5.477 -> 5.429 ms (-0.9%) |
+| Chromium | 3.465 -> 3.460 ms (-0.1%) | 7.203 -> 7.177 ms (-0.4%) |
+| Firefox | 6.052 -> 5.948 ms (-1.7%) | 11.433 -> 11.250 ms (-1.6%) |
+| Chrome | 3.324 -> 3.316 ms (-0.2%) | 7.295 -> 7.267 ms (-0.4%) |
+
+Native played-frame pairs: 1 vs 1 +0.004 ms (se 0.040), 8 monsters -0.166 ms (se 0.100). A small gain: about 1% natively, 1.6% in Firefox, under half a percent in Chrome and Chromium.
+
+Bit-exactness on that build: every synctest 0 mismatches (native 1 vs 1 17,100 checks, 8 monsters 7,200; Chromium 14,400 and 5,700;
+Firefox 8,700 and 4,500; Chrome 14,700 and 5,700); `WOTM_VU0AB` 21 million calls 1 vs 1 and 18 million with 8 monsters, 0 mismatches;
+`vu0bench --samples` 840 calls, 0 differ; the native and wasm unit tests pass.
+
 ## Next
 
-The wrapper is now the larger VU0 cost (about 4% of the native frame against about 6% for the programs): `executeVU0Microprogram`
-memsets the 600-byte `VU1State` and copies 32 vf registers, 16 vi and the rest each way on every call (`copyVu0ContextToState`,
-`copyVu0StateToContext` in `ps2_runtime.cpp`, a PS2Recomp seam: `tools/regen_runtime_patch.sh`). Cheapest first step: drop the memset
-(zero only the fields the copy doesn't set) and copy vf with 16-byte moves. Beyond it, the generated programs could read and write the
-EE context's `vu0_vf` directly and skip both copies, with the lookup's per-call work (`readModes`, counters) hoisted to the generation
-change.
+The wrapper's copies themselves stay (16% of the VU0 call natively). Removing them needs the generated programs to read and write the
+EE context's `vu0_vf`, `vi` and flags directly instead of a `VU1State` (a generator change plus a seam that hands the program the
+context), with the lookup's per-call work (`readModes`, counters) hoisted to the code generation change. Masks alone don't pay (A
+above).
