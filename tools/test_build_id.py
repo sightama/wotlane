@@ -41,6 +41,57 @@ def make_tree(root, ver='14.44.35207', native_text='int a;\n', crlf=False):
     return repo, runtime
 
 
+# The parts of wotm_live.inc that only draw, present or collect what the window draws (wotm_live.inc includes them)
+LIVE_PRESENTATION = ('native/runtime/wotm_bootscreen.inc', 'native/runtime/wotm_window.inc', 'native/runtime/wotm_framecapture.inc',
+                     'native/runtime/wotm_present.inc')
+
+# The ways code changes what the game computes: a writable pointer to guest RAM (a hook's uint8_t *rdram; a const one only reads), a
+# cast that drops const, a write into guest RAM, the EE's context, the runtime, a hook it registers, a g_wotm* global it sets
+WRITES = re.compile(r'(?<!const )\buint8_t \*rdram|const_cast<uint8_t|rdram\[[^\]]*\]\s*(=[^=]|\|=|&=|\+=|-=)|R5900Context|ctx->|'
+                    r'runtime->|PS2Runtime &|registerFunction|hostLeaf|ps2_stubs::|setReturn|setReg|'
+                    r'g_wotm\w*\s*(=[^=]|\|=|&=|\+=|-=)|\+\+g_wotm|g_wotm\w*\+\+')
+# and an atomic write to a global the simulation reads
+ATOMIC_WRITE = re.compile(r'\b(g_\w+)\.(store|fetch_\w+|exchange)\(')
+
+
+def strip_comments(text):
+    return re.sub(r'//[^\n]*|/\*.*?\*/', '', text, flags=re.S)
+
+
+_sim_reads = None
+
+
+def simulation_reads():
+    """The g_ names the simulation mentions: SIMULATION's files and the runtime patches (comments and a std::atomic declaration
+    left out, so a global the simulation only declares for the window, like settings::g_presentHz, is not read by it)."""
+    global _sim_reads
+    if _sim_reads is None:
+        texts = []
+        for rel in build_id.SIMULATION:
+            root = build_id.REPO / rel
+            texts += [p.read_text(errors='replace') for p in ([root] if root.is_file() else root.rglob('*')) if p.is_file()]
+        texts += [p.read_text(errors='replace') for p in (build_id.REPO / 'tools' / 'runtime_patch').glob('*.patch')]
+        names = set()
+        for t in texts:
+            t = re.sub(r'std::atomic<[^>]*>\s+g_\w+', '', strip_comments(t))
+            names |= set(re.findall(r'\bg_\w+', t))
+        _sim_reads = names
+    return _sim_reads
+
+
+def game_state_write(text, sim_reads=None):
+    """The first way the text changes what the game computes (WRITES, or ATOMIC_WRITE to a name in sim_reads, by default
+    simulation_reads()), or None. A pattern check, not a proof."""
+    text = strip_comments(text)
+    if m := WRITES.search(text):
+        return m.group(0)
+    reads = simulation_reads() if sim_reads is None else sim_reads
+    for m in ATOMIC_WRITE.finditer(text):
+        if m.group(1) in reads:
+            return m.group(0)
+    return None
+
+
 INCLUDE = re.compile(r'^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>|(\S+))', re.M)
 
 
@@ -321,17 +372,53 @@ class SimulationIdTest(unittest.TestCase):
                     self.ids(repo, runtime)
 
     def test_presentation_files_do_not_write_game_state(self):
-        # the ways code here changes what the game computes: the EE's memory or context, a hook it registers, a host global the
-        # game's hooks read (g_wotm*); a pattern check, so a listed file that does any of them fails
-        writes = re.compile(r'rdram\[|rdram \+|rdram\)|uint8_t \*rdram|const_cast<uint8_t|R5900Context|ctx->|runtime->|PS2Runtime &|'
-                            r'registerFunction|hostLeaf|ps2_stubs::|setReturn|setReg|'
-                            r'g_wotm\w*\s*(=[^=]|\|=|&=|\+=|-=)|\+\+g_wotm|g_wotm\w*\+\+|\bg_\w+\.(store|fetch_\w+|exchange)\(')
+        # the ways code here changes what the game computes (game_state_write); a pattern check, so a listed file that does any of
+        # them fails
         for rel in build_id.PRESENTATION:
             root = build_id.REPO / rel
             files = [root] if root.is_file() else [p for p in root.rglob('*') if p.suffix in ('.hpp', '.h', '.cpp', '.inc')]
             for p in files:
-                found = writes.search(p.read_text(errors='replace'))
-                self.assertIsNone(found, f'{p.relative_to(build_id.REPO)} looks like simulation code')
+                found = game_state_write(p.read_text(errors='replace'))
+                self.assertIsNone(found, f'{p.relative_to(build_id.REPO)} looks like simulation code: {found}')
+
+    def test_the_write_check_tells_reading_the_game_from_changing_it(self):
+        # a hook that takes the guest RAM read-only (const) only reads it; an atomic that only presentation code reads is the
+        # window's business; an atomic the simulation reads, a writable RAM pointer, a const_cast and a cheat are the game's
+        sim_reads = {'g_simRead'}
+        self.assertIsNone(game_state_write('void wotmHudAnchor(const uint8_t *rdram, float cx) { if (!rdram) return; }', sim_reads))
+        self.assertIsNone(game_state_write('static std::atomic<bool> g_drawOnly{false};\nvoid f() { g_drawOnly.store(true); }', sim_reads))
+        for text in ('void hook(uint8_t *rdram, R5900Context *c);', 'f(const_cast<uint8_t *>(rdram));', 'g_simRead.store(1);',
+                     'g_simRead.exchange(2);', 'g_wotmCheats = n;', 'g_wotmCheatKill |= 1;'):
+            self.assertIsNotNone(game_state_write(text, sim_reads), text)
+
+    def test_the_live_layer_keeps_only_simulation_code(self):
+        # wotm_live.inc is simulation (it installs hooks, writes the debug menu's cheats, takes the menu logo out of RAM and slews the
+        # vblank clock); its drawing, window, capture and present code is in presentation files it includes, so a render change does not
+        # move the simulation id. A drawing or window call back in wotm_live.inc fails here: it goes in one of those files
+        live = build_id.REPO / 'native' / 'runtime' / 'wotm_live.inc'
+        text = strip_comments(live.read_text(errors='replace'))
+        for rel in LIVE_PRESENTATION:
+            self.assertIn(rel, build_id.PRESENTATION)
+            self.assertIn(f'#include "{posixpath.basename(rel)}"', text, f'wotm_live.inc does not include {rel}')
+        drawing = re.compile(r'\b(Draw[A-Z]\w*|BeginDrawing|EndDrawing|ClearBackground|Begin\w*Mode|End\w*Mode|rl[A-Z]\w*|LoadFont\w*|'
+                             r'LoadRenderTexture|SetWindow\w*|SetTargetFPS|ToggleFullscreen|ToggleBorderlessWindowed)\s*\(')
+        found = drawing.search(text)
+        self.assertIsNone(found, f'wotm_live.inc draws or manages the window ({found and found.group(0)}): move it to a presentation file')
+
+    def test_a_change_in_the_live_presentation_files_leaves_the_simulation_id(self):
+        with tempfile.TemporaryDirectory() as a:
+            repo, runtime = make_tree(Path(a))
+            for rel in LIVE_PRESENTATION + ('native/runtime/wotm_live.inc',):
+                (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+                (repo / rel).write_text('// draws\n')
+            sim, full = self.ids(repo, runtime)
+            for rel in LIVE_PRESENTATION:
+                (repo / rel).write_text('// draws it another way\n')
+                self.assertEqual(sim, self.ids(repo, runtime)[0], rel)
+                self.assertNotEqual(full, self.ids(repo, runtime)[1], rel)
+                full = self.ids(repo, runtime)[1]
+            (repo / 'native' / 'runtime' / 'wotm_live.inc').write_text('// installs a hook\n')
+            self.assertNotEqual(sim, self.ids(repo, runtime)[0])
 
 
 def make_clang_tree(root, ver, cpu):
