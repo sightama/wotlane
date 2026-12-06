@@ -190,7 +190,7 @@ inline void drawOverlay()
 }
 } // namespace wotm_boot
 
-// WOTM_HEADLESS=1: the game with no window, GL context or audio device, the server's own copy of a fight (wotm_server --sim). The
+// WOTM_HEADLESS=1: the game with no window, GL context or audio device, the server's own copy of a fight (wotm_server --sim-exe). The
 // main thread only waits for the game thread (ps2_runtime.cpp run), nothing is captured for drawing (the capture turns on with the first
 // present), fight frames run unpaced (each starts once its inputs are in: wotm_overrides.cpp waitMinRateByVblanks) and the sound
 // engine runs with no output (wotm_sync.inc frame). The fight's state is the same bits as a windowed run's (tools/headless_check.sh).
