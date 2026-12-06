@@ -580,10 +580,13 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   copy every seat followed (`SceneSeats`). The copy draws seat 1's view always and every followed seat's besides, each `ScenePart`
   naming its seat: seats 2 to 4 from its game views 1 to 3 (the quadrants), each with its own HUD (the hooks keep a followed seat's
   fades, health-icon quads, text and enemy bars apart, moved to the whole screen as that seat's player sees them; from the frame after
-  the seat is followed). A spectator gets its seat's frames while they keep up with seat 1's (within `kSceneStale`, 15 of the copy's
-  frames), and seat 1's otherwise: before the copy draws that seat, or when it stops (a frame without that view). A seat nobody
-  follows any more has its frames dropped. Each extra seat costs the copy about 0.1 to 0.2 ms a frame at 8 to 16 monsters. The sound
-  is the copy's mix, for one listener.
+  the seat is followed). Seats 5 to 8 have no game view: the copy draws each followed one with its own chase camera, as a player of that
+  seat sees it (a collection of the whole scene per seat, `chaseScene`/`chaseCamera` per seat, the seat's HUD block from
+  `emitChaseHud`, the particles turned to its camera with `Snapshot::fxCam`, which the frame carries). A spectator gets its seat's
+  frames while they keep up with seat 1's (within `kSceneStale`, 15 of the copy's frames), and seat 1's otherwise: before the copy
+  draws that seat, or when it stops (a frame without that view). A seat nobody follows any more has its frames dropped. Each extra
+  seat costs the copy about 0.1 to 0.2 ms a frame at 8 to 16 monsters for seats 2 to 4, and 0.25 to 0.4 ms for seats 5 to 8 (their
+  scene is not culled, so their frames are bigger too). The sound is the copy's mix, for one listener.
 - **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; a newer frame replaces one
   not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
   only. A frame is recorded quantized (`native/runtime/wotm_thin.inc`, `wotm_scenestream.hpp`): a world item's affine matrix as its

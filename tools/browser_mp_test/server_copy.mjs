@@ -212,6 +212,15 @@ try {
     while (Date.now() < seatsUntil && !/\[thin\] other seats: \d+ frames drawn/.test(copyLog())) await sleep(1000);
     check('the copy draws the seat it follows', /\[thin\] other seats: \d+ frames drawn/.test(copyLog()),
       /\[thin\] other seats:[^\n]*/.exec(copyLog())?.[0] ?? 'no other seat drawn');
+    // seat 5 has no game view: the copy draws its chase camera's
+    await thin.page.keyboard.down('Digit5');
+    await sleep(200);
+    await thin.page.keyboard.up('Digit5');
+    const chased = () => [...copyLog().matchAll(/(\d+) chase views collected/g)].some((m) => Number(m[1]) > 0);
+    const chaseUntil = Date.now() + 25000;
+    while (Date.now() < chaseUntil && !chased()) await sleep(1000);
+    await thin.page.screenshot({ path: join(work, 'thin_seat5.png') }).catch(() => {});
+    check('the copy draws a followed chase seat', chased(), [...copyLog().matchAll(/\[thin\] other seats:[^\n]*/g)].pop()?.[0] ?? 'none');
   }
 
   let joiner = null;

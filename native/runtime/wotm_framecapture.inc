@@ -561,15 +561,19 @@ static wotm::Scene &captureScene(int view = 0)
 constexpr float kChaseBack = 260.f, kChaseUp = 380.f, kChaseMargin = 25.f, kChaseWallMargin = 5.f, kChaseMinDist = 150.f;
 static unsigned g_chasePulled = 0;   // frames the eye was pulled in, since the last [chase] line
 static double g_chaseAvoidUs = 0, g_chaseAvoidWorstUs = 0;   // time in the building queries per frame (sum and worst), same period
-static wotm::Scene &chaseScene()
+// one per seat 5 to 8 (k 0 to 3): a local player's, or a seat thin spectators follow on the server's copy (wotm_thin.inc)
+static wotm::Scene &chaseScene(int k)
 {
-    static wotm::Scene s;   // collection only, like captureScene
-    return s;
+    static wotm::Scene s[4];   // collection only, like captureScene
+    return s[std::clamp(k, 0, 3)];
 }
-static wotm::GameCamera chaseCamera(const wotm::Ram &ram, uint32_t monster, float fovy)
+static wotm::GameCamera chaseCamera(const wotm::Ram &ram, uint32_t monster, float fovy, int k)
 {
-    static bool init = false;
-    static float pos[3], look[3], dir[2] = {0.f, 1.f};
+    k = std::clamp(k, 0, 3);
+    static bool inits[4] = {};
+    static float poss[4][3], looks[4][3], dirs[4][2] = {{0.f, 1.f}, {0.f, 1.f}, {0.f, 1.f}, {0.f, 1.f}};
+    bool &init = inits[k];
+    float(&pos)[3] = poss[k], (&look)[3] = looks[k], (&dir)[2] = dirs[k];
     wotm::GameCamera c;
     const uint32_t cs = ram.u32(monster + 0xC);   // Monster::m_cs
     if (!ram.ok(cs, 0x60))
@@ -582,9 +586,10 @@ static wotm::GameCamera chaseCamera(const wotm::Ram &ram, uint32_t monster, floa
         dir[0] = fx / fn, dir[1] = fy / fn;
     float want[3] = {p[0] - dir[0] * kChaseBack, p[1] - dir[1] * kChaseBack, p[2] + kChaseUp};
     const float wantLook[3] = {p[0], p[1], p[2] + 60.f};
-    wotm::Scene &scene = chaseScene();
+    wotm::Scene &scene = chaseScene(k);
     {   // the buildings it remembers are the last stage's after a load (a new world, or the frame count starting over)
-        static uint32_t world = 0, frame = 0;
+        static uint32_t worlds[4] = {}, frames[4] = {};
+        uint32_t &world = worlds[k], &frame = frames[k];
         const uint32_t wc = ram.u32(wotm::addr::world), entry = ram.ok(wc, 4) ? ram.u32(wc) : 0, g = ram.u32(wotm::sym::g_frame);
         if (entry != world || g < frame)
             scene.blockers.clear();
@@ -804,20 +809,24 @@ static void wotmCollectFrame(const uint8_t *rdram)
     // is kept here)
     // players 5..16: the whole scene (without the game views' culling) with the chase camera; its particles go into the shadow copy
     // and project with view 0's matrix swapped for the chase camera's (Snapshot::fxCam, Scene::aimFxRam)
-    if (haveScene && wotm_live::localView() >= 4)
+    // (a local player's of seat 5 to 8, and on the server's copy every such seat a thin spectator follows: wotm_thin::g_chase)
+    const int localChase = wotm_live::localView() >= 4 ? wotm_live::localView() - 4 : -1;
+    for (int k = 0; k < 4 && haveScene; ++k)
     {
-        const int k = wotm_live::localView() - 4;
+        if (k != localChase && !wotm_thin::chaseWanted(k))
+            continue;
+        const auto chaseAt = std::chrono::steady_clock::now();   // a followed seat's costs the copy this (wotm_thin::g_chaseMs)
         const uint32_t m = ram.u32(wotm::sym::shellGame + 0x120380u + 4u * uint32_t(4 + k));   // TheGame::m_monsters[4 + k]
         if (ram.ok(m, 0x100))
         {
-            wotm::Scene &cc = wotm_live::chaseScene();
+            wotm::Scene &cc = wotm_live::chaseScene(k);
             cc.wide = cap.wide;
             cc.fovCull = false;
             cc.fx.fovCull = false;
             cc.vctx = wotm::readViewCtx(ram, 0);
             // the camera before collection: its eye and the segment to the monster pick the transparent buildings (Scene::nativeEye)
             const wotm::GameCamera v0g = wotm::readGameCamera(ram, 0);
-            const wotm::GameCamera chaseCam = wotm_live::chaseCamera(ram, m, v0g.ok ? v0g.fovy : 63.7f);
+            const wotm::GameCamera chaseCam = wotm_live::chaseCamera(ram, m, v0g.ok ? v0g.fovy : 63.7f, k);
             cc.nativeEye.on = chaseCam.ok;
             if (chaseCam.ok)
             {
@@ -844,10 +853,10 @@ static void wotmCollectFrame(const uint8_t *rdram)
                 if (std::none_of(fxAll.begin(), fxAll.end(), [&](const wotm::FxSystem &e) { return e.base == s.base; }))
                     fxAll.push_back(s);
             multi = true;
-            static unsigned logged = 0;
-            static unsigned ghostFrames = 0;   // frames with some building made transparent for the chase camera
+            static unsigned loggedK[4] = {}, ghostFramesK[4] = {};   // frames with some building made transparent for that chase camera
+            unsigned &logged = loggedK[k], &ghostFrames = ghostFramesK[k];
             ghostFrames += cc.ghosted > 0;
-            if (ch->cam.ok && ++logged % 300u == 0)
+            if (k == localChase && ch->cam.ok && ++logged % 300u == 0)
             {
                 const uint32_t cs = ram.u32(m + 0xC);
                 const float dx = ch->cam.pos[0] - ram.f32(cs + 0x10), dy = ch->cam.pos[1] - ram.f32(cs + 0x14), dz = ch->cam.pos[2] - ram.f32(cs + 0x18);
@@ -858,8 +867,13 @@ static void wotmCollectFrame(const uint8_t *rdram)
                 wotm_live::g_chasePulled = 0;
                 wotm_live::g_chaseAvoidUs = wotm_live::g_chaseAvoidWorstUs = 0;
             }
-            sn.chase = std::move(ch);
+            if (k == localChase)
+                sn.chase = ch;
+            if (wotm_thin::chaseWanted(k))
+                wotm_thin::g_chase[k] = std::move(ch);
         }
+        if (wotm_thin::chaseWanted(k))
+            wotm_thin::g_chaseMs += wotm_thin::msSince(chaseAt), ++wotm_thin::g_chaseFrames;
     }
     static float prevMats[wotm_live::kMaxViews][16];
     static bool havePrev = false;
