@@ -146,6 +146,7 @@ namespace wotm_world
     // previous frame and the pad entry its movement ran on (MonsterDynamics at Monster+0x100, PadFlags at Monster+0x5040). One line per
     // monster per frame: frame slot playerNum x y z rotz velx vely velz angvelz motx moty motw speed cfg run strafe accel decel falling
     // stateOffset refStateOffset fwd back left right jump groundSpeed turnMaxRate turnAccel turnDrag turnModZeroAtSpeed turnModMin gravity
+    // boostFull raging boostSpeedMod rageSpeedMod height (Monster::getHeight: m_bodyHeight + m_heightAboveCOG)
     FILE *g_moveLog = nullptr;
     void moveLog(uint8_t *rdram, uint32_t m, int s)
     {
@@ -156,14 +157,14 @@ namespace wotm_world
         const uint32_t cfg = FAST_READ32(m + 0x130u) & 3u, c = m + 0x134u + cfg * 0x20u;
         const auto rd16 = [rdram](uint32_t a) { uint16_t v; std::memcpy(&v, rdram + a, 2); return static_cast<unsigned>(v); };
         const auto rel = [rdram, m](uint32_t a) { return static_cast<int>((FAST_READ32(a) & 0x1FFFFFFFu) - m); };
-        std::fprintf(g_moveLog, "%u %d %d %.4f %.4f %.4f %.5f %.4f %.4f %.4f %.5f %.4f %.4f %.4f %.4f %u %.4f %.4f %.4f %.4f %d %d %d %u %u %u %u %u %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
+        std::fprintf(g_moveLog, "%u %d %d %.4f %.4f %.4f %.5f %.4f %.4f %.4f %.5f %.4f %.4f %.4f %.4f %u %.4f %.4f %.4f %.4f %d %d %d %u %u %u %u %u %.4f %.4f %.4f %.4f %.4f %.4f %.4f %d %d %.4f %.4f %.4f\n",
                      wotm_sync::g_index, s, static_cast<int>(FAST_READ32(m + 0x18u)), rdFloat(rdram, cs + 0x10u), rdFloat(rdram, cs + 0x14u),
                      rdFloat(rdram, cs + 0x18u), rdFloat(rdram, cs + 0x68u), rdFloat(rdram, m + 0x1E0u), rdFloat(rdram, m + 0x1E4u),
                      rdFloat(rdram, m + 0x1E8u), rdFloat(rdram, m + 0x208u), rdFloat(rdram, m + 0x220u), rdFloat(rdram, m + 0x224u),
                      rdFloat(rdram, m + 0x22Cu), rdFloat(rdram, m + 0x240u), cfg, rdFloat(rdram, c + 0xCu), rdFloat(rdram, c + 0x10u),
                      rdFloat(rdram, c + 0x18u), rdFloat(rdram, c + 0x1Cu), static_cast<int>(static_cast<int8_t>(FAST_READ8(m + 0x280u))),
                      rel(m + 0x34u), rel(m + 0x7978u), rd16(entry + 0x12u), rd16(entry + 0x14u), rd16(entry + 0x1Au), rd16(entry + 0x1Cu),
-                     rd16(entry + 0x2Au), rdFloat(rdram, m + 0x250u), rdFloat(rdram, m + 0xC8u), rdFloat(rdram, m + 0xCCu), rdFloat(rdram, m + 0xD0u), rdFloat(rdram, 0x006F7D1Cu), rdFloat(rdram, 0x006F7D20u), rdFloat(rdram, 0x002B35A0u + 0x1203C4u));
+                     rd16(entry + 0x2Au), rdFloat(rdram, m + 0x250u), rdFloat(rdram, m + 0xC8u), rdFloat(rdram, m + 0xCCu), rdFloat(rdram, m + 0xD0u), rdFloat(rdram, 0x006F7D1Cu), rdFloat(rdram, 0x006F7D20u), rdFloat(rdram, 0x002B35A0u + 0x1203C4u), static_cast<int>(static_cast<int8_t>(FAST_READ8(m + 0xF4u))), static_cast<int>(static_cast<int8_t>(FAST_READ8(m + 0xF5u))), rdFloat(rdram, m + 0x490u), rdFloat(rdram, m + 0x4A0u), rdFloat(rdram, m + 0xB4u) + rdFloat(rdram, m + 0xB8u));
     }
 
     // Monster::update entry: a monster that stands again can be counted again; Grow's size

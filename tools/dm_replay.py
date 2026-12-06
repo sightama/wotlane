@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
 # ABOUTME: Prediction spike (scratch branch, not for merge): replays a movement model for each monster from its true state K frames
-# ABOUTME: back plus the pad entries since, against a WOTM_MOVELOG log, and reports the position error per monster state.
-"""usage: python3 tools/dm_replay.py <movelog> [<movelog>...] --step 1|2 [--ks 2,4] [--csv out.csv]
+# ABOUTME: back plus the pad entries since, against WOTM_MOVELOG logs, and reports the position error per monster state.
+"""usage: python3 tools/dm_replay.py <movelog> [<movelog>...] --step 1|2 [--ks 2,4] [--turn model|reckon] [--alpha 1] [--no-wall]
 
 A WOTM_MOVELOG line (native/runtime/wotm_world.inc, scratch branch) is logged at a Monster::update entry of frame f: the state after
-frame f - 1 and the pad entry frame f - 1 moved on. For every frame t and slot, three predictions of the position at t start from the
-true state at t - K, which a server would have sent a round trip ago:
+frame f - 1 and the pad entry frame f - 1 moved on; its velocity moves the monster from line f to line f + 1. For every frame t and
+slot, four predictions of the position at t start from the true states at t - K - 1 and t - K, which a server would have sent a round
+trip ago:
   hold    the position at t - K (a thin client with no prediction draws this)
-  vel     the position at t - K plus K frames of its velocity then (dead reckoning)
-  model   a port of the documented foot movement (include/game/monster_dynamics.h, src/game/MonsterDynamics.cpp: target speed from
-          the stick, speed chasing it with footAccel / footDecel, turn rate from the turn input, gravity while falling), fed the pad
-          entries of frames t - K + 1 .. t (what the device knows of its own presses) and the tunables of the state at t - K
-The error is the horizontal distance to the true position at t, in game units (feet) and in frames of the monster's top run speed.
-Windows across a teleport (a respawn: one frame moving more than 10 frames of top speed) are left out and counted.
+  vel     the position at t - K plus K frames of its velocity then (dead reckoning, no inputs)
+  model   the documented foot movement (include/game/monster_dynamics.h, src/game/MonsterDynamics.cpp): target speed from the stick
+          (times the rage or boost speed modifier), speed chasing it with footAccel / footDecel, turn rate from the turn input, and the
+          velocity set to speed x (facing, motion vector), which the logs show the game's velocity equals in the run state. It steers
+          only from the locomotion states (idle, run) the monster was in at t - K; from any other state it dead-reckons like
+          `vel` (with gravity while falling). Fed the pad entries of frames t - K + 1 .. t (what the device knows of its own presses)
+          and the tunables of the state at t - K.
+  dm      `vel` while the stick holds steady, `model` once the device's own stick changed in the window (stick_changed)
+`vel`, `model` and `dm` clip their moves against the last known wall (wall(); --no-wall turns it off): collision keeps the game's
+velocity at full speed while the monster stands against a building, which a native model would read from the collision volumes.
+The error is the horizontal distance to the true position at t, in game units and in the monster's heights (Monster::getHeight), and
+the heading error in degrees. Windows across a teleport (a respawn: one frame moving more than 10 frames of top speed) are left out
+and counted.
 """
 import argparse
 import math
@@ -20,14 +28,17 @@ import statistics
 from collections import defaultdict
 
 COLS = ('f s pn x y z rz vx vy vz avz motx moty motw speed cfg run strafe accel decel falling st ref fwd back left right jump '
-        'gspeed tmax tacc tdrag tzero tmin grav').split()
-STATES = {  # embedded state offsets in Monster (comments in src/game and docs/passos/ESPINHA.md)
-    0x79AC: 'run', 0x7A90: 'dash', 0x7AD4: 'jump', 0xF0B0: 'flight', 0xEFE0: 'climb', 0x7DA0: 'block', 0x7DD8: 'counter',
-    0x7E30: 'hit', 0x11100: 'hit', 0x10714: 'hit', 0x10BA0: 'hit', 0x106E0: 'hit', 0xDDCC: 'held', 0xE990: 'held',
-    0xDCE0: 'grab', 0xDD54: 'grab', 0xEF40: 'grab', 0x1074C: 'grab', 0xFD40: 'attack', 0xFA1C: 'attack', 0x10CF0: 'attack',
-    0x10E90: 'attack', 0x10D50: 'attack', 0x10D90: 'attack', 0x7980: 'attack', 0x10E70: 'other', 0xFE20: 'other', 0xFE38: 'other',
-    0x11114: 'other',
+        'gspeed tmax tacc tdrag tzero tmin grav boost rage bmod rmod height').split()
+STATES = {  # embedded state offsets in Monster (include/game/game.h:50, comments in src/game; idle: src/game/MonsterInit.cpp:238)
+    0x7984: 'idle', 0x79AC: 'run', 0x7A90: 'dash', 0x7AD4: 'jump', 0xF0B0: 'flight', 0xEFE0: 'climb', 0x7DA0: 'block', 0x7DD8: 'counter',
+    0x7E30: 'hit', 0x7EA0: 'hit', 0x11100: 'hit', 0x10714: 'hit', 0x10BA0: 'hit', 0x106E0: 'hit', 0xDDCC: 'held', 0xDE30: 'held',
+    0xE3E0: 'held', 0xE990: 'held', 0xDC70: 'grab', 0xDCE0: 'grab', 0xDD54: 'grab', 0xEF40: 'grab', 0x1074C: 'grab', 0xFD40: 'attack',
+    0xFA1C: 'attack', 0x10CF0: 'attack', 0x10E90: 'attack', 0x10D50: 'attack', 0x10D90: 'attack', 0xF3F0: 'attack', 0x7980: 'attack', 0x8450: 'dead',
+    0x10E70: 'other', 0xFE20: 'other', 0xFE38: 'other', 0x11114: 'other',
 }
+LOCOMOTION = ('idle', 'run')   # dash has its own sub-states (src/game/MovementStates.cpp:228), not ported: it dead-reckons
+MOVEMENT = LOCOMOTION + ('dash', 'jump', 'flight')   # the states a movement model covers (steered or dead-reckoned)
+PINNED = 'run, pinned on a wall (AI)'   # run windows that start pinned (mark_pinned), reported apart from free running
 
 
 def load(path):
@@ -42,56 +53,84 @@ def load(path):
     return by_slot
 
 
+def mark_pinned(slots, dt):
+    """Sets 'pinned' on every line whose monster has run against a wall for the last second: its net move over that second is under
+    20% of what its velocities said. The AI does this for seconds at a time with 8 monsters (stuck in a corner, jittering)."""
+    n = round(1 / dt)
+    for rows in slots.values():
+        for f, r in rows.items():
+            back = [rows.get(f - j) for j in range(n + 1)]
+            r['pinned'] = False
+            if all(back) and all(state_name(q) == 'run' for q in back):
+                said = sum(math.hypot(q['vx'], q['vy']) * dt for q in back[1:])
+                r['pinned'] = said > 0 and math.hypot(r['x'] - back[-1]['x'], r['y'] - back[-1]['y']) < 0.2 * said
+
+
 def state_name(r):
     off = int(r['st'])
-    if off == int(r['ref']):
-        return 'idle'
-    return STATES.get(off, f'state 0x{off & 0xFFFFFFFF:x}')
+    if off in STATES:
+        return STATES[off]
+    if 0x8470 <= off < 0xDCE0:   # the combo attack states: 0x8470 + group * 0x420 + step * 0xB0 (src/game/AiReflex.cpp:482)
+        return 'attack'
+    return f'state 0x{off & 0xFFFFFFFF:x}'
 
 
-def forward(theta, sign):
-    return sign * math.sin(theta), math.cos(theta)
-
-
-def heading_sign(slots, dt):
-    """+1 or -1: which of (sin, cos) or (-sin, cos) of rot.z the velocity follows while running straight on."""
-    score = {1: 0.0, -1: 0.0}
-    for rows in slots.values():
-        for r in rows.values():
-            sp = math.hypot(r['vx'], r['vy'])
-            if state_name(r) == 'run' and sp > 1e-3 and abs(r['motx']) < 0.05 and r['moty'] > 0.9:
-                for sg in (1, -1):
-                    fx, fy = forward(r['rz'], sg)
-                    score[sg] += (fx * r['vx'] + fy * r['vy']) / sp
-    return 1 if score[1] >= score[-1] else -1
+def forward(theta):
+    """The facing on the ground plane: rot.z = atan2(dx, dy) (src/game/Grapple.cpp:258)."""
+    return math.sin(theta), math.cos(theta)
 
 
 def gravity_fit(slots, dt):
-    """Median vertical velocity change per second between two falling frames with no stick-free special state (units/s^2)."""
+    """Median vertical velocity change per second between two falling frames in a jump (units/s^2)."""
     vals = []
     for rows in slots.values():
         for f, r in rows.items():
             q = rows.get(f - 1)
-            if q and r['falling'] and q['falling'] and state_name(r) in ('jump', 'idle', 'run') and q['vz'] > r['vz']:
+            if q and r['falling'] and q['falling'] and state_name(r) == 'jump' and q['vz'] > r['vz']:
                 vals.append((r['vz'] - q['vz']) / dt)
-    return statistics.median(vals) if vals else -32.0 * 30
+    return statistics.median(vals) if vals else 0.0
 
 
-def model(start, inputs, dt, sign, grav):
+def wall(prev, start, dt):
+    """The wall the monster pushed into on its last known frame: the unit direction of the part of its velocity at prev the game did
+    not move it by, or None when it moved freely (under 30% or 2 units short)."""
+    bx, by = prev['vx'] * dt - (start['x'] - prev['x']), prev['vy'] * dt - (start['y'] - prev['y'])
+    b = math.hypot(bx, by)
+    if b < max(2.0, 0.3 * math.hypot(prev['vx'], prev['vy']) * dt):
+        return None
+    return bx / b, by / b
+
+
+def clip(dx, dy, n):
+    """A move with its part into the wall n taken out (sliding along it)."""
+    p = dx * n[0] + dy * n[1] if n else 0.0
+    return (dx - p * n[0], dy - p * n[1]) if p > 0.0 else (dx, dy)
+
+
+def angle_diff(a, b):
+    return abs((a - b + math.pi) % (2 * math.pi) - math.pi)
+
+
+def model(start, inputs, dt, grav, alpha, turn_model=True, n=None):
+    """Position and heading after stepping the inputs from start, clipped against the wall n."""
     x, y, z = start['x'], start['y'], start['z']
+    vx, vy, vz = start['vx'], start['vy'], start['vz']
     th, om, sp = start['rz'], start['avz'], start['speed']
-    vz = start['vz']
     pmx, pmy = start['motx'], start['moty']
     falling = start['falling'] != 0
+    steer = state_name(start) in LOCOMOTION and not falling
     for r in inputs:
-        sx, sy = (r['right'] - r['left']) / 255.0, (r['fwd'] - r['back']) / 255.0
-        l2 = sx * sx + sy * sy
-        mx, my = (sx / math.sqrt(l2), sy / math.sqrt(l2)) if l2 > 1e-10 else (0.0, 1.0)
-        sp = max(0.0, sp * ((mx * pmx + my * pmy) * 0.5 + 0.5))
-        pmx, pmy = mx, my
-        st, fw = start['strafe'] * abs(sx), start['run'] * abs(sy)
-        target = 0.0 if st + fw <= 1e-10 else math.hypot(mx * st, my * fw)
-        if not falling:
+        if steer:
+            sx, sy = (r['right'] - r['left']) / 255.0, (r['fwd'] - r['back']) / 255.0
+            l2 = sx * sx + sy * sy
+            mx, my = (sx / math.sqrt(l2), sy / math.sqrt(l2)) if l2 > 1e-10 else (0.0, 1.0)
+            sp = max(0.0, sp * ((mx * pmx + my * pmy) * 0.5 + 0.5))
+            pmx, pmy = mx, my
+            st, fw = start['strafe'] * abs(sx), start['run'] * abs(sy)
+            target = 0.0 if st + fw <= 1e-10 else math.hypot(mx * st, my * fw)
+            mod = start['rmod'] if start['rage'] else start['bmod'] if start['boost'] else 0.0
+            if mod > 0.0:   # raging or boost full (updateFootMotion)
+                target *= mod
             if target > 0.0:
                 target = max(target, 0.35 * start['run'])
             if target > 0.0 and target - sp > 0.0:
@@ -100,24 +139,64 @@ def model(start, inputs, dt, sign, grav):
                 sp += -sp * start['decel'] * dt
             else:
                 sp = target
-        gs = abs(sp)
-        turn = r['motw'] if int(start['cfg']) == 3 else max(start['tmin'], 1.0 - gs / start['tzero']) * r['motw'] if start['tzero'] else 0.0
-        if abs(turn) > 1e-10 and start['tmax']:
-            a = start['tacc'] * turn
-            om += (a - om * abs(a) / start['tmax']) * dt
-        else:
-            om += -om * start['tdrag'] * dt
-        th += om * dt
-        fx, fy = forward(th, sign)
-        rx, ry = fy, -fx
-        vx, vy = (fx * my + rx * mx) * sp, (fy * my + ry * mx) * sp
-        if falling:
-            vx, vy = start['vx'], start['vy']
+            gs = math.hypot(vx, vy)
+            turn = 0.0
+            if int(start['cfg']) == 3:
+                turn = r['motw']
+            elif start['tzero']:
+                turn = max(start['tmin'], 1.0 - gs / start['tzero']) * r['motw']
+            if not turn_model:
+                pass
+            elif abs(turn) > 1e-10 and start['tmax']:
+                a = start['tacc'] * turn
+                om += (a - om * abs(a) / start['tmax']) * dt
+            else:
+                om += -om * start['tdrag'] * dt
+            th += om * dt
+            fx, fy = forward(th)
+            tvx, tvy = (fx * my + fy * mx) * sp, (fy * my - fx * mx) * sp
+            vx += alpha * (tvx - vx)
+            vy += alpha * (tvy - vy)
+        elif falling:
             vz += grav * dt
             z += vz * dt
-        x += vx * dt
-        y += vy * dt
-    return x, y, z
+        dx, dy = clip(vx * dt, vy * dt, n)
+        x += dx
+        y += dy
+    return x, y, th
+
+
+def windows(slots, k, dt, skip):
+    """(the state before the start, start state, the k states after it) for every slot and frame, and the number left out across a
+    teleport."""
+    out, teleports = [], 0
+    for rows in slots.values():
+        fs = sorted(rows)
+        lo = fs[0] + skip
+        for t in fs:
+            if t - k - 1 < lo or any((t - j) not in rows for j in range(k + 2)):
+                continue
+            win = [rows[t - j] for j in range(k + 1, -1, -1)]
+            top = max(win[1]['run'], 1e-3)
+            if any(math.hypot(win[i + 1]['x'] - win[i]['x'], win[i + 1]['y'] - win[i]['y']) > 10 * top * dt for i in range(k + 1)):
+                teleports += 1
+                continue
+            out.append(win)
+    return out, teleports
+
+
+def stick(r):
+    return (r['right'] - r['left']) / 255.0, (r['fwd'] - r['back']) / 255.0
+
+
+def stick_changed(a, b):
+    """A press the player made: the stick pushed or let go (past 0.2), turned more than 30 degrees, or the jump button changed.
+    The AI's analog values drift a little every frame, which is not a decision."""
+    (ax, ay), (bx, by) = stick(a), stick(b)
+    la, lb = math.hypot(ax, ay), math.hypot(bx, by)
+    if (la > 0.2) != (lb > 0.2) or (a['jump'] > 0) != (b['jump'] > 0):
+        return True
+    return la > 0.2 and lb > 0.2 and (ax * bx + ay * by) / (la * lb) < math.cos(math.radians(30))
 
 
 def pct(v, q):
@@ -127,60 +206,83 @@ def pct(v, q):
     return v[min(len(v) - 1, int(q * len(v)))]
 
 
+HEADER = ('state | share of time | hold p95 | vel p95 | model p95 | dm median / p95 / p99 | dm p95 in heights | dm over 1/10 height | '
+          'dm heading p95 (deg)')
+
+
+def row(name, share, e):
+    over = sum(v > 0.1 for v in e['rel']) / len(e['rel'])
+    return (f"{name} | {share:.1%} | {pct(e['hold'], .95):.1f} | {pct(e['vel'], .95):.1f} | {pct(e['model'], .95):.1f} | "
+            f"{pct(e['dm'], .5):.1f} / {pct(e['dm'], .95):.1f} / {pct(e['dm'], .99):.1f} | {pct(e['rel'], .95):.3f} | {over:.1%} | "
+            f"{pct(e['head'], .95):.1f}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('logs', nargs='+')
     ap.add_argument('--step', type=int, required=True, help='fields per frame: 1 = 60 Hz, 2 = 30 Hz')
     ap.add_argument('--ks', default='2,4')
     ap.add_argument('--skip', type=int, default=120, help='frames left out at the stage start')
+    ap.add_argument('--alpha', type=float, default=1.0, help='share of the way the velocity moves to speed x direction per frame')
+    ap.add_argument('--turn', choices=('model', 'reckon'), default='model', help='heading from the turn input, or its rate at t - K held')
+    ap.add_argument('--no-wall', action='store_true', help='do not clip moves against the last known wall')
     a = ap.parse_args()
     dt = a.step / 60.0
-    ks = [int(k) for k in a.ks.split(',')]
     runs = [load(p) for p in a.logs]
-    sign = heading_sign(runs[0], dt)
+    for slots in runs:
+        mark_pinned(slots, dt)
     grav = gravity_fit(runs[0], dt)
-    print(f'{len(runs)} log(s), {1 / dt:.0f} Hz, heading forward = ({"+" if sign > 0 else "-"}sin, cos) of rot.z, gravity fit {grav:.1f} u/s2')
-    for k in ks:
-        errs = defaultdict(lambda: defaultdict(list))   # state -> predictor -> errors in units
-        per_run = defaultdict(list)                     # state -> errors in frames of top run speed (model)
+    alpha = a.alpha
+    test = runs
+    top = statistics.median(r['run'] for s in test for rows in s.values() for r in rows.values())
+    height = statistics.median(r['height'] for s in test for rows in s.values() for r in rows.values())
+    print(f'{len(runs)} log(s), {1 / dt:.0f} Hz; gravity (fitted on the first log) {grav:.0f} u/s2, alpha {alpha:.2f}, turn {a.turn}, '
+          f'wall {"off" if a.no_wall else "last known"}; median top run speed {top:.0f} u/s ({top * dt:.1f} u per frame), median '
+          f'monster height {height:.0f} u')
+    for k in [int(v) for v in a.ks.split(',')]:
+        errs = defaultdict(lambda: defaultdict(list))
         frames = defaultdict(int)
         teleports = 0
-        for slots in runs:
-            for rows in slots.values():
-                fs = sorted(rows)
-                lo = fs[0] + a.skip
-                for t in fs:
-                    if t - k < lo or any((t - j) not in rows for j in range(k + 1)):
-                        continue
-                    win = [rows[t - j] for j in range(k, -1, -1)]
-                    top = max(win[0]['run'], 1e-3)
-                    if any(math.hypot(win[i + 1]['x'] - win[i]['x'], win[i + 1]['y'] - win[i]['y']) > 10 * top * dt for i in range(k)):
-                        teleports += 1
-                        continue
-                    s0, s1 = win[0], win[-1]
-                    name = state_name(s1)
-                    frames[name] += 1
-                    px, py, _ = model(s0, win[1:], dt, sign, grav)
-                    preds = {'hold': (s0['x'], s0['y']), 'vel': (s0['x'] + s0['vx'] * k * dt, s0['y'] + s0['vy'] * k * dt), 'model': (px, py)}
+        for slots in test:
+            wins, tp = windows(slots, k, dt, a.skip)
+            teleports += tp
+            for win in wins:
+                prev, s0, s1 = win[0], win[1], win[-1]
+                name = state_name(s1)
+                if name == 'run' and s0['pinned']:
+                    name = PINNED
+                frames[name] += 1
+                n = None if a.no_wall else wall(prev, s0, dt)
+                px, py, pth = model(s0, win[2:], dt, grav, alpha, a.turn == 'model', n)
+                dx, dy = clip(s0['vx'] * k * dt, s0['vy'] * k * dt, n)
+                vel = (s0['x'] + dx, s0['y'] + dy)
+                changed = any(stick_changed(s0, r) for r in win[2:])
+                preds = {'hold': (s0['x'], s0['y']), 'vel': vel, 'model': (px, py), 'dm': (px, py) if changed else vel}
+                heading = pth if changed else s0['rz'] + s0['avz'] * k * dt
+                loco = state_name(s0) in LOCOMOTION and name in LOCOMOTION
+                keys = ['all', name]
+                if loco:
+                    keys.append('walking, stick changed' if changed else 'walking, stick steady')
+                for key in keys:
                     for p, (qx, qy) in preds.items():
-                        e = math.hypot(qx - s1['x'], qy - s1['y'])
-                        errs[name][p].append(e)
-                        errs['all'][p].append(e)
-                    e = math.hypot(px - s1['x'], py - s1['y']) / (top * dt)
-                    per_run[name].append(e)
-                    per_run['all'].append(e)
+                        errs[key][p].append(math.hypot(qx - s1['x'], qy - s1['y']))
+                    errs[key]['rel'].append(errs[key]['dm'][-1] / s1['height'])
+                    errs[key]['head'].append(math.degrees(angle_diff(heading, s1['rz'])))
         total = sum(frames.values())
-        print(f'\nK = {k} frames ({k * dt * 1000:.0f} ms); {total} windows, {teleports} across a teleport left out')
-        print('state | share of time | hold median / p95 | vel median / p95 | model median / p95 / p99 | model p95 in frames of top run')
-        names = sorted(frames, key=lambda n: -frames[n])
-        for n in ['all'] + names:
-            e = errs[n]
-            share = 1.0 if n == 'all' else frames[n] / total
-            if n != 'all' and share < 0.005:
-                continue
-            print(f"{n} | {share:.1%} | {pct(e['hold'], .5):.2f} / {pct(e['hold'], .95):.2f} | {pct(e['vel'], .5):.2f} / "
-                  f"{pct(e['vel'], .95):.2f} | {pct(e['model'], .5):.2f} / {pct(e['model'], .95):.2f} / {pct(e['model'], .99):.2f} | "
-                  f"{pct(per_run[n], .95):.2f}")
+        print(f'\nK = {k} frames ({k * dt * 1000:.0f} ms); {total} windows, {teleports} across a teleport left out. Units; one frame of '
+              f'top run is {top * dt:.1f}, a tenth of the median height {height / 10:.1f}')
+        print(HEADER)
+        print(row('all', 1.0, errs['all']))
+        for name in sorted(frames, key=lambda v: -frames[v]):
+            if frames[name] / total >= 0.005:
+                print(row(name, frames[name] / total, errs[name]))
+        for key in ('walking, stick steady', 'walking, stick changed'):
+            if errs[key]['model']:
+                print(row(key, len(errs[key]['model']) / total, errs[key]))
+        other = sum(v for name, v in frames.items() if name not in MOVEMENT + (PINNED,)) / total
+        bar = ', '.join(f"{name} {pct(errs[name]['rel'], .95):.3f}" for name in ('run', 'dash') if errs[name]['rel'])
+        print(f'pass bar: dm p95 in heights (under 0.1): {bar}; time in states no movement model covers ({", ".join(MOVEMENT)} are '
+              f'covered): {other:.1%} (under about 15%)')
 
 
 if __name__ == '__main__':
