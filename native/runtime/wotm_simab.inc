@@ -109,8 +109,9 @@ namespace wotm_simab
             log();
     }
 
-    // At the frame boundary, after everything else of it: the next frame starts, with the path its played-frame count gives (a
-    // rollback's redone frames run the path of the played frame that follows them)
+    // At the frame boundary, after the rollback and drop-in work and before wotm_sync::frame, so the window takes in the frame's sound
+    // and hash: the next frame starts, with the path its played-frame count gives (a rollback's redone frames run the path of the played
+    // frame that follows them)
     void frameStart()
     {
         if (!on())

@@ -1912,9 +1912,12 @@ namespace
     }
 
     // A frame no one hears (a rollback's redone frame, a drop-in catch-up, the headless copy) advances the engine without mixing its
-    // samples. From the same snapshot the same script (bank sounds with envelopes, a stream without one) reaches the same engine state
-    // frame by frame whether its frames are heard, unheard, or unheard but mixed anyway (setMixUnheard, WOTM_SIMAB=snd's old arm); an
-    // unheard frame queues nothing to hear; and frames heard after unheard ones sound exactly as in the run heard throughout
+    // samples. From the same snapshot the same script (bank sounds with envelopes, one that ends inside the unheard frames, a pause, a
+    // stream without an envelope) reaches the same engine state frame by frame whether its frames are heard, unheard, unheard but mixed
+    // anyway (setMixUnheard, WOTM_SIMAB=snd's old arm), unheard then heard, or unheard, restored to an unheard frame and heard from
+    // there; an unheard frame queues nothing to hear; and heard frames after unheard ones sound exactly as in the run heard throughout.
+    // The snapshot is taken in the middle of a tick's stretch (an odd render before the frame lock), so every frame's stretches are
+    // partial at both ends
     TEST(sound_engine_unheard_frames_reach_the_same_state)
     {
         auto &e = wotm::snd::Engine::get();
@@ -1929,9 +1932,13 @@ namespace
             std::memcpy(dst, src.data(), size_t(sectors) * 2048);
             return true;
         });
-        e.setFrameLocked(true);
         const uint32_t bank = e.loadBank(700, 0);
         CHECK(bank != 0);
+        {
+            std::vector<int16_t> odd(2 * 137);
+            e.mix(odd.data(), 137);   // not frame-locked yet: the engine renders 137 samples, and stops mid-stretch
+        }
+        e.setFrameLocked(true);
         rb::State st;
         st.add(e.rollbackPiece());
         rb::Snapshot start;
@@ -1940,17 +1947,29 @@ namespace
         {
             std::vector<rb::Snapshot> states;
             std::vector<std::vector<int16_t>> pcm;
+            int oneShotEnded = -1;   // the first frame the one-shot sound no longer plays
         };
-        // frames before `heardFrom` are not heard; `mixUnheard` mixes them all the same
-        auto run = [&](int heardFrom, bool mixUnheard) {
+        constexpr int kFrames = 120, kSwitch = 40, kSaveAt = 20, kRestoreAt = 30;
+        // frames before `heardFrom` are not heard; `mixUnheard` mixes them all the same; `restore`: at kRestoreAt the engine goes back to
+        // its state after frame kSaveAt - 1 and runs from kSaveAt again (the frames run before the restore are not recorded)
+        auto run = [&](int heardFrom, bool mixUnheard, bool restore) {
             CHECK(st.load(start));
             e.setMixUnheard(mixUnheard);
             Run out;
-            uint32_t looping = 0;
-            for (int f = 0; f < 120; ++f)
+            rb::Snapshot saved;
+            uint32_t oneShot = 0, looping = 0, paused = 0;
+            for (int f = 0, restored = 0; f < kFrames; ++f)
             {
+                if (restore && !restored && f == kRestoreAt)
+                {
+                    CHECK(st.load(saved));
+                    restored = 1;
+                    f = kSaveAt;
+                    out.states.resize(size_t(kSaveAt));
+                    out.pcm.resize(size_t(kSaveAt));
+                }
                 if (f == 0)
-                    CHECK(e.play(bank, 0, 0x400, 0, 0, 0) != 0);
+                    CHECK((oneShot = e.play(bank, 0, 0x400, 0, 0, 0)) != 0);
                 if (f == 1)
                 {
                     CHECK(e.playStream(500, 0x300, 20, 1) != 0);
@@ -1959,39 +1978,58 @@ namespace
                 if (f == 3)
                     CHECK((looping = e.play(bank, 1, 0x300, 40, 0, 0)) != 0);
                 if (f == 7)
-                    CHECK(e.play(bank, 2, 0x380, -30, 0, 50) != 0);
+                    CHECK((paused = e.play(bank, 1, 0x380, -30, 0, 50)) != 0);
+                if (f == 10)
+                    e.pause(paused, true);
+                if (f == 15)
+                    e.pause(paused, false);
                 if (f == 20)
                     e.setVolPan(looping, 0x200, 45);
                 if (f == 60)
                     e.stop(looping);
+                const bool heard = restore ? (restored != 0) : f >= heardFrom;
                 const unsigned fields = 1 + f % 2;
-                e.advanceFrame(fields, f >= heardFrom);
+                e.advanceFrame(fields, heard);
                 std::vector<int16_t> buf(size_t(2) * 800 * fields);
                 e.mix(buf.data(), 800 * fields);
                 out.pcm.push_back(std::move(buf));
                 out.states.emplace_back();
                 st.save(out.states.back(), uint32_t(f));
+                if (restore && !restored && f == kSaveAt - 1)
+                    st.save(saved, uint32_t(f));
+                if (out.oneShotEnded < 0 && !e.playing(oneShot))
+                    out.oneShotEnded = f;
             }
             e.setMixUnheard(false);
             e.stopAll();
             return out;
         };
-        constexpr int kSwitch = 40;
-        const Run heard = run(0, false), unheard = run(1000, false), mixedUnheard = run(1000, true), late = run(kSwitch, false);
+        const Run heard = run(0, false, false), unheard = run(kFrames, false, false), mixedUnheard = run(kFrames, true, false),
+                  late = run(kSwitch, false, false), restoredRun = run(0, false, true);
         const auto silent = [](const std::vector<int16_t> &b) { return std::all_of(b.begin(), b.end(), [](int16_t s) { return s == 0; }); };
-        int stateDiffers = 0, queued = 0, lateDiffers = 0, heardSamples = 0;
+        int stateDiffers = 0, queued = 0, lateDiffers = 0, restoredDiffers = 0, heardSamples = 0;
         for (size_t f = 0; f < heard.states.size(); ++f)
         {
             stateDiffers += (st.compare(heard.states[f], unheard.states[f]).equal && st.compare(heard.states[f], mixedUnheard.states[f]).equal &&
-                             st.compare(heard.states[f], late.states[f]).equal) ? 0 : 1;
-            queued += (silent(unheard.pcm[f]) && silent(mixedUnheard.pcm[f]) && (int(f) >= kSwitch || silent(late.pcm[f]))) ? 0 : 1;
+                             st.compare(heard.states[f], late.states[f]).equal && st.compare(heard.states[f], restoredRun.states[f]).equal)
+                                ? 0
+                                : 1;
+            queued += (silent(unheard.pcm[f]) && silent(mixedUnheard.pcm[f]) && (int(f) >= kSwitch || silent(late.pcm[f])) &&
+                       (int(f) >= kSaveAt || silent(restoredRun.pcm[f])))
+                          ? 0
+                          : 1;
             lateDiffers += (int(f) < kSwitch || late.pcm[f] == heard.pcm[f]) ? 0 : 1;
+            restoredDiffers += (int(f) < kSaveAt || restoredRun.pcm[f] == heard.pcm[f]) ? 0 : 1;
             heardSamples += silent(heard.pcm[f]) ? 0 : 1;
         }
+        CHECK(restoredRun.states.size() == heard.states.size());
         CHECK(stateDiffers == 0);
         CHECK(queued == 0);
         CHECK(lateDiffers == 0);
+        CHECK(restoredDiffers == 0);
         CHECK(heardSamples > 100);   // the heard run is not silence
+        // the one-shot ends inside the unheard frames, at the same frame either way
+        CHECK(heard.oneShotEnded > 0 && heard.oneShotEnded < kSwitch && unheard.oneShotEnded == heard.oneShotEnded);
         e.unloadBank(bank);
         e.setFrameLocked(false);
         e.setReader(nullptr);
