@@ -44,6 +44,7 @@ namespace wotm_dropin
     struct Encoder
     {
         std::thread thread;
+        std::atomic<bool> busy{false};   // the thread is encoding or sending (a join then would wait on it)
         ~Encoder()
         {
             if (thread.joinable())
@@ -57,6 +58,7 @@ namespace wotm_dropin
         std::shared_ptr<rb::Snapshot> state;
         double saveMs = 0.0;
     } g_kept;                                // with rollback: the asked frame's, until that frame is final
+    Saved g_pending;                         // a state to send, until every stream's samples are in and the encoder is free
     uint32_t g_lastAsk = wotm_net::MatchClient::kNoFrame;   // the ask g_kept is for
     clk::time_point g_restoredAt;
     uint32_t g_restoredFrame = 0;
@@ -99,19 +101,30 @@ namespace wotm_dropin
         k.saveMs = ms(t0, clk::now());
     }
 
-    // a state the room wants: encoded and sent on another thread (one at a time)
-    void sendState(Saved k)
+    // a state the room wants: encoded and sent on another thread (one at a time) once every stream's samples are in, since a stream's
+    // hash is of all of them and every donor must send the same state. Checked at each boundary, never waited for: in the browser this
+    // is the main thread, which must not block on the sound engine's loader (nor on an encoder that would)
+    void sendPending()
     {
+        if (!g_pending.state || g_encoder.busy || !wotmSoundStreamsLoaded())
+            return;
         if (g_encoder.thread.joinable())
             g_encoder.thread.join();
-        g_encoder.thread = std::thread([k] {
+        g_encoder.busy = true;
+        g_encoder.thread = std::thread([k = std::move(g_pending)] {
             const auto t1 = clk::now();
-            wotmSoundWaitStreams();   // a stream's hash is of all its samples: every donor sends the same state
             const std::vector<uint8_t> bytes = wotm::dropin::encode(wotm_rollback::g_state, *k.state, g_baseline);
             wotm_sync::g_net->sendSnapshot(k.state->frame, bytes);
             std::fprintf(stderr, "[dropin] sent the state of frame %u: %zu bytes (save %.1f ms, encode %.1f ms)\n", k.state->frame, bytes.size(),
                          k.saveMs, ms(t1, clk::now()));
+            g_encoder.busy = false;
         });
+        g_pending = Saved{};
+    }
+    void sendState(Saved k)
+    {
+        g_pending = std::move(k);
+        sendPending();
     }
 
     // a member at a boundary (`redo`: a frame run again by a rollback): the server's ask for the room's state, of the very frame asked
@@ -119,6 +132,7 @@ namespace wotm_dropin
     void answerAsk(uint32_t frame, bool redo)
     {
         using Step = wotm::dropin::DonorAnswer::Step;
+        sendPending();
         const uint32_t asked = wotm_sync::g_net->snapshotAsked();
         if (asked != g_lastAsk)   // a state kept for an earlier ask is of no use to this one
         {
