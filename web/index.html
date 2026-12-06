@@ -61,6 +61,8 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <link rel="modulepreload" href="gamelock.js">
 <link rel="modulepreload" href="saves.js">
 <link rel="modulepreload" href="saves_ui.js">
+<link rel="modulepreload" href="account_ui.js">
+<link rel="modulepreload" href="cloud_saves.js">
 <link rel="modulepreload" href="movies.js">
 <link rel="modulepreload" href="diag.js">
 <link rel="modulepreload" href="report_ui.js">
@@ -259,6 +261,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   .chip.good { border-color: var(--good); color: var(--good); }
   .chip.warn { border-color: var(--warn); color: var(--warn); }
   .chip.bad { border-color: var(--bad); color: var(--bad); }
+  #cloudNote { margin: 0; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); font-size: 13px; }
   #deviceNote { margin: 0; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); font-size: 13px; }
   #firefoxTip { margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; color: var(--fg); font-size: 13px; }
   #firefoxTip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -431,6 +434,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
     </div>
     <div class="row"><button id="openSettings">Settings</button><button id="openReport" hidden>Send report</button></div>
     <p id="deviceNote" hidden role="note"></p>
+    <p id="cloudNote" hidden role="note">This browser and your account both have new progress: choose which to keep in Settings, Saves.</p>
     <p id="firefoxTip" hidden role="note"><span id="firefoxTipText"></span> <button id="firefoxTipOk" type="button">Got it</button></p>
     <p id="supported">Works in Chrome, Firefox, Edge and Safari 27 on a computer, in Chrome on an Android phone, and on an iPhone or iPad with iOS 27 (older phones may be slow).</p>
     <footer id="legal">
@@ -454,6 +458,16 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <h2>Automatic backups</h2>
       <ul id="savesBackups"></ul>
       <p id="savesMsg" class="note"></p>
+      <div id="account" hidden>
+        <h2>Account</h2>
+        <p id="accountText"></p>
+        <div class="row"><button id="signIn">Sign in</button><button id="syncNow" hidden>Sync now</button><button id="signOut" hidden>Sign out</button>
+          <button id="deleteAccount" hidden>Delete my account and saves</button></div>
+        <div id="accountConflict" class="confirm" role="alertdialog" aria-labelledby="accountConflictText" hidden>
+          <p id="accountConflictText"></p>
+          <div class="row"><button id="keepLocal">Keep this browser's</button><button id="keepServer">Keep the account's</button></div></div>
+        <p id="accountMsg" class="note" role="status"></p>
+      </div>
     </section>
     <section id="panel-online" role="tabpanel" aria-labelledby="tab-online" hidden>
       <label>Your name <input id="settingsName" maxlength="16" autocomplete="nickname"></label>
