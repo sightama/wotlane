@@ -9072,6 +9072,27 @@ TEST(bigfight_ai_costumes_past_the_shell_table_borrow_four_words_until_init_play
     CHECK(rd32v(ram, bf::kLentCostumes) == 0x50u);
 }
 
+TEST(bigfight_a_rematch_gets_the_borrowed_costume_words_lent_again)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    for (uint32_t i = 0; i < 4; ++i)
+        wr32v(ram, bf::kLentCostumes + 4 * i, 0x2710 + i);   // the words' own values
+    bf::CostumeLend lend;
+    lend.lend(r);                                          // the match setup
+    wr32v(ram, bf::kLentCostumes, 3);                      // m_costume[13]: AI 11's costume
+    lend.keep(r);                                          // the fight's costumes, for later InitPlayers
+    lend.giveBack(r);                                      // the first InitPlayers returned
+    CHECK(rd32v(ram, bf::kLentCostumes) == 0x2710u);
+    lend.lendAgain(r);                                     // a retry calls InitPlayers in place
+    CHECK(rd32v(ram, bf::kLentCostumes) == 3u);
+    lend.giveBack(r);
+    CHECK(rd32v(ram, bf::kLentCostumes) == 0x2710u && rd32v(ram, bf::kLentCostumes + 12) == 0x2713u);
+    bf::CostumeLend none;                                  // nothing kept (a fight of 8 or fewer): nothing written
+    none.lendAgain(r);
+    CHECK(!none.lent && rd32v(ram, bf::kLentCostumes) == 0x2710u);
+}
+
 TEST(bigfight_the_monsters_on_m_costume_12_take_m_modes_value)
 {
     // m_costume[2 + AI] in play layout; with 3 or 4 players, split4's load layout puts players 3 and 4 first

@@ -99,8 +99,8 @@ struct FileTable
             end += 0x80u - (end & 0x7Fu) + kExtra[k];
         return end;
     }
-    // fileAdd*File: the slot gets addr and the next one its end; false (nothing written) past 32 files, or when the file would reach
-    // these tables (a load that big would overwrite them)
+    // fileAdd*File: the slot gets addr and the next one its end; false (nothing written) past 32 files, or when the file reaches these
+    // tables (the loader reads a file before registering it, so by then its bytes have overwritten them: the runtime stops)
     static bool add(uint8_t *ram, Kind k, uint32_t a, uint32_t size)
     {
         const int32_t i = count(ram, k);
@@ -255,8 +255,26 @@ constexpr uint32_t kLentCostumes = 0x2C14u;   // offset in the Shell (the runtim
 
 struct CostumeLend
 {
-    uint32_t saved[4] = {};
-    bool lent = false;
+    uint32_t saved[4] = {};    // the words' own values, while lent
+    uint32_t values[4] = {};   // the fight's m_costume[13..16] (keep), lent again around every later InitPlayers
+    bool lent = false, kept = false;
+
+    // after the match setup wrote the costumes: they are the fight's (a retry or rematch calls InitPlayers in place, and it reads them)
+    void keep(const uint8_t *ram, uint32_t shell = 0)
+    {
+        for (uint32_t i = 0; i < 4; ++i)
+            values[i] = rd32(ram, shell + kLentCostumes + 4 * i);
+        kept = true;
+    }
+    // around an InitPlayers after the first: the words hold the fight's costumes again until giveBack
+    void lendAgain(uint8_t *ram, uint32_t shell = 0)
+    {
+        if (lent || !kept)
+            return;
+        lend(ram, shell);
+        for (uint32_t i = 0; i < 4; ++i)
+            guestmem::put<uint32_t>(ram, shell + kLentCostumes + 4 * i, values[i]);
+    }
 
     void lend(const uint8_t *ram, uint32_t shell = 0)
     {
