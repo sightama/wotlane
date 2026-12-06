@@ -162,8 +162,14 @@ try {
     await sleep(1000);
   }
   text = serverLog();
-  check('the second watcher got the kept state and the donors were not asked again',
-    /lobby WRLD: W2 gets the kept state of frame/.test(text) && count(text, /send[s]? the fight's state at frame/g) === asksBefore,
+  // the state is kept for half the lag limit (7.5 s): on a loaded machine the first watcher's catch-up can outlast it, and W2 then gets a
+  // fresh one (one new ask), never a state too old to stay with
+  const w2At = text.indexOf('W2 watches the fight in progress'), expiredAt = text.indexOf('the kept state of frame');
+  const keptGone = expiredAt >= 0 && /expired/.test(text.slice(expiredAt, text.indexOf('\n', expiredAt))) && expiredAt < w2At;
+  check(keptGone ? 'the kept state had expired: the second watcher got a fresh one with one new ask'
+                 : 'the second watcher got the kept state and the donors were not asked again',
+    keptGone ? count(text, /send[s]? the fight's state at frame/g) === asksBefore + 1 && !/W2 gets the kept state/.test(text)
+             : /lobby WRLD: W2 gets the kept state of frame/.test(text) && count(text, /send[s]? the fight's state at frame/g) === asksBefore,
     /W2 gets the kept state[^\n]*/.exec(text)?.[0] ?? (dropped('W2').exec(text)?.[0] ?? ''));
   check('the second watcher caught up too', caughtUp('W2').test(w2Log), dropped('W2').exec(text)?.[0] ?? '');
 
