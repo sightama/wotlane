@@ -29,11 +29,15 @@ no-tcp-relay
 no-stun
 
 # bounds: a page holds one allocation per other member, per URL and per network interface of its device (two is common), so a lobby
-# of 8 uses 56 to 224 and one credential up to 28 (user-quota leaves room for a renewal's overlap); past total-quota an SFU is the
-# way (docs/ONLINE.md "Voice chat"); one relay port per allocation; one voice is about 6 KB/s
-user-quota=64
-total-quota=800
-max-bps=16000
+# of 8 holds 56 to 224, twice that for the moment of a credential renewal, and one credential up to 28. Each allocation reserves
+# max-bps out of bps-capacity (coturn refuses the next with 486 Allocation Bandwidth Quota Reached), so bps-capacity / max-bps is a
+# second allocation cap: both sit at one full lobby through a renewal. One voice is about 7.5 KB/s on the wire. wotm_server caps the
+# credentials one connection and one address mint (each lives turnTtlS), and coturn runs niced below wotm_server (setup_turn.sh), so
+# voice cannot starve the game server; past these bounds an SFU is the way (docs/ONLINE.md "Voice chat")
+user-quota=32
+total-quota=500
+max-bps=10000
+bps-capacity=5000000
 
 # no TLS listener at all (so no old TLS version either): the media is already DTLS-SRTP end to end, and Caddy holds 443
 # (no-dtls and no-cli are for coturn 4.6, Debian 12's; newer coturn has both off by default and only warns about the lines)
