@@ -47,6 +47,9 @@ PRESENTATION = (
     'native/wotm_matchresult.hpp',
     # the monsters' and the camera's positions for the page's proximity voice chat: it only reads guest RAM and publishes copies
     'native/wotm_voicepos.hpp',
+    # the bytes of a recorded frame of drawing for thin spectators (its reader and writer only; wotm_thin.inc, which stops a thin
+    # spectator's game, is in SIMULATION)
+    'native/wotm_scenestream.hpp',
     # drawn screens: the menu font, the legend and prompts (not the map editor's view, which hands the pad to the free camera, nor the
     # training view, which resets the training state it shares with the hooks)
     'native/runtime/wotm_menufont.inc', 'native/runtime/wotm_legend.inc', 'native/runtime/wotm_prompts.inc',
@@ -106,7 +109,7 @@ SIMULATION = (
     'native/runtime/wotm_rollback.inc', 'native/runtime/wotm_rumble.inc', 'native/runtime/wotm_save.inc', 'native/runtime/wotm_scene.inc',
     'native/runtime/wotm_simab.inc', 'native/runtime/wotm_skins.inc', 'native/runtime/wotm_snd.inc', 'native/runtime/wotm_split4.inc',
     'native/runtime/wotm_stagemap.inc',
-    'native/runtime/wotm_sync.inc', 'native/runtime/wotm_training.inc', 'native/runtime/wotm_trainview.inc',
+    'native/runtime/wotm_sync.inc', 'native/runtime/wotm_thin.inc', 'native/runtime/wotm_training.inc', 'native/runtime/wotm_trainview.inc',
     'native/runtime/wotm_trigcheck.inc', 'native/runtime/wotm_vu0_native.cpp', 'native/runtime/wotm_vu0_native.h',
     'native/runtime/wotm_vu1check.inc', 'native/runtime/wotm_world.inc', 'native/wotm_arcade.h', 'native/wotm_cheats.h', 'native/wotm_creator.hpp',
     'native/wotm_bigfight.hpp', 'native/wotm_detmath.cpp', 'native/wotm_detmath.hpp', 'native/wotm_disc.hpp', 'native/wotm_discchunks.hpp', 'native/wotm_dropin.hpp', 'native/wotm_embedded.hpp',
