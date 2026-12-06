@@ -127,7 +127,7 @@ inline void publish(const Frame &f)
 }
 
 #ifdef __EMSCRIPTEN__
-// called by the page (web/voice_positions.js): one cell of the last published frame, 0 for an index outside them
+// called by the page (web/voice_space.js readPositions): one cell of the last published frame, 0 for an index outside them
 extern "C" EMSCRIPTEN_KEEPALIVE inline double wotm_web_voice(int which)
 {
     return which >= 0 && which < wotm::voicepos::kCells ? wotm::voicepos::cell(which).load() : 0;

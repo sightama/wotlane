@@ -5,26 +5,29 @@ The build of the design in `docs/investigacoes/2026-12-03/proximity-chat/README.
 uses `iceTransportPolicy: 'relay'` through a TURN server, and the page also drops and strips every non-relay candidate both ways. The
 reference is in `docs/ONLINE.md` "Voice chat".
 
-## Relay: Cloudflare TURN (Lane's pick), coturn on the VM as the fallback
+## Relay: coturn on the VM, closed (Lane's pick)
 
 | | coturn on the VM | Cloudflare Realtime TURN |
 |---|---|---|
-| Credentials | `wotm_server` mints them itself (HMAC-SHA1 of the expiry, coturn's shared-secret scheme): SHA-1 and base64 were already in `wotm_net_ws.hpp` | `wotm_server` asks Cloudflare's API for one credential every page shares, on a thread of its own with `curl` (the server has no HTTPS client), and renews it at half its life; the TURN key's id and secret are systemd credentials |
-| Infra | one package, one systemd service, UDP/TCP 3478 and UDP 49160-49999 in the firewall | none on the VM |
+| Credentials | `wotm_server` mints one per `VOICE on` (HMAC-SHA1 of the expiry, coturn's shared-secret scheme): SHA-1 and base64 were already in `wotm_net_ws.hpp` | `wotm_server` asks Cloudflare's API (HTTPS, a key id and secret) for each, and revokes it when its player leaves |
+| Open relay? | no: it relays only to its own public address (both ends of every link are its allocations) | yes: Cloudflare TURN relays to any address, so a credential is a general relay while it lives |
+| Infra | one package, one systemd service, UDP/TCP 3478 and UDP 49160-49999 in the firewall | none on the VM; a Cloudflare account with a card on file |
 | Price | VM egress: Google Cloud premium tier to the internet in North America, about $0.12 per GiB after 1 GiB free a month | $0.05 per GB after 1,000 GB free a month (shared with their SFU) |
 | Memory | about 14 MB resident idle (measured on this Mac, coturn 4.19.2) | 0 |
 | Audio through | our VM (encrypted end to end: TURN never sees inside DTLS-SRTP) | Cloudflare's edge, the same |
 
-This note first picked coturn (no vendor account, no outbound HTTPS from the server). Lane picked **Cloudflare TURN** on 2026-12-05:
-no daemon, port or memory on the e2-micro, a free first 1,000 GB a month, TURN on 443 and 80 for networks that block 3478, and no
-question of the VM billing its own relay hairpin. The page takes whatever the `VOICE <code> turn` line gives it, so only how
-`wotm_server` makes that line changed; coturn stays as a documented fallback (`--turn-secret-file`, `tools/voice/`).
+Lane first picked Cloudflare TURN, then coturn on the VM once Cloudflare turned out to need a card. A review of the Cloudflare path also
+found it was an open relay anyone in the world lobby could hold a credential to; per-player credentials revoked on leave, with caps,
+bounded that, but coturn's peer restriction removes it. The Cloudflare code (credentials per member from its API with `curl`, revoked
+on leave, capped per address and in all, its tests and a stand-in of the API) is in this branch's history, commits c945e8c5 to
+4e94208a, removed in 943989ca.
 
-One credential for every page, not one per player: Cloudflare's credential is a random user name, so sharing it tells nobody anything,
-and one fetch per 300 s keeps the server's thread off the API. The cost is that one credential cannot be revoked for one player; a
-page holds it at most 600 s. Cloudflare TURN relays to any address, so a credential could be used as a general relay for those 600 s
-by someone who joined a lobby; the per-member rate limit bounds how often a page can ask for one. Prices are from Google's "Network
-Service Tiers pricing" and Cloudflare's "Realtime pricing" pages as read on 2026-12-05; read them again before counting on them.
+The relay is closed by its configuration (`tools/voice/turnserver.conf.in`): every peer address is denied except the VM's own public
+one, there are no TCP relay endpoints, no STUN and no TLS listener; `tools/browser_mp_test/voice_relay_check.mjs` shows it with
+coturn's own client. A credential copied out of a page is still good until it expires (600 s), but only to relay between this
+server's own allocations: voice, never a general relay. coturn's shared-secret credentials cannot be revoked before they expire.
+Prices are from Google's "Network Service Tiers pricing" and Cloudflare's "Realtime pricing" pages as read on 2026-12-05; read them
+again before counting on them.
 
 ## Egress per listener, measured
 

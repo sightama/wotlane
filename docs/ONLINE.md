@@ -412,13 +412,15 @@ for a shared family browser) turns voice off and keeps its controls hidden in th
 goes on through the match on the lobby connection (it is not in lockstep). The design is in
 `docs/investigacoes/2026-12-03/proximity-chat/README.md`.
 
-- **Relay only.** Every link goes through a TURN relay (Cloudflare's TURN service; coturn on the server's VM as the fallback) and never
-  peer to peer, so no player sees another's
-  address: the page's links use `iceTransportPolicy: 'relay'`, and it drops every candidate that is not a relay one, sent or
-  received, and strips them from the session descriptions (`web/voice.js`). Without a relay configured the server refuses voice
+- **Relay only.** Every link goes through the TURN relay (coturn on the server's VM) and never peer to peer, so no player sees another's
+  address: the page's links use `iceTransportPolicy: 'relay'`, it drops every candidate that is not a relay one, sent or received,
+  strips them from the session descriptions, and blanks a relay candidate's related address (`raddr 0.0.0.0 rport 0`: it would be the
+  player's own public address) both ways (`web/voice.js`). Without a relay configured the server refuses voice
   (`ERROR voice is not available on this server`).
 - **Transport** (`web/voice.js`, `MeshTransport`): one `RTCPeerConnection` per other member in voice (a mesh). Of each pair the
-  name that sorts first offers. The page keeps it behind one interface (`join`, `updateIce`, `addPeer`, `removePeer`, `receive`,
+  name that sorts first offers. Each description goes out whole, its relay candidates in it, once gathering is over (at most 3 s): one
+  signal per link and none per candidate, so a lobby of 8 joins, and restarts on a renewed credential, well inside the rate limit. The
+  offerer restarts ICE once when a link fails. The page keeps it behind one interface (`join`, `updateIce`, `addPeer`, `removePeer`, `receive`,
   `send`, `setHear`, `leave`, `peers`, `stats`), so an SFU can replace the mesh with nothing above it changing.
 - **Proximity** (`web/voice_space.js`): the game publishes each monster's position and height, the local camera and the screen's
   right after every game frame (`native/wotm_voicepos.hpp`, `wotm_web_voice`; read-only, filed `PRESENTATION`). Seat `i` of the
@@ -440,42 +442,29 @@ Lobby lines (any time a member is in a lobby, before and during the match; nothi
 - Server: `VOICE <code> turn <ttl> <user> <password> <url,...>` (to the member that said `VOICE on`); `VOICE <code> on|off <name>` (who
   is in voice: a joiner gets one `on` per member already in it); `VOICE <code> from <name> <kind> <payload>` (relayed to the named
   member only, never looked inside, never logged). A signal to a member that is not in voice gets `VOICE <code> off <name>` back.
-- The `<ttl>` is the seconds the credential has left; the page asks again at 80% of it, and restarts ICE only when the credential it
-  gets is a new one. `ERROR voice: the relay is not ready, try again in a moment` (Cloudflare's first credential not fetched yet, or
-  its API failing) makes the page ask again 5 s later.
+- The `<ttl>` is the credential's life; the page asks again at 80% of it and restarts ICE with the fresh one.
+- The credential follows coturn's shared-secret scheme: user `<expiry unix time>:<random id>` (no player name), password
+  base64(HMAC-SHA1(secret, user)). Each `VOICE on` mints a fresh one, so each player has their own; coturn refuses it after the expiry.
 
-**Relay: Cloudflare TURN.** `wotm_server --turn-cloudflare-key-file <file> --turn-cloudflare-secret-file <file> [--turn-ttl 600]`:
-the files hold a TURN key's id and its secret (systemd credentials, never in the repo, the environment, a command line or a log). A
-thread of the server's own (`native/net/wotm_net_turn.hpp`) asks Cloudflare for one credential for every page
-(`POST https://rtc.live.cloudflare.com/v1/turn/keys/<key id>/credentials/generate-ice-servers` with `{"ttl": 600}`, the secret as the
-bearer token) by running `curl --config -` with the request on its stdin, keeps the answer's `turn:`/`turns:` URLs (3478 UDP and
-TCP, 5349 TLS, 443 UDP and TLS, 80 TCP: the last ones get through networks that block 3478) and fetches the next at half its life,
-or 15 s after a failure. The server needs `curl` on its `PATH`; the Windows build has no Cloudflare credentials. Setting one up:
-
-1. Cloudflare dashboard, the playwotm.com account: **Realtime** > **TURN Server** > **Create** (a name such as `wotlane-voice`).
-2. Save the key ID and the key's secret it shows (Cloudflare's docs: the secret is shown only when the key is created).
-3. On the VM: `sudo install -d -m 755 /etc/wotlane`, then write the id to `/etc/wotlane/cloudflare-turn.key` and the token to
-   `/etc/wotlane/cloudflare-turn.secret`, both `sudo chmod 600`.
-4. The coord unit (`scripts/wotlane-server.service`): `LoadCredential=cloudflare-turn.key:/etc/wotlane/cloudflare-turn.key`,
-   `LoadCredential=cloudflare-turn.secret:/etc/wotlane/cloudflare-turn.secret`, and `$WOTM_SERVER_VOICE` on `ExecStart`, with
-   `/etc/wotlane/server.env` saying `WOTM_SERVER_VOICE="--turn-cloudflare-key-file /run/credentials/wotlane-server.service/cloudflare-turn.key
-   --turn-cloudflare-secret-file /run/credentials/wotlane-server.service/cloudflare-turn.secret"`. Restart; the journal says
-   `voice: a Cloudflare TURN credential, good for 600 s`.
-
-No port opens on the VM and nothing changes in Caddy: the pages reach Cloudflare's relay directly.
-
-**Fallback relay: coturn on the VM.** `wotm_server --turn-secret-file <file> --turn-urls <turn: URLs, comma-separated>`: the server
-mints the credential itself with coturn's shared-secret scheme (user `<expiry unix time>:<random id>`, no player name; password
-base64(HMAC-SHA1(secret, user))). `tools/voice/setup_turn.sh` (run on the VM) installs coturn with `tools/voice/turnserver.conf.in`:
-relay only to its own addresses (`denied-peer-ip` everything, `allowed-peer-ip` its own), so it is not an open relay; no TCP relay;
-per-user and total allocation quotas; 16000 bytes a second per session. It needs UDP and TCP 3478 and UDP 49160-49999 open; it prints
-the firewall rule and the unit lines it leaves to the deploy owner. The server takes one relay, not both.
+**The relay: coturn on the VM, closed.** `wotm_server --turn-secret-file <file> --turn-urls <turn: URLs, comma-separated> [--turn-ttl
+600]`; the secret is read from the file (a systemd credential) so it never shows in the process list. `tools/voice/setup_turn.sh` (run
+on the VM by the deploy owner) installs coturn with `tools/voice/turnserver.conf.in`. Both ends of every voice link are relay addresses
+of this server, so it relays to its own public address and to nothing else (`denied-peer-ip` every address, private and loopback
+ranges included; `allowed-peer-ip` the VM's public one): it is no open relay. No TCP relay endpoints, no STUN, no TLS listener, no CLI;
+per-user and total allocation quotas (a page allocates per other member, per URL and per network interface of its device); 16000 bytes
+a second per session. It needs UDP and TCP 3478 and UDP 49160-49999 open (Caddy keeps 443); the script prints the firewall rule and the
+unit lines it leaves to the deploy owner, and `--check` asks the running relay to relay to a public address with a credential minted
+from the secret: it must refuse (403). `node tools/browser_mp_test/voice_relay_check.mjs` checks the same configuration locally with
+coturn's own client: its own address relays; other loopback, private and public peers get 403; expired and forged credentials 401; STUN
+no answer.
 
 Cost: one stream per listener per speaker in range, about 58 kbps on the wire (every sender is capped at 32 kbps of Opus;
-`docs/investigacoes/2026-12-05/proximity-voice/README.md` has the measurement). `node tools/browser_mp_test/voice.mjs --site <web_dist>
---data <folder> [--relay cloudflare|coturn]` checks it in real browsers against a local coturn and server (`cloudflare`, the default,
-runs the server's Cloudflare path against a local stand-in of the API): relay-only links, push to talk, proximity in a world fight, and
-no desync with voice on. `node tools/browser_mp_test/voice_lobby.mjs` checks the owner's switch and safe mode without the game.
+`docs/investigacoes/2026-12-05/proximity-voice/README.md` has the measurement, and coturn's CPU). `node tools/browser_mp_test/voice.mjs
+--site <web_dist> --data <folder>` checks it in real browsers against a local coturn and server: relay-only links, no address but the
+relay's in any signal, push to talk, proximity in a world fight, and no desync with voice on. Without the game:
+`node tools/browser_mp_test/voice_lobby.mjs` checks the owner's switch, safe mode and one session after Leave and Join again;
+`node tools/browser_mp_test/voice_mesh.mjs` checks a full lobby of 8 (28 links, a credential renewal, no refused signal) and measures
+coturn's CPU with everyone talking.
 
 ## Diagnostics
 
