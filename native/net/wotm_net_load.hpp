@@ -24,13 +24,14 @@ namespace wotm_net::load
         std::string host = "127.0.0.1";
         uint16_t port = proto::kDefaultPort;
         std::string matchUrl;     // "": the match over ENet on host:port; else this ws:// or wss:// URL (what a browser uses)
-        int groups = 1;           // lobbies at the same time (with `world`: bots in the world, one group of at most 8)
+        int groups = 1;           // lobbies at the same time (with `world`: bots in the world, one group, up to its seats)
         int bots = 8;             // bots per group
         int watchers = 0;         // spectators per group (WATCH before the start): they get every frame and send acks only
         double seconds = 10;      // each match lasts this long once it started
         int rounds = 1;           // matches each group plays one after the other (bots leave and join again between them)
         bool world = false;       // join the global world (wotm_server --world) instead of forming private lobbies
-        std::string build = "load";
+        std::string build = "load";   // the build id it says (a world pinned with --world-build takes only its own)
+        int frameWaitMs = 5000;       // the longest a frame may take to arrive (real games loading a stage take longer)
     };
 
     struct Result
@@ -193,7 +194,7 @@ namespace wotm_net::load
                     return fail(b->name + ": " + err);
             }
             for (auto &c : clients)
-                if (!c->waitStarted(20000))
+                if (!c->waitStarted(std::max(20000, o.frameWaitMs)))
                     return fail("the match did not start: " + c->message());
             const int step = std::max(1, std::atoi(bots[0]->match["step"].c_str()));
             const auto frame = std::chrono::microseconds(static_cast<long long>(proto::frameMs(step) * 1000));
@@ -212,7 +213,7 @@ namespace wotm_net::load
                 for (size_t i = 0; i < clients.size(); ++i)
                 {
                     const auto w0 = std::chrono::steady_clock::now();
-                    if (!clients[i]->waitFrame(f, 5000))
+                    if (!clients[i]->waitFrame(f, o.frameWaitMs))
                         return fail(bots[i]->name + ": frame " + std::to_string(f) + " never arrived (" + clients[i]->message() + ")");
                     if (bots[i]->watcher)
                         ++watched;

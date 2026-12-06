@@ -16,6 +16,8 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
   --native             one more member: the native game of the runtime (hidden, silent)
   --desync-at F        the last browser member's state is made to differ at fight frame F (WOTM_DESYNC_AT): the copy must take it out
   --clock              the server clock (wotm_server --server-clock): the fight runs on the server's frames
+  --load-bots N        N network players from wotm_net_load (varied buttons every frame, no game) join after the members, with this
+                       build's id: with --server-arg=--players --server-arg=16 (and --world-build) they hold seats 9 to 16
   --thin               a thin spectator (wotm_server --thin-stream; docs/ONLINE.md "Thin spectators"): a phone-sized page (--browser)
                        that watches with ?thin=1 and draws the copy's frames with no game; its rate, bytes and a screenshot
   --copy-exe <program>  what the server runs as its copy (default: the runtime's wotm; tools/linux_copy.sh: the x86-64 Linux build)
@@ -30,7 +32,7 @@ const { values: v } = parseArgs({
     site: { type: 'string' }, data: { type: 'string' }, runtime: { type: 'string' }, members: { type: 'string', default: '2' },
     firefox: { type: 'string', default: '0' }, browser: { type: 'string', default: 'chromium' }, native: { type: 'boolean', default: false },
     'desync-at': { type: 'string' }, 'join-after': { type: 'string', default: '30' }, run: { type: 'string', default: '60' }, 'copy-exe': { type: 'string' },
-    clock: { type: 'boolean', default: false }, thin: { type: 'boolean', default: false },
+    clock: { type: 'boolean', default: false }, thin: { type: 'boolean', default: false }, 'load-bots': { type: 'string', default: '0' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] },
     help: { type: 'boolean', default: false },
   },
@@ -43,6 +45,9 @@ if (v.help || !v.site || !v.data || !v.runtime) {
 for (const k of ['site', 'data', 'runtime', 'copy-exe']) if (v[k]) v[k] = resolve(v[k]);
 const members = Number(v.members), firefoxMembers = Number(v.firefox), joinAfter = Number(v['join-after']), runS = Number(v.run);
 const desyncAt = v['desync-at'];
+const loadBots = Number(v['load-bots']);
+const seatsArg = v['server-arg'].indexOf('--players');   // the world's seats: wotm_server --players, 8 by default
+const seats = seatsArg >= 0 ? Number(v['server-arg'][seatsArg + 1]) : 8;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'ok     ' : 'FAILED '} ${name}${detail ? ': ' + detail : ''}`); };
@@ -133,10 +138,17 @@ try {
   players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i],
     desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {}))));
   if (v.native) players.push(await nativeMember('N1', '4'));
+  if (loadBots > 0) {   // network players beside the real games: they hold the seats after the members' until the fight's end
+    const loadLog = openSync(join(work, 'load.log'), 'w');
+    children.push(spawn(join(REPO, 'native/net/build/wotm_net_load'), [`127.0.0.1:${tcp}`, '--world', '--bots', String(loadBots), '--build',
+      readFileSync(join(v.runtime, 'build_dev/ps2xRuntime/wotm.buildid'), 'utf8').trim(), '--wait', '300', '--seconds', '3600'],
+      { stdio: ['ignore', loadLog, loadLog] }));
+  }
   const fight = Date.now() + 600000;
-  while (Date.now() < fight && !/lobby WRLD: match with 8 player\(s\)/.test(serverLog())) await sleep(1000);
+  const fightLine = new RegExp(`lobby WRLD: match with ${seats} player\\(s\\)`);
+  while (Date.now() < fight && !fightLine.test(serverLog())) await sleep(1000);
   let text = serverLog();
-  check('the world fight started', /lobby WRLD: match with 8 player\(s\)/.test(text), /match with 8 player\(s\) \([^)]*\)/.exec(text)?.[0] ?? '');
+  check('the world fight started', fightLine.test(text), new RegExp(`match with ${seats} player\\(s\\) \\([^)]*\\)`).exec(text)?.[0] ?? '');
   check('the server started its copy of the fight', /the server's copy of the fight starts \(pid \d+\)/.test(text));
   const started = Date.now();
   while (Date.now() < started + 600000 && players.filter((p) => !p.native).some((p) => frameOf(p.name) < 1)) await sleep(1000);

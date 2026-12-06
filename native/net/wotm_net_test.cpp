@@ -7722,6 +7722,24 @@ namespace
         CHECK(wotm_net::load::summary(none, o).find("; frame rate n/a (") != std::string::npos);
     }
 
+    // network humans for a world of 16 seats: the load generator says the world's pinned build and fills seats 9 to 16
+    TEST(load_generator_plays_a_pinned_world_of_sixteen_seats)
+    {
+        ServerConfig cfg = sixteenSeatWorld();
+        cfg.worldStartWaitMs = 100;
+        RunningServer rs(cfg);
+        wotm_net::load::Options o;
+        o.port = cfg.port;
+        o.world = true;
+        o.bots = 16;
+        o.seconds = 1;
+        o.build = "b1";
+        o.frameWaitMs = 8000;
+        const wotm_net::load::Result r = wotm_net::load::run(o);
+        CHECK(r.matchesStarted == 1 && r.matchesFailed == 0);
+        CHECK(r.frames >= 16u * 25u);
+    }
+
     TEST(load_generator_fills_the_world_and_rejoins_it_round_after_round)
     {
         ServerConfig cfg = worldConfig();

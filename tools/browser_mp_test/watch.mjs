@@ -33,6 +33,8 @@ if (v.help || !v.site || !v.data) {
   console.log(USAGE);
   process.exit(v.help ? 0 : 2);
 }
+const seatsArg = v['server-arg'].indexOf('--players');   // the world's seats: wotm_server --players, 8 by default
+const seats = seatsArg >= 0 ? Number(v['server-arg'][seatsArg + 1]) : 8;
 const members = Number(v.members), firefoxMembers = Number(v.firefox), watchAfter = Number(v['watch-after']), runAfter = Number(v['run-after']);
 const rotateS = Number(v.rotate);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -114,11 +116,12 @@ try {
   for (let i = 0; i < members; i++) memberBrowsers.push(await browserFor(i >= members - firefoxMembers ? 'firefox' : 'chromium'));
   players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], v['member-env']))));
   const fight = Date.now() + 600000;
-  while (Date.now() < fight && !/lobby WRLD: match with 8 player\(s\)/.test(serverLog())) await sleep(1000);
-  const seated = /lobby WRLD: match with 8 player\(s\) \(([^)]*)\)/.exec(serverLog())?.[1] ?? '';
-  const seats = seated.split(',');   // the members in the order they reached the world, then the bots
-  check(`the world fight started with ${members} member(s) and ${8 - members} bot(s)`,
-    seats.length === 8 && players.every((p) => seats.indexOf(p.name) >= 0 && seats.indexOf(p.name) < members) && seats.slice(members).every((s) => /^CPU\d$/.test(s)), seated);
+  while (Date.now() < fight && !new RegExp(`lobby WRLD: match with ${seats} player\\(s\\)`).test(serverLog())) await sleep(1000);
+  const seated = new RegExp(`lobby WRLD: match with ${seats} player\\(s\\) \\(([^)]*)\\)`).exec(serverLog())?.[1] ?? '';
+  const seatNames = seated.split(',');   // the members in the order they reached the world, then the bots
+  check(`the world fight started with ${members} member(s) and ${seats - members} bot(s)`,
+    seatNames.length === seats && players.every((p) => seatNames.indexOf(p.name) >= 0 && seatNames.indexOf(p.name) < members) &&
+      seatNames.slice(members).every((s) => /^CPU\d+$/.test(s)), seated);
   const started = Date.now();
   while (Date.now() < started + 600000 && players.some((p) => frameOf(p.name) < 1)) await sleep(1000);
   for (const p of v['member-env'].length ? players : []) {
