@@ -9006,6 +9006,35 @@ TEST(scenestream_refuses_short_and_hostile_bytes)
     CHECK(!in3.ok() && !back.shared);
 }
 
+// a half float: the IEEE 754 binary16 of the value, rounded to nearest even; through a half once, a value comes back the same every
+// time after (so a frame recorded from what it played back records the same bytes)
+TEST(scenestream_half_rounds_once_and_comes_back_the_same)
+{
+    namespace ss = wotm::scenestream;
+    CHECK(ss::toHalf(0.f) == 0x0000 && ss::toHalf(-0.f) == 0x8000 && ss::toHalf(1.f) == 0x3C00 && ss::toHalf(-2.f) == 0xC000);
+    CHECK(ss::toHalf(65504.f) == 0x7BFF && ss::toHalf(1e6f) == 0x7C00 && ss::toHalf(5.9604645e-8f) == 0x0001);   // max, inf, least
+    CHECK(ss::fromHalf(0x3C00) == 1.f && ss::fromHalf(0x3555) > 0.333f && ss::fromHalf(0x3555) < 0.3334f && ss::fromHalf(0x0001) > 0.f);
+    CHECK(ss::toHalf(1.f + 1.f / 2048.f) == 0x3C00 && ss::toHalf(1.f + 3.f / 2048.f) == 0x3C02);   // ties to even
+    for (float v : {0.1f, -0.7071f, 3.14159f, 123.456f, 0.0001f, -1e-6f, 40000.f})
+    {
+        const uint16_t h = ss::toHalf(v);
+        CHECK(ss::toHalf(ss::fromHalf(h)) == h);
+        CHECK(std::fabs(ss::fromHalf(h) - v) <= std::fabs(v) / 1024.f + 6e-8f);
+    }
+}
+
+// a position in sixteenths of a unit: through it once, a value comes back the same every time after
+TEST(scenestream_sixteenths_round_once_and_come_back_the_same)
+{
+    namespace ss = wotm::scenestream;
+    for (float v : {0.f, 1.03125f, -1234.567f, 2800.f, 0.03f})
+    {
+        const int32_t q = ss::toSixteenths(v);
+        CHECK(ss::toSixteenths(ss::fromSixteenths(q)) == q && std::fabs(ss::fromSixteenths(q) - v) <= 1.f / 32.f + 1e-4f);
+    }
+    CHECK(ss::sixteenthsFit(500000.f) && !ss::sixteenthsFit(2e6f) && !ss::sixteenthsFit(std::nanf("")));
+}
+
 TEST(scenestream_reads_a_bool_only_as_0_or_1)
 {
     for (uint8_t b : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{255}})

@@ -15,16 +15,73 @@ namespace wotm
 // The field list of each struct the drawing reads (wotm_scenestream.hpp): the writer and the reader go through the same list. A field
 // added to one of these structs must be added here, or a thin spectator draws without it (the sizes below stop the build until then)
 template <class S, class T> using IfIs = std::enable_if_t<std::is_same_v<std::remove_const_t<S>, T>>;
-template <class A, class S> IfIs<S, M4> io(A &a, S &s) { a(s.m); }
+template <class A> constexpr bool kReading = std::is_same_v<A, scenestream::In>;
+
+// Quantized fields (exact back and forth after the first time, so the round-trip check compares bytes): a float as a half, a position
+// in sixteenths of a unit; arrays element by element
+template <class A, class F> void half(A &a, F &v)
+{
+    if constexpr (std::is_array_v<std::remove_const_t<F>>)
+        for (auto &e : v)
+            half(a, e);
+    else if constexpr (kReading<A>)
+    {
+        uint16_t h = 0;
+        a(h);
+        v = scenestream::fromHalf(h);
+    }
+    else
+        a(scenestream::toHalf(v));
+}
+template <class A, class F> void sixteenths(A &a, F &v)
+{
+    if constexpr (std::is_array_v<std::remove_const_t<F>>)
+        for (auto &e : v)
+            sixteenths(a, e);
+    else if constexpr (kReading<A>)
+    {
+        int32_t q = 0;
+        a(q);
+        v = scenestream::fromSixteenths(q);
+    }
+    else
+        a(scenestream::toSixteenths(v));
+}
+
+// An affine matrix (last column 0, 0, 0, 1, its translation within reach): the 3 x 3 part as halves and the translation in sixteenths,
+// 30 bytes for 64; any other matrix as it is
+template <class A, class S> IfIs<S, M4> io(A &a, S &s)
+{
+    uint8_t affine = 1;   // the layout (Shape) is the quantized one
+    if constexpr (std::is_same_v<A, scenestream::Out>)
+        affine = s.m[0][3] == 0.f && s.m[1][3] == 0.f && s.m[2][3] == 0.f && s.m[3][3] == 1.f && scenestream::sixteenthsFit(s.m[3][0]) &&
+                         scenestream::sixteenthsFit(s.m[3][1]) && scenestream::sixteenthsFit(s.m[3][2])
+                     ? 1
+                     : 0;
+    a(affine);
+    if constexpr (kReading<A>)
+        if (affine > 1)
+            a.fail();
+    if (!affine)
+        return a(s.m);
+    for (int i = 0; i < 3; ++i)
+        half(a, s.m[i][0]), half(a, s.m[i][1]), half(a, s.m[i][2]);
+    sixteenths(a, s.m[3][0]), sixteenths(a, s.m[3][1]), sixteenths(a, s.m[3][2]);
+    if constexpr (kReading<A>)
+        s.m[0][3] = s.m[1][3] = s.m[2][3] = 0.f, s.m[3][3] = 1.f;
+}
 template <class A, class S> IfIs<S, GameCamera> io(A &a, S &s) { a(s.ok), a(s.pos), a(s.fwd), a(s.up), a(s.fovy); }
 template <class A, class S> IfIs<S, ViewCtx> io(A &a, S &s) { a(s.view), a(s.cx), a(s.cy), a(s.w), a(s.h), a(s.grid); }
 template <class A, class S> IfIs<S, ParaLights> io(A &a, S &s) { a(s.dir), a(s.col); }
 template <class A, class S> IfIs<S, Fog> io(A &a, S &s) { a(s.fa), a(s.maxVal), a(s.fb), a(s.col); }
-template <class A, class S> IfIs<S, HudAnchor> io(A &a, S &s) { a(s.x), a(s.y), a(s.w), a(s.view); }
+template <class A, class S> IfIs<S, HudAnchor> io(A &a, S &s)
+{
+    a(s.x), a(s.y), sixteenths(a, s.w), a(s.view);
+}
 template <class A, class S> IfIs<S, Sprite> io(A &a, S &s)
 {
-    a(s.pos), a(s.size), a(s.rot), a(s.rgba), a(s.texId), a(s.tex0), a(s.uv), a(s.gsCol), a(s.aref), a(s.opaque), a(s.key), a(s.step),
-        a(s.grav);
+    sixteenths(a, s.pos), half(a, s.size), half(a, s.rot), half(a, s.rgba), a(s.texId), a(s.tex0), half(a, s.uv), a(s.gsCol), a(s.aref),
+        a(s.opaque), a(s.key), half(a, s.step), half(a, s.grav);
 }
 template <class A, class S> IfIs<S, TextQuad> io(A &a, S &s)
 {
@@ -40,15 +97,16 @@ template <class A, class S> IfIs<S, ScreenRect> io(A &a, S &s)
 // reader reads them after the field that says so
 template <class A, class S> IfIs<S, DrawItem> io(A &a, S &s)
 {
-    a(s.m), a(s.node), a(s.animPkt), a(s.lodIdx), a(s.blend), a(s.fade), a(s.uvOff), a(s.color), a(s.spec), a(s.ownLight);
+    a(s.m), a(s.node), a(s.animPkt), a(s.lodIdx), a(s.blend), half(a, s.fade), half(a, s.uvOff), half(a, s.color), half(a, s.spec),
+        a(s.ownLight);
     if (s.ownLight)
-        a(s.lightObj);
-    a(s.env), a(s.envK), a(s.hudId), a(s.btnId), a(s.cs), a(s.aref), a(s.zmsk), a(s.lodX), a(s.ptN);
+        half(a, s.lightObj);
+    a(s.env), half(a, s.envK), a(s.hudId), a(s.btnId), a(s.cs), a(s.aref), a(s.zmsk), a(s.lodX), a(s.ptN);
     if constexpr (std::is_same_v<A, scenestream::In>)
         if (s.ptN > 3)   // the game has three (Scene::objectPointLights)
             a.fail();
     for (int i = 0; i < std::min<int>(s.ptN, 3); ++i)
-        a(s.ptRel[i]), a(s.ptCol[i]), a(s.ptFall[i]);
+        half(a, s.ptRel[i]), half(a, s.ptCol[i]), half(a, s.ptFall[i]);
     a(s.palBlk);
 }
 #define WOTM_THIN_FIELDS(T, n) static_assert(sizeof(T) == (n), #T " changed: update its field list in wotm_thin.inc")
@@ -164,7 +222,7 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s)
     o(static_cast<uint32_t>(s.shadows.size()));
     for (const wotm::ShadowBlocker &b : s.shadows)
     {
-        o(b.index), o(b.origin), o(b.extent), o(b.shadowCs), o(b.casterNodes);
+        o(b.index), wotm::sixteenths(o, b.origin), wotm::half(o, b.extent), o(b.shadowCs), o(b.casterNodes);
         recordItems(o, b.casters, pals);
     }
     o(s.screenRects), o(s.screenPolys), o(s.anchors), o(s.lights), o(s.fog), o(s.cam), o(s.vctx);
@@ -199,7 +257,7 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, bool *oth
     for (uint32_t i = 0; i < n && in.ok(); ++i)
     {
         wotm::ShadowBlocker b;
-        in(b.index), in(b.origin), in(b.extent), in(b.shadowCs), in(b.casterNodes);
+        in(b.index), wotm::sixteenths(in, b.origin), wotm::half(in, b.extent), in(b.shadowCs), in(b.casterNodes);
         playItems(in, b.casters, pals);
         s.shadows.push_back(std::move(b));
     }

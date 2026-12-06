@@ -2,6 +2,8 @@
 // ABOUTME: arrays, vectors and structs through one field list per struct (io), In reads them back with bounds checks, Shape names a layout.
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -11,6 +13,73 @@
 
 namespace wotm::scenestream
 {
+    // A float as an IEEE 754 half (binary16), rounded to nearest even; a value that went through a half once comes back the same every
+    // time after, so a frame recorded from one it played back records the same bytes
+    inline uint16_t toHalf(float f)
+    {
+        uint32_t x = 0;
+        std::memcpy(&x, &f, sizeof x);
+        const uint32_t sign = (x >> 16) & 0x8000u, exp = (x >> 23) & 0xFFu;
+        uint32_t mant = x & 0x7FFFFFu;
+        if (exp == 0xFFu)   // infinity, or not a number
+            return static_cast<uint16_t>(sign | 0x7C00u | (mant ? 0x200u : 0u));
+        const int e = static_cast<int>(exp) - 127 + 15;
+        if (e >= 0x1F)
+            return static_cast<uint16_t>(sign | 0x7C00u);
+        if (e <= 0)   // a half too small for its exponent: a subnormal one, or zero
+        {
+            if (e < -10)
+                return static_cast<uint16_t>(sign);
+            mant |= 0x800000u;
+            const int shift = 14 - e;
+            uint32_t half = mant >> shift;
+            const uint32_t rest = mant & ((1u << shift) - 1u), mid = 1u << (shift - 1);
+            if (rest > mid || (rest == mid && (half & 1u)))
+                ++half;
+            return static_cast<uint16_t>(sign | half);
+        }
+        uint32_t half = (static_cast<uint32_t>(e) << 10) | (mant >> 13);
+        const uint32_t rest = mant & 0x1FFFu;
+        if (rest > 0x1000u || (rest == 0x1000u && (half & 1u)))
+            ++half;   // a carry into the exponent is right, up to infinity
+        return static_cast<uint16_t>(sign | half);
+    }
+    inline float fromHalf(uint16_t h)
+    {
+        const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16, exp = (h >> 10) & 0x1Fu, mant = h & 0x3FFu;
+        uint32_t x = sign;
+        if (exp == 0x1Fu)
+            x |= 0x7F800000u | (mant << 13);
+        else if (exp != 0)
+            x |= ((exp - 15u + 127u) << 23) | (mant << 13);
+        else if (mant != 0)   // subnormal: made normal
+        {
+            int e = -1;
+            uint32_t m = mant;
+            do
+            {
+                ++e;
+                m <<= 1;
+            } while (!(m & 0x400u));
+            x |= (static_cast<uint32_t>(127 - 15 - e) << 23) | ((m & 0x3FFu) << 13);
+        }
+        float f = 0.f;
+        std::memcpy(&f, &x, sizeof f);
+        return f;
+    }
+
+    // A position in sixteenths of a unit (a stage is about 2,800 units across): exact back and forth within kSixteenthsReach; past it,
+    // or not a number, it is held at the edge (or 0)
+    constexpr float kSixteenthsReach = 1048576.f;
+    inline bool sixteenthsFit(float v) { return std::isfinite(v) && std::fabs(v) < kSixteenthsReach; }
+    inline int32_t toSixteenths(float v)
+    {
+        if (!std::isfinite(v))
+            return 0;
+        return static_cast<int32_t>(std::lround(std::clamp(v, -kSixteenthsReach + 1.f, kSixteenthsReach - 1.f) * 16.f));
+    }
+    inline float fromSixteenths(int32_t q) { return static_cast<float>(q) / 16.f; }
+
     // A struct is recorded by one function that names its fields, `template <class A, class S> void io(A &a, S &s)` (S is the struct,
     // const when writing), so the writer and the reader can never disagree. Numbers go as they are in memory: little-endian on every
     // target the game builds for (x86-64, arm64, wasm32)
