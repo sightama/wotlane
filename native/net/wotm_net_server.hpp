@@ -93,7 +93,8 @@ namespace wotm_net
         // credentials minted per credential lifetime (turnTtlS), by one connection and by one client address (an IPv6 /64): coturn takes
         // each until it expires, with up to user-quota allocations, so these bound one visitor's share of total-quota
         int voiceMintsPerConnection = 3;
-        int voiceMintsPerAddress = 16;   // two per player for a full lobby behind one address (a renewal overlaps the last)
+        // 8 is 4 players behind one address with their renewals; times coturn's user-quota (28) it stays under half its total-quota (500)
+        int voiceMintsPerAddress = 8;
         int snapshotTimeoutMs = 15000;          // a donor that hasn't sent the whole state in this time is replaced by another member
         int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
     };

@@ -36,7 +36,7 @@ namespace
                     "                   [--ws-port <port> [--ws-bind 127.0.0.1]] [--diag-dir <folder> [--diag-days 7] [--diag-max-mb 64]]\n"
                     "                   [--world [--world-mods <list>] [--world-build <simulation id>] [--world-wait <seconds>]\n"
                     "                    [--world-rotate <seconds>] [--world-vote <seconds>] [--world-stages <list>]]\n"
-                    "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>]]\n"
+                    "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
                     "       wotm_server --master [--port 7778]\n"
                     "  --port      TCP (lobby) and UDP (match) port; forward both in the router to play over the internet\n"
                     "              (with --master: the TCP port clients and servers reach the master on)\n"
@@ -62,6 +62,8 @@ namespace
                     "  --turn-urls      the relay's turn: URLs the pages get, comma-separated (e.g. turn:ws.playwotm.com:3478?transport=udp,\n"
                     "                   turn:ws.playwotm.com:3478?transport=tcp)\n"
                     "  --turn-ttl       seconds a relay credential is good for (default 600)\n"
+                    "  --voice-mints-per-address  relay credentials one client address (an IPv6 /64) may mint per --turn-ttl (default 8: four\n"
+                    "                   players with their renewals; times coturn's user-quota it must stay well under its total-quota)\n"
                     "              Secrets come from files so they never show in the process list. Voice goes through the relay only,\n"
                     "              never peer to peer\n"
                     "  --master    run the master server instead: the list of servers that announce themselves\n");
@@ -133,6 +135,8 @@ int main(int argc, char **argv)
         }
         else if (a == "--turn-urls" && hasValue)
             cfg.turnUrls = argv[++i];
+        else if (a == "--voice-mints-per-address" && hasValue)
+            cfg.voiceMintsPerAddress = std::max(1, std::atoi(argv[++i]));
         else if (a == "--turn-ttl" && hasValue)
             cfg.turnTtlS = std::max(60, std::atoi(argv[++i]));
         else if (a == "--master")

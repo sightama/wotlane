@@ -30,12 +30,12 @@ no-tcp-relay
 no-stun
 
 # bounds: a page holds one allocation per other member, per URL and per network interface of its device (two is common), so a lobby
-# of 8 holds 56 to 224, twice that for the moment of a credential renewal, and one credential up to 28. Each allocation reserves
+# of 8 holds 56 to 224, twice that for the moment of a credential renewal, and one credential up to 28 (user-quota). Each allocation reserves
 # max-bps out of bps-capacity (coturn refuses the next with 486 Allocation Bandwidth Quota Reached), so bps-capacity / max-bps is a
 # second allocation cap: both sit at one full lobby through a renewal. One voice is about 7.5 KB/s on the wire. wotm_server caps the
-# credentials one connection and one address mint (each lives turnTtlS), and coturn runs niced below wotm_server (setup_turn.sh), so
+# credentials one connection (3) and one address (8, so 8 x 28 stays under half of total-quota) mint per credential life, and coturn runs niced below wotm_server (setup_turn.sh), so
 # voice cannot starve the game server; past these bounds an SFU is the way (docs/ONLINE.md "Voice chat")
-user-quota=32
+user-quota=28
 total-quota=500
 max-bps=10000
 bps-capacity=5000000

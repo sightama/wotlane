@@ -27,7 +27,7 @@ export async function startRelay(work) {
     'listening-ip=127.0.0.1', 'relay-ip=127.0.0.1', `listening-port=${turnPort}`, `min-port=${relayBase}`, `max-port=${relayBase + 999}`,
     'use-auth-secret', `static-auth-secret=${secret}`, 'realm=wotlane.test', 'fingerprint', 'no-tls', 'no-dtls', 'no-cli', 'no-stun', 'no-tcp-relay',
     'no-multicast-peers', 'allow-loopback-peers', 'denied-peer-ip=0.0.0.0-255.255.255.255', 'allowed-peer-ip=127.0.0.1',
-    'user-quota=32', 'total-quota=500', 'max-bps=10000', 'bps-capacity=5000000', 'log-file=stdout', 'simple-log', 'verbose', '',
+    'user-quota=28', 'total-quota=500', 'max-bps=10000', 'bps-capacity=5000000', 'log-file=stdout', 'simple-log', 'verbose', '',
   ].join('\n'));
   const turnLog = join(work, 'turn.log');
   const children = [spawn('turnserver', ['-c', turnConf], { stdio: ['ignore', openSync(turnLog, 'w'), openSync(turnLog, 'a')] })];

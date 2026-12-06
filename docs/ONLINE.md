@@ -445,7 +445,7 @@ Lobby lines (any time a member is in a lobby, before and during the match; nothi
 - The `<ttl>` is the credential's life; the page asks again at 80% of it and restarts ICE with the fresh one.
 - The credential follows coturn's shared-secret scheme: user `<expiry unix time>:<random id>` (no player name), password
   base64(HMAC-SHA1(secret, user)). Each `VOICE on` mints a fresh one, so each player has their own; past its expiry it opens no new
-  allocation (one already open keeps refreshing). A connection may mint 3 and a client address 16 (an IPv6 one by its /64) per credential
+  allocation (one already open keeps refreshing). A connection may mint 3 and a client address 8 (an IPv6 one by its /64; `--voice-mints-per-address`) per credential
   life (`ERROR voice: too many voice credentials, try again later`), so one visitor cannot take the relay's quota.
 
 **The relay: coturn on the VM, closed.** `wotm_server --turn-secret-file <file> --turn-urls <turn: URLs, comma-separated> [--turn-ttl

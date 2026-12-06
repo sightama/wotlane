@@ -24,7 +24,8 @@ const relay = await startRelay(work);
 const serverArgs = relay.serverArgs.filter((a, i, all) => a !== '--turn-ttl' && all[i - 1] !== '--turn-ttl');
 const log = openSync(join(work, 'servers.log'), 'w');
 const children = [
-  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), ...serverArgs, '--turn-ttl', String(TTL_S)],
+  spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), ...serverArgs, '--turn-ttl', String(TTL_S),
+    '--voice-mints-per-address', '64'],   // the 8 pages share 127.0.0.1; in the field they are 8 addresses
     { stdio: ['ignore', log, log] }),
   spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', join(REPO, 'web'), '--data', work], { stdio: ['ignore', log, log] }),
 ];
