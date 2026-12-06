@@ -173,19 +173,20 @@ thread 0.10 s, the main thread none. A 2 s stack sample (`sample`) shows:
 
 **The x86-64 Linux build** ran emulated in Docker on this Mac at 67 to 74 ms a frame: correctness only (section 8), never a speed.
 
-**On a cloud core** (2026-12-06): a throwaway `t2d-standard-2` in `us-east1-b` (AMD EPYC 7B13, 2 vCPUs, 8 GB, Debian 12, nothing else
-running, deleted after), the Linux build of this branch (`471a8580`, `tools/build_runtime_linux.sh`; its simulation id check against
-`build_dev` failed only because that `build_dev` was from an older commit, which does not change the speed), the ELF, the ISO and
-`mods/`. `tools/headless_cost.sh`, offline, 8 monsters on Tsunopolis, 30 Hz step:
+**On cloud cores** (2026-12-06): one throwaway VM per machine type in `us-east1-b` (Debian 12, nothing else running, each deleted right
+after its runs), the Linux build of #310 (`471a8580`, `tools/build_runtime_linux.sh`; its simulation id check against `build_dev`
+failed only because that `build_dev` was from an older commit, which does not change the speed), the ELF, the ISO and `mods/`.
+`tools/headless_cost.sh`, offline, 8 monsters on Tsunopolis, 30 Hz step; one copy for 120 s, then two copies at once for 90 s:
 
-| Run | Unpaced | CPU per frame (median, range of the 600-frame windows) | One core at 30 Hz | Resident |
+| Machine (CPU) | One copy: CPU per frame (median, range of the 600-frame windows), unpaced | Two copies at once, each | Against the M1 Max's 8.2 ms | Resident |
 |---|---|---|---|---|
-| one copy, 120 s | 76.2 frames/s | 13.42 ms (11.74 to 13.99) | 40% | 159 MB |
-| two copies at once, 90 s | 75.1 and 75.0 frames/s | 13.19 and 13.21 ms | 40% each | 160 and 159 MB |
+| `t2d-standard-2` (AMD EPYC 7B13, 2 cores, no SMT) | 13.42 ms (11.74 to 13.99), 76 frames/s | 13.19 and 13.21 ms (one per core) | 1.64 times | 159 to 160 MB |
+| `c4d-standard-2` (AMD EPYC 9B45, 1 core, 2 threads) | 8.19 ms (7.25 to 8.78), 124 frames/s | 11.86 and 11.90 ms (the two threads of one core) | 1.00 times | 158 to 162 MB |
+| `c4-standard-2` (Intel Xeon Platinum 8581C, 1 core, 2 threads) | 9.68 ms (8.45 to 10.27), 106 frames/s | 15.22 and 15.23 ms (the two threads of one core) | 1.18 times | 160 to 164 MB |
 
-So one T2D core runs this code at 1.64 times the M1 Max's CPU per frame (13.42 against 8.2 ms), and two copies on its two cores do
-not slow each other. 12 monsters were not run: the stock `WOTM_MATCH` takes 8 (the 12-monster runs used the probe patch of
-`docs/investigacoes/2026-12-05/scale-measurements/README.md`).
+So a C4D core runs this code as fast as an M1 Max core and a T2D core at 1.64 times its CPU per frame; on the 2-vCPU C4D and C4 shapes
+two copies share one core's two threads and each costs 45% to 57% more. 12 monsters were not run: the stock `WOTM_MATCH` takes 8 (the
+12-monster runs used the probe patch of `docs/investigacoes/2026-12-05/scale-measurements/README.md`).
 
 **16 monsters** (an estimate: the engine runs 12 at most until D2 part 1, `docs/investigacoes/2026-12-05/scale-measurements/README.md`).
 Those measurements put a 16-monster frame at 1.82 to 1.93 times an 8-monster one (native). Applied to the copy's game thread online
@@ -204,12 +205,24 @@ and the ISO in place) gives the offline 8-monster frame; multiply it by 13.5 / 8
 under 16 ms a frame (half a core at 30 Hz) for 8 monsters, and the 16-monster estimate (1.9 times the game thread) is under 33 ms with
 room to spare.
 
-**Measured on a T2D core (section 9): it misses both.** 13.42 ms offline gives about 22 ms a frame for the copy online, two thirds of a
-core at 30 Hz rather than half. 16 monsters: the game thread online 10.5 x 1.64 = 17.2 ms, times 1.82 to 1.93 is 31 to 33 ms, plus the
-clock and network threads (2.8 x 1.64 = 4.6 ms) is 36 to 38 ms, more than the 33 ms a frame at 30 Hz allows. Two things are not
-measured and could move the online figure: the online overhead (13.5 / 8.2) was measured on the Mac, where a thread busy a third of
-the time may run slower than on a VM's dedicated core (section 9), and cutting the clock thread's yield spin saves about 7% of a core.
-The next machine to measure is `c4d-standard-2` (EPYC Turin, the fastest single thread listed below), the same 2 minutes.
+**Measured (section 9), with the Mac's online factor 13.5 / 8.2:**
+
+| Machine | Copy online, 8 monsters | 16 monsters (game thread x 1.82 to 1.93, plus clock and network) | Price a month |
+|---|---|---|---|
+| `t2d-standard-2` | about 22 ms: misses the 16 ms bar | 36 to 38 ms: more than a 33 ms frame | $61.68 |
+| `c4d-standard-2` | about 13.5 ms: under the bar | 22 to 23 ms: fits, two thirds of a core | $65.61 |
+| `c4-standard-2` | about 15.9 ms: just at the bar | 26 to 27 ms: fits, little room | $70.71 |
+| `c4d-standard-4` (2 cores) | as `c4d-standard-2`, one copy per core | as `c4d-standard-2` | $133.77 |
+| `c4d-highcpu-2` (same core, 3 GB) | as `c4d-standard-2` (not run) | as `c4d-standard-2` | $55.40 |
+
+Prices: on-demand `us-east1`, 730 hours, vCPUs and memory only (no disk, no egress), from the Cloud Billing Catalog API (Compute Engine,
+service `6F81-5844-456A`: the "T2D AMD", "C4D" and "C4 Instance Core/Ram running in Americas" SKUs priced for `us-east1`) on 2026-12-06,
+with each shape's vCPUs and memory from `gcloud compute machine-types describe`. C4D and C4 boot only from Hyperdisk, billed apart.
+
+So one room of 8 (and of 16 after D2) fits one C4D core: `c4d-standard-2` or `c4d-highcpu-2` (the copy uses 160 MB). Two copies on a
+2-vCPU C4D share one core (11.9 ms each offline, about 19.6 ms online, over the bar), so two rooms want `c4d-standard-4`, two cores.
+T2D misses for one room. Not measured: the online factor on a dedicated core (the Mac's may be high, section 9) and the clock thread's
+yield spin cut (about 7% of a core).
 
 **Machine types** (GCP `us-east1`, where `wotlane-server` runs now; on-demand per month, 730 h, from the billing catalog through
 gcloud-compute.com; to check when provisioning):
