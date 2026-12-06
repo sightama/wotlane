@@ -430,6 +430,22 @@ namespace
         CHECK(taps.sample(kTapNone, 190.0) == kTapNone);
     }
 
+    // UP held through the samples and let go during a wait, X tapped in the same wait: a sample with nothing down comes between them.
+    // The game's menus take one press per player until a frame where no button is down (inputGetInput's latch, cleared by inputUpdate),
+    // so UP running straight into X made the confirmation miss X (#334)
+    TEST(pad_tap_after_a_hold_released_in_the_wait_comes_after_a_sample_with_nothing_down)
+    {
+        wotm::keylatch::Taps taps;
+        CHECK(taps.sample(pressed(kTapUp), 0.0) == pressed(kTapUp));
+        CHECK(taps.sample(pressed(kTapUp), 16.0) == pressed(kTapUp));
+        taps.poll(kTapNone, 40.0);
+        taps.poll(pressed(kTapCross), 300.0);
+        taps.poll(kTapNone, 500.0);
+        CHECK(taps.sample(kTapNone, 700.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 716.0) == pressed(kTapCross));
+        CHECK(taps.sample(kTapNone, 732.0) == kTapNone);
+    }
+
     // a button held before the wait (walking, blocking) stays held while a tap of another one goes through
     TEST(pad_tap_during_a_hold_keeps_the_hold)
     {
