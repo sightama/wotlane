@@ -160,7 +160,7 @@ std::mutex g_rangeMu;
 std::unordered_map<std::string, RangeBackend *> g_rangeFiles;   // mounted path -> its backend (backends live as long as the file system)
 } // namespace
 
-bool wotmWebRangeDiscRead(const char *path, uint64_t offset, size_t len, uint8_t *dst)
+bool wotmWebRangeDiscRead(const char *path, uint64_t offset, size_t len, uint8_t *dst, bool &ok)
 {
     if (emscripten_is_main_browser_thread())
         return false;
@@ -171,7 +171,10 @@ bool wotmWebRangeDiscRead(const char *path, uint64_t offset, size_t len, uint8_t
             b = it->second;
     }
     const std::shared_ptr<RangeFile> f = b ? b->file() : nullptr;
-    return f && f->readAt(dst, len, offset) == static_cast<ssize_t>(len);
+    if (!f)
+        return false;
+    ok = f->readAt(dst, len, offset) > 0;
+    return true;
 }
 
 bool wotmWebMountRangeDisc(const char *dir, const char *const *names, const uint64_t *sizes, int count)

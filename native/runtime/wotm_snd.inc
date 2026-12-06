@@ -17,7 +17,6 @@
 #include <fstream>
 #ifdef __EMSCRIPTEN__
 #include "../wotm_web.h"   // wotmWebRangeDiscRead: a stream loader's read of the range disc
-#include <emscripten/threading.h>
 #endif
 #define WOTM_HAVE_SND 1
 
@@ -88,8 +87,8 @@ inline bool readLsnRaw(uint32_t lsn, uint32_t sectors, uint8_t *dst, const char 
 #ifdef __EMSCRIPTEN__
     // a thread other than the main one (the sound engine's stream loader): the range disc read outside the file system's lock, which
     // the main thread's own reads hold across their fetch; Firefox serves no worker's request while the main thread waits on it
-    if (!emscripten_is_main_browser_thread() && wotmWebRangeDiscRead(path.c_str(), offset, bytes, dst))
-        return true;
+    if (bool ok = false; wotmWebRangeDiscRead(path.c_str(), offset, bytes, dst, ok))
+        return ok;
 #endif
     std::ifstream in(path, std::ios::binary);
     if (!in.seekg(static_cast<std::streamoff>(offset)))
