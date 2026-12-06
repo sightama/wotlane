@@ -97,6 +97,8 @@ test('readPositions: a world of 16 seats, the 16th seat\'s position included', (
   const p = readPositions((i) => c[i]);
   assert.equal(p.slots.length, 16);
   assert.deepEqual(p.slots[15], [15, 0, 0]);
+  c[CELLS.slots] = 20;   // a count past the 16 published slots reads 16
+  assert.equal(readPositions((i) => c[i]).slots.length, 16);
 });
 
 test('voiceMix: flat with no positions, by distance and side in the fight, and the hearing gate', () => {
