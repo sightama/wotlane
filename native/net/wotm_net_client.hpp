@@ -103,12 +103,12 @@ namespace wotm_net
         void sendScore(uint32_t frame, const std::vector<uint16_t> &kills, const std::vector<uint16_t> &deaths);
         // Thin spectators (docs/investigacoes/2026-12-06/thin-client). The server's copy: the drawing of a frame for one seat's view, sent
         // in parts (a newer one of that seat replaces one not sent yet), and the seats thin spectators follow (proto::SceneSeats: bit n
-        // for seat n). A thin spectator (MATCH thin=1): the seat it follows, and true with the newest whole frame of the copy's drawing,
-        // once; false when none newer came
+        // for seat n). A thin spectator (MATCH thin=1): the seat it follows, and true with the newest whole frame of the copy's drawing
+        // (and the seat it is drawn for), once; false when none newer came
         void sendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat = 0);
         uint8_t sceneSeats() const;
         void sendSceneSeat(uint8_t seat);
-        bool takeScene(uint32_t &frame, std::vector<uint8_t> &bytes);
+        bool takeScene(uint32_t &frame, std::vector<uint8_t> &bytes, uint8_t *seat = nullptr);
         // what came so far: frames of drawing opened, the bytes they took on the wire (packed), and whole frames that did not open (one
         // packed against a frame this spectator does not have: the picture waits for the next frame sent alone)
         struct SceneStats
@@ -190,6 +190,7 @@ namespace wotm_net
         scenezip::Unpacker sceneZip_;
         std::vector<uint8_t> scene_;
         uint32_t sceneFrame_ = 0;
+        uint8_t sceneSeat_ = 0;
         bool sceneFresh_ = false;
         SceneStats sceneStats_;
         uint32_t snapshotAsked_ = kNoFrame;

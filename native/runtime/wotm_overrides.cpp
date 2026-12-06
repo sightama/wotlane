@@ -3375,7 +3375,10 @@ void wotmNetSendSceneSeat(uint8_t seat)
     if (wotm_sync::g_net)
         wotm_sync::g_net->sendSceneSeat(seat);
 }
-bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes) { return wotm_sync::g_net && wotm_sync::g_net->takeScene(frame, bytes); }
+bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes, uint8_t &seat)
+{
+    return wotm_sync::g_net && wotm_sync::g_net->takeScene(frame, bytes, &seat);
+}
 uint64_t wotmNetSceneWireBytes() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().wireBytes : 0u; }
 uint64_t wotmNetSceneUnopened() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().refused : 0u; }
 bool wotmNetRunning()   // and the window not closing

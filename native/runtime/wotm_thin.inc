@@ -8,7 +8,7 @@
 void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat);   // a frame drawn for that seat's view
 uint8_t wotmNetSceneSeats();             // the copy: the seats thin spectators follow (bit n: seat n), as the server says
 void wotmNetSendSceneSeat(uint8_t seat);   // a thin spectator: the seat it follows
-bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes);
+bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes, uint8_t &seat);   // and the seat it is drawn for
 bool wotmNetRunning();
 uint64_t wotmNetSceneWireBytes();      // a thin spectator's frames of drawing as they came, packed (MatchClient::sceneStats)
 uint64_t wotmNetSceneUnopened();       // and whole frames that did not open
@@ -299,7 +299,10 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     mark(Sections::kShadows, s.shadows.size());
     // the fades, and the enemy bars of the copy's own view: its game builds bars for each of its views, and a thin spectator draws
     // one (in a frame of a shared view, as the present picks them)
-    auto drawn = [&](const wotm::ScreenRect &r) { return r.barView < 0 || view < 0 || !s.vctx.shared() || r.barView == view; };
+    // (a chase seat's HUD block, bars 4 to 7, only in that seat's own frame)
+    auto drawn = [&](const wotm::ScreenRect &r) {
+        return r.barView < 0 || r.barView == view || (r.barView < 4 && (view < 0 || !s.vctx.shared()));
+    };
     const auto rects = static_cast<uint32_t>(std::count_if(s.screenRects.begin(), s.screenRects.end(), drawn));
     o(rects);
     for (const wotm::ScreenRect &r : s.screenRects)
@@ -334,16 +337,34 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
 }
 
 // Seat `seat`'s frame: 1 to 3, the copy's game view of that number, with its HUD (the capture keeps it for a followed seat); 4 to 7, the
-// chase camera's scene (g_chase), with its particles turned to it (fxCam). And the frame's enemy bars of that seat, its anchors and
-// particle RAM
+// chase camera's scene (g_chase, moved out when nothing else holds it), with its particles turned to it (fxCam) and, in a frame whose
+// view is whole (a grapple, the victory pose), the frame-wide fades, as a player of that seat sees them. And the frame's enemy bars of
+// that seat, its anchors and particle RAM
 static bool seatSnapshot(const wotm::Snapshot &s, int seat, wotm::Snapshot &out)
 {
-    const std::shared_ptr<wotm::Snapshot> &from = seat >= 1 && seat <= 3 ? s.views[static_cast<size_t>(seat - 1)]
-                                                  : seat >= 4 && seat <= 7 ? g_chase[seat - 4]
-                                                                            : s.views[0];
-    if (seat < 1 || seat > 7 || !from)
+    if (seat >= 1 && seat <= 3)
+    {
+        const std::shared_ptr<wotm::Snapshot> &view = s.views[static_cast<size_t>(seat - 1)];
+        if (!view)
+            return false;
+        out = *view;
+    }
+    else if (seat >= 4 && seat <= 7)
+    {
+        std::shared_ptr<wotm::Snapshot> &chase = g_chase[seat - 4];
+        if (!chase)
+            return false;
+        if (chase.use_count() == 1)
+            out = std::move(*chase);
+        else
+            out = *chase;
+        if (!s.vctx.shared())
+            for (const wotm::ScreenRect &r : s.screenRects)
+                if (r.barView < 0)
+                    out.screenRects.push_back(r);
+    }
+    else
         return false;
-    out = *from;
     for (const wotm::ScreenRect &r : s.screenRects)
         if (r.barView == seat)
             out.screenRects.push_back(r);
@@ -475,7 +496,10 @@ static void captured(wotm::Snapshot &s)
             continue;
         const auto ts = std::chrono::steady_clock::now();
         TextAndSound seatMore;
-        wotm_live::viewText(seat, seatMore.text);
+        if (seat >= 4 && !s.vctx.shared())   // a chase seat in a whole view: the frame's text (seats 5 to 8 have none of their own)
+            seatMore.text = more.text;
+        else
+            wotm_live::viewText(seat, seatMore.text);
         seatMore.sound = more.sound;   // the copy's mix, one listener
         const std::vector<uint8_t> seatBytes1 = record(seatSnap, seatMore, seat);
         seatMs += msSince(ts), seatBytes += static_cast<double>(seatBytes1.size()), ++seatFrames;
@@ -589,6 +613,7 @@ void wotmThinWatch(uint8_t *rdram)
     auto soundAt = std::chrono::steady_clock::now();
     double fieldsDue = 0;
     int seat = -1;   // the seat this spectator follows, as the server was last told
+    uint8_t drawnSeat = 0;   // and the seat of the newest frame drawn (seat 1's while the copy has not drawn that one)
     while (wotmNetRunning())
     {
         if (const int follow = std::clamp(wotm_live::localView(), 0, 7); follow != seat)   // its keys (wotm_live::watchKeys): 1-8 a seat, 0 all
@@ -601,7 +626,7 @@ void wotmThinWatch(uint8_t *rdram)
             wotmSoundFrame(fields, true);
             fieldsDue -= fields;
         }
-        if (!wotmNetTakeScene(frame, b))
+        if (!wotmNetTakeScene(frame, b, drawnSeat))
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
@@ -635,9 +660,9 @@ void wotmThinWatch(uint8_t *rdram)
             const uint64_t wire = wotmNetSceneWireBytes(), unopened = wotmNetSceneUnopened();
             const double wireKbit = wire >= wireAt ? static_cast<double>(wire - wireAt) * 8.0 / 1000.0 / secs : 0.0;
             std::fprintf(stderr, "[thin] frame %u: 300 frames drawn in %.1f s (%.1f a second), %.0f kbit/s on the wire (%.0f opened), play %.2f ms, "
-                                 "%u refused, %llu that did not open, %zu of the copy's sounds playing\n",
+                                 "%u refused, %llu that did not open, %zu of the copy's sounds playing, seat %d's view\n",
                          frame, secs, 300.0 / secs, wireKbit, bytes * 8.0 / 1000.0 / secs, playMs / 300.0, bad,
-                         static_cast<unsigned long long>(unopened >= unopenedAt ? unopened - unopenedAt : 0u), sounds);
+                         static_cast<unsigned long long>(unopened >= unopenedAt ? unopened - unopenedAt : 0u), sounds, drawnSeat + 1);
             wireAt = wire, unopenedAt = unopened;
             since = std::chrono::steady_clock::now();
             bytes = playMs = 0;
