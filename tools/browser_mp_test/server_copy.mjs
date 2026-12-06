@@ -23,6 +23,9 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
                        nothing is checked (no desync check, no joiner check); for state proofs use --natives
   --thin               a thin spectator (wotm_server --thin-stream; docs/ONLINE.md "Thin spectators"): a phone-sized page (--browser)
                        that watches with ?thin=1 and draws the copy's frames with no game; its rate, bytes and a screenshot
+  --thin-player        a thin player (with --clock and --thin; docs/ONLINE.md "Thin players"): a phone-sized page with ?thin=1 that
+                       joins the fight in progress as a player: it takes a seat with no state, its samples go to the server as
+                       proposals and it draws its own seat's frames
   --copy-exe <program>  what the server runs as its copy (default: the runtime's wotm; tools/linux_copy.sh: the x86-64 Linux build)
   --join-after S       seconds of fight before a joiner page comes (default 30; 0: none): its state must come from the copy alone
   --run S              seconds of fight after that (default 60)    --delay F  the server's fixed input delay (default 3)
@@ -36,6 +39,7 @@ const { values: v } = parseArgs({
     firefox: { type: 'string', default: '0' }, browser: { type: 'string', default: 'chromium' }, native: { type: 'boolean', default: false },
     'desync-at': { type: 'string' }, 'join-after': { type: 'string', default: '30' }, run: { type: 'string', default: '60' }, 'copy-exe': { type: 'string' },
     clock: { type: 'boolean', default: false }, thin: { type: 'boolean', default: false }, 'load-bots': { type: 'string', default: '0' },
+    'thin-player': { type: 'boolean', default: false },
     natives: { type: 'string', default: '0' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] },
     help: { type: 'boolean', default: false },
@@ -102,6 +106,20 @@ async function joinWorld(browser, name, monster, env = {}) {
 }
 
 // a thin spectator: a phone-sized page (touch, mobile) that watches the world's fight with ?thin=1, so it draws the copy's frames
+// a thin player: a phone-sized page with ?thin=1 that joins the world's fight as a player (the server makes it one on the server clock)
+async function joinThinPlayer(browser, name, monster) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.stack || e.message));
+  await page.goto(`http://127.0.0.1:${web}/?world=1&thin=1&server=ws://127.0.0.1:${ws}`, { timeout: 120000 });
+  await page.fill('#name', name);
+  await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
+  await page.selectOption('#monster', monster);
+  await page.click('#joinWorld');
+  return { name, page, errors, gameLog: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
+}
+
 async function watchThin(browser, name) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   await context.addInitScript(envInit, { WOTM_DUSTLOG: '1' });   // a line per rebuild of the smoke texture (its phase)
@@ -232,6 +250,37 @@ try {
     check('it draws seat 5\'s frames', await drawsSeat5(), [...(await thin.gameLog()).matchAll(/\[thin\] frame [^\n]*/g)].pop()?.[0] ?? 'none');
   }
 
+  // a thin player joins the fight in progress: a bot's seat with no state, its own seat's frames, its samples as proposals
+  let thinPlayer = null;
+  if (v['thin-player']) {
+    thinPlayer = await joinThinPlayer(await browserFor(v.browser), 'P1', '9');
+    const until = Date.now() + 120000;
+    while (Date.now() < until && !/P1 takes seat \d+ over/.test(serverLog())) await sleep(2000);
+    const seated = /P1 takes seat (\d+) over[^\n]*/.exec(serverLog());
+    check('the thin player takes a seat', !!seated, seated?.[0] ?? 'not seated');
+    check('with no state asked for it', !/sends the fight's state at frame \d+ for/.test(serverLog()), 'a state was asked');
+    await thinPlayer.page.focus('#canvas').catch(() => {});
+    for (const key of ['KeyJ', 'KeyK', 'Space', 'KeyJ']) {   // a few presses, held for some frames
+      await thinPlayer.page.keyboard.down(key);
+      await sleep(300);
+      await thinPlayer.page.keyboard.up(key);
+      await sleep(300);
+    }
+    const ownSeat = seated ? Number(seated[1]) : -1;
+    const drawsOwn = async () => new RegExp(`seat ${ownSeat}'s view`).test(await thinPlayer.gameLog());
+    const drawUntil = Date.now() + 30000;
+    while (Date.now() < drawUntil && !(await drawsOwn())) await sleep(1000);
+    check('it draws its own seat\'s frames', await drawsOwn(), [...(await thinPlayer.gameLog()).matchAll(/\[thin\] frame [^\n]*/g)].pop()?.[0] ?? 'none');
+    const lagged = () => [...diagText().matchAll(/player=P1 [^\n]*clock_lag=(-?\d+)/g)].map((m) => Number(m[1]));
+    const lagUntil = Date.now() + 30000;
+    while (Date.now() < lagUntil && !lagged().length) await sleep(1000);
+    // its proposals land on the frames its delay gives them: a few frames ahead of the sealed ones at most (a lead far past its delay is
+    // input landing that much later)
+    check('the server gets its samples on its clock, within its delay', lagged().length > 0 && lagged().every((l) => l >= -4) &&
+      !/player=P1 [^\n]*reason=behind_clock/.test(diagText()), `clock_lag ${lagged().join(',')}`);
+    await thinPlayer.page.screenshot({ path: join(work, 'thin_player.png') }).catch(() => {});
+  }
+
   let joiner = null;
   if (joinAfter > 0) {
     await sleep(joinAfter * 1000);
@@ -282,6 +331,8 @@ try {
       `${thinStats.length} of the copy's ${copyWindows} windows of 300 frames: ${JSON.stringify(thinStats.slice(-3))}`);
     check('it ran no game of its own (no state hashes)', !/\[net\] hash of frame [1-9]/.test(log));
     players.push(thin);
+  if (thinPlayer)
+    players.push(thinPlayer);
   }
   const copyStream = [...copyLog().matchAll(/\[thin\] stream: 300 frames recorded, ([\d.]+) KB a frame \(largest ([\d.]+)\), record ([\d.]+) ms/g)]
     .map((m) => ({ kb: Number(m[1]), largestKb: Number(m[2]), recordMs: Number(m[3]) }));

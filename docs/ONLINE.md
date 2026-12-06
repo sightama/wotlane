@@ -326,7 +326,7 @@ from before it), so the wire changes only by adding, and every addition is negot
   Level 7 adds thin spectators (see "Thin spectators"): `HELLO thin=1`, `MATCH thin=1` and the `ScenePart` match message; at level 8
   a thin spectator's frames come packed (`wotm_net_scenezip.hpp`); at level 9 a thin spectator follows a seat (`SceneSeat`), each
   `ScenePart` names the seat it is drawn for, and the server tells its copy the seats followed (`SceneSeats`). Only a client at 9 is
-  one.
+  one. Level 10 adds thin players (see "Thin players"): `MATCH thin=1` to a member, with `join=1` a seat taken with no state.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -629,6 +629,32 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   for the next alone; bad bytes refused), `proto_scene` (the part bounds, splitting and assembling, a newer frame dropping one still arriving) and `thin_`
   (a thin spectator gets the copy's newest frames whole and no inputs, over WebSocket too with frames past the queue's 256 KB; a plain
   spectator, an older build, a server without the flag or with a spectate delay get none; the cap; the copy needed; no drop-in needed).
+
+## Thin players
+
+With `--thin-stream` and `--server-clock` (and `--sim-exe`), a device that only draws can hold a seat in a world fight: it runs no game,
+sends its pad's samples, and draws the copy's frames of its own seat. Design: `docs/investigacoes/2026-12-06/thin-client/README.md`
+(section 8) and #305's design C.
+
+- **Asking for it:** the client says `thin=1` in its `HELLO` at wire level 10 and joins the world. In a fight on the server clock its
+  `MATCH` says `thin=1` (`Server::thinPlayerFor`); a client below 10, or a fight in lockstep, gets a member's `MATCH` and runs the game.
+- **Its seat:** its samples are proposals like any member's on the server clock. Its game stops at the fight's first frame (as a thin
+  spectator's), and from then on it takes a pad sample whenever one is due (`wotmThinSample`, `MatchClient::sampleDue`): when the
+  frame it fills is within its delay of the frames sealed, as for a game that runs each frame once it is sealed. Seals it sees late (a
+  busy page) make a few samples due at once, whose frames are sealed already (the seal merges them), so its proposals never run far
+  past its delay. It sends no hashes, so it is never in the quorum (`hashFrom` stays `kNoFrame`), and it never donates the fight's
+  state.
+- **Joining a fight in progress:** `MATCH ... join=1 thin=1`. It takes a bot's seat with no state: the server asks no donor for one, its
+  game skips the drop-in (`wotm_dropin.inc`), and it says it is ready once its game stops at the fight. The server seats it at once,
+  from a frame its delay can reach, as a member outside the quorum.
+- **What it draws:** the frames of its own seat (it follows its seat as a thin spectator does), and the copy's sound (one listener).
+  Nothing of the gameplay is predicted: a press shows once the server's frame with it comes back.
+- **Without the copy** it cannot play: when the copy leaves, each thin player is taken out ("the server's drawing of this fight stopped;
+  join again").
+- **Checks:** `wotm_net_test thin_player_` (its samples drive its seat every frame and the copy runs them, it gets its seat's frames
+  and the fight goes on without its hashes; a joiner takes a bot's seat with no state; a page that stalls keeps its proposals within its delay; a client below level 10
+  plays as a member) and
+  `tools/browser_mp_test/server_copy.mjs --clock --thin --thin-player` (a phone page joins the fight in progress as a thin player).
 
 ## Voice chat
 

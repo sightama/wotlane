@@ -29,12 +29,15 @@ namespace wotm_net::proto
     // clock=1: the member's own inputs are proposals, and the server sends it its own seat's sealed inputs too); 7: thin spectators
     // (HELLO thin=1, MATCH thin=1, and the ScenePart match message: the server copy's drawing instead of inputs); 8: a thin spectator's
     // frames come packed with zstd against the frame before (wotm_net_scenezip.hpp); 9: a thin spectator follows a seat (SceneSeat), each
-    // frame names the seat it is drawn for, and the server tells its copy every seat followed (SceneSeats); only a client at 9 is one
-    constexpr int kWire = 9;
+    // frame names the seat it is drawn for, and the server tells its copy every seat followed (SceneSeats); only a client at 9 is one;
+    // 10: a thin player, a member that runs no game, holds a seat in a world fight on the server clock (MATCH thin=1 to a member, and
+    // with join=1 no state: the seat is its own from its takeover once it says it is ready)
+    constexpr int kWire = 10;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
     constexpr int kWireClock = 6;
     constexpr int kWireThin = 9;
+    constexpr int kWireThinPlayer = 10;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kMaxPlayers = 16;   // 4 in the game's player slots and up to 12 in AI slots driven by the network (wotm_multi.inc); past 8 the world only
     constexpr uint16_t kDefaultPort = 7777;

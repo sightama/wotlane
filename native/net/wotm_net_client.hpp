@@ -82,6 +82,11 @@ namespace wotm_net
         // the frame that carries this sample (kNoFrame: not in a running match, or the schedule skipped it)
         static constexpr uint32_t kNoFrame = 0xFFFFFFFFu;
         uint32_t pushSample(const PadState &s);
+        // a client that runs no game (a thin player, docs/ONLINE.md "Thin players"): its next sample is due when the frame it fills is
+        // within its delay of the frames sealed, as for a game that runs each frame once it is sealed. Seals seen late (a busy page)
+        // then make a few samples due at once, whose frames are sealed already (the seal merges them), instead of every later sample
+        // going that far ahead. False before a joiner's takeover
+        bool sampleDue() const;
         // waits up to `ms` for everyone's inputs for the frame; false if some are missing, or if the match stopped
         bool waitFrame(uint32_t frame, int ms);
         PadState input(int player, uint32_t frame) const;

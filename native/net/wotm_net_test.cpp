@@ -9566,6 +9566,170 @@ namespace
         CHECK(shows(wes, 2) && wes.sceneStats().refused == 0u && !ana->failed && !copy->failed);
     }
 
+    // a thin player (docs/ONLINE.md "Thin players"): a member that runs no game. It takes a pad sample whenever one is due
+    // (MatchClient::sampleDue), sends them as proposals and never a hash; a joiner says it is ready until its takeover. `stallMs`: once, at
+    // frame `stallAt`, it takes nothing for that long (a page busy loading); `lead` is the most its proposals ran past the sealed frames
+    // after that, and `delay` its delay then
+    struct ThinPlayer
+    {
+        MatchClient client;
+        std::atomic<bool> stop{false};
+        std::atomic<uint32_t> frame{0}, lead{0}, delay{0};
+        uint32_t stallAt = MatchClient::kNoFrame;
+        int stallMs = 0;
+        std::thread thread;
+        void play(uint32_t first)
+        {
+            frame = first;
+            thread = std::thread([this, first] {
+                uint32_t readyAt = MatchClient::kNoFrame;
+                while (!stop)
+                {
+                    if (client.takeoverFrame() == MatchClient::kNoFrame && client.firstMissing() / 15u != readyAt)
+                        client.ready(client.firstMissing()), readyAt = client.firstMissing() / 15u;
+                    if (frame == stallAt)
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(stallMs));
+                        stallAt = MatchClient::kNoFrame;
+                    }
+                    if (!client.sampleDue())
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                        continue;
+                    }
+                    const uint32_t at = client.pushSample(pressed(static_cast<uint16_t>(frame.load() & 0xFF)));
+                    if (at != MatchClient::kNoFrame && stallAt == MatchClient::kNoFrame && frame > first + 60u)
+                        lead = std::max(lead.load(), at - std::min(at, client.firstMissing())), delay = client.delay();
+                    ++frame;
+                }
+            });
+        }
+        ~ThinPlayer()
+        {
+            stop = true;
+            if (thread.joinable())
+                thread.join();
+        }
+    };
+
+    ServerConfig thinPlayerConfig(CopyStarts &starts)
+    {
+        ServerConfig c = clockConfig(starts);
+        c.thinStream = true;
+        return c;
+    }
+
+    // a client that only draws (HELLO thin=1) joining a world fight on the server clock holds a seat (MATCH thin=1): its samples drive its
+    // seat every frame, the copy runs them, it gets the copy's frames of its own seat, and the fight goes on without its hashes
+    TEST(thin_player_holds_a_seat_and_its_samples_drive_it)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
+        Member am, tm;   // both clients connect before either waits for the start (it waits for every member)
+        am.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        tm.match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        CHECK(!am.match.count("thin") && am.match.count("clock") && am.match.at("clock") == "1");
+        CHECK(tm.match.count("thin") && tm.match.at("thin") == "1" && !tm.match.count("join"));
+        auto ana = std::make_unique<WorldMember>();
+        ThinPlayer tia;
+        ClientConfig ac = clientFor(cfg.port, am), tc = clientFor(cfg.port, tm);
+        ac.bots = p::seatList(am.match.at("bots"), 8), tc.bots = p::seatList(tm.match.at("bots"), 8);
+        std::string err;
+        CHECK(ana->client.start(ac, err) && tia.client.start(tc, err));
+        CHECK(ana->client.waitStarted(5000) && tia.client.waitStarted(5000));
+        ana->play();
+        tia.play(0);
+        auto copy = playCopy(starts.wait());
+        SeatSceneSender sender(*copy);
+        const int seat = tia.client.localPlayer();
+        CHECK(seat >= 0 && seat != ana->client.localPlayer());
+        CHECK(waitFor([&] { return copy->frame > 90; }, 15000));
+        const uint32_t from = copy->frame - 40;
+        int repeats = 0, bots = 0;   // a new pattern every frame: a frame that repeats the one before had no sample of hers
+        for (uint32_t f = from; f < from + 30; ++f)
+        {
+            const PadState in = copy->inputsOf(f).at(static_cast<size_t>(seat));
+            repeats += in == copy->inputsOf(f - 1).at(static_cast<size_t>(seat)) ? 1 : 0;
+            bots += in.bot() ? 1 : 0;
+        }
+        CHECK(repeats <= 1 && bots == 0);
+        uint32_t frame = 0;
+        uint8_t drawn = 0xFF;
+        std::vector<uint8_t> got;
+        CHECK(waitFor([&] { return tia.client.takeScene(frame, got, &drawn) && drawn == seat && got == sceneOf(frame, static_cast<uint8_t>(seat)); }, 5000));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // a thin player joining a fight in progress takes a bot's seat with no state: the copy is asked for none, and its seat is its own from
+    // the takeover the server gives it once it says it is ready
+    TEST(thin_player_joins_a_fight_in_progress_without_state)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        CHECK(match.count("thin") && match.at("thin") == "1" && match.count("join") && match.at("join") == "1");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        tia.play(tia.client.firstMissing());
+        CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
+        const uint32_t takeover = tia.client.takeoverFrame();
+        const size_t seat = static_cast<size_t>(tia.client.localPlayer());
+        CHECK(waitFor([&] { return copy->frame > takeover + 20; }, 10000));
+        CHECK(copy->inputsOf(takeover - 1).at(seat).bot() && !copy->inputsOf(takeover + 10).at(seat).bot());
+        CHECK(copy->answered == 0 && tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // a thin player whose page stalls (it sees the sealed frames late, then all at once) still proposes within its delay of the sealed
+    // frames: it takes a sample only when the frame it fills is due, so the frames it missed get their proposals late (merged by the seal)
+    // rather than every later one going far ahead (its input landing that much later)
+    TEST(thin_player_keeps_its_proposals_within_its_delay)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        tia.stallAt = tia.client.firstMissing() + 5u, tia.stallMs = 700;   // 21 frames at 30 Hz
+        tia.play(tia.client.firstMissing());
+        CHECK(waitFor([&] { return tia.lead > 0u && tia.frame > tia.stallAt + 120u; }, 15000));
+        CHECK(tia.lead <= tia.delay + 1u && !ana->failed && !copy->failed);
+    }
+
+    // a client that asks to only draw but does not know thin players (below proto::kWireThinPlayer) plays the fight as a member that runs it
+    TEST(thin_player_needs_its_wire_level)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket t;
+        hello(t, cfg.port, "b1", "wire=" + std::to_string(p::kWireThinPlayer - 1) + " thin=1");
+        t.sendLine("JOIN WRLD Tia 2");
+        CHECK(readUntil(t, "") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        CHECK(!match.count("thin"));
+    }
+
     // a thin spectator in a browser (WebSocket) gets frames far bigger than what the server may queue for a WebSocket (256 KB) whole: the
     // parts go one by one as its connection takes them (Server::sendScenes, as the state's parts do). On loopback the system's socket
     // buffers take even a whole burst, so this shows the big frames arrive, not the slow link a burst would close

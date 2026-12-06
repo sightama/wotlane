@@ -590,8 +590,13 @@ namespace wotm_net
         // a spectator from this connection only draws (ServerConfig::thinStream): it asked, its build knows it, and the fight has its
         // copy live, no spectate delay and room for one more
         bool thinFor(const Lobby &l, Match &m, const Conn &c);
-        // the thin spectators' frames of the copy's drawing, a part at a time as each one's connection takes them
+        // a member from this connection is a thin player (docs/ONLINE.md "Thin players"): it runs no game and holds its seat by its samples
+        // alone, so it sends no hashes and takes no state. It asked to only draw, its build knows thin players, and the fight runs on the
+        // server clock with the copy drawing
+        bool thinPlayerFor(const Match &m, const Conn &c) const;
+        // the thin spectators' and thin players' frames of the copy's drawing, a part at a time as each one's connection takes them
         void sendScenes(Match &m);
+        void sendScene(Match &m, Slot &w);
         // the copy is out of the fight (`why` to it, `desyncFrame` for a state that differs): the fight goes on as without it
         void dropReferee(Match &m, const std::string &why, uint32_t desyncFrame = kNoFrame);
         // its kills and deaths (Score): kept for the summary, a diagnostics line when they change

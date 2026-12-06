@@ -828,6 +828,7 @@ namespace wotm_net
         s.stats = {};
         s.endedAt = s.seatedAt = {};
         s.halfRate = c.halfRate;
+        s.thin = thinPlayerFor(m, c), s.sceneSeat = static_cast<uint8_t>(seat);   // a thin player takes the seat with no state
         s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
         if (s.away)
             setAway(m, seat, false);
@@ -835,7 +836,7 @@ namespace wotm_net
             m.clock.resetSeat(static_cast<size_t>(seat));
         proto::parsePick(m.monsters[static_cast<size_t>(seat)], c.pick);
         sendMembers(c.lobby);
-        c.link->sendLine(matchLine(l, m, static_cast<size_t>(seat), s.token) + " join=1");
+        c.link->sendLine(matchLine(l, m, static_cast<size_t>(seat), s.token) + " join=1" + (s.thin ? " thin=1" : ""));
         log("lobby %s: %s joins the fight in seat %d (a bot's, monster %s)", l.code.c_str(), c.name.c_str(), seat + 1,
             m.monsters[static_cast<size_t>(seat)].c_str());
         diagEvent(l, "event=drop_in_reserved player=" + c.name + " seat=" + std::to_string(seat));
@@ -846,6 +847,7 @@ namespace wotm_net
         const size_t k = static_cast<size_t>(&s - m.slots.data());
         s.joiner = false;
         s.joined = false;
+        s.thin = false;
         s.ownFrom = s.stateSent = s.hashFrom = s.lastHash = 0;
         s.hasState = false;
         s.joinerHashes.clear();
@@ -859,7 +861,7 @@ namespace wotm_net
     void Server::onReady(Match &m, int si, uint32_t frame)
     {
         Slot &s = m.slots[static_cast<size_t>(si)];
-        if (!s.joiner || !s.bot || !s.hasState || s.gone)
+        if (!s.joiner || !s.bot || (!s.hasState && !s.thin) || s.gone)
             return;
         // the room's pace is its first incomplete frame: a member with rollback sends inputs past it by its window and delay, so the
         // newest input any member sent is not where a joiner pacing with the room can be
@@ -871,7 +873,8 @@ namespace wotm_net
                 newest = std::max(newest, m.inputs.nextMissing(static_cast<int>(i)));
                 budget = std::max(budget, m.slots[i].budget);
             }
-        if (room - std::min(room, frame) > kReadyLag || !s.checked || room - std::min(room, s.matchedThrough) > kReadyCheckedLag)
+        // (a thin player has no state to check: it is seated once it says it is ready)
+        if (!s.thin && (room - std::min(room, frame) > kReadyLag || !s.checked || room - std::min(room, s.matchedThrough) > kReadyCheckedLag))
         {
             // why it is not seated yet, once every 5 s (a joiner says ready again every 15 frames)
             const Clock::time_point now = Clock::now();
@@ -894,6 +897,8 @@ namespace wotm_net
         s.bot = false;
         s.seatedAt = Clock::now();
         s.ownFrom = t;
+        if (s.thin)   // no hashes to check it with: a member at once, outside the quorum
+            s.joiner = false;
         for (Slot &o : m.slots)
             o.dirty = true;
         send(s.peer, proto::kControl, proto::encode(proto::Takeover{t}), true);
@@ -1075,7 +1080,7 @@ namespace wotm_net
     {
         std::vector<Slot *> out;
         for (Slot &s : m.slots)
-            if (s.joiner && s.peer && !s.gone && !s.hasState)
+            if (s.joiner && s.peer && !s.gone && !s.hasState && !s.thin)   // a thin player needs none
                 out.push_back(&s);
         for (Slot &w : m.watchers)
             if (w.joiner && w.peer && !w.gone && !w.hasState)
@@ -1186,6 +1191,12 @@ namespace wotm_net
             for (size_t ti = 0; ti < m.watchers.size(); ++ti)
                 if (m.watchers[ti].thin && !m.watchers[ti].gone)
                     dropWatcher(m, ti, "the server's drawing of this fight stopped; watch again");
+            for (size_t si = 0; si < m.slots.size(); ++si)   // a thin player sees nothing without it
+                if (m.slots[si].thin && !m.slots[si].gone && m.slots[si].peer)
+                {
+                    refuse(m.slots[si].peer, "the server's drawing of this fight stopped; join again");
+                    dropSlot(m, static_cast<int>(si));
+                }
             return;
         }
         log("lobby %s: %s stopped watching%s%s", l.code.c_str(), w.name.c_str(), why.empty() ? "" : ": ", why.c_str());
@@ -1212,7 +1223,7 @@ namespace wotm_net
             const Slot &s = m.slots[i];
             const auto &tried = m.transfer.tried;
             const int si = static_cast<int>(i);
-            if (!s.peer || s.gone || s.bot || s.joiner || s.away || std::find(tried.begin(), tried.end(), si) != tried.end() ||
+            if (!s.peer || s.gone || s.bot || s.joiner || s.thin || s.away || std::find(tried.begin(), tried.end(), si) != tried.end() ||
                 std::find(skip.begin(), skip.end(), si) != skip.end())
                 continue;
             if (best < 0)
@@ -2529,6 +2540,9 @@ namespace wotm_net
             s.country = c.country;
             s.via = c.path;
             s.halfRate = c.halfRate;
+            s.thin = thinPlayerFor(*m, c);
+            if (s.thin)   // no game, no hashes: never in the quorum
+                s.hashFrom = kNoFrame, s.sceneSeat = static_cast<uint8_t>(i);
             m->monsters[static_cast<size_t>(i)] = c.pick.text();
         }
         std::vector<std::string> botSeats;
@@ -2556,7 +2570,8 @@ namespace wotm_net
         }
         for (int i = 0; i < humans; ++i)
             conns_[static_cast<size_t>(seated[static_cast<size_t>(i)])]->link->sendLine(
-                matchLine(l, *m, static_cast<size_t>(i), m->slots[static_cast<size_t>(i)].token));
+                matchLine(l, *m, static_cast<size_t>(i), m->slots[static_cast<size_t>(i)].token) +
+                (m->slots[static_cast<size_t>(i)].thin ? " thin=1" : ""));
         std::vector<std::string> names;
         for (const Slot &s : m->slots)
             names.push_back(s.name);
@@ -2674,6 +2689,11 @@ namespace wotm_net
         diagEvent(l, "event=sim_start");
     }
 
+    bool Server::thinPlayerFor(const Match &m, const Conn &c) const
+    {
+        return c.thin && c.wire >= proto::kWireThinPlayer && cfg_.thinStream && m.clock.on;
+    }
+
     bool Server::thinFor(const Lobby &l, Match &m, const Conn &c)
     {
         // not where spectators see the past (spectateDelayMs, against ghosting): the drawing is live
@@ -2689,9 +2709,10 @@ namespace wotm_net
     {
         // the copy draws every seat a thin spectator follows (and seat 0's always): told again when that changes or another copy referees
         uint8_t seats = 0;
-        for (const Slot &w : m.watchers)
-            if (w.thin && !w.gone)
-                seats |= static_cast<uint8_t>(1u << w.sceneSeat);
+        for (const std::vector<Slot> *list : {&m.watchers, &m.slots})
+            for (const Slot &w : *list)
+                if (w.thin && !w.gone)
+                    seats |= static_cast<uint8_t>(1u << w.sceneSeat);
         if (Slot *r = refereeOf(m); r && r->peer && (seats != m.sceneSeats || m.referee != m.sceneSeatsTo))
         {
             send(r->peer, proto::kControl, proto::encode(proto::SceneSeats{seats}), true);
@@ -2701,30 +2722,35 @@ namespace wotm_net
             if (!((seats >> seat) & 1u) && m.scene[seat])
                 m.scene[seat].reset(), m.sceneFrame[seat] = kNoFrame, m.sceneIn[seat] = {};
         for (Slot &w : m.watchers)
+            sendScene(m, w);
+        for (Slot &s : m.slots)
+            sendScene(m, s);
+    }
+
+    void Server::sendScene(Match &m, Slot &w)
+    {
+        if (!w.thin || !w.peer || w.gone)
+            return;
+        // a frame on its way is finished first; then the newest of its seat while that seat's keep up with seat 0's (seat 0's until the
+        // copy draws that one, and when it stops: a view it no longer has), if newer than the last it got, packed against the one before
+        // of the same seat (a new seat's first frame goes alone)
+        const bool fresh = m.scene[w.sceneSeat] && (m.sceneFrame[0] == kNoFrame || m.sceneFrame[w.sceneSeat] + kSceneStale >= m.sceneFrame[0]);
+        const uint8_t seat = fresh ? w.sceneSeat : 0;
+        const uint32_t newest = m.sceneFrame[seat];
+        if (w.scenePart >= w.sceneOut.size() && m.scene[seat] && (w.sceneFrame == kNoFrame || newest > w.sceneFrame))
         {
-            if (!w.thin || !w.peer || w.gone)
-                continue;
-            // a frame on its way is finished first; then the newest of its seat while that seat's keep up with seat 0's (seat 0's until
-            // the copy draws that one, and when it stops: a view it no longer has), if newer than the last it got, packed against the one
-            // before of the same seat (a new seat's first frame goes alone)
-            const bool fresh = m.scene[w.sceneSeat] && (m.sceneFrame[0] == kNoFrame || m.sceneFrame[w.sceneSeat] + kSceneStale >= m.sceneFrame[0]);
-            const uint8_t seat = fresh ? w.sceneSeat : 0;
-            const uint32_t newest = m.sceneFrame[seat];
-            if (w.scenePart >= w.sceneOut.size() && m.scene[seat] && (w.sceneFrame == kNoFrame || newest > w.sceneFrame))
-            {
-                if (!w.scenePack || w.packSeat != seat)
-                    w.scenePack = std::make_shared<scenezip::Packer>(), w.packSeat = seat;
-                std::vector<uint8_t> packed;
-                w.sceneOut.clear(), w.scenePart = 0, w.sceneFrame = newest;
-                if (w.scenePack->pack(newest, *m.scene[seat], packed))
-                    for (const proto::ScenePart &p : proto::splitScene(newest, packed, seat))
-                        w.sceneOut.push_back(proto::encode(p));
-            }
-            // a part only once the connection took the one before: a WebSocket may hold LineSocket::kMaxQueued at most, and a frame
-            // can be bigger
-            while (w.scenePart < w.sceneOut.size() && caughtUp(w.peer))
-                send(w.peer, proto::kControl, w.sceneOut[w.scenePart++], true);
+            if (!w.scenePack || w.packSeat != seat)
+                w.scenePack = std::make_shared<scenezip::Packer>(), w.packSeat = seat;
+            std::vector<uint8_t> packed;
+            w.sceneOut.clear(), w.scenePart = 0, w.sceneFrame = newest;
+            if (w.scenePack->pack(newest, *m.scene[seat], packed))
+                for (const proto::ScenePart &p : proto::splitScene(newest, packed, seat))
+                    w.sceneOut.push_back(proto::encode(p));
         }
+        // a part only once the connection took the one before: a WebSocket may hold LineSocket::kMaxQueued at most, and a frame can be
+        // bigger
+        while (w.scenePart < w.sceneOut.size() && caughtUp(w.peer))
+            send(w.peer, proto::kControl, w.sceneOut[w.scenePart++], true);
     }
 
     Server::Slot *Server::refereeOf(Match &m)
@@ -3102,8 +3128,9 @@ namespace wotm_net
                     onScore(*m, s);
             }
             else if (t == proto::Type::ScenePart && r->referee && cfg_.thinStream &&
-                     std::any_of(m->watchers.begin(), m->watchers.end(), [](const Slot &w) { return w.thin && !w.gone; }))
-            {   // the copy's drawing, put together only while some thin spectator watches
+                     (std::any_of(m->watchers.begin(), m->watchers.end(), [](const Slot &w) { return w.thin && !w.gone; }) ||
+                      std::any_of(m->slots.begin(), m->slots.end(), [](const Slot &w) { return w.thin && !w.gone; })))
+            {   // the copy's drawing, put together only while some thin spectator or thin player is there
                 proto::ScenePart part;
                 std::vector<uint8_t> bytes;
                 if (proto::decode(data, part) && m->sceneIn[part.seat].add(part) && m->sceneIn[part.seat].take(m->sceneFrame[part.seat], bytes))

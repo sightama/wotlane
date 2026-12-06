@@ -454,6 +454,14 @@ namespace wotm_net
         dirty_ = true;
     }
 
+    bool MatchClient::sampleDue() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (status_ != Status::Running || local_ < 0 || watching_ || !cfg_.clock || (cfg_.lateJoin && takeover_ == kNoFrame))
+            return false;
+        return proposedNext_ <= inputs_.firstMissing() + schedule_.delay();
+    }
+
     uint32_t MatchClient::pushSample(const PadState &s)
     {
         std::lock_guard<std::mutex> lk(mu_);
