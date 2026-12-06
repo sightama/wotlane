@@ -9,7 +9,9 @@ const RELAY = 'candidate:1 1 udp 41885439 203.0.113.9 50001 typ relay raddr 0.0.
 const RELAY_RADDR = 'candidate:4 1 udp 41885438 203.0.113.9 50002 typ relay raddr 198.51.100.44 rport 61000';
 const HOST = 'candidate:2 1 udp 2122260223 192.168.1.20 54400 typ host';
 const SRFLX = 'candidate:3 1 udp 1686052607 198.51.100.7 54400 typ srflx raddr 192.168.1.20 rport 54400';
-const SDP = (what) => `v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=${what}\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=${HOST}\r\na=${RELAY}\r\na=${SRFLX}\r\na=${RELAY_RADDR}\r\n`;
+const BARE = (what) => `v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=${what}\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n`;   // a description before gathering
+const CANDIDATES = `a=${HOST}\r\na=${RELAY}\r\na=${SRFLX}\r\na=${RELAY_RADDR}\r\n`;
+const SDP = (what) => BARE(what) + CANDIDATES;   // after it
 
 // a stand-in peer connection: records what the transport does, and plays out offers, answers, candidates and the remote track
 class FakePc {
@@ -30,14 +32,18 @@ class FakePc {
     return t;
   }
   getTransceivers() { return this.transceivers; }
-  async createOffer(opts = {}) { this.offers.push(opts); return { type: 'offer', sdp: SDP('offer') }; }
-  async createAnswer() { return { type: 'answer', sdp: SDP('answer') }; }
+  async createOffer(opts = {}) { this.offers.push(opts); return { type: 'offer', sdp: BARE(`offer ${this.offers.length}`) }; }
+  async createAnswer() { return { type: 'answer', sdp: BARE('answer') }; }
   async setLocalDescription(d) {
     this.local = d;
-    this.localDescription = d;
-    this.iceGatheringState = 'gathering';
-    // candidates come after the description: one of each kind, then the end of gathering (the description then holds them all)
-    queueMicrotask(() => {
+    this.localDescription = { ...d };
+    // as a browser does: a first gathering is under way when this resolves, but a restart's starts a moment later, while the state
+    // still says the last round's 'complete'; the candidates enter the description as they are gathered
+    if (this.iceGatheringState !== 'complete') this.iceGatheringState = 'gathering';
+    setTimeout(() => {
+      this.iceGatheringState = 'gathering';
+      this.onicegatheringstatechange?.();
+      this.localDescription = { ...d, sdp: d.sdp + CANDIDATES };
       for (const c of [HOST, SRFLX, RELAY, RELAY_RADDR]) this.onicecandidate?.({ candidate: { candidate: c, sdpMid: '0', sdpMLineIndex: 0, toJSON() { return { candidate: c, sdpMid: '0', sdpMLineIndex: 0 }; } } });
       this.iceGatheringState = 'complete';
       this.onicegatheringstatechange?.();
@@ -271,6 +277,10 @@ test('a renewed relay credential reaches every link, and the one that offered re
   assert.deepEqual(FakePc.all[0].offers.at(-1), { iceRestart: true });
   assert.equal(FakePc.all[1].offers.length, 0);   // the answerer never offers
   assert.ok(sent.filter((s) => s.kind === 'offer').length === 2);
+  // each side's description of the restart carries the new round's relay candidates (no trickle: they would never come otherwise)
+  const restart = sent.filter((s) => s.kind === 'offer').at(-1), answer = sent.filter((s) => s.kind === 'answer').at(-1);
+  assert.ok(decodeSignal(restart.payload).sdp.includes('s=offer 2') && decodeSignal(restart.payload).sdp.includes(`a=${RELAY}`));
+  assert.ok(decodeSignal(answer.payload).sdp.includes(`a=${RELAY}`));
 });
 
 test('stats tell each link\'s state and the kind of candidate on both ends of the pair in use, never an address', async () => {

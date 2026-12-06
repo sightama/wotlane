@@ -2,7 +2,7 @@
 // ABOUTME: through a local relay, renew their credentials (every link restarts) and leave, with no signal the server refuses.
 // Usage: node tools/browser_mp_test/voice_mesh.mjs [--browser chromium|firefox] [--pages 8]
 // Needs native/net/build/wotm_server (sh tools/test_net.sh notest) and coturn's turnserver on the PATH (brew install coturn).
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import os from 'node:os';
@@ -63,18 +63,31 @@ try {
   for (const p of pages.slice(1)) await joinLobby(p, code);
   check(`${n} pages in one lobby`, (await pages[0].locator('#members li').count()) === n);
 
+  // every page on open mic: each sends to its 7 links, 56 streams through the relay (the worst case: everyone talking at once)
+  for (const p of pages) await p.check('#voiceOpenMic');
   const t0 = Date.now();
   for (const p of pages) await p.click('#voiceToggle');
   const joined = await until(() => allLinked(pages, n - 1), 90000);
   check(`every page links to the ${n - 1} others through the relay (${(n * (n - 1)) / 2} links, relay to relay)`, joined,
     JSON.stringify(await Promise.all(pages.map(async (p) => (await p.evaluate(() => window.wotmVoice.stats())).map((s) => s.state[0]).join('')))));
   note(`the whole mesh connected ${((Date.now() - t0) / 1000).toFixed(1)} s after the clicks`);
+  // coturn's CPU over 20 s with every stream flowing (ps: cumulative CPU time [[hh:]mm:]ss.cc), and the packets the pages received
+  const cpuSeconds = () => execFileSync('ps', ['-o', 'time=', '-p', String(relay.pid)], { encoding: 'utf8' }).trim().split(':').reduce((s, v) => s * 60 + Number(v), 0);
+  const packets = async () => (await Promise.all(pages.map((p) => p.evaluate(() => window.wotmVoice.stats())))).flat().reduce((s, l) => s + l.packetsReceived, 0);
+  const [c0, p0, w0] = [cpuSeconds(), await packets(), Date.now()];
+  await sleep(20000);
+  const [c1, p1, w1] = [cpuSeconds(), await packets(), Date.now()];
+  const secs = (w1 - w0) / 1000, cpu = (c1 - c0) / secs, pps = (p1 - p0) / secs;
+  note(`coturn with ${n} pages all talking: ${(cpu * 100).toFixed(1)}% of one core (this Mac) for ${pps.toFixed(0)} packets/s delivered to the pages, ` +
+    `${((cpu * 100) / (pps / 50)).toFixed(2)}% per stream of 50 packets/s`);
+  check('the pages received a talking stream on every link (about 50 packets/s each)', pps > 40 * n * (n - 1), pps.toFixed(0));
 
   // the credential renewal: each page asks again at 80% of its credential's life and restarts every link it offered
   const renewed = await until(async () => (await Promise.all(pages.map(received))).every((r) => r.filter((l) => / turn /.test(l)).length >= 2), 90000);
   check('every page renewed its credential', renewed);
   const relinked = await until(() => allLinked(pages, n - 1), 60000);
-  check('after the renewal (every link restarted) every link is connected again, relay to relay', relinked);
+  check('after the renewal (every link restarted) every link is connected again, relay to relay', relinked,
+    JSON.stringify(await Promise.all(pages.map(async (p) => (await p.evaluate(() => window.wotmVoice.stats())).map((s) => s.state[0]).join('')))));
   const ins = await Promise.all(pages.map(received));
   const refusals = ins.flat().filter((l) => l.startsWith('ERROR'));
   check('the server refused no voice line (no signal dropped by the rate limit)', refusals.length === 0, refusals.slice(0, 3).join(' | '));

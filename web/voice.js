@@ -111,14 +111,16 @@ export class MeshTransport {
     return link.queue;
   }
 
-  // sets the local description and sends it once its candidates are gathered (or GATHER_MS passed)
+  // sets the local description and sends it once its candidates are gathered (or GATHER_MS passed). It waits for the gathering this
+  // description starts even when the state still says 'complete': on an ICE restart that is the last round's, and a description sent
+  // then would carry none of the new round's candidates
   async describe(name, link, description) {
     const gathered = new Promise((resolve) => {
       const timer = setTimeout(resolve, GATHER_MS);
       link.gathered = () => { clearTimeout(timer); resolve(); };
     });
     await link.pc.setLocalDescription(description);
-    if (link.pc.iceGatheringState !== 'complete') await gathered;
+    await gathered;
     link.gathered = null;
     if (this.links.get(name) !== link) return;
     this.signal(name, description.type, encodeSignal({ type: description.type, sdp: relayOnlySdp(link.pc.localDescription.sdp) }));
