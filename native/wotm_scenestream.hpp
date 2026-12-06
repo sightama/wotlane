@@ -2,15 +2,99 @@
 // ABOUTME: arrays, vectors and structs through one field list per struct (io), In reads them back with bounds checks, Shape names a layout.
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <type_traits>
 #include <vector>
 
 namespace wotm::scenestream
 {
+    // A float as an IEEE 754 half (binary16), rounded to nearest even; a value that went through a half once comes back the same every
+    // time after, so a frame recorded from one it played back records the same bytes
+    inline uint16_t toHalf(float f)
+    {
+        uint32_t x = 0;
+        std::memcpy(&x, &f, sizeof x);
+        const uint32_t sign = (x >> 16) & 0x8000u, exp = (x >> 23) & 0xFFu;
+        uint32_t mant = x & 0x7FFFFFu;
+        if (exp == 0xFFu)   // infinity, or not a number
+            return static_cast<uint16_t>(sign | 0x7C00u | (mant ? 0x200u : 0u));
+        const int e = static_cast<int>(exp) - 127 + 15;
+        if (e >= 0x1F)
+            return static_cast<uint16_t>(sign | 0x7C00u);
+        if (e <= 0)   // a half too small for its exponent: a subnormal one, or zero
+        {
+            if (e < -10)
+                return static_cast<uint16_t>(sign);
+            mant |= 0x800000u;
+            const int shift = 14 - e;
+            uint32_t half = mant >> shift;
+            const uint32_t rest = mant & ((1u << shift) - 1u), mid = 1u << (shift - 1);
+            if (rest > mid || (rest == mid && (half & 1u)))
+                ++half;
+            return static_cast<uint16_t>(sign | half);
+        }
+        uint32_t half = (static_cast<uint32_t>(e) << 10) | (mant >> 13);
+        const uint32_t rest = mant & 0x1FFFu;
+        if (rest > 0x1000u || (rest == 0x1000u && (half & 1u)))
+            ++half;   // a carry into the exponent is right, up to infinity
+        return static_cast<uint16_t>(sign | half);
+    }
+    inline float fromHalf(uint16_t h)
+    {
+        const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16, exp = (h >> 10) & 0x1Fu, mant = h & 0x3FFu;
+        uint32_t x = sign;
+        if (exp == 0x1Fu)
+            x |= 0x7F800000u | (mant << 13);
+        else if (exp != 0)
+            x |= ((exp - 15u + 127u) << 23) | (mant << 13);
+        else if (mant != 0)   // subnormal: made normal
+        {
+            int e = -1;
+            uint32_t m = mant;
+            do
+            {
+                ++e;
+                m <<= 1;
+            } while (!(m & 0x400u));
+            x |= (static_cast<uint32_t>(127 - 15 - e) << 23) | ((m & 0x3FFu) << 13);
+        }
+        float f = 0.f;
+        std::memcpy(&f, &x, sizeof f);
+        return f;
+    }
+
+    // the largest finite half: a float past it would come back as infinity
+    constexpr float kHalfMax = 65504.f;
+    inline bool halfFit(float v) { return std::fabs(v) <= kHalfMax; }
+
+    // A position in sixteenths of a unit (a stage is about 2,800 units across): exact back and forth within kSixteenthsReach; past it,
+    // it is held at the edge. Infinity and not a number have codes of their own past the edge, so a position the drawing skips stays one
+    constexpr float kSixteenthsReach = 1048576.f;
+    constexpr int32_t kSixteenthsNaN = std::numeric_limits<int32_t>::min(), kSixteenthsInf = std::numeric_limits<int32_t>::max();
+    inline bool sixteenthsFit(float v) { return std::fabs(v) < kSixteenthsReach; }
+    inline int32_t toSixteenths(float v)
+    {
+        if (std::isnan(v))
+            return kSixteenthsNaN;
+        if (std::isinf(v))
+            return v > 0.f ? kSixteenthsInf : -kSixteenthsInf;
+        return static_cast<int32_t>(std::lround(std::clamp(v, -kSixteenthsReach, kSixteenthsReach) * 16.f));
+    }
+    inline float fromSixteenths(int32_t q)
+    {
+        if (q == kSixteenthsNaN)
+            return std::numeric_limits<float>::quiet_NaN();
+        if (q == kSixteenthsInf || q == -kSixteenthsInf)
+            return q > 0 ? std::numeric_limits<float>::infinity() : -std::numeric_limits<float>::infinity();
+        return static_cast<float>(q) / 16.f;
+    }
+
     // A struct is recorded by one function that names its fields, `template <class A, class S> void io(A &a, S &s)` (S is the struct,
     // const when writing), so the writer and the reader can never disagree. Numbers go as they are in memory: little-endian on every
     // target the game builds for (x86-64, arm64, wasm32)
@@ -137,15 +221,19 @@ namespace wotm::scenestream
         bool ok_ = true;
     };
 
-    // The layout a set of field lists writes, as a number (FNV-1a over each field's size in order, a vector's and a shared value's element
-    // once): a record says it, and a reader with other lists (another build) refuses it instead of reading shifted fields
+    // The layout a set of field lists writes, as a number (FNV-1a over each field's kind, float or integer, and size in order, a vector's
+    // and a shared value's element once): a record says it, and a reader with other lists (another build) refuses it instead of reading
+    // shifted fields
     class Shape
     {
     public:
         template <class T> void operator()(const T &v)
         {
             if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>)
+            {
+                mix(std::is_floating_point_v<T> ? 'f' : 'i');
                 mix(static_cast<uint8_t>(sizeof v));
+            }
             else if constexpr (std::is_array_v<T>)
             {
                 for (size_t i = 0; i < std::extent_v<T>; ++i)
@@ -170,4 +258,66 @@ namespace wotm::scenestream
         void mix(uint8_t b) { h_ = (h_ ^ b) * 0x100000001B3ull; }
         uint64_t h_ = 0xCBF29CE484222325ull;
     };
+
+    template <class A> constexpr bool kReading = std::is_same_v<A, In>;
+    template <class A> constexpr bool kWriting = std::is_same_v<A, Out>;
+
+    // Quantized fields (exact back and forth after the first time, so a frame recorded from one played back has the same bytes): a float
+    // as a half, a position in sixteenths of a unit; arrays element by element
+    template <class A, class F> void half(A &a, F &v)
+    {
+        if constexpr (std::is_array_v<std::remove_const_t<F>>)
+            for (auto &e : v)
+                half(a, e);
+        else if constexpr (kReading<A>)
+        {
+            uint16_t h = 0;
+            a(h);
+            v = fromHalf(h);
+        }
+        else
+            a(toHalf(v));
+    }
+    template <class A, class F> void sixteenths(A &a, F &v)
+    {
+        if constexpr (std::is_array_v<std::remove_const_t<F>>)
+            for (auto &e : v)
+                sixteenths(a, e);
+        else if constexpr (kReading<A>)
+        {
+            int32_t q = 0;
+            a(q);
+            v = fromSixteenths(q);
+        }
+        else
+            a(toSixteenths(v));
+    }
+
+    // A 4 x 4 matrix (translation in row 3): an affine one (last column 0, 0, 0, 1) whose 3 x 3 part fits in halves and whose translation
+    // is within reach goes as 9 halves and 3 sixteenths after a flag byte 1, 31 bytes for 64; any other as its 16 floats after a flag byte 0.
+    // A layout (Shape) takes both ways
+    template <class A, class M> void matrix(A &a, M &m)
+    {
+        uint8_t affine = 1;
+        if constexpr (kWriting<A>)
+        {
+            bool fits = m[0][3] == 0.f && m[1][3] == 0.f && m[2][3] == 0.f && m[3][3] == 1.f;
+            for (int i = 0; i < 3; ++i)
+                fits = fits && halfFit(m[i][0]) && halfFit(m[i][1]) && halfFit(m[i][2]) && sixteenthsFit(m[3][i]);
+            affine = fits ? 1 : 0;
+        }
+        a(affine);
+        if constexpr (kReading<A>)
+            if (affine > 1)
+                a.fail();
+        if constexpr (!kReading<A> && !kWriting<A>)
+            a(m);
+        if (!affine)
+            return a(m);
+        for (int i = 0; i < 3; ++i)
+            half(a, m[i][0]), half(a, m[i][1]), half(a, m[i][2]);
+        sixteenths(a, m[3][0]), sixteenths(a, m[3][1]), sixteenths(a, m[3][2]);
+        if constexpr (kReading<A>)
+            m[0][3] = m[1][3] = m[2][3] = 0.f, m[3][3] = 1.f;
+    }
 }

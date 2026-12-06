@@ -15,16 +15,23 @@ namespace wotm
 // The field list of each struct the drawing reads (wotm_scenestream.hpp): the writer and the reader go through the same list. A field
 // added to one of these structs must be added here, or a thin spectator draws without it (the sizes below stop the build until then)
 template <class S, class T> using IfIs = std::enable_if_t<std::is_same_v<std::remove_const_t<S>, T>>;
-template <class A, class S> IfIs<S, M4> io(A &a, S &s) { a(s.m); }
+using scenestream::half;
+using scenestream::sixteenths;
+
+// an affine matrix in halves and sixteenths, any other whole (scenestream::matrix)
+template <class A, class S> IfIs<S, M4> io(A &a, S &s) { scenestream::matrix(a, s.m); }
 template <class A, class S> IfIs<S, GameCamera> io(A &a, S &s) { a(s.ok), a(s.pos), a(s.fwd), a(s.up), a(s.fovy); }
 template <class A, class S> IfIs<S, ViewCtx> io(A &a, S &s) { a(s.view), a(s.cx), a(s.cy), a(s.w), a(s.h), a(s.grid); }
 template <class A, class S> IfIs<S, ParaLights> io(A &a, S &s) { a(s.dir), a(s.col); }
 template <class A, class S> IfIs<S, Fog> io(A &a, S &s) { a(s.fa), a(s.maxVal), a(s.fb), a(s.col); }
-template <class A, class S> IfIs<S, HudAnchor> io(A &a, S &s) { a(s.x), a(s.y), a(s.w), a(s.view); }
+template <class A, class S> IfIs<S, HudAnchor> io(A &a, S &s)
+{
+    a(s.x), a(s.y), sixteenths(a, s.w), a(s.view);
+}
 template <class A, class S> IfIs<S, Sprite> io(A &a, S &s)
 {
-    a(s.pos), a(s.size), a(s.rot), a(s.rgba), a(s.texId), a(s.tex0), a(s.uv), a(s.gsCol), a(s.aref), a(s.opaque), a(s.key), a(s.step),
-        a(s.grav);
+    sixteenths(a, s.pos), half(a, s.size), half(a, s.rot), half(a, s.rgba), a(s.texId), a(s.tex0), half(a, s.uv), a(s.gsCol), a(s.aref),
+        a(s.opaque), a(s.key), half(a, s.step), half(a, s.grav);
 }
 template <class A, class S> IfIs<S, TextQuad> io(A &a, S &s)
 {
@@ -35,21 +42,27 @@ template <class A, class S> IfIs<S, ScreenRect> io(A &a, S &s)
     a(s.x0), a(s.y0), a(s.x1), a(s.y1), a(s.r), a(s.g), a(s.b), a(s.a), a(s.underText), a(s.barView), a(s.tex0), a(s.u0), a(s.v0),
         a(s.u1), a(s.v1), a(s.anchor);
 }
-// every field but the palette, which goes once per frame in a table (several items share one block: recordItems). The object-space
-// lights go only with an item that has its own (ownLight), and the point lights only up to ptN: the drawing reads no others, and the
-// reader reads them after the field that says so
+// every field but the matrix and the palette (recordItems: the matrix quantized or whole by list, the palette once per frame in a table,
+// since several items share one block). The object-space lights go only with an item that has its own (ownLight), and the point lights
+// only up to ptN: the drawing reads no others, and the reader reads them after the field that says so. The fade stays whole (just under
+// 1 is the translucent pass), and so does the UV offset (an animation channel's value, not wrapped: a half loses its phase)
 template <class A, class S> IfIs<S, DrawItem> io(A &a, S &s)
 {
-    a(s.m), a(s.node), a(s.animPkt), a(s.lodIdx), a(s.blend), a(s.fade), a(s.uvOff), a(s.color), a(s.spec), a(s.ownLight);
+    a(s.node), a(s.animPkt), a(s.lodIdx), a(s.blend), a(s.fade), a(s.uvOff), half(a, s.color), half(a, s.spec), a(s.ownLight);
     if (s.ownLight)
-        a(s.lightObj);
-    a(s.env), a(s.envK), a(s.hudId), a(s.btnId), a(s.cs), a(s.aref), a(s.zmsk), a(s.lodX), a(s.ptN);
-    if constexpr (std::is_same_v<A, scenestream::In>)
+        half(a, s.lightObj);
+    a(s.env), half(a, s.envK), a(s.hudId), a(s.btnId), a(s.cs), a(s.aref), a(s.zmsk), a(s.lodX), a(s.ptN);
+    if constexpr (scenestream::kReading<A>)
         if (s.ptN > 3)   // the game has three (Scene::objectPointLights)
             a.fail();
     for (int i = 0; i < std::min<int>(s.ptN, 3); ++i)
-        a(s.ptRel[i]), a(s.ptCol[i]), a(s.ptFall[i]);
+        half(a, s.ptRel[i]), half(a, s.ptCol[i]), half(a, s.ptFall[i]);
     a(s.palBlk);
+}
+// a shadow's own fields (its casters follow as a list of items)
+template <class A, class S> IfIs<S, ShadowBlocker> io(A &a, S &s)
+{
+    a(s.index), sixteenths(a, s.origin), half(a, s.extent), a(s.shadowCs), a(s.casterNodes);
 }
 #define WOTM_THIN_FIELDS(T, n) static_assert(sizeof(T) == (n), #T " changed: update its field list in wotm_thin.inc")
 WOTM_THIN_FIELDS(GameCamera, 44);
@@ -87,15 +100,20 @@ struct Palettes
     }
 };
 
-static void recordItems(Out &o, const std::vector<wotm::DrawItem> &items, const Palettes &pals)
+// A list's items, the matrices quantized (wotm::io(M4)) or `whole`: the lists the game places in front of the camera every frame (sky,
+// buttons, HUD: eye + R * offset) keep theirs whole, as the camera goes, or they would swim against it by up to 1/32 of a unit
+static void recordItems(Out &o, const std::vector<wotm::DrawItem> &items, const Palettes &pals, bool whole)
 {
     o(static_cast<uint32_t>(items.size()));
     for (const wotm::DrawItem &d : items)
     {
+        whole ? o(d.m.m) : o(d.m);
         o(d);
         o(d.pal ? pals.index.at(d.pal.get()) : 0u);   // 0: none (the drawing reads it from RAM)
     }
 }
+// the world's items (and the shadows' casters) quantized, the camera's whole
+static constexpr bool kWorld = false, kWhole = true;
 // a count read from the bytes, refused past what they could hold (every element takes more than a byte); the elements are then read
 // one by one, so a false count never makes room for itself
 static bool count(In &in, uint32_t &n)
@@ -106,7 +124,7 @@ static bool count(In &in, uint32_t &n)
     return in.ok();
 }
 
-static void playItems(In &in, std::vector<wotm::DrawItem> &items, const std::vector<std::shared_ptr<Palette>> &pals)
+static void playItems(In &in, std::vector<wotm::DrawItem> &items, const std::vector<std::shared_ptr<Palette>> &pals, bool whole)
 {
     items.clear();
     uint32_t n = 0;
@@ -115,6 +133,7 @@ static void playItems(In &in, std::vector<wotm::DrawItem> &items, const std::vec
     for (uint32_t i = 0; i < n && in.ok(); ++i)
     {
         wotm::DrawItem d;
+        whole ? in(d.m.m) : in(d.m);
         in(d);
         uint32_t p = 0;
         in(p);
@@ -136,8 +155,9 @@ static uint64_t layout()
         wotm::scenestream::Shape sh;
         wotm::DrawItem d;
         d.ownLight = true, d.ptN = 3;
-        sh(Palette{wotm::M4{}}), sh(static_cast<const wotm::DrawItem &>(d)), sh(wotm::Sprite{}), sh(wotm::ScreenRect{}), sh(wotm::TextQuad{}),
-            sh(wotm::HudAnchor{}), sh(wotm::ParaLights{}), sh(wotm::Fog{}), sh(wotm::GameCamera{}), sh(wotm::ViewCtx{});
+        sh(Palette{wotm::M4{}}), sh(wotm::M4{}), sh(wotm::M4{}.m), sh(static_cast<const wotm::DrawItem &>(d)), sh(wotm::Sprite{}),
+            sh(wotm::ScreenRect{}), sh(wotm::TextQuad{}), sh(wotm::HudAnchor{}), sh(wotm::ParaLights{}), sh(wotm::Fog{}), sh(wotm::GameCamera{}),
+            sh(wotm::ViewCtx{}), sh(wotm::ShadowBlocker{});
         return sh.id();
     }();
     return id;
@@ -158,14 +178,15 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s)
     o(static_cast<uint32_t>(pals.list.size()));
     for (const Palette *p : pals.list)
         o(*p);
-    for (const auto *v : {&s.items, &s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
-        recordItems(o, *v, pals);
+    recordItems(o, s.items, pals, kWorld);
+    for (const auto *v : {&s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
+        recordItems(o, *v, pals, kWhole);
     o(s.sprites);
     o(static_cast<uint32_t>(s.shadows.size()));
     for (const wotm::ShadowBlocker &b : s.shadows)
     {
-        o(b.index), o(b.origin), o(b.extent), o(b.shadowCs), o(b.casterNodes);
-        recordItems(o, b.casters, pals);
+        o(b);
+        recordItems(o, b.casters, pals, kWorld);
     }
     o(s.screenRects), o(s.screenPolys), o(s.anchors), o(s.lights), o(s.fog), o(s.cam), o(s.vctx);
     o(s.g), o(s.fields), o(s.culled), o(s.valid), o(s.paused);
@@ -191,16 +212,17 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, bool *oth
         in(*p);
         pals.push_back(std::move(p));
     }
-    for (auto *v : {&s.items, &s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
-        playItems(in, *v, pals);
+    playItems(in, s.items, pals, kWorld);
+    for (auto *v : {&s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
+        playItems(in, *v, pals, kWhole);
     in(s.sprites);
     if (!count(in, n))
         return false;
     for (uint32_t i = 0; i < n && in.ok(); ++i)
     {
         wotm::ShadowBlocker b;
-        in(b.index), in(b.origin), in(b.extent), in(b.shadowCs), in(b.casterNodes);
-        playItems(in, b.casters, pals);
+        in(b);
+        playItems(in, b.casters, pals, kWorld);
         s.shadows.push_back(std::move(b));
     }
     in(s.screenRects), in(s.screenPolys), in(s.anchors), in(s.lights), in(s.fog), in(s.cam), in(s.vctx);
