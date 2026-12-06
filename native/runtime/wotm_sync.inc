@@ -569,15 +569,15 @@ namespace wotm_sync
 #endif
         if (g_net && g_net->status() == wotm_net::MatchClient::Status::Desynced)
             netLogBlocks(g_net->desyncFrame());
-        if (wotmHeadless())   // no window to close: the server's copy of the fight ends with its match (exit status 3)
+        if (!g_ring.empty())
+            ringWrite();
+        if (wotmHeadless())   // no window to close: the server's copy of the fight ends with its match (exit status 3), its files whole
         {
-            std::fflush(stderr);
+            std::fflush(nullptr);
             std::_Exit(3);
         }
         wotm_netstatus::setMessage(why + "  (close the window)");
         wotm_netstatus::g_waiting = true;
-        if (!g_ring.empty())
-            ringWrite();
         while (!stopRequested())
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
