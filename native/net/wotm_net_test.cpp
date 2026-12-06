@@ -4,6 +4,7 @@
 #include "wotm_child_process.hpp"
 #include "wotm_confighash.hpp"
 #include "wotm_lockstep.hpp"
+#include "wotm_net_clock.hpp"
 #include "wotm_net_holdback.hpp"
 #include "wotm_net_quorum.hpp"
 #include "wotm_net_load.hpp"
@@ -112,6 +113,98 @@ namespace
                 return d;
         }
         return {};
+    }
+
+    // ---- The server clock: a seat's proposals and the seal (docs/investigacoes/2026-12-06/server-clock) ----
+
+    wotm_net::PadState pad(uint16_t buttons, int16_t mouseX = 0, uint8_t lx = 0x80u)
+    {
+        wotm_net::PadState s;
+        s.buttons = buttons, s.mouseX = mouseX, s.lx = lx;
+        return s;
+    }
+
+    // a proposal that came by its frame's seal is what the frame runs on, in order
+    TEST(clock_seal_takes_the_proposal_on_time)
+    {
+        wotm_net::clock::Proposals p;
+        p.startAt(3);
+        CHECK(p.add(3, {pad(0xFFFEu), pad(0xFFFDu)}, 100) == 2u && p.next() == 5u);
+        CHECK(p.seal(3, wotm_net::PadState{}) == pad(0xFFFEu));
+        CHECK(p.seal(4, pad(0xFFFEu)) == pad(0xFFFDu));
+        CHECK(p.empty());
+    }
+
+    // with nothing for the frame, the seat's previous input is repeated with no mouse motion (what every PC predicts)
+    TEST(clock_seal_repeats_the_previous_input_with_no_mouse_motion)
+    {
+        wotm_net::clock::Proposals p;
+        p.startAt(3);
+        CHECK(p.seal(3, pad(0xFFFEu, 9, 0x10u)) == pad(0xFFFEu, 0, 0x10u));
+    }
+
+    // proposals that came after their own frame was sealed land on the next frame sealed, merged: a press in any of them stays
+    // pressed (a tap is not lost), the mouse motion is summed, the sticks are the newest's
+    TEST(clock_seal_merges_late_proposals_into_the_next_frame)
+    {
+        wotm_net::clock::Proposals p;
+        p.startAt(3);
+        CHECK(p.seal(3, wotm_net::PadState{}) == wotm_net::PadState{});   // nothing yet: frames 3 and 4 repeat
+        CHECK(p.seal(4, wotm_net::PadState{}) == wotm_net::PadState{});
+        CHECK(p.add(3, {pad(0xFFFEu, 2, 0x20u), pad(0xFFFFu, 3, 0x30u), pad(0xFFFBu, 4, 0x40u)}, 100) == 3u);   // 3 and 4 late, 5 on time
+        CHECK(p.seal(5, wotm_net::PadState{}) == pad(0xFFFAu, 9, 0x40u));
+        CHECK(p.empty());
+    }
+
+    // a member may propose only so far ahead of the sealed frames; resends of what arrived count once; a run past a gap is no stream
+    TEST(clock_proposals_refuse_the_far_future_resends_and_gaps)
+    {
+        wotm_net::clock::Proposals p;
+        p.startAt(3);
+        CHECK(p.add(3, std::vector<wotm_net::PadState>(10, pad(0xFFFEu)), 8) == 5u && p.next() == 8u);
+        CHECK(p.add(3, std::vector<wotm_net::PadState>(6, pad(0xFFFDu)), 100) == 1u && p.next() == 9u);
+        CHECK(p.seal(3, wotm_net::PadState{}) == pad(0xFFFEu));   // the resend did not replace what arrived first
+        CHECK(p.add(12, {pad(0xFFFEu)}, 100) == 0u && p.next() == 9u);
+        p.startAt(20);   // a joiner's takeover: nothing before it counts
+        CHECK(p.next() == 20u && p.seal(19, pad(0xFFF0u)) == pad(0xFFF0u));
+    }
+
+    // the delay is the member's own round trip (and margin) in frames, less its rollback window, between 1 and 15
+    TEST(clock_delay_comes_from_the_own_round_trip_and_window)
+    {
+        const double f = wotm_net::proto::frameMs(2);
+        CHECK(wotm_net::clock::adviseDelay(20, 0, f) == 1u);
+        CHECK(wotm_net::clock::adviseDelay(60, 0, f) == 2u);
+        CHECK(wotm_net::clock::adviseDelay(200, 0, f) == 7u);
+        CHECK(wotm_net::clock::adviseDelay(200, 2, f) == 5u);
+        CHECK(wotm_net::clock::adviseDelay(60, 3, f) == 1u);
+        CHECK(wotm_net::clock::adviseDelay(5000, 0, f) == 15u);
+    }
+
+    // the slack: one frame more as soon as two proposals came late; one less only after a full window where every one came with more
+    // than a frame and the margin to spare; each change starts the window over
+    TEST(clock_slack_raises_on_lateness_and_lowers_after_a_full_early_window)
+    {
+        using C = std::chrono::steady_clock;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        s.add(t0, -3.0);
+        CHECK(s.change(t0, f) == 0);
+        s.add(t0 + std::chrono::milliseconds(100), -1.0);
+        CHECK(s.change(t0 + std::chrono::milliseconds(100), f) == 1);
+        CHECK(s.change(t0 + std::chrono::milliseconds(200), f) == 0);   // the window started over
+        for (int ms = 300; ms <= 9000; ms += 100)
+        {
+            s.add(t0 + std::chrono::milliseconds(ms), 60.0);
+            if (ms < 8300)
+                CHECK(s.change(t0 + std::chrono::milliseconds(ms), f) == 0);
+        }
+        CHECK(s.change(t0 + std::chrono::milliseconds(9000), f) == -1);
+        s.add(t0 + std::chrono::milliseconds(9100), 20.0);   // a frame's slack is not enough to come down again
+        for (int ms = 9200; ms <= 18000; ms += 100)
+            s.add(t0 + std::chrono::milliseconds(ms), 60.0);
+        CHECK(s.change(t0 + std::chrono::milliseconds(18000), f) == -1);   // the 20 ms one left the window
     }
 
     // ---- Quorum on a state hash mismatch ----
