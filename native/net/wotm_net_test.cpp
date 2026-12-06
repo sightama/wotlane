@@ -6988,11 +6988,13 @@ namespace
     }
 
     // a player of seats 1 to 4 who leaves is neutral from a frame every receiver hears of (Drop): a watcher too, so it runs on past
-    // that frame like the members instead of waiting for inputs that never come
+    // that frame like the members instead of waiting for inputs that never come; and its acks of that seat, which stop at the drop
+    // frame, never make it look behind (the lag rule here: 30 frames)
     TEST(watcher_hears_a_player_leave_and_watches_on)
     {
         ServerConfig cfg = worldConfig();
         cfg.worldStartWaitMs = 600;
+        cfg.watchBehindMs = 1000;
         RunningServer rs(cfg);
         LineSocket a, b, w;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");

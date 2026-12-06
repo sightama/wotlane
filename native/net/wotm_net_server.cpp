@@ -1060,9 +1060,7 @@ namespace wotm_net
             Slot &w = m.watchers[wi];
             if (w.gone)
                 continue;
-            uint32_t need = kNoFrame;   // the first frame it lacks (kNoFrame: a mid-fight watcher not attached yet, which holds nothing back)
-            for (uint32_t n : w.need)
-                need = std::min(need, n);
+            const uint32_t need = firstLacked(m, w);   // kNoFrame: a mid-fight watcher not attached yet, which holds nothing back
             if (need != kNoFrame && newest > need && newest - need > limit)
                 dropWatcher(m, wi, "watch-behind your connection fell " + std::to_string(cfg_.watchBehindMs / 1000) +
                                        " s behind the fight; watch again");
@@ -2060,6 +2058,15 @@ namespace wotm_net
         const std::string code = validLobbyCode(claimedLobby) ? claimedLobby : "-";
         const std::string name = proto::cleanName(claimedName).empty() ? "-" : proto::cleanName(claimedName);
         diagLine(archive_.reportsFile(), "src=client_outside claimed_lobby=" + code + " claimed_player=" + name + " " + diag::format(r), false);
+    }
+
+    uint32_t Server::firstLacked(const Match &m, const Slot &s)
+    {
+        uint32_t first = kNoFrame;
+        for (size_t q = 0; q < s.need.size(); ++q)
+            if (!(m.started && s.need[q] != kNoFrame && s.need[q] >= m.inputs.dropFrame(static_cast<int>(q))))
+                first = std::min(first, s.need[q]);
+        return first;
     }
 
     uint32_t Server::reach(const Match &m, size_t slot)
@@ -3284,12 +3291,10 @@ namespace wotm_net
                 uint32_t oldest = 0xFFFFFFFFu;
                 for (const Slot &s : m->slots)
                     if (!s.gone)
-                        for (uint32_t n : s.need)
-                            oldest = std::min(oldest, n);
+                        oldest = std::min(oldest, firstLacked(*m, s));
                 for (const Slot &w : m->watchers)   // a watcher must get every input it has not acked (bounded by tickWatchers' lag rule)
                     if (!w.gone)
-                        for (uint32_t n : w.need)
-                            oldest = std::min(oldest, n);
+                        oldest = std::min(oldest, firstLacked(*m, w));
                 if (m->transfer.active)   // a joiner that reaches the fight while the state is on its way gets the inputs from the frame asked
                     oldest = std::min(oldest, m->transfer.asked);
                 if (m->transfer.cached)   // the next watcher gets the kept state and runs the inputs from its frame

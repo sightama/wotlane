@@ -510,6 +510,9 @@ namespace wotm_net
         // the first frame a member's inputs lack, counted as if its delay were not cut by the rollback (a cut of c frames sends inputs for
         // frames c lower, which is not trailing)
         static uint32_t reach(const Match &m, size_t slot);
+        // the first frame a receiver (a seat or a watcher) still lacks of any seat, from its acks: a seat dropped at or before what it
+        // acked is left out (its inputs end at its drop frame, so the ack stays there for good). kNoFrame: it lacks nothing yet known
+        static uint32_t firstLacked(const Match &m, const Slot &s);
         std::string newCode();
         int lobbyByCode(const std::string &code) const;
         int openLobbies() const;
