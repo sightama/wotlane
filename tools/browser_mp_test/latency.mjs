@@ -1,10 +1,10 @@
 // ABOUTME: Measures the input latency of an online match on this computer: N browser tabs on a local wotm_server, each behind its own
 // ABOUTME: latency proxy link (round trip, jitter, spikes), pressing a button now and then; prints each player's latency stages.
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO, launchBrowsers, launchFirefox, loadPlaywright, startLagProxy, startLocal } from './lib/infra.mjs';
 import { Player, sleep } from './lib/player.mjs';
-import { formLobby, startMatch, MONSTER_IDS } from './lib/session.mjs';
+import { formLobby, startMatch, waitAll, hasStart, stopped, MONSTER_IDS } from './lib/session.mjs';
 import { latencySummary } from './lib/latency.mjs';
 
 const USAGE = `Usage: node tools/browser_mp_test/latency.mjs [options]
@@ -20,6 +20,10 @@ const USAGE = `Usage: node tools/browser_mp_test/latency.mjs [options]
   --env NAME=VALUE         a game environment variable for every tab (repeatable; test only, as run.mjs adds WOTM_PADLOG)
   --http-mbps M            limit each Chromium tab's downloads to M megabits/s once its page has loaded (the disc as a slow line gets it)
   --lobby-secs S           wait S seconds in the formed lobby before the start (players idle there while the others join)
+  --world                  the tabs join the global world instead of a lobby: a world fight (8 seats, bots in the free ones, 30 Hz)
+                           with the server's own copy of it (--sim-exe: <runtime>/build_dev, its discroot ELF and ISO)
+  --clock                  with --world: the server clock (wotm_server --server-clock, docs/ONLINE.md "The server clock")
+  --runtime <dir>          the runtime folder the copy comes from (default <repo>/runtime)
   --out <dir>              results (default <repo>/runtime/latency/<time>): summary.json, the diag files, each tab's log (P1.log...),
                            server.log, proxy.log
 The game's AI plays every seat (WOTM_AIVSAI=1), so the match runs on its own; the presses only feed the latency probe (they reach
@@ -27,7 +31,8 @@ the game like any press). Run under caffeinate -dis on a Mac (display sleep free
 
 function parseArgs(argv) {
   const o = { players: 4, rtt: [60], jitter: 15, spikes: [], secs: 90, pressMs: 700, browser: 'chromium', firefox: 0, headed: false,
-    unlockFrames: false, env: {}, httpMbps: 0, lobbySecs: 0, site: join(REPO, 'runtime/web_dist'), data: join(REPO, 'runtime/web_data'), server: join(REPO, 'native/net/build/wotm_server'),
+    unlockFrames: false, env: {}, httpMbps: 0, lobbySecs: 0, world: false, clock: false, runtime: join(REPO, 'runtime'),
+    site: join(REPO, 'runtime/web_dist'), data: join(REPO, 'runtime/web_data'), server: join(REPO, 'native/net/build/wotm_server'),
     out: join(REPO, 'runtime/latency', new Date().toISOString().replace(/[:.]/g, '-')) };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i], v = () => argv[++i];
@@ -48,6 +53,9 @@ function parseArgs(argv) {
     else if (a === '--out') o.out = v();
     else if (a === '--http-mbps') o.httpMbps = Number(v());
     else if (a === '--lobby-secs') o.lobbySecs = Number(v());
+    else if (a === '--world') o.world = true;
+    else if (a === '--clock') o.world = o.clock = true;
+    else if (a === '--runtime') o.runtime = v();
     else if (a === '--env') { const [k, ...rest] = v().split('='); o.env[k] = rest.join('='); }
     else { console.error(`unknown option ${a}\n${USAGE}`); process.exit(2); }
   }
@@ -80,7 +88,12 @@ async function main() {
   mkdirSync(o.out, { recursive: true });
   const diagDir = join(o.out, 'diag');
   const pw = await loadPlaywright();
-  const target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir });
+  // a world fight: the server's copy runs it headless (and the clock, with --clock); the countdown leaves every tab time to join
+  const exe = join(o.runtime, 'build_dev/ps2xRuntime/wotm'), elf = join(o.runtime, 'discroot/SCUS_971.97'), isoFile = join(o.runtime, '.wotm_iso');
+  if (o.world && !(existsSync(exe) && existsSync(elf) && existsSync(isoFile))) { console.error(`--world: no ${exe}, ${elf} or ${isoFile}`); process.exit(2); }
+  const serverArgs = o.world ? ['--world', '--world-wait', '30', '--sim-exe', exe, '--sim-elf', elf, '--sim-iso', readFileSync(isoFile, 'utf8').trim(),
+    '--sim-log', o.out, ...(o.clock ? ['--server-clock'] : [])] : [];
+  const target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs });
   // one link per tab: link i listens on proxy.ports[i]
   const links = Array.from({ length: o.players }, (_, i) => ({ rtt: o.rtt[Math.min(i, o.rtt.length - 1)], jitter: o.jitter }));
   const proxy = await startLagProxy({ wsPort: target.wsPort, links, spikes: o.spikes, logPath: join(o.out, 'proxy.log') });
@@ -89,17 +102,29 @@ async function main() {
   const players = [];
   try {
     for (let i = 0; i < o.players; i++) {
-      const url = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[i]}&WOTM_AIVSAI=1`;
+      const url = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[i]}&WOTM_AIVSAI=1${o.world ? '&world=1' : ''}`;
       players.push(await Player.open(i >= o.players - o.firefox ? firefox : chromium,
         { name: `P${i + 1}`, index: i, monster: MONSTER_IDS[i], url, env: o.env, viewport: { width: 640, height: 900 }, gameViewport: { width: 640, height: 400 } }));
     }
     if (o.httpMbps > 0) await Promise.all(players.filter((p, i) => i < o.players - o.firefox).map((p) => throttle(p.page, o.httpMbps)));
-    const lobby = await formLobby(players);
-    if (!lobby.ok) throw new Error(`lobby: ${lobby.detail}`);
-    if (o.lobbySecs > 0) await sleep(o.lobbySecs * 1000);
-    const started = await startMatch(players);
-    if (!started.ok) throw new Error(`match did not start on ${started.missing.join(', ')}`);
-    console.log(`match ${lobby.code} started; ${o.secs} s of presses`);
+    let code = 'WRLD';
+    if (o.world) {   // every tab joins the world; its countdown starts the fight
+      for (const p of players) {
+        await p.page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 60000 });
+        await p.page.click('#joinWorld');
+      }
+      await Promise.all(players.map((p) => p.toGameViewport()));
+      const started = await waitAll(players, (p) => hasStart(p) || stopped(p), { timeoutMs: 240000 });
+      if (!started.ok) throw new Error(`world fight did not start on ${started.missing.join(', ')}`);
+    } else {
+      const lobby = await formLobby(players);
+      if (!lobby.ok) throw new Error(`lobby: ${lobby.detail}`);
+      if (o.lobbySecs > 0) await sleep(o.lobbySecs * 1000);
+      const started = await startMatch(players);
+      if (!started.ok) throw new Error(`match did not start on ${started.missing.join(', ')}`);
+      code = lobby.code;
+    }
+    console.log(`match ${code} started${o.clock ? ' on the server clock' : ''}; ${o.secs} s of presses`);
     const until = Date.now() + o.secs * 1000;
     await Promise.all(players.map((p) => pressLoop(p, o.pressMs, until)));
     await Promise.all(players.map((p) => p.page.evaluate(() => window.wotmDiagFinish?.()).catch(() => {})));
