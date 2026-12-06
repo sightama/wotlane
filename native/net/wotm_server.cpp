@@ -45,7 +45,7 @@ namespace
                     "  --world-stages   the cities in rotation order, stock stage numbers (default 1,2,4,7,9,11: Midtown Park, Gamblers Gulch,\n"
                     "                   Metro City, Baytown, Tsunopolis, Capitol); the first fight is on Tsunopolis (9)\n"
                     "  --spectators     watchers a lobby takes at most (WATCH; default 8); 0 refuses every watcher\n"
-                    "  --spectate-delay seconds the watchers see the fight late (default 0), against stream sniping\n"
+                    "  --spectate-delay seconds the watchers see the fight late (default 0; under 7), against stream sniping\n"
                     "  --master    run the master server instead: the list of servers that announce themselves\n");
         return 2;
     }
@@ -116,6 +116,13 @@ int main(int argc, char **argv)
             master = true;
         else
             return usage();
+    }
+    // a watcher mid-fight starts from a kept state at least the delay old, and a kept state lives at most half the watcher lag limit
+    if (cfg.spectateDelayMs > 0 && cfg.spectateDelayMs >= std::min(cfg.stateCacheMs, cfg.watchBehindMs / 2))
+    {
+        std::fprintf(stderr, "wotm_server: --spectate-delay must be under %d s (half the %d s a watcher may fall behind)\n",
+                     std::min(cfg.stateCacheMs, cfg.watchBehindMs / 2) / 1000, cfg.watchBehindMs / 1000);
+        return 2;
     }
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
