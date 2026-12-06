@@ -73,7 +73,15 @@ Bit-exactness: native and wasm unit tests; native synctest 1 vs 1 11,400 checks 
 - **Dispatch overhead, about 6%:** `dispatchGuestBranch` looks a function up twice (`hasFunction`, then `lookupFunction`), writes a
   `thread_local` debug ring on every call (`pushDispatchPc`: `_tlv_get_addr` 0.7 to 0.9% on macOS, cheap on Linux), and every
   checkpoint does a map lookup for `GIF_STAT` in `advanceEeTimers`. Each piece is 0.4 to 2%; together perhaps 1.5% on macOS, under
-  1% on Linux. All in the PS2Recomp seam.
+  1% on Linux. All in the PS2Recomp seam. Tried and left out:
+  - One table lookup instead of two in `dispatchGuestBranch` (exact by construction: the same table, and the same history entry
+    recorded). State identical to the old build on all 4,679 compared frames. Timed against it in 3 interleaved rounds of
+    `tools/headless_cost.sh` (8 monsters, ms of process CPU per frame): 8.27 vs 8.23, 7.72 vs 7.34, 7.59 vs 7.52. Pairs swing by up
+    to 0.4 ms with the machine's load, and the profile predicts about 0.03 ms, so no gain can be shown.
+  - A cached pointer to `GIF_STAT`'s map entry, reset when the map is cleared. It saves about 0.1 ms, but a missed reset would leave
+    a dangling pointer that a unit test cannot catch (the new entry usually reuses the old address: a test of it passes with the
+    reset removed). Not worth that risk.
+  - The `thread_local` ring costs only on macOS; the server runs Linux, where it is a plain offset from the thread pointer.
 - **The VU0 wrapper's copies (about 3.5% at 16):** they go only if the generated programs read and write the EE context directly
   (`docs/investigacoes/2026-12-01/sim-speed/README.md`, "Next").
 
