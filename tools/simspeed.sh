@@ -6,10 +6,11 @@ set -eu
 
 usage() {
     cat <<EOF
-usage: sh tools/simspeed.sh [--arms vu0|wrap] [--match <spec>] [--step 1|2] [--seconds <s>] [--back <n>] [--log <file>] [--build <dir>] [VAR=value...]
+usage: sh tools/simspeed.sh [--arms vu0|wrap|snd] [--match <spec>] [--step 1|2] [--seconds <s>] [--back <n>] [--log <file>] [--build <dir>] [VAR=value...]
   --arms     what alternates (WOTM_SIMAB, default vu0): vu0, the arithmetic (old: every VU0 operand normalized; new: an
              operand the generator proved normalized taken as it is); wrap, the wrapper (old: the whole VU0 state cleared
-             before the EE registers are copied in; new: only the copy)
+             before the EE registers are copied in; new: only the copy); snd, a frame no one hears (old: its sound mixed
+             and thrown away; new: the sound engine only advanced)
   --match    direct fight (WOTM_MATCH, default 3,1,1: 1 vs 1); 8 monsters: 3,1,2,4,5,7,8,9,1
   --step     fixed step in fields (WOTM_FIXEDSTEP, default 1; 2 = the 30 Hz mode of 3 or more players)
   --seconds  how long the game runs (default 120)
@@ -40,7 +41,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-case $arms in vu0|wrap) ;; *) usage >&2; exit 2 ;; esac
+case $arms in vu0|wrap|snd) ;; *) usage >&2; exit 2 ;; esac
 rt=$(runtime_dir)
 exe=$rt/$build/ps2xRuntime/wotm
 [ -x "$exe" ] || fail "no $exe (sh tools/build_runtime.sh)"
