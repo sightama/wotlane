@@ -72,6 +72,13 @@ static bool liveText(std::vector<wotm::TextQuad> &out)
     out = g_textSent;
     return true;
 }
+// A thin spectator's text (wotm_thin.inc): the server copy's, frame by frame, in place of the font hooks' (its own game is stopped)
+static void setLiveText(std::vector<wotm::TextQuad> text)
+{
+    std::lock_guard<std::mutex> lk(g_textM);
+    g_textSent = std::move(text);
+    g_textHooked.store(true, std::memory_order_relaxed);
+}
 // Stage load (Shell::LoadLevelFiles until rtMain is entered): on the PS2 the screen holds on the last frame of the LOAD card (the
 // load bar is drawn straight into the frame, without hier) and Shell::FadeScreen without a redraw only darkens it. Native can't redraw
 // the card in the meantime: RAM already has the new level, and loadResources swaps the textures for its own (the card came out with some

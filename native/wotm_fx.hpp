@@ -890,6 +890,9 @@ constexpr uint32_t colors = 0x00256C10;       // RGBA (0x80 = 1.0), indexed by v
 // D_0078F5A0 (particle.bss): float[5][16], the view matrix in the previous particleDraw(v). particleDraw copies view v's into
 // each system's packet (fx + 0x2EC0) and at the end stores the current one (D_00256B90) there
 constexpr uint32_t viewPrevMat = 0x0078F5A0;
+// The composite dust/smoke texture's inputs (Scene::dustTexture): pointers to its parameters, lighting normals and colors, the view
+// matrix it is lit for, and its packet (the UV table at +0xB4)
+constexpr uint32_t dustParams = 0x006F8DA4, dustNormals = 0x006F8D9C, dustColors = 0x006F8DA0, dustCtx = 0x00256B90, dustPkt = 0x0078F6E0;
 }
 
 // Offsets inside _ParticleType (include/hieri_types.h)
@@ -951,6 +954,9 @@ inline const char *fxTypeName(uint32_t t) {
 }
 
 // A particle system ready to draw
+// What a particle RAM range holds (Particles::forEachRange): a thin frame quantizes positions and velocities (wotm_thin.inc)
+enum class FxBytes : uint8_t { raw, positions, velocities };
+
 struct FxSystem {
     uint32_t base = 0;     // address of the _ParticleType
     uint32_t index = 0;    // index into fx[]
@@ -1381,12 +1387,17 @@ public:
 
     // The ranges draw reads (shadowRam), copied from src (live RAM or another shadow copy) into dst, of the same size
     static void copyRanges(uint8_t *dst, const Ram &ram, const std::vector<FxSystem> &systems) {
-        auto copy = [&](uint32_t a, uint32_t n) {
-            if (a < 0x1000 || a >= ram.size) return;
-            n = uint32_t(std::min<uint64_t>(n, ram.size - a));
-            std::memcpy(dst + a, ram.p + a, n);
+        forEachRange(ram, systems, true, [&](uint32_t a, uint32_t n, FxBytes) { std::memcpy(dst + a, ram.p + a, n); });
+    }
+    // The same ranges as fn(address, bytes, what they hold), each within `ram`. Of fx[], all of it (`whole`: one copy for the shadow) or
+    // only what each listed system's drawing reads of its _ParticleType: its fields from uvI on, its packet from 0x400 bytes before pos,
+    // pos, vel, age and prevViewMat (a thin spectator's frame, wotm_thin.inc)
+    template <class F> static void forEachRange(const Ram &ram, const std::vector<FxSystem> &systems, bool whole, F fn) {
+        auto copy = [&](uint32_t a, uint32_t n, FxBytes holds = FxBytes::raw) {
+            if (a < 0x1000 || a >= ram.size || !n) return;
+            fn(a, uint32_t(std::min<uint64_t>(n, ram.size - a)), holds);
         };
-        copy(fxaddr::fx, fxaddr::count * fxaddr::stride);   // pos/vel/age and packets (wake, arc, sprine headers) live inside fx[i]
+        if (whole) copy(fxaddr::fx, fxaddr::count * fxaddr::stride);   // pos/vel/age and packets (wake, arc, sprine headers) live inside fx[i]
         copy(fxaddr::textureInfo, 128 * 8);
         copy(fxaddr::texId, 128 * 2);
         copy(fxaddr::tex0, 128 * 8);
@@ -1395,6 +1406,9 @@ public:
         copy(addr::vu1FogParams, 16);
         copy(fxaddr::viewPrevMat, 4 * 64);
         copy(wotm::sym::Gusts, 16);   // wind gusts (stepBack)
+        copy(fxaddr::dustNormals, 12);   // the dust texture's inputs: its three pointers, what they point to, the view, the UV table
+        copy(ram.u32(fxaddr::dustParams) - 16, 48), copy(ram.u32(fxaddr::dustNormals), 48), copy(ram.u32(fxaddr::dustColors), 80);
+        copy(fxaddr::dustCtx, 8 * 16), copy(fxaddr::dustPkt + 0xB4, 128);
         const uint32_t lo = fxaddr::fx, hi = fxaddr::fx + fxaddr::count * fxaddr::stride;
         auto outside = [&](uint32_t a, uint32_t n) { return a < lo || uint64_t(a) + n > hi; };
         for (const FxSystem &s : systems) {
@@ -1405,6 +1419,15 @@ public:
             if (ram.u32(b + fxoff::infoAttribs) & 0x200) copy(ram.u32(b + fxoff::useThisColor), 16);
             // pointers that point outside fx[] (never seen so far): the range draw reads around them
             const uint32_t pos = ram.u32(b + fxoff::pos), vel = ram.u32(b + fxoff::vel), age = ram.u32(b + fxoff::age), pm = ram.u32(b + 0x2EC0);
+            if (!whole) {
+                copy(b + fxoff::uvI, fxaddr::stride - fxoff::uvI);
+                copy(pos - 0x400, 0x400);
+                copy(pos, 16 * n, joined(s.type) ? FxBytes::raw : FxBytes::positions);
+                copy(vel, 16 * n, FxBytes::velocities);
+                copy(age, 4 * n);
+                if (pm) copy(pm, 64);
+                continue;
+            }
             if (outside(pos - 0x400, 0x400 + 16 * n)) copy(pos - 0x400, 0x400 + 16 * n);
             if (outside(vel, 16 * n)) copy(vel, 16 * n);
             if (outside(age, 4 * n)) copy(age, 4 * n);
@@ -2051,6 +2074,11 @@ public:
     }
 
     static bool isStrip(uint32_t type) { return type == FX_STRIPE || type == FX_SWEEPTRAIL; }
+    // A system whose drawing joins neighbouring points (strips, trails, arcs, sprine, chains): a thin frame sends its positions whole,
+    // since rounding could make two neighbours one point and drop the segment between them
+    static bool joined(uint32_t type) {
+        return isStrip(type) || type == FX_ARC || type == FX_ARC2 || type == FX_SPRINE || type == FX_CHAIN;
+    }
 
     // Particle fog: the microprograms' common context (qwords 0-7, from 0x256B90) carries fogFA in q4.w and fogFB in q5.w, the
     // same as vu1FogParams; VU1 computes F = min(fogFA + fogFB / W, 255) and drops the particle with F < 1 (CLIP), with or without FGE.

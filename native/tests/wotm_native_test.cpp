@@ -9258,6 +9258,26 @@ TEST(scenestream_matrix_goes_quantized_only_when_it_fits)
     CHECK(!in.ok());
 }
 
+// raw bytes (a thin frame's particle RAM ranges) go as they are, and a read past the end fails without touching the destination
+TEST(scenestream_records_raw_bytes_and_refuses_them_past_the_end)
+{
+    namespace ss = wotm::scenestream;
+    const uint8_t some[5] = {1, 2, 3, 4, 5};
+    ss::Out out;
+    out(uint16_t{7}), out.bytes(some, sizeof some);
+    const std::vector<uint8_t> bytes = out.take();
+    CHECK(bytes.size() == 7u);
+    uint8_t back[5] = {};
+    uint16_t v = 0;
+    ss::In in(bytes);
+    in(v), in.bytes(back, sizeof back);
+    CHECK(in.done() && v == 7 && std::memcmp(back, some, sizeof some) == 0);
+    uint8_t untouched[6] = {9, 9, 9, 9, 9, 9};
+    ss::In past(bytes);
+    past(v), past.bytes(untouched, sizeof untouched);
+    CHECK(!past.ok() && untouched[0] == 9 && untouched[5] == 9);
+}
+
 TEST(scenestream_reads_a_bool_only_as_0_or_1)
 {
     for (uint8_t b : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{255}})

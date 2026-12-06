@@ -9,6 +9,11 @@ bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes);
 bool wotmNetRunning();
 uint64_t wotmNetSceneWireBytes();      // a thin spectator's frames of drawing as they came, packed (MatchClient::sceneStats)
 uint64_t wotmNetSceneUnopened();       // and whole frames that did not open
+namespace wotm_live   // wotm_framecapture.inc: the game text the font hooks sent last, and a thin spectator's in its place
+{
+static bool liveText(std::vector<wotm::TextQuad> &out);
+static void setLiveText(std::vector<wotm::TextQuad> text);
+}
 
 namespace wotm
 {
@@ -59,6 +64,19 @@ template <class A, class S> IfIs<S, DrawItem> io(A &a, S &s)
         half(a, s.ptRel[i]), half(a, s.ptCol[i]), half(a, s.ptFall[i]);
     a(s.palBlk);
 }
+template <class A, class S> IfIs<S, FxSystem> io(A &a, S &s) { a(s.base), a(s.index), a(s.type), a(s.n), a(s.key); }
+// A float's bits as they are (a particle's w: a sprite's bits in a position, the color position in a velocity)
+template <class A> void bits(A &a, float &v)
+{
+    uint32_t u = 0;
+    std::memcpy(&u, &v, sizeof u);
+    a(u);
+    if constexpr (scenestream::kReading<A>)
+        std::memcpy(&v, &u, sizeof u);
+}
+// A particle's position (x, y, z in sixteenths) and velocity (x, y, z as halves), their w as it is
+template <class A> void particlePos(A &a, float (&v)[4]) { sixteenths(a, v[0]), sixteenths(a, v[1]), sixteenths(a, v[2]), bits(a, v[3]); }
+template <class A> void particleVel(A &a, float (&v)[4]) { half(a, v[0]), half(a, v[1]), half(a, v[2]), bits(a, v[3]); }
 // a shadow's own fields (its casters follow as a list of items)
 template <class A, class S> IfIs<S, ShadowBlocker> io(A &a, S &s)
 {
@@ -73,6 +91,7 @@ WOTM_THIN_FIELDS(HudAnchor, 24);
 WOTM_THIN_FIELDS(Sprite, 96);
 WOTM_THIN_FIELDS(TextQuad, 56);
 WOTM_THIN_FIELDS(ScreenRect, 56);
+WOTM_THIN_FIELDS(FxSystem, 20);
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu   // with a shared_ptr or a vector inside: the 64-bit builds (wasm32 has the same fields)
 WOTM_THIN_FIELDS(DrawItem, 296);
 WOTM_THIN_FIELDS(ShadowBlocker, 72);
@@ -114,6 +133,47 @@ static void recordItems(Out &o, const std::vector<wotm::DrawItem> &items, const 
 }
 // the world's items (and the shadows' casters) quantized, the camera's whole
 static constexpr bool kWorld = false, kWhole = true;
+// A particle RAM range: where, how long, what it holds, then its bytes: positions and velocities quantized a vector at a time (a range of
+// them not in whole vectors goes as it is), anything else as it is
+static void recordRange(Out &o, const uint8_t *fxRam, uint32_t at, uint32_t n, wotm::FxBytes holds)
+{
+    if (n % 16u)
+        holds = wotm::FxBytes::raw;
+    o(at), o(n), o(static_cast<uint8_t>(holds));
+    if (holds == wotm::FxBytes::raw)
+        return o.bytes(fxRam + at, n);
+    for (uint32_t i = 0; i < n; i += 16u)
+    {
+        float v[4];
+        std::memcpy(v, fxRam + at + i, sizeof v);
+        holds == wotm::FxBytes::positions ? wotm::particlePos(o, v) : wotm::particleVel(o, v);
+    }
+}
+static void playRange(In &in, uint8_t *fxRam, uint32_t fxRamSize)
+{
+    uint32_t at = 0, n = 0;
+    uint8_t holds = 0;
+    in(at), in(n), in(holds);
+    if (at < 0x1000 || at > fxRamSize || n > fxRamSize - at || holds > static_cast<uint8_t>(wotm::FxBytes::velocities) ||
+        (holds != 0 && n % 16u))
+        return in.fail();
+    if (holds == 0)
+        return in.bytes(fxRam + at, n);
+    for (uint32_t i = 0; i < n && in.ok(); i += 16u)
+    {
+        float v[4];
+        holds == static_cast<uint8_t>(wotm::FxBytes::positions) ? wotm::particlePos(in, v) : wotm::particleVel(in, v);
+        if (in.ok())
+            std::memcpy(fxRam + at + i, v, sizeof v);
+    }
+}
+
+// A thin spectator's copy of the particle RAM (the round trip's too): played frames write what their particles' drawing reads into it
+static uint8_t *particleRam()
+{
+    static const std::unique_ptr<uint8_t[]> ram(new uint8_t[PS2_RAM_SIZE]());
+    return ram.get();
+}
 // a count read from the bytes, refused past what they could hold (every element takes more than a byte); the elements are then read
 // one by one, so a false count never makes room for itself
 static bool count(In &in, uint32_t &n)
@@ -147,17 +207,24 @@ static void playItems(In &in, std::vector<wotm::DrawItem> &items, const std::vec
     }
 }
 
-// The layout this build's field lists write (wotm_scenestream.hpp Shape): a record carries it, and a reader of another build refuses
-// the record instead of reading shifted fields. The draw item is taken with its own lights and three point lights, so its whole list counts
+// The layout this build's records have (wotm_scenestream.hpp Shape): every part in the order record writes it, each with its field list,
+// so a part added, moved or changed changes it; a reader of another build refuses the record instead of reading shifted fields. The
+// draw item is taken with its own lights and three point lights, so its whole list counts
 static uint64_t layout()
 {
     static const uint64_t id = [] {
         wotm::scenestream::Shape sh;
+        const wotm::Snapshot s{};
+        const wotm::M4 m{};
         wotm::DrawItem d;
         d.ownLight = true, d.ptN = 3;
-        sh(Palette{wotm::M4{}}), sh(wotm::M4{}), sh(wotm::M4{}.m), sh(static_cast<const wotm::DrawItem &>(d)), sh(wotm::Sprite{}),
-            sh(wotm::ScreenRect{}), sh(wotm::TextQuad{}), sh(wotm::HudAnchor{}), sh(wotm::ParaLights{}), sh(wotm::Fog{}), sh(wotm::GameCamera{}),
-            sh(wotm::ViewCtx{}), sh(wotm::ShadowBlocker{});
+        float v[4] = {};
+        sh(Palette{m});   // the palettes
+        sh(uint32_t{}), sh(m), sh(m.m), sh(static_cast<const wotm::DrawItem &>(d)), sh(uint32_t{});   // a list of items (recordItems)
+        sh(s.sprites), sh(uint32_t{}), sh(wotm::ShadowBlocker{});   // sprites, shadows
+        sh(s.screenRects), sh(s.screenPolys), sh(std::vector<wotm::TextQuad>{});   // bars and fades, HUD polygons, text
+        sh(s.fx), sh(uint32_t{}), sh(uint32_t{}), sh(uint32_t{}), sh(uint8_t{}), wotm::particlePos(sh, v), wotm::particleVel(sh, v);   // particles
+        sh(s.anchors), sh(s.lights), sh(s.fog), sh(s.cam), sh(s.vctx), sh(s.g), sh(s.fields), sh(s.culled), sh(s.valid), sh(s.paused);
         return sh.id();
     }();
     return id;
@@ -167,15 +234,16 @@ static uint64_t layout()
 // them), and how many things it holds
 struct Sections
 {
-    enum Part { kPalettes, kItems, kSprites, kShadows, kRects, kPolys, kRest, kParts };
+    enum Part { kPalettes, kItems, kSprites, kShadows, kRects, kPolys, kText, kParticles, kRest, kParts };
     size_t end[kParts] = {}, count[kParts] = {};
 };
 
-// The frame's drawing as bytes: what the present draws from a snapshot, without the particles (they draw from a copy of the particle
-// RAM), the lens flares, photo mode's lights and emitters, other views and the chase view (docs/investigacoes/2026-12-06/thin-client,
-// section 3)
+// The frame's drawing as bytes: what the present draws from a snapshot, the game text the font hooks sent last (`text`) and the
+// particles (the systems the view draws and what their drawing reads of the particle RAM: Particles::forEachRange, from the frame's
+// shadow copy), without the lens flares, photo mode's lights and emitters, other views and the chase view
+// (docs/investigacoes/2026-12-06/thin-client, section 3)
 // `view`: the local view whose enemy bars go (the copy's; -1 = all)
-static std::vector<uint8_t> record(const wotm::Snapshot &s, int view, Sections *sections = nullptr)
+static std::vector<uint8_t> record(const wotm::Snapshot &s, const std::vector<wotm::TextQuad> &text, int view, Sections *sections = nullptr)
 {
     Palettes pals;
     for (const auto *v : {&s.items, &s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
@@ -219,6 +287,22 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, int view, Sections *
     mark(Sections::kRects, rects);
     o(s.screenPolys);
     mark(Sections::kPolys, s.screenPolys.size());
+    o(text);
+    mark(Sections::kText, text.size());
+    static const std::vector<wotm::FxSystem> kNone;
+    // no shadow copy (WOTM_FXLIVE): no particles; and no systems in this view, no RAM (the copy's other views can have some)
+    const std::vector<wotm::FxSystem> &fx = s.fxRam && !s.fx.empty() ? s.fx : kNone;
+    const wotm::Ram fxRam{s.fxRam.get(), s.fxRamSize};
+    uint32_t ranges = 0;
+    size_t particles = 0;
+    if (!fx.empty())
+        wotm::Particles::forEachRange(fxRam, fx, false, [&](uint32_t, uint32_t, wotm::FxBytes) { ++ranges; });
+    o(fx), o(ranges);
+    if (!fx.empty())
+        wotm::Particles::forEachRange(fxRam, fx, false, [&](uint32_t at, uint32_t n, wotm::FxBytes holds) { recordRange(o, fxRam.p, at, n, holds); });
+    for (const wotm::FxSystem &f : fx)
+        particles += static_cast<size_t>(std::max(f.n, 0));
+    mark(Sections::kParticles, particles);
     o(s.anchors), o(s.lights), o(s.fog), o(s.cam), o(s.vctx);
     o(s.g), o(s.fields), o(s.culled), o(s.valid), o(s.paused);
     mark(Sections::kRest, 0);
@@ -227,7 +311,7 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, int view, Sections *
 
 // back into a snapshot; false (and `s` not to be drawn) for bytes that are not a whole recorded frame
 // false for another build's layout (`otherLayout` then true): its records are not this build's to read
-static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, bool *otherLayout = nullptr)
+static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, std::vector<wotm::TextQuad> &text, bool *otherLayout = nullptr)
 {
     In in(bytes);
     uint32_t magic = 0, n = 0;
@@ -257,9 +341,31 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, bool *oth
         playItems(in, b.casters, pals, kWorld);
         s.shadows.push_back(std::move(b));
     }
-    in(s.screenRects), in(s.screenPolys), in(s.anchors), in(s.lights), in(s.fog), in(s.cam), in(s.vctx);
+    in(s.screenRects), in(s.screenPolys), in(text);
+    // the particle RAM ranges go into this spectator's own copy of the RAM (never the game's), and its drawing reads a shadow copy of it
+    in(s.fx);
+    for (const wotm::FxSystem &f : s.fx)   // a system of fx[], with no more particles than the capture keeps
+        if (f.index >= wotm::fxaddr::count || f.base != wotm::fxaddr::fx + f.index * wotm::fxaddr::stride || f.n < 0 || f.n > 1024)
+            in.fail();
+    if (!count(in, n))
+        return false;
+    uint8_t *fxRam = particleRam();
+    for (uint32_t i = 0; i < n && in.ok(); ++i)
+        playRange(in, fxRam, PS2_RAM_SIZE);
+    in(s.anchors), in(s.lights), in(s.fog), in(s.cam), in(s.vctx);
     in(s.g), in(s.fields), in(s.culled), in(s.valid), in(s.paused);
-    return in.done();
+    if (!in.done())
+        return false;
+    // shadowRam writes the views' previous matrices over their range: the copy's, which came in it. Without a shadow copy (all of them
+    // still held) no particles: the drawing would read the game's RAM, stopped at the fight's first frame
+    if (!s.fx.empty())
+        s.fxRam = wotm::Particles::shadowRam(wotm::Ram{fxRam, PS2_RAM_SIZE}, s.fx,
+                                             reinterpret_cast<const float *>(fxRam + wotm::fxaddr::viewPrevMat));
+    if (!s.fxRam)
+        s.fx.clear();
+    s.fxRamSize = s.fxRam ? PS2_RAM_SIZE : 0;
+    s.fxDust = s.fxRam != nullptr;   // the dust texture's inputs came in the ranges
+    return true;
 }
 
 static bool envOn(const char *name)
@@ -298,8 +404,10 @@ static void captured(wotm::Snapshot &s)
     static double partRaw[Sections::kParts] = {}, partPacked[Sections::kParts] = {}, partCount[Sections::kParts] = {};
     Sections sections;
     const auto t0 = std::chrono::steady_clock::now();
+    std::vector<wotm::TextQuad> text;
+    wotm_live::liveText(text);
     const int view = wotm_live::localView();   // once: a spectator's keys can change it meanwhile
-    std::vector<uint8_t> bytes = record(s, view, &sections);
+    std::vector<uint8_t> bytes = record(s, text, view, &sections);
     recordMs += msSince(t0);
     bytesSum += static_cast<double>(bytes.size());
     bytesMax = std::max(bytesMax, static_cast<double>(bytes.size()));
@@ -310,9 +418,10 @@ static void captured(wotm::Snapshot &s)
     {
         const auto t1 = std::chrono::steady_clock::now();
         wotm::Snapshot back;
-        const bool ok = play(bytes, back);
+        std::vector<wotm::TextQuad> backText;
+        const bool ok = play(bytes, back, backText);
         playMs += msSince(t1);
-        if (!ok || record(back, view) != bytes)
+        if (!ok || record(back, backText, view) != bytes)
             ++bad;
         else
         {
@@ -351,7 +460,9 @@ static void captured(wotm::Snapshot &s)
             std::fprintf(stderr, ", play %.2f ms, %u that did not come back the same; packed %.1f KB a frame (%.2f Mbit/s at 30 a second), "
                                  "pack %.2f ms\n",
                          playMs / 300.0, bad, packedSum / 300.0 / 1024.0, packedSum / 300.0 * 8.0 * 30.0 / 1e6, packMs / 300.0);
-            static const char *const kNames[Sections::kParts] = {"palettes", "draw items", "sprites", "shadows", "bars and fades", "HUD polygons", "the rest"};
+            static const char *const kNames[Sections::kParts] = {"palettes",       "draw items",   "sprites", "shadows",
+                                                                 "bars and fades", "HUD polygons", "text",    "particles",
+                                                                 "the rest"};
             std::string line;
             char part[96];
             for (int p = 0; p < Sections::kParts; ++p)
@@ -400,8 +511,9 @@ void wotmThinWatch(uint8_t *rdram)
         }
         const auto t0 = std::chrono::steady_clock::now();
         wotm::Snapshot s;
+        std::vector<wotm::TextQuad> text;
         bool otherLayout = false;
-        if (!wotm_thin::play(b, s, &otherLayout))
+        if (!wotm_thin::play(b, s, text, &otherLayout))
         {
             ++bad;
             if (otherLayout && !saidLayout)
@@ -410,6 +522,7 @@ void wotmThinWatch(uint8_t *rdram)
             continue;
         }
         wotm::guestmem::put(rdram, wotm::sym::g_frame, s.g);
+        wotm_live::setLiveText(std::move(text));
         playMs += wotm_thin::msSince(t0);
         bytes += static_cast<double>(b.size());
         s.hostT = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();   // as wotm_live::hostNow
