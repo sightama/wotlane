@@ -884,7 +884,7 @@ namespace wotm_rollback
     }
 
     bool on() { return hybrid::on(); }
-    uint32_t window() { return hybrid::on() ? hybrid::g_window : 0u; }
+    uint32_t window() { return hybrid::on() && !hybrid::g_lockstep ? hybrid::g_window : 0u; }
 
     // a frame that is final (every input up to it arrived and every prediction before it was checked) and went into the desync hash:
     // no rollback can go back before it

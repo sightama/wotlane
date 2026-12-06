@@ -274,7 +274,7 @@ namespace
         // of timerWaitForMinUpdateRate (true: it resumes a restored state); a dialog frame (true: it restored, the callers unwind); a
         // sample to skip; wotm_sync::frame after the index advanced; a present frame's cost after its pacing wait
         bool on();
-        uint32_t window();   // the frames this PC runs past its newest confirmed input now (0: no rollback)
+        uint32_t window();   // the frames this PC runs past its newest confirmed input now (0: no rollback, or a lockstep point)
         wotm_net::PadState input(int controller, uint32_t frame);
         bool resume(uint8_t *rdram, R5900Context *ctx);
         bool lockstepBoundary(uint8_t *rdram, R5900Context *ctx);

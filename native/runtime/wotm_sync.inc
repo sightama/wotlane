@@ -81,8 +81,12 @@ namespace wotm_sync
     // On the server clock the sealed frames pace the game, not this PC's vsync grid (which drifts against the server's clock, and a PC that
     // stalled would stay behind for good): `index` is the frame that just ran, `window` the frames a rollback runs past its newest sealed
     // one (0 without). While the next frame would still be within that, the pacing wait is skipped (wotm_overrides.cpp
-    // waitMinRateByVblanks), so a PC without rollback runs each frame as soon as it is sealed and one with rollback stays its window ahead
-    bool clockBehind(uint32_t index, uint32_t window) { return g_net && g_netClock && g_net->firstMissing() + window > index + 1u; }
+    // waitMinRateByVblanks), so a PC without rollback runs each frame as soon as it is sealed and one with rollback stays its window ahead.
+    // Boot frames (before the level load) are not the fight's and keep their pacing
+    bool clockBehind(uint32_t index, uint32_t window)
+    {
+        return g_net && g_netClock && g_levelLoaded && g_net->firstMissing() + window > index + 1u;
+    }
 
     wotm_net::PadState inputFor(int controller, uint32_t frame)
     {
