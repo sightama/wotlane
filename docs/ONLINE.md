@@ -293,7 +293,9 @@ has the design and its decisions).
   A frame boundary on another guest thread's context is a lockstep point that never restores (the kept states hold the old context): a
   wrong prediction found there stops the match with an error, and when it is rtMain's fight loop the states kept from then on are the new context's; no game path is known to do it. A sound bank loaded or unloaded is not a
   lockstep point: the sound engine's state is plain data that names the banks it had loaded, and a restore brings back the ones the game
-  unloaded since (the engine keeps them for `kRetireFrames`, 128 frames; a snapshot older than that is refused and stops the match).
+  unloaded since (the engine keeps them for `kRetireFrames`, 128 frames; a snapshot older than that is refused and stops the match). What a
+  stream voice has decoded (its ADPCM history and sample fifo) is not in the state either: it depends on how much of the stream this PC has
+  loaded; a restore decodes it again from the engine's ring of block histories (`rebuildHistory`), or from the stream's start.
 - **Desync check:** only final frames (every input up to them arrived and was checked) go into the hash the server compares, from the
   live RAM or from the frame's kept state, so PCs with and without rollback compare the same frames. `WOTM_STATEHASH` writes final frames
   only too, and `WOTM_INPUTREC` records the inputs of final frames only (never a prediction).

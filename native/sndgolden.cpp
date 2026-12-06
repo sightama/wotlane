@@ -108,6 +108,7 @@ int main(int argc, char **argv) {
         Hash h;
         const u32 m = e.playStream(500, 0x400, 0, 1);
         if (!m) { std::fprintf(stderr, "FAILED stream %s\n", path.string().c_str()); return 1; }
+        e.waitStreams();
         auto step = [&](int f, Hash &out) {
             if (f == 40) e.setVolPan(m, 0x200, 90);
             if (f == 60) e.pause(m, true);

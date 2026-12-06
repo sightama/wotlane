@@ -2,6 +2,7 @@
 // ABOUTME: whether the tab is hidden, and a long network wait the page offers to leave.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 // /disc streams the disc from the page's data/ folder (HTTP range requests, fetched as the game reads), /save keeps settings and saves
@@ -10,6 +11,12 @@ void wotmWebMount();
 
 // /disc read in byte ranges without blocking the main thread (wotm_webdisc.cpp): `names` under the page's data/, with their sizes
 bool wotmWebMountRangeDisc(const char *dir, const char *const *names, const uint64_t *sizes, int count);
+
+// bytes [offset, offset + len) of a file mounted by wotmWebMountRangeDisc (`path` as mounted), read by a thread other than the main one
+// outside the file system's lock: the main thread's own reads never wait on a worker's request (Firefox serves none while it waits).
+// False on the main thread or for a file that is not range-mounted; otherwise true, with `ok` saying whether bytes arrived (fewer than
+// `len` at the end of the file). A failed read never goes on through the file system, whose lock would bring the deadlock back
+bool wotmWebRangeDiscRead(const char *path, uint64_t offset, size_t len, uint8_t *dst, bool &ok);
 
 // the save folder in memory, loaded from OPFS without blocking the main thread (wotm_websave.cpp); wotmWebSaveSync writes what changed
 // in it since the last call back to OPFS, in the background (main thread; a no-op when the folder isn't this one)
