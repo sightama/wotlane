@@ -9049,9 +9049,10 @@ namespace
     }
 
     // on the clock a member's own seat is a prediction until sealed: its proposal is what it predicts for that frame, and the sealed
-    // stream decides. Here its uplink is held back 300 ms, and the press goes when the frame it is for is 3 to 6 frames past the sealed
-    // ones (100 to 200 ms): not sealed yet when made, sealed before the press arrives. It lands on the next frame sealed after it
-    // arrives, and frame f itself repeats its previous input, however the test thread's sleeps run
+    // stream decides. Here its uplink is held back 300 ms (9 frames) and it keeps its proposals 5 frames past the sealed ones (about
+    // 170 ms), so a press proposed for frame f is made before f is sealed but arrives after: it lands on the next frame sealed after it
+    // arrives, and frame f itself repeats its previous input. The samples follow the sealed frames, so a loaded machine's late wake-ups
+    // cannot add up and make f sealed before the press
     TEST(clock_own_seat_is_predicted_from_its_proposal_until_sealed)
     {
         CopyStarts starts;
@@ -9068,23 +9069,22 @@ namespace
         std::string err;
         CHECK(c.clock && ana.start(c, err) && ana.waitStarted(5000));
         const int me = ana.localPlayer();
+        // two margins: the test thread checks f within about 170 ms of the press (5 frames), and the server seals f no more than about
+        // 130 ms late (the press arrives 300 ms after it is made)
+        constexpr uint32_t kAhead = 5;
+        const uint32_t start = ana.firstMissing();   // the neutral start frames are sealed already
         uint32_t f = MatchClient::kNoFrame, last = MatchClient::kNoFrame;
-        for (int k = 0; k < 400 && f == MatchClient::kNoFrame; ++k)   // a second of samples (the first ones start the clock), then a press
-        {
-            const uint32_t ahead = last == MatchClient::kNoFrame ? 0u : last + 1u - std::min(last + 1u, ana.firstMissing());
-            if (k >= 30 && ahead >= 3u && ahead <= 6u)
-            {
-                f = ana.pushSample(pressed(0x10));
-                break;
-            }
-            if (k < 30 || ahead < 3u)   // too close to the sealed frames: one more sample at once
-            {
-                const uint32_t g = ana.pushSample(PadState{});
-                last = g == MatchClient::kNoFrame ? last : g;
-            }
-            if (k < 30 || ahead > 6u)
-                std::this_thread::sleep_for(std::chrono::milliseconds(33));
-        }
+        // neutral samples (the first ones start the clock) up to kAhead past the sealed frames, at most 16 a poll (a stopped client
+        // returns no frame for good), until the clock has sealed 30 frames; then the press, on the frame kAhead past them
+        CHECK(waitFor([&] {
+            const uint32_t sealed = ana.firstMissing();
+            for (int k = 0; k < 16 && (last == MatchClient::kNoFrame || last + 1u < sealed + kAhead); ++k)
+                last = ana.pushSample(PadState{});
+            if (last == MatchClient::kNoFrame || last + 1u < sealed + kAhead || sealed < start + 30u)
+                return false;
+            f = ana.pushSample(pressed(0x10));
+            return true;
+        }, 5000));
         PadState got;
         CHECK(f != MatchClient::kNoFrame && !ana.arrived(me, f, got) && ana.prediction(me, f) == pressed(0x10));
         CHECK(waitFor([&] { return ana.arrived(me, f, got); }, 3000));
