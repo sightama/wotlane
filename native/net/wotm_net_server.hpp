@@ -4,6 +4,7 @@
 
 #include "wotm_child_process.hpp"
 #include "wotm_lockstep.hpp"
+#include "wotm_monsters.hpp"
 #include "wotm_net_clock.hpp"
 #include "wotm_net_holdback.hpp"
 #include "wotm_net_pacewatch.hpp"
@@ -87,6 +88,10 @@ namespace wotm_net
         std::string worldStages = wotm::worldstages::kDefaultCities;
         int worldRotateMs = 600000;
         int worldVoteMs = 60000;
+        // monsters in a world fight (Server::worldMonstersFor: 8 to 16, capped by worldFightMonsters): past the seats, the game's own AIs,
+        // nobody's seat. More than 8 needs the clients' big-fight tables (native/wotm_bigfight.hpp) and a pinned worldBuild; 16 puts 4
+        // players and 12 AIs in the game
+        int worldMonsters = 8;
         // voice chat (wotm_net_voice.hpp): the server only relays the pages' signaling; the audio goes through a TURN relay and never peer
         // to peer, so players never see each other's addresses. With no turnSecret (the relay's use-auth-secret secret) voice is off.
         // turnUrls is the comma-separated list of turn: URLs the pages get; each VOICE on hands out a credential good for turnTtlS
@@ -479,6 +484,17 @@ namespace wotm_net
         static constexpr size_t kFirstTakeableSeat = 4;
         // a bot's seat a joiner who picked `monster` can take: the one with that species, else the lowest free one; -1 when none is free
         static int takeableSeat(const Match &m, int monster);
+    public:
+        static int worldMonstersFor(int asked) { return std::clamp(asked, 8, 16); }
+        // monsters in a drop-in world fight with `seats` seats: the seats alone at the default 8; past 8 the setting, at most what the
+        // game holds with those seats (wotm_monsters::maxInFight: 2 seats and 16 give 14) and never fewer than the seats
+        static int worldFightMonsters(int seats, int worldMonsters)
+        {
+            return worldMonsters <= 8 ? seats : std::max(seats, std::min(worldMonsters, wotm_monsters::maxInFight(seats)));
+        }
+        // the stock species fewest monsters of the list play (the lowest on a tie); 0 when all ten are at wotm_monsters::kMaxOfOne
+        static int leastUsedSpecies(const std::vector<std::string> &monsters);
+    private:
         // the joiner (a member of the world's lobby) gets seat `seat` and the fight's MATCH line with join=1
         void reserveSeat(int ci, Lobby &l, int seat);
         // a joiner's seat goes back to its bot (the joiner never took it over, or it left)

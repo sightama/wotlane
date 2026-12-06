@@ -6084,6 +6084,127 @@ namespace
             CHECK(six[i].at("you") == std::to_string(i) && six[i].at("bots") == "6,7" && six[i].at("players") == "8");
     }
 
+    // --world-monsters 16: still 8 seats, and 8 more monsters with no seat after them (the game's own AIs, never anyone's), each species
+    // at most 4 times (wotm_monsters::kMaxOfOne)
+    TEST(world_with_sixteen_monsters_adds_eight_unseated_ones_after_the_seats)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 200;
+        cfg.worldMonsters = 16;
+        cfg.worldBuild = "b1";
+        RunningServer rs(cfg);
+        LineSocket s;
+        CHECK(joinWorld(s, cfg.port, "P0", kWorldPicks[0]) == "JOINED WRLD");
+        const auto m = p::keyValues(p::words(readUntil(s, "MATCH")));
+        CHECK(m.at("players") == "8" && m.at("you") == "0");
+        CHECK(m.at("bots") == "1,2,3,4,5,6,7");   // the seats; the unseated monsters are no seat at all
+        CHECK(splitList(m.at("names")).size() == 8u);
+        const std::vector<std::string> monsters = splitList(m.at("monsters"));
+        CHECK(monsters.size() == 16u && monsters[0] == "1");
+        std::map<int, int> perSpecies;
+        for (const std::string &x : monsters)
+        {
+            CHECK(wotm_monsters::playable(std::atoi(x.c_str())));
+            ++perSpecies[std::atoi(x.c_str())];
+        }
+        for (const auto &kv : perSpecies)
+            CHECK(kv.second <= wotm_monsters::kMaxOfOne);
+        // with 4 game players the AIs on m_costume[12] are list positions 12 and 14 (wotm_bigfight.hpp takesModeCostume): no boss there
+        CHECK(wotm_monsters::playable(std::atoi(monsters[12].c_str())) && wotm_monsters::playable(std::atoi(monsters[14].c_str())));
+    }
+
+    TEST(world_with_sixteen_monsters_and_a_member_below_drop_in_adds_none)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldMonsters = 16;
+        cfg.worldBuild = "b1";
+        RunningServer rs(cfg);
+        LineSocket a;
+        hello(a, cfg.port, "b1", "wire=3");
+        a.sendLine("JOIN WRLD Ana 3");
+        CHECK(readUntil(a, "JOINED") == "JOINED WRLD");
+        const auto m = p::keyValues(p::words(readUntil(a, "MATCH")));
+        CHECK(m.at("players") == "1" && splitList(m.at("monsters")).size() == 1u);
+    }
+
+    TEST(world_monsters_setting_is_eight_or_up_to_sixteen)
+    {
+        CHECK(ServerConfig{}.worldMonsters == 8);
+        CHECK(Server::worldMonstersFor(0) == 8 && Server::worldMonstersFor(7) == 8 && Server::worldMonstersFor(12) == 12);
+        CHECK(Server::worldMonstersFor(16) == 16 && Server::worldMonstersFor(40) == 16);
+    }
+
+    TEST(world_fight_monsters_are_the_seats_until_the_setting_passes_eight_and_at_most_the_games_twelve_ais_more)
+    {
+        CHECK(Server::worldFightMonsters(8, 8) == 8);
+        CHECK(Server::worldFightMonsters(4, 8) == 4);   // the default adds nobody, whatever the seat count
+        CHECK(Server::worldFightMonsters(2, 8) == 2);
+        CHECK(Server::worldFightMonsters(8, 16) == 16);
+        CHECK(Server::worldFightMonsters(8, 12) == 12);
+        CHECK(Server::worldFightMonsters(4, 16) == 16);
+        CHECK(Server::worldFightMonsters(3, 16) == 15);   // 3 players and the game's 12 AIs
+        CHECK(Server::worldFightMonsters(2, 16) == 14);
+        CHECK(Server::worldFightMonsters(1, 16) == 13);
+        CHECK(Server::worldFightMonsters(8, 4) == 8);     // never fewer than the seats
+    }
+
+    // a build without the big-fight tables refuses a list past 8, so a world with more needs its build pinned to one that has them
+    TEST(world_with_more_than_eight_monsters_needs_its_build_pinned)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldMonsters = 16;
+        cfg.log = false;
+        Server unpinned(cfg);
+        std::string err;
+        CHECK(!unpinned.start(err));
+        CHECK(err.find("--world-build") != std::string::npos);
+        cfg.worldBuild = "b1";
+        cfg.port = freePort();
+        Server pinned(cfg);
+        CHECK(pinned.start(err));
+    }
+
+    TEST(world_with_four_seats_at_the_default_setting_adds_no_monster)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.maxPlayers = 4;
+        RunningServer rs(cfg);
+        LineSocket s;
+        CHECK(joinWorld(s, cfg.port, "P0", kWorldPicks[0]) == "JOINED WRLD");
+        const auto m = p::keyValues(p::words(readUntil(s, "MATCH")));
+        CHECK(m.at("players") == "4");
+        CHECK(splitList(m.at("monsters")).size() == 4u);
+    }
+
+    TEST(world_with_two_seats_and_sixteen_monsters_holds_the_fourteen_the_game_can)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.maxPlayers = 2;
+        cfg.worldMonsters = 16;
+        cfg.worldBuild = "b1";
+        RunningServer rs(cfg);
+        LineSocket s;
+        CHECK(joinWorld(s, cfg.port, "P0", kWorldPicks[0]) == "JOINED WRLD");
+        const auto m = p::keyValues(p::words(readUntil(s, "MATCH")));
+        CHECK(m.at("players") == "2");
+        CHECK(splitList(m.at("monsters")).size() == 14u);
+    }
+
+    TEST(world_least_used_species_takes_the_lowest_of_a_tie_and_none_once_each_has_four)
+    {
+        CHECK(Server::leastUsedSpecies({}) == 1);
+        CHECK(Server::leastUsedSpecies({"1", "2"}) == 3);
+        CHECK(Server::leastUsedSpecies({"1", "1", "2"}) == 3);
+        std::vector<std::string> full;
+        for (int species = 1; species < 16; ++species)
+            if (wotm_monsters::playable(species))
+                for (int k = 0; k < wotm_monsters::kMaxOfOne; ++k)
+                    full.push_back(std::to_string(species));
+        CHECK(Server::leastUsedSpecies(full) == 0);
+        full.pop_back();
+        CHECK(Server::leastUsedSpecies(full) == std::atoi(full.back().c_str()));
+    }
+
     TEST(world_with_eight_seated_starts_without_waiting_for_the_countdown)
     {
         ServerConfig cfg = worldConfig();

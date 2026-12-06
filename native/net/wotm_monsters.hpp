@@ -21,6 +21,10 @@ namespace wotm_monsters
 
     constexpr int kMaxList = 16;
 
+    // A fight holds the game's players (TheGame::m_monsters[0..3]) and up to 12 AIs ([4..15]): with p players, p + 12 monsters. A
+    // lobby's seats past the fourth are AIs on the players' pads, so seats count as min(seats, 4) players here.
+    inline int maxInFight(int players) { return (players < 1 ? 1 : players > 4 ? 4 : players) + 12; }
+
     // The most players of one monster in a lobby: the stock costumes (the fifth would repeat costume 0), and the homing bugs of Preytor all come from
     // one pool of 12 (three each), which a fifth overflows into other globals. Created skins of the monster count too
     constexpr int kMaxOfOne = 4;
