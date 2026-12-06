@@ -6940,6 +6940,42 @@ namespace
         CHECK(wes->client.newestFrame() >= wes->frame.load());
     }
 
+    // a player of seats 1 to 4 who leaves is neutral from a frame every receiver hears of (Drop): a watcher too, so it runs on past
+    // that frame like the members instead of waiting for inputs that never come
+    TEST(watcher_hears_a_player_leave_and_watches_on)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a, b, w;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bia", 2) == "JOINED WRLD");
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        std::vector<std::unique_ptr<WorldMember>> ms;   // both games join before either starts (the fight waits for every seat)
+        for (LineSocket *s : {&a, &b})
+        {
+            Member mm;
+            mm.match = p::keyValues(p::words(readUntil(*s, "MATCH")));
+            ClientConfig c = clientFor(cfg.port, mm);
+            c.bots = p::seatList(mm.match.at("bots"), 8);
+            ms.push_back(std::make_unique<WorldMember>());
+            std::string err;
+            CHECK(ms.back()->client.start(c, err));
+        }
+        for (auto &m : ms)
+        {
+            CHECK(m->client.waitStarted(5000));
+            m->play();
+        }
+        auto wes = playWatcher(cfg, w);
+        CHECK(waitFor([&] { return wes->frame > 30; }));
+        ms[1]->halt();
+        ms[1]->client.stop();   // Bia leaves: seat 2 is neutral from the first frame the server lacks
+        const uint32_t at = ms[0]->frame;
+        CHECK(waitFor([&] { return ms[0]->frame > at + 60 && wes->frame > at + 60; }));
+        CHECK(wes->client.status() == MatchClient::Status::Running && !wes->failed && !ms[0]->failed);
+    }
+
     // a watcher whose state hashes differ from the room's is told (Desync) and dropped, alone: the room plays on, no desync for it
     TEST(watcher_whose_state_differs_is_told_and_dropped_while_the_room_plays_on)
     {

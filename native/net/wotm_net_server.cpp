@@ -2865,6 +2865,10 @@ namespace wotm_net
                     send(o.peer, proto::kControl, proto::encode(proto::Drop{static_cast<uint8_t>(si), frame}), true);
                     o.dirty = true;
                 }
+            // the watchers that reached the fight run its frames too (one still on its way hears it with its Start, sendStartAndDrops)
+            for (Slot &w : m.watchers)
+                if (w.peer && !w.gone && m.started)
+                    send(w.peer, proto::kControl, proto::encode(proto::Drop{static_cast<uint8_t>(si), frame}), true);
         }
         if (!m.started)
             m.hashes.clear();
