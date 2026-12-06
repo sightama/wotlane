@@ -142,10 +142,37 @@ namespace wotm_world
         g_origDeathInto(rdram, ctx, runtime);
     }
 
+    // WOTM_MOVELOG=<file> (prediction spike, scratch branch only): at every Monster::update entry, the monster's movement state after the
+    // previous frame and the pad entry its movement ran on (MonsterDynamics at Monster+0x100, PadFlags at Monster+0x5040). One line per
+    // monster per frame: frame slot playerNum x y z rotz velx vely velz angvelz motx moty motw speed cfg run strafe accel decel falling
+    // stateOffset refStateOffset fwd back left right jump groundSpeed turnMaxRate turnAccel turnDrag turnModZeroAtSpeed turnModMin gravity
+    FILE *g_moveLog = nullptr;
+    void moveLog(uint8_t *rdram, uint32_t m, int s)
+    {
+        const uint32_t cs = FAST_READ32(m + kMonCs) & 0x1FFFFFFFu;
+        if (!g_moveLog || wotm_rollback::hidden() || cs < 0x1000u || cs + 0x70u > PS2_RAM_SIZE)
+            return;
+        const uint32_t pf = m + 0x5040u, entry = pf + (FAST_READ32(pf + 0x16F0u) % 60u) * 0x5Eu;
+        const uint32_t cfg = FAST_READ32(m + 0x130u) & 3u, c = m + 0x134u + cfg * 0x20u;
+        const auto rd16 = [rdram](uint32_t a) { uint16_t v; std::memcpy(&v, rdram + a, 2); return static_cast<unsigned>(v); };
+        const auto rel = [rdram, m](uint32_t a) { return static_cast<int>((FAST_READ32(a) & 0x1FFFFFFFu) - m); };
+        std::fprintf(g_moveLog, "%u %d %d %.4f %.4f %.4f %.5f %.4f %.4f %.4f %.5f %.4f %.4f %.4f %.4f %u %.4f %.4f %.4f %.4f %d %d %d %u %u %u %u %u %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
+                     wotm_sync::g_index, s, static_cast<int>(FAST_READ32(m + 0x18u)), rdFloat(rdram, cs + 0x10u), rdFloat(rdram, cs + 0x14u),
+                     rdFloat(rdram, cs + 0x18u), rdFloat(rdram, cs + 0x68u), rdFloat(rdram, m + 0x1E0u), rdFloat(rdram, m + 0x1E4u),
+                     rdFloat(rdram, m + 0x1E8u), rdFloat(rdram, m + 0x208u), rdFloat(rdram, m + 0x220u), rdFloat(rdram, m + 0x224u),
+                     rdFloat(rdram, m + 0x22Cu), rdFloat(rdram, m + 0x240u), cfg, rdFloat(rdram, c + 0xCu), rdFloat(rdram, c + 0x10u),
+                     rdFloat(rdram, c + 0x18u), rdFloat(rdram, c + 0x1Cu), static_cast<int>(static_cast<int8_t>(FAST_READ8(m + 0x280u))),
+                     rel(m + 0x34u), rel(m + 0x7978u), rd16(entry + 0x12u), rd16(entry + 0x14u), rd16(entry + 0x1Au), rd16(entry + 0x1Cu),
+                     rd16(entry + 0x2Au), rdFloat(rdram, m + 0x250u), rdFloat(rdram, m + 0xC8u), rdFloat(rdram, m + 0xCCu), rdFloat(rdram, m + 0xD0u), rdFloat(rdram, 0x006F7D1Cu), rdFloat(rdram, 0x006F7D20u), rdFloat(rdram, 0x002B35A0u + 0x1203C4u));
+    }
+
     // Monster::update entry: a monster that stands again can be counted again; Grow's size
     void update(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t m = GPR_U32(ctx, 4) & 0x1FFFFFFFu;
+        if (ctx->pc == kUpdate && m && g_moveLog)
+            if (const int s = slotOf(rdram, m); s >= 0)
+                moveLog(rdram, m, s);
         if (ctx->pc == kUpdate && m && (counting(rdram) || on(md::Grow)))
         {
             const int s = slotOf(rdram, m);
@@ -342,6 +369,9 @@ namespace wotm_world
             }
             if (const char *e = std::getenv("WOTM_POSLOG"); e && *e)
                 g_posEvery = std::clamp(std::atoi(e), 1, 3600);
+            if (const char *e = std::getenv("WOTM_MOVELOG"); e && *e && !g_moveLog)
+                if ((g_moveLog = std::fopen(e, "w")))
+                    std::setvbuf(g_moveLog, nullptr, _IOLBF, 0);
         }
         if (const char *e = std::getenv("WOTM_GROW_STREAK"); e && *e && !wotm::settings::g_netProfile.load(std::memory_order_relaxed))
         {
