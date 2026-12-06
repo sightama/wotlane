@@ -6,7 +6,8 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import os from 'node:os';
-import { REPO, chromiumOptions, freePort, launchFirefox, loadPlaywright } from './lib/infra.mjs';
+import { REPO, freePort, loadPlaywright } from './lib/infra.mjs';
+import { allLinked, host, join as joinLobby, launchVoiceBrowser, openVoicePage, until, voiceState as state } from './lib/voice_pages.mjs';
 import { startRelay } from './lib/voice_relay.mjs';
 
 const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
@@ -27,51 +28,18 @@ const children = [
 const stop = () => { children.forEach((c) => c.kill()); relay.stop(); };
 process.on('exit', stop);
 
-const state = (page) => page.evaluate(() => window.wotmVoice.state());
-const linked = async (pages) => (await Promise.all(pages.map((p) => p.evaluate(() => window.wotmVoice.stats())))).every((s) => s.length === 1 && s[0].state === 'connected');
-async function until(fn, ms = 15000) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { if (await fn()) return true; await sleep(250); }
-  return false;
-}
+const linked = (pages) => allLinked(pages, 1);
 
 try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${web}/`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
   const pw = await loadPlaywright();
-  let browser;
-  if (browserKind === 'firefox') {   // the relay is on 127.0.0.1, which Firefox leaves out of ICE unless told
-    browser = await launchFirefox(pw, { prefs: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true, 'media.peerconnection.ice.loopback': true } });
-  } else {
-    const opts = chromiumOptions({ browser: 'chromium' });
-    opts.args.push('--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream');
-    browser = await pw.chromium.launch(opts);
-  }
+  const browser = await launchVoiceBrowser(pw, browserKind);
   const errors = [];
-  const open = async (name) => {
-    const ctx = await browser.newContext({ viewport: { width: 480, height: 900 }, ...(browserKind === 'firefox' ? {} : { permissions: ['microphone'] }) });
-    // every microphone request, counted: a page must hold one session (and one live mic) at most
-    await ctx.addInitScript(() => {
-      window.micAsks = 0;
-      const md = navigator.mediaDevices;
-      const ask = md.getUserMedia.bind(md);
-      md.getUserMedia = (c) => { ++window.micAsks; return ask(c); };
-    });
-    const page = await ctx.newPage();
-    page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
-    await page.goto(`http://127.0.0.1:${web}/?server=ws://127.0.0.1:${ws}`);
-    await page.fill('#name', name);
-    return page;
-  };
+  const open = (name) => openVoicePage(browser, browserKind, `http://127.0.0.1:${web}/?server=ws://127.0.0.1:${ws}`, name, errors);
   const ana = await open('Ana');
-  await ana.locator('#host:not([disabled])').waitFor({ timeout: 20000 });
-  await ana.click('#host');
-  await ana.locator('#inLobby:not([hidden])').waitFor({ timeout: 10000 });
-  const code = (await ana.locator('#code').textContent()).trim();
+  const code = await host(ana);
   const bia = await open('Bia');
-  await bia.locator('#join:not([disabled])').waitFor({ timeout: 20000 });
-  await bia.fill('#joinCode', code);
-  await bia.click('#join');
-  await bia.locator('#inLobby:not([hidden])').waitFor({ timeout: 10000 });
+  await joinLobby(bia, code);
   check('both pages sit in the private lobby with the Voice button', await ana.locator('#voiceToggle').isVisible() && await bia.locator('#voiceToggle').isVisible());
   check('voice is off until the player turns it on (nothing asked of the microphone, no link)', !(await state(ana)).on && !(await state(bia)).on);
 
@@ -98,9 +66,7 @@ try {
     await bia.locator('#voiceControls').isHidden() && await bia.locator('#voiceShow').isVisible());
   await bia.click('#leave');
   await bia.locator('#choose:not([hidden])').waitFor({ timeout: 10000 });
-  await bia.fill('#joinCode', code);
-  await bia.click('#join');
-  await bia.locator('#inLobby:not([hidden])').waitFor({ timeout: 10000 });
+  await joinLobby(bia, code);
   check('back in a lobby, voice chat stays hidden in this browser', await bia.locator('#voiceControls').isHidden() && await bia.locator('#voiceShow').isVisible());
   if (shots) await bia.screenshot({ path: join(shots, 'lobby_voice_hidden.png') });
   await bia.click('#voiceShow');

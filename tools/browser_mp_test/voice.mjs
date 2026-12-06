@@ -125,6 +125,13 @@ try {
   check('no signal a page sent carried a host, reflexive or peer address', candidates.length > 0 && candidates.every((c) => / typ relay /.test(c)) &&
     bodies.every((b) => !/ typ (host|srflx|prflx)/.test(b)), candidates.filter((c) => !/ typ relay /.test(c)).slice(0, 3).join(' | '));
   note(`${sent.length} VOICE line(s) sent, ${candidates.length} candidate(s), all relay`);
+  // no address but the relay's anywhere in a signal: a relay candidate's related address is blanked (0.0.0.0), and the descriptions'
+  // own lines hold only 0.0.0.0 or this run's relay, 127.0.0.1
+  const addresses = new Set(bodies.flatMap((b) => [...b.matchAll(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g)].map((m) => m[0])));
+  check('no IPv4 address but the relay\'s (or 0.0.0.0) in any signal; every relay candidate says raddr 0.0.0.0 rport 0',
+    [...addresses].every((a) => a === '127.0.0.1' || a === '0.0.0.0') && candidates.every((c) => !/ raddr /.test(c) || / raddr 0\.0\.0\.0 rport 0\b/.test(c)),
+    `${[...addresses].join(', ')} | ${candidates.slice(0, 2).join(' | ')}`);
+  check('one whole description per link: no trickled candidate was sent', !sent.some((l) => /^VOICE to \S+ ice /.test(l)), sent.filter((l) => / ice /.test(l)).length + ' ice line(s)');
 
   // push to talk in the world's waiting room: Ana holds V, Bia hears her; released, nothing
   await ana.page.keyboard.down('KeyV');

@@ -11,7 +11,9 @@ import { freePort } from './infra.mjs';
 // the API stand-in was asked), stop() }. Secrets live in `work`, mode 600, and are deleted by stop()
 export async function startRelay(work, mode = 'cloudflare') {
   const turnPort = await freePort();
-  const relayBase = 50000 + Math.floor(Math.random() * 100) * 100;   // relay ports of its own, away from another run's
+  // relay ports of its own, away from another run's: a browser allocates once per network interface and URL, so a mesh of 8 needs
+  // a few hundred
+  const relayBase = 40000 + Math.floor(Math.random() * 20) * 1000;
   const secret = randomBytes(24).toString('hex');
   const files = [];
   const secretFile = (name, value) => {
@@ -21,12 +23,13 @@ export async function startRelay(work, mode = 'cloudflare') {
     files.push(f);
     return f;
   };
-  // relays only to its own relay addresses (both ends are relay only), as tools/voice/turnserver.conf.in does
+  // relays only to its own relay addresses (both ends are relay only), as tools/voice/turnserver.conf.in does; in Cloudflare mode its users
+  // are <expiry>-<id>, plain words like Cloudflare's, so the server's revoke requests go out
   const turnConf = secretFile('turnserver.conf', [
-    'listening-ip=127.0.0.1', 'relay-ip=127.0.0.1', `listening-port=${turnPort}`, `min-port=${relayBase}`, `max-port=${relayBase + 99}`,
-    'use-auth-secret', `static-auth-secret=${secret}`, 'realm=wotlane.test', 'fingerprint', 'no-tls', 'no-dtls', 'no-cli', 'no-tcp-relay',
+    'listening-ip=127.0.0.1', 'relay-ip=127.0.0.1', `listening-port=${turnPort}`, `min-port=${relayBase}`, `max-port=${relayBase + 999}`,
+    'use-auth-secret', ...(mode === 'cloudflare' ? ['rest-api-separator=-'] : []), `static-auth-secret=${secret}`, 'realm=wotlane.test', 'fingerprint', 'no-tls', 'no-dtls', 'no-cli', 'no-tcp-relay',
     'no-multicast-peers', 'allow-loopback-peers', 'denied-peer-ip=0.0.0.0-255.255.255.255', 'allowed-peer-ip=127.0.0.1',
-    'user-quota=32', 'total-quota=256', 'max-bps=16000', 'log-file=stdout', 'simple-log', 'verbose', '',
+    'user-quota=64', 'total-quota=2048', 'max-bps=16000', 'log-file=stdout', 'simple-log', 'verbose', '',
   ].join('\n'));
   const turnLog = join(work, 'turn.log');
   const children = [spawn('turnserver', ['-c', turnConf], { stdio: ['ignore', openSync(turnLog, 'w'), openSync(turnLog, 'a')] })];
@@ -48,7 +51,7 @@ export async function startRelay(work, mode = 'cloudflare') {
           return res.end('{"errors":[{"message":"unauthorized"}]}');
         }
         const ttl = Number(JSON.parse(body).ttl) || 600;
-        const username = `${Math.floor(Date.now() / 1000) + ttl}:cf${randomBytes(4).toString('hex')}`;
+        const username = `${Math.floor(Date.now() / 1000) + ttl}-cf${randomBytes(4).toString('hex')}`;
         const credential = createHmac('sha1', secret).update(username).digest('base64');
         res.writeHead(201, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ iceServers: [{ urls: [`stun:127.0.0.1:${turnPort}`] }, { urls: [turnUrl], username, credential }] }));
