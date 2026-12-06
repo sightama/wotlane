@@ -3,15 +3,18 @@
 import { WORLD_CODE } from './lobby.js';
 import { codeOfKeyName, readBinds } from './keybinds.js';
 
-// The world's line in the lobby list (LOBBY WRLD ...) as the button's state: `available` false when the server has no world (the
-// button stays hidden), `joinable` whether a click can get in now (a fight in progress takes no one until it empties)
-export function worldSummary(lobbies) {
+// The world's line in the lobby list (LOBBY WRLD ...) as the buttons' state: `available` false when the server has no world (the
+// buttons stay hidden), `joinable` whether a click can get a seat now (a fight in progress takes a joiner in a free bot seat; a full
+// one takes nobody), `watchable` whether Watch shows (a server that knows watching, `canWatch`: its wire level is WIRE_WATCH or more)
+export function worldSummary(lobbies, { canWatch = false } = {}) {
   const w = lobbies.find((l) => l.code === WORLD_CODE);
-  if (!w) return { available: false, joinable: false, text: '' };
-  if (w.playing && w.count >= w.max) return { available: true, joinable: false, text: `Full: ${w.count} of ${w.max} fighting.` };
-  if (w.playing) return { available: true, joinable: false, text: `${w.count} of ${w.max} fighting. A fight is on; joining mid-fight is coming.` };
-  if (w.count === 0) return { available: true, joinable: true, text: 'Empty. Be the first in.' };
-  return { available: true, joinable: true, text: `${w.count} of ${w.max} waiting for the fight to start` };
+  if (!w) return { available: false, joinable: false, watchable: false, text: '' };
+  const watching = w.watching ? ` ${w.watching} watching.` : '';
+  const out = (joinable, text) => ({ available: true, joinable, watchable: canWatch, text: text + watching });
+  if (w.playing && w.count >= w.max) return out(false, `Full: ${w.count} of ${w.max} fighting.`);
+  if (w.playing) return out(true, `${w.count} of ${w.max} fighting. A fight is on: join takes a free seat.`);
+  if (w.count === 0) return out(true, 'Empty. Be the first in.');
+  return out(true, `${w.count} of ${w.max} waiting for the fight to start.`);
 }
 
 // the open lobbies a player can join by code: the world has its own button
@@ -25,13 +28,14 @@ export function cityName(stage) {
   return CITY_NAMES[stage] ?? `Stage ${stage}`;
 }
 
-// the waiting card's line, from a WORLD line (parseWorld)
-export function worldStatusLine(w) {
+// the waiting card's line, from a WORLD line (parseWorld); `watching`: this page watches rather than fights
+export function worldStatusLine(w, { watching = false } = {}) {
+  const you = watching ? ' You are watching.' : '';
   if (w.rotating) return `The fight is over. Next city: ${cityName(w.next)}.`;
-  if (w.fighting) return `The fight is on: ${w.seats} of ${w.max}.`;
+  if (w.fighting) return `The fight is on: ${w.seats} of ${w.max}.${you}`;
   const city = w.stage ? `in ${cityName(w.stage)}` : '';
-  if (w.startIn === null) return `All ${w.max} places are taken. Starting${city ? ', ' + city : ''}.`;
-  return `The fight starts in ${w.startIn} s${city ? ', ' + city : ''}. ${w.seats} of ${w.max} seated.`;
+  if (w.startIn === null) return `All ${w.max} places are taken. Starting${city ? ', ' + city : ''}.${you}`;
+  return `The fight starts in ${w.startIn} s${city ? ', ' + city : ''}. ${w.seats} of ${w.max} seated.${you}`;
 }
 
 // Keys that vote, in the order the cities show: the bottom row next to the WASD hand (Z and C strafe, the digits are the specials and
@@ -94,11 +98,12 @@ export function retryWorldJoin({ frontHidden, inLobby, entering, tries, error })
 
 const REJOIN_KEY = 'wotlane.worldRejoin';
 const REJOIN_MS = 60000;
+// `who.watch`: the page was watching, and comes back as a watcher
 export function storeWorldRejoin(storage, who, now) {
-  try { storage?.setItem(REJOIN_KEY, JSON.stringify({ name: who.name, monster: who.monster, at: now })); } catch { /* storage refused: the player joins by hand */ }
+  try { storage?.setItem(REJOIN_KEY, JSON.stringify({ name: who.name, monster: who.monster, watch: !!who.watch, at: now })); } catch { /* storage refused: the player joins by hand */ }
 }
 
-// { name, monster } once, or null: none kept, older than a minute, or not in the forms the server takes
+// { name, monster, watch } once, or null: none kept, older than a minute, or not in the forms the server takes
 export function takeWorldRejoin(storage, now) {
   let kept = null;
   try {
@@ -108,7 +113,7 @@ export function takeWorldRejoin(storage, now) {
     return null;
   }
   const ok = kept && now - kept.at < REJOIN_MS && /^[A-Za-z0-9_-]{1,16}$/.test(kept.name) && typeof kept.monster === 'string' && /^[0-9]+$/.test(kept.monster);
-  return ok ? { name: kept.name, monster: kept.monster } : null;
+  return ok ? { name: kept.name, monster: kept.monster, watch: kept.watch === true } : null;
 }
 
 // the monster ids four other members already play (all four stock costumes taken): the picker greys those out

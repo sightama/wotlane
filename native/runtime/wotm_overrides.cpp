@@ -2562,7 +2562,7 @@ namespace
     // corner, like player 1's. Once per frame, at the frame boundary (before the capture).
     void emitChaseHud(uint8_t *rdram)
     {
-        static const int local = [] { const char *e = std::getenv("WOTM_LOCALPLAYER"); return e ? std::atoi(e) : 0; }();
+        const int local = wotm_netstatus::g_localView.load(std::memory_order_relaxed) + 1;   // WOTM_LOCALPLAYER, or the seat a spectator follows now
         if (local < 5 || local > 4 + g_padAIs)
             return;
         constexpr float kScale = 3.f, kLeft = 18.f, kTop = 10.f, kHalfW = 30.f * kScale, kHalfH = 3.6f * kScale;

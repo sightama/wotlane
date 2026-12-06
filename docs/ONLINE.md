@@ -48,7 +48,8 @@ the README says how).
      so and which local address to forward the port to. To list it publicly, type the **Master server** address and tick **List
      publicly as** (with a name) before pressing **Host on this PC** (see "Public server list" below).
    - **Standalone:** run `native\net\build\wotm_server.exe --port 7777` and leave its window open while you play; close it to stop.
-   Players create the lobbies themselves from the launcher (up to 16 at a time, `--lobbies N` to change; `--players 2..8` per lobby, 8 by default).
+   Players create the lobbies themselves from the launcher (up to 16 at a time, `--lobbies N` to change; `--players 2..8` per lobby, 8 by default;
+   `--spectators N` watchers per lobby, 8 by default, and `--spectate-delay <seconds>` to show them the fight late, see "Watching a fight").
    The server holds at most 300 connections, 16 from one address (a send it can't get out yet waits in the connection, up to 256 KB);
    past that a new one gets `ERROR server-busy`.
 3. The first time, Windows Firewall asks about `wotm_server.exe`: allow it on private networks (and public if your network is marked
@@ -318,7 +319,9 @@ from before it), so the wire changes only by adding, and every addition is negot
   level to `WELCOME` (`WELCOME <lobbies> wire=<n>`); a level 0 client gets `WELCOME <lobbies>` as always. Level 2 adds the global
   world's `WORLD` line (see "The global world"). Level 3 adds the `HOLD` line (see "Who holds the match back"). Level 4 adds the
   world's drop-in: the `MATCH` fields `bots=` and `join=1` and the match messages `SnapshotAsk`, `SnapshotPart`, `Ready` and
-  `Takeover`, used only in a world fight whose members are all at level 4.
+  `Takeover`, used only in a world fight whose members are all at level 4. Level 5 adds the spectators (see "Watching a fight"): the
+  `WATCH` line, `MATCH watch=1`, the `watching=` fields of `MEMBERS`, `WORLD` and `LOBBY`, and `Welcome` with `kWatcherSlot` on the
+  match connection of a client that asked to watch.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -397,12 +400,71 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   leaves a fight (its match connection ends) leaves the world's lobby too (`LEFT WRLD`).
 - **Build.** `--world-build <simulation id>` pins the build the world accepts; without it the first member's build holds until the
   world empties.
-- **Sizing.** `sh tools/load_server.sh [--groups N] [--bots N] [--seconds S] [--rounds N] [--world] [--ws]` starts a local server and
+- **Sizing.** `sh tools/load_server.sh [--groups N] [--bots N] [--watchers N] [--seconds S] [--rounds N] [--world] [--ws]` starts a local server and
   runs `wotm_net_load` bots against it (private lobbies, or the world; `--ws` plays the matches over the WebSocket as the site
-  does). It prints matches played and failed, frame wait percentiles, round trip and the server's CPU time and peak memory.
+  does; `--watchers` adds spectators per lobby, from the start). It prints matches played and failed, frame wait percentiles, round trip and the server's CPU time and peak memory.
 - **`WORLD <code> waiting|fighting seats=<n>/8 [stage=<city>] [start_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]`**
   goes to members at wire level 2 on every change, each second of a countdown and each second while the vote is open (`stage` only on a server
-  that rotates). `WORLD <code> rotating stage=<city> next=<city>` is the end of a fight.
+  that rotates). `WORLD <code> rotating stage=<city> next=<city>` is the end of a fight. Members at level 5 also get `watching=<n>`, the
+  watchers (below).
+
+## Watching a fight
+
+A spectator runs the whole fight like a member and sends none of its own inputs: it is a drop-in that never takes a seat. It sees exactly
+what the seat it follows sees (the game's camera and HUD for seats 1 to 4, the native chase camera and HUD for seats 5 to 8, `WOTM_LOCALPLAYER`
+in `docs/passos/NATIVO.md`) and switches seats with the keys 1 to 8 (0: every view as the game composes them, Tab: the next seat); the corner
+shows who it follows and how many frames behind the newest input it runs ("live" under 5). Its keyboard, mouse and pad drive the view switch
+only: nothing it does reaches the fight, and it hears the game's own mix like everyone.
+
+- **Lobby.** `WATCH <code> <name> [password]` (wire level 5) makes a member with the **watcher role**: it gets `JOINED`, `SETTINGS`, `MEMBERS`
+  and `WORLD` like a member, but it is listed apart (`MEMBERS ... watching=<names>`, to level 5 clients only; an older page would show it
+  as a player), counted apart (`WORLD` and `LOBBY ... watching=<n>`) and never in the seats, the countdown, the species, the vote, the
+  ownership or the world's build (it is checked against it, never sets it). It leaves as a member does (`LEFT`); the owner can `KICK` it,
+  and its removals hold for watching too. A watcher's page that drops leaves no ghost (a ghost comes back as a player). Refusals:
+  `ERROR watch-full` (the cap, `--spectators`, 8 by default), `ERROR watch-off` (the owner's `SET watch=0`; `SET watch=1` turns it back on),
+  `ERROR watch-unsupported` (a fight in progress that can't send its state: a private lobby's, whose members keep no first frame,
+  or a server with `--spectate-delay` and no kept state old enough; the next fight can be watched from
+  its start), and the usual name, password and build errors.
+- **MATCH.** A fight in progress sends the watcher its `MATCH` line at once, with `watch=1 join=1` (the state comes first) and its own token;
+  `you=` is the seat to follow first (the first seat a player holds). A waiting lobby sends `MATCH ... watch=1` when the match starts, and
+  the watcher is in from the first frame with no state at all. The page's `matchEnv` (`web/lobby.js`) and `tools/net_lobby.py` turn
+  `watch=1` into `WOTM_NETWATCH=1` next to `WOTM_NETBOTS` and `WOTM_NETJOIN`.
+- **Match connection.** The watcher's `Join{token}` is answered with `Welcome{player = 0xFF (kWatcherSlot), players}`: no seat. A client
+  takes that value only when it asked to watch (`ClientConfig::watch`), and a watcher refuses a seat; either way the mismatch is a
+  protocol error. Then `Start` with the room's current delay and the `Drop`s of the seats already left; mid-fight, the room's state
+  through the drop-in's transfer (`SnapshotPart`s): the watcher joins a transfer under way, gets the kept state (below), or two donors are
+  asked as for a joiner. From the state's frame (or frame 0) it gets `Inputs` for every seat and sends `Input` with acks only (an `own`
+  run from a watcher is ignored, as is anything else it sends but `Hash`); the send loop treats it like a seat, and a seat's `Drop` reaches
+  it too. Its `Hash` every 32 frames (one for a frame no input reached yet, or older than its last, is dropped unread)
+  is checked against the hashes the room agreed on, report-only: a difference sends it `Desync` and drops it alone (`event=watch_state_differs`),
+  the room untouched. No `Ready`, no `Takeover`: it catches up and then stays a few frames behind the newest inputs; one that falls 90
+  frames behind (a slow stretch, a hidden tab) catches up unpaced again.
+- **What a watcher is kept out of.** Voice chat (`VOICE` from a watcher is refused and its page shows no voice controls), the delay (`pace`), the holdback and the `HOLD` note, the hash quorum, `fillBots`' newest frame, the
+  fighters count and the donor choice: they all iterate the seats, and the watchers are a separate list (`Match::watchers`). The input
+  history **does** count a watcher's acks (it must get every input it has not acked), bounded by the lag rule: a watcher whose acks fall
+  `watchBehindMs` (15 s) of frames behind the newest input, less the spectate delay, is dropped (`watch-behind`); a seat that left counts
+  only up to its drop frame. A mid-fight watcher whose game never connects is dropped after `joinTimeoutMs`; so a slow watcher never pins
+  the history. A watcher and a fighter never share a name, even once a native one's lobby connection has closed (`JOIN` and `WATCH` both
+  check the match), and a leaving watcher takes out only the watcher of its name.
+- **The kept state.** Once everyone waiting has the state, the server keeps it (`Transfer.bytes`, with the inputs from its frame) for
+  `stateCacheMs` (60 s), cut to half of `watchBehindMs` (so 7.5 s): the next watcher inside that window gets it and runs the inputs since,
+  and no donor hears of it, so a wave of watchers costs the donors one upload per 7.5 s at most and the server one state (a few MB) per
+  fight. A state still on its way when its watchers leave runs on and is kept for the next watcher (a watcher that comes and goes costs
+  no second upload). A joiner always gets a fresh state (its seat is checked against the live room), which replaces the kept one.
+- **Stream sniping.** `--spectate-delay <seconds>` (0 by default) relays a watcher's inputs only once they are that old, so it sees the
+  fight late and nothing else changes. A donor's state is the live fight, so with a delay a mid-fight watcher gets only a kept state at
+  least that old, else `watch-unsupported`; the delay must stay under the kept state's life (`wotm_server` refuses more than 7 s).
+- **End.** The match's end, its cancellation and the world's rotation take the watchers out with the members (the rotation with the same
+  `world-rotating next=<city>` refusal, so their pages come back as watchers, `web/world.js storeWorldRejoin`). In the world, whoever
+  stops watching leaves the lobby too (`LEFT WRLD`); in a private lobby the watcher stays a member for the next match, and a lobby left
+  with watchers alone closes (they get `LEFT`).
+- **Cost.** A watcher is one more input stream (about 5.5 KB/s over wss) and about 1% of the e2-micro's vCPU; the state once, 32 KB parts.
+  Diagnostics: `event=watch_join`, `watch_attached` (`from=<frame>`, `cached=1` for the kept state), `watch_state_differs`, `watch_left`.
+- **Page.** `docs/passos/WEB.md`, "Watching from the page". **Check:** `node tools/browser_mp_test/watch.mjs --site <built web_dist>
+  --data <folder>` (headless, muted, the bundled Chromium and Firefox): members fight, a watcher comes mid-fight, its hashes match the
+  room's, the members' waits are unchanged, a second watcher gets the kept state, the cap refuses, the rotation brings the watcher back.
+  `wotm_net_test watch` has the server's and the client's unit tests; `sh tools/watch_selftest.sh` runs the native check (a local world,
+  one native member whose AI fights every seat, a native watcher mid-fight; hidden and silent).
 
 ## Voice chat
 

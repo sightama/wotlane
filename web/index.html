@@ -377,6 +377,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
     <div id="choose" class="stack">
       <button id="single" class="main wide" disabled>Single player</button>
       <button id="joinWorld" class="wide" hidden disabled>Join global world (beta)</button>
+      <button id="watchWorld" class="wide" hidden disabled>Watch the world's fight</button>
       <p id="worldStatus" class="hint" hidden role="status"></p>
       <section class="online" aria-labelledby="onlineHeading">
         <h2 id="onlineHeading">Play online</h2>
@@ -398,6 +399,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       </div>
       <input id="inviteLink" readonly hidden aria-label="Invite link">
       <ul id="members"></ul>
+      <p id="watchers" class="hint" hidden></p>
       <ul id="lobbyWarnings" aria-live="polite"></ul>
       <div id="ownerOnly" class="stack">
         <div class="fields">
@@ -420,7 +422,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
         </div>
         <button id="voiceShow" type="button" hidden>Show voice chat</button>
       </div>
-      <div class="actions"><button id="start" class="main">Start</button><button id="leave">Leave</button></div>
+      <div class="actions"><button id="start" class="main">Start</button><button id="playInstead" hidden>Play instead</button><button id="leave">Leave</button></div>
     </div>
     <p id="frontMsg" role="status" data-pending>Loading…</p>
     <div id="chat" class="stack" hidden>

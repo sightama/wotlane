@@ -36,6 +36,7 @@ namespace
                     "                   [--ws-port <port> [--ws-bind 127.0.0.1]] [--diag-dir <folder> [--diag-days 7] [--diag-max-mb 64]]\n"
                     "                   [--world [--world-mods <list>] [--world-build <simulation id>] [--world-wait <seconds>]\n"
                     "                    [--world-rotate <seconds>] [--world-vote <seconds>] [--world-stages <list>]]\n"
+                    "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
                     "       wotm_server --master [--port 7778]\n"
                     "  --port      TCP (lobby) and UDP (match) port; forward both in the router to play over the internet\n"
@@ -58,6 +59,8 @@ namespace
                     "  --world-vote     seconds at the end of a fight in which the players vote for the next city (default 60)\n"
                     "  --world-stages   the cities in rotation order, stock stage numbers (default 1,2,4,7,9,11: Midtown Park, Gamblers Gulch,\n"
                     "                   Metro City, Baytown, Tsunopolis, Capitol); the first fight is on Tsunopolis (9)\n"
+                    "  --spectators     watchers a lobby takes at most (WATCH; default 8); 0 refuses every watcher\n"
+                    "  --spectate-delay seconds the watchers see the fight late (default 0, at most 7), against stream sniping\n"
                     "  --turn-secret-file  turn voice chat on: the coturn relay's shared secret (static-auth-secret), read from this file\n"
                     "  --turn-urls      the relay's turn: URLs the pages get, comma-separated (e.g. turn:ws.playwotm.com:3478?transport=udp,\n"
                     "                   turn:ws.playwotm.com:3478?transport=tcp)\n"
@@ -128,6 +131,10 @@ int main(int argc, char **argv)
             cfg.worldVoteMs = std::max(0, std::atoi(argv[++i])) * 1000;
         else if (a == "--world-stages" && hasValue)
             cfg.worldStages = argv[++i];
+        else if (a == "--spectators" && hasValue)
+            cfg.spectators = std::max(0, std::atoi(argv[++i]));
+        else if (a == "--spectate-delay" && hasValue)
+            cfg.spectateDelayMs = std::max(0, std::atoi(argv[++i])) * 1000;
         else if (a == "--turn-secret-file" && hasValue)
         {
             if (!readSecret(argv[++i], cfg.turnSecret))
@@ -143,6 +150,13 @@ int main(int argc, char **argv)
             master = true;
         else
             return usage();
+    }
+    // a watcher mid-fight starts from a kept state at least the delay old, and a kept state lives at most half the watcher lag limit
+    if (cfg.spectateDelayMs > 0 && cfg.spectateDelayMs >= std::min(cfg.stateCacheMs, cfg.watchBehindMs / 2))
+    {
+        std::fprintf(stderr, "wotm_server: --spectate-delay must be under %d s (half the %d s a watcher may fall behind)\n",
+                     std::min(cfg.stateCacheMs, cfg.watchBehindMs / 2) / 1000, cfg.watchBehindMs / 1000);
+        return 2;
     }
     if (cfg.turnSecret.empty() != cfg.turnUrls.empty())
     {

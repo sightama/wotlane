@@ -9,22 +9,54 @@ import { parseLine, parseLobby } from './lobby.js';
 const lobby = (line) => parseLobby(parseLine(line));
 
 test('no world in the list: the button stays away (a server without --world)', () => {
-  assert.deepEqual(worldSummary([lobby('LOBBY ABCD waiting 1/8 open Fun Ana Ana')]), { available: false, joinable: false, text: '' });
+  assert.deepEqual(worldSummary([lobby('LOBBY ABCD waiting 1/8 open Fun Ana Ana')]), { available: false, joinable: false, watchable: false, text: '' });
 });
 
 test('an empty world invites the first player', () => {
   const s = worldSummary([lobby('LOBBY WRLD waiting 0/8 open World - -')]);
-  assert.deepEqual(s, { available: true, joinable: true, text: 'Empty. Be the first in.' });
+  assert.deepEqual(s, { available: true, joinable: true, watchable: false, text: 'Empty. Be the first in.' });
 });
 
 test('players waiting for the start, a fight with seats free, and a full world', () => {
-  assert.equal(worldSummary([lobby('LOBBY WRLD waiting 3/8 open World - A,B,C')]).text, '3 of 8 waiting for the fight to start');
+  assert.equal(worldSummary([lobby('LOBBY WRLD waiting 3/8 open World - A,B,C')]).text, '3 of 8 waiting for the fight to start.');
   const fight = worldSummary([lobby('LOBBY WRLD playing 5/8 open World - A,B,C,D,E')]);
-  assert.equal(fight.text, '5 of 8 fighting. A fight is on; joining mid-fight is coming.');
-  assert.equal(fight.joinable, false);
+  assert.equal(fight.text, '5 of 8 fighting. A fight is on: join takes a free seat.');
+  assert.equal(fight.joinable, true);   // a free bot seat takes a joiner (drop-in)
   const full = worldSummary([lobby('LOBBY WRLD playing 8/8 open World - A,B,C,D,E,F,G,H')]);
   assert.equal(full.text, 'Full: 8 of 8 fighting.');
   assert.equal(full.joinable, false);
+});
+
+test('the Watch button shows when the server knows watching, and the line counts the watchers', () => {
+  const fight = worldSummary([lobby('LOBBY WRLD playing 5/8 open World - A,B,C,D,E watching=2')], { canWatch: true });
+  assert.equal(fight.text, '5 of 8 fighting. A fight is on: join takes a free seat. 2 watching.');
+  assert.equal(fight.watchable, true);
+  assert.equal(worldSummary([lobby('LOBBY WRLD waiting 0/8 open World - -')], { canWatch: true }).watchable, true);   // a watcher waits for the fight
+  assert.equal(worldSummary([lobby('LOBBY WRLD playing 5/8 open World - A,B,C,D,E watching=2')]).watchable, false);   // an older server
+  assert.equal(worldSummary([lobby('LOBBY WRLD playing 8/8 open World - A,B,C,D,E,F,G,H watching=0')], { canWatch: true }).text, 'Full: 8 of 8 fighting.');
+});
+
+test('the waiting card tells a watcher it is watching', () => {
+  assert.equal(worldStatusLine({ fighting: false, seats: 2, max: 8, startIn: 11 }, { watching: true }), 'The fight starts in 11 s. 2 of 8 seated. You are watching.');
+  assert.equal(worldStatusLine({ fighting: true, seats: 3, max: 8, startIn: null }, { watching: true }), 'The fight is on: 3 of 8. You are watching.');
+  assert.equal(worldStatusLine({ rotating: true, fighting: false, seats: 0, max: 8, next: '7', stage: '9' }, { watching: true }), 'The fight is over. Next city: Baytown.');
+});
+
+test('a page sent away by a rotation while watching comes back as a watcher', () => {
+  const kept = new Map();
+  const storage = { setItem: (k, v) => kept.set(k, v), getItem: (k) => kept.get(k) ?? null, removeItem: (k) => kept.delete(k) };
+  storeWorldRejoin(storage, { name: 'Wes', monster: '3', watch: true }, 1000);
+  assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Wes', monster: '3', watch: true });
+  storeWorldRejoin(storage, { name: 'Ana', monster: '3' }, 1000);
+  assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Ana', monster: '3', watch: false });
+});
+
+test('the front panel has a Watch button that watches the world, and a watcher comes back as one after the rotation', () => {
+  assert.match(front, /\$\('watchWorld'\)\.hidden = !worldOn \|\| !world\.watchable;/);
+  assert.match(front, /\$\('watchWorld'\)\.addEventListener\('click', watchWorld\);/);
+  assert.match(front, /code: await l\.watchWorld\(name\)/);
+  assert.match(front, /storeWorldRejoin\(tabStorage\(\), \{ name: myName, monster: myMonster, watch: spectating \}, Date\.now\(\)\);/);
+  assert.match(front, /if \(await \(who\.watch \? watchWorld\(\) : joinWorld\(\)\)\) return;/);
 });
 
 test('withoutWorld leaves the world out of the open lobbies list', () => {
@@ -52,8 +84,8 @@ test('a typed or listed WRLD code takes the world path, not the plain lobby view
 });
 
 test('the first WORLD line after the join is kept for the card, which shows it as soon as it opens', () => {
-  assert.match(front, /client\.onWorld = \(w\) => \{\n    lastWorld = w;\n    if \(inWorld\) \{\n      say\(worldStatusLine\(w\)\);/);
-  assert.match(front, /say\(lastWorld \? worldStatusLine\(lastWorld\) : 'Waiting for the fight to start\.'\);/);
+  assert.match(front, /client\.onWorld = \(w\) => \{\n    lastWorld = w;\n    if \(inWorld\) \{\n      say\(worldStatusLine\(w, \{ watching: spectating \}\)\);/);
+  assert.match(front, /say\(lastWorld \? worldStatusLine\(lastWorld, \{ watching: spectating \}\) : /);
 });
 
 test('takenSpecies lists only species four other players already have, never counting your own pick', () => {
@@ -124,7 +156,7 @@ test('a page sent away by a rotation rejoins the world once, for a minute, with 
   const kept = new Map();
   const storage = { setItem: (k, v) => kept.set(k, v), getItem: (k) => kept.get(k) ?? null, removeItem: (k) => kept.delete(k) };
   storeWorldRejoin(storage, { name: 'Ana', monster: '3' }, 1000);
-  assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Ana', monster: '3' });
+  assert.deepEqual(takeWorldRejoin(storage, 5000), { name: 'Ana', monster: '3', watch: false });
   assert.equal(takeWorldRejoin(storage, 5000), null);   // once
   storeWorldRejoin(storage, { name: 'Ana', monster: '3' }, 1000);
   assert.equal(takeWorldRejoin(storage, 1000 + 61000), null);   // too old: the player went away

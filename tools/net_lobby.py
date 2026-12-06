@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 PROTOCOL = 5   # native/net/wotm_net_proto.hpp kProtocol
+WIRE = 5   # the additive wire level this tool knows (proto::kWire, docs/ONLINE.md "Wire versions"): drop-in (4) and watching (5)
 MASTER_PORT = 7778   # wotm_server --master (proto::kDefaultMasterPort)
 DEFAULT_SERVER = '35.185.58.174:7777'   # the always-on game server everyone shares (tools/launcher LobbyClient.DefaultServer)
 REPO = Path(__file__).resolve().parent.parent
@@ -42,7 +43,7 @@ class Lobby:
         self.sock.settimeout(timeout)
         self.buf = b''
         self.code = ''
-        self.send(f'HELLO {PROTOCOL} {build}')
+        self.send(f'HELLO {PROTOCOL} {build} wire={WIRE}')
         self.lobbies = int(self.expect('WELCOME').split()[1])
 
     def close(self):
@@ -110,6 +111,11 @@ class Lobby:
         self.send(f'JOIN {code} {name} {monster}' + (f' {password}' if password else ''))
         self._joined()
 
+    def watch(self, code, name, password=None):
+        """WATCH: a member with no seat (docs/ONLINE.md "Watching a fight"); the MATCH line comes with watch=1."""
+        self.send(f'WATCH {code} {name}' + (f' {password}' if password else ''))
+        self._joined()
+
     def _joined(self):
         """JOINED and the SETTINGS the server sends right after it (the lobby's stage and wins)."""
         self.code = self.expect('JOINED').split()[1]
@@ -162,6 +168,8 @@ def match_env(match, host):
         env['WOTM_NETBOTS'] = match['bots']
     if match.get('join') == '1':
         env['WOTM_NETJOIN'] = '1'
+    if match.get('watch') == '1':   # a spectator (docs/ONLINE.md "Watching a fight"): no seat, every input the room's
+        env['WOTM_NETWATCH'] = '1'
     return env
 
 
@@ -251,6 +259,7 @@ def main():
     ap.add_argument('--list', action='store_true')
     ap.add_argument('--create', metavar='LOBBY')
     ap.add_argument('--code')
+    ap.add_argument('--watch', action='store_true', help='with --code: watch the lobby (no seat) instead of joining it')
     ap.add_argument('--password')
     ap.add_argument('--name')
     ap.add_argument('--monster', default='0')   # a number, or <monster>:<skin id> (a mod skin)
@@ -304,6 +313,8 @@ def main():
                 if a.start_with:
                     m.wait_members(a.start_with)
                     m.start()
+            elif a.watch:
+                m.watch(a.code, a.name, a.password)
             else:
                 m.join(a.code, a.name, a.monster, a.password)
             for k, v in match_env(m.wait_match(), host).items():
