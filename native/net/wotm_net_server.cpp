@@ -1127,10 +1127,13 @@ namespace wotm_net
         {
             m.referee = -1;
             m.refereeHashes.clear();
+            m.refereeWaits.clear();
+            m.rejudge = true;
             log("lobby %s: the server's copy of the fight is out after deciding %u frame(s) of hashes%s%s", l.code.c_str(), m.refereed,
                 why.empty() ? "" : ": ", why.c_str());
             diagEvent(l, "event=sim_gone refereed=" + std::to_string(m.refereed) + (why.empty() ? std::string() : " why=" + why.substr(0, why.find(' '))));
-            retireCopy(m, told ? kCopyToldMs : 0);   // one that was told ends by itself; one that never came is stopped now
+            // one told its state differs ends by itself, writing what it keeps for a desync first; any other is stopped now
+            retireCopy(m, told && desyncFrame != kNoFrame ? kCopyToldMs : 0);
             return;
         }
         log("lobby %s: %s stopped watching%s%s", l.code.c_str(), w.name.c_str(), why.empty() ? "" : ": ", why.c_str());
@@ -2537,6 +2540,13 @@ namespace wotm_net
     void Server::tickCopies()
     {
         const Clock::time_point now = Clock::now();
+        for (Lobby &l : lobbies_)   // frames left to judge by a copy that left, or waiting on it past copyBehindMs with no hash arriving
+            if (l.match && (l.match->rejudge || (!l.match->refereeWaits.empty() &&
+                                                  now - l.match->refereeWaits.begin()->second > std::chrono::milliseconds(cfg_.copyBehindMs))))
+            {
+                l.match->rejudge = false;
+                checkHashes(*l.match);
+            }
         for (Lobby &l : lobbies_)   // a copy whose process ended in the middle of its fight is out of it at once
             if (l.match && l.match->copy && !l.match->copy->running())
             {
@@ -3458,7 +3468,6 @@ namespace wotm_net
         };
         struct TakeOut { int slot; uint32_t frame; std::string blocks; };
         std::vector<TakeOut> out;   // members outside the majority on a frame (quorum), taken out once the loop is done
-        bool waitTimed = false;     // the oldest frame waiting for the copy's hash was timed in this pass
         for (auto it = m.hashes.begin(); it != m.hashes.end();)
         {
             const uint32_t frame = it->first;
@@ -3491,11 +3500,9 @@ namespace wotm_net
                 if (rh == m.refereeHashes.end())
                 {
                     const Clock::time_point now = Clock::now();
-                    if (!waitTimed && m.refereeWait != frame)
-                        m.refereeWait = frame, m.refereeWaitSince = now;
-                    if (waitTimed || now - m.refereeWaitSince <= std::chrono::milliseconds(cfg_.copyBehindMs))
+                    m.refereeWaits.emplace(frame, now);
+                    if (now - m.refereeWaits.begin()->second <= std::chrono::milliseconds(cfg_.copyBehindMs))
                     {
-                        waitTimed = true;
                         ++it;
                         continue;
                     }
@@ -3517,6 +3524,7 @@ namespace wotm_net
                 ++m.refereed;
             if (rh != m.refereeHashes.end())
                 m.refereeHashes.erase(m.refereeHashes.begin(), std::next(rh));
+            m.refereeWaits.erase(m.refereeWaits.begin(), m.refereeWaits.upper_bound(frame));
             if (q.refereeOut)   // no member holds the copy's state: the copy is the one out, the members' quorum goes on
             {
                 std::string shown, all;

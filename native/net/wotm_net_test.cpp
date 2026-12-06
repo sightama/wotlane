@@ -7428,9 +7428,11 @@ namespace
 
     // the server's copy as the test plays it: a spectator from the fight's first frame, with the address, token and bot seats the server
     // gave it; it answers the server's asks with its own state (bytes apart from the members') and hashes like a member
-    std::unique_ptr<WorldMember> playCopy(const std::map<std::string, std::string> &env, uint64_t hashSalt = 0, const std::string &config = "cfg")
+    std::unique_ptr<WorldMember> playCopy(const std::map<std::string, std::string> &env, uint64_t hashSalt = 0, const std::string &config = "cfg",
+                                          std::chrono::milliseconds pace = std::chrono::milliseconds(5))
     {
         auto c = std::make_unique<WorldMember>();
+        c->pace = pace;
         ClientConfig cc;
         CHECK(env.count("WOTM_NET") && env.count("WOTM_NETTOKEN"));
         if (!env.count("WOTM_NET"))
@@ -7676,6 +7678,47 @@ namespace
         auto bia = startJoiner(cfg, b, "Bia");
         CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 10000));
         CHECK(ana->answered == 1 && !ana->failed && !bia->failed);
+    }
+
+    // a copy whose game runs steadily slower than the room (it hashes often, each a little later) is out once a frame the members
+    // hashed has waited copyBehindMs for its hash, however often it hashes
+    TEST(servers_copy_that_runs_slower_than_the_room_is_out)
+    {
+        const fs::path dir = tempDir("copyslow");
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        cfg.diagDir = dir.string();
+        cfg.copyBehindMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait(), 0u, "cfg", std::chrono::milliseconds(15));   // a third of the room's rate
+        CHECK(waitForDiag(dir, "event=sim_gone").find("event=sim_gone refereed=") != std::string::npos);
+        CHECK(readDiagDir(dir).find("why=behind") != std::string::npos);
+        CHECK(!ana->failed && ana->client.status() == MatchClient::Status::Running);
+    }
+
+    // the copy's wait is timed by the server's own clock: a copy that stops while the room stops hashing too (here: the only member
+    // stops playing) is out all the same once copyBehindMs has passed
+    TEST(servers_copy_wait_runs_out_with_no_hash_arriving)
+    {
+        const fs::path dir = tempDir("copyquiet");
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        cfg.diagDir = dir.string();
+        cfg.copyBehindMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }));
+        copy->halt();
+        const uint32_t stopped = copy->frame;
+        CHECK(waitFor([&] { return ana->frame > stopped + 2 * WorldMember::kHashEvery; }));   // Ana hashed a frame the copy never will
+        ana->halt();   // no hash comes after this
+        CHECK(waitForDiag(dir, "event=sim_gone").find("why=behind") != std::string::npos);
     }
 
     // the copy's process is started for real here (ServerConfig::simExe: a shell running a script in place of the game); a script in the

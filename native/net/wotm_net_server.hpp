@@ -297,8 +297,9 @@ namespace wotm_net
             int referee = -1;
             std::map<uint32_t, SlotHash> refereeHashes;
             uint32_t refereed = 0;   // the frames whose hashes the copy's decided (logged when it leaves the fight)
-            uint32_t refereeWait = kNoFrame;    // the frame every member has hashed that waits for the copy's hash, and since when
-            Clock::time_point refereeWaitSince{};
+            // the frames every member has hashed that wait for the copy's hash, and since when (the oldest one's wait is the copy's lag)
+            std::map<uint32_t, Clock::time_point> refereeWaits;
+            bool rejudge = false;   // the copy left the fight outside checkHashes: the frames that waited for it are judged on the next tick
             std::unique_ptr<ChildProcess> copy;
             std::vector<proto::Score> scores;
         };
@@ -496,10 +497,10 @@ namespace wotm_net
         static constexpr int kRefereeDonor = -2;
         Slot *donorSlot(Match &m, int donor);
         // a match that ends, or a copy out of the fight, takes the copy's process along: asked to end (SIGTERM) after `askAfterMs` (a copy
-        // that was told it is out ends by itself, writing what it keeps for a desync first) and reaped by tickCopies, killed if it is
+        // told its state differs ends by itself, writing what it keeps for a desync first) and reaped by tickCopies, killed if it is
         // still there kCopyGraceMs later; the server never waits on it
         static constexpr int kCopyGraceMs = 2000;
-        static constexpr int kCopyToldMs = 5000;   // what a copy that was told gets to end by itself
+        static constexpr int kCopyToldMs = 5000;   // what a copy told its state differs gets to end by itself
         struct RetiringCopy
         {
             std::unique_ptr<ChildProcess> process;

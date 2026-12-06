@@ -39,11 +39,13 @@ dev=$rt/build_dev/ps2xRuntime
 [ -x "$rt/build_linux/ps2xRuntime/wotm" ] || fail "no build_linux (sh tools/build_runtime_linux.sh)"
 [ "$(cat "$dev/wotm.buildid")" = "$(cat "$rt/build_linux/ps2xRuntime/wotm.buildid")" ] ||
     fail "build_dev and build_linux have different simulation ids (rebuild the older one)"
+rt=$(cd "$rt" && pwd)   # both games run in the discroot: every path they get is absolute
 elf=$rt/discroot/SCUS_971.97
 if [ -z "${PS2X_CD_IMAGE:-}" ]; then
     [ -f "$rt/.wotm_iso" ] || fail "no ISO: set PS2X_CD_IMAGE (or run sh tools/setup_runtime.sh)"
     PS2X_CD_IMAGE=$(cat "$rt/.wotm_iso")
 fi
+case $PS2X_CD_IMAGE in /*) ;; *) PS2X_CD_IMAGE=$PWD/$PS2X_CD_IMAGE ;; esac
 [ -n "$out" ] || out=$rt/linux_bits_$$
 case $out in /*) ;; *) out=$PWD/$out ;; esac
 mkdir -p "$out"

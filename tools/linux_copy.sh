@@ -23,21 +23,24 @@ env | grep -E '^(WOTM|PS2X)_[A-Z0-9_]*=' | sed 's/^WOTM_NET=127\.0\.0\.1:/WOTM_N
 elf=$1
 # the docker command line, built in the positional parameters so a path with spaces stays one argument; each folder is mounted once
 set -- run --rm --init --platform linux/amd64 --env-file "$envfile" -v "$REPO:$REPO"
-mounted="$REPO"
-mount() {   # <folder> [ro]: adds -v <folder>:<folder>[:ro] unless a mounted folder holds it
+mounted="$REPO" extra=
+mount() {   # <folder> [ro]: adds -v <folder>:<folder>[:ro] unless a mounted folder holds it (the writable ones go first)
+    dir=${1%/}
     old=$IFS
     IFS='|'
-    for m in $mounted; do case $1 in "$m"|"$m"/*) IFS=$old; return 0 ;; esac; done
+    for m in $mounted; do case $dir in "$m"|"$m"/*) IFS=$old; return 0 ;; esac; done
     IFS=$old
-    mounted="$mounted|$1"
-    extra="${extra:-}|$1:$1${2:+:$2}"
+    mounted="$mounted|$dir"
+    extra="$extra|$dir:$dir${2:+:$2}"
 }
 mount "$rt"
-[ -z "${PS2X_CD_IMAGE:-}" ] || mount "$(dirname "$PS2X_CD_IMAGE")" ro
 [ -z "${WOTM_STATEHASH:-}" ] || mount "$(dirname "$WOTM_STATEHASH")"
+[ -z "${PS2X_CD_IMAGE:-}" ] || mount "$(dirname "$PS2X_CD_IMAGE")" ro
 old=$IFS
 IFS='|'
-for v in ${extra:-}; do [ -z "$v" ] || set -- "$@" -v "$v"; done
+set -f
+for v in $extra; do [ -z "$v" ] || set -- "$@" -v "$v"; done
+set +f
 IFS=$old
 # exec: wotm_server's SIGTERM reaches docker, which passes it on to the game (--init)
 exec docker "$@" -w "$PWD" wotlane-runtime-linux "$exe" "$elf"
