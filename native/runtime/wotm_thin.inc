@@ -163,10 +163,11 @@ static uint64_t layout()
     return id;
 }
 
-// Where a recorded frame's bytes go (the round trip's report): where each part ends in the bytes, and how many things it holds
+// Where a recorded frame's bytes go (the round trip's report): where each part ends in the bytes (the palettes with the header before
+// them), and how many things it holds
 struct Sections
 {
-    enum Part { kHead, kPalettes, kItems, kSprites, kShadows, kRects, kPolys, kRest, kParts };
+    enum Part { kPalettes, kItems, kSprites, kShadows, kRects, kPolys, kRest, kParts };
     size_t end[kParts] = {}, count[kParts] = {};
 };
 
@@ -189,7 +190,6 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, Sections *sections =
     for (const auto *v : {&s.items, &s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
         items += v->size();
     o(kMagic), o(layout());
-    mark(Sections::kHead, 0);
     o(static_cast<uint32_t>(pals.list.size()));
     for (const Palette *p : pals.list)
         o(*p);
@@ -207,8 +207,15 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, Sections *sections =
         recordItems(o, b.casters, pals, kWorld);
     }
     mark(Sections::kShadows, s.shadows.size());
-    o(s.screenRects);
-    mark(Sections::kRects, s.screenRects.size());
+    // the fades, and the enemy bars of the copy's own view: its game builds bars for each of its views, and a thin spectator draws one
+    const int view = wotm_live::localView();
+    auto drawn = [view](const wotm::ScreenRect &r) { return r.barView < 0 || view < 0 || r.barView == view; };
+    const auto rects = static_cast<uint32_t>(std::count_if(s.screenRects.begin(), s.screenRects.end(), drawn));
+    o(rects);
+    for (const wotm::ScreenRect &r : s.screenRects)
+        if (drawn(r))
+            o(r);
+    mark(Sections::kRects, rects);
     o(s.screenPolys);
     mark(Sections::kPolys, s.screenPolys.size());
     o(s.anchors), o(s.lights), o(s.fog), o(s.cam), o(s.vctx);
@@ -338,12 +345,11 @@ static void captured(wotm::Snapshot &s)
                      streaming() ? "stream" : "round trip", bytesSum / 300.0 / 1024.0, bytesMax / 1024.0, recordMs / 300.0,
                      selftest() ? "" : "\n");
         if (selftest())
+        {
             std::fprintf(stderr, ", play %.2f ms, %u that did not come back the same; packed %.1f KB a frame (%.2f Mbit/s at 30 a second), "
                                  "pack %.2f ms\n",
                          playMs / 300.0, bad, packedSum / 300.0 / 1024.0, packedSum / 300.0 * 8.0 * 30.0 / 1e6, packMs / 300.0);
-        if (selftest())
-        {
-            static const char *const kNames[Sections::kParts] = {"head", "palettes", "draw items", "sprites", "shadows", "bars and fades", "HUD polygons", "the rest"};
+            static const char *const kNames[Sections::kParts] = {"palettes", "draw items", "sprites", "shadows", "bars and fades", "HUD polygons", "the rest"};
             std::string line;
             char part[96];
             for (int p = 0; p < Sections::kParts; ++p)
