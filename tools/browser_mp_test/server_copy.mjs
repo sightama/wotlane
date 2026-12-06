@@ -114,14 +114,15 @@ async function watchThin(browser, name) {
 }
 
 // the native member: tools/net_lobby.py joins the world and prints the game's environment, then the game runs hidden and silent
-async function nativeMember(name, monster) {
+// `headless`: no window or drawing (WOTM_HEADLESS, as the copy runs), for the members past the first that only add a seat's state
+async function nativeMember(name, monster, headless = false) {
   const lobby = spawn('python3', [join(REPO, 'tools/net_lobby.py'), '--server', `127.0.0.1:${tcp}`, '--code', 'WRLD', '--name', name,
     '--monster', monster, '--build', readFileSync(join(v.runtime, 'build_dev/ps2xRuntime/wotm.buildid'), 'utf8').trim()], { stdio: ['ignore', 'pipe', 'pipe'] });
   let envText = '';
   lobby.stdout.on('data', (d) => { envText += d; });
   await new Promise((r) => lobby.on('exit', r));
   const env = { ...process.env, PS2X_CD_IMAGE: iso, PS2X_NO_VU1: '1', PS2X_NO_VIF1: '1', PS2X_NO_GS: '1', PS2X_SCENE: '1', PS2X_FMV: '1',
-    WOTM_MUTE: '1', WOTM_BACKGROUND: '2', WOTM_SETTINGS: '0' };
+    WOTM_MUTE: '1', WOTM_BACKGROUND: '2', WOTM_SETTINGS: '0', ...(headless ? { WOTM_HEADLESS: '1' } : {}) };
   for (const line of envText.split('\n')) if (line.includes('=')) env[line.slice(0, line.indexOf('='))] = line.slice(line.indexOf('=') + 1);
   const errLog = openSync(join(work, `${name}.err.log`), 'w');
   const game = spawn(exe, [elf], { cwd: join(v.runtime, 'discroot'), env, stdio: ['ignore', 'ignore', errLog] });
@@ -162,7 +163,7 @@ try {
   }
   // native members join together: each one's net_lobby.py returns only once the fight formed
   const nativePicks = ['4', '5', '7', '8', '9', '10', '11', '1', '2', '3', '4', '5', '7', '8'];
-  players.push(...await Promise.all(Array.from({ length: natives }, (_, i) => nativeMember(`N${i + 1}`, nativePicks[i % nativePicks.length]))));
+  players.push(...await Promise.all(Array.from({ length: natives }, (_, i) => nativeMember(`N${i + 1}`, nativePicks[i % nativePicks.length], i > 0))));
   const fight = Date.now() + 600000;
   const fightLine = new RegExp(`lobby WRLD: match with ${seats} player\\(s\\)`);
   while (Date.now() < fight && !fightLine.test(serverLog())) await sleep(1000);
