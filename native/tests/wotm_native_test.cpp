@@ -9552,6 +9552,23 @@ TEST(padports_a_seat_past_8_borrows_port_7_and_gives_it_back_byte_for_byte)
     CHECK(std::memcmp(before.data(), r + pp::kPadData, before.size()) == 0);   // port 7 (and every other) as it was
 }
 
+TEST(padports_two_seats_keep_their_own_latch_through_port_7)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    wr32v(ram, pp::kLatch + 4 * pp::kPort, 7u);   // port 7's own latch, which seat 8 uses
+    pp::Seat nine = pp::Seat::fresh(), ten = pp::Seat::fresh();
+    pp::Borrow b;
+    b.begin(r, nine);
+    wr32v(ram, pp::kLatch + 4 * pp::kPort, 1u);   // seat 9's read takes the latch
+    b.end(r, nine);
+    b.begin(r, ten);
+    CHECK(rd32v(ram, pp::kLatch + 4 * pp::kPort) == 0u);   // seat 10 sees its own, not seat 9's
+    b.end(r, ten);
+    CHECK(nine.latch == 1u && ten.latch == 0u);
+    CHECK(rd32v(ram, pp::kLatch + 4 * pp::kPort) == 7u);
+}
+
 TEST(padports_seats_and_ports)
 {
     CHECK(pp::kPort == 7u && pp::kPadPort == 1u && pp::kPadSlot == 3u);   // library port = pad port + 2 x slot

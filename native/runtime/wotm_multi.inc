@@ -147,17 +147,32 @@ namespace wotm_multi
     // override, loadPadInputs(pad, 7) run to its end, the seat's words kept and port 7's put back. Every PC does it at the same point
     // of the frame. The seats' words are host state in the rollback snapshot (padPortsPiece).
     namespace pp = wotm::padports;
-    PS2Runtime::RecompiledFunction g_padReadStub = nullptr;   // scePadRead before wotm_sync hooks it
-    pp::Seat g_padPorts[kPadSeats];                           // [4..11]: seats 9 to 16
-    bool g_padCheck = false;                                  // WOTM_PADCHECK=1
-    uint64_t g_padChecks = 0, g_padCheckDiffs = 0;
+    pp::Seat g_padPorts[kPadSeats];   // [4..11]: seats 9 to 16
+
+    // WOTM_PADCHECK=1 (measurement) tallies: seat 8's GamePad through the borrowed port against the normal path's (padCheck), every
+    // borrowed read's pad bytes against its own seat's input, and port 7 after every borrowing against port 7 before it
+    struct PadCheck
+    {
+        bool on = false;
+        uint64_t seat8 = 0, seat8Diffs = 0, reads = 0, bindDiffs = 0, restoreDiffs = 0;
+        void print() const
+        {
+            std::fprintf(stderr, "[multi] pad check: seat 8 read %llu times through the borrowed port, %llu differ; %llu borrowed reads, "
+                                 "%llu with other pad bytes than their seat's input, %llu left port 7 changed\n",
+                         static_cast<unsigned long long>(seat8), static_cast<unsigned long long>(seat8Diffs),
+                         static_cast<unsigned long long>(reads), static_cast<unsigned long long>(bindDiffs),
+                         static_cast<unsigned long long>(restoreDiffs));
+        }
+    } g_padCheck;
 
     wotm::rollback::Piece padPortsPiece()
     {
         return wotm::rollback::memoryPiece("seats 9 to 16: input library words", g_padPorts, sizeof g_padPorts);
     }
 
-    void writeSeatPadData(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int controller)
+    // the runtime's own scePadRead stub (not the hook in front of it, which answers port 7 with controller 7's input) writes the
+    // controller's input into port 7's pad data; returns that input
+    wotm_net::PadState writeSeatPadData(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int controller)
     {
         const wotm_net::PadState s = wotm_sync::inputFor(controller, wotm_sync::g_index);
         const R5900Context saved = *ctx;
@@ -166,18 +181,33 @@ namespace wotm_multi
         SET_GPR_U32(ctx, 5, pp::kPadSlot);
         SET_GPR_U32(ctx, 6, pp::kPadData + 32u * pp::kPort);
         ctx->pc = wotm::fn::scePadRead;
-        g_padReadStub(rdram, ctx, runtime);
+        ps2_stubs::scePadRead(rdram, ctx, runtime);
         ps2_stubs::clearPadOverrideState();
         *ctx = saved;
+        return s;
     }
 
     void loadBorrowed(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t pad, int controller, pp::Seat &seat)
     {
         pp::Borrow b;
         b.begin(rdram, seat);
-        writeSeatPadData(rdram, ctx, runtime, controller);
+        const wotm_net::PadState s = writeSeatPadData(rdram, ctx, runtime, controller);
+        if (g_padCheck.on)
+        {
+            const uint32_t a = pp::kPadData + 32u * pp::kPort;
+            const uint8_t want[6] = {static_cast<uint8_t>(s.buttons), static_cast<uint8_t>(s.buttons >> 8), s.rx, s.ry, s.lx, s.ly};
+            ++g_padCheck.reads;
+            if (std::memcmp(rdram + a + 2, want, sizeof want) != 0 && g_padCheck.bindDiffs++ < 8)
+                std::fprintf(stderr, "[multi] pad check: controller %d's pad bytes are not its input at frame %u\n", controller,
+                             wotm_sync::g_index);
+        }
         wotm_save::guestCall(rdram, ctx, runtime, kLoadPadInputs, {pad, pp::kPort});
         b.end(rdram, seat);
+        if (g_padCheck.on && (std::memcmp(rdram + pp::kPadData + 32u * pp::kPort, b.pad, sizeof b.pad) != 0 ||
+                              FAST_READ32(pp::kLatch + 4u * pp::kPort) != b.port.latch ||
+                              FAST_READ32(pp::kRepeatCount + 4u * pp::kPort) != b.port.count ||
+                              FAST_READ32(pp::kRepeatAfter + 4u * pp::kPort) != b.port.after))
+            ++g_padCheck.restoreDiffs;
     }
 
     // The virtual ports' key repeat is not advanced (only inputUpdate's ports 0 to 7 are); it matters in input mode 0 (menus) only
@@ -191,8 +221,8 @@ namespace wotm_multi
         }
     }
 
-    // WOTM_PADCHECK=1 (measurement): seat 8 (port 7 itself) also goes through the borrowed path, from its own input and port 7's own
-    // words, and the GamePad it loads is compared with the normal path's; both run to their end here, the normal one last
+    // WOTM_PADCHECK=1: seat 8 (port 7 itself) also goes through the borrowed path, from its own input and port 7's own words, and the
+    // GamePad it loads is compared with the normal path's; both run to their end here, the normal one last
     void padCheck(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t pad)
     {
         constexpr uint32_t kGamePadBytes = 0x1C;
@@ -204,12 +234,11 @@ namespace wotm_multi
         std::memcpy(borrowed, rdram + pad, kGamePadBytes);
         wotm::guestmem::copy(rdram, pad, before, kGamePadBytes);
         wotm_save::guestCall(rdram, ctx, runtime, kLoadPadInputs, {pad, pp::kPort});
-        ++g_padChecks;
-        if (std::memcmp(borrowed, rdram + pad, kGamePadBytes) != 0 && g_padCheckDiffs++ < 8)
+        ++g_padCheck.seat8;
+        if (std::memcmp(borrowed, rdram + pad, kGamePadBytes) != 0 && g_padCheck.seat8Diffs++ < 8)
             std::fprintf(stderr, "[multi] pad check: seat 8's GamePad differs through the borrowed port at frame %u\n", wotm_sync::g_index);
-        if (g_padChecks % 600u == 0u)
-            std::fprintf(stderr, "[multi] pad check: %llu reads of seat 8, %llu differ through the borrowed port\n",
-                         static_cast<unsigned long long>(g_padChecks), static_cast<unsigned long long>(g_padCheckDiffs));
+        if (g_padCheck.seat8 % 600u == 0u)
+            g_padCheck.print();
     }
 
     void aiUpdateInputsFromPad(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -230,7 +259,7 @@ namespace wotm_multi
             if (const int k = padDriven(rdram, m); k >= 0)
             {   // loadPadInputs in place of the body of updateInputs: returns straight to Monster::update
                 const uint32_t pad = FAST_READ32(ai + kAiPad), ra = GPR_U32(ctx, 31);
-                if (pp::borrows(k) || (g_padCheck && k == 3))
+                if (pp::borrows(k) || (g_padCheck.on && k == 3))
                 {
                     if (pp::borrows(k))
                     {
@@ -359,11 +388,8 @@ namespace wotm_multi
     void install(PS2Runtime &runtime)
     {
         initSeats();
-        g_padReadStub = runtime.lookupFunction(wotm::fn::scePadRead);   // before wotm_sync::init hooks it
         if (const char *e = std::getenv("WOTM_PADCHECK"); e && std::strcmp(e, "1") == 0 && g_padAIs >= 4)
-            g_padCheck = true;
-        if (g_padAIs > 4 && !g_padReadStub)
-            std::fprintf(stderr, "[multi] ERROR: no scePadRead in the runtime: seats 9 to 16 have no pad\n");
+            g_padCheck.on = true;
         if (g_padAIs > 0 && (g_origAiUpdateInputs = runtime.lookupFunction(kAiUpdateInputs)) &&
             (g_loadPadInputs = runtime.lookupFunction(kLoadPadInputs)) && (g_origMonsterInit = runtime.lookupFunction(kMonsterInit)) &&
             (g_origAirMotion = runtime.lookupFunction(kAirMotion)) && (g_origAiInit = runtime.lookupFunction(kAiInit)))
