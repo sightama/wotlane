@@ -35,7 +35,7 @@ jobs:
       - name: launcher (lobby logic against wotm_server, WinForms compile check)
         run: sh tools/test_launcher.sh
       - name: accounts service (sign-in and saves)
-        run: node --test accounts/
+        run: node --test accounts/*.test.mjs
 
       # tools/doclint.py checks the staged lines: for a pull request, stage everything it adds over its base; for a push, only
       # the whole TODO.md is checked.

@@ -250,7 +250,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   names the newest, so a crash never leaves half a version), sessions as files named by a hash of the token; nothing on disk holds the `sub` or a token. `--dev-identity` adds `POST /api/auth/dev` (any email signs in, no Google) for local
   tests: it starts only on a loopback address with a local `--origin`, and refuses any request that came through Caddy. VM install:
   `accounts/deploy/install_vm.sh <client id>` (Debian's `nodejs`, the unit `wotlane-accounts.service`, a nightly backup timer keeping 14
-  days); the Google Cloud steps are in `docs/investigacoes/2026-12-06/login-save/README.md`. Tests: `node --test accounts/`.
+  days); the Google Cloud steps are in `docs/investigacoes/2026-12-06/login-save/README.md`. Tests: `node --test accounts/*.test.mjs`.
 
 ## Online
 The front panel (`web/front.js`, `web/lobby.js`) speaks the lobby protocol over a WebSocket at `/lobby` (one line per text frame):
