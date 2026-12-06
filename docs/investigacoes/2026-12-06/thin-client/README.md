@@ -13,7 +13,7 @@ design C, presentation-only prediction) and the scale measurements (`docs/invest
 
 - **What the stream carries, first:** the render snapshot the native renderer already draws (`wotm::Snapshot`: draw items with their
   matrices and skin palettes, debris sprites, shadows, fades, HUD polygons and anchors, camera, lights, fog), taken from the server's
-  copy. The snapshot is already the boundary between the game and the drawing (`docs/passos/NATIVO.md` "Snapshot"), so a thin client
+  copy. The snapshot is already the boundary between the game and the drawing (`wotmCollectFrame` publishes it), so a thin client
   reuses the whole draw path unchanged and runs no game code at all during the fight.
 - **How a thin client draws a monster:** a draw item names its geometry by a guest address (`DrawItem::node`, a `HierObject` inside the
   stage's or the monster's file). A thin client loads the fight's stage and monsters as any member does (the same MATCH line loads the same
