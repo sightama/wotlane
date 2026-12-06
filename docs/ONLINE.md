@@ -558,8 +558,8 @@ With `--thin-stream` (and `--sim-exe`), a spectator whose device only draws watc
 the server's copy's drawing of each frame instead of the inputs. Design: `docs/investigacoes/2026-12-06/thin-client/README.md`.
 
 - **Asking for it:** the client says `thin=1` in its `HELLO` (and wire level 7); its `WATCH` then gets `MATCH ... watch=1 thin=1`, with
-  no `join=1` even mid-fight, since it needs no state. A client below level 7, or a server without `--thin-stream`, gets a plain
-  spectator's `MATCH`.
+  no `join=1` even mid-fight, since it needs no state. A client below level 7, a server without `--thin-stream`, or one with
+  `--spectate-delay` (the drawing is live, and the delay is there against ghosting) gives a plain spectator's `MATCH`.
 - **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; a newer frame replaces one
   not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
   only.

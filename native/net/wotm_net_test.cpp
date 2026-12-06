@@ -9015,6 +9015,22 @@ namespace
         CHECK(!watchThin(cfg, w, "Wes").count("thin"));
     }
 
+    // a server that shows its spectators the past (--spectate-delay, against ghosting) sends no live drawing: a thin spectator there
+    // before the fight starts watches it as a plain one, from the delayed inputs
+    TEST(thin_stream_is_off_with_a_spectate_delay)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinConfig(starts);
+        cfg.spectateDelayMs = 2000;
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto match = watchThin(cfg, w, "Wes");   // its MATCH comes with the fight's start
+        CHECK(match.count("watch") && !match.count("thin"));
+        CHECK(!starts.wait().empty());
+    }
+
     // ---- The child process the server starts for its own copy of a world fight (wotm_child_process.hpp) ----
 
 #ifndef _WIN32

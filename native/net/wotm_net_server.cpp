@@ -742,8 +742,10 @@ namespace wotm_net
     {
         Slot s;
         s.watcher = true;
-        // a device that only draws watches a fight the server's copy records: from any frame, with no state and no inputs
-        s.thin = c.thin && c.wire >= proto::kWireThin && cfg_.thinStream && l.world && (cfg_.simStart || !cfg_.simExe.empty());
+        // a device that only draws watches a fight the server's copy records: from any frame, with no state and no inputs. Not where
+        // spectators see the past (spectateDelayMs, against ghosting): the drawing is live
+        s.thin = c.thin && c.wire >= proto::kWireThin && cfg_.thinStream && cfg_.spectateDelayMs == 0 && l.world &&
+                 (cfg_.simStart || !cfg_.simExe.empty());
         s.joiner = midFight && !s.thin;
         s.token = newToken();
         s.name = c.name;
