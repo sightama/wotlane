@@ -1,0 +1,17 @@
+# ABOUTME: The Caddyfile lines for the accounts service: /api/* to it, and the sign-in page left out of cross-origin isolation. Go inside
+# ABOUTME: the {$WOTLANE_HOST} site block of the deploy owner's Caddyfile. Checked by accounts/deploy/test_caddy.sh.
+# Two changes to that site block:
+# 1. Its header block becomes `header @isolated { ... }` (same lines inside): the sign-in page runs no game and loads Google's script
+#    and button, so it gets neither COOP same-origin nor COEP require-corp (a header set inside the route below cannot override the
+#    site's block, which Caddy applies last).
+# 2. The lines below, before the site's last catch-all handle.
+# {client_ip} is the player's address only with the Caddyfile's global options (trusted_proxies from cloudflare_ips.caddy and
+# client_ip_headers CF-Connecting-IP); without them every player would share Cloudflare's edge address and its rate limits.
+	@isolated not path /api/signin
+	@accounts path /api/*
+	handle @accounts {
+		# the one header the service reads for the client's address (rate limits); its dev identity refuses any request that has it
+		reverse_proxy 127.0.0.1:7791 {
+			header_up CF-Connecting-IP {client_ip}
+		}
+	}
