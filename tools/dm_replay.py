@@ -2,6 +2,7 @@
 # ABOUTME: Prediction spike (scratch branch, not for merge): replays a movement model for each monster from its true state K frames
 # ABOUTME: back plus the pad entries since, against WOTM_MOVELOG logs, and reports the position error per monster state.
 """usage: python3 tools/dm_replay.py <movelog> [<movelog>...] --step 1|2 [--ks 2,4] [--turn model|reckon] [--alpha 1] [--no-wall]
+                         [--who all|human|ai] [--bucket end|start]
 
 A WOTM_MOVELOG line (native/runtime/wotm_world.inc, scratch branch) is logged at a Monster::update entry of frame f: the state after
 frame f - 1 and the pad entry frame f - 1 moved on; its velocity moves the monster from line f to line f + 1. For every frame t and
@@ -15,16 +16,18 @@ trip ago:
           only from the locomotion states (idle, run) the monster was in at t - K; from any other state it dead-reckons like
           `vel` (with gravity while falling). Fed the pad entries of frames t - K + 1 .. t (what the device knows of its own presses)
           and the tunables of the state at t - K.
-  dm      `vel` while the stick holds steady, `model` once the device's own stick changed in the window (stick_changed)
+  dm      `vel` while the stick holds steady in a state the model steers, `model` once the device's own stick changed in the window
+          (stick_changed) and in every other state (dead reckoning with gravity and the turn rate)
 `vel`, `model` and `dm` clip their moves against the last known wall (wall(); --no-wall turns it off): collision keeps the game's
 velocity at full speed while the monster stands against a building, which a native model would read from the collision volumes.
-The error is the horizontal distance to the true position at t, in game units and in the monster's heights (Monster::getHeight), and
-the heading error in degrees. Windows across a teleport (a respawn: one frame moving more than 10 frames of top speed) are left out
-and counted.
+The error is the distance to the true position at t (3D), in game units and in the monster's heights (Monster::getHeight), and the
+heading error in degrees. Each window is filed under the monster's state at t (--bucket start: at t - K). Windows across a teleport
+(a respawn: one frame moving more than 10 frames of top speed) are left out and counted.
 """
 import argparse
 import math
 import statistics
+import sys
 from collections import defaultdict
 
 COLS = ('f s pn x y z rz vx vy vz avz motx moty motw speed cfg run strafe accel decel falling st ref fwd back left right jump '
@@ -39,6 +42,7 @@ STATES = {  # embedded state offsets in Monster (include/game/game.h:50, comment
 LOCOMOTION = ('idle', 'run')   # dash has its own sub-states (src/game/MovementStates.cpp:228), not ported: it dead-reckons
 MOVEMENT = LOCOMOTION + ('dash', 'jump', 'flight')   # the states a movement model covers (steered or dead-reckoned)
 PINNED = 'run, pinned on a wall (AI)'   # run windows that start pinned (mark_pinned), reported apart from free running
+PASS, PASS_PINNED = 'walk, run and dash', 'walk, run and dash, with pinned AI'   # the pass bar's states (run includes walking)
 
 
 def load(path):
@@ -118,8 +122,12 @@ def model(start, inputs, dt, grav, alpha, turn_model=True, n=None):
     th, om, sp = start['rz'], start['avz'], start['speed']
     pmx, pmy = start['motx'], start['moty']
     falling = start['falling'] != 0
-    steer = state_name(start) in LOCOMOTION and not falling
+    steer = steers(start)
     for r in inputs:
+        dx, dy = clip(vx * dt, vy * dt, n)   # a frame moves the monster by the velocity of the line before it, then steers
+        x += dx
+        y += dy
+        z += vz * dt
         if steer:
             sx, sy = (r['right'] - r['left']) / 255.0, (r['fwd'] - r['back']) / 255.0
             l2 = sx * sx + sy * sy
@@ -157,13 +165,16 @@ def model(start, inputs, dt, grav, alpha, turn_model=True, n=None):
             tvx, tvy = (fx * my + fy * mx) * sp, (fy * my - fx * mx) * sp
             vx += alpha * (tvx - vx)
             vy += alpha * (tvy - vy)
-        elif falling:
-            vz += grav * dt
-            z += vz * dt
-        dx, dy = clip(vx * dt, vy * dt, n)
-        x += dx
-        y += dy
-    return x, y, th
+        else:
+            th += om * dt
+            if falling:
+                vz += grav * dt
+    return x, y, z, th
+
+
+def steers(r):
+    """Whether the model steers from this state (on the ground in a locomotion state) or dead-reckons it."""
+    return state_name(r) in LOCOMOTION and not r['falling']
 
 
 def windows(slots, k, dt, skip):
@@ -203,7 +214,7 @@ def pct(v, q):
     if not v:
         return float('nan')
     v = sorted(v)
-    return v[min(len(v) - 1, int(q * len(v)))]
+    return v[max(0, math.ceil(q * len(v)) - 1)]   # nearest rank
 
 
 HEADER = ('state | share of time | hold p95 | vel p95 | model p95 | dm median / p95 / p99 | dm p95 in heights | dm over 1/10 height | '
@@ -226,9 +237,15 @@ def main():
     ap.add_argument('--alpha', type=float, default=1.0, help='share of the way the velocity moves to speed x direction per frame')
     ap.add_argument('--turn', choices=('model', 'reckon'), default='model', help='heading from the turn input, or its rate at t - K held')
     ap.add_argument('--no-wall', action='store_true', help='do not clip moves against the last known wall')
+    ap.add_argument('--who', choices=('all', 'human', 'ai'), default='all', help='only the pad-driven monsters (playerNum 1) or the AI (2)')
+    ap.add_argument('--bucket', choices=('end', 'start'), default='end',
+                    help='file each window under the state at t (drawn) or at t - K (known to the device)')
     a = ap.parse_args()
     dt = a.step / 60.0
-    runs = [load(p) for p in a.logs]
+    pn = {'all': None, 'human': 1, 'ai': 2}[a.who]
+    runs = [{s: rows for s, rows in load(p).items() if pn is None or next(iter(rows.values()))['pn'] == pn} for p in a.logs]
+    if not any(runs):
+        sys.exit(f'dm_replay: no monster in the logs matches --who {a.who} (playerNum 1 is a pad, 2 the AI)')
     for slots in runs:
         mark_pinned(slots, dt)
     grav = gravity_fit(runs[0], dt)
@@ -248,24 +265,30 @@ def main():
             teleports += tp
             for win in wins:
                 prev, s0, s1 = win[0], win[1], win[-1]
-                name = state_name(s1)
+                name = state_name(s1 if a.bucket == 'end' else s0)
                 if name == 'run' and s0['pinned']:
                     name = PINNED
                 frames[name] += 1
                 n = None if a.no_wall else wall(prev, s0, dt)
-                px, py, pth = model(s0, win[2:], dt, grav, alpha, a.turn == 'model', n)
+                px, py, pz, pth = model(s0, win[2:], dt, grav, alpha, a.turn == 'model', n)
                 dx, dy = clip(s0['vx'] * k * dt, s0['vy'] * k * dt, n)
-                vel = (s0['x'] + dx, s0['y'] + dy)
+                vel = (s0['x'] + dx, s0['y'] + dy, s0['z'] + s0['vz'] * k * dt)
                 changed = any(stick_changed(s0, r) for r in win[2:])
-                preds = {'hold': (s0['x'], s0['y']), 'vel': vel, 'model': (px, py), 'dm': (px, py) if changed else vel}
-                heading = pth if changed else s0['rz'] + s0['avz'] * k * dt
+                use_model = changed or not steers(s0)
+                preds = {'hold': (s0['x'], s0['y'], s0['z']), 'vel': vel, 'model': (px, py, pz),
+                         'dm': (px, py, pz) if use_model else vel}
+                heading = pth if use_model else s0['rz'] + s0['avz'] * k * dt
                 loco = state_name(s0) in LOCOMOTION and name in LOCOMOTION
                 keys = ['all', name]
                 if loco:
                     keys.append('walking, stick changed' if changed else 'walking, stick steady')
+                if name in ('run', 'dash'):
+                    keys.append(PASS)
+                if name in ('run', 'dash', PINNED):
+                    keys.append(PASS_PINNED)
                 for key in keys:
-                    for p, (qx, qy) in preds.items():
-                        errs[key][p].append(math.hypot(qx - s1['x'], qy - s1['y']))
+                    for p, q in preds.items():
+                        errs[key][p].append(math.dist(q, (s1['x'], s1['y'], s1['z'])))
                     errs[key]['rel'].append(errs[key]['dm'][-1] / s1['height'])
                     errs[key]['head'].append(math.degrees(angle_diff(heading, s1['rz'])))
         total = sum(frames.values())
@@ -276,13 +299,15 @@ def main():
         for name in sorted(frames, key=lambda v: -frames[v]):
             if frames[name] / total >= 0.005:
                 print(row(name, frames[name] / total, errs[name]))
-        for key in ('walking, stick steady', 'walking, stick changed'):
+        for key in ('walking, stick steady', 'walking, stick changed', PASS, PASS_PINNED):
             if errs[key]['model']:
                 print(row(key, len(errs[key]['model']) / total, errs[key]))
-        other = sum(v for name, v in frames.items() if name not in MOVEMENT + (PINNED,)) / total
-        bar = ', '.join(f"{name} {pct(errs[name]['rel'], .95):.3f}" for name in ('run', 'dash') if errs[name]['rel'])
-        print(f'pass bar: dm p95 in heights (under 0.1): {bar}; time in states no movement model covers ({", ".join(MOVEMENT)} are '
-              f'covered): {other:.1%} (under about 15%)')
+        steered = sum(v for name, v in frames.items() if name in LOCOMOTION + (PINNED,)) / total
+        reckoned = sum(v for name, v in frames.items() if name in MOVEMENT and name not in LOCOMOTION) / total
+        bar = ', '.join(f'{key} {pct(errs[key]["rel"], .95):.3f}' for key in (PASS, PASS_PINNED) if errs[key]['rel'])
+        print(f'pass bar at K = {k} (the bar is set at K = 2): dm p95 in heights (under 0.1): {bar}; time in states the model steers '
+              f'({", ".join(LOCOMOTION)}): {steered:.1%}, only dead-reckons ({", ".join(m for m in MOVEMENT if m not in LOCOMOTION)}): '
+              f'{reckoned:.1%}, does not know: {1 - steered - reckoned:.1%} (under about 15%)')
 
 
 if __name__ == '__main__':

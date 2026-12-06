@@ -14,7 +14,7 @@ elf=$rt/discroot/SCUS_971.97
 mkdir -p "$out"
 case $out in /*) ;; *) out=$PWD/$out ;; esac
 export PS2X_CD_IMAGE="$(cat "$rt/.wotm_iso")" PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X_FMV=1
-export WOTM_MATCH=$match WOTM_FIXEDSTEP=$step WOTM_MUTE=1 WOTM_BACKGROUND=2 WOTM_AIVSAI=1
+export WOTM_MATCH=$match WOTM_FIXEDSTEP=$step WOTM_MUTE=1 WOTM_BACKGROUND=2 WOTM_AIVSAI=${WOTM_AIVSAI:-1}
 for seed in "$@"; do
     name=$(printf '%s' "$match" | tr ',' '-')_s${seed}
     log=$out/$name.movelog
