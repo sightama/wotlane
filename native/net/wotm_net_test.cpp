@@ -9003,21 +9003,21 @@ namespace
         std::string err;
         CHECK(c.clock && ana.start(c, err) && ana.waitStarted(5000));
         const int me = ana.localPlayer();
+        // two margins: the test thread checks f within about 170 ms of the press (5 frames), and the server seals f no more than about
+        // 130 ms late (the press arrives 300 ms after it is made)
         constexpr uint32_t kAhead = 5;
         const uint32_t start = ana.firstMissing();   // the neutral start frames are sealed already
         uint32_t f = MatchClient::kNoFrame, last = MatchClient::kNoFrame;
-        // neutral samples (the first ones start the clock) up to kAhead past the sealed frames, until the clock has sealed 30 frames;
-        // then the press, on the frame kAhead past them
+        // neutral samples (the first ones start the clock) up to kAhead past the sealed frames, at most 16 a poll (a stopped client
+        // returns no frame for good), until the clock has sealed 30 frames; then the press, on the frame kAhead past them
         CHECK(waitFor([&] {
             const uint32_t sealed = ana.firstMissing();
-            while (last == MatchClient::kNoFrame || last + 1u < sealed + kAhead)
+            for (int k = 0; k < 16 && (last == MatchClient::kNoFrame || last + 1u < sealed + kAhead); ++k)
                 last = ana.pushSample(PadState{});
-            if (sealed >= start + 30u && last + 1u == sealed + kAhead)
-            {
-                f = last = ana.pushSample(pressed(0x10));
-                return true;
-            }
-            return false;
+            if (last == MatchClient::kNoFrame || last + 1u < sealed + kAhead || sealed < start + 30u)
+                return false;
+            f = ana.pushSample(pressed(0x10));
+            return true;
         }, 5000));
         PadState got;
         CHECK(f != MatchClient::kNoFrame && !ana.arrived(me, f, got) && ana.prediction(me, f) == pressed(0x10));
