@@ -1,0 +1,103 @@
+# Past 16 monsters in one fight (D8): design spike
+
+The architecture report (PR #302, D8) puts 17 to 30 monsters in one fight behind a rewrite of `TheGame`, server-only. This spike
+measures what is sized for 16, which of the part-1 techniques (#325: tables moved to a side page, copies, hooks around the users)
+extend past 16, the memory and CPU budget at 20, 24 and 30, and what a "thin only above 16" rule means for the clients. The numbers
+come from the recompiled game (`recomp/retail`, read by `slotrefs.py` and `slotfields.py` in this folder), the game headers in
+`include/game/` and the runs of D2 (part 1: #325, #329, #330; part 2: #343, #348, #352).
+
+## 1. The answer in short
+
+- **16 is a hard wall in `TheGame` itself.** Its 16 `Monster`s are inline (`m_slots[16]`, stride 0x11190, from +0xB80) and the 16
+  pointers that every loop walks (`m_monsters`, +0x120380) are followed at once by live fields. A 17th to 20th pointer lands on
+  `m_defaultHeight`, `m_gravity`, `m_gameMode` and `m_matchMode`; a 17th inline `Monster` lands on `m_monsters` and runs past the end of
+  `TheGame` (0x2B35A0, size 0x122800). Neither can be moved aside the way part 1 moved `fileStatus` or the 16th `EnemyInfo` row: those
+  had a few users each, these have about a hundred, and the guest code reaches them by raw offset with no remap point (every guest load
+  and store is `rdram[addr & mask]`, inline).
+- **So the smallest proof at 20 is most of D8 itself:** the functions that reach the slots, `EnemyInfo` widened, and `Ai::m_opponents`
+  capped. Section 5 sizes it at about 4,000 to 8,000 lines.
+- **Memory:** 20 monsters fit the 64 MB runtime; 24 and 30 do not without a larger runtime or a smaller map reserve.
+- **CPU:** linear from the measured 8 and 16, about 17 ms a frame at 20, 21 ms at 24 and 27 ms at 30 on an M1 Max core (headless, the
+  server's copy), under the 33 ms of a 30 Hz frame. Not measured on C4D.
+- **"Thin only above 16" makes the clients simpler,** and it is required anyway: no client build has the slots past 16. But it needs
+  thin players, which do not exist yet (only thin spectators do).
+
+## 2. What is sized for 16
+
+| Structure | Size today | Users (recompiled functions) | Past 16 |
+|---|---|---|---|
+| `TheGame::m_slots`: the `Monster`s, inline | 16 x 0x11190 at +0xB80 | 60 compute a slot by the stride (`lui 1` + `0x1190`) | Rewrite: a 17th slot lands on `m_monsters` and past `TheGame` |
+| `TheGame::m_monsters` | 16 pointers at +0x120380 | 72 reach +0x1203xx from `this`; 21 the array itself, 15 `m_numMonsters`, 21 `m_numSlots` | Rewrite: pointers 17-20 land on 4 fields with 2, 1, 24 and 4 users |
+| `TheGame::m_slotInteractive` | 16 words at +0x1203FC | 1 (`AddMonster`) | Moves with the rewrite |
+| `EnemyInfo::s_info` | [16][15], rows of 0x2D0 | 9 (`update`, `init`, `getInfo`, the `getClosestMonster*` family, `getLookAtTarget`) | Rewrite: [20][19] changes the row stride every user computes; part 1's swapped side row serves one extra row only |
+| `Ai::m_opponents` (inside each `Monster`, +0x4E0) | 16 pointers, null-terminated | the AI's target pick | 19 opponents and the null run onto `pad` (+0x44): cap the list at the 15 nearest (a hook, area of interest) |
+| `Shell::m_costume` | 12 entries, plus 4 lent words (part 1) | match setup, `InitPlayers` | Needs 4 more words lent, or the readers given a side table |
+| `fileStatus` (part 1's table) | 32 files a kind | 27 accessors, hooked | Extends: 20 monsters load 21 NGPs, 30 load 31 |
+| `animMgrs` (part 1: 14 plus the evaluator words) | 32 managers | `animCurveEvaluate`, hooked | Extends to 31 NGPs; past that, another copy |
+| `texInfo` | 1,000 texture ids | | Extends: 416 used at 8, 526 at 16, about 14 a monster: about 720 at 30 |
+| `Interactives` | 1,024 slots | `addInteractive` (guarded) | Extends |
+| Sound | 128 voices | | Extends: at most 54 used at 16 |
+| HUD | the game's 4 players; seats 5 and up native (`emitChaseHud`) | | Extends (native) |
+
+## 3. Which part-1 techniques extend
+
+- **Extend as they are:** the 32-file `fileStatus` table, the evaluator copy behind `animMgrs`, `texInfo`, `Interactives`, sound, the
+  native HUD and chase camera, the input path of seats 9 to 16 (a borrowed library port works for any seat number).
+- **Extend with more of the same:** the lent costume words (4 more), the cap on `Ai::m_opponents` (a hook on whoever fills it, keeping
+  the 15 nearest).
+- **Need real rewrites:** `TheGame`'s slots and monster pointers, and `EnemyInfo`. Part 1's side row worked because one row was missing
+  and its 9 users could be wrapped while they ran; four rows and four more columns change the stride inside those 9 functions.
+
+## 4. Memory budget (64 MB runtime, monsters' files above 32 MB)
+
+Measured: 9 files end 10.9 MB above 32 MB at 8 monsters, 17 files end 20.4 MB above at 16, so about 1.19 MB a monster. The room up to
+the map reserve (0x3BFF000) is 28 MB, minus the big-fight page.
+
+| Monsters | Files above 32 MB | Left before the map reserve |
+|---|---|---|
+| 16 | 20.4 MB | 7.6 MB (measured) |
+| 20 | about 25.2 MB | about 2.8 MB |
+| 24 | about 30 MB | about -2 MB: does not fit |
+| 30 | about 37 MB | about -9 MB: does not fit |
+
+Past about 22 the runtime's RAM grows (a PS2Recomp seam) or the map reserve moves; either grows the rollback snapshot and the state the
+copy donates to joiners. The `Monster`s themselves (0x11190 each, 70 KB) are small next to their files.
+
+## 5. CPU (the server's copy, headless)
+
+Measured on an M1 Max (`docs/investigacoes/2026-12-06/headless-profile/README.md` and D2 part 2's `headless_cost.sh`): 5.1 ms a frame
+at 8 monsters, 12.9 ms at 16 (4 players, 12 AIs), 11.9 ms at 16 humans (pad seats skip the AI's thinking); about 1 ms a monster. The
+walk of the 4 views is 43% at 16. Straight-line from those:
+
+| Monsters | ms a frame | Share of a core at 30 Hz |
+|---|---|---|
+| 20 | about 17 | about 51% |
+| 24 | about 21 | about 63% |
+| 30 | about 27 | about 81% |
+
+A lower bound: `EnemyInfo::update` grows with the pairs (240 at 16, 552 at 24, 870 at 30) and is not separated in the profile. C4D is
+not measured; the copy's Linux build (`tools/linux_copy.sh`) on one is the next number to take.
+
+## 6. "Thin only above 16"
+
+A fight past 16 runs only on the server's copy; every player in it is a thin client (tier 2) that sends inputs and draws the copy's
+stream. That keeps the clients as they are: their builds never need the slots past 16, the 16-seat input path, rollback and drop-in stay
+as tested, and a fight's size never forks what a client runs. It also means:
+
+- **Thin players are a prerequisite.** Today only thin spectators exist (#333, #335). A thin player adds its inputs on the clock and a
+  stream that follows its own monster (`docs/investigacoes/2026-12-06/thin-client/README.md` section 5). Without them nobody can take
+  a seat in a fight past 16.
+- **The copy draws for each followed seat:** one chase collection per distinct seat a thin player follows, up to 30 a frame, on top of
+  section 5's simulation cost. Not measured.
+- **No hash quorum:** with no tier-1 member, the copy is the only state; desync checks have nothing to compare (a second copy could).
+
+## 7. What the 20-monster proof takes
+
+1. `TheGame`'s slots and pointers in a native table: replace the about 105 functions that reach them (section 2) with decompiled C++
+   that reads the table, keeping 16 and fewer on the retail layout so part 1's fights do not change.
+2. `EnemyInfo` widened to [20][19]: its 9 users decompiled (`update` is 1,732 bytes of asm).
+3. `Ai::m_opponents` capped at the 15 nearest, the costume words lent past 16, the files and texture ids above.
+4. Proof: 20 monsters on native headless with `WOTM_SYNCTEST`, behind a flag, 0 mismatches.
+
+Size: about 4,000 to 8,000 lines (the report's 5,000 to 10,000 included area of interest inside the simulation). Risk: a missed raw
+offset corrupts memory silently, which `WOTM_WATCH` and the synctest find only when that path runs.
