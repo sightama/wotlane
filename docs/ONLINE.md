@@ -421,7 +421,7 @@ only: nothing it does reaches the fight, and it hears the game's own mix like ev
   as a player), counted apart (`WORLD` and `LOBBY ... watching=<n>`) and never in the seats, the countdown, the species, the vote, the
   ownership or the world's build (it is checked against it, never sets it). It leaves as a member does (`LEFT`); the owner can `KICK` it,
   and its removals hold for watching too. A watcher's page that drops leaves no ghost (a ghost comes back as a player). Refusals:
-  `ERROR watch-full` (the cap, `--spectators`, 8 by default), `ERROR watch-off` (the owner's `SET watch=0`; `SET watch=1` turns it back on),
+  `ERROR watch-full` (the cap, `--spectators`, 8 by default, at most 223), `ERROR watch-off` (the owner's `SET watch=0`; `SET watch=1` turns it back on),
   `ERROR watch-unsupported` (a fight in progress that can't send its state: a private lobby's, whose members keep no first frame,
   or a server with `--spectate-delay` and no kept state old enough; the next fight can be watched from
   its start), and the usual name, password and build errors.
@@ -479,7 +479,8 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   take; never counted in `watching=` nor against `--spectators`) and starts the game in the ELF's folder with the environment a member's
   `MATCH` line gives its game (`WOTM_NET` on 127.0.0.1, its own token, `WOTM_MATCH`, `WOTM_PLAYERS`, `WOTM_FIXEDSTEP`, `WOTM_SEED`,
   `WOTM_KILLTARGET`, `WOTM_MODIFIERS`, `WOTM_NETBOTS`) plus `WOTM_NETWATCH=1`, `WOTM_NETSIM=1`, `WOTM_HEADLESS=1`, `WOTM_MUTE=1`,
-  `WOTM_SETTINGS=0`, the movie skips and `PS2X_CD_IMAGE`; nothing else of the server's environment, and none of its open descriptors
+  `WOTM_SETTINGS=0`, `WOTM_VBLANK_SPIN=0` (nothing to present on time: its clock thread sleeps instead of spinning), the movie
+  skips and `PS2X_CD_IMAGE`; nothing else of the server's environment, and none of its open descriptors
   (sockets, connections). Its output goes to
   `<sim-log>/copy-WRLD.log` (the fight before: `copy-WRLD.prev.log`). Its build id and config hash are checked like anyone's: a copy built
   from another simulation id is refused, and so is one whose config hash differs from the fight's (checked once the first seat sets it,
