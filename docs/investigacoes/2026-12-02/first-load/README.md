@@ -54,3 +54,29 @@ is fetched once (streamed, else compiled from its clone); the page logs the real
 Proof, Chrome, no cap, direct fight, deploy visit: the page before the fix downloaded the wasm again (3.7 MiB, flagged FAILED, because a direct link starts the
 game before the cache lookup settles); the fixed page moved 0.0 MiB and compiled from the cache. Title: same. Firefox with the fixed page: warm and deploy
 visits 0.0 and 0.2 MiB over the line, from the cache, in both the fight and the title.
+
+## Part 2 (in progress, paused)
+- Correction: the fight rows above ended at the 300th frame line, about 6 s after the stage was on screen. `load_probe` now ends a fight at
+  `ready: stage on screen`. Chrome, 20 Mbit/s, load around 90: cold 17.7 s (34.6 MiB), cached 5.4 s; after the title and 30 s idle (prefetch running) a
+  first fight takes 9.7 to 10.6 s with 11 MiB still to download.
+- Bytes of a stage 1 first fight (`tools/web_chunk_report.py`): boot 8.7 MiB brotli, stage 16.2 (GEN1AMB.VPK and GEN1BAT.VPK, two whole music streams read
+  by the host sound engine at stage load, are 11.5 MiB raw of it), monsters 3.2, ELF 0.7, wasm 3.7. Deferring the music needs a change in
+  `native/wotm_snd.hpp` `playStream`, which open PR #271 rewrites: proposed, not built.
+- Whole-game prefetch does not slow a fight load (Chrome A/B, no cap: 10.6/10.0 s with it, 11.3/9.8 s without).
+- `gameChunkGroups` in `web/game_prefetch.js` (remembered or first stage, every monster's first costume, then the other stages). A/B with
+  `--fights 3,1,1;5,7,2;9,2,8` (title, 30 s on it with the prefetch running, then each fight from a copy of that profile), Chrome, 20 Mbit/s,
+  two interleaved rounds: the fights on stages 1 and 2 went from 8.3 to 8.9 s with 11 to 12 MiB still to download to 3.7 to 4.2 s with
+  nothing left to download; the fight on stage 8 stayed at 8.4 to 9.0 s (12.5 MiB). The title visit itself did not change (8.0 to 8.5 s).
+  Kept. The run used the installed Chrome; the probe now defaults to Playwright's bundled Chromium (the installed Chrome takes the focus
+  on a Mac someone is using).
+- Upper bound of deferring the two stage music streams (a scratch build whose `playStream` allocates the stream from the header sector but
+  reads no data, toggled by a WOTM_SND_NOSTREAM address switch; bundled Chromium, 20 Mbit/s, two interleaved rounds, machine load 17):
+  cold direct fight 3,1,1 17.8/17.8 s (34.7 MiB) -> 14.4/14.3 s (26.9 MiB); the stage 8 fight after the title and 30 s of prefetch
+  10.8/10.8 s (12.5 MiB left) -> 7.2/7.2 s (4.6 MiB). The title visit is unchanged (10.7 to 11.0 s).
+- Why the real change can't just read later: in the frame-locked engine the game thread decodes the stream on `advanceFrame`, so the ADPCM
+  history (`h1`, `h2`) and the sample fifo of a stream voice are in `EngineState`, which the synctest compares byte for byte between a frame
+  and its replay and a drop-in sends to the joiner. Data that arrives between the frame and the replay would change them. Design on the
+  table: `playStream` allocates from the header sector (same handles, same `pos`/`size`, so `playing()` is unchanged), a loader thread fills
+  the channel blobs behind an atomic watermark, a block past the watermark decodes as zeros (what a zero block decodes to: silence, history 0),
+  `saveState` zeroes the stream voices' `h1`/`h2`/fifo and `loadState` rebuilds them from a host-side ring of per-block histories (a few blocks
+  re-decoded; a miss, as in a drop-in, re-decodes from the stream's start once).

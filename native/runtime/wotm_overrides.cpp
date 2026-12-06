@@ -147,7 +147,7 @@ std::atomic<uint32_t> g_wotmCheatKill{0};
 #include "wotm_detmath.hpp"   // trig with the same bits on every machine, for results that reach guest RAM (wotm_orbit.inc, lock-on)
 #include "wotm_zip.hpp"   // the stages' .TEX/.RTX unzip on the host (zipInflateCodesNative)
 #include "ps2_stubs.h"   // the runtime's host state the game reads back (wotm_rollback.inc)
-#include "wotm_vu0_native.h"   // wotmVu0UseExact, for WOTM_SIMAB (wotm_simab.inc)
+#include "wotm_vu0_native.h"   // wotmVu0UseBase, for WOTM_SIMAB (wotm_simab.inc)
 std::atomic<bool> g_wotmFreeCam{false};
 std::atomic<bool> g_wotmFreeCamPad{false};
 std::mutex g_wotmFreeCamM;
