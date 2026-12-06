@@ -101,10 +101,13 @@ namespace wotm_net
         void sendHash(uint32_t frame, uint64_t hash, std::vector<uint64_t> blocks = {});
         // every seat's kills and deaths at the frame (proto::Score): the server hears it only from its own copy of the fight
         void sendScore(uint32_t frame, const std::vector<uint16_t> &kills, const std::vector<uint16_t> &deaths);
-        // Thin spectators (docs/investigacoes/2026-12-06/thin-client). The server's copy: the drawing of a frame, sent in parts (a newer
-        // one replaces one not sent yet). A thin spectator (MATCH thin=1): true with the newest whole frame of the copy's drawing, once;
-        // false when none newer came
-        void sendScene(uint32_t frame, const std::vector<uint8_t> &bytes);
+        // Thin spectators (docs/investigacoes/2026-12-06/thin-client). The server's copy: the drawing of a frame for one seat's view, sent
+        // in parts (a newer one of that seat replaces one not sent yet), and the seats thin spectators follow (proto::SceneSeats: bit n
+        // for seat n). A thin spectator (MATCH thin=1): the seat it follows, and true with the newest whole frame of the copy's drawing,
+        // once; false when none newer came
+        void sendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat = 0);
+        uint8_t sceneSeats() const;
+        void sendSceneSeat(uint8_t seat);
         bool takeScene(uint32_t &frame, std::vector<uint8_t> &bytes);
         // what came so far: frames of drawing opened, the bytes they took on the wire (packed), and whole frames that did not open (one
         // packed against a frame this spectator does not have: the picture waits for the next frame sent alone)
@@ -177,8 +180,10 @@ namespace wotm_net
         std::vector<proto::Away> awayQueue_;
         std::vector<proto::Window> windowQueue_;
         std::vector<std::vector<uint8_t>> controlQueue_;   // encoded control messages from the game's thread (snapshot parts, ready)
-        std::vector<std::vector<uint8_t>> sceneQueue_;     // the newest frame of the copy's drawing not sent yet, in parts (sent once
-                                                           // the frame before has left: Transport::drained)
+        // by seat, the newest frame of the copy's drawing not sent yet, in parts (sent once the frames before have left:
+        // Transport::drained); and the seats thin spectators follow, as the server says
+        std::map<uint8_t, std::vector<std::vector<uint8_t>>> sceneQueue_;
+        uint8_t sceneSeats_ = 0;
         // the copy's drawing arriving (a thin spectator): its parts put together, every frame unpacked against the one before (so none
         // can be skipped), the newest kept for takeScene
         proto::SceneAssembly sceneIn_;

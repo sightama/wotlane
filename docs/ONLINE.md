@@ -324,7 +324,9 @@ from before it), so the wire changes only by adding, and every addition is negot
   match connection of a client that asked to watch. Level 6 adds the server clock (see "The server clock"): `MATCH clock=1`, in a
   world fight whose members are all at 6, with a member's own seat's sealed inputs in its `Inputs` and `ackOwn` counting its proposals.
   Level 7 adds thin spectators (see "Thin spectators"): `HELLO thin=1`, `MATCH thin=1` and the `ScenePart` match message; at level 8
-  a thin spectator's frames come packed (`wotm_net_scenezip.hpp`), and only a client at 8 is one.
+  a thin spectator's frames come packed (`wotm_net_scenezip.hpp`); at level 9 a thin spectator follows a seat (`SceneSeat`), each
+  `ScenePart` names the seat it is drawn for, and the server tells its copy the seats followed (`SceneSeats`). Only a client at 9 is
+  one.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.

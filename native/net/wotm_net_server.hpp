@@ -225,10 +225,12 @@ namespace wotm_net
             // the server's own copy of the fight (a watcher the server made, Match::referee): the first donor, the desync referee, the
             // only Score heard
             bool referee = false;
-            // a thin spectator (ServerConfig::thinStream): it gets the copy's drawing, never inputs (its `need` stays kNoFrame, so it
-            // holds no input back and is never behind), and no state. sceneOut: the frame of drawing going to it, packed against the one
-            // it got before (scenePack), a part at a time as its connection takes them (scenePart: the next); sceneFrame that frame's number
+            // a thin spectator (ServerConfig::thinStream): it gets the copy's drawing of the seat it follows (sceneSeat; seat 0's until
+            // the copy draws that one), never inputs (its `need` stays kNoFrame, so it holds no input back and is never behind), and no
+            // state. sceneOut: the frame of drawing going to it, packed against the one it got before of the same seat (scenePack, of
+            // packSeat), a part at a time as its connection takes them (scenePart: the next); sceneFrame that frame's number
             bool thin = false;
+            uint8_t sceneSeat = 0, packSeat = 0xFF;
             std::shared_ptr<scenezip::Packer> scenePack;
             std::vector<std::vector<uint8_t>> sceneOut;
             size_t scenePart = 0;
@@ -344,10 +346,15 @@ namespace wotm_net
             std::map<uint32_t, Clock::time_point> refereeWaits;
             bool rejudge = false;   // the copy left the fight outside checkHashes: the frames that waited for it are judged on the next tick
             std::unique_ptr<ChildProcess> copy;
-            // the copy's drawing (ServerConfig::thinStream): its parts arriving, and the newest whole frame (sceneFrame kNoFrame: none yet)
-            proto::SceneAssembly sceneIn;
-            uint32_t sceneFrame = 0xFFFFFFFFu;
-            std::shared_ptr<const std::vector<uint8_t>> scene;
+            // the copy's drawing (ServerConfig::thinStream), by seat: its parts arriving, and the newest whole frame (sceneFrame
+            // kNoFrame: none yet); and the seats thin spectators follow, as the copy was last told (sceneSeats, sent to the referee slot
+            // sceneSeatsTo)
+            proto::SceneAssembly sceneIn[proto::kMaxPlayers];
+            uint32_t sceneFrame[proto::kMaxPlayers] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                                                       0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+            std::shared_ptr<const std::vector<uint8_t>> scene[proto::kMaxPlayers];
+            uint8_t sceneSeats = 0;
+            int sceneSeatsTo = -1;
             std::vector<proto::Score> scores;
             // the server clock (ServerConfig::serverClock): `inputs` holds the sealed frames only, what members send waits in `proposals`
             struct ClockState

@@ -5,7 +5,9 @@
 #include "wotm_net_scenezip.hpp"   // the round trip measures the frames packed as the server packs them for a thin spectator
 
 // the match connection (wotm_overrides.cpp, wotm_sync::g_net): the copy's drawing out, a thin spectator's in
-void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes);
+void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat);   // a frame drawn for that seat's view
+uint8_t wotmNetSceneSeats();             // the copy: the seats thin spectators follow (bit n: seat n), as the server says
+void wotmNetSendSceneSeat(uint8_t seat);   // a thin spectator: the seat it follows
 bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes);
 bool wotmNetRunning();
 uint64_t wotmNetSceneWireBytes();      // a thin spectator's frames of drawing as they came, packed (MatchClient::sceneStats)
@@ -14,6 +16,7 @@ namespace wotm_live   // wotm_framecapture.inc: the game text the font hooks sen
 {
 static bool liveText(std::vector<wotm::TextQuad> &out);
 static void setLiveText(std::vector<wotm::TextQuad> text);
+static void viewText(int view, std::vector<wotm::TextQuad> &out);
 }
 
 namespace wotm
@@ -102,6 +105,11 @@ WOTM_THIN_FIELDS(ShadowBlocker, 72);
 
 namespace wotm_thin
 {
+// Seats thin spectators follow (bit n: seat n), as the copy draws them: the server says which (wotmNetSceneSeats), or WOTM_THIN_SEATS in
+// the round trip. Seat 0 is the copy's own view, always drawn; seats 1 to 3 are its game views 1 to 3, whose HUD the capture keeps apart
+// for them (seatHud: wotm_framecapture.inc)
+static uint8_t g_seats = 0;
+inline bool seatHud(int view) { return view >= 1 && view < 4 && ((g_seats >> view) & 1u); }
 using wotm::scenestream::In;
 using wotm::scenestream::Out;
 constexpr uint32_t kMagic = 0x31535457u;   // "WTS1": a recorded frame (its layout follows: layout())
@@ -319,6 +327,22 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     return o.take();
 }
 
+// Seat `seat`'s frame (1 to 3: the copy's game view of that number): that view's snapshot with its HUD (the capture keeps it for a
+// followed seat), the frame's enemy bars of that view, its anchors and particle RAM
+static bool seatSnapshot(const wotm::Snapshot &s, int seat, wotm::Snapshot &out)
+{
+    if (seat < 1 || seat > 3 || !s.views[static_cast<size_t>(seat - 1)])
+        return false;
+    out = *s.views[static_cast<size_t>(seat - 1)];
+    for (const wotm::ScreenRect &r : s.screenRects)
+        if (r.barView == seat)
+            out.screenRects.push_back(r);
+    out.anchors = s.anchors;
+    out.fxRam = s.fxRam, out.fxRamSize = s.fxRamSize;
+    out.fields = s.fields, out.paused = s.paused, out.hostT = s.hostT;
+    return true;
+}
+
 // back into a snapshot; false (and `s` not to be drawn) for bytes that are not a whole recorded frame
 // false for another build's layout (`otherLayout` then true): its records are not this build's to read
 static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSound &more, bool *otherLayout = nullptr)
@@ -424,8 +448,29 @@ static void captured(wotm::Snapshot &s)
     bytesSum += static_cast<double>(bytes.size());
     bytesMax = std::max(bytesMax, static_cast<double>(bytes.size()));
     static uint32_t sent = 0;   // the frames' own count: the game's frame counter (g_frame) starts again with every round
+    ++sent;
     if (streaming())
-        wotmNetSendScene(++sent, bytes);
+        wotmNetSendScene(sent, bytes, 0);
+    // the other seats thin spectators follow, each from its view (the round trip times them: WOTM_THIN_SEATS)
+    static const uint8_t testSeats = [] { const char *e = std::getenv("WOTM_THIN_SEATS"); return static_cast<uint8_t>(e ? std::strtoul(e, nullptr, 0) : 0u); }();
+    const uint8_t seatsWanted = streaming() ? wotmNetSceneSeats() : testSeats;
+    static double seatMs = 0, seatBytes = 0;
+    static unsigned seatFrames = 0;
+    for (int seat = 1; seat < 4; ++seat)
+    {
+        wotm::Snapshot seatSnap;
+        if (!((seatsWanted >> seat) & 1u) || !seatSnapshot(s, seat, seatSnap))
+            continue;
+        const auto ts = std::chrono::steady_clock::now();
+        TextAndSound seatMore;
+        wotm_live::viewText(seat, seatMore.text);
+        seatMore.sound = more.sound;   // the copy's mix, one listener
+        const std::vector<uint8_t> seatBytes1 = record(seatSnap, seatMore, seat);
+        seatMs += msSince(ts), seatBytes += static_cast<double>(seatBytes1.size()), ++seatFrames;
+        if (streaming())
+            wotmNetSendScene(sent, seatBytes1, static_cast<uint8_t>(seat));
+    }
+    g_seats = seatsWanted;   // the hooks keep these views' HUD for the next frame
     if (selftest())
     {
         const auto t1 = std::chrono::steady_clock::now();
@@ -486,6 +531,10 @@ static void captured(wotm::Snapshot &s)
             }
             std::fprintf(stderr, "[thin] where a frame's bytes go, raw/packed KB (things): %s\n", line.c_str());
         }
+        if (seatFrames)   // the other seats followed, each drawn from its view
+            std::fprintf(stderr, "[thin] other seats: %u frames drawn, %.2f ms and %.1f KB each\n", seatFrames, seatMs / seatFrames,
+                         seatBytes / seatFrames / 1024.0);
+        seatMs = seatBytes = 0, seatFrames = 0;
         bytesSum = bytesMax = recordMs = playMs = packedSum = packMs = 0;
         bad = 0;
     }
@@ -520,8 +569,11 @@ void wotmThinWatch(uint8_t *rdram)
     // second, at most 12 at a time after a stall
     auto soundAt = std::chrono::steady_clock::now();
     double fieldsDue = 0;
+    int seat = -1;   // the seat this spectator follows, as the server was last told
     while (wotmNetRunning())
     {
+        if (const int follow = std::clamp(wotm_live::localView(), 0, 7); follow != seat)   // its keys (wotm_live::watchKeys): 1-8 a seat, 0 all
+            wotmNetSendSceneSeat(static_cast<uint8_t>(seat = follow));
         fieldsDue = std::min(fieldsDue + wotm_thin::msSince(soundAt) * 0.06, 12.0);
         soundAt = std::chrono::steady_clock::now();
         if (fieldsDue >= 1.0)

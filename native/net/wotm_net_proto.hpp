@@ -12,6 +12,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace wotm_net::proto
@@ -27,12 +28,13 @@ namespace wotm_net::proto
     // watching=, and Welcome with kWatcherSlot on the match connection of a client that asked to watch); 6: the server clock (MATCH
     // clock=1: the member's own inputs are proposals, and the server sends it its own seat's sealed inputs too); 7: thin spectators
     // (HELLO thin=1, MATCH thin=1, and the ScenePart match message: the server copy's drawing instead of inputs); 8: a thin spectator's
-    // frames come packed with zstd against the frame before (wotm_net_scenezip.hpp), and only a client at 8 is one
-    constexpr int kWire = 8;
+    // frames come packed with zstd against the frame before (wotm_net_scenezip.hpp); 9: a thin spectator follows a seat (SceneSeat), each
+    // frame names the seat it is drawn for, and the server tells its copy every seat followed (SceneSeats); only a client at 9 is one
+    constexpr int kWire = 9;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
     constexpr int kWireClock = 6;
-    constexpr int kWireThin = 8;
+    constexpr int kWireThin = 9;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kMaxPlayers = 8;   // 4 in the game's player slots and 4 in AI slots driven by the network (wotm_multi.inc)
     constexpr uint16_t kDefaultPort = 7777;
@@ -79,7 +81,9 @@ namespace wotm_net::proto
         Score,        // the server's copy of a world fight -> server: every seat's kills and deaths (docs/investigacoes/2026-12-05/server-sim);
                       // a member's is never heard. Only clients send it, so it needs no wire level
         ScenePart,    // the server's copy -> server -> a thin spectator: one part of a frame of the copy's drawing (docs/investigacoes/
-                      // 2026-12-06/thin-client), in order; only a spectator at wire level 7 that asked for it gets any
+                      // 2026-12-06/thin-client), in order, for one seat's view; only a spectator at kWireThin that asked for it gets any
+        SceneSeat,    // a thin spectator -> server: the seat it follows, whose frames it gets
+        SceneSeats,   // server -> its copy: every seat thin spectators follow (a mask), so the copy draws a frame for each
     };
 
     struct Join
@@ -179,6 +183,15 @@ namespace wotm_net::proto
         uint32_t total = 0;    // bytes in the whole frame
         uint32_t offset = 0;   // where this part's bytes go
         std::vector<uint8_t> data;
+        uint8_t seat = 0;      // whose view the frame is drawn for
+    };
+    struct SceneSeat
+    {
+        uint8_t seat = 0;
+    };
+    struct SceneSeats
+    {
+        uint8_t seats = 0;   // bit n: seat n is followed
     };
     struct Ready
     {
@@ -563,9 +576,12 @@ namespace wotm_net::proto
     }
 
     // a part of a whole that travels in pieces (a saved state, a frame of the copy's drawing): `maxTotal` bounds the whole
+    // a scene part names its seat first
     template <class P, Type T> std::vector<uint8_t> encodePart(const P &m)
     {
         Writer w(T);
+        if constexpr (std::is_same_v<P, ScenePart>)
+            w.u8(m.seat);
         w.u32(m.frame), w.u32(m.total), w.u32(m.offset), w.u32(static_cast<uint32_t>(m.data.size()));
         std::vector<uint8_t> out = w.take();
         out.insert(out.end(), m.data.begin(), m.data.end());
@@ -574,6 +590,9 @@ namespace wotm_net::proto
     template <class P, Type T, uint32_t maxTotal> bool decodePart(const std::vector<uint8_t> &b, P &m)
     {
         Reader r(b, T);
+        if constexpr (std::is_same_v<P, ScenePart>)
+            if ((m.seat = r.u8()) >= kMaxPlayers)
+                return false;
         m.frame = r.u32(), m.total = r.u32(), m.offset = r.u32();
         const uint32_t n = r.u32();
         if (!r.ok() || m.total > maxTotal || n > kSnapshotPartBytes || m.offset > m.total || n > m.total - m.offset)
@@ -585,16 +604,40 @@ namespace wotm_net::proto
     inline bool decode(const std::vector<uint8_t> &b, SnapshotPart &m) { return decodePart<SnapshotPart, Type::SnapshotPart, kMaxSnapshot>(b, m); }
     inline std::vector<uint8_t> encode(const ScenePart &m) { return encodePart<ScenePart, Type::ScenePart>(m); }
     inline bool decode(const std::vector<uint8_t> &b, ScenePart &m) { return decodePart<ScenePart, Type::ScenePart, kMaxScene>(b, m); }
+    inline std::vector<uint8_t> encode(const SceneSeat &m)
+    {
+        Writer w(Type::SceneSeat);
+        w.u8(m.seat);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, SceneSeat &m)
+    {
+        Reader r(b, Type::SceneSeat);
+        m.seat = r.u8();
+        return r.done() && m.seat < kMaxPlayers;
+    }
+    inline std::vector<uint8_t> encode(const SceneSeats &m)
+    {
+        Writer w(Type::SceneSeats);
+        w.u8(m.seats);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, SceneSeats &m)
+    {
+        Reader r(b, Type::SceneSeats);
+        m.seats = r.u8();
+        return r.done();
+    }
 
     // a frame of the copy's drawing in the parts it travels in
-    inline std::vector<ScenePart> splitScene(uint32_t frame, const std::vector<uint8_t> &bytes)
+    inline std::vector<ScenePart> splitScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat = 0)
     {
         std::vector<ScenePart> out;
         const uint32_t total = static_cast<uint32_t>(bytes.size());
         for (uint32_t at = 0; at < total || out.empty(); at += kSnapshotPartBytes)
         {
             const uint32_t n = std::min(kSnapshotPartBytes, total - at);
-            out.push_back({frame, total, at, std::vector<uint8_t>(bytes.begin() + at, bytes.begin() + at + n)});
+            out.push_back({frame, total, at, std::vector<uint8_t>(bytes.begin() + at, bytes.begin() + at + n), seat});
         }
         return out;
     }
