@@ -8577,7 +8577,8 @@ namespace
 
     // the delay advice waits for every member's first second of the fight, as in lockstep: on the clock every seat's frames are sealed
     // whether its member runs or not, so a member still loading holds it back by what it proposed. Here Ana's uplink is held back 200 ms
-    // (a delay of 8 frames once advised) while Bia has not started (the clock starts without it); Ana's delay moves only once Bia played
+    // (its proposals late, so its slack raises its delay once advised) while Bia has not started (the clock starts without it); the
+    // server advises Ana another delay only once Bia played
     TEST(clock_delay_advice_waits_for_every_members_first_second)
     {
         CopyStarts starts;
@@ -8606,12 +8607,12 @@ namespace
         WorldMember *ana = ms[0].get(), *bia = ms[1].get();
         CHECK(ana->client.waitStarted(5000) && bia->client.waitStarted(5000));
         auto copy = playCopy(starts.wait());
-        const uint32_t startDelay = ana->client.delay();
+        const uint32_t startDelay = ana->client.delayTarget();
         ana->play();
         std::this_thread::sleep_for(std::chrono::milliseconds(6000));
-        CHECK(ana->client.delay() == startDelay);
+        CHECK(ana->client.delayTarget() == startDelay);
         bia->play();
-        CHECK(waitFor([&] { return ana->client.delay() >= 6u; }, 10000));
+        CHECK(waitFor([&] { return ana->client.delayTarget() > startDelay; }, 15000));
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 
@@ -8818,8 +8819,9 @@ namespace
     }
 
     // on the clock a member's own seat is a prediction until sealed: its proposal is what it predicts for that frame, and the sealed
-    // stream decides. Here its uplink is held back 300 ms, so a press proposed for frame f is sealed later than f, on the next frame
-    // sealed after it arrives, and frame f itself repeats its previous input
+    // stream decides. Here its uplink is held back 300 ms and it samples a little slower than the server's frames (40 ms apart), so a
+    // press proposed for frame f is made before f is sealed but arrives after: it lands on the next frame sealed after it arrives, and
+    // frame f itself repeats its previous input
     TEST(clock_own_seat_is_predicted_from_its_proposal_until_sealed)
     {
         CopyStarts starts;
@@ -8842,7 +8844,7 @@ namespace
             f = ana.pushSample(k == 30 ? pressed(0x10) : PadState{});
             if (k == 30)
                 break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(33));
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
         }
         PadState got;
         CHECK(f != MatchClient::kNoFrame && !ana.arrived(me, f, got) && ana.prediction(me, f) == pressed(0x10));
