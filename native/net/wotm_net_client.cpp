@@ -251,8 +251,13 @@ namespace wotm_net
             if (!proto::decode(data, p))
                 break;
             sceneStats_.wireBytes += p.data.size();
-            if (sceneIn_.add(p) && sceneIn_.take(frame, packed) && sceneZip_.unpack(frame, packed, raw))
+            if (sceneIn_.add(p) && sceneIn_.take(frame, packed))
             {
+                if (!sceneZip_.unpack(frame, packed, raw))
+                {
+                    ++sceneStats_.refused;
+                    break;
+                }
                 scene_ = std::move(raw), sceneFrame_ = frame, sceneFresh_ = true;
                 ++sceneStats_.frames;
             }

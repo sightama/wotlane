@@ -54,6 +54,8 @@ namespace wotm_net::scenezip
             if (ZSTD_isError(n))
                 return false;
             out.resize(kHeader + n);
+            if (out.size() > proto::kMaxScene)   // more than a reader takes (a frame that does not compress): not sent, the base stays
+                return false;
             out[0] = alone ? 0 : 1;
             put32(out, 1, baseFrame_);
             put32(out, 5, static_cast<uint32_t>(raw.size()));

@@ -106,10 +106,11 @@ namespace wotm_net
         // false when none newer came
         void sendScene(uint32_t frame, const std::vector<uint8_t> &bytes);
         bool takeScene(uint32_t &frame, std::vector<uint8_t> &bytes);
-        // what came so far: frames of drawing opened, and the bytes they took on the wire (packed)
+        // what came so far: frames of drawing opened, the bytes they took on the wire (packed), and whole frames that did not open (one
+        // packed against a frame this spectator does not have: the picture waits for the next frame sent alone)
         struct SceneStats
         {
-            uint64_t frames = 0, wireBytes = 0;
+            uint64_t frames = 0, wireBytes = 0, refused = 0;
         };
         SceneStats sceneStats() const;
         // waits for the server to acknowledge every local input already sent

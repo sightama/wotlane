@@ -1664,10 +1664,10 @@ namespace
 
     // a frame splits into parts in order, and they put it back together; a part of a newer frame drops an older one still coming, and
     // a part out of place (a gap, another total) drops the frame
-    // a frame of drawing like the copy's: mostly what the frame before had, a little moved
-    std::vector<uint8_t> drawingOf(uint32_t f)
+    // a frame of drawing like the copy's, `n` bytes: mostly what the frame before had (not compressible alone), a little moved
+    std::vector<uint8_t> drawingOf(uint32_t f, size_t n = 60000)
     {
-        std::vector<uint8_t> b(60000);
+        std::vector<uint8_t> b(n);
         uint32_t x = 2463534242u;   // the static part: the same every frame, not compressible alone (xorshift32)
         for (size_t i = 0; i < b.size(); ++i)
         {
@@ -8985,14 +8985,8 @@ namespace
         return c;
     }
 
-    // the bytes the test copy sends as the drawing of frame `f`: three parts long, its content tied to the frame
-    std::vector<uint8_t> sceneOf(uint32_t f)
-    {
-        std::vector<uint8_t> b(70000);
-        for (size_t i = 0; i < b.size(); ++i)
-            b[i] = static_cast<uint8_t>(f * 31u + i);
-        return b;
-    }
+    // the bytes the test copy sends as the drawing of frame `f`: three parts long alone, its content tied to the frame
+    std::vector<uint8_t> sceneOf(uint32_t f) { return drawingOf(f, 70000); }
 
     // the test copy's drawing, sent every 30 ms while it plays, as the game's copy sends each frame's (WOTM_THIN_STREAM)
     struct SceneSender
@@ -9055,8 +9049,10 @@ namespace
         CHECK(got == sceneOf(first));
         CHECK(waitFor([&] { return wes.takeScene(frame, got) && frame > first + 20u; }, 5000));
         CHECK(got == sceneOf(frame));
-        const MatchClient::SceneStats st = wes.sceneStats();   // packed against the frame before, far under the 70 KB each opens to
-        CHECK(st.frames >= 2u && st.wireBytes * 4u < st.frames * 70000u);
+        // packed against the frame before, far under the 70 KB each opens to (and the first alone, about 70 KB)
+        CHECK(waitFor([&] { return wes.sceneStats().frames >= 20u; }, 10000));
+        const MatchClient::SceneStats st = wes.sceneStats();
+        CHECK(st.wireBytes * 4u < st.frames * 70000u && st.refused == 0u);
         CHECK(wes.newestFrame() == startFrames && startFrames < 16u && wes.status() == MatchClient::Status::Running);   // 16: past any delay
         CHECK(!ana->failed && !copy->failed);
     }
@@ -9123,10 +9119,7 @@ namespace
                 while (!stop)
                 {
                     const uint32_t f = copy.frame;
-                    std::vector<uint8_t> b(bytes);
-                    for (size_t i = 0; i < b.size(); ++i)
-                        b[i] = static_cast<uint8_t>(f * 7u + i * 3u);
-                    copy.client.sendScene(f, b);
+                    copy.client.sendScene(f, drawingOf(f, bytes));
                     std::this_thread::sleep_for(std::chrono::milliseconds(everyMs));
                 }
             });
@@ -9164,7 +9157,7 @@ namespace
         uint32_t first = 0, frame = 0;
         std::vector<uint8_t> got;
         CHECK(waitFor([&] { return wes.takeScene(first, got); }, 10000));
-        CHECK(got.size() == 1500000u && got[1000] == static_cast<uint8_t>(first * 7u + 3000u));
+        CHECK(got == drawingOf(first, 1500000));   // the first frame goes alone: about 1.5 MB, 46 parts
         CHECK(waitFor([&] { return wes.takeScene(frame, got) && frame > first; }, 10000));
         CHECK(wes.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
     }

@@ -194,13 +194,13 @@ try {
   const thinStats = [];
   if (thin) {
     const log = await thin.gameLog();
-    for (const m of log.matchAll(/\[thin\] frame (\d+): 300 frames drawn in ([\d.]+) s \(([\d.]+) a second\), (\d+) kbit\/s on the wire \((\d+) opened\), play ([\d.]+) ms, (\d+) refused/g))
-      thinStats.push({ frame: Number(m[1]), fps: Number(m[3]), kbits: Number(m[4]), openedKbits: Number(m[5]), playMs: Number(m[6]), refused: Number(m[7]) });
+    for (const m of log.matchAll(/\[thin\] frame (\d+): 300 frames drawn in ([\d.]+) s \(([\d.]+) a second\), (\d+) kbit\/s on the wire \((\d+) opened\), play ([\d.]+) ms, (\d+) refused, (\d+) that did not open/g))
+      thinStats.push({ frame: Number(m[1]), fps: Number(m[3]), kbits: Number(m[4]), openedKbits: Number(m[5]), playMs: Number(m[6]), refused: Number(m[7]), unopened: Number(m[8]) });
     await thin.page.screenshot({ path: join(work, 'thin.png') }).catch(() => {});
     // it watched from a few seconds into the fight: every window of the copy's but those must have reached it (through new rounds,
     // which start the game's frame counter again)
     const copyWindows = (copyLog().match(/\[thin\] stream: 300 frames recorded/g) || []).length;
-    check('the thin spectator kept drawing to the end', thinStats.length >= Math.max(2, copyWindows - 3) && thinStats.every((s) => s.refused === 0),
+    check('the thin spectator kept drawing to the end', thinStats.length >= Math.max(2, copyWindows - 3) && thinStats.every((s) => s.refused === 0 && s.unopened === 0),
       `${thinStats.length} of the copy's ${copyWindows} windows of 300 frames: ${JSON.stringify(thinStats.slice(-3))}`);
     check('it ran no game of its own (no state hashes)', !/\[net\] hash of frame [1-9]/.test(log));
     players.push(thin);

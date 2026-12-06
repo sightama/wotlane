@@ -569,7 +569,8 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   `LineSocket::kMaxQueued`, 256 KB, and a frame can be bigger); a frame on its way is finished, then the newest goes. A slow device gets
   fewer frames and the server never queues more than a part for it. Each frame goes packed for that spectator (`scenezip::Packer`, one
   per spectator): zstd (vendored, `native/third_party/zstd`) with the frame it sent that spectator before as the dictionary, since most of
-  a frame is what the one before had; the first frame and one every 300 go alone. A thin spectator gets no inputs (its `need` stays `kNoFrame`), holds
+  a frame is what the one before had; the first frame and one every 300 go alone, and one that packs past `kMaxScene` is not sent.
+  Packing runs on the server's thread: about 0.25 to 0.5 ms a frame a spectator with 8 to 16 monsters. A thin spectator gets no inputs (its `need` stays `kNoFrame`), holds
   no input back, is never "behind", and counts in the spectators' cap; at most `thinSpectators` (2) per fight, the rest watch as plain
   ones. It needs the copy live: a fight whose copy did not start gives a plain spectator, and when the copy leaves, each thin spectator
   is taken out ("the server's drawing of this fight stopped; watch again"). It needs no state, so a fight without drop-in takes it
@@ -577,7 +578,8 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
 - **The copy** sends a frame only once the one before has left (`Transport::drained`), so no queue of frames builds behind a slow server.
 - **The spectator** puts each frame back together (`proto::SceneAssembly`: a newer frame drops one still arriving), unpacks every one
   against the one before as it comes (`scenezip::Unpacker`; one packed against a frame it does not have waits for the next frame alone),
-  and takes the newest (`MatchClient::takeScene`); `MatchClient::sceneStats` counts the frames and their bytes on the wire.
+  and takes the newest (`MatchClient::takeScene`); `MatchClient::sceneStats` counts the frames, their bytes on the wire and those that
+  did not open.
 - **Checks:** `wotm_net_test scenezip_` (each frame against the one before, far smaller than alone; a frame against a missing one waits
   for the next alone; bad bytes refused), `proto_scene` (the part bounds, splitting and assembling, a newer frame dropping one still arriving) and `thin_`
   (a thin spectator gets the copy's newest frames whole and no inputs, over WebSocket too with frames past the queue's 256 KB; a plain
