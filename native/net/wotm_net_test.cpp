@@ -8085,8 +8085,9 @@ namespace
         CHECK(waitForDiag(dir, "event=sim_gone").find("why=behind") != std::string::npos);
     }
 
+#ifndef _WIN32
     // the copy's process is started for real here (ServerConfig::simExe: a shell running a script in place of the game); a script in the
-    // ELF's place, run by /bin/sh in the ELF's folder
+    // ELF's place, run by /bin/sh in the ELF's folder. POSIX only, as the child process is (wotm_child_process.hpp)
     ServerConfig realCopyConfig(const fs::path &dir, const std::string &script)
     {
         ServerConfig c = worldConfig();
@@ -8131,6 +8132,7 @@ namespace
         CHECK(waitFor([&] { return fs::exists(dir / "stopped.txt"); }, 6000));
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
     }
+#endif
 
     // paths given relative to the server's folder still name the same files once the copy runs in the ELF's folder
     TEST(servers_copy_gets_its_files_named_from_the_servers_folder)
@@ -8143,7 +8145,8 @@ namespace
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
         const auto env = starts.wait();
-        CHECK(env.count("PS2X_CD_IMAGE") && env.at("PS2X_CD_IMAGE") == (fs::current_path() / "relative/game.iso").string());
+        CHECK(env.count("PS2X_CD_IMAGE") && fs::path(env.at("PS2X_CD_IMAGE")).is_absolute() &&
+              fs::path(env.at("PS2X_CD_IMAGE")) == fs::current_path() / "relative" / "game.iso");
         CHECK(!ana->failed);
     }
 
