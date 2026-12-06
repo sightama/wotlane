@@ -824,7 +824,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
             wotm_live::g_chaseCam[k] = {};   // drawn again later, it starts over at its monster
             continue;
         }
-        const auto chaseAt = std::chrono::steady_clock::now();   // a followed seat's costs the copy this (wotm_thin::g_chaseMs)
+        const auto chaseAt = std::chrono::steady_clock::now();   // a followed seat's costs the copy this (wotm_thin::chaseDrawn)
         const uint32_t m = ram.u32(wotm::sym::shellGame + 0x120380u + 4u * uint32_t(4 + k));   // TheGame::m_monsters[4 + k]
         if (ram.ok(m, 0x100))
         {
@@ -882,7 +882,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
                 wotm_thin::g_chase[k] = std::move(ch);
         }
         if (wotm_thin::chaseWanted(k))
-            wotm_thin::g_chaseMs += wotm_thin::msSince(chaseAt), ++wotm_thin::g_chaseFrames;
+            wotm_thin::chaseDrawn(wotm_thin::msSince(chaseAt));
     }
     static float prevMats[wotm_live::kMaxViews][16];
     static bool havePrev = false;
