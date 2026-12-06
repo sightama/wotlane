@@ -41,6 +41,7 @@ const MESSAGES = [
   [/^voice= takes/, 'Voice chat could not be changed. Try again.'],
   [/^voice: signaling too fast/, 'Voice chat is changing too fast. Wait a moment.'],
   [/^voice: join a lobby first/, 'Join a lobby to use voice chat.'],
+  [/^voice: too many voice credentials/, 'Voice chat was turned on too often. Try again in a few minutes.'],
   [/^(voice: turn voice on first|voice: unknown signal|voice: signal too long or not base64|VOICE on \| off)/, 'Voice chat had a hiccup. Turn it off and on again.'],
   [/^only the lobby owner can remove/, 'Only the owner of the lobby can remove someone.'],
   [/^only the lobby owner can hand/, 'Only the owner of the lobby can hand it to someone else.'],

@@ -90,6 +90,10 @@ namespace wotm_net
         std::string turnSecret;
         std::string turnUrls;
         int turnTtlS = 600;
+        // credentials minted per credential lifetime (turnTtlS), by one connection and by one client address (an IPv6 /64): coturn takes
+        // each until it expires, with up to user-quota allocations, so these bound one visitor's share of total-quota
+        int voiceMintsPerConnection = 3;
+        int voiceMintsPerAddress = 8;
         int snapshotTimeoutMs = 15000;          // a donor that hasn't sent the whole state in this time is replaced by another member
         int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
     };
@@ -142,6 +146,7 @@ namespace wotm_net
             int diagLines = 0;
             bool voice = false;           // in its lobby's voice chat (VOICE on); members that never said so get no VOICE line
             voice::Bucket voiceSignals;   // its VOICE lines' rate limit
+            std::vector<Clock::time_point> voiceMintTimes;   // its credentials minted within the last turnTtlS
             // what the page last said about how this device runs a match (HEALTH): its own frames a second, ms of work per frame, game Hz,
             // and whether its browser draws WebGL in software (graphics acceleration off)
             bool softwareGl = false;
@@ -347,6 +352,9 @@ namespace wotm_net
         void stopVoice(int c);
         // the member is in voice: it hears who else is, and they hear of it
         void grantVoice(int c);
+        // whether the member may have another relay credential now (the caps per connection and per address), counting it if so
+        bool takeVoiceMint(int c);
+        std::map<std::string, std::vector<Clock::time_point>> voiceMints_;   // credentials minted within the last turnTtlS, by address key
         // SETTINGS <code> stage=<n or map id> wins=<n> mods=<list>
         std::string settingsLine(const Lobby &l) const;
         void sendSettings(int lobby);

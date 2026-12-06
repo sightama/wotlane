@@ -1687,6 +1687,8 @@ namespace wotm_net
                 return void(c.link->sendLine("ERROR voice is off in this lobby"));
             if (cfg_.turnSecret.empty() || cfg_.turnUrls.empty())   // relay only: without a relay, voice would show the players' addresses
                 return void(c.link->sendLine("ERROR voice is not available on this server"));
+            if (!takeVoiceMint(ci))
+                return void(c.link->sendLine("ERROR voice: too many voice credentials, try again later"));
             const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
             // the id is random, so the relay's own logs never hold a player's name
             const voice::TurnCredential cred = voice::turnCredential(cfg_.turnSecret, now + cfg_.turnTtlS, newToken().substr(0, 12));
@@ -1707,6 +1709,30 @@ namespace wotm_net
         if (target < 0 || target == ci || !conns_[static_cast<size_t>(target)]->voice)   // gone, or never in voice: the sender drops its link
             return void(c.link->sendLine("VOICE " + l.code + " off " + w[2]));
         conns_[static_cast<size_t>(target)]->link->sendLine("VOICE " + l.code + " from " + c.name + " " + w[3] + " " + w[4]);
+    }
+
+    bool Server::takeVoiceMint(int ci)
+    {
+        Conn &c = *conns_[static_cast<size_t>(ci)];
+        const auto now = Clock::now();
+        const auto window = std::chrono::seconds(cfg_.turnTtlS);
+        const auto old = [&](Clock::time_point t) { return now - t >= window; };
+        c.voiceMintTimes.erase(std::remove_if(c.voiceMintTimes.begin(), c.voiceMintTimes.end(), old), c.voiceMintTimes.end());
+        for (auto it = voiceMints_.begin(); it != voiceMints_.end();)   // addresses with none left in the window go
+        {
+            it->second.erase(std::remove_if(it->second.begin(), it->second.end(), old), it->second.end());
+            it = it->second.empty() ? voiceMints_.erase(it) : std::next(it);
+        }
+        std::vector<Clock::time_point> &here = voiceMints_[voice::addressKey(c.address)];
+        if (static_cast<int>(c.voiceMintTimes.size()) >= cfg_.voiceMintsPerConnection || static_cast<int>(here.size()) >= cfg_.voiceMintsPerAddress)
+        {
+            if (here.empty())
+                voiceMints_.erase(voice::addressKey(c.address));
+            return false;
+        }
+        c.voiceMintTimes.push_back(now);
+        here.push_back(now);
+        return true;
     }
 
     // the member is in voice from now (once it has its credential): it hears who else is, and they hear of it

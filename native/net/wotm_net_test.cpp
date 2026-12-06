@@ -4135,6 +4135,7 @@ namespace
     TEST(voice_on_and_off_are_rate_limited_too)
     {
         ServerConfig cfg = voiceTestConfig();
+        cfg.voiceMintsPerConnection = cfg.voiceMintsPerAddress = 1000;   // the signal bucket, not the mint caps, is what this checks
         RunningServer rs(cfg);
         LineSocket a, b;
         CHECK(hello(a, cfg.port) == "WELCOME 0");
@@ -4174,6 +4175,45 @@ namespace
         CHECK(readUntil(a, "VOICE " + code + " on ") == "VOICE " + code + " on Bia");
         b.close();
         CHECK(readUntil(a, "VOICE " + code + " off ") == "VOICE " + code + " off Bia");
+    }
+
+    // the key a client address's mint cap counts under: IPv4 as it is, IPv6 by its /64 (one home network)
+    TEST(voice_address_key_groups_an_ipv6_home_network)
+    {
+        namespace v = wotm_net::voice;
+        CHECK(v::addressKey("203.0.113.9") == "203.0.113.9");
+        CHECK(v::addressKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd") == "2001:db8:1:2::/64");
+        CHECK(v::addressKey("2001:db8:1:2::9") == "2001:db8:1:2::/64");
+        CHECK(v::addressKey("2001:db8::9") == "2001:db8:0:0::/64");
+        CHECK(v::addressKey("") == "");
+    }
+
+    // every VOICE on mints a credential coturn takes until it expires (it cannot be revoked), each good for user-quota allocations: a
+    // connection and a client address may mint only so many per credential lifetime, so one visitor cannot take the relay's quota
+    TEST(voice_credential_mints_are_capped_per_connection_and_address)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        cfg.voiceMintsPerConnection = 2;
+        cfg.voiceMintsPerAddress = 3;
+        cfg.turnTtlS = 1;   // the window is a credential's life
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        a.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
+        a.sendLine("VOICE on");   // a renewal: the connection's second
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
+        a.sendLine("VOICE on");
+        CHECK(readUntil(a, "ERROR") == "ERROR voice: too many voice credentials, try again later");
+        b.sendLine("VOICE on");   // the address's third (both connect from 127.0.0.1)
+        CHECK(!readUntil(b, "VOICE " + code + " turn ").empty());
+        b.sendLine("VOICE on");
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: too many voice credentials, try again later");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));   // the window has passed
+        a.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
     }
 
     // voice is not in lockstep: it keeps working once the match starts (unlike the text chat), over the lobby connection
