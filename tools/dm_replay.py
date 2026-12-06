@@ -41,8 +41,8 @@ STATES = {  # embedded state offsets in Monster (include/game/game.h:50, comment
 }
 LOCOMOTION = ('idle', 'run')   # dash has its own sub-states (src/game/MovementStates.cpp:228), not ported: it dead-reckons
 MOVEMENT = LOCOMOTION + ('dash', 'jump', 'flight')   # the states a movement model covers (steered or dead-reckoned)
-PINNED = 'run, pinned on a wall (AI)'   # run windows that start pinned (mark_pinned), reported apart from free running
-PASS, PASS_PINNED = 'walk, run and dash', 'walk, run and dash, with pinned AI'   # the pass bar's states (run includes walking)
+PINNED = 'run, pinned on a wall'   # run windows that start pinned (mark_pinned), reported apart from free running
+PASS, PASS_PINNED = 'walk, run and dash', 'walk, run and dash, with pinned'   # the pass bar's states (run includes walking)
 
 
 def load(path):
@@ -59,7 +59,7 @@ def load(path):
 
 def mark_pinned(slots, dt):
     """Sets 'pinned' on every line whose monster has run against a wall for the last second: its net move over that second is under
-    20% of what its velocities said. The AI does this for seconds at a time with 8 monsters (stuck in a corner, jittering)."""
+    20% of what its velocities said. The AI and a held D-pad do this for seconds at a time (stuck in a corner, jittering)."""
     n = round(1 / dt)
     for rows in slots.values():
         for f, r in rows.items():
