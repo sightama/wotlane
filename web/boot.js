@@ -188,7 +188,7 @@
   }
 
   // the display's refresh rate, measured while the front panel is idle and cached in sessionStorage: above 60 Hz single player draws
-  // in-between frames (WOTM_DISPLAY_HZ, native/runtime/wotm_live.inc). A hidden tab gets no animation frames, so after 2 s the rate is
+  // in-between frames (WOTM_DISPLAY_HZ, native/runtime/wotm_window.inc). A hidden tab gets no animation frames, so after 2 s the rate is
   // unknown and the game draws at 60. Online matches disable frame interpolation, so they cancel and skip this measurement rather than
   // letting a busy boot poison the tab's cached refresh rate.
   let skipRefresh = false;

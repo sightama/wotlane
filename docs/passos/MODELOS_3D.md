@@ -15,7 +15,7 @@
 | `native/monview.cpp` | `build\monview.exe disc MONKEY0 [--anim 90] [--yaw 35] [--shot x.png]`: animated window (arrows rotate, PgUp/PgDn switch the animation) or PNG |
 
 In the save list: `wotm_save.inc` posts a `savepics::kMonster` (monster | costume << 8); the `Drawer::prepare` of `wotm_savepics.hpp`
-draws the monster into the RenderTexture before the frame (`wotm_live.inc` calls it), and `draw` pastes the texture between the frame border and the text.
+draws the monster into the RenderTexture before the frame (`wotm_present.inc` calls it), and `draw` pastes the texture between the frame border and the text.
 
 ## Files
 - `MON/<PREFIX><costume>.NGP` (raw, not zipped), `.TEX`, `.RTX` (raw for the monsters) and `.PTR`. Prefixes: MONKEY Congar, ROBOT Robo-47,

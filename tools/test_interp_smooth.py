@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ABOUTME: Tests for tools/interp_smooth.py with synthetic logs in wotm_live.inc's format: game time shown with a constant delay (smooth)
+# ABOUTME: Tests for tools/interp_smooth.py with synthetic logs in wotm_present.inc's format: game time shown with a constant delay (smooth)
 # ABOUTME: versus the last game frame held until the next one (game at 60 on a 144 Hz screen). Run: python tools/test_interp_smooth.py
 import math
 import sys

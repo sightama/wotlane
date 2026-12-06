@@ -151,7 +151,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
 - **High frame rate:** the game logic always runs at 60, online and offline; only the drawing follows the display. Before the game starts
   the page measures the display's refresh rate from 60 animation frames (`web/display.js` `measureRefresh`: the median of 4-frame spans,
   snapped to a common rate within 4%; a hidden tab gives up after 2 s and the game assumes 60) and passes it as `WOTM_DISPLAY_HZ`, which
-  stands for the monitor rate natively (`initPresentRate`, `wotm_live.inc`). Above 60 Hz every animation frame draws the blend of the game's
+  stands for the monitor rate natively (`initPresentRate`, `wotm_window.inc`). Above 60 Hz every animation frame draws the blend of the game's
   last two frames (frame interpolation, `docs/passos/NATIVO.md`, "Presentation rate"), one game frame behind; at 60 the scene is redrawn
   once per game frame. The redraw's real cost is in the browser's GPU process, which runs the WebGL calls after this thread has moved on, so the native
   guard (the redraw time against the period) misses it; in the browser blending is judged by the frame interval it reaches
@@ -165,7 +165,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   from frame times follows nfsu2-web (`web/src/app/display.ts`, https://github.com/th0mk/nfsu2-web, MIT License, Copyright (c) th0mk).
 - **Graphics:** the native layer's GL calls go to WebGL2 (`native/wotm_glad_web.cpp`); its GLSL 330 shaders become GLSL ES 3.00
   (`native/wotm_glsl.hpp`). Lens flares default off in the browser and can be turned on via `?WOTM_GPUFLARE=1` (runs on the GPU via a blitted depth texture in `native/wotm_flare_gpu.hpp`, never falling back to `glReadPixels`), and particles draw on instanced/batched VBOs (`native/wotm_part_gpu.hpp`, `WOTM_INSTPART=0` switches back to rlgl immediate mode). The canvas fills the page in
-  device pixels (CSS size times `devicePixelRatio`, `fitCanvas` in `wotm_live.inc`: raylib sizes it in CSS pixels at start and on each page
+  device pixels (CSS size times `devicePixelRatio`, `fitCanvas` in `wotm_window.inc`: raylib sizes it in CSS pixels at start and on each page
   resize, so each present puts it back), so a high-density screen gets its full sharpness, and the game letterboxes its own frame in it.
   The overlays drawn in window pixels (the online ping and "Waiting for" message, the F3 counter, the F1 menu) grow by the pixel ratio.
   The picture options are the native ones (`docs/passos/NATIVO.md`, "PC graphics" and "Widescreen"), set on the Settings page's Display

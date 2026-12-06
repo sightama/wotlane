@@ -50,6 +50,12 @@ PRESENTATION = (
     # drawn screens: the menu font, the legend and prompts (not the map editor's view, which hands the pad to the free camera, nor the
     # training view, which resets the training state it shares with the hooks)
     'native/runtime/wotm_menufont.inc', 'native/runtime/wotm_legend.inc', 'native/runtime/wotm_prompts.inc',
+    # the live layer's drawing (wotm_live.inc includes them and keeps what changes the game: hooks, the debug menu's cheats, the menu
+    # logo it takes out of RAM, the vblank slew): the boot screen, the window and present setup, what the EE thread collects for the
+    # window (HUD and text hooks read guest RAM through const pointers; the chase camera of players 5..8 is a native view, not the
+    # game's camera) and the present
+    'native/runtime/wotm_bootscreen.inc', 'native/runtime/wotm_window.inc', 'native/runtime/wotm_framecapture.inc',
+    'native/runtime/wotm_present.inc',
 )
 
 # Not in the game: the standalone viewers and players, tests, and the build script; also the Windows resources (wotm.rc links the icon
