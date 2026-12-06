@@ -6,7 +6,8 @@ set -eu
 
 usage() {
     cat <<EOF
-usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>] [--out <dir>]
+usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>]
+                              [--no-copy-hash] [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
   --desync-at   the second member's state is made to differ at this fight frame (WOTM_DESYNC_AT; needs --members 2): the copy
                 must take that member out while the first member and the copy play on
@@ -14,6 +15,8 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
   --run         seconds of fight in all (default 90)
   --build       build folder inside the runtime folder (default build_dev)
   --copy-exe    what the server runs as its copy (default: the build's wotm; tools/linux_copy.sh runs the x86-64 Linux build in its container)
+  --no-copy-hash  the copy writes no per-frame state hash (WOTM_STATEHASH hashes 32 MB a frame), as on the server: its [headless]
+                lines are then what the fight costs; the frame-by-frame comparison with the copy is left out
   --out         where the logs go (default <runtime>/copy_selftest_<pid>)
 A local wotm_server --world (native/net/build, sh tools/test_net.sh notest) with a 5 s countdown and --sim-exe: the server starts the
 headless game as its copy of the fight. Every game (members, joiner, copy) writes its per-frame state hash (WOTM_STATEHASH) and runs
@@ -25,7 +28,7 @@ Exit status 0 when every check passes.
 EOF
 }
 
-members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= out=
+members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 out=
 while [ $# -gt 0 ]; do
     case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
@@ -36,6 +39,7 @@ while [ $# -gt 0 ]; do
         --run) run=$2; shift 2 ;;
         --build) build=$2; shift 2 ;;
         --copy-exe) copy_exe=$2; shift 2 ;;
+        --no-copy-hash) copy_hash=; shift ;;
         --out) out=$2; shift 2 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -74,7 +78,7 @@ pids="$pids $!"
 echo "== server on port $port with its copy (logs in $out)"
 "$server" --port "$port" --world --world-wait 5 --delay 3 --diag-dir "$out/diag" \
     --sim-exe "${copy_exe:-$exe}" --sim-elf "$elf" --sim-iso "$PS2X_CD_IMAGE" --sim-log "$out" \
-    --sim-env WOTM_AIVSAI=1 --sim-env "WOTM_STATEHASH=$out/copy.hash" >"$out/server.log" 2>&1 &
+    --sim-env WOTM_AIVSAI=1 ${copy_hash:+--sim-env "WOTM_STATEHASH=$out/copy.hash"} >"$out/server.log" 2>&1 &
 pids="$pids $!"
 sleep 0.5
 
@@ -157,7 +161,7 @@ if [ -n "$desync_at" ]; then
 fi
 echo "== state hashes, frame by frame"
 for who in ana bia cy; do
-    [ -f "$out/$who.hash" ] || continue
+    [ -f "$out/$who.hash" ] && [ -f "$out/copy.hash" ] || continue
     after=-1   # matched by frame: a joiner's own first frames are compared from the state it restored on
     [ "$who" = cy ] && after=$(sed -n 's/^\[dropin\] restored the state of frame \([0-9]*\).*/\1/p' "$out/Cy.err.log" | head -n 1)
     diff=$(python3 "$REPO/tools/statediff.py" "$out/$who.hash" "$out/copy.hash" --by-frame "${after:--1}" || true)
