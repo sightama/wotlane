@@ -44,7 +44,8 @@ namespace wotm_net::voice
     };
 
     // coturn's shared-secret scheme (use-auth-secret): user "<expiry unix time>:<id>", password base64(HMAC-SHA1(secret, user)); coturn
-    // checks it with the secret alone and refuses it after the expiry, so no password is stored anywhere and a leaked one dies on its own
+    // checks it with the secret alone, so no password is stored anywhere; past the expiry it opens no new allocation (coturn keeps an
+    // open one refreshing with the key it took)
     inline TurnCredential turnCredential(const std::string &secret, int64_t expiresUnix, const std::string &id)
     {
         TurnCredential c;

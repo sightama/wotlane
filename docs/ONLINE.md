@@ -444,15 +444,18 @@ Lobby lines (any time a member is in a lobby, before and during the match; nothi
   member only, never looked inside, never logged). A signal to a member that is not in voice gets `VOICE <code> off <name>` back.
 - The `<ttl>` is the credential's life; the page asks again at 80% of it and restarts ICE with the fresh one.
 - The credential follows coturn's shared-secret scheme: user `<expiry unix time>:<random id>` (no player name), password
-  base64(HMAC-SHA1(secret, user)). Each `VOICE on` mints a fresh one, so each player has their own; coturn refuses it after the expiry.
+  base64(HMAC-SHA1(secret, user)). Each `VOICE on` mints a fresh one, so each player has their own; past its expiry it opens no new
+  allocation (one already open keeps refreshing). A connection may mint 3 and a client address 16 (an IPv6 one by its /64) per credential
+  life (`ERROR voice: too many voice credentials, try again later`), so one visitor cannot take the relay's quota.
 
 **The relay: coturn on the VM, closed.** `wotm_server --turn-secret-file <file> --turn-urls <turn: URLs, comma-separated> [--turn-ttl
 600]`; the secret is read from the file (a systemd credential) so it never shows in the process list. `tools/voice/setup_turn.sh` (run
 on the VM by the deploy owner) installs coturn with `tools/voice/turnserver.conf.in`. Both ends of every voice link are relay addresses
 of this server, so it relays to its own public address and to nothing else (`denied-peer-ip` every address, private and loopback
 ranges included; `allowed-peer-ip` the VM's public one): it is no open relay. No TCP relay endpoints, no STUN, no TLS listener, no CLI;
-per-user and total allocation quotas (a page allocates per other member, per URL and per network interface of its device); 16000 bytes
-a second per session. It needs UDP and TCP 3478 and UDP 49160-49999 open (Caddy keeps 443); the script prints the firewall rule and the
+per-user and total allocation quotas sized for one full lobby through a credential renewal (a page allocates per other member, per URL
+and per network interface of its device); 10000 bytes a second per allocation, reserved out of a 5000000 bytes a second server total;
+and coturn runs niced below `wotm_server` (`Nice=10`, `CPUWeight=20`), so voice cannot starve the game server. It needs UDP and TCP 3478 and UDP 49160-49999 open (Caddy keeps 443); the script prints the firewall rule and the
 unit lines it leaves to the deploy owner, and `--check` asks the running relay to relay to a public address with a credential minted
 from the secret: it must refuse (403). `node tools/browser_mp_test/voice_relay_check.mjs` checks the same configuration locally with
 coturn's own client: its own address relays; other loopback, private and public peers get 403; expired and forged credentials 401; STUN

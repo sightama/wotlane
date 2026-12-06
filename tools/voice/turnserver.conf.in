@@ -11,7 +11,8 @@ min-port=49160
 max-port=49999
 
 # credentials: coturn's shared-secret scheme. wotm_server mints a user "<expiry>:<random id>" with password base64(HMAC-SHA1(secret,
-# user)) on each VOICE on (--turn-ttl, 600 s), so no password is stored and a leaked one dies on its own
+# user)) on each VOICE on (--turn-ttl, 600 s), so no password is stored; past its expiry a credential opens no new allocation (one
+# already open keeps refreshing: coturn keeps the session's key)
 use-auth-secret
 static-auth-secret=@SECRET@
 realm=playwotm.com

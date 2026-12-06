@@ -25,7 +25,10 @@ on leave, capped per address and in all, its tests and a stand-in of the API) is
 The relay is closed by its configuration (`tools/voice/turnserver.conf.in`): every peer address is denied except the VM's own public
 one, there are no TCP relay endpoints, no STUN and no TLS listener; `tools/browser_mp_test/voice_relay_check.mjs` shows it with
 coturn's own client. A credential copied out of a page is still good until it expires (600 s), but only to relay between this
-server's own allocations: voice, never a general relay. coturn's shared-secret credentials cannot be revoked before they expire.
+server's own allocations: voice, never a general relay. coturn's shared-secret credentials cannot be revoked; past its expiry one opens
+no new allocation, but an allocation already open keeps refreshing (coturn keeps the session's key). wotm_server caps how many a
+connection and an address mint per credential life, and coturn's quotas and bandwidth reservation (measured: each allocation reserves
+max-bps out of bps-capacity) bound the rest.
 Prices are from Google's "Network Service Tiers pricing" and Cloudflare's "Realtime pricing" pages as read on 2026-12-05; read them
 again before counting on them.
 
