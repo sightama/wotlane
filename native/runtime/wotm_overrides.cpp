@@ -120,6 +120,7 @@ void wotmBarRect(float x0, float y0, float x1, float y1, uint8_t r, uint8_t g, u
 void wotmBarTex(float x0, float y0, float x1, float y1, uint64_t tex0, float u0, float v0, float u1, float v1);   // wotm_framecapture.inc: portrait
 void wotmBarView(int view);   // wotm_framecapture.inc: view of the bars that follow
 void wotmSoundFrame(unsigned fields, bool output);   // wotm_snd.inc: sound advances one game frame (deterministic mode)
+void wotmSoundMixUnheard(bool on);                   // wotm_snd.inc: for WOTM_SIMAB=snd (wotm_simab.inc)
 void wotmSoundBankChurn(uint32_t frame);              // wotm_snd.inc: WOTM_SND_BANKCHURN, a sound bank loaded and unloaded in the fight (a rollback check)
 wotm::rollback::Piece wotmSoundRollbackPiece();   // wotm_snd.inc: the sound engine as a rollback snapshot piece
 bool wotmSoundStreamsLoaded();                     // wotm_snd.inc: every stream's samples are in (a drop-in state hashes them)
@@ -1329,8 +1330,8 @@ namespace
             wotm_rollback::played();               // the hybrid netcode's frame cost (WOTM_ROLLBACK)
             wotm_rollback::boundary(rdram, ctx);   // snapshot, synctest (WOTM_SYNCTEST)
             wotm_dropin::boundary(rdram, ctx);     // drop-in: the first frame, the state for a joiner, a joiner's restore and catch-up
+            wotm_simab::frameStart();   // the next frame's variant and start time (WOTM_SIMAB): its window takes in frame()'s sound and hash (and, online, its wait for inputs; SIMAB runs offline)
             wotm_sync::frame(rdram, kFieldCounter, kFieldCounterAtStart, kFieldsForAverage);   // fixed step and state hash (WOTM_FIXEDSTEP, WOTM_STATEHASH)
-            wotm_simab::frameStart();   // the next frame's variant and start time (WOTM_SIMAB)
         }
         g_origWaitMinRate(rdram, ctx, runtime);
     }
@@ -3362,6 +3363,8 @@ void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes)
         wotm_sync::g_net->sendScene(frame, bytes);
 }
 bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes) { return wotm_sync::g_net && wotm_sync::g_net->takeScene(frame, bytes); }
+uint64_t wotmNetSceneWireBytes() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().wireBytes : 0u; }
+uint64_t wotmNetSceneUnopened() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().refused : 0u; }
 bool wotmNetRunning()   // and the window not closing
 {
     return wotm_sync::g_net && wotm_sync::g_net->status() == wotm_net::MatchClient::Status::Running && !wotm_sync::stopRequested();

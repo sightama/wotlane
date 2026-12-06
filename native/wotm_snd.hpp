@@ -345,29 +345,36 @@ struct VoiceState {
     void keyOn(const u8 *data, u32 avail = ~0u, BlockHistory *hist = nullptr) { adsr.attack(); counter = 0; head = count = 0; dead = 0; refill(data, avail, hist); }
     void keyOff() { if (envelope) adsr.release(); else dead = 1; }
 
-    // One output sample at 48 kHz (accumulates into l/r)
+    // One output sample at 48 kHz (accumulates into l/r). kHeard false: the voice advances exactly as it would (samples taken in, pitch
+    // counter, envelope, end), but its sample is not computed: a frame no one hears
+    template <bool kHeard = true>
     void run(s32 &l, s32 &r, const u8 *data, u32 avail, BlockHistory *hist, s32 volL, s32 volR) {
         if (dead || paused) return;
         refill(data, avail, hist);
         if (count < 4) {
             if (src.ended) { dead = 1; return; }
         }
-        // cubic interpolation (Catmull-Rom) between peek(1) and peek(2); the SPU2 uses a 4-point Gaussian
-        const float t = float(counter) / 4096.0f;
-        const float p0 = peek(0), p1 = peek(1), p2 = peek(2), p3 = peek(3);
-        float v = p1 + 0.5f * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
-        s32 s = s32(std::clamp(v, -32768.0f, 32767.0f));
+        s32 s = 0;
+        if constexpr (kHeard) {
+            // cubic interpolation (Catmull-Rom) between peek(1) and peek(2); the SPU2 uses a 4-point Gaussian
+            const float t = float(counter) / 4096.0f;
+            const float p0 = peek(0), p1 = peek(1), p2 = peek(2), p3 = peek(3);
+            float v = p1 + 0.5f * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+            s = s32(std::clamp(v, -32768.0f, 32767.0f));
+        }
         counter += std::min<u32>(pitch, 0x3fff);
         int steps = int(counter >> 12);
         counter &= 0xfff;
         while (steps-- > 0 && count > 0) { head = (head + 1) & 63; --count; }
         if (envelope) {
-            s = (s * adsr.level) >> 15;
+            if constexpr (kHeard) s = (s * adsr.level) >> 15;
             adsr.run();
             if (adsr.phase == Adsr::Stopped) dead = 1;
         }
-        l += (s * volL) >> 15;
-        r += (s * volR) >> 15;
+        if constexpr (kHeard) {
+            l += (s * volL) >> 15;
+            r += (s * volR) >> 15;
+        }
     }
 };
 
@@ -611,6 +618,9 @@ public:
     }
     void setFrameLocked(bool on) { frameLocked_ = on; }
     bool frameLocked() const { return frameLocked_; }
+    // Mix a frame no one hears all the same (true) or only advance its state (false, the default). The same state either way; the
+    // switch is for timing one against the other (WOTM_SIMAB=snd). Game thread only
+    void setMixUnheard(bool on) { mixUnheard_ = on; }
     // One game frame with `fields` fields: mixes 800 frames per field (48000 / 60) on the game thread and queues them for the audio thread
     // (at most ~0.25 s queued: if the device stops, the oldest is dropped). `queue` false: the state advances, nothing is heard (a frame
     // run again by a rollback was heard the first time)
@@ -621,6 +631,10 @@ public:
             if (queue) ++frames_;   // frames a rollback runs again are not new
             retired_.erase(std::remove_if(retired_.begin(), retired_.end(), [&](const Retired &r) { return frames_ - r.frame > kRetireFrames; }),
                            retired_.end());
+        }
+        if (!queue && !mixUnheard_) {   // no one hears it: the state advances, no samples are computed
+            advanceUnheard(800u * fields);
+            return;
         }
         std::vector<s16> &buf = frameBuf_;
         buf.resize(size_t(2) * 800u * fields);
@@ -901,20 +915,47 @@ private:
     }
 
     // ---- mixing
-    void render(s16 *out, unsigned frames) {
+    void render(s16 *out, unsigned frames) { renderFrames<true>(out, frames); }
+    // `frames` output frames' worth of engine time with no samples computed (VoiceState::run<false>): the state they leave is render's.
+    // Between two ticks (the only place voices start, stop or change) the voices don't touch each other, so each one runs through the
+    // whole stretch in turn instead of all of them sample by sample
+    void advanceUnheard(unsigned frames) { renderFrames<false>(nullptr, frames); }
+    template <bool kHeard>
+    void renderFrames(s16 *out, unsigned frames) {
         std::lock_guard<std::mutex> g(m_);
         for (int j = 0; j < voiceHigh_; ++j)   // how far each stream's samples are in, read once per call
             if (st_.voices[size_t(j)].used) avail_[size_t(j)] = availOf(st_.voices[size_t(j)]);
+        if constexpr (!kHeard) {
+            s32 l = 0, r = 0;
+            for (unsigned i = 0; i < frames;) {
+                if (st_.tickPhase == 0) tickAll();
+                const unsigned n = std::min(frames - i, unsigned(kTickSamples - st_.tickPhase));
+                for (int j = 0; j < voiceHigh_; ++j) {
+                    VoiceState &v = st_.voices[size_t(j)];
+                    if (!v.used) continue;
+                    BlockHistory *hist = hist_[size_t(j)].empty() ? nullptr : hist_[size_t(j)].data();
+                    for (unsigned k = 0; k < n && !v.dead && !v.paused; ++k)
+                        v.run<false>(l, r, voiceData_[size_t(j)], avail_[size_t(j)], hist, 0, 0);
+                }
+                st_.tickPhase = int((unsigned(st_.tickPhase) + n) % unsigned(kTickSamples));
+                i += n;
+            }
+            while (voiceHigh_ > 0 && !st_.voices[size_t(voiceHigh_ - 1)].used) --voiceHigh_;
+            return;
+        }
         for (unsigned i = 0; i < frames; ++i) {
             if (st_.tickPhase == 0) tickAll();
             st_.tickPhase = (st_.tickPhase + 1) % kTickSamples;
             s32 l = 0, r = 0;
             for (int j = 0; j < voiceHigh_; ++j)
                 if (st_.voices[size_t(j)].used)
-                    st_.voices[size_t(j)].run(l, r, voiceData_[size_t(j)], avail_[size_t(j)], hist_[size_t(j)].empty() ? nullptr : hist_[size_t(j)].data(),
-                                              volL_[size_t(j)], volR_[size_t(j)]);
-            out[2 * i] = s16(std::clamp(l, -32768, 32767));
-            out[2 * i + 1] = s16(std::clamp(r, -32768, 32767));
+                    st_.voices[size_t(j)].run<kHeard>(l, r, voiceData_[size_t(j)], avail_[size_t(j)],
+                                                      hist_[size_t(j)].empty() ? nullptr : hist_[size_t(j)].data(),
+                                                      volL_[size_t(j)], volR_[size_t(j)]);
+            if constexpr (kHeard) {
+                out[2 * i] = s16(std::clamp(l, -32768, 32767));
+                out[2 * i + 1] = s16(std::clamp(r, -32768, 32767));
+            }
         }
         while (voiceHigh_ > 0 && !st_.voices[size_t(voiceHigh_ - 1)].used) --voiceHigh_;
     }
@@ -1363,6 +1404,7 @@ private:
     u32 hostBanks_ = 0, frames_ = 0, refused_ = 0, peakSounds_ = 0, peakVoices_ = 0;
     s16 scratch_ = 0;
     std::atomic<bool> frameLocked_{false};
+    bool mixUnheard_ = false;   // setMixUnheard (game thread only)
     std::mutex ringM_;
     std::deque<std::array<s16, 2>> ring_;   // frame-locked sound: mixed on the game thread, drained by the audio thread
     std::function<void(const s16 *, size_t)> sink_;   // setSink (game thread only)

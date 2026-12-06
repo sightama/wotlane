@@ -5,6 +5,7 @@
 #include "wotm_confighash.hpp"
 #include "wotm_lockstep.hpp"
 #include "wotm_net_clock.hpp"
+#include "wotm_net_scenezip.hpp"
 #include "wotm_net_holdback.hpp"
 #include "wotm_net_quorum.hpp"
 #include "wotm_net_load.hpp"
@@ -1663,6 +1664,71 @@ namespace
 
     // a frame splits into parts in order, and they put it back together; a part of a newer frame drops an older one still coming, and
     // a part out of place (a gap, another total) drops the frame
+    // a frame of drawing like the copy's, `n` bytes: mostly what the frame before had (not compressible alone), a little moved
+    std::vector<uint8_t> drawingOf(uint32_t f, size_t n = 60000)
+    {
+        std::vector<uint8_t> b(n);
+        uint32_t x = 2463534242u;   // the static part: the same every frame, not compressible alone (xorshift32)
+        for (size_t i = 0; i < b.size(); ++i)
+        {
+            x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+            b[i] = static_cast<uint8_t>(x >> 24);
+        }
+        for (size_t i = 0; i < 2000; ++i)
+            b[(i * 29 + f * 7) % b.size()] = static_cast<uint8_t>(f + i);   // what moved
+        return b;
+    }
+
+    // the stream to a thin spectator: the first frame alone, then each against the one before, back byte for byte; a frame against the
+    // one before is far smaller than alone
+    TEST(scenezip_packs_each_frame_against_the_one_before)
+    {
+        wotm_net::scenezip::Packer pack;
+        wotm_net::scenezip::Unpacker unpack;
+        std::vector<uint8_t> msg, raw;
+        size_t first = 0, later = 0;
+        for (uint32_t f = 10; f < 20; ++f)
+        {
+            CHECK(pack.pack(f, drawingOf(f), msg));
+            (f == 10 ? first : later) += msg.size();
+            CHECK(unpack.unpack(f, msg, raw) && raw == drawingOf(f));
+        }
+        CHECK(later / 9 * 4 < first);
+        CHECK(first < 70000u);
+    }
+
+    // a reader that lacks the frame a message is packed against refuses it until the next one packed alone (one every kKeyEvery)
+    TEST(scenezip_refuses_a_frame_against_one_it_does_not_have)
+    {
+        wotm_net::scenezip::Packer pack;
+        wotm_net::scenezip::Unpacker unpack;
+        std::vector<uint8_t> msg, raw;
+        CHECK(pack.pack(1, drawingOf(1), msg) && unpack.unpack(1, msg, raw));
+        CHECK(pack.pack(2, drawingOf(2), msg));   // this one is lost
+        CHECK(pack.pack(3, drawingOf(3), msg) && !unpack.unpack(3, msg, raw));
+        bool back = false;
+        for (uint32_t f = 4; f < 4 + wotm_net::scenezip::kKeyEvery && !back; ++f)
+            back = pack.pack(f, drawingOf(f), msg) && unpack.unpack(f, msg, raw) && raw == drawingOf(f);
+        CHECK(back);
+    }
+
+    // bytes that are no packed frame (cut, garbage, a size past kMaxScene) are refused, and the reader's base stays as it was
+    TEST(scenezip_refuses_bad_bytes)
+    {
+        wotm_net::scenezip::Packer pack;
+        wotm_net::scenezip::Unpacker unpack;
+        std::vector<uint8_t> msg, raw;
+        CHECK(pack.pack(1, drawingOf(1), msg) && unpack.unpack(1, msg, raw));
+        CHECK(pack.pack(2, drawingOf(2), msg));
+        std::vector<uint8_t> cut(msg.begin(), msg.begin() + static_cast<std::ptrdiff_t>(msg.size() / 2));
+        CHECK(!unpack.unpack(2, cut, raw));
+        std::vector<uint8_t> big = msg;
+        big[5] = 0xFF, big[6] = 0xFF, big[7] = 0xFF, big[8] = 0x7F;   // the size it says it opens to
+        CHECK(!unpack.unpack(2, big, raw));
+        CHECK(!unpack.unpack(2, std::vector<uint8_t>(40, 7), raw) && !unpack.unpack(2, {}, raw));
+        CHECK(unpack.unpack(2, msg, raw) && raw == drawingOf(2));   // the real one still opens: the base did not move
+    }
+
     TEST(proto_scene_parts_split_and_assemble_newest_first)
     {
         std::vector<uint8_t> a(70000), b(100);
@@ -9040,14 +9106,8 @@ namespace
         return c;
     }
 
-    // the bytes the test copy sends as the drawing of frame `f`: three parts long, its content tied to the frame
-    std::vector<uint8_t> sceneOf(uint32_t f)
-    {
-        std::vector<uint8_t> b(70000);
-        for (size_t i = 0; i < b.size(); ++i)
-            b[i] = static_cast<uint8_t>(f * 31u + i);
-        return b;
-    }
+    // the bytes the test copy sends as the drawing of frame `f`: three parts long alone, its content tied to the frame
+    std::vector<uint8_t> sceneOf(uint32_t f) { return drawingOf(f, 70000); }
 
     // the test copy's drawing, sent every 30 ms while it plays, as the game's copy sends each frame's (WOTM_THIN_STREAM)
     struct SceneSender
@@ -9110,6 +9170,10 @@ namespace
         CHECK(got == sceneOf(first));
         CHECK(waitFor([&] { return wes.takeScene(frame, got) && frame > first + 20u; }, 5000));
         CHECK(got == sceneOf(frame));
+        // packed against the frame before, far under the 70 KB each opens to (and the first alone, about 70 KB)
+        CHECK(waitFor([&] { return wes.sceneStats().frames >= 20u; }, 10000));
+        const MatchClient::SceneStats st = wes.sceneStats();
+        CHECK(st.wireBytes * 4u < st.frames * 70000u && st.refused == 0u);
         CHECK(wes.newestFrame() == startFrames && startFrames < 16u && wes.status() == MatchClient::Status::Running);   // 16: past any delay
         CHECK(!ana->failed && !copy->failed);
     }
@@ -9176,10 +9240,7 @@ namespace
                 while (!stop)
                 {
                     const uint32_t f = copy.frame;
-                    std::vector<uint8_t> b(bytes);
-                    for (size_t i = 0; i < b.size(); ++i)
-                        b[i] = static_cast<uint8_t>(f * 7u + i * 3u);
-                    copy.client.sendScene(f, b);
+                    copy.client.sendScene(f, drawingOf(f, bytes));
                     std::this_thread::sleep_for(std::chrono::milliseconds(everyMs));
                 }
             });
@@ -9217,7 +9278,7 @@ namespace
         uint32_t first = 0, frame = 0;
         std::vector<uint8_t> got;
         CHECK(waitFor([&] { return wes.takeScene(first, got); }, 10000));
-        CHECK(got.size() == 1500000u && got[1000] == static_cast<uint8_t>(first * 7u + 3000u));
+        CHECK(got == drawingOf(first, 1500000));   // the first frame goes alone: about 1.5 MB, 46 parts
         CHECK(waitFor([&] { return wes.takeScene(frame, got) && frame > first; }, 10000));
         CHECK(wes.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
     }

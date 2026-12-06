@@ -1,0 +1,78 @@
+# The headless copy's frame at 8 and 16 monsters: profile and the first win (2026-12-06)
+
+The plan runs the game on the server (the headless copy, #310/#311) and aims at 16 monsters. This profiles the headless game at 8
+and 16 monsters and takes the biggest bit-exact win the profile shows.
+
+## Method
+
+- Build: `wip/browser` at 8035e568 with `docs/investigacoes/2026-12-05/scale-measurements/measure.patch` applied for the run only (its
+  scene-bytes hunks no longer apply after the drawing split of #320 and are left out; profiling does not need them). Never committed.
+- `tools/sample_game.sh` (macOS `sample`, 25 s after the fight is under way) on the headless game (`WOTM_HEADLESS=1`), unpaced, AI on
+  every seat, 30 Hz step, Central:
+  - 8 monsters: `--match 3,1,2,4,5,7,8,9,1`;
+  - 16 monsters: `--match 3,1,2,4,5,7,8,9,10,11,3,1,2,4,5,7,1 WOTM_SCALE16=1 WOTM_PLAYERS=4`.
+- Shares are of the game thread's busy samples (`tools/sample_top.py`).
+- Both configurations walk 4 views a frame (`WOTM_FIELDLOG`'s `views=4`), and so does an 8-player world fight's copy
+  (`tools/headless_cost.sh`, `WOTM_PLAYERS=8`).
+
+## Where the headless frame goes (before)
+
+| inclusive, % of the game thread | 8 monsters | 16 monsters |
+|---|---|---|
+| `hier` (the hierarchy walk, 4 views) | 22 | 43 |
+| the sound engine (`wotmSoundFrame`) | 21 | 12 |
+| `executeVU0Microprogram` (inside the walk mostly) | 11 | 19 |
+| `TheGame::Update` and `Update2` (game logic, collision) | about 40 | about 26 |
+| dispatch overhead (`dispatchGuestBranch` self, `checkpointDue`, `lookupFunction`) | about 6 | about 6 |
+
+Top self times at 8 monsters: `snd::Engine::render` 12.2%, `hierTraverseAsm` 5.5%, `snd::Adsr::run` 4.3%, `snd::VoiceState::refill`
+3.6%, VU0 program `0x1a8` 3.2%, `dispatchGuestBranch` 3.2%, `hdSphereVsPolyCollis` 2.7%. At 16: `hierTraverseAsm` 10.9%, `render`
+6.2%, VU0 `0x1a8` 6.1%, `dispatchGuestBranch` 2.8%, `checkpointDue` 2.4%.
+
+## The win: a frame no one hears is not mixed
+
+The sound engine is game state in a fixed-step match (the game polls whether a sound still plays), so it advances on the game thread
+every frame (`wotmSoundFrame`). A frame no one hears (every frame of the headless copy, a rollback's redone frame, a drop-in
+catch-up) mixed its samples all the same and threw them away. Now such a frame advances each voice exactly as mixing does (the
+samples taken in, the pitch counter, the envelope, the end) without the interpolation and the volume, and runs each voice through
+the whole stretch between two engine ticks in turn instead of all of them sample by sample (voices only start, stop or change at a
+tick). The engine state is the same bytes (unit test `sound_engine_unheard_frames_reach_the_same_state`).
+
+Timed with `WOTM_SIMAB=snd` (old arm: the unheard frames mixed anyway), interleaved every frame in one run, game-thread CPU:
+
+| | old -> new, ms per frame | saved |
+|---|---|---|
+| headless, 8 monsters, 30 Hz | 5.824 -> 5.088 | 0.74 ms (se 0.014), 12.7% |
+| headless, 16 monsters, 30 Hz | 13.861 -> 12.945 | 0.92 ms (se 0.036), 6.6% |
+| windowed 1 vs 1, synctest 2 back, redone frames | 2.609 -> 2.513 | 0.10 ms, 3.7% |
+
+The interpolation alone (without the voice-by-voice loop) saved 0.33 and 0.40 ms. SIMAB's window had to move before
+`wotm_sync::frame` to see this at all: it used to start after the frame boundary's sound and hash.
+
+Browsers (redone frames of a synctest, 2 back, 4 minutes, wall clock, the same `WOTM_SIMAB=snd`):
+
+| redone frame, old -> new | 1 vs 1 | 8 monsters, 30 Hz |
+|---|---|---|
+| Chrome | 3.609 -> 3.455 ms (-4.3%) | 8.438 -> 7.946 ms (-5.8%) |
+| Chromium (bundled) | 3.651 -> 3.510 ms (-3.9%) | 8.579 -> 8.014 ms (-6.6%) |
+| Firefox (bundled) | 7.389 -> 7.213 ms (-2.4%) | 14.312 -> 13.677 ms (-4.4%) |
+
+Bit-exactness: native and wasm unit tests; native synctest 1 vs 1 11,400 checks and 8 monsters 5,100, 0 mismatches;
+`tools/headless_check.sh` (headless against windowed, 8 monsters): identical on all 2,611 compared frames; browser synctests 0 mismatches
+(Chrome 12,600 and 4,500 checks, Chromium 12,900 and 4,500, Firefox 6,600 and 3,300); desync matrix (`desync.mjs --cases 3,4,8
+--scenarios baseline,pause --firefox 1`): 4 PASS, 2 OVERLOAD (the 8-player lobby on a loaded host, inconclusive), no state difference.
+
+## What is left, by the profile
+
+- **The walk (43% at 16 monsters).** It runs once per view and pass, 4 views even in an 8-player world fight's copy. Skipping the
+  views the copy does not need would change RAM the state hash covers (the members walk 4 views too), so it is not bit-exact as the
+  state is defined today. Making the walk itself faster was tried before (`docs/investigacoes/2026-12-01/sim-speed/README.md`,
+  section 1: guest registers in host registers, no gain). Inside it: `hierTraverseAsm` 23.5%, VU0 programs about 25%,
+  `pktAddVu1ObjAsm` 4.3% (the VU1 packets nobody draws natively; risky, item G3 of `723b110:docs/investigacoes/2026-10-23/performance_vistas.md`).
+- **The rest of the sound (about 7% at 8 monsters after the change):** the envelope (`Adsr::run`) and the ADPCM decode per sample.
+- **Dispatch overhead, about 6%:** `dispatchGuestBranch` looks a function up twice (`hasFunction`, then `lookupFunction`), writes a
+  `thread_local` debug ring on every call (`pushDispatchPc`: `_tlv_get_addr` 0.7 to 0.9% on macOS, cheap on Linux), and every
+  checkpoint does a map lookup for `GIF_STAT` in `advanceEeTimers`. Each piece is 0.4 to 2%; together perhaps 1.5% on macOS, under
+  1% on Linux. All in the PS2Recomp seam.
+- **The VU0 wrapper's copies (about 3.5% at 16):** they go only if the generated programs read and write the EE context directly
+  (`docs/investigacoes/2026-12-01/sim-speed/README.md`, "Next").

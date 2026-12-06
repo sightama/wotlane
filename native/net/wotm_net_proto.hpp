@@ -26,12 +26,13 @@ namespace wotm_net::proto
     // world fight whose members are all at 4; 5: spectators (the WATCH line, MATCH watch=1, MEMBERS watching=, WORLD and LOBBY
     // watching=, and Welcome with kWatcherSlot on the match connection of a client that asked to watch); 6: the server clock (MATCH
     // clock=1: the member's own inputs are proposals, and the server sends it its own seat's sealed inputs too); 7: thin spectators
-    // (HELLO thin=1, MATCH thin=1, and the ScenePart match message: the server copy's drawing instead of inputs)
-    constexpr int kWire = 7;
+    // (HELLO thin=1, MATCH thin=1, and the ScenePart match message: the server copy's drawing instead of inputs); 8: a thin spectator's
+    // frames come packed with zstd against the frame before (wotm_net_scenezip.hpp), and only a client at 8 is one
+    constexpr int kWire = 8;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
     constexpr int kWireClock = 6;
-    constexpr int kWireThin = 7;
+    constexpr int kWireThin = 8;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kMaxPlayers = 8;   // 4 in the game's player slots and 4 in AI slots driven by the network (wotm_multi.inc)
     constexpr uint16_t kDefaultPort = 7777;

@@ -323,7 +323,8 @@ from before it), so the wire changes only by adding, and every addition is negot
   `WATCH` line, `MATCH watch=1`, the `watching=` fields of `MEMBERS`, `WORLD` and `LOBBY`, and `Welcome` with `kWatcherSlot` on the
   match connection of a client that asked to watch. Level 6 adds the server clock (see "The server clock"): `MATCH clock=1`, in a
   world fight whose members are all at 6, with a member's own seat's sealed inputs in its `Inputs` and `ackOwn` counting its proposals.
-  Level 7 adds thin spectators (see "Thin spectators"): `HELLO thin=1`, `MATCH thin=1` and the `ScenePart` match message.
+  Level 7 adds thin spectators (see "Thin spectators"): `HELLO thin=1`, `MATCH thin=1` and the `ScenePart` match message; at level 8
+  a thin spectator's frames come packed (`wotm_net_scenezip.hpp`), and only a client at 8 is one.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -565,8 +566,8 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
 With `--thin-stream` (and `--sim-exe`), a spectator whose device only draws watches a world fight without running the game: it gets
 the server's copy's drawing of each frame instead of the inputs. Design: `docs/investigacoes/2026-12-06/thin-client/README.md`.
 
-- **Asking for it:** the client says `thin=1` in its `HELLO` (and wire level 7); its `WATCH` then gets `MATCH ... watch=1 thin=1`, with
-  no `join=1` even mid-fight, since it needs no state. A client below level 7, a server without `--thin-stream`, or one with
+- **Asking for it:** the client says `thin=1` in its `HELLO` (and wire level 8); its `WATCH` then gets `MATCH ... watch=1 thin=1`, with
+  no `join=1` even mid-fight, since it needs no state. A client below level 8, a server without `--thin-stream`, or one with
   `--spectate-delay` (the drawing is live, and the delay is there against ghosting) gives a plain spectator's `MATCH`.
 - **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; a newer frame replaces one
   not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
@@ -574,15 +575,21 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
 - **The server** keeps the newest whole frame, while some thin spectator watches, and sends each one a frame a part at a time, every
   part once its connection took the one before (`Server::sendScenes`, as the state's parts go: a WebSocket may hold
   `LineSocket::kMaxQueued`, 256 KB, and a frame can be bigger); a frame on its way is finished, then the newest goes. A slow device gets
-  fewer frames and the server never queues more than a part for it. A thin spectator gets no inputs (its `need` stays `kNoFrame`), holds
+  fewer frames and the server never queues more than a part for it. Each frame goes packed for that spectator (`scenezip::Packer`, one
+  per spectator): zstd (vendored, `native/third_party/zstd`) with the frame it sent that spectator before as the dictionary, since most of
+  a frame is what the one before had; the first frame and one every 300 go alone, and one that packs past `kMaxScene` is not sent.
+  Packing runs on the server's thread: about 0.25 to 0.5 ms a frame a spectator with 8 to 16 monsters. A thin spectator gets no inputs (its `need` stays `kNoFrame`), holds
   no input back, is never "behind", and counts in the spectators' cap; at most `thinSpectators` (2) per fight, the rest watch as plain
   ones. It needs the copy live: a fight whose copy did not start gives a plain spectator, and when the copy leaves, each thin spectator
   is taken out ("the server's drawing of this fight stopped; watch again"). It needs no state, so a fight without drop-in takes it
   mid-fight.
 - **The copy** sends a frame only once the one before has left (`Transport::drained`), so no queue of frames builds behind a slow server.
-- **The spectator** puts each frame back together (`proto::SceneAssembly`: a newer frame drops one still arriving) and takes the newest
-  (`MatchClient::takeScene`).
-- **Checks:** `wotm_net_test proto_scene` (the part bounds, splitting and assembling, a newer frame dropping one still arriving) and `thin_`
+- **The spectator** puts each frame back together (`proto::SceneAssembly`: a newer frame drops one still arriving), unpacks every one
+  against the one before as it comes (`scenezip::Unpacker`; one packed against a frame it does not have waits for the next frame alone),
+  and takes the newest (`MatchClient::takeScene`); `MatchClient::sceneStats` counts the frames, their bytes on the wire and those that
+  did not open.
+- **Checks:** `wotm_net_test scenezip_` (each frame against the one before, far smaller than alone; a frame against a missing one waits
+  for the next alone; bad bytes refused), `proto_scene` (the part bounds, splitting and assembling, a newer frame dropping one still arriving) and `thin_`
   (a thin spectator gets the copy's newest frames whole and no inputs, over WebSocket too with frames past the queue's 256 KB; a plain
   spectator, an older build, a server without the flag or with a spectate delay get none; the cap; the copy needed; no drop-in needed).
 
