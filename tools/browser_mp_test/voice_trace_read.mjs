@@ -21,6 +21,10 @@ if (t0 === undefined) {
   process.exit(1);
 }
 const s0 = speaker ? (from ? markAt(speaker, from) : speaker.samples[0]?.t) : null;
+if (speaker && s0 === undefined) {
+  console.log(`the speaker's trace has no mark containing "${from}" (marks only one page made, such as talk, cannot line the two up); its marks: ${speaker.events.filter((e) => e[1] === 'mark').map((e) => e[2]).join(' | ')}`);
+  process.exit(1);
+}
 
 console.log('events:');
 for (const [t, kind, ...rest] of listener.events) if (t >= t0 - 2000 && t <= t0 + seconds * 1000) console.log(`  L ${((t - t0) / 1000).toFixed(2).padStart(7)} ${kind} ${rest.join(' ')}`);

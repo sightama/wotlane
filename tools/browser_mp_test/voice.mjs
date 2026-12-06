@@ -156,14 +156,19 @@ try {
     browser = await pw.chromium.launch(opts);
   }
   const players = [];
+  const localVoice = live && process.argv.includes('--local-voice'), served = new Set();
   const tag = live ? `-${Math.random().toString(16).slice(2, 6)}` : '';   // live: names nobody else in the world has
   const [A, B] = [`Ana${tag}`, `Bia${tag}`];
   for (const [name, monster] of [[A, '3'], [B, '5']]) {
     const context = await browser.newContext({ viewport: { width: 640, height: 400 }, ...(browserKind === 'firefox' ? {} : { permissions: ['microphone'] }) });
     // --local-voice: the live site with this checkout's voice modules in place of its own (a fix proven against the live relay and server
     // before it is deployed)
-    if (live && process.argv.includes('--local-voice'))
-      await context.route(/\/voice[a-z_]*\.js(\?.*)?$/, (route) => route.fulfill({ path: join(REPO, 'web', new URL(route.request().url()).pathname.split('/').pop()), contentType: 'text/javascript' }));
+    if (localVoice)
+      await context.route(/\/voice[a-z_]*\.js(\?.*)?$/, (route) => {
+        const file = new URL(route.request().url()).pathname.split('/').pop();
+        served.add(file);
+        return route.fulfill({ path: join(REPO, 'web', file), contentType: 'text/javascript' });
+      });
     if (tracing) await context.addInitScript(TRACE, name === A ? B : A);
     await context.addInitScript(RECORD);
     const page = await context.newPage();
@@ -187,6 +192,8 @@ try {
   for (let i = 0; i < 60 && !(await linked()); i++) await sleep(250);
   check('both pages turned voice on with a microphone and linked to each other', await linked(),
     JSON.stringify(await Promise.all(players.map((p) => p.page.evaluate(() => window.wotmVoice.state())))));
+  // a site that renamed its voice modules would run its own code here unnoticed
+  if (localVoice) check('--local-voice: the pages run this checkout\'s voice.js', served.has('voice.js'), [...served].join(' '));
 
   // relay only: the pair each link uses is relay on both ends, and nothing a page sent carried another kind of address
   // the two pages' links to each other, and (live) every other link that has connected: a third player's link still being set up
