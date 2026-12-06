@@ -15,6 +15,7 @@
 //   WOTM_PADLOG=<frames>: logs every scePad* call the game makes in its first <frames> frames (see padLogged).
 //   WOTM_NET=<host>:<port>, WOTM_NETTOKEN=<token>, WOTM_NETNAME=<name>: network match through wotm_server (see "Network match" below).
 //   WOTM_NETBOTS=<seats>, WOTM_NETJOIN=1: a world fight's bot seats (MATCH bots=) and a late joiner's join (MATCH join=1; wotm_dropin.inc).
+//   WOTM_NETWATCH=1: a spectator (MATCH watch=1): it runs the fight from every seat's inputs and sends none of its own (wotm_dropin.inc).
 namespace wotm_sync
 {
     constexpr uint32_t kGuestRam = 32u * 1024u * 1024u, kBlocks = 256u, kBlockSize = kGuestRam / kBlocks;
@@ -600,10 +601,15 @@ namespace wotm_sync
         wotm_netstatus::setMessage("");
         g_inputDelay = g_net->delay();
         wotm_netstatus::g_delay = g_inputDelay;
-        wotm::mouse::g_netPlayer.store(g_net->localPlayer(), std::memory_order_relaxed);
+        wotm_netstatus::g_watching = g_net->watching();
+        wotm_netstatus::setNames(g_net->names());
+        wotm::mouse::g_netPlayer.store(g_net->localPlayer(), std::memory_order_relaxed);   // -1 for a spectator: the keyboard and mouse drive no seat
         wotm_dropin::started(g_inputDelay);
-        std::fprintf(stderr, "[net] start: player %d of %d, delay %u frames, ping %u ms\n", g_net->localPlayer() + 1, g_net->players(),
-                     g_inputDelay, g_net->rttMs());
+        if (g_net->watching())
+            std::fprintf(stderr, "[net] start: watching the fight of %d, delay %u frames, ping %u ms\n", g_net->players(), g_inputDelay, g_net->rttMs());
+        else
+            std::fprintf(stderr, "[net] start: player %d of %d, delay %u frames, ping %u ms\n", g_net->localPlayer() + 1, g_net->players(),
+                         g_inputDelay, g_net->rttMs());
     }
 
     // End of the frame: the next one only starts with everyone's inputs for it. Stalled for more than 250 ms, the screen says who is
@@ -627,6 +633,8 @@ namespace wotm_sync
     void netWaitFrame(uint32_t frame)
     {
         wotm_netstatus::g_pingMs = g_net->rttMs();
+        if (g_net->watching())   // how far behind the newest input this spectator runs (the corner's "n frames behind")
+            wotm_netstatus::g_lag = g_net->newestFrame() > frame ? g_net->newestFrame() - frame : 0u;
         netAwayUpdate();
         if (g_net->waitFrame(frame, 0))
             return;
@@ -831,6 +839,7 @@ namespace wotm_sync
         // a world fight (MATCH bots=): the seats the AI holds from the start, and whether this PC joins it in progress (wotm_dropin.inc)
         c.bots = wotm_net::proto::seatList(std::getenv("WOTM_NETBOTS") ? std::getenv("WOTM_NETBOTS") : "", kControllers);
         c.lateJoin = std::getenv("WOTM_NETJOIN") && std::strcmp(std::getenv("WOTM_NETJOIN"), "1") == 0;
+        c.watch = std::getenv("WOTM_NETWATCH") && std::strcmp(std::getenv("WOTM_NETWATCH"), "1") == 0;   // a spectator (MATCH watch=1)
         g_net = std::make_unique<wotm_net::MatchClient>();
         std::string err;
         if (!g_net->start(c, err))

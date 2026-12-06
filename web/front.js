@@ -1,7 +1,7 @@
 // ABOUTME: The browser version's front panel: single player, or an online lobby on the game server (Host shows a 4-letter code,
 // ABOUTME: Join takes one). When the owner starts, every member's game loads with the match environment (boot.js wotmStart).
 import { isSubmitEnter } from './enter_key.js';
-import { LobbyClient, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv } from './lobby.js';
+import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
 import { cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
@@ -18,6 +18,7 @@ import { dismissFirefoxTip, firefoxTip } from './firefox_tip.js';
 import { lobbyBuildUrl, siteRoot } from './builds.js';
 import { mountHold } from './hold_note.js';
 import { clearRejoin, isInMatchError, isRejoinTokenError, leavingPage, peekRejoin, retryRejoin, storeRejoin } from './rematch.js';
+import { TALK_KEY, mountVoice } from './voice_ui.js';
 
 const MONSTERS = [[1, 'Congar'], [2, 'Robo-47'], [3, 'Togera'], [4, 'Ultra V'], [5, 'Preytor'], [7, 'Kineticlops'], [8, 'Magmo'],
   [9, 'Raptros'], [10, 'Agamo'], [11, 'Zorgulon']];
@@ -75,6 +76,7 @@ async function buildId() {
 const cleanName = (s) => s.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16);
 
 let lobby = null;
+let voiceUi = null;   // the voice chat controls of the lobby this page is in (web/voice_ui.js)
 let entering = false;   // a connection to a lobby is being made: Single player, Host and Join stay off until it ends
 let owner = false;
 let myName = '';
@@ -84,6 +86,7 @@ let healths = {};   // each member's device health (HEALTH), by name
 let myMonster = 0;   // the monster the server last accepted
 let inWorld = false;   // the lobby this page is in is the global world: no code, owner or settings, a countdown instead
 let lastWorld = null;   // the newest WORLD line, which can arrive before the card is up
+let spectating = false;   // this page watches the world's fight rather than fighting (WATCH; docs/ONLINE.md "Watching a fight")
 
 // the owner picks the stage, wins and modifiers and starts; a guest sees them. The server hands the lobby on when the owner leaves
 function setOwner(isOwner) {
@@ -119,8 +122,9 @@ function showWorldCard() {
   $('copyInvite').hidden = true;
   $('guestSettings').hidden = true;
   $('start').hidden = true;
+  $('playInstead').hidden = !spectating;   // a watcher of a waiting world can take a seat before the fight starts
   showFreeSpecies();
-  say(lastWorld ? worldStatusLine(lastWorld) : 'Waiting for the fight to start.');
+  say(lastWorld ? worldStatusLine(lastWorld, { watching: spectating }) : spectating ? 'Waiting for the fight to start. You are watching.' : 'Waiting for the fight to start.');
 }
 
 // The vote on the next city, over the game while the server says it is open: one button per city with its votes and the key that votes
@@ -131,7 +135,7 @@ let myVote = null;
 let newestWorld = null;   // the newest WORLD line: a press shows its vote on this, not on the line the buttons were built from
 let drawnVote = '';   // what the panel's buttons show now: they are rebuilt only when it changes, so a press and the focus are not lost each second
 let shownVote = null;   // the view the panel shows (the keys listen to it)
-let voteUsedKeys = null;   // the keys the player's buttons take (settings.ini, read once; the defaults until then and if the read fails): the vote keys avoid them
+let voteUsedKeys = null;   // the keys the player's buttons take (settings.ini, read once; the defaults until then and if the read fails) and voice chat's talk key: the vote keys avoid them
 let voteKeysRead = null;
 let voteClient = null;   // the lobby connection whose vote is shown (the keys vote on it)
 function showVote(w, client) {
@@ -139,12 +143,12 @@ function showVote(w, client) {
   voteClient = client;
   if (w?.vote && !voteKeysRead) {
     voteKeysRead = navigator.storage?.getDirectory?.().then(readSettings).then((text) => {
-      voteUsedKeys = boundKeys(text, globalThis.CONTROLS);
+      voteUsedKeys = [...boundKeys(text, globalThis.CONTROLS), TALK_KEY];
       if (newestWorld) drawVote(voteView(newestWorld, myVote, voteUsedKeys), client);
     }).catch(() => {}) ?? Promise.resolve();
-    voteUsedKeys ??= boundKeys('', globalThis.CONTROLS);
+    voteUsedKeys ??= [...boundKeys('', globalThis.CONTROLS), TALK_KEY];
   }
-  drawVote(voteView(w, myVote, voteUsedKeys), client);
+  drawVote(spectating ? null : voteView(w, myVote, voteUsedKeys), client);   // watchers don't vote
 }
 
 function castVote(c, client) {
@@ -205,7 +209,7 @@ let leavingForNextCity = false;   // the lobby's line and the match's refusal bo
 function leaveForNextCity(w) {
   if (leavingForNextCity) return;
   leavingForNextCity = true;
-  storeWorldRejoin(tabStorage(), { name: myName, monster: myMonster }, Date.now());
+  storeWorldRejoin(tabStorage(), { name: myName, monster: myMonster, watch: spectating }, Date.now());
   say(worldStatusLine(w));
   const reload = window.wotmReloadWhenDone ?? ((work, o) => Promise.resolve(work).then(() => location.reload()));
   reload(new Promise((r) => setTimeout(r, 1200)), { ms: 3000 });
@@ -215,8 +219,8 @@ function leaveForNextCity(w) {
 window.wotmCityName = cityName;
 window.wotmWorldRotated = (next) => leaveForNextCity({ rotating: true, next, stage: null });
 
-// the reloaded page of a player the rotation moved: the same name and monster in the world again; the world is still emptying for a moment,
-// so a refusal is tried again a few times
+// the reloaded page of a player the rotation moved: the same name and monster in the world again (a watcher as a watcher); the world is
+// still emptying for a moment, so a refusal is tried again a few times
 async function rejoinWorld(who) {
   for (let tries = 1; ; tries++) {
     if (front.hidden || lobby || entering) return;   // the player has chosen something else
@@ -224,7 +228,7 @@ async function rejoinWorld(who) {
       $('name').value = who.name;
       $('monster').value = who.monster;
     }
-    if (await joinWorld()) return;
+    if (await (who.watch ? watchWorld() : joinWorld())) return;
     await new Promise((r) => setTimeout(r, 1500));
     if (!retryWorldJoin({ frontHidden: front.hidden, inLobby: !!lobby, entering, tries, error: lastEnterError })) return;
   }
@@ -234,6 +238,9 @@ async function rejoinWorld(who) {
 function resetWorldCard() {
   inWorld = false;
   lastWorld = null;
+  spectating = false;
+  $('playInstead').hidden = true;
+  $('watchers').hidden = true;
   $('codeLabel').textContent = 'Lobby code';
   $('copyInvite').hidden = false;
   for (const o of $('monster').options) o.disabled = false;
@@ -250,6 +257,7 @@ function showLobbySettings(s) {
   if (s.stage !== undefined) $('lobbyStage').value = s.stage;
   if (s.wins !== undefined) $('wins').value = s.wins;
   for (const mod of MODIFIERS) $('mod_' + mod).checked = (s.mods || '').split(',').includes(mod);
+  $('lobbyVoice').checked = !s.voiceOff;
 }
 function showMembers(m) {
   if (lobby && !$('inLobby').hidden && m.owner !== myName && owner) {
@@ -263,6 +271,8 @@ function showMembers(m) {
   }
   members = m;
   showMemberList();
+  $('watchers').hidden = !m.watching?.length;   // the lobby's watchers (members with no seat), listed apart
+  $('watchers').textContent = m.watching?.length ? `Watching: ${m.watching.join(', ')}` : '';
   if (inWorld) showFreeSpecies();
   warmLobbyMatch(lobby?.settings?.stage);
 }
@@ -330,7 +340,7 @@ function showMemberList() {
     const who = Object.assign(document.createElement('span'), { className: 'who' });
     who.textContent = `${p.name} (${monster ? monster[1] : 'monster ' + p.monster}${skin})${p.name === members.owner ? ', owner' : ''}`;
     const chips = ['ping', 'device'].map((kind) => Object.assign(document.createElement('span'), { className: `chip ${kind}` }));
-    li.append(who, ...chips, ...(owner && p.name !== myName ? ownerControls(p.name) : []));
+    li.append(who, ...chips, ...(voiceUi?.memberControls(p.name) ?? []), ...(owner && p.name !== myName ? ownerControls(p.name) : []));
     return li;
   }));
   showMemberStatus();
@@ -462,7 +472,7 @@ function wireLobby(client, build, state) {
   client.onWorld = (w) => {
     lastWorld = w;
     if (inWorld) {
-      say(worldStatusLine(w));
+      say(worldStatusLine(w, { watching: spectating }));
       if (w.stage) $('code').textContent = cityName(w.stage);
     }
     showVote(w, client);
@@ -474,7 +484,8 @@ function wireLobby(client, build, state) {
     // a saved map shows by its name when this browser has it (Your creations), else by its id
     const stage = [...$('lobbyStage').options].find((o) => o.value === s.stage);
     $('guestSettings').textContent = `Stage: ${stage ? stage.text : s.stage}, wins: ${s.wins === '0' ? 'endless' : s.wins}` +
-      (s.mods ? `, modifiers: ${s.mods}` : '');
+      (s.mods ? `, modifiers: ${s.mods}` : '') + (s.voiceOff ? ', voice chat off' : '');
+    voiceUi?.setLobbyVoice(!s.voiceOff);
     warmLobbyMatch(s.stage);
   };
   client.onError = (text) => {
@@ -486,8 +497,10 @@ function wireLobby(client, build, state) {
     if (state.welcomed && !front.hidden) say('Lost the connection to the game server. Reload the page to try again.');
   };
   client.onMatch = async (match) => {
+    if (lobby !== client) return;   // this page left that lobby (Play instead) as its fight began: it plays the world it joined instead
     if (client.code !== WORLD_CODE) try { sessionStorage.setItem('wotlane.lobby', client.code); } catch { /* private window: not kept */ }
-    leaveFront('Starting match...');
+    const watch = match.watch === '1';   // this page watches: the game gets WOTM_NETWATCH (matchEnv) and follows seat `you` first
+    leaveFront(watch ? 'Watching the fight...' : 'Starting match...');
     await settingsSaved();   // a change made a moment ago is in the file before the game reads it
     await serverPath.recheck();   // the direct hostname still answers on /match, or the match goes the proxied way (and its diagnostics say so)
     startDiag(client, client.socket, match, build);
@@ -495,11 +508,12 @@ function wireLobby(client, build, state) {
     const otherNames = (match.names ?? '').split(',').filter((n, i) => n && i !== you);
     const names = (match.names ?? '').split(',');
     const hold = mountHold({ doc: document, names, you });
+    voiceUi?.setMatch(names, you);   // proximity from the fight's positions (seat i is monster slot i)
     client.onHold = (h) => hold.show(h);
     const closedBefore = client.onClose;
-    client.onClose = () => { hold.show(null); closedBefore?.(); };
+    client.onClose = (closed) => { hold.show(null); closedBefore?.(closed); };
     window.wotmStart({ ...matchEnv(match, serverUrl('/match')), ...(await lightDrawing()) }, build,
-      { otherNames, world: match.lobby === WORLD_CODE, names, you });
+      { otherNames, world: match.lobby === WORLD_CODE, names, you, watch });
   };
 }
 
@@ -511,11 +525,13 @@ let watchTimer = 0;
 let watching = 0;
 let refreshingFor = 0;
 
-// the Join global world button and the line under it, from the world's entry in the list (hidden where the server has no world)
+// the Join global world and Watch buttons and the line under them, from the world's entry in the list (hidden where the server has no
+// world; Watch only where the server knows watching, WIRE_WATCH)
 const worldOn = worldEnabled(location.search, localStorage);   // on for everyone; ?world=0 hides the button (kept), ?world=1 shows it again
 function showWorldButton(lobbies) {
-  const world = worldSummary(lobbies);
+  const world = worldSummary(lobbies, { canWatch: (watcher?.serverWire ?? 0) >= WIRE_WATCH });
   $('joinWorld').hidden = !worldOn || !world.available;
+  $('watchWorld').hidden = !worldOn || !world.watchable;
   $('worldStatus').hidden = !worldOn || !world.available;
   $('worldStatus').textContent = world.text;   // a click stays possible while the world is full: the server's answer says why it can't take you
 }
@@ -645,6 +661,33 @@ async function joinWorld() {
   return enterLobby(async (l) => ({ code: await l.joinWorld(name, monster), isOwner: false }), false, '', true);
 }
 
+// Watch: the world's fight from a seat's point of view, with no seat of its own (a fight in progress is watched from its current
+// state, a waiting world from its first frame); the card shows the countdown as for a player, with Play instead
+async function watchWorld() {
+  if (entering) return;
+  const name = cleanName($('name').value);
+  if (!name) return say('Type a name first (letters, digits, - and _).');
+  remember('name', name);
+  myName = name;
+  myMonster = $('monster').value;   // kept for Play instead and the rejoin after a rotation
+  clearRejoin(tabStorage());
+  say('Joining the world as a watcher');
+  return enterLobby(async (l) => {
+    spectating = true;
+    return { code: await l.watchWorld(name), isOwner: false };
+  }, false, '', true);
+}
+
+// a watcher of the waiting world takes a seat instead: out of the world, then in as a player with the picked monster
+async function playInstead() {
+  const leaving = lobby;
+  lobby = null;
+  try { await Promise.race([leaving?.leave(), new Promise((r) => setTimeout(r, 1000))]); } catch { /* the connection is closed next either way */ }
+  leaving?.close();
+  backToChoice('');
+  return joinWorld();
+}
+
 // a lobby on another build (the server's "build differs from the lobby's (<simulation id>)"): when the site keeps that build
 // (/b/index.json, web/builds.js), the page opens it with the lobby code, so a deploy mid-session doesn't turn its players away;
 // `code`: the joined lobby's (none for a host or a rejoin: nothing to follow)
@@ -672,7 +715,7 @@ async function enterLobby(enter, rematch = false, joinCode = '', world = false) 
   healths = {};
   $('chatLog').replaceChildren();
   stopWatchingLobbies();
-  const buttons = ['joinWorld', 'single', 'host', 'join'].map($);
+  const buttons = ['joinWorld', 'watchWorld', 'single', 'host', 'join'].map($);
   lastEnterError = '';   // a refusal of an earlier try says nothing about this one
   for (const b of buttons) b.disabled = true;   // one connection per click
   entering = true;
@@ -682,6 +725,8 @@ async function enterLobby(enter, rematch = false, joinCode = '', world = false) 
     const { code, isOwner } = await enter(lobby);
     if (world) showWorldCard();
     else showLobby(code, isOwner, rematch);
+    voiceUi = spectating ? null : mountVoice({ doc: document, win: window, client: lobby, me: myName, storage: safeLocalStorage(), onMembers: showMemberList });
+    voiceUi?.setLobbyVoice(!lobby.settings.voiceOff);   // the SETTINGS that came with the join (a watcher has no voice)
     if (rematch && isOwner) showLobbySettings(lobby.settings);   // what the lobby still has, not what this page remembers
     // what the last match showed of this device, and whether it draws in software, for the other members
     const health = healthLine(rememberedHealth(localStorage), readSoftwareGl(window) === 1);
@@ -693,6 +738,7 @@ async function enterLobby(enter, rematch = false, joinCode = '', world = false) 
   } catch (e) {
     lobby?.close();
     lobby = null;
+    spectating = false;
     lastEnterError = e.message;
     if (await followLobbyBuild(e.message, joinCode)) return false;   // the page leaves for the lobby's build
     say(friendlyError(e.message));
@@ -750,6 +796,8 @@ async function sendSettings() {
 // the Host/Join choice again, with `text` on the panel: after Leave, or when the owner removed this player (the server has taken them
 // out of the lobby already)
 function backToChoice(text) {
+  voiceUi?.destroy();
+  voiceUi = null;
   lobby?.close();
   lobby = null;
   clearRejoin(tabStorage());   // a player who left has no place to come back to
@@ -761,7 +809,7 @@ function backToChoice(text) {
   $('inviteLink').hidden = true;
   $('choose').hidden = false;
   resetWorldCard();
-  for (const id of ['joinWorld', 'single', 'host', 'join']) $(id).disabled = false;
+  for (const id of ['joinWorld', 'watchWorld', 'single', 'host', 'join']) $(id).disabled = false;
   say(text);
   startWatchingLobbies();
 }
@@ -884,6 +932,8 @@ function init() {
     window.wotmStart(null, await buildId());
   });
   $('joinWorld').addEventListener('click', joinWorld);
+  $('watchWorld').addEventListener('click', watchWorld);
+  $('playInstead').addEventListener('click', playInstead);
   $('host').addEventListener('click', () => hostOrJoin(false));
   $('join').addEventListener('click', () => hostOrJoin(true));
   $('joinCode').addEventListener('keydown', (e) => { if (isSubmitEnter(e) && !$('join').disabled) hostOrJoin(true); });
@@ -898,6 +948,7 @@ function init() {
       $('monster').value = String(myMonster);   // the server kept the previous one
     });
   });
+  $('lobbyVoice').addEventListener('change', () => lobby?.set({ voice: $('lobbyVoice').checked }).catch((e) => say(friendlyError(e.message))));
   $('copyInvite').addEventListener('click', copyInvite);
   $('chatSend').addEventListener('click', sendChat);
   $('chatText').addEventListener('keydown', (e) => { if (isSubmitEnter(e)) sendChat(); });
@@ -913,7 +964,7 @@ function init() {
     backToChoice('');
   });
   // the buttons work now: their handlers are attached (a rejoin under way has switched them off for itself)
-  if (!entering) for (const id of ['joinWorld', 'single', 'host', 'join']) $(id).disabled = false;
+  if (!entering) for (const id of ['joinWorld', 'watchWorld', 'single', 'host', 'join']) $(id).disabled = false;
   $('refreshLobbies').disabled = false;
 }
 

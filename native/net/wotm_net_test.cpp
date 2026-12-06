@@ -17,6 +17,7 @@
 #include "wotm_net_server.hpp"
 #include "wotm_net_socket.hpp"
 #include "wotm_net_visitors.hpp"
+#include "wotm_net_voice.hpp"
 #include "wotm_net_ws.hpp"
 #include "wotm_world_stages.hpp"
 #include "wotm_net_wslink.hpp"
@@ -2137,6 +2138,34 @@ namespace
         CHECK(readUntil(b2, "MEMBERS " + code + " Bia") == "MEMBERS " + code + " Bia Bia:1");   // and it owns the lobby now
     }
 
+    // a watcher left in a lobby whose players are coming back does not open it: still rejoin-only, still not listed
+    TEST(lobby_left_to_ghosts_and_a_watcher_is_still_rejoin_only)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        LineSocket a, w, lister, c;
+        hello(lister, cfg.port);
+        hello(a, cfg.port, "b1", "rejoin=1 wire=" + std::to_string(p::kWire));
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        {
+            LineSocket b;
+            hello(b, cfg.port, "b1", "rejoin=1");
+            b.sendLine("JOIN " + code + " Bia 1");
+            tokenOf(b);
+            CHECK(readUntil(a, "MEMBERS " + code + " Ana Ana:3,Bia:1").size() > 0u);
+        }
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        w.sendLine("WATCH " + code + " Wes");
+        CHECK(readUntil(w, "") == "JOINED " + code);
+        a.sendLine("LEAVE");   // Bia's ghost and the watcher are left
+        CHECK(readUntil(a, "LEFT") == "LEFT " + code);
+        hello(c, cfg.port);
+        c.sendLine("JOIN " + code + " Caio 2");
+        CHECK(readUntil(c, "ERROR").rfind("ERROR this lobby's players are coming back", 0) == 0);
+        lister.sendLine("LIST");
+        CHECK(readUntil(lister, "") == "END");
+    }
+
     // members stay in the lobby during the match; once everyone leaves the match (QUIT closes the game), the lobby goes back to
     // waiting with the same members and the host can start another one
     TEST(lobby_members_stay_through_a_match_and_start_again)
@@ -3955,6 +3984,369 @@ namespace
         CHECK(readUntil(ms[0]->socket, "ERROR").rfind("ERROR chat is only open before the match", 0) == 0);
     }
 
+    // ---- voice chat signaling (wotm_net_voice.hpp; the audio itself goes through the TURN relay, never through this server) ----
+
+    TEST(voice_hmac_sha1_matches_the_reference_vectors)
+    {
+        const auto hex = [](const std::array<uint8_t, 20> &d) {
+            std::string s;
+            for (uint8_t b : d)
+                s += "0123456789abcdef"[b >> 4], s += "0123456789abcdef"[b & 15];
+            return s;
+        };
+        CHECK(hex(wotm_net::voice::hmacSha1("key", "The quick brown fox jumps over the lazy dog")) == "de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9");
+        CHECK(hex(wotm_net::voice::hmacSha1(std::string(100, 'k'), "m")) == "014f08e9aabf7980d07a205a4c638743915ff915");   // a key longer than a block is hashed first
+    }
+
+    // coturn's shared-secret scheme (use-auth-secret): the user name is "<expiry unix time>:<id>" and the password is
+    // base64(HMAC-SHA1(secret, user name)), so coturn checks it with the secret alone and refuses it after the expiry
+    TEST(voice_turn_credential_follows_the_coturn_shared_secret_scheme)
+    {
+        const wotm_net::voice::TurnCredential c = wotm_net::voice::turnCredential("s3cret", 1700000000, "wotlane");
+        CHECK(c.user == "1700000000:wotlane");
+        CHECK(c.password == "SNN6KL4eTlBZEfLBXG8tb1kQ9Wc=");
+    }
+
+    TEST(voice_signal_kinds_and_payloads_are_checked)
+    {
+        namespace v = wotm_net::voice;
+        for (const char *k : {"offer", "answer", "ice", "bye", "hear"})
+            CHECK(v::validKind(k));
+        CHECK(!v::validKind("OFFER") && !v::validKind("") && !v::validKind("turn"));
+        CHECK(v::validPayload("eyJ0eXBlIjoib2ZmZXIifQ==") && v::validPayload("1"));
+        CHECK(!v::validPayload("") && !v::validPayload("a b") && !v::validPayload("<script>") && !v::validPayload(std::string(v::kMaxPayload + 1, 'A')));
+        CHECK(v::validPayload(std::string(v::kMaxPayload, 'A')));
+    }
+
+    // a burst for the handshake (offers and candidates to every member at once), then a steady rate
+    TEST(voice_rate_bucket_allows_a_burst_then_a_steady_rate)
+    {
+        namespace v = wotm_net::voice;
+        v::Bucket b;
+        const auto t0 = std::chrono::steady_clock::now();
+        int taken = 0;
+        while (b.take(t0))
+            ++taken;
+        CHECK(taken == v::kBurst);
+        CHECK(!b.take(t0 + std::chrono::milliseconds(100)));   // a fifth of a second's worth has not come back yet
+        CHECK(b.take(t0 + std::chrono::milliseconds(1000 / v::kPerSecond + 1)));
+        CHECK(!b.take(t0 + std::chrono::milliseconds(1000 / v::kPerSecond + 1)));
+        int later = 0;
+        while (b.take(t0 + std::chrono::seconds(60)))   // refills to the burst, never past it
+            ++later;
+        CHECK(later == v::kBurst);
+    }
+
+    ServerConfig voiceTestConfig()
+    {
+        ServerConfig c = wsTestConfig();
+        c.turnSecret = "s3cret";
+        c.turnUrls = "turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp";
+        c.turnTtlS = 600;
+        return c;
+    }
+
+    // a member that joined lobby `code` as `name`
+    void joinAs(LineSocket &s, uint16_t port, const std::string &code, const std::string &name, int monster)
+    {
+        CHECK(hello(s, port).rfind("WELCOME", 0) == 0);
+        s.sendLine("JOIN " + code + " " + name + " " + std::to_string(monster));
+        CHECK(readUntil(s, "JOINED") == "JOINED " + code);
+    }
+
+    // nothing starting with `prefix` arrives before the END of a LIST sent now (the server answers in order)
+    bool nothingBefore(LineSocket &s, const std::string &prefix)
+    {
+        s.sendLine("LIST");
+        std::string line;
+        while (s.readLine(line, 3000))
+        {
+            if (line.rfind(prefix, 0) == 0)
+                return false;
+            if (line == "END")
+                return true;
+        }
+        return false;
+    }
+
+    TEST(voice_is_refused_outside_a_lobby_and_without_a_relay)
+    {
+        ServerConfig plain = wsTestConfig();   // no TURN secret: voice would have to go peer to peer, which shows addresses
+        RunningServer rs(plain);
+        LineSocket a, stranger;
+        CHECK(hello(a, plain.port) == "WELCOME 0");
+        createLobby(a, "Lobby", "Ana", 3);
+        a.sendLine("VOICE on");
+        CHECK(readUntil(a, "ERROR") == "ERROR voice is not available on this server");
+        CHECK(hello(stranger, plain.port) == "WELCOME 1");
+        stranger.sendLine("VOICE on");
+        CHECK(readUntil(stranger, "ERROR") == "ERROR voice: join a lobby first");
+    }
+
+    // a watcher never reaches the players: no voice for it (no credential, nothing relayed)
+    TEST(voice_is_refused_to_a_watcher)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        hello(a, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        w.sendLine("WATCH " + code + " Wes");
+        CHECK(readUntil(w, "") == "JOINED " + code);
+        w.sendLine("VOICE on");
+        CHECK(readUntil(w, "ERROR") == "ERROR voice: a watcher does not talk to the players; join to play");
+        a.sendLine("VOICE on");
+        CHECK(readUntil(a, "VOICE " + code + " turn ").size() > 0u);
+    }
+
+    TEST(voice_on_hands_out_a_short_lived_relay_credential)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        const auto before = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        a.sendLine("VOICE on");
+        // VOICE <code> turn <ttl> <user> <password> <urls>
+        const std::vector<std::string> w = p::words(readUntil(a, "VOICE " + code + " turn "));
+        CHECK(w.size() == 7u);
+        if (w.size() != 7u)
+            return;
+        CHECK(w[3] == "600");
+        const size_t colon = w[4].find(':');
+        CHECK(colon != std::string::npos);
+        const long long expiry = std::atoll(w[4].substr(0, colon).c_str());
+        CHECK(expiry >= before + 600 && expiry <= before + 602);
+        CHECK(w[4].find("Ana") == std::string::npos);   // the relay's logs never learn a player's name
+        CHECK(w[5] == wotm_net::voice::turnCredential("s3cret", expiry, w[4].substr(colon + 1)).password);
+        CHECK(w[6] == cfg.turnUrls);
+        a.sendLine("VOICE on");   // asking again gives a fresh credential (the page renews it before it expires)
+        const std::vector<std::string> again = p::words(readUntil(a, "VOICE " + code + " turn "));
+        CHECK(again.size() == 7u && again[4] != w[4]);
+    }
+
+    // who is in voice: a member turning it on hears of everyone already in it, and they hear of it; members who never turned voice on
+    // (a native client, an older page) get no VOICE line at all
+    TEST(voice_members_learn_who_is_in_voice_and_others_hear_nothing)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        joinAs(c, cfg.port, code, "Caio", 2);
+        a.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
+        b.sendLine("VOICE on");
+        CHECK(readUntil(b, "VOICE " + code + " on ") == "VOICE " + code + " on Ana");
+        CHECK(readUntil(a, "VOICE " + code + " on ") == "VOICE " + code + " on Bia");
+        CHECK(nothingBefore(c, "VOICE"));
+        b.sendLine("VOICE off");
+        CHECK(readUntil(a, "VOICE " + code + " off ") == "VOICE " + code + " off Bia");
+        CHECK(nothingBefore(c, "VOICE"));
+    }
+
+    TEST(voice_signals_reach_only_the_named_member_in_voice)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        joinAs(c, cfg.port, code, "Caio", 2);
+        a.sendLine("VOICE on");
+        b.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " on Bia").empty());
+        b.sendLine("VOICE to Ana offer eyJ0eXBlIjoib2ZmZXIifQ==");
+        CHECK(readUntil(a, "VOICE " + code + " from ") == "VOICE " + code + " from Bia offer eyJ0eXBlIjoib2ZmZXIifQ==");
+        CHECK(nothingBefore(c, "VOICE"));
+        CHECK(nothingBefore(b, "VOICE " + code + " from"));   // not echoed to the sender
+        b.sendLine("VOICE to Ana shout aGk=");
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: unknown signal");
+        b.sendLine("VOICE to Ana ice not*base64");
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: signal too long or not base64");
+        b.sendLine("VOICE to Ana ice " + std::string(wotm_net::voice::kMaxPayload + 4, 'A'));
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: signal too long or not base64");
+        // a member that is not in voice (or not in the lobby): the sender hears it is off, so it tears that link down
+        b.sendLine("VOICE to Caio offer aGk=");
+        CHECK(readUntil(b, "VOICE " + code + " off ") == "VOICE " + code + " off Caio");
+        b.sendLine("VOICE to Nobody offer aGk=");
+        CHECK(readUntil(b, "VOICE " + code + " off ") == "VOICE " + code + " off Nobody");
+        c.sendLine("VOICE to Ana offer aGk=");   // a member not in voice can't signal anyone
+        CHECK(readUntil(c, "ERROR") == "ERROR voice: turn voice on first");
+    }
+
+    TEST(voice_signaling_is_rate_limited_per_member)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        a.sendLine("VOICE on");
+        b.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " on Bia").empty());
+        for (int i = 0; i < wotm_net::voice::kBurst + 3; ++i)
+            b.sendLine("VOICE to Ana ice aGk=");
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: signaling too fast");
+        int relayed = 0;
+        while (!readUntil(a, "VOICE " + code + " from Bia", 500).empty())
+            ++relayed;
+        CHECK(relayed >= wotm_net::voice::kBurst - 1 && relayed <= wotm_net::voice::kBurst);   // its VOICE on took one; a token may come back while the burst is read
+    }
+
+    // VOICE on and off tell everyone in voice, and on mints a relay credential: both come out of the same bucket, so toggling can't
+    // flood the lobby or mint credentials faster than signals
+    TEST(voice_on_and_off_are_rate_limited_too)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        cfg.voiceMintsPerConnection = cfg.voiceMintsPerAddress = 1000;   // the signal bucket, not the mint caps, is what this checks
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        a.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
+        for (int i = 0; i < wotm_net::voice::kBurst + 2; ++i)
+            b.sendLine(i % 2 ? "VOICE off" : "VOICE on");
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: signaling too fast");
+        int told = 0;
+        while (!readUntil(a, "VOICE " + code + " o", 500).empty())
+            ++told;
+        CHECK(told <= wotm_net::voice::kBurst);
+    }
+
+    // voice follows the lobby: leaving, being removed or losing the connection ends it, and the others hear so
+    TEST(voice_ends_with_the_lobby_membership)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        joinAs(c, cfg.port, code, "Caio", 2);
+        for (LineSocket *s : {&a, &b, &c})
+            s->sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " on Caio").empty());
+        b.sendLine("LEAVE");
+        CHECK(readUntil(a, "VOICE " + code + " off ") == "VOICE " + code + " off Bia");
+        a.sendLine("KICK Caio");
+        CHECK(readUntil(a, "VOICE " + code + " off ") == "VOICE " + code + " off Caio");
+        joinAs(b, cfg.port, code, "Bia", 1);   // back in the lobby, out of voice until it says so again
+        CHECK(nothingBefore(a, "VOICE"));
+        b.sendLine("VOICE on");
+        CHECK(readUntil(a, "VOICE " + code + " on ") == "VOICE " + code + " on Bia");
+        b.close();
+        CHECK(readUntil(a, "VOICE " + code + " off ") == "VOICE " + code + " off Bia");
+    }
+
+    // the key a client address's mint cap counts under: IPv4 as it is, IPv6 by its /64 (one home network)
+    TEST(voice_address_key_groups_an_ipv6_home_network)
+    {
+        namespace v = wotm_net::voice;
+        CHECK(v::addressKey("203.0.113.9") == "203.0.113.9");
+        CHECK(v::addressKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd") == "2001:db8:1:2::/64");
+        CHECK(v::addressKey("2001:db8:1:2::9") == "2001:db8:1:2::/64");
+        CHECK(v::addressKey("2001:db8::9") == "2001:db8:0:0::/64");
+        CHECK(v::addressKey("") == "");
+    }
+
+    // every VOICE on mints a credential coturn takes until it expires (it cannot be revoked), each good for user-quota allocations: a
+    // connection and a client address may mint only so many per credential lifetime, so one visitor cannot take the relay's quota
+    TEST(voice_credential_mints_are_capped_per_connection_and_address)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        cfg.voiceMintsPerConnection = 2;
+        cfg.voiceMintsPerAddress = 3;
+        cfg.turnTtlS = 1;   // the window is a credential's life
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        a.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
+        a.sendLine("VOICE on");   // a renewal: the connection's second
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
+        a.sendLine("VOICE on");
+        CHECK(readUntil(a, "ERROR") == "ERROR voice: too many voice credentials, try again later");
+        b.sendLine("VOICE on");   // the address's third (both connect from 127.0.0.1)
+        CHECK(!readUntil(b, "VOICE " + code + " turn ").empty());
+        b.sendLine("VOICE on");
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: too many voice credentials, try again later");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));   // the window has passed
+        a.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " turn ").empty());
+    }
+
+    // voice is not in lockstep: it keeps working once the match starts (unlike the text chat), over the lobby connection
+    TEST(voice_keeps_working_during_the_match)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        const std::string code = ms[0]->match.count("lobby") ? ms[0]->match.at("lobby") : "";
+        CHECK(code.size() == 4u);
+        ms[0]->socket.sendLine("VOICE on");
+        ms[1]->socket.sendLine("VOICE on");
+        CHECK(readUntil(ms[0]->socket, "VOICE " + code + " on ") == "VOICE " + code + " on Bia");
+        ms[0]->socket.sendLine("VOICE to Bia answer aGk=");
+        CHECK(readUntil(ms[1]->socket, "VOICE " + code + " from ") == "VOICE " + code + " from Ana answer aGk=");
+    }
+
+    // the owner of a private lobby can turn voice off for everyone in it (SET voice=0) and on again; SETTINGS says voice=0 only while
+    // it is off, so the line is unchanged for lobbies that never touch it
+    TEST(voice_can_be_turned_off_for_a_lobby_by_its_owner)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        joinAs(b, cfg.port, code, "Bia", 1);
+        a.sendLine("VOICE on");
+        b.sendLine("VOICE on");
+        CHECK(!readUntil(a, "VOICE " + code + " on Bia").empty());
+        b.sendLine("SET voice=0");
+        CHECK(readUntil(b, "ERROR").rfind("ERROR only the lobby owner", 0) == 0);
+        a.sendLine("SET voice=2");
+        CHECK(readUntil(a, "ERROR") == "ERROR voice= takes 0 (off for the lobby) or 1 (on)");
+        a.sendLine("SET voice=0");
+        CHECK(readUntil(b, "SETTINGS ") == "SETTINGS " + code + " stage=1 wins=0 mods= voice=0");
+        CHECK(readUntil(a, "SETTINGS ") == "SETTINGS " + code + " stage=1 wins=0 mods= voice=0");
+        b.sendLine("VOICE to Ana offer aGk=");   // out of voice
+        CHECK(readUntil(b, "ERROR") == "ERROR voice: turn voice on first");
+        b.sendLine("VOICE on");
+        CHECK(readUntil(b, "ERROR") == "ERROR voice is off in this lobby");
+        LineSocket c;   // a joiner learns it from its first SETTINGS
+        joinAs(c, cfg.port, code, "Caio", 2);
+        a.sendLine("SET voice=1");
+        CHECK(readUntil(b, "SETTINGS ") == "SETTINGS " + code + " stage=1 wins=0 mods=");
+        b.sendLine("VOICE on");
+        CHECK(!readUntil(b, "VOICE " + code + " turn ").empty());
+    }
+
+    TEST(voice_off_for_a_lobby_shows_in_a_joiners_settings)
+    {
+        ServerConfig cfg = voiceTestConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(hello(a, cfg.port) == "WELCOME 0");
+        const std::string code = createLobby(a, "Lobby", "Ana", 3);
+        a.sendLine("SET voice=0");
+        CHECK(!readUntil(a, "SETTINGS " + code + " stage=1 wins=0 mods= voice=0").empty());
+        CHECK(hello(b, cfg.port).rfind("WELCOME", 0) == 0);
+        b.sendLine("JOIN " + code + " Bia 1");
+        CHECK(readUntil(b, "SETTINGS ") == "SETTINGS " + code + " stage=1 wins=0 mods= voice=0");
+    }
+
     TEST(ws_match_clients_share_every_frame_of_input)
     {
         ServerConfig cfg = wsTestConfig();
@@ -5711,11 +6103,10 @@ namespace
         ~WorldMember() { halt(); }
     };
 
-    // starts a world fight with one member, Ana, playing on its own thread; `a` is her lobby connection
-    std::unique_ptr<WorldMember> startWorldFight(const ServerConfig &cfg, LineSocket &a, std::map<std::string, std::string> &fight,
+    // a world member whose lobby connection `a` is in the world: plays the fight on its own thread once its MATCH line comes
+    std::unique_ptr<WorldMember> playWorldMember(const ServerConfig &cfg, LineSocket &a, std::map<std::string, std::string> &fight,
                                                  std::chrono::milliseconds answerDelay = {}, size_t stateBytes = 100000)
     {
-        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         fight = p::keyValues(p::words(readUntil(a, "MATCH")));
         Member ana;
         ana.match = fight;
@@ -5730,6 +6121,14 @@ namespace
         CHECK(m->client.start(c, err) && m->client.waitStarted(5000));
         m->play();
         return m;
+    }
+
+    // starts a world fight with one member, Ana, playing on its own thread; `a` is her lobby connection
+    std::unique_ptr<WorldMember> startWorldFight(const ServerConfig &cfg, LineSocket &a, std::map<std::string, std::string> &fight,
+                                                 std::chrono::milliseconds answerDelay = {}, size_t stateBytes = 100000)
+    {
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        return playWorldMember(cfg, a, fight, answerDelay, stateBytes);
     }
 
     // the late joiner's client for the MATCH line it got
@@ -6687,6 +7086,26 @@ namespace
         CHECK(wotm_net::load::summary(r, o).find("; frame rate min ") != std::string::npos);
     }
 
+    TEST(load_generator_adds_watchers_that_get_every_frame_and_cost_the_members_nothing)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        wotm_net::load::Options o;
+        o.port = cfg.port;
+        o.groups = 2;
+        o.bots = 3;
+        o.watchers = 2;
+        o.seconds = 1;
+        const wotm_net::load::Result r = wotm_net::load::run(o);
+        CHECK(r.matchesFailed == 0 && r.matchesStarted == 2);
+        CHECK(r.failures.empty());
+        CHECK(r.waitMs.size() == r.frames);   // the members' waits only: a watcher's wait is its own
+        CHECK(r.watcherFrames == r.frames / 3u * 2u);   // every watcher got every frame its members played
+        CHECK(r.rttMs.size() == 6u);
+        CHECK(wotm_net::load::summary(r, o).find("2 match(es) played, 0 failed") == 0u);
+        CHECK(wotm_net::load::summary(r, o).find(" + 2 watcher(s)") != std::string::npos);
+    }
+
     TEST(load_summary_reports_the_slowest_match_against_the_nominal_rate)
     {
         wotm_net::load::Result r;
@@ -6807,6 +7226,476 @@ namespace
         } while (!line.empty() && line.rfind("MATCH", 0) != 0u);
         CHECK(all.find("MATCH ") != std::string::npos);
         CHECK(all.find("WORLD ") == std::string::npos);
+    }
+
+    // ---- spectators (docs/ONLINE.md "Watching a fight"): WATCH, a member with no seat that gets every input and sends none ----
+
+    // connects at the current wire level and sends WATCH WRLD; returns the first reply line (JOINED or ERROR)
+    std::string watchWorld(LineSocket &s, uint16_t port, const std::string &name, const std::string &build = "b1")
+    {
+        hello(s, port, build, "wire=" + std::to_string(p::kWire));
+        s.sendLine("WATCH WRLD " + name);
+        return readUntil(s, "");
+    }
+
+    // a watcher whose lobby connection `s` is in the world: once its MATCH line comes (watch=1; join=1 for a fight in progress, which
+    // sends the room's state first) it runs the fight on its own thread, sending hashes and acks only. `hashSalt`: a watcher whose state
+    // went wrong
+    std::unique_ptr<WorldMember> playWatcher(const ServerConfig &cfg, LineSocket &s, uint64_t hashSalt = 0)
+    {
+        const auto match = p::keyValues(p::words(readUntil(s, "MATCH")));
+        CHECK(match.count("watch") && match.at("watch") == "1");
+        auto w = std::make_unique<WorldMember>();
+        w->joiner = match.count("join") && match.at("join") == "1";
+        w->hashSalt = hashSalt;
+        ClientConfig c = joinerConfig(cfg, match);
+        c.watch = true;
+        std::string err;
+        CHECK(match.count("token") && w->client.start(c, err) && w->client.waitStarted(5000));
+        w->play();
+        return w;
+    }
+
+    // WATCH makes a lobby member with no seat: listed apart (MEMBERS watching=, to level 5 clients only), counted in WORLD and LOBBY
+    // (watching=), never in the seats, the countdown, the species or the vote; the fight's MATCH line comes to it with watch=1
+    TEST(watch_makes_a_member_with_no_seat_listed_apart_to_clients_that_know_it)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket a, w, old;
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");   // a watcher alone starts no countdown
+        CHECK(readUntil(w, "MEMBERS") == "MEMBERS WRLD - - watching=Wes");
+        CHECK(readUntil(w, "WORLD").find("waiting seats=0/8") != std::string::npos);
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "MEMBERS") == "MEMBERS WRLD - Ana:3 watching=Wes");
+        CHECK(readUntil(w, "MEMBERS WRLD - Ana:3 watching=Wes").size() > 0u);
+        CHECK(readUntil(a, "WORLD WRLD waiting seats=1/8").find("watching=1") != std::string::npos);
+        hello(old, cfg.port, "b1", "wire=4");
+        old.sendLine("LIST");
+        CHECK(readUntil(old, "LOBBY WRLD") == "LOBBY WRLD waiting 1/8 open World - Ana");   // an older page never sees a watcher
+        w.sendLine("LIST");
+        CHECK(readUntil(w, "LOBBY WRLD") == "LOBBY WRLD waiting 1/8 open World - Ana watching=1");
+        w.sendLine("MONSTER 2");
+        CHECK(readUntil(w, "ERROR").find("watcher") != std::string::npos);
+        w.sendLine("VOTE 4");
+        CHECK(readUntil(w, "ERROR").size() > 0u);
+        const auto ma = p::keyValues(p::words(readUntil(a, "MATCH"))), mw = p::keyValues(p::words(readUntil(w, "MATCH")));
+        CHECK(ma.count("watch") == 0u && ma.at("you") == "0");
+        CHECK(mw.count("watch") && mw.at("watch") == "1" && mw.count("join") == 0u && mw.at("you") == "0" && mw.at("players") == "8");
+        CHECK(mw.at("token") != ma.at("token") && mw.at("seed") == ma.at("seed") && mw.at("bots") == "1,2,3,4,5,6,7");
+        CHECK(splitList(mw.at("names"))[1] == "CPU2");   // the watcher took no seat
+    }
+
+    // a watcher in the world before the fight starts is in from its first frame: Welcome with no seat, Start with the members, every
+    // seat's inputs as the members get them; whatever it pushes reaches nobody and it is never seated
+    TEST(watcher_of_a_waiting_world_is_in_from_the_first_frame_and_sends_no_input)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        std::map<std::string, std::string> fight;
+        auto ana = playWorldMember(cfg, a, fight);
+        auto wes = playWatcher(cfg, w);
+        CHECK(!wes->joiner && wes->client.watching() && wes->client.localPlayer() == -1 && wes->client.players() == 8);
+        CHECK(wes->client.pushSample(pressed(0x1)) == MatchClient::kNoFrame);
+        wes->client.pushLocal(20, pressed(0x4000));
+        wes->client.ready(10);
+        CHECK(waitFor([&] { return ana->frame > 80 && wes->frame > 80; }));
+        bool same = true, seats = true;
+        for (uint32_t f = 0; f < 80; ++f)
+        {
+            const std::vector<PadState> x = ana->inputsOf(f), y = wes->inputsOf(f);
+            same = same && x.size() == 8u && x == y;
+            if (x.size() == 8u)
+                seats = seats && !x[0].bot() && x[1].bot() && x[7].bot() && x[0].buttons != pressed(0x4000).buttons;
+        }
+        CHECK(same && seats);
+        CHECK(wes->client.takeoverFrame() == MatchClient::kNoFrame && wes->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !wes->failed);
+    }
+
+    // a watcher of a fight in progress gets the room's state as a joiner does (a member's, relayed), then the inputs from its frame,
+    // and runs the same frames as the member; the room never waits for it, no seat changes hands, its hashes match and it stays
+    TEST(watcher_mid_fight_gets_the_rooms_state_and_the_inputs_since_and_takes_no_seat)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const uint32_t joinedAt = ana->frame;
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        auto wes = playWatcher(cfg, w);
+        CHECK(wes->joiner && wes->client.watching());
+        CHECK(waitFor([&] { return wes->snapshotFrame.load() != MatchClient::kNoFrame; }));
+        std::vector<uint8_t> got;
+        uint32_t from = 0;
+        CHECK(wes->client.snapshot(got, from) && got == ana->state && from == ana->snapshotFrame.load() && from >= joinedAt);
+        CHECK(waitFor([&] { return wes->frame > from + 60 && ana->frame > from + 60; }, 10000));
+        bool same = true, bots = true;
+        for (uint32_t f = from; f < from + 60; ++f)
+        {
+            const std::vector<PadState> x = ana->inputsOf(f), y = wes->inputsOf(f);
+            same = same && x.size() == 8u && x == y;
+            for (size_t k = 4; k < x.size(); ++k)
+                bots = bots && x[k].bot();
+        }
+        CHECK(same && bots);
+        CHECK(wes->client.takeoverFrame() == MatchClient::kNoFrame);
+        CHECK(longestWait(*ana, joinedAt, from + 60) < 100.0);   // nobody waited on the watcher
+        CHECK(wes->client.status() == MatchClient::Status::Running && !ana->failed && !wes->failed);
+        CHECK(wes->client.newestFrame() >= wes->frame.load());
+    }
+
+    // a watcher whose state hashes differ from the room's is told (Desync) and dropped, alone: the room plays on, no desync for it
+    TEST(watcher_whose_state_differs_is_told_and_dropped_while_the_room_plays_on)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        auto wes = playWatcher(cfg, w, 7u);
+        CHECK(waitFor([&] { return wes->client.status() == MatchClient::Status::Desynced; }, 10000));
+        CHECK(wes->client.message().find("differs") != std::string::npos);
+        CHECK(readUntil(w, "LEFT WRLD").size() > 0u);
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 30; }));
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // the cap (--spectators), the owner's SET watch=0, a fight that can't send its state (no drop-in: a private lobby's), and a watcher
+    // that can't be made owner
+    TEST(watch_is_refused_past_the_cap_when_turned_off_and_mid_fight_without_drop_in)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600000;
+        cfg.spectators = 1;
+        RunningServer rs(cfg);
+        LineSocket a, w1, w2;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(watchWorld(w1, cfg.port, "Wes") == "JOINED WRLD");
+        CHECK(watchWorld(w2, cfg.port, "Vic").rfind("ERROR watch-full", 0) == 0u);
+        w2.sendLine("WATCH WRLD Wes");
+        CHECK(readUntil(w2, "").rfind("ERROR name already taken", 0) == 0u);
+        // a watcher whose lobby connection closed still watches the match: its name stays taken and it still counts against the cap
+        {
+            ServerConfig one = worldConfig();
+            one.spectators = 1;
+            RunningServer rs1(one);
+            LineSocket a1, x, y;
+            std::map<std::string, std::string> fight;
+            auto ana = startWorldFight(one, a1, fight);
+            CHECK(watchWorld(x, one.port, "Wes") == "JOINED WRLD");
+            auto wes = playWatcher(one, x);
+            CHECK(waitFor([&] { return wes->frame > 10; }, 10000));
+            x.close();
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            CHECK(watchWorld(y, one.port, "Wes").rfind("ERROR name already taken", 0) == 0u);
+            y.sendLine("WATCH WRLD Vic");
+            CHECK(readUntil(y, "").rfind("ERROR watch-full", 0) == 0u);
+            CHECK(wes->client.status() == MatchClient::Status::Running && !ana->failed);
+        }
+        LineSocket host, guest, w3;
+        hello(host, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        const std::string code = createLobby(host, "Lobby", "Hana", 3);
+        host.sendLine("SET watch=0");
+        CHECK(readUntil(host, "SETTINGS").size() > 0u);
+        hello(w3, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        w3.sendLine("WATCH " + code + " Wes");
+        CHECK(readUntil(w3, "").rfind("ERROR watch-off", 0) == 0u);
+        host.sendLine("SET watch=1");
+        CHECK(readUntil(host, "SETTINGS").size() > 0u);
+        w3.sendLine("WATCH " + code + " Wes");
+        CHECK(readUntil(w3, "") == "JOINED " + code);
+        host.sendLine("OWNER Wes");
+        CHECK(readUntil(host, "ERROR").find("watches") != std::string::npos);
+        // a private match in progress has no state to send: a watcher is refused until the next one starts
+        hello(guest, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        guest.sendLine("JOIN " + code + " Gil 1");
+        CHECK(readUntil(guest, "JOINED") == "JOINED " + code);
+        host.sendLine("START");
+        Member mh, mg;
+        mh.match = p::keyValues(p::words(readUntil(host, "MATCH")));
+        mg.match = p::keyValues(p::words(readUntil(guest, "MATCH")));
+        CHECK(mh.match.count("watch") == 0u && mg.match.count("watch") == 0u);
+        const auto mw = p::keyValues(p::words(readUntil(w3, "MATCH")));   // the watcher in the lobby gets the match from its start
+        CHECK(mw.count("watch") && mw.at("watch") == "1" && mw.count("join") == 0u);
+        MatchClient ch, cg;
+        std::string err;
+        CHECK(ch.start(clientFor(cfg.port, mh), err) && cg.start(clientFor(cfg.port, mg), err));
+        CHECK(ch.waitStarted(5000) && cg.waitStarted(5000));
+        LineSocket w4;
+        hello(w4, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        w4.sendLine("WATCH " + code + " Vic");
+        const std::string got4 = readUntil(w4, "");
+        CHECK(got4.rfind("ERROR watch-unsupported", 0) == 0u);
+    }
+
+    // a watcher's acks bound the input history: one that never reaches the fight (acks nothing) is dropped once the fight is
+    // watchBehindMs ahead of it; one that came mid-fight and never connects is dropped after joinTimeoutMs
+    TEST(watcher_that_falls_behind_or_never_arrives_is_dropped)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600;
+        cfg.watchBehindMs = 500;
+        cfg.joinTimeoutMs = 700;
+        RunningServer rs(cfg);
+        LineSocket a, w1, w2;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(watchWorld(w1, cfg.port, "Wes") == "JOINED WRLD");
+        std::map<std::string, std::string> fight;
+        auto ana = playWorldMember(cfg, a, fight);
+        CHECK(readUntil(w1, "MATCH").size() > 0u);   // its game never comes: 15 frames later the fight no longer waits for its acks
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(readUntil(w1, "LEFT WRLD", 5000).size() > 0u);
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(450));   // the lag rule, long before joinTimeoutMs
+        CHECK(watchWorld(w2, cfg.port, "Vic") == "JOINED WRLD");
+        CHECK(readUntil(w2, "MATCH").find("join=1") != std::string::npos);
+        CHECK(readUntil(w2, "LEFT WRLD", 5000).size() > 0u);
+        CHECK(!ana->failed && ana->client.status() == MatchClient::Status::Running);
+    }
+
+    // a seat that leaves mid-fight (neutral from its drop frame) reaches the watchers too: they run on past it with the room, and the
+    // seat's frozen acks never count against them, so none is dropped as fallen behind
+    TEST(watcher_runs_on_past_a_seat_that_leaves_mid_fight)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600;
+        cfg.watchBehindMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket a, b, w;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bia", 2) == "JOINED WRLD");
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        // every client starts before any waits for the fight's start (it starts once all of them are in)
+        std::vector<std::unique_ptr<WorldMember>> all;
+        for (LineSocket *s : {&a, &b, &w})
+        {
+            const auto match = p::keyValues(p::words(readUntil(*s, "MATCH")));
+            all.push_back(std::make_unique<WorldMember>());
+            ClientConfig c = joinerConfig(cfg, match);
+            c.watch = match.count("watch") != 0u;
+            std::string err;
+            CHECK(all.back()->client.start(c, err));
+        }
+        for (auto &m : all)
+        {
+            CHECK(m->client.waitStarted(5000));
+            m->play();
+        }
+        WorldMember *ana = all[0].get(), *bia = all[1].get(), *wes = all[2].get();
+        CHECK(waitFor([&] { return ana->frame > 40 && wes->frame > 40; }));
+        bia->halt();
+        bia->client.stop();   // Bia closes her tab: her seat (2 of 8, not a bot's) is neutral from here
+        const uint32_t left = ana->frame;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));   // twice the lag limit
+        CHECK(ana->frame > left + 40);
+        CHECK(wes->frame > left + 40 && wes->frame + 30 > ana->frame);
+        CHECK(wes->client.status() == MatchClient::Status::Running && !wes->failed && !ana->failed);
+    }
+
+    // a watcher and a fighter never share a name, even once a native one's lobby connection has gone (it is still in the match): JOIN
+    // is refused a name a watcher in the match holds and WATCH a name a seat holds, so a watcher leaving can never take a fighter out
+    TEST(watcher_and_fighter_names_never_collide)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a, w, j, v;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(watchWorld(w, cfg.port, "Bob") == "JOINED WRLD");
+        std::map<std::string, std::string> fight;
+        auto ana = playWorldMember(cfg, a, fight);
+        auto bob = playWatcher(cfg, w);
+        a.close();   // both native: their lobby connections close once the fight runs
+        w.close();
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        hello(j, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        j.sendLine("JOIN WRLD Bob 2");
+        CHECK(readUntil(j, "") == "ERROR name already taken in the lobby");
+        CHECK(watchWorld(v, cfg.port, "Ana") == "ERROR name already taken in the lobby");
+        CHECK(waitFor([&] { return ana->frame > 60; }));
+        CHECK(!ana->failed && !bob->failed && ana->client.status() == MatchClient::Status::Running);
+    }
+
+    // a kept state is handed out only while a watcher that gets it is not already too far behind to stay: past half the lag limit the
+    // next watcher gets a fresh state, and stays
+    TEST(kept_state_older_than_half_the_lag_limit_is_not_handed_out)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.watchBehindMs = 1200;   // the cache keeps its default life (60 s): the lag limit bounds it
+        RunningServer rs(cfg);
+        LineSocket a, w1, w2;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(watchWorld(w1, cfg.port, "Wes") == "JOINED WRLD");
+        auto wes = playWatcher(cfg, w1);
+        CHECK(waitFor([&] { return wes->snapshotFrame.load() != MatchClient::kNoFrame; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(900));
+        CHECK(watchWorld(w2, cfg.port, "Vic") == "JOINED WRLD");
+        auto vic = playWatcher(cfg, w2);
+        CHECK(waitFor([&] { return vic->snapshotFrame.load() != MatchClient::kNoFrame; }));
+        CHECK(vic->snapshotFrame.load() > wes->snapshotFrame.load() && ana->answered == 2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        CHECK(vic->client.status() == MatchClient::Status::Running && !vic->failed && !ana->failed);
+    }
+
+    // a watcher that leaves while the state is on its way does not waste the donor's upload: the transfer runs on and the next watcher
+    // gets it, with no second ask
+    TEST(state_on_its_way_outlives_a_watcher_that_leaves)
+    {
+        ServerConfig cfg = worldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, w1, w2;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight, std::chrono::milliseconds(500));
+        CHECK(watchWorld(w1, cfg.port, "Wes") == "JOINED WRLD");
+        {
+            auto wes = playWatcher(cfg, w1);
+            CHECK(waitFor([&] { return ana->answered == 1; }));
+            wes->halt();
+            wes->client.stop();
+        }
+        w1.close();
+        std::this_thread::sleep_for(std::chrono::milliseconds(800));   // the state arrives with nobody waiting for it
+        CHECK(watchWorld(w2, cfg.port, "Vic") == "JOINED WRLD");
+        auto vic = playWatcher(cfg, w2);
+        CHECK(waitFor([&] { return vic->snapshotFrame.load() != MatchClient::kNoFrame; }));
+        CHECK(ana->answered == 1);
+        CHECK(!vic->failed && !ana->failed);
+    }
+
+    // the rotation takes the watchers out with the members, with the same refusal (their pages come back as watchers)
+    TEST(world_rotation_closes_the_watchers_too)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldRotateMs = 1500;
+        cfg.worldVoteMs = 0;
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        auto wes = playWatcher(cfg, w);
+        CHECK(waitFor([&] { return wes->client.status() == MatchClient::Status::Rejected; }, 5000));
+        CHECK(wes->client.message().find("world-rotating next=") != std::string::npos);
+        CHECK(readUntil(w, "LEFT WRLD").size() > 0u);
+    }
+
+    // the server keeps the last agreed state: a second watcher inside the cache's life gets it (and the inputs since its frame) with no
+    // new ask to the donors; after it expires the next watcher gets a fresh one
+    TEST(watchers_share_the_kept_state_until_it_expires)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.stateCacheMs = 1200;
+        RunningServer rs(cfg);
+        LineSocket a, w1, w2, w3;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(watchWorld(w1, cfg.port, "Wes") == "JOINED WRLD");
+        auto wes = playWatcher(cfg, w1);
+        CHECK(waitFor([&] { return wes->snapshotFrame.load() != MatchClient::kNoFrame; }));
+        CHECK(ana->answered == 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(watchWorld(w2, cfg.port, "Vic") == "JOINED WRLD");
+        auto vic = playWatcher(cfg, w2);
+        CHECK(waitFor([&] { return vic->snapshotFrame.load() != MatchClient::kNoFrame; }));
+        CHECK(vic->snapshotFrame.load() == wes->snapshotFrame.load() && ana->answered == 1);
+        std::vector<uint8_t> got;
+        uint32_t from = 0;
+        CHECK(vic->client.snapshot(got, from) && got == ana->state);
+        CHECK(waitFor([&] { return vic->frame > from + 40 && wes->frame > from + 40; }, 10000));
+        CHECK(vic->inputsOf(from + 20) == ana->inputsOf(from + 20) && !vic->inputsOf(from + 20).empty());
+        std::this_thread::sleep_for(std::chrono::milliseconds(1400));
+        CHECK(watchWorld(w3, cfg.port, "Zoe") == "JOINED WRLD");
+        auto zoe = playWatcher(cfg, w3);
+        CHECK(waitFor([&] { return zoe->snapshotFrame.load() != MatchClient::kNoFrame; }));
+        CHECK(zoe->snapshotFrame.load() > wes->snapshotFrame.load() && ana->answered == 2);
+        CHECK(!ana->failed && !wes->failed && !vic->failed);
+    }
+
+    // --spectate-delay: a watcher's inputs are relayed only once they are that old, so it sees the fight late and nothing else changes;
+    // a watcher mid-fight would get the live state, so it is refused until a kept state is old enough
+    TEST(spectate_delay_relays_a_watchers_inputs_late)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600;
+        cfg.spectateDelayMs = 1000;   // 30 frames at the 8-seat fight's 30 Hz
+        RunningServer rs(cfg);
+        LineSocket a, w, late;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        std::map<std::string, std::string> fight;
+        auto ana = playWorldMember(cfg, a, fight);
+        auto wes = playWatcher(cfg, w);
+        CHECK(waitFor([&] { return ana->frame > 150; }));
+        const uint32_t behind = wes->client.newestFrame(), live = ana->client.newestFrame();
+        CHECK(live > behind + 20 && live < behind + 45);
+        CHECK(waitFor([&] { return wes->frame > 60; }));
+        CHECK(wes->inputsOf(40) == ana->inputsOf(40) && !wes->inputsOf(40).empty());
+        CHECK(!ana->failed && !wes->failed);
+        CHECK(watchWorld(late, cfg.port, "Vic").rfind("ERROR watch-unsupported", 0) == 0u);
+    }
+
+    // the owner's removal holds for watching too, and a watcher whose page drops leaves no ghost (a ghost comes back as a player)
+    TEST(watcher_is_banned_like_a_player_and_leaves_no_ghost)
+    {
+        ServerConfig cfg = testConfig();
+        RunningServer rs(cfg);
+        LineSocket host, w, again;
+        hello(host, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        const std::string code = createLobby(host, "Lobby", "Hana", 3);
+        hello(w, cfg.port, "b1", "rejoin=1 wire=" + std::to_string(p::kWire));
+        w.sendLine("WATCH " + code + " Wes");
+        CHECK(readUntil(w, "") == "JOINED " + code);
+        CHECK(readUntil(host, "MEMBERS " + code + " Hana Hana:3 watching=Wes").size() > 0u);
+        w.close();   // its page went away: no place is kept, the lobby lists no watcher
+        CHECK(readUntil(host, "MEMBERS " + code + " Hana Hana:3", 3000) == "MEMBERS " + code + " Hana Hana:3");
+        hello(again, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        again.sendLine("WATCH " + code + " Wes");
+        CHECK(readUntil(again, "") == "JOINED " + code);
+        host.sendLine("KICK Wes");
+        CHECK(readUntil(again, "KICKED").size() > 0u);
+        again.sendLine("WATCH " + code + " Wes");
+        CHECK(readUntil(again, "").rfind("ERROR you were removed", 0) == 0u);
+    }
+
+    // a watcher's token on a client that did not ask to watch, and a seat's token on one that did: both refused (Welcome's kWatcherSlot
+    // is taken only where it is expected)
+    TEST(welcome_without_a_seat_is_taken_only_by_a_client_that_watches)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600000;
+        RunningServer rs(cfg);
+        LineSocket host, guest, w;
+        hello(host, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        const std::string code = createLobby(host, "Lobby", "Hana", 3);
+        hello(guest, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        guest.sendLine("JOIN " + code + " Gil 1");
+        CHECK(readUntil(guest, "JOINED") == "JOINED " + code);
+        hello(w, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        w.sendLine("WATCH " + code + " Wes");
+        CHECK(readUntil(w, "") == "JOINED " + code);
+        host.sendLine("START");
+        Member mh, mg, mw;
+        mh.match = p::keyValues(p::words(readUntil(host, "MATCH")));
+        mg.match = p::keyValues(p::words(readUntil(guest, "MATCH")));
+        mw.match = p::keyValues(p::words(readUntil(w, "MATCH")));
+        ClientConfig player = clientFor(cfg.port, mw);   // the watcher's token, on a client that expects a seat
+        ClientConfig watcher = clientFor(cfg.port, mg);   // Gil's seat, on a client that expects none
+        watcher.watch = true;
+        MatchClient cp, cw;
+        std::string err;
+        CHECK(cp.start(player, err) && cw.start(watcher, err));
+        CHECK(waitFor([&] { return cp.status() == MatchClient::Status::Rejected && cw.status() == MatchClient::Status::Rejected; }));
+        CHECK(cp.message().find("no seat") != std::string::npos && cw.message().find("a seat") != std::string::npos);
     }
 }
 

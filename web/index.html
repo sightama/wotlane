@@ -69,6 +69,11 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <link rel="modulepreload" href="firefox_tip.js">
 <link rel="modulepreload" href="rematch.js">
 <link rel="modulepreload" href="builds.js">
+<link rel="modulepreload" href="voice_ui.js">
+<link rel="modulepreload" href="voice.js">
+<link rel="modulepreload" href="voice_chat.js">
+<link rel="modulepreload" href="voice_mixer.js">
+<link rel="modulepreload" href="voice_space.js">
 <style>
   :root { color-scheme: dark; --bg: #0b0b0d; --panel: #16161a; --fg: #d8d8dc; --dim: #8b8b94; --accent: #e0592a; --accent-fill: #c8461a; --accent-fill-hover: #b83f15; --field-line: #6a6a74; --target: 24px; --line: #2a2a30; --good: #3fb950; --warn: #d29922; --bad: #f85149; --bar-fill: #e0592a; --bar-track: #2e2e36; }
   @media (pointer: coarse), (any-pointer: coarse) { :root { --target: 44px; } }
@@ -261,6 +266,12 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #lobbyWarnings:empty { display: none; }
   #chatLog { margin: 0; padding: 0; list-style: none; max-height: 8em; overflow-y: auto; font-size: 13px; overflow-wrap: anywhere; }
   #chatLog:empty { display: none; }
+  #members li[data-speaking] .who { color: var(--good); }
+  #members li[data-speaking] .who::after { content: " (speaking)"; }
+  #voiceBadge { position: absolute; left: 8px; bottom: 8px; margin: 0; padding: 2px 8px; border-radius: 10px; font-size: 12px; color: #b4b4bc;
+    background: rgba(0, 0, 0, 0.5); pointer-events: none; }
+  #voiceBadge.talking { color: #fff; background: rgba(40, 140, 70, 0.8); }
+  #stage:fullscreen #voiceBadge, #stage[inert] #voiceBadge { display: none; }
   #lobbyList[inert] { opacity: .5; }
   #lobbies { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; min-height: 1.4em; }
   #lobbies li { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
@@ -348,6 +359,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   <div id="hold" hidden role="status" aria-live="polite"><div><p id="holdHead"></p><p id="holdDetail"></p></div></div>
   <button id="resultSave" type="button" hidden>Save result card</button>
   <p id="mouseHint" hidden role="status" aria-live="polite"></p>
+  <p id="voiceBadge" hidden role="status"></p>
   <div id="bar"><span id="status">Choose how to play</span><label id="volumeBar" title="Master volume"><span class="vis">Volume</span>
       <input id="volume" type="range" min="0" max="100" step="5" value="100" aria-label="Master volume"></label><button id="fullscreen" title="Fullscreen">Fullscreen</button>
     <button id="logToggle" title="Show the log">L</button></div>
@@ -365,6 +377,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
     <div id="choose" class="stack">
       <button id="single" class="main wide" disabled>Single player</button>
       <button id="joinWorld" class="wide" hidden disabled>Join global world (beta)</button>
+      <button id="watchWorld" class="wide" hidden disabled>Watch the world's fight</button>
       <p id="worldStatus" class="hint" hidden role="status"></p>
       <section class="online" aria-labelledby="onlineHeading">
         <h2 id="onlineHeading">Play online</h2>
@@ -386,6 +399,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       </div>
       <input id="inviteLink" readonly hidden aria-label="Invite link">
       <ul id="members"></ul>
+      <p id="watchers" class="hint" hidden></p>
       <ul id="lobbyWarnings" aria-live="polite"></ul>
       <div id="ownerOnly" class="stack">
         <div class="fields">
@@ -397,9 +411,18 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
           <label><input type="checkbox" id="mod_fast"> Fast</label>
           <label><input type="checkbox" id="mod_turbo"> Turbo</label>
         </fieldset>
+        <label><input type="checkbox" id="lobbyVoice" checked> Voice chat in this lobby</label>
       </div>
       <p id="guestSettings"></p>
-      <div class="actions"><button id="start" class="main">Start</button><button id="leave">Leave</button></div>
+      <div id="voicePanel" class="stack" hidden>
+        <div id="voiceControls" class="stack">
+          <div class="row"><button id="voiceToggle" type="button" aria-pressed="false">Voice chat: off</button>
+            <label><input type="checkbox" id="voiceOpenMic"> Open mic</label><button id="voiceHide" type="button">Hide voice chat</button></div>
+          <p id="voiceNote" class="hint" role="status">Talk to the players in this lobby; louder the closer their monster is in the fight. Nothing is recorded.</p>
+        </div>
+        <button id="voiceShow" type="button" hidden>Show voice chat</button>
+      </div>
+      <div class="actions"><button id="start" class="main">Start</button><button id="playInstead" hidden>Play instead</button><button id="leave">Leave</button></div>
     </div>
     <p id="frontMsg" role="status" data-pending>Loading…</p>
     <div id="chat" class="stack" hidden>

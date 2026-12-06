@@ -442,11 +442,24 @@ static bool g_hideFps = false;   // replay (--vu1cmp, wotm_vu1check.inc): native
 static bool g_force43 = false;   // replay: 4:3 frame, like the GS reference image
 static bool g_localCollect = false;   // replay (--vu1cmp): with no game running, the present reads the snapshot's RAM itself
 // WOTM_LOCALPLAYER=<n> (1..8): the local player's view (n - 1; 4..7 = players 5..8, native chase camera, Snapshot::chase);
-// -1 without it (all views, as the game composes them)
-static int localView()
+// -1 without it (all views, as the game composes them). A spectator switches it with the keys (watchKeys); drawing only, so a switch
+// changes no game state
+static int localView() { return wotm_netstatus::g_localView.load(std::memory_order_relaxed); }
+static void setLocalView(int v) { wotm_netstatus::g_localView.store(v, std::memory_order_relaxed); }
+
+// A spectator's keys (window thread, every present): 1 to 8 follow that seat (5 to 8: the native chase camera), 0 every view as the
+// game composes them, Tab the next seat. The seats are the fight's (wotm_netstatus::g_names); a seat nobody holds is skipped by Tab
+static void watchKeys()
 {
-    static const int v = [] { const char *e = std::getenv("WOTM_LOCALPLAYER"); const int n = e ? std::atoi(e) : 0; return n >= 1 && n <= 8 ? n - 1 : -1; }();
-    return v;
+    const int seats = [] { std::lock_guard<std::mutex> lk(wotm_netstatus::g_mx); return static_cast<int>(wotm_netstatus::g_names.size()); }();
+    static const int keys[8] = {KEY_ONE, KEY_TWO, KEY_THREE, KEY_FOUR, KEY_FIVE, KEY_SIX, KEY_SEVEN, KEY_EIGHT};
+    for (int k = 0; k < 8 && k < seats; ++k)
+        if (IsKeyPressed(keys[k]))
+            setLocalView(k);
+    if (IsKeyPressed(KEY_ZERO))
+        setLocalView(-1);
+    if (IsKeyPressed(KEY_TAB) && seats > 0)
+        setLocalView((localView() + 1) % seats);
 }
 
 // Widescreen (Hor+): the vertical FOV is the game's and the width follows the aspect ratio. The Aspect option (WOTM_ASPECT=W:H,
@@ -2761,8 +2774,18 @@ static bool wotmDrawNative(const uint8_t *rdram)
     if (wotm_netstatus::g_active)
     {   // network match: ping and delay in the corner; when waiting for someone or stopped, the message in the center
         const int fs = overlayPx(18), sw = GetScreenWidth(), sh = GetScreenHeight();
-        char line[64];
-        std::snprintf(line, sizeof line, "ping %u ms | delay %u", wotm_netstatus::g_pingMs.load(), wotm_netstatus::g_delay.load());
+        char line[160];
+        if (wotm_netstatus::g_watching)
+        {
+            // a spectator: whose view it follows and how far behind the fight it runs, and the keys (watchKeys): 1 to 8 a seat, 0 every view
+            wotm_live::watchKeys();
+            const int v = wotm_live::localView();
+            const uint32_t lag = wotm_netstatus::g_lag.load();
+            const std::string who = v < 0 ? "every view" : wotm_netstatus::nameOf(v) + " (" + std::to_string(v + 1) + ")";
+            std::snprintf(line, sizeof line, "Watching %s | 1-8 seat, 0 all | %s", who.c_str(), lag < 5u ? "live" : (std::to_string(lag) + " frames behind").c_str());
+        }
+        else
+            std::snprintf(line, sizeof line, "ping %u ms | delay %u", wotm_netstatus::g_pingMs.load(), wotm_netstatus::g_delay.load());
         const int lw = MeasureText(line, fs);
         const int at = overlayPx(10);
         DrawText(line, sw - lw - at + 1, at + 1, fs, BLACK);
