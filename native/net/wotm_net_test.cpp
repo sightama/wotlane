@@ -1718,6 +1718,7 @@ namespace
         c.buildId = "b1";
         c.configHash = config;
         c.name = "x";
+        c.clock = m.match.count("clock") != 0u && m.match.at("clock") == "1";
         return c;
     }
 
@@ -8345,6 +8346,203 @@ namespace
         CHECK(wes.start(c, err));
         CHECK(waitFor([&] { return wes.status() == MatchClient::Status::Rejected; }));
         CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // ---- The server clock (docs/investigacoes/2026-12-06/server-clock) ----
+
+    ServerConfig clockConfig(CopyStarts &starts)
+    {
+        ServerConfig c = copyConfig(starts);
+        c.serverClock = true;
+        return c;
+    }
+
+    // the frames a member runs per second, over `ms` from now
+    double framesPerSecond(const WorldMember &w, int ms)
+    {
+        const uint32_t a = w.frame;
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        return (w.frame - a) * 1000.0 / ms;
+    }
+
+    // a world's members that join together, each with its own client options, all started before any waits for the fight
+    std::vector<std::unique_ptr<WorldMember>> startWorldMembers(const ServerConfig &cfg, const std::vector<std::string> &names,
+                                                                std::vector<std::unique_ptr<LineSocket>> &lines,
+                                                                const std::function<void(size_t, ClientConfig &)> &options = {})
+    {
+        std::vector<std::unique_ptr<WorldMember>> out;
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            lines.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorld(*lines.back(), cfg.port, names[i], static_cast<int>(i % 2 == 0 ? 3 : 2)) == "JOINED WRLD");
+        }
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            Member mm;
+            mm.match = p::keyValues(p::words(readUntil(*lines[i], "MATCH")));
+            ClientConfig c = clientFor(cfg.port, mm);
+            c.bots = p::seatList(mm.match.count("bots") ? mm.match.at("bots") : "", 8);
+            if (options)
+                options(i, c);
+            out.push_back(std::make_unique<WorldMember>());
+            std::string err;
+            CHECK(out.back()->client.start(c, err));
+        }
+        for (auto &m : out)
+        {
+            CHECK(m->client.waitStarted(5000));
+            m->play();
+        }
+        return out;
+    }
+
+    // a world fight with the server clock says so in MATCH (clock=1). The server seals a frame every frame period (30 Hz here), so a
+    // member runs at that pace however fast it could go, its own input comes back sealed on the frame it proposed (on time, on
+    // loopback), and the copy runs the same sealed inputs
+    TEST(clock_fight_runs_on_the_servers_frames)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(fight.count("clock") && fight.at("clock") == "1");
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 24.0 && fps < 36.0);
+        const int me = ana->client.localPlayer();
+        const uint32_t from = ana->frame - 40;
+        int repeats = 0;   // the test member presses a new pattern every frame: a frame that repeats the one before had no input of hers
+        for (uint32_t f = from; f < from + 30; ++f)
+            repeats += ana->inputsOf(f).at(static_cast<size_t>(me)) == ana->inputsOf(f - 1).at(static_cast<size_t>(me)) ? 1 : 0;
+        CHECK(repeats <= 1);
+        CHECK(copy->inputsOf(from) == ana->inputsOf(from) && copy->inputsOf(from + 29) == ana->inputsOf(from + 29));
+        CHECK(!ana->failed && !copy->failed);
+    }
+
+    // a member whose inputs reach the server 200 ms late (its uplink held back) holds nobody back: the other keeps the server's pace
+    // and a delay of a frame, the far one's delay rises to cover its own path, and all of them hold the same sealed inputs
+    TEST(clock_far_member_holds_nobody_back)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, [](size_t i, ClientConfig &c) { c.sendDelayMs = i == 1 ? 200 : 0; });
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 90; }, 15000));
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 24.0 && fps < 36.0);
+        CHECK(waitFor([&] { return bia->client.delay() >= 6u; }, 15000));   // 200 ms at 33.3 ms a frame
+        CHECK(ana->client.delay() <= 2u);
+        const uint32_t f = std::min(ana->frame.load(), bia->frame.load()) - 10u;
+        CHECK(ana->inputsOf(f) == bia->inputsOf(f) && ana->inputsOf(f) == copy->inputsOf(f));
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // a member whose game stops (its connection stays) holds nobody back either, and once it is ServerConfig::clockBehindMs behind the
+    // server's frames it is taken out as today's holdback takes out one that holds the match back
+    TEST(clock_member_who_stops_is_taken_out_once_behind_and_the_fight_goes_on)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        cfg.clockBehindMs = 1000;
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        bia->halt();
+        const double fps = framesPerSecond(*ana, 1000);
+        CHECK(fps > 24.0 && fps < 36.0);
+        CHECK(waitFor([&] { return bia->client.status() == MatchClient::Status::Rejected; }, 6000));
+        CHECK(bia->client.message().find("could not keep up") != std::string::npos);
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 30; }));
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // a member whose build does not know the clock (wire level 5) gets today's lockstep: no clock=1 for anyone in that fight
+    TEST(clock_is_off_when_a_member_is_older)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        hello(b, cfg.port, "b1", "wire=" + std::to_string(p::kWireWatch));
+        b.sendLine("JOIN WRLD Bia 2");
+        CHECK(readUntil(b, "") == "JOINED WRLD");
+        CHECK(readUntil(a, "MATCH").find("clock=") == std::string::npos);
+        CHECK(readUntil(b, "MATCH").find("clock=") == std::string::npos);
+    }
+
+    // a joiner of a clock fight takes its bot's seat as in lockstep: the seat is the bot's until its takeover frame, its own after
+    TEST(clock_joiner_takes_its_seat)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        const uint32_t t = bia->client.takeoverFrame();
+        const size_t seat = static_cast<size_t>(bia->client.localPlayer());
+        CHECK(waitFor([&] { return ana->frame > t + 20; }, 10000));
+        CHECK(ana->inputsOf(t - 1).at(seat).bot() && !ana->inputsOf(t + 10).at(seat).bot());
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // on the clock a member's own seat is a prediction until sealed: its proposal is what it predicts for that frame, and the sealed
+    // stream decides. Here its uplink is held back 300 ms, so a press proposed for frame f is sealed later than f, on the next frame
+    // sealed after it arrives, and frame f itself repeats its previous input
+    TEST(clock_own_seat_is_predicted_from_its_proposal_until_sealed)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        Member mm;
+        mm.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        ClientConfig c = clientFor(cfg.port, mm);
+        c.bots = p::seatList(mm.match.at("bots"), 8);
+        c.sendDelayMs = 300;
+        MatchClient ana;
+        std::string err;
+        CHECK(c.clock && ana.start(c, err) && ana.waitStarted(5000));
+        const int me = ana.localPlayer();
+        uint32_t f = MatchClient::kNoFrame;
+        for (int k = 0; k < 40; ++k)   // a second of samples (the first ones start the clock), then a press
+        {
+            f = ana.pushSample(k == 30 ? pressed(0x10) : PadState{});
+            if (k == 30)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(33));
+        }
+        PadState got;
+        CHECK(f != MatchClient::kNoFrame && !ana.arrived(me, f, got) && ana.prediction(me, f) == pressed(0x10));
+        CHECK(waitFor([&] { return ana.arrived(me, f, got); }, 3000));
+        CHECK(got == PadState{});   // sealed before the press arrived: the previous input repeated
+        bool landed = false;
+        CHECK(waitFor([&] {
+            for (uint32_t g = f + 1u; g < ana.firstMissing() && !landed; ++g)
+                landed = ana.arrived(me, g, got) && got == pressed(0x10);
+            return landed;
+        }, 3000));
     }
 
     // ---- The child process the server starts for its own copy of a world fight (wotm_child_process.hpp) ----

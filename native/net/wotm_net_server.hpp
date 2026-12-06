@@ -4,6 +4,7 @@
 
 #include "wotm_child_process.hpp"
 #include "wotm_lockstep.hpp"
+#include "wotm_net_clock.hpp"
 #include "wotm_net_holdback.hpp"
 #include "wotm_net_pacewatch.hpp"
 #include "wotm_net_diag.hpp"
@@ -116,6 +117,13 @@ namespace wotm_net
         // the longest a frame every member has hashed waits for the copy's hash; past it the copy (booting late, or its game slower than
         // the room) is out and the members' quorum judges
         int copyBehindMs = 5000;
+        // the server clock (docs/investigacoes/2026-12-06/server-clock): world fights with the server's copy run on the server's frames,
+        // sealed at their deadlines with the inputs that came (wotm_net_clock.hpp); nobody waits for anybody. Members below
+        // proto::kWireClock get today's lockstep. clockStartTimeoutMs: the frames start moving once every member's first input came, or
+        // this long after the start; clockBehindMs: a member whose inputs trail the sealed frames by this much is taken out, not in the
+        // first clockGraceMs of the frames moving
+        bool serverClock = false;
+        int clockStartTimeoutMs = 20000, clockBehindMs = 5000, clockGraceMs = 10000;
     };
 
     class Server
@@ -317,6 +325,18 @@ namespace wotm_net
             bool rejudge = false;   // the copy left the fight outside checkHashes: the frames that waited for it are judged on the next tick
             std::unique_ptr<ChildProcess> copy;
             std::vector<proto::Score> scores;
+            // the server clock (ServerConfig::serverClock): `inputs` holds the sealed frames only, what members send waits in `proposals`
+            struct ClockState
+            {
+                bool on = false;
+                bool moving = false;                       // frames are being sealed, from t0
+                Clock::time_point t0{}, movingSince{};     // frame F is sealed at t0 + (F + 1) frame periods
+                uint32_t sealed = 0;                       // the first frame not sealed yet
+                std::vector<clock::Proposals> proposals;   // per seat
+                std::vector<PadState> last;                // per seat: its newest sealed input (the history may already be trimmed)
+                std::vector<clock::Slack> slack;           // per seat: how early its proposals come
+                std::vector<int> bias;                     // per seat: the frames the slack adds to its own-path delay
+            } clock;
         };
 
         struct Lobby
@@ -526,6 +546,9 @@ namespace wotm_net
         // told its state differs ends by itself, writing what it keeps for a desync first) and reaped by tickCopies, killed if it is
         // still there kCopyGraceMs later; the server never waits on it
         static constexpr int kCopyGraceMs = 2000;
+        // the server clock: how far ahead of the sealed frames a member may propose, and the most frames one poll seals (a server that
+        // stalled seals what is overdue over a few polls)
+        static constexpr int kClockLeadMs = 2000, kClockSealsPerTick = 64;
         static constexpr int kCopyToldMs = 5000;   // what a copy told its state differs gets to end by itself
         struct RetiringCopy
         {
@@ -582,13 +605,24 @@ namespace wotm_net
         void tickMatches();
         // the bot seats' inputs (bot-marked), up to the newest frame any member has sent: nobody ever waits for a bot
         void fillBots(Match &m);
+        // ---- the server clock (docs/investigacoes/2026-12-06/server-clock) ----
+        // a frame's deadline, the moment it is sealed
+        Clock::time_point clockDeadline(const Match &m, uint32_t frame) const;
+        // the frames start once every member's first proposal came (or ServerConfig::clockStartTimeoutMs after the start); then every
+        // frame past its deadline is sealed, and a member whose proposals trail the sealed frames by clockBehindMs is taken out
+        void tickClock(Match &m, const Lobby &l);
+        void sealFrame(Match &m);
+        // a member's proposals (Input.own): kept for their frame's seal, each one's slack measured
+        void onProposals(Match &m, int si, const proto::InputRun &own);
+        // what a member is told it may stop resending (Inputs.ackOwn): its proposals received, or in lockstep its inputs received
+        static uint32_t ownAck(const Match &m, size_t slot);
         void sendInputs(Match &m, int slot);
         // the first frame of player q's inputs not to send to `slot`: what has arrived, and of its own seat only what came before its
         // own inputs (a joiner's seat before its takeover: the bot's)
         static uint32_t relayEnd(const Match &m, size_t slot, size_t q)
         {
             const uint32_t have = m.inputs.nextMissing(static_cast<int>(q));
-            return q != slot ? have : std::min(have, m.slots[slot].ownFrom);
+            return q != slot || m.clock.on ? have : std::min(have, m.slots[slot].ownFrom);   // on the clock its own seat comes back sealed
         }
         void checkHashes(Match &m);
         // a member whose state differs from the majority's on `frame` (quorum): told so, then out of the match as if they left

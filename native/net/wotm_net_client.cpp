@@ -142,6 +142,8 @@ namespace wotm_net
                 for (const auto &d : drops_)
                     inputs_.drop(d.first, d.second);
                 serverAck_ = s.delay;
+                proposed_.clear();
+                proposedNext_ = s.delay;
                 sentAcks_.assign(static_cast<size_t>(players_), 0u);
                 setStatus(Status::Running, "match in progress");
             }
@@ -161,6 +163,8 @@ namespace wotm_net
                     if (!inputs_.has(r.player, f))
                         inputs_.set(r.player, f, r.states[k]), changed = true;
                 }
+            if (cfg_.clock && local_ >= 0)   // proposals the server has received and sealed are no longer needed, to send or to predict
+                proposed_.erase(proposed_.begin(), proposed_.lower_bound(std::min(serverAck_, inputs_.nextMissing(local_))));
             if (changed)
             {
                 dirty_ = true;   // acknowledge what arrived
@@ -242,6 +246,7 @@ namespace wotm_net
             takeover_ = t.frame;
             schedule_.startAt(t.frame);
             serverAck_ = std::max(serverAck_, t.frame);
+            proposedNext_ = std::max(proposedNext_, t.frame);
             break;
         }
         case proto::Type::Desync:
@@ -279,7 +284,7 @@ namespace wotm_net
                 // a late joiner's seat is the bot's until its takeover frame: nothing of its own goes out before; a spectator has no
                 // seat and sends its acks alone
                 const bool own = !watching_ && (!cfg_.lateJoin || takeover_ != kNoFrame);
-                const uint32_t have = own ? inputs_.nextMissing(local_) : serverAck_;
+                const uint32_t have = !own ? serverAck_ : cfg_.clock ? proposedNext_ : inputs_.nextMissing(local_);
                 std::vector<uint32_t> acks(static_cast<size_t>(players_));
                 for (int q = 0; q < players_; ++q)
                     acks[static_cast<size_t>(q)] = inputs_.nextMissing(q);
@@ -292,7 +297,10 @@ namespace wotm_net
                     m.own.first = serverAck_;
                     const uint32_t to = std::min(have, serverAck_ + static_cast<uint32_t>(proto::kMaxRun));
                     for (uint32_t f = serverAck_; f < to; ++f)
-                        m.own.states.push_back(inputs_.get(local_, f));
+                    {
+                        const auto it = proposed_.find(f);
+                        m.own.states.push_back(!cfg_.clock ? inputs_.get(local_, f) : it != proposed_.end() ? it->second : PadState{});
+                    }
                     packet = proto::encode(m);
                     sentAcks_ = acks;
                     dirty_ = false;
@@ -311,7 +319,17 @@ namespace wotm_net
         for (const std::vector<uint8_t> &c : controls)
             net_->send(proto::kControl, c, true);
         if (!packet.empty() && !(cfg_.dropInputPercent > 0 && static_cast<int>(rng_() % 100u) < cfg_.dropInputPercent))
-            net_->send(proto::kInputs, packet, false);
+        {
+            if (cfg_.sendDelayMs > 0)
+                held_.push_back({now + std::chrono::milliseconds(cfg_.sendDelayMs), std::move(packet)});
+            else
+                net_->send(proto::kInputs, packet, false);
+        }
+        while (!held_.empty() && held_.front().first <= now)
+        {
+            net_->send(proto::kInputs, held_.front().second, false);
+            held_.pop_front();
+        }
     }
 
     MatchClient::Status MatchClient::status() const
@@ -378,7 +396,10 @@ namespace wotm_net
         std::lock_guard<std::mutex> lk(mu_);
         if (status_ != Status::Running || local_ < 0)
             return;
-        inputs_.set(local_, frame, s);
+        if (cfg_.clock)
+            proposed_[frame] = s, proposedNext_ = std::max(proposedNext_, frame + 1u);
+        else
+            inputs_.set(local_, frame, s);
         dirty_ = true;
     }
 
@@ -389,7 +410,12 @@ namespace wotm_net
             return kNoFrame;
         const auto fills = schedule_.push(s);
         for (const auto &f : fills)
-            inputs_.set(local_, f.first, f.second);
+        {
+            if (cfg_.clock)   // a proposal: the server seals the frame it lands on
+                proposed_[f.first] = f.second, proposedNext_ = std::max(proposedNext_, f.first + 1u);
+            else
+                inputs_.set(local_, f.first, f.second);
+        }
         dirty_ = true;
         return fills.empty() ? kNoFrame : fills.back().first;   // a grow step puts a repeat first, then this sample
     }
@@ -436,6 +462,20 @@ namespace wotm_net
         return next == 0u ? PadState{} : inputs_.get(player, next - 1u);
     }
 
+    PadState MatchClient::prediction(int player, uint32_t frame) const
+    {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (cfg_.clock && player == local_ && local_ >= 0)
+            {
+                const auto it = proposed_.upper_bound(frame);   // what it proposed for the frame (or the newest proposal before it)
+                if (it != proposed_.begin())
+                    return std::prev(it)->second;
+            }
+        }
+        return prediction(player);
+    }
+
     uint32_t MatchClient::firstMissing() const
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -466,6 +506,8 @@ namespace wotm_net
     std::string MatchClient::waitingText(uint32_t frame) const
     {
         std::lock_guard<std::mutex> lk(mu_);
+        if (cfg_.clock)   // nobody waits for a player on the server clock: a missing frame is the server's (or the way to it)
+            return inputs_.ready(frame) ? std::string() : std::string("Waiting for the server");
         std::string s;
         for (int q = 0; q < players_; ++q)
         {

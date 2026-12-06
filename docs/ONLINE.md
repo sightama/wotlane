@@ -321,7 +321,8 @@ from before it), so the wire changes only by adding, and every addition is negot
   world's drop-in: the `MATCH` fields `bots=` and `join=1` and the match messages `SnapshotAsk`, `SnapshotPart`, `Ready` and
   `Takeover`, used only in a world fight whose members are all at level 4. Level 5 adds the spectators (see "Watching a fight"): the
   `WATCH` line, `MATCH watch=1`, the `watching=` fields of `MEMBERS`, `WORLD` and `LOBBY`, and `Welcome` with `kWatcherSlot` on the
-  match connection of a client that asked to watch.
+  match connection of a client that asked to watch. Level 6 adds the server clock (see "The server clock"): `MATCH clock=1`, in a
+  world fight whose members are all at 6, with a member's own seat's sealed inputs in its `Inputs` and `ackOwn` counting its proposals.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -514,6 +515,36 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   files, the only donor, the referee settling two members, the copy alone out, the score per holder, the configuration check, the
   spectate delay, a copy that falls behind, exits or never comes, the end with its fight) and `wotm_net_test child_process`. End to end:
   `sh tools/copy_selftest.sh` (native) and `node tools/browser_mp_test/server_copy.mjs` (browsers and a native member).
+## The server clock
+
+With `--server-clock` (and `--sim-exe`), a world fight whose members are all at wire level 6 runs on the server's frames instead of
+lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Design: `docs/investigacoes/2026-12-06/server-clock/README.md`.
+
+- **The server's frames.** Frame F is sealed at `t0 + (F + 1)` frame periods (33.3 ms at 30 Hz). The frames start moving once every
+  member's first input came (or `clockStartTimeoutMs`, 20 s, after the start), and from then on they are sealed in real time whatever
+  any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
+  them as before.
+- **Proposals and the seal** (`native/net/wotm_net_clock.hpp`). A member's inputs are proposals, each for its sample frame plus its
+  delay. At a frame's seal each seat gets: its proposal for that frame if it came in time; the proposals that came late (for frames
+  already sealed) merged into this one (a button pressed in any is pressed, the mouse motion summed, the sticks of the newest); with
+  none, its previous input with no mouse motion; a bot's seat and a joiner's before its takeover, bot inputs; a seat that left,
+  neutral. A proposal more than 2 s ahead of the sealed frames is refused. Every member gets every seat's sealed inputs, its own
+  included.
+- **Each member's delay** covers its own path only: `clock::adviseDelay` is its own round trip plus 5 ms in frames, less its rollback
+  window (`Window`), between 1 and 15; the others' windows and round trips do not count. It is corrected by the member's slack (how long
+  before its frame's deadline each proposal arrived): one frame more as soon as two came late, one less after a full 8 s where every
+  one came with more than a frame plus the margin to spare. `event=delay ... clock=1` in the diagnostics.
+- **Nobody holds the match back.** The holdback and the `HOLD` note are off. A member whose proposals trail the sealed frames by
+  `clockBehindMs` (5 s; not in the first `clockGraceMs`, 10 s, of the frames moving) is taken out with "your device or connection could
+  not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time.
+- **The member's game** (`MatchClient` with `ClientConfig::clock`): its own samples are proposals sent to the server, its own seat's
+  inputs in the timeline are the sealed ones, and `prediction(player, frame)` predicts its own seat by what it proposed for that frame.
+  A joiner of a clock fight must be at level 6 (else `ERROR world-busy`).
+- **Diagnostics:** `event=clock_start frame= ms= all=` when the frames start moving.
+- **Checks:** `wotm_net_test clock_` (the seal's rules, the delay and slack, a fight on the server's frames at 30 Hz with the copy
+  running the same inputs, a member whose uplink is held 200 ms holding nobody back, a member who stops taken out, an older member
+  keeping lockstep, a joiner, the own seat predicted from its proposal until sealed).
+
 ## Voice chat
 
 The browser version has proximity voice chat in every lobby and in the world. It is off until a player presses **Voice chat** in the
