@@ -32,12 +32,21 @@ template <class A, class S> IfIs<S, ScreenRect> io(A &a, S &s)
     a(s.x0), a(s.y0), a(s.x1), a(s.y1), a(s.r), a(s.g), a(s.b), a(s.a), a(s.underText), a(s.barView), a(s.tex0), a(s.u0), a(s.v0),
         a(s.u1), a(s.v1), a(s.anchor);
 }
-// every field but the palette, which goes once per frame in a table (several items share one block: recordItems)
+// every field but the palette, which goes once per frame in a table (several items share one block: recordItems). The object-space
+// lights go only with an item that has its own (ownLight), and the point lights only up to ptN: the drawing reads no others, and the
+// reader reads them after the field that says so
 template <class A, class S> IfIs<S, DrawItem> io(A &a, S &s)
 {
-    a(s.m), a(s.node), a(s.animPkt), a(s.lodIdx), a(s.blend), a(s.fade), a(s.uvOff), a(s.color), a(s.spec), a(s.ownLight), a(s.lightObj),
-        a(s.env), a(s.envK), a(s.hudId), a(s.btnId), a(s.cs), a(s.aref), a(s.zmsk), a(s.lodX), a(s.ptN), a(s.ptRel), a(s.ptCol), a(s.ptFall),
-        a(s.palBlk);
+    a(s.m), a(s.node), a(s.animPkt), a(s.lodIdx), a(s.blend), a(s.fade), a(s.uvOff), a(s.color), a(s.spec), a(s.ownLight);
+    if (s.ownLight)
+        a(s.lightObj);
+    a(s.env), a(s.envK), a(s.hudId), a(s.btnId), a(s.cs), a(s.aref), a(s.zmsk), a(s.lodX), a(s.ptN);
+    if constexpr (std::is_same_v<A, scenestream::In>)
+        if (s.ptN > 3)   // the game has three (Scene::objectPointLights)
+            a.fail();
+    for (int i = 0; i < std::min<int>(s.ptN, 3); ++i)
+        a(s.ptRel[i]), a(s.ptCol[i]), a(s.ptFall[i]);
+    a(s.palBlk);
 }
 #define WOTM_THIN_FIELDS(T, n) static_assert(sizeof(T) == (n), #T " changed: update its field list in wotm_thin.inc")
 WOTM_THIN_FIELDS(GameCamera, 44);
