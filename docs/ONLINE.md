@@ -347,10 +347,14 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   A fight always seats all 8 (its members all at wire level 4, see "Wire versions"; otherwise only its humans): the humans take
   seats 1 to 4 first, then 5 to 8, and every seat nobody took is a bot with the lowest free stock species (`MATCH ... bots=<seats>`,
   0-based like `you=`; empty when eight humans hold every seat, which still turns drop-in on). So a world fight with 3 or more seats runs at 30 Hz from its first player on.
-- **Monsters past the seats.** `--world-monsters N` (8 to 16, default 8) adds `N - 8` monsters after the 8 seats in `MATCH ... monsters=`,
-  each the stock species the fight plays least (at most four of one, `Server::leastUsedSpecies`). They are no seat and nobody's: the
-  game's own AIs, in every PC's game alike, never in `bots=`, the kills and deaths per seat or a drop-in. 16 is 4 game players and 12
-  AIs, the most the engine holds (`docs/passos/NATIVO.md`, "More than 8 monsters"); it needs every client on a build with those tables.
+- **Monsters past the seats.** `--world-monsters N` (8 to 16, default 8) makes a drop-in world fight `N` monsters: after the seats in
+  `MATCH ... monsters=` come `N` minus the seats more, each the stock species the fight plays least (at most four of one,
+  `Server::leastUsedSpecies`). At the default 8 nothing is added, whatever `--players` is. They are no seat and nobody's: the game's own
+  AIs, in every PC's game alike, never in `bots=`, the kills and deaths per seat or a drop-in. The game holds its players (up to 4 of the
+  seats) and 12 AIs (`docs/passos/NATIVO.md`, "More than 8 monsters"), so `Server::worldFightMonsters` caps `N` there: 8 seats hold 16,
+  2 seats 14. Past 8 every client needs a build with those tables, so the server refuses to start without `--world-build`. A 16-monster
+  fight costs 1.6 to 2.5 times an 8-monster one per frame: in the games, and in the server's copy (`--sim-exe`) about 14 ms of a core
+  per frame against 9.
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken. With no member left the world starts over: the next fight is on the stage the rotation reached.
 - **Rotation.** The first fight is on Tsunopolis (9). A fight lasts `--world-rotate` seconds (default 600; 0: it never rotates) from its

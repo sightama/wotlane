@@ -153,6 +153,12 @@ namespace wotm_net
                 err = "--world-stages \"" + cfg_.worldStages + "\": a list of at least two different stock stage numbers, like 1,4,9";
                 return false;
             }
+            // a build without the big-fight tables refuses a list past 8 monsters: the first player's build can't decide it
+            if (cfg_.worldMonsters > 8 && cfg_.worldBuild.empty())
+            {
+                err = "--world-monsters past 8 needs --world-build (the simulation id of a build with the big-fight tables)";
+                return false;
+            }
             openWorld();
         }
         return true;
@@ -173,6 +179,9 @@ namespace wotm_net
                 std::min(cfg_.worldVoteMs, cfg_.worldRotateMs) / 1000);
         if (cfg_.worldBuild.empty())
             log("warning: no --world-build: the first player to join sets the build everyone else must match");
+        if (const int n = worldFightMonsters(cfg_.maxPlayers, cfg_.worldMonsters); n > cfg_.maxPlayers)
+            log("a world fight has %d monsters: %d seats and %d of the game's own AIs (--world-monsters %d)", n, cfg_.maxPlayers,
+                n - cfg_.maxPlayers, cfg_.worldMonsters);
         if (!cfg_.simExe.empty())
             log("every world fight gets the server's own copy: %s (its ELF %s, disc %s)", cfg_.simExe.c_str(), cfg_.simElf.c_str(), cfg_.simIso.c_str());
     }
@@ -2524,7 +2533,7 @@ namespace wotm_net
         }
         m->bots = join(botSeats, ",");
         if (m->dropIn)   // --world-monsters past the seats: the game's own AIs after them, on no seat
-            for (int k = players; k < cfg_.worldMonsters; ++k)
+            for (int k = players; k < worldFightMonsters(players, cfg_.worldMonsters); ++k)
                 if (const int species = leastUsedSpecies(m->monsters))
                     m->monsters.push_back(std::to_string(species));
         for (Slot &s : m->slots)

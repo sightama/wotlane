@@ -16,7 +16,7 @@ namespace wotm::bigfight
 inline bool big(int monsters) { return monsters > 8; }
 
 // AIs live in TheGame::m_monsters[4..15] (12 of them) and players in [0..3]: with p players the fight holds p + 12 monsters.
-inline int maxMonsters(int players) { return std::clamp(players, 1, 4) + 12; }
+inline int maxMonsters(int players) { return wotm_monsters::maxInFight(players); }
 
 inline uint32_t rd32(const uint8_t *ram, uint32_t a) { uint32_t v; std::memcpy(&v, ram + a, 4); return v; }
 inline uint16_t rd16(const uint8_t *ram, uint32_t a) { uint16_t v; std::memcpy(&v, ram + a, 2); return v; }
