@@ -88,7 +88,8 @@ namespace
     // feeds `secs` of 100 ms samples: the match frame advances `fps` a second; `behind[i]` frames behind for each player; returns the first
     // drop decided (or a decision with slot -1)
     wotm_net::Holdback::Decision runHoldback(wotm_net::Holdback &h, double &t, uint32_t &frame, double secs, double fps,
-                                             const std::vector<uint32_t> &behind, const std::vector<bool> &away, int hz = 60)
+                                             const std::vector<uint32_t> &behind, const std::vector<bool> &away, int hz = 60,
+                                             const std::vector<bool> &active = {})
     {
         double carry = 0;
         for (double end = t + secs; t < end - 1e-9; t += 0.1)
@@ -98,7 +99,7 @@ namespace
             carry -= static_cast<uint32_t>(carry);
             std::vector<wotm_net::Holdback::Member> ms;
             for (size_t i = 0; i < behind.size(); ++i)
-                ms.push_back({behind[i], away[i]});
+                ms.push_back({behind[i], away[i], active.empty() || active[i]});
             const auto d = h.update(t, frame, hz, ms);
             if (d.slot >= 0)
                 return d;
@@ -356,6 +357,30 @@ namespace
         double t = 0;
         uint32_t frame = 0;
         CHECK(runHoldback(h, t, frame, 60, 20, {0, 4}, {false, true}).slot < 0);
+    }
+
+    // a world fight of two people and bots is never judged; when a third person takes a seat, the pace from before (when nobody could be
+    // named) does not count: the window starts then, and a member still holding the match back is named only after a full window of it.
+    // The same each time the match becomes judgeable again (a member left, then another joined)
+    TEST(holdback_judges_only_the_pace_since_the_match_became_judgeable)
+    {
+        wotm_net::Holdback h;
+        double t = 0;
+        uint32_t frame = 0;
+        const std::vector<bool> two = {true, true, false}, three = {true, true, true};
+        const std::vector<bool> none = {false, false, false};
+        CHECK(runHoldback(h, t, frame, 40, 4, {0, 3, 0}, none, 30, two).slot < 0);           // 2 people at 4 of 30 frames a second: never judged
+        CHECK(runHoldback(h, t, frame, 14.5, 4, {0, 3, 0}, none, 30, three).slot < 0);       // a third takes a seat: a fresh window
+        const auto d = runHoldback(h, t, frame, 1, 4, {0, 3, 0}, none, 30, three);
+        CHECK(d.slot == 1 && d.reason == wotm_net::Holdback::Reason::Slow);
+        // judgeable again later: member 1 left (2 people), then someone took seat 1 again
+        wotm_net::Holdback g;
+        t = 0, frame = 0;
+        const std::vector<bool> left = {true, false, true};
+        CHECK(runHoldback(g, t, frame, 20, 30, {0, 0, 0}, none, 30, three).slot < 0);
+        CHECK(runHoldback(g, t, frame, 30, 4, {0, 0, 3}, none, 30, left).slot < 0);
+        CHECK(runHoldback(g, t, frame, 14.5, 4, {0, 0, 3}, none, 30, three).slot < 0);
+        CHECK(runHoldback(g, t, frame, 1, 4, {0, 0, 3}, none, 30, three).slot == 2);
     }
 
     // ---- showing who holds the match back (wotm_net_pacewatch.hpp) ----
