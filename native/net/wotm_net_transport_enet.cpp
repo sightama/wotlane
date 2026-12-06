@@ -43,6 +43,8 @@ namespace wotm_net
                     enet_peer_send(peer_, channel, enet_packet_create(data.data(), data.size(), reliable ? ENET_PACKET_FLAG_RELIABLE : 0));
             }
 
+            bool drained() const override { return !peer_ || enet_list_empty(&peer_->outgoingSendReliableCommands); }
+
             bool poll(TransportEvent &ev, int waitMs) override
             {
                 if (!host_)

@@ -441,6 +441,7 @@ namespace wotm_net
             c.halfRate = c.halfRate || proto::keyValues(w)["hz"] == "30";   // HELLO <protocol> <build> [hz=30], or a phone's User-Agent
             c.rejoin = proto::keyValues(w)["rejoin"] == "1";                // [rejoin=1]: TOKEN on join, a ghost when it drops
             c.wire = proto::wireOf(proto::keyValues(w));                    // [wire=<n>]: what this client knows
+            c.thin = proto::keyValues(w)["thin"] == "1";                     // [thin=1]: the device only draws (thin spectator)
             // [country=<XX>] [path=direct|proxied|fallback]: a page on the direct hostname has no Cloudflare header, so it says its own country
             // (Cloudflare's cdn-cgi/trace) and which path it took; the header wins over the claim
             if (c.country.empty())
@@ -692,13 +693,15 @@ namespace wotm_net
             return void(c.link->sendLine("ERROR name already taken in the lobby"));
         if (!l.watch)
             return void(c.link->sendLine("ERROR watch-off the lobby's owner turned watching off"));
-        // a fight in progress is watched from the room's state, which only a drop-in fight (every member at level 4) can send
+        // a fight in progress is watched from the room's state, which only a drop-in fight (every member at level 4) can send; a thin
+        // spectator needs none
         const bool midFight = l.match && l.match->started;
-        if (midFight && !l.match->dropIn)
+        const bool thin = l.match && thinFor(l, *l.match, c);
+        if (midFight && !thin && !l.match->dropIn)
             return void(c.link->sendLine("ERROR watch-unsupported this fight can't send its state to a watcher (it has no drop-in); "
                                          "watch the next one from its start"));
         // with a spectate delay the state a donor saves now is live: only a kept state old enough may go to a watcher
-        if (midFight && cfg_.spectateDelayMs > 0 && !stateOldEnough(*l.match))
+        if (midFight && !thin && cfg_.spectateDelayMs > 0 && !stateOldEnough(*l.match))
             return void(c.link->sendLine("ERROR watch-unsupported this fight shows its watchers the past, and has no state old enough yet; "
                                          "watch the next one from its start"));
         if (watcherCount(l) >= cfg_.spectators)
@@ -741,7 +744,9 @@ namespace wotm_net
     {
         Slot s;
         s.watcher = true;
-        s.joiner = midFight;
+        // a device that only draws watches a fight the server's copy records: from any frame, with no state and no inputs
+        s.thin = thinFor(l, m, c);
+        s.joiner = midFight && !s.thin;
         s.token = newToken();
         s.name = c.name;
         s.reservedAt = Clock::now();
@@ -750,7 +755,7 @@ namespace wotm_net
         s.halfRate = c.halfRate;
         // a watcher of the fight from its start needs every input from frame 0; one that comes mid-fight needs them from the state's
         // frame, known once it reaches the match (until then it holds no input back)
-        s.need.assign(m.slots.size(), midFight ? kNoFrame : 0u);
+        s.need.assign(m.slots.size(), midFight || s.thin ? kNoFrame : 0u);
         s.sent = s.need;
         const auto gone = std::find_if(m.watchers.begin(), m.watchers.end(), [](const Slot &w) { return w.gone && !w.peer; });
         const size_t at = static_cast<size_t>(gone - m.watchers.begin());   // a gone watcher's place is reused (its index tags its peer)
@@ -767,7 +772,7 @@ namespace wotm_net
                 follow = i;
                 break;
             }
-        c.link->sendLine(matchLine(l, m, follow, added.token) + " watch=1" + (midFight ? " join=1" : ""));
+        c.link->sendLine(matchLine(l, m, follow, added.token) + " watch=1" + (added.thin ? " thin=1" : midFight ? " join=1" : ""));
         log("lobby %s: %s watches the fight%s (%d watching)", l.code.c_str(), c.name.c_str(), midFight ? " in progress" : "", watcherCount(l));
         diagEvent(l, "event=watch_join player=" + c.name + " mid_fight=" + (midFight ? "1" : "0") + " watching=" + std::to_string(watcherCount(l)));
     }
@@ -1154,6 +1159,11 @@ namespace wotm_net
             diagEvent(l, "event=sim_gone refereed=" + std::to_string(m.refereed) + (why.empty() ? std::string() : " why=" + why.substr(0, why.find(' '))));
             // one told its state differs ends by itself, writing what it keeps for a desync first; any other is stopped now
             retireCopy(m, told && desyncFrame != kNoFrame ? kCopyToldMs : 0);
+            m.sceneParts.reset();   // its drawing goes with it: a thin spectator can watch again, as a plain one
+            m.sceneFrame = kNoFrame;
+            for (size_t ti = 0; ti < m.watchers.size(); ++ti)
+                if (m.watchers[ti].thin && !m.watchers[ti].gone)
+                    dropWatcher(m, ti, "the server's drawing of this fight stopped; watch again");
             return;
         }
         log("lobby %s: %s stopped watching%s%s", l.code.c_str(), w.name.c_str(), why.empty() ? "" : ": ", why.c_str());
@@ -2512,9 +2522,6 @@ namespace wotm_net
         log("lobby %s: match with %d player(s) (%s), stage %s, %d win(s), seed %u, %d Hz%s", l.code.c_str(), players, join(names, ",").c_str(),
             l.stage.c_str(), l.wins, seed, 60 / step, halfRate ? (" (30 Hz device: " + join(halfRateNames, ",") + ")").c_str() : "");
         l.match = std::move(m);
-        for (int ci : l.members)   // the watchers waiting in the lobby see the fight from its first frame
-            if (conns_[static_cast<size_t>(ci)]->watcher)
-                addWatcher(l, *l.match, *conns_[static_cast<size_t>(ci)], false);
         if (l.world)
         {
             l.worldEndsAt = Clock::now() + std::chrono::milliseconds(cfg_.worldRotateMs);
@@ -2525,6 +2532,9 @@ namespace wotm_net
                          (halfRate ? "1" : "0") + " stage=" + l.stage + " wins=" + std::to_string(l.wins) + " mods=" + (l.mods.empty() ? "none" : l.mods));
         if (l.world)
             startCopy(l, *l.match);
+        for (int ci : l.members)   // the watchers waiting in the lobby see the fight from its first frame (after the copy: a thin one draws it)
+            if (conns_[static_cast<size_t>(ci)]->watcher)
+                addWatcher(l, *l.match, *conns_[static_cast<size_t>(ci)], false);
     }
 
     // ---- the server's own copy of a world fight (docs/investigacoes/2026-12-05/server-sim) ----
@@ -2555,6 +2565,8 @@ namespace wotm_net
         };
         if (m.dropIn)
             env.push_back("WOTM_NETBOTS=" + m.bots);
+        if (cfg_.thinStream && cfg_.spectateDelayMs == 0)   // it records its drawing for the thin spectators (none with a spectate delay)
+            env.push_back("WOTM_THIN_STREAM=1");
         if (!cfg_.simIso.empty())
             env.push_back("PS2X_CD_IMAGE=" + cfg_.simIso);
         env.insert(env.end(), cfg_.simEnv.begin(), cfg_.simEnv.end());
@@ -2619,6 +2631,30 @@ namespace wotm_net
         log("lobby %s: the server's copy of the fight starts%s", l.code.c_str(),
             m.copy ? (" (pid " + std::to_string(m.copy->pid()) + ")").c_str() : "");
         diagEvent(l, "event=sim_start");
+    }
+
+    bool Server::thinFor(const Lobby &l, Match &m, const Conn &c)
+    {
+        // not where spectators see the past (spectateDelayMs, against ghosting): the drawing is live
+        if (!c.thin || c.wire < proto::kWireThin || !cfg_.thinStream || cfg_.spectateDelayMs > 0 || !l.world || !refereeOf(m))
+            return false;
+        return std::count_if(m.watchers.begin(), m.watchers.end(), [](const Slot &w) { return w.thin && !w.gone; }) < cfg_.thinSpectators;
+    }
+
+    void Server::sendScenes(Match &m)
+    {
+        for (Slot &w : m.watchers)
+        {
+            if (!w.thin || !w.peer || w.gone)
+                continue;
+            // a frame on its way is finished first; then the newest, if newer
+            if ((!w.sceneOut || w.scenePart >= w.sceneOut->size()) && m.sceneParts && m.sceneFrame != w.sceneFrame)
+                w.sceneOut = m.sceneParts, w.sceneFrame = m.sceneFrame, w.scenePart = 0;
+            // a part only once the connection took the one before: a WebSocket may hold LineSocket::kMaxQueued at most, and a frame
+            // can be bigger
+            while (w.sceneOut && w.scenePart < w.sceneOut->size() && caughtUp(w.peer))
+                send(w.peer, proto::kControl, (*w.sceneOut)[w.scenePart++], true);
+        }
     }
 
     Server::Slot *Server::refereeOf(Match &m)
@@ -2994,6 +3030,19 @@ namespace wotm_net
                 proto::Score s;
                 if (proto::decode(data, s))
                     onScore(*m, s);
+            }
+            else if (t == proto::Type::ScenePart && r->referee && cfg_.thinStream &&
+                     std::any_of(m->watchers.begin(), m->watchers.end(), [](const Slot &w) { return w.thin && !w.gone; }))
+            {   // the copy's drawing, put together only while some thin spectator watches
+                proto::ScenePart part;
+                std::vector<uint8_t> bytes;
+                if (proto::decode(data, part) && m->sceneIn.add(part) && m->sceneIn.take(m->sceneFrame, bytes))
+                {
+                    auto parts = std::make_shared<std::vector<std::vector<uint8_t>>>();
+                    for (const proto::ScenePart &p : proto::splitScene(m->sceneFrame, bytes))
+                        parts->push_back(proto::encode(p));
+                    m->sceneParts = std::move(parts);
+                }
             }
             return;
         }
@@ -3584,6 +3633,7 @@ namespace wotm_net
                     if (s.dirty || (behind && now - s.lastSend > std::chrono::milliseconds(16)))
                         sendInputs(*m, static_cast<int>(i));
                 }
+                sendScenes(*m);
                 for (size_t wi = 0; wi < m->watchers.size(); ++wi)
                 {
                     Slot &w = m->watchers[wi];

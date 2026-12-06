@@ -38,7 +38,7 @@ namespace
                     "                    [--world-rotate <seconds>] [--world-vote <seconds>] [--world-stages <list>]]\n"
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
-                    "                    [--server-clock]]\n"
+                    "                    [--server-clock] [--thin-stream]]\n"
                     "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
                     "       wotm_server --master [--port 7778]\n"
                     "  --port      TCP (lobby) and UDP (match) port; forward both in the router to play over the internet\n"
@@ -71,6 +71,8 @@ namespace
                     "  --server-clock  with --sim-exe: the world's fights run on the server's frames (sealed at their deadlines with the\n"
                     "              inputs that came, so nobody waits for anybody; each member's delay covers its own path only), when\n"
                     "              every member's build knows it (wire level 6); else that fight plays lockstep\n"
+                    "  --thin-stream  with --sim-exe: a spectator whose device only draws (HELLO thin=1, wire level 7) gets the server's\n"
+                    "              copy's drawing of a world fight instead of its inputs, and runs no game during the fight\n"
                     "  --turn-secret-file  turn voice chat on: the coturn relay's shared secret (static-auth-secret), read from this file\n"
                     "  --turn-urls      the relay's turn: URLs the pages get, comma-separated (e.g. turn:ws.playwotm.com:3478?transport=udp,\n"
                     "                   turn:ws.playwotm.com:3478?transport=tcp)\n"
@@ -157,6 +159,8 @@ int main(int argc, char **argv)
             cfg.simEnv.push_back(argv[++i]);
         else if (a == "--server-clock")
             cfg.serverClock = true;
+        else if (a == "--thin-stream")
+            cfg.thinStream = true;
         else if (a == "--turn-secret-file" && hasValue)
         {
             if (!readSecret(argv[++i], cfg.turnSecret))
@@ -176,6 +180,11 @@ int main(int argc, char **argv)
     if (cfg.serverClock && cfg.simExe.empty())
     {
         std::fprintf(stderr, "wotm_server: --server-clock needs --sim-exe (the server's copy of the fight)\n");
+        return usage();
+    }
+    if (cfg.thinStream && cfg.simExe.empty())
+    {
+        std::fprintf(stderr, "wotm_server: --thin-stream needs --sim-exe (the server's copy of the fight)\n");
         return usage();
     }
     if (!cfg.simExe.empty() && (cfg.simElf.empty() || cfg.simIso.empty()))

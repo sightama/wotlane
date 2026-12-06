@@ -31,6 +31,8 @@ namespace wotm_net
         // the next event, waiting up to `waitMs` for one; false if none arrived
         virtual bool poll(TransportEvent &ev, int waitMs) = 0;
         virtual uint32_t rttMs() const = 0;
+        // nothing sent reliably waits to leave (a sender of big messages sends the next only then); a transport that cannot tell: true
+        virtual bool drained() const { return true; }
         // leaves politely (the server sees the player go at once) and frees everything
         virtual void close() = 0;
     };

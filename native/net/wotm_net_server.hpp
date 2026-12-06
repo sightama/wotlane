@@ -117,6 +117,11 @@ namespace wotm_net
         // the longest a frame every member has hashed waits for the copy's hash; past it the copy (booting late, or its game slower than
         // the room) is out and the members' quorum judges
         int copyBehindMs = 5000;
+        // thin spectators (docs/investigacoes/2026-12-06/thin-client): with the server's copy, a spectator at proto::kWireThin that said
+        // HELLO thin=1 gets the copy's drawing (proto::ScenePart, the newest frame its connection can take) instead of the inputs, and
+        // runs no game during the fight; the copy records it (WOTM_THIN_STREAM=1)
+        bool thinStream = false;
+        int thinSpectators = 2;   // at most this many thin spectators per fight (each costs the server a frame of drawing a frame)
         // the server clock (docs/investigacoes/2026-12-06/server-clock): world fights with the server's copy run on the server's frames,
         // sealed at their deadlines with the inputs that came (wotm_net_clock.hpp); nobody waits for anybody. Members below
         // proto::kWireClock get today's lockstep. clockStartTimeoutMs: the frames start moving once every member's first input came, or
@@ -161,6 +166,7 @@ namespace wotm_net
             bool halfRate = false;   // HELLO hz=30: the device can't compute 60 game frames a second (a phone); its matches run at 30 Hz
             bool rejoin = false;     // HELLO rejoin=1: a page that reloads after a match; it gets a TOKEN and becomes a ghost when it drops
             int wire = 0;            // HELLO wire=<n>: the additive wire level it knows (proto::kWire); nothing newer goes to it
+            bool thin = false;       // HELLO thin=1: the device only draws (ServerConfig::thinStream); as a spectator it gets the copy's drawing
             std::string token;       // its current REJOIN token (TOKEN line), "" without rejoin
             bool watcher = false;    // WATCH: a member of its lobby that only watches (no seat, no vote, no species)
             int lobby = -1;
@@ -213,6 +219,13 @@ namespace wotm_net
             // the server's own copy of the fight (a watcher the server made, Match::referee): the first donor, the desync referee, the
             // only Score heard
             bool referee = false;
+            // a thin spectator (ServerConfig::thinStream): it gets the copy's drawing, never inputs (its `need` stays kNoFrame, so it
+            // holds no input back and is never behind), and no state. sceneOut: the frame of drawing going to it, a part at a time as
+            // its connection takes them (scenePart: the next), and sceneFrame that frame's number
+            bool thin = false;
+            std::shared_ptr<const std::vector<std::vector<uint8_t>>> sceneOut;
+            size_t scenePart = 0;
+            uint32_t sceneFrame = 0xFFFFFFFFu;
             std::string config;              // a watcher's config hash, checked against the fight's once that is known
             // a world seat under the game's AI: nobody's (gone), and the server makes its inputs (bot inputs) up to the room's newest
             bool bot = false;
@@ -324,6 +337,11 @@ namespace wotm_net
             std::map<uint32_t, Clock::time_point> refereeWaits;
             bool rejudge = false;   // the copy left the fight outside checkHashes: the frames that waited for it are judged on the next tick
             std::unique_ptr<ChildProcess> copy;
+            // the copy's drawing (ServerConfig::thinStream): its parts arriving, and the newest whole frame, encoded in the parts it
+            // goes to thin spectators in (sceneFrame kNoFrame: none yet)
+            proto::SceneAssembly sceneIn;
+            uint32_t sceneFrame = 0xFFFFFFFFu;
+            std::shared_ptr<const std::vector<std::vector<uint8_t>>> sceneParts;
             std::vector<proto::Score> scores;
             // the server clock (ServerConfig::serverClock): `inputs` holds the sealed frames only, what members send waits in `proposals`
             struct ClockState
@@ -543,6 +561,11 @@ namespace wotm_net
         // the copy while it referees: started and not out of the fight (until its game reaches the match the judging waits for it, which
         // ServerConfig::copyBehindMs bounds); it donates once its connection is there. Null otherwise
         Slot *refereeOf(Match &m);
+        // a spectator from this connection only draws (ServerConfig::thinStream): it asked, its build knows it, and the fight has its
+        // copy live, no spectate delay and room for one more
+        bool thinFor(const Lobby &l, Match &m, const Conn &c);
+        // the thin spectators' frames of the copy's drawing, a part at a time as each one's connection takes them
+        void sendScenes(Match &m);
         // the copy is out of the fight (`why` to it, `desyncFrame` for a state that differs): the fight goes on as without it
         void dropReferee(Match &m, const std::string &why, uint32_t desyncFrame = kNoFrame);
         // its kills and deaths (Score): kept for the summary, a diagnostics line when they change
