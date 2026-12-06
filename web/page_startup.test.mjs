@@ -175,3 +175,9 @@ test('a match\'s diagnostics start after the direct path is rechecked and say th
   assert.ok(onMatch.indexOf('serverPath.recheck()') < onMatch.indexOf('window.wotmStart('), 'recheck before the game gets its address');
   assert.match(front, /\['path', serverPath\.hello\(\)\.path\]/);
 });
+
+test('the front panel names where the game runs: Safari 27 on a Mac and iOS 27 on an iPhone or iPad among them', () => {
+  const supported = /<p id="supported">([^<]*)<\/p>/.exec(body)?.[1] ?? '';
+  for (const name of [/Chrome/, /Firefox/, /Edge/, /Safari 27/, /Android/, /iPhone or iPad with iOS 27/]) assert.match(supported, name);
+  assert.match(html, /"operatingSystem": "[^"]*Safari 27[^"]*iOS 27/);
+});
