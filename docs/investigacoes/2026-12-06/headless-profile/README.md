@@ -73,6 +73,50 @@ Bit-exactness: native and wasm unit tests; native synctest 1 vs 1 11,400 checks 
 - **Dispatch overhead, about 6%:** `dispatchGuestBranch` looks a function up twice (`hasFunction`, then `lookupFunction`), writes a
   `thread_local` debug ring on every call (`pushDispatchPc`: `_tlv_get_addr` 0.7 to 0.9% on macOS, cheap on Linux), and every
   checkpoint does a map lookup for `GIF_STAT` in `advanceEeTimers`. Each piece is 0.4 to 2%; together perhaps 1.5% on macOS, under
-  1% on Linux. All in the PS2Recomp seam.
+  1% on Linux. All in the PS2Recomp seam. Tried and left out:
+  - One table lookup instead of two in `dispatchGuestBranch` (exact by construction: the same table, and the same history entry
+    recorded). State identical to the old build on all 4,679 compared frames. Timed against it in 3 interleaved rounds of
+    `tools/headless_cost.sh` (8 monsters, ms of process CPU per frame): 8.27 vs 8.23, 7.72 vs 7.34, 7.59 vs 7.52. Pairs swing by up
+    to 0.4 ms with the machine's load, and the profile predicts about 0.03 ms, so no gain can be shown.
+  - A cached pointer to `GIF_STAT`'s map entry, reset when the map is cleared. It saves about 0.1 ms, but a missed reset would leave
+    a dangling pointer that a unit test cannot catch (the new entry usually reuses the old address: a test of it passes with the
+    reset removed). Not worth that risk.
+  - The `thread_local` ring costs only on macOS; the server runs Linux, where it is a plain offset from the thread pointer.
 - **The VU0 wrapper's copies (about 3.5% at 16):** they go only if the generated programs read and write the EE context directly
   (`docs/investigacoes/2026-12-01/sim-speed/README.md`, "Next").
+
+## Parked: walking fewer views as a fight-wide setting
+
+The idea: the number of views the game walks becomes a setting every peer and the server copy apply the same way (in the config
+hash, set by the world for world fights), so it only has to be the same on every peer, not the same as today. World fights would
+walk 1 view and show players 2 to N through the native chase camera. Parked by the coordinator on 2026-12-06: it changes gameplay,
+which needs Lane and play testing, and the server copy already fits one C4D core at 8 monsters and at the 16-monster estimate.
+
+What was measured (headless, Central, AI on every seat, 30 Hz step, this Mac):
+
+1. **The walks of views 2 to 4 are game state, not only drawing.** An experiment build returned from `hier(v, ...)` at once for
+   v >= 1 (`WOTM_WALKVIEWS=1`, never committed). Against a normal run with the same seed (`tools/determinism_check.py`,
+   `tools/statediff.py --dumps`), the state differs from frame 1. The differing symbols include the game's random numbers
+   (`gRand`, `seed`: the walk draws from them), `fx`, `Debris::m_debrisPool`, `AnimBlendPool::s_pool` and `g_cameraLosPoints`.
+   Monster positions and health differ from frame 200 (monster 3 first), and all 8 differ by frame 1500.
+2. **Game logic reads the views directly** (callers of `viewInFOV` and `viewGetNumViews` in the translated game):
+   - `EnemyInfo::update` stores, for human players only (`m_playerNum == 1`), whether each enemy is inside that player's camera view
+     (`Info + 0x24`, `viewInFOV(m_cameraView, ...)`). That flag feeds lock-on and target choice.
+   - `PedGroup::update` returns early for a pedestrian group no view sees (`PedGroup::isVisible`), so pedestrians only move where a
+     view looks.
+   - `Debris::CullView` only sets `drawMe` (drawing), and the HUD's uses are presentation. `PadFlags::updateViewChanges` reads the
+     view count.
+3. **16 monsters need 4 players.** The game's slots are 4 players and 12 AIs (`WOTM_MATCH` refuses 16 monsters with 1 player: "at
+   most 13 (16 needs 4 players)"). So players 2 to 4 cannot move onto the pad-driven AI path that seats 5 to 8 use. Walking 1 view
+   at 16 would take their own walk away from players 2 to 4.
+4. **A possible correctness problem, not proven.** In the 1-view run, monster 7 stayed at its spawn point on a roof
+   (1216.6, -52.4, 576.1) from frame 200 to 3500 while its health dropped from 168 to 152, as if a monster no walked view sees stops
+   updating. In the normal run it had moved off that spot by frame 600. But in the normal run seat 5 never moved either (most likely a
+   pad-driven seat with no input), so this needs a dedicated check: does an off-view monster's animation, collision and AI keep
+   updating with 1 view.
+
+**What it would save:** at 8 monsters, a fight with 1 player and 7 AIs (1 view) costs 5.60 and 5.84 ms of headless process CPU per
+frame against 8.40 and 8.37 ms with 8 players (4 views): about 2.7 ms, 32% (`tools/headless_cost.sh`, two interleaved rounds). At 16
+monsters the walk is 43% of about 14.5 ms (4 views; 1 view cannot be measured there without changing the engine's slots).
+
+Before building it: the validation spike in point 4, then a play test with Lane (lock-on for players 2 to N, pedestrians near them).
