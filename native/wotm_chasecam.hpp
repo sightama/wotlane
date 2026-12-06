@@ -1,5 +1,5 @@
 // ABOUTME: Keeps the chase camera of players 5 to 8 (drawing only) out of buildings: pulls the eye toward its monster until nothing blocks.
-// ABOUTME: Pure; the caller supplies the blocking test (Scene::segmentBlocked), used by wotm_live.inc, tested in native/tests.
+// ABOUTME: Pure; the caller supplies the blocking test (Scene::segmentBlocked), used by wotm_framecapture.inc, tested in native/tests.
 #pragma once
 
 #include <cmath>

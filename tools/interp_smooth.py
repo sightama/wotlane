@@ -3,7 +3,7 @@
 # ABOUTME: game time shown varies. With interpolation the delay stays nearly constant; without it, a sawtooth of one game frame.
 """Usage: python tools/interp_smooth.py <live.err.log> [--max-ms 8 | --min-ms 12]
 
-Reads the "[interp] t=<s> g=<frame> fA=<fields> fB=<fields> alpha=<a>" lines from wotm_live.inc (t = presentation time; the game time
+Reads the "[interp] t=<s> g=<frame> fA=<fields> fB=<fields> alpha=<a>" lines from wotm_present.inc (t = presentation time; the game time
 shown is fA + alpha * (fB - fA), in fields of 1/60 s; without blending, fB) and prints the spread (95th minus 5th percentile) of the
 delay t - ct, in ms. Exits with 1 if it goes past the limit.
 """
@@ -11,7 +11,7 @@ import argparse
 import re
 import sys
 
-# line from wotm_live.inc (Scene::showBlend): the fields of A and B and the blend alpha; "(off)" = no blending, the image is B's
+# line from wotm_present.inc (Scene::showBlend): the fields of A and B and the blend alpha; "(off)" = no blending, the image is B's
 LIVE = re.compile(r'\[interp\] t=([\d.]+) g=\d+ fA=(\d+) fB=(\d+) alpha=([\d.]+)( \(off\))?')
 
 

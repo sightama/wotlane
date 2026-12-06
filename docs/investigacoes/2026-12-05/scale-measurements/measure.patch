@@ -1,8 +1,8 @@
 diff --git a/native/runtime/wotm_live.inc b/native/runtime/wotm_live.inc
-index f646ce1f..835e1bfa 100644
+index ccb79115..9f0751e2 100644
 --- a/native/runtime/wotm_live.inc
 +++ b/native/runtime/wotm_live.inc
-@@ -292,6 +292,7 @@ static void wotmBootPresent(uint32_t eePc, uint64_t vsync)
+@@ -305,6 +305,7 @@ static void wotmBootPresent(uint32_t eePc, uint64_t vsync)
  #if __has_include("wotm_native.hpp")
  #include "wotm_native.hpp"
  #include "wotm_chasecam.hpp"   // the chase camera of players 5..8 stays out of buildings
@@ -10,7 +10,7 @@ index f646ce1f..835e1bfa 100644
  #include "wotm_msaa.hpp"   // frame MSAA (ANTI-ALIASING option)
  #include "wotm_windowfit.hpp"   // window size at start (fitWindow)
  #include "wotm_personalpause.hpp"   // network match: Start opens this player's own menu (wotm_mainmenu.inc)
-@@ -1430,6 +1431,7 @@ void wotmCaptureScene(const uint8_t *rdram, int view)
+@@ -1456,6 +1457,7 @@ void wotmCaptureScene(const uint8_t *rdram, int view)
      }
      cap.csColorAtDraw = wotm_live::g_pendingCsColor;   // pick-up tint written by this frame's enableHighlights (same as RAM now)
      cap.cullMargin = wotm_live::g_interpCull.load(std::memory_order_relaxed) ? 1.2f : 1.f;
@@ -18,7 +18,7 @@ index f646ce1f..835e1bfa 100644
      cap.collect(ram);
      wotm_live::g_sceneSnap[view] = cap.takeSnapshot(ram, ram.u32(wotm::sym::g_frame));
      wotm_live::g_sceneFresh[view] = true;
-@@ -1557,6 +1559,7 @@ void wotmCaptureFrame(const uint8_t *rdram)
+@@ -1583,6 +1585,7 @@ void wotmCaptureFrame(const uint8_t *rdram)
      } else {   // frame without hier(0, 0) (movie, load): everything from now
          cap.csColorAtDraw = std::move(csColor);
          cap.vctx = wotm::readViewCtx(ram, 0);
@@ -26,7 +26,7 @@ index f646ce1f..835e1bfa 100644
          cap.collect(ram);
          sn = cap.takeSnapshot(ram, ram.u32(wotm::sym::g_frame));
          sn.screenPolys.clear();   // same (takeSnapshot reads s_polyBuffer, which is for replay)
-@@ -1660,6 +1663,7 @@ void wotmCaptureFrame(const uint8_t *rdram)
+@@ -1686,6 +1689,7 @@ void wotmCaptureFrame(const uint8_t *rdram)
          sn.chase->fields = sn.fields;
          sn.chase->hostT = sn.hostT;
      }
@@ -35,18 +35,18 @@ index f646ce1f..835e1bfa 100644
      c.publish(std::move(sn));
  }
 diff --git a/native/runtime/wotm_overrides.cpp b/native/runtime/wotm_overrides.cpp
-index 8b294f7e..d07bd783 100644
+index b0499d6a..5aff9a2e 100644
 --- a/native/runtime/wotm_overrides.cpp
 +++ b/native/runtime/wotm_overrides.cpp
-@@ -173,6 +173,7 @@ WotmFreeCamPose g_wotmFreeCamPose;
- #include "wotm_training.inc"
- // The game's sine and cosine against retail, bit for bit (WOTM_TRIGCHECK): what a Windows vs Mac match needs
- #include "wotm_trigcheck.inc"
+@@ -160,6 +160,7 @@ WotmFreeCamPose g_wotmFreeCamPose;
+ // Main menu "Press start": X counts as Start, and the button already works during the transition.
+ #include "wotm_menu.inc"
+ // 3- and 4-player split screen (NATIVO.md, "3 and 4 player split screen"; WOTM_PLAYERS=3 or 4): views, cameras, load and pads 3 and 4.
 +#include "wotm_scale16.inc"   // scale measurement: 32-slot fileStatus and AI costumes past m_costume (WOTM_SCALE16)
- #include "wotm_mapedit_live.h"   // map editor state shared with the window (wotm_mapedit_view.inc)
- // Map creator: stage image hash at LoadLevelDB, the active map's edits at dbInitDb (WOTM_MATCH's map id, WOTM_STAGE_DUMP)
- #include "wotm_stagemap.inc"
-@@ -359,9 +360,9 @@ namespace
+ #include "wotm_split4.inc"
+ // Elimination and minigames with 3 and 4 players (on top of the wotm_split4.inc hooks)
+ #include "wotm_modes4.inc"
+@@ -361,9 +362,9 @@ namespace
      // Up to 7 AIs (8 monsters): m_monsterSel[4 + i] runs past the header's [8] and lands in pad2958 (unused; retail Endurance already writes
      // m_monsterSel[8] with 5 AIs), m_costume[2 + i] goes up to index 8 (before m_mode at 0x2C10), m_monsters[4 + i] up to 10 (16 fit),
      // and stage + 8 monsters take 9 of fileStatus's 13 files. The practical ceiling is RAM: see wotmCheckLoadEnd.
@@ -59,18 +59,24 @@ index 8b294f7e..d07bd783 100644
      int g_matchAIs = 0, g_matchLevel = -1;
      std::string g_matchMap;   // the stage field's map id, if any: made active on each direct match (the menus' load clears it)
      // WOTM_PLAYERS=2: the first two WOTM_MATCH monsters are players 1 and 2 (m_monsterSel[1], m_costume[1], m_numPlayers 2:
-@@ -445,6 +446,10 @@ namespace
+@@ -438,6 +439,7 @@ namespace
+             for (int c = g_matchMonsters[i] == 13 ? 1 : 0; costumes[i] < 0; ++c)   // Goliath: costume 0 is a prototype (wotm_custom.inc)
+                 if (c > 3 || !taken(i, c))
+                     costumes[i] = c & 3;   // more than 4 of the same: repeats (the menu never gets there)
++        wotm_scale16::lendCostumeWords(rdram);   // scale measurement: m_costume[13..16] in Shell +0x2C14..+0x2C20 until InitPlayers returns
+         for (int i = 0; i < total; ++i)
+         {
+             const uint32_t costume = static_cast<uint32_t>(costumes[i]);
+@@ -447,6 +449,8 @@ namespace
              WRITE32(kShell + 0x2938 + 4 * slot, static_cast<uint32_t>(g_matchMonsters[i] << 5));   // (monster << 5) | variant
              if (player && i >= 2)   // players 3 and 4: m_costume[2..] belongs to the AIs (wotm_split4.inc loads them through the AI path)
                  wotm_split4::g_extraCostume[i - 2] = costume;
-+            else if (costumeSlot >= 13 && costumeSlot <= 16)   // scale measurement: AIs 11 to 14 through the lent words (wotm_scale16.inc)
-+                wotm_scale16::g_aiCostume[costumeSlot - 13] = costume;
-+            else if (costumeSlot >= 12)   // scale measurement: m_costume[12] is m_mode; that AI takes m_mode's value
++            else if (costumeSlot == 12)   // scale measurement: m_costume[12] is m_mode; that AI takes m_mode's value
 +                std::fprintf(stderr, "[scale] AI %u: no m_costume slot (wanted %u)\n", ai, costume);
              else
                  WRITE32(kShell + 0x2BE0 + 4 * costumeSlot, costume);
          }
-@@ -571,7 +576,7 @@ namespace
+@@ -573,7 +577,7 @@ namespace
          if (ctx->pc == kEvaluateGameStatus)
          {
              std::fprintf(stderr, "[match] round %u ended (rtMain returned %d):", ++g_rounds, static_cast<int32_t>(GPR_U32(ctx, 5)));
@@ -79,7 +85,7 @@ index 8b294f7e..d07bd783 100644
              {
                  if (slot < 4u && slot >= static_cast<uint32_t>(std::max(g_matchPlayers, 1)))
                      continue;
-@@ -1494,9 +1499,9 @@ namespace
+@@ -1497,9 +1501,9 @@ namespace
      {
          if (ctx->pc == kLoadMonstersDB)
          {
@@ -92,7 +98,7 @@ index 8b294f7e..d07bd783 100644
                  WRITE32(slot, kHighBase);
          }
          g_origLoadMonstersDB(rdram, ctx, runtime);
-@@ -3289,6 +3294,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
+@@ -3292,6 +3296,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
          runtime.registerFunction(wotm::fn::displayDialog__Fi, &dialogAdventure);   // after the pause's one (wotm_pausemenu.inc)
      wotmCustomInstall(runtime);  // after the skins: wraps their SetAIMonster
      wotmTrainingInstall(runtime);   // last: the outermost hook on update/takeHit/takeDamage (sees the damage the cheats let through)
@@ -102,21 +108,21 @@ index 8b294f7e..d07bd783 100644
      wotmTrigCheckInstall(runtime);
 diff --git a/native/runtime/wotm_scale16.inc b/native/runtime/wotm_scale16.inc
 new file mode 100644
-index 00000000..784775f4
+index 00000000..afca2f00
 --- /dev/null
 +++ b/native/runtime/wotm_scale16.inc
-@@ -0,0 +1,237 @@
-+// ABOUTME: Scale measurement only (never merged): fileStatus with 32 slots in guest RAM behind the 27 file.cpp accessors, and the costumes
-+// ABOUTME: of AIs 12 to 15 lent to Shell words the loaders don't read, so a direct match can load and fight with up to 16 monsters.
+@@ -0,0 +1,433 @@
++// ABOUTME: Scale measurement only (never merged, WOTM_SCALE16): a 32-slot fileStatus, room for 32 animation managers and AI costumes past
++// ABOUTME: m_costume, so a direct match can load and fight with up to 16 monsters.
 +//
 +// Retail fileStatus (0x445390, 0x184 bytes) has 14 slots: stage, 12 monster files, the end mark. Every reader and writer is one of the
 +// file.cpp accessors (checked in the translated game: nothing else uses its addresses), so they all run here on a 32-slot copy at
 +// kFs32 (the last page of the map creator's reserve, unused without a map). Slots 0 to 13 are mirrored back into the retail struct
 +// after each change, with the counts capped at 13, for the native layer's readers (textures, load end): monsters past the 12th load and
 +// play, but the native drawing has no textures for them.
-+// Costumes: m_costume (Shell+0x2BE0) has 12 entries and AI i reads entry 2 + i; AI 10's is m_mode (read by the loaders, so it stays: that
-+// AI takes costume m_mode), AIs 11 to 14 read 0x2C14 to 0x2C20 (three unnamed words and m_mono, which the four loaders don't read). Around
-+// LoadMonstersDB, LoadTexture, LoadResTexture and InitPlayers those words hold the asked costumes; they are put back on return.
++// Costumes: m_costume (Shell+0x2BE0) has 12 entries and AI i reads entry 2 + i; entry 12 is m_mode (read by the loaders, so it is never
++// written: that AI takes costume m_mode), entries 13 to 16 are 0x2C14 to 0x2C20 (three unnamed words and m_mono, which the four loaders
++// don't read). From the match setup until InitPlayers returns those words hold the asked costumes; then they are put back.
 +namespace wotm_scale16
 +{
 +    constexpr uint32_t kSlots = 33;   // 32 files and the end mark
@@ -127,8 +133,10 @@ index 00000000..784775f4
 +    static_assert(kEnd <= 0x3FFF000u, "the table stays below the top-of-RAM slots");
 +    constexpr uint32_t kRetail = wotm::sym::fileStatus;
 +    constexpr uint32_t kShellObj = wotm::sym::shellInfo, kLent = kShellObj + 0x2C14;   // AIs 11 to 14: 0x2C14, 0x2C18, 0x2C1C, 0x2C20
-+    uint32_t g_aiCostume[4] = {0, 0, 0, 0};   // the asked costumes of AIs 11 to 14 (userintMainDirect)
++    uint32_t g_lentSaved[4] = {0, 0, 0, 0};   // the four words as they were before the match setup lent them
++    bool g_lent = false;
 +    bool g_on = false;   // WOTM_SCALE16=1
++    void armWatch(uint8_t *rdram);   // WOTM_WATCH (below)
 +
 +    int32_t count(uint8_t *rdram, uint32_t at) { return static_cast<int8_t>(FAST_READ8(at)); }
 +
@@ -280,20 +288,33 @@ index 00000000..784775f4
 +    uint32_t nextNgpSlot(uint8_t *rdram) { return kNgp + 4 * uint32_t(count(rdram, kNgpN)); }
 +    int32_t ngpCount(uint8_t *rdram) { return count(rdram, kNgpN); }
 +
-+    // the four Shell loaders that read the AI costumes: the asked ones in 0x2C14..0x2C20 while they run
++    // The match setup (userintMainDirect) writes m_costume[13..16] into 0x2C14..0x2C20 and they stay there through the load (wotm_split4
++    // moves them between its layouts) until InitPlayers returns; then the four words go back. Called before the costumes are written.
++    void lendCostumeWords(uint8_t *rdram)
++    {
++        if (!g_on || g_lent)
++            return;
++        for (uint32_t i = 0; i < 4; ++i)
++            g_lentSaved[i] = FAST_READ32(kLent + 4 * i);
++        g_lent = true;
++    }
++
++    // the four Shell loaders that read the AI costumes; the [scale] lines show the file table after each
 +    PS2Runtime::RecompiledFunction g_orig[4] = {nullptr, nullptr, nullptr, nullptr};
 +    template <int K>
 +    void lent(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 +    {
-+        uint32_t saved[4];
-+        for (uint32_t i = 0; i < 4; ++i)
-+        {
-+            saved[i] = FAST_READ32(kLent + 4 * i);
-+            FAST_WRITE32(kLent + 4 * i, g_aiCostume[i]);
-+        }
 +        g_orig[K](rdram, ctx, runtime);
-+        for (uint32_t i = 0; i < 4; ++i)
-+            FAST_WRITE32(kLent + 4 * i, saved[i]);
++        if (K == 3)   // PedGroup::s_allPedGroups (0x7CFFB0) has room for 20; the constructor appends without a bound check
++            std::fprintf(stderr, "[scale] after InitPlayers: s_numPedGroups %d (room for 20)\n", static_cast<int32_t>(FAST_READ32(0x6F7B00u)));
++        if (K == 3)
++            armWatch(rdram);
++        if (K == 3 && g_lent)   // InitPlayers was the last reader: the words go back
++        {
++            for (uint32_t i = 0; i < 4; ++i)
++                FAST_WRITE32(kLent + 4 * i, g_lentSaved[i]);
++            g_lent = false;
++        }
 +        {
 +            static const char *const kNamesK[4] = {"LoadMonstersDB", "LoadTexture", "LoadResTexture", "InitPlayers"};
 +            std::fprintf(stderr, "[scale] after %s, slot: ngp tex res name\n", kNamesK[K]);
@@ -311,10 +332,176 @@ index 00000000..784775f4
 +        }
 +    }
 +
++    // animMgrs[14] (0x735690, one per loaded NGP file: stage and 13 monsters) is followed by animEvalTable[6][3] (0x7356C8, the
++    // curve evaluators animCurveEvaluate jumps through). The 15th NGP file's manager lands in animEvalTable[0][0] and the next
++    // hermite curve jumps into that file's data. animEvalTable's 18 words are exactly animMgrs[14..31], so animCurveEvaluate
++    // takes its evaluator from a copy of the table (refreshed while every entry still looks like code) and those words serve as
++    // the managers of files 15 to 32. Only animCurveEvaluate and the static initializer use the table (checked in recomp/retail).
++    constexpr uint32_t kAnimMgrs = 0x735690u, kEvalTable = 0x7356C8u, kEvalWords = 18;
++    uint32_t g_evalCopy[kEvalWords] = {};
++    bool g_evalCopied = false;
++    PS2Runtime::RecompiledFunction g_origSetGlobal = nullptr;
++
++    bool looksLikeCode(uint32_t v) { return v == 0 || (v >= 0x100000u && v < 0x400000u); }
++
++    void animCurveEvaluateCopied(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        uint32_t live[kEvalWords];
++        bool code = true;
++        for (uint32_t i = 0; i < kEvalWords; ++i)
++            code &= looksLikeCode(live[i] = FAST_READ32(kEvalTable + 4 * i));
++        if (code)
++        {
++            std::memcpy(g_evalCopy, live, sizeof live);
++            g_evalCopied = true;
++        }
++        const uint16_t bits = FAST_READ16(GPR_U32(ctx, 4));
++        const uint32_t type = bits & 7u, data = (bits >> 3) & 7u;
++        const uint32_t fn = type < 6 && data < 3 && g_evalCopied ? g_evalCopy[3 * type + data] : 0;
++        if (!fn)
++        {
++            static unsigned logged = 0;
++            if (logged++ < 4)
++                std::fprintf(stderr, "[scale] animCurveEvaluate: curve 0x%07x type %u data %u has no evaluator (copied %d)\n", GPR_U32(ctx, 4),
++                             type, data, g_evalCopied);
++            ctx->f[0] = 0.0f;
++            ctx->pc = GPR_U32(ctx, 31);
++            return;
++        }
++        // a tail call: a0, f12 and a2 are the curve, the time and the cache; the evaluator returns straight to our caller
++        const uint32_t ra = GPR_U32(ctx, 31);
++        runtime->dispatchGuestBranch(rdram, ctx, fn, wotm::fn::animCurveEvaluate__FP15AnimCurveHeaderfPUs, ra,
++                                     PS2Runtime::GuestBranchKind::IndirectCall, "scale16 eval");
++    }
++
++    void animationSetGlobalLogged(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        const uint32_t node = GPR_U32(ctx, 4), slot = GPR_U32(ctx, 5);
++        if (!g_evalCopied)   // before any manager past the 14th lands on it: the table as the static initializer left it
++        {
++            bool code = true;
++            uint32_t live[kEvalWords];
++            for (uint32_t i = 0; i < kEvalWords; ++i)
++                code &= looksLikeCode(live[i] = FAST_READ32(kEvalTable + 4 * i));
++            if (code)
++            {
++                std::memcpy(g_evalCopy, live, sizeof live);
++                g_evalCopied = true;
++            }
++            else
++                std::fprintf(stderr, "[scale] animEvalTable is not code at the first animationSetGlobal\n");
++        }
++        if (slot >= 14)
++            std::fprintf(stderr, "[scale] animationSetGlobal: NGP slot %u's manager 0x%07x goes to 0x%07x (animEvalTable word %u)\n", slot,
++                         node, kAnimMgrs + 4 * slot, slot - 14);
++        g_origSetGlobal(rdram, ctx, runtime);
++    }
++
++    // WOTM_WATCH=<hex address>,<bytes> (up to 256): a write watch without a store barrier. Armed after InitPlayers, it compares the
++    // range at every guest call (dispatchGuestBranch's call-trace callback, which stays null when the variable is unset) and logs the
++    // first changes with the call being made: the writer is the function running at that pc, between this call and the one before.
++    uint8_t *g_watchRam = nullptr;
++    uint32_t g_watchAddr = 0, g_watchLen = 0, g_lastTarget = 0, g_lastPc = 0;
++    uint8_t g_watchLast[256];
++    void (*g_watchChained)(const R5900Context *, uint32_t) = nullptr;
++    void watchCall(const R5900Context *ctx, uint32_t target)
++    {
++        if (g_watchChained)
++            g_watchChained(ctx, target);
++        if (g_watchRam && std::memcmp(g_watchLast, g_watchRam + g_watchAddr, g_watchLen) != 0)
++        {
++            static unsigned logged = 0;
++            for (uint32_t i = 0; i < g_watchLen && logged < 40; i += 4)
++            {
++                uint32_t was, now;
++                std::memcpy(&was, g_watchLast + i, 4);
++                std::memcpy(&now, g_watchRam + g_watchAddr + i, 4);
++                if (was != now)
++                    std::fprintf(stderr, "[watch] 0x%07x: %08x -> %08x, seen at the call to 0x%06x from pc 0x%06x (ra 0x%06x); previous call 0x%06x "
++                                         "from 0x%06x; g_frame %u\n", g_watchAddr + i, was, now, target, ctx->pc, GPR_U32(ctx, 31), g_lastTarget,
++                                 g_lastPc, *reinterpret_cast<const uint32_t *>(g_watchRam + wotm::sym::g_frame)), ++logged;
++            }
++            std::memcpy(g_watchLast, g_watchRam + g_watchAddr, g_watchLen);
++        }
++        g_lastTarget = target;
++        g_lastPc = ctx->pc;
++    }
++    void armWatch(uint8_t *rdram)
++    {
++        const char *e = std::getenv("WOTM_WATCH");
++        if (!e || g_watchRam)
++            return;
++        char *end = nullptr;
++        g_watchAddr = static_cast<uint32_t>(std::strtoul(e, &end, 16));
++        g_watchLen = end && *end == ',' ? std::min<uint32_t>(static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 0)), 256u) & ~3u : 4u;
++        std::memcpy(g_watchLast, rdram + g_watchAddr, g_watchLen);
++        g_watchChained = g_wotmCallTrace;
++        g_wotmCallTrace = &watchCall;
++        g_watchRam = rdram;
++        std::fprintf(stderr, "[watch] 0x%07x, %u bytes, from g_frame %u\n", g_watchAddr, g_watchLen, FAST_READ32(wotm::sym::g_frame));
++    }
++
++    // EnemyInfo::s_info is [15][15] in retail (0x7CD570, rows of 0x2D0 bytes: 15 x 0x30), not [16][15]: the 16th slot's row lands on
++    // 0x7CFFA0..0x7D0270 (__ti9FinalBoss, PedGroup::s_allPedGroups and the start of PathNet::ped). Nine functions compute the table's
++    // base themselves, so it can't move; instead the 16th row lives in a guest side buffer (in the snapshot, like all guest RAM) and is
++    // swapped into place only while one of those nine runs, the data it covers being put back on return.
++    constexpr uint32_t kRow15 = 0x7CD570u + 15u * 0x2D0u, kRowLen = 0x2D0u, kRowSide = 0x3FFD000u;
++    static_assert(kRowSide + kRowLen <= kFs32, "the side buffer stays below the file table");
++    constexpr uint32_t kEnemyInfoUsers[9] = {
++        wotm::fn::update__9EnemyInfo, wotm::fn::init__9EnemyInfo, wotm::fn::getInfo__9EnemyInfoR7MonsterT1,
++        wotm::fn::getClosestMonster__7Monsterf, wotm::fn::getClosestMonster2D__7Monsterf, wotm::fn::getClosestMonsterWithLos__7Monsterf,
++        wotm::fn::getClosestMonsterToOrientation__7Monsterff, wotm::fn::getClosestMonsterToPunch__7Monsterfff, wotm::fn::getLookAtTarget__7Monster};
++    PS2Runtime::RecompiledFunction g_origEnemy[9] = {};
++    int g_rowDepth = 0;
++    uint8_t g_rowCovered[kRowLen];   // what the 16th row covers, while the row is swapped in
++    template <int K>
++    void enemyInfoUser(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        const uint32_t ra = GPR_U32(ctx, 31);
++        if (g_rowDepth++ == 0)
++        {
++            std::memcpy(g_rowCovered, rdram + kRow15, kRowLen);
++            wotm::guestmem::copy(rdram, kRow15, rdram + kRowSide, kRowLen);
++        }
++        g_origEnemy[K](rdram, ctx, runtime);
++        if (ctx->pc != ra)
++        {
++            static unsigned logged = 0;
++            if (logged++ < 4)
++                std::fprintf(stderr, "[scale] EnemyInfo user 0x%06x left at pc 0x%06x (not its return 0x%06x): 16th row swap unsafe\n",
++                             kEnemyInfoUsers[K], ctx->pc, ra);
++        }
++        if (--g_rowDepth == 0)
++        {
++            wotm::guestmem::copy(rdram, kRowSide, rdram + kRow15, kRowLen);
++            wotm::guestmem::copy(rdram, kRow15, g_rowCovered, kRowLen);
++        }
++    }
++
++    // PedGroup::findInRange binary-searches the group's sorted index lists with hi = count - 1: a group with count 0 (+0x17C) wraps
++    // hi to 0xFFFFFFFF, lo + hi overflows and the search never ends. Diagnostic: log such a call and answer "none found"
++    PS2Runtime::RecompiledFunction g_origFindInRange = nullptr;
++    void findInRangeChecked(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        const uint32_t g = GPR_U32(ctx, 4);
++        if (FAST_READ8(g + 0x17C) == 0)
++        {
++            static unsigned logged = 0;
++            if (logged++ < 8)
++                std::fprintf(stderr, "[scale] PedGroup::findInRange on group 0x%07x with count 0 (from 0x%06x; +0x164 %08x +0x168 %08x +0x174 %08x "
++                                     "+0x178 %08x)\n", g, GPR_U32(ctx, 31), FAST_READ32(g + 0x164), FAST_READ32(g + 0x168), FAST_READ32(g + 0x174),
++                             FAST_READ32(g + 0x178));
++            SET_GPR_S32(ctx, 2, 0);
++            ctx->pc = GPR_U32(ctx, 31);
++            return;
++        }
++        g_origFindInRange(rdram, ctx, runtime);
++    }
++
 +    void install(PS2Runtime &runtime)
 +    {
 +        const char *e = std::getenv("WOTM_SCALE16");
-+        if (!e || e[0] != '1')
++        if (!e || (std::strcmp(e, "1") != 0 && std::strcmp(e, "2") != 0))
 +            return;
 +        g_on = true;
 +        struct Hook { uint32_t addr; PS2Runtime::RecompiledFunction fn; };
@@ -333,6 +520,21 @@ index 00000000..784775f4
 +        };
 +        for (const Hook &h : hooks)
 +            runtime.registerFunction(h.addr, h.fn);
++        {
++            const PS2Runtime::RecompiledFunction users[9] = {&enemyInfoUser<0>, &enemyInfoUser<1>, &enemyInfoUser<2>, &enemyInfoUser<3>,
++                                                             &enemyInfoUser<4>, &enemyInfoUser<5>, &enemyInfoUser<6>, &enemyInfoUser<7>,
++                                                             &enemyInfoUser<8>};
++            for (int k = 0; k < 9; ++k)
++                if ((g_origEnemy[k] = runtime.lookupFunction(kEnemyInfoUsers[k])))
++                    runtime.registerFunction(kEnemyInfoUsers[k], users[k]);
++        }
++        if ((g_origFindInRange = runtime.lookupFunction(wotm::fn::findInRange__8PedGroupPUcUiR8_fvectorf)))
++            runtime.registerFunction(wotm::fn::findInRange__8PedGroupPUcUiR8_fvectorf, &findInRangeChecked);
++        if ((g_origSetGlobal = runtime.lookupFunction(wotm::fn::animationSetGlobal__FP9_hierheadi)))
++            runtime.registerFunction(wotm::fn::animationSetGlobal__FP9_hierheadi, &animationSetGlobalLogged);
++        // WOTM_SCALE16=2: the managers' log only, without the evaluator copy (shows the crash and its cause)
++        if (std::strcmp(e, "2") != 0)
++            runtime.registerFunction(wotm::fn::animCurveEvaluate__FP15AnimCurveHeaderfPUs, &animCurveEvaluateCopied);
 +        const uint32_t loaders[4] = {wotm::fn::LoadMonstersDB__5Shell, wotm::fn::LoadTexture__5Shell, wotm::fn::LoadResTexture__5Shell,
 +                                     wotm::fn::InitPlayers__5Shell};
 +        const PS2Runtime::RecompiledFunction wraps[4] = {&lent<0>, &lent<1>, &lent<2>, &lent<3>};
@@ -343,6 +545,59 @@ index 00000000..784775f4
 +                     kSlots - 1, kFs32);
 +    }
 +}
+diff --git a/native/runtime/wotm_split4.inc b/native/runtime/wotm_split4.inc
+index f2910fcb..e04ebca7 100644
+--- a/native/runtime/wotm_split4.inc
++++ b/native/runtime/wotm_split4.inc
+@@ -82,6 +82,13 @@ namespace wotm_split4
+     void wrF(uint8_t *rdram, uint32_t a, float v) { wotm::guestmem::copy(rdram, a, &v, 4); }
+     uint32_t sel(int i) { return kMonsterSel + 4u * uint32_t(i); }
+     uint32_t costume(int i) { return kCostume + 4u * uint32_t(i); }
++    // scale measurement (WOTM_SCALE16): m_costume[12] is m_mode, never written; entries 13 to 16 are the lent words (wotm_scale16.inc)
++    void setCostume(uint8_t *rdram, int i, uint32_t v)
++    {
++        if (i == 12 && wotm_scale16::g_on)
++            return;
++        FAST_WRITE32(costume(i), v);
++    }
+     uint32_t camera(int v) { return kCameras + kCamStride * uint32_t(v); }
+ 
+     // Calls a game function with the context saved (like callTakeDamage): a0, a1 integers, f12 and f13 float
+@@ -391,16 +398,16 @@ namespace wotm_split4
+     void toLoadLayout(uint8_t *rdram)
+     {
+         const int n = static_cast<int32_t>(FAST_READ32(kNumPlayers)), extra = n - 2;
+-        int ais = std::clamp(static_cast<int32_t>(FAST_READ32(kNumAIs)), 0, 10 - extra);
++        int ais = std::clamp(static_cast<int32_t>(FAST_READ32(kNumAIs)), 0, (wotm_scale16::g_on ? 14 : 10) - extra);
+         for (int j = ais - 1; j >= 0; --j)
+         {
+             FAST_WRITE32(sel(4 + j + extra), FAST_READ32(sel(4 + j)));
+-            FAST_WRITE32(costume(2 + j + extra), FAST_READ32(costume(2 + j)));
++            setCostume(rdram, 2 + j + extra, FAST_READ32(costume(2 + j)));
+         }
+         for (int k = 0; k < extra; ++k)
+         {
+             FAST_WRITE32(sel(4 + k), FAST_READ32(sel(2 + k)));
+-            FAST_WRITE32(costume(2 + k), g_extraCostume[k]);
++            setCostume(rdram, 2 + k, g_extraCostume[k]);
+         }
+         FAST_WRITE32(kNumPlayers, 2u);
+         FAST_WRITE32(kNumAIs, uint32_t(ais + extra));
+@@ -415,12 +422,12 @@ namespace wotm_split4
+         for (int j = 0; j < ais; ++j)
+         {
+             FAST_WRITE32(sel(4 + j), FAST_READ32(sel(4 + j + extra)));
+-            FAST_WRITE32(costume(2 + j), FAST_READ32(costume(2 + j + extra)));
++            setCostume(rdram, 2 + j, FAST_READ32(costume(2 + j + extra)));
+         }
+         for (int k = 0; k < extra; ++k)
+         {
+             FAST_WRITE32(sel(4 + ais + k), 0u);
+-            FAST_WRITE32(costume(2 + ais + k), 0u);
++            setCostume(rdram, 2 + ais + k, 0u);
+         }
+         FAST_WRITE32(kNumPlayers, uint32_t(2 + extra));
+         FAST_WRITE32(kNumAIs, uint32_t(ais));
 diff --git a/native/wotm_scenebytes.hpp b/native/wotm_scenebytes.hpp
 new file mode 100644
 index 00000000..ddcf6f74

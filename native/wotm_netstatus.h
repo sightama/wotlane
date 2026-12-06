@@ -1,4 +1,4 @@
-// ABOUTME: Network match state shared between the game thread (wotm_sync.inc writes) and the window thread (wotm_live.inc shows the
+// ABOUTME: Network match state shared between the game thread (wotm_sync.inc writes) and the window thread (wotm_present.inc shows the
 // ABOUTME: message; online, the debug keys that affect the game are off: F1 cheats, F5 free camera, F6/F7/F8 pause and snapshots).
 #pragma once
 #include <atomic>
@@ -18,7 +18,10 @@ namespace wotm_netstatus
     inline std::atomic<bool> g_watching{false};
     inline std::atomic<uint32_t> g_lag{0};
     // the view this PC shows: WOTM_LOCALPLAYER=<n> (1..8) as seat n - 1 (4..7: players 5..8, the native chase camera), -1 for every
-    // view as the game composes them; a spectator switches it with the keys (wotm_live.inc watchKeys). Drawing only: the game never reads it
+    // view as the game composes them; a spectator switches it with the keys (wotm_live.inc watchKeys). Drawing only: no game code reads
+    // it, and its one reader in the hooks, the chase view's HUD (wotm_overrides.cpp emitChaseHud), reads guest RAM and emits native
+    // rectangles. What the game does see is whether WOTM_LOCALPLAYER is set at all (wotm_multi::perPlayerViews: per-player views in a
+    // 2-player fight, and the health icon's x on view 1), which every online client and the server's copy set
     inline std::atomic<int> g_localView{[] {
         const char *e = std::getenv("WOTM_LOCALPLAYER");
         const int n = e ? std::atoi(e) : 0;

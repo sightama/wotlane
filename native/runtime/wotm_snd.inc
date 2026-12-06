@@ -416,7 +416,7 @@ void wotmSoundBankChurn(uint32_t frame)
 wotm::rollback::Piece wotmSoundRollbackPiece() { return wotm::snd::Engine::get().rollbackPiece(); }
 // Drop-in (wotm_dropin.inc): whether every stream's samples are in (a stream's hash in a sent state is of all of them)
 bool wotmSoundStreamsLoaded() { return wotm::snd::Engine::get().streamsLoaded(); }
-// This PC's effects and music volume (AUDIO tab, WOTM_VOL_SFX / WOTM_VOL_MUSIC) into the engine; every presented frame (wotm_live.inc),
+// This PC's effects and music volume (AUDIO tab, WOTM_VOL_SFX / WOTM_VOL_MUSIC) into the engine; every presented frame (wotm_window.inc),
 // so a panel change is heard at once. The engine only refreshes the playing sounds when a value changes.
 void wotmApplyAudioSettings()
 {

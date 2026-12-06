@@ -910,6 +910,24 @@ namespace
         CHECK(text({{"WOTM_SEED", "7"}}).find("WOTM_SEED=7;") != std::string::npos);
     }
 
+    // Whether WOTM_LOCALPLAYER is set changes the game (wotm_multi::perPlayerViews: one view per player in a 2-player fight), its value
+    // does not (each PC shows its own seat): the hash counts the presence only, so a client launched without it is refused at join
+    TEST(config_hash_counts_whether_a_local_player_is_set)
+    {
+        using Env = std::vector<std::pair<std::string, std::string>>;
+        auto text = [](const Env &env) {
+            return wotm_net::confighash::envText([&env](const char *name) -> const char * {
+                for (const auto &[k, v] : env)
+                    if (k == name)
+                        return v.c_str();
+                return nullptr;
+            });
+        };
+        CHECK(text({{"WOTM_SEED", "7"}, {"WOTM_LOCALPLAYER", "1"}}) == text({{"WOTM_SEED", "7"}, {"WOTM_LOCALPLAYER", "5"}}));
+        CHECK(text({{"WOTM_SEED", "7"}, {"WOTM_LOCALPLAYER", "1"}}) != text({{"WOTM_SEED", "7"}}));
+        CHECK(text({{"WOTM_SEED", "7"}, {"WOTM_LOCALPLAYER", "0"}}) == text({{"WOTM_SEED", "7"}}));   // 0 is no local player, as unset
+    }
+
     // Effects and music volume (AUDIO tab, #7): per-PC percentages 0..100, default 100, from WOTM_VOL_SFX / WOTM_VOL_MUSIC or settings.ini;
     // never forced by the network profile (they change what you hear, not the game)
     TEST(volume_settings_are_per_pc_percentages)

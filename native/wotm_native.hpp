@@ -128,7 +128,7 @@ struct ViewScope {
 };
 
 // Draw profiling (WOTM_DRAWSTATS=1, with PS2X_STATS): time of each Scene::draw phase, batches flushed and vertices emitted,
-// summed on the window thread; wotm_live.inc prints the average per drawn view on the [native] line and resets
+// summed on the window thread; wotm_present.inc prints the average per drawn view on the [native] line and resets
 struct DrawProf {
     enum Phase { Sky, Trav, AlphaOT, Shadows, ShadowTex, Sprites, Fx, Hud, Flush, Jobs,   // Flush and Jobs (vertices on the helper threads): inside the others
                  RShow, RView, RFlares, RFrame, kN };   // per redraw (wotmDrawNative): Scene::show, the whole drawView, deferred flares, the whole redraw
@@ -873,20 +873,20 @@ struct Snapshot {
     // Split screen: views 1 to 3 of the same frame (collected at the exit of hier(v, 0)); views[v - 1] = nullptr: no view v
     std::shared_ptr<Snapshot> views[3];
     // Players 5..8 (WOTM_LOCALPLAYER=5..8): the game has no view or camera for them; the whole scene, collected without the game's view
-    // culling, with a native chase camera behind the local player's monster (wotm_live.inc, wotmCaptureFrame)
+    // culling, with a native chase camera behind the local player's monster (wotm_framecapture.inc, wotmCaptureFrame)
     std::shared_ptr<Snapshot> chase;
 };
 
 class Scene {
 public:
-    // Native frame width / 4:3 width at the same height (Hor+ widescreen; 1 = original screen). Filled by: wotm_live.inc
+    // Native frame width / 4:3 width at the same height (Hor+ widescreen; 1 = original screen). Filled by: wotm_present.inc
     float wide = 1.f;
     // Sphere culling against the game view, like hierTraverseAsm (Scene::outOfView); the viewer with a free camera turns it off.
     bool fovCull = true;
     // Sphere radius in culling multiplied by this: with interpolation the drawn view lags up to one frame behind the culling one (B's),
-    // and what B culled at the edge would vanish during a turn (wotm_live.inc sets 1.2 with interpolation)
+    // and what B culled at the edge would vanish during a turn (wotm_present.inc sets 1.2 with interpolation)
     float cullMargin = 1.f;
-    // Native camera during collection (chase view for players 5..8, wotm_live.inc): the eye (LOD, transparent CONTROL buildings)
+    // Native camera during collection (chase view for players 5..8, wotm_framecapture.inc): the eye (LOD, transparent CONTROL buildings)
     // and the aim point come from it and its monster, not from the game view's camera. That way the building between it and the monster
     // (or with it inside) uses the transparent version, as the game does with its own cameras.
     struct NativeEye { bool on = false; float eye[3] = {}; float target[3] = {}; };
@@ -1952,8 +1952,8 @@ public:
         return (from >= 0 && int(slot) == from) ? uint32_t(to) : slot;
     }
 
-    unsigned (*movieTexture)() = nullptr;   // movie texture (texId 999); 0 = no frame. Filled by whoever plays the movie (wotm_live.inc)
-    // previous frame (texId 0), upside-down render texture with the whole 640x224 GS screen; 0 = none. Filled by: wotm_live.inc
+    unsigned (*movieTexture)() = nullptr;   // movie texture (texId 999); 0 = no frame. Filled by whoever plays the movie (wotm_present.inc)
+    // previous frame (texId 0), upside-down render texture with the whole 640x224 GS screen; 0 = none. Filled by: wotm_present.inc
     unsigned (*screenTexture)() = nullptr;
     unsigned screenId_ = 0;   // last id returned for kScreenKey (drawing converts its UV)
 
@@ -2129,7 +2129,7 @@ public:
     }
 
     // Only the particles (fx[] and debris), without the traversal: live drawing collects the scene at the exit of hier(0, 0) and the particles at
-    // the end of the frame (the PS2's particleDraw comes after gameUpdate; wotm_live.inc, wotmCaptureScene/wotmCaptureFrame).
+    // the end of the frame (the PS2's particleDraw comes after gameUpdate; wotm_framecapture.inc, wotmCaptureScene/wotmCaptureFrame).
     void collectFx(const Ram &ram) {
         ViewScope vs(vctx);
         sprites.clear();
@@ -2252,7 +2252,7 @@ public:
         std::memcpy(dst + addr::worldCtx + 0x1F0 * v + 0x20, eo, sizeof eo);
     }
 
-    // Frame interpolation (step 1: camera, objects, bone palette, sky and shadows; wotm_live.inc, "interpolacao"): B's show
+    // Frame interpolation (step 1: camera, objects, bone palette, sky and shadows; wotm_present.inc, "interpolacao"): B's show
     // with its matrices blended with A's by alpha (0 = A, 1 = B). Matched by (cs, node, occurrence); a big translation jump
     // or a different LOD = B unblended. HUD, icons and the high-priority list, which the game puts in front of the camera every frame, aren't
     // blended: they go to the blended camera by their position relative to B's camera (blending their matrix jittered against the scene).

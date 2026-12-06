@@ -1,5 +1,5 @@
 // ABOUTME: Window size at start (#6): the largest window of the frame's aspect ratio inside 90% of the monitor, independent of the
-// ABOUTME: render resolution (which is upscaled on present). Pure; used by fitWindow (wotm_live.inc), tested in native/tests.
+// ABOUTME: render resolution (which is upscaled on present). Pure; used by fitWindow (wotm_window.inc), tested in native/tests.
 #pragma once
 
 #include <algorithm>

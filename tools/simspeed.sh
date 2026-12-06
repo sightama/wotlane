@@ -1,12 +1,15 @@
 #!/bin/sh
-# ABOUTME: Times the VU0 programs' two arithmetic paths against each other in one native run (WOTM_SIMAB: they alternate every frame of a
+# ABOUTME: Times two ways of running the VU0 programs against each other in one native run (WOTM_SIMAB: they alternate every frame of a
 # ABOUTME: fixed-step AI vs AI fight, hidden and muted) and prints the per-frame game thread CPU time of each and their paired difference.
 set -eu
 . "$(dirname "$0")/posix_env.sh"
 
 usage() {
     cat <<EOF
-usage: sh tools/simspeed.sh [--match <spec>] [--step 1|2] [--seconds <s>] [--back <n>] [--log <file>] [--build <dir>] [VAR=value...]
+usage: sh tools/simspeed.sh [--arms vu0|wrap] [--match <spec>] [--step 1|2] [--seconds <s>] [--back <n>] [--log <file>] [--build <dir>] [VAR=value...]
+  --arms     what alternates (WOTM_SIMAB, default vu0): vu0, the arithmetic (old: every VU0 operand normalized; new: an
+             operand the generator proved normalized taken as it is); wrap, the wrapper (old: the whole VU0 state cleared
+             before the EE registers are copied in; new: only the copy)
   --match    direct fight (WOTM_MATCH, default 3,1,1: 1 vs 1); 8 monsters: 3,1,2,4,5,7,8,9,1
   --step     fixed step in fields (WOTM_FIXEDSTEP, default 1; 2 = the 30 Hz mode of 3 or more players)
   --seconds  how long the game runs (default 120)
@@ -15,17 +18,17 @@ usage: sh tools/simspeed.sh [--match <spec>] [--step 1|2] [--seconds <s>] [--bac
   --log      the game's stderr (default <runtime>/logs/simspeed_<pid>.err.log)
   --build    build folder inside the runtime folder (default build_dev)
   VAR=value  more environment for the game
-Old: every VU0 operand normalized; new: an operand the generator proved normalized taken as it is (same flags and bits).
-Both give the same bits, so they can alternate in one run: noise from other load hits both. The game logs a [simab] line
+Both arms give the same bits, so they can alternate in one run: noise from other load hits both. The game logs a [simab] line
 every 600 played frames (cumulative); this prints them and the last one is the result. Run it in a heavy-run slot.
 EOF
 }
 
-match=3,1,1 step=1 seconds=120 back=0 log= build=build_dev
+arms=vu0 match=3,1,1 step=1 seconds=120 back=0 log= build=build_dev
 while [ $# -gt 0 ]; do
-    case $1 in --match|--step|--seconds|--back|--log|--build) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
+    case $1 in --arms|--match|--step|--seconds|--back|--log|--build) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
         -h|--help) usage; exit 0 ;;
+        --arms) arms=$2; shift 2 ;;
         --match) match=$2; shift 2 ;;
         --step) step=$2; shift 2 ;;
         --seconds) seconds=$2; shift 2 ;;
@@ -37,6 +40,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+case $arms in vu0|wrap) ;; *) usage >&2; exit 2 ;; esac
 rt=$(runtime_dir)
 exe=$rt/$build/ps2xRuntime/wotm
 [ -x "$exe" ] || fail "no $exe (sh tools/build_runtime.sh)"
@@ -54,10 +58,10 @@ keepawake=   # macOS: a sleeping display fails the game window (caffeinate keeps
 if command -v caffeinate >/dev/null 2>&1; then keepawake="caffeinate -d -u"; fi
 
 export PS2X_CD_IMAGE PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X_FMV=1
-export WOTM_MATCH=$match WOTM_FIXEDSTEP=$step WOTM_SEED=7 WOTM_MUTE=1 WOTM_AIVSAI=1 WOTM_BACKGROUND=2 WOTM_SIMAB=vu0
+export WOTM_MATCH=$match WOTM_FIXEDSTEP=$step WOTM_SEED=7 WOTM_MUTE=1 WOTM_AIVSAI=1 WOTM_BACKGROUND=2 WOTM_SIMAB=$arms
 if [ "$back" -gt 0 ]; then export WOTM_SYNCTEST=$back; fi
-echo "simspeed: vu0, match $match, step $step, ${seconds}s, synctest back $back; log $log"
+echo "simspeed: $arms, match $match, step $step, ${seconds}s, synctest back $back; log $log"
 (cd "$rt/discroot" && $keepawake timeout "$seconds" "$exe" "$elf" 2>"$log" >/dev/null) || true
 
 grep -E '^\[simab\]' "$log" | cut -c1-400 || true
-grep -q '^\[simab\] vu0, ' "$log" || fail "no [simab] line (fewer than 600 fight frames?); log: $log"
+grep -q "^\[simab\] $arms, " "$log" || fail "no [simab] line (fewer than 600 fight frames?); log: $log"

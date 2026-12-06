@@ -10,7 +10,7 @@
 // - Texture rows are stored bottom to top (the game draws with V flipped).
 //
 // The modal (wotm_save.inc, EE thread) posts the list every frame (post); the window draws it between the high-priority list (the
-// McBackground frame) and the text (draw, in wotm_live.inc). With no recent post (page closed) nothing is drawn.
+// McBackground frame) and the text (draw, in wotm_present.inc). With no recent post (page closed) nothing is drawn.
 // Define WOTM_SAVEPICS_NO_DRAW before the include to get only the queue, without raylib (wotm_overrides.cpp).
 #pragma once
 #include <algorithm>

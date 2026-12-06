@@ -87,17 +87,17 @@ extern uint32_t g_wotmFreeSpinPc;
 extern void (*g_wotmCallTrace)(const R5900Context *ctx, uint32_t targetPc);   // ps2_runtime.cpp (dispatchGuestBranch), WOTM_CALLTRACE
 bool wotmHeadless();   // wotm_live.inc: WOTM_HEADLESS=1, no window or audio device: fight frames unpaced, sound with no output
 void wotmCaptureFrame(const uint8_t *rdram);   // wotm_live.inc: copies the finished frame for native drawing
-void wotmCaptureDrop();   // wotm_live.inc: drops what the hooks queued for the frame being built (a rollback goes back over it)
-void wotmCaptureScene(const uint8_t *rdram, int view);   // wotm_live.inc: scene (objects, palettes, camera) on exit from hier(v, 0)
+void wotmCaptureDrop();   // wotm_framecapture.inc: drops what the hooks queued for the frame being built (a rollback goes back over it)
+void wotmCaptureScene(const uint8_t *rdram, int view);   // wotm_framecapture.inc: scene (objects, palettes, camera) on exit from hier(v, 0)
 void wotmVu1SceneExit(const uint8_t *rdram);   // wotm_vu1check.inc: the snapshot's 'S' record, at the same point
-void wotmFlareCapture(const uint8_t *rdram);   // wotm_live.inc: lens flare, projected and occlusion-tested
-void wotmThreeMileFlash(const uint8_t *rdram);   // wotm_live.inc: white flash from the 3-MILE power plant
-void wotmFadeView(const uint8_t *rdram, int view, uint32_t alpha, bool queued);   // wotm_live.inc: black fade of the whole view, from the emitter's arguments
-void wotmTheGameFade(const uint8_t *rdram, uint32_t self);   // wotm_live.inc: exit of TheGame's fades
-void wotmLetterbox(const uint8_t *rdram, float alpha);   // wotm_live.inc: menu black bars, from letterboxDmaData's alpha
-void wotmGsPktQueueSent();   // wotm_live.inc: the gsPkt queue was dispatched (DmaGsPktQueue)
-void wotmFontSent();         // wotm_live.inc: the frame's text was dispatched (fontDmaFontData)
-// wotm_live.inc: text from the font calls (wotm::FontText), on entry to each one
+void wotmFlareCapture(const uint8_t *rdram);   // wotm_present.inc: lens flare, projected and occlusion-tested
+void wotmThreeMileFlash(const uint8_t *rdram);   // wotm_framecapture.inc: white flash from the 3-MILE power plant
+void wotmFadeView(const uint8_t *rdram, int view, uint32_t alpha, bool queued);   // wotm_framecapture.inc: black fade of the whole view, from the emitter's arguments
+void wotmTheGameFade(const uint8_t *rdram, uint32_t self);   // wotm_framecapture.inc: exit of TheGame's fades
+void wotmLetterbox(const uint8_t *rdram, float alpha);   // wotm_framecapture.inc: menu black bars, from letterboxDmaData's alpha
+void wotmGsPktQueueSent();   // wotm_framecapture.inc: the gsPkt queue was dispatched (DmaGsPktQueue)
+void wotmFontSent();         // wotm_framecapture.inc: the frame's text was dispatched (fontDmaFontData)
+// wotm_framecapture.inc (wotmFontSetTexId: wotm_live.inc): text from the font calls (wotm::FontText), on entry to each one
 void wotmFontInitPacket(uint32_t vram);
 void wotmFontSetTexId(const uint8_t *rdram, uint32_t node);
 void wotmFontColor(const uint8_t *rdram, int font);
@@ -105,18 +105,18 @@ void wotmFontGlyph(const uint8_t *rdram, int font, int ch);
 void wotmFontToEdge(bool on);   // the glyphs that follow are the WINS count (TextQuad::toEdge)
 void wotmFontDma(const uint8_t *rdram);
 void wotmShellFade(const uint8_t *rdram, int view, uint32_t r, uint32_t g, uint32_t b, int start, int end, int step, bool redraw);
-void wotmShellFadeStep();       // wotm_live.inc: entry of one sceGsSyncV in Shell::FadeScreen's loop
-void wotmShellFadeStepDone();   // wotm_live.inc: its return
-void wotmCaptureFadeStep(const uint8_t *rdram);   // wotm_live.inc: scene of one Shell::FadeScreen step that redraws
-void wotmLoadFreeze(bool on);   // wotm_live.inc: stage load (LoadLevelFiles until rtMain), the screen repeats the last frame
+void wotmShellFadeStep();       // wotm_framecapture.inc: entry of one sceGsSyncV in Shell::FadeScreen's loop
+void wotmShellFadeStepDone();   // wotm_framecapture.inc: its return
+void wotmCaptureFadeStep(const uint8_t *rdram);   // wotm_framecapture.inc: scene of one Shell::FadeScreen step that redraws
+void wotmLoadFreeze(bool on);   // wotm_framecapture.inc: stage load (LoadLevelFiles until rtMain), the screen repeats the last frame
 bool wotmPauseBlock(PS2Runtime *rt);   // wotm_foto.inc: F7/F6, holds the EE thread while paused
 bool wotmPauseTookFrame();             // wotm_foto.inc: the frame that just ended had a stop (pause or snap)
-void wotmPickupHighlights(const uint8_t *rdram);   // wotm_live.inc: colorQuad of highlighted pick-ups, on exit from enableHighlights
-void wotmScreenPoly(const uint8_t *rdram, int src, int x, int y, uint32_t pd);   // wotm_live.inc: one ScreenPolys quad, on entry to polyBuildPrim
-bool wotmScreenPolyBox(const uint8_t *rdram, int src, int x, int y, uint32_t pd, float box[4]);   // wotm_live.inc: the quad's box, without building it
-void wotmBarRect(float x0, float y0, float x1, float y1, uint8_t r, uint8_t g, uint8_t b, uint8_t a);   // wotm_live.inc: bar rectangle
-void wotmBarTex(float x0, float y0, float x1, float y1, uint64_t tex0, float u0, float v0, float u1, float v1);   // wotm_live.inc: portrait
-void wotmBarView(int view);   // wotm_live.inc: view of the bars that follow
+void wotmPickupHighlights(const uint8_t *rdram);   // wotm_framecapture.inc: colorQuad of highlighted pick-ups, on exit from enableHighlights
+void wotmScreenPoly(const uint8_t *rdram, int src, int x, int y, uint32_t pd);   // wotm_framecapture.inc: one ScreenPolys quad, on entry to polyBuildPrim
+bool wotmScreenPolyBox(const uint8_t *rdram, int src, int x, int y, uint32_t pd, float box[4]);   // wotm_framecapture.inc: the quad's box, without building it
+void wotmBarRect(float x0, float y0, float x1, float y1, uint8_t r, uint8_t g, uint8_t b, uint8_t a);   // wotm_framecapture.inc: bar rectangle
+void wotmBarTex(float x0, float y0, float x1, float y1, uint64_t tex0, float u0, float v0, float u1, float v1);   // wotm_framecapture.inc: portrait
+void wotmBarView(int view);   // wotm_framecapture.inc: view of the bars that follow
 void wotmSoundFrame(unsigned fields, bool output);   // wotm_snd.inc: sound advances one game frame (deterministic mode)
 void wotmSoundBankChurn(uint32_t frame);              // wotm_snd.inc: WOTM_SND_BANKCHURN, a sound bank loaded and unloaded in the fight (a rollback check)
 wotm::rollback::Piece wotmSoundRollbackPiece();   // wotm_snd.inc: the sound engine as a rollback snapshot piece
@@ -124,10 +124,10 @@ bool wotmSoundStreamsLoaded();                     // wotm_snd.inc: every stream
 bool wotmPersonalPause(uint16_t buttons, uint8_t ly, bool &start);   // wotm_mainmenu.inc: network match, this player's own menu (personal pause)
 bool wotmPersonalOptions();   // wotm_mainmenu.inc: the personal pause's RECOMPILED OPTIONS is open (it reads the devices itself)
 void wotmPadWaitPoll(bool on);   // wotm_pad.inc: a network wait's pad polls begin (true) and end (false)
-void wotmHudAnchor(const uint8_t *rdram, float cx, float cy, const float *world, bool bars);   // wotm_live.inc: health icon (photo mode)
+void wotmHudAnchor(const uint8_t *rdram, float cx, float cy, const float *world, bool bars);   // wotm_framecapture.inc: health icon (photo mode)
 void wotmHudAnchorEnd();
-float wotmHealthIconShift(const uint8_t *rdram, float rx);   // wotm_live.inc: bar x clamped to the widescreen view's edge
-void wotmDamagePopup(const uint8_t *rdram, const float p[3], float amount, int kind);   // wotm_live.inc: damage number (0 hit, 1 throw, 2 special)
+float wotmHealthIconShift(const uint8_t *rdram, float rx);   // wotm_framecapture.inc: bar x clamped to the widescreen view's edge
+void wotmDamagePopup(const uint8_t *rdram, const float p[3], float amount, int kind);   // wotm_framecapture.inc: damage number (0 hit, 1 throw, 2 special)
 void wotmPadSelInstall(PS2Runtime &runtime);   // wotm_padsel.inc: 2-player side selection on the menu's big screen
 void wotmLevelSelInstall(PS2Runtime &runtime);   // wotm_levelsel.inc: hidden stages and RANDOM in stage select
 void wotmMainMenuInstall(PS2Runtime &runtime);   // wotm_mainmenu.inc: text main menu
@@ -1319,7 +1319,7 @@ namespace
         g_origWaitMinRate(rdram, ctx, runtime);
     }
 
-    // Fades for native drawing (wotm_live.inc, Scene::drawScreenRects): the game darkens the screen with a black GS SPRITE built on
+    // Fades for native drawing (wotm_framecapture.inc, Scene::drawScreenRects): the game darkens the screen with a black GS SPRITE built on
     // the fly. Native redoes it from each emitter's arguments, without reading the packet: rtFadeScreen (fight start) and TheGame::updateFadeOut/
     // updateFadeOutAndIn (end of round, cutscenes) go through the gsPkt queue; uiFadeScreen (menus) and letterboxDmaData send directly;
     // Shell::FadeScreen is a loop that writes one alpha per vsync (wotmShellFade on entry, wotmShellFadeStep on the loop's sceGsSyncV).

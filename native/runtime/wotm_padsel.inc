@@ -3051,7 +3051,7 @@ static Texture2D menuLabel(const char *label)
 
 // The bar: the selection's 10 columns (portrait; silhouette if locked), random (?) and custom, across the window, just above the
 // menu's bottom black band (24 of 224 lines). Each player's cell gets a border in their color and a tag (P1, P2, CPU) on top; when
-// ready, the tag is filled. Drawn after the scene and the game's text, before the legend (wotm_live.inc).
+// ready, the tag is filled. Drawn after the scene and the game's text, before the legend (wotm_present.inc).
 static void drawBar2d(int RW, int RH)
 {
     View v;
@@ -3410,7 +3410,7 @@ static void telaoCamera(Camera3D &cam, const Plane &pl, float aspect, float s)
 }
 
 // 3 and 4 player monster selection: the camera moves to the big screen in ~0.45 s (during the fade-in) and back on exit, like the
-// panel's. Before the frame's BeginMode3D (wotm_live.inc).
+// panel's. Before the frame's BeginMode3D (wotm_present.inc).
 static void frameCamera(wotm::Scene &scene, const wotm::Ram &ram, Camera3D &cam, float aspect)
 {
     View v;

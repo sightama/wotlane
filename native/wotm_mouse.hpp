@@ -1,5 +1,5 @@
 // wotm_mouse.hpp: mouse for the modern camera (step 7 of the orbit camera, 75f5be1:docs/investigacoes/2026-10-22/camera_orbital_plano.md). Two sides:
-//  - window (wotm_live.inc, on every present): says which player the keyboard feeds, captures the cursor while that player's orbit
+//  - window (wotm_present.inc, on every present): says which player the keyboard feeds, captures the cursor while that player's orbit
 //    is steering (and the window has focus) and accumulates the mouse movement;
 //  - EE thread (wotm_orbit.inc, after Cameras::Update): feeds the accumulated movement into the keyboard player's orbit and signals,
 //    on every frame where the orbit steers outside the pause, that the cursor may stay captured. With no signal for ~150 ms (menus,

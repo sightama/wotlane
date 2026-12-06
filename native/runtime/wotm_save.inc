@@ -1012,7 +1012,7 @@ namespace wotm_save
         if (m.confirm)
         {
             text(rdram, ctx, rt, "Overwrite save file " + std::to_string(m.cur + 1) + "?", kLeftX, Y(40), fName);
-            // the current device's confirm button (the window publishes its name: wotm_live.inc), or the click
+            // the current device's confirm button (the window publishes its name: wotm_present.inc), or the click
             const std::string again = m.confirmByMouse ? "Click again to overwrite" : "Press " + wotm::mouse::confirmLabel() + " again to overwrite";
             text(rdram, ctx, rt, again, kLeftX, Y(70), fText);
         }
@@ -1158,7 +1158,7 @@ namespace wotm_save
         // hovering selects, left click counts as X on it; right click and wheel come through the pad (wotm_pad.inc, gameMenu)
         wotm::mouse::gameMenu();
         wotm::mouse::claim();
-        wotm::mouse::saveList(m.confirm ? 3 : saving ? 2 : 1);   // bottom legend (wotm_live.inc)
+        wotm::mouse::saveList(m.confirm ? 3 : saving ? 2 : 1);   // bottom legend (wotm_present.inc)
         bool mouseX = false;
         {
             static uint32_t s_seq = 0;
