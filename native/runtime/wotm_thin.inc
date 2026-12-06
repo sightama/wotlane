@@ -107,9 +107,9 @@ namespace wotm_thin
 {
 // Seats thin spectators follow (bit n: seat n), as the copy draws them: the server says which (wotmNetSceneSeats), or WOTM_THIN_SEATS in
 // the round trip. Seat 0 is the copy's own view, always drawn; seats 1 to 3 are its game views 1 to 3, whose HUD the capture keeps apart
-// for them (seatHud: wotm_framecapture.inc)
+// for them (seatHud: wotm_framecapture.inc; only in a game with a local view, as the copy is)
 static uint8_t g_seats = 0;
-inline bool seatHud(int view) { return view >= 1 && view < 4 && ((g_seats >> view) & 1u); }
+inline bool seatHud(int view) { return view >= 1 && view < 4 && ((g_seats >> view) & 1u) && wotm_live::localView() >= 0; }
 using wotm::scenestream::In;
 using wotm::scenestream::Out;
 constexpr uint32_t kMagic = 0x31535457u;   // "WTS1": a recorded frame (its layout follows: layout())
@@ -459,7 +459,8 @@ static void captured(wotm::Snapshot &s)
     for (int seat = 1; seat < 4; ++seat)
     {
         wotm::Snapshot seatSnap;
-        if (!((seatsWanted >> seat) & 1u) || !seatSnapshot(s, seat, seatSnap))
+        // a seat followed since the frame before: its HUD is kept from now (g_seats), so its first frame is the next one
+        if (!(((seatsWanted & g_seats) >> seat) & 1u) || !seatSnapshot(s, seat, seatSnap))
             continue;
         const auto ts = std::chrono::steady_clock::now();
         TextAndSound seatMore;

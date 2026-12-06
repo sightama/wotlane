@@ -781,6 +781,7 @@ namespace wotm_net
                 follow = i;
                 break;
             }
+        m.watchers[at].sceneSeat = static_cast<uint8_t>(follow);   // a thin spectator's frames are that seat's from the first
         c.link->sendLine(matchLine(l, m, follow, added.token) + " watch=1" + (added.thin ? " thin=1" : midFight ? " join=1" : ""));
         log("lobby %s: %s watches the fight%s (%d watching)", l.code.c_str(), c.name.c_str(), midFight ? " in progress" : "", watcherCount(l));
         diagEvent(l, "event=watch_join player=" + c.name + " mid_fight=" + (midFight ? "1" : "0") + " watching=" + std::to_string(watcherCount(l)));
@@ -2669,6 +2670,9 @@ namespace wotm_net
         return std::count_if(m.watchers.begin(), m.watchers.end(), [](const Slot &w) { return w.thin && !w.gone; }) < cfg_.thinSpectators;
     }
 
+    // a seat's newest frame of drawing this many of the copy's frames behind seat 0's is stale: the copy stopped drawing that seat
+    constexpr uint32_t kSceneStale = 15;
+
     void Server::sendScenes(Match &m)
     {
         // the copy draws every seat a thin spectator follows (and seat 0's always): told again when that changes or another copy referees
@@ -2681,13 +2685,18 @@ namespace wotm_net
             send(r->peer, proto::kControl, proto::encode(proto::SceneSeats{seats}), true);
             m.sceneSeats = seats, m.sceneSeatsTo = m.referee;
         }
+        for (size_t seat = 1; seat < proto::kMaxPlayers; ++seat)   // a seat nobody follows any more: its frames go
+            if (!((seats >> seat) & 1u) && m.scene[seat])
+                m.scene[seat].reset(), m.sceneFrame[seat] = kNoFrame, m.sceneIn[seat] = {};
         for (Slot &w : m.watchers)
         {
             if (!w.thin || !w.peer || w.gone)
                 continue;
-            // a frame on its way is finished first; then the newest of its seat (seat 0's until the copy draws that one), if newer than
-            // the last it got, packed against the one before of the same seat (a new seat's first frame goes alone)
-            const uint8_t seat = m.scene[w.sceneSeat] ? w.sceneSeat : 0;
+            // a frame on its way is finished first; then the newest of its seat while that seat's keep up with seat 0's (seat 0's until
+            // the copy draws that one, and when it stops: a view it no longer has), if newer than the last it got, packed against the one
+            // before of the same seat (a new seat's first frame goes alone)
+            const bool fresh = m.scene[w.sceneSeat] && (m.sceneFrame[0] == kNoFrame || m.sceneFrame[w.sceneSeat] + kSceneStale >= m.sceneFrame[0]);
+            const uint8_t seat = fresh ? w.sceneSeat : 0;
             const uint32_t newest = m.sceneFrame[seat];
             if (w.scenePart >= w.sceneOut.size() && m.scene[seat] && (w.sceneFrame == kNoFrame || newest > w.sceneFrame))
             {
