@@ -115,7 +115,9 @@ namespace wotm_net
         ENetAddress a;
         a.host = ENET_HOST_ANY;
         a.port = cfg_.port;
-        host_ = enet_host_create(&a, static_cast<size_t>(cfg_.lobbies * cfg_.maxPlayers + 16), proto::kChannels, 0, 0);
+        // a peer for every seat, watcher and server's copy each lobby can have (native ones reach the match over UDP), and some spare
+        const int peers = std::min(cfg_.lobbies * (cfg_.maxPlayers + cfg_.spectators + 1) + 16, static_cast<int>(ENET_PROTOCOL_MAXIMUM_PEER_ID));
+        host_ = enet_host_create(&a, static_cast<size_t>(peers), proto::kChannels, 0, 0);
         if (!host_)
         {
             err = "could not listen on UDP port " + std::to_string(cfg_.port);

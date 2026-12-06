@@ -7560,10 +7560,12 @@ namespace
     TEST(watcher_runs_on_past_a_seat_that_leaves_with_a_spectate_delay) { watcherRunsOnPastASeatThatLeaves(400); }
 
     // a fight takes as many watchers as --spectators allows: the 33rd's acks and hashes are heard as its own (a peer's tag once had room
-    // for 32 watchers per lobby; the 33rd's read as the next lobby's first seat, so it never acked and was dropped as fallen behind)
+    // for 32 watchers per lobby; the 33rd's read as the next lobby's first seat, so it never acked and was dropped as fallen behind), and
+    // the server's UDP host has a peer for every one of them (one lobby here: 8 seats and 16 more peers were all it once had)
     TEST(watcher_past_the_32nd_is_heard_as_itself)
     {
         ServerConfig cfg = worldConfig();
+        cfg.lobbies = 1;
         cfg.worldStartWaitMs = 1500;
         cfg.watchBehindMs = 3000;   // short, so a watcher whose acks go unheard is dropped within the test; long enough for 33 to attach
         cfg.spectators = 40;
