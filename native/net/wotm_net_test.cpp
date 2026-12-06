@@ -40,6 +40,10 @@
 #include <functional>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <poll.h>
+#include <unistd.h>
+#endif
 
 namespace
 {
@@ -7631,6 +7635,164 @@ namespace
         CHECK(bia->client.status() == MatchClient::Status::Running && !bia->failed);
     }
 
+    // the spectators' delay (--spectate-delay) is for people watching: the server's copy gets every input as it arrives, so it runs with
+    // the room, and a joiner's state from it is a live one the joiner takes its seat from
+    TEST(servers_copy_runs_with_the_room_whatever_the_spectators_delay)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        cfg.spectateDelayMs = 3000;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        const uint32_t late = static_cast<uint32_t>(cfg.spectateDelayMs / p::frameMs(std::stoi(fight.at("step"))));
+        CHECK(waitFor([&] { return ana->frame > late + 60; }, 10000));
+        CHECK(copy->frame + late / 2 > ana->frame);
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 10000));
+        CHECK(copy->answered == 1 && ana->answered == 0);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // a copy whose game falls behind the room (a starved CPU: its connection still acks every input) holds the judging back only so long
+    // (ServerConfig::copyBehindMs): then it is out, the members' quorum judges and a joiner is seated as without a copy
+    TEST(servers_copy_that_falls_behind_is_out_and_judging_goes_on)
+    {
+        const fs::path dir = tempDir("copybehind");
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        cfg.diagDir = dir.string();
+        cfg.copyBehindMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }));
+        copy->halt();   // its game stops; its connection stays
+        CHECK(waitForDiag(dir, "event=sim_gone").find("event=sim_gone") != std::string::npos);
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 10000));
+        CHECK(ana->answered == 1 && !ana->failed && !bia->failed);
+    }
+
+    // the copy's process is started for real here (ServerConfig::simExe: a shell running a script in place of the game); a script in the
+    // ELF's place, run by /bin/sh in the ELF's folder
+    ServerConfig realCopyConfig(const fs::path &dir, const std::string &script)
+    {
+        ServerConfig c = worldConfig();
+        c.diagDir = (dir / "diag").string();
+        c.simExe = "/bin/sh";
+        c.simElf = (dir / "copy.sh").string();
+        c.simIso = (dir / "game.iso").string();
+        std::ofstream(c.simElf) << script;
+        return c;
+    }
+
+    // a copy whose process ends is out of the fight at once (no wait for its connection to time out): judging stops waiting for its
+    // hashes and a joiner's state comes from the members
+    TEST(servers_copy_whose_process_ends_is_out_at_once)
+    {
+        const fs::path dir = tempDir("copyexit");
+        ServerConfig cfg = realCopyConfig(dir, "exit 3\n");
+        cfg.joinTimeoutMs = 60000;
+        cfg.watchBehindMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitForDiag(dir / "diag", "event=sim_exit").find("event=sim_exit status=3") != std::string::npos);
+        CHECK(waitForDiag(dir / "diag", "event=sim_gone").find("event=sim_gone") != std::string::npos);
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->snapshotFrame.load() != MatchClient::kNoFrame; }, 10000));
+        CHECK(ana->answered == 1 && !ana->failed && !bia->failed);
+    }
+
+    // a copy taken out of the fight (here: it never reached it in time) has its process stopped then, not when the match ends
+    TEST(servers_copy_taken_out_of_the_fight_has_its_process_stopped)
+    {
+        const fs::path dir = tempDir("copydrop");
+        ServerConfig cfg = realCopyConfig(dir, "trap 'echo stopped > stopped.txt; exit 0' TERM\nwhile :; do sleep 0.05; done\n");
+        cfg.joinTimeoutMs = 800;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitForDiag(dir / "diag", "event=sim_gone").find("event=sim_gone") != std::string::npos);
+        CHECK(waitFor([&] { return fs::exists(dir / "stopped.txt"); }, 6000));
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // paths given relative to the server's folder still name the same files once the copy runs in the ELF's folder
+    TEST(servers_copy_gets_its_files_named_from_the_servers_folder)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        cfg.simIso = "relative/game.iso";
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        const auto env = starts.wait();
+        CHECK(env.count("PS2X_CD_IMAGE") && env.at("PS2X_CD_IMAGE") == (fs::current_path() / "relative/game.iso").string());
+        CHECK(!ana->failed);
+    }
+
+    // a seat's kills and deaths in a player's summary are the ones from the frames that player held it: a joiner who takes a bot's seat
+    // does not get the bot's
+    TEST(servers_copy_score_in_a_joiners_summary_counts_from_its_takeover)
+    {
+        const fs::path dir = tempDir("copyscorejoin");
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        cfg.diagDir = dir.string();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 10000));
+        const uint32_t t = bia->client.takeoverFrame();
+        const size_t seat = static_cast<size_t>(bia->client.localPlayer());
+        std::vector<uint16_t> kills(8, 0), deaths(8, 0);
+        kills[0] = 1, kills[seat] = 3, deaths[seat] = 1;   // the bot's, before Bia's frames
+        copy->client.sendScore(t - 1, kills, deaths);
+        kills[seat] = 4, deaths[seat] = 3;                  // Bia's: one kill, two deaths
+        copy->client.sendScore(t + 5, kills, deaths);
+        CHECK(waitForDiag(dir, "event=score frame=" + std::to_string(t + 5)).size() > 0u);
+        CHECK(waitFor([&] { return bia->frame > t + 30; }));   // Bia's own frames reach past both reports before she leaves
+        bia->halt();
+        bia->client.stop();
+        CHECK(waitForDiag(dir, "event=summary player=Bia").find(" kills=1 deaths=2") != std::string::npos);
+        ana->halt();
+        ana->client.stop();
+        CHECK(waitForDiag(dir, "event=summary player=Ana").find(" kills=1 deaths=0") != std::string::npos);
+    }
+
+    // a watcher taken out before it reached the fight (it took too long) is refused when it comes after all, as an unknown one is
+    TEST(watcher_taken_out_before_it_reached_the_fight_is_refused_when_it_comes)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.joinTimeoutMs = 800;
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(w, "MATCH")));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1800));
+        MatchClient wes;
+        ClientConfig c = joinerConfig(cfg, match);
+        c.watch = true;
+        std::string err;
+        CHECK(wes.start(c, err));
+        CHECK(waitFor([&] { return wes.status() == MatchClient::Status::Rejected; }));
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
     // ---- The child process the server starts for its own copy of a world fight (wotm_child_process.hpp) ----
 
 #ifndef _WIN32
@@ -7677,6 +7839,46 @@ namespace
         CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
         s.program = (dir / "no-such-program").string();
         CHECK(!none.start(s, err) && err.find("no-such-program") != std::string::npos && !none.running());
+    }
+
+    // the child holds none of the server's descriptors (its listening sockets, its players' connections): the end of a pipe the server
+    // opened is closed for good once the server closes it, while the child still runs
+    TEST(child_process_holds_none_of_the_servers_descriptors)
+    {
+        const fs::path dir = tempDir("childfds");
+        int ends[2];
+        CHECK(::pipe(ends) == 0);
+        wotm_net::ChildProcess c;
+        wotm_net::ChildProcess::Spec s;
+        s.program = "/bin/sh";
+        s.args = {"-c", "exec sleep 30"};
+        s.dir = dir.string();
+        std::string err;
+        CHECK(c.start(s, err));
+        ::close(ends[1]);
+        pollfd p{ends[0], POLLIN, 0};
+        char byte = 0;
+        CHECK(::poll(&p, 1, 2000) == 1 && ::read(ends[0], &byte, 1) == 0);
+        ::close(ends[0]);
+        c.stop(0);
+    }
+
+    // a program named relative to the server's folder runs, though the child runs in another folder
+    TEST(child_process_runs_a_program_named_relative_to_the_servers_folder)
+    {
+        const fs::path dir = tempDir("childrel");
+        const fs::path program = fs::path("child_process_test_program.sh");   // in the test's own folder
+        std::ofstream(program) << "#!/bin/sh\necho ran > ran.txt\n";
+        fs::permissions(program, fs::perms::owner_all);
+        wotm_net::ChildProcess c;
+        wotm_net::ChildProcess::Spec s;
+        s.program = program.string();
+        s.dir = dir.string();
+        std::string err;
+        CHECK(c.start(s, err));
+        CHECK(waitFor([&] { return !c.running(); }));
+        CHECK(c.exitStatus() == 0 && readFile(dir / "ran.txt") == "ran\n");
+        fs::remove(program);
     }
 #endif
 }

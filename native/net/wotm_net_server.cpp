@@ -59,6 +59,10 @@ namespace wotm_net
     Server::Server(ServerConfig c) : cfg_(c), archive_(c.diagDir, diagLimits(c)), rng_(std::random_device{}())
     {
         lobbies_.resize(static_cast<size_t>(std::max(1, c.lobbies)));
+        // the copy runs in its ELF's folder: the files it is given are named from the server's folder
+        for (std::string *path : {&cfg_.simElf, &cfg_.simIso, &cfg_.simLogDir})
+            if (!path->empty())
+                *path = fs::absolute(*path).string();
     }
 
     Server::~Server()
@@ -1036,10 +1040,10 @@ namespace wotm_net
         return out;
     }
 
-    uint32_t Server::watcherRelayEnd(const Match &m, size_t q) const
+    uint32_t Server::watcherRelayEnd(const Match &m, const Slot &w, size_t q) const
     {
         const uint32_t have = m.inputs.nextMissing(static_cast<int>(q));
-        const uint32_t late = static_cast<uint32_t>(cfg_.spectateDelayMs / proto::frameMs(m.step));
+        const uint32_t late = w.referee ? 0u : static_cast<uint32_t>(cfg_.spectateDelayMs / proto::frameMs(m.step));
         return have > late ? have - late : 0u;
     }
 
@@ -1103,6 +1107,7 @@ namespace wotm_net
             return;
         w.gone = true;
         w.endedAt = Clock::now();
+        const bool told = static_cast<bool>(w.peer);
         if (w.peer)
         {
             if (desyncFrame != kNoFrame)
@@ -1125,6 +1130,7 @@ namespace wotm_net
             log("lobby %s: the server's copy of the fight is out after deciding %u frame(s) of hashes%s%s", l.code.c_str(), m.refereed,
                 why.empty() ? "" : ": ", why.c_str());
             diagEvent(l, "event=sim_gone refereed=" + std::to_string(m.refereed) + (why.empty() ? std::string() : " why=" + why.substr(0, why.find(' '))));
+            retireCopy(m, told ? kCopyToldMs : 0);   // one that was told ends by itself; one that never came is stopped now
             return;
         }
         log("lobby %s: %s stopped watching%s%s", l.code.c_str(), w.name.c_str(), why.empty() ? "" : ": ", why.c_str());
@@ -2474,10 +2480,11 @@ namespace wotm_net
 
     void Server::onScore(Match &m, const proto::Score &s)
     {
-        if (m.hasScore && s.kills == m.score.kills && s.deaths == m.score.deaths)
+        if (!m.scores.empty() && (s.frame < m.scores.back().frame || (s.kills == m.scores.back().kills && s.deaths == m.scores.back().deaths)))
             return;
-        m.hasScore = true;
-        m.score = s;
+        if (m.scores.size() >= 65536u)   // a change is a kill or a death: far more than any fight has
+            return;
+        m.scores.push_back(s);
         auto list = [](const std::vector<uint16_t> &v) {
             std::string out;
             for (uint16_t n : v)
@@ -2488,14 +2495,39 @@ namespace wotm_net
                   "event=score frame=" + std::to_string(s.frame) + " kills=" + list(s.kills) + " deaths=" + list(s.deaths));
     }
 
-    void Server::retireCopy(Match &m)
+    bool Server::scoreOf(const Match &m, size_t slot, uint32_t from, uint32_t end, int &kills, int &deaths)
+    {
+        // the copy's last report from a frame before `f` (null: none yet, nothing counted)
+        auto before = [&](uint32_t f) -> const proto::Score * {
+            const auto at = std::lower_bound(m.scores.begin(), m.scores.end(), f, [](const proto::Score &s, uint32_t frame) { return s.frame < frame; });
+            return at == m.scores.begin() ? nullptr : &*std::prev(at);
+        };
+        if (m.scores.empty())
+            return false;
+        const proto::Score *last = end == kNoFrame ? &m.scores.back() : before(end), *first = from == 0u ? nullptr : before(from);
+        auto count = [&](const proto::Score *s, bool ofKills) {
+            const std::vector<uint16_t> *v = s ? (ofKills ? &s->kills : &s->deaths) : nullptr;
+            return v && slot < v->size() ? static_cast<int>((*v)[slot]) : 0;
+        };
+        kills = count(last, true) - count(first, true);
+        deaths = count(last, false) - count(first, false);
+        return true;
+    }
+
+    void Server::retireCopy(Match &m, int askAfterMs)
     {
         if (!m.copy)
             return;
         if (m.copy->running())
         {
-            m.copy->terminate();
-            retiring_.push_back({std::move(m.copy), Clock::now() + std::chrono::milliseconds(kCopyGraceMs), lobbies_[static_cast<size_t>(m.lobby)].code});
+            const Clock::time_point askAt = Clock::now() + std::chrono::milliseconds(askAfterMs);
+            retiring_.push_back({std::move(m.copy), askAt, askAt + std::chrono::milliseconds(kCopyGraceMs), false,
+                                 lobbies_[static_cast<size_t>(m.lobby)].code});
+            if (askAfterMs <= 0)
+            {
+                retiring_.back().process->terminate();
+                retiring_.back().asked = true;
+            }
         }
         else
             log("lobby %s: the server's copy of the fight ended (exit status %d)", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), m.copy->exitStatus());
@@ -2505,16 +2537,24 @@ namespace wotm_net
     void Server::tickCopies()
     {
         const Clock::time_point now = Clock::now();
-        for (Lobby &l : lobbies_)   // a copy whose process ended in the middle of its fight (its connection drop takes it out of the fight)
+        for (Lobby &l : lobbies_)   // a copy whose process ended in the middle of its fight is out of it at once
             if (l.match && l.match->copy && !l.match->copy->running())
             {
-                log("lobby %s: the server's copy of the fight ended (exit status %d)", l.code.c_str(), l.match->copy->exitStatus());
-                diagEvent(l, "event=sim_exit status=" + std::to_string(l.match->copy->exitStatus()));
+                const int status = l.match->copy->exitStatus();
+                log("lobby %s: the server's copy of the fight ended (exit status %d)", l.code.c_str(), status);
+                diagEvent(l, "event=sim_exit status=" + std::to_string(status));
                 l.match->copy.reset();
+                dropReferee(*l.match, "exited (exit status " + std::to_string(status) + ")");
             }
         for (auto it = retiring_.begin(); it != retiring_.end();)
         {
-            if (it->process->running() && now >= it->killAt)
+            if (!it->asked && now >= it->askAt)
+            {
+                it->process->terminate();
+                it->asked = true;
+                it->killAt = now + std::chrono::milliseconds(kCopyGraceMs);
+            }
+            if (it->asked && it->process->running() && now >= it->killAt)
                 it->process->stop(0);
             if (it->process->running())
             {
@@ -2898,6 +2938,8 @@ namespace wotm_net
                     continue;
                 if (s.joined)
                     return reject("token already used");
+                if (s.gone)   // taken out before it came (too late): its place is no more
+                    return reject("you did not reach the fight in time; watch again");
                 if (lobbies_[li].build != j.buildId && !lobbies_[li].build.empty())
                 {
                     dropWatcher(*m, wi, "");
@@ -3119,7 +3161,7 @@ namespace wotm_net
         const bool handBack = world && m.dropIn && m.started && static_cast<size_t>(si) >= kFirstTakeableSeat;
         if (handBack)
         {
-            writeSummary(m, lobbies_[static_cast<size_t>(m.lobby)], static_cast<size_t>(si));   // the seat's next holder starts its own
+            writeSummary(m, lobbies_[static_cast<size_t>(m.lobby)], static_cast<size_t>(si), frame);   // the seat's next holder starts its own
             s.bot = true;
             s.peer = {};
             releaseSeat(m, s);
@@ -3162,7 +3204,7 @@ namespace wotm_net
             writeSummary(m, l, i);
     }
 
-    void Server::writeSummary(const Match &m, const Lobby &l, size_t i)
+    void Server::writeSummary(const Match &m, const Lobby &l, size_t i, uint32_t endFrame)
     {
         const Slot &s = m.slots[i];
         const bool left = s.endedAt != Clock::time_point{};
@@ -3170,13 +3212,15 @@ namespace wotm_net
         if (!s.joined || (s.joiner && s.bot) || (left && s.endedAt < from))
             return;
         const long secs = std::max<long>(0, std::chrono::duration_cast<std::chrono::seconds>((left ? s.endedAt : Clock::now()) - from).count());
+        // the seat's kills and deaths over the frames this player held it, as the server's own copy of the fight counted them (never a
+        // client's word): from its takeover (a joiner) to the frame it left, the frame the seat went neutral, or the match's end
+        int kills = 0, deaths = 0;
+        const uint32_t end = endFrame != kNoFrame ? endFrame : m.inputs.dropFrame(static_cast<int>(i));
+        const bool scored = scoreOf(m, i, s.ownFrom, end, kills, deaths);
         const std::string body = "slot=" + std::to_string(i) + " country=" + (s.country.empty() ? "-" : s.country) + " via=" + (s.via.empty() ? "-" : s.via) + " transport=" +
                                  (s.viaWebSocket ? "ws" : "enet") + " hz=" + std::to_string(60 / m.step) + " players=" +
                                  std::to_string(m.slots.size()) + " secs=" + std::to_string(secs) + " " + s.stats.format() +
-                                 // the seat's kills and deaths, as the server's own copy of the fight counted them (never a client's word)
-                                 (m.hasScore && i < m.score.kills.size()
-                                      ? " kills=" + std::to_string(m.score.kills[i]) + " deaths=" + std::to_string(m.score.deaths[i])
-                                      : std::string());
+                                 (scored ? " kills=" + std::to_string(kills) + " deaths=" + std::to_string(deaths) : std::string());
         diagEvent(l, "event=summary player=" + s.name + " " + body);
         if (m.slots.size() >= 2 && secs >= cfg_.summaryMinSecs)   // the journal has the line above, and this one has no name
             archive_.append(archive_.summaryFile(), diag::utcNow() + " src=server lobby=" + l.code + " event=summary " + body);
@@ -3321,7 +3365,7 @@ namespace wotm_net
                         continue;
                     bool behind = false;
                     for (size_t q = 0; q < m->slots.size(); ++q)
-                        behind = behind || w.sendFrom(q) < watcherRelayEnd(*m, q);
+                        behind = behind || w.sendFrom(q) < watcherRelayEnd(*m, w, q);
                     if (w.dirty || (behind && now - w.lastSend > std::chrono::milliseconds(16)))
                         sendInputs(*m, kWatcherTag + static_cast<int>(wi));
                 }
@@ -3371,7 +3415,7 @@ namespace wotm_net
         out.ackOwn = watcher ? 0u : m.inputs.nextMissing(si);
         for (size_t q = 0; q < m.slots.size(); ++q)
         {
-            const uint32_t end = watcher ? watcherRelayEnd(m, q) : relayEnd(m, static_cast<size_t>(si), q);
+            const uint32_t end = watcher ? watcherRelayEnd(m, s, q) : relayEnd(m, static_cast<size_t>(si), q);
             const uint32_t from = s.sendFrom(q), to = std::min(end, from + static_cast<uint32_t>(proto::kMaxRun));
             if (from >= to)
                 continue;
@@ -3414,6 +3458,7 @@ namespace wotm_net
         };
         struct TakeOut { int slot; uint32_t frame; std::string blocks; };
         std::vector<TakeOut> out;   // members outside the majority on a frame (quorum), taken out once the loop is done
+        bool waitTimed = false;     // the oldest frame waiting for the copy's hash was timed in this pass
         for (auto it = m.hashes.begin(); it != m.hashes.end();)
         {
             const uint32_t frame = it->first;
@@ -3437,14 +3482,25 @@ namespace wotm_net
                 ++it;
                 continue;
             }
-            // the server's own copy referees: its hash for the frame decides, so the frame waits for it while the copy is in the fight
+            // the server's own copy referees: its hash for the frame decides, so the frame waits for it while the copy is in the fight, at
+            // most copyBehindMs (then the copy is out and this frame is judged again without it)
             std::optional<uint64_t> referee;
             const auto rh = m.refereeHashes.find(frame);
             if (refereeOf(m))
             {
                 if (rh == m.refereeHashes.end())
                 {
-                    ++it;
+                    const Clock::time_point now = Clock::now();
+                    if (!waitTimed && m.refereeWait != frame)
+                        m.refereeWait = frame, m.refereeWaitSince = now;
+                    if (waitTimed || now - m.refereeWaitSince <= std::chrono::milliseconds(cfg_.copyBehindMs))
+                    {
+                        waitTimed = true;
+                        ++it;
+                        continue;
+                    }
+                    dropReferee(m, "behind (no hash of frame " + std::to_string(frame) + " within " + std::to_string(cfg_.copyBehindMs) +
+                                       " ms of the players')");
                     continue;
                 }
                 referee = rh->second.hash;

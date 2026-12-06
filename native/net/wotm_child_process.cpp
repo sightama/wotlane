@@ -18,10 +18,12 @@ namespace wotm_net
 
 #else
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstring>
+#include <filesystem>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -48,8 +50,11 @@ namespace wotm_net
             err = "no executable at " + s.program;
             return false;
         }
-        // everything the child uses is built before fork: between fork and execve it may only make system calls
-        std::vector<char *> argv{const_cast<char *>(s.program.c_str())}, envp;
+        // everything the child uses is built before fork: between fork and execve it may only make system calls. The program is named
+        // from this process's folder, the child runs in s.dir
+        const std::string program = std::filesystem::absolute(s.program).string();
+        const long openMax = std::min(::sysconf(_SC_OPEN_MAX) > 0 ? ::sysconf(_SC_OPEN_MAX) : 1024L, 65536L);
+        std::vector<char *> argv{const_cast<char *>(program.c_str())}, envp;
         for (const std::string &a : s.args)
             argv.push_back(const_cast<char *>(a.c_str()));
         argv.push_back(nullptr);
@@ -70,9 +75,12 @@ namespace wotm_net
                 ::dup2(out, 1), ::dup2(out, 2);
             if (in >= 0)
                 ::dup2(in, 0);
+            // none of the server's descriptors (its listening sockets, its players' connections) stays open in the child
+            for (long fd = 3; fd < openMax; ++fd)
+                ::close(static_cast<int>(fd));
             if (!s.dir.empty() && ::chdir(s.dir.c_str()) != 0)
                 ::_exit(126);
-            ::execve(s.program.c_str(), argv.data(), envp.data());
+            ::execve(program.c_str(), argv.data(), envp.data());
             ::_exit(127);
         }
         pid_ = pid;

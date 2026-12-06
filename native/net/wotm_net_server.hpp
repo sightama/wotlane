@@ -101,6 +101,9 @@ namespace wotm_net
         std::vector<std::string> simEnv;        // more of its environment, "NAME=value" (checks: WOTM_AIVSAI=1 as the members have, WOTM_STATEHASH)
         // tests: called in place of starting the process, with the environment it would get ("NAME=value"); false: it could not start
         std::function<bool(const std::vector<std::string> &env)> simStart;
+        // the longest a frame every member has hashed waits for the copy's hash; past it the copy (booting late, or its game slower than
+        // the room) is out and the members' quorum judges
+        int copyBehindMs = 5000;
     };
 
     class Server
@@ -289,13 +292,15 @@ namespace wotm_net
             } transfer;
             std::map<uint32_t, uint64_t> agreed;   // the state hash every member sent for a frame (the last few hundred), for joiners
             // the server's own copy (ServerConfig::simExe): its index in `watchers` (-1: none, or it is out), the hashes it sent for the
-            // frames not judged yet, its process (none when ServerConfig::simStart stands in) and the last kills and deaths it reported
+            // frames not judged yet, its process (none when ServerConfig::simStart stands in) and every change of the kills and deaths
+            // it reported, in frame order (a seat's holder is counted from the frames it held the seat)
             int referee = -1;
             std::map<uint32_t, SlotHash> refereeHashes;
             uint32_t refereed = 0;   // the frames whose hashes the copy's decided (logged when it leaves the fight)
+            uint32_t refereeWait = kNoFrame;    // the frame every member has hashed that waits for the copy's hash, and since when
+            Clock::time_point refereeWaitSince{};
             std::unique_ptr<ChildProcess> copy;
-            bool hasScore = false;
-            proto::Score score;
+            std::vector<proto::Score> scores;
         };
 
         struct Lobby
@@ -461,8 +466,9 @@ namespace wotm_net
         void sendStartAndDrops(Match &m, const Slot &s);
         // every watcher out: the match ended, was cancelled or rotates
         void dropWatchers(Match &m, const std::string &why);
-        // the first frame of player q's inputs not to send to a watcher: what has arrived, less the spectate delay
-        uint32_t watcherRelayEnd(const Match &m, size_t q) const;
+        // the first frame of player q's inputs not to send to a watcher: what has arrived, less the spectate delay (none for the server's
+        // copy, which runs with the room)
+        uint32_t watcherRelayEnd(const Match &m, const Slot &w, size_t q) const;
         uint32_t watcherNeed(const Match &m, const Slot &w) const;
         // a watcher's state hash against the frames the room agreed on: one that differs is told (Desync) and dropped, the room untouched
         void checkWatcher(Match &m, size_t wi);
@@ -477,26 +483,32 @@ namespace wotm_net
         // the environment of the copy's game (the MATCH line's fields as tools/net_lobby.py match_env sets them, and its role)
         std::vector<std::string> copyEnvironment(const Lobby &l, const Match &m, const Slot &copy) const;
         // the copy while it referees: started and not out of the fight (until its game reaches the match the judging waits for it, which
-        // the spectators' lag rule bounds); it donates once its connection is there. Null otherwise
+        // ServerConfig::copyBehindMs bounds); it donates once its connection is there. Null otherwise
         Slot *refereeOf(Match &m);
         // the copy is out of the fight (`why` to it, `desyncFrame` for a state that differs): the fight goes on as without it
         void dropReferee(Match &m, const std::string &why, uint32_t desyncFrame = kNoFrame);
         // its kills and deaths (Score): kept for the summary, a diagnostics line when they change
         void onScore(Match &m, const proto::Score &s);
+        // the kills and deaths of seat `slot` over the frames from `from` up to `end` (excluded; kNoFrame: up to the newest report), as the
+        // copy counted them; false when it reported none
+        static bool scoreOf(const Match &m, size_t slot, uint32_t from, uint32_t end, int &kills, int &deaths);
         // a transfer's donor is a seat (its index) or the copy (kRefereeDonor)
         static constexpr int kRefereeDonor = -2;
         Slot *donorSlot(Match &m, int donor);
-        // a match that ends takes its copy's process along: asked to end (SIGTERM) at once and reaped by tickCopies, killed if it is
+        // a match that ends, or a copy out of the fight, takes the copy's process along: asked to end (SIGTERM) after `askAfterMs` (a copy
+        // that was told it is out ends by itself, writing what it keeps for a desync first) and reaped by tickCopies, killed if it is
         // still there kCopyGraceMs later; the server never waits on it
         static constexpr int kCopyGraceMs = 2000;
+        static constexpr int kCopyToldMs = 5000;   // what a copy that was told gets to end by itself
         struct RetiringCopy
         {
             std::unique_ptr<ChildProcess> process;
-            Clock::time_point killAt;
+            Clock::time_point askAt, killAt;
+            bool asked = false;
             std::string lobby;   // its lobby's code, for the log
         };
         std::vector<RetiringCopy> retiring_;
-        void retireCopy(Match &m);
+        void retireCopy(Match &m, int askAfterMs = 0);
         void tickCopies();
         // DIAG <key=value>...: a page's report, journaled and filed under its player and lobby (never answered, never relayed)
         void diagReport(int c, const std::string &line);
@@ -536,8 +548,9 @@ namespace wotm_net
         void dropSlot(Match &m, int slot, bool recheck = true);
         // ends the lobby's match if every slot has left, returning true when the match closed
         void writeSummaries(const Match &m, const Lobby &l);
-        // one seat's: a seat nobody reached, a joiner never seated, or one that went before the first frame played nothing
-        void writeSummary(const Match &m, const Lobby &l, size_t slot);
+        // one seat's: a seat nobody reached, a joiner never seated, or one that went before the first frame played nothing. `endFrame`:
+        // the first frame its holder no longer had it (kNoFrame: the seat's drop frame, or the match's end)
+        void writeSummary(const Match &m, const Lobby &l, size_t slot, uint32_t endFrame = kNoFrame);
         bool finishMatchIfEveryoneGone(int lobby);
         void tickMatches();
         // the bot seats' inputs (bot-marked), up to the newest frame any member has sent: nobody ever waits for a bot
