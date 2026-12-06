@@ -39,6 +39,7 @@ done
 rt=$(runtime_dir)
 [ -n "$exe" ] || exe=$rt/build_dev/ps2xRuntime/wotm
 [ -x "$exe" ] || fail "no $exe (sh tools/build_runtime.sh)"
+case $exe in /*) ;; *) exe=$PWD/$exe ;; esac   # the game runs in discroot
 elf=$rt/discroot/SCUS_971.97
 [ -f "$elf" ] || fail "no $elf (sh tools/setup_runtime.sh)"
 if [ -z "${PS2X_CD_IMAGE:-}" ]; then
@@ -55,6 +56,8 @@ for v in $vars; do export "$v"; done
 echo "headless cost: match $match, $players players, step $step, ${seconds}s; log $log"
 (cd "$rt/discroot" && exec "$exe" "$elf" 2>"$log" >/dev/null) &
 pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+trap 'exit 130' INT TERM   # the game runs unpaced: an interrupted measurement must not leave it running
 peak=0
 i=0
 while [ "$i" -lt "$seconds" ] && kill -0 "$pid" 2>/dev/null; do
