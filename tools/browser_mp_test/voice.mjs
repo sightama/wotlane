@@ -20,12 +20,13 @@ import { parseLine } from '../../web/lobby.js';
 const USAGE = `usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome|firefox] [--frames 400] [--deadline 900] [--keep-shots <dir>]
        node tools/browser_mp_test/voice.mjs --url <live site> [--relay-host <TURN host>] [--browser firefox|chrome] [--frames 400] [--deadline 900] [--keep-shots <dir>]`;
 const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
-const site = arg('--site'), data = arg('--data'), shots = arg('--keep-shots'), browserKind = arg('--browser') || 'chromium';
-const live = arg('--url') ? new URL(arg('--url')) : null;
-if (live ? site || data : !site || !data) {
-  console.log(USAGE);
-  process.exit(2);
-}
+const usage = () => { console.log(USAGE); process.exit(2); };
+let live = null;
+if (process.argv.includes('--url')) try { live = new URL(arg('--url')); } catch { usage(); }
+const site = arg('--site'), data = arg('--data'), shots = arg('--keep-shots');
+// live, the pages drop into a running fight, which the server refuses a page drawing in software (the bundled headless Chromium)
+const browserKind = arg('--browser') || (live ? 'firefox' : 'chromium');
+if (live ? site || data : !site || !data || process.argv.includes('--relay-host')) usage();
 if (shots) mkdirSync(shots, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -70,14 +71,19 @@ const RECORD = () => {
     if (typeof data === 'string' && data.startsWith('VOICE ')) window.voiceSent.push(data);
     return send.call(this, data);
   };
+  // the page sets socket.onmessage: the handler it set is what it reads back, and non-functions are ignored as by the platform
   const handler = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
+  const given = new WeakMap();
   Object.defineProperty(WebSocket.prototype, 'onmessage', {
-    get() { return handler.get.call(this); },
+    ...handler,
+    get() { return given.get(this) ?? null; },
     set(fn) {
-      handler.set.call(this, fn && ((e) => {
+      const callable = typeof fn === 'function' ? fn : null;
+      given.set(this, callable);
+      handler.set.call(this, callable && function (e) {
         if (typeof e.data === 'string' && e.data.startsWith('MATCH ')) window.matchLines.push(e.data);
-        return fn.call(this, e);
-      }));
+        return callable.call(this, e);
+      });
     },
   });
 };
@@ -152,8 +158,11 @@ try {
     JSON.stringify(await Promise.all(players.map((p) => p.page.evaluate(() => window.wotmVoice.state())))));
 
   // relay only: the pair each link uses is relay on both ends, and nothing a page sent carried another kind of address
-  const pairs = await Promise.all(players.map((p) => statsOf(p.page)));
-  check('every link\'s selected candidate pair is relay to relay', pairs.flat().every((s) => s.local === 'relay' && s.remote === 'relay'), JSON.stringify(pairs));
+  // the two pages' links to each other, and (live) every other link that has connected: a third player's link still being set up
+  // has no selected pair yet
+  const pairs = (await Promise.all(players.map((p) => statsOf(p.page)))).flat().filter((s) => s.name === A || s.name === B || s.state === 'connected');
+  check('every link\'s selected candidate pair is relay to relay', pairs.filter((s) => s.name === A || s.name === B).length === 2 &&
+    pairs.every((s) => s.local === 'relay' && s.remote === 'relay'), JSON.stringify(pairs));
   const sent = (await Promise.all(players.map((p) => p.page.evaluate(() => window.voiceSent)))).flat();
   const bodies = sent.filter((l) => /^VOICE to \S+ (offer|answer|ice) /.test(l)).map((l) => Buffer.from(l.split(' ')[4], 'base64').toString('utf8'));
   const candidates = bodies.flatMap((b) => [...b.matchAll(/candidate:[^"\\]*/g)].map((m) => m[0]));
@@ -253,10 +262,16 @@ try {
   const pageLogs = () => Promise.all(players.map((p) => p.page.evaluate(() => (window.wotmLog || []).join('\n'))));
   if (live) {   // no server log here: the pages' own frame hashes and desync messages (as world_live.mjs reads them)
     const lastHash = (t) => Math.max(-1, ...hashes(t).keys());
-    const start = (await pageLogs()).map(lastHash);
-    let now = start;
-    while (Date.now() < until && !now.every((f, i) => f - start[i] >= FRAMES)) { await sleep(3000); now = (await pageLogs()).map(lastHash); }
-    check(`both games ran ${FRAMES} frames on with voice on`, now.every((f, i) => f - start[i] >= FRAMES), players.map((p, i) => `${p.name} ${start[i]} to ${now[i]}`).join(', '));
+    // counted from each page's first hash line: a page that joined a fight already far along prints a high first frame
+    let now = (await pageLogs()).map(lastHash);
+    const start = [...now];
+    const ran = () => now.every((f, i) => start[i] >= 0 && f - start[i] >= FRAMES);
+    while (Date.now() < until && !ran()) {
+      await sleep(3000);
+      now = (await pageLogs()).map(lastHash);
+      now.forEach((f, i) => { if (start[i] < 0) start[i] = f; });
+    }
+    check(`both games ran ${FRAMES} frames on with voice on`, ran(), players.map((p, i) => `${p.name} ${start[i]} to ${now[i]}`).join(', '));
     const logs = await pageLogs();
     check('no desync message on either page', logs.every((t) => !/state differs|desync/i.test(t)));
   } else {
