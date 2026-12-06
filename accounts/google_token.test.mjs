@@ -1,0 +1,100 @@
+// ABOUTME: Tests for accounts/google_token.mjs with a key pair made here: a good token passes, and every check Google lists (signature, key
+// ABOUTME: id, algorithm, audience, issuer, expiry, verified email) refuses a token that fails it. Also the key cache's refetch rules.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, createSign } from 'node:crypto';
+import { verifyIdToken, GoogleKeys } from './google_token.mjs';
+
+const CLIENT = 'test-client.apps.googleusercontent.com';
+const NOW = 1_800_000_000;
+
+function keyPair(kid) {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  return { kid, privateKey, jwk: { ...publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' } };
+}
+const A = keyPair('key-a');
+const B = keyPair('key-b');
+const KEYS = { keys: [A.jwk] };
+
+const b64url = (v) => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
+function sign(claims, { key = A, header = {} } = {}) {
+  const head = b64url({ alg: 'RS256', typ: 'JWT', kid: key.kid, ...header });
+  const body = b64url(claims);
+  const s = createSign('RSA-SHA256').update(`${head}.${body}`).sign(key.privateKey).toString('base64url');
+  return `${head}.${body}.${s}`;
+}
+const good = (over = {}) => ({
+  iss: 'https://accounts.google.com', aud: CLIENT, sub: '1234567890', email: 'ana@example.com', email_verified: true,
+  iat: NOW - 10, exp: NOW + 3590, ...over,
+});
+const verify = (jwt, keys = KEYS) => verifyIdToken(jwt, { clientId: CLIENT, keys, now: NOW });
+
+test('a token signed by a listed key, for this client, unexpired, passes with its sub and email', () => {
+  assert.deepEqual(verify(sign(good())), { sub: '1234567890', email: 'ana@example.com' });
+});
+
+test('both issuer spellings Google uses pass', () => {
+  assert.equal(verify(sign(good({ iss: 'accounts.google.com' }))).sub, '1234567890');
+});
+
+test('each failed check refuses the token with its reason', () => {
+  const cases = [
+    [sign(good({ aud: 'someone-else' })), /audience/],
+    [sign(good({ iss: 'https://evil.example' })), /issuer/],
+    [sign(good({ exp: NOW - 1 })), /expired/],
+    [sign(good({ email_verified: false })), /email/],
+    [sign(good({ email: undefined })), /email/],
+    [sign(good({ sub: '' })), /sub/],
+    [sign(good(), { key: B }), /key/],                                    // a kid Google does not list
+    [sign(good(), { key: B, header: { kid: 'key-a' } }), /signature/],    // signed by another key under a listed kid
+    [sign(good(), { header: { alg: 'none' } }), /algorithm/],
+    [sign(good(), { header: { alg: 'HS256' } }), /algorithm/],
+    ['not.a.jwt', /token/],
+    ['two.parts', /token/],
+    ['', /token/],
+  ];
+  for (const [jwt, reason] of cases) assert.throws(() => verify(jwt), reason, jwt.slice(0, 40));
+});
+
+test('a token whose body was changed after signing is refused', () => {
+  const [h, , s] = sign(good()).split('.');
+  assert.throws(() => verify(`${h}.${b64url(good({ sub: 'someone' }))}.${s}`), /signature/);
+});
+
+test('an audience list that holds this client passes, one that does not is refused', () => {
+  assert.equal(verify(sign(good({ aud: ['x', CLIENT] }))).sub, '1234567890');
+  assert.throws(() => verify(sign(good({ aud: ['x', 'y'] }))), /audience/);
+});
+
+test('GoogleKeys fetches once, keeps the keys as long as Cache-Control says, then fetches again', async () => {
+  let calls = 0;
+  let clock = 1000;
+  const fetchFn = async () => {
+    calls++;
+    return new Response(JSON.stringify(KEYS), { headers: { 'cache-control': 'public, max-age=300, must-revalidate' } });
+  };
+  const keys = new GoogleKeys({ fetchFn, now: () => clock });
+  assert.deepEqual(await keys.get(), KEYS);
+  clock += 299;
+  await keys.get();
+  assert.equal(calls, 1);
+  clock += 2;
+  await keys.get();
+  assert.equal(calls, 2);
+});
+
+test('GoogleKeys keeps the old keys when a refetch fails, and throws when it never had any', async () => {
+  let fail = false;
+  let clock = 0;
+  const fetchFn = async () => {
+    if (fail) throw new Error('offline');
+    return new Response(JSON.stringify(KEYS), { headers: { 'cache-control': 'max-age=10' } });
+  };
+  const keys = new GoogleKeys({ fetchFn, now: () => clock });
+  await keys.get();
+  fail = true;
+  clock = 20;
+  assert.deepEqual(await keys.get(), KEYS);
+  const empty = new GoogleKeys({ fetchFn: async () => new Response('nope', { status: 500 }), now: () => 0 });
+  await assert.rejects(empty.get(), /Google's keys/);
+});

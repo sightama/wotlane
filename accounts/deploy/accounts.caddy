@@ -1,0 +1,9 @@
+# ABOUTME: The Caddyfile lines that send /api/* to the accounts service. Goes inside the {$WOTLANE_HOST} site block of the deploy owner's
+# ABOUTME: Caddyfile, before its last catch-all handle. The site's header block (COOP, COEP, CORP) still applies; Google's sign-in works under it.
+	@accounts path /api/*
+	handle @accounts {
+		# the one header the service reads for the client's address (rate limits); its dev identity refuses any request that has it
+		reverse_proxy 127.0.0.1:7791 {
+			header_up CF-Connecting-IP {client_ip}
+		}
+	}

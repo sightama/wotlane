@@ -1,0 +1,34 @@
+# wotlane accounts service (accounts/wotlane_accounts.mjs): optional sign-in that keeps a player's saves, on 127.0.0.1:7791 behind Caddy's
+# /api/* route (accounts/deploy/accounts.caddy). Install: accounts/deploy/install_vm.sh. Logs: journalctl -u wotlane-accounts (refused
+# sign-ins and failures only, never an email, a token or an address). Data: /var/lib/wotlane-accounts (StateDirectory).
+[Unit]
+Description=wotlane accounts (sign-in and saves)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# /etc/wotlane/accounts.env holds WOTLANE_GOOGLE_CLIENT_ID=<id>.apps.googleusercontent.com (public, not a secret)
+EnvironmentFile=/etc/wotlane/accounts.env
+ExecStart=/usr/bin/node /opt/wotlane/accounts/wotlane_accounts.mjs --data /var/lib/wotlane-accounts --port 7791 --origin https://playwotm.com
+Restart=always
+RestartSec=2
+DynamicUser=yes
+StateDirectory=wotlane-accounts
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+# no MemoryDenyWriteExecute: V8's compiler writes the code it runs, and Node does not start with it
+CapabilityBoundingSet=
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target
