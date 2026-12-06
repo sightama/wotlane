@@ -3,7 +3,9 @@
 #pragma once
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 
 #include "wotm_interp.hpp"
 #include "wotm_matchresult.hpp"
@@ -32,7 +34,7 @@ inline float bitsToFloat(uint32_t bits)
 {
     float v;
     static_assert(sizeof v == sizeof bits);
-    __builtin_memcpy(&v, &bits, 4);
+    std::memcpy(&v, &bits, 4);
     return v;
 }
 
@@ -57,7 +59,7 @@ template <class R> bool screenRight(const R &ram, uint32_t matrix, const float f
     }
     if (!(n > 1.f))   // 384 when healthy; NaN fails too
         return false;
-    n = __builtin_sqrtf(n);
+    n = std::sqrt(n);
     for (int i = 0; i < 3; ++i)
         out[i] = r0[i] / n;
     return true;
