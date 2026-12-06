@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { supportProblem, mainThreadFiles, fileSize, guardPointerLock, isIos } = createRequire(import.meta.url)('./support.js');
+const { supportProblem, mainThreadFiles, fileSize, guardPointerLock, isIos, isSafari } = createRequire(import.meta.url)('./support.js');
 const chrome = { chromium: true, firefox: false, jspi: true, isolated: true, ios: false };
 const firefox = { ...chrome, chromium: false, firefox: true };
 const safari = { ...chrome, chromium: false, firefox: false, safari: true };
@@ -98,4 +98,12 @@ test('an iPhone or iPad from its user agent, and an iPad asking for the desktop 
   assert.equal(isIos({ userAgent: mac, platform: 'MacIntel', maxTouchPoints: 5 }), true);
   assert.equal(isIos({ userAgent: mac, platform: 'MacIntel', maxTouchPoints: 0 }), false);
   assert.equal(isIos({}), false);
+});
+
+test('Safari on a Mac from its user agent; Chromium-based browsers and Android WebView are not Safari, with or without their brands', () => {
+  assert.equal(isSafari({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15' }), true);
+  assert.equal(isSafari({ userAgent: 'Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0.0.0 Mobile Safari/537.36' }), false);
+  assert.equal(isSafari({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36' }), false);
+  assert.equal(isSafari({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15', userAgentData: { brands: [{ brand: 'Chromium' }] } }), false);
+  assert.equal(isSafari({}), false);
 });

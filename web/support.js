@@ -50,20 +50,28 @@ function isIos(nav) {
   return /iPhone|iPad|iPod/.test(nav.userAgent ?? '') || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1);
 }
 
+// Safari on a Mac, from a navigator: its user agent has Version/<n> ... Safari/. Android WebView's has them too, next to Chrome/ (and
+// its brands can be missing), so a Chromium token or brand rules it out
+function isSafari(nav) {
+  const ua = nav.userAgent ?? '';
+  return /Version\/[\d.]+ .*Safari\//.test(ua) && !/Chrom(e|ium)\/|Android/.test(ua)
+    && !(nav.userAgentData?.brands ?? []).some((b) => b.brand === 'Chromium');
+}
+
 // the facts above, read from this browser
 function browserFacts() {
   const brands = navigator.userAgentData?.brands ?? [];
   return {
     chromium: brands.some((b) => b.brand === 'Chromium'),
     firefox: /Firefox\//.test(navigator.userAgent),
-    safari: /Version\/[\d.]+ .*Safari\//.test(navigator.userAgent) && !brands.some((b) => b.brand === 'Chromium'),
+    safari: isSafari(navigator),
     jspi: typeof WebAssembly.Suspending === 'function',
     isolated: globalThis.crossOriginIsolated === true,
     ios: isIos(navigator),
   };
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { supportProblem, mainThreadFiles, fileSize, guardPointerLock, isIos };
+if (typeof module !== 'undefined' && module.exports) module.exports = { supportProblem, mainThreadFiles, fileSize, guardPointerLock, isIos, isSafari };
 else {
   globalThis.wotmSupportProblem = () => supportProblem(browserFacts());
   globalThis.wotmMainThreadFiles = () => mainThreadFiles(browserFacts());

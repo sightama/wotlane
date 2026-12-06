@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 
 const read = (name) => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
 const html = read('index.html');
@@ -182,18 +183,13 @@ test('the front panel names where the game runs: Safari 27 on a Mac and iOS 27 o
   assert.match(html, /"operatingSystem": "[^"]*Safari 27[^"]*iOS 27/);
 });
 
-test('the classic scripts share one global scope: a const, let or class never reuses another script\'s top-level name (the later script would stop)', () => {
-  const srcs = [...body.matchAll(/<script src="([\w.]+\.js)"><\/script>/g)].map((m) => m[1]);
-  assert.ok(srcs.includes('support.js') && srcs.includes('touch.js'));
-  const seen = new Map();   // name -> [{ src, lexical }]
-  for (const src of srcs) {
-    const code = read(src).replace(/^\(function \(\) \{$[\s\S]*?^\}\)\(\);$/gm, '');   // a body wrapped in a function at column 0 is its own scope
-    for (const m of code.matchAll(/^(async function\*? |function\*? |var |const |let |class )(\w+)/gm)) {
-      const decl = { src, lexical: /^(const|let|class) $/.test(m[1]) };
-      const before = (seen.get(m[2]) ?? []).filter((d) => d.src !== src);
-      for (const d of before)   // two functions or vars may share a name; a lexical declaration may not
-        assert.ok(!d.lexical && !decl.lexical, `${m[2]} is declared by both ${d.src} and ${src}`);
-      seen.set(m[2], [...(seen.get(m[2]) ?? []), decl]);
-    }
-  }
+test('the classic scripts share one global scope: parsed together, in the page\'s order, no top-level name is declared twice in a way that stops a script', () => {
+  // every classic script (inline or by src; not modules or data), joined into one script: the parser rejects a const, let or class whose
+  // name another script already declared, as the page would at run time, and allows what the page allows (two functions or vars)
+  const classic = [...html.matchAll(/<script(?<attrs>[^>]*)>(?<inline>[\s\S]*?)<\/script>/g)]
+    .filter((m) => !/type=/.test(m.groups.attrs));
+  const sources = classic.map((m) => /src="([^"]+)"/.exec(m.groups.attrs)?.[1] ?? null);
+  assert.ok(sources.includes('support.js') && sources.includes('touch.js'));
+  const code = classic.map((m, i) => (sources[i] ? read(sources[i]) : m.groups.inline)).join('\n;\n');
+  assert.doesNotThrow(() => new vm.Script(code));
 });
