@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import os from 'node:os';
 import { parseArgs } from 'node:util';
 import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO } from './lib/infra.mjs';
+import { audioProbe, listen } from './lib/audio.mjs';
 import { envInit } from './lib/player.mjs';
 
 const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97>
@@ -92,6 +93,7 @@ async function joinWorld(browser, name, monster, env = {}) {
 async function watchThin(browser, name) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   await context.addInitScript(envInit, { WOTM_DUSTLOG: '1' });   // a line per rebuild of the smoke texture (its phase)
+  await context.addInitScript(audioProbe);   // what the game writes to its audio output, heard or not (the browser is muted)
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.stack || e.message));
@@ -159,6 +161,12 @@ try {
     // the smoke texture follows the copy's frames, not this page's stopped game: it is rebuilt at more than one phase
     const phases = new Set([...(await thin.gameLog()).matchAll(/\[dust\] phase ([-\d.]+)/g)].map((m) => m[1]));
     check('its smoke texture follows the copy', phases.size >= 2, `${phases.size} phase(s) of the smoke texture drawn`);
+    // the copy's sounds: the engine plays them (its log line) and the audio output carries them (3 windows of 5 s, muted)
+    const heard = [];
+    for (let w = 0; w < 3; w++) heard.push(await listen(thin.page, 5000));
+    const playing = [...(await thin.gameLog()).matchAll(/(\d+) of the copy's sounds playing/g)].map((m) => Number(m[1]));
+    check('it plays the copy\'s sounds', heard.filter((m) => m.rms > 0.02).length >= 2 && playing.some((n) => n > 0),
+      `rms/peak per 5 s ${heard.map((m) => `${m.rms.toFixed(4)}/${m.peak.toFixed(3)}`).join(' ')}; sounds playing per 300 frames ${playing.join(',')}`);
     // following another seat (key 2) it still draws the copy's view and that view's enemy bars: a screenshot before and after
     await thin.page.screenshot({ path: join(work, 'thin_seat1.png') }).catch(() => {});
     await thin.page.focus('#canvas').catch(() => {});

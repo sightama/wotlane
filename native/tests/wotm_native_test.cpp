@@ -42,6 +42,7 @@
 #include "wotm_mapedit.hpp"
 #include "wotm_mouse.hpp"
 #include "wotm_scenestream.hpp"
+#include "wotm_soundstream.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
 #include "net/wotm_inputfile.hpp"
@@ -2802,6 +2803,196 @@ namespace
         e.stopAll();
         e.unloadBank(bank);
         e.setFrameLocked(false);
+    }
+
+    // A game bank is found by the sector it was loaded from (a thin spectator plays the copy's sounds by bank sector, its handles differ)
+    TEST(sound_engine_finds_a_game_bank_by_its_sector)
+    {
+        auto &e = wotm::snd::Engine::get();
+        useTestBankDisc(e);
+        const uint32_t bank = e.loadBank(700, 0);
+        CHECK(bank != 0 && e.bankByLsn(700) == bank && e.bankLsn(bank) == 700u);
+        CHECK(e.bankByLsn(701) == 0u && e.bankLsn(bank + 1) == 0u);
+        const uint32_t h = e.play(bank, 1, 0x400, 0, 0, 0);   // and a sound's pause as the engine has it
+        CHECK(h != 0 && !e.paused(h));
+        e.pause(h, true);
+        CHECK(e.paused(h) && !e.paused(h + 1));
+        e.stopAll();
+        e.unloadBank(bank);
+        CHECK(e.bankByLsn(700) == 0u && e.bankLsn(bank) == 0u);
+        e.setReader(nullptr);
+    }
+
+    // ---- thin spectators' sound (wotm_soundstream.hpp): what the copy's game has playing, and a thin spectator's engine brought to it
+    namespace soundstream_test
+    {
+        // an engine that writes down what it is asked
+        struct Engine
+        {
+            std::vector<std::string> calls;
+            std::map<uint32_t, uint32_t> banks;   // by sector
+            uint32_t next = 100;
+            void say(const char *f, long a = 0, long b = 0, long c = 0, long d = 0, long e = 0, long g = 0)
+            {
+                char s[96];
+                std::snprintf(s, sizeof s, f, a, b, c, d, e, g);
+                calls.push_back(s);
+            }
+            uint32_t bankByLsn(uint32_t lsn) const { return banks.count(lsn) ? banks.at(lsn) : 0u; }
+            uint32_t loadBank(uint32_t lsn, uint32_t) { return say("load %ld", lsn), banks[lsn] = 0x10000 + lsn; }
+            uint32_t play(uint32_t bank, int sound, int32_t vol, int32_t pan, int32_t pm, int32_t pb)
+            {
+                return say("play %#lx %ld %ld %ld %ld %ld", bank, sound, vol, pan, pm, pb), ++next;
+            }
+            uint32_t playStream(uint32_t lsn, int32_t vol, int32_t pan, int group) { return say("stream %ld %ld %ld %ld", lsn, vol, pan, group), ++next; }
+            void stop(uint32_t h) { say("stop %ld", h); }
+            void pause(uint32_t h, bool p) { say("pause %ld %ld", h, p); }
+            void setParams(uint32_t h, uint32_t mask, int32_t vol, int32_t pan, int32_t pm, int32_t pb) { say("params %ld %#lx %ld %ld %ld %ld", h, mask, vol, pan, pm, pb); }
+            void setMasterVolume(int group, int32_t vol) { say("master %ld %ld", group, vol); }
+            void pauseGroups(uint32_t mask, bool p) { say("groups %#lx %ld", mask, p); }
+            void setMono(bool m) { say("mono %ld", m); }
+        };
+    }
+
+    // The copy keeps what its game has playing from the game's calls: started, changed, paused, stopped, ended. Values are kept as the
+    // engine applies them: "unchanged" keeps the one before, a negative volume is on 0..127, a reset pan is the bank's (a sound) or the
+    // middle (a stream); a group's pause is each sound's as the engine has it
+    TEST(soundstream_tracker_keeps_what_the_game_has_playing)
+    {
+        namespace ss = wotm::soundstream;
+        namespace snd = wotm::snd;
+        ss::Tracker t;
+        t.play(5, 700, 3, 0x400, 30, 0, 0);
+        t.play(0, 700, 4, 0x400, 0, 0, 0);   // a sound that did not start
+        t.stream(6, 9000, 0x300, -1, 1);
+        t.volPan(5, 0x200, 45);
+        t.params(5, 0x10, 1, 2, 3, 77);   // pitch bend only
+        t.volPan(5, snd::kVolumeDontChange, snd::kPanDontChange);
+        t.pause(6, true);
+        t.master(1, 0x100), t.mono(true);
+        const ss::State &s = t.state();
+        CHECK(s.live.size() == 2u && s.live[0].handle == 5 && s.live[0].kind == 1 && s.live[0].lsn == 700 && s.live[0].sound == 3);
+        CHECK(s.live[0].vol == 0x200 && s.live[0].pan == 45 && s.live[0].pm == 0 && s.live[0].pb == 77 && !s.live[0].paused);
+        CHECK(s.live[1].kind == 2 && s.live[1].lsn == 9000 && s.live[1].sound == 1 && s.live[1].paused);
+        CHECK(s.master[1] == 0x100 && s.master[0] == -1 && s.mono);
+        t.volPan(5, -127, snd::kPanReset), t.volPan(6, -64, snd::kPanReset);
+        CHECK(t.state().live[0].vol == 1024 && t.state().live[0].pan == snd::kPanReset);
+        CHECK(t.state().live[1].vol == 516 && t.state().live[1].pan == 0);
+        t.play(9, 700, 2, snd::kVolumeDontChange, snd::kPanDontChange, 0, 0);
+        CHECK(t.state().live[2].vol == 0x400 && t.state().live[2].pan == snd::kPanReset);
+        t.refreshPaused([](uint32_t h) { return h == 5; });   // a group paused sound 5 and continued sound 6
+        CHECK(t.state().live[0].paused && !t.state().live[1].paused && !t.state().live[2].paused);
+        t.prune([](uint32_t h) { return h != 5 && h != 9; });   // sounds that ended by themselves
+        CHECK(t.state().live.size() == 1u && t.state().live[0].handle == 6);
+        t.play(7, 700, 1, 0x400, 0, 0, 0);
+        t.stopAllStreams();
+        CHECK(t.state().live.size() == 1u && t.state().live[0].handle == 7);
+        t.stop(7);
+        t.play(8, 700, 1, 0x400, 0, 0, 0), t.stopAll();
+        CHECK(t.state().live.empty());
+    }
+
+    // A thin spectator's engine follows the copy's sounds frame by frame: what appears starts (its bank loaded by sector when missing),
+    // what changes is set, what goes stops; a frame like the one before asks nothing
+    TEST(soundstream_follower_brings_an_engine_to_the_copys_sounds)
+    {
+        namespace ss = wotm::soundstream;
+        soundstream_test::Engine e;
+        e.banks[700] = 0x10003;
+        ss::Follower f;
+        ss::State s;
+        s.live.push_back({5, 1, 700, 3, 0x400, 30, 0, 0, false});
+        s.live.push_back({6, 2, 9000, 1, 0x300, -1, 0, 0, true});
+        s.live.push_back({9, 1, 800, 2, 0x400, 0, 0, 0, false});
+        s.master[1] = 0x100;
+        f.follow(e, s);
+        CHECK((e.calls == std::vector<std::string>{"master 1 256", "play 0x10003 3 1024 30 0 0", "stream 9000 768 -1 1", "pause 102 1",
+                                                   "load 800", "play 0x10320 2 1024 0 0 0"}));
+        e.calls.clear();
+        f.follow(e, s);
+        CHECK(e.calls.empty() && f.playing() == 3u);
+        s.live[0].vol = 0x200, s.live[1].paused = false;
+        s.live.erase(s.live.begin() + 2);
+        s.mono = true;
+        f.follow(e, s);
+        CHECK((e.calls == std::vector<std::string>{"mono 1", "params 101 0x1d 512 30 0 0", "pause 102 0", "stop 103"}));
+        e.calls.clear();
+        s.live[1] = {6, 1, 700, 4, 0x400, 0, 0, 0, false};   // the copy's handle 6 is now another sound
+        f.follow(e, s);
+        CHECK((e.calls == std::vector<std::string>{"stop 102", "play 0x10003 4 1024 0 0 0"}));
+        e.calls.clear();
+        s.live.clear();
+        f.follow(e, s);
+        CHECK((e.calls == std::vector<std::string>{"stop 101", "stop 104"}) && f.playing() == 0u);
+    }
+
+    // a sound the engine had no room for starts the next frame; a bank or a stream that did not load is asked again kRetryFrames later
+    TEST(soundstream_follower_asks_again_for_what_did_not_start)
+    {
+        namespace ss = wotm::soundstream;
+        struct Refusing : soundstream_test::Engine
+        {
+            bool full = true, loads = false, streams = false;
+            uint32_t loadBank(uint32_t lsn, uint32_t o) { return loads ? Engine::loadBank(lsn, o) : (say("load %ld", lsn), 0u); }
+            uint32_t play(uint32_t bank, int sound, int32_t vol, int32_t pan, int32_t pm, int32_t pb)
+            {
+                return full ? (say("full"), 0u) : Engine::play(bank, sound, vol, pan, pm, pb);
+            }
+            uint32_t playStream(uint32_t lsn, int32_t vol, int32_t pan, int group)
+            {
+                return streams ? Engine::playStream(lsn, vol, pan, group) : (say("stream %ld refused", lsn), 0u);
+            }
+        } e;
+        e.banks[700] = 0x10003;
+        ss::Follower f;
+        ss::State s;
+        s.live.push_back({5, 1, 700, 3, 0x400, 0, 0, 0, false});
+        s.live.push_back({6, 1, 800, 1, 0x400, 0, 0, 0, false});
+        s.live.push_back({7, 2, 9000, 1, 0x400, 0, 0, 0, false});
+        f.follow(e, s);
+        CHECK((e.calls == std::vector<std::string>{"full", "load 800", "stream 9000 refused"}));
+        e.calls.clear(), e.full = false, e.loads = true, e.streams = true;
+        f.follow(e, s);   // the full engine asked again at once; the bank and the stream not yet
+        CHECK((e.calls == std::vector<std::string>{"play 0x10003 3 1024 0 0 0"}));
+        for (unsigned i = 2; i < ss::Follower::kRetryFrames; ++i)
+            f.follow(e, s);
+        e.calls.clear();
+        f.follow(e, s);
+        CHECK((e.calls == std::vector<std::string>{"load 800", "play 0x10320 1 1024 0 0 0", "stream 9000 1024 0 1"}) && f.playing() == 3u);
+    }
+
+    // what the copy has playing goes in a thin frame and comes back the same; a sound that is neither a bank's sound nor a stream, a
+    // stream outside the groups, or a value out of range is no state
+    TEST(soundstream_state_comes_back_the_same)
+    {
+        namespace ss = wotm::soundstream;
+        ss::State s;
+        s.live.push_back({5, 1, 700, 3, 0x400, 30, -7, 9, true});
+        s.master[3] = 0x200, s.mono = true;
+        wotm::scenestream::Out out;
+        out(static_cast<const ss::State &>(s));
+        const std::vector<uint8_t> bytes = out.take();
+        ss::State back;
+        wotm::scenestream::In in(bytes);
+        in(back);
+        CHECK(in.done() && back == s);
+        auto refused = [](ss::Live l) {
+            ss::State bad;
+            bad.live.push_back(l);
+            wotm::scenestream::Out o;
+            o(static_cast<const ss::State &>(bad));
+            const std::vector<uint8_t> b = o.take();
+            ss::State no;
+            wotm::scenestream::In i(b);
+            i(no);
+            return !i.ok();
+        };
+        CHECK(refused({5, 3, 700, 3, 0x400, 0, 0, 0, false}));          // neither
+        CHECK(refused({5, 2, 9000, 32, 0x400, 0, 0, 0, false}));        // a stream's group past the groups
+        CHECK(refused({5, 2, 9000, -1, 0x400, 0, 0, 0, false}));
+        CHECK(refused({5, 1, 700, 3, 0x7FFFFFFF, 0, 0, 0, false}));     // a volume no game call leaves
+        CHECK(refused({5, 1, 700, 3, 0x400, 0, 0, -0x10000, false}));
+        CHECK(!refused({5, 2, 9000, 31, 0x400, -1, 0, 0, false}));
     }
 
     // The window at start (#6): the largest size of the frame's aspect that fits in 90% of the monitor, whatever the render resolution

@@ -1,0 +1,237 @@
+// ABOUTME: Thin spectators' sound (docs/ONLINE.md "Thin spectators"): what the copy's game has playing (State), kept from its snd_* calls
+// ABOUTME: (Tracker), and a thin spectator's engine brought to it frame by frame (Follower): sounds started, changed and stopped by handle.
+#pragma once
+
+#include <algorithm>
+#include <cstdint>
+#include <map>
+#include <set>
+#include <type_traits>
+#include <vector>
+
+#include "wotm_scenestream.hpp"
+#include "wotm_snd.hpp"   // the engine's volume and pan conventions (kVolumeDontChange, kPanReset, kPanDontChange)
+
+namespace wotm::soundstream
+{
+    constexpr int kGroups = 32;   // the engine's sound groups (master volume is per group)
+    // what a sound's volume, pan and pitch can be in a frame: the game's are well inside, and the engine's sums cannot overflow
+    constexpr int32_t kValueMin = -0x8000, kValueMax = 0x7FFF;
+
+    // A sound or a stream the copy's game has playing, its values as the engine applied them (play or playStream starts it so again)
+    struct Live
+    {
+        uint32_t handle = 0;   // the copy's
+        uint8_t kind = 0;      // 1 a bank's sound, 2 a stream
+        uint32_t lsn = 0;      // its bank's first sector (a sound) or the stream's
+        int32_t sound = 0;     // the sound in the bank, or the stream's group
+        int32_t vol = 0, pan = 0, pm = 0, pb = 0;
+        bool paused = false;
+    };
+    inline bool operator==(const Live &a, const Live &b)
+    {
+        return a.handle == b.handle && a.kind == b.kind && a.lsn == b.lsn && a.sound == b.sound && a.vol == b.vol && a.pan == b.pan &&
+               a.pm == b.pm && a.pb == b.pb && a.paused == b.paused;
+    }
+
+    // What the copy's game has playing in a frame, and what it set for every sound
+    struct State
+    {
+        std::vector<Live> live;   // in the order they started
+        int32_t master[kGroups];  // the master volume the game set per group (0x400 = full; -1 = it set none)
+        bool mono = false;
+        State() { std::fill(std::begin(master), std::end(master), -1); }
+    };
+    inline bool operator==(const State &a, const State &b)
+    {
+        return a.live == b.live && std::equal(std::begin(a.master), std::end(a.master), std::begin(b.master)) && a.mono == b.mono;
+    }
+
+    template <class S, class T> using IfIs = std::enable_if_t<std::is_same_v<std::remove_const_t<S>, T>>;
+    // read back, a sound is refused unless it is a sound or a stream, a stream's group is a group, and its values are in range
+    template <class A, class S> IfIs<S, Live> io(A &a, S &s)
+    {
+        a(s.handle), a(s.kind), a(s.lsn), a(s.sound), a(s.vol), a(s.pan), a(s.pm), a(s.pb), a(s.paused);
+        if constexpr (scenestream::kReading<A>)
+        {
+            const bool values = std::min({s.vol, s.pan, s.pm, s.pb}) >= kValueMin && std::max({s.vol, s.pan, s.pm, s.pb}) <= kValueMax;
+            if ((s.kind != 1 && s.kind != 2) || s.sound < 0 || (s.kind == 1 ? s.sound > 0xFFFF : s.sound >= kGroups) || !values)
+                a.fail();
+        }
+    }
+    template <class A, class S> IfIs<S, State> io(A &a, S &s) { a(s.live), a(s.master), a(s.mono); }
+
+    // The copy: what its game has playing, from the calls its game makes (wotm_snd.inc's hooks) and what has ended since (prune). Values
+    // are kept as the engine applies them (a volume "unchanged" keeps the one before, a negative one is on 0..127), so a spectator that
+    // starts a sound late starts it as it plays now
+    class Tracker
+    {
+    public:
+        void play(uint32_t h, uint32_t bankLsn, int sound, int32_t vol, int32_t pan, int32_t pm, int32_t pb)
+        {
+            if (h)
+                add({h, 1, bankLsn, sound, clamp(vol == snd::kVolumeDontChange ? 0x400 : vol),
+                     clamp(pan == snd::kPanDontChange ? snd::kPanReset : pan), clamp(pm), clamp(pb), false});
+        }
+        void stream(uint32_t h, uint32_t lsn, int32_t vol, int32_t pan, int group)
+        {
+            if (h)
+                add({h, 2, lsn, group, clamp(vol), clamp(pan), 0, 0, false});
+        }
+        void stop(uint32_t h) { drop([&](const Live &l) { return l.handle == h; }); }
+        void stopAll() { s_.live.clear(); }
+        void stopAllStreams() { drop([](const Live &l) { return l.kind == 2; }); }
+        void pause(uint32_t h, bool p)
+        {
+            if (Live *l = find(h))
+                l->paused = p;
+        }
+        // after a group was paused or continued: each sound's pause as the engine has it now (`paused(handle)`)
+        template <class Paused> void refreshPaused(Paused paused)
+        {
+            for (Live &l : s_.live)
+                l.paused = paused(l.handle);
+        }
+        void volPan(uint32_t h, int32_t vol, int32_t pan) { params(h, 5, vol, pan, 0, 0); }
+        void pMod(uint32_t h, int32_t pm) { params(h, 8, 0, 0, pm, 0); }
+        void pBend(uint32_t h, int32_t pb) { params(h, 0x10, 0, 0, 0, pb); }
+        // snd_SetSoundParams: mask 1 = volume, 4 = pan, 8 = pitch mod, 0x10 = pitch bend
+        void params(uint32_t h, uint32_t mask, int32_t vol, int32_t pan, int32_t pm, int32_t pb)
+        {
+            Live *l = find(h);
+            if (!l)
+                return;
+            if ((mask & 1) && vol != snd::kVolumeDontChange)
+                l->vol = clamp(vol >= 0 ? vol : -1024 * vol / 127);
+            if ((mask & 4) && pan != snd::kPanDontChange)
+                l->pan = pan == snd::kPanReset && l->kind == 2 ? 0 : clamp(pan);   // a stream's reset pan is the middle
+            if (mask & 8)
+                l->pm = clamp(pm);
+            if (mask & 0x10)
+                l->pb = clamp(pb);
+        }
+        void master(int group, int32_t vol)
+        {
+            if (group >= 0 && group < kGroups)
+                s_.master[group] = std::clamp<int32_t>(vol, 0, 0x400);
+        }
+        void mono(bool m) { s_.mono = m; }
+        // drops what is no longer playing (`playing(handle)`: a sound that ended by itself)
+        template <class Playing> void prune(Playing playing)
+        {
+            drop([&](const Live &l) { return !playing(l.handle); });
+        }
+        const State &state() const { return s_; }
+
+    private:
+        static int32_t clamp(int32_t v) { return std::clamp(v, kValueMin, kValueMax); }
+        void add(const Live &l)
+        {
+            stop(l.handle);
+            s_.live.push_back(l);
+        }
+        Live *find(uint32_t h)
+        {
+            for (Live &l : s_.live)
+                if (l.handle == h)
+                    return &l;
+            return nullptr;
+        }
+        template <class Gone> void drop(Gone gone) { s_.live.erase(std::remove_if(s_.live.begin(), s_.live.end(), gone), s_.live.end()); }
+        State s_;
+    };
+
+    // A thin spectator: its engine brought to the copy's sounds, a frame at a time. A sound that appears starts (its bank found by sector,
+    // or loaded), one that changed is set, one that is gone stops; a handle the copy gave to another sound starts that one. A stream that
+    // started before this spectator came starts from its beginning. A bank or a stream that did not load is asked again kRetryFrames
+    // frames later; a sound the engine had no room for, the next frame. `E` is the engine (wotm::snd::Engine, or a test's)
+    class Follower
+    {
+    public:
+        static constexpr unsigned kRetryFrames = 150;   // 5 s of frames at 30 a second
+
+        template <class E> void follow(E &e, const State &s)
+        {
+            ++frame_;
+            for (int g = 0; g < kGroups; ++g)
+                if (s.master[g] >= 0 && s.master[g] != master_[g])
+                    e.setMasterVolume(g, s.master[g]);
+            if (s.mono != mono_)
+                e.setMono(s.mono);
+            std::set<uint32_t> seen;
+            for (const Live &l : s.live)
+            {
+                seen.insert(l.handle);
+                auto it = mine_.find(l.handle);
+                if (it != mine_.end() && (it->second.was.kind != l.kind || it->second.was.lsn != l.lsn || it->second.was.sound != l.sound))
+                {
+                    e.stop(it->second.handle);
+                    mine_.erase(it);
+                    it = mine_.end();
+                }
+                if (it == mine_.end())
+                {
+                    start(e, l);
+                    continue;
+                }
+                Live &was = it->second.was;
+                if (l.vol != was.vol || l.pan != was.pan || l.pm != was.pm || l.pb != was.pb)
+                    e.setParams(it->second.handle, 0x1D, l.vol, l.pan, l.pm, l.pb);
+                if (l.paused != was.paused)
+                    e.pause(it->second.handle, l.paused);
+                was = l;
+            }
+            for (auto it = mine_.begin(); it != mine_.end();)
+                if (seen.count(it->first))
+                    ++it;
+                else
+                {
+                    e.stop(it->second.handle);
+                    it = mine_.erase(it);
+                }
+            std::copy(std::begin(s.master), std::end(s.master), std::begin(master_));
+            mono_ = s.mono;
+        }
+        size_t playing() const { return mine_.size(); }   // the copy's sounds this engine plays
+
+    private:
+        template <class E> void start(E &e, const Live &l)
+        {
+            const uint64_t sector = (uint64_t(l.kind) << 32) | l.lsn;
+            if (auto f = failed_.find(sector); f != failed_.end())
+            {
+                if (frame_ < f->second)
+                    return;
+                failed_.erase(f);
+            }
+            uint32_t h = 0;
+            if (l.kind == 1)
+            {
+                uint32_t bank = e.bankByLsn(l.lsn);
+                if (!bank)
+                    bank = e.loadBank(l.lsn, 0);
+                if (!bank)
+                    return void(failed_[sector] = frame_ + kRetryFrames);
+                h = e.play(bank, l.sound, l.vol, l.pan, l.pm, l.pb);   // 0: the engine is full, asked again next frame
+            }
+            else if (!(h = e.playStream(l.lsn, l.vol, l.pan, l.sound)))
+                return void(failed_[sector] = frame_ + kRetryFrames);
+            if (!h)
+                return;
+            if (l.paused)
+                e.pause(h, true);
+            mine_[l.handle] = {h, l};
+        }
+        struct Mine
+        {
+            uint32_t handle;   // this engine's
+            Live was;          // as the copy had it last
+        };
+        std::map<uint32_t, Mine> mine_;            // by the copy's handle
+        std::map<uint64_t, unsigned> failed_;      // a bank's or a stream's sector (kind << 32) that did not load: the frame to ask again
+        unsigned frame_ = 0;
+        int32_t master_[kGroups] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                                    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+        bool mono_ = false;
+    };
+}

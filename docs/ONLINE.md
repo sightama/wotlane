@@ -582,7 +582,15 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   and the particles the view draws (the street crowd included): the systems and what their drawing reads of the particle RAM
   (`Particles::forEachRange`: each system's fields, its packet before its positions, positions, velocities, ages, and the shared
   tables), positions in sixteenths and velocities as halves (their w as it is), the rest as it is. A thin spectator writes them into
-  its own copy of the RAM, never the game's, and draws from a shadow copy of it as a full game does.
+  its own copy of the RAM, never the game's, and draws from a shadow copy of it as a full game does. And the copy's sounds
+  (`native/wotm_soundstream.hpp`): what its game has playing, kept from the game's `snd_*` calls (each sound or stream by the copy's
+  handle, its bank's or the stream's disc sector, volume, pan and pitch as the engine applied them, and its pause, a group's pause
+  included), the master volume per group and mono. A thin spectator stops its own game's sounds and brings its engine to the copy's
+  every frame: a sound that appears starts (its bank found by sector, or loaded), one that changed is set, one that is gone stops, and
+  a handle the copy gave to another sound starts that one; a bank or a stream that did not load is asked again 150 frames later. Its
+  engine steps on time, since its game has no frames. The mix is the copy's view's, like the picture. A stream that began before the
+  spectator came (the stage's music) starts from its beginning. A frame whose sounds are neither a bank's sound nor a stream, a
+  stream outside the groups or a value outside 16 bits is refused.
 - **The server** keeps the newest whole frame, while some thin spectator watches, and sends each one a frame a part at a time, every
   part once its connection took the one before (`Server::sendScenes`, as the state's parts go: a WebSocket may hold
   `LineSocket::kMaxQueued`, 256 KB, and a frame can be bigger); a frame on its way is finished, then the newest goes. A slow device gets

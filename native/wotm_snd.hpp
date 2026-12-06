@@ -491,6 +491,19 @@ public:
         st_.cycle[size_t(slot)].fill(0);
     }
     const Bank *bank(u32 h) const { const int slot = slotOf(h); return slot < 0 ? nullptr : slots_[size_t(slot)].bank.get(); }
+    // The game bank loaded from sector `lsn` (0: none), and a game bank's sector (0: no such bank): a thin spectator plays the server
+    // copy's sounds by bank sector, since its own handles differ (wotm_soundstream.hpp)
+    u32 bankByLsn(u32 lsn) const {
+        std::lock_guard<std::mutex> g(m_);
+        for (int i = 0; i < kGameBanks; ++i)
+            if (slots_[size_t(i)].handle && slots_[size_t(i)].lsn == lsn) return slots_[size_t(i)].handle;
+        return 0;
+    }
+    u32 bankLsn(u32 h) const {
+        std::lock_guard<std::mutex> g(m_);
+        const int slot = slotOf(h);
+        return slot >= 0 && slot < kGameBanks ? slots_[size_t(slot)].lsn : 0;
+    }
 
     // snd_PlaySoundVolPanPMPB: vol 0..0x400 (0x400 = the bank's volume), pan in degrees (-1 = the bank's), pm/pb = pitch mod/bend. 0 when
     // the sound can't start (no such sound, or the engine's tables are full)
@@ -552,6 +565,7 @@ public:
     void stop(u32 h) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundStop(s); }
     void pause(u32 h, bool p) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetPause(s, p); }
     bool playing(u32 h) { std::lock_guard<std::mutex> g(m_); return find(h) >= 0; }
+    bool paused(u32 h) const { std::lock_guard<std::mutex> g(m_); const int s = find(h); return s >= 0 && st_.sounds[size_t(s)].paused; }
     void setVolPan(u32 h, s32 vol, s32 pan) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetVolPan(s, vol, pan); }
     void setPMod(u32 h, s32 pm) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetPMod(s, pm); }
     void setPBend(u32 h, s32 pb) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetPBend(s, pb); }
