@@ -446,6 +446,17 @@ namespace
         CHECK(taps.sample(kTapNone, 732.0) == kTapNone);
     }
 
+    // with no wait, a press of X in the same sample that lets go of UP goes out with that sample, as the pad has it (no frame added
+    // to live play)
+    TEST(pad_live_roll_from_one_button_to_another_is_not_delayed)
+    {
+        wotm::keylatch::Taps taps;
+        CHECK(taps.sample(pressed(kTapUp), 0.0) == pressed(kTapUp));
+        CHECK(taps.sample(pressed(kTapCross), 16.0) == pressed(kTapCross));
+        CHECK(taps.live());
+        CHECK(taps.sample(kTapNone, 32.0) == kTapNone);
+    }
+
     // a button held before the wait (walking, blocking) stays held while a tap of another one goes through
     TEST(pad_tap_during_a_hold_keeps_the_hold)
     {

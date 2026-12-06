@@ -79,10 +79,11 @@ private:
             live_ = true;
             return btns;
         }
-        // its button was down in the last sample, or a button the last sample showed down was let go during the wait: a sample without
-        // them first. The game's menus take one press per player until a frame with no button down (inputGetInput's latch, cleared by
-        // inputUpdate), so a press that follows another with no such frame between is not seen (#334)
-        if ((taps_.front().buttons & shown_) || (shown_ & ~live))
+        // its button was down in the last sample, or it waited in the queue and a button the last sample showed down was let go during
+        // the wait: a sample without them first. The game's menus take one press per player until a frame with no button down
+        // (inputGetInput's latch, cleared by inputUpdate), so a press that follows another with no such frame between is not seen
+        // (#334). A press seen by this very sample (no wait) goes out as the pad has it
+        if ((taps_.front().buttons & shown_) || ((shown_ & ~live) && taps_.front().atMs != nowMs))
             return static_cast<uint16_t>(btns | waiting());
         const Tap tap = taps_.front();
         taps_.pop_front();
