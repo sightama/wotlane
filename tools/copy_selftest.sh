@@ -6,27 +6,28 @@ set -eu
 
 usage() {
     cat <<EOF
-usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--out <dir>]
+usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>] [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
   --desync-at   the second member's state is made to differ at this fight frame (WOTM_DESYNC_AT; needs --members 2): the copy
                 must take that member out while the first member and the copy play on
   --join-after  seconds of fight before a native joiner comes (default 30; 0: none): its state must come from the copy alone
   --run         seconds of fight in all (default 90)
   --build       build folder inside the runtime folder (default build_dev)
+  --copy-exe    what the server runs as its copy (default: the build's wotm; tools/linux_copy.sh runs the x86-64 Linux build in its container)
   --out         where the logs go (default <runtime>/copy_selftest_<pid>)
 A local wotm_server --world (native/net/build, sh tools/test_net.sh notest) with a 5 s countdown and --sim-exe: the server starts the
 headless game as its copy of the fight. Every game (members, joiner, copy) writes its per-frame state hash (WOTM_STATEHASH) and runs
-the AI on every seat (WOTM_AIVSAI=1, given to the copy with --sim-env). Checks: the copy reached the fight and was never out, decided
-hash frames, every frame the first member and the copy both ran is the same state (tools/statediff.py), the joiner's state came from
-the copy and no member sent one, the member made to desync was taken out and the rest played on, the copy reported a score. Members
-run hidden (WOTM_BACKGROUND=2), everything silent (WOTM_MUTE=1). Prints the copy's [headless] cost lines. Exit status 0 when every
-check passes.
+the AI on every seat (WOTM_AIVSAI=1, given to the copy with --sim-env). Checks: the copy reached the fight and was never out, every
+frame a member and the copy both ran is the same state (tools/statediff.py), the joiner's state came from the copy and no member
+sent one, the member made to desync was taken out and the rest played on, the copy reported a score, decided hash frames and ended
+with the fight. Members run hidden (WOTM_BACKGROUND=2), everything silent (WOTM_MUTE=1). Prints the copy's [headless] cost lines.
+Exit status 0 when every check passes.
 EOF
 }
 
-members=1 desync_at= join_after=30 run=90 build=build_dev out=
+members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= out=
 while [ $# -gt 0 ]; do
-    case $1 in --members|--desync-at|--join-after|--run|--build|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
+    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
         -h|--help) usage; exit 0 ;;
         --members) members=$2; shift 2 ;;
@@ -34,6 +35,7 @@ while [ $# -gt 0 ]; do
         --join-after) join_after=$2; shift 2 ;;
         --run) run=$2; shift 2 ;;
         --build) build=$2; shift 2 ;;
+        --copy-exe) copy_exe=$2; shift 2 ;;
         --out) out=$2; shift 2 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -53,8 +55,9 @@ if [ -z "${PS2X_CD_IMAGE:-}" ]; then
 fi
 [ -n "$out" ] || out=$rt/copy_selftest_$$
 case $out in /*) ;; *) out=$PWD/$out ;; esac
+rm -rf "$out"
 mkdir -p "$out/diag"
-need timeout caffeinate python3
+need caffeinate python3
 build_id=$(python3 "$REPO/tools/build_id.py")
 port=$((7900 + $$ % 90))
 
@@ -65,91 +68,116 @@ cleanup() {
     for p in $pids; do kill "$p" 2>/dev/null || true; done
 }
 trap cleanup EXIT INT TERM
+caffeinate -d -u -w $$ &   # hidden game windows hang at "opening the window" once the display sleeps
+pids="$pids $!"
 
 echo "== server on port $port with its copy (logs in $out)"
 "$server" --port "$port" --world --world-wait 5 --delay 3 --diag-dir "$out/diag" \
-    --sim-exe "$exe" --sim-elf "$elf" --sim-iso "$PS2X_CD_IMAGE" --sim-log "$out" \
+    --sim-exe "${copy_exe:-$exe}" --sim-elf "$elf" --sim-iso "$PS2X_CD_IMAGE" --sim-log "$out" \
     --sim-env WOTM_AIVSAI=1 --sim-env "WOTM_STATEHASH=$out/copy.hash" >"$out/server.log" 2>&1 &
-server_pid=$!
-pids="$pids $server_pid"
+pids="$pids $!"
 sleep 0.5
 
-lobby() {   # <name> <monster> <env file> [more net_lobby.py words]: joins the world and writes the game's environment
-    name=$1 monster=$2 env=$3
-    shift 3
-    python3 "$REPO/tools/net_lobby.py" --server "127.0.0.1:$port" --code WRLD --name "$name" --monster "$monster" --build "$build_id" "$@" \
-        >"$env" 2>"$env.lobby.log"
+lobby() {   # <name> <monster>: joins the world with its lobby connection kept open (--stay); the environment goes to <out>/<name>.env
+    python3 "$REPO/tools/net_lobby.py" --server "127.0.0.1:$port" --code WRLD --name "$1" --monster "$2" --build "$build_id" --stay \
+        >"$out/$1.env" 2>"$out/$1.lobby.log" &
+    pids="$pids $!"
 }
-run_game() {   # <env file> <log> [NAME=value...]: the game in discroot with the match environment, hidden and silent; prints its pid
-    envf=$1 log=$2
-    shift 2
-    (cd "$rt/discroot" && set -a && . "$envf" && for v in "$@"; do export "$v"; done && set +a && exec caffeinate -d -u "$exe" "$elf" 2>"$log" >/dev/null) &
+lobby_wait() {   # <name>: until its environment is complete
+    for i in $(seq 1 60); do grep -q '^WOTM_NETBOTS=' "$out/$1.env" 2>/dev/null && return 0; sleep 1; done
+    cat "$out/$1.lobby.log" >&2
+    fail "$1 got no MATCH line"
+}
+run_game() {   # <name> [NAME=value...]: the game in discroot with its match environment, hidden and silent; <out>/<name>.err.log
+    name=$1
+    shift
+    (cd "$rt/discroot" && set -a && . "$out/$name.env" && for v in "$@"; do export "$v"; done && set +a &&
+        exec "$exe" "$elf" 2>"$out/$name.err.log" >/dev/null) &
     pids="$pids $!"
     echo "$!"
 }
+has() {   # <regex> <file>...: 0 when one of the files has a matching line (it never stops the script)
+    re=$1
+    shift
+    if grep -qE "$re" "$@" 2>/dev/null; then return 0; else return 1; fi
+}
+status=0
+check() {   # <text> <0 passed / 1 failed>
+    if [ "$2" -eq 0 ]; then echo "ok      $1"; else echo "FAILED  $1"; status=1; fi
+}
+yes_if() { if has "$@"; then echo 0; else echo 1; fi; }   # <regex> <file>...: 0 when present
+no_if() { if has "$@"; then echo 1; else echo 0; fi; }    # <regex> <file>...: 0 when absent
 
 echo "== members join the world"
-lobby Ana 3 "$out/ana.env" &
-lobby_a=$!
-if [ "$members" -eq 2 ]; then
-    lobby Bia 2 "$out/bia.env" &
-    lobby_b=$!
-    wait "$lobby_b" || { cat "$out/bia.env.lobby.log" >&2; fail "Bia could not join the world"; }
-fi
-wait "$lobby_a" || { cat "$out/ana.env.lobby.log" >&2; fail "Ana could not join the world"; }
-ana_pid=$(run_game "$out/ana.env" "$out/ana.err.log" "WOTM_STATEHASH=$out/ana.hash")
-if [ "$members" -eq 2 ]; then
-    bia_pid=$(run_game "$out/bia.env" "$out/bia.err.log" "WOTM_STATEHASH=$out/bia.hash" ${desync_at:+"WOTM_DESYNC_AT=$desync_at"})
-fi
-for i in $(seq 1 120); do grep -q '^\[net\] start: player' "$out/ana.err.log" 2>/dev/null && break; sleep 1; done
-grep -q '^\[net\] start: player' "$out/ana.err.log" || { tail -20 "$out/ana.err.log" >&2; fail "Ana's game never reached the fight"; }
+lobby Ana 3
+[ "$members" -eq 2 ] && lobby Bia 2
+lobby_wait Ana
+[ "$members" -eq 2 ] && lobby_wait Bia
+ana_pid=$(run_game Ana "WOTM_STATEHASH=$out/ana.hash")
+pids="$pids $ana_pid"   # run_game runs in a subshell: its own pids list is lost
+bia_pid=
+[ "$members" -eq 2 ] && bia_pid=$(run_game Bia "WOTM_STATEHASH=$out/bia.hash" ${desync_at:+"WOTM_DESYNC_AT=$desync_at"})
+pids="$pids $bia_pid"
+for i in $(seq 1 120); do has '^\[net\] start: player' "$out/Ana.err.log" && break; sleep 1; done
+has '^\[net\] start: player' "$out/Ana.err.log" || { tail -20 "$out/Ana.err.log" >&2; fail "Ana's game never reached the fight"; }
 echo "== the fight runs"
 t0=$(date +%s)
+cy_pid=
 if [ "$join_after" -gt 0 ]; then
     sleep "$join_after"
     echo "== Cy joins the fight in progress"
-    lobby Cy 4 "$out/cy.env" || { cat "$out/cy.env.lobby.log" >&2; fail "Cy could not join the world"; }
-    grep -q '^WOTM_NETJOIN=1' "$out/cy.env" || fail "Cy's MATCH line has no join=1"
-    cy_pid=$(run_game "$out/cy.env" "$out/cy.err.log" "WOTM_STATEHASH=$out/cy.hash")
+    lobby Cy 4
+    lobby_wait Cy
+    has '^WOTM_NETJOIN=1' "$out/Cy.env" || fail "Cy's MATCH line has no join=1"
+    cy_pid=$(run_game Cy "WOTM_STATEHASH=$out/cy.hash")
+    pids="$pids $cy_pid"
 fi
 left=$((run - ($(date +%s) - t0)))
 [ "$left" -gt 0 ] && sleep "$left"
 
-status=0
-check() {   # <text> <ok: 0/1>
-    if [ "$2" -eq 0 ]; then echo "ok      $1"; else echo "FAILED  $1"; status=1; fi
-}
 copy_log=$out/copy-WRLD.log
-grep -q "the server's copy of the fight starts (pid" "$out/server.log"; check "the server started its copy" $?
-grep -q '(server) reached the match (watching)' "$out/server.log"; check "the copy reached the fight" $?
-grep -q '^\[boot\].*no window (WOTM_HEADLESS)' "$copy_log"; check "the copy runs headless" $?
-grep -q "copy of the fight is out" "$out/server.log" && d=1 || d=0; check "the copy stayed in the fight" $d
-grep -q 'event=sim_desync' "$out/diag"/* 2>/dev/null && d=1 || d=0; check "no member's state left the copy alone" $d
-grep -q '^\[net\] stopped' "$out/ana.err.log" && d=1 || d=0; check "Ana's fight went on" $d
-grep -q 'event=score' "$out/diag"/* 2>/dev/null; check "the copy reported the kills and deaths (Score)" $?
+check "the server started its copy" "$(yes_if "the server's copy of the fight starts \(pid" "$out/server.log")"
+check "the copy reached the fight" "$(yes_if '\(server\) reached the match \(watching\)' "$out/server.log")"
+check "the copy runs headless" "$(yes_if '^\[boot\].*no window \(WOTM_HEADLESS\)' "$copy_log")"
+check "the copy stayed in the fight" "$(no_if "copy of the fight is out" "$out/server.log")"
+check "no member's state left the copy alone" "$(no_if 'event=sim_desync' "$out"/diag/*)"
+check "Ana's fight went on" "$(no_if '^\[net\] stopped' "$out/Ana.err.log")"
+check "the copy reported the kills and deaths (Score)" "$(yes_if 'event=score' "$out"/diag/*)"
 if [ "$join_after" -gt 0 ]; then
-    grep -q "(server) sends the fight's state at frame" "$out/server.log"; check "the joiner's state was asked of the copy" $?
-    grep -q "arrived (.*1 of 1 donor(s) alike)" "$out/server.log"; check "the copy's state went to the joiner on its own" $?
-    grep -q '^\[dropin\] sent the state' "$out/ana.err.log" ${bia_pid:+"$out/bia.err.log"} && d=1 || d=0; check "no member uploaded a state" $d
-    grep -q '^\[dropin\] restored the state of frame' "$out/cy.err.log"; check "Cy restored the copy's state" $?
-    grep -q 'Cy takes seat .* over' "$out/server.log"; check "Cy took the seat" $?
+    check "the joiner's state was asked of the copy" "$(yes_if "\(server\) sends the fight's state at frame" "$out/server.log")"
+    check "the copy's state went to the joiner on its own" "$(yes_if 'arrived \(.*1 of 1 donor\(s\) alike\)' "$out/server.log")"
+    check "no member uploaded a state" "$(no_if '^\[dropin\] sent the state' "$out/Ana.err.log" "$out/Bia.err.log")"
+    check "Cy restored the copy's state" "$(yes_if '^\[dropin\] restored the state of frame' "$out/Cy.err.log")"
+    check "Cy took the seat" "$(yes_if 'Cy takes seat .* over' "$out/server.log")"
 fi
 if [ -n "$desync_at" ]; then
-    grep -q "DESYNC frame .*: Bia's state differs from the others': taken out" "$out/server.log"; check "Bia (made to desync) was taken out" $?
-    grep -q "^\[net\] stopped.*taken out" "$out/bia.err.log"; check "Bia's game was told" $?
+    check "Bia (made to desync at $desync_at) was taken out" "$(yes_if "DESYNC frame .*: Bia's state differs from the others': taken out" "$out/server.log")"
+    check "Bia's game was told" "$(yes_if '^\[net\] stopped.*taken out' "$out/Bia.err.log")"
+    check "nobody else was taken out" "$(no_if "DESYNC frame .*: (Ana|Cy)'s state" "$out/server.log")"
 fi
 echo "== state hashes, frame by frame"
-python3 "$REPO/tools/statediff.py" "$out/ana.hash" "$out/copy.hash"; check "Ana and the copy: the same state on every frame both ran" $?
-if [ "$members" -eq 2 ] && [ -z "$desync_at" ]; then
-    python3 "$REPO/tools/statediff.py" "$out/bia.hash" "$out/copy.hash"; check "Bia and the copy: the same state on every frame both ran" $?
-fi
+for who in ana bia cy; do
+    [ -f "$out/$who.hash" ] || continue
+    after=-1   # matched by frame: a joiner's own first frames are compared from the state it restored on
+    [ "$who" = cy ] && after=$(sed -n 's/^\[dropin\] restored the state of frame \([0-9]*\).*/\1/p' "$out/Cy.err.log" | head -n 1)
+    diff=$(python3 "$REPO/tools/statediff.py" "$out/$who.hash" "$out/copy.hash" --by-frame "${after:--1}" || true)
+    echo "$diff"
+    if [ "$who" = bia ] && [ -n "$desync_at" ]; then   # Bia differs on purpose, from the frame it was told to
+        case $diff in *"first difference at frame index $desync_at "*) d=0 ;; *) d=1 ;; esac
+        check "bia and the copy: the same state up to frame $desync_at, where Bia was made to differ" $d
+        continue
+    fi
+    case $diff in identical*) d=0 ;; *) d=1 ;; esac
+    check "$who and the copy: the same state on every frame both ran" $d
+done
 echo "== the members leave: the match ends and the copy with it"
-for p in $ana_pid ${bia_pid:-} ${cy_pid:-}; do kill "$p" 2>/dev/null || true; done
-for i in $(seq 1 60); do grep -q "copy of the fight is out after deciding" "$out/server.log" && break; sleep 1; done
+for p in $ana_pid $bia_pid $cy_pid; do kill "$p" 2>/dev/null || true; done
+for i in $(seq 1 60); do has "copy of the fight is out after deciding" "$out/server.log" && break; sleep 1; done
 decided=$(sed -n "s/.*copy of the fight is out after deciding \([0-9]*\) frame(s) of hashes: the fight is over.*/\1/p" "$out/server.log" | tail -n 1)
-[ "${decided:-0}" -gt 0 ]; check "the copy decided ${decided:-0} frames of hashes and left with the fight's end" $?
-for i in $(seq 1 10); do grep -q "the server's copy of the fight ended (exit status" "$out/server.log" && break; sleep 1; done
-grep -q "the server's copy of the fight ended (exit status" "$out/server.log"; check "its process ended with the fight" $?
+if [ "${decided:-0}" -gt 0 ]; then d=0; else d=1; fi
+check "the copy decided ${decided:-0} frames of hashes and left with the fight's end" $d
+for i in $(seq 1 10); do has "the server's copy of the fight ended \(exit status" "$out/server.log" && break; sleep 1; done
+check "its process ended with the fight" "$(yes_if "the server's copy of the fight ended \(exit status" "$out/server.log")"
 grep -E "copy of the fight (starts|is out|ended)|sends the fight's state|state at frame .* arrived|DESYNC|takes seat" "$out/server.log" | head -12
 grep '^\[headless\]' "$copy_log" | tail -n 5
 echo "logs: $out"

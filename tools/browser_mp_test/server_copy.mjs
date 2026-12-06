@@ -1,0 +1,186 @@
+#!/usr/bin/env node
+// ABOUTME: Check of the server's own copy of a world fight with browser (and native) members: a local wotm_server --world --sim-exe and a
+// ABOUTME: built site; the copy must match every member's state, donate a joiner's state alone and take out a member made to desync.
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import os from 'node:os';
+import { parseArgs } from 'node:util';
+import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO } from './lib/infra.mjs';
+import { envInit } from './lib/player.mjs';
+
+const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97>
+                       --runtime <runtime folder of the same build> [options]
+  --members N          browser members in the world (1 to 3; default 2)   --firefox K  the last K of them in Firefox (the rest --browser)
+  --browser chromium|chrome   the other members' browser (default chromium: Playwright's bundled one; chrome: the installed Chrome)
+  --native             one more member: the native game of the runtime (hidden, silent)
+  --desync-at F        the last browser member's state is made to differ at fight frame F (WOTM_DESYNC_AT): the copy must take it out
+  --copy-exe <program>  what the server runs as its copy (default: the runtime's wotm; tools/linux_copy.sh: the x86-64 Linux build)
+  --join-after S       seconds of fight before a joiner page comes (default 30; 0: none): its state must come from the copy alone
+  --run S              seconds of fight after that (default 60)    --delay F  the server's fixed input delay (default 3)
+  --out <dir>          logs and results.json (default: a temporary folder)
+The server starts the runtime's headless game (build_dev/ps2xRuntime/wotm) as its copy of every world fight. Browsers run headless and
+muted; the native member and the copy are silent. Exit code 0 when every check passed.`;
+const { values: v } = parseArgs({
+  options: {
+    site: { type: 'string' }, data: { type: 'string' }, runtime: { type: 'string' }, members: { type: 'string', default: '2' },
+    firefox: { type: 'string', default: '0' }, browser: { type: 'string', default: 'chromium' }, native: { type: 'boolean', default: false },
+    'desync-at': { type: 'string' }, 'join-after': { type: 'string', default: '30' }, run: { type: 'string', default: '60' }, 'copy-exe': { type: 'string' },
+    delay: { type: 'string', default: '3' }, out: { type: 'string' }, help: { type: 'boolean', default: false },
+  },
+});
+if (v.help || !v.site || !v.data || !v.runtime) {
+  console.log(USAGE);
+  process.exit(v.help ? 0 : 2);
+}
+const members = Number(v.members), firefoxMembers = Number(v.firefox), joinAfter = Number(v['join-after']), runS = Number(v.run);
+const desyncAt = v['desync-at'];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'ok     ' : 'FAILED '} ${name}${detail ? ': ' + detail : ''}`); };
+
+const work = v.out ?? mkdtempSync(join(os.tmpdir(), 'server-copy-'));
+mkdirSync(join(work, 'diag'), { recursive: true });
+const loadAtStart = os.loadavg().map((l) => l.toFixed(1));
+const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
+const exe = join(v.runtime, 'build_dev/ps2xRuntime/wotm'), elf = join(v.runtime, 'discroot/SCUS_971.97');
+const iso = readFileSync(join(v.runtime, '.wotm_iso'), 'utf8').trim();
+const serverLogPath = join(work, 'servers.log');
+const log = openSync(serverLogPath, 'w');
+const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', '--diag-dir', join(work, 'diag'),
+  ...(Number(v.delay) > 0 ? ['--delay', v.delay] : []), '--sim-exe', v['copy-exe'] ?? exe, '--sim-elf', elf, '--sim-iso', iso, '--sim-log', work];
+const children = [
+  spawn(join(REPO, 'native/net/build/wotm_server'), serverArgs, { stdio: ['ignore', log, log] }),
+  spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(web), '--site', v.site, '--data', v.data], { stdio: ['ignore', log, log] }),
+  // a native game's hidden window hangs at "opening the window" once the display sleeps: kept awake while this runs
+  spawn('caffeinate', ['-d', '-u', '-w', String(process.pid)], { stdio: 'ignore' }),
+];
+const stop = () => children.forEach((c) => c.kill());
+process.on('exit', stop);
+const serverLog = () => readFileSync(serverLogPath, 'utf8');
+const diagText = () => readdirSync(join(work, 'diag')).map((f) => readFileSync(join(work, 'diag', f), 'utf8')).join('\n');
+const copyLog = () => { try { return readFileSync(join(work, 'copy-WRLD.log'), 'utf8'); } catch { return ''; } };
+const reports = (text, name) => [...text.matchAll(new RegExp(`src=client lobby=WRLD player=${name} [^\\n]*`, 'g'))].map((m) => Number(/ frame=(\d+)/.exec(m[0])?.[1] ?? -1));
+const frameOf = (name) => Math.max(-1, ...reports(serverLog(), name));
+
+async function joinWorld(browser, name, monster, env = {}) {
+  const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
+  if (Object.keys(env).length) await context.addInitScript(envInit, env);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.stack || e.message));
+  await page.goto(`http://127.0.0.1:${web}/?world=1&server=ws://127.0.0.1:${ws}`, { timeout: 120000 });
+  await page.fill('#name', name);
+  await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
+  await page.selectOption('#monster', monster);
+  await page.click('#joinWorld');
+  return { name, page, errors, gameLog: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
+}
+
+// the native member: tools/net_lobby.py joins the world and prints the game's environment, then the game runs hidden and silent
+async function nativeMember(name, monster) {
+  const lobby = spawn('python3', [join(REPO, 'tools/net_lobby.py'), '--server', `127.0.0.1:${tcp}`, '--code', 'WRLD', '--name', name,
+    '--monster', monster, '--build', readFileSync(join(v.runtime, 'build_dev/ps2xRuntime/wotm.buildid'), 'utf8').trim()], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let envText = '';
+  lobby.stdout.on('data', (d) => { envText += d; });
+  await new Promise((r) => lobby.on('exit', r));
+  const env = { ...process.env, PS2X_CD_IMAGE: iso, PS2X_NO_VU1: '1', PS2X_NO_VIF1: '1', PS2X_NO_GS: '1', PS2X_SCENE: '1', PS2X_FMV: '1',
+    WOTM_MUTE: '1', WOTM_BACKGROUND: '2', WOTM_SETTINGS: '0' };
+  for (const line of envText.split('\n')) if (line.includes('=')) env[line.slice(0, line.indexOf('='))] = line.slice(line.indexOf('=') + 1);
+  const errLog = openSync(join(work, `${name}.err.log`), 'w');
+  const game = spawn(exe, [elf], { cwd: join(v.runtime, 'discroot'), env, stdio: ['ignore', 'ignore', errLog] });
+  children.push(game);
+  return { name, native: true, errors: [], gameLog: async () => readFileSync(join(work, `${name}.err.log`), 'utf8') };
+}
+
+const players = [];
+const browsers = [];
+try {
+  for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${web}/`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
+  const pw = await loadPlaywright();
+  const browserFor = async (engine) => {   // a browser of its own for every page: pages that share one get throttled behind the newest
+    const b = engine === 'firefox' ? await launchFirefox(pw, {}) : (await launchBrowsers(pw, { n: 1, browser: engine, unlockFrames: engine === 'chromium' }))[0];
+    browsers.push(b);
+    return b;
+  };
+  const picks = ['3', '1', '2', '4'];
+  const engines = Array.from({ length: members }, (_, i) => (i >= members - firefoxMembers ? 'firefox' : v.browser));
+  const memberBrowsers = await Promise.all(engines.map((e) => browserFor(e)));
+  players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i],
+    desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {}))));
+  if (v.native) players.push(await nativeMember('N1', '4'));
+  const fight = Date.now() + 600000;
+  while (Date.now() < fight && !/lobby WRLD: match with 8 player\(s\)/.test(serverLog())) await sleep(1000);
+  let text = serverLog();
+  check('the world fight started', /lobby WRLD: match with 8 player\(s\)/.test(text), /match with 8 player\(s\) \([^)]*\)/.exec(text)?.[0] ?? '');
+  check('the server started its copy of the fight', /the server's copy of the fight starts \(pid \d+\)/.test(text));
+  const started = Date.now();
+  while (Date.now() < started + 600000 && players.filter((p) => !p.native).some((p) => frameOf(p.name) < 1)) await sleep(1000);
+  check('the copy reached the fight from its first frame', /\(server\) reached the match \(watching\)/.test(serverLog()) &&
+    /event=watch_attached player=\(server\) from=0/.test(diagText()));
+  check('the copy runs headless', /^\[boot\].*no window \(WOTM_HEADLESS\)/m.test(copyLog()));
+
+  let joiner = null;
+  if (joinAfter > 0) {
+    await sleep(joinAfter * 1000);
+    joiner = await joinWorld(await browserFor(v.browser), 'J1', '5');
+    const until = Date.now() + 240000;
+    while (Date.now() < until && !/J1 takes seat \d+ over/.test(serverLog())) await sleep(1000);
+    text = serverLog();
+    check('the joiner\'s state was asked of the copy alone', /\(server\) sends the fight's state at frame \d+ for/.test(text) &&
+      !/(M\d|N1)[^\n]* send[s]? the fight's state/.test(text), /[^\n]*send[s]? the fight's state[^\n]*/.exec(text)?.[0] ?? '');
+    check('the copy\'s state went to the joiner on its own', /state at frame \d+ arrived \([^)]*1 of 1 donor\(s\) alike\)/.test(text),
+      /state at frame[^\n]*arrived[^\n]*/.exec(text)?.[0] ?? '');
+    check('the joiner took its seat', /J1 takes seat \d+ over/.test(text), /J1 takes seat[^\n]*/.exec(text)?.[0] ?? '');
+    const memberLogs = await Promise.all(players.map((p) => p.gameLog()));
+    check('no member uploaded a state', memberLogs.every((l) => !/\[dropin\] sent the state/.test(l)));
+    players.push(joiner);
+  }
+
+  // the fight plays on: every member's hashes are judged against the copy's
+  const aim = Math.max(...players.filter((p) => !p.native).map((p) => frameOf(p.name))) + runS * 20;
+  const playUntil = Date.now() + (runS + 120) * 1000;
+  while (Date.now() < playUntil && players.filter((p) => !p.native && !(desyncAt && p.name === `M${members}`)).some((p) => frameOf(p.name) < aim)) await sleep(2000);
+  text = serverLog();
+  const diag = diagText();
+  check('the copy stayed in the fight', !/copy of the fight is out/.test(text) && !/event=sim_desync/.test(diag),
+    text.split('\n').filter((l) => /copy of the fight is out/.test(l)).join(' | '));
+  if (desyncAt) {
+    check(`M${members} (made to desync at frame ${desyncAt}) was taken out and the rest played on`,
+      new RegExp(`DESYNC frame \\d+: M${members}'s state differs from the others': taken out`).test(text) &&
+      text.split('\n').filter((l) => /DESYNC/.test(l)).every((l) => new RegExp(`M${members}'s state differs`).test(l)),
+      text.split('\n').filter((l) => /DESYNC/.test(l)).slice(0, 2).join(' | '));
+  } else
+    check('the server saw no desync', !/DESYNC/.test(text), text.split('\n').filter((l) => /DESYNC/.test(l)).slice(0, 2).join(' | '));
+  check('the copy reported kills and deaths', /event=score frame=\d+ kills=/.test(diag), /event=score[^\n]*/.exec(diag)?.[0] ?? '');
+  const headless = [...copyLog().matchAll(/\[headless\] fight frame (\d+): ([\d.]+) frames\/s, ([\d.]+) ms of process CPU per frame/g)]
+    .map((m) => ({ frame: Number(m[1]), fps: Number(m[2]), cpuMs: Number(m[3]) }));
+  check('the copy kept pace and reported its cost', headless.length > 0, JSON.stringify(headless.slice(-3)));
+
+  // the members leave: the match ends and the copy with it, after deciding frames
+  for (const b of browsers) await b.close().catch(() => {});
+  browsers.length = 0;
+  children.filter((c) => c.spawnfile === exe).forEach((c) => c.kill());
+  const endBy = Date.now() + 60000;
+  while (Date.now() < endBy && !/copy of the fight is out after deciding/.test(serverLog())) await sleep(1000);
+  await sleep(3000);
+  text = serverLog();
+  const decided = /copy of the fight is out after deciding (\d+) frame\(s\) of hashes: ([^\n]*)/.exec(text);
+  check('the copy decided frames of hashes and left with the fight\'s end', !!decided && Number(decided[1]) > 0, decided?.[0] ?? '');
+  check('its process ended', /the server's copy of the fight ended \(exit status -?\d+\)/.test(text), /copy of the fight ended[^\n]*/.exec(text)?.[0] ?? '');
+  const errors = players.flatMap((p) => p.errors.filter((e) => !/pointer lock/i.test(e)));
+  check('no page threw', errors.length === 0, errors.join('; '));
+  const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), members, firefoxMembers, browser: v.browser, native: v.native,
+    desyncAt: desyncAt ?? null, joinAfter, decided: decided ? Number(decided[1]) : 0, headless };
+  console.log(JSON.stringify(summary));
+  writeFileSync(join(work, 'results.json'), JSON.stringify({ summary, checks: results }, null, 2));
+} catch (e) {
+  check('the run', false, e.message);
+} finally {
+  for (const p of players) if (!p.native) writeFileSync(join(work, `${p.name}.log`), await p.gameLog());
+  for (const b of browsers) await b.close().catch(() => {});
+  stop();
+}
+const failed = results.filter((r) => !r.ok).length;
+console.log(`${results.length - failed} of ${results.length} checks passed (logs: ${work})`);
+process.exit(failed ? 1 : 0);
