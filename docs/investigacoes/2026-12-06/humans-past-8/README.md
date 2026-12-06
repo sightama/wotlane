@@ -1,0 +1,100 @@
+# More than 8 human players in one fight (D2 part 2, limitation 1.1)
+
+Design note, before code. D2 part 1 (#325, #329, #330) put 16 monsters in one fight: 4 game players and 12 of the game's AIs, behind the
+world's `--world-monsters` setting. This note covers the inputs past 8: seats 9 to 16 driven by people, over the network.
+
+## 1. Where the 8 comes from
+
+- **Controllers.** The game reads pads through `scePadRead(port, slot)`: 2 ports x 4 multitap slots, controllers 0 to 7
+  (`wotm_sync.inc`, `kControllers = 8`). Every frame's input of each controller comes from the timeline (`InputTimeline(kControllers)`),
+  fed by the network in a match.
+- **Player slots.** `TheGame` has 4 player slots (`m_monsters[0..3]`); seats 5 to 8 are AIs (`m_monsters[4..7]`) whose
+  `Ai::updateInputs` becomes the game's own `GamePad::loadPadInputs(pad, 4 + k)` (`wotm_multi.inc`, `aiUpdateInputsFromPad`), with
+  the AI-only corrections (special weapon, damage factor, air motion). In a world fight with drop-in each of seats 5 to 8 switches
+  between the AI and a player at a frame by the bot mark of its input (`wotm::seats`, `g_seats[4]`).
+- **Protocol and server.** `proto::kMaxPlayers = 8` (seats, `--players` 2 to 8, kills and deaths per seat at most 8, `bots=` lists).
+- **Views.** Seats 5 to 8 see a native chase camera (`Snapshot::chase`, `wotm_framecapture.inc`) and their own bars (`emitChaseHud`);
+  a spectator follows seats 1 to 8 with keys 1 to 8.
+
+Nothing in the AI slots stops at 8: part 1 already runs `m_monsters[4..15]` as AIs.
+
+## 2. Inputs for seats 9 to 16
+
+Seats 9 to 16 work like seats 5 to 8: AIs in `m_monsters[8..15]` whose `updateInputs` loads a pad, `loadPadInputs(pad, 4 + k)` for
+k = 4 to 11, so ports 8 to 15. The pad data past controller 7 does not exist in the game, so the question is what `loadPadInputs`
+reads for a port past 7.
+
+`loadPadInputs` (0x13A020) reads every button through `inputGetInput(id, port)` (0x20BE08, called 16 times) and both sticks through
+`inputFixAnalogValue(axis, port)` (0x20C390), both in the game's input library. `inputGetInput` indexes per-port word tables
+(0x77A0E0, 0x779F00, 0x77A040: whether the port is there, and its state) and calls a helper (0x20C278); a negative port means "any of
+ports 0 and 1". The library fills those tables from `scePadRead` for ports 0 to 7 only, so a port past 7 reads whatever words follow.
+That is the seam:
+
+- **Hook `inputGetInput` and `inputFixAnalogValue`.** For a port of 8 to 15 they answer from the timeline's `PadState` of controller
+  `port` (the network's seat `port + 1`), never calling the original. For ports 0 to 7 (and negative ones) the original runs, so a
+  fight of 8 humans or fewer runs exactly as today.
+- **The answers must equal the original's for the same pad state.** The conversion (buttons and pressure, the helper at 0x20C278, the
+  stick's dead zone and scaling in `inputFixAnalogValue`) is written natively from the recompiled functions (the table lengths and the
+  helper's role are read there first), as a pure function in a header with unit tests.
+  A check mode (`WOTM_PADCHECK=1`, measurement only) runs the native conversion beside the original for ports 0 to 7 every call and
+  counts the differences; zero over a fight of pad input on all 8 is the proof that seats 9 to 16 read what seats 1 to 8 would.
+- **The timeline** grows to 16 controllers (`kControllers = 16`); the `scePadRead` hook still answers ports 0 to 7 only.
+- **The seats' state** (`g_seats`) grows to 12 (seats 5 to 16), in the rollback snapshot as today.
+- **Who is a pad AI.** `WOTM_PLAYERS` up to 16: 4 game players and up to 12 pad AIs (`g_padAIs`). A fight with more than 8 seats has
+  more than 8 monsters, so it needs the big-fight tables (part 1): every seat is a monster.
+
+Rejected: writing the monster's `GamePad` (+0x5024) directly. `loadPadInputs` derives fresh-press flags, analog thresholds and
+history (`GamePad` +0x14 and the rest) from the input library's answers; copying that logic is more code to keep equal than the two
+small functions it calls.
+
+## 3. Cameras and HUD for seats 9 to 16
+
+The same as seats 5 to 8, extended to the index: the native chase camera on the seat's own monster (`WOTM_LOCALPLAYER` 9 to 16,
+`Snapshot::chase`), its bars (`emitChaseHud` with `local` up to `4 + g_padAIs`), and a spectator's keys reaching seats 9 to 16
+(the page's seat list; on the native window, Shift + 1 to 8). The chase scene is collected once, for the one followed seat, as today.
+
+## 4. Protocol and server
+
+- **Seats:** `kMaxPlayers` 16. `--players` up to 16, gated like `--world-monsters`: past 8 the server needs `--world-build` (only a
+  build with the big-fight tables and 16 controllers can play), and the world's monster count is at least the seats.
+- **Wire level:** a new level (9). A fight past 8 seats starts only with every member at that level; a member below it cannot join
+  one (`ERROR` in plain words, as the world's busy and full errors). Fights of 8 or fewer keep working for every level.
+- **Per-seat lists:** kills and deaths per seat to 16; `bots=` and seat lists to 16 (`seatList(..., 16)`).
+- **Drop-in:** humans still fill seats 1 to 4 first (the game's player slots, with the game's own HUD and camera), then 5 to 16. Takeable
+  seats are 5 to 16 (`kFirstTakeableSeat` stays 4).
+- **Rates:** a fight of 3 or more seats already runs at 30 Hz (`matchStep`). The sealed inputs grow to about 12 bytes a seat a frame,
+  under 6 KB a second for 16 seats; the `Inputs` packet with its redundancy is measured against the ENet and WebSocket limits in the PR.
+
+## 5. The server clock and the server's copy
+
+- **Clock:** nothing changes per seat; the seal already handles every seat alike (a proposal, a late merge, or a repeat). T0 waits
+  for every member's first proposal, so 16 members starting at different times lean on the 20 s fallback more often; a member that
+  starts late joins the clock late and catches up, as today.
+- **Copy:** it plays as the trusted spectator with the same build, so 16 controllers come with it. Its cost at 16 monsters is 14.4 ms
+  a frame (43% of a core, `headless_cost.sh`); pad-driven seats skip the AI's thinking, so 16 humans should cost no more than 4 humans
+  and 12 AIs. Measured in the proofs.
+- **Every device runs 16 monsters (tier 1):** 14.8 ms a frame native, 21.2 ms Chromium and 31.6 ms Firefox on an M1 Max (part 1's
+  table), against the 33.3 ms of a 30 Hz frame. A device past that falls behind alone on the clock and is dropped after 5 s behind;
+  slow devices are what tier 2 is for.
+
+## 6. What the thin client (tier 2) needs for these seats
+
+Thin spectators exist (#333, #335): they draw the copy's view 0. A thin *player* of seat 9 to 16 needs what any thin player needs
+(`docs/investigacoes/2026-12-06/thin-client/README.md` section 5 onward): its inputs as proposals on the clock, and a stream that
+follows its own monster. For seats past 4 that stream is the chase view: the copy collects one chase scene per distinct followed seat,
+so its cost grows with the thin players it serves (up to 12 chase collections a frame). Nothing in this part blocks that; it is the
+thin player work, and the seat number is just which monster the copy's chase follows.
+
+## 7. Plan
+
+Small PRs into `wip/browser`, test first:
+
+1. **Pad input past 8 (game side).** The pure conversion (`native/wotm_padinput.hpp`) with unit tests; hooks on `inputGetInput` and
+   `inputFixAnalogValue` for ports 8 to 15; `kControllers` 16, `g_padAIs` up to 12, `g_seats[12]`; `WOTM_PADCHECK`. Proof: a local
+   16-seat fight with recorded input (`WOTM_INPUTPLAY`) where every seat's monster moves (`[multi] player N moved`), synctest at 12 and
+   16 seats, and the check mode at zero differences.
+2. **Seats past 8 (server and protocol).** `kMaxPlayers` 16, wire level 9, `--players` up to 16 behind `--world-build`, per-seat lists.
+   Net tests for each.
+3. **Views:** `WOTM_LOCALPLAYER` 9 to 16, the chase HUD, the spectator's keys and the page's seat list.
+4. **Proofs at 12 and 16 humans** (bots standing in where needed): synctest native, Chromium and Firefox; the desync matrix; drop-in
+   and spectate; the server's copy with its cost.
