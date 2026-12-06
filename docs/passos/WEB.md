@@ -77,8 +77,11 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   `python3 tools/web_boot_chunks.py <boot log> <SCUS_971.97>` from a boot to the title); the game starts once they are in. For an online match
   `web/match_prefetch.js` fetches the chunks of the lobby's stage and of each member's monster and costume (`web/match_chunks.json`)
   once the lobby's choices have held still for 1 s, four at a time, a new choice stopping the fetch of the one it replaces; the
-  game's boot asks again at once for what is still missing. A fight's load reads the stage, its two music tracks whole and each
-  monster one file after another, so on a slow line a match waits at its first frames for the slowest player's download. `match_chunks.json` comes from fight logs: `node tools/web_match_logs.mjs` (one direct fight per monster with that monster
+  game's boot asks again at once for what is still missing. A fight's load reads the stage and each monster one file after another, so
+  on a slow line a match waits at its first frames for the slowest player's download; the stage's two music tracks (11.5 MiB) start from
+  their header sector and load on the sound engine's loader thread while the fight runs (`Engine::playStream`, silence until they are in;
+  on the range-read disc the loader reads outside the file system's lock, `wotmWebRangeDiscRead`, because Firefox serves no worker's
+  request while the main thread waits on one). `match_chunks.json` comes from fight logs: `node tools/web_match_logs.mjs` (one direct fight per monster with that monster
   in both seats on stage 1, one per stage) then `python3 tools/web_match_chunks.py <data>/game.iso runtime/match_logs`: a file read in
   every monster's fight is the stage's, the rest of a monster's fight is the monster's, and its costumes follow the disc's file names
   (`MON/<NAME><costume>.*`, `RST/<NAME><costume>.AIC`). A map of the player's own (a map id as the stage) prefetches its monsters
@@ -437,7 +440,7 @@ fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), pub
 (`#vote`, under the counter, `showVote` in `web/front.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
 the player's own pick marked; a press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. The game holds the mouse in a
 fight, so each button also shows the key that votes for it (`voteKeys`: X, V, B, N, M, then Y, U, I, O, P, H, J, K, L, skipping any key the
-player's buttons take in `settings.ini`, the defaults until that file is read and if it can't be; the digits are the specials and the debug menu, Z and C strafe) and the line says Esc frees the mouse for
+player's buttons take in `settings.ini`, the defaults until that file is read and if it can't be, and V, voice chat's talk key; the digits are the specials and the debug menu, Z and C strafe) and the line says Esc frees the mouse for
 a click. A vote key is taken on `window` in the capture phase before the game's GLFW handler (`installVoteKeys`, like `movies.js`), so the game
 never sees it as input, and a key typed into a text field (the name box, a chat line) stays that field's; a gamepad has no vote button. When the fight ends the server's
 `WORLD ... rotating` line, or the match connection's refusal (`world-rotating next=<city>`, read by `boot.js` through `wotmRotationNext` in `web/log_status.js`, which also shows "Fight over: moving to <city>" in the status line and the stall panel instead of the raw refusal), makes the page keep its name and monster for a minute (`storeWorldRejoin`) and reload, once (`wotmWorldRotated`); the reloaded page joins the

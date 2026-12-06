@@ -294,7 +294,9 @@ has the design and its decisions).
   A frame boundary on another guest thread's context is a lockstep point that never restores (the kept states hold the old context): a
   wrong prediction found there stops the match with an error, and when it is rtMain's fight loop the states kept from then on are the new context's; no game path is known to do it. A sound bank loaded or unloaded is not a
   lockstep point: the sound engine's state is plain data that names the banks it had loaded, and a restore brings back the ones the game
-  unloaded since (the engine keeps them for `kRetireFrames`, 128 frames; a snapshot older than that is refused and stops the match).
+  unloaded since (the engine keeps them for `kRetireFrames`, 128 frames; a snapshot older than that is refused and stops the match). What a
+  stream voice has decoded (its ADPCM history and sample fifo) is not in the state either: it depends on how much of the stream this PC has
+  loaded; a restore decodes it again from the engine's ring of block histories (`rebuildHistory`), or from the stream's start.
 - **Desync check:** only final frames (every input up to them arrived and was checked) go into the hash the server compares, from the
   live RAM or from the frame's kept state, so PCs with and without rollback compare the same frames. `WOTM_STATEHASH` writes final frames
   only too, and `WOTM_INPUTREC` records the inputs of final frames only (never a prediction).
@@ -328,6 +330,8 @@ from before it), so the wire changes only by adding, and every addition is negot
   and only to members of that match.
 - A message only clients send needs no level: a server that does not know it ignores it. `Window` (a PC's rollback budget, "Rollback"
   below) is one.
+- Voice chat needs no level: a member gets `VOICE` lines only after it sent `VOICE on` itself, and a server that does not know voice
+  answers `ERROR unknown command: VOICE`, on which the page hides its Voice button (see "Voice chat").
 - Lobbies compare the simulation id (`tools/build_id.py`): builds that compute alike play together whatever their wire level.
 
 ## The global world
@@ -435,7 +439,7 @@ only: nothing it does reaches the fight, and it hears the game's own mix like ev
   is checked against the hashes the room agreed on, report-only: a difference sends it `Desync` and drops it alone (`event=watch_state_differs`),
   the room untouched. No `Ready`, no `Takeover`: it catches up and then stays a few frames behind the newest inputs; one that falls 90
   frames behind (a slow stretch, a hidden tab) catches up unpaced again.
-- **What a watcher is kept out of.** The delay (`pace`), the holdback and the `HOLD` note, the hash quorum, `fillBots`' newest frame, the
+- **What a watcher is kept out of.** Voice chat (`VOICE` from a watcher is refused and its page shows no voice controls), the delay (`pace`), the holdback and the `HOLD` note, the hash quorum, `fillBots`' newest frame, the
   fighters count and the donor choice: they all iterate the seats, and the watchers are a separate list (`Match::watchers`). The input
   history **does** count a watcher's acks (it must get every input it has not acked), bounded by the lag rule: a watcher whose acks fall
   `watchBehindMs` (15 s) of frames behind the newest input, less the spectate delay, is dropped (`watch-behind`); a seat that left counts
@@ -461,6 +465,75 @@ only: nothing it does reaches the fight, and it hears the game's own mix like ev
   room's, the members' waits are unchanged, a second watcher gets the kept state, the cap refuses, the rotation brings the watcher back.
   `wotm_net_test watch` has the server's and the client's unit tests; `sh tools/watch_selftest.sh` runs the native check (a local world,
   one native member whose AI fights every seat, a native watcher mid-fight; hidden and silent).
+
+## Voice chat
+
+The browser version has proximity voice chat in every lobby and in the world. It is off until a player presses **Voice chat** in the
+lobby panel; then **hold V** to talk (or tick **Open mic**). In the lobby everyone is heard at full volume; in the fight a voice is as
+loud as the two monsters are close and comes from the side of the screen it is on. A player who refuses the microphone still hears
+everyone. **Mute** on a member's row stops their audio and tells their page to stop sending it; mutes are kept in the browser by
+name (a convenience: names are not unique). The owner of a private lobby can untick **Voice chat in this lobby**: everyone leaves
+voice and nobody can turn it on until it is ticked again (the world has no owner and always has voice). **Hide voice chat** (safe mode,
+for a shared family browser) turns voice off and keeps its controls hidden in that browser until **Show voice chat**. Voice follows the lobby: leaving, being removed or losing the connection ends it, and it
+goes on through the match on the lobby connection (it is not in lockstep). The design is in
+`docs/investigacoes/2026-12-03/proximity-chat/README.md`.
+
+- **Relay only.** Every link goes through the TURN relay (coturn on the server's VM) and never peer to peer, so no player sees another's
+  address: the page's links use `iceTransportPolicy: 'relay'`, it drops every candidate that is not a relay one, sent or received,
+  strips them from the session descriptions, and blanks a relay candidate's related address (`raddr 0.0.0.0 rport 0`: it would be the
+  player's own public address) both ways (`web/voice.js`). Without a relay configured the server refuses voice
+  (`ERROR voice is not available on this server`).
+- **Transport** (`web/voice.js`, `MeshTransport`): one `RTCPeerConnection` per other member in voice (a mesh). Of each pair the
+  name that sorts first offers. Each description goes out whole, its relay candidates in it, once gathering is over (at most 3 s): one
+  signal per link and none per candidate, so a lobby of 8 joins, and restarts on a renewed credential, well inside the rate limit. The
+  offerer restarts ICE once when a link fails. The page keeps it behind one interface (`join`, `updateIce`, `addPeer`, `removePeer`, `receive`,
+  `send`, `setHear`, `leave`, `peers`, `stats`), so an SFU can replace the mesh with nothing above it changing.
+- **Proximity** (`web/voice_space.js`): the game publishes each monster's position and height, the local camera and the screen's
+  right after every game frame (`native/wotm_voicepos.hpp`, `wotm_web_voice`; read-only, filed `PRESENTATION`). Seat `i` of the
+  `MATCH` names is monster slot `i`. The gain is 1 up to `near`, then `near / d`, and 0 from `far` on; a voice cut at `far` is heard
+  again inside `far - hysteresis`. A cut voice is also not sent: the listener's page sends `hear 0` and the speaker's page stops
+  sending to it. Left and right come from the screen's right (the world-to-screen matrix), the distance from the listener's monster.
+  `localStorage` keys `wotlane.voiceNear`, `wotlane.voiceFar` (game units), `wotlane.voiceProximity` (`0`: everyone at full volume)
+  and `wotlane.voiceOpenMic` change them for one browser.
+- **Audio** (`web/voice_mixer.js`): a separate `AudioContext` per page; per member a chain of volume (mute), proximity gain and stereo
+  pan into a master gain. Each remote stream also sits in a muted `<audio>` element, which Chrome needs to feed it to Web Audio.
+
+Lobby lines (any time a member is in a lobby, before and during the match; nothing waits for a reply):
+
+- Client: `VOICE on` (joins voice, or asks for a fresh relay credential), `VOICE off`, `VOICE to <name> <kind> <payload>` with
+  `kind` one of `offer`, `answer`, `ice`, `bye`, `hear` and `payload` one word of base64 (a session description or candidate as JSON;
+  `0`/`1` for `hear`), at most 8192 bytes. The owner's `SET voice=0|1` turns voice off or on for a private lobby; `SETTINGS` then
+  ends with ` voice=0` while it is off, and `VOICE on` gets `ERROR voice is off in this lobby`. Every `VOICE` line counts against one bucket per member: 40 at once, then 5 a second
+  (`ERROR voice: signaling too fast`).
+- Server: `VOICE <code> turn <ttl> <user> <password> <url,...>` (to the member that said `VOICE on`); `VOICE <code> on|off <name>` (who
+  is in voice: a joiner gets one `on` per member already in it); `VOICE <code> from <name> <kind> <payload>` (relayed to the named
+  member only, never looked inside, never logged). A signal to a member that is not in voice gets `VOICE <code> off <name>` back.
+- The `<ttl>` is the credential's life; the page asks again at 80% of it and restarts ICE with the fresh one.
+- The credential follows coturn's shared-secret scheme: user `<expiry unix time>:<random id>` (no player name), password
+  base64(HMAC-SHA1(secret, user)). Each `VOICE on` mints a fresh one, so each player has their own; past its expiry it opens no new
+  allocation (one already open keeps refreshing). A connection may mint 3 and a client address 8 (an IPv6 one by its /64; `--voice-mints-per-address`) per credential
+  life (`ERROR voice: too many voice credentials, try again later`), so one visitor cannot take the relay's quota.
+
+**The relay: coturn on the VM, closed.** `wotm_server --turn-secret-file <file> --turn-urls <turn: URLs, comma-separated> [--turn-ttl
+600]`; the secret is read from the file (a systemd credential) so it never shows in the process list. `tools/voice/setup_turn.sh` (run
+on the VM by the deploy owner) installs coturn with `tools/voice/turnserver.conf.in`. Both ends of every voice link are relay addresses
+of this server, so it relays to its own public address and to nothing else (`denied-peer-ip` every address, private and loopback
+ranges included; `allowed-peer-ip` the VM's public one): it is no open relay. No TCP relay endpoints, no STUN, no TLS listener, no CLI;
+per-user and total allocation quotas sized for one full lobby through a credential renewal (a page allocates per other member, per URL
+and per network interface of its device); 10000 bytes a second per allocation, reserved out of a 5000000 bytes a second server total;
+and coturn runs niced below `wotm_server` (`Nice=10`, `CPUWeight=20`), so voice cannot starve the game server. It needs UDP and TCP 3478 and UDP 49160-49999 open (Caddy keeps 443); the script prints the firewall rule and the
+unit lines it leaves to the deploy owner, and `--check` asks the running relay to relay to a public address with a credential minted
+from the secret: it must refuse (403). `node tools/browser_mp_test/voice_relay_check.mjs` checks the same configuration locally with
+coturn's own client: its own address relays; other loopback, private and public peers get 403; expired and forged credentials 401; STUN
+no answer.
+
+Cost: one stream per listener per speaker in range, about 58 kbps on the wire (every sender is capped at 32 kbps of Opus;
+`docs/investigacoes/2026-12-05/proximity-voice/README.md` has the measurement, and coturn's CPU). `node tools/browser_mp_test/voice.mjs
+--site <web_dist> --data <folder>` checks it in real browsers against a local coturn and server: relay-only links, no address but the
+relay's in any signal, push to talk, proximity in a world fight, and no desync with voice on. Without the game:
+`node tools/browser_mp_test/voice_lobby.mjs` checks the owner's switch, safe mode and one session after Leave and Join again;
+`node tools/browser_mp_test/voice_mesh.mjs` checks a full lobby of 8 (28 links, a credential renewal, no refused signal) and measures
+coturn's CPU with everyone talking.
 
 ## Diagnostics
 

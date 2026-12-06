@@ -9,6 +9,7 @@
 #include "wotm_net_proto.hpp"
 #include "wotm_net_socket.hpp"
 #include "wotm_net_visitors.hpp"
+#include "wotm_net_voice.hpp"
 #include "wotm_net_wslink.hpp"
 #include "wotm_world_stages.hpp"
 
@@ -83,6 +84,17 @@ namespace wotm_net
         std::string worldStages = wotm::worldstages::kDefaultCities;
         int worldRotateMs = 600000;
         int worldVoteMs = 60000;
+        // voice chat (wotm_net_voice.hpp): the server only relays the pages' signaling; the audio goes through a TURN relay and never peer
+        // to peer, so players never see each other's addresses. With no turnSecret (the relay's use-auth-secret secret) voice is off.
+        // turnUrls is the comma-separated list of turn: URLs the pages get; each VOICE on hands out a credential good for turnTtlS
+        std::string turnSecret;
+        std::string turnUrls;
+        int turnTtlS = 600;
+        // credentials minted per credential lifetime (turnTtlS), by one connection and by one client address (an IPv6 /64): coturn takes
+        // each until it expires, with up to user-quota allocations, so these bound one visitor's share of total-quota
+        int voiceMintsPerConnection = 3;
+        // 8 is 4 players behind one address with their renewals; times coturn's user-quota (28) it stays under half its total-quota (500)
+        int voiceMintsPerAddress = 8;
         int snapshotTimeoutMs = 15000;          // a donor that hasn't sent the whole state in this time is replaced by another member
         int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
         // spectators (docs/ONLINE.md "Watching a fight"): at most this many watchers per lobby; a watcher's inputs are relayed only once
@@ -141,6 +153,9 @@ namespace wotm_net
             int chatLines = 0;
             Clock::time_point diagWindow{};   // the same for DIAG reports
             int diagLines = 0;
+            bool voice = false;           // in its lobby's voice chat (VOICE on); members that never said so get no VOICE line
+            voice::Bucket voiceSignals;   // its VOICE lines' rate limit
+            std::vector<Clock::time_point> voiceMintTimes;   // its credentials minted within the last turnTtlS
             // what the page last said about how this device runs a match (HEALTH): its own frames a second, ms of work per frame, game Hz,
             // and whether its browser draws WebGL in software (graphics acceleration off)
             bool softwareGl = false;
@@ -297,6 +312,7 @@ namespace wotm_net
             // the lobby's ownership from passing on
             struct Ghost { std::string name, token, address; proto::Pick pick; bool owner = false; Clock::time_point until; };
             std::vector<Ghost> ghosts;
+            bool voiceOff = false;           // the owner turned voice off for the lobby (SET voice=0)
             bool world = false;              // the server-owned global world (ServerConfig::world)
             Clock::time_point worldStartAt{};   // when its match starts (valid while members wait and no match runs)
             bool worldCounting = false;
@@ -352,6 +368,16 @@ namespace wotm_net
         void tickLobbyPings();
         // CHAT <text>: plain text to everyone in the member's waiting lobby, rate limited
         void chat(int c, const std::string &line);
+        // VOICE on | off | to <name> <kind> <payload>: voice chat signaling between members of a lobby (wotm_net_voice.hpp), before and
+        // during the match. The server relays the words and never looks inside a payload
+        void voiceLine(int c, const std::vector<std::string> &w);
+        // the member leaves voice (on its own, or with the lobby): the others in voice hear VOICE <code> off <name>
+        void stopVoice(int c);
+        // the member is in voice: it hears who else is, and they hear of it
+        void grantVoice(int c);
+        // whether the member may have another relay credential now (the caps per connection and per address), counting it if so
+        bool takeVoiceMint(int c);
+        std::map<std::string, std::vector<Clock::time_point>> voiceMints_;   // credentials minted within the last turnTtlS, by address key
         // SETTINGS <code> stage=<n or map id> wins=<n> mods=<list>
         std::string settingsLine(const Lobby &l) const;
         void sendSettings(int lobby);
