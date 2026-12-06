@@ -20,9 +20,12 @@ design C, presentation-only prediction) and the scale measurements (`docs/invest
   files at the same addresses: lockstep and drop-in already depend on it), stops its game at the fight's first frame, and draws each
   streamed snapshot against its own RAM. The matrix and the 31-bone palette come in the stream; the mesh, textures and `.RTX` palettes are
   the client's own, loaded once.
-- **Then the cuts** (scale measurements, section (c), 8 monsters at 30 Hz, Mbit/s per client): whole scene 6.4, area of interest 3.7,
-  quantized 2.0, game state 0.28 (modeled), game state at 15 Hz 0.12. The first three reshape the snapshot on the server; game state needs
-  the client to run animation, particles, debris and HUD code it does not have.
+- **Version 1 is raw:** the snapshot as flat numbers, no compression, about 100 KB a frame at 8 monsters in the scale measurements
+  (24 Mbit/s at 30 Hz): fine on a home network, too much for a phone on a cellular link. **Then the cuts** (scale measurements, section
+  (c), 8 monsters at 30 Hz, Mbit/s per client, every figure compressed with zstd against the previous frame): whole scene 6.4, area of
+  interest 3.7, quantized 2.0, game state 0.28 (modeled), game state at 15 Hz 0.12. The first three reshape the snapshot on the server;
+  game state needs the client to run animation, particles, debris and HUD code it does not have; compression needs a compressor in the
+  builds (section 10).
 - **Spectators first** (no input, no prediction: a phone watching a fight costs drawing only), **then players** (inputs into the server
   clock, the camera turned locally, presses echoed: #305 design C), **then switching tiers** (drop-in's state transfer turns a thin client
   into a tier-1 one; stopping the game turns it back).
@@ -36,7 +39,7 @@ design C, presentation-only prediction) and the scale measurements (`docs/invest
 | Runs | The whole game, every frame; rollback within its window | Nothing of the game during the fight; the level is loaded once |
 | Receives | Sealed inputs, every seat (about 12 bytes a seat a frame) | Snapshots of the copy's game (sections 3, 6) |
 | Felt delay (player) | Own round trip plus a frame, less the window (D3) | Own round trip plus about one server frame plus smoothing; the camera at once (#305 C) |
-| Device cost | A full frame: 7.5 ms (Chrome) to 11 ms (Firefox) at 8 monsters on an M1 Max; players' Windows PCs 3 to 4.5 times that (#305, section 2) | Drawing only, about flat in the monster count |
+| Device cost | A full frame: 7.5 ms (Chrome) to 11 ms (Firefox) at 8 monsters on an M1 Max; players' Windows PCs 3 to 4.5 times that (#305, section 2) | Drawing only. How drawing grows with 16 and 30 monsters is not measured (more items, sprites and palettes each frame); the slice measures it at 8 |
 | Who | Fast devices, fights up to 8 | Phones, slow PCs, spectators, fights past 8 |
 
 The copy is the truth for both: tier 1 devices are checked by its hashes (D4), tier 2 devices draw it. The server clock (D3) already lets
@@ -92,15 +95,20 @@ it adds a decoder and a loop.
 
 ## 5. Area of interest
 
-A thin client follows one monster (a player its own; a spectator the one it picks). The copy captures the whole scene once per frame
-without view culling (as for players 5 to 8) plus every seat's camera; the server, per client, keeps:
-- at full rate: items, sprites and shadows within `near` of the followed monster (600 units in the measurement);
+A thin client follows one monster (a player its own; a spectator the one it picks). The scale model sent, per client:
+- at full rate: items, sprites and particle systems within `near` of the followed monster (600 units in the measurement);
 - every 4th frame, staggered: those within `far` (1500);
-- always: the HUD, every monster's transform, the camera, lights and fog.
+- always: the HUD, the shadows, every monster's transform, the camera, lights and fog.
 
-The client culls by its own camera as it does today. Measured on Central (the worst case: everyone is near everyone): 6.4 to 3.7
-Mbit/s at 8 monsters; 19 to 12.5 at 30 (est). One capture and N filters is server CPU per client of a filter and an encode, not of a
-collection (est under 1 ms a client a frame; to measure).
+Measured on Central (the worst case: everyone is near everyone): 6.4 to 3.7 Mbit/s at 8 monsters; 19 to 12.5 at 30 (est). Two things the
+model did not have to build, and the design does:
+- **The collection depends on the camera.** The level of detail, the transparent version of a building between the camera and its
+  monster (`Scene::nativeEye`) and the particles' projection (`Snapshot::fxCam`) are chosen for one camera; the model used view 0's for
+  every client. So either the copy collects once per followed seat (CPU per distinct seat followed: the chase view for players 5 to 8 is
+  one such collection), or those choices move to the client (est 300 to 600 lines more). To measure before choosing.
+- **Item identity.** "Every 4th frame" needs the client to keep a scene between messages with stable ids per item; a snapshot is a flat
+  list rebuilt every frame (its order shifts, which is why the scale measurements' XOR delta gained little). The client keeps the items
+  it got and the server sends changes by id (est 300 to 500 lines, both sides).
 
 ## 6. Size per piece
 
@@ -113,7 +121,7 @@ collection (est under 1 ms a client a frame; to measure).
 | Palettes (12.4 blocks of 2 KB) | 25.5 KB | yes | quantization of the bones; game state: animation state (size unknown) |
 | Particles (31 systems) | 23.3 KB | no | a compact list; game state: spawn events |
 | Photo-mode lights | 6.3 KB | no | never streamed |
-| Shadows | 4.0 KB | yes | area of interest |
+| Shadows | 4.0 KB | yes | always sent in the model |
 | HUD and text | 2.9 KB | yes (text no) | none needed |
 | Camera, lights, fog, fades, anchors | under 1.5 KB | yes | none needed |
 
@@ -130,7 +138,7 @@ monsters (5.7 Mbit/s), 35.8 KB at 12 (8.6 Mbit/s). Per client with every cut, 8 
 | Server: the stream message, thin watchers, newest-frame sending | 250 to 400 | slice |
 | Thin client: stop at the first fight frame, decode and publish loop | 200 to 400 | slice |
 | Page: a thin spectator, the flag; proof script | 300 to 450 | slice |
-| Area of interest (whole-scene capture, per-client filter) | 300 to 500 | version 2 |
+| Area of interest (per-client filter, item ids and a kept scene on the client; section 5) | 600 to 1,000 | version 2 |
 | Quantization; compression (a compressor in the native and web builds, section 10) | 300 to 500 | version 2 |
 | Particles as a list, text as quads | 300 to 600 | version 2 |
 | Sound events per listener | 500 to 1,000 | version 2 |
@@ -153,32 +161,37 @@ monsters (5.7 Mbit/s), 35.8 KB at 12 (8.6 Mbit/s). Per client with every cut, 8 
 A thin player sends inputs as proposals on the server clock (only clock fights take thin players: in lockstep everyone needs every
 input) and draws the stream that follows its own monster. #305 design C adds the parts that do not change the game: the camera turned
 locally from the mouse or stick (the copy keeps turning its own from the same input), an immediate echo for a press, smoothing between
-server frames. Sound: the game places sounds for 4 listeners (`SoundManager::m_events[4][4]`), so the copy sends sound events with a
-position and the client places them for its own camera (version 2).
+server frames. Sound: the game mixes each sound for one listener, the camera or the monster (`calcDualMonoMixVolPan`,
+`gUseEarsOnMonster`), so the copy's mix is right for one view only; the copy sends sound events with a position and each client places
+them for its own camera (version 2).
 
 ## 9. The slice
 
 A **phone-class spectator** (the browser, a phone-sized viewport, no game code during the fight) draws one world fight from the copy's
 snapshot stream:
 
-- **Flag:** `wotm_server --thin-stream` (world fights with `--sim-exe`); a watcher asks for it with `WATCH WRLD <name> thin=1` at wire
-  level 7, gets `MATCH ... thin=1`, and its game runs with `WOTM_THIN=1`. Off by default; other watchers and members unchanged.
-- **The copy** turns capture on while some thin watcher is attached (the server says so), records view 0's snapshot each frame and sends
-  it to the server.
-- **The server** keeps the newest snapshot and sends it to each thin watcher whose connection is drained (`caughtUp`), so a slow phone
-  gets fewer frames, never a growing queue.
-- **The thin client** loads the level, stops at the first fight frame, and publishes each received snapshot; no particles, no sound,
-  no text in version 1.
+- **Flag:** `wotm_server --thin-stream` (world fights with `--sim-exe`); a client asks for it in its lobby greeting (`HELLO ... thin=1`
+  at wire level 7), so its `WATCH` gets `MATCH ... thin=1` and its game runs with `WOTM_THIN=1`. Off by default; other watchers and members
+  unchanged. Not with `--spectate-delay`: the drawing is live, and the delay is there against ghosting (a thin client there watches as a
+  plain one).
+- **The copy** runs with `WOTM_THIN_STREAM=1` whenever the flag is on: it captures and records view 0's snapshot every frame (seat 1's
+  camera: the copy plays `WOTM_LOCALPLAYER=1`) and sends it to the server, watched or not.
+- **The server** keeps the newest frame and sends it to each thin watcher whose connection has nothing left in the server's own queue
+  (`caughtUp`), so the server never queues more than one frame for it; the kernel's and the proxy's buffers can still hold some. A frame
+  must fit the WebSocket send cap (`LineSocket::kMaxQueued`, 256 KB, past which the connection closes), so frames are capped below it.
+- **The thin client** loads the level, stops at the first fight frame, and publishes each received snapshot; no particles (the street
+  crowd is one of them), no sound, no game text, and always seat 1's view in version 1 (a full watcher picks seats with the keys).
 - **Proofs:** net unit tests (the codec round trip, the relay); a world fight with native members and the copy, and a thin spectator in
   real Chrome with a phone viewport (muted): it draws the fight (screenshots next to a full watcher's), its frame rate and CPU per frame,
   the bytes a second it receives, the copy's added cost per frame.
 
 ## 10. Decisions for Lane
 
-1. **Tier-2 players on the render snapshot or on game state.** The render snapshot reuses the renderer and costs about 2 Mbit/s per client
-   at 8 monsters with every cut (about $7.50 an hour of egress for a 30-player all-thin fight at $0.10 a GB, scale measurements); game
-   state is about 0.3 Mbit/s ($0.40 to $0.70 an hour) but needs 5,000 or more lines of client-side animation, particle, debris and HUD
-   code whose feasibility is unknown. Spectators and the slice need neither decision. My recommendation: the render snapshot for tier 2,
+1. **Tier-2 players on the render snapshot or on game state.** The render snapshot reuses the renderer; with area of interest,
+   quantization and compression it is about 2 Mbit/s per client at 8 monsters and 5.6 at 30, which for a 30-player all-thin fight at 30
+   monsters is about $7.50 an hour of egress (scale measurements, at their $0.10 a GB, a price still to check). Game state is about 0.3 to
+   0.5 Mbit/s per client at 30 monsters ($0.40 to $0.70 an hour) but needs 5,000 or more lines of client-side animation, particle, debris
+   and HUD code whose feasibility is unknown. Spectators and the slice need neither decision. My recommendation: the render snapshot for tier 2,
    game state only for the pieces that measure biggest (palettes, debris) once players exist.
 2. **A compressor in the builds.** The best measured scheme is zstd with the previous frame as dictionary (half of compressing a frame
    alone); the native and web builds have no compressor today (the page's zip code uses the browser's `CompressionStream`). Vendoring zstd
