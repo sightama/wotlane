@@ -14,6 +14,12 @@
 //   A joiner restores it and runs the frames since without the pacing wait, the drawing capture or sound output, its seat still the
 //   bot's; near the newest frame its inputs allow it says ready, and its seat becomes its own at the takeover frame the server picks.
 //   One that falls further behind for kGiveUpSec gives up (the page tries again later).
+//   A spectator (WOTM_NETWATCH=1, docs/ONLINE.md "Watching a fight") takes the same road into a fight in progress (MATCH join=1 too) and
+//   then watches instead of taking a seat: paced, drawn and heard, every seat's inputs the room's and none of its own; one that falls
+//   kWatchBehind frames behind catches up again unpaced. From the first frame (no join=1) it needs no state at all.
+//   The server's own copy of the fight (WOTM_NETSIM=1 with WOTM_NETWATCH=1, headless; docs/investigacoes/2026-12-05/server-sim) is a
+//   spectator from the first frame that plays the member's part otherwise: it keeps the first frame's hashes and sends its state when
+//   asked (the server asks it first), and it reports every seat's kills and deaths from the fight book whenever they change (Score).
 namespace wotm_dropin
 {
     namespace rb = wotm::rollback;
@@ -27,9 +33,13 @@ namespace wotm_dropin
         CatchingUp,   // a joiner running the frames since the state, unpaced
         Ready,        // a joiner that said ready, waiting for its takeover frame
         Playing,      // a member (a joiner from its takeover frame on)
+        Watching,     // a spectator, paced to the newest frame its inputs allow
     };
     Phase g_phase = Phase::Off;
     bool g_joiner = false;
+    bool g_watcher = false;
+    bool g_referee = false;   // the server's own copy of the fight (WOTM_NETSIM=1): a spectator that donates and reports the score
+    constexpr uint32_t kWatchBehind = 90;   // a spectator this many frames behind the newest input catches up unpaced again
     uint32_t g_firstFrameMax = 0;            // the fight's starting delay: the frames before it are neutral for everyone
     wotm::dropin::Baseline g_baseline;       // a member's: the first frame's hashes
     rb::Snapshot g_firstFrame;               // a joiner's: the whole first frame, until it rebuilt the room's state on it
@@ -38,6 +48,7 @@ namespace wotm_dropin
     struct Encoder
     {
         std::thread thread;
+        std::atomic<bool> busy{false};   // the thread is encoding or sending (a join then would wait on it)
         ~Encoder()
         {
             if (thread.joinable())
@@ -51,6 +62,7 @@ namespace wotm_dropin
         std::shared_ptr<rb::Snapshot> state;
         double saveMs = 0.0;
     } g_kept;                                // with rollback: the asked frame's, until that frame is final
+    Saved g_pending;                         // a state to send, until every stream's samples are in and the encoder is free
     uint32_t g_lastAsk = wotm_net::MatchClient::kNoFrame;   // the ask g_kept is for
     clk::time_point g_restoredAt;
     uint32_t g_restoredFrame = 0;
@@ -66,13 +78,21 @@ namespace wotm_dropin
     {
         if (const char *t = std::getenv("WOTM_DROPIN_SELFTEST"); t && std::atoi(t) > 0 && !wotm_sync::g_net && wotm_sync::g_fixedStep)
             g_selfTest = true;
-        const char *bots = std::getenv("WOTM_NETBOTS"), *join = std::getenv("WOTM_NETJOIN");
+        const char *bots = std::getenv("WOTM_NETBOTS"), *join = std::getenv("WOTM_NETJOIN"), *watch = std::getenv("WOTM_NETWATCH");
+        g_watcher = wotm_sync::g_net && watch && std::strcmp(watch, "1") == 0;
+        const char *sim = std::getenv("WOTM_NETSIM");
+        g_referee = g_watcher && sim && std::strcmp(sim, "1") == 0;
+        if (g_referee)
+            std::fprintf(stderr, "[dropin] the server's copy of the fight: a spectator that donates the state and reports the score\n");
         if (!wotm_sync::g_net || !bots)   // empty in a world fight of 8 humans: drop-in all the same
             return;
         g_joiner = join && std::strcmp(join, "1") == 0;
         g_phase = Phase::FirstFrame;
-        std::fprintf(stderr, "[dropin] on: %s (bots %s)\n", g_joiner ? "joining a fight in progress" : "a member", bots);
+        std::fprintf(stderr, "[dropin] on: %s%s (bots %s)\n", g_referee ? "the server's copy" : g_watcher ? "watching" : g_joiner ? "joining" : "a member",
+                     g_joiner ? " a fight in progress" : "", bots);
     }
+
+    bool watching() { return g_watcher; }
 
     // at netStart: the fight's starting delay (a joiner gets the room's in its Start)
     void started(uint32_t delay) { g_firstFrameMax = delay; }
@@ -89,18 +109,30 @@ namespace wotm_dropin
         k.saveMs = ms(t0, clk::now());
     }
 
-    // a state the room wants: encoded and sent on another thread (one at a time)
-    void sendState(Saved k)
+    // a state the room wants: encoded and sent on another thread (one at a time) once every stream's samples are in, since a stream's
+    // hash is of all of them and every donor must send the same state. Checked at each boundary, never waited for: in the browser this
+    // is the main thread, which must not block on the sound engine's loader (nor on an encoder that would)
+    void sendPending()
     {
+        if (!g_pending.state || g_encoder.busy || !wotmSoundStreamsLoaded())
+            return;
         if (g_encoder.thread.joinable())
             g_encoder.thread.join();
-        g_encoder.thread = std::thread([k] {
+        g_encoder.busy = true;
+        g_encoder.thread = std::thread([k = std::move(g_pending)] {
             const auto t1 = clk::now();
             const std::vector<uint8_t> bytes = wotm::dropin::encode(wotm_rollback::g_state, *k.state, g_baseline);
             wotm_sync::g_net->sendSnapshot(k.state->frame, bytes);
             std::fprintf(stderr, "[dropin] sent the state of frame %u: %zu bytes (save %.1f ms, encode %.1f ms)\n", k.state->frame, bytes.size(),
                          k.saveMs, ms(t1, clk::now()));
+            g_encoder.busy = false;
         });
+        g_pending = Saved{};
+    }
+    void sendState(Saved k)
+    {
+        g_pending = std::move(k);
+        sendPending();
     }
 
     // a member at a boundary (`redo`: a frame run again by a rollback): the server's ask for the room's state, of the very frame asked
@@ -108,6 +140,7 @@ namespace wotm_dropin
     void answerAsk(uint32_t frame, bool redo)
     {
         using Step = wotm::dropin::DonorAnswer::Step;
+        sendPending();
         const uint32_t asked = wotm_sync::g_net->snapshotAsked();
         if (asked != g_lastAsk)   // a state kept for an earlier ask is of no use to this one
         {
@@ -218,11 +251,14 @@ namespace wotm_dropin
     {
         using Status = wotm_net::MatchClient::Status;
         wotm_netstatus::g_waiting = true;
-        wotm_netstatus::setMessage("Joining the fight: getting its state");
+        wotm_netstatus::setMessage(g_watcher ? "Getting the fight's state" : "Joining the fight: getting its state");
         std::vector<uint8_t> bytes;
         uint32_t frame = 0;
         const auto t0 = clk::now();
-        while (!wotm_sync::g_net->snapshot(bytes, frame))
+        // the state's streams match this PC's own by the hash of all their samples: its downloads finish first (polled: in the browser
+        // this is the main thread, which must not block on the sound engine's loader)
+        bool got = false;   // the state, copied once
+        while (!(got = got || wotm_sync::g_net->snapshot(bytes, frame)) || !wotmSoundStreamsLoaded())
         {
             if (wotm_sync::stopRequested())
                 return;
@@ -234,7 +270,7 @@ namespace wotm_dropin
         rb::Snapshot s;
         std::string why;
         if (!wotm::dropin::decode(wotm_rollback::g_state, g_firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, why))
-            return giveUp("the fight's state can't be read (" + why + "); join again");
+            return giveUp("the fight's state can't be read (" + why + "); " + (g_watcher ? "watch again" : "join again"));
         const auto t2 = clk::now();
         g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, g_firstFrame);   // once seated, it can send the state too
         const uint32_t pc = wotm_rollback::g_ctx->pc;
@@ -265,13 +301,21 @@ namespace wotm_dropin
     void catchUp(uint32_t frame)
     {
         const uint32_t newest = wotm_sync::g_net->firstMissing(), gap = newest > frame ? newest - frame : 0u;
-        wotm_netstatus::setMessage("Joining the fight: catching up (" + std::to_string(gap) + " frames to go)");
+        wotm_netstatus::setMessage((g_watcher ? "Catching up with the fight (" : "Joining the fight: catching up (") + std::to_string(gap) + " frames to go)");
         if (gap <= kReadyWithin + wotm_sync::g_net->delay())
         {
+            const double secs = ms(g_restoredAt, clk::now()) / 1000.0;
+            if (g_watcher)   // a spectator takes no seat: from here it is paced, drawn and heard
+            {
+                g_phase = Phase::Watching;
+                wotm_netstatus::setMessage("");
+                std::fprintf(stderr, "[dropin] caught up at frame %u: %u frames in %.1f s (%.2f frames a second), watching\n", frame,
+                             frame - g_restoredFrame, secs, secs > 0 ? (frame - g_restoredFrame) / secs : 0.0);
+                return;
+            }
             wotm_sync::g_net->ready(frame);
             g_phase = Phase::Ready;
             wotm_netstatus::setMessage("Joining the fight: taking your seat");
-            const double secs = ms(g_restoredAt, clk::now()) / 1000.0;
             std::fprintf(stderr, "[dropin] caught up at frame %u: %u frames in %.1f s (%.2f frames a second), ready\n", frame,
                          frame - g_restoredFrame, secs, secs > 0 ? (frame - g_restoredFrame) / secs : 0.0);
             return;
@@ -283,9 +327,31 @@ namespace wotm_dropin
             giveUp("this device can't catch up with the fight (it falls further behind); try again later");
     }
 
+    // the server's copy: every seat's kills and deaths from the fight book (wotm_world.inc), sent whenever they change; the server hears
+    // no one else's
+    void reportScore(uint32_t frame)
+    {
+        static std::vector<uint16_t> sentKills, sentDeaths;
+        if (!wotm_world::wanted())
+            return;
+        const int seats = std::min(wotm_sync::g_net->players(), wotm::fightbook::kMaxSlots);
+        std::vector<uint16_t> kills(static_cast<size_t>(std::max(seats, 0))), deaths(kills.size());
+        for (size_t s = 0; s < kills.size(); ++s)
+        {
+            kills[s] = static_cast<uint16_t>(std::clamp(wotm_lms::g_book.kills(static_cast<int>(s)), 0, 0xFFFF));
+            deaths[s] = static_cast<uint16_t>(std::clamp(wotm_lms::g_book.deaths(static_cast<int>(s)), 0, 0xFFFF));
+        }
+        if (kills == sentKills && deaths == sentDeaths)
+            return;
+        sentKills = kills, sentDeaths = deaths;
+        wotm_sync::g_net->sendScore(frame, kills, deaths);
+    }
+
     // rtMain's frame boundary, right after wotm_rollback::boundary and before wotm_sync::frame
     void boundary(uint8_t *rdram, R5900Context *ctx)
     {
+        if (g_referee && wotm_sync::g_levelLoaded && GPR_U32(ctx, 31) - kFightLoop < kFightLoopSize)
+            reportScore(wotm_sync::g_index);
         if (g_selfTest && wotm_sync::g_levelLoaded && wotm_sync::g_index >= 60u && GPR_U32(ctx, 31) - kFightLoop < kFightLoopSize)
         {
             if (wotm_rollback::g_state.size() == 0)
@@ -329,12 +395,27 @@ namespace wotm_dropin
             else
                 g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, s);
             std::fprintf(stderr, "[dropin] first frame %u kept (%.1f ms)\n", frame, ms(t0, clk::now()));
-            g_phase = g_joiner ? Phase::Waiting : Phase::Playing;
+            g_phase = g_joiner ? Phase::Waiting : g_watcher && !g_referee ? Phase::Watching : Phase::Playing;
         }
         if (g_phase == Phase::Waiting)
             return restoreRoomState();
         if (g_phase == Phase::CatchingUp)
             return catchUp(frame);
+        if (g_phase == Phase::Watching)
+        {
+            // a spectator that fell far behind (a slow stretch, a tab in the background) runs unpaced again until it is close; it is never
+            // asked for the state and takes no seat
+            const uint32_t newest = wotm_sync::g_net->firstMissing();
+            if (newest > frame + kWatchBehind)
+            {
+                g_phase = Phase::CatchingUp;
+                g_restoredAt = clk::now();
+                g_restoredFrame = frame;
+                g_gapMark = {g_restoredAt, 0xFFFFFFFFu};
+                std::fprintf(stderr, "[dropin] watching %u frames behind at frame %u: catching up\n", newest - frame, frame);
+            }
+            return;
+        }
         if (g_phase == Phase::Ready)
         {
             const uint32_t t = wotm_sync::g_net->takeoverFrame();

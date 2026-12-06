@@ -15,6 +15,7 @@
 //   WOTM_PADLOG=<frames>: logs every scePad* call the game makes in its first <frames> frames (see padLogged).
 //   WOTM_NET=<host>:<port>, WOTM_NETTOKEN=<token>, WOTM_NETNAME=<name>: network match through wotm_server (see "Network match" below).
 //   WOTM_NETBOTS=<seats>, WOTM_NETJOIN=1: a world fight's bot seats (MATCH bots=) and a late joiner's join (MATCH join=1; wotm_dropin.inc).
+//   WOTM_NETWATCH=1: a spectator (MATCH watch=1): it runs the fight from every seat's inputs and sends none of its own (wotm_dropin.inc).
 namespace wotm_sync
 {
     constexpr uint32_t kGuestRam = 32u * 1024u * 1024u, kBlocks = 256u, kBlockSize = kGuestRam / kBlocks;
@@ -569,10 +570,15 @@ namespace wotm_sync
 #endif
         if (g_net && g_net->status() == wotm_net::MatchClient::Status::Desynced)
             netLogBlocks(g_net->desyncFrame());
-        wotm_netstatus::setMessage(why + "  (close the window)");
-        wotm_netstatus::g_waiting = true;
         if (!g_ring.empty())
             ringWrite();
+        if (wotmHeadless())   // no window to close: the server's copy of the fight ends with its match (exit status 3), its files whole
+        {
+            std::fflush(nullptr);
+            std::_Exit(3);
+        }
+        wotm_netstatus::setMessage(why + "  (close the window)");
+        wotm_netstatus::g_waiting = true;
         while (!stopRequested())
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -595,10 +601,15 @@ namespace wotm_sync
         wotm_netstatus::setMessage("");
         g_inputDelay = g_net->delay();
         wotm_netstatus::g_delay = g_inputDelay;
-        wotm::mouse::g_netPlayer.store(g_net->localPlayer(), std::memory_order_relaxed);
+        wotm_netstatus::g_watching = g_net->watching();
+        wotm_netstatus::setNames(g_net->names());
+        wotm::mouse::g_netPlayer.store(g_net->localPlayer(), std::memory_order_relaxed);   // -1 for a spectator: the keyboard and mouse drive no seat
         wotm_dropin::started(g_inputDelay);
-        std::fprintf(stderr, "[net] start: player %d of %d, delay %u frames, ping %u ms\n", g_net->localPlayer() + 1, g_net->players(),
-                     g_inputDelay, g_net->rttMs());
+        if (g_net->watching())
+            std::fprintf(stderr, "[net] start: watching the fight of %d, delay %u frames, ping %u ms\n", g_net->players(), g_inputDelay, g_net->rttMs());
+        else
+            std::fprintf(stderr, "[net] start: player %d of %d, delay %u frames, ping %u ms\n", g_net->localPlayer() + 1, g_net->players(),
+                         g_inputDelay, g_net->rttMs());
     }
 
     // End of the frame: the next one only starts with everyone's inputs for it. Stalled for more than 250 ms, the screen says who is
@@ -622,6 +633,8 @@ namespace wotm_sync
     void netWaitFrame(uint32_t frame)
     {
         wotm_netstatus::g_pingMs = g_net->rttMs();
+        if (g_net->watching())   // how far behind the newest input this spectator runs (the corner's "n frames behind")
+            wotm_netstatus::g_lag = g_net->newestFrame() > frame ? g_net->newestFrame() - frame : 0u;
         netAwayUpdate();
         if (g_net->waitFrame(frame, 0))
             return;
@@ -826,6 +839,7 @@ namespace wotm_sync
         // a world fight (MATCH bots=): the seats the AI holds from the start, and whether this PC joins it in progress (wotm_dropin.inc)
         c.bots = wotm_net::proto::seatList(std::getenv("WOTM_NETBOTS") ? std::getenv("WOTM_NETBOTS") : "", kControllers);
         c.lateJoin = std::getenv("WOTM_NETJOIN") && std::strcmp(std::getenv("WOTM_NETJOIN"), "1") == 0;
+        c.watch = std::getenv("WOTM_NETWATCH") && std::strcmp(std::getenv("WOTM_NETWATCH"), "1") == 0;   // a spectator (MATCH watch=1)
         g_net = std::make_unique<wotm_net::MatchClient>();
         std::string err;
         if (!g_net->start(c, err))
@@ -987,6 +1001,38 @@ namespace wotm_sync
             std::fflush(g_inputRec);
     }
 
+    // WOTM_HEADLESS: every kHeadlessEvery fight frames, how fast the game ran them and the process CPU they took (what the server pays
+    // per fight; the waits for inputs cost none). Offline the fight runs unpaced, so frames/s is the most this machine computes
+    constexpr uint32_t kHeadlessEvery = 600u;
+    double processCpuMs()
+    {
+#ifdef _WIN32
+        return 0.0;   // the server's copy of a fight runs on POSIX; the line then reports the rate only
+#else
+        timespec t{};
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+        return static_cast<double>(t.tv_sec) * 1000.0 + static_cast<double>(t.tv_nsec) / 1e6;
+#endif
+    }
+
+    void headlessProgress(uint32_t index)
+    {
+        static std::chrono::steady_clock::time_point at{};
+        static double cpuAt = 0.0;
+        if (!wotmHeadless() || !g_levelLoaded || index % kHeadlessEvery != 0u)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        const double cpu = processCpuMs();
+        if (index > 0u && at != std::chrono::steady_clock::time_point{})
+        {
+            const double wallMs = std::chrono::duration<double, std::milli>(now - at).count();
+            std::fprintf(stderr, "[headless] fight frame %u: %.1f frames/s, %.2f ms of process CPU per frame over the last %u\n", index,
+                         wallMs > 0.0 ? kHeadlessEvery * 1000.0 / wallMs : 0.0, (cpu - cpuAt) / kHeadlessEvery, kHeadlessEvery);
+        }
+        at = now;
+        cpuAt = cpu;
+    }
+
     // fieldCounterAtStart/fieldCounter: D_006F8DC0/D_006F8DBC; fieldsForAverage: D_006F8DE4 (fields since timerSetFrameStart)
     void frame(uint8_t *rdram, uint32_t fieldCounter, uint32_t fieldCounterAtStart, uint32_t fieldsForAverage)
     {
@@ -1001,7 +1047,8 @@ namespace wotm_sync
             // sound advances by the frame's real length, on the game thread (when each sound ends becomes a function of the frames);
             // in a turbo fight that is 1 vsync for 2 fields, so sound keeps its normal speed instead of overfilling the output
             wotmSoundBankChurn(g_index);
-            wotmSoundFrame(static_cast<unsigned>(wotm::modifiers::vsyncsPerFrame(g_fixedStep, g_mods)), !redo && !wotm_dropin::catchingUp());
+            wotmSoundFrame(static_cast<unsigned>(wotm::modifiers::vsyncsPerFrame(g_fixedStep, g_mods)),
+                           !redo && !wotm_dropin::catchingUp() && !wotmHeadless());
             if (!redo && !(g_net && wotm_rollback::on()))   // a rollback records final frames only (wotm_rollback.inc netFrame)
                 recordInputs(g_index);
             if (!redo)
@@ -1014,8 +1061,20 @@ namespace wotm_sync
                 wotm_rollback::netFrame(rdram, index, true);
             return;
         }
+        // WOTM_DESYNC_AT=<frame> (tests of the desync check only, left out of the config hash): at that fight frame this PC's g_frame
+        // gains 1, so its state differs from every other PC's from then on (tools/copy_selftest.sh: the server's copy takes it out)
+        static const uint32_t desyncAt = [] {
+            const char *e = std::getenv("WOTM_DESYNC_AT");
+            return e && *e ? static_cast<uint32_t>(std::strtoul(e, nullptr, 10)) : 0xFFFFFFFFu;
+        }();
+        if (g_levelLoaded && index == desyncAt)
+        {
+            wotm::guestmem::put<uint32_t>(rdram, wotm::sym::g_frame, Ps2FastRead32(rdram, wotm::sym::g_frame) + 1u);
+            std::fprintf(stderr, "[sync] WOTM_DESYNC_AT: this PC's state made to differ at frame %u\n", index);
+        }
         if (!(g_net && wotm_rollback::on() && g_levelLoaded && g_fixedStep))   // a rollback writes final frames only (wotm_rollback.inc netFrame)
             stateHash(rdram, index);
+        headlessProgress(index);
         if (g_net && g_levelLoaded && g_fixedStep)
         {
             if (wotm_rollback::on())   // hashes final frames only, and runs ahead of the inputs (wotm_rollback.inc netFrame)

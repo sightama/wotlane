@@ -80,6 +80,7 @@ SERVER_ONLY = (
     'native/net/wotm_net_server.cpp', 'native/net/wotm_net_server.hpp', 'native/net/wotm_server.cpp', 'native/net/wotm_net_master.cpp',
     'native/net/wotm_net_master.hpp', 'native/net/wotm_net_holdback.hpp', 'native/net/wotm_net_pacewatch.hpp', 'native/net/wotm_net_diag.hpp',
     'native/net/wotm_net_visitors.hpp', 'native/net/wotm_net_quorum.hpp', 'native/net/wotm_world_stages.hpp', 'native/net/wotm_net_voice.hpp',
+    'native/net/wotm_child_process.cpp', 'native/net/wotm_child_process.hpp',
 )
 
 # Everything else in native/ decides the game's states (or mixes drawing with game hooks) and is hashed into the simulation id.
@@ -184,8 +185,9 @@ def compute(repo, runtime, build, ps2recomp_commit=None, simulation=False):
         'ps2recomp': ps2recomp_commit or ps2recomp_head(runtime),
         'recomp': recomp_digest(repo / 'recomp' / 'retail', runtime),
         # build_dev (no LTCG) and build (LTCG) generate different code; build_web is build_dev's code for the browser (VU0 rounds to
-        # nearest in both) so the states are the same, and its players share lobbies with build_dev's
-        'build': 'build_dev' if build == 'build_web' else build,
+        # nearest in both) and build_linux build_dev's for x86-64 Linux (the server's copy of a world fight, tools/build_runtime_linux.sh),
+        # so the states are the same, and their games share lobbies with build_dev's
+        'build': 'build_dev' if build in ('build_web', 'build_linux') else build,
     }
     return 'wl-' + hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 

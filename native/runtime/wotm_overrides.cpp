@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -84,6 +85,7 @@ extern uint32_t g_wotmProfPc[4096];
 extern uint64_t g_wotmProfCyc[4096];
 extern uint32_t g_wotmFreeSpinPc;
 extern void (*g_wotmCallTrace)(const R5900Context *ctx, uint32_t targetPc);   // ps2_runtime.cpp (dispatchGuestBranch), WOTM_CALLTRACE
+bool wotmHeadless();   // wotm_live.inc: WOTM_HEADLESS=1, no window or audio device: fight frames unpaced, sound with no output
 void wotmCaptureFrame(const uint8_t *rdram);   // wotm_live.inc: copies the finished frame for native drawing
 void wotmCaptureDrop();   // wotm_framecapture.inc: drops what the hooks queued for the frame being built (a rollback goes back over it)
 void wotmCaptureScene(const uint8_t *rdram, int view);   // wotm_framecapture.inc: scene (objects, palettes, camera) on exit from hier(v, 0)
@@ -118,6 +120,7 @@ void wotmBarView(int view);   // wotm_framecapture.inc: view of the bars that fo
 void wotmSoundFrame(unsigned fields, bool output);   // wotm_snd.inc: sound advances one game frame (deterministic mode)
 void wotmSoundBankChurn(uint32_t frame);              // wotm_snd.inc: WOTM_SND_BANKCHURN, a sound bank loaded and unloaded in the fight (a rollback check)
 wotm::rollback::Piece wotmSoundRollbackPiece();   // wotm_snd.inc: the sound engine as a rollback snapshot piece
+bool wotmSoundStreamsLoaded();                     // wotm_snd.inc: every stream's samples are in (a drop-in state hashes them)
 bool wotmPersonalPause(uint16_t buttons, uint8_t ly, bool &start);   // wotm_mainmenu.inc: network match, this player's own menu (personal pause)
 bool wotmPersonalOptions();   // wotm_mainmenu.inc: the personal pause's RECOMPILED OPTIONS is open (it reads the devices itself)
 void wotmPadWaitPoll(bool on);   // wotm_pad.inc: a network wait's pad polls begin (true) and end (false)
@@ -1294,7 +1297,8 @@ namespace
                 wotm_save::poll(rdram);   // what the sceGsSyncV that timer1Handler skipped would have polled (syncVTapped)
             const int frameVsyncs = wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods);
             const auto paceFrom = std::chrono::steady_clock::now();
-            if (wotm_sync::g_fixedStep && g_frameStartValid && !redo && !wotm_dropin::catchingUp())   // a joiner catching up runs unpaced
+            // a joiner catching up runs unpaced, and so does a headless game (its frames start as soon as their inputs are in)
+            if (wotm_sync::g_fixedStep && g_frameStartValid && !redo && !wotm_dropin::catchingUp() && !wotmHeadless())
             {
                 EeScheduler &ee = runtime->eeScheduler();
                 const uint64_t until = g_frameStartVsync + static_cast<uint64_t>(frameVsyncs);
@@ -2562,7 +2566,7 @@ namespace
     // corner, like player 1's. Once per frame, at the frame boundary (before the capture).
     void emitChaseHud(uint8_t *rdram)
     {
-        static const int local = [] { const char *e = std::getenv("WOTM_LOCALPLAYER"); return e ? std::atoi(e) : 0; }();
+        const int local = wotm_netstatus::g_localView.load(std::memory_order_relaxed) + 1;   // WOTM_LOCALPLAYER, or the seat a spectator follows now
         if (local < 5 || local > 4 + g_padAIs)
             return;
         constexpr float kScale = 3.f, kLeft = 18.f, kTop = 10.f, kHalfW = 30.f * kScale, kHalfH = 3.6f * kScale;

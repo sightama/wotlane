@@ -146,5 +146,5 @@ test('the hold-back note takes no press on any device and is cleared when the lo
   assert.match(css, /#hold \{[^}]*user-select: none/);
   const front = read('front.js');
   assert.match(front, /const hold = mountHold\(/);
-  assert.match(front, /client\.onClose = \(\) => \{ hold\.show\(null\);/);
+  assert.match(front, /client\.onClose = \(\w+\) => \{ hold\.show\(null\);/);
 });

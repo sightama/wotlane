@@ -25,6 +25,8 @@ namespace wotm_net
             std::lock_guard<std::mutex> lk(mu_);
             status_ = Status::Connecting;
             message_ = "connecting to " + where;
+            local_ = -1;
+            watching_ = false;
             controlQueue_.clear();
             snapshotAsked_ = snapshotFrame_ = takeover_ = kNoFrame;
             snapshotTotal_ = 0;
@@ -107,11 +109,19 @@ namespace wotm_net
         case proto::Type::Welcome:
         {
             proto::Welcome w;
-            if (proto::decode(data, w))
+            if (!proto::decode(data, w))
+                break;
+            // a spectator gets no seat and takes no seat; a player's Welcome must name one (the server never mixes them up: this
+            // refusal is the protocol error it would be)
+            if ((w.player == proto::kWatcherSlot) != cfg_.watch)
             {
-                local_ = w.player, players_ = w.players;
-                setStatus(Status::Waiting, "waiting for the other players");
+                setStatus(Status::Rejected, cfg_.watch ? "rejected: the server gave this watcher a seat" : "rejected: the server gave this player no seat");
+                break;
             }
+            watching_ = cfg_.watch;
+            local_ = watching_ ? -1 : w.player;
+            players_ = w.players;
+            setStatus(Status::Waiting, watching_ ? "waiting for the fight" : "waiting for the other players");
             break;
         }
         case proto::Type::Reject:
@@ -124,7 +134,7 @@ namespace wotm_net
         case proto::Type::Start:
         {
             proto::Start s;
-            if (proto::decode(data, s) && local_ >= 0)
+            if (proto::decode(data, s) && (local_ >= 0 || watching_))
             {
                 schedule_ = LocalSchedule(s.delay);
                 names_ = s.names;
@@ -207,7 +217,7 @@ namespace wotm_net
         case proto::Type::SnapshotPart:
         {
             proto::SnapshotPart p;
-            if (!cfg_.lateJoin || snapshotDone_ || !proto::decode(data, p))
+            if (!(cfg_.lateJoin || cfg_.watch) || snapshotDone_ || !proto::decode(data, p))
                 break;
             if (p.offset == 0 || p.frame != snapshotFrame_)   // a new transfer (another donor): start over
             {
@@ -227,7 +237,7 @@ namespace wotm_net
         case proto::Type::Takeover:
         {
             proto::Takeover t;
-            if (!cfg_.lateJoin || !proto::decode(data, t))
+            if (!cfg_.lateJoin || watching_ || !proto::decode(data, t))
                 break;
             takeover_ = t.frame;
             schedule_.startAt(t.frame);
@@ -264,10 +274,11 @@ namespace wotm_net
             aways.swap(awayQueue_);
             windows.swap(windowQueue_);
             controls.swap(controlQueue_);
-            if (status_ == Status::Running && local_ >= 0)
+            if (status_ == Status::Running && (local_ >= 0 || watching_))
             {
-                // a late joiner's seat is the bot's until its takeover frame: nothing of its own goes out before
-                const bool own = !cfg_.lateJoin || takeover_ != kNoFrame;
+                // a late joiner's seat is the bot's until its takeover frame: nothing of its own goes out before; a spectator has no
+                // seat and sends its acks alone
+                const bool own = !watching_ && (!cfg_.lateJoin || takeover_ != kNoFrame);
                 const uint32_t have = own ? inputs_.nextMissing(local_) : serverAck_;
                 std::vector<uint32_t> acks(static_cast<size_t>(players_));
                 for (int q = 0; q < players_; ++q)
@@ -277,7 +288,7 @@ namespace wotm_net
                 {
                     proto::Input m;
                     m.acks = acks;
-                    m.own.player = static_cast<uint8_t>(local_);
+                    m.own.player = static_cast<uint8_t>(std::max(local_, 0));
                     m.own.first = serverAck_;
                     const uint32_t to = std::min(have, serverAck_ + static_cast<uint32_t>(proto::kMaxRun));
                     for (uint32_t f = serverAck_; f < to; ++f)
@@ -329,10 +340,25 @@ namespace wotm_net
         return local_;
     }
 
+    bool MatchClient::watching() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return watching_;
+    }
+
     int MatchClient::players() const
     {
         std::lock_guard<std::mutex> lk(mu_);
         return players_;
+    }
+
+    uint32_t MatchClient::newestFrame() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        uint32_t newest = 0;
+        for (int q = 0; q < players_; ++q)
+            newest = std::max(newest, inputs_.nextMissing(q));
+        return newest;
     }
 
     uint32_t MatchClient::delay() const
@@ -359,7 +385,7 @@ namespace wotm_net
     uint32_t MatchClient::pushSample(const PadState &s)
     {
         std::lock_guard<std::mutex> lk(mu_);
-        if (status_ != Status::Running || local_ < 0 || (cfg_.lateJoin && takeover_ == kNoFrame))
+        if (status_ != Status::Running || local_ < 0 || watching_ || (cfg_.lateJoin && takeover_ == kNoFrame))
             return kNoFrame;
         const auto fills = schedule_.push(s);
         for (const auto &f : fills)
@@ -459,6 +485,12 @@ namespace wotm_net
         hashQueue_.push_back({frame, hash, std::move(blocks)});
     }
 
+    void MatchClient::sendScore(uint32_t frame, const std::vector<uint16_t> &kills, const std::vector<uint16_t> &deaths)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        controlQueue_.push_back(proto::encode(proto::Score{frame, kills, deaths}));
+    }
+
     bool MatchClient::waitAcked(int ms)
     {
         const auto until = Clock::now() + std::chrono::milliseconds(ms);
@@ -466,7 +498,7 @@ namespace wotm_net
         {
             {
                 std::lock_guard<std::mutex> lk(mu_);
-                if (status_ == Status::Running && serverAck_ >= inputs_.nextMissing(local_))
+                if (status_ == Status::Running && (watching_ || serverAck_ >= inputs_.nextMissing(local_)))
                     return true;
             }
             if (Clock::now() >= until)
@@ -517,6 +549,8 @@ namespace wotm_net
     void MatchClient::ready(uint32_t frame)
     {
         std::lock_guard<std::mutex> lk(mu_);
+        if (watching_)   // a spectator takes no seat: nothing to be ready for
+            return;
         controlQueue_.push_back(proto::encode(proto::Ready{frame}));
     }
 

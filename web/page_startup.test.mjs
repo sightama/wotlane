@@ -59,9 +59,9 @@ test('the lobby watcher knows the build id before it opens its socket, so a fast
 });
 
 test('Join global world, Single player, Host and Join start disabled and front.js enables them once its handlers are attached', () => {
-  for (const id of ['joinWorld', 'single', 'host', 'join']) assert.match(html, new RegExp(`<button id="${id}"[^>]*\\bdisabled\\b`), `#${id} must not be pressable before front.js runs`);
+  for (const id of ['joinWorld', 'watchWorld', 'single', 'host', 'join']) assert.match(html, new RegExp(`<button id="${id}"[^>]*\\bdisabled\\b`), `#${id} must not be pressable before front.js runs`);
   // after the last handler, and not while a rejoin has them off for itself
-  assert.match(read('front.js'), /\$\('leave'\)\.addEventListener\('click'[\s\S]*?\n  \}\);\n[^\n]*\n  if \(!entering\) for \(const id of \['joinWorld', 'single', 'host', 'join'\]\) \$\(id\)\.disabled = false;\n/);
+  assert.match(read('front.js'), /\$\('leave'\)\.addEventListener\('click'[\s\S]*?\n  \}\);\n[^\n]*\n  if \(!entering\) for \(const id of \['joinWorld', 'watchWorld', 'single', 'host', 'join'\]\) \$\(id\)\.disabled = false;\n/);
 });
 
 // ---- nothing moves
@@ -175,6 +175,16 @@ test('a match\'s diagnostics start after the direct path is rechecked and say th
   assert.ok(onMatch.indexOf('serverPath.recheck()') < onMatch.indexOf('startDiag('), 'recheck before startDiag');
   assert.ok(onMatch.indexOf('serverPath.recheck()') < onMatch.indexOf('window.wotmStart('), 'recheck before the game gets its address');
   assert.match(front, /\['path', serverPath\.hello\(\)\.path\]/);
+});
+
+test('the match wraps the lobby close handler without losing its event, and a page that left the lobby never enters its fight', () => {
+  const front = read('front.js');
+  // the lobby's own handler destructures { code, clean }: a wrapper that drops the event throws at every world rotation
+  assert.match(front, /client\.onClose = \((\w+)\) => \{ hold\.show\(null\); closedBefore\?\.\(\1\); \};/);
+  // Play instead leaves the lobby; a MATCH that was already on its way (watch=1) must not start the fight on this page
+  assert.match(front, /client\.onMatch = async \(match\) => \{\n\s+if \(lobby !== client\) return;/);
+  // a watcher never reaches the players: no voice controls are mounted for it (the server refuses its VOICE too)
+  assert.match(front, /voiceUi = spectating \? null : mountVoice\(/);
 });
 
 test('the front panel names where the game runs: Safari 27 on a Mac and iOS 27 on an iPhone or iPad among them', () => {

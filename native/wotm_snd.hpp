@@ -21,6 +21,7 @@
 #include <deque>
 #include <cstdint>
 #include <cstdio>
+#include <condition_variable>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -266,11 +267,14 @@ struct AdpcmPos {
     u8 honorFlags = 1;   // .VPK files mark neither end nor loop: they stop at the end of the data
     u8 pad[2] = {};
 
-    // Decodes one block (28 samples). Returns false with nothing when it's finished.
-    bool block(const u8 *data, s16 out[28]) {
+    // Decodes one block (28 samples). Returns false with nothing when it's finished. `avail` is how many bytes of the samples are in
+    // (a stream's still download): a block past them decodes as a block of zeros (silence, and a history of zeros), so the position
+    // moves on as if the samples were there
+    bool block(const u8 *data, s16 out[28], u32 avail = ~0u) {
         static constexpr s32 k[5][2] = {{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}};
+        static constexpr u8 kSilentBlock[16] = {};
         if (ended || !data || pos > size || size - pos < 16) { ended = 1; return false; }   // no wrap: pos and size come from a snapshot too
-        const u8 *b = data + pos;
+        const u8 *b = pos + 16 <= avail ? data + pos : kSilentBlock;
         const int shift = b[0] & 15, filt = std::min(b[0] >> 4, 4), fl = honorFlags ? b[1] : 0;
         if (fl & 4) loop = pos;
         for (int i = 0; i < 28; ++i) {
@@ -297,6 +301,15 @@ inline bool readerInRange(const AdpcmPos &a, size_t dataBytes) { return a.size <
 inline bool groupInRange(int group) { return group >= 0 && group < 32; }
 inline bool nextGrainInRange(bool done, int nextGrain, size_t grains) { return done || (nextGrain >= 0 && size_t(nextGrain) < grains); }
 
+// The decoder's history before the block at `pos` of the samples at `data`: a stream voice records one per block it decodes, in a ring
+// of kHistoryBlocks on this PC (not game state), so a restore can take the decode up again at a recent position
+struct BlockHistory {
+    u32 pos = 0;
+    const u8 *data = nullptr;
+    s32 h1 = 0, h2 = 0;
+};
+constexpr u32 kHistoryBlocks = 1024;   // 1024 blocks: 16 KiB of samples, about half a second of 44.1 kHz stream (a rollback goes back a few frames)
+
 // One SPU2 voice: ADPCM -> resampling by pitch -> envelope -> left/right volume. Plain data: no pointers (srcKind and srcId say where
 // the samples are), no padding, so a voice compares and hashes by its bytes.
 struct VoiceState {
@@ -319,20 +332,23 @@ struct VoiceState {
     s32 gVol = 0, gPan = 0;
 
     s16 peek(int i) const { return fifo[size_t((head + i) & 63)]; }
-    void refill(const u8 *data) {
+    // `avail`: how many bytes of the samples are in (AdpcmPos::block); `hist`: the ring that records the history before each block, or null
+    void refill(const u8 *data, u32 avail = ~0u, BlockHistory *hist = nullptr) {
         while (count < 8 && !src.ended) {
             s16 b[28];
-            if (!src.block(data, b)) break;
+            const BlockHistory before{src.pos, data, src.h1, src.h2};
+            if (!src.block(data, b, avail)) break;
+            if (hist) hist[(before.pos / 16) & (kHistoryBlocks - 1)] = before;
             for (s16 s : b) { fifo[size_t((head + count) & 63)] = s; ++count; }
         }
     }
-    void keyOn(const u8 *data) { adsr.attack(); counter = 0; head = count = 0; dead = 0; refill(data); }
+    void keyOn(const u8 *data, u32 avail = ~0u, BlockHistory *hist = nullptr) { adsr.attack(); counter = 0; head = count = 0; dead = 0; refill(data, avail, hist); }
     void keyOff() { if (envelope) adsr.release(); else dead = 1; }
 
     // One output sample at 48 kHz (accumulates into l/r)
-    void run(s32 &l, s32 &r, const u8 *data, s32 volL, s32 volR) {
+    void run(s32 &l, s32 &r, const u8 *data, u32 avail, BlockHistory *hist, s32 volL, s32 volR) {
         if (dead || paused) return;
-        refill(data);
+        refill(data, avail, hist);
         if (count < 4) {
             if (src.ended) { dead = 1; return; }
         }
@@ -482,21 +498,48 @@ public:
         else st_.root[st_.nRoots++] = u16(s);
         return h;
     }
+    // snd_PlayVAGStreamByLoc: the stream starts from its header sector alone; its samples load on the engine's loader thread while it
+    // plays (silence until they are in: on the browser they are still downloading), so a stage is on screen before its music arrived.
+    // The handle, the position and when the sound ends never depend on the load: they are the same on every player's PC
     u32 playStream(u32 lsn, s32 vol, s32 pan, int group) {
         Reader rd;
         { std::lock_guard<std::mutex> g(m_); rd = reader_; }
         std::vector<u8> head(2048);
         if (!rd || !rd(lsn, 1, head.data())) return log("[snd] stream at LSN %u: read failed\n", lsn), 0u;
-        size_t size;
-        if (std::memcmp(head.data(), " KPV", 4) == 0) size = size_t(rd32(&head[8])) + size_t(rd32(&head[4])) * rd32(&head[20]);
-        else if (std::memcmp(head.data(), "VAGp", 4) == 0) size = 0x30 + ((size_t(head[12]) << 24) | (size_t(head[13]) << 16) | (size_t(head[14]) << 8) | head[15]);
-        else return log("[snd] LSN %u is not .VPK/.VAG\n", lsn), 0u;
-        size = std::min<size_t>(size, 64u << 20);
-        std::vector<u8> file((size + 2047) / 2048 * 2048);
-        StreamData sd;
-        if (!rd(lsn, u32(file.size() / 2048), file.data()) || !openStream(file, sd)) return log("[snd] invalid stream at LSN %u\n", lsn), 0u;
+        StreamHeader hd;
+        if (!parseStreamHeader(head.data(), hd)) return log("[snd] LSN %u is not .VPK/.VAG\n", lsn), 0u;
         std::lock_guard<std::mutex> g(m_);
+        std::shared_ptr<StreamLoad> load;
+        for (const auto &l : loads_)   // a stream started again while it loads (a frame run again by a rollback) shares the samples being loaded
+            if (l->lsn == lsn && l->perCh == hd.perCh && l->nch == hd.nch) load = l;
+        if (!load) {
+            load = std::make_shared<StreamLoad>();
+            load->lsn = lsn; load->start = hd.start; load->perCh = hd.perCh; load->inter = hd.inter; load->nch = hd.nch;
+            load->read = rd;
+            for (u32 c = 0; c < hd.nch; ++c) load->bytes[c] = std::make_shared<std::vector<u8>>(hd.perCh, u8(0));
+            while (loads_.size() >= kStreamLoads && loads_.back()->done) loads_.pop_back();   // the oldest finished ones make room
+            loads_.insert(loads_.begin(), load);
+            {
+                std::lock_guard<std::mutex> lg(loadM_);
+                loadQueue_.push_back(load);
+                if (!loadThread_.joinable()) loadThread_ = std::thread([this] { loaderMain(); });
+            }
+            loadCv_.notify_all();
+        }
+        StreamData sd;
+        sd.channels = hd.nch; sd.rate = hd.rate; sd.vol = hd.vol; sd.pan = hd.pan;
+        for (u32 c = 0; c < hd.nch; ++c) sd.data[c] = load->bytes[c];
         return startStream(sd, vol, pan, group);
+    }
+    // Waits until every stream's samples are in (tests and the tools that record a stream to a file)
+    void waitStreams() {
+        std::unique_lock<std::mutex> lk(loadM_);
+        loadCv_.wait(lk, [&] { return loadQueue_.empty() && !loadBusy_; });
+    }
+    // Whether every stream's samples are in, without waiting (a thread that must not block, such as the browser's main thread)
+    bool streamsLoaded() {
+        std::lock_guard<std::mutex> lk(loadM_);
+        return loadQueue_.empty() && !loadBusy_;
     }
 
     void stop(u32 h) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundStop(s); }
@@ -658,15 +701,40 @@ public:
 private:
     struct BankSlot { u32 handle = 0; u32 lsn = 0; std::shared_ptr<Bank> bank; };
     struct Retired { u32 handle; u32 lsn; u32 frame; std::shared_ptr<Bank> bank; };
-    // A stream as the file lays it out: each channel's samples (shared, never changed) and the header's volumes and rate
+    // A stream as the file lays it out: each channel's samples (shared; a snapshot keeps the same blob) and the header's volumes and rate
     struct StreamData {
         std::array<rollback::Blob, 2> data;
         std::array<s32, 2> vol{{127, 127}}, pan{{0, 0}};
         u32 channels = 0, rate = 0;
     };
+    // What a stream's header sector says: `perCh` bytes of samples per channel, from byte `start` of the file, the channels taking turns
+    // every `inter` bytes
+    struct StreamHeader {
+        u32 perCh = 0, start = 0, inter = 0, rate = 0, nch = 0;
+        std::array<s32, 2> vol{{127, 127}}, pan{{0, 0}};
+    };
+    // A stream's samples on their way in: the loader thread fills `bytes` from the disc and publishes how far each channel is filled
+    // (`filled`, contiguous from the start); a voice reads below that mark only. The last kStreamLoads stay here so that a stream started
+    // again (a replayed frame, the next round) finds its samples
+    struct StreamLoad {
+        u32 lsn = 0, start = 0, perCh = 0, inter = 0, nch = 0;
+        Reader read;
+        std::array<std::shared_ptr<std::vector<u8>>, 2> bytes;
+        std::array<std::atomic<u32>, 2> filled{};
+        std::atomic<bool> done{false};
+    };
+    static constexpr size_t kStreamLoads = 4;
 
     Engine() { st_.master.fill(0x400); }
-    ~Engine() { stopOutputThread(); }
+    ~Engine() {
+        stopOutputThread();
+        {
+            std::lock_guard<std::mutex> lg(loadM_);
+            loadStop_ = true;
+        }
+        loadCv_.notify_all();
+        if (loadThread_.joinable()) loadThread_.join();
+    }
     void useFallback() {
         sink_ = nullptr; sinkQueued_ = nullptr; sinkFailed_ = nullptr;
         if (fallback_) { auto f = std::move(fallback_); fallback_ = nullptr; f(); }
@@ -767,6 +835,8 @@ private:
                 st_.voices[size_t(i)].used = 1;
                 voiceData_[size_t(i)] = nullptr;
                 volL_[size_t(i)] = volR_[size_t(i)] = 0;
+                avail_[size_t(i)] = ~0u;
+                hist_[size_t(i)].clear();
                 voiceHigh_ = std::max(voiceHigh_, i + 1);
                 if (!hostSound_) peakVoices_ = std::max<u32>(peakVoices_, u32(i + 1));
                 return i;
@@ -781,6 +851,22 @@ private:
         st_.voices[size_t(i)] = VoiceState{};
         voiceData_[size_t(i)] = nullptr;
         volL_[size_t(i)] = volR_[size_t(i)] = 0;
+        hist_[size_t(i)].clear();
+    }
+    // How many bytes of a voice's samples are in: all of a bank's, what the loader has filled of a stream's (all of it once the load is
+    // gone from loads_, or when the blob came whole with a snapshot)
+    u32 availOf(const VoiceState &v) const {
+        if (v.srcKind != 2 || v.srcId >= 2 * kMaxSounds || !streamData_[v.srcId]) return v.src.size;
+        const std::vector<u8> *blob = streamData_[v.srcId].get();
+        for (const auto &l : loads_)
+            for (u32 c = 0; c < l->nch; ++c)
+                if (l->bytes[c].get() == blob) return l->filled[c].load(std::memory_order_acquire);
+        return u32(blob->size());
+    }
+    BlockHistory *histOf(int i) {
+        if (st_.voices[size_t(i)].srcKind != 2) return nullptr;
+        if (hist_[size_t(i)].empty()) hist_[size_t(i)].assign(kHistoryBlocks, BlockHistory{});
+        return hist_[size_t(i)].data();
     }
     // Frees a sound and what it holds (its children, its voices); the list it was in is the caller's to fix
     void destroySound(int s) {
@@ -817,12 +903,16 @@ private:
     // ---- mixing
     void render(s16 *out, unsigned frames) {
         std::lock_guard<std::mutex> g(m_);
+        for (int j = 0; j < voiceHigh_; ++j)   // how far each stream's samples are in, read once per call
+            if (st_.voices[size_t(j)].used) avail_[size_t(j)] = availOf(st_.voices[size_t(j)]);
         for (unsigned i = 0; i < frames; ++i) {
             if (st_.tickPhase == 0) tickAll();
             st_.tickPhase = (st_.tickPhase + 1) % kTickSamples;
             s32 l = 0, r = 0;
             for (int j = 0; j < voiceHigh_; ++j)
-                if (st_.voices[size_t(j)].used) st_.voices[size_t(j)].run(l, r, voiceData_[size_t(j)], volL_[size_t(j)], volR_[size_t(j)]);
+                if (st_.voices[size_t(j)].used)
+                    st_.voices[size_t(j)].run(l, r, voiceData_[size_t(j)], avail_[size_t(j)], hist_[size_t(j)].empty() ? nullptr : hist_[size_t(j)].data(),
+                                              volL_[size_t(j)], volR_[size_t(j)]);
             out[2 * i] = s16(std::clamp(l, -32768, 32767));
             out[2 * i + 1] = s16(std::clamp(r, -32768, 32767));
         }
@@ -1046,35 +1136,78 @@ private:
     // ---- streams (.VPK/.VAG: music, voices, cutscenes)
     // " KPV": u32 bytes per channel, u32 data start, u32 size of the block pair (all channels), u32 Hz, u32 channels,
     // {u16 vol, u16 pan} per channel.
-    // "VAGp" (big-endian): mono, data from 0x30 on. Interleaved channels are separated here (no end flags in the blocks).
-    static bool openStream(const std::vector<u8> &file, StreamData &out) {
-        u32 perCh, start, inter, rate, nch;
-        if (file.size() >= 0x30 && std::memcmp(file.data(), " KPV", 4) == 0) {
-            perCh = rd32(&file[4]); start = rd32(&file[8]); inter = rd32(&file[12]); rate = rd32(&file[16]); nch = rd32(&file[20]);
-            if (nch < 1 || nch > 2 || inter == 0 || inter % (16 * nch)) return false;
-            inter /= nch;   // the field is the size of the left+right pair (0xA000): each channel has 0x5000 blocks
-        } else if (file.size() >= 0x30 && std::memcmp(file.data(), "VAGp", 4) == 0) {
-            auto be = [&](size_t o) { return (u32(file[o]) << 24) | (u32(file[o + 1]) << 16) | (u32(file[o + 2]) << 8) | file[o + 3]; };
-            start = 0x30; nch = 1; rate = be(0x10);
-            perCh = u32(file.size() - start); inter = perCh;
-            if (rate == 0) rate = 44100;
+    // "VAGp" (big-endian): mono, data from 0x30 on, the size at 0x0c. Interleaved channels are separated by the loader (no end flags in
+    // the blocks). `head` is the first sector. A stream is at most 64 MiB.
+    static bool parseStreamHeader(const u8 *head, StreamHeader &h) {
+        if (std::memcmp(head, " KPV", 4) == 0) {
+            h.perCh = rd32(head + 4); h.start = rd32(head + 8); h.inter = rd32(head + 12); h.rate = rd32(head + 16); h.nch = rd32(head + 20);
+            if (h.nch < 1 || h.nch > 2 || h.inter == 0 || h.inter % (16 * h.nch)) return false;
+            h.inter /= h.nch;   // the field is the size of the left+right pair (0xA000): each channel has 0x5000 blocks
+            if (h.nch == 2)
+                for (u32 c = 0; c < 2; ++c) { h.vol[c] = std::min<s32>(rd16(head + 0x18 + 4 * c), 127); h.pan[c] = rd16(head + 0x1a + 4 * c); }
+        } else if (std::memcmp(head, "VAGp", 4) == 0) {
+            auto be = [&](size_t o) { return (u32(head[o]) << 24) | (u32(head[o + 1]) << 16) | (u32(head[o + 2]) << 8) | head[o + 3]; };
+            h.start = 0x30; h.nch = 1; h.rate = be(0x10);
+            h.perCh = be(0x0c); h.inter = h.perCh;
+            if (h.rate == 0) h.rate = 44100;
         } else {
             return false;
         }
-        out.channels = nch;
-        out.rate = rate;
-        for (u32 c = 0; c < nch; ++c) {
-            if (nch == 2) { out.vol[c] = std::min<s32>(rd16(&file[0x18 + 4 * c]), 127); out.pan[c] = rd16(&file[0x1a + 4 * c]); }
-            std::vector<u8> data;
-            for (u32 o = 0; o < perCh; o += inter) {
-                const size_t at = size_t(start) + (size_t(o / inter) * nch + c) * inter;
-                if (at >= file.size()) break;
-                const size_t n = std::min<size_t>({inter, perCh - o, file.size() - at});
-                data.insert(data.end(), file.begin() + ptrdiff_t(at), file.begin() + ptrdiff_t(at + n));
-            }
-            out.data[c] = std::make_shared<const std::vector<u8>>(std::move(data));
-        }
+        if (h.perCh == 0 || h.perCh > (64u << 20) / h.nch || h.start > (64u << 20)) return false;
         return true;
+    }
+    // The loader thread: one stream at a time, in runs of kLoadRunSectors, each run's bytes dealt to the channels and the filled marks
+    // published after it. A read that fails leaves the rest of the stream silent (what was in plays on)
+    static constexpr u32 kLoadRunSectors = 512;   // 1 MiB: the browser's disc comes in 1 MiB chunks
+    void loaderMain() {
+        for (;;) {
+            std::shared_ptr<StreamLoad> l;
+            {
+                std::unique_lock<std::mutex> lk(loadM_);
+                loadCv_.wait(lk, [&] { return loadStop_ || !loadQueue_.empty(); });
+                if (loadStop_) return;
+                l = loadQueue_.front();
+                loadQueue_.pop_front();
+                loadBusy_ = true;
+            }
+            fillStream(*l);
+            l->done.store(true);
+            {
+                std::lock_guard<std::mutex> lk(loadM_);
+                loadBusy_ = false;
+            }
+            loadCv_.notify_all();
+        }
+    }
+    static void fillStream(StreamLoad &l) {
+        // the data region ends with the last channel's last piece: each channel's piece of the last turn is padded to a whole turn
+        const size_t pair = size_t(l.inter) * l.nch, turns = (size_t(l.perCh) + l.inter - 1) / l.inter;
+        const size_t total = (turns - 1) * pair + size_t(l.nch - 1) * l.inter + (size_t(l.perCh) - (turns - 1) * l.inter);
+        const u32 firstSector = l.start / 2048, skip = l.start % 2048;
+        const u32 sectors = u32((size_t(l.start) + total + 2047) / 2048);
+        std::vector<u8> buf(size_t(kLoadRunSectors) * 2048);
+        size_t done = 0;   // bytes of the data region dealt so far
+        const auto t0 = std::chrono::steady_clock::now();
+        for (u32 s = firstSector; s < sectors && done < total; ) {
+            const u32 n = std::min<u32>(kLoadRunSectors, sectors - s);
+            if (!l.read || !l.read(l.lsn + s, n, buf.data())) { log("[snd] stream at LSN %u: read failed at sector %u, the rest is silent\n", l.lsn, s); break; }
+            const size_t from = s == firstSector ? skip : 0;
+            size_t take = std::min<size_t>(size_t(n) * 2048 - from, total - done);
+            const u8 *src = buf.data() + from;
+            while (take > 0) {   // the piece of a channel's turn this run holds
+                const size_t k = done / pair, r = done % pair, c = r / l.inter, w = r % l.inter;
+                const size_t n1 = std::min(size_t(l.inter) - w, take), at = k * l.inter + w;
+                if (at < l.perCh) std::memcpy(l.bytes[c]->data() + at, src, std::min(n1, size_t(l.perCh) - at));
+                done += n1; src += n1; take -= n1;
+            }
+            for (u32 c = 0; c < l.nch; ++c) {   // filled: the whole turns dealt, plus this channel's part of the turn under way
+                const size_t turns = done / pair, rem = done % pair;
+                const size_t f = turns * l.inter + (rem > c * size_t(l.inter) ? std::min<size_t>(l.inter, rem - c * size_t(l.inter)) : 0);
+                l.filled[c].store(u32(std::min<size_t>(f, l.perCh)), std::memory_order_release);
+            }
+            s += n;
+        }
+        log("[snd] stream at LSN %u: %zu KiB in %.0f ms\n", l.lsn, done >> 10, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     }
     u32 startStream(const StreamData &sd, s32 vol, s32 pan, int group) {
         const int s = allocSound();
@@ -1107,7 +1240,11 @@ private:
             ss.chPan[c] = sd.pan[c];
         }
         streamApplyVolume(s);
-        for (u32 c = 0; c < sd.channels; ++c) st_.voices[ss.voice[c]].keyOn(voiceData_[ss.voice[c]]);
+        for (u32 c = 0; c < sd.channels; ++c) {
+            const int vi = ss.voice[c];
+            avail_[size_t(vi)] = availOf(st_.voices[size_t(vi)]);
+            st_.voices[size_t(vi)].keyOn(voiceData_[size_t(vi)], avail_[size_t(vi)], histOf(vi));
+        }
         const u32 h = newHandle();
         ss.handle = h;
         st_.root[st_.nRoots++] = u16(s);
@@ -1154,12 +1291,46 @@ private:
         for (int i = kMaxSounds - kHostSounds; i < kMaxSounds; ++i) saveBuf_->sounds[size_t(i)] = SoundState{};
         for (int i = kMaxVoices - kHostVoices; i < kMaxVoices; ++i) saveBuf_->voices[size_t(i)] = VoiceState{};
         for (int i = kGameBanks; i < kBankSlots; ++i) saveBuf_->cycle[size_t(i)].fill(0);
+        for (int i = 0; i < kMaxVoices - kHostVoices; ++i) {   // what a stream voice decoded depends on how much of the stream this PC has: not state
+            VoiceState &v = saveBuf_->voices[size_t(i)];
+            if (v.used && v.srcKind == 2) { v.src.h1 = v.src.h2 = 0; v.fifo.fill(0); }
+        }
         w.bytes(saveBuf_.get(), sizeof st_);
         for (int s = 0; s < kMaxSounds; ++s)
             if (st_.sounds[size_t(s)].kind == 2)
                 for (int c = 0; c < st_.sounds[size_t(s)].nch; ++c) w.blob(streamData_[size_t(2 * s + c)]);
     }
     void loadState(rollback::Reader &r);
+    // A restored stream voice's decoder history and fifo (zeros in a snapshot): decoded again from the ring's history before the blocks
+    // the fifo holds, or, when the ring has no record of them (a drop-in, the voice freed in between), from the stream's start
+    void rebuildHistory(int i) {
+        VoiceState &v = st_.voices[size_t(i)];
+        const u8 *data = voiceData_[size_t(i)];
+        const u32 avail = availOf(v);
+        BlockHistory *ring = histOf(i);
+        const u32 n = u32(std::clamp(v.count, 0, 64));
+        const u32 blocks = std::min((n + 27) / 28, v.src.pos / 16);
+        const u32 from = v.src.pos - 16 * blocks;
+        AdpcmPos d;
+        d.size = v.src.size; d.honorFlags = v.src.honorFlags;
+        const BlockHistory &h = ring[(from / 16) & (kHistoryBlocks - 1)];
+        if (h.pos == from && h.data == data) { d.pos = from; d.h1 = h.h1; d.h2 = h.h2; }
+        else {
+            s16 out[28];
+            while (d.pos < from && d.block(data, out, avail)) {}
+            d.pos = from; d.ended = 0;
+        }
+        std::array<s16, 3 * 28> samples{};
+        for (u32 b = 0; b < blocks; ++b) {
+            const BlockHistory before{d.pos, data, d.h1, d.h2};
+            if (!d.block(data, &samples[28 * b], avail)) break;
+            ring[(before.pos / 16) & (kHistoryBlocks - 1)] = before;
+        }
+        v.fifo.fill(0);
+        const u32 take = std::min(n, 28 * blocks);   // the fifo's last samples, decoded again
+        for (u32 k = n - take; k < n; ++k) v.fifo[size_t((v.head + int(k)) & 63)] = samples[28 * blocks - n + k];
+        v.src.h1 = d.h1; v.src.h2 = d.h2;
+    }
     // Whether `want` (read from a snapshot, perhaps another player's) only holds values the engine can run. `bankAt` says which bank
     // each table slot would hold, `blobs` the streams' samples
     bool valid(const EngineState &want, const std::array<std::shared_ptr<Bank>, kBankSlots> &bankAt, const std::array<u32, kBankSlots> &handleAt,
@@ -1172,6 +1343,14 @@ private:
     std::vector<Retired> retired_;
     std::array<rollback::Blob, 2 * kMaxSounds> streamData_{};   // the samples of stream sound s's channel c at 2 * s + c (a snapshot shares them)
     std::array<const u8 *, kMaxVoices> voiceData_{};            // where each used voice's samples are (found again after a restore)
+    std::array<u32, kMaxVoices> avail_{};                       // how many bytes of each voice's samples are in (render reads it once per call)
+    std::array<std::vector<BlockHistory>, kMaxVoices> hist_{};  // a stream voice's ring of block histories (empty for the other voices)
+    std::vector<std::shared_ptr<StreamLoad>> loads_;            // the streams loaded or loading, newest first (under m_)
+    std::deque<std::shared_ptr<StreamLoad>> loadQueue_;         // under loadM_: what the loader thread has yet to fill
+    std::mutex loadM_;
+    std::condition_variable loadCv_;
+    std::thread loadThread_;
+    bool loadStop_ = false, loadBusy_ = false;
     int voiceHigh_ = 0;   // every used voice is below this index
     std::array<std::atomic<int>, 2> player_{{100, 100}};   // setPlayerVolume: this PC's effects and music percent
     bool hostSound_ = false;
@@ -1533,7 +1712,7 @@ inline void Engine::loadState(rollback::Reader &r) {
         voiceData_[size_t(i)] = nullptr;
         if (!v.used) continue;
         if (v.srcKind == 1) voiceData_[size_t(i)] = bank(v.srcId)->samples.data();
-        else if (v.srcKind == 2) voiceData_[size_t(i)] = streamData_[v.srcId]->data();
+        else if (v.srcKind == 2) { voiceData_[size_t(i)] = streamData_[v.srcId]->data(); rebuildHistory(i); }
     }
     voiceHigh_ = 0;
     for (int i = 0; i < kMaxVoices; ++i)

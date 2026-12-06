@@ -140,6 +140,19 @@ void wotmVu0UcodeInstall(PS2Runtime &) {}
 
 #include "wotm_bootscreen.inc"   // boot trace on the black screen, overlay scale
 
+// WOTM_HEADLESS=1: the game with no window, GL context or audio device, the server's own copy of a fight (wotm_server --sim-exe). The
+// main thread only waits for the game thread (ps2_runtime.cpp run), nothing is captured for drawing (the capture turns on with the first
+// present), fight frames run unpaced (each starts once its inputs are in: wotm_overrides.cpp waitMinRateByVblanks) and the sound
+// engine runs with no output (wotm_sync.inc frame). The fight's state is the same bits as a windowed run's (tools/headless_check.sh).
+bool wotmHeadless()
+{
+    static const bool on = [] {
+        const char *e = std::getenv("WOTM_HEADLESS");
+        return e && e[0] == '1';
+    }();
+    return on;
+}
+
 // Native sound (native/wotm_snd.hpp), always on (wotmSndInstall, called from main.cpp)
 #include "wotm_guestcall.h"   // finishes the calls to game code made from inside hooks
 #include "wotm_snd.inc"
@@ -234,6 +247,23 @@ static Capture &capture()
 {
     static Capture c;
     return c;
+}
+
+// The local view (localView, wotm_window.inc) is read by the health icon hook (wotm_overrides.cpp), so the keys that switch it stay here.
+// A spectator's keys (window thread, every present): 1 to 8 follow that seat (5 to 8: the native chase camera), 0 every view as the
+// game composes them, Tab the next seat. The seats are the fight's (wotm_netstatus::g_names); a seat nobody holds is skipped by Tab
+static void setLocalView(int v) { wotm_netstatus::g_localView.store(v, std::memory_order_relaxed); }
+static void watchKeys()
+{
+    const int seats = [] { std::lock_guard<std::mutex> lk(wotm_netstatus::g_mx); return static_cast<int>(wotm_netstatus::g_names.size()); }();
+    static const int keys[8] = {KEY_ONE, KEY_TWO, KEY_THREE, KEY_FOUR, KEY_FIVE, KEY_SIX, KEY_SEVEN, KEY_EIGHT};
+    for (int k = 0; k < 8 && k < seats; ++k)
+        if (IsKeyPressed(keys[k]))
+            setLocalView(k);
+    if (IsKeyPressed(KEY_ZERO))
+        setLocalView(-1);
+    if (IsKeyPressed(KEY_TAB) && seats > 0)
+        setLocalView((localView() + 1) % seats);
 }
 } // namespace wotm_live
 

@@ -7,7 +7,8 @@ import { parseHold } from './hold_note.js';
 
 export const PROTOCOL = 5;   // native/net/wotm_net_proto.hpp kProtocol (5: map ids as the stage, <monster>:<skin> members)
 // the additive wire level this page knows (kWire, docs/ONLINE.md "Wire versions"): the server sends it nothing newer
-export const WIRE = 4;
+export const WIRE = 5;
+export const WIRE_WATCH = 5;   // the level that added watching (WATCH; kWireWatch): a server below it has no Watch button
 export const WORLD_CODE = 'WRLD';   // kWorldCode in wotm_net_proto.hpp
 
 // one lobby line: the command, its words, and its key=value words as fields (MATCH, SETTINGS); `rest` is everything after the command
@@ -25,14 +26,16 @@ export function parseLine(line) {
   return { cmd, rest, words, fields };
 }
 
-// MEMBERS <code> <owner or -> <name:monster[:skin],... or -> (names have no ':')
+// MEMBERS <code> <owner or -> <name:monster[:skin],... or -> [watching=<names>] (names have no ':'); the watchers (wire level 5) are
+// members with no seat, listed apart
 export function parseMembers(parsed) {
   const [code = '', owner = '-', list = '-'] = parsed.words;
   const members = list === '-' ? [] : list.split(',').map((m) => {
     const [name, monster, skin = ''] = m.split(':');
     return { name, monster: Number(monster), skin };
   });
-  return { code, owner: owner === '-' ? '' : owner, members };
+  const watching = (parsed.fields.watching ?? '').split(',').filter(Boolean);
+  return { code, owner: owner === '-' ? '' : owner, members, watching };
 }
 
 // the game's environment for a MATCH line's fields; `matchUrl` is the match WebSocket (wss://<host>/match)
@@ -52,6 +55,8 @@ export function matchEnv(match, matchUrl) {
     // a world fight: the seats the AI holds from the start, and a join of the fight in progress (docs/ONLINE.md "The global world")
     ...(match.bots !== undefined ? { WOTM_NETBOTS: match.bots } : {}),   // empty in a fight of 8 humans: drop-in all the same
     ...(match.join === '1' ? { WOTM_NETJOIN: '1' } : {}),
+    // a spectator (docs/ONLINE.md "Watching a fight"): no seat, every input the room's; `you` is the seat it follows first
+    ...(match.watch === '1' ? { WOTM_NETWATCH: '1' } : {}),
   };
 }
 
@@ -60,12 +65,12 @@ export function lobbySocketUrl(location, path) {
   return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + path;
 }
 
-// LOBBY <code> <waiting|playing> <n>/<max> <open|locked> <lobby> <owner> <names,... or ->
+// LOBBY <code> <waiting|playing> <n>/<max> <open|locked> <lobby> <owner> <names,... or -> [watching=<n>] (the watchers, wire level 5)
 export function parseLobby(parsed) {
   const [code, state, fill, lock, name, host, names = '-'] = parsed.words;
   const [count, max] = fill.split('/').map(Number);
   return { code, playing: state === 'playing', count, max, locked: lock === 'locked', name, host: host === '-' ? '' : host,
-    names: names === '-' ? [] : names.split(',') };
+    names: names === '-' ? [] : names.split(','), watching: parsed.fields.watching === undefined ? null : Number(parsed.fields.watching) };
 }
 
 // one line of the open-lobby list: what to show, and whether Join can work (this page can't send a password)
@@ -108,13 +113,20 @@ export function parseWorld(parsed) {
   const tally = (parsed.fields.tally ?? '').split(',').filter(Boolean).map((t) => { const [stage, votes] = t.split(':'); return { stage, votes: Number(votes) }; });
   return { code: parsed.words[0], fighting: parsed.words[1] === 'fighting', rotating: parsed.words[1] === 'rotating', seats, max,
     startIn: num(parsed.fields.start_in), stage: parsed.fields.stage ?? null, endsIn: num(parsed.fields.ends_in),
-    vote: parsed.fields.vote === '1', tally, next: parsed.fields.next ?? null };
+    vote: parsed.fields.vote === '1', tally, next: parsed.fields.next ?? null, watching: num(parsed.fields.watching) };
 }
 
 // the server's reason for refusing a JOIN of the world: 'full' (every place taken), 'busy' (a fight is on and takes no one in yet), or
 // null for any other error
 export function worldRefusal(message) {
   const m = /^world-(full|busy)\b/.exec(String(message));
+  return m ? m[1] : null;
+}
+
+// the server's reason for refusing a WATCH: 'full' (the cap), 'off' (the owner turned it off), 'unsupported' (a fight in progress that
+// can't send its state), 'behind' (dropped from a fight: the acks fell too far behind), or null for any other error
+export function watchRefusal(message) {
+  const m = /^watch-(full|off|unsupported|behind)\b/.exec(String(message));
   return m ? m[1] : null;
 }
 
@@ -189,6 +201,7 @@ export class LobbyClient {
     this.onVoiceError = null;   // the server refused a voice line (or does not know voice)
     this.onClose = null;
     this.onError = null;   // an ERROR no request waits for
+    this.serverWire = 0;   // the server's wire level (WELCOME wire=): what it knows how to send, the Watch button among it (WIRE_WATCH)
     // requests waiting for their replies, oldest first: {replies (commands still expected, in order), got (the first reply),
     // resolve, reject}. An ERROR refuses the oldest one
     this.waiting = [];
@@ -231,7 +244,9 @@ export class LobbyClient {
       else this.onError?.(p.rest);
       return;
     }
-    if (p.cmd === 'SETTINGS') {
+    if (p.cmd === 'WELCOME') {
+      this.serverWire = Number(p.fields.wire ?? 0);
+    } else if (p.cmd === 'SETTINGS') {
       this.settings = { stage: p.fields.stage, wins: p.fields.wins, mods: p.fields.mods ?? '', ...(p.fields.voice === '0' ? { voiceOff: true } : {}) };
       this.onSettings?.(this.settings);
     } else if (p.cmd === 'MEMBERS') {
@@ -302,6 +317,15 @@ export class LobbyClient {
   // the global world is the lobby with a fixed code that nobody owns; resolves with its code, or rejects with the server's reason
   // (worldRefusal tells a full world from a fight in progress)
   joinWorld(name, monster) { return this.join(WORLD_CODE, name, monster); }
+
+  // watches lobby `code` (docs/ONLINE.md "Watching a fight"): a member with no seat; the fight's MATCH line comes with watch=1 (at once
+  // for a fight in progress, else when the match starts). Resolves with the code, or rejects with the server's reason (watchRefusal)
+  async watch(code, name) {
+    const joined = await this.request(`WATCH ${code} ${name}`, ['JOINED', 'SETTINGS']);
+    return joined.words[0];
+  }
+
+  watchWorld(name) { return this.watch(WORLD_CODE, name); }
 
   // back into lobby `code` after this page reloaded, with the token the server gave (TOKEN); resolves with the code once onMembers has
   // had the members list, which says whether this player owns the lobby again

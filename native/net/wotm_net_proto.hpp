@@ -23,9 +23,11 @@ namespace wotm_net::proto
     // knows, so older retained builds keep playing on the newest server. 1: WELCOME carries the server's level (wire=<n>);
     // 2: the global world's members get WORLD lines; 3: a match's members get HOLD lines (who holds the match back, and why);
     // 4: world drop-in (MATCH bots= and join=1, and the SnapshotAsk, SnapshotPart, Ready and Takeover match messages), only in a
-    // world fight whose members are all at 4
-    constexpr int kWire = 4;
+    // world fight whose members are all at 4; 5: spectators (the WATCH line, MATCH watch=1, MEMBERS watching=, WORLD and LOBBY
+    // watching=, and Welcome with kWatcherSlot on the match connection of a client that asked to watch)
+    constexpr int kWire = 5;
     constexpr int kWireDropIn = 4;
+    constexpr int kWireWatch = 5;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kMaxPlayers = 8;   // 4 in the game's player slots and 4 in AI slots driven by the network (wotm_multi.inc)
     constexpr uint16_t kDefaultPort = 7777;
@@ -69,6 +71,8 @@ namespace wotm_net::proto
         SnapshotPart, // donor -> server -> joiner: one part of that saved state, in order
         Ready,        // joiner -> server: it has restored the snapshot and run the inputs since, to about the room's live frame
         Takeover,     // server -> joiner: its seat's inputs are its own from this frame (before it, the server's bot inputs)
+        Score,        // the server's copy of a world fight -> server: every seat's kills and deaths (docs/investigacoes/2026-12-05/server-sim);
+                      // a member's is never heard. Only clients send it, so it needs no wire level
     };
 
     struct Join
@@ -76,6 +80,8 @@ namespace wotm_net::proto
         uint16_t protocol = kProtocol;
         std::string token, buildId, configHash, name;
     };
+    // a spectator's Welcome names no seat: player is kWatcherSlot (only a client that asked to watch, ClientConfig::watch, takes it)
+    constexpr uint8_t kWatcherSlot = 0xFF;
     struct Welcome
     {
         uint8_t player = 0, players = 0;
@@ -164,6 +170,11 @@ namespace wotm_net::proto
     struct Takeover
     {
         uint32_t frame = 0;
+    };
+    struct Score
+    {
+        uint32_t frame = 0;                    // the frame the fight book says this at
+        std::vector<uint16_t> kills, deaths;   // per seat, the same count (at most kMaxPlayers)
     };
 
     class Writer
@@ -510,6 +521,29 @@ namespace wotm_net::proto
     inline bool decode(const std::vector<uint8_t> &b, Ready &m) { return decodeFrame<Ready, Type::Ready>(b, m); }
     inline std::vector<uint8_t> encode(const Takeover &m) { return encodeFrame<Takeover, Type::Takeover>(m); }
     inline bool decode(const std::vector<uint8_t> &b, Takeover &m) { return decodeFrame<Takeover, Type::Takeover>(b, m); }
+
+    inline std::vector<uint8_t> encode(const Score &m)
+    {
+        Writer w(Type::Score);
+        w.u32(m.frame);
+        const size_t n = std::min({m.kills.size(), m.deaths.size(), static_cast<size_t>(kMaxPlayers)});
+        w.u8(static_cast<uint8_t>(n));
+        for (size_t i = 0; i < n; ++i)
+            w.u16(m.kills[i]), w.u16(m.deaths[i]);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, Score &m)
+    {
+        Reader r(b, Type::Score);
+        m.frame = r.u32();
+        const uint8_t n = r.u8();
+        if (n > kMaxPlayers)
+            return false;
+        m.kills.resize(n), m.deaths.resize(n);
+        for (size_t i = 0; i < n; ++i)
+            m.kills[i] = r.u16(), m.deaths[i] = r.u16();
+        return r.done();
+    }
 
     inline std::vector<uint8_t> encode(const SnapshotPart &m)
     {

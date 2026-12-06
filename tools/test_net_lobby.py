@@ -38,10 +38,16 @@ class MatchEnvTest(unittest.TestCase):
         self.assertEqual(env['WOTM_NETJOIN'], '1')
         match['bots'] = ''   # a world fight of 8 humans: no bot seat, still a fight with drop-in
         self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_NETBOTS'], '')
+        match['watch'] = '1'   # a spectator of the fight in progress: the state comes first (join=1), no seat of its own
+        watcher = net_lobby.match_env(match, '127.0.0.1')
+        self.assertEqual(watcher['WOTM_NETWATCH'], '1')
+        self.assertEqual(watcher['WOTM_NETJOIN'], '1')
+        del match['watch']
         del match['bots'], match['join']
         env = net_lobby.match_env(match, '127.0.0.1')
         self.assertNotIn('WOTM_NETBOTS', env)
         self.assertNotIn('WOTM_NETJOIN', env)
+        self.assertNotIn('WOTM_NETWATCH', env)
 
 
 class LobbyTest(unittest.TestCase):
@@ -118,6 +124,64 @@ class LobbyTest(unittest.TestCase):
             with self.assertRaisesRegex(net_lobby.LobbyError, 'owner'):
                 b.set(wins=2)
             self.assertEqual(a.set(stage=4, wins=2), {'stage': '4', 'wins': '2', 'mods': ''})
+
+    def test_watch_makes_a_member_with_no_seat(self):
+        with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as a, net_lobby.Lobby('127.0.0.1', self.port, 'b1') as w:
+            code = a.create('Sala', 'Ana', 3)
+            w.watch(code, 'Wes')
+            self.assertEqual(w.code, code)
+            with self.assertRaisesRegex(net_lobby.LobbyError, 'name already taken'):
+                net_lobby.Lobby('127.0.0.1', self.port, 'b1').watch(code, 'Wes')
+            a.start()
+            ma, mw = a.wait_match(), w.wait_match()
+            self.assertEqual(mw['watch'], '1')
+            self.assertNotIn('watch', ma)
+            self.assertEqual(mw['players'], '1')   # the watcher took no seat
+            self.assertEqual(net_lobby.match_env(mw, '127.0.0.1')['WOTM_NETWATCH'], '1')
+
+    def test_world_fight_of_one_has_drop_in_so_a_watcher_can_come_mid_fight(self):
+        # the lobby says its wire level in HELLO: a world fight whose members all know drop-in seats bots (bots=), and only such a fight
+        # takes a watcher once started
+        self.server.kill()
+        self.server.wait()
+        self.server = subprocess.Popen([str(SERVER), '--port', str(self.port), '--world', '--world-wait', '1'], stdout=subprocess.DEVNULL)
+        time.sleep(0.3)
+        with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as a:
+            a.join('WRLD', 'Ana', 3)
+            m = a.wait_match()
+            self.assertEqual(m['players'], '8')
+            self.assertEqual(m['bots'], '1,2,3,4,5,6,7')   # the bots' seats, 0-based: Ana has seat 0
+            with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as w:
+                w.watch('WRLD', 'Wes')
+                mw = w.wait_match()
+                self.assertEqual(mw['watch'], '1')   # no join=1: the fight is in progress only once a game connects
+
+    def test_stay_keeps_the_lobby_connection_after_the_environment(self):
+        # --stay: the environment comes out as usual and the lobby connection stays until the tool is stopped (the world frees a
+        # joiner's reserved seat when its lobby connection goes before its game reaches the fight)
+        self.server.kill()
+        self.server.wait()
+        self.server = subprocess.Popen([str(SERVER), '--port', str(self.port), '--world', '--world-wait', '1'], stdout=subprocess.DEVNULL)
+        time.sleep(0.3)
+        tool = [sys.executable, str(REPO / 'tools' / 'net_lobby.py'), '--server', f'127.0.0.1:{self.port}', '--build', 'b1']
+        ana = subprocess.Popen(tool + ['--code', 'WRLD', '--name', 'Ana', '--monster', '3', '--stay'], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+        try:
+            env = {}
+            deadline = time.time() + 10
+            while 'WOTM_NETBOTS' not in env and time.time() < deadline:
+                line = ana.stdout.readline()
+                if '=' in line:
+                    env[line.split('=', 1)[0]] = line.split('=', 1)[1].strip()
+            self.assertEqual(env.get('WOTM_NETBOTS'), '1,2,3,4,5,6,7')
+            time.sleep(1.0)
+            self.assertIsNone(ana.poll())   # still running, its connection still open
+            with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as o:
+                world = [l for l in o.list() if l['code'] == 'WRLD'][0]
+                self.assertIn('Ana', world['names'])
+        finally:
+            ana.terminate()
+            ana.communicate(timeout=10)
 
     def test_server_errors_raise(self):
         with net_lobby.Lobby('127.0.0.1', self.port, 'b1') as a, net_lobby.Lobby('127.0.0.1', self.port, 'other') as b:

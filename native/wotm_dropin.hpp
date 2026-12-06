@@ -17,8 +17,10 @@ namespace rb = wotm::rollback;
 
 // Two PCs that booted the same fight (the same build and configuration) hold the same state at its first frame, so what a joiner needs
 // is only what changed since: the chunks of each piece and the pages of the paged RAM whose hash differs from that frame's, and the
-// streams (blobs) the first frame didn't hold. The donor keeps the first frame's hashes (Baseline, about 100 KB for 49 MB of RAM); the
-// joiner keeps the whole first frame (its own snapshot) to rebuild over.
+// streams (blobs) the first frame didn't hold. The donor keeps the first frame's hashes (Baseline, about 100 KB for 49 MB of RAM) and its
+// streams; the joiner keeps the whole first frame (its own snapshot) to rebuild over. A stream's samples load while it plays (the sound
+// engine's loader), so its hash is taken only when the state is encoded or decoded, once every stream's samples are in: two donors whose
+// downloads were at different points at the first frame then send the same state.
 constexpr uint32_t kChunkBytes = rb::kPageBytes;
 constexpr uint32_t kMaxPieceBytes = 64u << 20, kMaxPagedBytes = 128u << 20, kMaxRanges = 64, kMaxBlobs = 4096;
 
@@ -65,7 +67,7 @@ struct Baseline
     std::vector<std::vector<uint64_t>> chunks;     // per piece, the hash of each chunk
     rb::Ranges pagedRanges;
     std::vector<uint64_t> pages;                   // the hash of each page of the paged bytes, in range order
-    std::vector<uint64_t> blobs;                   // the hash of each stream
+    std::vector<rb::Blob> blobs;                   // the streams (hashed when a state is encoded, once their samples are in)
 };
 
 // the donor's record of the fight's first frame (`s`, saved by `st`)
@@ -85,8 +87,7 @@ inline Baseline baselineOf(const rb::State &st, const rb::Snapshot &s)
     b.pagedRanges = s.pagedRanges;
     for (size_t at = 0; at < s.paged.size(); at += kChunkBytes)
         b.pages.push_back(hashOf(s.paged.data() + at, std::min<size_t>(kChunkBytes, s.paged.size() - at)));
-    for (const rb::Blob &blob : s.blobs)
-        b.blobs.push_back(blob ? hashOf(blob->data(), blob->size()) : 0u);
+    b.blobs = s.blobs;
     return b;
 }
 
@@ -187,10 +188,13 @@ inline std::vector<uint8_t> encode(const rb::State &st, const rb::Snapshot &s, c
         }
     }
     o.pod<uint32_t>(static_cast<uint32_t>(s.blobs.size()));
+    std::vector<uint64_t> baseHashes;
+    for (const rb::Blob &blob : base.blobs)
+        baseHashes.push_back(blob ? hashOf(blob->data(), blob->size()) : 0u);
     for (const rb::Blob &blob : s.blobs)
     {
         const uint64_t h = blob ? hashOf(blob->data(), blob->size()) : 0u;
-        const bool held = std::find(base.blobs.begin(), base.blobs.end(), h) != base.blobs.end();
+        const bool held = std::find(baseHashes.begin(), baseHashes.end(), h) != baseHashes.end();
         o.pod<uint64_t>(h);
         o.pod<uint32_t>(blob ? static_cast<uint32_t>(blob->size()) : 0u);
         o.pod<uint8_t>(held ? 1u : 0u);

@@ -900,8 +900,18 @@ static bool wotmDrawNative(const uint8_t *rdram)
     if (wotm_netstatus::g_active)
     {   // network match: ping and delay in the corner; when waiting for someone or stopped, the message in the center
         const int fs = overlayPx(18), sw = GetScreenWidth(), sh = GetScreenHeight();
-        char line[64];
-        std::snprintf(line, sizeof line, "ping %u ms | delay %u", wotm_netstatus::g_pingMs.load(), wotm_netstatus::g_delay.load());
+        char line[160];
+        if (wotm_netstatus::g_watching)
+        {
+            // a spectator: whose view it follows and how far behind the fight it runs, and the keys (watchKeys): 1 to 8 a seat, 0 every view
+            wotm_live::watchKeys();
+            const int v = wotm_live::localView();
+            const uint32_t lag = wotm_netstatus::g_lag.load();
+            const std::string who = v < 0 ? "every view" : wotm_netstatus::nameOf(v) + " (" + std::to_string(v + 1) + ")";
+            std::snprintf(line, sizeof line, "Watching %s | 1-8 seat, 0 all | %s", who.c_str(), lag < 5u ? "live" : (std::to_string(lag) + " frames behind").c_str());
+        }
+        else
+            std::snprintf(line, sizeof line, "ping %u ms | delay %u", wotm_netstatus::g_pingMs.load(), wotm_netstatus::g_delay.load());
         const int lw = MeasureText(line, fs);
         const int at = overlayPx(10);
         DrawText(line, sw - lw - at + 1, at + 1, fs, BLACK);

@@ -3,8 +3,10 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace wotm_netstatus
 {
@@ -12,8 +14,19 @@ namespace wotm_netstatus
     inline std::atomic<bool> g_waiting{false};   // the game thread is stopped waiting on the network (the watchdog doesn't count it as a hang)
     inline std::atomic<uint32_t> g_pingMs{0};     // round trip to the server
     inline std::atomic<uint32_t> g_delay{0};      // the match's input delay, in frames
+    // a spectator (WOTM_NETWATCH): the corner shows who it follows and how far behind the newest input it runs, in frames
+    inline std::atomic<bool> g_watching{false};
+    inline std::atomic<uint32_t> g_lag{0};
+    // the view this PC shows: WOTM_LOCALPLAYER=<n> (1..8) as seat n - 1 (4..7: players 5..8, the native chase camera), -1 for every
+    // view as the game composes them; a spectator switches it with the keys (wotm_live.inc watchKeys). Drawing only: the game never reads it
+    inline std::atomic<int> g_localView{[] {
+        const char *e = std::getenv("WOTM_LOCALPLAYER");
+        const int n = e ? std::atoi(e) : 0;
+        return n >= 1 && n <= 8 ? n - 1 : -1;
+    }()};
     inline std::mutex g_mx;
     inline std::string g_message;                // line in the center of the screen; empty means nothing
+    inline std::vector<std::string> g_names;     // the seats' names (Start), for the spectator's line
 
     inline void setMessage(const std::string &m)
     {
@@ -24,5 +37,15 @@ namespace wotm_netstatus
     {
         std::lock_guard<std::mutex> lk(g_mx);
         return g_message;
+    }
+    inline void setNames(const std::vector<std::string> &names)
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_names = names;
+    }
+    inline std::string nameOf(int seat)
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        return seat >= 0 && static_cast<size_t>(seat) < g_names.size() ? g_names[static_cast<size_t>(seat)] : "seat " + std::to_string(seat + 1);
     }
 }

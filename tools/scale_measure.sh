@@ -7,7 +7,7 @@ set -eu
 usage() {
     cat <<EOF
 usage: sh tools/scale_measure.sh [--configs <list>] [--engines <list>] [--rounds <n>] [--seconds <s>] [--stage <n>] [--out <dir>]
-                                 [--site <dir>] [--build <dir>] [--dry-run]
+                                 [--site <dir>] [--build <dir>] [--env K=V]... [--dry-run]
   --configs  comma list of <monsters>@<step> (default 2@1,2@2,8@2,12@2): step 1 = 60 Hz, 2 = the 30 Hz of 3 or more players online
   --engines  comma list of native, chromium (Playwright's bundled one), firefox (Playwright's) (default all three)
   --rounds   rounds; each round runs every engine once, every config once per engine (default 2)
@@ -16,6 +16,7 @@ usage: sh tools/scale_measure.sh [--configs <list>] [--engines <list>] [--rounds
   --stage    stage (WOTM_MATCH's last field, default 1: Central)
   --out      folder for the logs and summary.txt (default <runtime>/scale/<date_time>)
   --site     built page for the browsers (default <runtime>/web_dist)   --build   native build folder (default build_dev)
+  --env      more game environment for every run (repeatable), e.g. WOTM_SCALE16=1 for the measurement build's 13 monsters
   --dry-run  print the runs, run nothing
 Monster lists take the first N of 3,1,2,4,5,7,8,9,10,11,3,1,2,4,5,7 (repeats get the next free costume). Every run is AI only,
 WOTM_SEED=7, synctest 2 frames back (the redone frames are pure simulation), muted, hidden window or headless browser. More than 8
@@ -25,9 +26,9 @@ Each engine round is one heavy-run job under gtimeout. Prints synctest_cost.py's
 EOF
 }
 
-configs=2@1,2@2,8@2,12@2 engines=native,chromium,firefox rounds=2 first=0 seconds=150 stage=1 out= site= build=build_dev dry=0
+configs=2@1,2@2,8@2,12@2 engines=native,chromium,firefox rounds=2 first=0 seconds=150 stage=1 out= site= build=build_dev dry=0 env=
 while [ $# -gt 0 ]; do
-    case $1 in --configs|--engines|--rounds|--first-round|--seconds|--stage|--out|--site|--build) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
+    case $1 in --configs|--engines|--rounds|--first-round|--seconds|--stage|--out|--site|--build|--env) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
         -h|--help) usage; exit 0 ;;
         --configs) configs=$2; shift 2 ;;
@@ -39,6 +40,7 @@ while [ $# -gt 0 ]; do
         --out) out=$2; shift 2 ;;
         --site) site=$2; shift 2 ;;
         --build) build=$2; shift 2 ;;
+        --env) env="$env $2"; shift 2 ;;
         --dry-run) dry=1; shift ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -70,10 +72,11 @@ round_cmd() {
         match=$(match_for "$m" "$stage")
         log=$out/${eng}_${m}m_step${s}_r${r}.log
         case $eng in
-            native) one="gtimeout $((seconds + 120)) sh '$REPO/tools/synctest.sh' --match $match --step $s --seconds $seconds --build $build --log '$log'" ;;
+            native) one="gtimeout $((seconds + 120)) sh '$REPO/tools/synctest.sh' --match $match --step $s --seconds $seconds --build $build --log '$log'$env" ;;
             chromium|firefox)
                 mins=$(awk -v s="$seconds" 'BEGIN { printf "%.2f", s / 60 }')
-                one="gtimeout $((seconds + 240)) node '$REPO/tools/browser_mp_test/synctest.mjs' --browser $eng --match $match --step $s --minutes $mins --site '$site' --out '$out/${eng}_${m}m_step${s}_r${r}'" ;;
+                envs=$(for e in $env; do printf " --env %s" "$e"; done)
+                one="gtimeout $((seconds + 240)) node '$REPO/tools/browser_mp_test/synctest.mjs' --browser $eng --match $match --step $s --minutes $mins --site '$site'$envs --out '$out/${eng}_${m}m_step${s}_r${r}'" ;;
             *) fail "unknown engine $eng" ;;
         esac
         cmd="$cmd $one > '$out/${eng}_${m}m_step${s}_r${r}.out' 2>&1;"

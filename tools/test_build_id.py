@@ -218,6 +218,14 @@ class BuildIdTest(unittest.TestCase):
             self.assertEqual(dev, build_id.compute(repo, runtime, 'build_web', ps2recomp_commit='2c5fbb9'))
             self.assertNotEqual(dev, build_id.compute(repo, runtime, 'build', ps2recomp_commit='2c5fbb9'))
 
+    def test_the_linux_build_plays_with_the_native_dev_build(self):
+        # build_linux (tools/build_runtime_linux.sh: build_dev's flags for x86-64 Linux, the server's copy of a world fight) is build_dev's
+        # code: the copy must share the members' lobby
+        with tempfile.TemporaryDirectory() as a:
+            repo, runtime = make_tree(Path(a))
+            dev = build_id.compute(repo, runtime, 'build_dev', ps2recomp_commit='2c5fbb9', simulation=True)
+            self.assertEqual(dev, build_id.compute(repo, runtime, 'build_linux', ps2recomp_commit='2c5fbb9', simulation=True))
+
     def test_build_output_is_ignored(self):
         with tempfile.TemporaryDirectory() as a:
             repo, runtime = make_tree(Path(a))

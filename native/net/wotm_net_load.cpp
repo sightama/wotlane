@@ -10,9 +10,10 @@ namespace
 {
     int usage()
     {
-        std::printf("usage: wotm_net_load <host>[:7777] [--groups 1] [--bots 8] [--seconds 10] [--rounds 1] [--world] [--match-url <ws://host/match>]\n"
+        std::printf("usage: wotm_net_load <host>[:7777] [--groups 1] [--bots 8] [--watchers 0] [--seconds 10] [--rounds 1] [--world] [--match-url <ws://host/match>]\n"
                     "  Each group is a lobby of --bots bots that start a match, play --seconds of input at the match's frame rate and\n"
-                    "  leave; --rounds matches in a row per group, --groups groups at the same time. With --world the bots join the\n"
+                    "  leave; --watchers spectators per group watch it from its start (acks only; the frame waits are the members').\n"
+                    "  --rounds matches in a row per group, --groups groups at the same time. With --world the bots join the\n"
                     "  global world instead (the server needs --world; --bots up to 8, one group). --match-url plays the match over a\n"
                     "  WebSocket, as a browser does (the lobby is still TCP on <host>).\n"
                     "  Prints one summary line: matches played and failed, and the frame wait and round trip percentiles. Exit 0 when\n"
@@ -37,6 +38,8 @@ int main(int argc, char **argv)
             o.groups = std::max(1, std::atoi(argv[++i]));
         else if (a == "--bots" && hasValue)
             o.bots = std::clamp(std::atoi(argv[++i]), 1, wotm_net::proto::kMaxPlayers);
+        else if (a == "--watchers" && hasValue)
+            o.watchers = std::clamp(std::atoi(argv[++i]), 0, 64);
         else if (a == "--seconds" && hasValue)
             o.seconds = std::max(1.0, std::atof(argv[++i]));
         else if (a == "--rounds" && hasValue)

@@ -72,3 +72,14 @@ test('the owner controls read as plain sentences', () => {
   assert.equal(friendlyError('the match has started'), 'The match has started. That works again once it ends.');
   assert.equal(friendlyError('you were removed from this lobby; try again in 42 s'), 'The owner removed you, or someone on your connection, from that lobby. You can join it again in 42 seconds.');
 });
+
+test('the watch refusals read as plain sentences', () => {
+  assert.match(friendlyError('watch-full 8 people are watching already; try again in a minute'), /watching/i);
+  assert.match(friendlyError('watch-off the lobby\'s owner turned watching off'), /turned watching off/i);
+  assert.match(friendlyError('watch-unsupported this fight can\'t send its state to a watcher (it has no drop-in); watch the next one from its start'), /next one/i);
+  assert.match(friendlyError('watch-behind your connection fell 15 s behind the fight; watch again'), /behind/i);
+  assert.match(friendlyError('watchers don\'t vote: the vote is the fighters\''), /don't vote/i);
+  assert.match(friendlyError('a watcher plays no monster; join to play'), /watching/i);
+  assert.match(friendlyError('Wes only watches; the owner must play'), /own the lobby/i);
+  assert.match(friendlyError('build differs from the lobby\'s (b1); reload the page for the current wotlane'), /Reload the page/);
+});

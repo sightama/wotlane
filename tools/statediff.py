@@ -3,6 +3,8 @@
 # ABOUTME: Reports the first frame whose game state differs, the 128 KB blocks that differ, and the differing symbols of the dumps.
 """Usage:
   python tools/statediff.py A.hash B.hash                 first differing frame and its blocks
+  python tools/statediff.py A.hash B.hash --by-frame N    the same over the frames past N both files hold, matched by frame index (a
+                                                          mid-fight joiner's file jumps to the frame of the state it restored)
   python tools/statediff.py A.hash B.hash --dumps a.bin b.bin   also list differing symbols (native/wotm_syms.h) between the dumps
   python tools/statediff.py --blocks 5,131               the symbols inside those 128 KB blocks (the server's desync message lists them)
   python tools/statediff.py --logs A.err.log B.err.log   compare the "[net] blocks" lines two PCs wrote on a desync, with the symbols
@@ -54,6 +56,21 @@ def compare_hashes(a, b, ignore=()):
         if a[i][2] != b[i][2] and any(k not in ignore for k in differing_blocks(a[i], b[i])):
             return i, n
     return None, n
+
+
+def by_frame(records):
+    """The records keyed by their frame index, in frame order, the last record of a frame kept (a run may write one frame twice)."""
+    frames = {}
+    for r in records:
+        frames[r[0]] = r
+    return [frames[k] for k in sorted(frames)]
+
+
+def common_frames(a, b, after=-1):
+    """The records of the frames both by_frame() lists have, past frame `after`, as two aligned lists (for compare_hashes)."""
+    fb = {r[0]: r for r in b}
+    pairs = [(r, fb[r[0]]) for r in a if r[0] > after and r[0] in fb]
+    return [p[0] for p in pairs], [p[1] for p in pairs]
 
 
 def differing_blocks(ra, rb):
@@ -134,6 +151,8 @@ def main(argv):
         print(__doc__)
         return 2
     a, b = read_hashes(argv[1]), read_hashes(argv[2])
+    if '--by-frame' in argv:   # --by-frame <after>: compare the frames both ran, by frame index, past frame <after>
+        a, b = common_frames(by_frame(a), by_frame(b), int(argv[argv.index('--by-frame') + 1]))
     ignore = set()
     if '--ignore' in argv:   # --ignore 0x440000,0x6E0000: blocks (by start address) that may differ
         ignore = {int(x, 16) // BLOCK_SIZE for x in argv[argv.index('--ignore') + 1].split(',')}
