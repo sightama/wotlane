@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # ABOUTME: Local server for the browser version (tools/build_web.sh): serves the page from <runtime>/web_dist and the disc under /data/
 # ABOUTME: as numbered chunk files and as whole files with byte ranges, with the cross-origin isolation headers. Binds to 127.0.0.1 only.
+# ABOUTME: With --api, /api/* goes to the accounts service (accounts/wotlane_accounts.mjs) the way the site's Caddy sends it.
 """Usage:
-  python tools/serve_web.py [--port 8642] [--site <dir>] [--data <dir>]
+  python tools/serve_web.py [--port 8642] [--site <dir>] [--data <dir>] [--api http://127.0.0.1:<port>]
       --site  the built page (default: <runtime>/web_dist)
       --data  a folder with game.iso and SCUS_971.97 (default: links to your ISO, from <runtime>/.wotm_iso, and to
               <runtime>/discroot/SCUS_971.97, made in <runtime>/web_data)
@@ -10,6 +11,8 @@
                 and as whole files; only: no whole files, as the site once the page has switched; off: whole files only, as a
                 site that is not split yet. The index and hashes of a file are computed from the file on first use (a few seconds
                 for the ISO).
+      --api   the accounts service to send /api/* to (method, headers, body; no CF-Connecting-IP, so its --dev-identity
+              works); /api/signin gets no isolation headers, as on the site. Without it /api/* is a plain 404.
   Then open http://127.0.0.1:<port>/ in Chrome.
 """
 import argparse
@@ -22,6 +25,8 @@ import re
 import socketserver
 import sys
 import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 RANGE = re.compile(r'^bytes=(\d*)-(\d*)$')
@@ -47,15 +52,18 @@ def chunk_layout(path, mtime_ns, size, chunk_bytes):
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, site, data, chunks='both', chunk_bytes=CHUNK_BYTES, **kwargs):
+    def __init__(self, *args, site, data, chunks='both', chunk_bytes=CHUNK_BYTES, api=None, **kwargs):
+        self.api = api
         self.data_dir = Path(data).resolve()
         self.chunks = chunks
         self.chunk_bytes = chunk_bytes
         super().__init__(*args, directory=str(site), **kwargs)
 
     def end_headers(self):
-        self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
-        self.send_header('Cross-Origin-Embedder-Policy', 'require-corp')
+        # the sign-in page runs no game and loads Google's script: it is left out of isolation, as accounts/deploy/accounts.caddy does
+        if self.path.split('?')[0] != '/api/signin':
+            self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
+            self.send_header('Cross-Origin-Embedder-Policy', 'require-corp')
         self.send_header('Cache-Control', 'no-store')
         super().end_headers()
 
@@ -65,14 +73,54 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def is_api(self):
+        return self.api is not None and self.path.startswith('/api/')
+
+    def proxy(self):
+        """The request as it came, to the accounts service; its answer (status, headers, body) back. Redirects are passed on, not followed."""
+        n = int(self.headers.get('Content-Length') or 0)
+        body = self.rfile.read(n) if n else None
+        skip = {'host', 'connection', 'content-length', 'transfer-encoding'}
+        req = urllib.request.Request(self.api + self.path, data=body, method=self.command,
+                                     headers={k: v for k, v in self.headers.items() if k.lower() not in skip})
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        try:
+            res = urllib.request.build_opener(NoRedirect).open(req, timeout=30)
+        except urllib.error.HTTPError as e:
+            res = e
+        except OSError as e:   # the service is down or does not answer: the page sees what Caddy would answer
+            self.send_error(502, f'the accounts service at {self.api} did not answer: {e}')
+            return
+        data = res.read()
+        self.send_response(res.status if hasattr(res, 'status') else res.code)
+        for k, v in res.headers.items():
+            if k.lower() not in skip | {'date', 'server', 'cache-control'}:
+                self.send_header(k, v)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(data)
+
+    def do_POST(self):
+        self.proxy() if self.is_api() else self.send_error(405)
+
+    do_PUT = do_DELETE = do_POST
+
     def do_GET(self):
-        if self.path.startswith('/data/'):
+        if self.is_api():
+            self.proxy()
+        elif self.path.startswith('/data/'):
             self.send_data(head=False)
         else:
             super().do_GET()
 
     def do_HEAD(self):
-        if self.path.startswith('/data/'):
+        if self.is_api():
+            self.proxy()
+        elif self.path.startswith('/data/'):
             self.send_data(head=True)
         else:
             super().do_HEAD()
@@ -190,8 +238,8 @@ class Server(http.server.ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
-def make_server(host, port, site, data, chunks='both', chunk_bytes=CHUNK_BYTES):
-    return Server((host, port), functools.partial(Handler, site=site, data=data, chunks=chunks, chunk_bytes=chunk_bytes))
+def make_server(host, port, site, data, chunks='both', chunk_bytes=CHUNK_BYTES, api=None):
+    return Server((host, port), functools.partial(Handler, site=site, data=data, chunks=chunks, chunk_bytes=chunk_bytes, api=api))
 
 
 def runtime_dir(repo):
@@ -224,11 +272,12 @@ def main():
     ap.add_argument('--site', type=Path, default=rt / 'web_dist')
     ap.add_argument('--data', type=Path)
     ap.add_argument('--chunks', choices=('both', 'only', 'off'), default='both')
+    ap.add_argument('--api', help='the accounts service to send /api/* to, e.g. http://127.0.0.1:7791')
     a = ap.parse_args()
     if not (a.site / 'index.html').is_file():
         sys.exit(f'error: no page in {a.site} (run sh tools/build_web.sh)')
     data = a.data or default_data(rt)
-    server = make_server('127.0.0.1', a.port, a.site, data, chunks=a.chunks)
+    server = make_server('127.0.0.1', a.port, a.site, data, chunks=a.chunks, api=a.api and a.api.rstrip('/'))
     print(f'serving {a.site} and {data} at http://127.0.0.1:{a.port}/')
     try:
         server.serve_forever()

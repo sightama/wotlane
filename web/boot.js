@@ -310,7 +310,9 @@
     window.addEventListener('pagehide', syncSaves);
     if (isOnline) watchStalls();
     // the game reads its mods at start, so the repo's built-in mods are in place first
-    const ready = [syncMods(), mainThreadFiles(), discWarm, wasmWarm];
+    // an account sync running in this browser (web/account_ui.js holds `wotlane-saves`) finishes before the game reads its saves
+    const savesFree = navigator.locks ? navigator.locks.request('wotlane-saves', () => {}) : Promise.resolve();
+    const ready = [syncMods(), savesFree.then(mainThreadFiles), discWarm, wasmWarm];
     if (!isOnline) ready.push(displayRate);
     Promise.all(ready).finally(() => {
       // wasmWarm has settled: a copy kept under the wasm's hash is what the game compiles (set here, not with the module, which exists
