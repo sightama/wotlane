@@ -169,14 +169,16 @@ namespace
         CHECK(p.next() == 20u && p.seal(19, pad(0xFFF0u)) == pad(0xFFF0u));
     }
 
-    // the delay is the member's own round trip (and margin) in frames, less its rollback window, between 1 and 15
+    // the delay is the frame the sample is taken at the end of, plus the member's own round trip (and margin) in frames, less its rollback
+    // window, between 1 and 15
     TEST(clock_delay_comes_from_the_own_round_trip_and_window)
     {
         const double f = wotm_net::proto::frameMs(2);
-        CHECK(wotm_net::clock::adviseDelay(20, 0, f) == 1u);
-        CHECK(wotm_net::clock::adviseDelay(60, 0, f) == 2u);
-        CHECK(wotm_net::clock::adviseDelay(200, 0, f) == 7u);
-        CHECK(wotm_net::clock::adviseDelay(200, 2, f) == 5u);
+        CHECK(wotm_net::clock::adviseDelay(0, 0, f) == 2u);
+        CHECK(wotm_net::clock::adviseDelay(20, 0, f) == 2u);
+        CHECK(wotm_net::clock::adviseDelay(60, 0, f) == 3u);
+        CHECK(wotm_net::clock::adviseDelay(200, 0, f) == 8u);
+        CHECK(wotm_net::clock::adviseDelay(200, 2, f) == 6u);
         CHECK(wotm_net::clock::adviseDelay(60, 3, f) == 1u);
         CHECK(wotm_net::clock::adviseDelay(5000, 0, f) == 15u);
     }
@@ -195,6 +197,7 @@ namespace
         CHECK(s.change(t0, f) == 0);
         s.add(t0 + ms(100), -1.0);
         CHECK(s.change(t0 + ms(100), f) == 1);
+        s.restart(t0 + ms(100));   // the delay moved (Server::pace)
         for (int t = 200; t < 2100; t += 100)   // in flight before the change: not counted
             s.add(t0 + ms(t), -5.0);
         CHECK(s.change(t0 + ms(2100), f) == 0);
@@ -210,6 +213,37 @@ namespace
                 CHECK(s.change(t0 + ms(t), f) == 0);   // the window covered, the 20 ms one still in it
         }
         CHECK(s.change(t0 + ms(20100), f) == -1);   // it left the window
+    }
+
+    // two early proposals at the ends of a long silence are no full window: it takes a quarter of its frames to lower the delay
+    TEST(clock_slack_lowers_nothing_on_a_sparse_window)
+    {
+        using C = wotm_net::clock::Slack::Clock;
+        const double f = wotm_net::proto::frameMs(2);
+        wotm_net::clock::Slack s;
+        const C::time_point t = C::now();
+        s.add(t, 60.0);
+        s.add(t + std::chrono::milliseconds(7500), 60.0);
+        CHECK(s.change(t + std::chrono::milliseconds(7600), f) == 0);
+    }
+
+    // the slack's verdict stands until the delay actually moves: one the advice could not apply (held at a bound) is given again, and
+    // nothing the member sends meanwhile is ignored
+    TEST(clock_slack_holds_nothing_back_until_the_delay_moves)
+    {
+        using C = wotm_net::clock::Slack::Clock;
+        const double f = wotm_net::proto::frameMs(2);
+        wotm_net::clock::Slack s;
+        const C::time_point t = C::now();
+        s.add(t, -3.0);
+        s.add(t + std::chrono::milliseconds(33), -3.0);
+        CHECK(s.change(t + std::chrono::milliseconds(40), f) == 1);
+        CHECK(s.change(t + std::chrono::milliseconds(80), f) == 1);
+        s.add(t + std::chrono::milliseconds(100), -3.0);
+        double least = 0, median = 0;
+        CHECK(s.summary(least, median) && least == -3.0);
+        s.restart(t + std::chrono::milliseconds(120));   // the delay moved
+        CHECK(s.change(t + std::chrono::milliseconds(130), f) == 0);
     }
 
     // a member that stopped sending says nothing about its delay: an old sample alone, or a quiet window, lowers nothing
@@ -236,13 +270,17 @@ namespace
     {
         const double f = wotm_net::proto::frameMs(2);
         wotm_net::clock::DelayAdvice a;
-        CHECK(a.update(29, 29, 0, f, 0) == 2u);   // (29 + 5) / 33.3 needs 2 frames
-        CHECK(a.update(28, 27, 0, f, 0) == 2u);   // 28 + 5 would fit 1, but not with the fall margin
-        CHECK(a.update(29, 29, 0, f, 0) == 2u);
-        CHECK(a.update(20, 18, 0, f, 0) == 1u);
+        CHECK(a.update(29, 29, 0, f, 0) == 3u);   // the sample's frame plus (29 + 5) / 33.3, which needs 2 frames
+        CHECK(a.update(28, 27, 0, f, 0) == 3u);   // 28 + 5 would fit 1, but not with the fall margin
+        CHECK(a.update(29, 29, 0, f, 0) == 3u);
+        CHECK(a.update(20, 18, 0, f, 0) == 2u);
         for (int k = 0; k < 20; ++k)
             CHECK(a.update(20, 18, 2, f, -1) == 1u);   // early again and again at the floor: the bias stays at what the floor allows
-        CHECK(a.update(200, 200, 0, f, 0) == 7u);      // the path rises: no bias held under it
+        CHECK(a.update(200, 200, 0, f, 0) == 8u);      // the path rises: no bias held under it
+        wotm_net::clock::DelayAdvice b;
+        CHECK(b.update(20, 20, 0, f, 0) == 2u);
+        CHECK(b.update(100, 100, 0, f, 1) == 5u);   // late while the round trip rose from 20 to 100 ms: the path's 5 frames, no bias on top
+        CHECK(b.bias() == 0);
         for (int k = 0; k < 20; ++k)
             a.update(200, 200, 0, f, +1);
         CHECK(a.update(200, 200, 0, f, 0) == 15u);
@@ -8493,6 +8531,46 @@ namespace
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 
+    // the delay advice waits for every member's first second of the fight, as in lockstep: on the clock every seat's frames are sealed
+    // whether its member runs or not, so a member still loading holds it back by what it proposed. Here Ana's uplink is held back 200 ms
+    // (a delay of 8 frames once advised) while Bia has not started (the clock starts without it); Ana's delay moves only once Bia played
+    TEST(clock_delay_advice_waits_for_every_members_first_second)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        cfg.clockStartTimeoutMs = 500;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        std::vector<std::unique_ptr<WorldMember>> ms;
+        for (const char *name : {"Ana", "Bia"})
+        {
+            lines.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorld(*lines.back(), cfg.port, name, 3) == "JOINED WRLD");
+        }
+        for (size_t i = 0; i < 2; ++i)
+        {
+            Member mm;
+            mm.match = p::keyValues(p::words(readUntil(*lines[i], "MATCH")));
+            ClientConfig c = clientFor(cfg.port, mm);
+            c.bots = p::seatList(mm.match.at("bots"), 8);
+            c.sendDelayMs = i == 0 ? 200 : 0;
+            ms.push_back(std::make_unique<WorldMember>());
+            std::string err;
+            CHECK(ms.back()->client.start(c, err));
+        }
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        CHECK(ana->client.waitStarted(5000) && bia->client.waitStarted(5000));
+        auto copy = playCopy(starts.wait());
+        const uint32_t startDelay = ana->client.delay();
+        ana->play();
+        std::this_thread::sleep_for(std::chrono::milliseconds(6000));
+        CHECK(ana->client.delay() == startDelay);
+        bia->play();
+        CHECK(waitFor([&] { return ana->client.delay() >= 6u; }, 10000));
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
     // the server stalls (its own CPU) for longer than a member may trail: on waking it seals the overdue frames at once, the members
     // get them in a burst and catch up, and nobody is taken out for the server's own stall
     TEST(clock_server_stall_takes_nobody_out)
@@ -8594,6 +8672,46 @@ namespace
         CHECK(waitFor([&] { return ana->frame > t + 20; }, 10000));
         CHECK(ana->inputsOf(t - 1).at(seat).bot() && !ana->inputsOf(t + 10).at(seat).bot());
         CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // a joiner takes a seat whose last holder proposed as far ahead as the server takes before it left: none of those proposals is
+    // acknowledged to the joiner, so its own start at its takeover frame and it plays the seat
+    TEST(clock_joiner_gets_nothing_of_the_seats_last_holder)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame && bia->frame > bia->client.takeoverFrame() + 10; }, 15000));
+        bia->ahead = 58;   // its proposals run to the lead the server takes (kClockLeadMs)
+        bia->pace = std::chrono::milliseconds(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        bia->halt();
+        const uint32_t biaAcked = bia->client.acked();
+        bia->client.stop();
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        auto cy = startJoiner(cfg, c, "Cy");
+        uint32_t ackedBefore = 0;   // the most the server acknowledged to Cy before its takeover
+        CHECK(waitFor([&] {
+            const uint32_t acked = cy->client.acked();
+            if (cy->client.takeoverFrame() != MatchClient::kNoFrame)   // read after: so that ack came before the takeover
+                return true;
+            ackedBefore = std::max(ackedBefore, acked);
+            return false;
+        }, 15000));
+        CHECK(biaAcked > 30u && ackedBefore < biaAcked);
+        const uint32_t t = cy->client.takeoverFrame();
+        const size_t seat = static_cast<size_t>(cy->client.localPlayer());
+        CHECK(waitFor([&] { return ana->frame > t + 60; }, 10000));
+        int repeats = 0;   // the test member presses a new pattern every frame: a frame that repeats the one before had no input of its
+        for (uint32_t f = t + 20; f < t + 50; ++f)
+            repeats += ana->inputsOf(f).at(seat) == ana->inputsOf(f - 1).at(seat) ? 1 : 0;
+        CHECK(repeats <= 2);
+        CHECK(cy->client.status() == MatchClient::Status::Running && !ana->failed && !cy->failed && !copy->failed);
     }
 
     // on the clock a member's own seat is a prediction until sealed: its proposal is what it predicts for that frame, and the sealed

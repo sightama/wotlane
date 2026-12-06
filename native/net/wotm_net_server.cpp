@@ -801,6 +801,8 @@ namespace wotm_net
         s.stats = {};
         s.endedAt = s.seatedAt = {};
         s.halfRate = c.halfRate;
+        if (m.clock.on)
+            m.clock.resetSeat(static_cast<size_t>(seat));
         proto::parsePick(m.monsters[static_cast<size_t>(seat)], c.pick);
         sendMembers(c.lobby);
         c.link->sendLine(matchLine(l, m, static_cast<size_t>(seat), s.token) + " join=1");
@@ -854,15 +856,8 @@ namespace wotm_net
             return;
         }
         const uint32_t t = newest + s.advised + 2u;
-        if (m.clock.on)   // the seal gives the seat bot inputs until t (sealFrame); nothing of a previous holder's counts
-        {
-            const size_t i = static_cast<size_t>(si);
-            m.clock.proposals[i] = clock::Proposals{};
-            m.clock.proposals[i].startAt(t);
-            m.clock.slack[i] = clock::Slack{};
-            m.clock.advice[i] = clock::DelayAdvice{};
-            m.clock.behindSince[i] = {};
-        }
+        if (m.clock.on)   // the seal gives the seat bot inputs until t (sealFrame); its proposals start there
+            m.clock.proposals[static_cast<size_t>(si)].startAt(t);
         else
             for (uint32_t f = m.inputs.nextMissing(si); f < t; ++f)
                 m.inputs.set(si, f, PadState::botInput());
@@ -2409,8 +2404,22 @@ namespace wotm_net
             std::snprintf(stats, sizeof stats, " rtt_ms=%u rtt_high_ms=%u rtt_level_ms=%u in_pkts=%u in_gap_avg_ms=%.0f in_gap_max_ms=%.0f behind_max=%u behind_avg=%.1f away=%d rb_budget=%u", rtt,
                           rttHighOf(s.peer), s.rtt.riseLevel(), w.packets, w.packets ? w.gapSumMs / w.packets : 0.0, w.gapMaxMs, w.behindMax,
                           w.behindSamples ? w.behindSum / w.behindSamples : 0.0, s.away ? 1 : 0, s.budget);
+            std::string clockStats;   // on the clock: how far its game trails the sealed frames (frames), and its proposals' slack
+            if (m.clock.on && m.clock.moving && !s.bot)
+            {
+                const uint32_t game = reach(m, i);
+                double least = 0, median = 0;
+                char c[120];
+                std::snprintf(c, sizeof c, " clock_lag=%d", static_cast<int>(m.clock.sealed) - static_cast<int>(game));
+                clockStats = c;
+                if (m.clock.slack[i].summary(least, median))
+                {
+                    std::snprintf(c, sizeof c, " slack_min_ms=%.0f slack_med_ms=%.0f", least, median);
+                    clockStats += c;
+                }
+            }
             diagEvent(l, "player=" + s.name + " slot=" + std::to_string(i) + " transport=" + (s.peer.ws ? "ws" : "enet") + " hz=" +
-                             std::to_string(60 / m.step) + " delay=" + std::to_string(s.advised) + stats);
+                             std::to_string(60 / m.step) + " delay=" + std::to_string(s.advised) + stats + clockStats);
         }
     }
 
@@ -2810,10 +2819,10 @@ namespace wotm_net
             bool anyActive = false, allReady = true;
             for (size_t i = 0; i < m.slots.size(); ++i)
             {
-                if (!m.slots[i].peer || m.slots[i].gone)
+                if (!m.slots[i].peer || m.slots[i].gone || (m.clock.on && m.slots[i].bot))
                     continue;
                 anyActive = true;
-                if (m.inputs.nextMissing(static_cast<int>(i)) < readyFrame)
+                if (ownAck(m, i) < readyFrame)   // on the clock every seat is sealed whether its member sent anything: what it sent counts
                 {
                     allReady = false;
                     break;

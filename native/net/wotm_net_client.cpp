@@ -487,6 +487,12 @@ namespace wotm_net
         return inputs_.firstMissing();
     }
 
+    uint32_t MatchClient::acked() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return serverAck_;
+    }
+
     void MatchClient::setBudget(uint32_t frames)
     {
         std::lock_guard<std::mutex> lk(mu_);

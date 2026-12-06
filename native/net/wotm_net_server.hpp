@@ -338,6 +338,15 @@ namespace wotm_net
                 std::vector<clock::DelayAdvice> advice;    // per seat: its delay from its own path and its slack
                 // per seat: since when its inputs (proposed or acknowledged) trail the sealed frames by more than clockBehindMs ({}: not)
                 std::vector<Clock::time_point> behindSince;
+
+                // a seat's next holder starts with nothing of the previous one's: no proposals (so no ack of them), slack or delay
+                void resetSeat(size_t i)
+                {
+                    proposals[i] = clock::Proposals{};
+                    slack[i] = clock::Slack{};
+                    advice[i] = clock::DelayAdvice{};
+                    behindSince[i] = {};
+                }
             } clock;
         };
 
