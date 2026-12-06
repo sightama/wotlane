@@ -267,6 +267,7 @@ static void watchKeys()
 }
 } // namespace wotm_live
 
+#include "wotm_thin.inc"           // thin spectators: the captured frame recorded and played back (before the capture, which calls it)
 #include "wotm_framecapture.inc"   // HUD, text and fade hooks, chase camera, scene and frame capture, damage numbers
 
 void wotmFontSetTexId(const uint8_t *rdram, uint32_t node)

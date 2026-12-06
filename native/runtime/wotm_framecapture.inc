@@ -617,7 +617,7 @@ static bool g_sceneFresh[kMaxViews] = {};
 void wotmCaptureScene(const uint8_t *rdram, int view)
 {
     wotm_live::Capture &c = wotm_live::capture();
-    if (!rdram || !c.on.load(std::memory_order_relaxed) || view < 0 || view >= wotm_live::kMaxViews)
+    if (!rdram || !(c.on.load(std::memory_order_relaxed) || wotm_thin::recording()) || view < 0 || view >= wotm_live::kMaxViews)
         return;
     const wotm::Ram ram{rdram, PS2_RAM_SIZE};
     const uint32_t wc = ram.u32(wotm::addr::world);
@@ -653,7 +653,7 @@ void wotmCaptureFadeStep(const uint8_t *rdram)
     for (bool &f : wotm_live::g_sceneFresh)
         f = false;
     wotm_live::Capture &c = wotm_live::capture();
-    if (!rdram || !c.on.load(std::memory_order_relaxed))
+    if (!rdram || !(c.on.load(std::memory_order_relaxed) || wotm_thin::recording()))
         return;
     wotm::Snapshot sn = std::move(wotm_live::g_sceneSnap[0]);
     sn.fx.clear();
@@ -720,7 +720,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
     std::vector<wotm::Scene::CsColorAtDraw> &csColor = pending.csColor;
     const bool haveScene = pending.haveScene;
     const bool *haveView = pending.haveView;
-    if (!rdram || !c.on.load(std::memory_order_relaxed) || wotm_live::g_loadFreeze.load(std::memory_order_relaxed))
+    if (!rdram || !(c.on.load(std::memory_order_relaxed) || wotm_thin::recording()) || wotm_live::g_loadFreeze.load(std::memory_order_relaxed))
         return;
     const wotm::Ram ram{rdram, PS2_RAM_SIZE};
     const uint32_t wc = ram.u32(wotm::addr::world);
@@ -867,6 +867,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
         sn.chase->fields = sn.fields;
         sn.chase->hostT = sn.hostT;
     }
+    wotm_thin::captured(sn);   // thin spectators: the copy sends it, the round-trip check draws what came back (wotm_thin.inc)
     std::lock_guard<std::mutex> lk(c.m);
     c.publish(std::move(sn));
 }

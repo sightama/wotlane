@@ -1,0 +1,282 @@
+// ABOUTME: Thin spectators (docs/investigacoes/2026-12-06/thin-client): the captured frame's drawing recorded as bytes and played back,
+// ABOUTME: the server's copy sending it (WOTM_THIN_STREAM), a spectator drawing it with no game (WOTM_THIN), a round-trip check (WOTM_THIN_SELFTEST).
+#include "wotm_scenestream.hpp"
+
+// the match connection (wotm_overrides.cpp, wotm_sync::g_net): the copy's drawing out, a thin spectator's in
+void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes);
+bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes);
+bool wotmNetRunning();
+
+namespace wotm
+{
+// The field list of each struct the drawing reads (wotm_scenestream.hpp): the writer and the reader go through the same list. A field
+// added to one of these structs must be added here, or a thin spectator draws without it (the sizes below stop the build until then)
+template <class S, class T> using IfIs = std::enable_if_t<std::is_same_v<std::remove_const_t<S>, T>>;
+template <class A, class S> IfIs<S, M4> io(A &a, S &s) { a(s.m); }
+template <class A, class S> IfIs<S, GameCamera> io(A &a, S &s) { a(s.ok), a(s.pos), a(s.fwd), a(s.up), a(s.fovy); }
+template <class A, class S> IfIs<S, ViewCtx> io(A &a, S &s) { a(s.view), a(s.cx), a(s.cy), a(s.w), a(s.h), a(s.grid); }
+template <class A, class S> IfIs<S, ParaLights> io(A &a, S &s) { a(s.dir), a(s.col); }
+template <class A, class S> IfIs<S, Fog> io(A &a, S &s) { a(s.fa), a(s.maxVal), a(s.fb), a(s.col); }
+template <class A, class S> IfIs<S, HudAnchor> io(A &a, S &s) { a(s.x), a(s.y), a(s.w), a(s.view); }
+template <class A, class S> IfIs<S, Sprite> io(A &a, S &s)
+{
+    a(s.pos), a(s.size), a(s.rot), a(s.rgba), a(s.texId), a(s.tex0), a(s.uv), a(s.gsCol), a(s.aref), a(s.opaque), a(s.key), a(s.step),
+        a(s.grav);
+}
+template <class A, class S> IfIs<S, TextQuad> io(A &a, S &s)
+{
+    a(s.u0), a(s.v0), a(s.u1), a(s.v1), a(s.x0), a(s.y0), a(s.x1), a(s.y1), a(s.r), a(s.g), a(s.b), a(s.a), a(s.tex0), a(s.toEdge);
+}
+template <class A, class S> IfIs<S, ScreenRect> io(A &a, S &s)
+{
+    a(s.x0), a(s.y0), a(s.x1), a(s.y1), a(s.r), a(s.g), a(s.b), a(s.a), a(s.underText), a(s.barView), a(s.tex0), a(s.u0), a(s.v0),
+        a(s.u1), a(s.v1), a(s.anchor);
+}
+// every field but the palette, which goes once per frame in a table (several items share one block: recordItems)
+template <class A, class S> IfIs<S, DrawItem> io(A &a, S &s)
+{
+    a(s.m), a(s.node), a(s.animPkt), a(s.lodIdx), a(s.blend), a(s.fade), a(s.uvOff), a(s.color), a(s.spec), a(s.ownLight), a(s.lightObj),
+        a(s.env), a(s.envK), a(s.hudId), a(s.btnId), a(s.cs), a(s.aref), a(s.zmsk), a(s.lodX), a(s.ptN), a(s.ptRel), a(s.ptCol), a(s.ptFall),
+        a(s.palBlk);
+}
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu   // the 64-bit builds; wasm32 has the same fields
+static_assert(sizeof(GameCamera) == 44 && sizeof(ViewCtx) == 24 && sizeof(ParaLights) == 84 && sizeof(Fog) == 24 &&
+              sizeof(HudAnchor) == 24 && sizeof(Sprite) == 104 && sizeof(TextQuad) == 56 && sizeof(ScreenRect) == 56 &&
+              sizeof(DrawItem) == 360 && sizeof(ShadowBlocker) == 80,
+              "a struct the drawing reads changed: update its field list in wotm_thin.inc");
+#endif
+}
+
+namespace wotm_thin
+{
+using wotm::scenestream::In;
+using wotm::scenestream::Out;
+constexpr uint32_t kMagic = 0x31535457u;   // "WTS1": the recorded frame's layout; a reader refuses any other
+
+using Palette = std::vector<wotm::M4>;
+// the palettes of a frame's items, each once, by the block it was copied from (DrawItem::pal shares one copy per block)
+struct Palettes
+{
+    std::vector<const Palette *> list;
+    std::unordered_map<const Palette *, uint32_t> index;
+    void add(const std::vector<wotm::DrawItem> &items)
+    {
+        for (const wotm::DrawItem &d : items)
+            if (d.pal && index.emplace(d.pal.get(), static_cast<uint32_t>(list.size() + 1)).second)
+                list.push_back(d.pal.get());
+    }
+};
+
+static void recordItems(Out &o, const std::vector<wotm::DrawItem> &items, const Palettes &pals)
+{
+    o(static_cast<uint32_t>(items.size()));
+    for (const wotm::DrawItem &d : items)
+    {
+        o(d);
+        o(d.pal ? pals.index.at(d.pal.get()) : 0u);   // 0: none (the drawing reads it from RAM)
+    }
+}
+static void playItems(In &in, std::vector<wotm::DrawItem> &items, const std::vector<std::shared_ptr<Palette>> &pals)
+{
+    uint32_t n = 0;
+    in(n);
+    if (n > in.left())   // every item takes more than a byte
+    {
+        in.fail();
+        items.clear();
+        return;
+    }
+    items.resize(n);
+    for (wotm::DrawItem &d : items)
+    {
+        in(d);
+        uint32_t p = 0;
+        in(p);
+        if (p > pals.size())
+        {
+            in.fail();
+            items.clear();
+            return;
+        }
+        d.pal = p ? pals[p - 1] : nullptr;
+    }
+}
+
+// The frame's drawing as bytes: what the present draws from a snapshot, without the particles (they draw from a copy of the particle
+// RAM), the lens flares, photo mode's lights and emitters, other views and the chase view (docs/investigacoes/2026-12-06/thin-client,
+// section 3)
+static std::vector<uint8_t> record(const wotm::Snapshot &s)
+{
+    Palettes pals;
+    for (const auto *v : {&s.items, &s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
+        pals.add(*v);
+    for (const wotm::ShadowBlocker &b : s.shadows)
+        pals.add(b.casters);
+    Out o;
+    o(kMagic);
+    o(static_cast<uint32_t>(pals.list.size()));
+    for (const Palette *p : pals.list)
+        o(*p);
+    for (const auto *v : {&s.items, &s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
+        recordItems(o, *v, pals);
+    o(s.sprites);
+    o(static_cast<uint32_t>(s.shadows.size()));
+    for (const wotm::ShadowBlocker &b : s.shadows)
+    {
+        o(b.index), o(b.origin), o(b.extent), o(b.shadowCs), o(b.casterNodes);
+        recordItems(o, b.casters, pals);
+    }
+    o(s.screenRects), o(s.screenPolys), o(s.anchors), o(s.lights), o(s.fog), o(s.cam), o(s.vctx);
+    o(s.g), o(s.fields), o(s.culled), o(s.valid), o(s.paused);
+    return o.take();
+}
+
+// back into a snapshot; false (and `s` not to be drawn) for bytes that are not a whole recorded frame
+static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s)
+{
+    In in(bytes);
+    uint32_t magic = 0, n = 0;
+    in(magic), in(n);
+    if (magic != kMagic || !in.ok() || n > in.left())
+        return false;
+    std::vector<std::shared_ptr<Palette>> pals(n);
+    for (auto &p : pals)
+    {
+        p = std::make_shared<Palette>();
+        in(*p);
+    }
+    for (auto *v : {&s.items, &s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
+        playItems(in, *v, pals);
+    in(s.sprites);
+    in(n);
+    if (!in.ok() || n > in.left())
+        return false;
+    s.shadows.resize(n);
+    for (wotm::ShadowBlocker &b : s.shadows)
+    {
+        in(b.index), in(b.origin), in(b.extent), in(b.shadowCs), in(b.casterNodes);
+        playItems(in, b.casters, pals);
+    }
+    in(s.screenRects), in(s.screenPolys), in(s.anchors), in(s.lights), in(s.fog), in(s.cam), in(s.vctx);
+    in(s.g), in(s.fields), in(s.culled), in(s.valid), in(s.paused);
+    return in.done();
+}
+
+static bool envOn(const char *name)
+{
+    const char *e = std::getenv(name);
+    return e && e[0] == '1';
+}
+// the server's copy with thin spectators: it records every frame and sends it (the server forwards the newest to each)
+static bool streaming()
+{
+    static const bool on = envOn("WOTM_THIN_STREAM");
+    return on;
+}
+// every captured frame is recorded, played back and drawn from what came back, and recorded again to compare: the drawing a thin
+// spectator gets, checked on one machine
+static bool selftest()
+{
+    static const bool on = envOn("WOTM_THIN_SELFTEST");
+    return on;
+}
+// frames are captured although no window presents them (the copy is headless)
+static bool recording() { return streaming() || selftest(); }
+
+static double msSince(std::chrono::steady_clock::time_point t)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+
+// A captured frame on its way to the present (wotmCollectFrame): the copy sends it; the round-trip check swaps it for what came back
+static void captured(wotm::Snapshot &s)
+{
+    if (!recording())
+        return;
+    static unsigned frames = 0, bad = 0;
+    static double bytesSum = 0, bytesMax = 0, recordMs = 0, playMs = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<uint8_t> bytes = record(s);
+    recordMs += msSince(t0);
+    bytesSum += static_cast<double>(bytes.size());
+    bytesMax = std::max(bytesMax, static_cast<double>(bytes.size()));
+    if (streaming())
+        wotmNetSendScene(s.g, bytes);
+    if (selftest())
+    {
+        const auto t1 = std::chrono::steady_clock::now();
+        wotm::Snapshot back;
+        const bool ok = play(bytes, back);
+        playMs += msSince(t1);
+        if (!ok || record(back) != bytes)
+            ++bad;
+        else
+        {
+            back.hostT = s.hostT;
+            back.fxCam = s.fxCam;
+            s = std::move(back);
+        }
+    }
+    if (++frames % 300u == 0u)
+    {
+        std::fprintf(stderr, "[thin] %s: 300 frames recorded, %.1f KB a frame (largest %.1f), record %.2f ms%s",
+                     streaming() ? "stream" : "round trip", bytesSum / 300.0 / 1024.0, bytesMax / 1024.0, recordMs / 300.0,
+                     selftest() ? "" : "\n");
+        if (selftest())
+            std::fprintf(stderr, ", play %.2f ms, %u that did not come back the same\n", playMs / 300.0, bad);
+        bytesSum = bytesMax = recordMs = playMs = 0;
+        bad = 0;
+    }
+}
+} // namespace wotm_thin
+
+// WOTM_THIN=1 (MATCH thin=1): this game only draws the server copy's frames. It loads the fight's level as a spectator does, then at
+// the fight's first frame boundary (wotm_overrides.cpp) stops its game here and publishes each frame that arrives, until the match ends
+bool wotmThin()
+{
+    static const bool on = wotm_thin::envOn("WOTM_THIN");
+    return on;
+}
+
+void wotmThinWatch()
+{
+    std::fprintf(stderr, "[thin] the fight's level is loaded: drawing the server's frames from here, with no game\n");
+    unsigned shown = 0, bad = 0;
+    double bytes = 0, playMs = 0;
+    auto since = std::chrono::steady_clock::now();
+    uint32_t frame = 0;
+    std::vector<uint8_t> b;
+    while (wotmNetRunning())
+    {
+        if (!wotmNetTakeScene(frame, b))
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        wotm::Snapshot s;
+        if (!wotm_thin::play(b, s))
+        {
+            ++bad;
+            continue;
+        }
+        playMs += wotm_thin::msSince(t0);
+        bytes += static_cast<double>(b.size());
+        s.hostT = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();   // as wotm_live::hostNow
+        {
+            wotm_live::Capture &c = wotm_live::capture();
+            std::lock_guard<std::mutex> lk(c.m);
+            c.publish(std::move(s));
+        }
+        if (++shown % 300u == 0u)
+        {
+            const double secs = wotm_thin::msSince(since) / 1000.0;
+            std::fprintf(stderr, "[thin] frame %u: 300 frames drawn in %.1f s (%.1f a second), %.0f kbit/s, play %.2f ms, %u refused\n", frame,
+                         secs, 300.0 / secs, bytes * 8.0 / 1000.0 / secs, playMs / 300.0, bad);
+            since = std::chrono::steady_clock::now();
+            bytes = playMs = 0;
+            bad = 0;
+        }
+    }
+    std::fprintf(stderr, "[thin] the match ended after %u frame(s) drawn\n", shown);
+}
