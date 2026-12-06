@@ -801,7 +801,8 @@ namespace wotm_net
         s.stats = {};
         s.endedAt = s.seatedAt = {};
         s.halfRate = c.halfRate;
-        if (m.clock.on)
+        s.rtt = {}, s.budget = 0, s.away = false;   // the new holder's figures are its own
+        if (m.clock.on && m.started)   // before the start every seat's clock figures are made fresh then
             m.clock.resetSeat(static_cast<size_t>(seat));
         proto::parsePick(m.monsters[static_cast<size_t>(seat)], c.pick);
         sendMembers(c.lobby);
@@ -2847,12 +2848,12 @@ namespace wotm_net
                 Slot &s = m.slots[i];
                 if (!s.peer || s.gone)
                     continue;
-                const int change = m.clock.moving ? m.clock.slack[i].change(now, frame) : 0;
                 clock::DelayAdvice &advice = m.clock.advice[i];
-                const uint32_t d = advice.update(s.rtt.riseLevel(), s.rtt.fallLevel(), s.budget, frame, change);
+                const uint32_t d = m.clock.moving   // before the frames move no proposal is early or late
+                                       ? advice.update(s.rtt.riseLevel(), s.rtt.fallLevel(), s.budget, frame, m.clock.slack[i], now)
+                                       : advice.update(s.rtt.riseLevel(), s.rtt.fallLevel(), s.budget, frame, 0);
                 if (d == s.advised)
                     continue;
-                m.clock.slack[i].restart(now);   // what it sends next is not yet at the new delay (it moves a frame at a time)
                 log("lobby %s: %s's delay %u -> %u frame(s) (own round trip %u ms, window %u: %u, slack %+d)", l.code.c_str(), s.name.c_str(),
                     s.advised, d, s.rtt.riseLevel(), s.budget, advice.own(), advice.bias());
                 diagEvent(l, "event=delay player=" + s.name + " from=" + std::to_string(s.advised) + " to=" + std::to_string(d) +

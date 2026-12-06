@@ -70,6 +70,7 @@ namespace wotm_net
         // the newest frame any seat's inputs reach: a spectator's lag is this less the frame it has run (the overlay's "n frames behind")
         uint32_t newestFrame() const;
         uint32_t delay() const;   // this player's current input delay (it follows the server's Pace advice one frame at a time)
+        uint32_t delayTarget() const;   // the delay the server advised last (Pace), which delay() moves to
         uint32_t acked() const;   // the first of this player's own frames the server says it lacks (what it resends from)
         std::vector<std::string> names() const;
         uint32_t rttMs() const { return rtt_.load(); }

@@ -197,10 +197,21 @@ namespace wotm_net::clock
                            down = adviseDelay(static_cast<uint32_t>(fallRttMs + kFallMarginFrames * frameMs), window, frameMs);
             const uint32_t before = own_;
             own_ = up >= own_ ? up : std::min(own_, down);
-            if (own_ > before && slackChange > 0)
+            if (before != 0 && own_ > before && slackChange > 0)   // 0: its first figures, no path it had rose
                 slackChange = 0;
             bias_ = std::clamp(bias_ + slackChange, 1 - static_cast<int>(own_), static_cast<int>(kMaxDelayFrames) - static_cast<int>(own_));
             return static_cast<uint32_t>(static_cast<int>(own_) + bias_);
+        }
+        // with the slack's verdict now: the slack starts over when the delay moved (what the member sends next is not at the new delay
+        // yet: it moves a frame at a time) or its verdict moved the bias (spent, even when the path moved the delay back)
+        uint32_t update(uint32_t riseRttMs, uint32_t fallRttMs, uint32_t window, double frameMs, Slack &slack, Slack::Clock::time_point now)
+        {
+            const int bias = bias_;
+            const uint32_t before = static_cast<uint32_t>(static_cast<int>(own_) + bias_);
+            const uint32_t d = update(riseRttMs, fallRttMs, window, frameMs, slack.change(now, frameMs));
+            if (d != before || bias_ != bias)
+                slack.restart(now);
+            return d;
         }
         uint32_t own() const { return own_; }
         int bias() const { return bias_; }

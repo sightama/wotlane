@@ -246,6 +246,26 @@ namespace
         CHECK(s.change(t + std::chrono::milliseconds(130), f) == 0);
     }
 
+    // the slack's verdict is spent once it moved the bias, even when the path moved the other way and the delay stayed: the slack starts
+    // over and the same window does not move it again
+    TEST(clock_delay_advice_spends_the_slacks_verdict_once)
+    {
+        using C = wotm_net::clock::Slack::Clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        wotm_net::clock::DelayAdvice a;
+        CHECK(a.update(80, 80, 0, f, s, t0) == 4u);   // its first delay: the slack holds what was sent before it
+        for (int t = 2100; t <= 9100; t += 100)        // then a full window of early proposals
+            s.add(t0 + ms(t), 60.0);
+        CHECK(a.update(110, 110, 0, f, s, t0 + ms(9100)) == 4u);   // the path's 5 frames, the slack's -1
+        CHECK(a.bias() == -1);
+        s.add(t0 + ms(9200), 60.0);
+        CHECK(a.update(110, 110, 0, f, s, t0 + ms(9200)) == 4u);   // not counted twice
+        CHECK(a.bias() == -1);
+    }
+
     // a member that stopped sending says nothing about its delay: an old sample alone, or a quiet window, lowers nothing
     TEST(clock_slack_lowers_nothing_on_silence)
     {
@@ -281,6 +301,8 @@ namespace
         CHECK(b.update(20, 20, 0, f, 0) == 2u);
         CHECK(b.update(100, 100, 0, f, 1) == 5u);   // late while the round trip rose from 20 to 100 ms: the path's 5 frames, no bias on top
         CHECK(b.bias() == 0);
+        wotm_net::clock::DelayAdvice c;   // its first figures: lateness then is no rise of a path it had, so it counts
+        CHECK(c.update(20, 20, 0, f, 1) == 3u);
         for (int k = 0; k < 20; ++k)
             a.update(200, 200, 0, f, +1);
         CHECK(a.update(200, 200, 0, f, 0) == 15u);
@@ -8674,6 +8696,63 @@ namespace
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 
+    // a seat keeps none of its last holder's figures either: Bia declared a rollback window of 3 (its delay down to 1) and left; Cy, with
+    // none, is advised what its own path needs (2 frames on loopback), not 3 less
+    TEST(clock_joiner_gets_none_of_the_last_holders_figures)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        bia->client.setBudget(3);
+        CHECK(waitFor([&] { return bia->client.delayTarget() == 1u; }, 10000));
+        bia->halt();
+        bia->client.stop();
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        uint32_t least = 99;
+        for (int k = 0; k < 30; ++k, std::this_thread::sleep_for(std::chrono::milliseconds(100)))
+            least = std::min(least, cy->client.delayTarget());
+        CHECK(least >= 2u);
+        CHECK(cy->client.status() == MatchClient::Status::Running && !ana->failed && !cy->failed && !copy->failed);
+    }
+
+    // a world member that joins after the fight was made but before it started (the others' games still loading) is a joiner too: it
+    // takes its seat once the fight runs (the clock's figures for every seat are made at the start)
+    TEST(clock_joiner_before_the_start_takes_its_seat)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        Member mm;
+        mm.match = p::keyValues(p::words(readUntil(a, "MATCH")));   // the fight is made; Ana's game has not reached it
+        CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
+        const auto biaMatch = p::keyValues(p::words(readUntil(b, "MATCH")));
+        CHECK(biaMatch.count("join") && biaMatch.at("join") == "1");
+        ClientConfig c = clientFor(cfg.port, mm);
+        c.bots = p::seatList(mm.match.at("bots"), 8);
+        WorldMember ana;
+        std::string err;
+        CHECK(ana.client.start(c, err) && ana.client.waitStarted(5000));
+        ana.play();
+        auto copy = playCopy(starts.wait());
+        WorldMember bia;
+        bia.joiner = true;
+        CHECK(bia.client.start(joinerConfig(cfg, biaMatch), err) && bia.client.waitStarted(10000));
+        bia.play();
+        CHECK(waitFor([&] { return bia.client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(waitFor([&] { return bia.frame > bia.client.takeoverFrame() + 30; }, 10000));
+        CHECK(!ana.failed && !bia.failed && !copy->failed);
+    }
+
     // a joiner takes a seat whose last holder proposed as far ahead as the server takes before it left: none of those proposals is
     // acknowledged to the joiner, so its own start at its takeover frame and it plays the seat
     TEST(clock_joiner_gets_nothing_of_the_seats_last_holder)
@@ -8695,16 +8774,18 @@ namespace
         bia->client.stop();
         CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
         auto cy = startJoiner(cfg, c, "Cy");
-        uint32_t ackedBefore = 0;   // the most the server acknowledged to Cy before its takeover
+        uint32_t ackedBefore = 0;   // the most the server acknowledged to Cy before it saw its takeover
         CHECK(waitFor([&] {
             const uint32_t acked = cy->client.acked();
-            if (cy->client.takeoverFrame() != MatchClient::kNoFrame)   // read after: so that ack came before the takeover
+            if (cy->client.takeoverFrame() != MatchClient::kNoFrame)   // read after: so that ack came before Cy saw the takeover
                 return true;
             ackedBefore = std::max(ackedBefore, acked);
             return false;
         }, 15000));
-        CHECK(biaAcked > 30u && ackedBefore < biaAcked);
         const uint32_t t = cy->client.takeoverFrame();
+        // before its takeover Cy's own frames are acknowledged up to its start delay at most; the takeover's own ack (t) can come on
+        // the inputs' channel before the Takeover on the control channel
+        CHECK(biaAcked > 30u && (ackedBefore <= wotm_net::clock::kMaxDelayFrames || ackedBefore == t));
         const size_t seat = static_cast<size_t>(cy->client.localPlayer());
         CHECK(waitFor([&] { return ana->frame > t + 60; }, 10000));
         int repeats = 0;   // the test member presses a new pattern every frame: a frame that repeats the one before had no input of its

@@ -386,6 +386,12 @@ namespace wotm_net
         return schedule_.delay();
     }
 
+    uint32_t MatchClient::delayTarget() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return schedule_.target();
+    }
+
     std::vector<std::string> MatchClient::names() const
     {
         std::lock_guard<std::mutex> lk(mu_);
