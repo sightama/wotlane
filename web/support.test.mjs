@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-const { supportProblem, mainThreadFiles, fileSize, guardPointerLock } = createRequire(import.meta.url)('./support.js');
+const { supportProblem, mainThreadFiles, fileSize, guardPointerLock, isIos } = createRequire(import.meta.url)('./support.js');
 const chrome = { chromium: true, firefox: false, jspi: true, isolated: true, ios: false };
 const firefox = { ...chrome, chromium: false, firefox: true };
 const safari = { ...chrome, chromium: false, firefox: false, safari: true };
@@ -89,4 +89,13 @@ test('an element without pointer lock is left alone', () => {
   const el = {};
   guardPointerLock(el);
   assert.equal('requestPointerLock' in el, false);
+});
+
+test('an iPhone or iPad from its user agent, and an iPad asking for the desktop site (a Mac user agent) from its touch points', () => {
+  assert.equal(isIos({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1' }), true);
+  assert.equal(isIos({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/140.0 Mobile/15E148 Safari/604.1' }), true);
+  const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15';
+  assert.equal(isIos({ userAgent: mac, platform: 'MacIntel', maxTouchPoints: 5 }), true);
+  assert.equal(isIos({ userAgent: mac, platform: 'MacIntel', maxTouchPoints: 0 }), false);
+  assert.equal(isIos({}), false);
 });

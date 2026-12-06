@@ -45,6 +45,11 @@ function guardPointerLock(el) {
   };
 }
 
+// an iPhone or iPad, from a navigator: an iPad asks for the desktop site (a Macintosh user agent), so touch points tell it from a Mac
+function isIos(nav) {
+  return /iPhone|iPad|iPod/.test(nav.userAgent ?? '') || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1);
+}
+
 // the facts above, read from this browser
 function browserFacts() {
   const brands = navigator.userAgentData?.brands ?? [];
@@ -54,15 +59,15 @@ function browserFacts() {
     safari: /Version\/[\d.]+ .*Safari\//.test(navigator.userAgent) && !brands.some((b) => b.brand === 'Chromium'),
     jspi: typeof WebAssembly.Suspending === 'function',
     isolated: globalThis.crossOriginIsolated === true,
-    // an iPad asks for the desktop site (a Macintosh user agent), so touch points tell it from a Mac
-    ios: /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
+    ios: isIos(navigator),
   };
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { supportProblem, mainThreadFiles, fileSize, guardPointerLock };
+if (typeof module !== 'undefined' && module.exports) module.exports = { supportProblem, mainThreadFiles, fileSize, guardPointerLock, isIos };
 else {
   globalThis.wotmSupportProblem = () => supportProblem(browserFacts());
   globalThis.wotmMainThreadFiles = () => mainThreadFiles(browserFacts());
   globalThis.wotmFileSize = fileSize;
   globalThis.wotmGuardPointerLock = guardPointerLock;
+  globalThis.wotmIsIos = isIos;
 }
