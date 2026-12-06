@@ -430,6 +430,46 @@ namespace
         CHECK(taps.sample(kTapNone, 190.0) == kTapNone);
     }
 
+    // UP held through the samples and let go during a wait, X tapped in the same wait: a sample with nothing down comes between them.
+    // The game's menus take one press per player until a frame where no button is down (inputGetInput's latch, cleared by inputUpdate),
+    // so UP running straight into X made the confirmation miss X (#334)
+    TEST(pad_tap_after_a_hold_released_in_the_wait_comes_after_a_sample_with_nothing_down)
+    {
+        wotm::keylatch::Taps taps;
+        CHECK(taps.sample(pressed(kTapUp), 0.0) == pressed(kTapUp));
+        CHECK(taps.sample(pressed(kTapUp), 16.0) == pressed(kTapUp));
+        taps.poll(kTapNone, 40.0);
+        taps.poll(pressed(kTapCross), 300.0);
+        taps.poll(kTapNone, 500.0);
+        CHECK(taps.sample(kTapNone, 700.0) == kTapNone);
+        CHECK(taps.sample(kTapNone, 716.0) == pressed(kTapCross));
+        CHECK(taps.sample(kTapNone, 732.0) == kTapNone);
+    }
+
+    // UP let go during a wait (seen by its poll) and X pressed only as the wait ends (first seen by the sample): a sample with nothing
+    // down still comes first, as the release really came before X
+    TEST(pad_press_at_the_end_of_a_wait_after_a_release_in_it_comes_after_a_sample_with_nothing_down)
+    {
+        wotm::keylatch::Taps taps;
+        CHECK(taps.sample(pressed(kTapUp), 0.0) == pressed(kTapUp));
+        CHECK(taps.sample(pressed(kTapUp), 16.0) == pressed(kTapUp));
+        taps.poll(kTapNone, 40.0);
+        CHECK(taps.sample(pressed(kTapCross), 700.0) == kTapNone);
+        CHECK(taps.sample(pressed(kTapCross), 716.0) == pressed(kTapCross));
+        CHECK(taps.sample(kTapNone, 732.0) == kTapNone);
+    }
+
+    // with no wait, a press of X in the same sample that lets go of UP goes out with that sample, as the pad has it (no frame added
+    // to live play)
+    TEST(pad_live_roll_from_one_button_to_another_is_not_delayed)
+    {
+        wotm::keylatch::Taps taps;
+        CHECK(taps.sample(pressed(kTapUp), 0.0) == pressed(kTapUp));
+        CHECK(taps.sample(pressed(kTapCross), 16.0) == pressed(kTapCross));
+        CHECK(taps.live());
+        CHECK(taps.sample(kTapNone, 32.0) == kTapNone);
+    }
+
     // a button held before the wait (walking, blocking) stays held while a tap of another one goes through
     TEST(pad_tap_during_a_hold_keeps_the_hold)
     {
