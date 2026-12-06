@@ -34,7 +34,7 @@ namespace wotm_net::proto
     constexpr int kWireClock = 6;
     constexpr int kWireThin = 8;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
-    constexpr int kMaxPlayers = 8;   // 4 in the game's player slots and 4 in AI slots driven by the network (wotm_multi.inc)
+    constexpr int kMaxPlayers = 16;   // 4 in the game's player slots and up to 12 in AI slots driven by the network (wotm_multi.inc); past 8 the world only
     constexpr uint16_t kDefaultPort = 7777;
     constexpr uint16_t kDefaultMasterPort = 7778;   // the master server (list of public servers, wotm_net_master.hpp)
     constexpr const char *kDefaultServer = "35.185.58.174:7777";   // the always-on shared game server (tools/net_lobby.py DEFAULT_SERVER,

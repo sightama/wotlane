@@ -37,6 +37,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -1373,6 +1374,16 @@ namespace
         std::vector<uint8_t> cut = p::encode(s);
         cut.pop_back();
         CHECK(!p::decode(cut, back));
+    }
+
+    // a world of 16 seats: the copy's kills and deaths of all 16 travel
+    TEST(proto_score_carries_sixteen_seats)
+    {
+        CHECK(p::kMaxPlayers == 16);
+        p::Score s{9, std::vector<uint16_t>(16, 0), std::vector<uint16_t>(16, 0)};
+        s.kills[15] = 3, s.deaths[8] = 2;
+        p::Score back;
+        CHECK(p::decode(p::encode(s), back) && back.kills == s.kills && back.deaths == s.deaths);
     }
 
     TEST(proto_inputs_roundtrip_with_repeated_states)
@@ -6228,6 +6239,95 @@ namespace
         cfg.port = freePort();
         Server pinned(cfg);
         CHECK(pinned.start(err));
+    }
+
+    // more than 8 players is a world setting: a build of 16 controllers and the big-fight tables (pinned) and its own seats; lobbies
+    // stay at 8
+    TEST(players_past_eight_need_the_world_with_its_build_pinned)
+    {
+        CHECK(Server::kMaxLobbyPlayers == 8);
+        ServerConfig cfg = testConfig();
+        cfg.maxPlayers = 16;
+        cfg.log = false;
+        std::string err;
+        Server noWorld(cfg);
+        CHECK(!noWorld.start(err) && err.find("--world") != std::string::npos);
+        cfg.world = true;
+        cfg.port = freePort();
+        Server unpinned(cfg);
+        CHECK(!unpinned.start(err) && err.find("--world-build") != std::string::npos);
+        cfg.worldBuild = "b1";
+        cfg.port = freePort();
+        Server pinned(cfg);
+        CHECK(pinned.start(err));
+    }
+
+    ServerConfig sixteenSeatWorld()
+    {
+        ServerConfig c = worldConfig();
+        c.maxPlayers = 16;
+        c.worldBuild = "b1";
+        return c;
+    }
+
+    TEST(world_with_sixteen_seats_seats_sixteen_monsters)
+    {
+        ServerConfig cfg = sixteenSeatWorld();
+        RunningServer rs(cfg);
+        LineSocket s;
+        CHECK(joinWorld(s, cfg.port, "P0", kWorldPicks[0]) == "JOINED WRLD");
+        const auto m = p::keyValues(p::words(readUntil(s, "MATCH")));
+        CHECK(m.at("players") == "16" && m.at("you") == "0");
+        CHECK(m.at("bots") == "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15");
+        CHECK(splitList(m.at("names")).size() == 16u);
+        const std::vector<std::string> monsters = splitList(m.at("monsters"));
+        CHECK(monsters.size() == 16u);
+        std::map<int, int> perSpecies;
+        for (const std::string &x : monsters)
+            ++perSpecies[std::atoi(x.c_str())];
+        for (const auto &kv : perSpecies)
+            CHECK(wotm_monsters::playable(kv.first) && kv.second <= wotm_monsters::kMaxOfOne);
+    }
+
+    TEST(world_with_sixteen_seats_seats_nine_humans_before_the_bots)
+    {
+        ServerConfig cfg = sixteenSeatWorld();
+        cfg.worldStartWaitMs = 1500;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> ms;
+        for (int i = 0; i < 9; ++i)
+        {
+            ms.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorld(*ms.back(), cfg.port, "P" + std::to_string(i), kWorldPicks[i % 8]) == "JOINED WRLD");
+        }
+        std::set<std::string> yous;
+        for (auto &s : ms)
+        {
+            const auto m = p::keyValues(p::words(readUntil(*s, "MATCH")));
+            CHECK(m.at("players") == "16");
+            CHECK(m.at("bots") == "9,10,11,12,13,14,15");
+            yous.insert(m.at("you"));
+        }
+        CHECK(yous == (std::set<std::string>{"0", "1", "2", "3", "4", "5", "6", "7", "8"}));
+    }
+
+    TEST(lobbies_stay_at_eight_players_in_a_server_of_sixteen)
+    {
+        ServerConfig cfg = sixteenSeatWorld();
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LobbyClient>> cs;
+        std::string err, code;
+        for (int i = 0; i < 9; ++i)
+        {
+            cs.push_back(std::make_unique<LobbyClient>());
+            CHECK(cs.back()->connect("127.0.0.1", cfg.port, "b1", err));
+            if (i == 0)
+                code = cs.back()->create("Sala", "P0", "3", "", err);
+            else if (i < 8)
+                CHECK(cs.back()->join(code, "P" + std::to_string(i), std::to_string(kWorldPicks[i]), "", err));
+            else
+                CHECK(!cs.back()->join(code, "P8", "10", "", err) && err.find("lobby is full") != std::string::npos);
+        }
     }
 
     TEST(world_with_four_seats_at_the_default_setting_adds_no_monster)

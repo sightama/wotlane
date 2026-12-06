@@ -11,10 +11,10 @@ namespace
     int usage()
     {
         std::printf("usage: wotm_net_load <host>[:7777] [--groups 1] [--bots 8] [--watchers 0] [--seconds 10] [--rounds 1] [--world] [--match-url <ws://host/match>]\n"
-                    "  Each group is a lobby of --bots bots that start a match, play --seconds of input at the match's frame rate and\n"
+                    "  Each group is a lobby of --bots bots (a lobby holds 8) that start a match, play --seconds of input at the match's frame rate and\n"
                     "  leave; --watchers spectators per group watch it from its start (acks only; the frame waits are the members').\n"
                     "  --rounds matches in a row per group, --groups groups at the same time. With --world the bots join the\n"
-                    "  global world instead (the server needs --world; --bots up to 8, one group). --match-url plays the match over a\n"
+                    "  global world instead (the server needs --world; --bots up to its seats, 16 at most, one group). --match-url plays the match over a\n"
                     "  WebSocket, as a browser does (the lobby is still TCP on <host>).\n"
                     "  Prints one summary line: matches played and failed, and the frame wait and round trip percentiles. Exit 0 when\n"
                     "  every match ran. The server's own cost is read from the server's machine (tools/load_server.sh).\n");
