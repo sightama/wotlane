@@ -132,12 +132,6 @@ namespace wotm_net
                 cfg_.announceEveryMs / 1000);
             announcer_ = std::thread([this] { announceLoop(); });
         }
-        if (!cfg_.cloudflareKeyId.empty())
-        {
-            log("voice: relay credentials from Cloudflare TURN (%s), %d s each", cfg_.cloudflareUrl.c_str(), cfg_.turnTtlS);
-            cloudflare_ = std::make_unique<turn::CloudflareTurn>(cfg_.cloudflareUrl, cfg_.cloudflareKeyId, cfg_.cloudflareToken, cfg_.turnTtlS,
-                                                                 [this](const std::string &line) { log("%s", line.c_str()); });
-        }
         if (cfg_.world)
         {
             if (!wotm::worldstages::parseList(cfg_.worldStages, worldList_))
@@ -203,7 +197,6 @@ namespace wotm_net
         acceptAndReadLobby();
         serviceWebSockets();
         serviceEnet(0);
-        deliverVoiceCredentials();
         tickMatches();
         tickWorld();
         tickWorldRotation();
@@ -1692,8 +1685,6 @@ namespace wotm_net
         {
             if (l.voiceOff)
                 return void(c.link->sendLine("ERROR voice is off in this lobby"));
-            if (cloudflare_)   // a credential of its own, minted on the relay's thread and handed out by deliverVoiceCredentials
-                return mintVoiceCredential(ci);
             if (cfg_.turnSecret.empty() || cfg_.turnUrls.empty())   // relay only: without a relay, voice would show the players' addresses
                 return void(c.link->sendLine("ERROR voice is not available on this server"));
             const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -1736,83 +1727,9 @@ namespace wotm_net
         }
     }
 
-    // VOICE on with Cloudflare as the relay: a credential of this member's own, within the caps: live credentials on the whole server,
-    // and mints per client address an hour (a script that joins the world and asks again and again gets no free relay)
-    void Server::mintVoiceCredential(int ci)
-    {
-        Conn &c = *conns_[static_cast<size_t>(ci)];
-        if (c.voiceMint)
-            return;   // one is on its way
-        // live credentials on the server and from this address; a renewal replaces the member's own, so it does not count twice
-        const std::string key = voice::addressKey(c.address);
-        int live = 0, liveHere = 0;
-        for (const std::unique_ptr<Conn> &o : conns_)
-            if (o)
-            {
-                const int n = static_cast<int>(o->turnUsers.size()) + (o->voiceMint ? 1 : 0);
-                live += n;
-                liveHere += voice::addressKey(o->address) == key ? n : 0;
-            }
-        const bool renewal = !c.turnUsers.empty();
-        if (!renewal && live >= cfg_.voiceMaxCredentials)
-            return void(c.link->sendLine("ERROR voice: voice is full on this server, try again later"));
-        const auto now = Clock::now();
-        for (auto it = voiceMints_.begin(); it != voiceMints_.end();)   // an hour's mints per address; addresses with none go
-        {
-            auto &times = it->second;
-            times.erase(std::remove_if(times.begin(), times.end(), [now](Clock::time_point t) { return now - t >= std::chrono::hours(1); }), times.end());
-            it = times.empty() ? voiceMints_.erase(it) : std::next(it);
-        }
-        std::vector<Clock::time_point> &times = voiceMints_[key];
-        if (static_cast<int>(times.size()) >= cfg_.voiceMintsPerHour || (!renewal && liveHere >= cfg_.voiceCredentialsPerAddress))
-            return void(c.link->sendLine("ERROR voice: too many voice credentials from here, try again later"));
-        times.push_back(now);
-        c.voiceMint = cloudflare_->mint();
-    }
-
-    // the credentials the relay's thread minted: each goes to its member (whose previous one is revoked after the grace), or is revoked
-    // at once when its member left voice meanwhile
-    void Server::deliverVoiceCredentials()
-    {
-        if (!cloudflare_)
-            return;
-        for (turn::Minted &m : cloudflare_->takeMinted())
-        {
-            int ci = -1;
-            for (size_t i = 0; i < conns_.size(); ++i)
-                if (conns_[i] && conns_[i]->voiceMint == m.ticket)
-                    ci = static_cast<int>(i);
-            if (ci < 0)
-            {
-                if (m.cred)
-                    cloudflare_->revoke(m.cred->user, std::chrono::milliseconds(0));
-                continue;
-            }
-            Conn &c = *conns_[static_cast<size_t>(ci)];
-            c.voiceMint = 0;
-            if (!m.cred)
-            {
-                c.link->sendLine("ERROR voice: the relay is not ready, try again in a moment");
-                continue;
-            }
-            for (const std::string &old : c.turnUsers)
-                cloudflare_->revoke(old, std::chrono::milliseconds(cfg_.voiceRevokeGraceMs));
-            c.turnUsers = {m.cred->user};
-            const Lobby &l = lobbies_[static_cast<size_t>(c.lobby)];
-            c.link->sendLine("VOICE " + l.code + " turn " + std::to_string(cfg_.turnTtlS) + " " + m.cred->user + " " + m.cred->password + " " +
-                             join(turn::preferredUrls(m.cred->urls), ","));
-            grantVoice(ci);
-        }
-    }
-
     void Server::stopVoice(int ci)
     {
         Conn &c = *conns_[static_cast<size_t>(ci)];
-        c.voiceMint = 0;   // a credential still on its way is revoked when it comes
-        if (cloudflare_)
-            for (const std::string &u : c.turnUsers)
-                cloudflare_->revoke(u, std::chrono::milliseconds(0));
-        c.turnUsers.clear();
         if (!c.voice)
             return;
         c.voice = false;

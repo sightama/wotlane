@@ -9,7 +9,6 @@ const KEY = 'wotlane.voice';
 const MAX_MUTED = 200;
 const SPEAKING_LEVEL = 0.02;   // received RMS above which a member shows as speaking
 const MARK_EVERY_MS = 250;
-const RETRY_MS = 5000;   // asks for the relay credential again this much later when the server has none yet
 
 function read(storage, key) {
   try { return storage?.getItem(KEY + key) ?? null; } catch { return null; }
@@ -61,7 +60,6 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   // every listener this mount adds goes with destroy(): a page that leaves and joins again mounts afresh, and must not run two sessions
   const mounted = new AbortController();
   const on = (target, type, fn, capture = false) => target.addEventListener(type, fn, { capture, signal: mounted.signal });
-  let retry = 0;
   let chat = null, mixer = null, ctx = null, mic = false, frame = 0, marks = 0, unsupported = false;
   let lobbyOff = false;   // the lobby's owner turned voice off for it (SET voice=0)
   let hidden = prefs.hidden;   // safe mode: this browser hides voice chat until the player shows it again
@@ -151,10 +149,6 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
       return show();
     }
     note.textContent = win.friendlyError?.(text) ?? text;
-    if (/^voice: the relay is not ready/.test(text)) {   // the server is still fetching it
-      win.clearTimeout(retry);
-      retry = win.setTimeout(() => { if (chat) client.voiceOn(); }, RETRY_MS);
-    }
   };
   on(button, 'click', () => (chat ? stop() : start()));
   const setHidden = (on) => {
@@ -212,7 +206,6 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     destroy() {
       stop();
       mounted.abort();
-      win.clearTimeout(retry);
       client.onVoice = null;
       client.onVoiceError = null;
     },

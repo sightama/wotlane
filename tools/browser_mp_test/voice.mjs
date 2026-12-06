@@ -1,6 +1,6 @@
 // ABOUTME: Real-browser voice chat check: a local relay (lib/voice_relay.mjs) and wotm_server --world, two muted pages with a fake
 // ABOUTME: microphone join the world and turn voice on: relay-only links, push to talk, and proximity that cuts a voice out of range.
-// Usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome|firefox] [--relay cloudflare|coturn]
+// Usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome|firefox]
 //        [--frames 400] [--deadline 900] [--keep-shots <dir>]
 // Needs native/net/build/wotm_server (sh tools/test_net.sh notest) and coturn's turnserver on the PATH (brew install coturn).
 import { spawn, execFileSync } from 'node:child_process';
@@ -13,9 +13,8 @@ import { CELLS, distance, readPositions } from '../../web/voice_space.js';
 
 const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
 const site = arg('--site'), data = arg('--data'), shots = arg('--keep-shots'), browserKind = arg('--browser') || 'chromium';
-const relayMode = arg('--relay') || 'cloudflare';
 if (!site || !data) {
-  console.log('usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome|firefox] [--relay cloudflare|coturn] [--frames 400] [--deadline 900] [--keep-shots <dir>]');
+  console.log('usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome|firefox] [--frames 400] [--deadline 900] [--keep-shots <dir>]');
   process.exit(2);
 }
 if (shots) mkdirSync(shots, { recursive: true });
@@ -26,8 +25,8 @@ const note = (text) => console.log(`  ${text}`);
 
 const work = mkdtempSync(join(os.tmpdir(), 'voice-check-'));
 const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
-// the relay: Cloudflare's path (wotm_server fetches from a stand-in of the API, which mints coturn credentials) or coturn's own
-const relay = await startRelay(work, relayMode);
+// the relay: a local coturn locked down as the production one is
+const relay = await startRelay(work);
 
 const wav = join(work, 'voice.wav');
 execFileSync('python3', [join(REPO, 'tools/browser_mp_test/lib/voice_wav.py'), wav, '30']);
@@ -113,9 +112,6 @@ try {
   check('both pages turned voice on with a microphone and linked to each other', await linked(),
     JSON.stringify(await Promise.all(players.map((p) => p.page.evaluate(() => window.wotmVoice.state())))));
 
-  if (relayMode === 'cloudflare')   // the server's credential came from the API: one fetch for both pages, with the key's secret as bearer
-    check('wotm_server fetched one credential from the Cloudflare API stand-in, authorized, for both pages', relay.requests.length === 1 &&
-      /^Bearer /.test(relay.requests[0].auth ?? '') && JSON.parse(relay.requests[0].body).ttl === 600, JSON.stringify(relay.requests));
   // relay only: the pair each link uses is relay on both ends, and nothing a page sent carried another kind of address
   const pairs = await Promise.all(players.map((p) => statsOf(p.page)));
   check('every link\'s selected candidate pair is relay to relay', pairs.flat().every((s) => s.local === 'relay' && s.remote === 'relay'), JSON.stringify(pairs));

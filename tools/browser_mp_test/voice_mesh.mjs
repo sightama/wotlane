@@ -1,6 +1,6 @@
 // ABOUTME: Voice chat in a full private lobby, without the game: 8 muted pages with a fake microphone link to each other (28 links)
 // ABOUTME: through a local relay, renew their credentials (every link restarts) and leave, with no signal the server refuses.
-// Usage: node tools/browser_mp_test/voice_mesh.mjs [--browser chromium|firefox] [--relay cloudflare|coturn] [--pages 8]
+// Usage: node tools/browser_mp_test/voice_mesh.mjs [--browser chromium|firefox] [--pages 8]
 // Needs native/net/build/wotm_server (sh tools/test_net.sh notest) and coturn's turnserver on the PATH (brew install coturn).
 import { spawn } from 'node:child_process';
 import { mkdtempSync, openSync } from 'node:fs';
@@ -11,7 +11,7 @@ import { startRelay } from './lib/voice_relay.mjs';
 import { allLinked, host, join as joinLobby, launchVoiceBrowser, openVoicePage, until, voiceState } from './lib/voice_pages.mjs';
 
 const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
-const browserKind = arg('--browser') || 'chromium', relayMode = arg('--relay') || 'cloudflare', n = Number(arg('--pages') || 8);
+const browserKind = arg('--browser') || 'chromium', n = Number(arg('--pages') || 8);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (name, ok, detail = '') => { results.push([name, ok]); console.log(`${ok ? 'ok     ' : 'FAILED '} ${name}${ok || !detail ? '' : ': ' + detail}`); };
@@ -20,7 +20,7 @@ const note = (text) => console.log(`  ${text}`);
 const TTL_S = 60;   // the shortest the server takes: every page renews (at 80%, 48 s) inside the run, and every link restarts
 const work = mkdtempSync(join(os.tmpdir(), 'voice-mesh-'));
 const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
-const relay = await startRelay(work, relayMode);
+const relay = await startRelay(work);
 const serverArgs = relay.serverArgs.filter((a, i, all) => a !== '--turn-ttl' && all[i - 1] !== '--turn-ttl');
 const log = openSync(join(work, 'servers.log'), 'w');
 const children = [
@@ -85,15 +85,9 @@ try {
   const notes = await Promise.all(pages.map((p) => p.locator('#voiceNote').textContent()));
   check('no voice error note on any page', notes.every((t) => !/hiccup|too fast|could not|too many|full/.test(t)), JSON.stringify([...new Set(notes)]));
 
-  // everyone turns voice off: every credential still live is revoked
-  const live = users.size;
+  // everyone turns voice off
   for (const p of pages) await p.click('#voiceToggle');
   check('voice off on every page', await until(async () => (await Promise.all(pages.map(voiceState))).every((s) => !s.on)));
-  if (relayMode === 'cloudflare') {
-    const revokedAll = await until(() => relay.requests.filter((r) => /\/revoke$/.test(r.url)).length >= live, 90000);
-    check('every credential handed out was revoked (renewals after their grace, the rest on voice off)', revokedAll,
-      `${relay.requests.filter((r) => /\/revoke$/.test(r.url)).length} of ${live}`);
-  }
   check('no page threw', errors.length === 0, errors.join('; '));
   await browser.close();
 } catch (e) {

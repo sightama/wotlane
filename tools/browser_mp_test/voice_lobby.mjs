@@ -1,6 +1,6 @@
 // ABOUTME: Voice chat's lobby controls in real browsers, without the game: a local relay and wotm_server, web/ served as the site, two
 // ABOUTME: muted pages in a private lobby. The owner turns voice off and on for the lobby, and safe mode hides voice chat in a browser.
-// Usage: node tools/browser_mp_test/voice_lobby.mjs [--browser chromium|firefox] [--relay cloudflare|coturn] [--keep-shots <dir>]
+// Usage: node tools/browser_mp_test/voice_lobby.mjs [--browser chromium|firefox] [--keep-shots <dir>]
 // Needs native/net/build/wotm_server (sh tools/test_net.sh notest) and coturn's turnserver on the PATH (brew install coturn).
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, openSync } from 'node:fs';
@@ -11,7 +11,7 @@ import { allLinked, host, join as joinLobby, launchVoiceBrowser, openVoicePage, 
 import { startRelay } from './lib/voice_relay.mjs';
 
 const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
-const shots = arg('--keep-shots'), browserKind = arg('--browser') || 'chromium', relayMode = arg('--relay') || 'cloudflare';
+const shots = arg('--keep-shots'), browserKind = arg('--browser') || 'chromium';
 if (shots) mkdirSync(shots, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -19,7 +19,7 @@ const check = (name, ok, detail = '') => { results.push([name, ok]); console.log
 
 const work = mkdtempSync(join(os.tmpdir(), 'voice-lobby-'));
 const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
-const relay = await startRelay(work, relayMode);
+const relay = await startRelay(work);
 const log = openSync(join(work, 'servers.log'), 'w');
 const children = [
   spawn(join(REPO, 'native/net/build/wotm_server'), ['--port', String(tcp), '--ws-port', String(ws), ...relay.serverArgs], { stdio: ['ignore', log, log] }),
