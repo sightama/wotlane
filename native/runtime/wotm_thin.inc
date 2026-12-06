@@ -460,6 +460,8 @@ static double msSince(std::chrono::steady_clock::time_point t)
 {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
+// a followed chase seat drawn by the capture in `ms` (the round trip's report)
+static void chaseDrawn(double ms) { g_chaseMs += ms, ++g_chaseFrames; }
 
 // A captured frame on its way to the present (wotmCollectFrame): the copy sends it; the round-trip check swaps it for what came back
 static void captured(wotm::Snapshot &s)
