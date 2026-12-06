@@ -196,3 +196,23 @@ snapshot stream:
 2. **A compressor in the builds.** The best measured scheme is zstd with the previous frame as dictionary (half of compressing a frame
    alone); the native and web builds have no compressor today (the page's zip code uses the browser's `CompressionStream`). Vendoring zstd
    (BSD) is a new third-party dependency in the native and web builds.
+
+## 11. Measured (the slice)
+
+On the M1 Max, the slice as merged (PRs #328 and the game part), 8-monster world fights at 30 Hz with two Chrome members, a
+Firefox member and a native one, the copy on this Mac, and a thin spectator page in real Chrome with a phone viewport (390 x 844,
+touch, mobile), muted (`tools/browser_mp_test/server_copy.mjs --thin`, `heavy-run --exclusive`; and the same on the server clock
+with `--clock`):
+
+- **The thin page draws the fight** from the copy's frames at 29.6 to 30 frames a second, through new rounds, with no game of its own
+  (no state hashes), decoding a frame in 0.13 to 0.16 ms. Both runs: 16 of 16 checks.
+- **The copy** spends 0.17 to 0.25 ms a frame recording, frames of 118 to 173 KB (the largest 218 KB); its own frame costs 14 ms of
+  process CPU, so recording adds under 2%.
+- **The stream is raw**, 30 to 40 Mbit/s for the page. Leaving the draw items' unused lights out cut it by about 10%: items are not
+  where the bytes are (debris sprites and palettes are), which is where quantization and compression go next (sections 3, 6).
+- **The round trip on one machine** (`WOTM_THIN_SELFTEST=1`, every frame drawn from its recorded bytes): no frame came back
+  different; the picture is the game's but for what version 1 leaves out (particles, among them the street crowd, and game text).
+- **What the review found** (a fresh Claude reviewer while Neon was signed out; Neon re-review pending): the game's frame counter
+  starts again every round, so frames are numbered by the copy; a frame bigger than what a WebSocket may queue goes a part at a time;
+  hostile counts never make room for themselves; another build's layout is refused; the runtime's freeze watchdog is fed the
+  drawn frame's number.
