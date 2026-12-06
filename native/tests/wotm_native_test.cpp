@@ -8895,26 +8895,26 @@ TEST(matchresult_addresses_are_the_games_fields)
     CHECK(mr::kInSession == 0x414D80u + 0x2BCCu);
 }
 
-// kills and deaths per monster slot (the global world): cell 21 says the game counts them, 22 to 29 are deaths, 30 to 37 kills; web/kd_overlay.js
-// reads these indices
-TEST(matchresult_publishes_kills_and_deaths_in_cells_21_to_37)
+// kills and deaths per monster slot (the global world): cell 21 says the game counts them, 22 to 37 are deaths, 38 to 53 kills, for up to 16
+// seats (the score's own cells stay at 8 fighters); web/kd_overlay.js reads these indices
+TEST(matchresult_publishes_kills_and_deaths_of_16_seats_in_cells_21_to_53)
 {
     namespace mr = wotm::matchresult;
-    CHECK(mr::kKdTracked == 21 && mr::kKdDeaths == 22 && mr::kKdKills == 30 && mr::kCells == 38);
-    const int kills[16] = {3, 0, 1, 0, 0, 0, 0, 7, 9, 9};   // slots past 8 are not published
-    const int deaths[16] = {1, 2, 0, 0, 0, 0, 0, 5, 9, 9};
-    mr::publishKillsAndDeaths(true, kills, deaths, 16);
-    CHECK(mr::cell(mr::kKdTracked).load() == 8);   // the slots counted, at most 8
+    CHECK(mr::kKdTracked == 21 && mr::kKdDeaths == 22 && mr::kKdKills == 38 && mr::kCells == 54);
+    const int kills[16] = {3, 0, 1, 0, 0, 0, 0, 7, 9, 0, 0, 0, 0, 0, 0, 4};
+    const int deaths[16] = {1, 2, 0, 0, 0, 0, 0, 5, 9, 0, 0, 0, 0, 0, 0, 6};
+    mr::publishKillsAndDeaths(true, kills, deaths, 17);
+    CHECK(mr::cell(mr::kKdTracked).load() == 16);   // the slots counted, at most 16
     mr::publishKillsAndDeaths(true, kills, deaths, 3);
     CHECK(mr::cell(mr::kKdTracked).load() == 3);
     mr::publishKillsAndDeaths(true, kills, deaths, 16);
-    CHECK(mr::cell(mr::kKdKills + 0).load() == 3 && mr::cell(mr::kKdKills + 7).load() == 7);
-    CHECK(mr::cell(mr::kKdDeaths + 1).load() == 2 && mr::cell(mr::kKdDeaths + 7).load() == 5);
+    CHECK(mr::cell(mr::kKdKills + 0).load() == 3 && mr::cell(mr::kKdKills + 7).load() == 7 && mr::cell(mr::kKdKills + 15).load() == 4);
+    CHECK(mr::cell(mr::kKdDeaths + 1).load() == 2 && mr::cell(mr::kKdDeaths + 8).load() == 9 && mr::cell(mr::kKdDeaths + 15).load() == 6);
     mr::publishKillsAndDeaths(true, kills, deaths, 0);   // no slots known: untracked, never a read of the arrays
     CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 1).load() == 0);
     mr::publishKillsAndDeaths(true, kills, deaths, 16);
     mr::publishKillsAndDeaths(false, kills, deaths, 16);   // not counting: tracked 0 and no numbers
-    CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 7).load() == 0);
+    CHECK(mr::cell(mr::kKdTracked).load() == 0 && mr::cell(mr::kKdKills + 0).load() == 0 && mr::cell(mr::kKdDeaths + 15).load() == 0);
 }
 
 TEST(matchresult_reads_only_inside_a_session)
@@ -9024,6 +9024,7 @@ TEST(voicepos_publishes_cells_behind_a_sequence_number)
     CHECK(vp::cell(vp::kCamRight + 2).load() == -1.f);
     CHECK(vp::cell(vp::kHeight + 1).load() == 75.f);
     CHECK(vp::kHeight == vp::kCamRight + 3 && vp::kCells == vp::kHeight + vp::kSlots);
+    CHECK(vp::kSlots == 16 && vp::kPos == 18 && vp::kCamOk == 66 && vp::kHeight == 79 && vp::kCells == 95);   // web/voice_space.js CELLS
 }
 
 // the screen's right in the world, from the game's world-to-screen matrix: row 0 is 384 * right + 2048 * forward (readGameCamera),

@@ -665,7 +665,7 @@ thousandths (`growPowerMilli`, `growSizeMilli`, `growCameraMilli`, `glassTakenMi
   is a death and no kill. `g_state.counted[slot]` keeps a death from counting twice until the monster is standing again (seen at its `Monster::update` or at the next hit it takes). Off while
   Last Monster Standing runs (its own hook counts there). `g_state` (kill streak per slot, counted flags) is a rollback snapshot piece next to the
   `lms:` book piece, so a redone frame finds both as they were; the synctest runs with `WOTM_MODIFIERS=kills,glass,grow` stay at 0 mismatches.
-- **Publishing:** `wotm_matchresult.hpp` `publishKillsAndDeaths` writes cell 21 (the number of slots counted, 0 when not counting), deaths in 22 to 29 and kills in 30 to 37 of
+- **Publishing:** `wotm_matchresult.hpp` `publishKillsAndDeaths` writes cell 21 (the number of slots counted, up to 16, 0 when not counting), deaths in 22 to 37 and kills in 38 to 53 of
   `Module._wotm_web_result`, when a death is counted, at the fight's start and end and from every `Monster::update` of a frame that is shown (not a hidden redone frame); `web/kd_overlay.js` reads them (the score's fighters stop at the 4 monsters the game calls players, so cell 21 says how many seats there are: `TheGame`'s slot count; 0 or no slots means untracked).
 - **Glass:** every positive `Monster::takeDamage` amount is x3 (`$f12` on entry).
 - **Grow:** the damage a monster deals (the attacker is `$a2`) is x `growPowerMilli(streak)` (1 + 0.08 per kill since its last death); on entry to

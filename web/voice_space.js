@@ -4,8 +4,8 @@
 // the cells of wotm_web_voice: a sequence number (odd while the game writes a frame), the slot count, per slot whether it has a
 // position, then each slot's x, y, z, then the camera (ok, position, forward, up), the screen's right as a world direction, and each
 // slot's monster height (world units; 0 when unknown)
-export const CELLS = Object.freeze({ seq: 0, slots: 1, has: 2, pos: 10, camOk: 34, camPos: 35, camFwd: 38, camUp: 41, camRight: 44, height: 47, total: 55 });
-const SLOTS = 8;
+export const CELLS = Object.freeze({ seq: 0, slots: 1, has: 2, pos: 18, camOk: 66, camPos: 67, camFwd: 70, camUp: 73, camRight: 76, height: 79, total: 95 });
+const SLOTS = 16;   // native/wotm_voicepos.hpp kSlots: every seat of a world of 16
 
 // Radii in game units. `near`: full volume up to here (punching distance); `far`: cut beyond it (about a city block), and the sender is
 // told to stop sending; `hysteresis`: how far inside `far` a voice that was cut must come before it is heard again. `proximity` false

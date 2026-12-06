@@ -10,7 +10,7 @@ const Score = typeof module !== 'undefined' && module.exports ? require('./match
 // kills shown are those (a game that publishes fewer cells reads 0 for these cells: kills alone, without deaths).
 const TRACKED = 21;
 const DEATHS = 22;
-const KILLS = 30;
+const KILLS = 38;   // DEATHS + 16: every seat of a world of 16 (wotm_matchresult.hpp kMaxSeats)
 const POLL_MS = 250;
 const NBSP = ' ';
 
@@ -18,7 +18,7 @@ const NBSP = ' ';
 function readKd(cell) {
   const score = Score.readResult(cell);
   const n = (i) => { const v = Number(cell?.(i)); return Number.isFinite(v) ? v : 0; };
-  const counted = score.session ? Math.max(0, Math.min(8, n(TRACKED))) : 0;
+  const counted = score.session ? Math.max(0, Math.min(16, n(TRACKED))) : 0;
   const tracked = counted >= 1;
   // the score lists the monsters the game calls players (at most 4); the other seats of a bigger match are counted too, with no type
   const fighters = Array.from({ length: tracked ? Math.max(counted, score.fighters.length) : score.fighters.length }, (_, i) => score.fighters[i] ?? { type: -1, wins: 0 });

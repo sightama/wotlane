@@ -76,9 +76,9 @@ targeting that need one stay with seats 1 to 4, as they already are for seats 5 
   `--world-build` (only a build with the big-fight tables and 16 controllers can play); every seat is a monster.
 - **No new wire level:** the pinned build refuses every page of another build at its HELLO, JOIN and WATCH, and only a build with
   16 seats can be pinned, so no older client reaches a fight past 8. Fights of 8 or fewer keep working for every level.
-- **Per-seat lists:** `bots=` and seat lists to 16 (`seatList(..., 16)`); the copy's kills and deaths (`Score`) carry 16. What the
-  page shows of them, the K/D overlay and the result card, and the voice positions are still published for 8 seats
-  (`wotm::matchresult::kMaxFighters`, `wotm_voicepos.hpp`, `web/kd_overlay.js`, `web/voice_space.js`): step 5.
+- **Per-seat lists:** `bots=` and seat lists to 16 (`seatList(..., 16)`); the copy's kills and deaths (`Score`) carry 16, and so do
+  the cells the page reads for the K/D overlay and the voice positions (`wotm::matchresult::kMaxSeats`, `wotm_voicepos.hpp`,
+  `web/kd_overlay.js`, `web/voice_space.js`; step 5). The result card's score stays at 8 fighters (`kMaxFighters`).
 - **Drop-in:** humans still fill seats 1 to 4 first (the game's player slots, with the game's own HUD and camera), then 5 to 16. Takeable
   seats are 5 to 16 (`kFirstTakeableSeat` stays 4).
 - **Rates:** a fight of 3 or more seats already runs at 30 Hz (`matchStep`). The sealed inputs grow to about 12 bytes a seat a frame,
