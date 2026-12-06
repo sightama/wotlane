@@ -78,10 +78,11 @@ namespace wotm_sync
     std::unique_ptr<wotm_net::MatchClient> g_net;
     bool g_netClock = false;   // WOTM_NETCLOCK=1: the fight runs on the server's frames (docs/ONLINE.md "The server clock")
 
-    // On the server clock nobody waits for this PC: one that stalled (a hidden tab, a slow stage load) is behind the server's frames for
-    // good unless it runs faster for a while. `index` is the frame that just ran: when the frames after the next are already sealed,
-    // the pacing wait is skipped (wotm_overrides.cpp waitMinRateByVblanks), as a joiner catching up does
-    bool clockBehind(uint32_t index) { return g_net && g_netClock && g_net->firstMissing() > index + 2u; }
+    // On the server clock the sealed frames pace the game, not this PC's vsync grid (which drifts against the server's clock, and a PC that
+    // stalled would stay behind for good): `index` is the frame that just ran, `window` the frames a rollback runs past its newest sealed
+    // one (0 without). While the next frame would still be within that, the pacing wait is skipped (wotm_overrides.cpp
+    // waitMinRateByVblanks), so a PC without rollback runs each frame as soon as it is sealed and one with rollback stays its window ahead
+    bool clockBehind(uint32_t index, uint32_t window) { return g_net && g_netClock && g_net->firstMissing() + window > index + 1u; }
 
     wotm_net::PadState inputFor(int controller, uint32_t frame)
     {

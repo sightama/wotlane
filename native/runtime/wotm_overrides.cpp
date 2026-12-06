@@ -274,6 +274,7 @@ namespace
         // of timerWaitForMinUpdateRate (true: it resumes a restored state); a dialog frame (true: it restored, the callers unwind); a
         // sample to skip; wotm_sync::frame after the index advanced; a present frame's cost after its pacing wait
         bool on();
+        uint32_t window();   // the frames this PC runs past its newest confirmed input now (0: no rollback)
         wotm_net::PadState input(int controller, uint32_t frame);
         bool resume(uint8_t *rdram, R5900Context *ctx);
         bool lockstepBoundary(uint8_t *rdram, R5900Context *ctx);
@@ -1300,7 +1301,7 @@ namespace
             // a joiner catching up runs unpaced, and so does a headless game (its frames start as soon as their inputs are in) and a
             // game behind the server clock's frames
             if (wotm_sync::g_fixedStep && g_frameStartValid && !redo && !wotm_dropin::catchingUp() && !wotmHeadless() &&
-                !wotm_sync::clockBehind(wotm_sync::g_index))
+                !wotm_sync::clockBehind(wotm_sync::g_index, wotm_rollback::window()))
             {
                 EeScheduler &ee = runtime->eeScheduler();
                 const uint64_t until = g_frameStartVsync + static_cast<uint64_t>(frameVsyncs);
