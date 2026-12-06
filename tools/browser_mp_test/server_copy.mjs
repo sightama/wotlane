@@ -15,8 +15,12 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
   --members N          browser members in the world (1 to 3; default 2)   --firefox K  the last K of them in Firefox (the rest --browser)
   --browser chromium|chrome   the other members' browser (default chromium: Playwright's bundled one; chrome: the installed Chrome)
   --native             one more member: the native game of the runtime (hidden, silent)
+  --natives N          N such native members (N1..NN; with --native, at least 1): real games for the seats past the browsers' (16 humans)
   --desync-at F        the last browser member's state is made to differ at fight frame F (WOTM_DESYNC_AT): the copy must take it out
   --clock              the server clock (wotm_server --server-clock): the fight runs on the server's frames
+  --load-bots N        N network players from wotm_net_load (varied buttons every frame, no game) join after the members, with this
+                       build's id. Load only: they send no state hashes, so while they hold seats the room's hashes never complete and
+                       nothing is checked (no desync check, no joiner check); for state proofs use --natives
   --thin               a thin spectator (wotm_server --thin-stream; docs/ONLINE.md "Thin spectators"): a phone-sized page (--browser)
                        that watches with ?thin=1 and draws the copy's frames with no game; its rate, bytes and a screenshot
   --copy-exe <program>  what the server runs as its copy (default: the runtime's wotm; tools/linux_copy.sh: the x86-64 Linux build)
@@ -31,7 +35,8 @@ const { values: v } = parseArgs({
     site: { type: 'string' }, data: { type: 'string' }, runtime: { type: 'string' }, members: { type: 'string', default: '2' },
     firefox: { type: 'string', default: '0' }, browser: { type: 'string', default: 'chromium' }, native: { type: 'boolean', default: false },
     'desync-at': { type: 'string' }, 'join-after': { type: 'string', default: '30' }, run: { type: 'string', default: '60' }, 'copy-exe': { type: 'string' },
-    clock: { type: 'boolean', default: false }, thin: { type: 'boolean', default: false },
+    clock: { type: 'boolean', default: false }, thin: { type: 'boolean', default: false }, 'load-bots': { type: 'string', default: '0' },
+    natives: { type: 'string', default: '0' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] },
     help: { type: 'boolean', default: false },
   },
@@ -44,6 +49,13 @@ if (v.help || !v.site || !v.data || !v.runtime) {
 for (const k of ['site', 'data', 'runtime', 'copy-exe']) if (v[k]) v[k] = resolve(v[k]);
 const members = Number(v.members), firefoxMembers = Number(v.firefox), joinAfter = Number(v['join-after']), runS = Number(v.run);
 const desyncAt = v['desync-at'];
+const loadBots = Number(v['load-bots']);
+const natives = Math.max(Number(v.natives), v.native ? 1 : 0);
+// the world's seats: wotm_server --players ("--players", "16" or "--players=16"), 8 by default
+const seats = (() => {
+  const a = v['server-arg'], i = a.findIndex((x) => x === '--players' || x.startsWith('--players='));
+  return i < 0 ? 8 : Number(a[i].includes('=') ? a[i].split('=')[1] : a[i + 1]);
+})();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'ok     ' : 'FAILED '} ${name}${detail ? ': ' + detail : ''}`); };
@@ -105,14 +117,15 @@ async function watchThin(browser, name) {
 }
 
 // the native member: tools/net_lobby.py joins the world and prints the game's environment, then the game runs hidden and silent
-async function nativeMember(name, monster) {
+// `headless`: no window or drawing (WOTM_HEADLESS, as the copy runs), for the members past the first that only add a seat's state
+async function nativeMember(name, monster, headless = false) {
   const lobby = spawn('python3', [join(REPO, 'tools/net_lobby.py'), '--server', `127.0.0.1:${tcp}`, '--code', 'WRLD', '--name', name,
     '--monster', monster, '--build', readFileSync(join(v.runtime, 'build_dev/ps2xRuntime/wotm.buildid'), 'utf8').trim()], { stdio: ['ignore', 'pipe', 'pipe'] });
   let envText = '';
   lobby.stdout.on('data', (d) => { envText += d; });
   await new Promise((r) => lobby.on('exit', r));
   const env = { ...process.env, PS2X_CD_IMAGE: iso, PS2X_NO_VU1: '1', PS2X_NO_VIF1: '1', PS2X_NO_GS: '1', PS2X_SCENE: '1', PS2X_FMV: '1',
-    WOTM_MUTE: '1', WOTM_BACKGROUND: '2', WOTM_SETTINGS: '0' };
+    WOTM_MUTE: '1', WOTM_BACKGROUND: '2', WOTM_SETTINGS: '0', ...(headless ? { WOTM_HEADLESS: '1' } : {}) };
   for (const line of envText.split('\n')) if (line.includes('=')) env[line.slice(0, line.indexOf('='))] = line.slice(line.indexOf('=') + 1);
   const errLog = openSync(join(work, `${name}.err.log`), 'w');
   const game = spawn(exe, [elf], { cwd: join(v.runtime, 'discroot'), env, stdio: ['ignore', 'ignore', errLog] });
@@ -135,11 +148,30 @@ try {
   const memberBrowsers = await Promise.all(engines.map((e) => browserFor(e)));
   players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i],
     desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {}))));
-  if (v.native) players.push(await nativeMember('N1', '4'));
+  // network players beside the real games: they hold the seats after the members' until the fight's end. They join before the native
+  // member (net_lobby.py returns only once the fight formed) and send the fight's game configuration, which the first member's game
+  // logs once it has its MATCH ("[net] connecting to ... config <hash>)")
+  if (loadBots > 0) {
+    const loadLog = openSync(join(work, 'load.log'), 'w'), configFile = join(work, 'config.txt');
+    children.push(spawn(join(REPO, 'native/net/build/wotm_net_load'), [`127.0.0.1:${tcp}`, '--world', '--bots', String(loadBots), '--build',
+      readFileSync(join(v.runtime, 'build_dev/ps2xRuntime/wotm.buildid'), 'utf8').trim(), '--wait', '300', '--seconds', '3600',
+      '--config-file', configFile], { stdio: ['ignore', loadLog, loadLog] }));
+    (async () => {
+      for (let i = 0; i < 600; i++) {
+        const hash = /\[net\] connecting to [^\n]* config ([0-9a-f]+:[0-9a-f]+)\)/.exec(await players[0].gameLog())?.[1];
+        if (hash) return writeFileSync(configFile, `${hash}\n`);
+        await sleep(1000);
+      }
+    })();
+  }
+  // native members join together: each one's net_lobby.py returns only once the fight formed
+  const nativePicks = ['4', '5', '7', '8', '9', '10', '11', '1', '2', '3', '4', '5', '7', '8'];
+  players.push(...await Promise.all(Array.from({ length: natives }, (_, i) => nativeMember(`N${i + 1}`, nativePicks[i % nativePicks.length], i > 0))));
   const fight = Date.now() + 600000;
-  while (Date.now() < fight && !/lobby WRLD: match with 8 player\(s\)/.test(serverLog())) await sleep(1000);
+  const fightLine = new RegExp(`lobby WRLD: match with ${seats} player\\(s\\)`);
+  while (Date.now() < fight && !fightLine.test(serverLog())) await sleep(1000);
   let text = serverLog();
-  check('the world fight started', /lobby WRLD: match with 8 player\(s\)/.test(text), /match with 8 player\(s\) \([^)]*\)/.exec(text)?.[0] ?? '');
+  check('the world fight started', fightLine.test(text), new RegExp(`match with ${seats} player\\(s\\) \\([^)]*\\)`).exec(text)?.[0] ?? '');
   check('the server started its copy of the fight', /the server's copy of the fight starts \(pid \d+\)/.test(text));
   const started = Date.now();
   while (Date.now() < started + 600000 && players.filter((p) => !p.native).some((p) => frameOf(p.name) < 1)) await sleep(1000);
@@ -185,7 +217,7 @@ try {
     while (Date.now() < until && !/J1 takes seat \d+ over/.test(serverLog())) await sleep(1000);
     text = serverLog();
     check('the joiner\'s state was asked of the copy alone', /\(server\) sends the fight's state at frame \d+ for/.test(text) &&
-      !/(M\d|N1)[^\n]* send[s]? the fight's state/.test(text), /[^\n]*send[s]? the fight's state[^\n]*/.exec(text)?.[0] ?? '');
+      !/(M\d|N\d+)[^\n]* send[s]? the fight's state/.test(text), /[^\n]*send[s]? the fight's state[^\n]*/.exec(text)?.[0] ?? '');
     check('the copy\'s state went to the joiner on its own', /state at frame \d+ arrived \([^)]*1 of 1 donor\(s\) alike\)/.test(text),
       /state at frame[^\n]*arrived[^\n]*/.exec(text)?.[0] ?? '');
     check('the joiner took its seat', /J1 takes seat \d+ over/.test(text), /J1 takes seat[^\n]*/.exec(text)?.[0] ?? '');
@@ -244,7 +276,7 @@ try {
   check('its process ended', /the server's copy of the fight ended \(exit status -?\d+\)/.test(text), /copy of the fight ended[^\n]*/.exec(text)?.[0] ?? '');
   const errors = players.flatMap((p) => p.errors.filter((e) => !/pointer lock/i.test(e)));
   check('no page threw', errors.length === 0, errors.join('; '));
-  const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), members, firefoxMembers, browser: v.browser, native: v.native,
+  const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), members, firefoxMembers, browser: v.browser, native: v.native, natives,
     desyncAt: desyncAt ?? null, joinAfter, decided: decided ? Number(decided[1]) : 0, headless,
     ...(thin ? { thin: thinStats, copyStream } : {}) };
   console.log(JSON.stringify(summary));

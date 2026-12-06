@@ -348,6 +348,10 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   A fight always seats all 8 (its members all at wire level 4, see "Wire versions"; otherwise only its humans): the humans take
   seats 1 to 4 first, then 5 to 8, and every seat nobody took is a bot with the lowest free stock species (`MATCH ... bots=<seats>`,
   0-based like `you=`; empty when eight humans hold every seat, which still turns drop-in on). So a world fight with 3 or more seats runs at 30 Hz from its first player on.
+- **Seats past 8.** `--players` up to 16 gives the world that many seats (lobbies keep 8, `Server::kMaxLobbyPlayers`). Seats 9 to 16
+  are pad AIs of a big fight (`docs/passos/NATIVO.md`, `WOTM_PLAYERS`), so every seat is a monster and every client needs a build
+  with 16 controllers and the big-fight tables: the server refuses `--players` past 8 without `--world` and `--world-build`. Humans
+  take seats 1 to 4 first, then 5 to 16; bots past the ten species take the species the fight plays least.
 - **Monsters past the seats.** `--world-monsters N` (8 to 16, default 8) makes a drop-in world fight `N` monsters: after the seats in
   `MATCH ... monsters=` come `N` minus the seats more, each the stock species the fight plays least (at most four of one,
   `Server::leastUsedSpecies`). At the default 8 nothing is added, whatever `--players` is. They are no seat and nobody's: the game's own
@@ -423,7 +427,7 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 
 A spectator runs the whole fight like a member and sends none of its own inputs: it is a drop-in that never takes a seat. It sees exactly
 what the seat it follows sees (the game's camera and HUD for seats 1 to 4, the native chase camera and HUD for seats 5 to 8, `WOTM_LOCALPLAYER`
-in `docs/passos/NATIVO.md`) and switches seats with the keys 1 to 8 (0: every view as the game composes them, Tab: the next seat); the corner
+in `docs/passos/NATIVO.md`) and switches seats with the keys 1 to 8 (Shift + 1 to 8: seats 9 to 16; 0: every view as the game composes them, Tab: the next seat); the corner
 shows who it follows and how many frames behind the newest input it runs ("live" under 5). Its keyboard, mouse and pad drive the view switch
 only: nothing it does reaches the fight, and it hears the game's own mix like everyone.
 

@@ -388,7 +388,7 @@ static int g_barView = 0;         // view of the bar being built (wotmHealthIcon
 static wotm::ViewCtx g_barVctx;   // and its geometry (game views 0..3; wotmHealthIconShift)
 void wotmBarView(int view)
 {
-    g_barView = std::clamp(view, 0, 7);
+    g_barView = wotm::hudedge::barView(view);
     g_barVctx = wotm::ViewCtx{};
 }
 // WOTM_LOCALPLAYER: the local player's view bar moves with its block's center (wotmHudAnchor, after the quadrant corrections) to that
@@ -780,7 +780,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
     // running (snapshot count with live data = the packet terminator read as a particle; 09_magmo_impacto.md)
     // split screen and quadrants: each view's matrix in the previous particleDraw (viewPrevMat already has this frame's; the earlier one
     // is kept here)
-    // players 5..8: the whole scene (without the game views' culling) with the chase camera; its particles go into the shadow copy
+    // players 5..16: the whole scene (without the game views' culling) with the chase camera; its particles go into the shadow copy
     // and project with view 0's matrix swapped for the chase camera's (Snapshot::fxCam, Scene::aimFxRam)
     if (haveScene && wotm_live::localView() >= 4)
     {

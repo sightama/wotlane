@@ -904,12 +904,15 @@ static bool wotmDrawNative(const uint8_t *rdram)
         char line[160];
         if (wotm_netstatus::g_watching)
         {
-            // a spectator: whose view it follows and how far behind the fight it runs, and the keys (watchKeys): 1 to 8 a seat, 0 every view
+            // a spectator: whose view it follows and how far behind the fight it runs, and the keys (watchKeys): 1 to 8 a seat (Shift: 9 to
+            // 16), 0 every view
             wotm_live::watchKeys();
             const int v = wotm_live::localView();
             const uint32_t lag = wotm_netstatus::g_lag.load();
             const std::string who = v < 0 ? "every view" : wotm_netstatus::nameOf(v) + " (" + std::to_string(v + 1) + ")";
-            std::snprintf(line, sizeof line, "Watching %s | 1-8 seat, 0 all | %s", who.c_str(), lag < 5u ? "live" : (std::to_string(lag) + " frames behind").c_str());
+            const bool past8 = [] { std::lock_guard<std::mutex> lk(wotm_netstatus::g_mx); return wotm_netstatus::g_names.size() > 8u; }();
+            std::snprintf(line, sizeof line, "Watching %s | %s, 0 all | %s", who.c_str(), past8 ? "1-8 seat, Shift 9-16" : "1-8 seat",
+                          lag < 5u ? "live" : (std::to_string(lag) + " frames behind").c_str());
         }
         else
             std::snprintf(line, sizeof line, "ping %u ms | delay %u", wotm_netstatus::g_pingMs.load(), wotm_netstatus::g_delay.load());

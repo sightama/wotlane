@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -24,13 +25,15 @@ namespace wotm_net::load
         std::string host = "127.0.0.1";
         uint16_t port = proto::kDefaultPort;
         std::string matchUrl;     // "": the match over ENet on host:port; else this ws:// or wss:// URL (what a browser uses)
-        int groups = 1;           // lobbies at the same time (with `world`: bots in the world, one group of at most 8)
+        int groups = 1;           // lobbies at the same time (with `world`: bots in the world, one group, up to its seats)
         int bots = 8;             // bots per group
         int watchers = 0;         // spectators per group (WATCH before the start): they get every frame and send acks only
         double seconds = 10;      // each match lasts this long once it started
         int rounds = 1;           // matches each group plays one after the other (bots leave and join again between them)
         bool world = false;       // join the global world (wotm_server --world) instead of forming private lobbies
-        std::string build = "load";
+        std::string build = "load";   // the build id it says (a world pinned with --world-build takes only its own)
+        int frameWaitMs = 5000;       // the longest a frame may take to arrive (real games loading a stage take longer)
+        std::string configFile;       // "": the game configuration "load"; else wait until this file holds the fight's (beside real games)
     };
 
     struct Result
@@ -51,6 +54,14 @@ namespace wotm_net::load
             return 0;
         std::sort(v.begin(), v.end());
         return v[std::min(v.size() - 1, static_cast<size_t>(q * static_cast<double>(v.size())))];
+    }
+
+    // a bot's buttons at frame `f` (active low): varied, so the server relays real changes, but never Start or Select (a seat of 1 to 4
+    // pressing Start pauses everyone's fight; a real client turns its own Start into the personal pause and sends none)
+    inline uint16_t buttonsOf(uint32_t f)
+    {
+        constexpr uint16_t kStartSelect = 0x0009;
+        return static_cast<uint16_t>((0xFFFFu & ~(f * 2654435761u >> 8)) | kStartSelect);
     }
 
     namespace detail
@@ -77,6 +88,23 @@ namespace wotm_net::load
         // The group joins the world all at once. The world may still hold the last round's fight until it notices every bot left: then
         // it is busy, or it seats bots as mid-fight joiners (MATCH ... join=1), which a load bot doesn't play; either way the whole group
         // leaves and tries again shortly. Returns "" or why it failed
+        // the game configuration the bots send: "load", or the first word of Options::configFile once someone wrote it (up to the
+        // frame wait); "" when it never came
+        inline std::string configOf(const Options &o)
+        {
+            if (o.configFile.empty())
+                return "load";
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(o.frameWaitMs);
+            while (std::chrono::steady_clock::now() < until)
+            {
+                std::string hash;
+                if (std::ifstream(o.configFile) >> hash; !hash.empty())
+                    return hash;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            return {};
+        }
+
         inline std::string joinWorld(std::vector<std::unique_ptr<Bot>> &bots)
         {
             for (int attempt = 0; attempt < 50; ++attempt)
@@ -175,6 +203,9 @@ namespace wotm_net::load
             };
             if (const std::string why = formMatch(o, bots, group, round); !why.empty())
                 return fail(why);
+            const std::string config = configOf(o);
+            if (config.empty())
+                return fail("no game configuration in " + o.configFile + " within the frame wait");
             std::vector<std::unique_ptr<MatchClient>> clients;
             for (auto &b : bots)
             {
@@ -184,7 +215,7 @@ namespace wotm_net::load
                 c.port = o.port;
                 c.token = b->match["token"];
                 c.buildId = o.build;
-                c.configHash = "load";
+                c.configHash = config;
                 c.name = b->name;
                 c.bots = proto::seatList(b->match["bots"], std::atoi(b->match["players"].c_str()));
                 c.watch = b->match["watch"] == "1";
@@ -193,7 +224,7 @@ namespace wotm_net::load
                     return fail(b->name + ": " + err);
             }
             for (auto &c : clients)
-                if (!c->waitStarted(20000))
+                if (!c->waitStarted(std::max(20000, o.frameWaitMs)))
                     return fail("the match did not start: " + c->message());
             const int step = std::max(1, std::atoi(bots[0]->match["step"].c_str()));
             const auto frame = std::chrono::microseconds(static_cast<long long>(proto::frameMs(step) * 1000));
@@ -206,13 +237,13 @@ namespace wotm_net::load
             {
                 std::this_thread::sleep_until(t0 + frame * f);
                 PadState s;
-                s.buttons = static_cast<uint16_t>(0xFFFFu & ~(f * 2654435761u >> 8));   // varied, so the server relays real changes
+                s.buttons = buttonsOf(f);
                 for (auto &c : clients)
                     c->pushSample(s);
                 for (size_t i = 0; i < clients.size(); ++i)
                 {
                     const auto w0 = std::chrono::steady_clock::now();
-                    if (!clients[i]->waitFrame(f, 5000))
+                    if (!clients[i]->waitFrame(f, o.frameWaitMs))
                         return fail(bots[i]->name + ": frame " + std::to_string(f) + " never arrived (" + clients[i]->message() + ")");
                     if (bots[i]->watcher)
                         ++watched;

@@ -10,7 +10,7 @@ import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO } from '.
 import { envInit } from './lib/player.mjs';
 
 const USAGE = `Usage: node tools/browser_mp_test/dropin.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [options]
-  --members N          players in the world before the join (1 to 4: the joiner takes a bot's seat among 5 to 8; default 2)
+  --members N          players in the world before the join (1 to 4: the joiner takes a bot's seat among 5 to the world's seats; default 2)
   --firefox K          the last K members in Firefox (the rest in --browser)    --joiner chromium|firefox (default firefox)
   --browser B          the Chromium-family browser: chrome (the installed one, on the GPU; default), brave, or chromium (Playwright's,
                        software GL, which renders 8 monsters too slowly to keep a fight at 30 frames a second)
@@ -37,6 +37,11 @@ if (v.help || !v.site || !v.data) {
   console.log(USAGE);
   process.exit(v.help ? 0 : 2);
 }
+// the world's seats: wotm_server --players ("--players", "16" or "--players=16"), 8 by default
+const seats = (() => {
+  const a = v['server-arg'], i = a.findIndex((x) => x === '--players' || x.startsWith('--players='));
+  return i < 0 ? 8 : Number(a[i].includes('=') ? a[i].split('=')[1] : a[i + 1]);
+})();
 const members = Number(v.members), firefoxMembers = Number(v.firefox), joinAfter = Number(v['join-after']), runAfter = Number(v['run-after']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -101,12 +106,12 @@ try {
   players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], i === 0 ? [...v['member-env'], ...v['first-member-env']] : v['member-env']))));
   // the fight starts on its own (--world-wait) and runs a while before the join
   const fight = Date.now() + 600000;
-  while (Date.now() < fight && !/lobby WRLD: match with 8 player\(s\)/.test(serverLog())) await sleep(1000);
-  const seated = /lobby WRLD: match with 8 player\(s\) \(([^)]*)\)/.exec(serverLog())?.[1] ?? '';
+  while (Date.now() < fight && !new RegExp(`lobby WRLD: match with ${seats} player\\(s\\)`).test(serverLog())) await sleep(1000);
+  const seated = new RegExp(`lobby WRLD: match with ${seats} player\\(s\\) \\(([^)]*)\\)`).exec(serverLog())?.[1] ?? '';
   // the members join at once, so their seats follow whichever join reached the server first
-  const seats = seated.split(',');
-  check(`the world fight started with ${members} member(s) and ${8 - members} bot(s)`,
-    seats.length === 8 && seats.slice(0, members).sort().join(',') === players.map((p) => p.name).sort().join(',') && seats.slice(members).every((s) => s.startsWith('CPU')), seated);
+  const seatNames = seated.split(',');
+  check(`the world fight started with ${members} member(s) and ${seats - members} bot(s)`,
+    seatNames.length === seats && seatNames.slice(0, members).sort().join(',') === players.map((p) => p.name).sort().join(',') && seatNames.slice(members).every((s) => s.startsWith('CPU')), seated);
   const started = Date.now();
   while (Date.now() < started + 600000 && players.some((p) => frameOf(p.name) < 1)) await sleep(1000);
   const ranFrom = Date.now();
@@ -132,7 +137,7 @@ try {
   };
   await hasEnv(joiner, v['joiner-env'], '--joiner-env');
   await hasEnv(players[0], v['first-member-env'], '--first-member-env');
-  check('the joiner got a bot\'s seat among 5 to 8', joinMatch.test(text), joinMatch.exec(text)?.[0] ?? '');
+  check(`the joiner got a bot's seat among 5 to ${seats}`, joinMatch.test(text), joinMatch.exec(text)?.[0] ?? '');
   const state = /the fight's state at frame (\d+) arrived \((\d+) bytes, (\d+) ms, (\d+) of (\d+) donor/.exec(text);
   check('a member sent the fight\'s state and the server relayed it', !!state, state ? `frame ${state[1]}, ${state[2]} bytes, ${state[3]} ms, ${state[4]} of ${state[5]} donor(s) alike` : '');
   const t = takeover.exec(text);

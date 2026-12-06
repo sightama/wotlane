@@ -17,16 +17,17 @@ namespace wotm_netstatus
     // a spectator (WOTM_NETWATCH): the corner shows who it follows and how far behind the newest input it runs, in frames
     inline std::atomic<bool> g_watching{false};
     inline std::atomic<uint32_t> g_lag{0};
-    // the view this PC shows: WOTM_LOCALPLAYER=<n> (1..8) as seat n - 1 (4..7: players 5..8, the native chase camera), -1 for every
+    // the view this PC shows: WOTM_LOCALPLAYER=<n> (1..16) as seat n - 1 (4..15: players 5..16, the native chase camera), -1 for every
     // view as the game composes them; a spectator switches it with the keys (wotm_live.inc watchKeys). Drawing only: no game code reads
     // it, and its one reader in the hooks, the chase view's HUD (wotm_overrides.cpp emitChaseHud), reads guest RAM and emits native
     // rectangles. What the game does see is whether WOTM_LOCALPLAYER is set at all (wotm_multi::perPlayerViews: per-player views in a
     // 2-player fight, and the health icon's x on view 1), which every online client and the server's copy set
-    inline std::atomic<int> g_localView{[] {
-        const char *e = std::getenv("WOTM_LOCALPLAYER");
+    inline int localViewOf(const char *e)
+    {
         const int n = e ? std::atoi(e) : 0;
-        return n >= 1 && n <= 8 ? n - 1 : -1;
-    }()};
+        return n >= 1 && n <= 16 ? n - 1 : -1;
+    }
+    inline std::atomic<int> g_localView{localViewOf(std::getenv("WOTM_LOCALPLAYER"))};
     inline std::mutex g_mx;
     inline std::string g_message;                // line in the center of the screen; empty means nothing
     inline std::vector<std::string> g_names;     // the seats' names (Start), for the spectator's line

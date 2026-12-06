@@ -40,7 +40,7 @@ namespace wotm_net
     {
         uint16_t port = proto::kDefaultPort;   // TCP (lobby) and UDP (match) on the same number
         int lobbies = 16;                       // maximum lobbies open at the same time
-        int maxPlayers = proto::kMaxPlayers;
+        int maxPlayers = 8;                     // seats a lobby holds; the world up to proto::kMaxPlayers (Server::start)
         uint32_t forcedDelay = 0;               // 0: delay from ping (and re-picked during the match); otherwise fixed
         int paceMs = 500;                       // during a match, each player's round trip is sampled and its delay re-picked this often
         int startWaitMs = 1000;                 // once everyone arrives, measures ping for this long before starting
@@ -481,11 +481,13 @@ namespace wotm_net
         // after its match, a world member whose fight is over gives its seat up (LEFT <code>)
         void leaveWorldMember(int lobby, const std::string &name, bool watcher = false);   // only a member of that role
         // mid-fight drop-in: seats 1 to 4 are the game's player seats, which stay with whoever has them for the whole fight; a bot of
-        // seats 5 to 8 is taken by a late joiner
+        // seats 5 to 16 is taken by a late joiner
         static constexpr size_t kFirstTakeableSeat = 4;
         // a bot's seat a joiner who picked `monster` can take: the one with that species, else the lowest free one; -1 when none is free
         static int takeableSeat(const Match &m, int monster);
     public:
+        // players in a lobby at most: past 8 only the world (--players up to 16 with --world-build: pad AIs past seat 8)
+        static constexpr int kMaxLobbyPlayers = 8;
         static int worldMonstersFor(int asked) { return std::clamp(asked, 8, 16); }
         // monsters in a drop-in world fight with `seats` seats: the seats alone at the default 8; past 8 the setting, at most what the
         // game holds with those seats (wotm_monsters::maxInFight: 2 seats and 16 give 14) and never fewer than the seats
@@ -631,6 +633,7 @@ namespace wotm_net
         int lobbyByCode(const std::string &code) const;
         int openLobbies() const;
         std::string lobbyLine(int i) const;
+        int seatsOf(const Lobby &l) const { return l.world ? cfg_.maxPlayers : std::min(cfg_.maxPlayers, kMaxLobbyPlayers); }
 
         void updateCounts();
         // the day's visitor count: a browser's lobby connection is counted, and the journal gets the count every hour and when the UTC day ends

@@ -2589,7 +2589,7 @@ namespace
         }
     }
 
-    // HUD for player 5..8 on their own PC (WOTM_LOCALPLAYER): the game has no HUD for the AIs, so the chase view (bars 4 + k) shows
+    // HUD for player 5..16 on their own PC (WOTM_LOCALPLAYER): the game has no HUD for the AIs, so the chase view (bars 4 + k) shows
     // the emitBars block (portrait, health, special, energy) of the monster itself (AI m_monsters[4 + k]), bigger, in the top-left
     // corner, like player 1's. Once per frame, at the frame boundary (before the capture).
     void emitChaseHud(uint8_t *rdram)

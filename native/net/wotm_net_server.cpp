@@ -101,6 +101,18 @@ namespace wotm_net
     bool Server::start(std::string &err)
     {
         cfg_.maxPlayers = std::clamp(cfg_.maxPlayers, 1, proto::kMaxPlayers);
+        // seats past 8 are pad AIs of a big fight: the world's fights only, on a build that has them (an older one refuses the MATCH)
+        if (cfg_.maxPlayers > kMaxLobbyPlayers && !cfg_.world)
+        {
+            err = "--players past " + std::to_string(kMaxLobbyPlayers) + " is for the global world (--world); lobbies hold 8";
+            return false;
+        }
+        if (cfg_.maxPlayers > kMaxLobbyPlayers && cfg_.worldBuild.empty())
+        {
+            err = "--players past " + std::to_string(kMaxLobbyPlayers) +
+                  " needs --world-build (the simulation id of a build with 16 controllers and the big-fight tables)";
+            return false;
+        }
         if (!listener_.listen(cfg_.port))
         {
             err = "could not listen on TCP port " + std::to_string(cfg_.port);
@@ -427,7 +439,7 @@ namespace wotm_net
             for (int m : fighters(l))
                 names.push_back(conns_[static_cast<size_t>(m)]->name);
         const std::string host = l.host >= 0 && conns_[static_cast<size_t>(l.host)] ? conns_[static_cast<size_t>(l.host)]->name : "-";
-        return "LOBBY " + l.code + (l.match ? " playing " : " waiting ") + std::to_string(names.size()) + "/" + std::to_string(cfg_.maxPlayers) +
+        return "LOBBY " + l.code + (l.match ? " playing " : " waiting ") + std::to_string(names.size()) + "/" + std::to_string(seatsOf(l)) +
                (l.password.empty() ? " open " : " locked ") + l.name + " " + host + " " + (names.empty() ? "-" : join(names, ","));
     }
 
@@ -1462,7 +1474,7 @@ namespace wotm_net
         }
         if (l.match)
             return "ERROR lobby is in a match; wait for it to end";
-        if (static_cast<int>(seats) >= cfg_.maxPlayers)
+        if (static_cast<int>(seats) >= seatsOf(l))
             return "ERROR lobby is full";
         if (l.build != c.build)
             return "ERROR build differs from the lobby's (" + l.build + "); everyone needs the same wotlane";
@@ -2528,7 +2540,7 @@ namespace wotm_net
             while (species < 16 && (!wotm_monsters::playable(species) ||
                                     std::find(m->monsters.begin(), m->monsters.end(), std::to_string(species)) != m->monsters.end()))
                 ++species;
-            m->monsters[k] = std::to_string(species);
+            m->monsters[k] = std::to_string(species < 16 ? species : leastUsedSpecies(m->monsters));   // past the ten species (16 seats)
             botSeats.push_back(std::to_string(k));
         }
         m->bots = join(botSeats, ",");

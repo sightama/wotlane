@@ -103,7 +103,7 @@ namespace wotm_live
 static bool g_hideFps = false;   // replay (--vu1cmp, wotm_vu1check.inc): native image without the FPS counter
 static bool g_force43 = false;   // replay: 4:3 frame, like the GS reference image
 static bool g_localCollect = false;   // replay (--vu1cmp): with no game running, the present reads the snapshot's RAM itself
-// WOTM_LOCALPLAYER=<n> (1..8): the local player's view (n - 1; 4..7 = players 5..8, native chase camera, Snapshot::chase);
+// WOTM_LOCALPLAYER=<n> (1..16): the local player's view (n - 1; 4..15 = players 5..16, native chase camera, Snapshot::chase);
 // -1 without it (all views, as the game composes them). A spectator switches it with the keys (watchKeys, wotm_live.inc)
 static int localView() { return wotm_netstatus::g_localView.load(std::memory_order_relaxed); }
 
