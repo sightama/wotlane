@@ -565,6 +565,7 @@ public:
     void stop(u32 h) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundStop(s); }
     void pause(u32 h, bool p) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetPause(s, p); }
     bool playing(u32 h) { std::lock_guard<std::mutex> g(m_); return find(h) >= 0; }
+    bool paused(u32 h) const { std::lock_guard<std::mutex> g(m_); const int s = find(h); return s >= 0 && st_.sounds[size_t(s)].paused; }
     void setVolPan(u32 h, s32 vol, s32 pan) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetVolPan(s, vol, pan); }
     void setPMod(u32 h, s32 pm) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetPMod(s, pm); }
     void setPBend(u32 h, s32 pb) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetPBend(s, pb); }

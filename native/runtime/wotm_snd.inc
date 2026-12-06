@@ -229,13 +229,13 @@ void pauseGroups(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
     SND_LOG("PauseAllSoundsInGroup %#x\n", arg(ctx, 0));
     Engine::get().pauseGroups(arg(ctx, 0), true);
-    track([&](auto &t) { t.pauseGroups(arg(ctx, 0), true); });
+    track([&](auto &t) { t.refreshPaused([](uint32_t h) { return Engine::get().paused(h); }); });
 }
 void continueGroups(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
     SND_LOG("ContinueAllSoundsInGroup %#x\n", arg(ctx, 0));
     Engine::get().pauseGroups(arg(ctx, 0), false);
-    track([&](auto &t) { t.pauseGroups(arg(ctx, 0), false); });
+    track([&](auto &t) { t.refreshPaused([](uint32_t h) { return Engine::get().paused(h); }); });
 }
 // "still playing": returns the handle itself, or 0 once the sound has finished
 void isPlaying(uint8_t *, R5900Context *ctx, PS2Runtime *) { setReturnU32(ctx, Engine::get().playing(arg(ctx, 0)) ? arg(ctx, 0) : 0u); }
@@ -487,8 +487,6 @@ void wotmSoundBankChurn(uint32_t frame)
 wotm::rollback::Piece wotmSoundRollbackPiece() { return wotm::snd::Engine::get().rollbackPiece(); }
 // Drop-in (wotm_dropin.inc): whether every stream's samples are in (a stream's hash in a sent state is of all of them)
 bool wotmSoundStreamsLoaded() { return wotm::snd::Engine::get().streamsLoaded(); }
-// This PC's effects and music volume (AUDIO tab, WOTM_VOL_SFX / WOTM_VOL_MUSIC) into the engine; every presented frame (wotm_window.inc),
-// so a panel change is heard at once. The engine only refreshes the playing sounds when a value changes.
 // Thin spectators (wotm_thin.inc): what the game has playing now, for the frame the copy sends (what ended since is taken out)
 const wotm::soundstream::State &wotmSoundLive()
 {
@@ -504,6 +502,8 @@ size_t wotmSoundFollow(const wotm::soundstream::State &s)
 }
 // and its own game's sounds stopped, when its game stops at the fight's first frame
 void wotmSoundStopAll() { wotm::snd::Engine::get().stopAll(); }
+// This PC's effects and music volume (AUDIO tab, WOTM_VOL_SFX / WOTM_VOL_MUSIC) into the engine; every presented frame (wotm_window.inc),
+// so a panel change is heard at once. The engine only refreshes the playing sounds when a value changes.
 void wotmApplyAudioSettings()
 {
     namespace st = wotm::settings;
@@ -532,6 +532,7 @@ wotm::rollback::Piece wotmSoundRollbackPiece() { return {"sound engine", [](wotm
 #endif
 bool wotmSoundStreamsLoaded() { return true; }
 void wotmApplyAudioSettings() {}
+#if __has_include("wotm_soundstream.hpp")
 #include "wotm_soundstream.hpp"
 const wotm::soundstream::State &wotmSoundLive()
 {
@@ -540,4 +541,5 @@ const wotm::soundstream::State &wotmSoundLive()
 }
 size_t wotmSoundFollow(const wotm::soundstream::State &) { return 0; }
 void wotmSoundStopAll() {}
+#endif
 #endif
