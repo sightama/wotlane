@@ -73,6 +73,14 @@ class ParseTest(unittest.TestCase):
         self.assertEqual([m.pos for m in s.monsters], [(0.0, 0.0, 0.0), (5000.0, 0.0, 0.0)])
         self.assertEqual(scene_cut.encode_raw(s), scene_bytes.raw_record(f)[12:])
 
+    def test_the_other_views_are_left_out(self):
+        inner = record(1, [section(1, 1, item(9, (0, 0, 0)))])
+        f = scene_bytes.parse(record(1, [section(1, 1, item(7, (0, 0, 0))), section(20, 1, inner), section(30, 1, inner), monsters([(0, 0, 0)])]))[0]
+        s = scene_cut.decode(f)
+        self.assertEqual([it.node for it in s.items], [7])
+        self.assertNotIn(20, s.order)
+        self.assertNotIn(30, s.order)
+
 
 class AreaOfInterestTest(unittest.TestCase):
     def setUp(self):

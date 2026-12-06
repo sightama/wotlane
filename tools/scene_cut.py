@@ -18,6 +18,7 @@ Python has no zstd) using that client's previous message as dictionary, which is
                     last message, every monster's transform plus a 4-byte animation key and 4 bytes of state, and spawn events for new
                     particles and debris; the client would run animation, particles and the HUD itself
 Then the game-state step again at every second frame (half rate).
+One client view: nested split-screen and chase views in the record are left out (each is another client).
 Needs the record taken with WOTM_SCENEBYTES_ALL=1 for honest area of interest (otherwise the record is already culled by view 0).
 """
 import argparse
@@ -214,8 +215,11 @@ def _items(body, count, tag):
 
 
 def decode(frame):
-    s = Scene(frame.g, list(frame.sections))
+    # one client view: the nested split-screen views (20 to 22) and the chase view (30) are other clients' and are left out
+    s = Scene(frame.g, [t for t in frame.sections if t < 20])
     for tag, sec in frame.sections.items():
+        if tag >= 20:
+            continue
         b = sec.body
         if tag in ITEM_TAGS:
             s.counts[tag] = sec.count
