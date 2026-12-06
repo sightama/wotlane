@@ -102,7 +102,10 @@ try {
   const fight = Date.now() + 600000;
   while (Date.now() < fight && !/lobby WRLD: match with 8 player\(s\)/.test(serverLog())) await sleep(1000);
   const seated = /lobby WRLD: match with 8 player\(s\) \(([^)]*)\)/.exec(serverLog())?.[1] ?? '';
-  check(`the world fight started with ${members} member(s) and ${8 - members} bot(s)`, seated.startsWith(players.map((p) => p.name).join(',') + ',CPU'), seated);
+  // the members join at once, so their seats follow whichever join reached the server first
+  const seats = seated.split(',');
+  check(`the world fight started with ${members} member(s) and ${8 - members} bot(s)`,
+    seats.slice(0, members).sort().join(',') === players.map((p) => p.name).sort().join(',') && seats.slice(members).every((s) => s.startsWith('CPU')), seated);
   const started = Date.now();
   while (Date.now() < started + 600000 && players.some((p) => frameOf(p.name) < 1)) await sleep(1000);
   const ranFrom = Date.now();
