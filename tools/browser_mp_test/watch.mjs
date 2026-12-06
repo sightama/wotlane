@@ -14,6 +14,7 @@ const USAGE = `Usage: node tools/browser_mp_test/watch.mjs --site <built web_dis
   --watcher chromium|firefox   the first watcher's browser (default firefox; the second watcher takes the other one)
   --watch-after S      seconds of fight before the first watcher comes (default 20)   --run-after S  seconds watched after it caught up (default 40)
   --watcher-env N=V    a game variable for the watchers only (repeatable)
+  --member-env N=V     a game variable for every member (repeatable; WOTM_ROLLBACK=2: the donors run the rollback netcode)
   --rotate S           the server rotates the world after S seconds of fight (default 0: never): the run then checks that the watcher's
                        page comes back as a watcher of the next fight
   --delay F            the server's fixed input delay in frames (default 3)    --timeout S  the longest a watcher may take to catch up (default 240)
@@ -23,7 +24,7 @@ const { values: v } = parseArgs({
   options: {
     site: { type: 'string' }, data: { type: 'string' }, members: { type: 'string', default: '2' }, firefox: { type: 'string', default: '0' },
     watcher: { type: 'string', default: 'firefox' }, 'watch-after': { type: 'string', default: '20' }, 'run-after': { type: 'string', default: '40' },
-    'watcher-env': { type: 'string', multiple: true, default: [] }, rotate: { type: 'string', default: '0' }, delay: { type: 'string', default: '3' },
+    'watcher-env': { type: 'string', multiple: true, default: [] }, 'member-env': { type: 'string', multiple: true, default: [] }, rotate: { type: 'string', default: '0' }, delay: { type: 'string', default: '3' },
     timeout: { type: 'string', default: '240' }, out: { type: 'string' }, help: { type: 'boolean', default: false },
   },
 });
@@ -81,8 +82,8 @@ async function openWorldPage(browser, name, env = []) {
     frontMsg: () => page.textContent('#frontMsg').catch(() => '') };
 }
 
-async function joinWorld(browser, name, monster) {
-  const p = await openWorldPage(browser, name);
+async function joinWorld(browser, name, monster, env = []) {
+  const p = await openWorldPage(browser, name, env);
   await p.page.selectOption('#monster', monster);
   await p.page.click('#joinWorld');
   return p;
@@ -110,7 +111,7 @@ try {
   const picks = ['3', '1', '2', '4'];
   const memberBrowsers = [];
   for (let i = 0; i < members; i++) memberBrowsers.push(await browserFor(i >= members - firefoxMembers ? 'firefox' : 'chromium'));
-  players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i]))));
+  players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], v['member-env']))));
   const fight = Date.now() + 600000;
   while (Date.now() < fight && !/lobby WRLD: match with 8 player\(s\)/.test(serverLog())) await sleep(1000);
   const seated = /lobby WRLD: match with 8 player\(s\) \(([^)]*)\)/.exec(serverLog())?.[1] ?? '';
@@ -119,6 +120,11 @@ try {
     seats.length === 8 && players.every((p) => seats.indexOf(p.name) >= 0 && seats.indexOf(p.name) < members) && seats.slice(members).every((s) => /^CPU\d$/.test(s)), seated);
   const started = Date.now();
   while (Date.now() < started + 600000 && players.some((p) => frameOf(p.name) < 1)) await sleep(1000);
+  for (const p of v['member-env'].length ? players : []) {
+    const env = await p.page.evaluate(() => ({ ...(window.Module?.ENV ?? {}) })).catch(() => ({}));
+    const lost = v['member-env'].filter((e) => env[e.split('=')[0]] !== e.split('=')[1]);
+    check(`${p.name}'s game has its --member-env`, lost.length === 0, lost.length ? `missing: ${lost.join(' ')}` : v['member-env'].join(' '));
+  }
   await sleep(watchAfter * 1000);
   const before = Object.fromEntries(players.map((p) => [p.name, reports(serverLog(), p.name).at(-1)]));
 
