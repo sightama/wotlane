@@ -11,6 +11,7 @@ usage: sh tools/scale_measure.sh [--configs <list>] [--engines <list>] [--rounds
   --configs  comma list of <monsters>@<step> (default 2@1,2@2,8@2,12@2): step 1 = 60 Hz, 2 = the 30 Hz of 3 or more players online
   --engines  comma list of native, chromium (Playwright's bundled one), firefox (Playwright's) (default all three)
   --rounds   rounds; each round runs every engine once, every config once per engine (default 2)
+  --first-round  number of the first round (default 0; resume a cut-off run into the same --out)
   --seconds  length of each run (default 150; the first 300-frame window is dropped by synctest_cost.py)
   --stage    stage (WOTM_MATCH's last field, default 1: Central)
   --out      folder for the logs and summary.txt (default <runtime>/scale/<date_time>)
@@ -24,14 +25,15 @@ Each engine round is one heavy-run job under gtimeout. Prints synctest_cost.py's
 EOF
 }
 
-configs=2@1,2@2,8@2,12@2 engines=native,chromium,firefox rounds=2 seconds=150 stage=1 out= site= build=build_dev dry=0
+configs=2@1,2@2,8@2,12@2 engines=native,chromium,firefox rounds=2 first=0 seconds=150 stage=1 out= site= build=build_dev dry=0
 while [ $# -gt 0 ]; do
-    case $1 in --configs|--engines|--rounds|--seconds|--stage|--out|--site|--build) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
+    case $1 in --configs|--engines|--rounds|--first-round|--seconds|--stage|--out|--site|--build) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
         -h|--help) usage; exit 0 ;;
         --configs) configs=$2; shift 2 ;;
         --engines) engines=$2; shift 2 ;;
         --rounds) rounds=$2; shift 2 ;;
+        --first-round) first=$2; shift 2 ;;
         --seconds) seconds=$2; shift 2 ;;
         --stage) stage=$2; shift 2 ;;
         --out) out=$2; shift 2 ;;
@@ -79,8 +81,8 @@ round_cmd() {
     printf '%s\n' "$cmd"
 }
 
-r=0
-while [ "$r" -lt "$rounds" ]; do
+r=$first
+while [ "$r" -lt "$((first + rounds))" ]; do
     for eng in $(printf '%s\n' "$engines" | tr ',' ' '); do
         cmd=$(round_cmd "$eng" "$r")
         if [ "$dry" -eq 1 ]; then printf 'round %s %s:%s\n' "$r" "$eng" "$cmd"; continue; fi
