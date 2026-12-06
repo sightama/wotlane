@@ -446,6 +446,19 @@ namespace
         CHECK(taps.sample(kTapNone, 732.0) == kTapNone);
     }
 
+    // UP let go during a wait (seen by its poll) and X pressed only as the wait ends (first seen by the sample): a sample with nothing
+    // down still comes first, as the release really came before X
+    TEST(pad_press_at_the_end_of_a_wait_after_a_release_in_it_comes_after_a_sample_with_nothing_down)
+    {
+        wotm::keylatch::Taps taps;
+        CHECK(taps.sample(pressed(kTapUp), 0.0) == pressed(kTapUp));
+        CHECK(taps.sample(pressed(kTapUp), 16.0) == pressed(kTapUp));
+        taps.poll(kTapNone, 40.0);
+        CHECK(taps.sample(pressed(kTapCross), 700.0) == kTapNone);
+        CHECK(taps.sample(pressed(kTapCross), 716.0) == pressed(kTapCross));
+        CHECK(taps.sample(kTapNone, 732.0) == kTapNone);
+    }
+
     // with no wait, a press of X in the same sample that lets go of UP goes out with that sample, as the pad has it (no frame added
     // to live play)
     TEST(pad_live_roll_from_one_button_to_another_is_not_delayed)
