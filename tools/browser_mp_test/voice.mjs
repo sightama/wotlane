@@ -61,7 +61,6 @@ if (live) {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${web}/`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
 }
 
-const hashes = (text) => new Map([...text.matchAll(/\[net\] hash of frame (\d+): ([0-9a-f]+)/g)].map((m) => [Number(m[1]), m[2]]));
 
 // every VOICE line a page sends, kept for the audit of what left it, and the MATCH lines it gets (the seats: monster slot i is seat i)
 const RECORD = () => {
@@ -147,7 +146,8 @@ try {
     await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 20000 });
     await page.selectOption('#monster', monster);
     await page.click('#joinWorld');
-    await page.locator('#inLobby:not([hidden])').waitFor({ timeout: 10000 });
+    // in the world's card, or (live) dropped straight into its running fight, which hides the card at once
+    await page.waitForFunction(() => document.getElementById('inLobby')?.hidden === false || window.matchLines.length > 0, null, { timeout: 10000 });
     players.push({ name, page, errors });
   }
   const [ana, bia] = players;
@@ -284,12 +284,28 @@ try {
     check(`both games ran ${FRAMES} frames together with voice on`, players.every((p) => framesOf(serverLog, p.name) >= FRAMES), players.map((p) => `${p.name} ${framesOf(serverLog, p.name)}`).join(', '));
     check('the server saw no desync', !/DESYNC/i.test(serverLog), serverLog.split('\n').filter((l) => /DESYNC/i.test(l)).slice(0, 2).join(' | '));
   }
-  const texts = await pageLogs();
+  // each page's hash lines by fight (the world's next fight starts again from frame 0), paired from the latest backwards: live, the two
+  // pages may have joined in different fights but share the latest one; read again while one page has begun a fight the other has not
+  const fights = (t) => {
+    const all = [];
+    let prev = -1;
+    for (const [, f, h] of t.matchAll(/\[net\] hash of frame (\d+): ([0-9a-f]+)/g)) {
+      if (Number(f) <= prev || !all.length) all.push(new Map());
+      all.at(-1).set(Number(f), h);
+      prev = Number(f);
+    }
+    return all;
+  };
+  const last = (m) => Math.max(...m.keys());
+  const sameFight = ([a, b]) => a.length > 0 && b.length > 0 && Math.abs(last(a.at(-1)) - last(b.at(-1))) < 600;
+  let texts = await pageLogs();
+  for (let i = 0; i < 5 && !sameFight(texts.map(fights)); i++) { await sleep(3000); texts = await pageLogs(); }
   texts.forEach((t, i) => writeFileSync(join(work, `page_${players[i].name}.log`), t));
-  const [ha, hb] = texts.map(hashes);
-  const shared = [...ha.keys()].filter((f) => hb.has(f));
-  check('the page logs\' state hashes agree on every shared frame', shared.length > 0 && shared.every((f) => ha.get(f) === hb.get(f)), `${shared.length} shared`);
-  note(`${shared.length} state hash line(s) printed on both pages`);
+  const [fa, fb] = texts.map(fights);
+  const pairs2 = sameFight([fa, fb]) ? Array.from({ length: Math.min(fa.length, fb.length) }, (_, k) => [fa.at(-1 - k), fb.at(-1 - k)]) : [];
+  const shared = pairs2.flatMap(([ha, hb]) => [...ha.keys()].filter((f) => hb.has(f)).map((f) => ha.get(f) === hb.get(f)));
+  check('the page logs\' state hashes agree on every shared frame', shared.length > 0 && shared.every(Boolean), `${shared.length} shared, ${shared.filter((s) => !s).length} differ`);
+  note(`${shared.length} state hash line(s) printed on both pages, over ${pairs2.length} fight(s)`);
   check('no page threw', players.every((p) => p.errors.length === 0), players.flatMap((p) => p.errors).join('; '));
 
   // voice off: the links close and the relay's sessions end (coturn logs their usage)
