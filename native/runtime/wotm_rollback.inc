@@ -309,6 +309,8 @@ namespace wotm_rollback
         const uint32_t loadEnd = std::min<uint32_t>((g_lastLoadEnd + 0xFFFu) & ~0xFFFu, wotm::stagemap::kReserve);
         if (loadEnd > kHighBase)
             r.emplace_back(kHighBase, loadEnd);
+        if (wotm_bigfight::active() && loadEnd <= wotm::bigfight::kBase)   // a big fight's tables, one page under the reserve
+            r.emplace_back(wotm::bigfight::kBase, wotm::bigfight::kBase + 0x1000u);
         r.emplace_back(wotm::stagemap::kReserve, PS2_RAM_SIZE);   // the reserve (4 MB) and the slots above it
         return r;
     }

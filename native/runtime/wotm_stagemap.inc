@@ -151,6 +151,9 @@ uint32_t rd32(const uint8_t *rdram, uint32_t a) { uint32_t v; std::memcpy(&v, rd
 // Also what the end-of-load log prints (wotmCheckLoadEnd).
 uint32_t loadEnd(const uint8_t *rdram)
 {
+    namespace bf = wotm::bigfight;
+    if (bf::FileTable::active(rdram))   // a fight of more than 8 monsters: the 32-file table (wotm_bigfight.inc)
+        return std::max({bf::FileTable::next(rdram, bf::kTex), bf::FileTable::next(rdram, bf::kNgp), bf::FileTable::next(rdram, bf::kRes)});
     const uint32_t texN = rdram[kFileStatusAddr + 0x38], ngpN = rdram[kFileStatusAddr + 0x74], resN = rdram[kFileStatusAddr + 0xB0];
     if (texN > 13 || ngpN > 13 || resN > 13)
         return 0;
