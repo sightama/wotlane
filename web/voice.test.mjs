@@ -26,8 +26,14 @@ class FakePc {
     FakePc.all.push(this);
   }
   addTransceiver(kind, init) {
-    // as a browser does: the sender's track changes only when replaceTrack resolves, a little later, in the order the calls came
-    const t = { kind, direction: init.direction, sender: { track: null, params: null, replaceTrack(tr) { return new Promise((r) => setTimeout(() => { this.track = tr; r(); }, 5)); },
+    // as a browser does: the sender's track changes only when replaceTrack resolves, a little later, in the order the calls came;
+    // failNext makes the next call reject and leave the track as it was
+    const t = { kind, direction: init.direction, sender: { track: null, params: null, failNext: false,
+      replaceTrack(tr) {
+        const fail = this.failNext;
+        this.failNext = false;
+        return new Promise((r, j) => setTimeout(() => { if (fail) return j(new Error('replaceTrack refused')); this.track = tr; r(); }, 5));
+      },
       getParameters() { return { encodings: [{}] }; }, setParameters(p) { this.params = p; return Promise.resolve(); } } };
     this.transceivers.push(t);
     return t;
@@ -331,5 +337,27 @@ test('released and pressed again at once, the sender ends with the mic (replaceT
   t.Bia.setHear('Ana', false);   // and the same for a hear 0 then 1 at once
   t.Bia.setHear('Ana', true);
   await new Promise((r) => setTimeout(r, 40));
+  assert.equal(sender.track, mic);
+});
+
+// a replaceTrack the browser rejects (a transceiver being stopped, a negotiation race) goes to onError, and the next press asks again
+// rather than taking the sender for already holding the mic
+test('a rejected replaceTrack is reported and the next send asks again', async () => {
+  const { t } = pair();
+  for (const n of ['Ana', 'Bia']) t[n].join(ICE);
+  t.Ana.addPeer('Bia');
+  t.Bia.addPeer('Ana');
+  for (let i = 0; i < 10; ++i) await tick();
+  const errors = [];
+  t.Ana.onError = (name, e) => errors.push([name, e.message]);
+  const mic = { kind: 'audio', id: 'mic' };
+  const sender = FakePc.all[0].transceivers[0].sender;
+  sender.failNext = true;
+  t.Ana.send(mic);
+  await landed();
+  assert.equal(sender.track, null);
+  assert.deepEqual(errors, [['Bia', 'replaceTrack refused']]);
+  t.Ana.send(mic);
+  await landed();
   assert.equal(sender.track, mic);
 });
