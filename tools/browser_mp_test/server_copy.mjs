@@ -46,8 +46,11 @@ for (const k of ['site', 'data', 'runtime', 'copy-exe']) if (v[k]) v[k] = resolv
 const members = Number(v.members), firefoxMembers = Number(v.firefox), joinAfter = Number(v['join-after']), runS = Number(v.run);
 const desyncAt = v['desync-at'];
 const loadBots = Number(v['load-bots']);
-const seatsArg = v['server-arg'].indexOf('--players');   // the world's seats: wotm_server --players, 8 by default
-const seats = seatsArg >= 0 ? Number(v['server-arg'][seatsArg + 1]) : 8;
+// the world's seats: wotm_server --players ("--players", "16" or "--players=16"), 8 by default
+const seats = (() => {
+  const a = v['server-arg'], i = a.findIndex((x) => x === '--players' || x.startsWith('--players='));
+  return i < 0 ? 8 : Number(a[i].includes('=') ? a[i].split('=')[1] : a[i + 1]);
+})();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'ok     ' : 'FAILED '} ${name}${detail ? ': ' + detail : ''}`); };
@@ -137,13 +140,23 @@ try {
   const memberBrowsers = await Promise.all(engines.map((e) => browserFor(e)));
   players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i],
     desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {}))));
-  if (v.native) players.push(await nativeMember('N1', '4'));
-  if (loadBots > 0) {   // network players beside the real games: they hold the seats after the members' until the fight's end
-    const loadLog = openSync(join(work, 'load.log'), 'w');
+  // network players beside the real games: they hold the seats after the members' until the fight's end. They join before the native
+  // member (net_lobby.py returns only once the fight formed) and send the fight's game configuration, which the first member's game
+  // logs once it has its MATCH ("[net] connecting to ... config <hash>)")
+  if (loadBots > 0) {
+    const loadLog = openSync(join(work, 'load.log'), 'w'), configFile = join(work, 'config.txt');
     children.push(spawn(join(REPO, 'native/net/build/wotm_net_load'), [`127.0.0.1:${tcp}`, '--world', '--bots', String(loadBots), '--build',
-      readFileSync(join(v.runtime, 'build_dev/ps2xRuntime/wotm.buildid'), 'utf8').trim(), '--wait', '300', '--seconds', '3600'],
-      { stdio: ['ignore', loadLog, loadLog] }));
+      readFileSync(join(v.runtime, 'build_dev/ps2xRuntime/wotm.buildid'), 'utf8').trim(), '--wait', '300', '--seconds', '3600',
+      '--config-file', configFile], { stdio: ['ignore', loadLog, loadLog] }));
+    (async () => {
+      for (let i = 0; i < 600; i++) {
+        const hash = /\[net\] connecting to [^\n]* config ([0-9a-f]+:[0-9a-f]+)\)/.exec(await players[0].gameLog())?.[1];
+        if (hash) return writeFileSync(configFile, `${hash}\n`);
+        await sleep(1000);
+      }
+    })();
   }
+  if (v.native) players.push(await nativeMember('N1', '4'));
   const fight = Date.now() + 600000;
   const fightLine = new RegExp(`lobby WRLD: match with ${seats} player\\(s\\)`);
   while (Date.now() < fight && !fightLine.test(serverLog())) await sleep(1000);

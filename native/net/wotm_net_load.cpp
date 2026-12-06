@@ -11,14 +11,15 @@ namespace
     int usage()
     {
         std::printf("usage: wotm_net_load <host>[:7777] [--groups 1] [--bots 8] [--watchers 0] [--seconds 10] [--rounds 1] [--world] [--match-url <ws://host/match>]\n"
-                    "                     [--build <id>] [--wait <seconds>]\n"
+                    "                     [--build <id>] [--wait <seconds>] [--config-file <path>]\n"
                     "  Each group is a lobby of --bots bots (a lobby holds 8) that start a match, play --seconds of input at the match's frame rate and\n"
                     "  leave; --watchers spectators per group watch it from its start (acks only; the frame waits are the members').\n"
                     "  --rounds matches in a row per group, --groups groups at the same time. With --world the bots join the\n"
                     "  global world instead (the server needs --world; --bots up to its seats, 16 at most, one group). --match-url plays the match over a\n"
                     "  WebSocket, as a browser does (the lobby is still TCP on <host>). --build: the build id the bots say (default \"load\";\n"
                     "  a world pinned with --world-build takes only its own). --wait: the longest a frame may take to arrive (default 5;\n"
-                    "  more when real games that load the stage play beside the bots).\n"
+                    "  more when real games that load the stage play beside the bots). --config-file: the game configuration the bots send\n"
+                    "  is the first word of this file, which they wait for (a harness writes the one a real game logged); default \"load\".\n"
                     "  Prints one summary line: matches played and failed, and the frame wait and round trip percentiles. Exit 0 when\n"
                     "  every match ran. The server's own cost is read from the server's machine (tools/load_server.sh).\n");
         return 2;
@@ -51,12 +52,19 @@ int main(int argc, char **argv)
             o.matchUrl = argv[++i];
         else if (a == "--build" && hasValue)
             o.build = argv[++i];
+        else if (a == "--config-file" && hasValue)
+            o.configFile = argv[++i];
         else if (a == "--wait" && hasValue)
             o.frameWaitMs = std::max(1, std::atoi(argv[++i])) * 1000;
         else if (a == "--world")
             o.world = true;
         else
             return usage();
+    }
+    if (!o.world && o.bots > 8)   // a lobby holds 8 (wotm_net::Server::kMaxLobbyPlayers); more is the world's
+    {
+        std::fprintf(stderr, "wotm_net_load: --bots past 8 needs --world (a lobby holds 8)\n");
+        return 2;
     }
     if (o.world)
         o.groups = 1;

@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -32,6 +33,7 @@ namespace wotm_net::load
         bool world = false;       // join the global world (wotm_server --world) instead of forming private lobbies
         std::string build = "load";   // the build id it says (a world pinned with --world-build takes only its own)
         int frameWaitMs = 5000;       // the longest a frame may take to arrive (real games loading a stage take longer)
+        std::string configFile;       // "": the game configuration "load"; else wait until this file holds the fight's (beside real games)
     };
 
     struct Result
@@ -78,6 +80,23 @@ namespace wotm_net::load
         // The group joins the world all at once. The world may still hold the last round's fight until it notices every bot left: then
         // it is busy, or it seats bots as mid-fight joiners (MATCH ... join=1), which a load bot doesn't play; either way the whole group
         // leaves and tries again shortly. Returns "" or why it failed
+        // the game configuration the bots send: "load", or the first word of Options::configFile once someone wrote it (up to the
+        // frame wait); "" when it never came
+        inline std::string configOf(const Options &o)
+        {
+            if (o.configFile.empty())
+                return "load";
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(o.frameWaitMs);
+            while (std::chrono::steady_clock::now() < until)
+            {
+                std::string hash;
+                if (std::ifstream(o.configFile) >> hash; !hash.empty())
+                    return hash;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            return {};
+        }
+
         inline std::string joinWorld(std::vector<std::unique_ptr<Bot>> &bots)
         {
             for (int attempt = 0; attempt < 50; ++attempt)
@@ -176,6 +195,9 @@ namespace wotm_net::load
             };
             if (const std::string why = formMatch(o, bots, group, round); !why.empty())
                 return fail(why);
+            const std::string config = configOf(o);
+            if (config.empty())
+                return fail("no game configuration in " + o.configFile + " within the frame wait");
             std::vector<std::unique_ptr<MatchClient>> clients;
             for (auto &b : bots)
             {
@@ -185,7 +207,7 @@ namespace wotm_net::load
                 c.port = o.port;
                 c.token = b->match["token"];
                 c.buildId = o.build;
-                c.configHash = "load";
+                c.configHash = config;
                 c.name = b->name;
                 c.bots = proto::seatList(b->match["bots"], std::atoi(b->match["players"].c_str()));
                 c.watch = b->match["watch"] == "1";

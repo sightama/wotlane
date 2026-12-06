@@ -381,7 +381,7 @@ static int g_barView = 0;         // view of the bar being built (wotmHealthIcon
 static wotm::ViewCtx g_barVctx;   // and its geometry (game views 0..3; wotmHealthIconShift)
 void wotmBarView(int view)
 {
-    g_barView = std::clamp(view, 0, 7);
+    g_barView = wotm::hudedge::barView(view);
     g_barVctx = wotm::ViewCtx{};
 }
 // WOTM_LOCALPLAYER: the local player's view bar moves with its block's center (wotmHudAnchor, after the quadrant corrections) to that

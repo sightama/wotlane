@@ -33,8 +33,11 @@ if (v.help || !v.site || !v.data) {
   console.log(USAGE);
   process.exit(v.help ? 0 : 2);
 }
-const seatsArg = v['server-arg'].indexOf('--players');   // the world's seats: wotm_server --players, 8 by default
-const seats = seatsArg >= 0 ? Number(v['server-arg'][seatsArg + 1]) : 8;
+// the world's seats: wotm_server --players ("--players", "16" or "--players=16"), 8 by default
+const seats = (() => {
+  const a = v['server-arg'], i = a.findIndex((x) => x === '--players' || x.startsWith('--players='));
+  return i < 0 ? 8 : Number(a[i].includes('=') ? a[i].split('=')[1] : a[i + 1]);
+})();
 const members = Number(v.members), firefoxMembers = Number(v.firefox), watchAfter = Number(v['watch-after']), runAfter = Number(v['run-after']);
 const rotateS = Number(v.rotate);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

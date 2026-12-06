@@ -6287,6 +6287,28 @@ namespace
             ++perSpecies[std::atoi(x.c_str())];
         for (const auto &kv : perSpecies)
             CHECK(wotm_monsters::playable(kv.first) && kv.second <= wotm_monsters::kMaxOfOne);
+        // bots take the lowest species nobody holds, then, past the ten, the least used one (the lowest on a tie)
+        CHECK(m.at("monsters") == "1,2,3,4,5,7,8,9,10,11,1,2,3,4,5,7");
+    }
+
+    TEST(world_with_sixteen_seats_is_full_at_sixteen_humans)
+    {
+        ServerConfig cfg = sixteenSeatWorld();
+        cfg.worldStartWaitMs = 600000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> ms;
+        for (int i = 0; i < 16; ++i)
+        {
+            ms.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorld(*ms.back(), cfg.port, "P" + std::to_string(i), kWorldPicks[i % 8]) == "JOINED WRLD");
+        }
+        for (auto &s : ms)   // sixteen take every seat: the fight starts without waiting for the countdown
+        {
+            const auto m = p::keyValues(p::words(readUntil(*s, "MATCH")));
+            CHECK(m.at("players") == "16" && m.at("bots").empty());
+        }
+        LineSocket late;
+        CHECK(joinWorld(late, cfg.port, "Nina", 10).rfind("ERROR world-full all 16 places", 0) == 0u);
     }
 
     TEST(world_with_sixteen_seats_seats_nine_humans_before_the_bots)
@@ -7738,6 +7760,47 @@ namespace
         const wotm_net::load::Result r = wotm_net::load::run(o);
         CHECK(r.matchesStarted == 1 && r.matchesFailed == 0);
         CHECK(r.frames >= 16u * 25u);
+    }
+
+    // beside real games the load bots send the fight's game configuration, which a harness writes once a game logged it: they wait for it
+    TEST(load_generator_takes_its_config_hash_from_a_file_written_after_the_match_formed)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 100;
+        RunningServer rs(cfg);
+        cfg.worldStartWaitMs = 1500;
+        const std::string config = "0123456789abcdef:fedcba9876543210";
+        const std::string path = (std::filesystem::temp_directory_path() / ("wotm_load_config_" + std::to_string(cfg.port))).string();
+        std::filesystem::remove(path);
+        LineSocket a;   // a real game's member first: its configuration is the fight's
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        wotm_net::load::Options o;
+        o.port = cfg.port;
+        o.world = true;
+        o.bots = 2;
+        o.seconds = 2;
+        o.build = "b1";
+        o.configFile = path;
+        wotm_net::load::Result r;
+        std::thread bots([&] { r = wotm_net::load::run(o); });
+        Member mm;
+        mm.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        MatchClient ana;
+        std::string err;
+        ClientConfig c = clientFor(cfg.port, mm, config);
+        c.bots = p::seatList(mm.match.at("bots"), 8);
+        CHECK(ana.start(c, err));
+        std::ofstream(path) << config << "\n";   // what the harness writes once the game logged its configuration
+        CHECK(ana.waitStarted(10000));
+        for (uint32_t f = 0; f < 120; ++f)
+        {
+            ana.pushSample(PadState{});
+            ana.waitFrame(f, 5000);
+        }
+        bots.join();
+        std::filesystem::remove(path);
+        CHECK(r.matchesStarted == 1 && r.matchesFailed == 0);
+        CHECK(ana.status() == MatchClient::Status::Running);
     }
 
     TEST(load_generator_fills_the_world_and_rejoins_it_round_after_round)
