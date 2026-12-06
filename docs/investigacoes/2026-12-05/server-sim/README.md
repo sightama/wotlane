@@ -173,6 +173,20 @@ thread 0.10 s, the main thread none. A 2 s stack sample (`sample`) shows:
 
 **The x86-64 Linux build** ran emulated in Docker on this Mac at 67 to 74 ms a frame: correctness only (section 8), never a speed.
 
+**On a cloud core** (2026-12-06): a throwaway `t2d-standard-2` in `us-east1-b` (AMD EPYC 7B13, 2 vCPUs, 8 GB, Debian 12, nothing else
+running, deleted after), the Linux build of this branch (`471a8580`, `tools/build_runtime_linux.sh`; its simulation id check against
+`build_dev` failed only because that `build_dev` was from an older commit, which does not change the speed), the ELF, the ISO and
+`mods/`. `tools/headless_cost.sh`, offline, 8 monsters on Tsunopolis, 30 Hz step:
+
+| Run | Unpaced | CPU per frame (median, range of the 600-frame windows) | One core at 30 Hz | Resident |
+|---|---|---|---|---|
+| one copy, 120 s | 76.2 frames/s | 13.42 ms (11.74 to 13.99) | 40% | 159 MB |
+| two copies at once, 90 s | 75.1 and 75.0 frames/s | 13.19 and 13.21 ms | 40% each | 160 and 159 MB |
+
+So one T2D core runs this code at 1.64 times the M1 Max's CPU per frame (13.42 against 8.2 ms), and two copies on its two cores do
+not slow each other. 12 monsters were not run: the stock `WOTM_MATCH` takes 8 (the 12-monster runs used the probe patch of
+`docs/investigacoes/2026-12-05/scale-measurements/README.md`).
+
 **16 monsters** (an estimate: the engine runs 12 at most until D2 part 1, `docs/investigacoes/2026-12-05/scale-measurements/README.md`).
 Those measurements put a 16-monster frame at 1.82 to 1.93 times an 8-monster one (native). Applied to the copy's game thread online
 (10.5 ms, so 19.1 to 20.3 ms) plus the clock and network threads (2.8 ms a frame at 30 Hz): 22 to 23 ms of CPU a frame, about two
@@ -185,10 +199,17 @@ is out), so its busy share must stay well under one core, about half at most; th
 The server program itself is light (`docs/investigacoes/2026-12-02/server-sizing/README.md`: about 3.4% of a core per 8-player room). Memory is
 150 MB per copy; disk is the ISO (1.26 GB), the Linux game (55 MB), the ELF and `mods/`, about 1.5 GB in all.
 
-**Unknown here:** how fast one cloud vCPU runs this code against an M1 Max core. It decides everything below, and it takes 2 minutes
-to measure: on the provisioned VM, `sh tools/headless_cost.sh` (the Linux build, the ELF and the ISO in place) gives the offline
-8-monster frame; multiply it by 13.5 / 8.2 for the copy online. The VM is right when that is under 16 ms a frame (half a core at
-30 Hz) for 8 monsters, and the 16-monster estimate (1.9 times the game thread) is under 33 ms with room to spare.
+**How fast a cloud vCPU runs this code** decides everything below: on the VM, `sh tools/headless_cost.sh` (the Linux build, the ELF
+and the ISO in place) gives the offline 8-monster frame; multiply it by 13.5 / 8.2 for the copy online. The VM is right when that is
+under 16 ms a frame (half a core at 30 Hz) for 8 monsters, and the 16-monster estimate (1.9 times the game thread) is under 33 ms with
+room to spare.
+
+**Measured on a T2D core (section 9): it misses both.** 13.42 ms offline gives about 22 ms a frame for the copy online, two thirds of a
+core at 30 Hz rather than half. 16 monsters: the game thread online 10.5 x 1.64 = 17.2 ms, times 1.82 to 1.93 is 31 to 33 ms, plus the
+clock and network threads (2.8 x 1.64 = 4.6 ms) is 36 to 38 ms, more than the 33 ms a frame at 30 Hz allows. Two things are not
+measured and could move the online figure: the online overhead (13.5 / 8.2) was measured on the Mac, where a thread busy a third of
+the time may run slower than on a VM's dedicated core (section 9), and cutting the clock thread's yield spin saves about 7% of a core.
+The next machine to measure is `c4d-standard-2` (EPYC Turin, the fastest single thread listed below), the same 2 minutes.
 
 **Machine types** (GCP `us-east1`, where `wotlane-server` runs now; on-demand per month, 730 h, from the billing catalog through
 gcloud-compute.com; to check when provisioning):
