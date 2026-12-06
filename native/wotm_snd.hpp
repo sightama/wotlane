@@ -536,6 +536,11 @@ public:
         std::unique_lock<std::mutex> lk(loadM_);
         loadCv_.wait(lk, [&] { return loadQueue_.empty() && !loadBusy_; });
     }
+    // Whether every stream's samples are in, without waiting (a thread that must not block, such as the browser's main thread)
+    bool streamsLoaded() {
+        std::lock_guard<std::mutex> lk(loadM_);
+        return loadQueue_.empty() && !loadBusy_;
+    }
 
     void stop(u32 h) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundStop(s); }
     void pause(u32 h, bool p) { std::lock_guard<std::mutex> g(m_); if (const int s = find(h); s >= 0) soundSetPause(s, p); }

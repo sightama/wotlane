@@ -120,6 +120,7 @@ void wotmBarView(int view);   // wotm_live.inc: view of the bars that follow
 void wotmSoundFrame(unsigned fields, bool output);   // wotm_snd.inc: sound advances one game frame (deterministic mode)
 void wotmSoundBankChurn(uint32_t frame);              // wotm_snd.inc: WOTM_SND_BANKCHURN, a sound bank loaded and unloaded in the fight (a rollback check)
 wotm::rollback::Piece wotmSoundRollbackPiece();   // wotm_snd.inc: the sound engine as a rollback snapshot piece
+bool wotmSoundStreamsLoaded();                     // wotm_snd.inc: every stream's samples are in (a drop-in state hashes them)
 bool wotmPersonalPause(uint16_t buttons, uint8_t ly, bool &start);   // wotm_mainmenu.inc: network match, this player's own menu (personal pause)
 bool wotmPersonalOptions();   // wotm_mainmenu.inc: the personal pause's RECOMPILED OPTIONS is open (it reads the devices itself)
 void wotmPadWaitPoll(bool on);   // wotm_pad.inc: a network wait's pad polls begin (true) and end (false)
