@@ -7,7 +7,7 @@ import { parseHold } from './hold_note.js';
 
 export const PROTOCOL = 5;   // native/net/wotm_net_proto.hpp kProtocol (5: map ids as the stage, <monster>:<skin> members)
 // the additive wire level this page knows (kWire, docs/ONLINE.md "Wire versions"): the server sends it nothing newer
-export const WIRE = 5;
+export const WIRE = 6;
 export const WIRE_WATCH = 5;   // the level that added watching (WATCH; kWireWatch): a server below it has no Watch button
 export const WORLD_CODE = 'WRLD';   // kWorldCode in wotm_net_proto.hpp
 
