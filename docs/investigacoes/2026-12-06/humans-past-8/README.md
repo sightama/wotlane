@@ -20,32 +20,44 @@ Nothing in the AI slots stops at 8: part 1 already runs `m_monsters[4..15]` as A
 
 ## 2. Inputs for seats 9 to 16
 
-Seats 9 to 16 work like seats 5 to 8: AIs in `m_monsters[8..15]` whose `updateInputs` loads a pad, `loadPadInputs(pad, 4 + k)` for
-k = 4 to 11, so ports 8 to 15. The pad data past controller 7 does not exist in the game, so the question is what `loadPadInputs`
-reads for a port past 7.
+Seats 9 to 16 work like seats 5 to 8: AIs in `m_monsters[8..15]` whose `updateInputs` loads a pad. The question is what pad.
 
-`loadPadInputs` (0x13A020) reads every button through `inputGetInput(id, port)` (0x20BE08, called 16 times) and both sticks through
-`inputFixAnalogValue(axis, port)` (0x20C390), both in the game's input library. `inputGetInput` indexes per-port word tables
-(0x77A0E0, 0x779F00, 0x77A040: whether the port is there, and its state) and calls a helper (0x20C278); a negative port means "any of
-ports 0 and 1". The library fills those tables from `scePadRead` for ports 0 to 7 only, so a port past 7 reads whatever words follow.
-That is the seam:
+`loadPadInputs` (0x13A020) reads every button through `inputGetInput(id, port)` (0x20BE08) and both sticks through
+`inputFixAnalogValue(axis, port)` (0x20C390). Below them, the game's input library keeps its state per library port (0 to 7) in fixed
+tables, and the read path touches only these:
 
-- **Hook `inputGetInput` and `inputFixAnalogValue`.** For a port of 8 to 15 they answer from the timeline's `PadState` of controller
-  `port` (the network's seat `port + 1`), never calling the original. For ports 0 to 7 (and negative ones) the original runs, so a
-  fight of 8 humans or fewer runs exactly as today.
-- **The answers must equal the original's for the same pad state.** The conversion (buttons and pressure, the helper at 0x20C278, the
-  stick's dead zone and scaling in `inputFixAnalogValue`) is written natively from the recompiled functions (the table lengths and the
-  helper's role are read there first), as a pure function in a header with unit tests.
-  A check mode (`WOTM_PADCHECK=1`, measurement only) runs the native conversion beside the original for ports 0 to 7 every call and
-  counts the differences; zero over a fight of pad input on all 8 is the proof that seats 9 to 16 read what seats 1 to 8 would.
+| Table | Per port | Read path |
+|---|---|---|
+| 0x779D00 | 32 bytes: the `scePadRead` data (`inputUpdateState` reads it there) | read (buttons, sticks, pressure) |
+| 0x779EA0 | the pad's mode | read |
+| 0x779F20 | 0x24 bytes: the button map | read; 8 ports end exactly at 0x77A040 |
+| 0x77A040, 0x77A0E0 | flags; 0x77A0E0 is "the port is there" | read |
+| 0x779F00 | a one-shot latch | read and written by `inputGetInput` |
+| 0x779EE0, 0x779EC0 | key-repeat counter and threshold (300) | written by `inputUpdate` each frame, ports 0 to 7 |
+
+plus the input mode (gp-0x6B64, `inputGetInputMode`), which is global. The tables have room for 8 ports, so nothing can be added past
+port 7. A seat past 8 borrows port 7 for the length of one call:
+
+- **Swap port 7.** In `Ai::updateInputs` of seat 9 to 16 (`aiUpdateInputsFromPad`): save port 7's pad data, latch, counter and
+  threshold; put in the seat's own latch, counter and threshold (host state kept per seat, in the rollback snapshot like the seats'
+  AI marks); write the seat's pad data by calling the runtime's own `scePadRead` stub for port 7's controller (port 1, slot 3: library
+  port `port + 2 x slot`, as seats 5 to 8 already rely on) with the seat's input from the timeline as the override, so the bytes are
+  exactly what the stub writes for any port (its analog and pressure modes included); call `loadPadInputs(pad, 7)`; keep the seat's
+  latch, counter and threshold; put port 7's back. Every PC does the same at the same point of the frame, so it stays deterministic,
+  and seat 8 never sees the borrowing.
+- **Key repeat.** `inputUpdate` advances the counter and threshold of ports 0 to 7 only. The virtual ports start as
+  `inputSetInputMode(0)` leaves a port (latch 0, counter 0, threshold 300) and are not advanced; that matters only in input mode 0
+  (menus). A fight with seats past 8 logs an error once if it ever runs in input mode 0.
+- **Proof of equality:** a check mode (`WOTM_PADCHECK=1`, measurement only) runs seat 8 through the swap path too, from its own input,
+  into a scratch `GamePad`, and compares it with the one the normal path loaded: zero differences over a fight of pad input.
 - **The timeline** grows to 16 controllers (`kControllers = 16`); the `scePadRead` hook still answers ports 0 to 7 only.
-- **The seats' state** (`g_seats`) grows to 12 (seats 5 to 16), in the rollback snapshot as today.
+- **The seats' state** (`g_seats`) grows to 12 (seats 5 to 16).
 - **Who is a pad AI.** `WOTM_PLAYERS` up to 16: 4 game players and up to 12 pad AIs (`g_padAIs`). A fight with more than 8 seats has
   more than 8 monsters, so it needs the big-fight tables (part 1): every seat is a monster.
 
-Rejected: writing the monster's `GamePad` (+0x5024) directly. `loadPadInputs` derives fresh-press flags, analog thresholds and
-history (`GamePad` +0x14 and the rest) from the input library's answers; copying that logic is more code to keep equal than the two
-small functions it calls.
+Rejected: answering `inputGetInput` and `inputFixAnalogValue` natively for ports 8 to 15 (a second copy of the library's button map,
+pressure and dead zone logic to keep equal), and writing the monster's `GamePad` (+0x5024) directly (the same, one level up). The
+swap runs the game's own code on the seat's data.
 
 ## 3. Cameras and HUD for seats 9 to 16
 
@@ -89,8 +101,8 @@ thin player work, and the seat number is just which monster the copy's chase fol
 
 Small PRs into `wip/browser`, test first:
 
-1. **Pad input past 8 (game side).** The pure conversion (`native/wotm_padinput.hpp`) with unit tests; hooks on `inputGetInput` and
-   `inputFixAnalogValue` for ports 8 to 15; `kControllers` 16, `g_padAIs` up to 12, `g_seats[12]`; `WOTM_PADCHECK`. Proof: a local
+1. **Pad input past 8 (game side).** The port-7 swap (`native/wotm_padports.hpp`, pure, with unit tests) in `aiUpdateInputsFromPad`;
+   `kControllers` 16, `g_padAIs` up to 12, `g_seats[12]`; `WOTM_PADCHECK`. Proof: a local
    16-seat fight with recorded input (`WOTM_INPUTPLAY`) where every seat's monster moves (`[multi] player N moved`), synctest at 12 and
    16 seats, and the check mode at zero differences.
 2. **Seats past 8 (server and protocol).** `kMaxPlayers` 16, wire level 9, `--players` up to 16 behind `--world-build`, per-seat lists.
