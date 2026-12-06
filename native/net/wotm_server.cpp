@@ -5,10 +5,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 
 namespace
@@ -16,12 +18,25 @@ namespace
     std::atomic<bool> g_stop{false};
     void onSignal(int) { g_stop = true; }
 
+    // the first line of a file that holds a secret (a systemd credential), its trailing space cut; false and a message when there is none
+    bool readSecret(const char *path, std::string &out)
+    {
+        std::ifstream f(path);
+        std::getline(f, out);
+        while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back())))
+            out.pop_back();
+        if (out.empty())
+            std::fprintf(stderr, "wotm_server: nothing in %s\n", path);
+        return !out.empty();
+    }
+
     int usage()
     {
         std::printf("usage: wotm_server [--port 7777] [--lobbies 16] [--players 8] [--delay <frames>] [--announce <host>[:7778] [--name <name>]]\n"
                     "                   [--ws-port <port> [--ws-bind 127.0.0.1]] [--diag-dir <folder> [--diag-days 7] [--diag-max-mb 64]]\n"
                     "                   [--world [--world-mods <list>] [--world-build <simulation id>] [--world-wait <seconds>]\n"
                     "                    [--world-rotate <seconds>] [--world-vote <seconds>] [--world-stages <list>]]\n"
+                    "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
                     "       wotm_server --master [--port 7778]\n"
                     "  --port      TCP (lobby) and UDP (match) port; forward both in the router to play over the internet\n"
                     "              (with --master: the TCP port clients and servers reach the master on)\n"
@@ -43,6 +58,14 @@ namespace
                     "  --world-vote     seconds at the end of a fight in which the players vote for the next city (default 60)\n"
                     "  --world-stages   the cities in rotation order, stock stage numbers (default 1,2,4,7,9,11: Midtown Park, Gamblers Gulch,\n"
                     "                   Metro City, Baytown, Tsunopolis, Capitol); the first fight is on Tsunopolis (9)\n"
+                    "  --turn-secret-file  turn voice chat on: the coturn relay's shared secret (static-auth-secret), read from this file\n"
+                    "  --turn-urls      the relay's turn: URLs the pages get, comma-separated (e.g. turn:ws.playwotm.com:3478?transport=udp,\n"
+                    "                   turn:ws.playwotm.com:3478?transport=tcp)\n"
+                    "  --turn-ttl       seconds a relay credential is good for (default 600)\n"
+                    "  --voice-mints-per-address  relay credentials one client address (an IPv6 /64) may mint per --turn-ttl (default 8: four\n"
+                    "                   players with their renewals; times coturn's user-quota it must stay well under its total-quota)\n"
+                    "              Secrets come from files so they never show in the process list. Voice goes through the relay only,\n"
+                    "              never peer to peer\n"
                     "  --master    run the master server instead: the list of servers that announce themselves\n");
         return 2;
     }
@@ -105,10 +128,26 @@ int main(int argc, char **argv)
             cfg.worldVoteMs = std::max(0, std::atoi(argv[++i])) * 1000;
         else if (a == "--world-stages" && hasValue)
             cfg.worldStages = argv[++i];
+        else if (a == "--turn-secret-file" && hasValue)
+        {
+            if (!readSecret(argv[++i], cfg.turnSecret))
+                return 1;
+        }
+        else if (a == "--turn-urls" && hasValue)
+            cfg.turnUrls = argv[++i];
+        else if (a == "--voice-mints-per-address" && hasValue)
+            cfg.voiceMintsPerAddress = std::max(1, std::atoi(argv[++i]));
+        else if (a == "--turn-ttl" && hasValue)
+            cfg.turnTtlS = std::max(60, std::atoi(argv[++i]));
         else if (a == "--master")
             master = true;
         else
             return usage();
+    }
+    if (cfg.turnSecret.empty() != cfg.turnUrls.empty())
+    {
+        std::fprintf(stderr, "wotm_server: voice needs both --turn-secret-file and --turn-urls\n");
+        return 1;
     }
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);

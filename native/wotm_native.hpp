@@ -35,6 +35,7 @@
 #include "wotm_disc.hpp"   // disc files from the extracted root or the ISO (readDisc)
 #include "wotm_texmods.hpp"   // mod textures as PNG (textureId, residentTexture)
 #include "wotm_matchresult.hpp"   // the score for the page's result card (takeSnapshot publishes it)
+#include "wotm_voicepos.hpp"      // the monsters' and the camera's positions for the page's voice chat (takeSnapshot publishes them)
 
 namespace wotm {
 
@@ -2157,6 +2158,11 @@ public:
         sn.fog = fog_;
         matchresult::publish(matchresult::read(ram));   // read-only: the page's result card (wotm_web_result)
         sn.cam = readGameCamera(ram, vctx.view);
+        {   // read-only: the page's proximity voice chat (wotm_web_voice)
+            voicepos::Frame vf = voicepos::read(ram, sn.cam);
+            if (sn.cam.ok) voicepos::screenRight(ram, addr::worldToScreenMat + 0x40 * vctx.view, sn.cam.fwd, vf.right);
+            voicepos::publish(vf);
+        }
         sn.vctx = vctx;
         sn.culled = culled;
         readScreenPolys(ram, sn.screenPolys);

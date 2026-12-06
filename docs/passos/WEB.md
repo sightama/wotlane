@@ -437,7 +437,7 @@ fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), pub
 (`#vote`, under the counter, `showVote` in `web/front.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
 the player's own pick marked; a press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. The game holds the mouse in a
 fight, so each button also shows the key that votes for it (`voteKeys`: X, V, B, N, M, then Y, U, I, O, P, H, J, K, L, skipping any key the
-player's buttons take in `settings.ini`, the defaults until that file is read and if it can't be; the digits are the specials and the debug menu, Z and C strafe) and the line says Esc frees the mouse for
+player's buttons take in `settings.ini`, the defaults until that file is read and if it can't be, and V, voice chat's talk key; the digits are the specials and the debug menu, Z and C strafe) and the line says Esc frees the mouse for
 a click. A vote key is taken on `window` in the capture phase before the game's GLFW handler (`installVoteKeys`, like `movies.js`), so the game
 never sees it as input, and a key typed into a text field (the name box, a chat line) stays that field's; a gamepad has no vote button. When the fight ends the server's
 `WORLD ... rotating` line, or the match connection's refusal (`world-rotating next=<city>`, read by `boot.js` through `wotmRotationNext` in `web/log_status.js`, which also shows "Fight over: moving to <city>" in the status line and the stall panel instead of the raw refusal), makes the page keep its name and monster for a minute (`storeWorldRejoin`) and reload, once (`wotmWorldRotated`); the reloaded page joins the

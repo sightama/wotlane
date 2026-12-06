@@ -71,7 +71,7 @@ try {
     const key = await midtown.getAttribute('data-key');
     // the choices come in the world's list order (4, then 1), so Metro City takes the first key and Midtown Park the second
     const keys = await players[0].page.locator('#voteChoices button').evaluateAll((bs) => bs.map((b) => b.dataset.key ?? null));
-    check('each city button shows the key that votes for it', JSON.stringify(keys) === '["X","V"]' && key === 'V', JSON.stringify(keys));
+    check('each city button shows the key that votes for it (V is voice chat\'s talk key)', JSON.stringify(keys) === '["X","B"]' && key === 'B', JSON.stringify(keys));
     await players[0].page.keyboard.press(key ? 'Key' + key : 'KeyX');
     const line = await players[0].page.locator('#voteLine').textContent();
     check('the line says the keys vote and Esc frees the mouse', /Press a city's key to vote \(Esc frees the mouse\)/.test(line), line);

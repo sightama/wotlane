@@ -18,6 +18,7 @@ import { dismissFirefoxTip, firefoxTip } from './firefox_tip.js';
 import { lobbyBuildUrl, siteRoot } from './builds.js';
 import { mountHold } from './hold_note.js';
 import { clearRejoin, isInMatchError, isRejoinTokenError, leavingPage, peekRejoin, retryRejoin, storeRejoin } from './rematch.js';
+import { TALK_KEY, mountVoice } from './voice_ui.js';
 
 const MONSTERS = [[1, 'Congar'], [2, 'Robo-47'], [3, 'Togera'], [4, 'Ultra V'], [5, 'Preytor'], [7, 'Kineticlops'], [8, 'Magmo'],
   [9, 'Raptros'], [10, 'Agamo'], [11, 'Zorgulon']];
@@ -75,6 +76,7 @@ async function buildId() {
 const cleanName = (s) => s.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16);
 
 let lobby = null;
+let voiceUi = null;   // the voice chat controls of the lobby this page is in (web/voice_ui.js)
 let entering = false;   // a connection to a lobby is being made: Single player, Host and Join stay off until it ends
 let owner = false;
 let myName = '';
@@ -131,7 +133,7 @@ let myVote = null;
 let newestWorld = null;   // the newest WORLD line: a press shows its vote on this, not on the line the buttons were built from
 let drawnVote = '';   // what the panel's buttons show now: they are rebuilt only when it changes, so a press and the focus are not lost each second
 let shownVote = null;   // the view the panel shows (the keys listen to it)
-let voteUsedKeys = null;   // the keys the player's buttons take (settings.ini, read once; the defaults until then and if the read fails): the vote keys avoid them
+let voteUsedKeys = null;   // the keys the player's buttons take (settings.ini, read once; the defaults until then and if the read fails) and voice chat's talk key: the vote keys avoid them
 let voteKeysRead = null;
 let voteClient = null;   // the lobby connection whose vote is shown (the keys vote on it)
 function showVote(w, client) {
@@ -139,10 +141,10 @@ function showVote(w, client) {
   voteClient = client;
   if (w?.vote && !voteKeysRead) {
     voteKeysRead = navigator.storage?.getDirectory?.().then(readSettings).then((text) => {
-      voteUsedKeys = boundKeys(text, globalThis.CONTROLS);
+      voteUsedKeys = [...boundKeys(text, globalThis.CONTROLS), TALK_KEY];
       if (newestWorld) drawVote(voteView(newestWorld, myVote, voteUsedKeys), client);
     }).catch(() => {}) ?? Promise.resolve();
-    voteUsedKeys ??= boundKeys('', globalThis.CONTROLS);
+    voteUsedKeys ??= [...boundKeys('', globalThis.CONTROLS), TALK_KEY];
   }
   drawVote(voteView(w, myVote, voteUsedKeys), client);
 }
@@ -250,6 +252,7 @@ function showLobbySettings(s) {
   if (s.stage !== undefined) $('lobbyStage').value = s.stage;
   if (s.wins !== undefined) $('wins').value = s.wins;
   for (const mod of MODIFIERS) $('mod_' + mod).checked = (s.mods || '').split(',').includes(mod);
+  $('lobbyVoice').checked = !s.voiceOff;
 }
 function showMembers(m) {
   if (lobby && !$('inLobby').hidden && m.owner !== myName && owner) {
@@ -330,7 +333,7 @@ function showMemberList() {
     const who = Object.assign(document.createElement('span'), { className: 'who' });
     who.textContent = `${p.name} (${monster ? monster[1] : 'monster ' + p.monster}${skin})${p.name === members.owner ? ', owner' : ''}`;
     const chips = ['ping', 'device'].map((kind) => Object.assign(document.createElement('span'), { className: `chip ${kind}` }));
-    li.append(who, ...chips, ...(owner && p.name !== myName ? ownerControls(p.name) : []));
+    li.append(who, ...chips, ...(voiceUi?.memberControls(p.name) ?? []), ...(owner && p.name !== myName ? ownerControls(p.name) : []));
     return li;
   }));
   showMemberStatus();
@@ -474,7 +477,8 @@ function wireLobby(client, build, state) {
     // a saved map shows by its name when this browser has it (Your creations), else by its id
     const stage = [...$('lobbyStage').options].find((o) => o.value === s.stage);
     $('guestSettings').textContent = `Stage: ${stage ? stage.text : s.stage}, wins: ${s.wins === '0' ? 'endless' : s.wins}` +
-      (s.mods ? `, modifiers: ${s.mods}` : '');
+      (s.mods ? `, modifiers: ${s.mods}` : '') + (s.voiceOff ? ', voice chat off' : '');
+    voiceUi?.setLobbyVoice(!s.voiceOff);
     warmLobbyMatch(s.stage);
   };
   client.onError = (text) => {
@@ -495,6 +499,7 @@ function wireLobby(client, build, state) {
     const otherNames = (match.names ?? '').split(',').filter((n, i) => n && i !== you);
     const names = (match.names ?? '').split(',');
     const hold = mountHold({ doc: document, names, you });
+    voiceUi?.setMatch(names, you);   // proximity from the fight's positions (seat i is monster slot i)
     client.onHold = (h) => hold.show(h);
     const closedBefore = client.onClose;
     client.onClose = () => { hold.show(null); closedBefore?.(); };
@@ -682,6 +687,8 @@ async function enterLobby(enter, rematch = false, joinCode = '', world = false) 
     const { code, isOwner } = await enter(lobby);
     if (world) showWorldCard();
     else showLobby(code, isOwner, rematch);
+    voiceUi = mountVoice({ doc: document, win: window, client: lobby, me: myName, storage: safeLocalStorage(), onMembers: showMemberList });
+    voiceUi.setLobbyVoice(!lobby.settings.voiceOff);   // the SETTINGS that came with the join
     if (rematch && isOwner) showLobbySettings(lobby.settings);   // what the lobby still has, not what this page remembers
     // what the last match showed of this device, and whether it draws in software, for the other members
     const health = healthLine(rememberedHealth(localStorage), readSoftwareGl(window) === 1);
@@ -750,6 +757,8 @@ async function sendSettings() {
 // the Host/Join choice again, with `text` on the panel: after Leave, or when the owner removed this player (the server has taken them
 // out of the lobby already)
 function backToChoice(text) {
+  voiceUi?.destroy();
+  voiceUi = null;
   lobby?.close();
   lobby = null;
   clearRejoin(tabStorage());   // a player who left has no place to come back to
@@ -898,6 +907,7 @@ function init() {
       $('monster').value = String(myMonster);   // the server kept the previous one
     });
   });
+  $('lobbyVoice').addEventListener('change', () => lobby?.set({ voice: $('lobbyVoice').checked }).catch((e) => say(friendlyError(e.message))));
   $('copyInvite').addEventListener('click', copyInvite);
   $('chatSend').addEventListener('click', sendChat);
   $('chatText').addEventListener('keydown', (e) => { if (isSubmitEnter(e)) sendChat(); });

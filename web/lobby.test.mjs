@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROTOCOL, WIRE, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseWorld, worldRefusal, LobbyClient, halfRateDevice, phoneDevice, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
+import { PROTOCOL, WIRE, WORLD_CODE, parseLine, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseVoice, parseWorld, worldRefusal, LobbyClient, halfRateDevice, phoneDevice, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
 
 const MATCH_LINE = 'MATCH lobby=QZXW players=2 stage=9 wins=2 mods=jump,turbo monsters=5,1 names=Ana,Bia ' +
   'seed=12345 step=1 you=1 token=00aa11bb22cc33dd port=7777';
@@ -608,4 +608,75 @@ test('LobbyClient: close() refuses what is waiting at once and nothing more is t
   ws.reply('WELCOME 0');   // a welcome already on its way changes nothing
   assert.equal(ws.onmessage, null);
   await assert.rejects(client.list(), new RegExp(CLOSED_BY_PAGE));
+});
+
+test('parseVoice reads the relay credential, who is in voice, and a signal from a member', () => {
+  assert.deepEqual(parseVoice(parseLine('VOICE QZXW turn 600 1700000600:ab12cd34ef56 SNN6KL4eTlBZEfLBXG8tb1kQ9Wc= turn:h:3478?transport=udp,turn:h:3478?transport=tcp')),
+    { code: 'QZXW', kind: 'turn', ttl: 600, user: '1700000600:ab12cd34ef56', password: 'SNN6KL4eTlBZEfLBXG8tb1kQ9Wc=',
+      urls: ['turn:h:3478?transport=udp', 'turn:h:3478?transport=tcp'] });
+  assert.deepEqual(parseVoice(parseLine('VOICE QZXW on Bia')), { code: 'QZXW', kind: 'on', name: 'Bia' });
+  assert.deepEqual(parseVoice(parseLine('VOICE QZXW off Bia')), { code: 'QZXW', kind: 'off', name: 'Bia' });
+  assert.deepEqual(parseVoice(parseLine('VOICE QZXW from Bia offer eyJ9')), { code: 'QZXW', kind: 'signal', name: 'Bia', signal: 'offer', payload: 'eyJ9' });
+  assert.equal(parseVoice(parseLine('VOICE QZXW mystery')), null);
+});
+
+test('LobbyClient sends voice lines without waiting and hands VOICE lines to onVoice', async () => {
+  const { ws, client } = await connected();
+  const seen = [];
+  client.onVoice = (v) => seen.push(v);
+  client.voiceOn();
+  assert.equal(ws.sent.at(-1), 'VOICE on');
+  client.voiceSignal('Bia', 'ice', 'eyJ9');
+  assert.equal(ws.sent.at(-1), 'VOICE to Bia ice eyJ9');
+  client.voiceOff();
+  assert.equal(ws.sent.at(-1), 'VOICE off');
+  ws.reply('VOICE QZXW on Bia');
+  assert.deepEqual(seen, [{ code: 'QZXW', kind: 'on', name: 'Bia' }]);
+  assert.equal(client.waiting.length, 0);
+});
+
+test('voice refusals go to onVoiceError and never refuse a request that waits', async () => {
+  const { ws, client } = await connected();
+  const voiceErrors = [], errors = [];
+  client.onVoiceError = (t) => voiceErrors.push(t);
+  client.onError = (t) => errors.push(t);
+  const created = client.create('Ana', 5);
+  client.voiceOn();
+  ws.reply('ERROR voice is not available on this server');
+  ws.reply('ERROR voice: signaling too fast');
+  ws.reply('ERROR unknown command: VOICE');   // a server from before voice
+  assert.equal(client.waiting.length, 1);
+  ws.reply('CREATED QZXW');
+  ws.reply('JOINED QZXW');
+  ws.reply('SETTINGS QZXW stage=1 wins=0 mods=');
+  assert.equal(await created, 'QZXW');
+  assert.deepEqual(voiceErrors, ['voice is not available on this server', 'voice: signaling too fast', 'unknown command: VOICE']);
+  assert.deepEqual(errors, []);
+});
+
+test('SETTINGS says when the owner turned voice off; set() sends voice=0 or 1', async () => {
+  const { ws, client } = await connected();
+  const seen = [];
+  client.onSettings = (s) => seen.push(s);
+  ws.reply('SETTINGS QZXW stage=1 wins=0 mods= voice=0');
+  assert.deepEqual(seen.at(-1), { stage: '1', wins: '0', mods: '', voiceOff: true });
+  ws.reply('SETTINGS QZXW stage=1 wins=0 mods=');
+  assert.deepEqual(seen.at(-1), { stage: '1', wins: '0', mods: '' });
+  const done = client.set({ voice: false });
+  assert.equal(ws.sent.at(-1), 'SET voice=0');
+  ws.reply('SETTINGS QZXW stage=1 wins=0 mods= voice=0');
+  assert.equal((await done).voiceOff, true);
+  client.set({ voice: true });
+  assert.equal(ws.sent.at(-1), 'SET voice=1');
+});
+
+test('a refused SET voice= answers the SET, not the voice errors', async () => {
+  const { ws, client } = await connected();
+  const voiceErrors = [];
+  client.onVoiceError = (t) => voiceErrors.push(t);
+  const done = client.set({ voice: true });
+  ws.reply('ERROR voice= takes 0 (off for the lobby) or 1 (on)');
+  await assert.rejects(done, /voice= takes/);
+  ws.reply('ERROR voice is off in this lobby');
+  assert.deepEqual(voiceErrors, ['voice is off in this lobby']);
 });
