@@ -119,7 +119,7 @@ previous holder's), and an `event=score` diagnostics line per change. A leaderbo
 | A member's state differs from the copy's while another member agrees with it | That member is taken out with today's desync message |
 | Wrong build or config on the server | Refused at join, logged; the fight goes on without it |
 | The binary is missing | `wotm_server` logs the start failure once per fight (`event=sim_failed`) and goes on without it |
-| The ELF or the ISO is missing | The game exits at boot: out at once, as a crash is |
+| The ELF or the ISO is missing (not tried) | The game cannot boot: out at once if its process ends, as a crash is, or after the join timeout if it hangs |
 | The server restarts | Every match ends anyway (today's behaviour) |
 
 ## 8. Bits: native x86-64 against wasm and Apple silicon
