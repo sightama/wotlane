@@ -2478,16 +2478,19 @@ namespace
         if (!ramOk(cs, 4u))
             return 0;
         const uint32_t ep = FAST_READ32(cs) & 0x1FFFFFFFu;
-        const uint32_t n = FAST_READ8(kFileStatus + 0x74);
-        for (uint32_t i = 1; i < n && i < 13; ++i)
+        namespace bf = wotm::bigfight;
+        const bool big = bf::FileTable::active(rdram);   // a fight of more than 8 monsters: the 32-file table (wotm_bigfight.inc)
+        const uint32_t n = big ? uint32_t(bf::FileTable::count(rdram, bf::kNgp)) : FAST_READ8(kFileStatus + 0x74);
+        const uint32_t ngp = big ? bf::FileTable::arrayAt(bf::kNgp) : kFileStatus + 0x3C;
+        for (uint32_t i = 1; i < n && i < (big ? bf::kSlots - 1 : 13u); ++i)
         {
-            const uint32_t lo = FAST_READ32(kFileStatus + 0x3C + 4 * i), hi = FAST_READ32(kFileStatus + 0x3C + 4 * (i + 1));
+            const uint32_t lo = FAST_READ32(ngp + 4 * i), hi = FAST_READ32(ngp + 4 * (i + 1));
             if (ep < lo || ep >= hi || !ramOk(lo, hi - lo))
                 continue;
             for (const PortraitCache &c : g_portraits)
                 if (c.lo == lo && c.hi == hi)
                     return c.tex0;
-            const uint32_t resBase = FAST_READ16(kFileStatus + 0x168 + 2 * (i - 1));
+            const uint32_t resBase = big ? bf::FileTable::max(rdram, bf::kMaxResAddr, i - 1) : FAST_READ16(kFileStatus + 0x168 + 2 * (i - 1));
             uint64_t found = 0;
             for (uint32_t a = (lo + 7u) & ~7u; a + 8u <= hi && !found; a += 8u)
             {
