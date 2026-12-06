@@ -485,6 +485,12 @@ namespace wotm_net
         hashQueue_.push_back({frame, hash, std::move(blocks)});
     }
 
+    void MatchClient::sendScore(uint32_t frame, const std::vector<uint16_t> &kills, const std::vector<uint16_t> &deaths)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        controlQueue_.push_back(proto::encode(proto::Score{frame, kills, deaths}));
+    }
+
     bool MatchClient::waitAcked(int ms)
     {
         const auto until = Clock::now() + std::chrono::milliseconds(ms);

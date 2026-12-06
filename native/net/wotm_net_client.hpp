@@ -87,6 +87,8 @@ namespace wotm_net
         std::vector<int> missing(uint32_t frame) const;
         // state hash of the frame, with the 256 block hashes it came from (optional: the server then names the differing blocks)
         void sendHash(uint32_t frame, uint64_t hash, std::vector<uint64_t> blocks = {});
+        // every seat's kills and deaths at the frame (proto::Score): the server hears it only from its own copy of the fight
+        void sendScore(uint32_t frame, const std::vector<uint16_t> &kills, const std::vector<uint16_t> &deaths);
         // waits for the server to acknowledge every local input already sent
         bool waitAcked(int ms);
         uint32_t dropFrame(int player) const;   // 0xFFFFFFFF if not dropped

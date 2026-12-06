@@ -458,6 +458,43 @@ only: nothing it does reaches the fight, and it hears the game's own mix like ev
   `wotm_net_test watch` has the server's and the client's unit tests; `sh tools/watch_selftest.sh` runs the native check (a local world,
   one native member whose AI fights every seat, a native watcher mid-fight; hidden and silent).
 
+## The server's copy of a world fight
+
+With `--sim-exe <wotm> --sim-elf <discroot/SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...` (the last one,
+repeatable, for checks: what they give every member's game, such as `WOTM_AIVSAI=1`, or `WOTM_STATEHASH`), `wotm_server` runs its own copy of every
+world fight: the game, headless (`WOTM_HEADLESS=1`: no window, GL or audio device), as a spectator the server trusts. The server program
+itself still has no game code; the copy is a child process, and its files (the game executable, the ELF, the disc image) are on the
+server's machine. Design and measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
+
+- **Start and end.** When the world's match is made the server makes a spectator entry for the copy (name `(server)`, which no player can
+  take; never counted in `watching=` nor against `--spectators`) and starts the game in the ELF's folder with the environment a member's
+  `MATCH` line gives its game (`WOTM_NET` on 127.0.0.1, its own token, `WOTM_MATCH`, `WOTM_PLAYERS`, `WOTM_FIXEDSTEP`, `WOTM_SEED`,
+  `WOTM_KILLTARGET`, `WOTM_MODIFIERS`, `WOTM_NETBOTS`) plus `WOTM_NETWATCH=1`, `WOTM_NETSIM=1`, `WOTM_HEADLESS=1`, `WOTM_MUTE=1`,
+  `WOTM_SETTINGS=0`, the movie skips and `PS2X_CD_IMAGE`; nothing else of the server's environment. Its output goes to
+  `<sim-log>/copy-WRLD.log` (the fight before: `copy-WRLD.prev.log`). Its build id and config hash are checked like anyone's: a copy built
+  from another simulation id is refused, and so is one whose config hash differs from the fight's (checked once the first seat sets it,
+  whichever arrives first). It ends with its match: refused like every watcher (the headless game then exits with status 3), and the
+  process is sent `SIGTERM` and, 2 s later, `SIGKILL` if it is still there; the server never waits on it.
+- **Pace.** It runs every seat's inputs from the first frame, each frame as soon as its inputs are in (headless fight frames are
+  unpaced), so it trails the members' frontier by its loopback hop. Nobody waits for it: it is out of the delay, the holdback and the
+  pace note. Like any watcher it is dropped `watchBehindMs` (15 s) of frames behind, or if its game never reaches the match.
+- **Donor.** A joiner's (and a watcher's) state comes from the copy alone while it is in the fight: one copy, taken as it is (the server's
+  own computation), so no member uploads a state from home. A copy that does not send it in time is left out and two members are asked,
+  as without it.
+- **Referee.** The copy's state hash decides on every frame where a member holds it: every member whose hash differs is taken out with the
+  usual message, whatever the count, so two members who disagree, or two against two, no longer end the fight for everyone
+  (`quorum::judge` with a referee). While the copy is in the fight, judging a frame waits for its hash. When no member holds the copy's
+  hash, the copy is the one out (`event=sim_desync` with the differing blocks: the alarm for a platform's different bits) and the
+  members' quorum goes on as without it.
+- **Kills and deaths.** The copy sends every seat's kills and deaths from the fight book whenever they change (`Score`, a match message
+  only clients send); the server hears it from the copy only. Each change is an `event=score frame= kills= deaths=` line, and each
+  player's line of the match summary carries its seat's `kills=` and `deaths=`.
+- **Failure.** A copy that cannot start (`event=sim_failed`), exits (`event=sim_exit status=`), falls behind or is refused
+  (`event=sim_gone why=`) leaves the fight as it is without one: members donate and the quorum judges.
+- **Diagnostics:** `event=sim_start`, `sim_failed`, `sim_gone`, `sim_exit`, `sim_desync`, `score`.
+- **Checks:** `wotm_net_test servers_copy` (the server with a stand-in copy: its environment, the only donor, the referee settling two
+  members, the copy alone out, the score, the configuration check, the end with its fight) and `wotm_net_test child_process`.
+
 ## Diagnostics
 
 When an online match goes badly (lag, stutter, a freeze) the server holds what every player's page and the server itself saw, so the

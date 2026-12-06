@@ -2,6 +2,7 @@
 // ABOUTME: picking the delay from ping, comparing state hashes and dropping players. Used by wotm_server and the tests.
 #pragma once
 
+#include "wotm_child_process.hpp"
 #include "wotm_lockstep.hpp"
 #include "wotm_net_holdback.hpp"
 #include "wotm_net_pacewatch.hpp"
@@ -16,6 +17,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -92,6 +94,13 @@ namespace wotm_net
         int spectateDelayMs = 0;
         int watchBehindMs = 15000;
         int stateCacheMs = 60000;
+        // the server's own copy of every world fight (docs/investigacoes/2026-12-05/server-sim): the headless game (simExe, run on the ELF
+        // simElf from the ELF's folder, reading the disc simIso), a spectator the server trusts: the first donor, the desync referee and
+        // the source of the kills and deaths. Its output goes to simLogDir (the last two fights per lobby). simExe "": none
+        std::string simExe, simElf, simIso, simLogDir;
+        std::vector<std::string> simEnv;        // more of its environment, "NAME=value" (checks: WOTM_AIVSAI=1 as the members have, WOTM_STATEHASH)
+        // tests: called in place of starting the process, with the environment it would get ("NAME=value"); false: it could not start
+        std::function<bool(const std::vector<std::string> &env)> simStart;
     };
 
     class Server
@@ -175,6 +184,10 @@ namespace wotm_net
             // a spectator: gets every seat's inputs and sends acks and hashes only; never in the delay, the holdback, the hash quorum
             // or the donor choice. `joiner` on a watcher means it came mid-fight and gets the room's state first
             bool watcher = false;
+            // the server's own copy of the fight (a watcher the server made, Match::referee): the first donor, the desync referee, the
+            // only Score heard
+            bool referee = false;
+            std::string config;              // a watcher's config hash, checked against the fight's once that is known
             // a world seat under the game's AI: nobody's (gone), and the server makes its inputs (bot inputs) up to the room's newest
             bool bot = false;
             // a late joiner's seat, from the reservation until it has taken the seat over and its state has passed the check against
@@ -274,6 +287,14 @@ namespace wotm_net
                 Clock::time_point cachedAt{};
             } transfer;
             std::map<uint32_t, uint64_t> agreed;   // the state hash every member sent for a frame (the last few hundred), for joiners
+            // the server's own copy (ServerConfig::simExe): its index in `watchers` (-1: none, or it is out), the hashes it sent for the
+            // frames not judged yet, its process (none when ServerConfig::simStart stands in) and the last kills and deaths it reported
+            int referee = -1;
+            std::map<uint32_t, SlotHash> refereeHashes;
+            uint32_t refereed = 0;   // the frames whose hashes the copy's decided (logged when it leaves the fight)
+            std::unique_ptr<ChildProcess> copy;
+            bool hasScore = false;
+            proto::Score score;
         };
 
         struct Lobby
@@ -445,6 +466,34 @@ namespace wotm_net
         static constexpr int kWatcherTag = 32;
         // the Slot a match connection belongs to (a seat or a watcher), or null
         Slot *receiverOf(Match &m, int slot);
+        // ---- the server's own copy of a world fight (docs/investigacoes/2026-12-05/server-sim) ----
+        // a world fight's match was made: a watcher entry the server trusts (Slot::referee) and the headless game started for it, with
+        // the environment a member's MATCH line gives its game; with nothing to start (or a start that fails) the fight is as without it
+        void startCopy(Lobby &l, Match &m);
+        // the environment of the copy's game (the MATCH line's fields as tools/net_lobby.py match_env sets them, and its role)
+        std::vector<std::string> copyEnvironment(const Lobby &l, const Match &m, const Slot &copy) const;
+        // the copy while it referees: started and not out of the fight (until its game reaches the match the judging waits for it, which
+        // the spectators' lag rule bounds); it donates once its connection is there. Null otherwise
+        Slot *refereeOf(Match &m);
+        // the copy is out of the fight (`why` to it, `desyncFrame` for a state that differs): the fight goes on as without it
+        void dropReferee(Match &m, const std::string &why, uint32_t desyncFrame = kNoFrame);
+        // its kills and deaths (Score): kept for the summary, a diagnostics line when they change
+        void onScore(Match &m, const proto::Score &s);
+        // a transfer's donor is a seat (its index) or the copy (kRefereeDonor)
+        static constexpr int kRefereeDonor = -2;
+        Slot *donorSlot(Match &m, int donor);
+        // a match that ends takes its copy's process along: asked to end (SIGTERM) at once and reaped by tickCopies, killed if it is
+        // still there kCopyGraceMs later; the server never waits on it
+        static constexpr int kCopyGraceMs = 2000;
+        struct RetiringCopy
+        {
+            std::unique_ptr<ChildProcess> process;
+            Clock::time_point killAt;
+            std::string lobby;   // its lobby's code, for the log
+        };
+        std::vector<RetiringCopy> retiring_;
+        void retireCopy(Match &m);
+        void tickCopies();
         // DIAG <key=value>...: a page's report, journaled and filed under its player and lobby (never answered, never relayed)
         void diagReport(int c, const std::string &line);
         // a line of the server's own diagnostics, "src=server lobby=<code> <text>", to the journal and to the lobby's file

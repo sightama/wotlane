@@ -23,6 +23,7 @@ namespace
                     "                   [--world [--world-mods <list>] [--world-build <simulation id>] [--world-wait <seconds>]\n"
                     "                    [--world-rotate <seconds>] [--world-vote <seconds>] [--world-stages <list>]]\n"
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
+                    "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...]\n"
                     "       wotm_server --master [--port 7778]\n"
                     "  --port      TCP (lobby) and UDP (match) port; forward both in the router to play over the internet\n"
                     "              (with --master: the TCP port clients and servers reach the master on)\n"
@@ -46,6 +47,11 @@ namespace
                     "                   Metro City, Baytown, Tsunopolis, Capitol); the first fight is on Tsunopolis (9)\n"
                     "  --spectators     watchers a lobby takes at most (WATCH; default 8); 0 refuses every watcher\n"
                     "  --spectate-delay seconds the watchers see the fight late (default 0), against stream sniping\n"
+                    "  --sim-exe   the server's own copy of every world fight: this game executable, started headless per fight as a\n"
+                    "              trusted spectator (the first donor of a joiner's state, the desync referee, the kills and deaths);\n"
+                    "              --sim-elf the game's ELF (it runs in the ELF's folder, the discroot), --sim-iso the disc image,\n"
+                    "              --sim-log a folder for its output (copy-WRLD.log, and the fight before as copy-WRLD.prev.log),\n"
+                    "              --sim-env one more variable for it (repeatable; checks give it what they give every member's game)\n"
                     "  --master    run the master server instead: the list of servers that announce themselves\n");
         return 2;
     }
@@ -112,10 +118,25 @@ int main(int argc, char **argv)
             cfg.spectators = std::max(0, std::atoi(argv[++i]));
         else if (a == "--spectate-delay" && hasValue)
             cfg.spectateDelayMs = std::max(0, std::atoi(argv[++i])) * 1000;
+        else if (a == "--sim-exe" && hasValue)
+            cfg.simExe = argv[++i];
+        else if (a == "--sim-elf" && hasValue)
+            cfg.simElf = argv[++i];
+        else if (a == "--sim-iso" && hasValue)
+            cfg.simIso = argv[++i];
+        else if (a == "--sim-log" && hasValue)
+            cfg.simLogDir = argv[++i];
+        else if (a == "--sim-env" && hasValue && std::strchr(argv[i + 1], '='))
+            cfg.simEnv.push_back(argv[++i]);
         else if (a == "--master")
             master = true;
         else
             return usage();
+    }
+    if (!cfg.simExe.empty() && (cfg.simElf.empty() || cfg.simIso.empty()))
+    {
+        std::fprintf(stderr, "wotm_server: --sim-exe needs --sim-elf and --sim-iso\n");
+        return usage();
     }
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);

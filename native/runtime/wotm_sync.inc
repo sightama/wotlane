@@ -1061,6 +1061,17 @@ namespace wotm_sync
                 wotm_rollback::netFrame(rdram, index, true);
             return;
         }
+        // WOTM_DESYNC_AT=<frame> (tests of the desync check only, left out of the config hash): at that fight frame this PC's g_frame
+        // gains 1, so its state differs from every other PC's from then on (tools/copy_selftest.sh: the server's copy takes it out)
+        static const uint32_t desyncAt = [] {
+            const char *e = std::getenv("WOTM_DESYNC_AT");
+            return e && *e ? static_cast<uint32_t>(std::strtoul(e, nullptr, 10)) : 0xFFFFFFFFu;
+        }();
+        if (g_levelLoaded && index == desyncAt)
+        {
+            wotm::guestmem::put<uint32_t>(rdram, wotm::sym::g_frame, Ps2FastRead32(rdram, wotm::sym::g_frame) + 1u);
+            std::fprintf(stderr, "[sync] WOTM_DESYNC_AT: this PC's state made to differ at frame %u\n", index);
+        }
         if (!(g_net && wotm_rollback::on() && g_levelLoaded && g_fixedStep))   // a rollback writes final frames only (wotm_rollback.inc netFrame)
             stateHash(rdram, index);
         headlessProgress(index);

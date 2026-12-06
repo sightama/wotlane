@@ -17,6 +17,9 @@
 //   A spectator (WOTM_NETWATCH=1, docs/ONLINE.md "Watching a fight") takes the same road into a fight in progress (MATCH join=1 too) and
 //   then watches instead of taking a seat: paced, drawn and heard, every seat's inputs the room's and none of its own; one that falls
 //   kWatchBehind frames behind catches up again unpaced. From the first frame (no join=1) it needs no state at all.
+//   The server's own copy of the fight (WOTM_NETSIM=1 with WOTM_NETWATCH=1, headless; docs/investigacoes/2026-12-05/server-sim) is a
+//   spectator from the first frame that plays the member's part otherwise: it keeps the first frame's hashes and sends its state when
+//   asked (the server asks it first), and it reports every seat's kills and deaths from the fight book whenever they change (Score).
 namespace wotm_dropin
 {
     namespace rb = wotm::rollback;
@@ -35,6 +38,7 @@ namespace wotm_dropin
     Phase g_phase = Phase::Off;
     bool g_joiner = false;
     bool g_watcher = false;
+    bool g_referee = false;   // the server's own copy of the fight (WOTM_NETSIM=1): a spectator that donates and reports the score
     constexpr uint32_t kWatchBehind = 90;   // a spectator this many frames behind the newest input catches up unpaced again
     uint32_t g_firstFrameMax = 0;            // the fight's starting delay: the frames before it are neutral for everyone
     wotm::dropin::Baseline g_baseline;       // a member's: the first frame's hashes
@@ -74,11 +78,15 @@ namespace wotm_dropin
             g_selfTest = true;
         const char *bots = std::getenv("WOTM_NETBOTS"), *join = std::getenv("WOTM_NETJOIN"), *watch = std::getenv("WOTM_NETWATCH");
         g_watcher = wotm_sync::g_net && watch && std::strcmp(watch, "1") == 0;
+        const char *sim = std::getenv("WOTM_NETSIM");
+        g_referee = g_watcher && sim && std::strcmp(sim, "1") == 0;
+        if (g_referee)
+            std::fprintf(stderr, "[dropin] the server's copy of the fight: a spectator that donates the state and reports the score\n");
         if (!wotm_sync::g_net || !bots)   // empty in a world fight of 8 humans: drop-in all the same
             return;
         g_joiner = join && std::strcmp(join, "1") == 0;
         g_phase = Phase::FirstFrame;
-        std::fprintf(stderr, "[dropin] on: %s%s (bots %s)\n", g_watcher ? "watching" : g_joiner ? "joining" : "a member",
+        std::fprintf(stderr, "[dropin] on: %s%s (bots %s)\n", g_referee ? "the server's copy" : g_watcher ? "watching" : g_joiner ? "joining" : "a member",
                      g_joiner ? " a fight in progress" : "", bots);
     }
 
@@ -301,9 +309,31 @@ namespace wotm_dropin
             giveUp("this device can't catch up with the fight (it falls further behind); try again later");
     }
 
+    // the server's copy: every seat's kills and deaths from the fight book (wotm_world.inc), sent whenever they change; the server hears
+    // no one else's
+    void reportScore(uint32_t frame)
+    {
+        static std::vector<uint16_t> sentKills, sentDeaths;
+        if (!wotm_world::wanted())
+            return;
+        const int seats = std::min(wotm_sync::g_net->players(), wotm::fightbook::kMaxSlots);
+        std::vector<uint16_t> kills(static_cast<size_t>(std::max(seats, 0))), deaths(kills.size());
+        for (size_t s = 0; s < kills.size(); ++s)
+        {
+            kills[s] = static_cast<uint16_t>(std::clamp(wotm_lms::g_book.kills(static_cast<int>(s)), 0, 0xFFFF));
+            deaths[s] = static_cast<uint16_t>(std::clamp(wotm_lms::g_book.deaths(static_cast<int>(s)), 0, 0xFFFF));
+        }
+        if (kills == sentKills && deaths == sentDeaths)
+            return;
+        sentKills = kills, sentDeaths = deaths;
+        wotm_sync::g_net->sendScore(frame, kills, deaths);
+    }
+
     // rtMain's frame boundary, right after wotm_rollback::boundary and before wotm_sync::frame
     void boundary(uint8_t *rdram, R5900Context *ctx)
     {
+        if (g_referee && wotm_sync::g_levelLoaded && GPR_U32(ctx, 31) - kFightLoop < kFightLoopSize)
+            reportScore(wotm_sync::g_index);
         if (g_selfTest && wotm_sync::g_levelLoaded && wotm_sync::g_index >= 60u && GPR_U32(ctx, 31) - kFightLoop < kFightLoopSize)
         {
             if (wotm_rollback::g_state.size() == 0)
@@ -347,7 +377,7 @@ namespace wotm_dropin
             else
                 g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, s);
             std::fprintf(stderr, "[dropin] first frame %u kept (%.1f ms)\n", frame, ms(t0, clk::now()));
-            g_phase = g_joiner ? Phase::Waiting : g_watcher ? Phase::Watching : Phase::Playing;
+            g_phase = g_joiner ? Phase::Waiting : g_watcher && !g_referee ? Phase::Watching : Phase::Playing;
         }
         if (g_phase == Phase::Waiting)
             return restoreRoomState();
