@@ -1,4 +1,4 @@
-# ABOUTME: coturn configuration for voice chat's fallback TURN relay on the game server's VM (tools/voice/setup_turn.sh renders it into
+# ABOUTME: coturn configuration for voice chat's TURN relay on the game server's VM (tools/voice/setup_turn.sh renders it into
 # ABOUTME: /etc/turnserver.conf). Relay only: the pages reach each other through it and never peer to peer, so no player sees another's address.
 # @EXTERNAL_IP@, @INTERNAL_IP@ and @SECRET@ are filled in by setup_turn.sh; the rendered file is mode 600 (it holds the shared secret).
 
@@ -18,13 +18,15 @@ realm=playwotm.com
 fingerprint
 stale-nonce=600
 
-# no open relay: both ends of every voice link are relay addresses of this server, so it relays to its own public address and nothing else
+# a closed relay: both ends of every voice link are relay addresses of this server, so it relays to its own public address and to
+# nothing else. Every other address is denied, private and loopback ranges included (tools/browser_mp_test/voice_relay_check.mjs
+# checks a peer outside is refused); no TCP relay endpoints; no STUN (the pages are relay only, and the VM is nobody's free STUN server)
 no-multicast-peers
 denied-peer-ip=0.0.0.0-255.255.255.255
 denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
 allowed-peer-ip=@EXTERNAL_IP@
-allowed-peer-ip=@INTERNAL_IP@
 no-tcp-relay
+no-stun
 
 # bounds: a page holds one allocation per other member, per URL and per network interface of its device (two is common), so a lobby
 # of 8 uses 56 to 224 and one credential up to 28 (user-quota leaves room for a renewal's overlap); past total-quota an SFU is the
@@ -33,7 +35,8 @@ user-quota=64
 total-quota=800
 max-bps=16000
 
-# TLS is not needed: the media is already DTLS-SRTP end to end, and Caddy holds 443
+# no TLS listener at all (so no old TLS version either): the media is already DTLS-SRTP end to end, and Caddy holds 443
+# (no-dtls and no-cli are for coturn 4.6, Debian 12's; newer coturn has both off by default and only warns about the lines)
 no-tls
 no-dtls
 no-cli

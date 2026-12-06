@@ -25,7 +25,7 @@ export async function startRelay(work) {
   // relays only to its own relay addresses (both ends are relay only), as tools/voice/turnserver.conf.in does
   const turnConf = secretFile('turnserver.conf', [
     'listening-ip=127.0.0.1', 'relay-ip=127.0.0.1', `listening-port=${turnPort}`, `min-port=${relayBase}`, `max-port=${relayBase + 999}`,
-    'use-auth-secret', `static-auth-secret=${secret}`, 'realm=wotlane.test', 'fingerprint', 'no-tls', 'no-dtls', 'no-cli', 'no-tcp-relay',
+    'use-auth-secret', `static-auth-secret=${secret}`, 'realm=wotlane.test', 'fingerprint', 'no-tls', 'no-dtls', 'no-cli', 'no-stun', 'no-tcp-relay',
     'no-multicast-peers', 'allow-loopback-peers', 'denied-peer-ip=0.0.0.0-255.255.255.255', 'allowed-peer-ip=127.0.0.1',
     'user-quota=64', 'total-quota=2048', 'max-bps=16000', 'log-file=stdout', 'simple-log', 'verbose', '',
   ].join('\n'));
