@@ -24,10 +24,12 @@ namespace wotm_net::proto
     // 2: the global world's members get WORLD lines; 3: a match's members get HOLD lines (who holds the match back, and why);
     // 4: world drop-in (MATCH bots= and join=1, and the SnapshotAsk, SnapshotPart, Ready and Takeover match messages), only in a
     // world fight whose members are all at 4; 5: spectators (the WATCH line, MATCH watch=1, MEMBERS watching=, WORLD and LOBBY
-    // watching=, and Welcome with kWatcherSlot on the match connection of a client that asked to watch)
-    constexpr int kWire = 5;
+    // watching=, and Welcome with kWatcherSlot on the match connection of a client that asked to watch); 6: the server clock (MATCH
+    // clock=1: the member's own inputs are proposals, and the server sends it its own seat's sealed inputs too)
+    constexpr int kWire = 6;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
+    constexpr int kWireClock = 6;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kMaxPlayers = 8;   // 4 in the game's player slots and 4 in AI slots driven by the network (wotm_multi.inc)
     constexpr uint16_t kDefaultPort = 7777;

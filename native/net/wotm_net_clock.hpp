@@ -1,0 +1,223 @@
+// ABOUTME: The server clock (docs/investigacoes/2026-12-06/server-clock): a seat's proposed inputs and the rule a frame is sealed by
+// ABOUTME: (on time, late and merged, missing and repeated), the delay a member is advised from its own path, and its measured slack.
+#pragma once
+
+#include "wotm_lockstep.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <vector>
+
+namespace wotm_net::clock
+{
+    // Inputs merged into the one frame they land on: a button pressed in any of them is pressed (buttons are active low: the AND of the
+    // words), so a tap is never lost; the mouse motion summed, so none is lost; the sticks and camera settings of the newest
+    inline PadState merge(const std::vector<PadState> &in)
+    {
+        if (in.empty())
+            return PadState{};
+        PadState out = in.back();
+        int mx = 0, my = 0;
+        for (const PadState &s : in)
+        {
+            out.buttons = static_cast<uint16_t>(out.buttons & s.buttons);
+            mx += s.mouseX, my += s.mouseY;
+        }
+        out.mouseX = static_cast<int16_t>(std::clamp(mx, -32768, 32767));
+        out.mouseY = static_cast<int16_t>(std::clamp(my, -32768, 32767));
+        return out;
+    }
+
+    // A seat's proposals: the inputs its member sent, each for the frame it proposed (its sample frame plus its delay), until the frame
+    // that uses them is sealed. A proposal still here when a later frame is sealed came late: it lands on that frame, merged
+    class Proposals
+    {
+    public:
+        // the first frame this seat may propose: the end of the neutral start frames, or a joiner's takeover frame
+        void startAt(uint32_t frame)
+        {
+            next_ = std::max(next_, frame);
+            pending_.erase(pending_.begin(), pending_.lower_bound(frame));
+        }
+        // the first frame not received yet (what the member is told it may stop resending: Inputs.ackOwn)
+        uint32_t next() const { return next_; }
+        bool empty() const { return pending_.empty(); }
+
+        // a run of proposals from frame `first` (a member resends what was not acknowledged, so a run may start before next()); frames
+        // from `limit` on are refused (the lead a member may propose ahead of the sealed frames). Returns how many were new
+        size_t add(uint32_t first, const std::vector<PadState> &states, uint32_t limit)
+        {
+            if (first > next_)   // a gap: the member resends from what it was told, so this is not a stream it can make
+                return 0;
+            size_t added = 0;
+            for (size_t k = 0; k < states.size(); ++k)
+            {
+                const uint32_t f = first + static_cast<uint32_t>(k);
+                if (f < next_)
+                    continue;
+                if (f >= limit)
+                    break;
+                pending_[f] = states[k];
+                next_ = f + 1u;
+                ++added;
+            }
+            return added;
+        }
+
+        // the seat's input for the frame being sealed: its proposals for that frame and any earlier one (late), merged; with none, the
+        // previous sealed input again with no mouse motion (what every PC predicts)
+        PadState seal(uint32_t frame, const PadState &previous)
+        {
+            const auto end = pending_.upper_bound(frame);
+            if (end == pending_.begin())
+            {
+                PadState repeat = previous;
+                repeat.mouseX = repeat.mouseY = 0;
+                return repeat;
+            }
+            std::vector<PadState> in;
+            for (auto it = pending_.begin(); it != end; ++it)
+                in.push_back(it->second);
+            pending_.erase(pending_.begin(), end);
+            return merge(in);
+        }
+
+    private:
+        uint32_t next_ = 0;
+        std::map<uint32_t, PadState> pending_;
+    };
+
+    // the margin a proposal needs over the round trip: the member's frame and send loop, the server's poll
+    constexpr double kMarginMs = 5.0;
+    constexpr uint32_t kMaxDelayFrames = 15;
+
+    // The delay (frames) to advise a member from its own figures only: its round trip (the level RttWindow gives) and its rollback window.
+    // A member without rollback runs frame G once the sealed G came back and samples its input at G's end, a frame later, for G + delay:
+    // that proposal reaches the server in time when the delay covers that frame and the round trip. A window of W lets it run W frames
+    // past its newest sealed one, so it needs W frames less
+    inline uint32_t adviseDelay(uint32_t rttMs, uint32_t window, double frameMs)
+    {
+        const double need = 1.0 + std::ceil((rttMs + kMarginMs) / frameMs - 1e-9) - static_cast<double>(window);
+        return static_cast<uint32_t>(std::clamp(need, 1.0, static_cast<double>(kMaxDelayFrames)));
+    }
+
+    // A member's slack: how long before its frame's deadline each proposal arrived (negative: late), over the last kWindow. It corrects the
+    // advised delay for what the round trip does not show (the member's own frame time, its send loop, jitter on its uplink): one frame
+    // more as soon as two proposals came late, one less once every proposal of a full window came with more than a frame plus the
+    // margin to spare, with at least a quarter of its frames' proposals in it, and the member is still sending. After a change of the
+    // delay (restart()) it ignores the proposals of the next kHold, which the member made before its delay moved (it moves a frame at a
+    // time, on a quiet frame: LocalSchedule), then starts the window over
+    class Slack
+    {
+    public:
+        using Clock = std::chrono::steady_clock;
+        static constexpr std::chrono::milliseconds kWindow{8000}, kHold{2000}, kRecent{1000};
+        static constexpr int kLateToRise = 2;
+
+        void add(Clock::time_point at, double slackMs)
+        {
+            if (at < holdUntil_)
+                return;
+            samples_.push_back({at, slackMs});
+            evict(at);
+        }
+
+        // the member's delay changed for another reason (its round trip, its window): what it sends next is not yet at the new delay
+        void restart(Clock::time_point now)
+        {
+            samples_.clear();
+            holdUntil_ = now + kHold;
+        }
+
+        // the slack of the proposals in the window now (ms): the least and the median; false with none
+        bool summary(double &least, double &median) const
+        {
+            if (samples_.empty())
+                return false;
+            std::vector<double> v;
+            for (const Sample &s : samples_)
+                v.push_back(s.ms);
+            std::sort(v.begin(), v.end());
+            least = v.front(), median = v[v.size() / 2];
+            return true;
+        }
+
+        // +1, -1 or 0: the change to make to the member's delay now
+        int change(Clock::time_point now, double frameMs)
+        {
+            evict(now);
+            int late = 0;
+            double least = 1e9;
+            for (const Sample &s : samples_)
+            {
+                late += s.ms < 0.0 ? 1 : 0;
+                least = std::min(least, s.ms);
+            }
+            if (late >= kLateToRise)
+                return 1;
+            if (samples_.empty())
+                return 0;
+            const double spanMs = std::chrono::duration<double, std::milli>(now - samples_.front().at).count();
+            const bool full = now - samples_.front().at >= kWindow - kRecent && now - samples_.back().at <= kRecent &&
+                              static_cast<double>(samples_.size()) * frameMs * 4.0 >= spanMs;
+            return full && least > frameMs + kMarginMs ? -1 : 0;
+        }
+
+    private:
+        void evict(Clock::time_point now)
+        {
+            while (!samples_.empty() && now - samples_.front().at > kWindow)
+                samples_.pop_front();
+        }
+        struct Sample
+        {
+            Clock::time_point at;
+            double ms;
+        };
+        std::deque<Sample> samples_;
+        Clock::time_point holdUntil_{};
+    };
+
+    // A member's delay on the clock: its own path (adviseDelay of the rise level of its round trip, up at once; of the fall level plus a
+    // fifth of a frame, down only below that, so a round trip on a frame boundary does not move it back and forth) plus the slack's bias,
+    // which is held so the sum stays between 1 and kMaxDelayFrames (a bias past a bound would wind up and keep the delay there long after
+    // the path changed). Lateness seen while the path rises is that rise, which the path's part already covers: it adds no bias
+    class DelayAdvice
+    {
+    public:
+        static constexpr double kFallMarginFrames = 0.2;
+
+        uint32_t update(uint32_t riseRttMs, uint32_t fallRttMs, uint32_t window, double frameMs, int slackChange)
+        {
+            const uint32_t up = adviseDelay(riseRttMs, window, frameMs),
+                           down = adviseDelay(static_cast<uint32_t>(fallRttMs + kFallMarginFrames * frameMs), window, frameMs);
+            const uint32_t before = own_;
+            own_ = up >= own_ ? up : std::min(own_, down);
+            if (before != 0 && own_ > before && slackChange > 0)   // 0: its first figures, no path it had rose
+                slackChange = 0;
+            bias_ = std::clamp(bias_ + slackChange, 1 - static_cast<int>(own_), static_cast<int>(kMaxDelayFrames) - static_cast<int>(own_));
+            return static_cast<uint32_t>(static_cast<int>(own_) + bias_);
+        }
+        // with the slack's verdict now: the slack starts over when the delay moved (what the member sends next is not at the new delay
+        // yet: it moves a frame at a time) or its verdict moved the bias (spent, even when the path moved the delay back)
+        uint32_t update(uint32_t riseRttMs, uint32_t fallRttMs, uint32_t window, double frameMs, Slack &slack, Slack::Clock::time_point now)
+        {
+            const int bias = bias_;
+            const uint32_t before = static_cast<uint32_t>(static_cast<int>(own_) + bias_);
+            const uint32_t d = update(riseRttMs, fallRttMs, window, frameMs, slack.change(now, frameMs));
+            if (d != before || bias_ != bias)
+                slack.restart(now);
+            return d;
+        }
+        uint32_t own() const { return own_; }
+        int bias() const { return bias_; }
+
+    private:
+        uint32_t own_ = 0;
+        int bias_ = 0;
+    };
+}

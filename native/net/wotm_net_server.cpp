@@ -801,6 +801,11 @@ namespace wotm_net
         s.stats = {};
         s.endedAt = s.seatedAt = {};
         s.halfRate = c.halfRate;
+        s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
+        if (s.away)
+            setAway(m, seat, false);
+        if (m.clock.on && m.started)   // before the start every seat's clock figures are made fresh then
+            m.clock.resetSeat(static_cast<size_t>(seat));
         proto::parsePick(m.monsters[static_cast<size_t>(seat)], c.pick);
         sendMembers(c.lobby);
         c.link->sendLine(matchLine(l, m, static_cast<size_t>(seat), s.token) + " join=1");
@@ -854,8 +859,11 @@ namespace wotm_net
             return;
         }
         const uint32_t t = newest + s.advised + 2u;
-        for (uint32_t f = m.inputs.nextMissing(si); f < t; ++f)
-            m.inputs.set(si, f, PadState::botInput());
+        if (m.clock.on)   // the seal gives the seat bot inputs until t (sealFrame); its proposals start there
+            m.clock.proposals[static_cast<size_t>(si)].startAt(t);
+        else
+            for (uint32_t f = m.inputs.nextMissing(si); f < t; ++f)
+                m.inputs.set(si, f, PadState::botInput());
         s.bot = false;
         s.seatedAt = Clock::now();
         s.ownFrom = t;
@@ -1424,6 +1432,8 @@ namespace wotm_net
                 fighters = static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; }));
             if (fighters >= cfg_.maxPlayers)
                 return "ERROR world-full all " + std::to_string(cfg_.maxPlayers) + " places in the world are taken";
+            if (l.match && l.match->clock.on && c.wire < proto::kWireClock)
+                return "ERROR world-busy the fight on runs on the server's clock, which this page does not know; reload the page";
             if (l.match && (!l.match->dropIn || c.wire < proto::kWireDropIn || takeableSeat(*l.match, 0) < 0))
                 return "ERROR world-busy a fight is on (" + std::to_string(fighters) + "/" + std::to_string(cfg_.maxPlayers) +
                        ") and the seats a joiner can take are all held; try again soon";
@@ -2243,6 +2253,11 @@ namespace wotm_net
     uint32_t Server::reach(const Match &m, size_t slot)
     {
         const Slot &s = m.slots[slot];
+        if (m.clock.on)   // the sealed frames are every seat's alike: the member's own frontier is its proposals, its delay ahead of its game
+        {
+            const uint32_t next = m.clock.proposals[slot].next();
+            return next > s.advised ? next - s.advised : 0u;
+        }
         return m.inputs.nextMissing(static_cast<int>(slot)) + (s.path > s.advised ? s.path - s.advised : 0u);
     }
 
@@ -2392,8 +2407,22 @@ namespace wotm_net
             std::snprintf(stats, sizeof stats, " rtt_ms=%u rtt_high_ms=%u rtt_level_ms=%u in_pkts=%u in_gap_avg_ms=%.0f in_gap_max_ms=%.0f behind_max=%u behind_avg=%.1f away=%d rb_budget=%u", rtt,
                           rttHighOf(s.peer), s.rtt.riseLevel(), w.packets, w.packets ? w.gapSumMs / w.packets : 0.0, w.gapMaxMs, w.behindMax,
                           w.behindSamples ? w.behindSum / w.behindSamples : 0.0, s.away ? 1 : 0, s.budget);
+            std::string clockStats;   // on the clock: how far its game trails the sealed frames (frames), and its proposals' slack
+            if (m.clock.on && m.clock.moving && !s.bot)
+            {
+                const uint32_t game = reach(m, i);
+                double least = 0, median = 0;
+                char c[120];
+                std::snprintf(c, sizeof c, " clock_lag=%d", static_cast<int>(m.clock.sealed) - static_cast<int>(game));
+                clockStats = c;
+                if (m.clock.slack[i].summary(least, median))
+                {
+                    std::snprintf(c, sizeof c, " slack_min_ms=%.0f slack_med_ms=%.0f", least, median);
+                    clockStats += c;
+                }
+            }
             diagEvent(l, "player=" + s.name + " slot=" + std::to_string(i) + " transport=" + (s.peer.ws ? "ws" : "enet") + " hz=" +
-                             std::to_string(60 / m.step) + " delay=" + std::to_string(s.advised) + stats);
+                             std::to_string(60 / m.step) + " delay=" + std::to_string(s.advised) + stats + clockStats);
         }
     }
 
@@ -2426,6 +2455,12 @@ namespace wotm_net
         m->dropIn = l.world && std::all_of(seated.begin(), seated.end(),
                                            [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireDropIn; });
         const int players = m->dropIn ? cfg_.maxPlayers : humans;
+        // the server clock (docs/investigacoes/2026-12-06/server-clock): a world fight with the server's copy whose members all know it
+        const bool clockWanted = cfg_.serverClock && l.world && (cfg_.simStart || !cfg_.simExe.empty());
+        m->clock.on = clockWanted && std::all_of(seated.begin(), seated.end(),
+                                                 [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireClock; });
+        if (clockWanted && !m->clock.on)
+            log("lobby %s: a member's build does not know the server clock: this fight runs in lockstep", l.code.c_str());
         const uint32_t seed = static_cast<uint32_t>(rng_() % 0x7FFFFFFEull) + 1u;
         std::vector<std::string> halfRateNames;   // members whose device asked for 30 Hz
         for (int ci : seated)
@@ -2709,7 +2744,8 @@ namespace wotm_net
             names.push_back(s.name);
         return "MATCH lobby=" + l.code + " players=" + std::to_string(m.slots.size()) + " stage=" + l.stage + " wins=" + std::to_string(l.wins) +
                " mods=" + l.mods + " monsters=" + join(m.monsters, ",") + " names=" + join(names, ",") + " seed=" + std::to_string(m.seed) +
-               " step=" + std::to_string(m.step) + (m.dropIn ? " bots=" + m.bots : "") + " you=" + std::to_string(seat) +
+               " step=" + std::to_string(m.step) + (m.dropIn ? " bots=" + m.bots : "") + (m.clock.on ? " clock=1" : "") +
+               " you=" + std::to_string(seat) +
                " token=" + token + " port=" + std::to_string(cfg_.port);
     }
 
@@ -2786,10 +2822,10 @@ namespace wotm_net
             bool anyActive = false, allReady = true;
             for (size_t i = 0; i < m.slots.size(); ++i)
             {
-                if (!m.slots[i].peer || m.slots[i].gone)
+                if (!m.slots[i].peer || m.slots[i].gone || (m.clock.on && m.slots[i].bot))
                     continue;
                 anyActive = true;
-                if (m.inputs.nextMissing(static_cast<int>(i)) < readyFrame)
+                if (ownAck(m, i) < readyFrame)   // on the clock every seat is sealed whether its member sent anything: what it sent counts
                 {
                     allReady = false;
                     break;
@@ -2807,6 +2843,30 @@ namespace wotm_net
                 }
         const std::vector<uint32_t> levels = rttLevels(m), fallLevels = rttLevels(m, true);
         const double frame = proto::frameMs(m.step);
+        if (m.clock.on)   // each member's delay from its own round trip and window, corrected by how early its proposals come
+        {
+            for (size_t i = 0; i < m.slots.size(); ++i)
+            {
+                Slot &s = m.slots[i];
+                if (!s.peer || s.gone)
+                    continue;
+                clock::DelayAdvice &advice = m.clock.advice[i];
+                const uint32_t d = m.clock.moving   // before the frames move no proposal is early or late
+                                       ? advice.update(s.rtt.riseLevel(), s.rtt.fallLevel(), s.budget, frame, m.clock.slack[i], now)
+                                       : advice.update(s.rtt.riseLevel(), s.rtt.fallLevel(), s.budget, frame, 0);
+                if (d == s.advised)
+                    continue;
+                log("lobby %s: %s's delay %u -> %u frame(s) (own round trip %u ms, window %u: %u, slack %+d)", l.code.c_str(), s.name.c_str(),
+                    s.advised, d, s.rtt.riseLevel(), s.budget, advice.own(), advice.bias());
+                diagEvent(l, "event=delay player=" + s.name + " from=" + std::to_string(s.advised) + " to=" + std::to_string(d) +
+                                 " rtt_level_ms=" + std::to_string(s.rtt.riseLevel()) + " window=" + std::to_string(s.budget) +
+                                 " slack=" + std::to_string(advice.bias()) + " clock=1");
+                s.advised = d;
+                s.stats.addDelay(d);
+                send(s.peer, proto::kControl, proto::encode(proto::Pace{d}), true);
+            }
+            return;
+        }
         std::vector<uint32_t> budgets;
         std::vector<bool> active;
         for (const Slot &s : m.slots)
@@ -2963,6 +3023,12 @@ namespace wotm_net
             ++s.window.packets;
             for (size_t q = 0; q < in.acks.size() && q < s.need.size(); ++q)
                 s.need[q] = std::max(s.need[q], in.acks[q]);
+            if (m->clock.on)   // a proposal: it waits for its frame's seal
+            {
+                onProposals(*m, si, in.own);
+                s.dirty = true;   // ack it
+                break;
+            }
             const uint32_t before = m->inputs.nextMissing(si);
             for (size_t k = 0; k < in.own.states.size() && !s.bot; ++k)   // a joiner's seat is the bot's until its takeover
             {
@@ -3028,11 +3094,7 @@ namespace wotm_net
             proto::Away a;
             if (!m || !proto::decode(data, a) || m->slots[static_cast<size_t>(si)].away == a.away)
                 break;
-            m->slots[static_cast<size_t>(si)].away = a.away;
-            a.player = static_cast<uint8_t>(si);
-            for (size_t q = 0; q < m->slots.size(); ++q)
-                if (static_cast<int>(q) != si && m->slots[q].peer && !m->slots[q].gone)
-                    send(m->slots[q].peer, proto::kControl, proto::encode(a), true);
+            setAway(*m, si, a.away);
             log("lobby %s: %s's game %s", lobbies_[static_cast<size_t>(m->lobby)].code.c_str(), m->slots[static_cast<size_t>(si)].name.c_str(),
                 a.away ? "went to the background" : "is back");
             diagEvent(lobbies_[static_cast<size_t>(m->lobby)], "event=away player=" + m->slots[static_cast<size_t>(si)].name + " away=" + (a.away ? "1" : "0"));
@@ -3041,6 +3103,17 @@ namespace wotm_net
         default:
             break;
         }
+    }
+
+    void Server::setAway(Match &m, int si, bool away)
+    {
+        m.slots[static_cast<size_t>(si)].away = away;
+        proto::Away a;
+        a.player = static_cast<uint8_t>(si);
+        a.away = away;
+        for (size_t q = 0; q < m.slots.size(); ++q)
+            if (static_cast<int>(q) != si && m.slots[q].peer && !m.slots[q].gone)
+                send(m.slots[q].peer, proto::kControl, proto::encode(a), true);
     }
 
     void Server::refuse(PeerRef peer, const std::string &why)
@@ -3450,6 +3523,18 @@ namespace wotm_net
                     for (size_t i = 0; i < m->slots.size(); ++i)
                         if (m->slots[i].gone && !m->slots[i].bot)
                             m->inputs.drop(static_cast<int>(i), 0);
+                    if (m->clock.on)   // nothing is sealed past the neutral start frames until the frames start moving
+                    {
+                        Match::ClockState &c = m->clock;
+                        c.sealed = st.delay;
+                        c.proposals.assign(m->slots.size(), {});
+                        for (clock::Proposals &pr : c.proposals)
+                            pr.startAt(st.delay);
+                        c.slack.assign(m->slots.size(), {});
+                        c.advice.assign(m->slots.size(), {});
+                        c.behindSince.assign(m->slots.size(), Clock::time_point{});
+                        c.last.assign(m->slots.size(), PadState{});
+                    }
                     m->started = true;
                     m->startedAt = now;
                     std::string pings;
@@ -3478,8 +3563,13 @@ namespace wotm_net
             {
                 pace(*m, l);
                 diagTick(*m, l);
-                holdbackTick(*m, l);
-                fillBots(*m);
+                if (m->clock.on)   // nobody waits for anybody: nobody holds the match back, and the seal writes the bots' inputs
+                    tickClock(*m, l);
+                else
+                {
+                    holdbackTick(*m, l);
+                    fillBots(*m);
+                }
                 tickTransfer(*m);
                 tickJoiners(*m);
                 tickWatchers(*m);
@@ -3488,7 +3578,7 @@ namespace wotm_net
                     Slot &s = m->slots[i];
                     if (!s.peer || s.gone)
                         continue;
-                    bool behind = m->inputs.nextMissing(static_cast<int>(i)) != s.lastAckOwn;
+                    bool behind = ownAck(*m, i) != s.lastAckOwn;
                     for (size_t q = 0; q < m->slots.size(); ++q)
                         behind = behind || s.sendFrom(q) < relayEnd(*m, i, q);
                     if (s.dirty || (behind && now - s.lastSend > std::chrono::milliseconds(16)))
@@ -3542,13 +3632,139 @@ namespace wotm_net
                 s.dirty = true;
     }
 
+    // ---- the server clock (docs/investigacoes/2026-12-06/server-clock) ----
+
+    namespace
+    {
+        std::chrono::steady_clock::duration framePeriod(int step)
+        {
+            return std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(proto::frameMs(step)));
+        }
+    }
+
+    Server::Clock::time_point Server::clockDeadline(const Match &m, uint32_t frame) const
+    {
+        return m.clock.t0 + framePeriod(m.step) * (static_cast<int64_t>(frame) + 1);
+    }
+
+    uint32_t Server::ownAck(const Match &m, size_t slot)
+    {
+        return m.clock.on ? m.clock.proposals[slot].next() : m.inputs.nextMissing(static_cast<int>(slot));
+    }
+
+    void Server::onProposals(Match &m, int si, const proto::InputRun &own)
+    {
+        const size_t i = static_cast<size_t>(si);
+        if (m.slots[i].bot)   // a joiner's seat is the bot's until its takeover
+            return;
+        std::vector<PadState> states = own.states;
+        for (PadState &st : states)
+            st.cam = static_cast<uint16_t>(st.cam & ~PadState::kBotMark);   // only the server marks a seat as the AI's
+        clock::Proposals &pr = m.clock.proposals[i];
+        const uint32_t before = pr.next();
+        const uint32_t lead = static_cast<uint32_t>(kClockLeadMs / proto::frameMs(m.step));
+        pr.add(own.first, states, m.clock.sealed + lead);
+        if (!m.clock.moving || !m.paceWarmedUp)   // the fight's first second (stage load, first frames) says nothing of the path
+            return;
+        const Clock::time_point now = Clock::now();
+        for (uint32_t f = before; f < pr.next(); ++f)
+            m.clock.slack[i].add(now, std::chrono::duration<double, std::milli>(clockDeadline(m, f) - now).count());
+    }
+
+    void Server::sealFrame(Match &m)
+    {
+        const uint32_t f = m.clock.sealed;
+        for (size_t q = 0; q < m.slots.size(); ++q)
+        {
+            const int qi = static_cast<int>(q);
+            if (m.inputs.has(qi, f))   // a seat that left: neutral from its drop frame
+                continue;
+            const Slot &s = m.slots[q];
+            PadState in;
+            if (s.bot || f < s.ownFrom)   // a bot's seat, or a joiner's before its takeover
+                in = PadState::botInput();
+            else
+            {
+                // with nothing for the frame its previous input repeats; a seat that was the bot's repeats nothing of the AI's
+                const PadState previous = m.clock.last[q].bot() ? PadState{} : m.clock.last[q];
+                in = m.clock.proposals[q].seal(f, previous);
+            }
+            m.clock.last[q] = in;
+            m.inputs.set(qi, f, in);
+        }
+        ++m.clock.sealed;
+        for (Slot &o : m.slots)
+            o.dirty = true;
+        for (Slot &w : m.watchers)
+            w.dirty = true;
+    }
+
+    void Server::tickClock(Match &m, const Lobby &l)
+    {
+        const Clock::time_point now = Clock::now();
+        Match::ClockState &c = m.clock;
+        if (!c.moving)
+        {
+            bool all = true;   // every member's first proposal came
+            for (size_t i = 0; i < m.slots.size(); ++i)
+            {
+                const Slot &s = m.slots[i];
+                if (s.peer && !s.gone && !s.bot && c.proposals[i].next() <= c.sealed)
+                    all = false;
+            }
+            if (!all && now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartTimeoutMs))
+                return;
+            c.moving = true;
+            c.movingSince = now;
+            c.t0 = now - framePeriod(m.step) * static_cast<int64_t>(c.sealed);   // the first frame to seal is due now
+            const long waited = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - m.startedAt).count());
+            log("lobby %s: the server clock starts at frame %u (%ld ms after the start%s)", l.code.c_str(), c.sealed, waited,
+                all ? "" : ", not every member's game was there yet");
+            diagEvent(l, "event=clock_start frame=" + std::to_string(c.sealed) + " ms=" + std::to_string(waited) + " all=" + (all ? "1" : "0"));
+        }
+        for (int n = 0; n < kClockSealsPerTick && now >= clockDeadline(m, c.sealed); ++n)
+            sealFrame(m);
+        if (now - c.movingSince < std::chrono::milliseconds(cfg_.clockGraceMs))
+            return;
+        // A member whose inputs trail the sealed frames by more than clockBehindMs, and still do clockBehindMs later: its game fell behind
+        // the clock (stopped, in the background, too slow) or it does not acknowledge what it gets. A member that catches up within that
+        // time stays: after the server's own stall every member is behind until the burst of frames reaches it
+        const uint32_t limit = static_cast<uint32_t>(cfg_.clockBehindMs / proto::frameMs(m.step));
+        for (size_t i = 0; i < m.slots.size(); ++i)
+        {
+            Slot &s = m.slots[i];
+            if (!s.peer || s.gone || s.bot)
+                continue;
+            const uint32_t next = std::min(c.proposals[i].next(), watcherNeed(m, s));
+            if (c.sealed <= next + limit)
+            {
+                c.behindSince[i] = {};
+                continue;
+            }
+            if (c.behindSince[i] == Clock::time_point{})
+                c.behindSince[i] = now;
+            if (now - c.behindSince[i] < std::chrono::milliseconds(cfg_.clockBehindMs))
+                continue;
+            const double behindS = (c.sealed - next) * proto::frameMs(m.step) / 1000.0;
+            char why[200];
+            std::snprintf(why, sizeof why, "you were taken out of the match: your device or connection could not keep up (your game was %.1f s "
+                          "behind the fight; the others play on)", behindS);
+            send(s.peer, proto::kControl, proto::encode(proto::Reject{why}), true);
+            log("lobby %s: %s is %.1f s behind the server clock: taken out", l.code.c_str(), s.name.c_str(), behindS);
+            char ev[96];
+            std::snprintf(ev, sizeof ev, " reason=behind_clock behind_s=%.1f", behindS);
+            diagEvent(l, "event=dropped player=" + s.name + ev);
+            dropSlot(m, static_cast<int>(i));
+        }
+    }
+
     // `si`: a seat, or kWatcherTag + a watcher's index (a watcher gets every seat's inputs up to watcherRelayEnd and no ack of its own)
     void Server::sendInputs(Match &m, int si)
     {
         const bool watcher = si >= kWatcherTag;
         Slot &s = *receiverOf(m, si);
         proto::Inputs out;
-        out.ackOwn = watcher ? 0u : m.inputs.nextMissing(si);
+        out.ackOwn = watcher ? 0u : ownAck(m, static_cast<size_t>(si));
         for (size_t q = 0; q < m.slots.size(); ++q)
         {
             const uint32_t end = watcher ? watcherRelayEnd(m, s, q) : relayEnd(m, static_cast<size_t>(si), q);

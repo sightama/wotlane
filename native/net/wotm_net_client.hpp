@@ -10,6 +10,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <map>
 #include <mutex>
 #include <random>
 #include <string>
@@ -30,6 +32,10 @@ namespace wotm_net
         // state first, as a joiner does
         bool watch = false;
         int dropInputPercent = 0;   // test: discards this percentage of the input packets sent
+        int sendDelayMs = 0;        // test: holds each input packet back this long before sending it (a far member's uplink)
+        // MATCH clock=1: the server clock (docs/investigacoes/2026-12-06/server-clock). This player's own inputs are proposals sent to
+        // the server, and its own seat's inputs in the timeline are the ones the server sealed, as every other seat's
+        bool clock = false;
     };
 
     class MatchClient
@@ -64,6 +70,8 @@ namespace wotm_net
         // the newest frame any seat's inputs reach: a spectator's lag is this less the frame it has run (the overlay's "n frames behind")
         uint32_t newestFrame() const;
         uint32_t delay() const;   // this player's current input delay (it follows the server's Pace advice one frame at a time)
+        uint32_t delayTarget() const;   // the delay the server advised last (Pace), which delay() moves to
+        uint32_t acked() const;   // the first of this player's own frames the server says it lacks (what it resends from)
         std::vector<std::string> names() const;
         uint32_t rttMs() const { return rtt_.load(); }
 
@@ -80,6 +88,9 @@ namespace wotm_net
         // (the newest that arrived from that player); the first frame some player's input is missing for
         bool arrived(int player, uint32_t frame, PadState &s) const;
         PadState prediction(int player) const;
+        // the input to predict for `player` on `frame`: on the server clock (ClientConfig::clock) this player's own seat is predicted by
+        // what it proposed for that frame (the input it sampled); any other seat, and every seat in lockstep, as prediction(player)
+        PadState prediction(int player, uint32_t frame) const;
         uint32_t firstMissing() const;
         // rollback: this PC's budget (proto::Window), sent to the server when it changes; the server cuts the others' delays by it
         void setBudget(uint32_t frames);
@@ -146,6 +157,10 @@ namespace wotm_net
         uint32_t serverAck_ = 0;                        // first local frame the server doesn't have yet
         std::vector<uint32_t> sentAcks_;
         std::vector<proto::Hash> hashQueue_;
+        // on the server clock: this player's proposals by frame (sent from serverAck_ on, kept until sealed), and the first not made yet
+        std::map<uint32_t, PadState> proposed_;
+        uint32_t proposedNext_ = 0;
+        std::deque<std::pair<Clock::time_point, std::vector<uint8_t>>> held_;   // ClientConfig::sendDelayMs: input packets held back
         std::vector<proto::Away> awayQueue_;
         std::vector<proto::Window> windowQueue_;
         std::vector<std::vector<uint8_t>> controlQueue_;   // encoded control messages from the game's thread (snapshot parts, ready)
