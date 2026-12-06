@@ -7514,12 +7514,14 @@ namespace
     }
 
     // a seat that leaves mid-fight (neutral from its drop frame) reaches the watchers too: they run on past it with the room, and the
-    // seat's frozen acks never count against them, so none is dropped as fallen behind
-    TEST(watcher_runs_on_past_a_seat_that_leaves_mid_fight)
+    // seat's frozen acks never count against them, so none is dropped as fallen behind; with `spectateDelayMs` the watchers run that
+    // late, and the seat's last inputs still reach them
+    void watcherRunsOnPastASeatThatLeaves(int spectateDelayMs)
     {
         ServerConfig cfg = worldConfig();
         cfg.worldStartWaitMs = 600;
         cfg.watchBehindMs = 1000;
+        cfg.spectateDelayMs = spectateDelayMs;
         RunningServer rs(cfg);
         LineSocket a, b, w;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
@@ -7550,6 +7552,39 @@ namespace
         CHECK(ana->frame > left + 40);
         CHECK(wes->frame > left + 40 && wes->frame + 30 > ana->frame);
         CHECK(wes->client.status() == MatchClient::Status::Running && !wes->failed && !ana->failed);
+    }
+
+    TEST(watcher_runs_on_past_a_seat_that_leaves_mid_fight) { watcherRunsOnPastASeatThatLeaves(0); }
+
+    // the delay holds the seat that left back from the room's frontier, not its own frozen one (12 frames at 30 Hz here)
+    TEST(watcher_runs_on_past_a_seat_that_leaves_with_a_spectate_delay) { watcherRunsOnPastASeatThatLeaves(400); }
+
+    // a fight takes as many watchers as --spectators allows: the 33rd's acks and hashes are heard as its own (a peer's tag once had room
+    // for 32 watchers per lobby; the 33rd's read as the next lobby's first seat, so it never acked and was dropped as fallen behind)
+    TEST(watcher_past_the_32nd_is_heard_as_itself)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 1500;
+        cfg.watchBehindMs = 1000;
+        cfg.spectators = 40;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        for (int i = 0; i < 33; ++i)
+        {
+            lines.push_back(std::make_unique<LineSocket>());
+            CHECK(watchWorld(*lines.back(), cfg.port, "W" + std::to_string(i)) == "JOINED WRLD");
+        }
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        std::vector<std::unique_ptr<WorldMember>> watchers;
+        for (auto &l : lines)
+            watchers.push_back(playWatcher(cfg, *l));
+        CHECK(waitFor([&] { return std::all_of(watchers.begin(), watchers.end(), [](const auto &w) { return w->frame > 60; }); }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));   // twice the lag limit
+        for (const auto &w : watchers)
+            CHECK(w->client.status() == MatchClient::Status::Running && !w->failed);
+        CHECK(!ana->failed);
     }
 
     // a watcher and a fighter never share a name, even once a native one's lobby connection has gone (it is still in the match): JOIN
@@ -7843,6 +7878,7 @@ namespace
         CHECK(env.at("WOTM_KILLTARGET") == fight.at("wins") && env.at("WOTM_MODIFIERS") == fight.at("mods") && env.at("WOTM_NETBOTS") == fight.at("bots"));
         CHECK(env.at("WOTM_NETWATCH") == "1" && env.at("WOTM_NETSIM") == "1" && env.at("WOTM_HEADLESS") == "1" && env.at("WOTM_MUTE") == "1");
         CHECK(env.at("WOTM_SETTINGS") == "0" && env.count("WOTM_LOCALPLAYER") && env.count("WOTM_NETJOIN") == 0u);
+        CHECK(env.count("WOTM_VBLANK_SPIN") && env.at("WOTM_VBLANK_SPIN") == "0");   // its clock thread sleeps: nothing to present on time
         CHECK(env.at("WOTM_AIVSAI") == "1" && env.count("HOME") == 0u);
         CHECK(!env.at("WOTM_NETTOKEN").empty() && env.at("WOTM_NETTOKEN") != fight.at("token"));
         auto copy = playCopy(env);

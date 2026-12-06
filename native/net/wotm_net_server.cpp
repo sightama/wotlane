@@ -26,8 +26,10 @@ namespace wotm_net
         const char *const kBadPick = "ERROR bad monster (a monster number, or <monster>:<skin id> with a-z, 0-9 and _ in the skin id, "
                                      "not starting with a digit)";
 
-        // peer->data holds the match's (lobby, slot): 1 + lobby * 64 + slot (0 = no token yet)
-        void *peerTag(int lobby, int slot) { return reinterpret_cast<void *>(static_cast<uintptr_t>(1 + lobby * 64 + slot)); }
+        // peer->data holds the match's (lobby, slot): 1 + lobby * kTagStride + slot (0 = no token yet). A slot is a seat (below
+        // Server::kWatcherTag) or a watcher's entry (kWatcherTag + its index): a lobby has room for kTagStride - kWatcherTag watchers
+        constexpr int kTagStride = 256;
+        void *peerTag(int lobby, int slot) { return reinterpret_cast<void *>(static_cast<uintptr_t>(1 + lobby * kTagStride + slot)); }
 
 
         std::string join(const std::vector<std::string> &v, const char *sep)
@@ -59,6 +61,8 @@ namespace wotm_net
     Server::Server(ServerConfig c) : cfg_(c), archive_(c.diagDir, diagLimits(c)), rng_(std::random_device{}())
     {
         lobbies_.resize(static_cast<size_t>(std::max(1, c.lobbies)));
+        // a fight's watchers and the server's copy must fit in a peer's tag
+        cfg_.spectators = std::min(cfg_.spectators, kTagStride - kWatcherTag - 1);
         // the copy runs in its ELF's folder: the files it is given are named from the server's folder
         for (std::string *path : {&cfg_.simElf, &cfg_.simIso, &cfg_.simLogDir})
             if (!path->empty())
@@ -1046,7 +1050,11 @@ namespace wotm_net
     {
         const uint32_t have = m.inputs.nextMissing(static_cast<int>(q));
         const uint32_t late = w.referee ? 0u : static_cast<uint32_t>(cfg_.spectateDelayMs / proto::frameMs(m.step));
-        return have > late ? have - late : 0u;
+        // a seat that left has every input it will have (up to its drop frame): it is held back from the room's frontier, not from its own
+        // frozen one, or the watchers would wait for its last frames forever
+        const uint32_t room = m.inputs.firstMissing();
+        const uint32_t from = m.inputs.dropFrame(static_cast<int>(q)) <= have && room != kNoFrame ? std::max(have, room) : have;
+        return std::min(have, from > late ? from - late : 0u);
     }
 
     void Server::checkWatcher(Match &m, size_t wi)
@@ -2504,6 +2512,7 @@ namespace wotm_net
             "WOTM_HEADLESS=1",
             "WOTM_MUTE=1",
             "WOTM_SETTINGS=0",
+            "WOTM_VBLANK_SPIN=0",   // nothing to present on time: its clock thread sleeps to each vblank instead of spinning
             "PS2X_SKIP_MOVIES=1",
             "PS2X_SKIP_CMOVIE=1",
         };
@@ -2832,8 +2841,8 @@ namespace wotm_net
         const uintptr_t tag = reinterpret_cast<uintptr_t>(dataOf(peer));
         if (tag == 0)
             return nullptr;
-        const int li = static_cast<int>((tag - 1) / 64);
-        slot = static_cast<int>((tag - 1) % 64);
+        const int li = static_cast<int>((tag - 1) / kTagStride);
+        slot = static_cast<int>((tag - 1) % kTagStride);
         if (li >= static_cast<int>(lobbies_.size()) || !lobbies_[static_cast<size_t>(li)].match)
             return nullptr;
         Match *m = lobbies_[static_cast<size_t>(li)].match.get();
