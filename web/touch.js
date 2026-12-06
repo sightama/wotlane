@@ -3,7 +3,7 @@
 'use strict';
 
 const Pads = typeof module !== 'undefined' && module.exports ? require('./pads.js') : globalThis.WotPads;
-const isIos = typeof module !== 'undefined' && module.exports ? require('./support.js').isIos : globalThis.wotmIsIos;
+const Support = typeof module !== 'undefined' && module.exports ? require('./support.js') : { isIos: globalThis.wotmIsIos };
 
 // Where the two thumbs go. Positions are in units `u` (about a thumb's width: unitFor) from an anchor on the screen: br, bl, tr, tl are
 // corners and tc the middle of the top edge (x is then from the middle). x and y are the control's centre, w and h its size.
@@ -486,7 +486,7 @@ class TouchOverlay {
     const nav = this.navigator, win = this.window;
     const tip = fullscreenTip({
       canFullscreen: !!this.document.fullscreenEnabled,
-      ios: isIos(nav),
+      ios: Support.isIos(nav),
       standalone: nav.standalone === true || !!win.matchMedia?.('(display-mode: fullscreen), (display-mode: standalone)').matches,
     });
     if (tip) { this.toast(tip); return; }

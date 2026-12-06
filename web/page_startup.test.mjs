@@ -181,3 +181,19 @@ test('the front panel names where the game runs: Safari 27 on a Mac and iOS 27 o
   for (const name of [/Chrome/, /Firefox/, /Edge/, /Safari 27/, /Android/, /iPhone or iPad with iOS 27/]) assert.match(supported, name);
   assert.match(html, /"operatingSystem": "[^"]*Safari 27[^"]*iOS 27/);
 });
+
+test('the classic scripts share one global scope: a const, let or class never reuses another script\'s top-level name (the later script would stop)', () => {
+  const srcs = [...body.matchAll(/<script src="([\w.]+\.js)"><\/script>/g)].map((m) => m[1]);
+  assert.ok(srcs.includes('support.js') && srcs.includes('touch.js'));
+  const seen = new Map();   // name -> [{ src, lexical }]
+  for (const src of srcs) {
+    const code = read(src).replace(/^\(function \(\) \{$[\s\S]*?^\}\)\(\);$/gm, '');   // a body wrapped in a function at column 0 is its own scope
+    for (const m of code.matchAll(/^(async function\*? |function\*? |var |const |let |class )(\w+)/gm)) {
+      const decl = { src, lexical: /^(const|let|class) $/.test(m[1]) };
+      const before = (seen.get(m[2]) ?? []).filter((d) => d.src !== src);
+      for (const d of before)   // two functions or vars may share a name; a lexical declaration may not
+        assert.ok(!d.lexical && !decl.lexical, `${m[2]} is declared by both ${d.src} and ${src}`);
+      seen.set(m[2], [...(seen.get(m[2]) ?? []), decl]);
+    }
+  }
+});
