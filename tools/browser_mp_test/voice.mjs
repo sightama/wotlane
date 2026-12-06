@@ -39,6 +39,7 @@ execFileSync('python3', [join(REPO, 'tools/browser_mp_test/lib/voice_wav.py'), w
 
 // local: a coturn locked down as the production one is, wotm_server --world and the built page, all on this machine; live: the site's
 let pageUrl, relay = null, relayAddresses, stop = () => {};
+process.on('exit', () => stop());   // registered first: a start that fails half way still stops what it started
 if (live) {
   live.searchParams.set('world', '1');
   pageUrl = live.href;
@@ -48,6 +49,7 @@ if (live) {
 } else {
   const [tcp, ws, web] = [await freePort(), await freePort(), await freePort()];
   relay = await startRelay(work);
+  stop = () => relay.stop();
   relayAddresses = ['127.0.0.1'];
   const log = openSync(join(work, 'servers.log'), 'w');
   const children = [
@@ -58,7 +60,6 @@ if (live) {
   pageUrl = `http://127.0.0.1:${web}/?world=1&server=ws://127.0.0.1:${ws}`;
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${web}/`)).ok) break; } catch { /* not up yet */ } await sleep(200); }
 }
-process.on('exit', () => stop());
 
 const hashes = (text) => new Map([...text.matchAll(/\[net\] hash of frame (\d+): ([0-9a-f]+)/g)].map((m) => [Number(m[1]), m[2]]));
 
@@ -150,7 +151,8 @@ try {
     players.push({ name, page, errors });
   }
   const [ana, bia] = players;
-  for (const p of players) await p.page.click('#voiceToggle');
+  // live, a page may have dropped into the fight already, which hides the panel holding the button: clicked through the DOM
+  for (const p of players) await p.page.evaluate(() => document.getElementById('voiceToggle').click());
   // each page's link to the other (live, the world can hold more players with voice on: their links are checked as relay only too)
   const linked = async () => (await Promise.all([linkTo(ana.page, B), linkTo(bia.page, A)])).every((s) => s.state === 'connected');
   for (let i = 0; i < 60 && !(await linked()); i++) await sleep(250);
@@ -171,7 +173,8 @@ try {
   note(`${sent.length} VOICE line(s) sent, ${candidates.length} candidate(s), all relay`);
   // no address but the relay's anywhere in a signal: a relay candidate's related address is blanked (0.0.0.0), and the descriptions'
   // own lines hold only 0.0.0.0 or this run's relay (127.0.0.1 here, the relay host's public address live)
-  const addresses = new Set(bodies.flatMap((b) => [...b.matchAll(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g)].map((m) => m[0])));
+  // (a description's origin line, o=, carries a placeholder address: Chrome's is 127.0.0.1, Firefox's 0.0.0.0)
+  const addresses = new Set(bodies.flatMap((b) => [...b.replace(/(\\n|\n|")o=[^\r\n\\"]*/g, '$1').matchAll(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g)].map((m) => m[0])));
   check('no IPv4 address but the relay\'s (or 0.0.0.0) in any signal; every relay candidate says raddr 0.0.0.0 rport 0',
     [...addresses].every((a) => relayAddresses.includes(a) || a === '0.0.0.0') && candidates.every((c) => !/ raddr /.test(c) || / raddr 0\.0\.0\.0 rport 0\b/.test(c)),
     `${[...addresses].join(', ')} | ${candidates.slice(0, 2).join(' | ')}`);
@@ -210,10 +213,10 @@ try {
   // the fight: the world starts on its own; the game publishes the monsters' positions; proximity follows them
   const until = Date.now() + 1000 * Number(arg('--deadline') || 900);
   // each player's monster slot is their seat in the MATCH line (live, the world's seats are whatever the server gave them)
-  let pa = null, pb = null, sa = 0, sb = 1;
+  let pa = null, pb = null, sa, sb;
   while (Date.now() < until) {
     const seats = await seatsOf(bia.page);
-    [sa, sb] = [seats[A] ?? 0, seats[B] ?? 1];
+    [sa, sb] = [seats[A], seats[B]];   // undefined until the page got a MATCH line seating both
     [pa, pb] = await Promise.all([positionsOf(ana.page), positionsOf(bia.page)]);
     if (A in seats && B in seats && pa?.slots[sa] && pa?.slots[sb] && pb?.slots[sa] && pb?.slots[sb]) break;
     await sleep(2000);
@@ -261,17 +264,16 @@ try {
   const FRAMES = Number(arg('--frames') || 400);
   const pageLogs = () => Promise.all(players.map((p) => p.page.evaluate(() => (window.wotmLog || []).join('\n'))));
   if (live) {   // no server log here: the pages' own frame hashes and desync messages (as world_live.mjs reads them)
-    const lastHash = (t) => Math.max(-1, ...hashes(t).keys());
-    // counted from each page's first hash line: a page that joined a fight already far along prints a high first frame
-    let now = (await pageLogs()).map(lastHash);
-    const start = [...now];
-    const ran = () => now.every((f, i) => start[i] >= 0 && f - start[i] >= FRAMES);
-    while (Date.now() < until && !ran()) {
-      await sleep(3000);
-      now = (await pageLogs()).map(lastHash);
-      now.forEach((f, i) => { if (start[i] < 0) start[i] = f; });
-    }
-    check(`both games ran ${FRAMES} frames on with voice on`, ran(), players.map((p, i) => `${p.name} ${start[i]} to ${now[i]}`).join(', '));
+    // the frames a page ran since its first hash line: the steps between its hash lines in log order (a page may join a fight already
+    // far along, and the world's next fight starts again from frame 0)
+    const framesRun = (t) => {
+      let prev = -1, run = 0;
+      for (const m of t.matchAll(/\[net\] hash of frame (\d+):/g)) { const f = Number(m[1]); if (prev >= 0 && f > prev) run += f - prev; prev = f; }
+      return run;
+    };
+    let run = (await pageLogs()).map(framesRun);
+    while (Date.now() < until && !run.every((n) => n >= FRAMES)) { await sleep(3000); run = (await pageLogs()).map(framesRun); }
+    check(`both games ran ${FRAMES} frames on with voice on`, run.every((n) => n >= FRAMES), players.map((p, i) => `${p.name} ${run[i]}`).join(', '));
     const logs = await pageLogs();
     check('no desync message on either page', logs.every((t) => !/state differs|desync/i.test(t)));
   } else {
