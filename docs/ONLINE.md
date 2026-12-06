@@ -575,7 +575,9 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   3 x 3 part in half floats and its translation in sixteenths of a unit (a matrix past what those hold goes whole), sprite and shadow
   positions in sixteenths, colors and the other floats of a draw item or a sprite as halves. What stays whole: the matrices of the
   lists the game places in front of the camera (sky, buttons, HUD), a draw item's fade and UV offset, and the HUD's screen positions.
-  Each value comes back the same once quantized, so a frame recorded again from one played back has the same bytes.
+  Each value comes back the same once quantized, so a frame recorded again from one played back has the same bytes. Of the enemy
+  bars (`WOTM_ENEMYBARS`), only the copy's own view's go: its game builds them for each of its 4 views, and a thin spectator draws the
+  copy's view and every bar its frames carry, whatever seat it follows.
 - **The server** keeps the newest whole frame, while some thin spectator watches, and sends each one a frame a part at a time, every
   part once its connection took the one before (`Server::sendScenes`, as the state's parts go: a WebSocket may hold
   `LineSocket::kMaxQueued`, 256 KB, and a frame can be bigger); a frame on its way is finished, then the newest goes. A slow device gets
