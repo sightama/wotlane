@@ -335,7 +335,9 @@ namespace wotm_net
                 std::vector<clock::Proposals> proposals;   // per seat
                 std::vector<PadState> last;                // per seat: its newest sealed input (the history may already be trimmed)
                 std::vector<clock::Slack> slack;           // per seat: how early its proposals come
-                std::vector<int> bias;                     // per seat: the frames the slack adds to its own-path delay
+                std::vector<clock::DelayAdvice> advice;    // per seat: its delay from its own path and its slack
+                // per seat: since when its inputs (proposed or acknowledged) trail the sealed frames by more than clockBehindMs ({}: not)
+                std::vector<Clock::time_point> behindSince;
             } clock;
         };
 

@@ -20,6 +20,7 @@ namespace wotm_net
         }
         connected_ = false;
         haveServerRtt_ = false;   // the last connection's round trip says nothing about this one
+        held_.clear();            // the last connection's held packets are no input of this match
         const std::string where = isWebSocketAddress(c.host) ? c.host : c.host + ":" + std::to_string(c.port);
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -397,7 +398,11 @@ namespace wotm_net
         if (status_ != Status::Running || local_ < 0)
             return;
         if (cfg_.clock)
-            proposed_[frame] = s, proposedNext_ = std::max(proposedNext_, frame + 1u);
+        {
+            if (frame != proposedNext_)   // proposals are one stream, frame after frame (the server takes no gap)
+                return;
+            proposed_[frame] = s, ++proposedNext_;
+        }
         else
             inputs_.set(local_, frame, s);
         dirty_ = true;
@@ -540,7 +545,9 @@ namespace wotm_net
         {
             {
                 std::lock_guard<std::mutex> lk(mu_);
-                if (status_ == Status::Running && (watching_ || serverAck_ >= inputs_.nextMissing(local_)))
+                // what this player sent the server: its proposals on the clock, else its inputs
+                const uint32_t own = cfg_.clock ? proposedNext_ : inputs_.nextMissing(local_);
+                if (status_ == Status::Running && (watching_ || serverAck_ >= own))
                     return true;
             }
             if (Clock::now() >= until)

@@ -181,31 +181,74 @@ namespace
         CHECK(wotm_net::clock::adviseDelay(5000, 0, f) == 15u);
     }
 
-    // the slack: one frame more as soon as two proposals came late; one less only after a full window where every one came with more
-    // than a frame and the margin to spare; each change starts the window over
+    // the slack: one frame more as soon as two proposals came late; one less once the early ones cover a full window (the oldest at least
+    // 7 s old, the newest under a second) with more than a frame and the margin to spare. After a change (or restart()) it ignores
+    // proposals for kHold, which the member sent before its delay moved, then starts the window over
     TEST(clock_slack_raises_on_lateness_and_lowers_after_a_full_early_window)
     {
         using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
         const double f = wotm_net::proto::frameMs(2);
         const C::time_point t0 = C::now();
         wotm_net::clock::Slack s;
         s.add(t0, -3.0);
         CHECK(s.change(t0, f) == 0);
-        s.add(t0 + std::chrono::milliseconds(100), -1.0);
-        CHECK(s.change(t0 + std::chrono::milliseconds(100), f) == 1);
-        CHECK(s.change(t0 + std::chrono::milliseconds(200), f) == 0);   // the window started over
-        for (int ms = 300; ms <= 9000; ms += 100)
+        s.add(t0 + ms(100), -1.0);
+        CHECK(s.change(t0 + ms(100), f) == 1);
+        for (int t = 200; t < 2100; t += 100)   // in flight before the change: not counted
+            s.add(t0 + ms(t), -5.0);
+        CHECK(s.change(t0 + ms(2100), f) == 0);
+        for (int t = 2100; t <= 9100; t += 100)
         {
-            s.add(t0 + std::chrono::milliseconds(ms), 60.0);
-            if (ms < 8300)
-                CHECK(s.change(t0 + std::chrono::milliseconds(ms), f) == 0);
+            s.add(t0 + ms(t), 60.0);
+            CHECK(s.change(t0 + ms(t), f) == (t < 9100 ? 0 : -1));   // 7 s of early proposals since the hold ended
         }
-        CHECK(s.change(t0 + std::chrono::milliseconds(9000), f) == -1);
-        s.add(t0 + std::chrono::milliseconds(9100), 20.0);   // a frame's slack is not enough to come down again
-        for (int ms = 9200; ms <= 18000; ms += 100)
-            s.add(t0 + std::chrono::milliseconds(ms), 60.0);
-        CHECK(s.change(t0 + std::chrono::milliseconds(18000), f) == -1);   // the 20 ms one left the window
+        for (int t = 11100; t <= 20100; t += 100)   // a frame's slack (20 ms at 12 s) is not enough to come down again
+        {
+            s.add(t0 + ms(t), t == 12000 ? 20.0 : 60.0);
+            if (t == 18100 || t == 20000)
+                CHECK(s.change(t0 + ms(t), f) == 0);   // the window covered, the 20 ms one still in it
+        }
+        CHECK(s.change(t0 + ms(20100), f) == -1);   // it left the window
     }
+
+    // a member that stopped sending says nothing about its delay: an old sample alone, or a quiet window, lowers nothing
+    TEST(clock_slack_lowers_nothing_on_silence)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        s.add(t0, 60.0);
+        CHECK(s.change(t0 + ms(8500), f) == 0);
+        s.add(t0 + ms(8600), 60.0);
+        CHECK(s.change(t0 + ms(8600), f) == 0);   // one sample in the window is not a window of them
+        wotm_net::clock::Slack quiet;
+        for (int t = 0; t <= 8100; t += 100)
+            quiet.add(t0 + ms(t), 60.0);
+        CHECK(quiet.change(t0 + ms(12000), f) == 0);   // nothing for 4 s: the member stopped, its delay stays
+    }
+
+    // the advice: the own path rises at once and falls only with a fifth of a frame to spare (a round trip that dithers on a frame
+    // boundary does not move it back and forth), and the slack's bias never takes the sum past 1 or 15, so it cannot wind up
+    TEST(clock_delay_advice_has_hysteresis_and_a_bounded_bias)
+    {
+        const double f = wotm_net::proto::frameMs(2);
+        wotm_net::clock::DelayAdvice a;
+        CHECK(a.update(29, 29, 0, f, 0) == 2u);   // (29 + 5) / 33.3 needs 2 frames
+        CHECK(a.update(28, 27, 0, f, 0) == 2u);   // 28 + 5 would fit 1, but not with the fall margin
+        CHECK(a.update(29, 29, 0, f, 0) == 2u);
+        CHECK(a.update(20, 18, 0, f, 0) == 1u);
+        for (int k = 0; k < 20; ++k)
+            CHECK(a.update(20, 18, 2, f, -1) == 1u);   // early again and again at the floor: the bias stays at what the floor allows
+        CHECK(a.update(200, 200, 0, f, 0) == 7u);      // the path rises: no bias held under it
+        for (int k = 0; k < 20; ++k)
+            a.update(200, 200, 0, f, +1);
+        CHECK(a.update(200, 200, 0, f, 0) == 15u);
+        CHECK(a.update(20, 18, 0, f, 0) < 15u);       // the bias wound no further than the ceiling
+    }
+
 
     // ---- Quorum on a state hash mismatch ----
 
@@ -1576,6 +1619,7 @@ namespace
     {
         Server server;
         std::atomic<bool> stop{false};
+        std::atomic<int> pauseMs{0};   // the server loop sleeps this long once (a stall of the server's own)
         std::thread thread;
         bool ok = false;
         static constexpr int kServerPace = -1;   // pollMs: wait as wotm_server does (kIdleWaitMs while idle, else kBusyWaitMs)
@@ -1591,7 +1635,11 @@ namespace
                 pollMs = Server::kBusyWaitMs, idleMs = Server::kIdleWaitMs;
             thread = std::thread([this, pollMs, idleMs] {
                 while (!stop)
+                {
+                    if (const int ms = pauseMs.exchange(0); ms > 0)   // a stalled server: nothing is read or sent meanwhile
+                        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
                     server.poll(idleMs > 0 && server.idle() ? idleMs : pollMs);
+                }
             });
         }
         // stops polling, so the test thread may look at the server
@@ -8443,6 +8491,48 @@ namespace
         CHECK(ana->inputsOf(f) == bia->inputsOf(f) && ana->inputsOf(f) == copy->inputsOf(f));
         CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
         CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // the server stalls (its own CPU) for longer than a member may trail: on waking it seals the overdue frames at once, the members
+    // get them in a burst and catch up, and nobody is taken out for the server's own stall
+    TEST(clock_server_stall_takes_nobody_out)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        cfg.clockBehindMs = 1000;
+        cfg.clockGraceMs = 0;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
+        rs.pauseMs = 2500;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5000));
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed);
+    }
+
+    // waitAcked on the clock waits for the server to have this player's proposals
+    TEST(clock_wait_acked_waits_for_the_proposals)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        Member mm;
+        mm.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        ClientConfig c = clientFor(cfg.port, mm);
+        c.bots = p::seatList(mm.match.at("bots"), 8);
+        c.sendDelayMs = 300;
+        MatchClient ana;
+        std::string err;
+        CHECK(ana.start(c, err) && ana.waitStarted(5000));
+        CHECK(ana.pushSample(pressed(0x10)) != MatchClient::kNoFrame);
+        CHECK(!ana.waitAcked(50));
+        CHECK(ana.waitAcked(3000));
     }
 
     // a member whose game stops (its connection stays) holds nobody back either, and once it is ServerConfig::clockBehindMs behind the

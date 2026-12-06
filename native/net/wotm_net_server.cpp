@@ -854,8 +854,15 @@ namespace wotm_net
             return;
         }
         const uint32_t t = newest + s.advised + 2u;
-        if (m.clock.on)   // the seal gives the seat bot inputs until t (sealFrame)
-            m.clock.proposals[static_cast<size_t>(si)].startAt(t);
+        if (m.clock.on)   // the seal gives the seat bot inputs until t (sealFrame); nothing of a previous holder's counts
+        {
+            const size_t i = static_cast<size_t>(si);
+            m.clock.proposals[i] = clock::Proposals{};
+            m.clock.proposals[i].startAt(t);
+            m.clock.slack[i] = clock::Slack{};
+            m.clock.advice[i] = clock::DelayAdvice{};
+            m.clock.behindSince[i] = {};
+        }
         else
             for (uint32_t f = m.inputs.nextMissing(si); f < t; ++f)
                 m.inputs.set(si, f, PadState::botInput());
@@ -2248,6 +2255,11 @@ namespace wotm_net
     uint32_t Server::reach(const Match &m, size_t slot)
     {
         const Slot &s = m.slots[slot];
+        if (m.clock.on)   // the sealed frames are every seat's alike: the member's own frontier is its proposals, its delay ahead of its game
+        {
+            const uint32_t next = m.clock.proposals[slot].next();
+            return next > s.advised ? next - s.advised : 0u;
+        }
         return m.inputs.nextMissing(static_cast<int>(slot)) + (s.path > s.advised ? s.path - s.advised : 0u);
     }
 
@@ -2826,18 +2838,17 @@ namespace wotm_net
                 Slot &s = m.slots[i];
                 if (!s.peer || s.gone)
                     continue;
-                if (m.clock.moving)
-                    m.clock.bias[i] = std::clamp(m.clock.bias[i] + m.clock.slack[i].change(now, frame), -static_cast<int>(clock::kMaxDelayFrames),
-                                                 static_cast<int>(clock::kMaxDelayFrames));
-                const uint32_t own = clock::adviseDelay(s.rtt.riseLevel(), s.budget, frame);
-                const uint32_t d = static_cast<uint32_t>(std::clamp(static_cast<int>(own) + m.clock.bias[i], 1, static_cast<int>(clock::kMaxDelayFrames)));
+                const int change = m.clock.moving ? m.clock.slack[i].change(now, frame) : 0;
+                clock::DelayAdvice &advice = m.clock.advice[i];
+                const uint32_t d = advice.update(s.rtt.riseLevel(), s.rtt.fallLevel(), s.budget, frame, change);
                 if (d == s.advised)
                     continue;
-                log("lobby %s: %s's delay %u -> %u frame(s) (own round trip %u ms, window %u, slack %+d)", l.code.c_str(), s.name.c_str(),
-                    s.advised, d, s.rtt.riseLevel(), s.budget, m.clock.bias[i]);
+                m.clock.slack[i].restart(now);   // what it sends next is not yet at the new delay (it moves a frame at a time)
+                log("lobby %s: %s's delay %u -> %u frame(s) (own round trip %u ms, window %u: %u, slack %+d)", l.code.c_str(), s.name.c_str(),
+                    s.advised, d, s.rtt.riseLevel(), s.budget, advice.own(), advice.bias());
                 diagEvent(l, "event=delay player=" + s.name + " from=" + std::to_string(s.advised) + " to=" + std::to_string(d) +
                                  " rtt_level_ms=" + std::to_string(s.rtt.riseLevel()) + " window=" + std::to_string(s.budget) +
-                                 " slack=" + std::to_string(m.clock.bias[i]) + " clock=1");
+                                 " slack=" + std::to_string(advice.bias()) + " clock=1");
                 s.advised = d;
                 s.stats.addDelay(d);
                 send(s.peer, proto::kControl, proto::encode(proto::Pace{d}), true);
@@ -3501,7 +3512,8 @@ namespace wotm_net
                         for (clock::Proposals &pr : c.proposals)
                             pr.startAt(st.delay);
                         c.slack.assign(m->slots.size(), {});
-                        c.bias.assign(m->slots.size(), 0);
+                        c.advice.assign(m->slots.size(), {});
+                        c.behindSince.assign(m->slots.size(), Clock::time_point{});
                         c.last.assign(m->slots.size(), PadState{});
                     }
                     m->started = true;
@@ -3633,7 +3645,7 @@ namespace wotm_net
         const uint32_t before = pr.next();
         const uint32_t lead = static_cast<uint32_t>(kClockLeadMs / proto::frameMs(m.step));
         pr.add(own.first, states, m.clock.sealed + lead);
-        if (!m.clock.moving)
+        if (!m.clock.moving || !m.paceWarmedUp)   // the fight's first second (stage load, first frames) says nothing of the path
             return;
         const Clock::time_point now = Clock::now();
         for (uint32_t f = before; f < pr.next(); ++f)
@@ -3695,13 +3707,24 @@ namespace wotm_net
             sealFrame(m);
         if (now - c.movingSince < std::chrono::milliseconds(cfg_.clockGraceMs))
             return;
-        // a member whose proposals trail the sealed frames: its game fell behind the clock (stopped, in the background, too slow)
+        // A member whose inputs trail the sealed frames by more than clockBehindMs, and still do clockBehindMs later: its game fell behind
+        // the clock (stopped, in the background, too slow) or it does not acknowledge what it gets. A member that catches up within that
+        // time stays: after the server's own stall every member is behind until the burst of frames reaches it
         const uint32_t limit = static_cast<uint32_t>(cfg_.clockBehindMs / proto::frameMs(m.step));
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
             Slot &s = m.slots[i];
-            const uint32_t next = c.proposals[i].next();
-            if (!s.peer || s.gone || s.bot || c.sealed <= next + limit)
+            if (!s.peer || s.gone || s.bot)
+                continue;
+            const uint32_t next = std::min(c.proposals[i].next(), watcherNeed(m, s));
+            if (c.sealed <= next + limit)
+            {
+                c.behindSince[i] = {};
+                continue;
+            }
+            if (c.behindSince[i] == Clock::time_point{})
+                c.behindSince[i] = now;
+            if (now - c.behindSince[i] < std::chrono::milliseconds(cfg_.clockBehindMs))
                 continue;
             const double behindS = (c.sealed - next) * proto::frameMs(m.step) / 1000.0;
             char why[200];

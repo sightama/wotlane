@@ -107,24 +107,35 @@ namespace wotm_net::clock
     // A member's slack: how long before its frame's deadline each proposal arrived (negative: late), over the last kWindow. It corrects the
     // advised delay for what the round trip does not show (the member's own frame time, its send loop, jitter on its uplink): one frame
     // more as soon as two proposals came late, one less once every proposal of a full window came with more than a frame plus the
-    // margin to spare. After a change the window starts over, so the next one sees the new delay
+    // margin to spare and the member is still sending. After a change of the delay (its own, or restart() for one from elsewhere) it
+    // ignores the proposals of the next kHold, which the member made before its delay moved (it moves a frame at a time, on a quiet
+    // frame: LocalSchedule), then starts the window over
     class Slack
     {
     public:
         using Clock = std::chrono::steady_clock;
-        static constexpr std::chrono::milliseconds kWindow{8000};
+        static constexpr std::chrono::milliseconds kWindow{8000}, kHold{2000}, kRecent{1000};
         static constexpr int kLateToRise = 2;
 
         void add(Clock::time_point at, double slackMs)
         {
+            if (at < holdUntil_)
+                return;
             samples_.push_back({at, slackMs});
-            while (!samples_.empty() && at - samples_.front().at > kWindow)
-                samples_.pop_front(), full_ = true;
+            evict(at);
+        }
+
+        // the member's delay changed for another reason (its round trip, its window): what it sends next is not yet at the new delay
+        void restart(Clock::time_point now)
+        {
+            samples_.clear();
+            holdUntil_ = now + kHold;
         }
 
         // +1, -1 or 0: the change to make to the member's delay now
         int change(Clock::time_point now, double frameMs)
         {
+            evict(now);
             int late = 0;
             double least = 1e9;
             for (const Sample &s : samples_)
@@ -135,20 +146,51 @@ namespace wotm_net::clock
             int out = 0;
             if (late >= kLateToRise)
                 out = 1;
-            else if (!samples_.empty() && (full_ || now - samples_.front().at >= kWindow) && least > frameMs + kMarginMs)
+            else if (!samples_.empty() && now - samples_.front().at >= kWindow - kRecent && now - samples_.back().at <= kRecent &&
+                     least > frameMs + kMarginMs)
                 out = -1;
             if (out != 0)
-                samples_.clear(), full_ = false;
+                restart(now);
             return out;
         }
 
     private:
+        void evict(Clock::time_point now)
+        {
+            while (!samples_.empty() && now - samples_.front().at > kWindow)
+                samples_.pop_front();
+        }
         struct Sample
         {
             Clock::time_point at;
             double ms;
         };
         std::deque<Sample> samples_;
-        bool full_ = false;   // samples older than the window were dropped: the window has been covered
+        Clock::time_point holdUntil_{};
+    };
+
+    // A member's delay on the clock: its own path (adviseDelay of the rise level of its round trip, up at once; of the fall level plus a
+    // fifth of a frame, down only below that, so a round trip on a frame boundary does not move it back and forth) plus the slack's bias,
+    // which is held so the sum stays between 1 and kMaxDelayFrames (a bias past a bound would wind up and keep the delay there long after
+    // the path changed)
+    class DelayAdvice
+    {
+    public:
+        static constexpr double kFallMarginFrames = 0.2;
+
+        uint32_t update(uint32_t riseRttMs, uint32_t fallRttMs, uint32_t window, double frameMs, int slackChange)
+        {
+            const uint32_t up = adviseDelay(riseRttMs, window, frameMs),
+                           down = adviseDelay(static_cast<uint32_t>(fallRttMs + kFallMarginFrames * frameMs), window, frameMs);
+            own_ = up >= own_ ? up : std::min(own_, down);
+            bias_ = std::clamp(bias_ + slackChange, 1 - static_cast<int>(own_), static_cast<int>(kMaxDelayFrames) - static_cast<int>(own_));
+            return static_cast<uint32_t>(static_cast<int>(own_) + bias_);
+        }
+        uint32_t own() const { return own_; }
+        int bias() const { return bias_; }
+
+    private:
+        uint32_t own_ = 0;
+        int bias_ = 0;
     };
 }
