@@ -1515,6 +1515,14 @@ namespace
     constexpr uint32_t kLoadMonstersDB = wotm::fn::LoadMonstersDB__5Shell, kHighBase = PS2_GUEST_RAM_SIZE;
     PS2Runtime::RecompiledFunction g_origLoadMonstersDB = nullptr;
 
+    // WOTM_LOADSKIP_MB=<n> (a proof of the RAM past the 64 MB layout, docs/investigacoes/2026-12-06/guest-ram): the monsters' files start
+    // n MB above 0x2000000, so a fight's files need as much room as one with more monsters (about 1.2 MB a monster)
+    uint32_t loadSkip()
+    {
+        static const uint32_t mb = [] { const char *e = std::getenv("WOTM_LOADSKIP_MB"); return e ? uint32_t(std::clamp(std::atoi(e), 0, 24)) : 0u; }();
+        return mb << 20;
+    }
+
     void loadMonstersDBHigh(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         if (ctx->pc == kLoadMonstersDB)
@@ -1522,7 +1530,11 @@ namespace
             const uint32_t ngpN = wotm_bigfight::ngpCount(rdram, READ8(kFileStatus + 0x74));
             const uint32_t slot = wotm_bigfight::nextNgpSlot(rdram, kFileStatus + 0x3C + 4 * ngpN);   // a big fight's table (wotm_bigfight.inc)
             if (ngpN >= 1 && ngpN <= (wotm_bigfight::active() ? 31u : 13u) && READ32(slot) < kHighBase)
-                WRITE32(slot, kHighBase);
+            {
+                WRITE32(slot, kHighBase + loadSkip());
+                if (loadSkip())
+                    std::fprintf(stderr, "[wotm] the monsters' files start %u MB above 32 MB (WOTM_LOADSKIP_MB)\n", loadSkip() >> 20);
+            }
         }
         g_origLoadMonstersDB(rdram, ctx, runtime);
     }
@@ -1550,6 +1562,13 @@ namespace
             std::fprintf(stderr, "[wotm] stage load: %u of 1000 texIds%s\n", maxTex,
                          maxTex >= 1000 ? " -- PAST texInfo, expect corruption" : maxTex >= 900 ? " -- near the texInfo ceiling" : "");
         }
+        if (end > wotm::guestmem::kLayoutTop)
+        {   // a runtime with more RAM (the server's copy): the files past what fits under the big-fight tables went above the 64 MB layout
+            std::fprintf(stderr, "[wotm] stage load: %u files, the last ones above the 64 MB layout: they end at 0x%07X (%.1f of %u MB there)%s\n",
+                         ngpN, end, (end - wotm::guestmem::kLayoutTop) / 1048576.0, (PS2_RAM_SIZE - wotm::guestmem::kLayoutTop) >> 20,
+                         end > PS2_RAM_SIZE ? " -- PAST THE END OF RAM, expect corruption" : "");
+            return;
+        }
         if (end > kHighBase)
         {   // upper area: only the stage's NGP stays below (fileStatus.ngpAddr[0] to the end of the file, kept in the load log). The
             // ceiling is the map creator's reserve (wotm_stagemap.inc, 4 MB under the top-of-RAM slots), not the end of RAM; without a
@@ -1557,7 +1576,7 @@ namespace
             const double used = (end - kHighBase) / 1048576.0, left = (int64_t(wotm::stagemap::kReserve) - end) / 1048576.0;
             const bool map = !wotm_stagemap::active().empty();
             // the map is refused only when the load reaches into the reserve (wotm_stagemap.inc, applyActive: end > kReserve)
-            const char *warn = end > PS2_RAM_SIZE - 0x1000u    ? " -- PAST THE END OF RAM, expect corruption"
+            const char *warn = end > wotm::guestmem::kLayoutTop - 0x1000u ? " -- PAST THE END OF RAM, expect corruption"
                                : left >= 0.5                   ? ""
                                : map && end > wotm::stagemap::kReserve ? " -- PAST THE MAP RESERVE, the map is not applied"
                                : map                           ? " -- near the map reserve"

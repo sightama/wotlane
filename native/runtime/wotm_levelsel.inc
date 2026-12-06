@@ -51,7 +51,7 @@ constexpr int kRandom = 17;
 constexpr int kFirstMap = 18, kMaxMaps = 6;   // saved maps in slots 18 to 23
 constexpr uint32_t kShell = wotm::sym::shellInfo;
 constexpr uint32_t kLevelNum = kShell + 0x2BB0, kNumAIs = kShell + 0x2BB8, kMode = kShell + 0x2C10, kLevelSw = kShell + 0x5D0;
-constexpr uint32_t kList = PS2_RAM_SIZE - 0x300;   // LevelList {first, count, levels} and, at +0x10, up to 24 stages (the other top-of-RAM slots: -0x1000..-0x340)
+constexpr uint32_t kList = wotm::guestmem::kLayoutTop - 0x300;   // LevelList {first, count, levels} and, at +0x10, up to 24 stages (the other top-of-RAM slots: -0x1000..-0x340)
 constexpr uint32_t kListLevels = kList + 0x10;
 constexpr uint32_t kLongNames = wotm::sym::GameLevelLongNames_006EEEF8;   // screenLevelSelect's char[28][18]
 constexpr uint32_t kRetail[] = {wotm::sym::PO_1PFreeForAll, wotm::sym::PO_MPFreeForAll, wotm::sym::PO_1PEndurance, wotm::sym::PO_MPElimination};

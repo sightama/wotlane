@@ -20,13 +20,16 @@ inline int maxMonsters(int players) { return wotm_monsters::maxInFight(players);
 
 inline uint32_t rd32(const uint8_t *ram, uint32_t a) { uint32_t v; std::memcpy(&v, ram + a, 4); return v; }
 inline uint16_t rd16(const uint8_t *ram, uint32_t a) { uint16_t v; std::memcpy(&v, ram + a, 2); return v; }
-// guest pointers from the game's registers, folded into the runtime's 64 MB (as wotm_stagemap's rd32 does)
-constexpr uint32_t kRamMask = 0x3FFFFFFu;
+// guest pointers from the game's registers, folded into the runtime's RAM (as wotm_stagemap's rd32 does)
+constexpr uint32_t kRamMask = guestmem::kRamMask;
 
 // One page under the map creator's 4 MB reserve (wotm_stagemap.hpp kReserve = 0x3BFF000): above every load (16 monsters end near
 // 0x3200000) and below anything a map writes.
 constexpr uint32_t kBase = 0x3BFE000u;
 constexpr uint32_t kMarker = 0x46474942u;   // "BIGF": the file table is the one in use (the drawing reads it, wotm_native.hpp)
+// In a runtime with RAM past the 64 MB layout (the server's copy, 128 MB), a file whose load starts less than this under kBase goes
+// above the layout instead: more than the largest file a fight loads above 32 MB (FINAL0.NGP, 2.54 MB)
+constexpr uint32_t kSpillMargin = 0x400000u;
 
 // ---- fileStatus (0x445390) has 14 slots: the stage, 12 monster files and the end mark. Every reader and writer of it is one of the 27
 // file.cpp accessors (src/common/file.cpp; nothing else in the game uses its addresses), so in a big fight they all run on this
@@ -62,6 +65,19 @@ struct FileTable
     }
     static uint32_t next(const uint8_t *ram, Kind k) { return rd32(ram, arrayAt(k) + 4 * uint32_t(count(ram, k))); }
     static uint32_t nextSlot(const uint8_t *ram, Kind k) { return arrayAt(k) + 4 * uint32_t(count(ram, k)); }
+    // getNext*LoadAddr: the next file of kind k loads at next(k), except in a runtime of `ramSize` past the 64 MB layout, where one that
+    // would start less than kSpillMargin under these tables goes above the layout, after the highest file of any kind already there
+    static uint32_t loadAddr(const uint8_t *ram, Kind k, uint32_t ramSize)
+    {
+        const uint32_t n = next(ram, k);
+        if (ramSize <= guestmem::kLayoutTop || n >= guestmem::kLayoutTop || n + kSpillMargin <= kBase)
+            return n;
+        uint32_t high = guestmem::kLayoutTop;
+        for (const Kind j : {kTex, kNgp, kRes})
+            if (const uint32_t e = next(ram, j); e > high)
+                high = e;
+        return high;
+    }
     static uint16_t max(const uint8_t *ram, MaxKind m, uint32_t i) { return i < kSlots ? rd16(ram, maxAt(m, i)) : 0; }
 
     // slots 0 to 13 into the retail struct, counts capped at 13 (the drawing and the load log read it)
@@ -177,6 +193,12 @@ struct FileTable
 
 // A CD read of `sectors` 2048-byte sectors into buf would write over these tables' page (sceCdRead: every disc file the game loads
 // goes through it, so this is seen before the bytes land)
+// a read of `sectors` sectors into buf would run past the runtime's RAM (`ramSize`: the end of the area above the 64 MB layout)
+inline bool readPastRam(uint32_t buf, uint32_t sectors, uint32_t ramSize)
+{
+    return uint64_t(buf & kRamMask) + uint64_t(sectors) * 2048u > ramSize;
+}
+
 inline bool readReachesTables(uint32_t buf, uint32_t sectors)
 {
     const uint64_t a = buf & kRamMask, end = a + uint64_t(sectors) * 2048u;

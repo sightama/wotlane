@@ -55,7 +55,7 @@ constexpr uint32_t kTokens = kGame + 0x11C370, kTokenStride = 0x1004;
 constexpr uint32_t kSelectMode = wotm::sym::monsterSelectMode, kSelectCol = 0xB0;   // SelectSlot (column 0xB0, costume 0x2C): taken +0
 constexpr uint32_t kDodge = wotm::sym::x_14DodgeBallLevel_instance, kCrush = wotm::sym::x_10CrushLevel_instance,
                    kBigShot = wotm::sym::x_12BigShotLevel_instance;
-constexpr uint32_t kScratch = PS2_RAM_SIZE - 0x800;   // text for the font functions (8 x 0x80; split4's ViewDefs sit below)
+constexpr uint32_t kScratch = wotm::guestmem::kLayoutTop - 0x800;   // text for the font functions (8 x 0x80; split4's ViewDefs sit below)
 constexpr uint32_t kTramp = wotm::fn::EvaluateOnlineBattleStatus__5Shelli + 4;   // mode 11 (online) never runs; +4 is the nop after jr ra
 
 namespace fn = wotm::fn;
@@ -770,7 +770,7 @@ int g_bsOcc[2] = {0, 1}, g_bsNext = 1, g_bsTurns = 0;
 float g_bsScore[4] = {};
 int g_bsWinner = -1, g_bsLoser = -1;
 uint8_t g_bsWait[16] = {};                          // waiting position (player 2's after initForReplay)
-constexpr uint32_t kBsVec = PS2_RAM_SIZE - 0x3E0;   // _fvector for setTrans (split4's is at -0x400)
+constexpr uint32_t kBsVec = wotm::guestmem::kLayoutTop - 0x3E0;   // _fvector for setTrans (split4's is at -0x400)
 Hook g_bsReplay{fn::initForReplay__12BigShotLevel}, g_bsTakeTurns{fn::takeTurns__12BigShotLevel}, g_bsUpdate{fn::updateNormal__12BigShotLevel},
     g_finishedBs{fn::finishedBigShot__FRi};
 

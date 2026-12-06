@@ -14,6 +14,18 @@
 
 namespace wotm::guestmem
 {
+// Guest pointers folded into the runtime's RAM (PS2_RAM_MASK: 64 MB, or 128 in a server-only build of the server's copy); the unit
+// tests use 64
+#ifdef WOTM_GUESTMEM_MARKS
+inline constexpr uint32_t kRamMask = PS2_RAM_MASK;
+#else
+inline constexpr uint32_t kRamMask = 0x3FFFFFFu;
+#endif
+// The top of the 64 MB layout. The map creator's reserve and the top-of-RAM slots the port's hooks write sit under it in every build,
+// so a build with 128 MB keeps every address of a 64 MB one (a pointer to a slot is the same in both games' RAM) and only adds room
+// above it
+inline constexpr uint32_t kLayoutTop = 0x4000000u;
+
 inline void markWritten(uint32_t addr, size_t bytes)
 {
 #ifdef WOTM_GUESTMEM_MARKS
