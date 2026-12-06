@@ -194,8 +194,8 @@ try {
   const thinStats = [];
   if (thin) {
     const log = await thin.gameLog();
-    for (const m of log.matchAll(/\[thin\] frame (\d+): 300 frames drawn in ([\d.]+) s \(([\d.]+) a second\), (\d+) kbit\/s, play ([\d.]+) ms, (\d+) refused/g))
-      thinStats.push({ frame: Number(m[1]), fps: Number(m[3]), kbits: Number(m[4]), playMs: Number(m[5]), refused: Number(m[6]) });
+    for (const m of log.matchAll(/\[thin\] frame (\d+): 300 frames drawn in ([\d.]+) s \(([\d.]+) a second\), (\d+) kbit\/s on the wire \((\d+) opened\), play ([\d.]+) ms, (\d+) refused/g))
+      thinStats.push({ frame: Number(m[1]), fps: Number(m[3]), kbits: Number(m[4]), openedKbits: Number(m[5]), playMs: Number(m[6]), refused: Number(m[7]) });
     await thin.page.screenshot({ path: join(work, 'thin.png') }).catch(() => {});
     // it watched from a few seconds into the fight: every window of the copy's but those must have reached it (through new rounds,
     // which start the game's frame counter again)

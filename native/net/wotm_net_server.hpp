@@ -9,6 +9,7 @@
 #include "wotm_net_pacewatch.hpp"
 #include "wotm_net_diag.hpp"
 #include "wotm_net_proto.hpp"
+#include "wotm_net_scenezip.hpp"
 #include "wotm_net_socket.hpp"
 #include "wotm_net_visitors.hpp"
 #include "wotm_net_voice.hpp"
@@ -220,10 +221,11 @@ namespace wotm_net
             // only Score heard
             bool referee = false;
             // a thin spectator (ServerConfig::thinStream): it gets the copy's drawing, never inputs (its `need` stays kNoFrame, so it
-            // holds no input back and is never behind), and no state. sceneOut: the frame of drawing going to it, a part at a time as
-            // its connection takes them (scenePart: the next), and sceneFrame that frame's number
+            // holds no input back and is never behind), and no state. sceneOut: the frame of drawing going to it, packed against the one
+            // it got before (scenePack), a part at a time as its connection takes them (scenePart: the next); sceneFrame that frame's number
             bool thin = false;
-            std::shared_ptr<const std::vector<std::vector<uint8_t>>> sceneOut;
+            std::shared_ptr<scenezip::Packer> scenePack;
+            std::vector<std::vector<uint8_t>> sceneOut;
             size_t scenePart = 0;
             uint32_t sceneFrame = 0xFFFFFFFFu;
             std::string config;              // a watcher's config hash, checked against the fight's once that is known
@@ -337,11 +339,10 @@ namespace wotm_net
             std::map<uint32_t, Clock::time_point> refereeWaits;
             bool rejudge = false;   // the copy left the fight outside checkHashes: the frames that waited for it are judged on the next tick
             std::unique_ptr<ChildProcess> copy;
-            // the copy's drawing (ServerConfig::thinStream): its parts arriving, and the newest whole frame, encoded in the parts it
-            // goes to thin spectators in (sceneFrame kNoFrame: none yet)
+            // the copy's drawing (ServerConfig::thinStream): its parts arriving, and the newest whole frame (sceneFrame kNoFrame: none yet)
             proto::SceneAssembly sceneIn;
             uint32_t sceneFrame = 0xFFFFFFFFu;
-            std::shared_ptr<const std::vector<std::vector<uint8_t>>> sceneParts;
+            std::shared_ptr<const std::vector<uint8_t>> scene;
             std::vector<proto::Score> scores;
             // the server clock (ServerConfig::serverClock): `inputs` holds the sealed frames only, what members send waits in `proposals`
             struct ClockState

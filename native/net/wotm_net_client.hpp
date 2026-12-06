@@ -4,6 +4,7 @@
 
 #include "wotm_lockstep.hpp"
 #include "wotm_net_proto.hpp"
+#include "wotm_net_scenezip.hpp"
 #include "wotm_net_transport.hpp"
 
 #include <atomic>
@@ -105,6 +106,12 @@ namespace wotm_net
         // false when none newer came
         void sendScene(uint32_t frame, const std::vector<uint8_t> &bytes);
         bool takeScene(uint32_t &frame, std::vector<uint8_t> &bytes);
+        // what came so far: frames of drawing opened, and the bytes they took on the wire (packed)
+        struct SceneStats
+        {
+            uint64_t frames = 0, wireBytes = 0;
+        };
+        SceneStats sceneStats() const;
         // waits for the server to acknowledge every local input already sent
         bool waitAcked(int ms);
         uint32_t dropFrame(int player) const;   // 0xFFFFFFFF if not dropped
@@ -171,7 +178,14 @@ namespace wotm_net
         std::vector<std::vector<uint8_t>> controlQueue_;   // encoded control messages from the game's thread (snapshot parts, ready)
         std::vector<std::vector<uint8_t>> sceneQueue_;     // the newest frame of the copy's drawing not sent yet, in parts (sent once
                                                            // the frame before has left: Transport::drained)
-        proto::SceneAssembly sceneIn_;                     // the copy's drawing arriving (a thin spectator)
+        // the copy's drawing arriving (a thin spectator): its parts put together, every frame unpacked against the one before (so none
+        // can be skipped), the newest kept for takeScene
+        proto::SceneAssembly sceneIn_;
+        scenezip::Unpacker sceneZip_;
+        std::vector<uint8_t> scene_;
+        uint32_t sceneFrame_ = 0;
+        bool sceneFresh_ = false;
+        SceneStats sceneStats_;
         uint32_t snapshotAsked_ = kNoFrame;
         uint32_t snapshotFrame_ = kNoFrame, snapshotTotal_ = 0;   // the state arriving (late joiner)
         std::vector<uint8_t> snapshot_;

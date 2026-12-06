@@ -3358,6 +3358,7 @@ void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes)
         wotm_sync::g_net->sendScene(frame, bytes);
 }
 bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes) { return wotm_sync::g_net && wotm_sync::g_net->takeScene(frame, bytes); }
+uint64_t wotmNetSceneWireBytes() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().wireBytes : 0u; }
 bool wotmNetRunning()   // and the window not closing
 {
     return wotm_sync::g_net && wotm_sync::g_net->status() == wotm_net::MatchClient::Status::Running && !wotm_sync::stopRequested();

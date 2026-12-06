@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 PROTOCOL = 5   # native/net/wotm_net_proto.hpp kProtocol
-WIRE = 7   # the additive wire level this tool knows (proto::kWire, docs/ONLINE.md "Wire versions"): drop-in (4), watching (5), server clock (6), thin spectators (7)
+WIRE = 8   # the additive wire level this tool knows (proto::kWire, docs/ONLINE.md "Wire versions"): drop-in (4), watching (5), server clock (6), thin spectators (7, packed at 8)
 MASTER_PORT = 7778   # wotm_server --master (proto::kDefaultMasterPort)
 DEFAULT_SERVER = '35.185.58.174:7777'   # the always-on game server everyone shares (tools/launcher LobbyClient.DefaultServer)
 REPO = Path(__file__).resolve().parent.parent

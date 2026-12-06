@@ -31,6 +31,8 @@ namespace wotm_net
             controlQueue_.clear();
             sceneQueue_.clear();
             sceneIn_ = {};
+            sceneZip_.reset();
+            scene_.clear(), sceneFresh_ = false, sceneStats_ = {};
             snapshotAsked_ = snapshotFrame_ = takeover_ = kNoFrame;
             snapshotTotal_ = 0;
             snapshot_.clear();
@@ -244,8 +246,16 @@ namespace wotm_net
         case proto::Type::ScenePart:
         {
             proto::ScenePart p;
-            if (proto::decode(data, p))
-                sceneIn_.add(p);
+            std::vector<uint8_t> packed, raw;
+            uint32_t frame = 0;
+            if (!proto::decode(data, p))
+                break;
+            sceneStats_.wireBytes += p.data.size();
+            if (sceneIn_.add(p) && sceneIn_.take(frame, packed) && sceneZip_.unpack(frame, packed, raw))
+            {
+                scene_ = std::move(raw), sceneFrame_ = frame, sceneFresh_ = true;
+                ++sceneStats_.frames;
+            }
             break;
         }
         case proto::Type::Takeover:
@@ -576,7 +586,16 @@ namespace wotm_net
     bool MatchClient::takeScene(uint32_t &frame, std::vector<uint8_t> &bytes)
     {
         std::lock_guard<std::mutex> lk(mu_);
-        return sceneIn_.take(frame, bytes);
+        if (!sceneFresh_)
+            return false;
+        frame = sceneFrame_, bytes = scene_, sceneFresh_ = false;
+        return true;
+    }
+
+    MatchClient::SceneStats MatchClient::sceneStats() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return sceneStats_;
     }
 
     bool MatchClient::waitAcked(int ms)

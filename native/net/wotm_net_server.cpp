@@ -1159,7 +1159,7 @@ namespace wotm_net
             diagEvent(l, "event=sim_gone refereed=" + std::to_string(m.refereed) + (why.empty() ? std::string() : " why=" + why.substr(0, why.find(' '))));
             // one told its state differs ends by itself, writing what it keeps for a desync first; any other is stopped now
             retireCopy(m, told && desyncFrame != kNoFrame ? kCopyToldMs : 0);
-            m.sceneParts.reset();   // its drawing goes with it: a thin spectator can watch again, as a plain one
+            m.scene.reset();   // its drawing goes with it: a thin spectator can watch again, as a plain one
             m.sceneFrame = kNoFrame;
             for (size_t ti = 0; ti < m.watchers.size(); ++ti)
                 if (m.watchers[ti].thin && !m.watchers[ti].gone)
@@ -2647,13 +2647,21 @@ namespace wotm_net
         {
             if (!w.thin || !w.peer || w.gone)
                 continue;
-            // a frame on its way is finished first; then the newest, if newer
-            if ((!w.sceneOut || w.scenePart >= w.sceneOut->size()) && m.sceneParts && m.sceneFrame != w.sceneFrame)
-                w.sceneOut = m.sceneParts, w.sceneFrame = m.sceneFrame, w.scenePart = 0;
+            // a frame on its way is finished first; then the newest, if newer, packed against the one this spectator got before
+            if (w.scenePart >= w.sceneOut.size() && m.scene && m.sceneFrame != w.sceneFrame)
+            {
+                if (!w.scenePack)
+                    w.scenePack = std::make_shared<scenezip::Packer>();
+                std::vector<uint8_t> packed;
+                w.sceneOut.clear(), w.scenePart = 0, w.sceneFrame = m.sceneFrame;
+                if (w.scenePack->pack(m.sceneFrame, *m.scene, packed))
+                    for (const proto::ScenePart &p : proto::splitScene(m.sceneFrame, packed))
+                        w.sceneOut.push_back(proto::encode(p));
+            }
             // a part only once the connection took the one before: a WebSocket may hold LineSocket::kMaxQueued at most, and a frame
             // can be bigger
-            while (w.sceneOut && w.scenePart < w.sceneOut->size() && caughtUp(w.peer))
-                send(w.peer, proto::kControl, (*w.sceneOut)[w.scenePart++], true);
+            while (w.scenePart < w.sceneOut.size() && caughtUp(w.peer))
+                send(w.peer, proto::kControl, w.sceneOut[w.scenePart++], true);
         }
     }
 
@@ -3037,12 +3045,7 @@ namespace wotm_net
                 proto::ScenePart part;
                 std::vector<uint8_t> bytes;
                 if (proto::decode(data, part) && m->sceneIn.add(part) && m->sceneIn.take(m->sceneFrame, bytes))
-                {
-                    auto parts = std::make_shared<std::vector<std::vector<uint8_t>>>();
-                    for (const proto::ScenePart &p : proto::splitScene(m->sceneFrame, bytes))
-                        parts->push_back(proto::encode(p));
-                    m->sceneParts = std::move(parts);
-                }
+                    m->scene = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
             }
             return;
         }

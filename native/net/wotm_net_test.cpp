@@ -5,6 +5,7 @@
 #include "wotm_confighash.hpp"
 #include "wotm_lockstep.hpp"
 #include "wotm_net_clock.hpp"
+#include "wotm_net_scenezip.hpp"
 #include "wotm_net_holdback.hpp"
 #include "wotm_net_quorum.hpp"
 #include "wotm_net_load.hpp"
@@ -1663,6 +1664,71 @@ namespace
 
     // a frame splits into parts in order, and they put it back together; a part of a newer frame drops an older one still coming, and
     // a part out of place (a gap, another total) drops the frame
+    // a frame of drawing like the copy's: mostly what the frame before had, a little moved
+    std::vector<uint8_t> drawingOf(uint32_t f)
+    {
+        std::vector<uint8_t> b(60000);
+        uint32_t x = 2463534242u;   // the static part: the same every frame, not compressible alone (xorshift32)
+        for (size_t i = 0; i < b.size(); ++i)
+        {
+            x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+            b[i] = static_cast<uint8_t>(x >> 24);
+        }
+        for (size_t i = 0; i < 2000; ++i)
+            b[(i * 29 + f * 7) % b.size()] = static_cast<uint8_t>(f + i);   // what moved
+        return b;
+    }
+
+    // the stream to a thin spectator: the first frame alone, then each against the one before, back byte for byte; a frame against the
+    // one before is far smaller than alone
+    TEST(scenezip_packs_each_frame_against_the_one_before)
+    {
+        wotm_net::scenezip::Packer pack;
+        wotm_net::scenezip::Unpacker unpack;
+        std::vector<uint8_t> msg, raw;
+        size_t first = 0, later = 0;
+        for (uint32_t f = 10; f < 20; ++f)
+        {
+            CHECK(pack.pack(f, drawingOf(f), msg));
+            (f == 10 ? first : later) += msg.size();
+            CHECK(unpack.unpack(f, msg, raw) && raw == drawingOf(f));
+        }
+        CHECK(later / 9 * 4 < first);
+        CHECK(first < 70000u);
+    }
+
+    // a reader that lacks the frame a message is packed against refuses it until the next one packed alone (one every kKeyEvery)
+    TEST(scenezip_refuses_a_frame_against_one_it_does_not_have)
+    {
+        wotm_net::scenezip::Packer pack;
+        wotm_net::scenezip::Unpacker unpack;
+        std::vector<uint8_t> msg, raw;
+        CHECK(pack.pack(1, drawingOf(1), msg) && unpack.unpack(1, msg, raw));
+        CHECK(pack.pack(2, drawingOf(2), msg));   // this one is lost
+        CHECK(pack.pack(3, drawingOf(3), msg) && !unpack.unpack(3, msg, raw));
+        bool back = false;
+        for (uint32_t f = 4; f < 4 + wotm_net::scenezip::kKeyEvery && !back; ++f)
+            back = pack.pack(f, drawingOf(f), msg) && unpack.unpack(f, msg, raw) && raw == drawingOf(f);
+        CHECK(back);
+    }
+
+    // bytes that are no packed frame (cut, garbage, a size past kMaxScene) are refused, and the reader's base stays as it was
+    TEST(scenezip_refuses_bad_bytes)
+    {
+        wotm_net::scenezip::Packer pack;
+        wotm_net::scenezip::Unpacker unpack;
+        std::vector<uint8_t> msg, raw;
+        CHECK(pack.pack(1, drawingOf(1), msg) && unpack.unpack(1, msg, raw));
+        CHECK(pack.pack(2, drawingOf(2), msg));
+        std::vector<uint8_t> cut(msg.begin(), msg.begin() + static_cast<std::ptrdiff_t>(msg.size() / 2));
+        CHECK(!unpack.unpack(2, cut, raw));
+        std::vector<uint8_t> big = msg;
+        big[5] = 0xFF, big[6] = 0xFF, big[7] = 0xFF, big[8] = 0x7F;   // the size it says it opens to
+        CHECK(!unpack.unpack(2, big, raw));
+        CHECK(!unpack.unpack(2, std::vector<uint8_t>(40, 7), raw) && !unpack.unpack(2, {}, raw));
+        CHECK(unpack.unpack(2, msg, raw) && raw == drawingOf(2));   // the real one still opens: the base did not move
+    }
+
     TEST(proto_scene_parts_split_and_assemble_newest_first)
     {
         std::vector<uint8_t> a(70000), b(100);
@@ -8862,9 +8928,9 @@ namespace
     }
 
     // on the clock a member's own seat is a prediction until sealed: its proposal is what it predicts for that frame, and the sealed
-    // stream decides. Here its uplink is held back 300 ms and it samples a little slower than the server's frames (40 ms apart), so a
-    // press proposed for frame f is made before f is sealed but arrives after: it lands on the next frame sealed after it arrives, and
-    // frame f itself repeats its previous input
+    // stream decides. Here its uplink is held back 300 ms, and the press goes when the frame it is for is 3 to 6 frames past the sealed
+    // ones (100 to 200 ms): not sealed yet when made, sealed before the press arrives. It lands on the next frame sealed after it
+    // arrives, and frame f itself repeats its previous input, however the test thread's sleeps run
     TEST(clock_own_seat_is_predicted_from_its_proposal_until_sealed)
     {
         CopyStarts starts;
@@ -8881,13 +8947,22 @@ namespace
         std::string err;
         CHECK(c.clock && ana.start(c, err) && ana.waitStarted(5000));
         const int me = ana.localPlayer();
-        uint32_t f = MatchClient::kNoFrame;
-        for (int k = 0; k < 40; ++k)   // a second of samples (the first ones start the clock), then a press
+        uint32_t f = MatchClient::kNoFrame, last = MatchClient::kNoFrame;
+        for (int k = 0; k < 400 && f == MatchClient::kNoFrame; ++k)   // a second of samples (the first ones start the clock), then a press
         {
-            f = ana.pushSample(k == 30 ? pressed(0x10) : PadState{});
-            if (k == 30)
+            const uint32_t ahead = last == MatchClient::kNoFrame ? 0u : last + 1u - std::min(last + 1u, ana.firstMissing());
+            if (k >= 30 && ahead >= 3u && ahead <= 6u)
+            {
+                f = ana.pushSample(pressed(0x10));
                 break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            }
+            if (k < 30 || ahead < 3u)   // too close to the sealed frames: one more sample at once
+            {
+                const uint32_t g = ana.pushSample(PadState{});
+                last = g == MatchClient::kNoFrame ? last : g;
+            }
+            if (k < 30 || ahead > 6u)
+                std::this_thread::sleep_for(std::chrono::milliseconds(33));
         }
         PadState got;
         CHECK(f != MatchClient::kNoFrame && !ana.arrived(me, f, got) && ana.prediction(me, f) == pressed(0x10));
@@ -8980,6 +9055,8 @@ namespace
         CHECK(got == sceneOf(first));
         CHECK(waitFor([&] { return wes.takeScene(frame, got) && frame > first + 20u; }, 5000));
         CHECK(got == sceneOf(frame));
+        const MatchClient::SceneStats st = wes.sceneStats();   // packed against the frame before, far under the 70 KB each opens to
+        CHECK(st.frames >= 2u && st.wireBytes * 4u < st.frames * 70000u);
         CHECK(wes.newestFrame() == startFrames && startFrames < 16u && wes.status() == MatchClient::Status::Running);   // 16: past any delay
         CHECK(!ana->failed && !copy->failed);
     }
