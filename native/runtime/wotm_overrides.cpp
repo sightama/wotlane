@@ -2462,7 +2462,7 @@ namespace
     {
         uint32_t lo = 0, hi = 0;
         uint64_t tex0 = 0;
-    } g_portraits[16];
+    } g_portraits[wotm::bigfight::kSlots];   // one per loaded NGP file: up to 32 in a big fight
     unsigned g_portraitGen = 0;
 
     uint64_t monsterPortrait(uint8_t *rdram, uint32_t m)

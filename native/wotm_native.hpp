@@ -7,7 +7,7 @@
 // Game conventions (PS2): row vectors (p' = p * M), world is Z-up, float32 little-endian.
 #pragma once
 #include "wotm_syms.h"   // wotm::sym / wotm::fn: ELF addresses by name (tools/native_syms.py --gen)
-#include "wotm_bigfight.hpp"   // a big fight's 32-file table in place of fileStatus (FileView)
+#include "wotm_fileview.hpp"   // the loaded files: fileStatus, or a big fight's 32-file table in its place
 #include "wotm_glsl.hpp"   // the shaders below are GLSL 330; the browser build needs GLSL ES
 
 #include <algorithm>
@@ -53,35 +53,6 @@ struct Ram {
     uint8_t u8(uint32_t a) const { return ok(a, 1) ? p[a] : 0; }
     int8_t s8(uint32_t a) const { return int8_t(u8(a)); }
     float f32(uint32_t a) const { float v = 0; if (ok(a)) std::memcpy(&v, p + a, 4); return v; }
-};
-
-// The game's loaded files as the drawing reads them: retail fileStatus (14 slots), or in a fight of more than 8 monsters the 32-file
-// table that replaces it (wotm_bigfight.hpp, marked at its base). Kinds: 0 TEX, 1 NGP, 2 RES; maxima: 0 maxTexId, 1 maxTexAddr, 2 maxResAddr.
-struct FileView {
-    const Ram &ram;
-    bool big;
-    static constexpr uint32_t kRetail = wotm::sym::fileStatus;
-    explicit FileView(const Ram &r) : ram(r), big(r.u32(bigfight::kBase) == bigfight::kMarker) {}
-    int slots() const { return big ? int(bigfight::kSlots) - 1 : 14; }
-    int count(int kind) const {
-        if (big) return int(ram.u32(bigfight::FileTable::countAt(bigfight::Kind(kind))));
-        static constexpr uint32_t kCount[3] = {0x38, 0x74, 0xB0};
-        return ram.u8(kRetail + kCount[kind]);
-    }
-    // the kind's i-th address, and its end (the next one), for i up to the count
-    uint32_t addr(int kind, int i) const {
-        if (big) return ram.u32(bigfight::FileTable::arrayAt(bigfight::Kind(kind)) + 4 * uint32_t(i));
-        static constexpr uint32_t kArray[3] = {0x00, 0x3C, 0x78};
-        return ram.u32(kRetail + kArray[kind] + 4 * uint32_t(i));
-    }
-    uint8_t nameChar(int i, int c) const {
-        return ram.u8((big ? bigfight::FileTable::nameAddr(uint32_t(i)) : kRetail + 0xB1 + 9 * uint32_t(i)) + uint32_t(c));
-    }
-    uint16_t max(int which, int i) const {
-        if (big) return ram.u16(bigfight::FileTable::maxAt(bigfight::MaxKind(which), uint32_t(i)));
-        static constexpr uint32_t kMax[3] = {0x130, 0x14C, 0x168};
-        return ram.u16(kRetail + kMax[which] + 2 * uint32_t(i));
-    }
 };
 
 // Fixed addresses of the NTSC-U retail (SCUS_971.97): symbol_addrs.txt

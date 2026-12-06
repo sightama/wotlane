@@ -31,6 +31,7 @@
 #include "wotm_trig_goldens.hpp"
 #include "net/wotm_modifiers.hpp"
 #include "wotm_bigfight.hpp"
+#include "wotm_fileview.hpp"
 #include "wotm_tint.hpp"
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
@@ -9207,6 +9208,66 @@ TEST(bigfight_an_ai_on_m_modes_costume_must_have_that_costume_on_the_disc)
     CHECK(bf::modeCostumeProblem(2, two, 3) == 10);
     two[12] = 1;
     CHECK(bf::modeCostumeProblem(2, two, 3) == -1);
+}
+
+TEST(bigfight_a_cd_read_onto_the_tables_is_caught_before_it_lands)
+{
+    CHECK(!bf::readReachesTables(bf::kBase - 0x800, 1));       // its last byte is just under the tables
+    CHECK(bf::readReachesTables(bf::kBase - 0x800, 2));
+    CHECK(bf::readReachesTables(bf::kBase + 0xFFF, 1));
+    CHECK(!bf::readReachesTables(bf::kBase + 0x1000, 4));
+    CHECK(bf::readReachesTables(0x20000000u | bf::kBase, 1));   // an uncached alias of the same RAM
+    CHECK(!bf::readReachesTables(0xA00000, 0));
+    CHECK(bf::readReachesTables(0x1000000, 0x10000));           // a 128 MB read over everything
+}
+
+// the drawing's reader over guest RAM, as Scene's Ram does it
+struct FileViewRam {
+    const std::vector<uint8_t> &r;
+    uint32_t u32(uint32_t a) const { return rd32v(r, a); }
+    uint16_t u16(uint32_t a) const { uint16_t v; std::memcpy(&v, r.data() + a, 2); return v; }
+    uint8_t u8(uint32_t a) const { return r[a]; }
+};
+
+TEST(bigfight_the_drawing_reads_the_retail_files_and_a_big_fights_32_file_table)
+{
+    auto ram = bigfightRam();
+    uint8_t *r = ram.data();
+    wr32v(ram, bf::kRetailFiles + 0x3C, 0xA00000);   // ngpAddr[0], ngpAddr[1]
+    wr32v(ram, bf::kRetailFiles + 0x40, 0x1000080);
+    ram[bf::kRetailFiles + 0x74] = 1;                // ngpLoaded
+    std::memcpy(r + bf::kRetailFiles + 0xB1, "central", 8);
+    std::memcpy(r + bf::kRetailFiles + 0x14C, "\x34\x12", 2);   // maxTexAddr[0]
+    const FileViewRam fr{ram};
+    {
+        const wotm::FileView fv(fr);
+        CHECK(!fv.big);
+        CHECK(fv.slots() == 14);
+        CHECK(fv.count(1) == 1);
+        CHECK(fv.addr(1, 0) == 0xA00000u);
+        CHECK(fv.addr(1, 1) == 0x1000080u);
+        CHECK(fv.nameChar(0, 0) == 'c');
+        CHECK(fv.max(1, 0) == 0x1234);
+    }
+    bf::FileTable::activate(r);
+    for (int i = 1; i < 20; ++i)
+        CHECK(bf::FileTable::add(r, bf::kNgp, bf::FileTable::next(r, bf::kNgp), 0x80));
+    bf::FileTable::addName(r, 0x500000);
+    std::memcpy(r + 0x500000, "zz", 3);
+    for (int i = 1; i < 20; ++i)
+        bf::FileTable::addName(r, 0x500000);
+    {
+        const wotm::FileView fv(fr);
+        CHECK(fv.big);
+        CHECK(fv.slots() == int(bf::kSlots) - 1);
+        CHECK(fv.count(1) == 20);
+        CHECK(fv.addr(1, 0) == 0xA00000u);
+        CHECK(fv.addr(1, 19) == bf::FileTable::addr(r, bf::kNgp, 19));
+        CHECK(fv.addr(1, 20) == bf::FileTable::next(r, bf::kNgp));
+        CHECK(fv.nameChar(0, 0) == 'c');
+        CHECK(fv.nameChar(19, 0) == 'z');
+        CHECK(fv.max(1, 0) == 0x1234);
+    }
 }
 
 TEST(bigfight_limits)

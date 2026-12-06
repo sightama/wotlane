@@ -99,8 +99,8 @@ struct FileTable
             end += 0x80u - (end & 0x7Fu) + kExtra[k];
         return end;
     }
-    // fileAdd*File: the slot gets addr and the next one its end; false (nothing written) past 32 files, or when the file reaches these
-    // tables (the loader reads a file before registering it, so by then its bytes have overwritten them: the runtime stops)
+    // fileAdd*File: the slot gets addr and the next one its end; false (nothing written) past 32 files, or when the file's rounded end
+    // reaches these tables (the runtime then stops; a read whose bytes would land on them is refused earlier, readReachesTables)
     static bool add(uint8_t *ram, Kind k, uint32_t a, uint32_t size)
     {
         const int32_t i = count(ram, k);
@@ -174,6 +174,14 @@ struct FileTable
         return -1;
     }
 };
+
+// A CD read of `sectors` 2048-byte sectors into buf would write over these tables' page (sceCdRead: every disc file the game loads
+// goes through it, so this is seen before the bytes land)
+inline bool readReachesTables(uint32_t buf, uint32_t sectors)
+{
+    const uint64_t a = buf & kRamMask, end = a + uint64_t(sectors) * 2048u;
+    return end > kBase && a < kBase + 0x1000u;
+}
 
 // ---- animMgrs[14] (0x735690, one animation manager per loaded NGP file) is followed by animEvalTable[6][3] (0x7356C8, the curve
 // evaluators animCurveEvaluate jumps through): the 15th file's manager lands on animEvalTable[0][0]. In a big fight animCurveEvaluate

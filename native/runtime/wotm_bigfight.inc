@@ -98,15 +98,12 @@ namespace wotm_bigfight
     {
         if (bf::FileTable::add(rdram, k, addr, size))
             return;
+        // a file the table can't hold would leave the loader's next address (and the drawing) without it: stop rather than play on
         if (bf::FileTable::count(rdram, k) + 1 >= int32_t(bf::kSlots))
-        {
-            std::fprintf(stderr, "[bigfight] ERROR: fileStatus: a file past the 32nd left out (kind %u at 0x%07x)\n", unsigned(k), addr);
-            return;
-        }
-        // the loader read the file (fileReadf at getNext*LoadAddr) before registering it: its bytes have already overwritten the tables'
-        // page (the file table, the side row), so the fight's state is gone. Stop rather than play on it
-        std::fprintf(stderr, "[bigfight] ERROR: a file at 0x%07x (%u bytes) reached the big-fight tables at 0x%07x and overwrote them; stopping\n",
-                     addr, size, bf::kBase);
+            std::fprintf(stderr, "[bigfight] ERROR: fileStatus: a file past the 32nd (kind %u at 0x%07x); stopping\n", unsigned(k), addr);
+        else   // its bytes stopped short (cdRead below lets no read onto the tables), but its rounded end, the next load address, reaches them
+            std::fprintf(stderr, "[bigfight] ERROR: a file at 0x%07x (%u bytes) ends inside the big-fight tables at 0x%07x; stopping\n",
+                         addr, size, bf::kBase);
         runtime->requestStop();
     }
 
@@ -236,7 +233,26 @@ namespace wotm_bigfight
         g_fight.costumes.giveBack(rdram, wotm::sym::shellInfo);
     }
 
-    // After the 64 MB loader and every other hook on these functions: these wrap theirs
+    // ---- sceCdRead(lsn, sectors, buf, mode): every disc file the game loads goes through it. In a big fight a read onto the tables'
+    // page is refused before its bytes land (the fight's file table and 16th row would be gone) and the runtime stops. The read reports
+    // success, so the game's read loops (fileReadf retries a failed read forever) return to where the stop takes effect.
+    Fn g_origCdRead = nullptr;
+
+    void cdRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t sectors = GPR_U32(ctx, 5), buf = GPR_U32(ctx, 6);
+        if (!g_on || !bf::readReachesTables(buf, sectors))
+        {
+            g_origCdRead(rdram, ctx, runtime);
+            return;
+        }
+        std::fprintf(stderr, "[bigfight] ERROR: a disc read of %u sectors into 0x%07x would overwrite the big-fight tables at 0x%07x; "
+                             "stopping\n", sectors, buf & bf::kRamMask, bf::kBase);
+        runtime->requestStop();
+        ret(ctx, 1);
+    }
+
+    // After the 64 MB loader, the mods' sceCdRead and every other hook on these functions: these wrap theirs
     void install(PS2Runtime &runtime)
     {
         struct Hook { uint32_t addr; Fn fn; };
@@ -269,5 +285,7 @@ namespace wotm_bigfight
                 runtime.registerFunction(kEnemyInfoUsers[k], users[k]);
         if ((g_origInitPlayers = runtime.lookupFunction(wotm::fn::InitPlayers__5Shell)))
             runtime.registerFunction(wotm::fn::InitPlayers__5Shell, &initPlayers);
+        if ((g_origCdRead = runtime.lookupFunction(wotm::fn::sceCdRead)))
+            runtime.registerFunction(wotm::fn::sceCdRead, hostLeaf<cdRead>);
     }
 }
