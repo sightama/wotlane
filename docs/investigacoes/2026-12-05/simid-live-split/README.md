@@ -42,27 +42,26 @@ both changed only drawing). Of its last 60 commits, 115 hunks were in `wotmDrawN
 `preprocess_tu.sh` preprocesses the translation unit that compiles `wotm_live.inc` (`ps2_runtime.cpp`, wotm target, macOS build_dev)
 without line markers. Base vs this branch differ only in: the namespace closed and reopened around `Capture` (twice), `wotmFontSetTexId`
 and the `wotmMainMenuLogoFrame` declaration placed after the capture code, `wotmCaptureFrame` split into the logo write plus
-`wotmCollectFrame`, and the debug menu's key block moved into `wotmDebugMenuKeys`, plus two `__FILE__` paths (the base was built in another folder). Everything else is the same text in the same
-order.
+`wotmCollectFrame`, and the debug menu's key block moved into `wotmDebugMenuKeys`, the confirm button's name moved into `wotmPublishConfirmLabel`, plus two
+`__FILE__` paths (the base was built in another folder). Everything else is the same text in the same order.
 
 ### Simulation ids (`ids.txt`, this Mac's runtime: PS2Recomp 2c5fbb9 + patches, same recomp)
 | tree | simulation id | full id |
 | --- | --- | --- |
 | base 7f32e080 | wl-e82eba4938a1dd12 | wl-e49d28422c61c33b |
-| the move (7ad1b812) | wl-e1228c2349e70672 | wl-1be0a73d63be5263 |
-| plus the comment pointers (branch head) | wl-a6746b1b8b9cec03 | wl-3bb7eb96e93b2008 |
+| branch head (128f7e9e) | wl-12080d04a77bf19f | wl-b0b8a8b16f00f145 |
 | base + a #288/#293-like tweak (a `[chase]` log word, the bar shift order) | wl-fbfc644549d28896 (moved) | wl-40f2769c225db852 |
-| branch + the same tweak in `wotm_framecapture.inc` | wl-a6746b1b8b9cec03 (kept) | wl-0e60595b6ff9cc91 |
+| branch + the same tweak in `wotm_framecapture.inc` | wl-12080d04a77bf19f (kept) | wl-6f673f8a2beb546d |
 
 The simulation id changes once with this PR, and cannot not: it hashes the text of every simulation file, and `wotm_live.inc` loses
-2500 lines (the move), plus the comment-only edits in simulation files (second commit). That one change is the file move itself: the
+2500 lines (the move), plus the comment-only edits in simulation files (second commit) and the confirm-label function (review). That one change is the file move itself: the
 simulation's code is the same (preprocessed diff above, and the state hashes below), so after this PR's deploy the next render tweak
 keeps the id.
 
 ### The simulation is the same (`statehash.txt`)
 The same fixed-step AI vs AI fight (`tools/drawcheck.sh`: WOTM_SEED=7, WOTM_MATCH=3,1,1, hidden window, muted, `WOTM_STATEHASH`) on the
 base build and the branch build: the per-frame hash of the game's 32 MB is identical on every frame both runs reached
-(`tools/statediff.py`: 3458 frames in one pair of runs, 3333 in a second pair).
+(`tools/statediff.py`: 3458 and 3333 frames in two pairs of runs before the review fix, 3425 frames against the final build).
 
 ### The drawing is the same (`replay_images.txt`, `snapcmp.sh`, `natcmp.py`)
 Timed screenshots (`WOTM_SHOTS`) cannot be paired: they fire on the window clock, and the frame on screen at that moment differs between
@@ -75,10 +74,10 @@ which collects and draws each frame natively from the saved RAM through the move
 ### Tests
 - `python3 tools/test_build_id.py`: 24 tests OK (red first: the two split tests failed before the files existed and were filed).
 - `sh tools/test_native.sh`: 0 failures. `sh tools/build_runtime.sh`: builds, no warning in the moved files; the build prints
-  `build wl-a6746b1b8b9cec03`.
-- `sh tools/synctest.sh --seconds 120` (native): 6300 checks, 0 mismatches.
-- `sh tools/build_web.sh` and `sh tools/test_web.sh`: built; 800 tests pass, page id PASSED.
-- `node tools/browser_mp_test/synctest.mjs --browser chrome --minutes 3` (real Chrome, muted): 8700 checks, 0 mismatches.
+  `build wl-12080d04a77bf19f`.
+- `sh tools/synctest.sh --seconds 120` (native): 6300 checks, 0 mismatches (before and after the review fix).
+- `sh tools/build_web.sh` and `sh tools/test_web.sh`: built; 800 tests pass, page id PASSED (before and after the review fix).
+- `node tools/browser_mp_test/synctest.mjs --browser chrome --minutes 3` (real Chrome, muted): 8700 checks, then 9600 after the review fix, 0 mismatches.
 
 ## Review (Neon high, cross-family)
 Three findings taken: the first version of the write check let through what the old one caught (`uint8_t* rdram`, C casts, `const_cast`
