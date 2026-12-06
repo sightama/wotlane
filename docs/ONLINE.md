@@ -544,7 +544,7 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   inputs in the timeline are the sealed ones, and `prediction(player, frame)` predicts its own seat by what it proposed for that frame.
   The sealed frames pace the game (`wotm_sync::clockBehind`): the vsync pacing wait is skipped while the next frame is already sealed,
   or with rollback while it is less than its window past the sealed frames. A joiner of a clock fight must be at level 6 (else
-  `ERROR world-busy`), and gets nothing of its seat's last holder (no proposals, slack or delay).
+  `ERROR world-busy`), and gets nothing of its seat's last holder (no proposals, slack, delay, round trips or rollback window).
 - **Diagnostics:** `event=clock_start frame= ms= all=` when the frames start moving.
 - **Checks:** `wotm_net_test clock_` (the seal's rules, the delay and slack, a fight on the server's frames at 30 Hz with the copy
   running the same inputs, a member whose uplink is held 200 ms holding nobody back, the advice waiting for a member still loading, a
