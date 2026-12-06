@@ -1,0 +1,114 @@
+134898a134899,134901
+> }
+> namespace wotm_live
+> {
+134919a134923,134925
+> }
+> namespace wotm_live
+> {
+135112,135118d135117
+< void wotmFontSetTexId(const uint8_t *rdram, uint32_t node)
+< {
+<     if (!rdram) return;
+<     wotm_live::g_font.setTexId(wotm::Ram{rdram, PS2_RAM_SIZE}, node);
+<     if (wotm_training::g_fontTex0.exchange(wotm_live::g_font.tex0) != wotm_live::g_font.tex0)
+<         std::fprintf(__stderrp, "[training] font atlas %016llX\n", static_cast<unsigned long long>(wotm_live::g_font.tex0));
+< }
+135483d135481
+< void wotmMainMenuLogoFrame(uint8_t *rdram);
+135518c135516
+< void wotmCaptureFrame(const uint8_t *rdram)
+---
+> static void wotmCollectFrame(const uint8_t *rdram)
+135520d135517
+<     wotmMainMenuLogoFrame(const_cast<uint8_t *>(rdram));
+135790a135788,135801
+> 
+> void wotmFontSetTexId(const uint8_t *rdram, uint32_t node)
+> {
+>     if (!rdram) return;
+>     wotm_live::g_font.setTexId(wotm::Ram{rdram, PS2_RAM_SIZE}, node);
+>     if (wotm_training::g_fontTex0.exchange(wotm_live::g_font.tex0) != wotm_live::g_font.tex0)
+>         std::fprintf(__stderrp, "[training] font atlas %016llX\n", static_cast<unsigned long long>(wotm_live::g_font.tex0));
+> }
+> void wotmMainMenuLogoFrame(uint8_t *rdram);
+> void wotmCaptureFrame(const uint8_t *rdram)
+> {
+>     wotmMainMenuLogoFrame(const_cast<uint8_t *>(rdram));
+>     wotmCollectFrame(rdram);
+> }
+135817c135828
+<                              fs::path("/Users/vulcan/orca/workspaces/wotlane/wotlane-simid-split/.claude/worktrees/simid-base/native/runtime/wotm_narrator.inc").parent_path().parent_path().parent_path() / "narrator"};
+---
+>                              fs::path("/Users/vulcan/orca/workspaces/wotlane/wotlane-simid-split/native/runtime/wotm_narrator.inc").parent_path().parent_path().parent_path() / "narrator"};
+143781c143792
+<                              fs::path("/Users/vulcan/orca/workspaces/wotlane/wotlane-simid-split/.claude/worktrees/simid-base/native/runtime/wotm_levelsel.inc").parent_path().parent_path().parent_path() / "levelpics"};
+---
+>                              fs::path("/Users/vulcan/orca/workspaces/wotlane/wotlane-simid-split/native/runtime/wotm_levelsel.inc").parent_path().parent_path().parent_path() / "levelpics"};
+149343c149354,149387
+< 
+---
+> struct WotmDebugMenu
+> {
+>     bool open;
+>     int killWho;
+>     uint32_t cheats;
+> };
+> static WotmDebugMenu wotmDebugMenuKeys()
+> {
+>     static bool open = false;
+>     static int killWho = 1;
+>     if (IsKeyPressed(KEY_F1) && !wotm_netstatus::g_active)
+>         open = !open;
+>     uint32_t c = g_wotmCheats.load(std::memory_order_relaxed);
+>     const uint32_t st = (c & kCheatStaminaMask) / kCheatStamina1;
+>     if (open)
+>     {
+>         uint32_t n = c;
+>         if (IsKeyPressed(KEY_ONE)) n ^= kCheatInvincible;
+>         if (IsKeyPressed(KEY_TWO)) n = (n & ~kCheatStaminaMask) | ((st + 1u) % 3u) * kCheatStamina1;
+>         if (IsKeyPressed(KEY_THREE)) n ^= kCheatSpecial;
+>         if (IsKeyPressed(KEY_FOUR)) n ^= kCheatCloak;
+>         if (IsKeyPressed(KEY_FIVE)) n ^= kCheatGod;
+>         if (IsKeyPressed(KEY_SIX)) g_wotmCheatWin = true;
+>         if (IsKeyPressed(KEY_SEVEN)) killWho = (killWho + 1) % 5;
+>         if (IsKeyPressed(KEY_EIGHT)) g_wotmCheatKill = killWho ? (1u << (killWho - 1)) : 0xFu;
+>         if (n != c)
+>         {
+>             g_wotmCheats = n;
+>             std::fprintf(__stderrp, "[debug] cheats 0x%x -> 0x%x\n", c, n);
+>             c = n;
+>         }
+>     }
+>     return {open, killWho, c};
+> }
+150106,150129c150150,150153
+<         static bool open = false;
+<         static int killWho = 1;
+<         if (IsKeyPressed(KEY_F1) && !wotm_netstatus::g_active)
+<             open = !open;
+<         uint32_t c = g_wotmCheats.load(std::memory_order_relaxed);
+<         const uint32_t st = (c & kCheatStaminaMask) / kCheatStamina1;
+<         if (open)
+<         {
+<             uint32_t n = c;
+<             if (IsKeyPressed(KEY_ONE)) n ^= kCheatInvincible;
+<             if (IsKeyPressed(KEY_TWO)) n = (n & ~kCheatStaminaMask) | ((st + 1u) % 3u) * kCheatStamina1;
+<             if (IsKeyPressed(KEY_THREE)) n ^= kCheatSpecial;
+<             if (IsKeyPressed(KEY_FOUR)) n ^= kCheatCloak;
+<             if (IsKeyPressed(KEY_FIVE)) n ^= kCheatGod;
+<             if (IsKeyPressed(KEY_SIX)) g_wotmCheatWin = true;
+<             if (IsKeyPressed(KEY_SEVEN)) killWho = (killWho + 1) % 5;
+<             if (IsKeyPressed(KEY_EIGHT)) g_wotmCheatKill = killWho ? (1u << (killWho - 1)) : 0xFu;
+<             if (n != c)
+<             {
+<                 g_wotmCheats = n;
+<                 std::fprintf(__stderrp, "[debug] cheats 0x%x -> 0x%x\n", c, n);
+<                 c = n;
+<             }
+<         }
+---
+>         const WotmDebugMenu menu = wotmDebugMenuKeys();
+>         const bool open = menu.open;
+>         const int killWho = menu.killWho;
+>         const uint32_t c = menu.cheats;

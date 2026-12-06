@@ -1,0 +1,10 @@
+fight_151_1065_nat.png (640, 448) identical
+fight_151_1252_nat.png (640, 448) identical
+fight_151_1474_nat.png (640, 448) identical
+fight_151_151_nat.png (640, 448) identical
+fight_151_334_nat.png (640, 448) identical
+fight_151_518_nat.png (640, 448) identical
+fight_151_709_nat.png (640, 448) identical
+fight_151_889_nat.png (640, 448) identical
+8 of 8 native images identical
+[vu1check] g= lines: base 50, branch 50, identical: False
