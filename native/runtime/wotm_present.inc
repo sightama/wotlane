@@ -562,7 +562,8 @@ static bool wotmDrawNative(const uint8_t *rdram)
             if (chaseOk)   // the HUD quads belong to the game views; the chase view keeps its own bars (emitChaseHud)
                 S.scene.screenPolys.clear();
         }
-        S.scene.localView = S.snap.vctx.shared() || chaseOk ? localView : -1;
+        // a thin spectator draws every bar its frames carry: the copy's view's, whatever seat it follows (wotm_thin.inc)
+        S.scene.localView = (S.snap.vctx.shared() || chaseOk) && !wotmThin() ? localView : -1;
         wotm_levelsel::prepare(S.scene, ram);   // with this frame's objects
         viewCam[0] = gc;
         S.snap.cam = gameCam;

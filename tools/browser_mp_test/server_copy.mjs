@@ -155,6 +155,14 @@ try {
       /\[thin\] frame [^\n]*/.exec(await thin.gameLog())?.[0] ?? '');
     check('the copy records and sends its frames', /\[thin\] stream: 300 frames recorded/.test(copyLog()),
       /\[thin\] stream:[^\n]*/.exec(copyLog())?.[0] ?? '');
+    // following another seat (key 2) it still draws the copy's view and that view's enemy bars: a screenshot before and after
+    await thin.page.screenshot({ path: join(work, 'thin_seat1.png') }).catch(() => {});
+    await thin.page.focus('#canvas').catch(() => {});
+    await thin.page.keyboard.down('Digit2');   // held for a few frames: the game reads it once a frame
+    await sleep(200);
+    await thin.page.keyboard.up('Digit2');
+    await sleep(3000);
+    await thin.page.screenshot({ path: join(work, 'thin_seat2.png') }).catch(() => {});
   }
 
   let joiner = null;

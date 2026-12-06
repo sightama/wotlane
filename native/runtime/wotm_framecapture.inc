@@ -401,6 +401,7 @@ static void barToLocal(float &x0, float &y0, float &x1, float &y1)
 // Cap on bar rectangles per frame: 59 to 68 per enemy (frame, cells, portrait, strips) for every enemy in each of the 4 quadrant
 // views, built in view order, so a cap that runs out leaves the last views without bars (16 monsters take about 4,100; 30, 8,000)
 constexpr size_t kMaxPendingBars = 8192;
+constexpr size_t kMaxPendingAnchors = 128;   // health icons: one per enemy in each of the 4 views (29 enemies in 4 views take 116)
 void wotmBarRect(float x0, float y0, float x1, float y1, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 {
     barToLocal(x0, y0, x1, y1);
@@ -422,7 +423,7 @@ void wotmHudAnchor(const uint8_t *rdram, float cx, float cy, const float *world,
         g_iconCx = cx;
         g_iconCy = cy;
     }
-    if (!world || !std::isfinite(world[0]) || !std::isfinite(world[1]) || !std::isfinite(world[2]) || wotm_live::g_pendingAnchors.size() >= 64)
+    if (!world || !std::isfinite(world[0]) || !std::isfinite(world[1]) || !std::isfinite(world[2]) || wotm_live::g_pendingAnchors.size() >= kMaxPendingAnchors)
         return;
     wotm::HudAnchor h;
     h.x = cx;

@@ -174,7 +174,8 @@ struct Sections
 // The frame's drawing as bytes: what the present draws from a snapshot, without the particles (they draw from a copy of the particle
 // RAM), the lens flares, photo mode's lights and emitters, other views and the chase view (docs/investigacoes/2026-12-06/thin-client,
 // section 3)
-static std::vector<uint8_t> record(const wotm::Snapshot &s, Sections *sections = nullptr)
+// `view`: the local view whose enemy bars go (the copy's; -1 = all)
+static std::vector<uint8_t> record(const wotm::Snapshot &s, int view, Sections *sections = nullptr)
 {
     Palettes pals;
     for (const auto *v : {&s.items, &s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
@@ -207,9 +208,9 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, Sections *sections =
         recordItems(o, b.casters, pals, kWorld);
     }
     mark(Sections::kShadows, s.shadows.size());
-    // the fades, and the enemy bars of the copy's own view: its game builds bars for each of its views, and a thin spectator draws one
-    const int view = wotm_live::localView();
-    auto drawn = [view](const wotm::ScreenRect &r) { return r.barView < 0 || view < 0 || r.barView == view; };
+    // the fades, and the enemy bars of the copy's own view: its game builds bars for each of its views, and a thin spectator draws
+    // one (in a frame of a shared view, as the present picks them)
+    auto drawn = [&](const wotm::ScreenRect &r) { return r.barView < 0 || view < 0 || !s.vctx.shared() || r.barView == view; };
     const auto rects = static_cast<uint32_t>(std::count_if(s.screenRects.begin(), s.screenRects.end(), drawn));
     o(rects);
     for (const wotm::ScreenRect &r : s.screenRects)
@@ -297,7 +298,8 @@ static void captured(wotm::Snapshot &s)
     static double partRaw[Sections::kParts] = {}, partPacked[Sections::kParts] = {}, partCount[Sections::kParts] = {};
     Sections sections;
     const auto t0 = std::chrono::steady_clock::now();
-    std::vector<uint8_t> bytes = record(s, &sections);
+    const int view = wotm_live::localView();   // once: a spectator's keys can change it meanwhile
+    std::vector<uint8_t> bytes = record(s, view, &sections);
     recordMs += msSince(t0);
     bytesSum += static_cast<double>(bytes.size());
     bytesMax = std::max(bytesMax, static_cast<double>(bytes.size()));
@@ -310,7 +312,7 @@ static void captured(wotm::Snapshot &s)
         wotm::Snapshot back;
         const bool ok = play(bytes, back);
         playMs += msSince(t1);
-        if (!ok || record(back) != bytes)
+        if (!ok || record(back, view) != bytes)
             ++bad;
         else
         {
