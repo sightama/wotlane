@@ -82,6 +82,12 @@ namespace wotm_split4
     void wrF(uint8_t *rdram, uint32_t a, float v) { wotm::guestmem::copy(rdram, a, &v, 4); }
     uint32_t sel(int i) { return kMonsterSel + 4u * uint32_t(i); }
     uint32_t costume(int i) { return kCostume + 4u * uint32_t(i); }
+    // m_costume[12] is m_mode: never written; a big fight's entries 13 to 16 are wotm_bigfight's borrowed Shell words
+    void setCostume(uint8_t *rdram, int i, uint32_t v)
+    {
+        if (i != 12)
+            FAST_WRITE32(costume(i), v);
+    }
     uint32_t camera(int v) { return kCameras + kCamStride * uint32_t(v); }
 
     // Calls a game function with the context saved (like callTakeDamage): a0, a1 integers, f12 and f13 float
@@ -387,20 +393,21 @@ namespace wotm_split4
     }
 
     // Players 3 and 4 onto the AI path (load) and back (InitPlayers). The AIs shift by extra positions; m_costume[2 + j] goes up to
-    // index 11 (0x2C0C, before m_mode): at most 10 between extra players and AIs.
+    // index 11 (0x2C0C, before m_mode): at most 10 between extra players and AIs, 14 in a big fight (wotm_bigfight.inc: entry 12 is
+    // m_mode and never written, 13 to 16 are borrowed Shell words).
     void toLoadLayout(uint8_t *rdram)
     {
         const int n = static_cast<int32_t>(FAST_READ32(kNumPlayers)), extra = n - 2;
-        int ais = std::clamp(static_cast<int32_t>(FAST_READ32(kNumAIs)), 0, 10 - extra);
+        int ais = std::clamp(static_cast<int32_t>(FAST_READ32(kNumAIs)), 0, (wotm_bigfight::active() ? 14 : 10) - extra);
         for (int j = ais - 1; j >= 0; --j)
         {
             FAST_WRITE32(sel(4 + j + extra), FAST_READ32(sel(4 + j)));
-            FAST_WRITE32(costume(2 + j + extra), FAST_READ32(costume(2 + j)));
+            setCostume(rdram, 2 + j + extra, FAST_READ32(costume(2 + j)));
         }
         for (int k = 0; k < extra; ++k)
         {
             FAST_WRITE32(sel(4 + k), FAST_READ32(sel(2 + k)));
-            FAST_WRITE32(costume(2 + k), g_extraCostume[k]);
+            setCostume(rdram, 2 + k, g_extraCostume[k]);
         }
         FAST_WRITE32(kNumPlayers, 2u);
         FAST_WRITE32(kNumAIs, uint32_t(ais + extra));
@@ -415,12 +422,12 @@ namespace wotm_split4
         for (int j = 0; j < ais; ++j)
         {
             FAST_WRITE32(sel(4 + j), FAST_READ32(sel(4 + j + extra)));
-            FAST_WRITE32(costume(2 + j), FAST_READ32(costume(2 + j + extra)));
+            setCostume(rdram, 2 + j, FAST_READ32(costume(2 + j + extra)));
         }
         for (int k = 0; k < extra; ++k)
         {
             FAST_WRITE32(sel(4 + ais + k), 0u);
-            FAST_WRITE32(costume(2 + ais + k), 0u);
+            setCostume(rdram, 2 + ais + k, 0u);
         }
         FAST_WRITE32(kNumPlayers, uint32_t(2 + extra));
         FAST_WRITE32(kNumAIs, uint32_t(ais));
