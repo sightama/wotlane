@@ -175,3 +175,11 @@ test('a match\'s diagnostics start after the direct path is rechecked and say th
   assert.ok(onMatch.indexOf('serverPath.recheck()') < onMatch.indexOf('window.wotmStart('), 'recheck before the game gets its address');
   assert.match(front, /\['path', serverPath\.hello\(\)\.path\]/);
 });
+
+test('the match wraps the lobby close handler without losing its event, and a page that left the lobby never enters its fight', () => {
+  const front = read('front.js');
+  // the lobby's own handler destructures { code, clean }: a wrapper that drops the event throws at every world rotation
+  assert.match(front, /client\.onClose = \((\w+)\) => \{ hold\.show\(null\); closedBefore\?\.\(\1\); \};/);
+  // Play instead leaves the lobby; a MATCH that was already on its way (watch=1) must not start the fight on this page
+  assert.match(front, /client\.onMatch = async \(match\) => \{\n\s+if \(lobby !== client\) return;/);
+});
