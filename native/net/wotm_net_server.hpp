@@ -271,6 +271,7 @@ namespace wotm_net
                 // once everyone waiting has the state it stays here (with the inputs from its frame) for ServerConfig::stateCacheMs, so
                 // the next watcher costs the donors nothing; a joiner always gets a fresh one (its seat must be checked against the live room)
                 bool cached = false;
+                bool unwanted = false;   // still on its way with nobody waiting (they left): it runs on for a watcher, never a joiner
                 Clock::time_point cachedAt{};
             } transfer;
             std::map<uint32_t, uint64_t> agreed;   // the state hash every member sent for a frame (the last few hundred), for joiners
@@ -323,6 +324,7 @@ namespace wotm_net
         // the lobby `c` owns and that has not started, or null after answering the ERROR
         Lobby *ownedWaitingLobby(int c, const char *notOwner);
         int memberNamed(const Lobby &l, const std::string &name) const;
+        bool nameInMatch(const Lobby &l, const std::string &name, bool watchers) const;   // a live seat's (watchers: a watcher's)
         // HEALTH <own fps> <work ms> <hz> [sw] | HEALTH sw
         void setHealth(int c, const std::vector<std::string> &w);
         // joins lobby li (already validated): member, owner if first, JOINED, SETTINGS and MEMBERS
@@ -369,7 +371,7 @@ namespace wotm_net
         // WORLD <code> waiting|fighting seats=<n>/<max> [start_in=<s>]: to the world's members at wire level 2
         void sendWorld(int lobby);
         // after its match, a world member whose fight is over gives its seat up (LEFT <code>)
-        void leaveWorldMember(int lobby, const std::string &name);
+        void leaveWorldMember(int lobby, const std::string &name, bool watcher = false);   // only a member of that role
         // mid-fight drop-in: seats 1 to 4 are the game's player seats, which stay with whoever has them for the whole fight; a bot of
         // seats 5 to 8 is taken by a late joiner
         static constexpr size_t kFirstTakeableSeat = 4;
@@ -427,6 +429,7 @@ namespace wotm_net
         void attachWatcher(Match &m, Slot &s);
         // with --spectate-delay a watcher may only get a kept state at least that old (a donor's state is the live fight)
         bool stateOldEnough(const Match &m) const;
+        std::chrono::milliseconds stateCacheLife() const;   // stateCacheMs, cut to half the watcher lag limit
         // the slots and watchers still waiting for the room's state (Transfer), joiners first
         std::vector<Slot *> stateWaiters(Match &m);
         // a watcher more than watchBehindMs of frames behind the newest input (its acks) is dropped; the cache expires
@@ -439,6 +442,7 @@ namespace wotm_net
         void dropWatchers(Match &m, const std::string &why);
         // the first frame of player q's inputs not to send to a watcher: what has arrived, less the spectate delay
         uint32_t watcherRelayEnd(const Match &m, size_t q) const;
+        uint32_t watcherNeed(const Match &m, const Slot &w) const;
         // a watcher's state hash against the frames the room agreed on: one that differs is told (Desync) and dropped, the room untouched
         void checkWatcher(Match &m, size_t wi);
         // peer->data of a watcher: slot index kWatcherTag + its index (Match::watchers), apart from the seats' 0 to kMaxPlayers

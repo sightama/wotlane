@@ -442,7 +442,7 @@ namespace wotm_net
         if (cmd == "LIST")
         {
             for (size_t i = 0; i < lobbies_.size(); ++i)
-                if (lobbies_[i].open && !(lobbies_[i].members.empty() && !lobbies_[i].ghosts.empty()))   // a lingering lobby isn't open to others
+                if (lobbies_[i].open && !(fighters(lobbies_[i]).empty() && !lobbies_[i].ghosts.empty()))   // a lingering lobby isn't open to others
                     c.link->sendLine(lobbyLine(static_cast<int>(i)) +
                                      (c.wire >= proto::kWireWatch ? " watching=" + std::to_string(watcherCount(lobbies_[i])) : ""));
             c.link->sendLine("END");
@@ -618,7 +618,7 @@ namespace wotm_net
             return void(c.link->sendLine("ERROR empty name (use letters, digits, _ or -)"));
         if (!l.password.empty() && password != l.password)
             return void(c.link->sendLine("ERROR wrong password (the lobby has a password)"));
-        if (l.members.empty() && !l.ghosts.empty())   // a lobby waiting for its players' rematch takes only them, by REJOIN
+        if (fighters(l).empty() && !l.ghosts.empty())   // a lobby waiting for its players' rematch (watchers aside) takes only them, by REJOIN
             return void(c.link->sendLine("ERROR this lobby's players are coming back for a rematch; host or join another one"));
         if (const std::string err = admitError(l, c, name, fighters(l).size() + l.ghosts.size()); !err.empty())
             return void(c.link->sendLine(err));
@@ -628,6 +628,8 @@ namespace wotm_net
         for (const Lobby::Ghost &g : l.ghosts)   // a member whose page is reloading keeps its name
             if (g.name == name)
                 return void(c.link->sendLine("ERROR name already taken in the lobby"));
+        if (nameInMatch(l, name, true))   // a watcher whose lobby connection went is still in the match under its name
+            return void(c.link->sendLine("ERROR name already taken in the lobby"));
         std::string err;
         const bool midFight = l.world && l.match;   // a mid-fight joiner plays the species of the bot whose seat it takes
         if (!midFight && !monsterFits(l, pick, err))
@@ -650,7 +652,7 @@ namespace wotm_net
             return void(c.link->sendLine("ERROR no such lobby (check the code)"));
         finishMatchIfEveryoneGone(li);
         Lobby &l = lobbies_[static_cast<size_t>(li)];
-        if (!l.open || (l.members.empty() && !l.ghosts.empty()))
+        if (!l.open || (fighters(l).empty() && !l.ghosts.empty()))
             return void(c.link->sendLine("ERROR no such lobby (check the code)"));
         if (c.lobby == li)
             return void(c.link->sendLine("ERROR you are already in this lobby"));
@@ -666,10 +668,10 @@ namespace wotm_net
         for (const Lobby::Ghost &g : l.ghosts)
             if (g.name == name)
                 return void(c.link->sendLine("ERROR name already taken in the lobby"));
-        if (l.match)   // a watcher still in the match whose lobby connection went: its name stays its own (watcherCount counts by name)
-            for (const Slot &w : l.match->watchers)
-                if (!w.gone && w.name == name)
-                    return void(c.link->sendLine("ERROR name already taken in the lobby"));
+        // a watcher or a fighter still in the match whose lobby connection went: its name stays its own (watcherCount counts by name, and
+        // a leaving watcher takes out only the watcher of its name)
+        if (nameInMatch(l, name, true) || nameInMatch(l, name, false))
+            return void(c.link->sendLine("ERROR name already taken in the lobby"));
         if (!l.watch)
             return void(c.link->sendLine("ERROR watch-off the lobby's owner turned watching off"));
         // a fight in progress is watched from the room's state, which only a drop-in fight (every member at level 4) can send
@@ -946,7 +948,7 @@ namespace wotm_net
         s.gone = false;
         s.advised = s.path = m.delay;
         sendStartAndDrops(m, s);
-        if (m.transfer.active && !m.transfer.complete)
+        if (m.transfer.active && !m.transfer.complete && !m.transfer.unwanted)
         {
             s.need.assign(m.slots.size(), m.transfer.asked);
             s.sent = s.need;
@@ -954,6 +956,26 @@ namespace wotm_net
         }
         else
             beginTransfer(m);   // a joiner takes a seat the live room checks, so it gets a fresh state, never the cached one
+    }
+
+    // a kept state given to a watcher puts it that far behind the fight: past half the lag limit it would soon be dropped for it
+    std::chrono::milliseconds Server::stateCacheLife() const
+    {
+        return std::chrono::milliseconds(std::min(cfg_.stateCacheMs, cfg_.watchBehindMs / 2));
+    }
+
+    // the first frame a watcher lacks (kNoFrame: a mid-fight watcher not attached yet, which holds nothing back); a seat that left counts
+    // no further than its drop frame, past which it has no inputs to ack
+    uint32_t Server::watcherNeed(const Match &m, const Slot &w) const
+    {
+        uint32_t need = kNoFrame;
+        for (size_t q = 0; q < w.need.size(); ++q)
+        {
+            const uint32_t drop = m.inputs.dropFrame(static_cast<int>(q));
+            if (drop == 0xFFFFFFFFu || w.need[q] < drop)
+                need = std::min(need, w.need[q]);
+        }
+        return need;
     }
 
     bool Server::stateOldEnough(const Match &m) const
@@ -971,6 +993,8 @@ namespace wotm_net
             return;
         }
         Match::Transfer &t = m.transfer;
+        if (t.cached && Clock::now() - t.cachedAt > stateCacheLife())   // too old to watch from: the watcher gets a fresh one
+            t = Match::Transfer{};
         if (cfg_.spectateDelayMs > 0 && !stateOldEnough(m))   // the kept state went while it was on its way: never the live one
             return dropWatcher(m, static_cast<size_t>(&s - m.watchers.data()), "watch-unsupported the fight has no state old enough to show; watch again");
         if (t.cached)
@@ -984,6 +1008,7 @@ namespace wotm_net
         }
         if (t.active && !t.complete)
         {
+            t.unwanted = false;
             s.need.assign(m.slots.size(), t.asked);
             s.sent = s.need;
             s.stateSent = 0;
@@ -1039,7 +1064,7 @@ namespace wotm_net
     {
         const Clock::time_point now = Clock::now();
         Match::Transfer &t = m.transfer;
-        if (t.cached && now - t.cachedAt > std::chrono::milliseconds(cfg_.stateCacheMs))
+        if (t.cached && now - t.cachedAt > stateCacheLife())
         {
             log("lobby %s: the kept state of frame %u expired", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), t.frame);
             t = Match::Transfer{};
@@ -1048,15 +1073,15 @@ namespace wotm_net
         for (size_t i = 0; i < m.slots.size(); ++i)
             if (!m.slots[i].gone || m.slots[i].bot)
                 newest = std::max(newest, m.inputs.nextMissing(static_cast<int>(i)));
+        const uint32_t late = static_cast<uint32_t>(cfg_.spectateDelayMs / proto::frameMs(m.step));   // what the delay holds back is not lag
+        newest = newest > late ? newest - late : 0u;
         const uint32_t limit = static_cast<uint32_t>(cfg_.watchBehindMs / proto::frameMs(m.step));
         for (size_t wi = 0; wi < m.watchers.size(); ++wi)
         {
             Slot &w = m.watchers[wi];
             if (w.gone)
                 continue;
-            uint32_t need = kNoFrame;   // the first frame it lacks (kNoFrame: a mid-fight watcher not attached yet, which holds nothing back)
-            for (uint32_t n : w.need)
-                need = std::min(need, n);
+            const uint32_t need = watcherNeed(m, w);
             if (need != kNoFrame && newest > need && newest - need > limit)
                 dropWatcher(m, wi, "watch-behind your connection fell " + std::to_string(cfg_.watchBehindMs / 1000) +
                                        " s behind the fight; watch again");
@@ -1091,7 +1116,7 @@ namespace wotm_net
         diagEvent(l, "event=watch_left player=" + w.name + (why.empty() ? "" : " why=" + why.substr(0, why.find(' '))));
         if (l.world)   // whoever leaves a world fight leaves the world's lobby too (its page comes back by itself)
         {
-            leaveWorldMember(m.lobby, w.name);
+            leaveWorldMember(m.lobby, w.name, true);
             sendWorld(m.lobby);
         }
     }
@@ -1147,7 +1172,7 @@ namespace wotm_net
         Match::Transfer &t = m.transfer;
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
         const std::vector<Slot *> waiting = stateWaiters(m);
-        t.active = t.complete = t.cached = false;
+        t.active = t.complete = t.cached = t.unwanted = false;
         t.bytes.clear();
         t.copies.clear();
         if (waiting.empty())
@@ -1281,8 +1306,17 @@ namespace wotm_net
         const std::vector<Slot *> waiting = stateWaiters(m);
         if (waiting.empty())
         {
-            if (t.active)
-                keepOrDropState(m);   // every joiner it was for left (or has it): kept for the next watcher when complete, else the next one asks anew
+            // every joiner it was for left (or has it): kept for the next watcher when complete. One still on its way runs on while the
+            // cache would keep it (a watcher that leaves and comes back costs the donors no second upload), unless its donors are late
+            const bool late = t.reachedAt != Clock::time_point{} && Clock::now() - t.reachedAt > std::chrono::milliseconds(cfg_.snapshotTimeoutMs);
+            if (t.active && (t.complete || cfg_.stateCacheMs <= 0 || late))
+                keepOrDropState(m);
+            else if (t.active)
+            {
+                t.unwanted = true;
+                if (t.reachedAt == Clock::time_point{} && m.inputs.firstMissing() > t.asked)
+                    t.reachedAt = Clock::now();
+            }
             return;
         }
         if (!t.complete)
@@ -1655,11 +1689,11 @@ namespace wotm_net
         sendWorld(c.lobby);
     }
 
-    void Server::leaveWorldMember(int li, const std::string &name)
+    void Server::leaveWorldMember(int li, const std::string &name, bool watcher)
     {
         const Lobby &l = lobbies_[static_cast<size_t>(li)];
         const int ci = memberNamed(l, name);
-        if (ci < 0)
+        if (ci < 0 || conns_[static_cast<size_t>(ci)]->watcher != watcher)
             return;
         const std::string code = l.code;
         conns_[static_cast<size_t>(ci)]->link->sendLine("LEFT " + code);
@@ -1715,6 +1749,16 @@ namespace wotm_net
         c.pick = pick;
         log("lobby %s: %s changed monster to %s", l.code.c_str(), c.name.c_str(), pick.text().c_str());
         sendMembers(c.lobby);
+    }
+
+    bool Server::nameInMatch(const Lobby &l, const std::string &name, bool watchers) const
+    {
+        if (!l.match)
+            return false;
+        for (const Slot &s : watchers ? l.match->watchers : l.match->slots)
+            if (!s.gone && !s.bot && s.name == name)
+                return true;
+        return false;
     }
 
     int Server::memberNamed(const Lobby &l, const std::string &name) const
@@ -2498,7 +2542,10 @@ namespace wotm_net
                 proto::Hash h;
                 if (!proto::decode(data, h))
                     return;
-                r->lastHash = std::max(r->lastHash, h.frame);
+                // a hash for a frame no input reached yet, or one older than its last, is no game's: dropped before it costs a walk
+                if (h.frame >= m->inputs.firstMissing() || (r->lastHash != 0 && h.frame <= r->lastHash))
+                    return;
+                r->lastHash = h.frame;
                 if (r->joinerHashes.size() < 256u)
                     r->joinerHashes[h.frame] = h.hash;
                 checkWatcher(*m, static_cast<size_t>(si - kWatcherTag));
@@ -2859,12 +2906,13 @@ namespace wotm_net
         {
             if (m.started)
                 m.inputs.drop(si, frame);
-            for (Slot &o : m.slots)
-                if (o.peer && !o.gone)
-                {
-                    send(o.peer, proto::kControl, proto::encode(proto::Drop{static_cast<uint8_t>(si), frame}), true);
-                    o.dirty = true;
-                }
+            for (std::vector<Slot> *list : {&m.slots, &m.watchers})   // the watchers run the seat neutral from there too
+                for (Slot &o : *list)
+                    if (o.peer && !o.gone)
+                    {
+                        send(o.peer, proto::kControl, proto::encode(proto::Drop{static_cast<uint8_t>(si), frame}), true);
+                        o.dirty = true;
+                    }
         }
         if (!m.started)
             m.hashes.clear();
@@ -3056,8 +3104,7 @@ namespace wotm_net
                             oldest = std::min(oldest, n);
                 for (const Slot &w : m->watchers)   // a watcher must get every input it has not acked (bounded by tickWatchers' lag rule)
                     if (!w.gone)
-                        for (uint32_t n : w.need)
-                            oldest = std::min(oldest, n);
+                        oldest = std::min(oldest, watcherNeed(*m, w));
                 if (m->transfer.active)   // a joiner that reaches the fight while the state is on its way gets the inputs from the frame asked
                     oldest = std::min(oldest, m->transfer.asked);
                 if (m->transfer.cached)   // the next watcher gets the kept state and runs the inputs from its frame
