@@ -157,10 +157,9 @@ export function createAccountsServer({
   async function saves(req, res) {
     const id = await account(req, res);
     if (req.method === 'GET') {
-      const meta = await store.savesMeta(id);
-      const bytes = meta && (await store.readSaves(id, { version: meta.version }));
-      if (!bytes) throw new HttpError(404, 'no saves');
-      return res.writeHead(200, { 'content-type': 'application/zip', etag: `"${meta.version}"` }).end(bytes);
+      const newest = await store.readNewest(id);
+      if (!newest) throw new HttpError(404, 'no saves');
+      return res.writeHead(200, { 'content-type': 'application/zip', etag: `"${newest.version}"` }).end(newest.bytes);
     }
     needHeader(req);
     const ifMatch = /^"(\d+)"$/.exec(req.headers['if-match'] ?? '')?.[1];
@@ -182,6 +181,7 @@ export function createAccountsServer({
       json(res, 200, meta);
     } catch (e) {
       if (e.code === 'conflict') throw new HttpError(412, e.message, { version: e.version });
+      if (e.code === 'gone') throw new HttpError(401, 'not signed in');
       throw e;
     }
   }

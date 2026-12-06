@@ -28,6 +28,13 @@ async function writeAtomic(path, data) {
   await rename(tmp, path);
 }
 
+class Gone extends Error {
+  constructor() {
+    super('the account was deleted');
+    this.code = 'gone';
+  }
+}
+
 class Conflict extends Error {
   constructor(version) {
     super(`the saves on the server are at version ${version}`);
@@ -125,18 +132,35 @@ export class Store {
     }
   }
 
+  // {version, bytes} of the newest saves, or null when there are none. Two uploads that land between reading the meta and the file
+  // remove that file: the meta is read again once
+  async readNewest(id) {
+    for (let tries = 0; tries < 2; tries++) {
+      const meta = await this.savesMeta(id);
+      if (!meta) return null;
+      const bytes = await this.readSaves(id, { version: meta.version });
+      if (bytes) return { version: meta.version, bytes };
+    }
+    return null;
+  }
+
   // Replaces the saves when the server's version is still `ifMatch` (null: there are none yet); the one it replaces stays as the
   // previous one. saves.json is the commit point: a crash before it leaves the old version whole (and a stray zip the next upload
-  // writes over). Returns the new meta; throws an Error with code 'conflict' (and the server's version) otherwise
+  // writes over; every zip but the newest two, and any temporary file, goes after the commit). Returns the new meta; throws an Error with
+  // code 'conflict' (and the server's version), or 'gone' when the account was deleted before this upload's turn
   writeSaves(id, bytes, { ifMatch, hash }) {
     return this.serial(id, async () => {
       const dir = this.accountDir(id);
+      if (!(await this.account(id))) throw new Gone();
       const meta = await this.savesMeta(id);
       if ((meta?.version ?? null) !== ifMatch) throw new Conflict(meta?.version ?? null);
       const next = { version: (meta?.version ?? 0) + 1, size: bytes.length, hash, uploaded: this.now() };
       await writeAtomic(join(dir, `saves-${next.version}.zip`), bytes);
       await writeAtomic(join(dir, 'saves.json'), JSON.stringify(next));
-      if (next.version > 2) await rm(join(dir, `saves-${next.version - 2}.zip`), { force: true });
+      const keep = new Set([`saves-${next.version}.zip`, `saves-${next.version - 1}.zip`]);
+      for (const name of await readdir(dir)) {
+        if ((/^saves-\d+\.zip$/.test(name) && !keep.has(name)) || name.endsWith('.tmp')) await rm(join(dir, name), { force: true });
+      }
       return next;
     });
   }

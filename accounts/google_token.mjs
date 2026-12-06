@@ -37,8 +37,8 @@ export function verifyIdToken(jwt, { clientId, keys, now }) {
 }
 
 // Google's keys, fetched on first use and again once their Cache-Control max-age has passed (Google rotates them). A failed refetch keeps
-// the keys it had, so a short outage at Google does not stop sign-ins with keys that are still good, and the next try waits RETRY_S.
-// Each fetch gives up after FETCH_MS, so a hung connection never holds sign-ins for long
+// the keys it had, so a short outage at Google does not stop sign-ins with keys that are still good. After a failure the next try waits
+// RETRY_S (with no keys, sign-ins fail at once meanwhile); requests at the same moment share one fetch, which gives up after FETCH_MS
 const RETRY_S = 60;
 const FETCH_MS = 5000;
 
@@ -47,10 +47,20 @@ export class GoogleKeys {
     Object.assign(this, { fetchFn, now, url });
     this.keys = null;
     this.until = 0;
+    this.failure = null;     // the error of the last fetch, while the next try waits
+    this.inflight = null;
   }
 
-  async get() {
-    if (this.keys && this.now() < this.until) return this.keys;
+  get() {
+    if (this.now() < this.until) {
+      if (this.keys) return Promise.resolve(this.keys);
+      if (this.failure) return Promise.reject(this.failure);
+    }
+    this.inflight ??= this.fetchKeys().finally(() => { this.inflight = null; });
+    return this.inflight;
+  }
+
+  async fetchKeys() {
     try {
       const res = await this.fetchFn(this.url, { signal: AbortSignal.timeout(FETCH_MS) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -58,10 +68,11 @@ export class GoogleKeys {
       if (!Array.isArray(keys?.keys)) throw new Error('no key list');
       const maxAge = Number(/max-age=(\d+)/.exec(res.headers.get('cache-control') ?? '')?.[1] ?? 3600);
       this.keys = keys;
+      this.failure = null;
       this.until = this.now() + maxAge;
     } catch (e) {
-      if (!this.keys) throw new Error(`Google's keys could not be fetched: ${e.message}`);
       this.until = this.now() + RETRY_S;
+      if (!this.keys) throw (this.failure = new Error(`Google's keys could not be fetched: ${e.message}`));
     }
     return this.keys;
   }

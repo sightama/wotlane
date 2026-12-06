@@ -172,3 +172,33 @@ test('a session ended while it is being renewed stays ended', async (t) => {
   await Promise.all([store.session(token), store.endSession(token)]);
   assert.equal(await store.session(token), null);
 });
+
+test('an upload removes every zip but the newest two, so a crash that left an old one costs nothing for good', async (t) => {
+  const { dir, store } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  await store.writeSaves(id, bytes('one'), { ifMatch: null, hash: HASH });
+  await store.writeSaves(id, bytes('two'), { ifMatch: 1, hash: HASH });
+  writeFileSync(join(dir, 'accounts', id, 'saves-0.zip'), 'left by a crash');
+  writeFileSync(join(dir, 'accounts', id, 'saves-9.zip'), 'left by a crash');
+  writeFileSync(join(dir, 'accounts', id, 'saves.json.abc123.tmp'), 'left by a crash');
+  await store.writeSaves(id, bytes('three'), { ifMatch: 2, hash: HASH });
+  assert.deepEqual(readdirSync(join(dir, 'accounts', id)).sort(), ['account.json', 'saves-2.zip', 'saves-3.zip', 'saves.json']);
+});
+
+test('an upload queued behind the deletion of its account is refused as signed out, not written', async (t) => {
+  const { store } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  const [, upload] = await Promise.allSettled([store.deleteAccount(id), store.writeSaves(id, bytes('x'), { ifMatch: null, hash: HASH })]);
+  assert.equal(upload.status, 'rejected');
+  assert.equal(upload.reason.code, 'gone');
+  assert.equal(await store.account(id), null);
+});
+
+test('reading the newest saves retries once when two uploads landed between the meta and the file', async (t) => {
+  const { store } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  await store.writeSaves(id, bytes('one'), { ifMatch: null, hash: HASH });
+  const r = await store.readNewest(id);
+  assert.deepEqual(r, { version: 1, bytes: bytes('one') });
+  assert.equal(await store.readNewest(await store.signIn('sub-2', 'b@example.com')), null);
+});

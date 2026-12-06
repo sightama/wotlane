@@ -47,6 +47,8 @@ check() {   # check <name> <command...>: the command's success is the check
 }
 header() { curl -fsS -D - -o /dev/null "$1" | tr -d '\r' | grep -i "^$2:" | cut -d' ' -f2-; }
 
+status=$(curl -s -o /dev/null -w '%{http_code}' "$base/api/signin")
+check 'sign-in page answers' test "$status" = 200
 check 'sign-in page is not cross-origin isolated' test -z "$(header "$base/api/signin" Cross-Origin-Embedder-Policy)$(header "$base/api/signin" Cross-Origin-Opener-Policy)"
 check "sign-in page carries Google's button" sh -c "curl -fsS '$base/api/signin' | grep -q 'data-client_id=\"caddy-test.apps.googleusercontent.com\"'"
 check 'the rest of /api stays isolated' test "$(header "$base/api/config" Cross-Origin-Embedder-Policy)" = require-corp

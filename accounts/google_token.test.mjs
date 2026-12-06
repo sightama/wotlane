@@ -124,3 +124,18 @@ test('after a failed refetch GoogleKeys waits a minute before asking Google agai
 test("a refused algorithm is not echoed back in the error (the token's header is the sender's text)", () => {
   assert.throws(() => verify(sign(good(), { header: { alg: 'evil\nline' } })), (e) => !e.message.includes('evil'));
 });
+
+test('with no keys yet, a failed fetch is not retried for a minute, and requests at once share one fetch', async () => {
+  let calls = 0, clock = 0;
+  const fetchFn = async () => { calls++; await new Promise((r) => setTimeout(r, 5)); throw new Error('offline'); };
+  const keys = new GoogleKeys({ fetchFn, now: () => clock });
+  const results = await Promise.allSettled([keys.get(), keys.get(), keys.get()]);
+  assert.ok(results.every((r) => r.status === 'rejected'));
+  assert.equal(calls, 1);
+  clock = 30;
+  await assert.rejects(keys.get(), /Google's keys/);
+  assert.equal(calls, 1);
+  clock = 61;
+  await assert.rejects(keys.get());
+  assert.equal(calls, 2);
+});
