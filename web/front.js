@@ -493,6 +493,7 @@ function wireLobby(client, build, state) {
     if (state.welcomed && !front.hidden) say('Lost the connection to the game server. Reload the page to try again.');
   };
   client.onMatch = async (match) => {
+    if (lobby !== client) return;   // this page left that lobby (Play instead) as its fight began: it plays the world it joined instead
     if (client.code !== WORLD_CODE) try { sessionStorage.setItem('wotlane.lobby', client.code); } catch { /* private window: not kept */ }
     const watch = match.watch === '1';   // this page watches: the game gets WOTM_NETWATCH (matchEnv) and follows seat `you` first
     leaveFront(watch ? 'Watching the fight...' : 'Starting match...');

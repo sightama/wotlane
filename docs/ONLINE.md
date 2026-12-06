@@ -396,9 +396,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   leaves a fight (its match connection ends) leaves the world's lobby too (`LEFT WRLD`).
 - **Build.** `--world-build <simulation id>` pins the build the world accepts; without it the first member's build holds until the
   world empties.
-- **Sizing.** `sh tools/load_server.sh [--groups N] [--bots N] [--seconds S] [--rounds N] [--world] [--ws]` starts a local server and
+- **Sizing.** `sh tools/load_server.sh [--groups N] [--bots N] [--watchers N] [--seconds S] [--rounds N] [--world] [--ws]` starts a local server and
   runs `wotm_net_load` bots against it (private lobbies, or the world; `--ws` plays the matches over the WebSocket as the site
-  does). It prints matches played and failed, frame wait percentiles, round trip and the server's CPU time and peak memory.
+  does; `--watchers` adds spectators per lobby, from the start). It prints matches played and failed, frame wait percentiles, round trip and the server's CPU time and peak memory.
 - **`WORLD <code> waiting|fighting seats=<n>/8 [stage=<city>] [start_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]`**
   goes to members at wire level 2 on every change, each second of a countdown and each second while the vote is open (`stage` only on a server
   that rotates). `WORLD <code> rotating stage=<city> next=<city>` is the end of a fight. Members at level 5 also get `watching=<n>`, the
@@ -430,22 +430,26 @@ only: nothing it does reaches the fight, and it hears the game's own mix like ev
   protocol error. Then `Start` with the room's current delay and the `Drop`s of the seats already left; mid-fight, the room's state
   through the drop-in's transfer (`SnapshotPart`s): the watcher joins a transfer under way, gets the kept state (below), or two donors are
   asked as for a joiner. From the state's frame (or frame 0) it gets `Inputs` for every seat and sends `Input` with acks only (an `own`
-  run from a watcher is ignored, as is anything else it sends but `Hash`); the send loop treats it like a seat. Its `Hash` every 32 frames
+  run from a watcher is ignored, as is anything else it sends but `Hash`); the send loop treats it like a seat, and a seat's `Drop` reaches
+  it too. Its `Hash` every 32 frames (one for a frame no input reached yet, or older than its last, is dropped unread)
   is checked against the hashes the room agreed on, report-only: a difference sends it `Desync` and drops it alone (`event=watch_state_differs`),
   the room untouched. No `Ready`, no `Takeover`: it catches up and then stays a few frames behind the newest inputs; one that falls 90
   frames behind (a slow stretch, a hidden tab) catches up unpaced again.
 - **What a watcher is kept out of.** The delay (`pace`), the holdback and the `HOLD` note, the hash quorum, `fillBots`' newest frame, the
   fighters count and the donor choice: they all iterate the seats, and the watchers are a separate list (`Match::watchers`). The input
   history **does** count a watcher's acks (it must get every input it has not acked), bounded by the lag rule: a watcher whose acks fall
-  `watchBehindMs` (15 s) of frames behind the newest input is dropped (`watch-behind`), and a mid-fight watcher whose game never connects
-  is dropped after `joinTimeoutMs`; so a slow watcher never pins the history.
+  `watchBehindMs` (15 s) of frames behind the newest input, less the spectate delay, is dropped (`watch-behind`); a seat that left counts
+  only up to its drop frame. A mid-fight watcher whose game never connects is dropped after `joinTimeoutMs`; so a slow watcher never pins
+  the history. A watcher and a fighter never share a name, even once a native one's lobby connection has closed (`JOIN` and `WATCH` both
+  check the match), and a leaving watcher takes out only the watcher of its name.
 - **The kept state.** Once everyone waiting has the state, the server keeps it (`Transfer.bytes`, with the inputs from its frame) for
-  `stateCacheMs` (60 s): the next watcher inside that window gets it and runs the inputs since, and no donor hears of it, so a wave of
-  watchers costs the donors one upload a minute at most and the server one state (a few MB) per fight. A joiner always gets a fresh state
-  (its seat is checked against the live room), which replaces the kept one.
+  `stateCacheMs` (60 s), cut to half of `watchBehindMs` (so 7.5 s): the next watcher inside that window gets it and runs the inputs since,
+  and no donor hears of it, so a wave of watchers costs the donors one upload per 7.5 s at most and the server one state (a few MB) per
+  fight. A state still on its way when its watchers leave runs on and is kept for the next watcher (a watcher that comes and goes costs
+  no second upload). A joiner always gets a fresh state (its seat is checked against the live room), which replaces the kept one.
 - **Stream sniping.** `--spectate-delay <seconds>` (0 by default) relays a watcher's inputs only once they are that old, so it sees the
   fight late and nothing else changes. A donor's state is the live fight, so with a delay a mid-fight watcher gets only a kept state at
-  least that old, else `watch-unsupported`.
+  least that old, else `watch-unsupported`; the delay must stay under the kept state's life (`wotm_server` refuses more than 7 s).
 - **End.** The match's end, its cancellation and the world's rotation take the watchers out with the members (the rotation with the same
   `world-rotating next=<city>` refusal, so their pages come back as watchers, `web/world.js storeWorldRejoin`). In the world, whoever
   stops watching leaves the lobby too (`LEFT WRLD`); in a private lobby the watcher stays a member for the next match, and a lobby left
