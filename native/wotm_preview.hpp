@@ -4,7 +4,7 @@
 //   - Sharpness (RESOLUTION, RENDER SCALE, ANTI-ALIASING): a 4x magnifier on a patch of the screen showing a building's corner and
 //     the wire against the sky. The patch is drawn at the line count it would have in the native frame (resolution x scale), with
 //     the chosen MSAA, then scaled to the window's line count with the presentation's bilinear filter (the frame's DrawTexturePro
-//     in wotm_live.inc); the magnifier enlarges it without filtering.
+//     in wotm_present.inc); the magnifier enlarges it without filtering.
 //   - Filter (TEXTURE FILTER): the ground out to the horizon, with the chosen filter (mipmaps and anisotropic as in
 //     Scene::applyTexFilter), under a 2x magnifier.
 //   - Aspect (ASPECT RATIO): the monitor (its shape) with the frame at the chosen aspect ratio, as in fullscreen (black bars), and

@@ -13,9 +13,13 @@ changes are in `measure.patch` (this folder) and are not merged.
 ## Results
 
 1. **The engine runs 12 monsters as it is** (stage plus 12 monster files fill `fileStatus`). 13 and 16 freeze while the level loads.
-   With a 32-slot `fileStatus` and native AI costumes (`measure.patch`, `WOTM_SCALE16=1`), **13 monsters run** (0 synctest
-   mismatches on native, Chromium and Firefox). 14 or more still crash, in `animCurveEvaluate`, with every other cause found so far
-   ruled out (section "13 monsters for real").
+   Past `fileStatus` the walls are two more retail tables (section "16 monsters for real"):
+   - `animMgrs[14]`: the 15th NGP file's animation manager overwrites the curve evaluators, so 14 monsters crash.
+   - `EnemyInfo::s_info`, which is `[15][15]` (not the `[16][15]` the header says): the 16th row overwrites the pedestrian groups,
+     so 16 monsters freeze.
+
+   With fixes for all three (`measure.patch`, `WOTM_SCALE16=1`), **16 monsters load and fight**, with 0 synctest mismatches on
+   native, Chromium and Firefox.
 2. **Simulated frame at 12 monsters, 30 Hz step, this Mac under load:** Chromium 11.8 ms, Firefox 19.3 ms, native 13.0 ms (wall
    clock). From 8 to 12 monsters each extra monster costs Chromium 0.76 ms, Firefox 1.0 ms, native 0.95 ms. Per monster it is
    cheaper from 2 to 8 (Chromium 0.60, native 0.65), so the cost grows faster than straight-line.
@@ -127,13 +131,13 @@ What blocks more than 12, in the order a 16-monster fight hits it:
    - `texIds`: about 14 per monster, so 16 need about 525 of 1,000.
    - Tables: `TheGame::m_slots` and `EnemyInfo` are sized for 16.
 
-What else 30 needs: everything sized 16 (`TheGame::m_slots` with the `Monster`s inline, `EnemyInfo::s_info[16][15]`, `m_monsters`'
+What else 30 needs: everything sized 16 (`TheGame::m_slots` with the `Monster`s inline, `EnemyInfo::s_info[15][15]`, `m_monsters`'
 room), and RAM. 30 monsters need about 39 MB above 32 MB, and only 28 MB exist below the map reserve, so the runtime RAM must
 grow past 64 MiB. That is the architecture report's D8.
 
-### 13 monsters for real, and what stops 14
+### 16 monsters for real: the two tables that stop the engine at 13 and 15
 
-`measure.patch` adds `native/runtime/wotm_scale16.inc` (on with `WOTM_SCALE16=1`), which does two things.
+`measure.patch` adds `native/runtime/wotm_scale16.inc` (on with `WOTM_SCALE16=1`, a measurement build only, never merged).
 
 **A 32-slot `fileStatus`.** In the translated game, only the 27 accessors in `file.cpp` use the table's addresses (a scan of every
 constant address and `lui`/`addiu` pair in `recomp/retail`). So the hook takes over all 27 and runs them on a 32-slot copy in the last
@@ -144,30 +148,87 @@ layer's readers: texture lookup and the load-end log. Two consequences:
 
 The 64 MB loader hook (`loadMonstersDBHigh`) writes the new table's next NGP slot.
 
-**AI costumes.** AI i reads `m_costume[2 + i]`. Entry 12 is `m_mode`, which all four loaders read, so the 11th AI keeps costume
-`m_mode` (2). The 12th to 15th AIs read Shell +0x2C14 to +0x2C20: three unnamed words and `m_mono`. None of the four loaders
-(`LoadMonstersDB`, `LoadTexture`, `LoadResTexture`, `InitPlayers`) reads those words, so the hook puts the asked costumes there for
-the duration of those calls and restores them on return.
+**AI costumes.** AI i reads `m_costume[2 + i]`:
+- Entry 12 is `m_mode`, which all four loaders read, so it is never written. The AI on it takes costume `m_mode`.
+- Entries 13 to 16 are Shell +0x2C14 to +0x2C20: three unnamed words and `m_mono`. None of `LoadMonstersDB`, `LoadTexture`,
+  `LoadResTexture` and `InitPlayers` reads them.
+- So the match setup writes the asked costumes there, and they stay until `InitPlayers` returns; then the four words get their
+  values back.
+- With 3 or 4 players, `wotm_split4.inc` moves players 3 and 4 onto the AI path during the load. Under `WOTM_SCALE16` its cap
+  goes from 10 to 14 entries, and it never writes entry 12.
 
-| Monsters (`WOTM_SCALE16=1`, Central) | Result |
+**Why 14 crashed: `animMgrs` has 14 slots.**
+- `animationSetGlobal` stores each loaded NGP file's animation manager in `animMgrs[slot]` (0x735690, `src/common/animation.cpp`,
+  "one per loaded NGP file"). It has 14 entries: the stage and 13 monsters.
+- Right behind it, at 0x7356C8, is `animEvalTable[6][3]`, the curve evaluators that `animCurveEvaluate` jumps through.
+- The 15th NGP file's manager lands on `animEvalTable[0][0]`, and the next hermite curve jumps into that file's data. Log with
+  `WOTM_SCALE16=2`, which logs without fixing:
+
+```
+[scale] animationSetGlobal: NGP slot 14's manager 0x2eadda0 goes to 0x07356c8 (animEvalTable word 0)
+[guest-branch:missing-target] kind=IndirectCall op=JALR source=0x1f20ac target=0x2eadda0 ... a2=0x7356c8
+```
+
+- Only `animCurveEvaluate` and the static initializer use the table (scan of `recomp/retail`). The five other users of `animMgrs`
+  loop to `getNgpFilesLoaded()`.
+- So the fix keeps a copy of the 18 evaluator words, taken at the first `animationSetGlobal` while the table is still intact.
+  `animCurveEvaluate` dispatches through the copy, and the table's 18 words become `animMgrs[14..31]`: room for 32 files.
+
+**Why 16 froze: `EnemyInfo::s_info` is `[15][15]`, not `[16][15]`.**
+- The pairwise enemy table (0x7CD570) has rows of 0x2D0 bytes (15 x 0x30: `getInfo` multiplies the slot by 0x2D0). The symbol is
+  0x2A30 bytes, which is 15 rows.
+- `include/game/enemy_info.h` declares `[16][15]`, and the 16-monster feasibility study copied that. Both are wrong.
+- With 16 slots, `EnemyInfo::update` writes the 16th row over 0x7CFFA0 to 0x7D0270: `__ti9FinalBoss`, `PedGroup::s_allPedGroups`
+  and the start of `PathNet::ped`.
+- The pedestrian groups then hold floats. `PedGroup::squishGlobal` hands `findInRange` a group whose count is 0 (or garbage). Its
+  binary search sets `hi = count - 1 = 0xFFFFFFFF`, `lo + hi` wraps, and the loop never ends. The watchdog showed `FROZE` at
+  `g_frame` 105.
+- Found with a write watch (below):
+
+```
+[watch] 0x07cffb0: 00814800 -> 4503f1ee, seen at the call to 0x1fe8c0 from pc 0x1fe8c0 (ra 0x1317cc); previous call 0x131250 ...
+```
+
+  0x131250 is `EnemyInfo::update`, and 0x1317CC is inside it.
+- The fix: nine functions compute the table's base themselves (`EnemyInfo::update`, `init`, `getInfo`, the five
+  `Monster::getClosestMonster*` and `Monster::getLookAtTarget`), so the table can't move. Instead, the 16th row lives in a guest side
+  buffer, 0x2D0 bytes in the map reserve. Guest RAM is in every rollback snapshot, so synctest stays exact.
+- The row is swapped into place only while one of those nine functions runs, with a depth count for nested calls. The data it
+  covers goes back on return.
+- If one of them returned somewhere else (an EE checkpoint unwind), the swap would not be safe. That is logged
+  (`16th row swap unsafe`), and it never happened.
+
+So without these fixes the engine's real ceiling is **13 monsters** (the stage plus 13 NGP files fill `animMgrs`). With
+`animMgrs` fixed, it is **15** (the pairwise table).
+
+**Write watch (`WOTM_WATCH=<hex address>,<bytes>`, in the patch).**
+- The runtime has no store barrier (`ps2TraceGuestWrite` is a no-op).
+- The watch compares the range at every guest call, through `dispatchGuestBranch`'s call-trace callback. That callback stays null
+  when the variable is unset, so the watch costs nothing when off.
+- It logs each changed word with the call being made and the call before it. The writer is the function running between the two.
+- Armed after `InitPlayers`.
+
+| Monsters (`WOTM_SCALE16=1`, Central, synctest 2 back) | Result |
 |---|---|
 | 12 (1 player, 11 AIs) | Runs, 0 mismatches |
-| 13 (1 player, 12 AIs) | Runs. `[scale] after LoadMonstersDB: 14 NGP` files; the last TEX ends at 0x30DA480, 16.9 MB above 32 MB. 0 synctest mismatches in 6 runs (native, Chromium, Firefox) |
-| 14 (1 player, 13 AIs), whichever monster is 14th (a second Shogun or a second Mantis) | Crash after the load: `[guest-branch:missing-target] kind=IndirectCall op=JALR source=0x1f20ac target=0x2eadda0`, `a0=0x20e818c` |
-| 14 (2 players, 12 AIs: no AI past `m_monsters[15]`) | The same crash, same `a0` |
-| 16 (4 players, 12 AIs) | Players 3 and 4 load through the AI path, so only 12 monsters load. It runs as 12 |
+| 13 (1 player, 12 AIs) | Runs, 0 mismatches in 6 timed runs (native, Chromium, Firefox) |
+| 14 (2 players, 12 AIs) | Before the `animMgrs` fix: crash in `animCurveEvaluate`. After it: runs, 1,800 checks, 0 mismatches |
+| 16 (4 players, 12 AIs) | Before the `s_info` fix: freezes at `g_frame` 105 in `PedGroup::findInRange`. After it: runs, 2,400 checks, 0 mismatches, 16 monsters in the round log, 6 rounds ended in 150 s. 0 mismatches in 6 more timed runs (native, Chromium, Firefox) |
+| 1 player + 15 AIs | Not a layout the engine has: AIs live in `m_monsters[4..15]`, so the 13th AI writes `m_monsters[16]`. 16 is 4 players (here AI-controlled) and 12 AIs |
 
-What the 14-monster crash is:
-- The call is `animCurveEvaluate`'s jump through `animEvalTable[curveType][dataType]` (`src/common/AnimCurve.cpp`). The index is
-  18, past the 6 x 3 table, so the curve header at `0x20E818C` holds garbage.
-- That address is near the end of the first monster's NGP (0x2000000 to 0x20EA280).
-- The `[scale]` dumps show NGP, RES and TEX back to back with no overlap at 14 and 16, so no file lands on another.
-- Ruled out as causes: the file table, the slots in `m_monsters`, the costumes, and the monster's type.
+Frame cost at 16, 4 players (4 quadrant views, so every frame walks the scene 4 times), 2 interleaved rounds, 0 mismatches (`sh
+tools/scale_measure.sh --configs 12@2,16@2 --env WOTM_SCALE16=1 --env WOTM_PLAYERS=4`):
 
-Something else has room for exactly 13 monsters and corrupts the first monster's animation data. The runtime has no write
-watchpoint (`ps2TraceGuestWrite` is a no-op), and that is what finding it needs: a store barrier on that range that names the writer.
+| ms per simulated frame, 30 Hz, 4 players | 12 | 16 | per extra monster |
+|---|---|---|---|
+| Chromium | 17.55 (18.73, 16.37) | 19.69 (19.62, 19.76) | 0.54 |
+| Firefox | 25.57 (25.36, 25.77) | 31.38 (31.36, 31.39) | 1.45 |
+| native | 12.61 (14.07, 11.14) | 15.77 (18.38, 13.16) | 0.79 |
 
-Frame cost at 13, same method as above (2 interleaved rounds, 0 mismatches, `sh tools/scale_measure.sh --configs 12@2,13@2 --env
+These are with 4 views. With 1 view, 12 monsters cost Chromium 10.7 ms and Firefox 16.4 ms in the same week (above). Firefox at
+16 monsters and 4 views takes 31 ms of the 33 ms frame, on this M1 Max.
+
+Frame cost at 13, 1 player (2 interleaved rounds, 0 mismatches, `sh tools/scale_measure.sh --configs 12@2,13@2 --env
 WOTM_SCALE16=1`):
 
 | ms per simulated frame, 30 Hz | 12 | 13 |
@@ -176,9 +237,16 @@ WOTM_SCALE16=1`):
 | Firefox | 16.41 (16.34, 16.47) | 16.44 (15.46, 17.42) |
 | native | 11.74 (15.57, 7.91) | 8.32 (8.06, 8.57) |
 
-The 13th monster adds 0.3 ms in Chromium and nothing measurable in Firefox. Native is noise: one 12-monster round sat in a load
-spike. The machine was lighter than in the first round (12 monsters: Chromium 10.7 against 11.8, Firefox 16.4 against 19.3), so
-these numbers are not comparable with the table above. The estimates for 16 and 30 above still use the 8 to 12 slope.
+Native is noise: one 12-monster round sat in a load spike.
+
+**What landing 16 in the game takes (not done here; it forks the simulation id):**
+- The three fixes above as real hooks: `fileStatus`, `animMgrs`, and the `s_info` row.
+- AI costumes with a real home instead of borrowed Shell words.
+- Textures for monsters past the 12th in the native drawing (it reads the retail `fileStatus`).
+- The caps: `kMatchMaxAIs`, the menu, `kMaxPlayers`.
+- Correcting `include/game/enemy_info.h` to `[15][15]`. That is a header change, so it goes through `gate.sh`.
+
+Past 16, `TheGame::m_slots` (16 `Monster`s inline) and `m_monsters[16]` are the next walls.
 
 Seen in passing, not investigated: the 12-monster runs log `[match] round N ended` a few times with the same health values (4 in the
 120 s scene run).
@@ -367,7 +435,9 @@ Area of interest and quantization need neither: they reshape the existing `Scene
 - Scene bytes: `sh tools/synctest.sh --match 3,1,2,4,5,7,8,9,1 --step 2 --seconds 120 WOTM_SYNCTEST=0 WOTM_SCENEBYTES=<file>`, then
   `python3 tools/scene_bytes.py <file> --hz 30 --skip 60`.
 - 13 monsters: add `WOTM_SCALE16=1` to the game's environment (`synctest.sh ... WOTM_SCALE16=1`, `scale_measure.sh --env
-  WOTM_SCALE16=1`).
+  WOTM_SCALE16=1`). 16 monsters: also `WOTM_PLAYERS=4` (4 players under the AI plus 12 AIs), with the 16-monster list
+  `3,1,2,4,5,7,8,9,10,11,3,1,2,4,5,7,1`. `WOTM_SCALE16=2` logs the `animMgrs` overflow without fixing it.
+- Write watch: `WOTM_WATCH=<hex address>,<bytes>` (up to 256 bytes; armed after `InitPlayers`).
 - Stream cuts: record with `WOTM_SCENEBYTES_ALL=1` as well, then
   `python3 tools/scene_cut.py <file> --hz 30 --skip 200 --frames 1500 --near 600 --far 1500` (`--frames` bounds the run time).
 - The record files are about 3 to 4 MB per second of fight (5 to 8 with `WOTM_SCENEBYTES_ALL`). They are disposable, and this run's were deleted after reading.

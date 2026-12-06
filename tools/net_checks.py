@@ -129,6 +129,8 @@ CHECKS = {
                        expect=r'\[net\] match ended by QUIT', reject='second level load'),
     # different mods (player 2 without the repo's mods): the mods digest is part of the configuration hash and the server rejects it
     'different_mods': dict(player_env='2:WOTM_MODS=0', secs=30, expect_refused='game configuration differs'),
+    # a PC launched without WOTM_LOCALPLAYER (the game's split screen) next to one with it (one view per player): different states, refused at join
+    'local_player_missing': dict(player_env='2:WOTM_LOCALPLAYER=', secs=30, expect_refused='game configuration differs'),
     # training on one PC only: outside the configuration hash and it changes the game state, so online it is ignored
     'training_online': dict(player_env='1:WOTM_TRAINING=1;PS2X_PAD=24:0.3:start;25:0.3:up;26:0.3:cross', secs=40,
                             expect=r'1:\[training\] WOTM_TRAINING ignored|||\[dialog\] 0 opened'),

@@ -628,6 +628,8 @@ namespace
 #endif
 }
 
+bool g_wotmVu0ClearState = false;
+
 void wotmVu0UseBase(bool base)
 {
     readModes();

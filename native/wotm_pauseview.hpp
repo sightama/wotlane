@@ -1,5 +1,5 @@
 // ABOUTME: Which snapshot the present draws as the local player's view in a network match: the live one, the one held from before the
-// ABOUTME: fight's pause (PAUSE ALL runs only view 0), or none (view 0). Pure; used by wotm_live.inc, tested in native/tests.
+// ABOUTME: fight's pause (PAUSE ALL runs only view 0), or none (view 0). Pure; used by wotm_present.inc, tested in native/tests.
 #pragma once
 
 #include <memory>

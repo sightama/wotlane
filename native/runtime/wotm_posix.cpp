@@ -36,7 +36,7 @@ unsigned long GetModuleFileNameA(void *module, char *path, unsigned long size)
 #endif
 }
 
-// Crash stack trace, called once by crashSignal (wotm_live.inc) from the signal handler: the first frames are the handler's own.
+// Crash stack trace, called once by crashSignal (wotm_window.inc) from the signal handler: the first frames are the handler's own.
 // Each frame is module+offset with the nearest exported symbol; for exact names: atos -o wotm -l <load address> <address> (macOS)
 // or addr2line -f -C -e wotm <offset> (Linux).
 void wotmCrashTrace(void *signalContext)
@@ -78,7 +78,7 @@ void wotmCrashTrace(void *signalContext)
 }
 
 #ifdef __APPLE__
-// Borderless fullscreen on macOS (setFullscreen in wotm_live.inc): the window covers the screen, but the menu bar and the Dock stay
+// Borderless fullscreen on macOS (setFullscreen in wotm_window.inc): the window covers the screen, but the menu bar and the Dock stay
 // on top of it unless the app hides them, and raylib/GLFW only do that for exclusive fullscreen. macOS applies these options only
 // while the game is the active app (switching to another app brings the Dock back). Called through the Objective-C runtime, so
 // this file stays C++.

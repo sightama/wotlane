@@ -9,7 +9,7 @@ PS2 it doesn't fit (not enough RAM).
 |---|---|---|
 | `TheGame::m_slots` (the `Monster`s, stride 0x11190) | `game.h`, 0xB80 | 16 |
 | `TheGame::m_slotInteractive` | 0x1203FC | 16 |
-| `EnemyInfo::s_info` (pairwise table, rebuilt every frame) | `enemy_info.h` | `[16][15]` |
+| `EnemyInfo::s_info` (pairwise table, rebuilt every frame) | `enemy_info.h` | `[16][15]` in the header; retail is `[15][15]` (0x2A30 bytes, rows of 0x2D0), `2026-12-05/scale-measurements` |
 | `m_monsters` (pointers: players at 0..3, AIs from 4 on) | 0x120380 | the header says `[8]`, but there are 0x20 free bytes up to 0x1203C0: **16** fit. Endurance already writes `m_monsters[8]` (1 player + 5 AIs, `screen.cpp`, `m_numAIs = 5`) |
 | `hdIgnored` (cs ignored in collision) | `hd.cpp` | 32 |
 | `Interactives` | | 1024 (the fight uses 180..400) |

@@ -33,5 +33,9 @@ void wotmVu0NativeRun(WotmVu0Fn fn, VU1State &state, uint8_t *vu0Data);
 // normalized as it is (false, the default). Same results either way; the switch is for timing one against the other (WOTM_SIMAB).
 // EE thread only.
 void wotmVu0UseBase(bool base);
+// Whether the wrapper clears the whole VU1State before it copies the EE context's VU0 registers in, as the interpreter's execute
+// does (true), or only copies them (false, the default: a program reads nothing else of the state, and sets what it writes).
+// Same results either way; the switch is for timing one against the other (WOTM_SIMAB=wrap). EE thread only.
+extern bool g_wotmVu0ClearState;
 
 #endif

@@ -1,7 +1,8 @@
-// ABOUTME: WOTM_SIMAB: times the VU0 programs' two arithmetic paths against each other in one fixed-step run, alternating them every
+// ABOUTME: WOTM_SIMAB: times two ways of running the VU0 programs against each other in one fixed-step run, alternating them every
 // ABOUTME: frame and logging each one's game-thread CPU time per frame. Included by wotm_overrides.cpp; called at the frame boundary.
-// The two paths (old: every operand normalized, vu0base; new: an operand the generator proved normalized taken as it is, vu0fast)
-// leave the same bits, so they can alternate frame by frame inside one game: other load on the machine hits both alike. Every 600 played frames a [simab]
+// WOTM_SIMAB=vu0: the arithmetic (old: every operand normalized, vu0base; new: an operand the generator proved normalized taken as it
+// is, vu0fast). WOTM_SIMAB=wrap: the wrapper (old: the whole VU1State cleared before the registers are copied in; new: only the copy).
+// Either pair leaves the same bits, so they can alternate frame by frame inside one game: other load on the machine hits both alike. Every 600 played frames a [simab]
 // line gives each path's mean per played and per redone frame (a rollback's or the synctest's) and the mean difference of consecutive
 // old/new pairs of played frames with its spread. tools/simspeed.sh runs it.
 
@@ -25,24 +26,33 @@ namespace wotm_simab
 #endif
     }
 
-    bool on()
+    // what alternates: "vu0" (the arithmetic paths), "wrap" (the wrapper clearing the state before its copy, old, or only copying,
+    // new), or nullptr (off)
+    const char *what()
     {
-        static const bool s_on = [] {
+        static const char *const s_what = []() -> const char * {
             const char *e = std::getenv("WOTM_SIMAB");
             if (!e)
-                return false;
+                return nullptr;
             if (std::strcmp(e, "vu0") == 0)
             {
                 // either mode picks the copy the VU0 lookup returns over the old arm's, so both arms would time the same code
                 if (std::getenv("WOTM_VU0_EXACT") || std::getenv("WOTM_VU0AB"))
                     std::fprintf(stderr, "[simab] WARNING: WOTM_VU0_EXACT or WOTM_VU0AB is set: old and new run the same copy, the "
                                          "difference measures nothing\n");
-                return true;
+                return "vu0";
             }
-            std::fprintf(stderr, "[simab] WOTM_SIMAB=%s: expected vu0; off\n", e);
-            return false;
+            if (std::strcmp(e, "wrap") == 0)
+                return "wrap";
+            std::fprintf(stderr, "[simab] WOTM_SIMAB=%s: expected vu0 or wrap; off\n", e);
+            return nullptr;
         }();
-        return s_on;
+        return s_what;
+    }
+
+    bool on()
+    {
+        return what() != nullptr;
     }
 
     struct Stats
@@ -63,9 +73,9 @@ namespace wotm_simab
         const auto mean = [&](int redone, int v) { return s.frames[redone][v] ? s.ms[redone][v] / s.frames[redone][v] : 0.0; };
         const double n = (double)s.pairs, meanDiff = n > 0 ? s.sumDiff / n : 0.0;
         const double sd = n > 1 ? std::sqrt(std::max(0.0, (s.sumDiff2 - n * meanDiff * meanDiff) / (n - 1))) : 0.0;
-        std::fprintf(stderr, "[simab] vu0, %llu played frames: old %.3f ms, new %.3f ms; %llu pairs, new - old %.3f ms (sd %.3f, se %.4f); "
+        std::fprintf(stderr, "[simab] %s, %llu played frames: old %.3f ms, new %.3f ms; %llu pairs, new - old %.3f ms (sd %.3f, se %.4f); "
                              "redone frames: old %.3f ms (%llu), new %.3f ms (%llu) (%s per frame)\n",
-                     (unsigned long long)g_played, mean(0, 0), mean(0, 1), (unsigned long long)s.pairs, meanDiff, sd,
+                     what(), (unsigned long long)g_played, mean(0, 0), mean(0, 1), (unsigned long long)s.pairs, meanDiff, sd,
                      n > 0 ? sd / std::sqrt(n) : 0.0, mean(1, 0), (unsigned long long)s.frames[1][0], mean(1, 1),
                      (unsigned long long)s.frames[1][1], kClock);
     }
@@ -103,7 +113,10 @@ namespace wotm_simab
         if (!on())
             return;
         g_new = (g_played & 1u) != 0;
-        wotmVu0UseBase(!g_new);
+        if (std::strcmp(what(), "wrap") == 0)
+            g_wotmVu0ClearState = !g_new;
+        else
+            wotmVu0UseBase(!g_new);
         g_start = threadCpuMs();
     }
 }

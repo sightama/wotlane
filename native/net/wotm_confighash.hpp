@@ -2,6 +2,7 @@
 // ABOUTME: hash (runtime/wotm_sync.inc), and which part differs when the server refuses a player whose hash differs from the others'.
 #pragma once
 
+#include <cstdlib>
 #include <string>
 
 namespace wotm_net::confighash
@@ -14,7 +15,9 @@ namespace wotm_net::confighash
                                             "WOTM_SAVEJSON", "WOTM_FREECAM", "WOTM_KILLTARGET", "WOTM_30HZ",   "WOTM_MODE",
                                             "WOTM_NETBOTS", "PS2X_NOOP"};
 
-    // "NAME=value;" for every variable in kVars, in order (unset = empty); `get` looks a variable up (std::getenv in the game)
+    // "NAME=value;" for every variable in kVars, in order (unset = empty); `get` looks a variable up (std::getenv in the game). Then
+    // whether WOTM_LOCALPLAYER names a seat (1 or more, as wotm_multi::perPlayerViews reads it): that gives a 2-player fight one view
+    // per player, which the game state shows, while the seat itself is each PC's own and stays out
     template <typename Getenv>
     std::string envText(Getenv get)
     {
@@ -24,6 +27,9 @@ namespace wotm_net::confighash
             const char *value = get(name);
             all += std::string(name) + "=" + (value ? value : "") + ";";
         }
+        const char *local = get("WOTM_LOCALPLAYER");
+        if (local && std::atoi(local) >= 1)
+            all += "WOTM_LOCALPLAYER?;";
         return all;
     }
 
