@@ -5,12 +5,12 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const K = createRequire(import.meta.url)('./kd_overlay.js');
-const { TRACKED, DEATHS, KILLS, readKd, kdText, standings, watchKd } = K;
+const { TRACKED, DEATHS, KILLS, readKd, kdText, standings, shownRows, watchKd } = K;
 
 // cells as the game publishes them: 0 session, 1 fighters, 2 target, 3 rounds, 4 winner, then type and wins per fighter (5 + 2 i), and
 // for kills and deaths: TRACKED = 1 when the game counts deaths, DEATHS + i each fighter's
 const cells = ({ session = 1, fighters, tracked = 0, deaths = [] }) => {
-  const c = new Array(KILLS + 8).fill(0);
+  const c = new Array(KILLS + 16).fill(0);
   c[0] = session;
   c[1] = fighters.length;
   fighters.forEach(([type, wins], i) => { c[5 + 2 * i] = type; c[6 + 2 * i] = wins; });
@@ -38,7 +38,34 @@ test('once the game counts K/D, kills come from its own cells (the game keeps ro
   assert.deepEqual(read(c).fighters.map((f) => f.kills), [0, 0, 4]);
 });
 
-test('TRACKED carries the slots counted, so fighters past the score\'s own (players 5 to 8) are read too', () => {
+test('the standings show the top 8 and, ranked lower, your own row: 16 rows would run off a phone screen', () => {
+  const rows = Array.from({ length: 16 }, (_, slot) => ({ slot, rank: slot + 1, you: slot === 12 }));
+  assert.deepEqual(shownRows(rows).map((r) => r.slot), [0, 1, 2, 3, 4, 5, 6, 7, 12]);
+  rows[12].you = false; rows[3].you = true;
+  assert.deepEqual(shownRows(rows).map((r) => r.slot), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(shownRows(rows.slice(0, 6)).length, 6);
+});
+
+test('the seats counted stop at 16', () => {
+  const c = new Array(KILLS + 16).fill(0);
+  c[0] = 1; c[TRACKED] = 20;
+  assert.equal(read(c).fighters.length, 16);
+});
+
+test('a world of 16 seats: every seat\'s kills and deaths are read, in the cells after the score\'s 8 fighters', () => {
+  assert.deepEqual([TRACKED, DEATHS, KILLS], [21, 22, 38]);   // native/wotm_matchresult.hpp kKdTracked, kKdDeaths, kKdKills
+  const c = new Array(KILLS + 16).fill(0);
+  c[0] = 1; c[1] = 4;
+  c[TRACKED] = 16;
+  c[DEATHS + 15] = 2; c[KILLS + 15] = 5; c[KILLS + 8] = 1;
+  const r = read(c);
+  assert.equal(r.fighters.length, 16);
+  assert.deepEqual(r.fighters[15], { type: -1, kills: 5, deaths: 2 });
+  assert.equal(r.fighters[8].kills, 1);
+  assert.equal(standings(r, [], 15).find((s) => s.you).kills, 5);
+});
+
+test('TRACKED carries the slots counted, so fighters past the score\'s own (players 5 and up) are read too', () => {
   const c = cells({ fighters: [[3, 0], [1, 0], [5, 0], [2, 0]], tracked: 6, deaths: [0, 0, 0, 0, 2, 3] });
   c[KILLS + 4] = 1; c[KILLS + 5] = 7;
   const r = read(c);

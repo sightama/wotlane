@@ -70,7 +70,7 @@ function cellsFor({ seq = 2, count = 2, slots = [[0, 0, 0], [300, 400, 0]], cam 
 }
 
 test('the cell layout is the native one', () => {
-  assert.deepEqual({ ...CELLS }, { seq: 0, slots: 1, has: 2, pos: 10, camOk: 34, camPos: 35, camFwd: 38, camUp: 41, camRight: 44, height: 47, total: 55 });
+  assert.deepEqual({ ...CELLS }, { seq: 0, slots: 1, has: 2, pos: 18, camOk: 66, camPos: 67, camFwd: 70, camUp: 73, camRight: 76, height: 79, total: 95 });
 });
 
 test('readPositions keeps a read whose sequence number is even and the same before and after', () => {
@@ -89,6 +89,16 @@ test('readPositions keeps a read whose sequence number is even and the same befo
   assert.equal(readPositions(() => undefined), null);   // no game yet
   const empty = cellsFor({ count: 0, slots: [] });
   assert.equal(readPositions((i) => empty[i]), null);   // menus
+});
+
+test('readPositions: a world of 16 seats, the 16th seat\'s position included', () => {
+  const slots = Array.from({ length: 16 }, (_, i) => [i, 0, 0]);
+  const c = cellsFor({ slots, count: 16 });
+  const p = readPositions((i) => c[i]);
+  assert.equal(p.slots.length, 16);
+  assert.deepEqual(p.slots[15], [15, 0, 0]);
+  c[CELLS.slots] = 20;   // a count past the 16 published slots reads 16
+  assert.equal(readPositions((i) => c[i]).slots.length, 16);
 });
 
 test('voiceMix: flat with no positions, by distance and side in the fight, and the hearing gate', () => {

@@ -10,7 +10,7 @@ const Score = typeof module !== 'undefined' && module.exports ? require('./match
 // kills shown are those (a game that publishes fewer cells reads 0 for these cells: kills alone, without deaths).
 const TRACKED = 21;
 const DEATHS = 22;
-const KILLS = 30;
+const KILLS = 38;   // DEATHS + 16: every seat of a world of 16 (wotm_matchresult.hpp kMaxSeats)
 const POLL_MS = 250;
 const NBSP = ' ';
 
@@ -18,7 +18,7 @@ const NBSP = ' ';
 function readKd(cell) {
   const score = Score.readResult(cell);
   const n = (i) => { const v = Number(cell?.(i)); return Number.isFinite(v) ? v : 0; };
-  const counted = score.session ? Math.max(0, Math.min(8, n(TRACKED))) : 0;
+  const counted = score.session ? Math.max(0, Math.min(16, n(TRACKED))) : 0;
   const tracked = counted >= 1;
   // the score lists the monsters the game calls players (at most 4); the other seats of a bigger match are counted too, with no type
   const fighters = Array.from({ length: tracked ? Math.max(counted, score.fighters.length) : score.fighters.length }, (_, i) => score.fighters[i] ?? { type: -1, wins: 0 });
@@ -59,6 +59,15 @@ function standings(kd, names, you) {
   return rows;
 }
 
+// The standings rows the list shows: the top 8, and your own row after them when you rank lower (a world of 16 seats would run the
+// list off a phone's screen)
+const SHOWN = 8;
+function shownRows(rows) {
+  const top = rows.slice(0, SHOWN);
+  const mine = rows.findIndex((r) => r.you);
+  return mine >= SHOWN ? [...top, rows[mine]] : top;
+}
+
 // Keeps `main` (your K/D text) and `list` (the standings) current from the cells; `root` shows while a session runs. `makeItem` turns a
 // standings row into a list element. Returns a function that stops it.
 function watchKd({ root, main, list, cell, names, you, setTimer, clearTimer, makeItem }) {
@@ -73,7 +82,7 @@ function watchKd({ root, main, list, cell, names, you, setTimer, clearTimer, mak
     shown = key;
     const mine = rows.find((r) => r.you) ?? { kills: 0, deaths: kd.tracked ? 0 : null };
     main.textContent = kdText(mine.kills, mine.deaths);
-    list.replaceChildren(...rows.map(makeItem));
+    list.replaceChildren(...shownRows(rows).map(makeItem));
   }, POLL_MS);
   return () => clearTimer(id);
 }
@@ -96,6 +105,6 @@ function mountKd({ doc, cell, names, you, setTimer, clearTimer, focus }) {
   return watchKd({ root, main, list, cell, names, you, setTimer, clearTimer, makeItem });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { TRACKED, DEATHS, KILLS, readKd, readKdStable, kdText, standings, watchKd, mountKd };
-else Object.assign(globalThis, { wotmKd: { TRACKED, DEATHS, KILLS, readKd, readKdStable, kdText, standings, watchKd, mountKd } });
+if (typeof module !== 'undefined' && module.exports) module.exports = { TRACKED, DEATHS, KILLS, readKd, readKdStable, kdText, standings, shownRows, watchKd, mountKd };
+else Object.assign(globalThis, { wotmKd: { TRACKED, DEATHS, KILLS, readKd, readKdStable, kdText, standings, shownRows, watchKd, mountKd } });
 })();

@@ -16,7 +16,7 @@
 
 namespace wotm::voicepos
 {
-constexpr int kSlots = matchresult::kMaxFighters;   // monster slots, in MATCH seat order (players first)
+constexpr int kSlots = matchresult::kMaxSeats;   // monster slots, in MATCH seat order (players first): every seat of a world of 16
 constexpr uint32_t kCs = 0xC, kCsPos = 0x10;          // Monster: its _cs pointer; _cs: the world position (x, y, z)
 constexpr uint32_t kBodyHeight = 0xB4, kHeightAboveCog = 0xB8;   // Monster: its height is their sum (Monster::getHeight, ungrown)
 
