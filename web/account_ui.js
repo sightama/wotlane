@@ -1,6 +1,6 @@
 // ABOUTME: The Saves tab's Account section: sign in (the accounts service's /api/signin page), saves that sync with the account by themselves
-// ABOUTME: (web/auto_sync.js), the choice when both sides have new progress, sign out (here or everywhere), and delete my account.
-import { accountsApi, syncSaves, settleConflict, forgetAccount } from './cloud_saves.js';
+// ABOUTME: (web/auto_sync.js), the choice when both sides have new progress, Restore from account, sign out, and delete my account.
+import { accountsApi, syncSaves, settleConflict, forgetAccount, startFresh, restoreFromAccount, deleteEverywhere } from './cloud_saves.js';
 import { gameRunningElsewhere } from './gamelock.js';
 import { autoSync, syncedText } from './auto_sync.js';
 
@@ -10,7 +10,9 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const brief = (s) => (s.files ? `${plural(s.slots.length, 'adventure slot', 'adventure slots')}, ${s.tokens ?? 0} battle tokens` : 'no saves');
 
 // `confirm({text, ok, run})`: the Saves tab's own yes/no; `refreshSaves()`: redraws the tab after the saves changed. Returns
-// {savesChanged()}: the Saves tab changed this browser's saves (a restore, a delete), so they sync after a quiet moment; {signedIn()}
+// {savesChanged()}: the Saves tab changed this browser's saves (a restore, a delete), so they sync after a quiet moment; {state()}: 'in',
+// 'out' or 'checking' (the service has not answered yet); {startFresh()} and {deleteEverywhere()}: Delete all's two choices signed in, for
+// the account's side (the Saves tab deletes this browser's saves)
 export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory = globalThis.localStorage }) {
   const say = (text) => { $('accountMsg').textContent = text; };
   let email = null;
@@ -18,6 +20,7 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
   let pending = null;   // the conflict the choice on screen answers
   let synced = null;    // when the last sync finished (ms), for the status line
   let downloaded = false;   // the last sync brought the account's saves in (what was here is kept as an automatic backup)
+  let later = false;    // a hidden page's sync left a download or a choice for when the page shows again
 
   // the status line: how long ago the saves synced, kept current while it shows that
   const status = () => syncedText(synced, Date.now()) + (downloaded ? ' Your account\'s saves were brought in; what was here is kept as an ' +
@@ -26,12 +29,15 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
 
   function show(me) {
     email = me?.email ?? null;
+    const checking = !me && unreached;
     $('accountText').textContent = me
       ? `Signed in as ${me.email}. Your saves sync with your account by themselves; a game's progress goes up when you quit it to the menu, ` +
         'so quit before you play on another device.'
-      : 'Sign in to keep your saves on the server and carry on with your campaign from any browser. Optional: everything works without it.';
-    $('signIn').hidden = Boolean(me);
+      : checking ? 'Checking your account...'
+        : 'Sign in to keep your saves on the server and carry on with your campaign from any browser. Optional: everything works without it.';
+    $('signIn').hidden = Boolean(me) || checking;
     for (const id of ['signOut', 'signOutEverywhere', 'deleteAccount']) $(id).hidden = !me;
+    $('restoreFromAccount').hidden = !me?.saves;
   }
 
   function ask(conflict) {
@@ -52,7 +58,10 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
     } else if (result.state === 'error') {
       say(`Could not sync: ${result.message}`);
     } else if (result.state === 'later') {
+      later = true;
       say(status());
+    } else if (result.state === 'fresh') {
+      say('This browser started fresh. Your account keeps its saves: Restore from account brings them here.');
     } else if (result.state !== 'signed-out') {
       synced = Date.now();
       downloaded = result.state === 'downloaded';
@@ -96,7 +105,13 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
   }
   const auto = autoSync({ run: syncByItself });
   // best effort: a hidden page may be closed or frozen next, and a closing one may not finish the sync
-  document.addEventListener('visibilitychange', () => { if (document.hidden) auto.flush(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) auto.flush();
+    else if (later) {
+      later = false;
+      auto.request();
+    }
+  });
   window.addEventListener('pagehide', () => auto.flush());
 
   $('signIn').addEventListener('click', () => { location.href = '/api/signin'; });
@@ -130,6 +145,15 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
   $('signOut').addEventListener('click', signOut(() => api.logout(), 'Signed out. Your saves stay in this browser.'));
   $('signOutEverywhere').addEventListener('click', signOut(() => api.logoutEverywhere(),
     'Signed out on every device. Your saves stay in this browser and in your account.'));
+  $('restoreFromAccount').addEventListener('click', () => confirm({
+    text: 'Bring your account\'s saves into this browser? What is here now is kept as an automatic backup first.',
+    ok: 'Restore from account',
+    // the Saves tab holds `wotlane-saves` while this runs
+    run: async () => {
+      say('Syncing...');
+      await report((await gameRunningElsewhere(navigator.locks)) ? BUSY : await restoreFromAccount({ root: await root(), api, memory }));
+    },
+  }));
   $('deleteAccount').addEventListener('click', () => confirm({
     text: `Delete your account (${email}) and every save kept on the server? This browser's saves stay here. Server backups that still ` +
       'hold them are gone within 14 days.',
@@ -155,5 +179,10 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
     if (me || unreached) auto.flush();   // the return from sign-in, and the end of a game, land here too
   })();
 
-  return { savesChanged: () => auto.request(), signedIn: () => email !== null };
+  return {
+    savesChanged: () => auto.request(),
+    state: () => (email ? 'in' : unreached ? 'checking' : 'out'),
+    startFresh: () => startFresh({ api, memory }),
+    deleteEverywhere: () => deleteEverywhere({ api, memory }),
+  };
 }

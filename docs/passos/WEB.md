@@ -242,8 +242,12 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   (`web/auto_sync.js`): at page load (which covers the return from sign-in and the end of a game, which reloads the page), 2 s after a
   restore or delete on the Saves tab, and when the page is hidden or closed (best effort, upload only: a hidden page may be killed
   mid-write, so what would download or ask waits for the page in front). A game tab closed without quitting keeps its progress in this
-  browser until a page of the site loads again. Signed in, Delete all says the account's saves come back at the next sync (this browser
-  holding no saves always downloads). A service out of reach keeps the section signed in. A sync that fails waits 30 s before the next
+  browser until a page of the site loads again; a download or a choice a hidden page left waits until it shows again. Signed in, Delete
+  all offers "Start fresh on this device" (the account keeps its saves; this browser neither downloads nor uploads until Restore from
+  account, `fresh` in `wotlane.cloudSaves`) and "Delete everywhere" (`DELETE /api/saves` with the version this browser last synced, then
+  this browser's saves; other signed-in browsers keep theirs and send them up at their next sync). Restore from account shows while the
+  account has saves and brings them in, this browser's kept as an automatic backup. A service out of reach keeps the section signed in;
+  at page load it shows "Checking your account..." until the service answers. A sync that fails waits 30 s before the next
   try, twice as long after each further failure, up to 30 min (the service allows 30 uploads an hour). A status line under the text says
   "Saves synced 2 min ago", "Syncing..." or the error. No sync starts by itself while a choice waits or a game runs. With no game running in this browser and one
   sync at a time across its tabs (Web Lock `wotlane-saves`, which a game started meanwhile waits for before it reads its saves, `web/boot.js`), it compares this browser's saves (a SHA-256 of every file's name and bytes),
@@ -254,7 +258,8 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   a choice waits. A browser's saves never give way to no saves. `cloud_saves.test.mjs` runs the sync between fake file systems and the
   real service; `node tools/browser_mp_test/account_saves.mjs [--browser chromium|chrome|firefox]` signs two muted browser profiles in
   with the dev identity (`tools/serve_web.py --api` sends `/api/*` to the service and leaves `/api/signin` out of isolation, as the
-  site's Caddy does) and carries saves across by the automatic sync, settles a conflict, signs out everywhere and deletes the account;
+  site's Caddy does) and carries saves across by the automatic sync, settles a conflict, signs out everywhere, deletes the account, and
+  takes Delete all's two choices and Restore from account;
   `--keep-shots <dir>` keeps screenshots, the Account section at phone and desktop width among them. `auto_sync.test.mjs` covers the
   quiet moment, one sync at a time and the waits after failures.
 - **Accounts service (optional sign-in that keeps saves):** `accounts/wotlane_accounts.mjs` (Node 18 or later, no packages) on
@@ -274,7 +279,8 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   ends every session for good, also when the same Google account signs up again. Routes: `GET /api/config` (the client id; 404 when
   sign-in is off), `GET /api/me` (email and the saves' version, size, hash, upload time), `GET /api/saves` (the zip, `ETag` its version),
   `PUT /api/saves` (a zip of at most 512 KB with `X-Saves-Hash` and `If-Match: "<version>"` or `If-None-Match: *`; 412 with the server's
-  version when another upload came first), `POST /api/auth/logout`, `POST /api/auth/logout-everywhere` (every session of the account; the
+  version when another upload came first), `DELETE /api/saves` (`If-Match: "<version>"`: the newest and previous zips go and `saves.json`
+  becomes `{version, deleted: true}`, so versions keep counting and a browser that saw an older one gets 412), `POST /api/auth/logout`, `POST /api/auth/logout-everywhere` (every session of the account; the
   saves stay), `DELETE /api/me` (delete my data: account, saves and every session).
   Every request that changes something sends `X-Wotlane: 1`. Limits: 10 sign-ins a minute per address, 20 new accounts a day per address,
   30 uploads an hour per account (an IPv6 /64 counts as one address; each limit remembers at most 20000 keys), one upload body per account
