@@ -101,3 +101,52 @@ as tested, and a fight's size never forks what a client runs. It also means:
 
 Size: about 4,000 to 8,000 lines (the report's 5,000 to 10,000 included area of interest inside the simulation). Risk: a missed raw
 offset corrupts memory silently, which `WOTM_WATCH` and the synctest find only when that path runs.
+
+## 8. The method chosen: remap sites in the recompiled code (Lane, 2026-12-06)
+
+The functions of section 2 are 23,311 MIPS instructions (`slotsizes.py`). Rewriting them by hand would have to reproduce the PS2's
+float rules bit for bit in functions such as `Hud::update` (3.6 KB) and `StateZapAttack::update` (4.6 KB). Instead, the recompiled code
+stays as it is, and only the instructions that turn a slot index into an address get a remap:
+
+- **Value sites (slots):** the instruction that forms `this + i * 0x11190 + K` (a `Monster` pointer, or a field of one). Right after it,
+  a value in slots 16 to 23 (`this + K + 16 * 0x11190` up to `+ 24 * 0x11190`) is rebased onto a native table of 8 more `Monster`s.
+  Everything that follows (field accesses, the pointer stored into `m_monsters`, the calls it is passed to) uses the rebased pointer.
+- **Address sites (`m_monsters`, `m_slotInteractive`):** the load or store whose address is entry 16 to 23 of those arrays (`this +
+  0x1203C0` and up, where the fields after them start) is rebased onto native arrays of 8 more entries.
+- **The check is inline, its constants fixed at recompile time** (`TheGame` is at 0x2B35A0): `if (v - lo < span) v += delta`. In a
+  fight of 16 or fewer no value reaches those ranges, so it runs the original code to the bit, with no call.
+- **`EnemyInfo` (`s_info[16][15]`) and `Ai::m_opponents` (16 entries inside each `Monster`)** get hooks: the first widens to [24][23]
+  behind its 9 users, the second keeps the 15 nearest.
+- **Safety nets:** the dataflow scanner and its site list are in the repo, with a test that fails when a listed site disappears or an
+  unlisted access appears; runs at 20 and more guard the slot block with `WOTM_WATCH`; synctest at 8 and 16 stays byte-identical by
+  state hash, and at 20 runs with 0 mismatches.
+
+Steps (small PRs):
+
+1. The scanner (`tools/d8_sites.py`), its site list (`config/d8_sites.csv`) and its tests.
+2. The recompiler seam: a remap patch (value or address, `lo`, `span`, `delta`) in the runtime patch; setup merges the site list into
+   the recompiler's configuration and regenerates the translated game when the list changes. Frame time at 8 and 16, headless and in a
+   browser, before and after.
+3. The native table at 24 (`Monster`s, `m_monsters`, `m_slotInteractive`), the `EnemyInfo` and `m_opponents` hooks, the 20-monster
+   flag.
+4. 20 monsters fighting on the 128 MB server copy, with `WOTM_WATCH` on the slot block.
+
+### The site list
+
+`python3 tools/d8_sites.py --summary` prints the counts and any function that forms an array offset or the stride with no site (none
+today). `tools/test_d8_sites.py` checks the dataflow on made-up snippets in CI and, where the translated game is present, fails when the
+scan and `config/d8_sites.csv` differ. Checked by hand: `AddMonster` (S at its slot pointer, I at its three `m_slotInteractive` stores),
+`GetNumAIsAlive`, `AiScript3Mile::update`, `setReticles`, `vegasUpdate`, `Pickup::isTargetClear` and `doGroup` (M, `m_monsters[i]` with
+`i` a loop counter or bounded by `m_numMonsters`). The 22 functions with no site read `m_gameMode`, `m_matchMode`, `m_levelId`,
+`m_numMonsters` or `m_defaultHeight` only. The list leans toward too many sites (`McSaveSettings::update` lists a read of
+`m_monsters[0]` through a register an earlier loop stepped); an extra site costs one compare and never fires, since its address stays
+below entry 16.
+
+### Progress
+
+| Step | Functions | Sites listed | State |
+|---|---|---|---|
+| 1. scanner and site list | 107 reach the slots (lui forms); 85 have a site, 22 read only the scalar fields after the arrays; 126 have a site in all (41 more reach `m_monsters` through a loaded `TheGame` pointer, which the lui count misses) | 283: 102 value (S), 178 `m_monsters` (M), 3 `m_slotInteractive` (I) | done |
+| 2. recompiler seam | | | |
+| 3. native table, hooks | | | |
+| 4. 20 monsters | | | |
