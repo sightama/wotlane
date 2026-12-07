@@ -64,10 +64,10 @@ Plain files on the VM's disk, one folder per account, written by one process:
 
 ```
 /var/lib/wotlane-accounts/
-  accounts/<sha256("google:" sub) hex>/account.json        {email, created, seen}
+  accounts/<sha256("google:" sub) hex>/account.json        {email, created, seen, gen, sessions}
   accounts/<sha256("google:" sub) hex>/saves-<version>.zip the newest saves and the version before them
   accounts/<sha256("google:" sub) hex>/saves.json          {version, size, hash, uploaded}
-  sessions/<sha256(token) hex>.json                       {account, renewed, expires}
+  sessions/<sha256(token) hex>.json                       {account, gen, created, renewed, expires}
 ```
 
 Every write goes to a temporary file and is renamed over the old one, so a crash never leaves half a file. A new version's zip is written
@@ -100,6 +100,7 @@ Endpoints (JSON unless said):
 | `GET /api/saves` | the zip, with `ETag: "<version>"` |
 | `PUT /api/saves` | body: the zip; header `If-Match: "<version the page last saw>"` (or `If-None-Match: *` for the first upload); 412 when the server has a newer version; answers the new version |
 | `POST /api/auth/logout` | ends this session |
+| `POST /api/auth/logout-everywhere` | ends every session of the account (a new `gen`); the saves stay |
 | `DELETE /api/me` | deletes the account and its saves and sessions at once |
 
 ## Sync and conflicts
@@ -135,11 +136,14 @@ Per-account versions with compare-and-swap, never a silent overwrite of a differ
 
 ## Security
 
-- **Session:** 32 random bytes, sent as cookie `wl_account` with `HttpOnly; Secure; SameSite=Lax; Path=/api`, 30 days, renewed (cookie
-  included) when used a day after its last renewal. The server keeps only the token's SHA-256, so a copy of the disk does not give anyone a working session.
+- **Session:** 32 random bytes, sent as cookie `__Host-wl_account` with `HttpOnly; Secure; SameSite=Lax; Path=/`, 30 days, renewed
+  (cookie included) when used a day after its last renewal, never past 90 days from its sign-in; at most 10 per account. A session counts
+  only while it carries its account's random `gen`, so deletion and sign out everywhere end every session for good. The server keeps only the token's SHA-256, so a copy of the disk does not give anyone a working session.
 - **CSRF:** `SameSite=Lax` already keeps the cookie off cross-site POST, PUT and DELETE; on top, every state-changing request except Google's
   own POST must send `X-Wotlane: 1` (a cross-site form cannot set a header, and a cross-site fetch with it needs a preflight that the
-  service never grants). Google's POST is checked by the `g_csrf_token` double submit.
+  service never grants). Google's POST is checked by the `g_csrf_token` double submit and by the nonce `/api/signin` keeps in
+  `__Host-wl_nonce` and asks Google to put in the ID token (login CSRF: another site, or a sibling subdomain, cannot sign the player in
+  to its own account).
 - **Size caps:** 512 KB per saves upload (checked while reading the body, not after), 16 KB for every other body; a zip must start with a
   zip header.
 - **Rate limits** (in memory, per client address from `CF-Connecting-IP` as Caddy passes it, and per account): sign-in 10 a minute per

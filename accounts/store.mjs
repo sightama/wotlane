@@ -5,6 +5,8 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/p
 import { join } from 'node:path';
 
 export const SESSION_DAYS = 30;
+export const MAX_SESSION_DAYS = 90;   // a session ends this long after its sign-in, however often it is used
+export const MAX_SESSIONS = 10;       // sessions per account; a sign-in past it ends the oldest
 const DAY = 86400_000;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const ID = /^[0-9a-f]{64}$/;
@@ -48,13 +50,14 @@ export class Store {
     this.dir = dir;
     this.now = now;
     this.queues = new Map();   // account id -> the promise its last queued change settles
+    this.bytes = null;         // the promise of a Map: account id -> bytes of its saves files, counted from disk once
   }
 
   accountDir(id) {
     if (!ID.test(id)) throw new Error('not an account id');
     return join(this.dir, 'accounts', id);
   }
-  sessionFile(token) { return join(this.dir, 'sessions', `${sha256(token)}.json`); }
+  sessionFile(token) { return join(this.dir, 'sessions', sessionName(token)); }
 
   // runs `work` after every change already queued for this account, so two requests never interleave their reads and writes
   serial(id, work) {
@@ -75,44 +78,78 @@ export class Store {
       await mkdir(dir, { recursive: true });
       const old = await readJson(join(dir, 'account.json'));
       const now = this.now();
-      await writeAtomic(join(dir, 'account.json'), JSON.stringify({ email, created: old?.created ?? now, seen: now }));
+      await writeAtomic(join(dir, 'account.json'), JSON.stringify({
+        email, created: old?.created ?? now, seen: now, gen: old?.gen ?? newGen(), sessions: old?.sessions ?? [],
+      }));
       return id;
     });
   }
 
-  // {email, created, seen}, or null for an account that does not exist
+  // {email, created, seen, gen, sessions}, or null for an account that does not exist. `gen` is random per account made (and per sign
+  // out everywhere): a session counts only while it carries its account's gen, so no session outlives the account it was made for
+  // even when the same sub makes it again. `sessions`: the file names of its sessions, oldest first
   account(id) { return readJson(join(this.accountDir(id), 'account.json')); }
 
-  async startSession(id) {
-    const token = randomBytes(32).toString('base64url');
-    await mkdir(join(this.dir, 'sessions'), { recursive: true });
-    const now = this.now();
-    await writeAtomic(this.sessionFile(token), JSON.stringify({ account: id, renewed: now, expires: now + SESSION_DAYS * DAY }));
-    return token;
+  // a new session of the account; throws an Error with code 'gone' when the account no longer exists. Past MAX_SESSIONS the oldest end
+  startSession(id) {
+    return this.serial(id, async () => {
+      const acct = await this.account(id);
+      if (!acct) throw new Gone();
+      const token = randomBytes(32).toString('base64url');
+      await mkdir(join(this.dir, 'sessions'), { recursive: true });
+      const now = this.now();
+      const s = { account: id, gen: acct.gen, created: now, renewed: now, expires: now + SESSION_DAYS * DAY };
+      await writeAtomic(this.sessionFile(token), JSON.stringify(s));
+      const live = [];
+      for (const name of acct.sessions) if (await exists(join(this.dir, 'sessions', name))) live.push(name);
+      live.push(sessionName(token));
+      for (const name of live.splice(0, Math.max(0, live.length - MAX_SESSIONS))) await this.removeSession(join(this.dir, 'sessions', name));
+      await writeAtomic(join(this.accountDir(id), 'account.json'), JSON.stringify({ ...acct, sessions: live }));
+      return token;
+    });
   }
 
-  // {account, renewed} for a session token, or null (unknown, ended, expired, or the account is gone). A session used a day after its
-  // last renewal is renewed for another SESSION_DAYS (`renewed`: this call did it, so the cookie can follow). Serialized per token, so an
-  // end never races a renewal back to life
+  // {account, renewed, maxAge} for a session token, or null (unknown, ended, expired, or its account is gone or was made again). A
+  // session used a day after its last renewal is renewed for another SESSION_DAYS, never past MAX_SESSION_DAYS from its sign-in
+  // (`renewed`: this call did it, so the cookie can follow; `maxAge`: the seconds the cookie has left). Serialized per token, so an end
+  // never races a renewal back to life
   session(token) {
     if (!TOKEN.test(String(token))) return Promise.resolve(null);
     const file = this.sessionFile(token);
     return this.serial(file, async () => {
       const s = await readJson(file);
       const now = this.now();
-      if (!s || now >= s.expires || !(await this.account(s.account))) return null;
+      if (!s || now >= s.expires || !(await this.current(s))) return null;
       const renewed = now - s.renewed >= DAY;
-      if (renewed) await writeAtomic(file, JSON.stringify({ ...s, renewed: now, expires: now + SESSION_DAYS * DAY }));
-      return { account: s.account, renewed };
+      const next = renewed ? { ...s, renewed: now, expires: Math.min(now + SESSION_DAYS * DAY, s.created + MAX_SESSION_DAYS * DAY) } : s;
+      if (renewed) await writeAtomic(file, JSON.stringify(next));
+      return { account: s.account, renewed, maxAge: Math.floor((next.expires - now) / 1000) };
     });
+  }
+
+  // whether a session's account exists and still has the session's gen
+  async current(s) {
+    return typeof s.gen === 'string' && s.gen !== '' && ID.test(String(s.account)) && s.gen === (await this.account(s.account))?.gen;
   }
 
   async sessionAccount(token) { return (await this.session(token))?.account ?? null; }
 
   endSession(token) {
     if (!TOKEN.test(String(token))) return Promise.resolve();
-    const file = this.sessionFile(token);
-    return this.serial(file, () => rm(file, { force: true }));
+    return this.removeSession(this.sessionFile(token));
+  }
+
+  // removes a session file in its turn, after any renewal of it already queued
+  removeSession(file) { return this.serial(file, () => rm(file, { force: true })); }
+
+  // sign out everywhere: a new gen ends every session of the account at once; their files go too. The saves stay
+  endAllSessions(id) {
+    return this.serial(id, async () => {
+      const acct = await this.account(id);
+      if (!acct) return;
+      await writeAtomic(join(this.accountDir(id), 'account.json'), JSON.stringify({ ...acct, gen: newGen(), sessions: [] }));
+      for (const name of acct.sessions) await this.removeSession(join(this.dir, 'sessions', name));
+    });
   }
 
   // {version, size, hash, uploaded} of the newest saves, or null before the first upload
@@ -161,20 +198,23 @@ export class Store {
       for (const name of await readdir(dir)) {
         if ((/^saves-\d+\.zip$/.test(name) && !keep.has(name)) || name.endsWith('.tmp')) await rm(join(dir, name), { force: true });
       }
+      (await this.counted()).set(id, await zipBytes(dir));
       return next;
     });
   }
 
-  // delete my data: the account's folder and every session of it
+  // delete my data: the account's folder and every session of it (a session file that survives a race is dead anyway: its gen is gone)
   deleteAccount(id) {
     return this.serial(id, async () => {
+      const acct = await this.account(id);
       await rm(this.accountDir(id), { recursive: true, force: true });
-      await this.sweepSessions((s) => s.account === id);
+      (await this.counted()).delete(id);
+      for (const name of acct?.sessions ?? []) await this.removeSession(join(this.dir, 'sessions', name));
     });
   }
 
-  // removes the session files `drop` picks (default: the expired ones)
-  async sweepSessions(drop = (s) => this.now() >= s.expires) {
+  // removes the session files that have expired or whose account is gone or was made again
+  async sweepSessions() {
     let names;
     try {
       names = await readdir(join(this.dir, 'sessions'));
@@ -185,25 +225,44 @@ export class Store {
     for (const name of names.filter((n) => n.endsWith('.json'))) {
       const path = join(this.dir, 'sessions', name);
       const s = await readJson(path);
-      if (s && drop(s)) await rm(path, { force: true });
+      if (s && (this.now() >= s.expires || !(await this.current(s)))) await this.removeSession(path);
     }
   }
 
-  // bytes of every account's saves files (the newest and previous versions, and any stray zip a crash left)
+  // bytes of every account's saves files (the newest and previous versions, and any stray zip a crash left), counted from disk on first
+  // use and kept up to date by each upload and deletion
   async savesBytes() {
-    let ids;
-    try {
-      ids = await readdir(join(this.dir, 'accounts'));
-    } catch (e) {
-      if (missing(e)) return 0;
-      throw e;
-    }
     let total = 0;
-    for (const id of ids.filter((n) => ID.test(n))) {
-      const dir = join(this.dir, 'accounts', id);
-      const zips = (await readdir(dir).catch(() => [])).filter((f) => /^saves-\d+\.zip$/.test(f));
-      for (const f of zips) total += await stat(join(dir, f)).then((s) => s.size, () => 0);
-    }
+    for (const n of (await this.counted()).values()) total += n;
     return total;
   }
+
+  counted() {
+    this.bytes ??= (async () => {
+      const bytes = new Map();
+      let ids;
+      try {
+        ids = await readdir(join(this.dir, 'accounts'));
+      } catch (e) {
+        if (missing(e)) return bytes;
+        throw e;
+      }
+      for (const id of ids.filter((n) => ID.test(n))) bytes.set(id, await zipBytes(join(this.dir, 'accounts', id)));
+      return bytes;
+    })();
+    this.bytes.catch(() => { this.bytes = null; });
+    return this.bytes;
+  }
+}
+
+const newGen = () => randomBytes(16).toString('hex');
+const sessionName = (token) => `${sha256(token)}.json`;
+const exists = (path) => stat(path).then(() => true, () => false);
+
+// bytes of the saves zips in an account's folder
+async function zipBytes(dir) {
+  let total = 0;
+  const zips = (await readdir(dir).catch(() => [])).filter((f) => /^saves-\d+\.zip$/.test(f));
+  for (const f of zips) total += await stat(join(dir, f)).then((s) => s.size, () => 0);
+  return total;
 }

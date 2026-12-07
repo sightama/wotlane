@@ -1,0 +1,85 @@
+// ABOUTME: Tests for the accounts deploy scripts: the nightly backup (old archives go after 13 days even when tar warns about files the
+// ABOUTME: live service changed, a failed tar leaves no archive and fails the unit) and install_vm.sh's refusal of a malformed client id.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const BACKUP = new URL('./deploy/backup.sh', import.meta.url).pathname;
+const INSTALL = new URL('./deploy/install_vm.sh', import.meta.url).pathname;
+const DAY_S = 86400;
+
+function folders(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'wl-accounts-backup-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const data = join(dir, 'data'), dest = join(dir, 'backups'), bin = join(dir, 'bin');
+  for (const d of [data, dest, bin]) mkdirSync(d);
+  writeFileSync(join(data, 'account.json'), '{}');
+  return { data, dest, bin };
+}
+
+// a tar that writes the archive it is asked for and exits with `rc` (GNU tar's 1: some files changed while it read them)
+function fakeTar(bin, rc) {
+  writeFileSync(join(bin, 'tar'), `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -czf ] && { echo archive >"$2"; }; shift; done\nexit ${rc}\n`);
+  chmodSync(join(bin, 'tar'), 0o755);
+}
+
+function aged(dest, name, days) {
+  const f = join(dest, name);
+  writeFileSync(f, 'old');
+  const when = Date.now() / 1000 - days * DAY_S;
+  utimesSync(f, when, when);
+}
+
+const backup = (data, dest, bin) => spawnSync('sh', [BACKUP, data, dest], { encoding: 'utf8', env: { PATH: bin ? `${bin}:${process.env.PATH}` : process.env.PATH } });
+
+test('the backup keeps archives up to 13 days old and drops older ones, also when tar says files changed as it read them', (t) => {
+  const { data, dest, bin } = folders(t);
+  fakeTar(bin, 1);
+  aged(dest, 'accounts-old14.tar.gz', 14 - 60 / DAY_S);   // a day-14 archive made a minute later in the day than today's run
+  aged(dest, 'accounts-old13.tar.gz', 13.01);
+  aged(dest, 'accounts-new12.tar.gz', 12.9);
+  const r = backup(data, dest, bin);
+  assert.equal(r.status, 0, r.stderr);
+  const left = readdirSync(dest).sort();
+  assert.deepEqual(left.filter((n) => n.includes('old')), []);
+  assert.ok(left.includes('accounts-new12.tar.gz'));
+  assert.equal(left.filter((n) => /^accounts-\d{8}\.tar\.gz$/.test(n)).length, 1, left.join(' '));
+});
+
+test('a tar that fails leaves no archive, still drops old ones, and fails the unit', (t) => {
+  const { data, dest, bin } = folders(t);
+  fakeTar(bin, 2);
+  aged(dest, 'accounts-old.tar.gz', 20);
+  const r = backup(data, dest, bin);
+  assert.notEqual(r.status, 0);
+  assert.deepEqual(readdirSync(dest), []);
+});
+
+test('the backup with the real tar archives the data folder', { skip: !/GNU tar/.test(spawnSync('tar', ['--version'], { encoding: 'utf8' }).stdout ?? '') && 'needs GNU tar' }, (t) => {
+  const { data, dest } = folders(t);
+  writeFileSync(join(data, 'saves.json.abc.tmp'), 'half written');
+  const r = backup(data, dest);
+  assert.equal(r.status, 0, r.stderr);
+  const [archive] = readdirSync(dest);
+  const list = spawnSync('tar', ['-tzf', join(dest, archive)], { encoding: 'utf8' }).stdout;
+  assert.match(list, /account\.json/);
+  assert.doesNotMatch(list, /\.tmp/);
+});
+
+test('backup.sh without its two folders prints its usage and exits 2', () => {
+  const r = spawnSync('sh', [BACKUP], { encoding: 'utf8' });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /usage/i);
+});
+
+test('install_vm.sh refuses a client id that is not one plain Google client id, before touching anything', () => {
+  for (const id of ['', 'x.apps.googleusercontent.com.evil', 'a b.apps.googleusercontent.com', 'a\nEVIL=1\nb.apps.googleusercontent.com',
+    '.apps.googleusercontent.com', 'a;rm.apps.googleusercontent.com']) {
+    const r = spawnSync('sh', [INSTALL, id], { encoding: 'utf8' });
+    assert.equal(r.status, 2, JSON.stringify(id));
+    assert.match(r.stderr, /client id/);
+  }
+});

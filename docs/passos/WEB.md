@@ -237,7 +237,8 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
 - **Account (optional sign-in):** a section at the end of the Saves tab (`web/account_ui.js`, sync logic in `web/cloud_saves.js`), shown
   only when `/api/config` answers, so a site without the accounts service below shows nothing. Signed out it offers Sign in (the service's
   `/api/signin`, which comes back to the page); signed in it names the account and offers Sync now, Sign out and Delete my account and
-  saves (the tab's confirmation; this browser's saves stay). At page load and on Sync now, with no game running in this browser and one
+  saves (the tab's confirmation; this browser's saves stay), and Sign out on every device. Signing out and deleting drop
+  `wotlane.cloudSaves` (which holds the email) from this browser. At page load and on Sync now, with no game running in this browser and one
   sync at a time across its tabs (Web Lock `wotlane-saves`, which a game started meanwhile waits for before it reads its saves, `web/boot.js`), it compares this browser's saves (a SHA-256 of every file's name and bytes),
   the account's (version and hash) and what the two last agreed on (`localStorage` `wotlane.cloudSaves`, per email): only this browser
   changed, it uploads (`If-Match` the agreed version); only the account changed, or this browser has no saves, it downloads (checked by
@@ -246,24 +247,36 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   a choice waits. A browser's saves never give way to no saves. `cloud_saves.test.mjs` runs the sync between fake file systems and the
   real service; `node tools/browser_mp_test/account_saves.mjs [--browser chromium|chrome|firefox]` signs two muted browser profiles in
   with the dev identity (`tools/serve_web.py --api` sends `/api/*` to the service and leaves `/api/signin` out of isolation, as the
-  site's Caddy does) and carries a save across, settles a conflict and deletes the account.
+  site's Caddy does) and carries a save across, settles a conflict, signs out everywhere and deletes the account.
 - **Accounts service (optional sign-in that keeps saves):** `accounts/wotlane_accounts.mjs` (Node 18 or later, no packages) on
   `127.0.0.1:7791`, with Caddy sending `/api/*` to it and leaving the sign-in page out of cross-origin isolation
-  (`accounts/deploy/accounts.caddy`; `sh accounts/deploy/test_caddy.sh` checks both against the site's header block in a local Caddy). Sign-in is Google's (Sign In With Google in
+  (`accounts/deploy/accounts.caddy` gives it its own header block: HSTS, nosniff, and frame protection only where the service sent none;
+  `sh accounts/deploy/test_caddy.sh` checks it against the site's header block in a local Caddy). The sign-in page sends its own CSP
+  (Google's `gsi` URLs only, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, COOP `same-origin-allow-popups` and
+  `Referrer-Policy: strict-origin-when-cross-origin`. Sign-in is Google's (Sign In With Google in
   redirect mode, on the service's own page `/api/signin`; `WOTLANE_GOOGLE_CLIENT_ID` is the OAuth client id, which is public): Google posts
   an ID token to `/api/auth/google`, the service checks it (`accounts/google_token.mjs`: signature by Google's published keys, audience,
-  issuer, expiry, verified email, plus the `g_csrf_token` double submit) and sets the session cookie `wl_account` (`HttpOnly; Secure;
-  SameSite=Lax; Path=/api`, 30 days; a session used a day after its last renewal is renewed, cookie included). Routes: `GET /api/config` (the client id; 404 when
+  authorized party, issuer, expiry, verified email, the `g_csrf_token` double submit, and the nonce: `/api/signin` sets a fresh one in
+  `__Host-wl_nonce` (`HttpOnly; Secure; SameSite=None`, since Google's POST is cross-site) and passes it to Google as `data-nonce`; it is
+  used once) and sets the session cookie `__Host-wl_account` (`HttpOnly; Secure; SameSite=Lax; Path=/`; a sibling subdomain can set
+  neither cookie, and of a name sent twice the first counts). A session lasts 30 days, is renewed (cookie included) when used a day after
+  its last renewal, and ends 90 days after its sign-in whatever happens; an account keeps at most 10 (a sign-in ends the oldest, and the
+  session the browser sent). Each account has a random `gen` that its sessions carry: deleting the account, or signing out everywhere,
+  ends every session for good, also when the same Google account signs up again. Routes: `GET /api/config` (the client id; 404 when
   sign-in is off), `GET /api/me` (email and the saves' version, size, hash, upload time), `GET /api/saves` (the zip, `ETag` its version),
   `PUT /api/saves` (a zip of at most 512 KB with `X-Saves-Hash` and `If-Match: "<version>"` or `If-None-Match: *`; 412 with the server's
-  version when another upload came first), `POST /api/auth/logout`, `DELETE /api/me` (delete my data: account, saves and every session).
+  version when another upload came first), `POST /api/auth/logout`, `POST /api/auth/logout-everywhere` (every session of the account; the
+  saves stay), `DELETE /api/me` (delete my data: account, saves and every session).
   Every request that changes something sends `X-Wotlane: 1`. Limits: 10 sign-ins a minute per address, 20 new accounts a day per address,
-  30 uploads an hour per account, 2 GB of saves in all (then 507). Storage (`accounts/store.mjs`): one folder per account named by a hash
-  of Google's `sub` (`account.json` with the email; `saves-<version>.zip` for the newest and previous versions, written before `saves.json`
+  30 uploads an hour per account (an IPv6 /64 counts as one address; each limit remembers at most 20000 keys), one upload body per account
+  and 16 in all read at once (429, 503 with `Retry-After`), 30 s for a whole request (408), 2 GB of saves in all (then 507; the total is
+  counted from disk once and kept up to date). Storage (`accounts/store.mjs`): one folder per account named by a hash
+  of Google's `sub` (`account.json` with the email, `gen` and the account's session files; `saves-<version>.zip` for the newest and previous versions, written before `saves.json`
   names the newest, so a crash never leaves half a version), sessions as files named by a hash of the token; nothing on disk holds the `sub` or a token. `--dev-identity` adds `POST /api/auth/dev` (any email signs in, no Google) for local
   tests: it starts only on a loopback address with a local `--origin`, and refuses any request that came through Caddy. VM install:
-  `accounts/deploy/install_vm.sh <client id>` (Debian's `nodejs`, the unit `wotlane-accounts.service`, a nightly backup timer keeping 14
-  days); the Google Cloud steps are in `docs/investigacoes/2026-12-06/login-save/README.md`. Tests: `node --test accounts/*.test.mjs`.
+  `accounts/deploy/install_vm.sh <client id>` (Debian's `nodejs`, the unit `wotlane-accounts.service`, a nightly backup timer running
+  `accounts/deploy/backup.sh`, which keeps 13 days of archives, so a deleted account leaves the backups within 14); the Google Cloud steps are in `docs/investigacoes/2026-12-06/login-save/README.md`. Tests: `node --test accounts/*.test.mjs` (`deploy.test.mjs` covers
+  the backup script and `install_vm.sh`'s client id check).
 
 ## Online
 The front panel (`web/front.js`, `web/lobby.js`) speaks the lobby protocol over a WebSocket at `/lobby` (one line per text frame):
