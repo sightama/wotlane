@@ -69,6 +69,62 @@ test('the backup with the real tar archives the data folder', { skip: !/GNU tar/
   assert.doesNotMatch(list, /\.tmp/);
 });
 
+// an archive of `kib` KiB, `days` old
+function sized(dest, name, days, kib) {
+  const f = join(dest, name);
+  writeFileSync(f, Buffer.alloc(kib * 1024));
+  const when = Date.now() / 1000 - days * DAY_S;
+  utimesSync(f, when, when);
+}
+
+// a df that reports `freeKib` KiB available (POSIX -P output)
+function fakeDf(bin, freeKib) {
+  writeFileSync(join(bin, 'df'), `#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho "/dev/x 20000000 1 ${freeKib} 1% /"\n`);
+  chmodSync(join(bin, 'df'), 0o755);
+}
+
+const backupCapped = (data, dest, bin, maxMib) =>
+  spawnSync('sh', [BACKUP, data, dest, String(maxMib)], { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}` } });
+
+test('the archives together stay under the cap: the oldest go first and the newest always stays', (t) => {
+  const { data, dest, bin } = folders(t);
+  fakeTar(bin, 0);
+  fakeDf(bin, 50 * 1024 * 1024);
+  sized(dest, 'accounts-a.tar.gz', 5, 1024);
+  sized(dest, 'accounts-b.tar.gz', 4, 1024);
+  sized(dest, 'accounts-c.tar.gz', 3, 1024);
+  const r = backupCapped(data, dest, bin, 2);   // 2 MiB: room for c and tonight's small archive only
+  assert.equal(r.status, 0, r.stderr);
+  const left = readdirSync(dest).sort();
+  assert.deepEqual(left.filter((n) => /accounts-[abc]\./.test(n)), ['accounts-c.tar.gz']);
+  assert.equal(left.filter((n) => /^accounts-\d{8}\.tar\.gz$/.test(n)).length, 1, left.join(' '));
+});
+
+test('an archive bigger than the cap by itself is kept when it is the newest; every older one goes', (t) => {
+  const { data, dest, bin } = folders(t);
+  fakeTar(bin, 0);
+  fakeDf(bin, 50 * 1024 * 1024);
+  sized(dest, 'accounts-a.tar.gz', 2, 1024);
+  writeFileSync(join(bin, 'tar'), `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -czf ] && head -c 3145728 /dev/zero >"$2"; shift; done\n`);
+  chmodSync(join(bin, 'tar'), 0o755);
+  const r = backupCapped(data, dest, bin, 2);
+  assert.equal(r.status, 0, r.stderr);
+  const left = readdirSync(dest);
+  assert.equal(left.length, 1, left.join(' '));
+  assert.match(left[0], /^accounts-\d{8}\.tar\.gz$/);
+});
+
+test('with too little free space the backup skips tonight, says so and fails the unit, leaving the archives it has', (t) => {
+  const { data, dest, bin } = folders(t);
+  fakeTar(bin, 0);
+  fakeDf(bin, 1024 * 1024);   // 1 GiB free: under the 2 GiB that must stay free
+  sized(dest, 'accounts-a.tar.gz', 2, 1);
+  const r = backupCapped(data, dest, bin, 3072);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /free/);
+  assert.deepEqual(readdirSync(dest), ['accounts-a.tar.gz']);
+});
+
 test('backup.sh without its two folders prints its usage and exits 2', () => {
   const r = spawnSync('sh', [BACKUP], { encoding: 'utf8' });
   assert.equal(r.status, 2);
