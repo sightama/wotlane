@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { REPO, freePort, loadPlaywright, launchBrowsers, firefoxOptions } from './lib/infra.mjs';
+import { selfTop } from './lib/cpuprofile.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
   --browser chrome|firefox   default chrome (the installed one, headless, its GPU); firefox is Playwright's, headless
@@ -13,6 +14,9 @@ const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
   --seconds S     seconds measured per round (default 20)
   --rounds N      rounds per variant, variants alternating (default 3)
   --throttle K    Chrome only: the page's main thread K times slower (CDP Emulation.setCPUThrottlingRate; 4 = the phone profile)
+  --mobile        Chrome only: a phone held sideways (844 x 390, device pixel ratio 3, touch, isMobile: the page sees pointer: coarse)
+  With WOTM_DRAWSTATS=1 in a variant's environment, each round also prints the game's GPU time per redraw (its timer query, when the
+  browser exposes EXT_disjoint_timer_query_webgl2) and the last per-view draw breakdown of the window.
   --variant NAME:SITE[:K=V,K=V...]   a build (SITE, a web_dist folder) with extra game environment; repeatable, the A/B alternates
                   them. Default: one variant "base" on <runtime>/web_dist
   --data DIR      the disc (default <runtime>/web_data)
@@ -24,7 +28,7 @@ Each round is a fresh page: page load, warm-up, then the measured window. Prints
 Timing runs belong under heavy-run --exclusive, in pieces of 15 minutes or less.`;
 
 function args() {
-  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false };
+  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -39,6 +43,7 @@ function args() {
     else if (k === '--data') o.data = v();
     else if (k === '--json') o.json = resolve(v());
     else if (k === '--profile') o.profile = true;
+    else if (k === '--mobile') o.mobile = true;
     else if (k === '--env') { const [n, ...rest] = v().split('='); o.env[n] = rest.join('='); }
     else if (k === '--variant') {
       const [name, site, envs = ''] = v().split(':');
@@ -48,7 +53,7 @@ function args() {
     } else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
   if (!['chrome', 'firefox'].includes(o.browser)) { console.error(USAGE); process.exit(2); }
-  if ((o.throttle !== 1 || o.profile) && o.browser !== 'chrome') { console.error('--throttle and --profile need --browser chrome'); process.exit(2); }
+  if ((o.throttle !== 1 || o.profile || o.mobile) && o.browser !== 'chrome') { console.error('--throttle, --profile and --mobile need --browser chrome'); process.exit(2); }
   const rt = join(REPO, 'runtime');
   if (!o.variants.length) o.variants.push({ name: 'base', site: join(rt, 'web_dist'), env: {} });
   for (const vr of o.variants)
@@ -73,19 +78,6 @@ function envInit(env) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const median = (xs) => { const s = [...xs].sort((p, q) => p - q); return s.length ? s[Math.floor(s.length / 2)] : NaN; };
 
-// a CDP CPU profile's functions by self time: [{fn, ms, share}], the 20 largest, idle and program time included in the total
-function selfTop(profile) {
-  const self = new Map();
-  const byId = new Map(profile.nodes.map((n) => [n.id, n]));
-  profile.samples.forEach((id, i) => {
-    const f = byId.get(id).callFrame;
-    const key = f.functionName || `(anonymous) ${f.url.split('/').pop()}:${f.lineNumber + 1}`;
-    self.set(key, (self.get(key) ?? 0) + (profile.timeDeltas[i] ?? 0) / 1000);
-  });
-  const total = [...self.values()].reduce((s, x) => s + x, 0);
-  return [...self].sort((x, y) => y[1] - x[1]).slice(0, 20).map(([fn, ms]) => ({ fn, ms, share: ms / total }));
-}
-
 // Redraws per second from the "<s>s [native] frame <n> redraws=<r>" lines (one every 300 game frames) logged during the window, by
 // their own timestamps: the counter only moves on those lines, so a difference taken at the window's ends would cover another span.
 // NaN with fewer than two lines in the window.
@@ -96,8 +88,14 @@ const redrawRate = (lines) => {
   return t1 > t0 ? (r1 - r0) / (t1 - t0) : NaN;
 };
 
+// The game's GPU time per redraw ("[native] GPU per redraw: <ms> ms", WOTM_DRAWSTATS, every 300 game frames) in the window: the median
+// of its lines with samples, NaN without
+const gpuPerRedraw = (lines) => median(lines.map((x) => x.match(/\[native\] GPU per redraw: ([\d.]+) ms \(x (\d+)\)/))
+  .filter((m) => m && Number(m[2]) > 0).map((m) => Number(m[1])));
+
 async function round(o, vr, port, browser) {
-  const context = await browser.newContext({ viewport: { width: 960, height: 540 } });
+  const context = await browser.newContext(o.mobile ? { viewport: { width: 844, height: 390 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true }
+    : { viewport: { width: 960, height: 540 } });
   try {
     await context.addInitScript(envInit, { WOTM_FIXEDSTEP: String(o.step), WOTM_SEED: '7', WOTM_MUTE: '1', PS2X_STATS: '1', ...o.env, ...vr.env });
     const page = await context.newPage();
@@ -131,7 +129,8 @@ async function round(o, vr, port, browser) {
     const top = o.profile ? selfTop((await cdp.send('Profiler.stop')).profile) : null;
     const lines = await log();
     const secs = (b.t - a.t) / 1000, frames = b.frames - a.frames, work = b.workMs - a.workMs;
-    const rate = redrawRate(lines.slice(a.nLines, b.nLines));
+    const win = lines.slice(a.nLines, b.nLines);
+    const rate = redrawRate(win);
     if (!(rate > 0)) console.error(`${vr.name}: no redraw rate (fewer than two of the game's 300-frame lines in ${o.seconds} s; lengthen --seconds)`);
     return {
       variant: vr.name, renderer,
@@ -140,6 +139,8 @@ async function round(o, vr, port, browser) {
       redrawsPerSec: rate,
       workPerRedraw: work / secs / rate,
       redrawLine: lines.filter((l) => l.includes('[native] redraw:')).at(-1) ?? '',
+      gpuPerRedraw: gpuPerRedraw(win),
+      drawLine: win.filter((l) => l.includes('[native] draw per view')).at(-1) ?? '',
       top,
     };
   } finally {
@@ -159,7 +160,7 @@ async function main() {
   process.on('exit', () => { for (const s of servers.values()) s.proc.kill(); });
   const browser = o.browser === 'firefox' ? await pw.firefox.launch(firefoxOptions({}))
     : (await launchBrowsers(pw, { n: 1, browser: 'chrome', unlockFrames: true }))[0];
-  console.log(`drawbench ${o.browser}${o.throttle !== 1 ? ` throttle ${o.throttle}x` : ''}: match ${o.match}, step ${o.step}, ${o.rounds} rounds x ${o.variants.map((v) => v.name).join('/')}, ${o.warmup} s warm-up, ${o.seconds} s measured`);
+  console.log(`drawbench ${o.browser}${o.mobile ? ' mobile' : ''}${o.throttle !== 1 ? ` throttle ${o.throttle}x` : ''}: match ${o.match}, step ${o.step}, ${o.rounds} rounds x ${o.variants.map((v) => v.name).join('/')}, ${o.warmup} s warm-up, ${o.seconds} s measured`);
   const results = [];
   try {
     for (let r = 0; r < o.rounds; r++)
@@ -167,7 +168,9 @@ async function main() {
         const res = await round(o, vr, servers.get(vr.site).port, browser);
         results.push(res);
         console.log(`  ${res.variant.padEnd(12)} ${res.fps.toFixed(1)} fps, work ${res.workPerFrame.toFixed(2)} ms/frame, ${res.redrawsPerSec.toFixed(1)} redraws/s, ` +
-          `${res.workPerRedraw.toFixed(2)} ms/redraw | ${res.redrawLine.replace('[native] redraw:', '').trim()}`);
+          `${res.workPerRedraw.toFixed(2)} ms/redraw${res.gpuPerRedraw > 0 ? `, GPU ${res.gpuPerRedraw.toFixed(2)} ms/redraw` : ''} | ` +
+          `${res.redrawLine.replace('[native] redraw:', '').trim()}`);
+        if (res.drawLine) console.log(`      ${res.drawLine.replace(/^[\d.]+s \[native\] /, '').slice(0, 400)}`);
         for (const t of res.top ?? []) console.log(`      ${(100 * t.share).toFixed(1).padStart(5)}% ${t.ms.toFixed(0).padStart(6)} ms  ${t.fn}`);
       }
   } finally {
@@ -177,9 +180,12 @@ async function main() {
   console.log(`renderer: ${results[0]?.renderer}`);
   const summary = o.variants.map((vr) => {
     const rs = results.filter((x) => x.variant === vr.name);
-    return { variant: vr.name, rounds: rs.length, workPerFrame: median(rs.map((x) => x.workPerFrame)), workPerRedraw: median(rs.map((x) => x.workPerRedraw)), fps: median(rs.map((x) => x.fps)) };
+    return { variant: vr.name, rounds: rs.length, workPerFrame: median(rs.map((x) => x.workPerFrame)), workPerRedraw: median(rs.map((x) => x.workPerRedraw)),
+      gpuPerRedraw: median(rs.map((x) => x.gpuPerRedraw).filter((x) => x > 0)), fps: median(rs.map((x) => x.fps)) };
   });
-  for (const s of summary) console.log(`median ${s.variant.padEnd(12)} work ${s.workPerFrame.toFixed(2)} ms/frame, ${s.workPerRedraw.toFixed(2)} ms/redraw, ${s.fps.toFixed(1)} fps (${s.rounds} rounds)`);
+  for (const s of summary)
+    console.log(`median ${s.variant.padEnd(12)} work ${s.workPerFrame.toFixed(2)} ms/frame, ${s.workPerRedraw.toFixed(2)} ms/redraw` +
+      `${s.gpuPerRedraw > 0 ? `, GPU ${s.gpuPerRedraw.toFixed(2)} ms/redraw` : ''}, ${s.fps.toFixed(1)} fps (${s.rounds} rounds)`);
   if (o.json) {
     mkdirSync(dirname(o.json), { recursive: true });
     writeFileSync(o.json, JSON.stringify({ options: { ...o, variants: o.variants }, results, summary }, null, 2));
