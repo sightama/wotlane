@@ -239,15 +239,46 @@ class Scan(unittest.TestCase):
                   *STRIDE,
                   "addu        $s0, $s0, $v0")
 
-    def test_a_field_out_of_range_only_on_a_path_that_is_widened_away_does_not_stop_the_scan(self):
-        # the first visit of the loop head sees this + 0x11D10 (a field past one slot); the loop's join turns it unknown before any site
-        found = sites("lui         $t0, 0x1",
-                      "ori         $t0, $t0, 0x1D10",
-                      "addu        $v1, $a0, $t0",
-                      "lw          $v1, 0x0($v1)",   # the loop: $v1 is a loaded pointer from here on
-                      "bnez        $v1, . + 4 + (-0x2 << 2)",
+    def test_a_loop_that_starts_in_slot_0s_tail_fails_the_scan(self):
+        with self.assertRaisesRegex(ValueError, 'field'):
+            sites("lui         $t0, 0x1",
+                  "ori         $t0, $t0, 0x1200",
+                  "addu        $s0, $a0, $t0",
+                  *STRIDE,
+                  "addu        $s0, $s0, $v0",
+                  "bnez        $a1, . + 4 + (-0x2 << 2)",
+                  "nop")
+
+    def test_a_loop_from_a_slot_before_slot_0_keeps_its_field(self):
+        found = sites("addiu       $s0, $a0, -0x36E0",
+                      *STRIDE,
+                      "addu        $s0, $s0, $v0",
+                      "bnez        $a1, . + 4 + (-0x2 << 2)",
                       "nop")
-        self.assertEqual(found, [])
+        self.assertEqual(found, [(0x100C, "S", 0xDAB0)])
+
+    def test_where_a_walk_may_start(self):
+        # (exactly one stride is the stride constant itself: a step from this, not a start)
+        for start, ok in ((0, True), (0x11190 - 1, True), (0x11190 + 0x10, False), (-0x11190 + 0xB80, True), (-0x11190 + 0x100, False)):
+            with self.subTest(start=hex(start)):
+                lines = ("lui         $t0, 0x%X" % (((start & 0xFFFFFFFF) >> 16) & 0xFFFF),
+                         "ori         $t0, $t0, 0x%X" % (start & 0xFFFF),
+                         "addu        $s0, $a0, $t0",
+                         *STRIDE,
+                         "addu        $s0, $s0, $v0")
+                if ok:
+                    self.assertEqual(sites(*lines), [(0x1014, "S", start % 0x11190)])
+                else:
+                    with self.assertRaisesRegex(ValueError, 'field'):
+                        sites(*lines)
+
+    def test_a_walk_down_from_slot_0s_tail_fails_the_scan(self):
+        with self.assertRaisesRegex(ValueError, 'field'):
+            sites("lui         $t0, 0x1",
+                  "ori         $t0, $t0, 0x1200",
+                  "addu        $s0, $a0, $t0",
+                  *STRIDE,
+                  "subu        $s0, $s0, $v0")
 
     def test_a_pointer_stepped_down_more_than_one_slot_fails_the_scan(self):
         # the window back from the table catches one step down only (the RAM under it is the spilled files')

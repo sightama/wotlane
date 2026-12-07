@@ -143,7 +143,7 @@ def join(old, new):
     if old.idx or old.stride or old.k == new.k:
         return V(ptr, stride, idx, old.k)
     if stride_step((new.k - old.k) & 0xFFFFFFFF):
-        return V(ptr, True, idx, old.k % STRIDE)
+        return V(ptr, True, idx, old.k)   # the walk's start: stepped() reduces it at the site, after checking it
     return V(ptr, stride, True, old.k)
 
 
@@ -338,7 +338,10 @@ def step(regs, insn, sites):
     elif op in ('subu', 'dsubu', 'and', 'andi', 'or', 'xor', 'xori', 'srl', 'sra', 'dsrl', 'dsra', 'mfhi', 'slt', 'sltu',
                 'slti', 'sltiu', 'div', 'divu'):
         v = V(idx=True)
-    regs[rd] = game_address(v)
+    v = game_address(v)
+    if v.ptr and v.k is not None:
+        v.k = signed(v.k & 0xFFFFFFFF)   # a pointer's offset from its base, which may be below it
+    regs[rd] = v
 
 
 def signed(k):
