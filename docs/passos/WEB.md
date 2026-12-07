@@ -275,7 +275,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   names the newest, so a crash never leaves half a version), sessions as files named by a hash of the token; nothing on disk holds the `sub` or a token. `--dev-identity` adds `POST /api/auth/dev` (any email signs in, no Google) for local
   tests: it starts only on a loopback address with a local `--origin`, and refuses any request that came through Caddy. VM install:
   `accounts/deploy/install_vm.sh <client id>` (Debian's `nodejs`, the unit `wotlane-accounts.service`, a nightly backup timer running
-  `accounts/deploy/backup.sh`, which keeps 13 days of archives, so a deleted account leaves the backups within 14); the Google Cloud steps are in `docs/investigacoes/2026-12-06/login-save/README.md`. Tests: `node --test accounts/*.test.mjs` (`deploy.test.mjs` covers
+  `accounts/deploy/backup.sh`, which keeps 13 days of archives, so a deleted account leaves the backups within 14, at most 3 GiB of them in all, and skips a night that could leave the disk under 2 GiB free); the Google Cloud steps are in `docs/investigacoes/2026-12-06/login-save/README.md`. Tests: `node --test accounts/*.test.mjs` (`deploy.test.mjs` covers
   the backup script and `install_vm.sh`'s client id check).
 
 ## Online
