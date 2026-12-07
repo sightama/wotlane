@@ -79,10 +79,44 @@ test('the Controller rows of button pairs press the places of the pair\'s button
   for (const row of chords) assert.deepEqual([...row.buttons].sort(), partsOf(row.chord).map(padOf).sort(), row.chord);
 });
 
-test('the face buttons do the same thing on the keyboard and the gamepad', () => {
-  const { PAD_CONTROLS } = createRequire(import.meta.url)('./controls.js');
-  for (const bind of ['CROSS', 'CIRCLE', 'SQUARE', 'TRIANGLE', 'SELECT']) {
-    assert.equal(PAD_CONTROLS.find((c) => c.binds?.includes(bind)).does, CONTROLS.find((c) => c.bind === bind).does, bind);
+// What the keyboard-only binds press on the PS2 pad with Lock-on Off (wotm_pad.inc keyboard(): `act |= toggle ? <on> : <off>`): the
+// game action each of those PS2 buttons does on a controller
+const padInc = readFileSync(new URL('../native/runtime/wotm_pad.inc', import.meta.url), 'utf8');
+const ENUM_TO_BIND = { BLock: 'LOCK', BBlock: 'BLOCK', BStrafeL: 'STRAFE_LEFT', BStrafeR: 'STRAFE_RIGHT' };
+const keyboardOnly = [...padInc.matchAll(/if \(down\(st::(B\w+)\)\) act \|= toggle \? [^:]+ : ([^;]+);/g)]
+  .map((m) => [ENUM_TO_BIND[m[1]], [...m[2].matchAll(/k(L1|R1|L2|R2)/g)].map((k) => k[1]).sort()]);
+
+test('a controller row does the action of the PS2 buttons it presses', () => {
+  const { ACTIONS, PAD_CONTROLS } = createRequire(import.meta.url)('./controls.js');
+  assert.deepEqual(keyboardOnly.map(([bind]) => bind).sort(), ['BLOCK', 'LOCK', 'STRAFE_LEFT', 'STRAFE_RIGHT']);
+  for (const row of PAD_CONTROLS) {
+    assert.ok(ACTIONS[row.action], `${row.action} has words`);
+    const pressed = (row.chord ? partsOf(row.chord) : row.binds ?? []).slice().sort();
+    const byKeyboard = keyboardOnly.find(([, buttons]) => buttons.join() === pressed.join());
+    if (byKeyboard) assert.equal(row.action, byKeyboard[0], `${pressed.join('+')} does what the keyboard's ${byKeyboard[0]} does`);
+    else if (row.chord) assert.equal(row.action, row.chord);
+    else if (row.binds?.length === 1 && ['CROSS', 'CIRCLE', 'SQUARE', 'TRIANGLE', 'SELECT', 'START', 'L2'].includes(row.binds[0])) assert.equal(row.action, row.binds[0]);
+  }
+  assert.deepEqual(PAD_CONTROLS.filter((c) => c.binds?.length === 1).map((c) => [c.binds[0], c.action]).filter(([b]) => ['R2', 'L1', 'R1', 'L3'].includes(b)),
+    [['L3', 'RUN'], ['R2', 'BLOCK'], ['L1', 'STRAFE_LEFT'], ['R1', 'STRAFE_RIGHT']]);
+});
+
+test('the keyboard rows say the same words as the action they press', () => {
+  const { ACTIONS } = createRequire(import.meta.url)('./controls.js');
+  for (const c of CONTROLS.filter((r) => ACTIONS[r.bind])) assert.ok(c.does.startsWith(ACTIONS[c.bind]), `${c.bind}: ${c.does}`);
+});
+
+test('every place on the pad has its Xbox and PlayStation name', () => {
+  const { padRows, PAD_CONTROLS } = createRequire(import.meta.url)('./controls.js');
+  const names = {
+    FACE_DOWN: ['A', 'Cross'], FACE_RIGHT: ['B', 'Circle'], FACE_LEFT: ['X', 'Square'], FACE_UP: ['Y', 'Triangle'],
+    L1: ['LB', 'L1'], R1: ['RB', 'R1'], L2: ['LT', 'L2'], R2: ['RT', 'R2'], L3: ['Left stick click', 'L3'],
+    BACK: ['View', 'Share or Create'], START: ['Menu', 'Options'],
+  };
+  const rows = padRows();
+  for (const [i, row] of PAD_CONTROLS.entries()) {
+    if (row.names) continue;
+    assert.deepEqual(rows[i].slice(1), [0, 1].map((side) => row.buttons.map((b) => names[b][side]).join(' + ')), row.action);
   }
 });
 
@@ -96,6 +130,20 @@ test('Controller rows read as [what it does, Xbox buttons, PlayStation buttons]'
   const rows = padRows();
   assert.deepEqual(rows.find((r) => r[0] === 'Jump (in menus: choose)'), ['Jump (in menus: choose)', 'A', 'Cross']);
   assert.deepEqual(rows.find((r) => r[0] === 'Block (hold)'), ['Block (hold)', 'RT', 'R2']);
-  assert.deepEqual(rows.find((r) => r[0].startsWith('Special attack 1')), [rows.find((r) => r[0].startsWith('Special attack 1'))[0], 'Y + B', 'Triangle + Circle']);
+  assert.deepEqual(rows.find((r) => r[0] === 'Special attack 1'), ['Special attack 1', 'Y + B', 'Triangle + Circle']);
   assert.ok(rows.every((r) => r.length === 3 && r.every((t) => t.length)));
+});
+
+test('each touch button says the words of the controller buttons it presses', () => {
+  const { ACTIONS, PAD_CONTROLS } = createRequire(import.meta.url)('./controls.js');
+  const { LAYOUT } = createRequire(import.meta.url)('./touch.js');
+  const { STD } = createRequire(import.meta.url)('./pads.js');
+  const place = { CROSS: 'FACE_DOWN', CIRCLE: 'FACE_RIGHT', SQUARE: 'FACE_LEFT', TRIANGLE: 'FACE_UP', SELECT: 'BACK', START: 'START', L1: 'L1', R1: 'R1', L2: 'L2', R2: 'R2' };
+  const stdName = Object.fromEntries(Object.entries(STD).map(([n, i]) => [i, n]));
+  for (const b of LAYOUT.filter((x) => x.press.length)) {
+    const buttons = b.press.map((i) => place[stdName[i]]).sort().join();
+    const row = PAD_CONTROLS.find((c) => c.buttons && [...c.buttons].sort().join() === buttons);
+    assert.ok(row, `${b.id} presses ${buttons}, a controller row`);
+    assert.ok(b.does.startsWith(ACTIONS[row.action]), `${b.id}: "${b.does}" should start with "${ACTIONS[row.action]}"`);
+  }
 });
