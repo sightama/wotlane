@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import os from 'node:os';
 import { REPO, chromiumOptions, freePort, launchFirefox, loadPlaywright } from './lib/infra.mjs';
-import { host, join as joinLobby, until, voiceState as state, voiceStats } from './lib/voice_pages.mjs';
+import { host, join as joinLobby, until, voiceOn, voiceState as state, voiceStats } from './lib/voice_pages.mjs';
 import { startRelay } from './lib/voice_relay.mjs';
 
 const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
@@ -111,7 +111,7 @@ try {
   const code = await host(ana);
   const bia = await open(browser, 'Bia', { phone: true });
   await joinLobby(bia, code);
-  for (const p of [ana, bia]) await p.click('#voiceToggle');
+  for (const p of [ana, bia]) await voiceOn(p);
   const linked = await until(async () => (await Promise.all([ana, bia].map(voiceStats))).every((s) => s.length === 1 && s.every((l) => l.state === 'connected')));
   check('both pages turn voice on and link', linked);
 

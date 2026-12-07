@@ -41,10 +41,11 @@ export function autoVoiceStart({ hidden, declined, lobbyOff, supported, permissi
   return !hidden && !declined && !lobbyOff && supported && permission !== 'denied';
 }
 
-// the toast once voice turned on by itself: how to talk (`touchFirst`: a phone, where TALK talks), or that the player still hears others
+// the toast once voice turned on by itself: how to talk (`touchFirst`: a phone, where TALK talks and MIC mutes), or that the player still
+// hears others; a player who chose open mic starts muted (start), so nothing is sent before they act
 export function voiceToast(state, prefs, touchFirst) {
   if (!state.mic) return 'Mic blocked: you can still hear others';
-  if (prefs.openMic) return 'Voice on: open mic, everyone in range hears you';
+  if (prefs.openMic) return `Voice on, mic muted (open mic): press ${touchFirst ? 'MIC' : 'Mute mic'} to unmute`;
   return `Voice on: hold ${touchFirst ? 'TALK' : talkKeyLabel(prefs.talkCode)} to talk`;
 }
 
@@ -205,6 +206,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     for (const name of muted) chat.muted.add(name);
     if (match) chat.setMatch(match);
     chat.setOpenMic(prefs.openMic);
+    if (auto && prefs.openMic) chat.setMicMuted(true);   // never sending before the player acts: open mic turned on by itself starts muted
     client.onVoice = (v) => chat?.voice(v);
     show();
     const session = chat;
