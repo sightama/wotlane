@@ -52,7 +52,7 @@ Game (local copy, except the live iPhone row):
 | chromium-pixel | yes | running | 14 shown, Cross presses the pad | 60 / 60 | none |
 | firefox-pixel | yes | running | 14 shown, Cross presses the pad | 74 / 74 | `uncaught exception: undefined` from `wotm.js`, 3 per run |
 | webkit-iphone | yes | running | 14 shown, Cross presses the pad | 59.2 / 59.2 | none |
-| webkit-iphone, live | yes, 5.3 s after the tap (cold) | PENDING | 14 shown, Cross presses the pad | 59.9, game 60 | `Failed writing data to the file system` |
+| webkit-iphone, live | yes, 5.3 s after the tap (cold) | suspended, also after a second tap (which may not have landed: item 4) | 14 shown, Cross presses the pad | 59.9, game 60 | `Failed writing data to the file system` |
 
 What works everywhere it was tried: the support check, the front panel without horizontal scrolling, Single player to the title screen
 and the menus, a fight at the display's rate, the touch overlay and its virtual pad, the Gamepad API, the world button and the Saves
@@ -70,7 +70,11 @@ tab's Sign in.
 3. **Touch buttons under 44 px on phones** (every phone player). `unitFor` (`web/touch.js`) makes a unit of 11% of the screen height,
    at least 38 px; an iPhone 15 held sideways is 343 px tall, so the unit is 38 px: L1, L2, R1, R2 are 38 px tall, SP1 and SP2 36 px,
    SEL, START and the gear 28 px. Apple and Google ask for 44 to 48 px targets. On the Pixel (396 px tall) the top middle row is 33 px.
-4. **iPhone sound after the first tap** (every iPhone player, if it holds). PENDING the live repro.
+4. **iPhone sound may stay off** (every iPhone player, if it holds; unconfirmed). On the live site the game's AudioContexts were still
+   `suspended` 3 s after the Single player tap; on the local copy they ran, even with the wasm held back 6 s. The game resumes them on
+   `pointerdown`, `keydown` and `touchend` on the document (miniaudio also on `touchend` and `click`), so a later tap should start the
+   sound; the probe's second tap went to `#screen`, which the touch overlay covers, so Playwright may have refused it. A repro with real
+   taps on the touch controls against the live site is queued.
 5. **WebKit OPFS write error on the live iPhone run** (iPhone players, effect unknown). `Failed writing data to the file system` is
    WebKit's own message, raised as an unhandled rejection by a page write to the private file system; it did not show on the local copy.
    Cause not found yet.
