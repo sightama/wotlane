@@ -161,6 +161,31 @@ test('saves: upload, read back, then an upload from a stale version gets 412 wit
   assert.equal(me.saves.size, ZIP.length);
 });
 
+test("deleting the saves needs the version it deletes; versions keep counting, so a browser that saw an old one cannot match a new one", async (t) => {
+  const { call, store } = await start(t, { devIdentity: true });
+  const token = await devSignIn(call);
+  const put = (headers) => call('/api/saves', { method: 'PUT', headers: authed(token, { 'x-saves-hash': HASH, ...headers }), body: ZIP });
+  const del = (headers) => call('/api/saves', { method: 'DELETE', headers: authed(token, headers) });
+  assert.equal((await del({ 'if-match': '"1"' })).status, 412, 'deleted saves that were never there');
+  assert.equal((await put({ 'if-none-match': '*' })).status, 200);
+  assert.equal((await put({ 'if-match': '"1"' })).status, 200);
+  assert.equal((await del({})).status, 428);
+  const stale = await del({ 'if-match': '"1"' });
+  assert.equal(stale.status, 412);
+  assert.equal((await stale.json()).version, 2);
+  assert.equal((await call('/api/saves', { method: 'DELETE', headers: { cookie: `__Host-wl_account=${token}`, 'if-match': '"2"' } })).status, 403);
+  assert.equal((await del({ 'if-match': '"2"' })).status, 204);
+  assert.equal((await (await call('/api/me', { headers: authed(token) })).json()).saves, null);
+  assert.equal((await call('/api/saves', { headers: authed(token) })).status, 404);
+  assert.equal(await store.savesBytes(), 0);
+  const behind = await put({ 'if-match': '"2"' });
+  assert.equal(behind.status, 412, 'a browser that saw version 2 replaced the deletion');
+  assert.equal((await behind.json()).version, null);
+  const again = await put({ 'if-none-match': '*' });
+  assert.equal(again.status, 200);
+  assert.equal((await again.json()).version, 4);
+});
+
 test('an upload without a version condition, a hash, or a zip body is refused', async (t) => {
   const { call } = await start(t, { devIdentity: true });
   const token = await devSignIn(call);
