@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Dir } from './fakefs.mjs';
 import { readSaves, listAutoBackups, clearSaves } from './saves.js';
-import { savesHash, plan, accountsApi, syncSaves, settleConflict, forgetAccount, startFresh, restoreFromAccount, deleteEverywhere } from './cloud_saves.js';
+import {
+  savesHash, plan, accountsApi, syncSaves, settleConflict, settleDeleted, forgetAccount, startFresh, restoreFromAccount, deleteEverywhere,
+} from './cloud_saves.js';
 import { Store } from '../accounts/store.mjs';
 import { createAccountsServer } from '../accounts/server.mjs';
 
@@ -84,6 +86,11 @@ test('plan covers every case of this browser, the account and what they last agr
     [{ localHash: L, server: { version: 4, hash: S }, memory: { version: 3, hash: M } }, 'ask'],
     [{ localHash: M, server: { version: 3, hash: M }, memory: { version: 3, hash: M } }, 'same'],
     [{ localHash: L, server: null, memory: { version: 3, hash: M } }, 'upload'],   // the account was deleted and made again
+    [{ localHash: L, server: null, memory: { version: 3, hash: M }, deleted: 4 }, 'deleted'],   // deleted on another device after this sync
+    [{ localHash: null, server: null, memory: { version: 3, hash: M }, deleted: 4 }, 'none'],
+    [{ localHash: L, server: null, memory: null, deleted: 4 }, 'upload'],   // a first sync here: these saves are new to the account
+    [{ localHash: L, server: null, memory: { version: null, hash: null }, deleted: 4 }, 'upload'],   // progress after this browser's own delete
+    [{ localHash: L, server: null, memory: { version: 4, hash: M }, deleted: 4 }, 'upload'],
   ];
   for (const [input, want] of cases) assert.equal(plan(input), want, JSON.stringify(input));
 });
@@ -139,8 +146,34 @@ test('delete everywhere: the account\'s saves go, only from the version this bro
   assert.equal((await laptopApi.me()).saves, null);
   await clearSaves(laptop);
   assert.equal((await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem })).state, 'in-sync');
-  // another signed-in browser keeps its saves, and its next sync sends them up
-  assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'uploaded');
+  // another signed-in browser that synced before the deletion asks, once, whether to clear its saves too or send them up
+  const asked = await syncSaves({ root: phone, api: phoneApi, memory: phoneMem });
+  assert.equal(asked.state, 'deleted');
+  assert.equal(asked.local.tokens, 300);
+  assert.equal((await laptopApi.me()).saves, null, 'the other browser sent its saves up without asking');
+  assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem, uploadOnly: true })).state, 'later');
+  const backups = (await listAutoBackups(phone)).length;
+  assert.equal((await settleDeleted({ root: phone, api: phoneApi, memory: phoneMem, keep: 'clear' })).state, 'in-sync');
+  assert.equal(await tokensOf(phone), null);
+  assert.equal((await listAutoBackups(phone)).length, backups + 1, 'the cleared saves were not kept as an automatic backup');
+  assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'in-sync', 'it asked again');
+});
+
+test('after a delete on another device, keeping this browser\'s saves sends them up once, and sync carries on', async (t) => {
+  const open = await service(t);
+  const laptop = await browser(100);
+  const phone = await browser();
+  const [laptopApi, phoneApi] = [await open('ana@example.com'), await open('ana@example.com')];
+  const [laptopMem, phoneMem] = [memoryStore(), memoryStore()];
+  await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem });
+  await syncSaves({ root: phone, api: phoneApi, memory: phoneMem });
+  await deleteEverywhere({ api: laptopApi, memory: laptopMem });
+  await clearSaves(laptop);
+  assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'deleted', 'unchanged saves did not ask');
+  assert.equal((await settleDeleted({ root: phone, api: phoneApi, memory: phoneMem, keep: 'local' })).state, 'uploaded');
+  assert.equal(await tokensOf(phone), 100);
+  assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'in-sync');
+  assert.equal((await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem })).state, 'downloaded');
 });
 
 test('upload only: local progress goes up, but nothing comes down and nothing is asked', async (t) => {

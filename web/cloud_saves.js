@@ -1,6 +1,6 @@
 // ABOUTME: Keeps this browser's memory-card saves and the signed-in account's saves (the accounts service, /api) in step: uploads local
 // ABOUTME: progress, downloads progress made elsewhere, and turns progress on both sides into a choice for the player. Never drops a side.
-import { readSaves, summarize, backupZip, readBackup, replaceSaves, keepAutoBackup, stamp } from './saves.js';
+import { readSaves, summarize, backupZip, readBackup, replaceSaves, clearSaves, keepAutoBackup, stamp } from './saves.js';
 
 const MEMORY_KEY = 'wotlane.cloudSaves';
 const enc = new TextEncoder();
@@ -17,10 +17,14 @@ export async function savesHash(entries) {
 }
 
 // What to do, from this browser's saves (`localHash`, null for none), the account's (`server`: {version, hash} or null) and what the two
-// last agreed on in this browser (`memory`: {version, hash} or null): 'none', 'same' (equal already: just remember it), 'upload',
-// 'download' or 'ask'. Saves never give way to no saves
-export function plan({ localHash, server, memory }) {
-  if (!server) return localHash ? 'upload' : 'none';
+// last agreed on in this browser (`memory`: {version, hash} or null) and the version the account's saves were deleted at (`deleted`, or
+// null): 'none', 'same' (equal already: just remember it), 'upload', 'download', 'deleted' or 'ask'. Saves never give way to no saves
+export function plan({ localHash, server, memory, deleted = null }) {
+  if (!server) {
+    if (!localHash) return 'none';
+    // the account's saves were deleted (Delete everywhere, on another device) after this browser last synced: 'deleted' asks first
+    return deleted !== null && memory?.version != null && memory.version < deleted ? 'deleted' : 'upload';
+  }
   if (!localHash) return 'download';
   if (localHash === server.hash) return 'same';
   if (!memory) return 'ask';
@@ -140,9 +144,10 @@ async function conflict({ api, me, mine }) {
 }
 
 // One sync of `root` (the browser's private file system) with the signed-in account. Returns {state, ...}: 'signed-out', 'in-sync',
-// 'uploaded', 'downloaded', 'later', 'fresh' (startFresh), 'conflict' (with `local` and `server` summaries: settleConflict takes the
-// player's choice) or 'error' (with a plain `message`; nothing was changed). `uploadOnly` (a page going away): only this browser's
-// progress goes up; what would download or ask is 'later', for a sync with the page in front. The caller makes sure no game runs in this browser
+// 'uploaded', 'downloaded', 'later', 'fresh' (startFresh), 'deleted' (with a `local` summary: settleDeleted takes the player's choice),
+// 'conflict' (with `local` and `server` summaries: settleConflict takes the player's choice) or 'error' (with a plain `message`; nothing
+// was changed). `uploadOnly` (a page going away): only this browser's progress goes up; what would download or ask is 'later', for a
+// sync with the page in front. The caller makes sure no game runs in this browser
 export async function syncSaves({ root, api, memory, uploadOnly = false }) {
   try {
     const me = await api.me();
@@ -151,15 +156,35 @@ export async function syncSaves({ root, api, memory, uploadOnly = false }) {
     if (agreed?.fresh) return { state: 'fresh', email: me.email };
     const mine = await local(root);
     const ctx = { root, api, memory, me, mine, uploadOnly };
-    switch (plan({ localHash: mine.hash, server: me.saves, memory: agreed })) {
+    switch (plan({ localHash: mine.hash, server: me.saves, memory: agreed, deleted: me.deleted ?? null })) {
       case 'none': return { state: 'in-sync', email: me.email };
       case 'same':
         remember(memory, me.email, me.saves.version, mine.hash);
         return { state: 'in-sync', email: me.email };
       case 'upload': return await upload({ ...ctx, base: me.saves?.version ?? null });
       case 'download': return uploadOnly ? { state: 'later', email: me.email } : await download(ctx);
+      case 'deleted':
+        return uploadOnly ? { state: 'later', email: me.email } : { state: 'deleted', email: me.email, local: summarize(mine.entries) };
       default: return uploadOnly ? { state: 'later', email: me.email } : await conflict(ctx);
     }
+  } catch (e) {
+    return { state: 'error', message: e.message };
+  }
+}
+
+// The player's answer to 'deleted' (what syncSaves returned): 'clear' this browser's saves too (kept as an automatic backup first) or
+// keep them, 'local', and send them up. Saves another browser sent since turn the answer into a sync as usual
+export async function settleDeleted({ root, api, memory, keep }) {
+  try {
+    const me = await api.me();
+    if (!me) return { state: 'signed-out' };
+    if (me.saves) return await syncSaves({ root, api, memory });
+    const mine = await local(root);
+    if (keep === 'local') return await upload({ root, api, memory, me, mine, base: null });
+    if (mine.entries.length) await keepAutoBackup(root, await backupZip(mine.entries), stamp(new Date()));
+    await clearSaves(root);
+    remember(memory, me.email, null, null);
+    return { state: 'in-sync', email: me.email };
   } catch (e) {
     return { state: 'error', message: e.message };
   }
