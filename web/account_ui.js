@@ -1,33 +1,36 @@
-// ABOUTME: The Saves tab's Account section: sign in (the accounts service's /api/signin page), sync this browser's saves with the account
-// ABOUTME: at page load and on Sync now, the choice when both sides have new progress, sign out (here or everywhere), and delete my account.
+// ABOUTME: The Saves tab's Account section: sign in (the accounts service's /api/signin page), saves that sync with the account by themselves
+// ABOUTME: (web/auto_sync.js), the choice when both sides have new progress, sign out (here or everywhere), and delete my account.
 import { accountsApi, syncSaves, settleConflict, forgetAccount } from './cloud_saves.js';
 import { gameRunningElsewhere } from './gamelock.js';
+import { autoSync, syncedText } from './auto_sync.js';
 
 const $ = (id) => document.getElementById(id);
 const root = () => navigator.storage.getDirectory();
-const when = (ms) => new Date(ms).toLocaleString();
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const brief = (s) => (s.files ? `${plural(s.slots.length, 'adventure slot', 'adventure slots')}, ${s.tokens ?? 0} battle tokens` : 'no saves');
 
-// `confirm({text, ok, run})`: the Saves tab's own yes/no; `refreshSaves()`: redraws the tab after the saves changed
+// `confirm({text, ok, run})`: the Saves tab's own yes/no; `refreshSaves()`: redraws the tab after the saves changed. Returns
+// {savesChanged()}: the Saves tab changed this browser's saves (a restore, a delete), so they sync after a quiet moment
 export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory = globalThis.localStorage }) {
   const say = (text) => { $('accountMsg').textContent = text; };
   let email = null;
   let pending = null;   // the conflict the choice on screen answers
+  let synced = null;    // when the last sync finished (ms), for the status line
+  let downloaded = false;   // the last sync brought the account's saves in (what was here is kept as an automatic backup)
 
-  const RESULT = {
-    'in-sync': 'Your saves match your account.',
-    uploaded: 'This browser\'s saves were sent to your account.',
-    downloaded: 'Your account\'s saves were brought into this browser (what was here is kept as an automatic backup).',
-  };
+  // the status line: how long ago the saves synced, kept current while it shows that
+  const status = () => syncedText(synced, Date.now()) + (downloaded ? ' Your account\'s saves were brought in; what was here is kept as an ' +
+    'automatic backup.' : '');
+  setInterval(() => { if (synced !== null && $('accountMsg').textContent.startsWith('Saves synced')) say(status()); }, 30_000);
 
   function show(me) {
     email = me?.email ?? null;
     $('accountText').textContent = me
-      ? `Signed in as ${me.email}.${me.saves ? ` Your account's saves were last sent ${when(me.saves.uploaded)}.` : ' Your account has no saves yet.'}`
+      ? `Signed in as ${me.email}. Your saves sync with your account by themselves; a game's progress goes up when you quit it to the menu, ` +
+        'so quit before you play on another device.'
       : 'Sign in to keep your saves on the server and carry on with your campaign from any browser. Optional: everything works without it.';
     $('signIn').hidden = Boolean(me);
-    for (const id of ['syncNow', 'signOut', 'signOutEverywhere', 'deleteAccount']) $(id).hidden = !me;
+    for (const id of ['signOut', 'signOutEverywhere', 'deleteAccount']) $(id).hidden = !me;
   }
 
   function ask(conflict) {
@@ -39,34 +42,61 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
   }
 
   async function report(result) {
+    pending = null;
     $('accountConflict').hidden = true;
     $('cloudNote').hidden = true;
-    if (result.state === 'conflict') ask(result);
-    else if (result.state === 'error') say(`Could not sync: ${result.message}`);
-    else if (result.state !== 'signed-out') say(RESULT[result.state]);
+    if (result.state === 'conflict') {
+      say('');
+      ask(result);
+    } else if (result.state === 'error') {
+      say(`Could not sync: ${result.message}`);
+    } else if (result.state !== 'signed-out') {
+      synced = Date.now();
+      downloaded = result.state === 'downloaded';
+      say(status());
+    }
     if (result.state === 'downloaded') await refreshSaves();
     show(await api.me().catch(() => null));
   }
 
   // the saves change only on the front panel, never while a game runs in this browser, one sync at a time across its tabs. A game
-  // started meanwhile waits for `wotlane-saves` before it reads its saves (web/boot.js)
+  // started meanwhile waits for `wotlane-saves` before it reads its saves (web/boot.js). Returns the result it shows
   const BUSY = { state: 'error', message: 'a game is running in a tab of this browser. Close it to sync your saves.' };
   async function exclusive(work) {
     const guarded = async () => ((await gameRunningElsewhere(navigator.locks)) ? BUSY : work());
+    let result;
     try {
-      await report(await (navigator.locks ? navigator.locks.request('wotlane-saves', guarded) : guarded()));
+      result = await (navigator.locks ? navigator.locks.request('wotlane-saves', guarded) : guarded());
     } catch (e) {
-      say(`Could not sync: ${e.message}`);
+      result = { state: 'error', message: e.message };
     }
+    await report(result);
+    return result;
   }
 
   const syncNow = async () => syncSaves({ root: await root(), api, memory });
 
-  $('signIn').addEventListener('click', () => { location.href = '/api/signin'; });
-  $('syncNow').addEventListener('click', () => { say('Syncing...'); exclusive(syncNow); });
-  const settle = (keep) => {
+  // a sync the page starts by itself: only signed in, with no choice waiting on the player, and never under a running game (it reads
+  // and writes its saves itself; a game that ends reloads its page, and the load syncs). True unless it failed (auto_sync.js waits longer)
+  async function syncByItself() {
+    if (!email || pending) return true;
+    if (await gameRunningElsewhere(navigator.locks)) return true;
     say('Syncing...');
-    exclusive(async () => settleConflict({ root: await root(), api, memory, keep, conflict: pending }));
+    return (await exclusive(syncNow)).state !== 'error';
+  }
+  const auto = autoSync({ run: syncByItself });
+  // best effort: a hidden page may be closed or frozen next, and a closing one may not finish the sync
+  document.addEventListener('visibilitychange', () => { if (document.hidden) auto.flush(); });
+  window.addEventListener('pagehide', () => auto.flush());
+
+  $('signIn').addEventListener('click', () => { location.href = '/api/signin'; });
+  // the choice answers the conflict on screen once: a second click while it applies does nothing
+  const settle = (keep) => {
+    const conflict = pending;
+    if (!conflict) return;
+    pending = null;
+    say('Syncing...');
+    exclusive(async () => settleConflict({ root: await root(), api, memory, keep, conflict }));
   };
   $('keepLocal').addEventListener('click', () => settle('local'));
   $('keepServer').addEventListener('click', () => settle('server'));
@@ -111,8 +141,8 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
       say(`Your account could not be reached: ${e.message}`);
     }
     show(me);
-    if (me) await exclusive(syncNow);
+    if (me) auto.flush();   // the return from sign-in, and the end of a game, land here too
   })();
 
-  return { sync: () => exclusive(syncNow) };
+  return { savesChanged: () => auto.request() };
 }

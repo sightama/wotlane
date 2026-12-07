@@ -164,6 +164,7 @@ export function initSaves() {
     try {
       // one restore or delete at a time across this browser's Settings tabs
       await (navigator.locks ? navigator.locks.request('wotlane-saves', () => action.run()) : action.run());
+      account.savesChanged();
     } catch (e) {
       say(`Did not finish: ${e.message}`);
     }
@@ -171,7 +172,7 @@ export function initSaves() {
   });
   $('savesConfirmCancel').addEventListener('click', () => { settle(); say(''); });
 
-  initAccount({ confirm, refreshSaves: refresh });
+  const account = initAccount({ confirm, refreshSaves: refresh });
 
   return { refresh };
 }

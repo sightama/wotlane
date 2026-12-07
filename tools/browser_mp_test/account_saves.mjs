@@ -1,5 +1,5 @@
 // ABOUTME: Optional sign-in check in real browsers, without the game: the accounts service with its dev identity, web/ served as the site
-// ABOUTME: through serve_web.py --api, two muted browser profiles of one account. Sign in, carry saves, settle a conflict, sign out, delete.
+// ABOUTME: through serve_web.py --api, two muted browser profiles of one account. Sign in, saves sync by themselves, a conflict, sign out, delete.
 // Usage: node tools/browser_mp_test/account_saves.mjs [--browser chromium|chrome|firefox] [--headed] [--keep-shots <dir>]
 //   headless and muted by default; chrome is the installed Google Chrome, firefox Playwright's Firefox (media.volume_scale 0)
 import { spawn } from 'node:child_process';
@@ -63,8 +63,28 @@ try {
     if (await page.locator('#settings').isHidden()) await page.click('#openSettings');
     await page.click('#tab-saves');
   };
-  // the account section settles on a message after its load-time sync
-  const settled = async (page) => { await page.waitForFunction(() => document.getElementById('accountMsg')?.textContent || !document.getElementById('accountConflict').hidden, null, { timeout: 15000 }); };
+  // the account section settles on its status line after its load-time sync
+  const settled = async (page) => {
+    await page.waitForFunction(() => !['', 'Syncing...'].includes(document.getElementById('accountMsg')?.textContent ?? '') ||
+      !document.getElementById('accountConflict').hidden, null, { timeout: 15000 });
+  };
+  // the account's saves version, as the service has it
+  const accountVersion = (page) => page.evaluate(async () => (await (await fetch('/api/me', { headers: { 'x-wotlane': '1' } })).json()).saves?.version ?? 0);
+  const uploadedSince = async (page, version) => {
+    for (let i = 0; i < 60; i++) {
+      if ((await accountVersion(page)) > version) return true;
+      await sleep(250);
+    }
+    return false;
+  };
+  // the page as the browser hides it (another tab, the app switcher), then shows it again
+  const hideAndShow = (page) => page.evaluate(() => {
+    for (const hidden of [true, false]) {
+      Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    delete document.hidden;
+  });
   const signIn = async (page, email) => {
     await openSaves(page);
     await page.locator('#account').waitFor({ state: 'visible', timeout: 10000 });
@@ -86,19 +106,49 @@ try {
   check('signed out, it offers sign-in', /Sign in to keep your saves/.test(await text(laptop, '#accountText')));
   await putSave(laptop, 120);
   await signIn(laptop, 'ana@example.com');
-  check('signing in sends this browser\'s saves up', /sent to your account/.test(await text(laptop, '#accountMsg')), await text(laptop, '#accountMsg'));
+  check('signing in sends this browser\'s saves up', (await accountVersion(laptop)) === 1, String(await accountVersion(laptop)));
+  check('the status line says they synced', /^Saves synced just now\.$/.test(await text(laptop, '#accountMsg')), await text(laptop, '#accountMsg'));
   check('the section names the account', /Signed in as ana@example\.com/.test(await text(laptop, '#accountText')), await text(laptop, '#accountText'));
+  check('and says progress goes up when you quit a game', /quit .*to the menu/.test(await text(laptop, '#accountText')), await text(laptop, '#accountText'));
+  check('there is no Sync now button', (await laptop.locator('#syncNow').count()) === 0);
   await shot(laptop, 'laptop-signed-in');
+  if (shots) {
+    for (const [name, width] of [['account-phone', 390], ['account-desktop', 1280]]) {
+      await laptop.setViewportSize({ width, height: 900 });
+      await laptop.locator('#account').screenshot({ path: join(shots, name + '.png') });
+    }
+    await laptop.setViewportSize({ width: 520, height: 900 });
+  }
 
   await signIn(phone, 'ana@example.com');
   check('a fresh browser brings the account\'s saves in', (await tokensOf(phone)) === 120, String(await tokensOf(phone)));
   check('and the Saves tab shows them', /120 battle tokens/.test(await text(phone, '#savesSummary')), await text(phone, '#savesSummary'));
 
   await putSave(phone, 300);
-  await reload(phone);
-  check('progress on the phone goes up on the next load', /sent to your account/.test(await text(phone, '#accountMsg')));
+  let version = await accountVersion(phone);
+  await hideAndShow(phone);
+  check('progress on the phone goes up when its page is hidden', await uploadedSince(phone, version));
   await reload(laptop);
   check('and reaches the laptop on its next load', (await tokensOf(laptop)) === 300, String(await tokensOf(laptop)));
+
+  await putSave(laptop, 320);
+  version = await accountVersion(laptop);
+  await laptop.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  check('progress goes up when the page is closed', await uploadedSince(laptop, version));
+
+  // a restore on the Saves tab: a backup zip made from other saves
+  const zip = await laptop.evaluate(async () => {
+    const { backupZip } = await import('/saves.js');
+    const enc = (s) => new TextEncoder().encode(s);
+    const json = JSON.stringify({ battleTokens: 350, saves: [{ level: 'ufo', monster: 'congar', lives: 3, score: 350 }] });
+    return [...await backupZip([{ name: 'save.json', data: enc(json) }, { name: 'mc0/BASCUS-97197/savegame.dat', data: enc('card 350') }])];
+  });
+  version = await accountVersion(laptop);
+  await laptop.setInputFiles('#restoreFile', { name: 'restore.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) });
+  await laptop.click('#savesConfirmOk');
+  check('a restore on the Saves tab goes up by itself', await uploadedSince(laptop, version));
+  await reload(phone);
+  check('and reaches the phone on its next load', (await tokensOf(phone)) === 350, String(await tokensOf(phone)));
 
   await putSave(laptop, 400);
   await putSave(phone, 500);
@@ -112,6 +162,10 @@ try {
   await laptop.locator('#accountConflict').waitFor({ state: 'hidden', timeout: 15000 });
   check("keeping the account's brings its saves in", (await tokensOf(laptop)) === 500, String(await tokensOf(laptop)));
   check('the choice goes away', await laptop.locator('#accountConflict').isHidden());
+  await putSave(laptop, 600);
+  version = await accountVersion(laptop);
+  await hideAndShow(laptop);
+  check('after the choice, saves sync by themselves again', await uploadedSince(laptop, version));
 
   await phone.click('#signOutEverywhere');
   await phone.waitForFunction(() => /every device/.test(document.getElementById('accountMsg').textContent), null, { timeout: 10000 });
@@ -126,7 +180,7 @@ try {
   await laptop.click('#savesConfirmOk');
   await laptop.waitForFunction(() => /deleted/.test(document.getElementById('accountMsg').textContent), null, { timeout: 10000 });
   check('delete my account signs out', /Sign in to keep your saves/.test(await text(laptop, '#accountText')));
-  check("and leaves this browser's saves", (await tokensOf(laptop)) === 500);
+  check("and leaves this browser's saves", (await tokensOf(laptop)) === 600, String(await tokensOf(laptop)));
   check('and forgets the account here', (await laptop.evaluate(() => localStorage.getItem('wotlane.cloudSaves'))) === null);
   await reload(phone).catch(() => {});
   check('the other browser is signed out too', /Sign in to keep your saves/.test(await text(phone, '#accountText')), await text(phone, '#accountText'));
