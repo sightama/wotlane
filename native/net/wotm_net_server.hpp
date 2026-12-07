@@ -27,6 +27,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -89,8 +90,10 @@ namespace wotm_net
         std::string worldStages = wotm::worldstages::kDefaultCities;
         int worldRotateMs = 600000;
         int worldVoteMs = 60000;
-        // minimum time a multi-human bots-off world fight runs before a mid-fight joiner may restart it (anti-grief; a solo player is always joined immediately)
-        int worldRestartCooldownMs = 15000;
+        // rate limit on bots-off restarts (at most one per worldRestartCooldownMs, whatever the fighter count); joiners during cooldown wait
+        int worldRestartCooldownMs = 30000;
+        // grace window after a bots-off restart: holds bots-off if the joiner leaves and waits for slow-reloading fighters before starting
+        int worldRestartGraceMs = 20000;
         // monsters in a world fight (Server::worldMonstersFor: 8 to 16, capped by worldFightMonsters): past the seats, the game's own AIs,
         // nobody's seat. More than 8 needs the clients' big-fight tables (native/wotm_bigfight.hpp) and a pinned worldBuild; 16 puts 4
         // players and 12 AIs in the game
@@ -408,8 +411,14 @@ namespace wotm_net
             bool world = false;              // the server-owned global world (ServerConfig::world)
             Clock::time_point worldStartAt{};   // when its match starts (valid while members wait and no match runs)
             bool worldCounting = false;
-            int worldStarter = -1;              // the fighter that started the countdown (may toggle SET bots=0|1 while waiting)
+            int worldStarter = -1;              // the fighter that started the countdown (may toggle SET bots=0|1 while waiting; -1 after a restart)
             bool worldBotsOff = false;          // SET bots=0 during the countdown: seat only the humans, restart on mid-fight JOIN
+            bool worldRestarted = false;        // true after a bots-off restart until the world empties past grace: locks bots off
+            Clock::time_point worldLastRestart{};        // enforces worldRestartCooldownMs between restarts whatever the fighter count
+            Clock::time_point worldRestartGraceUntil{};  // holds bots-off and waits for worldReturning before starting a restarted fight
+            std::set<std::string> worldReturning;        // names of fighters from the restarted fight still reloading
+            std::vector<int> worldQueuedJoiners;         // fighters waiting in the lobby for the restart cooldown to expire
+            std::map<std::string, std::string> worldSavedVotes;   // votes kept by player name across a restart
             Clock::time_point worldLastLine{};   // the last WORLD line sent
             Clock::time_point worldEndsAt{};     // when the fight rotates (set when its match is made; valid while a match runs)
             wotm::worldstages::Vote worldVote;   // the members' votes for the next stage, by connection index (leaveLobby takes a leaver's back)
@@ -487,6 +496,7 @@ namespace wotm_net
         void tickWorldRotation();
         void rotateWorld(int lobby);
         void restartWorldForJoin(int lobby, const std::string &joinerName);
+        long long restartCooldownLeftMs(const Lobby &l, Clock::time_point now) const;
         void castVote(int conn, const std::vector<std::string> &w);
         bool voteOpen(const Lobby &l) const;
         // WORLD <code> waiting|fighting seats=<n>/<max> [start_in=<s>]: to the world's members at wire level 2
