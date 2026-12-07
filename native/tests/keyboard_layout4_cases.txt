@@ -1,5 +1,5 @@
 # ABOUTME: Settings files of keyboard layout 4 and the keys the current layout reads from them, run by both the native test
-# ABOUTME: (wotm_native_test.cpp, migrateKb) and the page's (web/keybinds.test.mjs, readBinds), so the two migrate the same way.
+# ABOUTME: (wotm_native_test.cpp, migrateKb; compiled in by native/tests/CMakeLists.txt) and the page's (web/keybinds.test.mjs), so both migrate alike.
 # A case starts with "case <name>". "in KB_<BIND>=<keys>" changes a line of a file that is otherwise all layout 4 defaults (every bind,
 # as the game writes it); "out KB_<BIND>=<keys>" is what that bind must read after the migration (keys in any order, empty = no key).
 # Every case also checks that no key ends on two binds and that the binds given in "in" keep their keys (unless an "out" line says

@@ -20,6 +20,7 @@
 #include "wotm_glsl.hpp"
 #include "wotm_fightbook.hpp"
 #include "wotm_lockon.hpp"
+#include "keyboard_layout4_cases.h"
 #include "wotm_hudedge.hpp"
 #include "wotm_chasecam.hpp"
 #include "wotm_orbitturn.hpp"
@@ -66,6 +67,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <functional>
 #include <atomic>
 #include <thread>
@@ -9087,13 +9089,14 @@ TEST(keyboard_layout_4_keeps_custom_keys_and_moves_the_defaults)
     CHECK(kb[st::BCircle] == st::kDefaultKb[st::BCircle]);
 }
 
-// The cases in keyboard_layout4_cases.txt, which web/keybinds.test.mjs runs on the page's readBinds too: the same layout 4 file must
-// give the same keys in the game and on the page. Each file is all layout 4 defaults plus the case's "in" lines
+// The cases in keyboard_layout4_cases.txt (compiled in, keyboard_layout4_cases.h), which web/keybinds.test.mjs runs on the page's readBinds
+// too: the same layout 4 file must give the same keys in the game and on the page. Each file is all layout 4 defaults plus the case's
+// "in" lines
 TEST(keyboard_layout_4_cases_shared_with_the_page)
 {
     namespace st = wotm::settings;
-    std::ifstream file(std::filesystem::path(__FILE__).parent_path() / "keyboard_layout4_cases.txt");
-    CHECK(file.good());
+    std::istringstream file(kKeyboardLayout4Cases);
+    CHECK(std::string(kKeyboardLayout4Cases).find("case ") != std::string::npos);
     const auto bindOf = [](const std::string &name) {
         for (int b = 0; b < st::kBinds; ++b)
             if (name == st::kBindNames[b]) return b;
