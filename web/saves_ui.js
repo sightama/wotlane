@@ -146,8 +146,9 @@ export function initSaves() {
   $('deleteSaves').addEventListener('click', async () => {
     const now = summarize((await readSaves(await root())).entries);
     confirm({
-      text: `Delete all saves in this browser (${describe(now)})? The game starts fresh. They are kept as an automatic backup first ` +
-        `(the ${AUTO_BACKUPS} newest are kept).`,
+      text: `Delete all saves in this browser (${describe(now)})? ${account.signedIn() ? 'You are signed in, so your account\'s saves ' +
+        'come back to this browser at the next sync, a few seconds later.' : 'The game starts fresh.'} They are kept as an automatic ` +
+        `backup first (the ${AUTO_BACKUPS} newest are kept).`,
       ok: 'Delete',
       run: async () => {
         if (!(await guard())) return;
@@ -164,6 +165,7 @@ export function initSaves() {
     try {
       // one restore or delete at a time across this browser's Settings tabs
       await (navigator.locks ? navigator.locks.request('wotlane-saves', () => action.run()) : action.run());
+      account.savesChanged();
     } catch (e) {
       say(`Did not finish: ${e.message}`);
     }
@@ -171,7 +173,7 @@ export function initSaves() {
   });
   $('savesConfirmCancel').addEventListener('click', () => { settle(); say(''); });
 
-  initAccount({ confirm, refreshSaves: refresh });
+  const account = initAccount({ confirm, refreshSaves: refresh });
 
   return { refresh };
 }

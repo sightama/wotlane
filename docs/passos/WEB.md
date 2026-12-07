@@ -236,9 +236,16 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   `saves.test.mjs` covers the file logic on a fake file system; `browser_mp_test`'s `saves` session drives the tab in a real browser.
 - **Account (optional sign-in):** a section at the end of the Saves tab (`web/account_ui.js`, sync logic in `web/cloud_saves.js`), shown
   only when `/api/config` answers, so a site without the accounts service below shows nothing. Signed out it offers Sign in (the service's
-  `/api/signin`, which comes back to the page); signed in it names the account and offers Sync now, Sign out and Delete my account and
-  saves (the tab's confirmation; this browser's saves stay), and Sign out on every device. Signing out and deleting drop
-  `wotlane.cloudSaves` (which holds the email) from this browser. At page load and on Sync now, with no game running in this browser and one
+  `/api/signin`, which comes back to the page); signed in it names the account, says that a game's progress goes up when it is quit to the
+  menu, and offers Sign out, Delete my account and saves (the tab's confirmation; this browser's saves stay), and Sign out on every device.
+  Signing out and deleting drop `wotlane.cloudSaves` (which holds the email) from this browser. Saves sync by themselves
+  (`web/auto_sync.js`): at page load (which covers the return from sign-in and the end of a game, which reloads the page), 2 s after a
+  restore or delete on the Saves tab, and when the page is hidden or closed (best effort, upload only: a hidden page may be killed
+  mid-write, so what would download or ask waits for the page in front). A game tab closed without quitting keeps its progress in this
+  browser until a page of the site loads again. Signed in, Delete all says the account's saves come back at the next sync (this browser
+  holding no saves always downloads). A service out of reach keeps the section signed in. A sync that fails waits 30 s before the next
+  try, twice as long after each further failure, up to 30 min (the service allows 30 uploads an hour). A status line under the text says
+  "Saves synced 2 min ago", "Syncing..." or the error. No sync starts by itself while a choice waits or a game runs. With no game running in this browser and one
   sync at a time across its tabs (Web Lock `wotlane-saves`, which a game started meanwhile waits for before it reads its saves, `web/boot.js`), it compares this browser's saves (a SHA-256 of every file's name and bytes),
   the account's (version and hash) and what the two last agreed on (`localStorage` `wotlane.cloudSaves`, per email): only this browser
   changed, it uploads (`If-Match` the agreed version); only the account changed, or this browser has no saves, it downloads (checked by
@@ -247,7 +254,9 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   a choice waits. A browser's saves never give way to no saves. `cloud_saves.test.mjs` runs the sync between fake file systems and the
   real service; `node tools/browser_mp_test/account_saves.mjs [--browser chromium|chrome|firefox]` signs two muted browser profiles in
   with the dev identity (`tools/serve_web.py --api` sends `/api/*` to the service and leaves `/api/signin` out of isolation, as the
-  site's Caddy does) and carries a save across, settles a conflict, signs out everywhere and deletes the account.
+  site's Caddy does) and carries saves across by the automatic sync, settles a conflict, signs out everywhere and deletes the account;
+  `--keep-shots <dir>` keeps screenshots, the Account section at phone and desktop width among them. `auto_sync.test.mjs` covers the
+  quiet moment, one sync at a time and the waits after failures.
 - **Accounts service (optional sign-in that keeps saves):** `accounts/wotlane_accounts.mjs` (Node 18 or later, no packages) on
   `127.0.0.1:7791`, with Caddy sending `/api/*` to it and leaving the sign-in page out of cross-origin isolation
   (`accounts/deploy/accounts.caddy` gives it its own header block: HSTS, nosniff, and frame protection only where the service sent none;
@@ -288,7 +297,7 @@ simulation id from `version.json` (`sim`) in `WOTM_BUILDID`.
 
 **Open lobbies:** on the Host/Join choice the panel keeps one connection that asks `LIST` every 5 s (not while the tab is hidden, and not once the player is in a lobby or has pressed Single player) and lists each lobby as "<owner>: n/8 (<names>), waiting | in a match | full[, needs a password]" with a Join button (`lobbyRow` in `web/lobby.js`). Join is off for a lobby that is in a match, full or locked (the page can't send a password). The server's `LOBBY` line carries no map, so the list doesn't show one. A server that is out of reach hides the list.
 
-**Keyboard and mouse in the game:** a browser takes Esc to leave fullscreen and the pointer lock, and a page cannot prevent it, so the pause (which has the options) opens on Tab and Enter (`kDefaultKb`, `docs/passos/RUNTIME.md`) and Esc only closes it. While the game runs `web/gameinput.js` stops the browser moving focus on Tab (Ctrl, Alt and Cmd with Tab are left to the browser and the system). On a computer the mouse cursor over the game hides after 2 s without movement and shows on the next move; a touch screen is left alone. A settings file from the previous key layout (3) keeps the player's own keys; only Start and next target, when still on the old defaults, move to the new ones (`migrateKb`, `KB_LAYOUT` 4).
+**Keyboard and mouse in the game:** a browser takes Esc to leave fullscreen and the pointer lock, and a page cannot prevent it, so the pause (which has the options) opens on Tab and Enter (`kDefaultKb`, `docs/passos/RUNTIME.md`) and Esc only closes it. While the game runs `web/gameinput.js` stops the browser moving focus on Tab (Ctrl, Alt and Cmd with Tab are left to the browser and the system). On a computer the mouse cursor over the game hides after 2 s without movement and shows on the next move; a touch screen is left alone. A settings file from an earlier key layout (3 or 4) keeps the keys the player changed; a button still on its old default takes the current one, unless a key the player gave to another button has it, and then keeps the old keys nobody else holds (`migrateKb`, `KB_LAYOUT` 5).
 
 **Pings:** while a lobby waits, the server pings each member's `/lobby` WebSocket every second and sends the lobby a `PINGS <code> <name:ms,...>` line with the round trips (`-` for a native member on TCP, which the server can't measure). Each member row shows the ping as a chip: green under 80 ms, yellow under 150, red from 150 (`web/lobby_status.js`). A member with a red ping gets a warning under the list ("so everyone's input will feel laggy"). `PINGS` is an extra line: a client that doesn't know it skips it, so the protocol number stays 5.
 
@@ -483,7 +492,7 @@ fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), pub
 (`#vote`, under the counter, `showVote` in `web/front.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
 the player's own pick marked; a press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. The game holds the mouse in a
 fight, so each button also shows the key that votes for it (`voteKeys`: X, V, B, N, M, then Y, U, I, O, P, H, J, K, L, skipping any key the
-player's buttons take in `settings.ini`, the defaults until that file is read and if it can't be, and voice chat's talk key, V unless the player picked another; the digits are the specials and the debug menu, Z and C strafe) and the line says Esc frees the mouse for
+player's buttons take in `settings.ini`, the defaults until that file is read and if it can't be, and voice chat's talk key, V unless the player picked another; C walks and the digits are the debug menu) and the line says Esc frees the mouse for
 a click. A vote key is taken on `window` in the capture phase before the game's GLFW handler (`installVoteKeys`, like `movies.js`), so the game
 never sees it as input, and a key typed into a text field (the name box, a chat line) stays that field's; a gamepad has no vote button. When the fight ends the server's
 `WORLD ... rotating` line, or the match connection's refusal (`world-rotating next=<city>`, read by `boot.js` through `wotmRotationNext` in `web/log_status.js`, which also shows "Fight over: moving to <city>" in the status line and the stall panel instead of the raw refusal), makes the page keep its name and monster for a minute (`storeWorldRejoin`) and reload, once (`wotmWorldRotated`); the reloaded page joins the

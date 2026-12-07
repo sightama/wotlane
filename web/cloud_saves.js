@@ -103,10 +103,10 @@ async function local(root) {
   return { entries, hash: entries.length ? await savesHash(entries) : null };
 }
 
-async function upload({ root, api, memory, me, mine, base }) {
+async function upload({ root, api, memory, me, mine, base, uploadOnly = false }) {
   if (!mine.entries.length) throw new Error('this browser has no saves to send');
   const r = await api.upload(await backupZip(mine.entries), { base, hash: mine.hash });
-  if (r.conflict) return conflict({ api, me, mine });
+  if (r.conflict) return uploadOnly ? { state: 'later', email: me.email } : conflict({ api, me, mine });
   remember(memory, me.email, r.version, mine.hash);
   return { state: 'uploaded', email: me.email, version: r.version };
 }
@@ -130,22 +130,23 @@ async function conflict({ api, me, mine }) {
 }
 
 // One sync of `root` (the browser's private file system) with the signed-in account. Returns {state, ...}: 'signed-out', 'in-sync',
-// 'uploaded', 'downloaded', 'conflict' (with `local` and `server` summaries: settleConflict takes the player's choice) or 'error' (with a
-// plain `message`; nothing was changed). The caller makes sure no game runs in this browser
-export async function syncSaves({ root, api, memory }) {
+// 'uploaded', 'downloaded', 'later', 'conflict' (with `local` and `server` summaries: settleConflict takes the player's choice) or
+// 'error' (with a plain `message`; nothing was changed). `uploadOnly` (a page going away): only this browser's progress goes up; what
+// would download or ask is 'later', for a sync with the page in front. The caller makes sure no game runs in this browser
+export async function syncSaves({ root, api, memory, uploadOnly = false }) {
   try {
     const me = await api.me();
     if (!me) return { state: 'signed-out' };
     const mine = await local(root);
-    const ctx = { root, api, memory, me, mine };
+    const ctx = { root, api, memory, me, mine, uploadOnly };
     switch (plan({ localHash: mine.hash, server: me.saves, memory: recall(memory, me.email) })) {
       case 'none': return { state: 'in-sync', email: me.email };
       case 'same':
         remember(memory, me.email, me.saves.version, mine.hash);
         return { state: 'in-sync', email: me.email };
       case 'upload': return await upload({ ...ctx, base: me.saves?.version ?? null });
-      case 'download': return await download(ctx);
-      default: return await conflict(ctx);
+      case 'download': return uploadOnly ? { state: 'later', email: me.email } : await download(ctx);
+      default: return uploadOnly ? { state: 'later', email: me.email } : await conflict(ctx);
     }
   } catch (e) {
     return { state: 'error', message: e.message };

@@ -4,25 +4,26 @@
 
 const Pads = typeof module !== 'undefined' && module.exports ? require('./pads.js') : globalThis.WotPads;
 const Support = typeof module !== 'undefined' && module.exports ? require('./support.js') : { isIos: globalThis.wotmIsIos };
+const Actions = typeof module !== 'undefined' && module.exports ? require('./controls.js').ACTIONS : globalThis.ACTIONS;
 
 // Where the two thumbs go. Positions are in units `u` (about a thumb's width: unitFor) from an anchor on the screen: br, bl, tr, tl are
 // corners and tc the middle of the top edge (x is then from the middle). x and y are the control's centre, w and h its size.
 // `press` are the standard pad buttons it holds down together; the chords are the game's own combinations (native/wotm_settings.hpp
-// kBindMask: BTriCircle, BCrossSquare, BL1R1).
+// kBindMask: BTriCircle, BCrossSquare, BL1R1), and `together` names their buttons for the help.
 const LAYOUT = [
-  { id: 'cross', label: '✕', does: 'Jump (in menus: choose)', press: [Pads.STD.CROSS], anchor: 'br', x: 3.3, y: 1.7, w: 1.35, h: 1.35, cls: 'cross', icon: 'cross' },
-  { id: 'square', label: '□', does: 'Light attack', press: [Pads.STD.SQUARE], anchor: 'br', x: 4.55, y: 2.95, w: 1.35, h: 1.35, cls: 'square', icon: 'square' },
-  { id: 'triangle', label: '△', does: 'Heavy attack (in menus: back)', press: [Pads.STD.TRIANGLE], anchor: 'br', x: 3.3, y: 4.2, w: 1.35, h: 1.35, cls: 'triangle', icon: 'triangle' },
-  { id: 'circle', label: '○', does: 'Grab', press: [Pads.STD.CIRCLE], anchor: 'br', x: 2.05, y: 2.95, w: 1.15, h: 1.15, cls: 'circle', icon: 'circle' },
-  { id: 'special1', label: 'SP1', does: 'Special attack 1 (△ and ○ together)', press: [Pads.STD.TRIANGLE, Pads.STD.CIRCLE], anchor: 'br', x: 0.85, y: 4.7, w: 0.95, h: 0.95, cls: 'chord' },
-  { id: 'special2', label: 'SP2', does: 'Special attack 2 (✕ and □ together)', press: [Pads.STD.CROSS, Pads.STD.SQUARE], anchor: 'br', x: 0.85, y: 1.2, w: 0.95, h: 0.95, cls: 'chord' },
-  { id: 'l2', label: 'L2', does: 'Left shoulder 2', press: [Pads.STD.L2], anchor: 'tl', x: 1.3, y: 0.75, w: 1.9, h: 1.0, cls: 'shoulder' },
-  { id: 'l1', label: 'L1', does: 'Left shoulder 1 (strafe left)', press: [Pads.STD.L1], anchor: 'tl', x: 3.4, y: 0.75, w: 1.9, h: 1.0, cls: 'shoulder' },
-  { id: 'r1', label: 'R1', does: 'Right shoulder 1 (strafe right)', press: [Pads.STD.R1], anchor: 'tr', x: 3.4, y: 0.75, w: 1.9, h: 1.0, cls: 'shoulder' },
-  { id: 'r2', label: 'R2', does: 'Block (hold)', press: [Pads.STD.R2], anchor: 'tr', x: 1.3, y: 0.75, w: 1.9, h: 1.0, cls: 'shoulder' },
-  { id: 'lock', label: 'LOCK', does: 'Lock on to an enemy (L1 and R1 together)', press: [Pads.STD.L1, Pads.STD.R1], anchor: 'tl', x: 2.3, y: 2.3, w: 1.1, h: 1.1, cls: 'chord' },
-  { id: 'select', label: 'SEL', does: 'Taunt', press: [Pads.STD.SELECT], anchor: 'tc', x: -1.55, y: 0.5, w: 1.3, h: 0.75, cls: 'small' },
-  { id: 'start', label: 'START', does: 'Pause (in menus: start)', press: [Pads.STD.START], anchor: 'tc', x: 1.55, y: 0.5, w: 1.3, h: 0.75, cls: 'small' },
+  { id: 'cross', label: '✕', does: Actions.CROSS, press: [Pads.STD.CROSS], anchor: 'br', x: 3.3, y: 1.7, w: 1.35, h: 1.35, cls: 'cross', icon: 'cross' },
+  { id: 'square', label: '□', does: Actions.SQUARE, press: [Pads.STD.SQUARE], anchor: 'br', x: 4.55, y: 2.95, w: 1.35, h: 1.35, cls: 'square', icon: 'square' },
+  { id: 'triangle', label: '△', does: Actions.TRIANGLE, press: [Pads.STD.TRIANGLE], anchor: 'br', x: 3.3, y: 4.2, w: 1.35, h: 1.35, cls: 'triangle', icon: 'triangle' },
+  { id: 'circle', label: '○', does: Actions.CIRCLE, press: [Pads.STD.CIRCLE], anchor: 'br', x: 2.05, y: 2.95, w: 1.15, h: 1.15, cls: 'circle', icon: 'circle' },
+  { id: 'special1', label: 'SP1', does: Actions.TRIANGLE_CIRCLE, together: '△ and ○', press: [Pads.STD.TRIANGLE, Pads.STD.CIRCLE], anchor: 'br', x: 0.85, y: 4.7, w: 0.95, h: 0.95, cls: 'chord' },
+  { id: 'special2', label: 'SP2', does: Actions.CROSS_SQUARE, together: '✕ and □', press: [Pads.STD.CROSS, Pads.STD.SQUARE], anchor: 'br', x: 0.85, y: 1.2, w: 0.95, h: 0.95, cls: 'chord' },
+  { id: 'l2', label: 'L2', does: Actions.L2, press: [Pads.STD.L2], anchor: 'tl', x: 1.3, y: 0.75, w: 1.9, h: 1.0, cls: 'shoulder' },
+  { id: 'l1', label: 'L1', does: Actions.STRAFE_LEFT, press: [Pads.STD.L1], anchor: 'tl', x: 3.4, y: 0.75, w: 1.9, h: 1.0, cls: 'shoulder' },
+  { id: 'r1', label: 'R1', does: Actions.STRAFE_RIGHT, press: [Pads.STD.R1], anchor: 'tr', x: 3.4, y: 0.75, w: 1.9, h: 1.0, cls: 'shoulder' },
+  { id: 'r2', label: 'R2', does: Actions.BLOCK, press: [Pads.STD.R2], anchor: 'tr', x: 1.3, y: 0.75, w: 1.9, h: 1.0, cls: 'shoulder' },
+  { id: 'lock', label: 'LOCK', does: Actions.LOCK, together: 'L1 and R1', press: [Pads.STD.L1, Pads.STD.R1], anchor: 'tl', x: 2.3, y: 2.3, w: 1.1, h: 1.1, cls: 'chord' },
+  { id: 'select', label: 'SEL', does: Actions.SELECT, press: [Pads.STD.SELECT], anchor: 'tc', x: -1.55, y: 0.5, w: 1.3, h: 0.75, cls: 'small' },
+  { id: 'start', label: 'START', does: Actions.START, press: [Pads.STD.START], anchor: 'tc', x: 1.55, y: 0.5, w: 1.3, h: 0.75, cls: 'small' },
   { id: 'gear', label: '⚙', does: 'Size, opacity and vibration of these controls', press: [], anchor: 'tc', x: 0, y: 0.5, w: 0.8, h: 0.75, cls: 'small' },
 ];
 // The face buttons' symbols, drawn the same way (one line weight, one box) so they match whatever fonts the phone has
@@ -131,7 +132,8 @@ function touchRows() {
   return [
     ['Move', 'Drag a thumb anywhere on the left half'],
     ['Turn the camera', 'Drag a thumb on the right half, away from the buttons'],
-    ...LAYOUT.map((b) => [b.does, b.id === 'gear' ? `${b.label} at the top` : `${b.label} button`]),
+    ['Pick a menu line', 'Tap it (in a fight a quick tap is a light attack)'],
+    ...LAYOUT.map((b) => [b.does, b.id === 'gear' ? `${b.label} at the top` : `${b.label} button${b.together ? ` (${b.together} together)` : ''}`]),
   ];
 }
 
