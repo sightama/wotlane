@@ -531,6 +531,37 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   files, the only donor, the referee settling two members, the copy alone out, the score per holder, the configuration check, the
   spectate delay, a copy that falls behind, exits or never comes, the end with its fight) and `wotm_net_test child_process`. End to end:
   `sh tools/copy_selftest.sh` (native) and `node tools/browser_mp_test/server_copy.mjs` (browsers and a native member).
+
+### The copy on another machine
+
+The copy can run on a machine of its own (a big VM started only while the world is in use) while `wotm_server` stays on a small one.
+Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md`.
+
+- **The two sides.** The server runs with `--copy-secret-file <file>` and no `--sim-exe`. The copy's machine runs
+  `wotm_server --copy-host <server>[:7777] --copy-secret-file <file> --sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso>
+  [--sim-log <folder>]` (`native/net/wotm_copy_host.hpp`): the game files are that machine's, `<server>` is the server's internal
+  address. `--sim-env`, `--server-clock` and `--thin-stream` stay on the server.
+- **Proof.** The copy host dials the server's TCP lobby port and proves the secret: `COPYHOST 1`, the server answers
+  `COPYCHALLENGE <nonce>` (fresh per connection), the host sends `COPYPROOF <hex HMAC-SHA1(secret, "wotm copy host " + nonce)>`,
+  the server answers `COPYHOST ok` or `ERROR copy-host-refused` and closes. A browser's WebSocket, a connection that sent `HELLO`, a
+  wrong proof or another connection's nonce are refused; a server with no secret answers `ERROR copy-host-off`. The secret is 16
+  characters at least (`openssl rand -hex 32`). One host at a time: a newer proven one takes over (`ERROR copy-host-replaced` to the
+  older). The host alone keeps the server idle (its slow poll).
+- **A copy.** At each world fight the server sends `COPY START <id> <lobby> <NAME=value>...`, the environment it gives its own child.
+  The host points `WOTM_NET` at the server's address as it dialed it, puts its own disc in `PS2X_CD_IMAGE`, starts the game in the
+  ELF's folder with its output in `<sim-log>/copy-<lobby>.log`, and answers `COPY STARTED <id> <pid>` or `COPY FAILED <id> <why>`
+  (the server takes that as exit status 127). The game connects to the match like the local copy, with its own token. The server's
+  stops are `COPY STOP <id>` (SIGTERM, SIGKILL 2 s later on the host) and `COPY KILL <id>`; the host reports `COPY EXIT <id>
+  <status>`. Everything else (donor, referee, score, falling behind) is as for the local copy.
+- **No host.** With no host connected a world fight runs without a copy (`event=sim_failed why=no-host`): lockstep even with
+  `--server-clock`, members as donors, the members' quorum. A host that connects mid-fight takes the next fight. A host that goes
+  away takes its copies out at once (`event=sim_exit status=host-gone`, then `sim_gone`), and stops what it ran; it dials again
+  every 2 s.
+- **Diagnostics:** `event=copy_view rtt_ms= hash_wait_avg_ms= hash_wait_max_ms= frames=` every diagnostics period while a copy is
+  in a fight (local or not): its round trip, and how long the frames every member had hashed waited for its hash.
+- **Checks:** `wotm_net_test copy_host` (a real copy host with a script in the game's place: its environment, the proof, stops,
+  exits, a host that goes away or comes late, the newer host) and `wotm_net_test servers_copy_view`. End to end:
+  `sh tools/copy_selftest.sh --copy-host` (native, the copy host on loopback).
 ## The server clock
 
 With `--server-clock` (and `--sim-exe`), a world fight whose members are all at wire level 6 runs on the server's frames instead of
