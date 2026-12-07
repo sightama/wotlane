@@ -43,5 +43,17 @@ const keyLabel = (name) => KEY_LABELS[name] ?? name;
 // the rows of the card: [what it does, "Key, Key"]
 const controlRows = () => CONTROLS.map((c) => [c.does, c.keys.map(keyLabel).join(', ')]);
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { CONTROLS, keyLabel, controlRows };
-else Object.assign(globalThis, { CONTROLS, keyLabel, controlRows });
+// Voice chat's controls for each way to play, with this browser's talk key and controller button as words (web/voice_ui.js): rows of
+// [what it does, how]. TALK and MIC are the touch buttons the page shows while voice chat is on
+const voiceRows = ({ key = 'V', pad = 'None (pick one in Settings, Voice)' } = {}) => ({
+  keys: [
+    ['Talk in voice chat (hold)', key],
+    ['Mute or unmute your microphone', 'Mic button at the bottom left of the game (Esc frees the mouse to click it)'],
+    ['Push to talk or open mic (always on)', 'Settings, Voice, or the voice line in the lobby'],
+  ],
+  pad: [['Talk in voice chat (hold)', pad]],
+  touch: [['Talk in voice chat (hold)', 'TALK button under L1'], ['Mute or unmute your microphone', 'MIC button under TALK']],
+});
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { CONTROLS, keyLabel, controlRows, voiceRows };
+else Object.assign(globalThis, { CONTROLS, keyLabel, controlRows, voiceRows });

@@ -76,6 +76,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <link rel="modulepreload" href="voice_chat.js">
 <link rel="modulepreload" href="voice_mixer.js">
 <link rel="modulepreload" href="voice_space.js">
+<link rel="modulepreload" href="voice_keys.js">
 <style>
   :root { color-scheme: dark; --bg: #0b0b0d; --panel: #16161a; --fg: #d8d8dc; --dim: #8b8b94; --accent: #e0592a; --accent-fill: #c8461a; --accent-fill-hover: #b83f15; --field-line: #6a6a74; --target: 24px; --line: #2a2a30; --good: #3fb950; --warn: #d29922; --bad: #f85149; --bar-fill: #e0592a; --bar-track: #2e2e36; }
   @media (pointer: coarse), (any-pointer: coarse) { :root { --target: 44px; } }
@@ -236,6 +237,17 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #rules { display: flex; gap: 0 20px; align-items: center; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 4px 12px 8px; min-width: 0; }
   #rules legend { color: var(--dim); font-size: 12px; padding: 0 6px; }
   #rules label { display: flex; gap: 8px; align-items: center; color: var(--fg); font-size: 14px; }
+  .voiceMode { display: flex; gap: 0 20px; align-items: center; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 4px 12px 8px; min-width: 0; }
+  .voiceMode legend { color: var(--dim); font-size: 12px; padding: 0 6px; }
+  .voiceMode label { display: flex; gap: 8px; align-items: center; color: var(--fg); font-size: 14px; min-height: var(--target); }
+  #voiceHold { min-height: var(--target); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #voiceHold.talking, #voiceTalk.talking { color: #fff; background: rgba(40, 140, 70, 0.9); }
+  #panel-voice .keyrow { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 8px; align-items: center; }
+  #panel-voice .keyrow > span:first-child { color: var(--fg); }
+  #panel-voice .keyrow button { min-height: var(--target); }
+  #voiceTable { border-collapse: collapse; font-size: 13px; width: 100%; }
+  #voiceTable td { padding: 3px 8px 3px 0; vertical-align: top; }
+  #voiceTable td + td { color: var(--dim); }
   #rules input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent-fill); }
   #choose .online { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 16px; }
   #choose .online h2, .listhead h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
@@ -275,6 +287,13 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
     background: rgba(0, 0, 0, 0.5); pointer-events: none; }
   #voiceBadge.talking { color: #fff; background: rgba(40, 140, 70, 0.8); }
   #stage:fullscreen #voiceBadge, #stage[inert] #voiceBadge { display: none; }
+  /* the mic button sits over the badge; on a touch screen it and TALK take spots clear of the touch controls (web/voice_keys.js) */
+  #voiceMic { position: absolute; z-index: 6; left: 8px; bottom: 34px; min-height: var(--target); padding: 2px 10px; border-radius: 10px; font-size: 12px; }
+  #voiceMic[aria-pressed="true"] { color: #fff; background: rgba(160, 40, 40, 0.85); }
+  #voiceTalk { position: absolute; z-index: 6; border-radius: 10px; font: 700 14px system-ui, sans-serif; color: #fff; background: rgba(30, 30, 36, .75);
+    border: 2px solid rgba(255, 255, 255, .7); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #stage[inert] #voiceMic, #stage[inert] #voiceTalk { display: none; }
+  @media (orientation: portrait) and (pointer: coarse) { #voiceTalk, #voiceMic.touch { display: none; } }
   #lobbyList[inert] { opacity: .5; }
   #lobbies { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; min-height: 1.4em; }
   #lobbies li { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
@@ -363,6 +382,8 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   <button id="resultSave" type="button" hidden>Save result card</button>
   <p id="mouseHint" hidden role="status" aria-live="polite"></p>
   <p id="voiceBadge" hidden role="status"></p>
+  <button id="voiceMic" type="button" hidden aria-pressed="false">Mute mic</button>
+  <button id="voiceTalk" type="button" hidden aria-label="Hold to talk in voice chat">TALK</button>
   <div id="bar"><span id="status">Choose how to play</span><label id="volumeBar" title="Master volume"><span class="vis">Volume</span>
       <input id="volume" type="range" min="0" max="100" step="5" value="100" aria-label="Master volume"></label><button id="fullscreen" title="Fullscreen">Fullscreen</button>
     <button id="logToggle" title="Show the log">L</button></div>
@@ -420,7 +441,10 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <div id="voicePanel" class="stack" hidden>
         <div id="voiceControls" class="stack">
           <div class="row"><button id="voiceToggle" type="button" aria-pressed="false">Voice chat: off</button>
-            <label><input type="checkbox" id="voiceOpenMic"> Open mic</label><button id="voiceHide" type="button">Hide voice chat</button></div>
+            <button id="voiceHold" type="button" hidden>Hold to talk</button><button id="voiceHide" type="button">Hide voice chat</button></div>
+          <fieldset class="voiceMode"><legend>How you talk</legend>
+            <label><input type="radio" name="voiceMode" value="ptt"> Push to talk</label>
+            <label><input type="radio" name="voiceMode" value="open"> Open mic (always on)</label></fieldset>
           <p id="voiceNote" class="hint" role="status">Talk to the players in this lobby; louder the closer their monster is in the fight. Nothing is recorded.</p>
         </div>
         <button id="voiceShow" type="button" hidden>Show voice chat</button>
@@ -493,7 +517,20 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <table id="controlsTable"></table>
       <h2>Touch screen</h2>
       <table id="touchTable"></table>
+      <h2>Voice chat</h2>
+      <table id="voiceTable"></table>
       <p class="note">Click a key to change it, then press the new key, click a mouse button or turn the wheel (Esc cancels). A key goes to one button: giving it to another swaps the two. Gamepad buttons are changed in the game: main menu, Recompiled options, Controls.</p>
+    </section>
+    <section id="panel-voice" role="tabpanel" aria-labelledby="tab-voice" hidden>
+      <fieldset class="voiceMode"><legend>How you talk in voice chat</legend>
+        <label><input type="radio" name="voiceModeSettings" value="ptt"> Push to talk</label>
+        <label><input type="radio" name="voiceModeSettings" value="open"> Open mic (always on)</label></fieldset>
+      <p class="note">Push to talk sends your voice only while you hold the talk key or button. Open mic sends it all the time: headphones recommended.</p>
+      <h2>Push to talk</h2>
+      <div class="keyrow"><span>Keyboard</span><button id="voiceTalkKey" type="button"></button><button id="voiceTalkKeyReset" type="button">Use V</button></div>
+      <div class="keyrow"><span>Controller</span><button id="voicePadButton" type="button"></button><button id="voicePadClear" type="button">None</button></div>
+      <p class="note">On a touch screen, hold TALK under the L1 button in the game. Mute your microphone with the Mic button in the game, or MIC on a touch screen.</p>
+      <p id="voiceSettingsMsg" class="note" role="status"></p>
     </section>
     <p id="settingsMsg" class="note">Saved as you change them. Changes apply the next time you press Play.</p>
   </div>

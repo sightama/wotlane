@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import {
-  DEFAULT_TALK_CODE, GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, padButtonLabel, padTalkHeld, parsePadButton, parseTalkCode, talkKeyLabel,
-  talkKeyProblem, talkSpot,
+  DEFAULT_TALK_CODE, GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, padButtonLabel, micSpot, padTalkHeld, parsePadButton, parseTalkCode, spotRect,
+  talkKeyLabel, talkKeyProblem, talkSpot,
 } from './voice_keys.js';
 import { readBinds } from './keybinds.js';
 
@@ -125,22 +125,35 @@ test('the controller talk button is held while any real controller holds it; the
 
 const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
-test('the touch talk button covers no touch control and stays on screen: phones 360 to 430 tall in landscape, every size, either hand', () => {
+test('the touch talk and mic buttons cover no touch control or each other and stay on screen: phones 360 to 430 tall in landscape, every size, either hand', () => {
   for (const vh of [360, 375, 390, 412, 430]) {
     for (const vw of [640, 667, 740, 780, 844, 915, 932]) {
       for (const scale of [SCALE_RANGE.min, 1, SCALE_RANGE.max]) {
         for (const mirror of [false, true]) {
           const u = unitFor(vh, scale);
-          const spot = rectOf(talkSpot(mirror), vw, vh, u);
           const where = `${vw}x${vh} scale ${scale}${mirror ? ' mirrored' : ''}`;
-          assert.ok(spot.left >= 0 && spot.top >= 0 && spot.right <= vw && spot.bottom <= vh, where);
-          for (const item of layoutFor({ mirror, place: {} })) assert.ok(!overlaps(spot, rectOf(item, vw, vh, u)), `${where}: ${item.id}`);
-          if (scale >= 1) assert.ok(spot.right - spot.left >= 44 && spot.bottom - spot.top >= 36, `${where}: big enough to hold`);
+          const spots = [talkSpot(mirror), micSpot(mirror)].map((s) => rectOf(s, vw, vh, u));
+          assert.ok(!overlaps(spots[0], spots[1]), `${where}: talk and mic`);
+          for (const spot of spots) {
+            assert.ok(spot.left >= 0 && spot.top >= 0 && spot.right <= vw && spot.bottom <= vh, where);
+            for (const item of layoutFor({ mirror, place: {} })) assert.ok(!overlaps(spot, rectOf(item, vw, vh, u)), `${where}: ${item.id}`);
+            if (scale >= 1) assert.ok(spot.right - spot.left >= 44 && spot.bottom - spot.top >= 32, `${where}: big enough to press`);
+          }
         }
       }
     }
   }
   assert.ok(LAYOUT.length > 10);
+});
+
+test('spotRect places a spot in pixels exactly as the touch controls place theirs (touch.js rectOf)', () => {
+  for (const mirror of [false, true]) {
+    for (const spot of [talkSpot(mirror), micSpot(mirror)]) {
+      const r = rectOf(spot, 800, 380, 41.8);
+      const want = { left: r.left, top: r.top, width: r.right - r.left, height: r.bottom - r.top };
+      for (const [k, v] of Object.entries(spotRect(spot, 800, 41.8))) assert.ok(Math.abs(v - want[k]) < 1e-9, k);
+    }
+  }
 });
 
 const codeOf = (name) => Object.entries({ SPACE: 'Space', LSHIFT: 'ShiftLeft', LCTRL: 'ControlLeft', LALT: 'AltLeft', TAB: 'Tab', ENTER: 'Enter',

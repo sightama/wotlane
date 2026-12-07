@@ -1,35 +1,46 @@
-// ABOUTME: Tests for web/voice_ui.js's pure parts: this browser's voice preferences, the push-to-talk key, and the mutes kept by
-// ABOUTME: player name. Run: node --test web/
+// ABOUTME: Tests for web/voice_ui.js's pure parts: this browser's voice preferences (mode, talk key, controller button), the keys the
+// ABOUTME: world vote leaves to voice chat, and the mutes kept by player name. Run: node --test web/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DEFAULT_SPACE } from './voice_space.js';
-import { TALK_KEY, isTalkKey, loadMuted, saveMuted, voicePrefs } from './voice_ui.js';
+import { loadMuted, saveMuted, saveVoicePref, talkVoteKeys, voicePrefs } from './voice_ui.js';
 import { voteKeys } from './world.js';
 
 const store = (o = {}) => ({ m: new Map(Object.entries(o)), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); } });
 
-test('voicePrefs: push to talk and proximity by default, the radii this browser chose when they make sense', () => {
-  assert.deepEqual(voicePrefs(store()), { openMic: false, hidden: false, space: { ...DEFAULT_SPACE } });
-  assert.deepEqual(voicePrefs(null), { openMic: false, hidden: false, space: { ...DEFAULT_SPACE } });   // storage blocked
+const BASE = { openMic: false, hidden: false, talkCode: 'KeyV', padButton: null };
+
+test('voicePrefs: push to talk on V, no controller button and proximity by default, the radii this browser chose when they make sense', () => {
+  assert.deepEqual(voicePrefs(store()), { ...BASE, space: { ...DEFAULT_SPACE } });
+  assert.deepEqual(voicePrefs(null), { ...BASE, space: { ...DEFAULT_SPACE } });   // storage blocked
   const p = voicePrefs(store({ 'wotlane.voiceOpenMic': '1', 'wotlane.voiceProximity': '0', 'wotlane.voiceNear': '20', 'wotlane.voiceFar': '300' }));
-  assert.deepEqual(p, { openMic: true, hidden: false, space: { ...DEFAULT_SPACE, proximity: false, near: 20, far: 300 } });
+  assert.deepEqual(p, { ...BASE, openMic: true, space: { ...DEFAULT_SPACE, proximity: false, near: 20, far: 300 } });
   const bad = voicePrefs(store({ 'wotlane.voiceNear': '500', 'wotlane.voiceFar': '300' }));   // near past far: both default
   assert.deepEqual(bad.space, { ...DEFAULT_SPACE });
   assert.deepEqual(voicePrefs(store({ 'wotlane.voiceFar': 'x' })).space, { ...DEFAULT_SPACE });
   const throwing = { getItem() { throw new Error('blocked'); } };
-  assert.deepEqual(voicePrefs(throwing), { openMic: false, hidden: false, space: { ...DEFAULT_SPACE } });
+  assert.deepEqual(voicePrefs(throwing), { ...BASE, space: { ...DEFAULT_SPACE } });
 });
 
-test('isTalkKey: V, not while typing in a field, not with a modifier', () => {
-  const field = { tagName: 'INPUT' };
-  assert.equal(isTalkKey({ code: 'KeyV', target: { tagName: 'CANVAS' } }), true);
-  assert.equal(isTalkKey({ code: 'KeyV', target: field }), false);
-  assert.equal(isTalkKey({ code: 'KeyV', target: { tagName: 'TEXTAREA' } }), false);
-  assert.equal(isTalkKey({ code: 'KeyV', target: { tagName: 'DIV', isContentEditable: true } }), false);
-  assert.equal(isTalkKey({ code: 'KeyV', ctrlKey: true, target: {} }), false);
-  assert.equal(isTalkKey({ code: 'KeyV', metaKey: true, target: {} }), false);
-  assert.equal(isTalkKey({ code: 'KeyB', target: {} }), false);
+test('voicePrefs: the talk key and the controller button this browser kept', () => {
+  const p = voicePrefs(store({ 'wotlane.voiceTalkKey': 'KeyB', 'wotlane.voicePadButton': '16' }));
+  assert.equal(p.talkCode, 'KeyB');
+  assert.equal(p.padButton, 16);
+  assert.equal(voicePrefs(store({ 'wotlane.voiceTalkKey': 'Escape', 'wotlane.voicePadButton': 'x' })).talkCode, 'KeyV');
+});
+
+test('saveVoicePref keeps a choice in this browser and tells this page\'s other voice controls', () => {
+  const s = store();
+  const told = [];
+  const win = { dispatchEvent: (e) => told.push(e.type) , CustomEvent: class { constructor(type) { this.type = type; } } };
+  saveVoicePref(s, win, 'TalkKey', 'KeyB');
+  saveVoicePref(s, win, 'OpenMic', '1');
+  assert.equal(voicePrefs(s).talkCode, 'KeyB');
+  assert.equal(voicePrefs(s).openMic, true);
+  assert.deepEqual(told, ['wotlane-voice', 'wotlane-voice']);
+  saveVoicePref({ setItem() { throw new Error('blocked'); } }, win, 'OpenMic', '1');   // not kept, still told
+  assert.equal(told.length, 3);
 });
 
 test('mutes are kept in this browser by player name, a convenience and not a guarantee', () => {
@@ -44,12 +55,15 @@ test('mutes are kept in this browser by player name, a convenience and not a gua
   saveMuted(null, new Set(['x']));   // storage blocked: nothing kept, no error
 });
 
-test('the talk key is V, and the world vote never takes it (front.js adds it to the keys the vote skips)', () => {
-  assert.equal(TALK_KEY, 'V');
-  assert.deepEqual(voteKeys(2, [TALK_KEY]), ['X', 'B']);
+test('the world vote never takes the talk key this browser chose (front.js adds it to the keys the vote skips)', () => {
+  assert.deepEqual(talkVoteKeys(store()), ['V']);
+  assert.deepEqual(voteKeys(2, talkVoteKeys(store())), ['X', 'B']);
+  assert.deepEqual(talkVoteKeys(store({ 'wotlane.voiceTalkKey': 'KeyX' })), ['X']);
+  assert.deepEqual(voteKeys(2, talkVoteKeys(store({ 'wotlane.voiceTalkKey': 'KeyX' }))), ['V', 'B']);
+  assert.deepEqual(talkVoteKeys(store({ 'wotlane.voiceTalkKey': 'IntlBackslash' })), []);   // no game name: no vote key either
   const front = readFileSync(new URL('./front.js', import.meta.url), 'utf8');
-  assert.match(front, /voteUsedKeys = \[\.\.\.boundKeys\([^)]*\), TALK_KEY\]/);
-  assert.match(front, /voteUsedKeys \?\?= \[\.\.\.boundKeys\([^)]*\), TALK_KEY\]/);
+  assert.match(front, /voteUsedKeys = \[\.\.\.boundKeys\([^)]*\), \.\.\.talkVoteKeys\(safeLocalStorage\(\)\)\]/);
+  assert.match(front, /voteUsedKeys \?\?= \[\.\.\.boundKeys\([^)]*\), \.\.\.talkVoteKeys\(safeLocalStorage\(\)\)\]/);
 });
 
 test('safe mode: voice chat hidden in this browser until the player shows it again', () => {

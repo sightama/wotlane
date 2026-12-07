@@ -1,9 +1,14 @@
-// ABOUTME: The page's voice chat controls: the Voice button and its line in the lobby panel, push to talk (hold V), open mic, per member
-// ABOUTME: mutes kept by name, the speaking marks, the in-match badge, and the per-frame proximity loop. Off until the player turns it on.
+// ABOUTME: The page's voice chat controls: the Voice button and its line in the lobby panel, push to talk (a key, a controller button, a held
+// ABOUTME: button) or open mic, the Voice tab of Settings, mutes, the in-match badge, talk and mic buttons, and the per-frame proximity loop.
 import { MeshTransport } from './voice.js';
 import { VoiceChat } from './voice_chat.js';
 import { VoiceMixer } from './voice_mixer.js';
 import { DEFAULT_SPACE, readPositions } from './voice_space.js';
+import {
+  GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, micSpot, padButtonLabel, padTalkHeld, parsePadButton, parseTalkCode,
+  spotRect, talkKeyLabel, talkKeyProblem, talkSpot,
+} from './voice_keys.js';
+import { keyNameOfCode, readBinds } from './keybinds.js';
 
 const KEY = 'wotlane.voice';
 const MAX_MUTED = 200;
@@ -14,24 +19,33 @@ function read(storage, key) {
   try { return storage?.getItem(KEY + key) ?? null; } catch { return null; }
 }
 
-// this browser's voice preferences: open mic (else push to talk), voice chat hidden (safe mode: a family browser), proximity on or off,
-// and the radii (game units) when both are numbers with near inside far
+// this browser's voice preferences: open mic (else push to talk), voice chat hidden (safe mode: a family browser), the push-to-talk key
+// (a KeyboardEvent.code) and controller button (a standard button number, or null), proximity on or off, and the radii (game units) when
+// both are numbers with near inside far
 export function voicePrefs(storage) {
   const space = { ...DEFAULT_SPACE };
   if (read(storage, 'Proximity') === '0') space.proximity = false;
   const near = Number(read(storage, 'Near') ?? space.near), far = Number(read(storage, 'Far') ?? space.far);
   if (near > 0 && far > near && Number.isFinite(far)) Object.assign(space, { near, far });
-  return { openMic: read(storage, 'OpenMic') === '1', hidden: read(storage, 'Hidden') === '1', space };
+  return {
+    openMic: read(storage, 'OpenMic') === '1', hidden: read(storage, 'Hidden') === '1',
+    talkCode: parseTalkCode(read(storage, 'TalkKey')), padButton: parsePadButton(read(storage, 'PadButton')), space,
+  };
 }
 
-// the push-to-talk key (a native key name: V is in no default bind; the world vote skips it, web/front.js)
-export const TALK_KEY = 'V';
+// the event a page's voice controls send each other when a preference changes (another tab sends 'storage')
+export const VOICE_EVENT = 'wotlane-voice';
 
-// the push-to-talk key, unless the player is typing in a field or holds a modifier (a shortcut)
-export function isTalkKey(e) {
-  if (e.code !== 'Key' + TALK_KEY || e.ctrlKey || e.metaKey || e.altKey) return false;
-  const t = e.target ?? {};
-  return !(t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+// keeps a voice preference (`name`: OpenMic, TalkKey, PadButton) in this browser and tells this page's other voice controls
+export function saveVoicePref(storage, win, name, value) {
+  try { storage?.setItem(KEY + name, value); } catch { /* not kept */ }
+  win.dispatchEvent(new win.CustomEvent(VOICE_EVENT));
+}
+
+// the talk key as the game names keys, for the world vote to skip (web/front.js); none when the game has no name for it
+export function talkVoteKeys(storage) {
+  const name = keyNameOfCode(voicePrefs(storage).talkCode);
+  return name ? [name] : [];
 }
 
 // the names this browser muted (names are not unique across the internet: a convenience, not a protection)
@@ -54,7 +68,8 @@ const REASONS = { blocked: 'The microphone is blocked in this browser: you can l
 // mute buttons come from memberControls). Returns { memberControls(name), setMatch(names, you), stop(), destroy() }
 export function mountVoice({ doc, win, client, me, storage, onMembers = () => {} }) {
   const $ = (id) => doc.getElementById(id);
-  const button = $('voiceToggle'), note = $('voiceNote'), openMicBox = $('voiceOpenMic'), badge = $('voiceBadge');
+  const button = $('voiceToggle'), note = $('voiceNote'), badge = $('voiceBadge'), hold = $('voiceHold'), talkButton = $('voiceTalk'), micButton = $('voiceMic');
+  const modeBoxes = [...doc.querySelectorAll('input[name="voiceMode"]')];
   let prefs = voicePrefs(storage);
   const muted = loadMuted(storage);
   // every listener this mount adds goes with destroy(): a page that leaves and joins again mounts afresh, and must not run two sessions
@@ -65,28 +80,74 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   let hidden = prefs.hidden;   // safe mode: this browser hides voice chat until the player shows it again
   const intro = note.textContent;
   let match = null;   // the match's seats, kept for a voice turned on during it
-  openMicBox.checked = prefs.openMic;
+  const held = new Set();   // what holds push to talk down: 'key', 'pad', the lobby's hold button, the touch TALK button
   $('voicePanel').hidden = !win.RTCPeerConnection;
 
+  const talkHint = () => `hold ${talkKeyLabel(prefs.talkCode)} to talk`;
+  // the touch buttons take their spots while the touch controls show (web/touch.js), in the controls' own unit
+  const touch = () => win.wotTouch?.overlay;
+  const place = (el, spot) => {
+    const r = spotRect(spot, win.innerWidth, touch().u);
+    Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, bottom: 'auto' });
+  };
   const show = () => {
     button.textContent = chat ? 'Voice chat: on' : 'Voice chat: off';
     button.setAttribute('aria-pressed', chat ? 'true' : 'false');
     button.disabled = unsupported || lobbyOff;
     $('voiceControls').hidden = hidden;
     $('voiceShow').hidden = !hidden;
-    const talk = !mic ? 'listening only' : chat?.openMic ? 'open mic' : chat?.talking ? 'talking' : 'hold V to talk';
+    for (const box of modeBoxes) box.checked = box.value === (prefs.openMic ? 'open' : 'ptt');
+    const talking = !!(mic && !chat?.micMuted && (chat?.talking || chat?.openMic));
+    const talk = !mic ? 'listening only' : chat?.micMuted ? 'mic muted' : chat?.openMic ? 'open mic' : chat?.talking ? 'talking' : talkHint();
     badge.hidden = !chat;
     badge.textContent = `Voice: ${talk}`;
-    badge.classList.toggle('talking', !!(mic && (chat?.talking || chat?.openMic)));
+    badge.classList.toggle('talking', talking);
+    const pushToTalk = !!(chat && mic && !chat.openMic);
+    hold.hidden = !pushToTalk;
+    hold.classList.toggle('talking', pushToTalk && chat.talking);
+    const onTouch = !!touch()?.visible;
+    talkButton.hidden = !(pushToTalk && onTouch);
+    talkButton.classList.toggle('talking', pushToTalk && chat.talking && !chat.micMuted);
+    micButton.hidden = !(chat && mic);
+    micButton.textContent = chat?.micMuted ? 'Unmute mic' : 'Mute mic';
+    micButton.setAttribute('aria-pressed', chat?.micMuted ? 'true' : 'false');
+    micButton.classList.toggle('touch', onTouch);
+    if (onTouch) {
+      const mirror = !!touch().settings?.mirror;
+      if (!talkButton.hidden) place(talkButton, talkSpot(mirror));
+      if (!micButton.hidden) place(micButton, micSpot(mirror));
+      micButton.textContent = chat?.micMuted ? 'MIC off' : 'MIC';
+    } else micButton.removeAttribute('style');
+  };
+
+  // push to talk is down while anything holds it
+  const setHeld = (source, down) => {
+    if (held.has(source) === down) return;
+    if (down) held.add(source);
+    else held.delete(source);
+    if (chat && chat.talking !== held.size > 0) chat.talk(held.size > 0);
+    show();
+  };
+
+  // a button held to talk: down while a finger, the mouse or Space/Enter holds it
+  const holdToTalk = (el, source) => {
+    on(el, 'pointerdown', (e) => { e.preventDefault(); try { el.setPointerCapture(e.pointerId); } catch { /* already followed */ } setHeld(source, true); });
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) on(el, type, () => setHeld(source, false));
+    on(el, 'keydown', (e) => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); setHeld(source, true); } });
+    on(el, 'keyup', (e) => { if (e.key === ' ' || e.key === 'Enter') setHeld(source, false); });
+    on(el, 'blur', () => setHeld(source, false));
+    on(el, 'contextmenu', (e) => e.preventDefault());   // a long press on a phone
   };
 
   const loop = () => {
     frame = win.requestAnimationFrame(loop);
     if (!chat) return;
     chat.tick(readPositions((i) => win.Module?._wotm_web_voice?.(i)), prefs.space);
+    if (prefs.padButton !== null && !chat.openMic) setHeld('pad', padTalkHeld(win.navigator.getGamepads?.(), prefs.padButton));
     const now = win.performance.now();
     if (now - marks < MARK_EVERY_MS) return;
     marks = now;
+    show();   // the touch controls come and go with the fight
     for (const li of $('members').children) {
       const name = li.dataset.name;
       li.toggleAttribute('data-speaking', name !== me && (mixer?.level(name) ?? 0) > SPEAKING_LEVEL);
@@ -115,24 +176,40 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     });
     for (const name of muted) chat.muted.add(name);
     if (match) chat.setMatch(match);
-    chat.setOpenMic(openMicBox.checked);
+    chat.setOpenMic(prefs.openMic);
     client.onVoice = (v) => chat?.voice(v);
     show();
     const session = chat;
     const state = await session.start();
     if (chat !== session) return;   // turned off (or the lobby left) while the browser asked about the microphone
     mic = state.mic;
-    note.textContent = state.mic ? (chat.openMic ? 'Open mic: everyone in range hears you. Headphones recommended.' : 'Hold V to talk. Headphones recommended.')
-      : REASONS[state.reason];
+    note.textContent = state.mic ? noteFor() : REASONS[state.reason];
     show();
     onMembers();
     frame ||= win.requestAnimationFrame(loop);
   }
 
+  function noteFor() {
+    if (chat.openMic) return 'Open mic: everyone in range hears you. Headphones recommended.';
+    const pad = prefs.padButton === null ? '' : `, ${PAD_BUTTON_NAMES[prefs.padButton]} on a controller`;
+    return `Push to talk: hold ${talkKeyLabel(prefs.talkCode)}${pad}, or the Hold to talk button. Headphones recommended.`;
+  }
+
+  // the voice preferences changed in Settings, the voice line or another tab
+  const prefsChanged = () => {
+    prefs = voicePrefs(storage);
+    if (chat) {
+      chat.setOpenMic(prefs.openMic);
+      if (mic) note.textContent = noteFor();
+    }
+    show();
+  };
+
   function stop() {
     chat?.stop();
     chat = null;
     mic = false;
+    held.clear();
     ctx?.close?.();
     ctx = null;
     mixer = null;
@@ -161,25 +238,24 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   };
   on($('voiceHide'), 'click', () => setHidden(true));
   on($('voiceShow'), 'click', () => setHidden(false));
-  on(openMicBox, 'change', () => {
-    try { storage?.setItem(KEY + 'OpenMic', openMicBox.checked ? '1' : '0'); } catch { /* not kept */ }
-    chat?.setOpenMic(openMicBox.checked);
-    show();
-  });
+  for (const box of modeBoxes) on(box, 'change', () => saveVoicePref(storage, win, 'OpenMic', box.value === 'open' ? '1' : '0'));
   const key = (down) => (e) => {
-    if (!chat || !isTalkKey(e)) return;
-    if (chat.talking !== down) chat.talk(down);
-    show();
+    if (!chat || !isTalkKey(e, prefs.talkCode)) return;
+    setHeld('key', down);
   };
   on(win, 'keydown', key(true), true);
   on(win, 'keyup', key(false), true);
-  on(win, 'blur', () => { if (chat?.talking) { chat.talk(false); show(); } });   // a release the page never saw
-  on(win, 'storage', () => { prefs = voicePrefs(storage); });   // the radii or a switch changed in another tab (read once, not per frame)
+  on(win, 'blur', () => { for (const s of [...held]) setHeld(s, false); });   // a release the page never saw
+  on(win, 'storage', prefsChanged);   // the radii or a switch changed in another tab (read once, not per frame)
+  on(win, VOICE_EVENT, prefsChanged);
+  holdToTalk(hold, 'hold');
+  holdToTalk(talkButton, 'touch');
+  on(micButton, 'click', () => { chat?.setMicMuted(!chat.micMuted); show(); });
   show();
 
   // read by tools/browser_mp_test/voice.mjs and the diagnostics: never an address
   win.wotmVoice = {
-    state: () => ({ on: !!chat, mic, talking: !!chat?.talking, peers: chat?.transport.peers() ?? [] }),
+    state: () => ({ on: !!chat, mic, talking: !!chat?.talking, micMuted: !!chat?.micMuted, openMic: !!chat?.openMic, peers: chat?.transport.peers() ?? [] }),
     stats: () => chat?.transport.stats() ?? Promise.resolve([]),
     level: (name) => mixer?.level(name) ?? 0,
     heard: (name) => mixer?.heard(name) ?? 0,
@@ -225,4 +301,115 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     },
     stop,
   };
+}
+
+const CAPTURE_PAD_MS = 15000;   // how long the controller capture waits for a button
+
+// Mounts the Voice tab of Settings (push to talk or open mic, the talk key, the controller talk button) and the Voice chat table of the
+// Controls tab (web/controls.js voiceRows). `readText()`: resolves with settings.ini's text, whose keys the talk key may not take
+export function mountVoiceSettings({ doc, win, storage, readText }) {
+  const $ = (id) => doc.getElementById(id);
+  const say = (text) => { $('voiceSettingsMsg').textContent = text; };
+  const modeBoxes = [...doc.querySelectorAll('input[name="voiceModeSettings"]')];
+  const keyButton = $('voiceTalkKey'), padButton = $('voicePadButton');
+  const capturing = { key: false, pad: false };
+  let stopCapture = () => {};
+  let layoutMap;
+
+  const render = () => {
+    const prefs = voicePrefs(storage);
+    const key = talkKeyLabel(prefs.talkCode, layoutMap);
+    for (const box of modeBoxes) box.checked = box.value === (prefs.openMic ? 'open' : 'ptt');
+    if (!capturing.key) keyButton.textContent = key;
+    keyButton.setAttribute('aria-label', `Push-to-talk key: ${key}. Change`);
+    if (!capturing.pad) padButton.textContent = padButtonLabel(prefs.padButton, GAME_PAD_BUTTONS);
+    padButton.setAttribute('aria-label', `Push-to-talk controller button: ${padButtonLabel(prefs.padButton)}. Change`);
+    $('voiceTalkKeyReset').disabled = prefs.talkCode === voicePrefs(null).talkCode;
+    $('voicePadClear').disabled = prefs.padButton === null;
+    const rows = win.voiceRows({ key, ...(prefs.padButton === null ? {} : { pad: PAD_BUTTON_NAMES[prefs.padButton] }) });
+    const table = [...rows.keys, ...rows.pad.map(([d, h]) => [`${d}, controller`, h]), ...rows.touch.map(([d, h]) => [`${d}, touch screen`, h])];
+    $('voiceTable').replaceChildren(...table.map((cells) => {
+      const tr = doc.createElement('tr');
+      tr.replaceChildren(...cells.map((t) => Object.assign(doc.createElement('td'), { textContent: t })));
+      return tr;
+    }));
+  };
+
+  // waits for the key to talk with; a key the game or the browser uses is refused and it keeps waiting (Esc cancels)
+  async function captureKey() {
+    stopCapture();
+    capturing.key = true;
+    keyButton.textContent = 'Press a key…';
+    say('Press the key you will hold to talk. Esc cancels.');
+    const text = await readText().catch(() => '');
+    const taken = gameKeys(win.CONTROLS, readBinds(text, win.CONTROLS));
+    const onKey = (e) => {
+      e.preventDefault();
+      e.stopPropagation();   // Esc must not also close the card
+      if (e.repeat) return;
+      if (e.code === 'Escape') return finish('');
+      const problem = talkKeyProblem(e.code, taken, layoutMap);
+      if (problem) return say(problem);
+      saveVoicePref(storage, win, 'TalkKey', e.code);
+      finish(`Hold ${talkKeyLabel(e.code, layoutMap)} to talk.`);
+    };
+    const finish = (message) => {
+      win.removeEventListener('keydown', onKey, true);
+      capturing.key = false;
+      stopCapture = () => {};
+      say(message);
+      render();
+    };
+    win.addEventListener('keydown', onKey, true);
+    stopCapture = () => finish('');
+  }
+
+  // waits for a controller button pressed after it starts (one already held is not it); Esc cancels
+  function capturePad() {
+    stopCapture();
+    capturing.pad = true;
+    padButton.textContent = 'Press a controller button…';
+    say('Press the controller button you will hold to talk. Esc cancels.');
+    const down = () => [...(win.navigator.getGamepads?.() ?? [])].filter((p) => p && p.id !== TOUCH_PAD_ID)
+      .flatMap((p) => [...p.buttons].map((b, i) => (b.pressed && i < PAD_BUTTON_NAMES.length ? i : -1))).filter((i) => i >= 0);
+    const before = new Set(down());
+    const until = win.performance.now() + CAPTURE_PAD_MS;
+    const timer = win.setInterval(() => {
+      const now = down();
+      for (const b of before) if (!now.includes(b)) before.delete(b);   // let go: pressing it again counts
+      const fresh = now.find((b) => !before.has(b));
+      if (fresh !== undefined) {
+        saveVoicePref(storage, win, 'PadButton', String(fresh));
+        const also = GAME_PAD_BUTTONS.has(fresh) ? ' It also does its own action in the game.' : ' Some systems also open a menu with it.';
+        return finish(`Hold ${PAD_BUTTON_NAMES[fresh]} to talk.${also}`);
+      }
+      if (win.performance.now() > until) finish('No controller button came. Connect a controller, press any of its buttons, then try again.');
+    }, 50);
+    const onKey = (e) => {
+      if (e.code !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      finish('');
+    };
+    const finish = (message) => {
+      win.clearInterval(timer);
+      win.removeEventListener('keydown', onKey, true);
+      capturing.pad = false;
+      stopCapture = () => {};
+      say(message);
+      render();
+    };
+    win.addEventListener('keydown', onKey, true);
+    stopCapture = () => finish('');
+  }
+
+  for (const box of modeBoxes) box.addEventListener('change', () => saveVoicePref(storage, win, 'OpenMic', box.value === 'open' ? '1' : '0'));
+  keyButton.addEventListener('click', () => (capturing.key ? stopCapture() : captureKey()));
+  padButton.addEventListener('click', () => (capturing.pad ? stopCapture() : capturePad()));
+  $('voiceTalkKeyReset').addEventListener('click', () => { stopCapture(); saveVoicePref(storage, win, 'TalkKey', voicePrefs(null).talkCode); say(''); });
+  $('voicePadClear').addEventListener('click', () => { stopCapture(); saveVoicePref(storage, win, 'PadButton', ''); say(''); });
+  win.addEventListener(VOICE_EVENT, render);
+  win.addEventListener('storage', render);
+  win.navigator.keyboard?.getLayoutMap?.().then((m) => { layoutMap = m; render(); }).catch(() => {});
+  render();
 }

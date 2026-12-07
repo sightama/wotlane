@@ -85,3 +85,14 @@ export function padTalkHeld(pads, button) {
 export function talkSpot(mirror) {
   return { anchor: mirror ? 'tr' : 'tl', x: 4.1, y: 2.3, w: 1.5, h: 1.0 };
 }
+
+// the touch button that mutes the microphone, under the talk button
+export function micSpot(mirror) {
+  return { anchor: mirror ? 'tr' : 'tl', x: 4.1, y: 3.5, w: 1.5, h: 0.9 };
+}
+
+// a spot's place in pixels on a screen `vw` wide with the touch controls' unit `u`: left, top, width and height
+export function spotRect(spot, vw, u) {
+  const cx = spot.anchor === 'tl' ? spot.x * u : vw - spot.x * u;
+  return { left: cx - spot.w * u / 2, top: spot.y * u - spot.h * u / 2, width: spot.w * u, height: spot.h * u };
+}
