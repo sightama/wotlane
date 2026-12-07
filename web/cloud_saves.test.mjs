@@ -6,8 +6,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Dir } from './fakefs.mjs';
-import { readSaves, listAutoBackups } from './saves.js';
-import { savesHash, plan, accountsApi, syncSaves, settleConflict, forgetAccount } from './cloud_saves.js';
+import { readSaves, listAutoBackups, clearSaves } from './saves.js';
+import { savesHash, plan, accountsApi, syncSaves, settleConflict, forgetAccount, startFresh, restoreFromAccount, deleteEverywhere } from './cloud_saves.js';
 import { Store } from '../accounts/store.mjs';
 import { createAccountsServer } from '../accounts/server.mjs';
 
@@ -94,6 +94,53 @@ test('signed out, sync says so and touches nothing', async (t) => {
   const r = await syncSaves({ root, api: await open(null), memory: memoryStore() });
   assert.equal(r.state, 'signed-out');
   assert.equal(await tokensOf(root), 100);
+});
+
+test('start fresh: nothing comes down or goes up until Restore from account brings the account\'s saves in', async (t) => {
+  const open = await service(t);
+  const laptop = await browser(100);
+  const phone = await browser();
+  const [laptopApi, phoneApi] = [await open('ana@example.com'), await open('ana@example.com')];
+  const [laptopMem, phoneMem] = [memoryStore(), memoryStore()];
+  await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem });
+  await syncSaves({ root: phone, api: phoneApi, memory: phoneMem });
+  await clearSaves(phone);
+  await startFresh({ api: phoneApi, memory: phoneMem });
+  assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'fresh');
+  assert.equal(await tokensOf(phone), null, 'an empty browser that started fresh downloaded');
+  await put(laptop, 'save.json', save(200));
+  await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem });
+  await put(phone, 'save.json', save(50));
+  assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'fresh');
+  assert.equal((await phoneApi.me()).saves.version, 2, 'a fresh start sent its progress over the account\'s saves');
+  const backups = (await listAutoBackups(phone)).length;
+  assert.equal((await restoreFromAccount({ root: phone, api: phoneApi, memory: phoneMem })).state, 'downloaded');
+  assert.equal(await tokensOf(phone), 200);
+  assert.equal((await listAutoBackups(phone)).length, backups + 1, 'the fresh progress was not kept as an automatic backup');
+  assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'in-sync');
+  await put(phone, 'save.json', save(250));
+  assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'uploaded', 'sync did not carry on after the restore');
+});
+
+test('delete everywhere: the account\'s saves go, only from the version this browser saw', async (t) => {
+  const open = await service(t);
+  const laptop = await browser(100);
+  const phone = await browser();
+  const [laptopApi, phoneApi] = [await open('ana@example.com'), await open('ana@example.com')];
+  const [laptopMem, phoneMem] = [memoryStore(), memoryStore()];
+  await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem });
+  await syncSaves({ root: phone, api: phoneApi, memory: phoneMem });
+  await put(phone, 'save.json', save(300));
+  await syncSaves({ root: phone, api: phoneApi, memory: phoneMem });
+  await assert.rejects(deleteEverywhere({ api: laptopApi, memory: laptopMem }), /another device/, 'deleted saves this browser never saw');
+  assert.equal((await laptopApi.me()).saves.version, 2);
+  await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem });
+  await deleteEverywhere({ api: laptopApi, memory: laptopMem });
+  assert.equal((await laptopApi.me()).saves, null);
+  await clearSaves(laptop);
+  assert.equal((await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem })).state, 'in-sync');
+  // another signed-in browser keeps its saves, and its next sync sends them up
+  assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'uploaded');
 });
 
 test('upload only: local progress goes up, but nothing comes down and nothing is asked', async (t) => {

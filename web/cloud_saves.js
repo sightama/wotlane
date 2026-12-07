@@ -65,6 +65,13 @@ export function accountsApi(fetchFn = (...a) => fetch(...a)) {
       if (!res.ok) throw await failed(res);
       return res.json();
     },
+    // deletes the account's saves when its version is still `version`: true, or false when another browser changed them since
+    async deleteSaves(version) {
+      const res = await send('/api/saves', { method: 'DELETE', headers: { 'if-match': `"${version}"` } });
+      if (res.status === 412) return false;
+      if (!res.ok) throw await failed(res);
+      return true;
+    },
     async logout() {
       const res = await send('/api/auth/logout', { method: 'POST' });
       if (!res.ok) throw await failed(res);
@@ -81,17 +88,20 @@ export function accountsApi(fetchFn = (...a) => fetch(...a)) {
   };
 }
 
-// `memory`: localStorage (or a stand-in). The agreement is per email, so another account on this browser starts from none
+// `memory`: localStorage (or a stand-in). The agreement is per email, so another account on this browser starts from none. `fresh`: this
+// browser started fresh, so nothing syncs until Restore from account
 function recall(memory, email) {
   try {
     const m = JSON.parse(memory.getItem(MEMORY_KEY));
-    return m?.email === email ? { version: m.version, hash: m.hash } : null;
+    return m?.email === email ? { version: m.version, hash: m.hash, fresh: m.fresh === true } : null;
   } catch {
     return null;
   }
 }
-function remember(memory, email, version, hash) {
-  try { memory.setItem(MEMORY_KEY, JSON.stringify({ email, version, hash })); } catch { /* a browser that keeps nothing asks again next time */ }
+function remember(memory, email, version, hash, fresh = false) {
+  try {
+    memory.setItem(MEMORY_KEY, JSON.stringify({ email, version, hash, ...(fresh ? { fresh } : {}) }));
+  } catch { /* a browser that keeps nothing asks again next time */ }
 }
 // drops what this browser remembers of the account (its email among it), for a sign out or a deletion on a shared browser
 export function forgetAccount(memory) {
@@ -130,16 +140,18 @@ async function conflict({ api, me, mine }) {
 }
 
 // One sync of `root` (the browser's private file system) with the signed-in account. Returns {state, ...}: 'signed-out', 'in-sync',
-// 'uploaded', 'downloaded', 'later', 'conflict' (with `local` and `server` summaries: settleConflict takes the player's choice) or
+// 'uploaded', 'downloaded', 'later', 'fresh' (startFresh), 'conflict' (with `local` and `server` summaries: settleConflict takes the player's choice) or
 // 'error' (with a plain `message`; nothing was changed). `uploadOnly` (a page going away): only this browser's progress goes up; what
 // would download or ask is 'later', for a sync with the page in front. The caller makes sure no game runs in this browser
 export async function syncSaves({ root, api, memory, uploadOnly = false }) {
   try {
     const me = await api.me();
     if (!me) return { state: 'signed-out' };
+    const agreed = recall(memory, me.email);
+    if (agreed?.fresh) return { state: 'fresh', email: me.email };
     const mine = await local(root);
     const ctx = { root, api, memory, me, mine, uploadOnly };
-    switch (plan({ localHash: mine.hash, server: me.saves, memory: recall(memory, me.email) })) {
+    switch (plan({ localHash: mine.hash, server: me.saves, memory: agreed })) {
       case 'none': return { state: 'in-sync', email: me.email };
       case 'same':
         remember(memory, me.email, me.saves.version, mine.hash);
@@ -166,4 +178,38 @@ export async function settleConflict({ root, api, memory, keep, conflict: seen }
   } catch (e) {
     return { state: 'error', message: e.message };
   }
+}
+
+// This browser starts fresh (the caller deletes its saves): the account keeps its saves, and nothing syncs, either way, until
+// restoreFromAccount
+export async function startFresh({ api, memory }) {
+  const me = await api.me();
+  if (!me) throw new Error('you are signed out');
+  remember(memory, me.email, null, null, true);
+}
+
+// The account's saves in place of this browser's, which are kept as an automatic backup first; sync carries on from there.
+// Returns like syncSaves
+export async function restoreFromAccount({ root, api, memory }) {
+  try {
+    const me = await api.me();
+    if (!me) return { state: 'signed-out' };
+    if (!me.saves) throw new Error('your account has no saves');
+    return await download({ root, api, memory, me, mine: await local(root) });
+  } catch (e) {
+    return { state: 'error', message: e.message };
+  }
+}
+
+// Deletes the account's saves (the caller deletes this browser's), only the version this browser last synced: saves another device sent
+// since are not deleted unseen. Other signed-in browsers keep theirs and send them up at their next sync
+export async function deleteEverywhere({ api, memory }) {
+  const me = await api.me();
+  if (!me) throw new Error('you are signed out');
+  if (!me.saves) return;
+  const seen = recall(memory, me.email)?.version;
+  if (seen !== me.saves.version || !(await api.deleteSaves(seen))) {
+    throw new Error('your account\'s saves changed on another device just now. Nothing was deleted; try again once they synced here.');
+  }
+  remember(memory, me.email, null, null);
 }
