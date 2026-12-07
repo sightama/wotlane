@@ -26,6 +26,7 @@ constexpr uint32_t kRamMask = guestmem::kRamMask;
 // One page under the map creator's 4 MB reserve (wotm_stagemap.hpp kReserve = 0x3BFF000): above every load (16 monsters end near
 // 0x3200000) and below anything a map writes.
 constexpr uint32_t kBase = 0x3BFE000u;
+constexpr uint32_t kTablesEnd = kBase + 0x1000u;   // the tables' page ends here
 constexpr uint32_t kMarker = 0x46474942u;   // "BIGF": the file table is the one in use (the drawing reads it, wotm_native.hpp)
 // In a runtime with RAM past the 64 MB layout (the server's copy, 128 MB), a file whose load starts less than this under kBase goes
 // above the layout instead: more than the largest file a fight loads above 32 MB (FINAL0.NGP, 2.54 MB)
@@ -121,7 +122,7 @@ struct FileTable
     {
         const int32_t i = count(ram, k);
         const uint32_t end = endOf(k, a, size);
-        if (i + 1 >= int32_t(kSlots) || (end > kBase && a < kBase + 0x1000u))
+        if (i + 1 >= int32_t(kSlots) || (end > kBase && a < kTablesEnd))
             return false;
         guestmem::put<uint32_t>(ram, arrayAt(k) + 4 * uint32_t(i), a);
         guestmem::put<uint32_t>(ram, arrayAt(k) + 4 * uint32_t(i + 1), end);
@@ -203,7 +204,7 @@ inline bool readPastRam(uint32_t buf, uint32_t sectors, uint32_t ramSize)
 inline bool readReachesTables(uint32_t buf, uint32_t sectors)
 {
     const uint64_t a = buf & kRamMask, end = a + uint64_t(sectors) * 2048u;
-    return end > kBase && a < kBase + 0x1000u;
+    return end > kBase && a < kTablesEnd;
 }
 
 // ---- animMgrs[14] (0x735690, one animation manager per loaded NGP file) is followed by animEvalTable[6][3] (0x7356C8, the curve
@@ -242,7 +243,7 @@ struct EvalCopy
 // place only while one of them runs, the data it covers going back on return.
 constexpr uint32_t kEnemyInfo = 0x7CD570u, kRowLen = 0x2D0u, kRow16 = kEnemyInfo + 15u * kRowLen;
 constexpr uint32_t kRowSide = (kFilesEnd + 0xFu) & ~0xFu;
-static_assert(kRowSide + kRowLen <= kBase + 0x1000u, "the big-fight tables fit in one page");
+static_assert(kRowSide + kRowLen <= kTablesEnd, "the big-fight tables fit in one page");
 
 struct RowSwap
 {

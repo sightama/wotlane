@@ -2884,6 +2884,25 @@ namespace
         ctx->pc = GPR_U32(ctx, 31);
     }
 
+    // The guard on the stages' unzip (wotm_zip.hpp windowOk): no window of output past the end of RAM (it would wrap to the bottom) or
+    // into a big fight's tables. The stages' RTX and TEX come through here, not through sceCdRead and its guard (wotm_bigfight.inc)
+    void zipGuard(wotm::zip::State &st)
+    {
+        st.ramEnd = PS2_RAM_SIZE;
+        if (wotm_bigfight::active())
+            st.keepLo = wotm::bigfight::kBase, st.keepHi = wotm::bigfight::kTablesEnd;
+    }
+    // A refused window: the runtime stops, and every guest caller unwinds as the hooked call returns (dispatchGuestBranch sees the stop), so
+    // nothing parses the file it never wrote
+    void zipRefuse(PS2Runtime *runtime, const wotm::zip::State &st)
+    {
+        const uint32_t a = st.outBuf & 0x1FFFFFFFu, end = a + wotm::zip::kWindow;
+        const bool past = end > st.ramEnd;
+        std::fprintf(stderr, "[zip] ERROR: an unzipped file's output window 0x%07x-0x%07x reaches %s 0x%07x; stopping before it is written\n", a,
+                     end, past ? "past the end of RAM at" : "the big-fight tables at", past ? st.ramEnd : st.keepLo);
+        runtime->requestStop();
+    }
+
     // int zipInflateCodes(struct huft *tl, struct huft *td, int bl, int bd)
     void zipInflateCodesNative(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -2897,11 +2916,7 @@ namespace
         st.outWindow = zipRead32(rdram, s::outFileWindow);
         st.crc = zipRead64(rdram, s::G_crc32val);
         st.outSize = zipRead64(rdram, s::G_outSize);
-        // no window of output past the end of RAM (it would wrap to the bottom) or into a big fight's tables: the stages' RTX and TEX
-        // come through here, not through sceCdRead and its guard (wotm_bigfight.inc)
-        st.ramEnd = PS2_RAM_SIZE;
-        if (wotm_bigfight::active())
-            st.keepLo = wotm::bigfight::kBase, st.keepHi = wotm::bigfight::kBase + 0x1000u;
+        zipGuard(st);
 
         // zipGetChar at the end of the read window: fileReads(G_FileName, ZIP_BUF, whichHalfMeg++), its stack frame where the game's
         // would be (below zipInflateCodes' 0xC0 bytes and zipGetChar's 0x10)
@@ -2931,13 +2946,46 @@ namespace
         zipWrite64(rdram, s::G_crc32val, st.crc);
         zipWrite64(rdram, s::G_outSize, st.outSize);
         if (r == 2)
-        {
-            std::fprintf(stderr, "[zip] ERROR: an unzipped file's output at 0x%07x would run past the end of RAM (%u MB) or into the big-fight "
-                                 "tables; stopping before it is written\n", st.outBuf & 0x1FFFFFFFu, PS2_RAM_SIZE >> 20);
-            runtime->requestStop();
-        }
+            zipRefuse(runtime, st);
         SET_GPR_U32(ctx, 2, r);
         ctx->pc = GPR_U32(ctx, 31);
+    }
+
+    // Stored blocks run the game's own loop (zipInflateBlockStored, its writes through zipFlush): their window is checked on entry and the
+    // next one after each flush they make; a refusal returns 2, which the loop and zipInflateAll pass up, and stops the runtime
+    constexpr uint32_t kZipStored = wotm::fn::zipInflateBlockStored__Fv, kZipStoredSize = 0x1C0, kZipFlush = wotm::fn::zipFlush__FUl;
+    PS2Runtime::RecompiledFunction g_origZipStored = nullptr, g_origZipFlush = nullptr;
+
+    bool zipWindowRefused(uint8_t *rdram, PS2Runtime *runtime)
+    {
+        wotm::zip::State st;
+        st.outBuf = zipRead32(rdram, wotm::sym::outFileBuf);
+        zipGuard(st);
+        if (wotm::zip::windowOk(st))
+            return false;
+        zipRefuse(runtime, st);
+        return true;
+    }
+
+    void zipStoredGuarded(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == kZipStored && zipWindowRefused(rdram, runtime))
+        {
+            SET_GPR_U32(ctx, 2, 2);
+            ctx->pc = GPR_U32(ctx, 31);
+            return;
+        }
+        g_origZipStored(rdram, ctx, runtime);
+    }
+
+    // zipFlush from a stored block only: zipInflateAll's last flush ends the file, and no window follows it
+    void zipFlushGuarded(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t ra = GPR_U32(ctx, 31);
+        const bool stored = ctx->pc == kZipFlush && ra - kZipStored < kZipStoredSize;
+        g_origZipFlush(rdram, ctx, runtime);
+        if (stored && ctx->pc == ra && zipWindowRefused(rdram, runtime))
+            SET_GPR_U32(ctx, 2, 2);
     }
 }
 
@@ -2951,6 +2999,11 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     wotmModsInstall(runtime, elfPath);
     wotmCreatorInstall();   // after the scan: registers the skin it saves (IoPaths are set by now: loadELF runs this)
     runtime.registerFunction(wotm::fn::zipInflateCodes__FP4huftT0ii, &zipInflateCodesNative);   // the stages' unzip on the host (#80)
+    if ((g_origZipStored = runtime.lookupFunction(kZipStored)) && (g_origZipFlush = runtime.lookupFunction(kZipFlush)))
+    {   // the unzip's guard on the stored blocks' path
+        runtime.registerFunction(kZipStored, &zipStoredGuarded);
+        runtime.registerFunction(kZipFlush, &zipFlushGuarded);
+    }
     runtime.registerFunction(wotm::fn::zipCrc32__FUlPCUcl, &zipCrc32Native);
     if (const char *e = std::getenv("WOTM_RATEMIN"))
         g_minRate = std::atoi(e);

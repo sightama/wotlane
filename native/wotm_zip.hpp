@@ -127,7 +127,10 @@ inline int inflateCodes(uint8_t *ram, const uint64_t *crcTable, uint32_t maskBit
                 flush(ram, crcTable, s, w);
                 w = 0;
                 if (!windowOk(s))
+                {
+                    s.windowPos = 0;   // the flushed window is out; the bit state stays unsaved, as on the game's own errors
                     return 2;
+                }
             }
             continue;
         }
@@ -171,7 +174,10 @@ inline int inflateCodes(uint8_t *ram, const uint64_t *crcTable, uint32_t maskBit
                 flush(ram, crcTable, s, w);
                 w = 0;
                 if (!windowOk(s))
+                {
+                    s.windowPos = 0;   // the flushed window is out; the bit state stays unsaved, as on the game's own errors
                     return 2;
+                }
             }
         } while (n);
     }
