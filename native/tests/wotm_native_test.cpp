@@ -26,6 +26,7 @@
 #include "wotm_orbitahead.hpp"
 #include "wotm_bsp.hpp"
 #include "wotm_pace.hpp"
+#include "wotm_lazydevice.hpp"
 #include "wotm_pad_clock.hpp"
 #include "wotm_keylatch.hpp"
 #include "wotm_latency.hpp"
@@ -8293,6 +8294,21 @@ TEST(watchdog_pace_window_rate_and_counting)
     CHECK(pc::measure(1000, 1120, 2.0, false, 1.0, false).counted);
     CHECK(!pc::measure(1000, 1120, 2.0, false, 0.02, true).counted);   // a deliberate pause
 }
+
+    // raylib's audio device opens when something first needs it, once; a device that failed to open is not tried again
+    TEST(lazy_device_opens_on_first_use_once)
+    {
+        bool deviceUp = false, canOpen = true;
+        int opens = 0;
+        wotm::lazydevice::Lazy lazy([&] { ++opens; deviceUp = canOpen; return deviceUp; }, [&] { return deviceUp; });
+        CHECK(opens == 0 && !lazy.opened());   // nothing asked yet: nothing opened
+        CHECK(lazy.ensure() && opens == 1 && lazy.opened());
+        CHECK(lazy.ensure() && opens == 1);    // already up
+        deviceUp = false;
+        canOpen = false;
+        wotm::lazydevice::Lazy broken([&] { ++opens; return false; }, [&] { return deviceUp; });
+        CHECK(!broken.ensure() && !broken.ensure() && opens == 2);   // one try, not one per call
+    }
 
 // Input latency (wotm_latency.hpp): one press followed through sample, frame start, capture and present, split into its stages
 TEST(latency_press_is_split_into_its_stages)
