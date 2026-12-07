@@ -3366,6 +3366,8 @@ namespace
             ++f;
             line = readUntil(ms[0]->socket, "HOLD", 1);
         }
+        if (line != "HOLD " + code + " 1 device")   // #349: what came instead (none in 45 s, another slot, or the connection named)
+            std::fprintf(stderr, "  the hold note after %u frames: [%s]\n", f, line.c_str());
         CHECK(line == "HOLD " + code + " 1 device");
         b.stop();
         CHECK(readUntil(ms[0]->socket, "HOLD", 3000) == "HOLD " + code + " -");
