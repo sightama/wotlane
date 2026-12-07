@@ -197,6 +197,31 @@ which swing up to 10% each):
 The remaps cost nothing measurable. A first build without `g_wotmSlotsPast16` measured the same in Chrome (4.31 then 4.29 ms at 8,
 8.44 then 8.08 at 16).
 
+### Step 3a inventory: constant-bound loops and `this + 0x1203E8`
+
+Audited all 100 functions in `config/d8_sites.csv` (118 distinct site-containing loop headers across 75 functions; 25 functions have no site in a loop), the 27 remaining `reaching()` functions and all 38 `TheGame` methods in `recomp/retail`.
+
+**Constant-bound loops over `m_slots`, `m_monsters` or `m_slotInteractive`:**
+
+1. **Need native extension to slots 16 to 23 (2 functions, 4 loops):**
+   - `ps2___7TheGame` (`TheGame::TheGame`, static constructor at startup): `0x1ABD38..0x1AC130` runs 16 times (`$s2 = 15` down to `0`), constructing `m_slots[0..15]` inline with the exact same 65 sub-object calls as standalone `ps2___7Monster` (`0x163078`). Because this runs once at process startup before `g_wotmSlotsPast16` is set, `kExtraSlots` (`m_slots[16..23]`) is never constructed unless native code calls `ps2___7Monster` on each extra slot.
+   - `InitBeforeDbLoad__7TheGame`:
+     - `0x136608..0x13661C`: runs 16 times (`$s1 = 15` down to `0`), calling `Monster::initBeforeDbLoad` (`0x165AC0`) on `m_slots[0..15]`. Native code must call `initBeforeDbLoad` on `m_slots[16..23]`.
+     - `0x136648..0x13665C`: runs 4 times (`$s2 = 3` down to `0`), zeroing `m_monsters[0..3]` alongside `TokenManager::init` on `m_tokens[0..3]`.
+     - `0x136678..0x13668C`: runs 12 times (`$v1 = 11` down to `0`, stepping `-4` from `+0x1203BC`), zeroing `m_monsters[15..4]`. Native code must zero `m_monsters[16..23]` at `kExtraMonsters` (and `m_slotInteractive[16..23]` at `kExtraInteractives` for clean state).
+2. **Fixed subset loops that do not need extension (11 functions, 14 loops; all stay below 8):**
+   - Player and 2-player minigame subsets (`m_monsters[0..3]` or `[0..1]`): `oldStyleRead__5resetPc` (`0x189378..0x1893B8`, `< 4`), `CrushLevel::initAfterDbLoad` (`0x12E008..0x12E024`, `< 2`), `CrushLevel::initSuddenDeath` (`0x12E348..0x12E37C`, `< 2`), `DodgeBallLevel::initAfterDbLoad` (`0x12EB98..0x12EBB4`, `< 2`).
+   - Story-mode AI subsets (`m_monsters[4..]`): `vegasUpdate__Fv` (`0x1DDA10..0x1DDA50`, `< 2`); `canyon2BossIntro__Fv` (`0x1223C8..0x122404`, `< 3`), `canyon2Update__Fv` (`0x1215D8..0x1215FC`, `0x121670..0x121684`, `0x121B90..0x121BE0`, 3), `updateRespawn__Fv` (`0x121D90..0x121EA4`, `< 3`), `ufoUpdate__Fv` (`0x1D76C0..0x1D76EC`, `< 3`); `threeMileStackDestroyed__Fi` (`0x1D2F10..0x1D2F48`, `< 4`), `threeMileUpdateCountDown__Fv` (`0x1D2260..0x1D2284`, `0x1D2458..0x1D2494`, `< 4`), `threeMileUpdateRespawn__Fv` (`0x1D27F8..0x1D280C`, `0x1D2860..0x1D2AA4`, 4).
+3. **All other loops over slots or arrays:**
+   - Every remaining slot or `m_monsters` loop (95 loops across 63 functions, including `StateZapAttack::update` which caches `m_numSlots` on the stack at `0xB4($sp)`) is bounded dynamically by `m_numSlots` (`+0x1203D4`), `m_numMonsters` (`+0x1203D8`), `m_numAIs` (`+0x1203E0`), `Shell::m_numPlayers` (`+0x2BB4`) or `Shell::m_numAIs` (`+0x2BB8`). (The other 5 site-containing loop headers are outer loops over flames, level sound objects, cameras or `ActGroup` actions, plus one non-loop backward jump in `EvaluateOnePlayerChallengeStatus`.)
+   - `m_slotInteractive` (`+0x1203FC`) has no loops anywhere; only `AddMonster` indexes it by `m_numSlots`.
+
+**Small table at `this + 0x1203E8` (`m_viewSlot`, 5 words before `m_slotInteractive` at `+0x1203FC`):**
+
+- **Confirmed: indexed by camera/player view (always 0..3, below 5), never by slot index.** No remap or move needed.
+- **1 writer:** `TheGame::gameInitCamera(int view, int slot)` (`0x137E48`) stores `slot` at `this + 0x1203E8 + view * 4`. Its only callers are `SetPlayerMonster` (passes camera/HUD `view` when `>= 0`, at most 3) and `SetAIMonster` (passes literal `1` when `m_numMonsters < 2`, else literal `3`).
+- **11 readers:** 5 `Hud` methods (`Hud::initForReplay`, `Hud::update`, `Hud::addHealthIndicators`, `Hud::registerStaminaCredit`, `Hud::updateMessage`) index by `Hud::m_view` (`*(int *)this`, 0..3 for `TheGame::m_huds[4]`); 5 fixed `[0]` readers (`Shell::EvaluateOnePlayerStoryStatus`, `AiPathTool::init`, `PowerUpTool::init`, `StartPointTool::init`, `PathTool::init`); and `Shell::EvaluateMultiPlayerBattleStatusNoAI` loops `0 .. shell->m_numPlayers - 1` (human split-view players, at most 4). Every user multiplies the loaded slot value by `0x11190` at an `S` site already in `config/d8_sites.csv`.
+
 ### Progress
 
 | Step | Functions | Sites listed | State |
