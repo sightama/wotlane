@@ -62,6 +62,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <link rel="modulepreload" href="saves.js">
 <link rel="modulepreload" href="saves_ui.js">
 <link rel="modulepreload" href="account_ui.js">
+<link rel="modulepreload" href="auto_sync.js">
 <link rel="modulepreload" href="cloud_saves.js">
 <link rel="modulepreload" href="movies.js">
 <link rel="modulepreload" href="diag.js">
@@ -461,12 +462,12 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <div id="account" hidden>
         <h2>Account</h2>
         <p id="accountText"></p>
-        <div class="row"><button id="signIn">Sign in</button><button id="syncNow" hidden>Sync now</button><button id="signOut" hidden>Sign out</button>
+        <p id="accountMsg" class="note" role="status"></p>
+        <div class="row"><button id="signIn">Sign in</button><button id="signOut" hidden>Sign out</button>
           <button id="signOutEverywhere" hidden>Sign out on every device</button><button id="deleteAccount" hidden>Delete my account and saves</button></div>
         <div id="accountConflict" class="confirm" role="alertdialog" aria-labelledby="accountConflictText" hidden>
           <p id="accountConflictText"></p>
           <div class="row"><button id="keepLocal">Keep this browser's</button><button id="keepServer">Keep the account's</button></div></div>
-        <p id="accountMsg" class="note" role="status"></p>
       </div>
     </section>
     <section id="panel-online" role="tabpanel" aria-labelledby="tab-online" hidden>

@@ -96,6 +96,27 @@ test('signed out, sync says so and touches nothing', async (t) => {
   assert.equal(await tokensOf(root), 100);
 });
 
+test('upload only: local progress goes up, but nothing comes down and nothing is asked', async (t) => {
+  const open = await service(t);
+  const laptop = await browser(100);
+  const phone = await browser();
+  const [laptopApi, phoneApi] = [await open('ana@example.com'), await open('ana@example.com')];
+  const [laptopMem, phoneMem] = [memoryStore(), memoryStore()];
+  const sync = (root, api, memory) => syncSaves({ root, api, memory, uploadOnly: true });
+  assert.equal((await sync(laptop, laptopApi, laptopMem)).state, 'uploaded');
+  assert.equal((await sync(phone, phoneApi, phoneMem)).state, 'later', 'an empty browser downloaded');
+  assert.equal(await tokensOf(phone), null);
+  assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'downloaded');
+  await put(laptop, 'save.json', save(200));
+  assert.equal((await sync(laptop, laptopApi, laptopMem)).state, 'uploaded');
+  assert.equal((await sync(phone, phoneApi, phoneMem)).state, 'later', 'a browser behind the account downloaded');
+  assert.equal(await tokensOf(phone), 100);
+  await put(phone, 'save.json', save(300));
+  assert.equal((await sync(phone, phoneApi, phoneMem)).state, 'later', 'progress on both sides asked');
+  assert.equal(await tokensOf(phone), 300);
+  assert.equal((await phoneApi.me()).saves.version, 2);
+});
+
 test('progress made in one browser reaches another, and back', async (t) => {
   const open = await service(t);
   const laptop = await browser(100), phone = await browser();

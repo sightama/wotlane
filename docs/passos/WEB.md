@@ -236,9 +236,16 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   `saves.test.mjs` covers the file logic on a fake file system; `browser_mp_test`'s `saves` session drives the tab in a real browser.
 - **Account (optional sign-in):** a section at the end of the Saves tab (`web/account_ui.js`, sync logic in `web/cloud_saves.js`), shown
   only when `/api/config` answers, so a site without the accounts service below shows nothing. Signed out it offers Sign in (the service's
-  `/api/signin`, which comes back to the page); signed in it names the account and offers Sync now, Sign out and Delete my account and
-  saves (the tab's confirmation; this browser's saves stay), and Sign out on every device. Signing out and deleting drop
-  `wotlane.cloudSaves` (which holds the email) from this browser. At page load and on Sync now, with no game running in this browser and one
+  `/api/signin`, which comes back to the page); signed in it names the account, says that a game's progress goes up when it is quit to the
+  menu, and offers Sign out, Delete my account and saves (the tab's confirmation; this browser's saves stay), and Sign out on every device.
+  Signing out and deleting drop `wotlane.cloudSaves` (which holds the email) from this browser. Saves sync by themselves
+  (`web/auto_sync.js`): at page load (which covers the return from sign-in and the end of a game, which reloads the page), 2 s after a
+  restore or delete on the Saves tab, and when the page is hidden or closed (best effort, upload only: a hidden page may be killed
+  mid-write, so what would download or ask waits for the page in front). A game tab closed without quitting keeps its progress in this
+  browser until a page of the site loads again. Signed in, Delete all says the account's saves come back at the next sync (this browser
+  holding no saves always downloads). A service out of reach keeps the section signed in. A sync that fails waits 30 s before the next
+  try, twice as long after each further failure, up to 30 min (the service allows 30 uploads an hour). A status line under the text says
+  "Saves synced 2 min ago", "Syncing..." or the error. No sync starts by itself while a choice waits or a game runs. With no game running in this browser and one
   sync at a time across its tabs (Web Lock `wotlane-saves`, which a game started meanwhile waits for before it reads its saves, `web/boot.js`), it compares this browser's saves (a SHA-256 of every file's name and bytes),
   the account's (version and hash) and what the two last agreed on (`localStorage` `wotlane.cloudSaves`, per email): only this browser
   changed, it uploads (`If-Match` the agreed version); only the account changed, or this browser has no saves, it downloads (checked by
@@ -247,7 +254,9 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   a choice waits. A browser's saves never give way to no saves. `cloud_saves.test.mjs` runs the sync between fake file systems and the
   real service; `node tools/browser_mp_test/account_saves.mjs [--browser chromium|chrome|firefox]` signs two muted browser profiles in
   with the dev identity (`tools/serve_web.py --api` sends `/api/*` to the service and leaves `/api/signin` out of isolation, as the
-  site's Caddy does) and carries a save across, settles a conflict, signs out everywhere and deletes the account.
+  site's Caddy does) and carries saves across by the automatic sync, settles a conflict, signs out everywhere and deletes the account;
+  `--keep-shots <dir>` keeps screenshots, the Account section at phone and desktop width among them. `auto_sync.test.mjs` covers the
+  quiet moment, one sync at a time and the waits after failures.
 - **Accounts service (optional sign-in that keeps saves):** `accounts/wotlane_accounts.mjs` (Node 18 or later, no packages) on
   `127.0.0.1:7791`, with Caddy sending `/api/*` to it and leaving the sign-in page out of cross-origin isolation
   (`accounts/deploy/accounts.caddy` gives it its own header block: HSTS, nosniff, and frame protection only where the service sent none;
