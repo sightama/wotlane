@@ -34,7 +34,7 @@ const USAGE = `Usage: node tools/browser_mp_test/latency.mjs [options]
                            (default wotlane-server:us-east1-b:heylane-c6002)
   --out <dir>              results (default <repo>/runtime/latency/<time>): summary.json, the diag files, each tab's log (P1.log...),
                            server.log, proxy.log
-The game's AI plays every seat (WOTM_AIVSAI=1), so the match runs on its own; the presses only feed the latency probe (they reach
+The game's AI plays every seat (WOTM_AIVSAI=1), so the match runs on its own; live (--url) it does not (the copy's configuration must match), the bots do; the presses only feed the latency probe (they reach
 the game like any press). Run under caffeinate -dis on a Mac (display sleep freezes tabs).`;
 
 function parseArgs(argv) {
@@ -127,7 +127,8 @@ async function main() {
       for (let i = 0; i < o.players; i++) {
         const page = new URL(site.href);
         page.searchParams.set('world', '1');
-        page.searchParams.set('WOTM_AIVSAI', '1');
+        // no WOTM_AIVSAI here: it is part of the fight's configuration hash, and the server's copy (as real players) runs without it, so the
+        // copy would be taken out for a differing configuration. The world's bots keep the fight going; the presses feed the probe
         const link = far.indexOf(i);
         if (link >= 0) {
           page.searchParams.set('path', 'direct');
@@ -142,7 +143,7 @@ async function main() {
       const exe = join(o.runtime, 'build_dev/ps2xRuntime/wotm'), elf = join(o.runtime, 'discroot/SCUS_971.97'), isoFile = join(o.runtime, '.wotm_iso');
       if (o.world && !(existsSync(exe) && existsSync(elf) && existsSync(isoFile))) { console.error(`--world: no ${exe}, ${elf} or ${isoFile}`); process.exit(2); }
       const serverArgs = o.world ? ['--world', '--world-wait', '30', '--sim-exe', exe, '--sim-elf', elf, '--sim-iso', readFileSync(isoFile, 'utf8').trim(),
-        '--sim-log', o.out, ...(o.clock ? ['--server-clock'] : [])] : [];
+        '--sim-log', o.out, '--sim-env', 'WOTM_AIVSAI=1', ...(o.clock ? ['--server-clock'] : [])] : [];
       target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs });
       // one link per tab: link i listens on proxy.ports[i]
       const links = Array.from({ length: o.players }, (_, i) => ({ rtt: rttOf(i), jitter: o.jitter }));
