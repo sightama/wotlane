@@ -65,7 +65,7 @@ try {
   check(`${n} pages in one lobby`, (await pages[0].locator('#members li').count()) === n);
 
   // every page on open mic: each sends to its 7 links, 56 streams through the relay (the worst case: everyone talking at once)
-  for (const p of pages) await p.check('#voiceOpenMic');
+  for (const p of pages) await p.check('input[name="voiceMode"][value="open"]');
   const t0 = Date.now();
   for (const p of pages) await p.click('#voiceToggle');
   const joined = await until(() => allLinked(pages, n - 1), 90000);

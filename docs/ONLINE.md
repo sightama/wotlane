@@ -774,7 +774,12 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
 ## Voice chat
 
 The browser version has proximity voice chat in every lobby and in the world. It is off until a player presses **Voice chat** in the
-lobby panel; then **hold V** to talk (or tick **Open mic**). In the lobby everyone is heard at full volume; in the fight a voice is as
+lobby panel. **How you talk** in the voice line (and in **Settings, Voice**) picks **Push to talk** (the default) or **Open mic (always on)**;
+the choice is kept in the browser and applies at once. Push to talk is held by a key (V by default; Settings, Voice changes it and refuses
+a key the game's buttons or the browser use), an optional controller button (none by default; the Guide button is the only one the game
+leaves free), **Hold to talk** in the voice line, or **TALK** on a touch screen (under L1, clear of the touch controls; MIC under it
+mutes). **Mute mic** in the fight (bottom left, over the badge) stops sending until it is pressed again. The keys and buttons are listed
+in Settings, Controls, Voice chat (`web/controls.js` voiceRows). In the lobby everyone is heard at full volume; in the fight a voice is as
 loud as the two monsters are close and comes from the side of the screen it is on. A player who refuses the microphone still hears
 everyone. **Mute** on a member's row stops their audio and tells their page to stop sending it; mutes are kept in the browser by
 name (a convenience: names are not unique). The owner of a private lobby can untick **Voice chat in this lobby**: everyone leaves
@@ -837,6 +842,7 @@ Cost: one stream per listener per speaker in range, about 58 kbps on the wire (e
 --site <web_dist> --data <folder>` checks it in real browsers against a local coturn and server: relay-only links, no address but the
 relay's in any signal, push to talk, proximity in a world fight, and no desync with voice on. Without the game:
 `node tools/browser_mp_test/voice_lobby.mjs` checks the owner's switch, safe mode and one session after Leave and Join again;
+`node tools/browser_mp_test/voice_controls.mjs` checks push to talk and open mic, the talk key and controller button, Mute mic and a phone's TALK and MIC;
 `node tools/browser_mp_test/voice_mesh.mjs` checks a full lobby of 8 (28 links, a credential renewal, no refused signal) and measures
 coturn's CPU with everyone talking.
 

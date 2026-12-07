@@ -226,6 +226,7 @@ try {
       check(`phone held sideways ${w}x${h}: TALK and MIC show, on screen, clear of every touch control`, clear, JSON.stringify({ talk: talk.me, mic: mic.me }));
       await shot(bia, `phone_${w}x${h}_fight`);
     }
+    check('on the phone the badge says to hold TALK', /hold TALK to talk/.test(await bia.locator('#voiceBadge').textContent()));
     await touchHold(bia, 'voiceTalk', true);
     check('holding TALK talks', await until(async () => (await state(bia)).talking, 3000));
     await touchHold(bia, 'voiceTalk', false);

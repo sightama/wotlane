@@ -83,9 +83,9 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   const held = new Set();   // what holds push to talk down: 'key', 'pad', the lobby's hold button, the touch TALK button
   $('voicePanel').hidden = !win.RTCPeerConnection;
 
-  const talkHint = () => `hold ${talkKeyLabel(prefs.talkCode)} to talk`;
   // the touch buttons take their spots while the touch controls show (web/touch.js), in the controls' own unit
   const touch = () => win.wotTouch?.overlay;
+  const talkHint = () => `hold ${touch()?.visible ? 'TALK' : talkKeyLabel(prefs.talkCode)} to talk`;
   const place = (el, spot) => {
     const r = spotRect(spot, win.innerWidth, touch().u);
     Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, bottom: 'auto' });

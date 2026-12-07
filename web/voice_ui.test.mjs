@@ -70,3 +70,17 @@ test('safe mode: voice chat hidden in this browser until the player shows it aga
   assert.equal(voicePrefs(store()).hidden, false);
   assert.equal(voicePrefs(store({ 'wotlane.voiceHidden': '1' })).hidden, true);
 });
+
+test('the page offers push to talk or open mic in the voice line and in a Voice tab of Settings, with the talk key and controller button', async () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const { TABS } = await import('./settings.js');
+  assert.ok(TABS.some((t) => t.id === 'voice' && t.label === 'Voice'));
+  for (const name of ['voiceMode', 'voiceModeSettings']) {
+    assert.match(html, new RegExp(`<input type="radio" name="${name}" value="ptt"> Push to talk</label>`));
+    assert.match(html, new RegExp(`<input type="radio" name="${name}" value="open"> Open mic \\(always on\\)</label>`));
+  }
+  assert.doesNotMatch(html, /id="voiceOpenMic"/);
+  assert.match(html, /<section id="panel-voice" role="tabpanel" aria-labelledby="tab-voice" hidden>/);
+  for (const id of ['voiceTalkKey', 'voiceTalkKeyReset', 'voicePadButton', 'voicePadClear', 'voiceHold', 'voiceTable']) assert.match(html, new RegExp(`id="${id}"`));
+  assert.match(html, /<link rel="modulepreload" href="voice_keys.js">/);
+});
