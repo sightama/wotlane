@@ -31,6 +31,7 @@ class FakeGceState:
         self.stop_errors = {}
         self.get_errors = {}
         self.requests = []
+        self.get_delay_s = 0.0
 
     def pop_error(self, table, key):
         val = table.get(key)
@@ -80,6 +81,8 @@ class FakeGceServer:
                 parts = self.path.strip("/").split("/")
                 # compute/v1/projects/<p>/zones/<z>/instances/<i>
                 if len(parts) == 8 and parts[:3] == ["compute", "v1", "projects"] and parts[4] == "zones" and parts[6] == "instances":
+                    if state.get_delay_s > 0:
+                        time.sleep(state.get_delay_s)
                     key = (parts[3], parts[5], parts[7])
                     err = state.pop_error(state.get_errors, key)
                     if err:
@@ -450,6 +453,122 @@ class CopyVmTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("budget-exhausted", r.stderr)
         self.assertEqual(self.gce.state.instances[spare]["status"], "TERMINATED")
+
+    def test_enforce_stops_running_vm_once_budget_exhausted(self):
+        t0 = 1796637600  # 2026-12-07 10:00:00Z
+        # Start VM with 2h budget
+        self.assertEqual(self.run_script("start", env_extra={"COPY_VM_NOW": str(t0)}).returncode, 0)
+        # After 1h (under 2h budget): enforce exits 0 and leaves VM RUNNING
+        r = self.run_script("enforce", env_extra={"COPY_VM_NOW": str(t0 + 3600)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "RUNNING")
+
+        # After 2h (at/over budget): enforce stops the running VM and exits non-zero with budget-exhausted
+        r = self.run_script("enforce", env_extra={"COPY_VM_NOW": str(t0 + 7200)})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("budget-exhausted", r.stderr)
+        self.assertEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "TERMINATED")
+        post_stops = [req for req in self.gce.state.requests if req[0] == "POST" and req[1].endswith("/stop")]
+        self.assertEqual(len(post_stops), 1)
+
+    def test_unrecorded_running_and_stopped_sessions_counted_from_timestamps(self):
+        # Case 1: VM was started outside the script (or killed before writing start) 90m ago, now RUNNING
+        t_now = 1796643000  # 2026-12-07 11:30:00Z
+        self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")] = {
+            "status": "RUNNING",
+            "lastStartTimestamp": "2026-12-07T10:00:00.000Z",  # 1796637600 (5400s earlier)
+        }
+        r = self.run_script("status", env_extra={"COPY_VM_NOW": str(t_now)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("(5400s)", r.stdout)
+
+        # Stopping now closes that session cleanly
+        r = self.run_script("stop", env_extra={"COPY_VM_NOW": str(t_now + 600)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_script("budget", env_extra={"COPY_VM_NOW": str(t_now + 600)})
+        self.assertIn("(6000s)", r.stdout)
+
+        # Case 2: Another session started & stopped completely outside the script (e.g. console + watchdog)
+        self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")] = {
+            "status": "TERMINATED",
+            "lastStartTimestamp": "2026-12-07T12:00:00.000Z",  # 1796644800
+            "lastStopTimestamp": "2026-12-07T12:20:00.000Z",   # 1796646000 (+1200s -> total 7200s = 2h!)
+        }
+        r = self.run_script("status", env_extra={"COPY_VM_NOW": str(t_now + 7200)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("(7200s)", r.stdout)
+        # Second status call must NOT double-count that same terminated session
+        r = self.run_script("status", env_extra={"COPY_VM_NOW": str(t_now + 7260)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("(7200s)", r.stdout)
+
+    def test_sigterm_exits_promptly_and_cleans_lock(self):
+        self.gce.state.get_delay_s = 3.0
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "COPY_VM_PROJECT": "proj1",
+            "COPY_VM_ZONE": "us-east1-b",
+            "COPY_VM_INSTANCE": "copy-vm",
+            "COPY_VM_BUDGET_HOURS": "2",
+            "COPY_VM_STATE_DIR": str(self.state_dir),
+            "COPY_VM_METADATA_URL": self.gce.metadata_url,
+            "COPY_VM_COMPUTE_URL": self.gce.compute_url,
+            "COPY_VM_CONFIG": "/nonexistent/copy-vm.conf",
+        }
+        proc = subprocess.Popen(
+            ["/bin/sh", str(SCRIPT), "start"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            lock_dir = self.state_dir / ".lock"
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not lock_dir.exists():
+                time.sleep(0.02)
+            self.assertTrue(lock_dir.exists(), "lock directory was not acquired")
+            t_term = time.monotonic()
+            proc.terminate()
+            rc = proc.wait(timeout=2.0)
+            elapsed = time.monotonic() - t_term
+            self.assertEqual(rc, 143)
+            self.assertLess(elapsed, 1.5)
+            self.assertFalse(lock_dir.exists(), "lock directory must be cleaned up on SIGTERM")
+            # Must NOT have continued past SIGTERM to append a ledger entry or POST /start
+            self.assertFalse((self.state_dir / "ledger.log").exists())
+            post_starts = [req for req in self.gce.state.requests if req[0] == "POST" and req[1].endswith("/start")]
+            self.assertEqual(len(post_starts), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+
+    def test_ledger_prunes_old_months_without_losing_current_month(self):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        ledger = self.state_dir / "ledger.log"
+        # Seed 250 closed intervals from 2025 plus 1 closed interval (1800s) in Dec 2026
+        old_lines = []
+        base_2025 = 1735689600  # 2025-01-01 00:00:00Z
+        for i in range(125):
+            old_lines.append(f"{base_2025 + i * 7200} start us-east1-b/copy-vm\n")
+            old_lines.append(f"{base_2025 + i * 7200 + 3600} stop us-east1-b/copy-vm\n")
+        dec_t0 = 1796601600  # 2026-12-07 00:00:00Z
+        old_lines.append(f"{dec_t0} start us-east1-b/copy-vm\n")
+        old_lines.append(f"{dec_t0 + 1800} stop us-east1-b/copy-vm\n")
+        ledger.write_text("".join(old_lines), encoding="utf-8")
+
+        # Running start + stop triggers pruning of old closed entries while keeping Dec 2026 usage exact
+        self.assertEqual(self.run_script("start", env_extra={"COPY_VM_NOW": str(dec_t0 + 3600)}).returncode, 0)
+        self.assertEqual(self.run_script("stop", env_extra={"COPY_VM_NOW": str(dec_t0 + 4200)}).returncode, 0)
+        kept = ledger.read_text(encoding="utf-8").strip().splitlines()
+        self.assertLess(len(kept), 20)
+        r = self.run_script("budget", env_extra={"COPY_VM_NOW": str(dec_t0 + 4200)})
+        self.assertIn("(2400s)", r.stdout)
 
 
 def _free_port():

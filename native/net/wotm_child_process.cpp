@@ -15,6 +15,7 @@ namespace wotm_net
     bool ChildProcess::running() { return false; }
     void ChildProcess::stop(int) {}
     void ChildProcess::terminate() {}
+    void ChildProcess::killNow() {}
     void ChildProcess::drainOutput() {}
     void ChildProcess::closeOutput() {}
 }
@@ -179,6 +180,12 @@ namespace wotm_net
     {
         if (running())
             ::kill(static_cast<pid_t>(pid_), SIGTERM);
+    }
+
+    void ChildProcess::killNow()
+    {
+        if (running())
+            ::kill(static_cast<pid_t>(pid_), SIGKILL);
     }
 
     void ChildProcess::stop(int graceMs)

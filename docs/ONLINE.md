@@ -590,16 +590,20 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   run no copy and been asked for none for that long, whatever the server did; once more after its next copy.
 - **Starting and stopping the copy VM on demand.** With `--world --copy-secret-file <file> --copy-listen <internal IP>[:7779]
   --copy-wake <script> [--copy-wake-idle <minutes>]`, `wotm_server` runs `<script> start` detached on an accepted `JOIN WRLD` or
-  `WATCH WRLD` while no copy host is connected (at most once a minute, retrying while the world stays wanted; passive commands and
-  private lobbies never wake it), and runs `<script> stop` after `--copy-wake-idle` minutes (default 15) with nobody in the world (and
-  once after server startup if nobody joins; any join or watch cancels the timer). A failing script logs `event=copy_wake_failed
-  why=<reason>` (or `copy_sleep_failed`), and the world plays on without a copy until a host connects. `tools/copy_vm.sh
-  start|stop|status|budget` calls the GCE Compute Engine REST API with a token from the VM metadata server, tracks monthly running
-  hours in a local ledger (`COPY_VM_BUDGET_HOURS`, default 75), reconciles watchdog poweroffs from `lastStopTimestamp`, and optionally
-  falls back to a spare VM (`COPY_VM_FALLBACK`) after repeated primary failures.
+  `WATCH WRLD` while no copy host is connected (at most once a minute, retrying while the world stays wanted and backing off to hourly
+  after `budget-exhausted`; passive commands and private lobbies never wake it), runs `<script> enforce` every 5 min while a copy host
+  is connected to stop the VM once the monthly hours cap is reached, and runs `<script> stop` after `--copy-wake-idle` minutes
+  (default 15) with nobody in the world (and once after server startup if nobody joins; any join or watch cancels the timer). A hung
+  script is killed non-blockingly after 45 s (`why=timeout`), a failing script logs `event=copy_wake_failed why=<reason>` (or
+  `copy_sleep_failed`, `copy_budget_exhausted`, `copy_enforce_failed`), and the world plays on without a copy until a host connects.
+  `tools/copy_vm.sh start|stop|status|budget|enforce` calls the GCE Compute Engine REST API with a token from the VM metadata server,
+  tracks monthly running hours in a pruned local ledger (`COPY_VM_BUDGET_HOURS`, default 75), reconciles out-of-band runs and watchdog
+  poweroffs from `lastStartTimestamp`/`lastStopTimestamp`, and optionally falls back to a spare VM (`COPY_VM_FALLBACK`) after repeated
+  primary failures.
 - **Diagnostics:** `event=copy_view rtt_ms= hash_wait_avg_ms= hash_wait_max_ms= frames=` every diagnostics period while a copy is
   in a fight (local or not): its round trip, and how long the frames every member had hashed waited for its hash; `sim_abandoned`,
-  `copy_wake`, `copy_wake_ok`, `copy_wake_failed`, `copy_sleep`, `copy_sleep_ok`, `copy_sleep_failed`.
+  `copy_wake`, `copy_wake_ok`, `copy_wake_failed`, `copy_sleep`, `copy_sleep_ok`, `copy_sleep_failed`, `copy_budget_exhausted`,
+  `copy_enforce_failed`.
 - **Checks:** `wotm_net_test copy_host`, `copy_port`, `copy_wake` (a real copy host with a script in the game's place, hand-made ones,
   and the waker's cooldown, sleep timer, failure logging and cold start) and `wotm_net_test servers_copy_view`; `python3 -m unittest
   tools/test_copy_vm.py` (`tools/copy_vm.sh` and `wotm_server --copy-wake` against a local HTTP GCE server). End to end:

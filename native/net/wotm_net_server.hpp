@@ -137,11 +137,13 @@ namespace wotm_net
         int copyMaxConnections = 4, copyProofTimeoutMs = 5000, copyProofFailures = 5, copyProofWindowMs = 60000;
         int copyHostPingMs = copyhost::kPingMs, copyHostSilenceMs = copyhost::kSilenceMs, copyKillWaitMs = 10000;
         // on-demand copy VM waker (docs/investigacoes/2026-12-07/on-demand-copy): an executable script called detached as
-        // `<script> start` on JOIN/WATCH WRLD while no copy host is connected (at most once per copyWakeCooldownMs, and retried
-        // while the world stays wanted) and `<script> stop` after copyIdleSleepMs with nobody in the world. "": off
+        // `<script> start` on JOIN/WATCH WRLD while no copy host is connected (at most once per copyWakeCooldownMs, backed off to
+        // copyBudgetBackoffMs after budget-exhausted), `<script> stop` after copyIdleSleepMs with nobody in the world, and
+        // `<script> enforce` every copyBudgetCheckMs while a copy host is connected (stops the VM once monthly budget is reached). "": off
         std::string copyWake;
         std::vector<std::string> copyWakeEnv;   // extra "NAME=value" for the wake script (tests)
-        int copyWakeCooldownMs = 60000, copyIdleSleepMs = 15 * 60000, copyWakeTimeoutMs = 30000;
+        int copyWakeCooldownMs = 60000, copyIdleSleepMs = 15 * 60000, copyWakeTimeoutMs = 45000;
+        int copyBudgetCheckMs = 5 * 60000, copyBudgetBackoffMs = 60 * 60000;
         // tests: called in place of starting the process, with the environment it would get ("NAME=value"); false: it could not start
         std::function<bool(const std::vector<std::string> &env)> simStart;
         // the longest a frame every member has hashed waits for the copy's hash; past it the copy (booting late, or its game slower than
@@ -694,10 +696,15 @@ namespace wotm_net
         bool startRemoteCopy(const Lobby &l, Match &m, const std::vector<std::string> &env, std::string &err);
         // on-demand copy VM waker (ServerConfig::copyWake)
         std::unique_ptr<ChildProcess> copyWakeProc_;
-        std::string copyWakeAction_;              // "start" or "stop" while copyWakeProc_ runs
+        std::string copyWakeAction_;              // "start", "stop", or "enforce" while copyWakeProc_ runs
         Clock::time_point copyWakeStartedAt_{};   // when copyWakeProc_ launched (for copyWakeTimeoutMs)
-        Clock::time_point copyWakeLastAt_{};      // last time "start" ran (for copyWakeCooldownMs)
+        bool copyWakeTerminated_ = false;         // non-blocking timeout kill: SIGTERM sent
+        bool copyWakeKilled_ = false;             // non-blocking timeout kill: SIGKILL sent
+        Clock::time_point copyWakeKillAt_{};      // when to escalate SIGTERM to SIGKILL
+        Clock::time_point copyWakeLastAt_{};      // last time "start" ran (or budget was exhausted)
         bool copyWakeEver_ = false;
+        bool copyBudgetExhausted_ = false;        // true after budget-exhausted: backs off start retries to copyBudgetBackoffMs
+        Clock::time_point copyBudgetCheckedAt_{}; // last time "enforce" ran (or copy host connected)
         bool copyMayBeRunning_ = false;           // true after server start, copy host connect, or start ok; cleared after stop ok
         bool copyIdleArmed_ = false;
         Clock::time_point copyIdleSince_{};

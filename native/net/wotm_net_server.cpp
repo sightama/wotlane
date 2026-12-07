@@ -3049,6 +3049,7 @@ namespace wotm_net
             if (!cfg_.copyWake.empty() && cfg_.world)
             {
                 copyMayBeRunning_ = true;
+                copyBudgetCheckedAt_ = now;
                 if (worldEmpty() && !copyIdleArmed_)
                 {
                     copyIdleArmed_ = true;
@@ -3266,7 +3267,8 @@ namespace wotm_net
         if (copyHost_ >= 0 || copyWakeProc_)
             return;
         const Clock::time_point now = Clock::now();
-        if (!copyWakeEver_ || now - copyWakeLastAt_ >= std::chrono::milliseconds(cfg_.copyWakeCooldownMs))
+        const int waitMs = copyBudgetExhausted_ ? cfg_.copyBudgetBackoffMs : cfg_.copyWakeCooldownMs;
+        if (!copyWakeEver_ || now - copyWakeLastAt_ >= std::chrono::milliseconds(waitMs))
             launchCopyWake("start");
     }
 
@@ -3278,8 +3280,10 @@ namespace wotm_net
             copyWakeLastAt_ = now;
             copyWakeEver_ = true;
         }
-        else
+        else if (action == "stop")
             copyIdleArmed_ = false;
+        else if (action == "enforce")
+            copyBudgetCheckedAt_ = now;
         ChildProcess::Spec spec;
         spec.program = cfg_.copyWake;
         spec.args = {action};
@@ -3291,7 +3295,8 @@ namespace wotm_net
         {
             const std::string why = sanitizeWakeWhy(err, -1);
             log("copy wake: %s %s did not start: %s", cfg_.copyWake.c_str(), action.c_str(), err.c_str());
-            copyWakeDiag(std::string("event=") + (action == "start" ? "copy_wake_failed" : "copy_sleep_failed") + " why=" + why);
+            const char *ev = action == "start" ? "copy_wake_failed" : action == "stop" ? "copy_sleep_failed" : "copy_enforce_failed";
+            copyWakeDiag(std::string("event=") + ev + " why=" + why);
             if (action == "stop" && (copyHost_ >= 0 || copyMayBeRunning_))
             {
                 copyIdleArmed_ = true;
@@ -3302,8 +3307,13 @@ namespace wotm_net
         copyWakeProc_ = std::move(proc);
         copyWakeAction_ = action;
         copyWakeStartedAt_ = now;
-        log("copy wake: running %s %s", cfg_.copyWake.c_str(), action.c_str());
-        copyWakeDiag(action == "start" ? "event=copy_wake" : "event=copy_sleep");
+        copyWakeTerminated_ = false;
+        copyWakeKilled_ = false;
+        if (action != "enforce")
+        {
+            log("copy wake: running %s %s", cfg_.copyWake.c_str(), action.c_str());
+            copyWakeDiag(action == "start" ? "event=copy_wake" : "event=copy_sleep");
+        }
     }
 
     void Server::tickCopyWake()
@@ -3315,62 +3325,114 @@ namespace wotm_net
         {
             if (copyWakeProc_->running())
             {
-                if (cfg_.copyWakeTimeoutMs > 0 && now - copyWakeStartedAt_ >= std::chrono::milliseconds(cfg_.copyWakeTimeoutMs))
+                // non-blocking timeout escalation: SIGTERM first, then SIGKILL 1 s later, reaped via running() without stalling poll()
+                if (!copyWakeTerminated_)
                 {
-                    copyWakeProc_->stop(500);
-                    const std::string action = copyWakeAction_;
-                    copyWakeProc_.reset();
-                    copyWakeAction_.clear();
-                    log("copy wake: %s %s timed out after %d ms", cfg_.copyWake.c_str(), action.c_str(), cfg_.copyWakeTimeoutMs);
-                    copyWakeDiag(std::string("event=") + (action == "start" ? "copy_wake_failed" : "copy_sleep_failed") + " why=timeout");
-                    if (action == "start")
-                        copyMayBeRunning_ = true;
-                    else if (copyHost_ >= 0 || copyMayBeRunning_)
+                    if (cfg_.copyWakeTimeoutMs > 0 && now - copyWakeStartedAt_ >= std::chrono::milliseconds(cfg_.copyWakeTimeoutMs))
                     {
-                        copyIdleArmed_ = true;
-                        copyIdleSince_ = now;
+                        copyWakeProc_->terminate();
+                        copyWakeTerminated_ = true;
+                        copyWakeKillAt_ = now + std::chrono::milliseconds(1000);
                     }
+                }
+                else if (!copyWakeKilled_ && now >= copyWakeKillAt_)
+                {
+                    copyWakeProc_->killNow();
+                    copyWakeKilled_ = true;
                 }
                 return;
             }
+            const bool timedOut = copyWakeTerminated_;
             const int st = copyWakeProc_->exitStatus();
             const std::string out = copyWakeProc_->output();
             const std::string action = copyWakeAction_;
             copyWakeProc_.reset();
             copyWakeAction_.clear();
-            if (st == 0)
+            copyWakeTerminated_ = false;
+            copyWakeKilled_ = false;
+            if (timedOut)
             {
-                log("copy wake: %s %s ok", cfg_.copyWake.c_str(), action.c_str());
-                copyWakeDiag(action == "start" ? "event=copy_wake_ok" : "event=copy_sleep_ok");
+                log("copy wake: %s %s timed out after %d ms", cfg_.copyWake.c_str(), action.c_str(), cfg_.copyWakeTimeoutMs);
+                const char *ev = action == "start" ? "copy_wake_failed" : action == "stop" ? "copy_sleep_failed" : "copy_enforce_failed";
+                copyWakeDiag(std::string("event=") + ev + " why=timeout");
                 if (action == "start")
                     copyMayBeRunning_ = true;
+                else if (action == "stop" && (copyHost_ >= 0 || copyMayBeRunning_))
+                {
+                    copyIdleArmed_ = true;
+                    copyIdleSince_ = now;
+                }
+            }
+            else if (st == 0)
+            {
+                if (action == "enforce")
+                    copyBudgetExhausted_ = false;
                 else
                 {
-                    copyMayBeRunning_ = false;
-                    if (copyHost_ >= 0 && worldEmpty())
+                    log("copy wake: %s %s ok", cfg_.copyWake.c_str(), action.c_str());
+                    copyWakeDiag(action == "start" ? "event=copy_wake_ok" : "event=copy_sleep_ok");
+                    if (action == "start")
                     {
-                        copyIdleArmed_ = true;
-                        copyIdleSince_ = now;
+                        copyMayBeRunning_ = true;
+                        copyBudgetExhausted_ = false;
+                    }
+                    else
+                    {
+                        copyMayBeRunning_ = false;
+                        if (copyHost_ >= 0 && worldEmpty())
+                        {
+                            copyIdleArmed_ = true;
+                            copyIdleSince_ = now;
+                        }
                     }
                 }
             }
             else
             {
                 const std::string why = sanitizeWakeWhy(out, st);
-                log("copy wake: %s %s failed (status %d): %s", cfg_.copyWake.c_str(), action.c_str(), st, why.c_str());
-                copyWakeDiag(std::string("event=") + (action == "start" ? "copy_wake_failed" : "copy_sleep_failed") + " why=" + why);
-                if (action == "stop" && (copyHost_ >= 0 || copyMayBeRunning_))
+                const bool budgetHit = why.rfind("budget-exhausted", 0) == 0;
+                if (action == "enforce")
                 {
-                    copyIdleArmed_ = true;
-                    copyIdleSince_ = now;
+                    if (budgetHit)
+                    {
+                        copyBudgetExhausted_ = true;
+                        copyWakeLastAt_ = now;
+                        copyWakeEver_ = true;
+                        copyMayBeRunning_ = false;
+                        log("copy wake: monthly budget exhausted, stopping copy VM (%s)", why.c_str());
+                        copyWakeDiag("event=copy_budget_exhausted why=" + why);
+                    }
+                    else
+                    {
+                        log("copy wake: %s enforce failed (status %d): %s", cfg_.copyWake.c_str(), st, why.c_str());
+                        copyWakeDiag("event=copy_enforce_failed why=" + why);
+                    }
+                }
+                else
+                {
+                    if (action == "start" && budgetHit)
+                        copyBudgetExhausted_ = true;
+                    log("copy wake: %s %s failed (status %d): %s", cfg_.copyWake.c_str(), action.c_str(), st, why.c_str());
+                    copyWakeDiag(std::string("event=") + (action == "start" ? "copy_wake_failed" : "copy_sleep_failed") + " why=" + why);
+                    if (action == "stop" && (copyHost_ >= 0 || copyMayBeRunning_))
+                    {
+                        copyIdleArmed_ = true;
+                        copyIdleSince_ = now;
+                    }
                 }
             }
+        }
+        if (copyHost_ >= 0 && cfg_.copyBudgetCheckMs > 0 && now - copyBudgetCheckedAt_ >= std::chrono::milliseconds(cfg_.copyBudgetCheckMs))
+        {
+            launchCopyWake("enforce");
+            return;
         }
         const bool empty = worldEmpty();
         if (!empty)
         {
             copyIdleArmed_ = false;
-            if (copyHost_ < 0 && (!copyWakeEver_ || now - copyWakeLastAt_ >= std::chrono::milliseconds(cfg_.copyWakeCooldownMs)))
+            const int waitMs = copyBudgetExhausted_ ? cfg_.copyBudgetBackoffMs : cfg_.copyWakeCooldownMs;
+            if (copyHost_ < 0 && (!copyWakeEver_ || now - copyWakeLastAt_ >= std::chrono::milliseconds(waitMs)))
                 launchCopyWake("start");
         }
         else

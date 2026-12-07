@@ -54,6 +54,8 @@ namespace wotm_net
         void stop(int graceMs = 2000) override;
         // asks it to end (SIGTERM) and returns at once; running() tells when it has
         void terminate() override;
+        // sends SIGKILL and returns at once; running() reaps it without blocking
+        void killNow();
 
     private:
         void drainOutput();

@@ -9705,6 +9705,61 @@ namespace
         CHECK(waitForDiag(dir / "diag", "event=sim_start").size() > 0u);
         CHECK(hostedCopyEnv(dir).size() > 0u);
     }
+
+    // while a copy host is connected, the server runs `<script> enforce` every copyBudgetCheckMs so a long session cannot outrun the
+    // monthly hours cap; once budget-exhausted is reported, start retries back off to copyBudgetBackoffMs instead of firing every minute
+    TEST(copy_wake_enforces_budget_periodically_and_backs_off_after_exhausted)
+    {
+        const fs::path dir = tempDir("copywakebudget");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldStartWaitMs = 30000;
+        cfg.copyWake = writeWakeScript(dir, "if [ \"$1\" = enforce ] || [ \"$1\" = start ]; then echo 'budget-exhausted (used=75.00h/75h)' >&2; exit 1; fi\n").string();
+        cfg.copyWakeCooldownMs = 200;
+        cfg.copyBudgetCheckMs = 300;
+        cfg.copyBudgetBackoffMs = 3000;
+        cfg.copyIdleSleepMs = 60000;
+        RunningServer rs(cfg);
+
+        auto host = std::make_unique<RunningCopyHost>(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host->connected.load(); }));
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        // periodic enforce runs while the copy host is connected and logs event=copy_budget_exhausted
+        CHECK(waitForDiag(dir / "diag", "event=copy_budget_exhausted why=budget-exhausted").size() > 0u);
+        const auto callsAtExhaust = readLines(dir / "calls.log");
+        CHECK(std::find(callsAtExhaust.begin(), callsAtExhaust.end(), "enforce") != callsAtExhaust.end());
+
+        // copy host powers off (disconnects) while Ana stays joined: server must back off instead of retrying start every 200 ms
+        host.reset();
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        const auto callsAfterDrop = readLines(dir / "calls.log");
+        const size_t starts = static_cast<size_t>(std::count(callsAfterDrop.begin(), callsAfterDrop.end(), "start"));
+        CHECK(starts == 0u);
+    }
+
+    // a hung wake script (even one ignoring SIGTERM) is killed non-blockingly past copyWakeTimeoutMs and logged as why=timeout, and the
+    // server stays responsive and can launch later calls once it is reaped
+    TEST(copy_wake_timeout_kills_hung_script_non_blocking_and_logs_timeout)
+    {
+        const fs::path dir = tempDir("copywaketimeout");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldStartWaitMs = 30000;
+        cfg.copyWake = writeWakeScript(dir, "trap '' TERM\nsleep 30\n").string();
+        cfg.copyWakeCooldownMs = 60000;
+        cfg.copyWakeTimeoutMs = 300;
+        cfg.copyIdleSleepMs = 60000;
+        RunningServer rs(cfg);
+
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        // lobby stays responsive while the hung wake script is in flight and during SIGTERM -> SIGKILL escalation
+        LineSocket probe;
+        hello(probe, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        probe.sendLine("LIST");
+        CHECK(readUntil(probe, "END").size() > 0u);
+        // after copyWakeTimeoutMs (300 ms) + 1000 ms SIGKILL escalation, it is reaped and logged as why=timeout
+        CHECK(waitForDiag(dir / "diag", "event=copy_wake_failed why=timeout").size() > 0u);
+    }
 #endif
 
     // a watcher taken out before it reached the fight (it took too long) is refused when it comes after all, as an unknown one is

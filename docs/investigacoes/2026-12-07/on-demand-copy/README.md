@@ -89,11 +89,11 @@ copy port and the watchdog now but have not been run since.
 
 ### Who calls the GCE API
 
-`tools/copy_vm.sh start|stop|status|budget` on the small VM, called by `wotm_server` through `--copy-wake <script> [--copy-wake-idle
-<minutes>]`. `wotm_server` keeps no cloud credentials and no HTTP client: it only decides when, and runs the script detached (as it
-runs the copy today), capturing its output non-blockingly so failures carry their reason into diagnostics. The script takes an access
-token from the metadata server (`http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token`), passes
-the bearer header to `curl` over stdin (`-K -`) so it never shows in `ps`, and calls
+`tools/copy_vm.sh start|stop|status|budget|enforce` on the small VM, called by `wotm_server` through `--copy-wake <script>
+[--copy-wake-idle <minutes>]`. `wotm_server` keeps no cloud credentials and no HTTP client: it only decides when, and runs the script
+detached (as it runs the copy today), capturing its output non-blockingly so failures carry their reason into diagnostics. The script
+takes an access token from the metadata server (`http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token`),
+passes the bearer header to `curl` via a lock-scoped mode-600 config file (`-K`) so it never shows in `ps`, and calls
 `POST https://compute.googleapis.com/compute/v1/projects/<project>/zones/<zone>/instances/<copy VM>/start` (or `/stop`, or a `GET` of
 the instance for its status): no gcloud on the e2-micro. Configuration comes from `/etc/wotlane/copy-vm.conf` (or `--config <file>`)
 and/or `COPY_VM_*` environment variables (forwarded by `wotm_server` alongside `PATH`, `HOME` and `TMPDIR`).
@@ -108,15 +108,20 @@ and/or `COPY_VM_*` environment variables (forwarded by `wotm_server` alongside `
   nothing else. Confirmed in `playwotm` (two temporary e2-micro VMs, 6 min wall time, under 0.01 USD, all deleted after): `start` and
   `stop` through `tools/copy_vm.sh` over the metadata server work with this single-instance binding and need no disk IAM binding;
   reading an unbound VM returns `forbidden` (403).
+- Threat note: any process on the small VM (Caddy, coturn, the accounts service) can read the VM's metadata server token and start or
+  stop the copy VM directly without going through the ledger; blast radius is bounded by the single-instance IAM binding (at most the
+  copy VM running all month, about 65 USD).
 
 ### When it wakes and when it sleeps
 
-- **Wake** on a `JOIN WRLD` or `WATCH WRLD` while no copy host is connected; nothing passive (a page load, a crawler, the world list)
-  wakes it. `wotm_server` runs `copy_vm.sh start` at most once a minute. The cost bound is in the script, not in who asks: it keeps
-  the month's start and stop times in a local ledger (`COPY_VM_STATE_DIR/ledger.log`, reconciling watchdog poweroffs from GCE's
-  `lastStopTimestamp`) and refuses to start past a monthly budget of running hours (`COPY_VM_BUDGET_HOURS`, default 75 h to stay under
-  20 USD with a paid e2-micro and static IP), so a bot that joins every 14 min cannot keep the VM up all month; past the budget the
-  world plays without the copy, as it did before `--sim-exe`.
+- **Wake and budget enforcement.** Wake on a `JOIN WRLD` or `WATCH WRLD` while no copy host is connected; nothing passive (a page
+  load, a crawler, the world list) wakes it. `wotm_server` runs `copy_vm.sh start` at most once a minute (backing off to hourly once
+  `budget-exhausted` is reported so logs stay quiet until the next UTC month). While a copy host is connected, `wotm_server` runs
+  `copy_vm.sh enforce` every 5 min so a session that stays occupied cannot outrun the monthly cap: once `used >= budget`, `enforce`
+  stops the running copy VM and the world plays on without the copy, as on a cold start. The cost bound is in the script, not in who
+  asks: it keeps the month's start and stop times in a local ledger (`COPY_VM_STATE_DIR/ledger.log`, pruned to the current month past
+  200 lines, reconciling watchdog poweroffs and out-of-band starts from GCE's `lastStartTimestamp`/`lastStopTimestamp`) and refuses to
+  start (or stops on `enforce`) past `COPY_VM_BUDGET_HOURS` (default 75 h to stay under 20 USD with a paid e2-micro and static IP).
 - **Sleep** after 15 min (`--copy-wake-idle`, default 15) with nobody in the world (no member, no watcher, no world match):
   `copy_vm.sh stop`. Any join or watch cancels the timer. The timer is armed whenever the world is empty and a copy host is connected,
   also right after `wotm_server` starts (a restart forgets the timer it had).
@@ -132,8 +137,9 @@ and/or `COPY_VM_*` environment variables (forwarded by `wotm_server` alongside `
 - **The VM fails to start** (no c4d capacity in the zone, a quota, an API error): the script logs the error and `wotm_server` logs
   `event=copy_wake_failed why=<GCE error>`, tries again every minute while the world is wanted, and the world plays on without the
   copy exactly as it did before `--sim-exe`. A spare stopped VM of another family or zone (an n2d-standard-2, say: only its disk costs
-  while stopped) is a second name for the script to try after two failures. A copy VM that dies mid-fight is a host that goes away
-  (measured above): its fight goes on without the copy.
+  while stopped) is a second name for the script to try after two failures (`COPY_VM_FALLBACK`; note it shares the same running-hours
+  cap at its own hourly rate, and its stopped disk adds to the monthly fixed cost if provisioned). A copy VM that dies mid-fight is a
+  host that goes away (measured above): its fight goes on without the copy.
 - **The copy VM itself**: no external IP (nothing it does needs the internet; the deploy gives it one for the length of an update, or
   updates it through the small VM), the copy host as a systemd unit that starts at boot and restarts on exit
   (`wotm-copyhost.service` in this folder, the one the test used), the game, its ELF and the disc on its own disk.
