@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 
 const require = createRequire(import.meta.url);
 const { helpTabs, firstHelpTab, openAtStart } = require('./controls_help.js');
-const { controlRows, padRows } = require('./controls.js');
+const { controlRows, padRows, voiceRows } = require('./controls.js');
 const { touchRows } = require('./touch.js');
 const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
 
@@ -17,9 +17,10 @@ test('three tabs: keyboard and mouse, controller, touch', () => {
 
 test('each tab shows the rows the input code is checked against, under one heading per column', () => {
   const [keys, pad, touch] = helpTabs();
-  assert.deepEqual(keys.rows, controlRows());
-  assert.deepEqual(pad.rows, padRows());
-  assert.deepEqual(touch.rows, touchRows());
+  const voice = voiceRows();
+  assert.deepEqual(keys.rows, [...controlRows(), ...voice.keys]);
+  assert.deepEqual(pad.rows, [...padRows(), ...voice.pad.map(([does, how]) => [does, how, how])]);
+  assert.deepEqual(touch.rows, [...touchRows(), ...voice.touch]);
   for (const t of helpTabs()) {
     assert.ok(t.rows.length > 5, t.id);
     for (const r of t.rows) assert.equal(r.length, t.head.length, `${t.id}: ${r[0]}`);
@@ -37,6 +38,7 @@ test('each tab says how to change it and the things the table does not show', ()
   assert.match(touch.notes.join(' '), /controller/i, 'the touch buttons step aside for a controller');
   assert.match(pad.notes.join(' '), /Lock-on Off/, 'the table is for the default Lock-on');
   assert.match(pad.notes.join(' '), /block to LB/, 'Lock-on Tap or Hold moves block');
+  for (const t of [keys, pad, touch]) assert.match(t.notes.join(' '), /voice chat.*Settings, Voice/i, `${t.id}: where the voice keys change`);
 });
 
 test('a phone or tablet opens on Touch, anything with a mouse on Keyboard and mouse', () => {
