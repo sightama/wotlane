@@ -141,7 +141,7 @@ function stalledRun(r, { seconds, stallEverySec, stallMs, firstStallSec = stallE
   }
   return afterStall;
 }
-const ONLINE = { frames: 16384, prebuffer: 1024, maxPrebuffer: 7200 };
+const ONLINE = { frames: 16384, prebuffer: 1024 };   // as the page starts the worklet online: no limit given, 7 times the head start
 
 test('a stall that ran the ring dry makes the head start longer, so the same stall does not run it dry again', () => {
   const r = makeRing(0, ONLINE);
@@ -150,13 +150,13 @@ test('a stall that ran the ring dry makes the head start longer, so the same sta
   assert.ok(afterStall[0] >= 1, 'the first stall of 90 ms found 21 ms of head start');
   assert.equal(afterStall.at(-1), afterStall[3], 'from the fourth stall on none runs it dry');
   assert.ok(afterStall.at(-1) <= 3, 'it took at most three to learn');
-  assert.ok(r.processor.prebuffer > 1024 && r.processor.prebuffer <= 7200);
+  assert.ok(r.processor.prebuffer > 1024 && r.processor.prebuffer <= 7168);
 });
 
 test('the head start never grows past the limit the page gave, however long the stalls', () => {
   const r = makeRing(0, ONLINE);
   stalledRun(r, { seconds: 20, stallEverySec: 2, stallMs: 600 });
-  assert.equal(r.processor.prebuffer, 7200);
+  assert.equal(r.processor.prebuffer, 7168);
 });
 
 test('after a quiet stretch the head start goes back down to the one it began with', () => {

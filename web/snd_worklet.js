@@ -19,7 +19,7 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
     // sound can only be as far ahead as the game is) gets a longer cushion after the first one it ran dry on, and the latency comes back.
     this.basePrebuffer = o.prebuffer;
     this.prebuffer = o.prebuffer;
-    this.maxPrebuffer = o.maxPrebuffer || o.prebuffer;
+    this.maxPrebuffer = o.maxPrebuffer || Math.min(o.prebuffer * 7, o.frames / 2);   // 150 ms from the 21 ms online; the ring's half at most
     this.quiet = 0;
     this.stale = (o.frames * 3) / 4;   // more than this queued: nothing was reading it (a hidden tab); the game thread never writes over unread frames
     this.read = Atomics.load(this.ctl, 1);
