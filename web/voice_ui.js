@@ -87,7 +87,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   const touch = () => win.wotTouch?.overlay;
   const talkHint = () => `hold ${touch()?.visible ? 'TALK' : talkKeyLabel(prefs.talkCode)} to talk`;
   const place = (el, spot) => {
-    const r = spotRect(spot, win.innerWidth, touch().u);
+    const r = spotRect(spot, win.innerWidth, win.innerHeight, touch().u);
     Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, bottom: 'auto' });
   };
   const show = () => {

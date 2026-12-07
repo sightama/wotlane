@@ -5,11 +5,12 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { LAYOUT, SCALE_RANGE, unitFor, rectOf, clampSettings, loadSettings, saveSettings, touchRows, ZONE, isTap, ICONS } = require('./touch.js');
+const { LAYOUT, SCALE_RANGE, TOUCH_MIN, unitFor, rectOf, clampSettings, loadSettings, saveSettings, touchRows, ZONE, isTap, ICONS } = require('./touch.js');
 const { STD } = require('./pads.js');
 
 const buttons = LAYOUT.filter((b) => b.press.length > 0);
-const SCREENS = [[998, 448], [915, 412], [800, 360], [667, 375], [1280, 720]];   // landscape phones (Pixel 9 Pro XL first), a desktop window
+// landscape phones as the browser shows them (Pixel 9 Pro XL first; iPhone 15 734x343, iPhone 12 mini 712x325, Pixel 10 756x308), a desktop window
+const SCREENS = [[998, 448], [915, 412], [800, 360], [640, 360], [667, 375], [734, 343], [712, 325], [756, 308], [1280, 720]];
 
 // round controls are circles (a thumb hits the circle, not its bounding box); the rest are rectangles
 function touching(a, b) {
@@ -47,7 +48,7 @@ test('ids are unique, every control says what it does, and presses are standard 
 for (const [w, h] of SCREENS) {
   for (const scale of [SCALE_RANGE.min, 1, SCALE_RANGE.max]) {
     test(`${w}x${h} at size ${scale}: controls stay on screen and never overlap each other`, () => {
-      const u = unitFor(h, scale);
+      const u = unitFor(h, scale, w);
       const shapes = LAYOUT.map((b) => ({ id: b.id, round: ['cross', 'square', 'triangle', 'circle', 'chord'].includes(b.cls), ...rectOf(b, w, h, u) }));
       for (const r of shapes) assert.ok(r.left >= 0 && r.top >= 0 && r.right <= w && r.bottom <= h, `${r.id} is on screen`);
       for (let i = 0; i < shapes.length; i++)
@@ -55,6 +56,19 @@ for (const [w, h] of SCREENS) {
           assert.ok(!touching(shapes[i], shapes[j]), `${shapes[i].id} and ${shapes[j].id} overlap`);
     });
   }
+}
+
+// Apple and Google ask for touch targets of at least 44 px; a small phone's unit (unitFor) would make the top row 28 px tall
+for (const [w, h] of SCREENS) {
+  test(`${w}x${h}: every control is at least 44 px each way at every size`, () => {
+    assert.equal(TOUCH_MIN, 44);
+    for (const scale of [SCALE_RANGE.min, 1, SCALE_RANGE.max]) {
+      for (const b of LAYOUT) {
+        const r = rectOf(b, w, h, unitFor(h, scale, w));
+        assert.ok(r.right - r.left >= 44 - 1e-9 && r.bottom - r.top >= 44 - 1e-9, `${b.id} at size ${scale}: ${(r.right - r.left).toFixed(1)}x${(r.bottom - r.top).toFixed(1)}`);
+      }
+    }
+  });
 }
 
 test('the stick zone is the left of the screen and the look zone the right, both below the top row of buttons', () => {
@@ -145,7 +159,7 @@ test('left handed mirrors every control to the other side and keeps its height; 
 
 for (const [w, h] of SCREENS) {
   test(`${w}x${h}: left handed controls stay on screen and never overlap`, () => {
-    const u = unitFor(h, 1);
+    const u = unitFor(h, 1, w);
     const shapes = layoutFor({ ...plain, mirror: true }).map((b) => ({ id: b.id, round: ['cross', 'square', 'triangle', 'circle', 'chord'].includes(b.cls), ...rectOf(b, w, h, u) }));
     for (const r of shapes) assert.ok(r.left >= 0 && r.top >= 0 && r.right <= w && r.bottom <= h, `${r.id} is on screen`);
     for (let i = 0; i < shapes.length; i++)

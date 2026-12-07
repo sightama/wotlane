@@ -410,7 +410,10 @@ connected pad. Everything that feeds it lives in the page (`web/pads.js`, `web/t
   (below the top row), a look zone on the right (a drag is the right stick, which turns the camera), the four face buttons as a diamond at the
   bottom right (1.35 thumb units, grab 1.15), drawn as SVG line icons so every symbol has the same weight whatever fonts the phone has, two chord buttons (SP1 is triangle and circle, SP2 is cross and square, the
   game's specials) and one for lock-on (L1 and R1), L2 and L1 at the top left and R1 and R2 (block) at the top right, Select, a gear and Start
-  at the top middle. Several fingers work at once; a press stays down at least 80 ms, so a tap shorter than the game's pad reads is still
+  at the top middle. A thumb unit is 11% of the screen height times the size setting (`unitFor`), at least 44 px and at most what the
+  layout has room for (the height over 6.5, the width over 13.2), and every control is at least 44 px each way
+  (`TOUCH_MIN`, `rectOf`; the voice chat TALK and MIC buttons too), so on a small phone the size setting only grows them as far as they fit.
+  Several fingers work at once; a press stays down at least 80 ms, so a tap shorter than the game's pad reads is still
   read. A quick tap (under 220 ms, under 12 px) on either zone is also a mouse click on the game: menu lines are picked by pointer, and in a
   fight a click is the light attack. The stick moves the menu selection, Cross chooses and Triangle goes back, as on a pad.
   Vibration (`navigator.vibrate`) answers a press and the game's own rumble. The gear opens size (0.7 to 1.2), opacity, vibration, Left handed

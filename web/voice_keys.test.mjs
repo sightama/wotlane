@@ -148,18 +148,18 @@ test('the controller talk button is held while any real controller holds it; the
 const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
 test('the touch talk and mic buttons cover no touch control or each other and stay on screen: phones 360 to 430 tall in landscape, every size, either hand', () => {
-  for (const vh of [360, 375, 390, 412, 430]) {
+  for (const vh of [308, 325, 343, 360, 375, 390, 412, 430]) {
     for (const vw of [640, 667, 740, 780, 844, 915, 932]) {
       for (const scale of [SCALE_RANGE.min, 1, SCALE_RANGE.max]) {
         for (const mirror of [false, true]) {
-          const u = unitFor(vh, scale);
+          const u = unitFor(vh, scale, vw);
           const where = `${vw}x${vh} scale ${scale}${mirror ? ' mirrored' : ''}`;
           const spots = [talkSpot(mirror), micSpot(mirror)].map((s) => rectOf(s, vw, vh, u));
           assert.ok(!overlaps(spots[0], spots[1]), `${where}: talk and mic`);
           for (const spot of spots) {
             assert.ok(spot.left >= 0 && spot.top >= 0 && spot.right <= vw && spot.bottom <= vh, where);
             for (const item of layoutFor({ mirror, place: {} })) assert.ok(!overlaps(spot, rectOf(item, vw, vh, u)), `${where}: ${item.id}`);
-            if (scale >= 1) assert.ok(spot.right - spot.left >= 44 && spot.bottom - spot.top >= 32, `${where}: big enough to press`);
+            assert.ok(spot.right - spot.left >= 44 && spot.bottom - spot.top >= 44, `${where}: big enough to press`);
           }
         }
       }
@@ -173,7 +173,7 @@ test('spotRect places a spot in pixels exactly as the touch controls place their
     for (const spot of [talkSpot(mirror), micSpot(mirror)]) {
       const r = rectOf(spot, 800, 380, 41.8);
       const want = { left: r.left, top: r.top, width: r.right - r.left, height: r.bottom - r.top };
-      for (const [k, v] of Object.entries(spotRect(spot, 800, 41.8))) assert.ok(Math.abs(v - want[k]) < 1e-9, k);
+      for (const [k, v] of Object.entries(spotRect(spot, 800, 380, 41.8))) assert.ok(Math.abs(v - want[k]) < 1e-9, k);
     }
   }
 });

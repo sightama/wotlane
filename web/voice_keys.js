@@ -103,8 +103,11 @@ export function micSpot(mirror) {
   return { anchor: mirror ? 'tr' : 'tl', x: 4.1, y: 3.5, w: 1.5, h: 0.9 };
 }
 
-// a spot's place in pixels on a screen `vw` wide with the touch controls' unit `u`: left, top, width and height
-export function spotRect(spot, vw, u) {
-  const cx = spot.anchor === 'tl' ? spot.x * u : vw - spot.x * u;
-  return { left: cx - spot.w * u / 2, top: spot.y * u - spot.h * u / 2, width: spot.w * u, height: spot.h * u };
+// a spot's place in pixels on a screen `vw` by `vh` with the touch controls' unit `u`: left, top, width and height, at least 44 px each way
+// and kept on screen, as the touch controls place theirs (touch.js rectOf, TOUCH_MIN)
+export function spotRect(spot, vw, vh, u) {
+  const w = Math.max(44, spot.w * u), h = Math.max(44, spot.h * u);
+  const at = (c, size, screen) => Math.min(screen - size / 2, Math.max(size / 2, c));
+  const cx = at(spot.anchor === 'tl' ? spot.x * u : vw - spot.x * u, w, vw), cy = at(spot.y * u, h, vh);
+  return { left: cx - w / 2, top: cy - h / 2, width: w, height: h };
 }

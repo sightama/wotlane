@@ -44,14 +44,24 @@ const TAP = { ms: 220, distance: 12 };   // a touch this quick that moved this l
 // a touch of `ms` milliseconds that travelled `distance` pixels is a tap, not a held or dragged thumb
 const isTap = ({ ms, distance }) => ms <= TAP.ms && distance <= TAP.distance;
 
-// a thumb's width in pixels on a screen `vh` tall
-const unitFor = (vh, scale) => Math.min(76, Math.max(38, 0.11 * vh)) * scale;
+// the smallest touch target each way, in CSS pixels (Apple's 44 pt; Google asks for 48 dp)
+const TOUCH_MIN = 44;
 
+// a thumb's width in pixels on a screen `vh` tall and `vw` wide: never under the smallest touch target (the Size setting shrinks it down
+// to there), and never more than LAYOUT has room for (6.5 units from the top row to the top of the right column, 13.2 across the top row)
+const unitFor = (vh, scale, vw = Infinity) => {
+  const wanted = Math.min(76, Math.max(TOUCH_MIN, 0.11 * vh)) * scale;
+  return Math.max(TOUCH_MIN, Math.min(wanted, vh / 6.5, vw / 13.2));
+};
+
+// a control's rectangle in pixels: its size in units, but never under TOUCH_MIN each way, and a control grown that way stays on screen
 function rectOf(item, vw, vh, u) {
   const dx = item.x * u, dy = item.y * u;
-  const cx = { br: vw - dx, tr: vw - dx, bl: dx, tl: dx, tc: vw / 2 + dx }[item.anchor];
-  const cy = item.anchor[0] === 'b' ? vh - dy : dy;
-  return { left: cx - item.w * u / 2, right: cx + item.w * u / 2, top: cy - item.h * u / 2, bottom: cy + item.h * u / 2 };
+  const w = Math.max(TOUCH_MIN, item.w * u), h = Math.max(TOUCH_MIN, item.h * u);
+  const at = (c, size, screen) => Math.min(screen - size / 2, Math.max(size / 2, c));
+  const cx = at({ br: vw - dx, tr: vw - dx, bl: dx, tl: dx, tc: vw / 2 + dx }[item.anchor], w, vw);
+  const cy = at(item.anchor[0] === 'b' ? vh - dy : dy, h, vh);
+  return { left: cx - w / 2, right: cx + w / 2, top: cy - h / 2, bottom: cy + h / 2 };
 }
 
 // Left handed puts every control on the other side of the screen (the middle ones swap places); a placed control keeps its own x and y
@@ -419,7 +429,7 @@ class TouchOverlay {
     this.rect = this.root.getBoundingClientRect();   // read once here; the sticks are placed on every touch move
     // in portrait the controls are hidden by CSS, which may cancel no touch: nothing stays held
     if (this.window.matchMedia?.('(orientation: portrait)').matches) this.releaseAll();
-    this.u = unitFor(this.window.innerHeight, this.settings.scale);
+    this.u = unitFor(this.window.innerHeight, this.settings.scale, this.window.innerWidth);
     const vw = this.window.innerWidth, vh = this.window.innerHeight;
     this.root.style.setProperty('--u', `${this.u}px`);
     this.root.style.setProperty('--tp-opacity', String(this.settings.opacity));
@@ -547,7 +557,7 @@ function start() {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { fullscreenTip, fitOnScreen, layoutFor, placeFromPoint, zonesFor, LAYOUT, ZONE, SCALE_RANGE, unitFor, rectOf, clampSettings, loadSettings, saveSettings, touchRows, isTap, ICONS, TouchOverlay };
+  module.exports = { fullscreenTip, fitOnScreen, layoutFor, placeFromPoint, zonesFor, LAYOUT, ZONE, SCALE_RANGE, TOUCH_MIN, unitFor, rectOf, clampSettings, loadSettings, saveSettings, touchRows, isTap, ICONS, TouchOverlay };
 } else {
   Object.assign(globalThis, { wotTouchRows: touchRows });
   start();
