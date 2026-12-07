@@ -69,6 +69,9 @@ namespace wotm_sync
     uint32_t g_index = 0;         // frame since the level load
     int g_mods = 0;               // gameplay modifiers of the current fight (wotm::modifiers bits; wotm_modifiers.inc latches them)
     bool g_loggedLocal = false, g_loggedApplied = false;
+    // a network match: the last sample this PC sent and the net frame it fills (a thin player's local camera and press echo read it)
+    uint32_t g_sentFrame = 0xFFFFFFFFu;
+    wotm_net::PadState g_sentSample;
 
     // Network match (WOTM_NET=<host>:<port> and WOTM_NETTOKEN=<token>, given by the lobby: the launcher or tools/net_lobby.py). Every PC
     // runs the whole simulation in deterministic mode and only the inputs travel (native/net). The local controller (keyboard and first
@@ -126,6 +129,32 @@ namespace wotm_sync
                 dx += s.x;
                 dy += s.y;
             }
+    }
+
+    // Stickless test: WOTM_RIGHTSTICK="frame:frames:rx:ry;..." holds this PC's right stick at those raw values (0 to 255, 128 the middle,
+    // ry low = up) from the given frame for that many, in the samples a network match sends (the frame as WOTM_ORBITMOUSE's: the input
+    // index)
+    void scriptedStick(unsigned frame, wotm_net::PadState &s)
+    {
+        struct Step { unsigned f0, n, rx, ry; };
+        static const std::vector<Step> steps = [] {
+            std::vector<Step> v;
+            if (const char *e = std::getenv("WOTM_RIGHTSTICK"))
+                for (const char *p = e; *p;)
+                {
+                    Step st{};
+                    if (std::sscanf(p, "%u:%u:%u:%u", &st.f0, &st.n, &st.rx, &st.ry) == 4 && st.rx < 256u && st.ry < 256u)
+                        v.push_back(st);
+                    const char *semi = std::strchr(p, ';');
+                    if (!semi)
+                        break;
+                    p = semi + 1;
+                }
+            return v;
+        }();
+        for (const Step &st : steps)
+            if (frame >= st.f0 && frame < st.f0 + st.n)
+                s.rx = static_cast<uint8_t>(st.rx), s.ry = static_cast<uint8_t>(st.ry);
     }
 
     void sampleMouse(wotm_net::PadState &s, uint32_t index)
@@ -232,6 +261,7 @@ namespace wotm_sync
                 g_taps.drop();
             s.buttons = g_taps.sample(s.buttons, tapClockMs());   // a press made during the last network wait comes first
             sampleMouse(s, index);   // the mouse is this PC's player's, like game pad 0
+            scriptedStick(index, s);
             // personal pause (#16): with this player's own menu open (and until its buttons are released) the monster gets neutral
             // input, the camera settings still travel; PAUSE MATCH FOR EVERYONE sends one frame of Start alone
             bool start = false;
@@ -247,6 +277,7 @@ namespace wotm_sync
                     s.buttons &= static_cast<uint16_t>(~wotm::personalpause::kStart);
             }
             const uint32_t at = g_net->pushSample(s);   // fills frame index + this player's current delay (the delay may step: LocalSchedule)
+            g_sentFrame = at, g_sentSample = s;
             latencyProbe(s, at, g_taps.pressAt(), g_taps.live());
             if (!g_loggedLocal && !idle(s))
             {

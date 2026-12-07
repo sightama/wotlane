@@ -63,7 +63,12 @@ namespace
             float reach = 1.f;       // fraction of the free distance (collision: shrinks immediately, comes back slowly)
             float lift = 0.f;        // height added to stay above the ground (smoothed on the way down)
             uint32_t lastPin = 0;    // m_pinTarget seen on the previous frame (log)
+            int slot = -1;           // the player whose monster it follows
+            uint32_t turnEpoch = 0;  // changes whenever az and elev are set other than by turning (a restart, a cut, another camera's)
+            uint32_t stickRan = 0xFFFFFFFFu;   // the frame of the stick the last post turned it by (Input::stickFrame then)
+            wotm::orbitturn::Report report;   // this frame's, for a thin player's local camera (report())
         } g_cam[kMaxCams];
+        uint32_t g_turnEpochs = 0;   // every camera's turnEpoch comes from here: never the same twice
 
         struct Input
         {
@@ -72,6 +77,8 @@ namespace
             bool pending = false;    // forced, but the function hasn't returned yet (time slice): restore on the next entry
             uint32_t pf = 0, saved4 = 0, saved8 = 0;
             float stick[2] = {};     // right stick from the last frame (x right, y up), -1..1
+            uint32_t stickFrame = 0; // the net frame (wotm_sync::g_index) it was read on
+            bool stickTaken = false; // the orbit took that frame's stick (else it was zeroed: the orbit does not drive the view)
             float tilt = 1.f;        // left stick deflection (0..1) on entry to the forced interpretInputs
         } g_in[4];
 
@@ -395,6 +402,7 @@ namespace
                 Cam &s = g_cam[v];
                 uint32_t mon = 0;
                 int slot = 0;
+                s.report.on = 0;
                 if (v >= n || !eligible(rdram, v, mon, slot))
                 {
                     if (s.active && log)
@@ -429,6 +437,7 @@ namespace
                     s.cutSeen = cut;
                     std::memcpy(s.shake, shake, sizeof shake);
                     g_cam[from].active = false;
+                    s.turnEpoch = ++g_turnEpochs;
                     if (log)
                         std::fprintf(stderr, "[orbit] camera %d: continues from camera %d (az %.1f)\n", v, from, s.az * 57.2958f);
                 }
@@ -447,6 +456,7 @@ namespace
                     s.reach = 1.f;
                     s.lift = 0.f;
                     s.mon = mon;
+                    s.turnEpoch = ++g_turnEpochs;
                     in.stick[0] = in.stick[1] = 0.f;
                     if (log)
                     {
@@ -466,10 +476,10 @@ namespace
                 s.still = stickMoved ? 0 : s.still + 1;
                 // the player's CAMERA tab: sensitivity (5 = 1x, each point 20%) and invert the vertical axis
                 const wotm::camsettings::Settings cam = camSettingsFor(slot);
-                const float sens = float(std::clamp(cam.sens, 1, 10)) * 0.2f;
+                const float sens = wotm::orbitturn::sensitivity(cam);
                 sx *= sens;
-                sy *= cam.invertY ? -sens : sens;
-                s.elev = std::clamp(s.elev - sy * 0.012f, -0.6f, 0.9f);   // ~40 degrees/s (horizontal is ~170)
+                sy *= wotm::orbitturn::verticalSensitivity(cam);
+                s.elev = wotm::orbitturn::stickElevation(s.elev, sy);   // ~40 degrees/s (horizontal is ~170)
 
                 // mouse (stage 7, wotm_mouse.hpp): the motion of the player's mouse. With the fixed step it's part of that player's
                 // input on this frame (recorded, replayed and sent over the network: wotm_sync.inc), so every PC turns the camera alike;
@@ -490,12 +500,12 @@ namespace
                     wotm::mouse::take(mx, my);
                     wotm_sync::scriptedMouse(frames, mx, my);   // with the fixed step it is already in the sampled input
                 }
-                mx *= 0.0025f * sens;
-                my *= 0.0025f * (cam.invertY ? -sens : sens);
+                mx *= wotm::orbitturn::kMousePx * sens;
+                my *= wotm::orbitturn::kMousePx * wotm::orbitturn::verticalSensitivity(cam);
                 if (mx != 0.f || my != 0.f)
                 {
                     s.still = 0;
-                    s.elev = std::clamp(s.elev + my, -0.6f, 0.9f);
+                    s.elev = wotm::orbitturn::mouseElevation(s.elev, my);
                 }
                 const bool moved = stickMoved || mx != 0.f || my != 0.f;
 
@@ -512,7 +522,7 @@ namespace
                 else
                 {
                     s.nudge = 0.f;
-                    s.az = wrapPi(s.az + sx * 0.05f + mx);
+                    s.az = wrapPi(s.az + sx * wotm::orbitturn::kStickAz + mx);
                 }
                 if (locked != s.locked && log)
                     std::fprintf(stderr, "[orbit] camera %d: %s\n", v, locked ? "target locked" : "target released");
@@ -563,7 +573,8 @@ namespace
                 const float offY = rdF(rdram, c + kCamOffset + 4), offZ = rdF(rdram, c + kCamOffset + 8);
                 // x the monster's Grow size (1 otherwise), so the camera stays outside a bigger monster (wotm_world.inc)
                 const float back = -offY, len = std::sqrt(back * back + offZ * offZ) * wotm_world::cameraScale(rdram, mon);
-                const float e0 = wotm::detmath::atan2f(offZ, back), e = std::clamp(e0 + s.elev, -0.25f, 1.45f);
+                const float e0 = wotm::detmath::atan2f(offZ, back),
+                            e = std::clamp(e0 + s.elev, wotm::orbitturn::kAngleMin, wotm::orbitturn::kAngleMax);
                 const float horiz = len * wotm::detmath::cosf(e), height = len * wotm::detmath::sinf(e);
 
                 float pos[3] = {s.pivot[0] + wotm::detmath::sinf(s.az) * horiz, s.pivot[1] + wotm::detmath::cosf(s.az) * horiz, s.pivot[2] + height};
@@ -595,7 +606,7 @@ namespace
                     s.lockAim[2] = std::clamp((tp[2] - mt[2]) * 0.3f, -80.f, 80.f);
                 }
                 const float aim[3] = {s.pivot[0] + s.lockAim[0] * s.lockW, s.pivot[1] + s.lockAim[1] * s.lockW,
-                                      s.pivot[2] + 120.f + s.lockAim[2] * s.lockW};
+                                      s.pivot[2] + wotm::orbitturn::kAimUp + s.lockAim[2] * s.lockW};
                 const float adx = aim[0] - pos[0], ady = aim[1] - pos[1];
                 p.heading = headingTo(adx, ady);
                 p.pitch = std::clamp(wotm::detmath::atan2f(aim[2] - pos[2], std::max(std::sqrt(adx * adx + ady * ady), 1.f)), -1.5f, 1.5f);
@@ -612,6 +623,24 @@ namespace
                 wrF(rdram, cs + 0x60, p.pitch);
                 wrF(rdram, cs + 0x64, 0.f);
                 wrF(rdram, cs + 0x68, p.heading);
+                // what a thin player of this seat turns its drawn camera from (report()): only while the stick and mouse turn the camera
+                // as wotm_orbitturn.hpp does (online, no target locked or its aim fading, not sliding in, this frame's stick)
+                // a stick read on an earlier frame turns it again when the game skips the player's interpretInputs (no input of that frame
+                // to turn by: the thin player's math has none of that)
+                const bool stickFresh = in.stickFrame != s.stickRan;
+                if (log && !stickFresh && in.stickTaken && (in.stick[0] != 0.f || in.stick[1] != 0.f))
+                {
+                    static unsigned again = 0;
+                    if (++again <= 5u)
+                        std::fprintf(stderr, "[orbit] camera %d: the stick of net frame %u turned it again at net frame %u (player %d's input not read)\n",
+                                     v, in.stickFrame, wotm_sync::g_index, slot + 1);
+                }
+                s.stickRan = in.stickFrame;
+                s.slot = slot;
+                s.report.on = wotm_sync::g_fixedStep && in.stickTaken && stickFresh && !locked && s.lockW < 0.01f && s.blend == 0.f;
+                s.report.stickFrame = in.stickFrame, s.report.mouseFrame = wotm_sync::g_index;
+                std::memcpy(s.report.pivot, s.pivot, sizeof s.pivot);
+                s.report.elev = s.elev, s.report.base = e0, s.report.az = s.az, s.report.epoch = s.turnEpoch;
                 if (log && frames % logEvery == 0)
                     std::fprintf(stderr, "[orbit] camera %d: frame %u az %.1f (back %.1f) elev %.1f dist %.0f alt %.0f stick %.2f,%.2f still %d reach %.2f ground +%.0f monster %.0f,%.0f\n", v, frames,
                                  s.az * 57.2958f, wrapPi(monHeading + kPi) * 57.2958f, s.elev * 57.2958f, horiz, height, sx, sy, s.still, s.reach, s.lift, mt[0], mt[1]);
@@ -620,6 +649,15 @@ namespace
                 g_in[i].driving = driving[i];
             if (log)
                 jumpMeter(rdram, n, frames);
+        }
+
+        // camera v's orbit after this frame's post, and the player whose monster it follows: false when it is off
+        bool report(int v, int &slot, wotm::orbitturn::Report &r)
+        {
+            if (v < 0 || v >= kMaxCams || !g_cam[v].active)
+                return false;
+            slot = g_cam[v].slot, r = g_cam[v].report;
+            return true;
         }
 
         // Camera::shakeCamera (a0 = camera): the frame's shake is what it added to cs->trans
@@ -648,6 +686,27 @@ namespace
         }
 
         // interpretInputs entry (a0 = PadFlags, a1 = GamePad). Returns the forced player (or -1)
+        // WOTM_ORBITLOG with the fixed step: the right-stick bytes the game made from this frame's input (GamePad::loadPadInputs) against
+        // the ones wotm_orbitturn.hpp makes from the same input, which a thin player's local camera turns by. A line every 600 frames
+        void checkStickBytes(int slot, const uint8_t *b)
+        {
+            static const bool log = std::getenv("WOTM_ORBITLOG") != nullptr;
+            static unsigned checked = 0, differ = 0;
+            if (!log || !wotm_sync::g_fixedStep)
+                return;
+            const wotm_net::PadState p = wotm_sync::inputFor(slot, wotm_sync::g_index);
+            const wotm::orbitturn::StickBytes want = wotm::orbitturn::stickBytes(p.rx, p.ry);
+            if (want.left != b[0x10] || want.right != b[0x11] || want.up != b[0x12] || want.down != b[0x13])
+            {
+                if (differ < 5)
+                    std::fprintf(stderr, "[orbit] right stick of player %d: the game's bytes %u,%u,%u,%u for rx %u ry %u, wotm_orbitturn's %u,%u,%u,%u\n",
+                                 slot + 1, b[0x10], b[0x11], b[0x12], b[0x13], p.rx, p.ry, want.left, want.right, want.up, want.down);
+                ++differ;
+            }
+            if (++checked % 600u == 0u)
+                std::fprintf(stderr, "[orbit] right stick: %u frames' GamePad bytes checked against wotm_orbitturn's, %u differ\n", checked, differ);
+        }
+
         int inputEnter(uint8_t *rdram, uint32_t pf, uint32_t gp)
         {
             for (Input &in : g_in)
@@ -685,6 +744,7 @@ namespace
             {
                 in.forced = false;
                 in.stick[0] = in.stick[1] = 0.f;
+                in.stickTaken = false;
                 // with the modern camera the right stick doesn't turn the monster: in the close camera (and in the other POVs, where the
                 // orbit rests) the game uses X to turn; Y (moving the head) still goes to the game
                 if (modern)
@@ -692,15 +752,10 @@ namespace
                 return -1;
             }
             // right stick to the orbit, zeroed for the game
-            in.stick[0] = (float(b[0x11]) - float(b[0x10])) / 255.f;
-            in.stick[1] = (float(b[0x12]) - float(b[0x13])) / 255.f;
-            {
-                // radial dead zone: player 2's pad (idle) raised the camera by itself from the stick's slack
-                const float mag = std::sqrt(in.stick[0] * in.stick[0] + in.stick[1] * in.stick[1]);
-                const float scale = mag > 0.2f ? std::min(1.f, (mag - 0.2f) / 0.8f) / mag : 0.f;
-                in.stick[0] *= scale;
-                in.stick[1] *= scale;
-            }
+            // (radial dead zone: player 2's pad (idle) raised the camera by itself from the stick's slack)
+            wotm::orbitturn::stick(wotm::orbitturn::StickBytes{b[0x10], b[0x11], b[0x12], b[0x13]}, in.stick[0], in.stick[1]);
+            in.stickFrame = wotm_sync::g_index, in.stickTaken = true;
+            checkStickBytes(slot, b);
             b[0x10] = b[0x11] = b[0x12] = b[0x13] = 0;
             const uint32_t owner2 = owner & 0x1FFFFFFFu;
             const uint32_t e4 = FAST_READ32(pf + kPfConfigActive), e8 = FAST_READ32(pf + kPfConfigWanted);

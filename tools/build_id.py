@@ -36,6 +36,9 @@ PRESENTATION = (
     'native/wotm_silhouette.hpp', 'native/wotm_gpupass.hpp', 'native/wotm_dust.hpp', 'native/wotm_dust_gpu.hpp',
     'native/wotm_flare_gpu.hpp', 'native/wotm_part_gpu.hpp', 'native/wotm_chasecam.hpp', 'native/wotm_bsp.hpp', 'native/wotm_gpumesh.hpp',
     'native/wotm_fileview.hpp',
+    # a thin player's local camera: the copy's orbit report and the drawn camera turned ahead of it (the turn per input is the orbit's own,
+    # wotm_orbitturn.hpp)
+    'native/wotm_orbitahead.hpp',
     # (not wotm_model.hpp or wotm_tint.hpp: the creator makes the skins' PNGs with them, and mods are in the config hash)
     # presenting and measuring: the present phase, the window, the pause view, the latency probes. The present phase slews when this
     # machine's vblanks fire (g_wotmVblankSlewUs): wall-clock pacing only, since lockstep keys every input by frame index
@@ -117,7 +120,7 @@ SIMULATION = (
     'native/wotm_bigfight.hpp', 'native/wotm_detmath.cpp', 'native/wotm_detmath.hpp', 'native/wotm_disc.hpp', 'native/wotm_discchunks.hpp', 'native/wotm_dropin.hpp', 'native/wotm_embedded.hpp',
     'native/wotm_fightbook.hpp', 'native/wotm_fmv.hpp', 'native/wotm_freecam.h', 'native/wotm_guestmem.hpp', 'native/wotm_hudedge.hpp',
     'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_keylatch.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp',
-    'native/wotm_mapedit.hpp', 'native/wotm_mapedit_live.h', 'native/wotm_memhash.hpp',
+    'native/wotm_mapedit.hpp', 'native/wotm_mapedit_live.h', 'native/wotm_memhash.hpp', 'native/wotm_orbitturn.hpp',
     'native/wotm_menucpus.h', 'native/wotm_model.hpp', 'native/wotm_mods.hpp', 'native/wotm_mouse.hpp',
     'native/wotm_netstatus.h', 'native/wotm_pace.hpp', 'native/wotm_pad_clock.hpp', 'native/wotm_padports.hpp', 'native/wotm_personalpause.hpp',
     'native/wotm_prompts.h', 'native/wotm_rollback.hpp', 'native/wotm_savemirror.hpp',

@@ -928,6 +928,8 @@ static bool wotmDrawNative(const uint8_t *rdram)
             DrawText(msg.c_str(), (sw - mw) / 2, sh / 2 - mfs / 2, mfs, YELLOW);
         }
     }
+    if (wotmThin())   // a thin player's presses, at once (wotm_thin.inc), over the bottom of the game's frame
+        wotm_thin::drawEcho(dst, overlayPx(12));
 
     if (++S.frame % 300 == 0 && std::getenv("PS2X_STATS"))
         std::fprintf(stderr, "[native] frame %ld redraws=%ld blended=%ld t=%.1f items=%zu sky=%zu rtx=%s\n", S.frame, s_renders, s_blends, GetTime(),

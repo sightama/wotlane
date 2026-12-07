@@ -653,7 +653,25 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
 - **The fight's hashes:** with no member seated that runs the game (bots and thin players only), the copy's hash is the fight's, so a
   joiner that runs the game is checked against it.
 - **What it draws:** the frames of its own seat (it follows its seat as a thin spectator does), and the copy's sound (one listener).
-  Nothing of the gameplay is predicted: a press shows once the server's frame with it comes back.
+  Nothing of the gameplay is predicted: a press acts once the server's frame with it comes back. Two things that change no game state
+  show at once (#305's design C):
+  - **Its camera:** in seats 1 to 4 (the copy's game views, whose orbit camera the stick and mouse turn; seats 5 to 8 are chase
+    cameras, which follow the monster), each of the copy's frames of that seat carries its orbit's report (`wotm::orbitturn::Report`,
+    `wotm_orbit.inc report`): whether the stick and mouse turn the camera (no target locked or its aim fading, not sliding in, and the
+    stick read this frame: when the game skips the player's input, the orbit turns by the last stick again), the last net frames whose
+    stick and mouse it ran, its pivot, angle and elevation, and an epoch that changes when the orbit sets them afresh (a restart, a cut,
+    another camera's). The thin player turns the frame's camera around the pivot by
+    the inputs past those frames: its seat's sealed ones as far as they came (a sample that reached the server late landed on a later
+    frame, merged, and a missing one repeated the stick), then its own samples (`native/wotm_orbitahead.hpp`: `inputsAhead`, `ahead`,
+    `turned`). The turn per input is the orbit's own (the game's right-stick curve, `inputFixAnalogValue`, the orbit's dead zone,
+    sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs). The HUD made for the copy's camera follows
+    (`wotm_photo::followThinCamera`, as photo mode moves it; edge bars it cannot place stay), and the particles are drawn for the turned
+    camera (`Snapshot::fxCam`). It checks itself (`[thin] local camera:`): its turn math by the sealed inputs between two of the copy's
+    frames against the copy's own change of angle and elevation (`between`), and the angle it drew for its samples through a frame
+    against the copy's once the copy ran those (both within one epoch). The copy with `WOTM_ORBITLOG` checks the right-stick bytes the game makes from each input
+    against `wotm::orbitturn::stickBytes`.
+  - **Its presses:** a ring per face button or shoulder over the bottom of the game's frame, in a pad's layout, the moment it samples
+    the press (`wotm_thin::drawEcho`).
 - **Without the copy** it cannot play: when the copy leaves (it exits, or falls behind the room), each thin player is taken out ("the
   server's drawing of this fight stopped; join again"); when the copy does not start, so is each one seated at the fight's start ("the
   server could not draw this fight; join again").
@@ -661,7 +679,9 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
   and the fight goes on without its hashes; a joiner takes a bot's seat with no state, its inputs from the live frame; a page that
   stalls keeps its proposals within its delay; a copy that falls behind takes it out and the fight goes on; it takes a seat another
   thin player left; alone with bots it lets a joiner be checked by the copy; a client below level 10 plays as a member) and
-  `tools/browser_mp_test/server_copy.mjs --clock --thin --thin-player` (a phone page joins the fight in progress as a thin player).
+  `tools/browser_mp_test/server_copy.mjs --clock --thin --thin-player` (a phone page joins the fight in progress as a thin player; with
+  `--thin-start` it holds a seat from the start, its scripted mouse and right stick turn its camera ahead of the copy's, its turn math
+  gives the copy's turn exactly, the game's stick bytes are the header's, and its presses show at once).
 
 ## Voice chat
 

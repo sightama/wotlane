@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -150,6 +151,8 @@ std::atomic<uint32_t> g_wotmCheatKill{0};
 #include "wotm_freecam.h"
 #include "wotm_hudedge.hpp"   // the WINS text (font hooks below, wotm_training.inc)
 #include "wotm_lockon.hpp"   // lock-on target cycling (lockCycleTarget): the pick, on wotm_detmath
+#include "wotm_orbitturn.hpp"   // the orbit's turn from a pad sample (wotm_orbit.inc), shared with a thin player's local camera
+#include "wotm_orbitahead.hpp"   // the orbit's report with each thin frame, and a thin player's turn ahead of it
 #include "wotm_mouse.hpp"   // mouse for the modern camera (wotm_orbit.inc consumes it, the window accumulates it)
 #include "wotm_personalpause.hpp"   // network match: what this PC sends while its own menu is open (wotm_sync.inc)
 #include "wotm_detmath.hpp"   // trig with the same bits on every machine, for results that reach guest RAM (wotm_orbit.inc, lock-on)
@@ -3453,6 +3456,12 @@ void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t
         wotm_sync::g_net->sendScene(frame, bytes, seat);
 }
 uint8_t wotmNetSceneSeats() { return wotm_sync::g_net ? wotm_sync::g_net->sceneSeats() : 0u; }
+// A thin player's samples as it sent them (the net frame each fills, oldest first): its local camera turns by the ones not sealed yet
+// (wotmThinAhead), and its presses show at once (wotmThinPresses)
+constexpr size_t kThinSentKept = 64;   // more than a delay and a frame's way back
+static std::deque<std::pair<uint32_t, wotm_net::PadState>> g_thinSent;
+static uint16_t g_thinPressed = 0;     // buttons pressed (bits set) since wotmThinPresses took them
+static uint16_t g_thinHeld = 0xFFFFu;  // the buttons of the sample before (active low)
 // A thin player's game (wotm_thin.inc), stopped at the fight: a pad sample whenever one is due (MatchClient::sampleDue: its frame within
 // the delay of the frames sealed), as the game takes one at each frame boundary. A joiner says it is ready, every 15 frames sealed, until
 // the server seats it. False while no sample is due
@@ -3472,9 +3481,56 @@ bool wotmThinSample()
     }
     if (!g_net->sampleDue())
         return false;
+    g_sentFrame = wotm_net::MatchClient::kNoFrame;
     sampleInputs(++g_index);   // its frame count (the sample's own frame is the schedule's)
+    if (g_sentFrame != wotm_net::MatchClient::kNoFrame)
+    {
+        g_thinPressed |= static_cast<uint16_t>(g_thinHeld & ~g_sentSample.buttons);
+        g_thinHeld = g_sentSample.buttons;
+        g_thinSent.emplace_back(g_sentFrame, g_sentSample);
+        while (g_thinSent.size() > kThinSentKept)
+            g_thinSent.pop_front();
+    }
     return true;
 }
+// The turn of the inputs the copy runs for this thin player's seat past the frame it drew (wotm::orbitturn::inputsAhead: its seat's
+// sealed ones, then its own samples)
+bool wotmThinAhead(int seat, const wotm::orbitturn::Report &r, wotm::orbitturn::Ahead &a, uint32_t &through)
+{
+    using wotm_sync::g_net;
+    if (!g_net || g_net->watching() || seat != g_net->localPlayer())
+        return false;
+    std::vector<uint32_t> frames;
+    std::vector<wotm_net::PadState> inputs;
+    wotm::orbitturn::inputsAhead(r, g_net->firstMissing(), [&](uint32_t frame) { return g_net->input(seat, frame); }, g_thinSent, frames,
+                                 inputs);
+    a = wotm::orbitturn::ahead(r, frames.data(), inputs.data(), frames.size());
+    through = frames.empty() ? 0u : frames.back();
+    return true;
+}
+// and the copy's turn between two frames of that seat, by the sealed inputs it ran (its check of the turn math)
+bool wotmThinBetween(int seat, const wotm::orbitturn::Report &r1, const wotm::orbitturn::Report &r2, wotm::orbitturn::Ahead &a)
+{
+    using wotm_sync::g_net;
+    if (!g_net || g_net->watching() || seat != g_net->localPlayer() || std::max(r2.stickFrame, r2.mouseFrame) >= g_net->firstMissing())
+        return false;
+    a = wotm::orbitturn::between(r1, r2, [&](uint32_t frame) { return g_net->input(seat, frame); });
+    return true;
+}
+// a thin player's match starts: no sample or press of an earlier one
+void wotmThinForget()
+{
+    g_thinSent.clear();
+    g_thinPressed = 0;
+    g_thinHeld = 0xFFFFu;
+}
+uint16_t wotmThinPresses()
+{
+    const uint16_t pressed = g_thinPressed;
+    g_thinPressed = 0;
+    return pressed;
+}
+bool wotmOrbitReport(int view, int &slot, wotm::orbitturn::Report &r) { return orbit::report(view, slot, r); }
 void wotmNetSendSceneSeat(uint8_t seat)
 {
     if (wotm_sync::g_net)
