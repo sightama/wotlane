@@ -2,6 +2,7 @@
 // ABOUTME: on localhost. Exits with 0 if everything passes; each failure prints the file, line and expression.
 #include "wotm_camsettings.hpp"
 #include "wotm_child_process.hpp"
+#include "wotm_copy_host.hpp"
 #include "wotm_confighash.hpp"
 #include "wotm_lockstep.hpp"
 #include "wotm_net_clock.hpp"
@@ -8897,6 +8898,296 @@ namespace
         ana->client.stop();
         CHECK(waitForDiag(dir, "event=summary player=Ana").find(" kills=1 deaths=0") != std::string::npos);
     }
+
+    // every diagnostics period the server writes how its copy keeps up: its round trip, and how long the frames every member had
+    // hashed waited for the copy's hash (what a copy on another machine adds to judging)
+    TEST(servers_copy_view_reaches_the_diagnostics)
+    {
+        const fs::path dir = tempDir("copyview");
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        cfg.diagDir = dir.string();
+        cfg.diagEveryMs = 300;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait(), 0, "cfg", std::chrono::milliseconds(8));   // a little slower than Ana: frames wait for it
+        CHECK(waitFor([&] { return copy->frame > 120; }, 10000));
+        std::string line = waitForDiag(dir, "event=copy_view");
+        line = line.substr(line.find("event=copy_view"));
+        line = line.substr(0, line.find('\n'));
+        const auto kv = p::keyValues(p::words(line));
+        CHECK(kv.count("rtt_ms") && kv.count("hash_wait_avg_ms") && kv.count("hash_wait_max_ms") && kv.count("frames"));
+        CHECK(kv.count("hash_wait_max_ms") && std::atof(kv.at("hash_wait_max_ms").c_str()) >= std::atof(kv.at("hash_wait_avg_ms").c_str()));
+        CHECK(!ana->failed && !copy->failed);
+    }
+
+#ifndef _WIN32
+    // ---- The copy host: the server's copy on another machine (docs/investigacoes/2026-12-07/on-demand-copy) ----
+
+    const std::string kCopySecret = "a-test-secret-of-the-copy-host-0123";
+
+    // the copy host's "game": /bin/sh running a script in the ELF's place. This one writes the environment it got, then runs until
+    // SIGTERM, which it notes in stopped.txt
+    const std::string kHostedCopyScript = "env > env.tmp && mv env.tmp env.txt\ntrap 'echo stopped > stopped.txt; exit 0' TERM\n"
+                                          "while :; do sleep 0.05; done\n";
+
+    // a server with no game of its own that takes copy hosts proving the test secret
+    ServerConfig hostedCopyConfig(const fs::path &dir)
+    {
+        ServerConfig c = worldConfig();
+        c.diagDir = (dir / "diag").string();
+        c.copySecret = kCopySecret;
+        return c;
+    }
+
+    wotm_net::CopyHostConfig copyHostConfig(const ServerConfig &server, const fs::path &dir, const std::string &script,
+                                  const std::string &secret = kCopySecret)
+    {
+        wotm_net::CopyHostConfig h;
+        h.server = "localhost";   // a name, not the 127.0.0.1 the server writes: the copy's WOTM_NET must name the server as the host knows it
+        h.port = server.port;
+        h.secret = secret;
+        h.exe = "/bin/sh";
+        h.elf = (dir / "copy.sh").string();
+        h.iso = (dir / "host.iso").string();
+        h.logDir = (dir / "log").string();
+        h.retryMs = 100;
+        h.log = std::getenv("WOTM_NET_TEST_LOG") != nullptr;
+        std::ofstream(h.elf) << script;
+        return h;
+    }
+
+    // a copy host polled on its own thread, as wotm_server --copy-host runs it; `connected` and `copies` mirror it after every poll
+    struct RunningCopyHost
+    {
+        wotm_net::CopyHost host;
+        std::atomic<bool> stop{false}, connected{false};
+        std::atomic<size_t> copies{0};
+        std::thread thread;
+        explicit RunningCopyHost(wotm_net::CopyHostConfig c) : host(std::move(c))
+        {
+            thread = std::thread([this] {
+                while (!stop)
+                {
+                    host.poll(5);
+                    connected = host.connected();
+                    copies = host.running();
+                }
+            });
+        }
+        void halt()
+        {
+            stop = true;
+            if (thread.joinable())
+                thread.join();
+        }
+        ~RunningCopyHost() { halt(); }
+    };
+
+    // the environment the hosted copy's script wrote (kHostedCopyScript), once it has; empty if it never does
+    std::map<std::string, std::string> hostedCopyEnv(const fs::path &dir)
+    {
+        std::map<std::string, std::string> kv;
+        if (!waitFor([&] { return fs::exists(dir / "env.txt"); }, 10000))
+            return kv;
+        const std::string text = readFile(dir / "env.txt");
+        for (size_t at = 0, end; at < text.size(); at = end + 1)
+        {
+            end = std::min(text.find('\n', at), text.size());
+            const std::string line = text.substr(at, end - at);
+            if (const size_t eq = line.find('='); eq != std::string::npos)
+                kv[line.substr(0, eq)] = line.substr(eq + 1);
+        }
+        return kv;
+    }
+
+    // a server with no game of its own runs its copy of a world fight on a copy host that proved the secret: the host starts the game
+    // there with the fight's environment, pointed back at the server as the host names it and with the host's own disc, and the copy
+    // plays its part as the one on the server's machine does (the only donor)
+    TEST(copy_host_runs_the_servers_copy_on_its_own_machine)
+    {
+        const fs::path dir = tempDir("copyhost");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        RunningServer rs(cfg);
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        const auto env = hostedCopyEnv(dir);
+        CHECK(env.count("WOTM_NET") && env.at("WOTM_NET") == "localhost:" + std::to_string(cfg.port));
+        CHECK(env.count("PS2X_CD_IMAGE") && env.at("PS2X_CD_IMAGE") == (dir / "host.iso").string());
+        CHECK(env.count("WOTM_MATCH") && env.at("WOTM_MATCH") == fight.at("monsters") + "," + fight.at("stage"));
+        CHECK(env.count("WOTM_NETSIM") && env.at("WOTM_NETSIM") == "1" && env.count("WOTM_NETTOKEN") && env.count("HOME") == 0u);
+        CHECK(env.count("PWD") && fs::equivalent(env.at("PWD"), dir));   // it runs in the ELF's folder
+        CHECK(fs::exists(dir / "log" / "copy-WRLD.log"));
+        CHECK(waitForDiag(dir / "diag", "event=sim_start").size() > 0u);
+        if (env.empty())
+            return;
+        auto copy = playCopy(env);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->snapshotFrame.load() != MatchClient::kNoFrame; }, 10000));
+        CHECK(copy->answered == 1 && ana->answered == 0);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // the copy ends with its fight on the host too: the server tells the host, which stops the process
+    TEST(copy_host_stops_the_copy_when_its_fight_ends)
+    {
+        const fs::path dir = tempDir("copyhoststop");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldRotateMs = 1500;
+        cfg.worldVoteMs = 0;
+        RunningServer rs(cfg);
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(hostedCopyEnv(dir).size() > 0u);
+        CHECK(waitFor([&] { return fs::exists(dir / "stopped.txt"); }, 8000));
+        CHECK(waitFor([&] { return host.copies.load() == 0u; }));
+    }
+
+    // a hosted copy whose process ends is out of the fight at once, with its exit status, as the server's own child is
+    TEST(copy_host_reports_a_copy_whose_process_ends)
+    {
+        const fs::path dir = tempDir("copyhostexit");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        RunningServer rs(cfg);
+        RunningCopyHost host(copyHostConfig(cfg, dir, "exit 3\n"));
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitForDiag(dir / "diag", "event=sim_exit").find("event=sim_exit status=3") != std::string::npos);
+        CHECK(waitForDiag(dir / "diag", "event=sim_gone").size() > 0u);
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // a host that goes away (its machine stopped) takes its copies out of their fights, which go on as without a copy; the host stops
+    // what it ran as it goes
+    TEST(copy_host_that_goes_away_takes_its_copy_out_of_the_fight)
+    {
+        const fs::path dir = tempDir("copyhostgone");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        RunningServer rs(cfg);
+        auto host = std::make_unique<RunningCopyHost>(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host->connected.load(); }));
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(hostedCopyEnv(dir).size() > 0u);
+        host.reset();
+        CHECK(fs::exists(dir / "stopped.txt"));
+        CHECK(waitForDiag(dir / "diag", "event=sim_exit").find("event=sim_exit status=host-gone") != std::string::npos);
+        CHECK(waitForDiag(dir / "diag", "event=sim_gone").size() > 0u);
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // with no host connected (its machine is still booting, or the secret is wrong) a world fight runs without a copy, in lockstep
+    // even with the server clock on; a host that connects later runs the next fight's copy, and that one runs on the server's frames
+    TEST(copy_host_missing_leaves_the_fight_without_a_copy_until_the_next_one)
+    {
+        const fs::path dir = tempDir("copyhostlate");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.serverClock = true;
+        cfg.worldRotateMs = 1500;
+        cfg.worldVoteMs = 0;
+        RunningServer rs(cfg);
+        auto wrong = std::make_unique<RunningCopyHost>(copyHostConfig(cfg, dir, kHostedCopyScript, "not-the-secret-of-this-server"));
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(fight.count("clock") == 0u);
+        CHECK(waitForDiag(dir / "diag", "event=sim_failed").find("why=no-host") != std::string::npos);
+        CHECK(!wrong->connected.load() && !fs::exists(dir / "env.txt"));
+        wrong.reset();
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        CHECK(waitFor([&] { return ana->client.status() == MatchClient::Status::Rejected; }, 5000));   // the rotation
+        auto bia = startWorldFight(cfg, b, fight);   // the next fight
+        CHECK(fight.count("clock") && fight.at("clock") == "1");
+        CHECK(hostedCopyEnv(dir).size() > 0u);
+    }
+
+    // only a connection that proved the secret for a nonce of its own is a copy host: copy lines from any other are a stranger's, a
+    // proof for another connection's nonce is refused, a browser's WebSocket can't be one, and a server with no secret takes none
+    TEST(copy_host_must_prove_the_secret_on_its_own_connection)
+    {
+        const fs::path dir = tempDir("copyhostproof");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.wsPort = freePort();
+        RunningServer rs(cfg);
+        LineSocket stranger, first, replay;
+        std::string line;
+        CHECK(stranger.connect("127.0.0.1", cfg.port, 2000));
+        stranger.sendLine("COPY EXIT x 3");
+        CHECK(stranger.readLine(line, 2000) && line == "ERROR send HELLO first");
+        CHECK(first.connect("127.0.0.1", cfg.port, 2000));
+        first.sendLine("COPYHOST 1");
+        CHECK(first.readLine(line, 2000) && line.rfind("COPYCHALLENGE ", 0) == 0u);
+        const std::string nonce = line.substr(std::string("COPYCHALLENGE ").size());
+        CHECK(nonce.size() == 32u);
+        CHECK(replay.connect("127.0.0.1", cfg.port, 2000));
+        replay.sendLine("COPYHOST 1");
+        CHECK(replay.readLine(line, 2000) && line.rfind("COPYCHALLENGE ", 0) == 0u && line.substr(14) != nonce);
+        replay.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, nonce));   // another connection's nonce
+        CHECK(replay.readLine(line, 2000) && line == "ERROR copy-host-refused");
+        CHECK(waitFor([&] { return !replay.pump(); }, 2000));
+        first.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, nonce));
+        CHECK(first.readLine(line, 2000) && line == "COPYHOST ok");
+        wotm_net::WsLink browser;
+        std::string err;
+        CHECK(browser.connect(wsUrl(cfg, "/lobby"), 2000, err));
+        browser.sendLine("COPYHOST 1");
+        CHECK(readUntil(browser, "ERROR") == "ERROR copy-host-refused");
+        ServerConfig plain = worldConfig();
+        RunningServer other(plain);
+        LineSocket asks;
+        CHECK(asks.connect("127.0.0.1", plain.port, 2000));
+        asks.sendLine("COPYHOST 1");
+        CHECK(asks.readLine(line, 2000) && line == "ERROR copy-host-off");
+    }
+
+    // one copy host at a time: a newer one that proves the secret (the machine restarted, its old connection not closed yet) takes over
+    TEST(copy_host_newer_one_takes_over)
+    {
+        const fs::path dir = tempDir("copyhostnewer");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        RunningServer rs(cfg);
+        auto prove = [&](LineSocket &s) {
+            std::string line;
+            CHECK(s.connect("127.0.0.1", cfg.port, 2000));
+            s.sendLine("COPYHOST 1");
+            CHECK(s.readLine(line, 2000) && line.rfind("COPYCHALLENGE ", 0) == 0u);
+            s.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, line.substr(14)));
+            CHECK(s.readLine(line, 2000) && line == "COPYHOST ok");
+        };
+        LineSocket older, newer;
+        prove(older);
+        prove(newer);
+        std::string line;
+        CHECK(older.readLine(line, 2000) && line == "ERROR copy-host-replaced");
+        CHECK(waitFor([&] { return !older.pump(); }, 2000));
+        CHECK(newer.pump());
+    }
+
+    // a copy host alone keeps no server busy: with nobody else connected the server polls at its idle pace
+    TEST(copy_host_alone_leaves_the_server_idle)
+    {
+        const fs::path dir = tempDir("copyhostidle");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        RunningServer rs(cfg);
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        rs.halt();
+        CHECK(rs.server.idle());
+    }
+#endif
 
     // a watcher taken out before it reached the fight (it took too long) is refused when it comes after all, as an unknown one is
     TEST(watcher_taken_out_before_it_reached_the_fight_is_refused_when_it_comes)

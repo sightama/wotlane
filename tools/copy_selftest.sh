@@ -7,7 +7,7 @@ set -eu
 usage() {
     cat <<EOF
 usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>]
-                              [--no-copy-hash] [--clock] [--member-env NAME=value]... [--out <dir>]
+                              [--no-copy-hash] [--clock] [--copy-host] [--member-env NAME=value]... [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
   --desync-at   the second member's state is made to differ at this fight frame (WOTM_DESYNC_AT; needs --members 2): the copy
                 must take that member out while the first member and the copy play on
@@ -19,6 +19,8 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
                 lines are then what the fight costs; the frame-by-frame comparison with the copy is left out
   --clock       the server clock (wotm_server --server-clock, docs/ONLINE.md "The server clock"): the fight runs on the server's frames,
                 each member's delay from its own path (no fixed --delay); checks that the frames ran on the clock
+  --copy-host   the copy runs on a copy host (a second wotm_server --copy-host, here on loopback) that dials the server and
+                proves a secret (docs/ONLINE.md "The copy on another machine"), as it does when the copy has a machine of its own
   --member-env  one more variable for every member's and the joiner's game (repeatable), e.g. WOTM_ROLLBACK=2; NAME=value with no
                 spaces or wildcards in it
   --out         where the logs go (default <runtime>/copy_selftest_<pid>)
@@ -32,7 +34,7 @@ Exit status 0 when every check passes.
 EOF
 }
 
-members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= member_env= out=
+members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= member_env= out=
 while [ $# -gt 0 ]; do
     case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
@@ -45,6 +47,7 @@ while [ $# -gt 0 ]; do
         --copy-exe) copy_exe=$2; shift 2 ;;
         --no-copy-hash) copy_hash=; shift ;;
         --clock) clock=1; shift ;;
+        --copy-host) copy_host=1; shift ;;
         --member-env)
             case $2 in   # the last pattern: no "=" in it
                 *[[:space:]*?[]*|=*|"${2%%=*}") echo "copy_selftest.sh: --member-env takes NAME=value with no spaces or wildcards: $2" >&2; exit 2 ;;
@@ -88,12 +91,24 @@ pids="$pids $!"
 echo "== server on port $port with its copy (logs in $out)"
 timing="--delay 3"   # lockstep with a fixed delay of 3 frames; on the clock each member's delay comes from its own path
 [ -z "$clock" ] || timing="--server-clock"
+# the copy's files: given to the server, or with --copy-host to the copy host (the server then gets the secret only)
+set -- --sim-exe "${copy_exe:-$exe}" --sim-elf "$elf" --sim-iso "$PS2X_CD_IMAGE" --sim-log "$out"
+if [ -n "$copy_host" ]; then
+    need openssl
+    (umask 077 && openssl rand -hex 32 >"$out/copy.secret")
+    "$server" --copy-host "127.0.0.1:$port" --copy-secret-file "$out/copy.secret" "$@" >"$out/copyhost.log" 2>&1 &
+    pids="$pids $!"
+    set -- --copy-secret-file "$out/copy.secret"
+fi
 # shellcheck disable=SC2086
-"$server" --port "$port" --world --world-wait 5 $timing --diag-dir "$out/diag" \
-    --sim-exe "${copy_exe:-$exe}" --sim-elf "$elf" --sim-iso "$PS2X_CD_IMAGE" --sim-log "$out" \
+"$server" --port "$port" --world --world-wait 5 $timing --diag-dir "$out/diag" "$@" \
     --sim-env WOTM_AIVSAI=1 ${copy_hash:+--sim-env "WOTM_STATEHASH=$out/copy.hash"} >"$out/server.log" 2>&1 &
 pids="$pids $!"
 sleep 0.5
+if [ -n "$copy_host" ]; then
+    for i in $(seq 1 20); do grep -q 'a copy host connected' "$out/server.log" && break; sleep 0.5; done
+    grep -q 'a copy host connected' "$out/server.log" || { cat "$out/copyhost.log" >&2; fail "the copy host never connected"; }
+fi
 
 lobby() {   # <name> <monster>: joins the world with its lobby connection kept open (--stay); the environment goes to <out>/<name>.env
     python3 "$REPO/tools/net_lobby.py" --server "127.0.0.1:$port" --code WRLD --name "$1" --monster "$2" --build "$build_id" --stay \
@@ -156,7 +171,8 @@ left=$((run - ($(date +%s) - t0)))
 [ "$left" -gt 0 ] && sleep "$left"
 
 copy_log=$out/copy-WRLD.log
-check "the server started its copy" "$(yes_if "the server's copy of the fight starts \(pid" "$out/server.log")"
+check "the server started its copy" "$(yes_if "the server's copy of the fight starts( \(pid| on the copy host)" "$out/server.log")"
+[ -z "$copy_host" ] || check "the copy host ran it" "$(yes_if 'copy WRLD-[0-9]+ of lobby WRLD starts' "$out/copyhost.log")"
 check "the copy reached the fight" "$(yes_if '\(server\) reached the match \(watching\)' "$out/server.log")"
 if [ -n "$clock" ]; then
     check "the fight ran on the server clock" "$(yes_if 'the server clock starts at frame' "$out/server.log")"
@@ -203,7 +219,9 @@ if [ "${decided:-0}" -gt 0 ]; then d=0; else d=1; fi
 check "the copy decided ${decided:-0} frames of hashes and left with the fight's end" $d
 for i in $(seq 1 10); do has "the server's copy of the fight ended \(exit status" "$out/server.log" && break; sleep 1; done
 check "its process ended with the fight" "$(yes_if "the server's copy of the fight ended \(exit status" "$out/server.log")"
+[ -z "$copy_host" ] || check "the copy host saw it end" "$(yes_if 'copy WRLD-[0-9]+ ended' "$out/copyhost.log")"
 grep -E "copy of the fight (starts|is out|ended)|sends the fight's state|state at frame .* arrived|DESYNC|takes seat" "$out/server.log" | head -12
 grep '^\[headless\]' "$copy_log" | tail -n 5
+grep -h 'event=copy_view' "$out"/diag/* | sed 's/.*event=copy_view/copy_view:/' | tail -n 5
 echo "logs: $out"
 exit $status

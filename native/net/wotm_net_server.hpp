@@ -3,6 +3,7 @@
 #pragma once
 
 #include "wotm_child_process.hpp"
+#include "wotm_copy_host.hpp"
 #include "wotm_lockstep.hpp"
 #include "wotm_monsters.hpp"
 #include "wotm_net_clock.hpp"
@@ -118,6 +119,9 @@ namespace wotm_net
         // the source of the kills and deaths. Its output goes to simLogDir (the last two fights per lobby). simExe "": none
         std::string simExe, simElf, simIso, simLogDir;
         std::vector<std::string> simEnv;        // more of its environment, "NAME=value" (checks: WOTM_AIVSAI=1 as the members have, WOTM_STATEHASH)
+        // the copy on another machine (docs/investigacoes/2026-12-07/on-demand-copy): with no simExe, a copy host (wotm_copy_host.hpp) that
+        // proves this secret on the TCP lobby port runs each world fight's copy; with none connected a fight goes on without a copy. "": none
+        std::string copySecret;
         // tests: called in place of starting the process, with the environment it would get ("NAME=value"); false: it could not start
         std::function<bool(const std::vector<std::string> &env)> simStart;
         // the longest a frame every member has hashed waits for the copy's hash; past it the copy (booting late, or its game slower than
@@ -175,6 +179,8 @@ namespace wotm_net
             bool thin = false;       // HELLO thin=1: the device only draws (ServerConfig::thinStream); as a spectator it gets the copy's drawing
             std::string token;       // its current REJOIN token (TOKEN line), "" without rejoin
             bool watcher = false;    // WATCH: a member of its lobby that only watches (no seat, no vote, no species)
+            bool copyHost = false;   // proved ServerConfig::copySecret (Server::copyHost_): only copy lines, never a member
+            std::string copyNonce;   // the challenge it was sent (COPYCHALLENGE), "" before COPYHOST
             int lobby = -1;
             std::string name;
             std::string address;   // where it connects from (proto::clientAddress), "" if unknown; never logged or sent
@@ -345,7 +351,13 @@ namespace wotm_net
             // the frames every member has hashed that wait for the copy's hash, and since when (the oldest one's wait is the copy's lag)
             std::map<uint32_t, Clock::time_point> refereeWaits;
             bool rejudge = false;   // the copy left the fight outside checkHashes: the frames that waited for it are judged on the next tick
-            std::unique_ptr<ChildProcess> copy;
+            // since the last diagnostics line: how long the frames every member had hashed waited for the copy's (event=copy_view)
+            struct CopyWait
+            {
+                double sumMs = 0, maxMs = 0;
+                uint32_t frames = 0;
+            } copyWait;
+            std::unique_ptr<Process> copy;
             // the copy's drawing (ServerConfig::thinStream), by seat: its parts arriving, and the newest whole frame (sceneFrame
             // kNoFrame: none yet); and the seats thin spectators follow, as the copy was last told (sceneSeats, sent to the referee slot
             // sceneSeatsTo)
@@ -619,7 +631,7 @@ namespace wotm_net
         static constexpr int kCopyToldMs = 5000;   // what a copy told its state differs gets to end by itself
         struct RetiringCopy
         {
-            std::unique_ptr<ChildProcess> process;
+            std::unique_ptr<Process> process;
             Clock::time_point askAt, killAt;
             bool asked = false;
             std::string lobby;   // its lobby's code, for the log
@@ -627,6 +639,19 @@ namespace wotm_net
         std::vector<RetiringCopy> retiring_;
         void retireCopy(Match &m, int askAfterMs = 0);
         void tickCopies();
+        // a world fight can have a copy now: the server's own child (simExe, or the tests' simStart), or a copy host connected
+        bool copyAvailable() const;
+        // the copy host (ServerConfig::copySecret, wotm_copy_host.hpp): its connection (-1: none), the copies it runs by id (their state
+        // follows its COPY lines; all end with copyhost::kHostGone when it goes) and the next id
+        int copyHost_ = -1;
+        std::map<std::string, std::shared_ptr<RemoteCopy::State>> remoteCopies_;
+        uint64_t nextCopyId_ = 1;
+        // COPYHOST and COPYPROOF from a connection that is no member, and the lines of the proven host
+        void copyHostHello(int c, const std::vector<std::string> &w);
+        void copyHostLine(const std::vector<std::string> &w);
+        void copyHostGone();
+        // starts the copy on the host; false with `err` when none is connected or the environment can't go in a line
+        bool startRemoteCopy(const Lobby &l, Match &m, const std::vector<std::string> &env, std::string &err);
         // DIAG <key=value>...: a page's report, journaled and filed under its player and lobby (never answered, never relayed)
         void diagReport(int c, const std::string &line);
         // a line of the server's own diagnostics, "src=server lobby=<code> <text>", to the journal and to the lobby's file
