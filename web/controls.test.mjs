@@ -157,3 +157,21 @@ test('the strafe row names the keys that move left and right', () => {
   const keysOf = (bind) => CONTROLS.find((c) => c.bind === bind).keys;
   assert.deepEqual(strafe.keys, [...keysOf('STICK_LEFT'), ...keysOf('STICK_RIGHT')]);
 });
+
+test('the Voice rows show this browser\'s talk key and controller button, and name the buttons the page shows', () => {
+  const { voiceRows } = createRequire(import.meta.url)('./controls.js');
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const d = voiceRows();
+  assert.deepEqual(d.keys[0], ['Talk in voice chat (hold)', 'V']);
+  assert.deepEqual(d.pad[0], ['Talk in voice chat (hold)', 'None (pick one in Settings, Voice)']);
+  const mine = voiceRows({ key: 'B', pad: 'Guide (PS button)' });
+  assert.deepEqual(mine.keys[0], ['Talk in voice chat (hold)', 'B']);
+  assert.deepEqual(mine.pad[0], ['Talk in voice chat (hold)', 'Guide (PS button)']);
+  for (const group of ['keys', 'pad', 'touch']) {
+    for (const [does, how] of d[group]) assert.ok(does.length > 3 && how.length > 0, `${group}: ${does}`);
+  }
+  assert.match(d.touch[0][1], /TALK/);
+  assert.match(html, /<button id="voiceTalk"[^>]*>TALK<\/button>/);
+  assert.match(d.touch[1][1], /MIC/);
+  assert.match(html, /<button id="voiceMic"[^>]*>/);
+});

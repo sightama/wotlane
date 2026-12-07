@@ -90,5 +90,17 @@ const padRows = () => PAD_CONTROLS.map((c) => {
   return [ACTIONS[c.action], ...[0, 1].map((side) => c.buttons.map((b) => PAD_LABELS[b][side]).join(' + '))];
 });
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { ACTIONS, CONTROLS, keyLabel, controlRows, PAD_CONTROLS, PAD_UNLISTED, padRows };
-else Object.assign(globalThis, { ACTIONS, CONTROLS, keyLabel, controlRows, PAD_CONTROLS, padRows });
+// Voice chat's controls for each way to play, with this browser's talk key and controller button as words (web/voice_ui.js): rows of
+// [what it does, how]. TALK and MIC are the touch buttons the page shows while voice chat is on
+const voiceRows = ({ key = 'V', pad = 'None (pick one in Settings, Voice)' } = {}) => ({
+  keys: [
+    ['Talk in voice chat (hold)', key],
+    ['Mute or unmute your microphone', 'Mic button at the bottom left of the game (Esc frees the mouse to click it)'],
+    ['Push to talk or open mic (always on)', 'Settings, Voice, or the voice line in the lobby'],
+  ],
+  pad: [['Talk in voice chat (hold)', pad]],
+  touch: [['Talk in voice chat (hold)', 'TALK button under L1'], ['Mute or unmute your microphone', 'MIC button under TALK']],
+});
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { ACTIONS, CONTROLS, keyLabel, controlRows, PAD_CONTROLS, PAD_UNLISTED, padRows, voiceRows };
+else Object.assign(globalThis, { ACTIONS, CONTROLS, keyLabel, controlRows, PAD_CONTROLS, padRows, voiceRows });

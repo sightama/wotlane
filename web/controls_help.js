@@ -4,23 +4,29 @@
 
 const HelpRows = typeof module !== 'undefined' && module.exports
   ? { ...require('./controls.js'), touchRows: require('./touch.js').touchRows }
-  : { controlRows: globalThis.controlRows, padRows: globalThis.padRows, touchRows: globalThis.wotTouchRows };
+  : { controlRows: globalThis.controlRows, padRows: globalThis.padRows, touchRows: globalThis.wotTouchRows, voiceRows: globalThis.voiceRows };
 
-// one tab per way to play: its column headings, its rows and what the table cannot show
+const VOICE_NOTE = 'The voice chat rows are the defaults: change them, or pick push to talk or open mic, in Settings, Voice.';
+
+// one tab per way to play: its column headings, its rows (the game's, then voice chat's) and what the table cannot show
 function helpTabs() {
+  const voice = HelpRows.voiceRows();
   return [
-    { id: 'keys', label: 'Keyboard and mouse', head: ['Action', 'Keys'], rows: HelpRows.controlRows(), notes: [
+    { id: 'keys', label: 'Keyboard and mouse', head: ['Action', 'Keys'], rows: [...HelpRows.controlRows(), ...voice.keys], notes: [
       'Click the game once so the mouse turns the camera. Esc lets the mouse go.',
       'These are the default keys. Change them in Settings, Controls.',
+      VOICE_NOTE,
     ] },
-    { id: 'pad', label: 'Controller', head: ['Action', 'Xbox', 'PlayStation'], rows: HelpRows.padRows(), notes: [
+    { id: 'pad', label: 'Controller', head: ['Action', 'Xbox', 'PlayStation'], rows: [...HelpRows.padRows(), ...voice.pad.map(([does, how]) => [does, how, how])], notes: [
       'Connect a controller and press any button. It works on a computer and on a phone.',
       'Change the buttons in the game: main menu, Recompiled options, Controls.',
       'The table is for Lock-on Off (Settings, Game). Tap or Hold locks on with RB (R1) alone and moves block to LB (L1) and strafe to LT and RT (L2 and R2).',
+      VOICE_NOTE,
     ] },
-    { id: 'touch', label: 'Touch', head: ['Action', 'How'], rows: HelpRows.touchRows(), notes: [
+    { id: 'touch', label: 'Touch', head: ['Action', 'How'], rows: [...HelpRows.touchRows(), ...voice.touch], notes: [
       'Hold the phone sideways: the buttons show in landscape.',
       'The touch buttons step aside while a controller is connected.',
+      VOICE_NOTE,
     ] },
   ];
 }

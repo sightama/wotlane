@@ -18,7 +18,7 @@ import { dismissFirefoxTip, firefoxTip } from './firefox_tip.js';
 import { lobbyBuildUrl, siteRoot } from './builds.js';
 import { mountHold } from './hold_note.js';
 import { clearRejoin, isInMatchError, isRejoinTokenError, leavingPage, peekRejoin, retryRejoin, storeRejoin } from './rematch.js';
-import { TALK_KEY, mountVoice } from './voice_ui.js';
+import { mountVoice, mountVoiceSettings, talkVoteKeys } from './voice_ui.js';
 
 const MONSTERS = [[1, 'Congar'], [2, 'Robo-47'], [3, 'Togera'], [4, 'Ultra V'], [5, 'Preytor'], [7, 'Kineticlops'], [8, 'Magmo'],
   [9, 'Raptros'], [10, 'Agamo'], [11, 'Zorgulon']];
@@ -150,10 +150,10 @@ function showVote(w, client) {
   voteClient = client;
   if (w?.vote && !voteKeysRead) {
     voteKeysRead = navigator.storage?.getDirectory?.().then(readSettings).then((text) => {
-      voteUsedKeys = [...boundKeys(text, globalThis.CONTROLS), TALK_KEY];
+      voteUsedKeys = [...boundKeys(text, globalThis.CONTROLS), ...talkVoteKeys(safeLocalStorage())];
       if (newestWorld) drawVote(voteView(newestWorld, myVote, voteUsedKeys), client);
     }).catch(() => {}) ?? Promise.resolve();
-    voteUsedKeys ??= [...boundKeys('', globalThis.CONTROLS), TALK_KEY];
+    voteUsedKeys ??= [...boundKeys('', globalThis.CONTROLS), ...talkVoteKeys(safeLocalStorage())];
   }
   drawVote(spectating ? null : voteView(w, myVote, voteUsedKeys), client);   // watchers don't vote
 }
@@ -900,6 +900,7 @@ function init() {
   }
   initCreations(STAGES);
   initSettings({ remember, recall, onPage: (key, value) => { if (key === VOLUME_KEY) volume.set(value); } });
+  mountVoiceSettings({ doc: document, win: window, storage: safeLocalStorage(), readText: () => navigator.storage.getDirectory().then(readSettings) });
   initReport({ send: sendReport }).available(!!lastDiag());   // after a match the page has reloaded: its numbers are what the report holds
   readSoftwareGl(window);   // before any game starts: the GPU drawing defaults read it (pageenv.js, boot.js wotmStart)
   if (window.wotmDirect) {

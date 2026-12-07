@@ -16,6 +16,7 @@ export const TABS = [
   { id: 'display', label: 'Display' },
   { id: 'mods', label: 'Mods' },
   { id: 'controls', label: 'Controls' },
+  { id: 'voice', label: 'Voice' },
 ];
 
 // `online`: how an online match treats the option: { fixed: '<value>' } is the same for everyone (native/wotm_settings.hpp
