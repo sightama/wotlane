@@ -2,8 +2,8 @@
 // ABOUTME: web/players.test.mjs checks that every place on the page that states the counts says this sentence.
 'use strict';
 
-// `lobby`: the server's maxPlayers for a lobby (native/net/wotm_net_server.hpp); `world`: the seats the live world fight runs with
-// (wotm_server --players, 8 without it)
+// `lobby`: the seats the server gives a lobby (native/net/wotm_net_server.hpp Server::kMaxLobbyPlayers, checked by the test); `world`: the
+// seats the live world fight runs with (wotm_server --players, 8 without it)
 const PLAYERS = { lobby: 8, world: 8 };
 
 function playersLine({ lobby, world } = PLAYERS) {
