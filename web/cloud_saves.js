@@ -140,9 +140,9 @@ async function conflict({ api, me, mine }) {
 }
 
 // One sync of `root` (the browser's private file system) with the signed-in account. Returns {state, ...}: 'signed-out', 'in-sync',
-// 'uploaded', 'downloaded', 'later', 'fresh' (startFresh), 'conflict' (with `local` and `server` summaries: settleConflict takes the player's choice) or
-// 'error' (with a plain `message`; nothing was changed). `uploadOnly` (a page going away): only this browser's progress goes up; what
-// would download or ask is 'later', for a sync with the page in front. The caller makes sure no game runs in this browser
+// 'uploaded', 'downloaded', 'later', 'fresh' (startFresh), 'conflict' (with `local` and `server` summaries: settleConflict takes the
+// player's choice) or 'error' (with a plain `message`; nothing was changed). `uploadOnly` (a page going away): only this browser's
+// progress goes up; what would download or ask is 'later', for a sync with the page in front. The caller makes sure no game runs in this browser
 export async function syncSaves({ root, api, memory, uploadOnly = false }) {
   try {
     const me = await api.me();
