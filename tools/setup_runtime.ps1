@@ -99,19 +99,28 @@ if (-not (Test-Path $elfDst) -or (Get-FileHash $elfDst -Algorithm SHA1).Hash.ToL
 # --- translated game (game code: local only, recomp\ is in .gitignore)
 Step 'translated game'
 $retail = Join-Path $repo 'recomp\retail'
-if (-not (Test-Path (Join-Path $retail 'register_functions.cpp'))) {
+$work = Join-Path $repo 'recomp\work'
+New-Item -ItemType Directory -Force $work | Out-Null
+# the remap sites of slots 16 to 23 (config\d8_sites.csv): the translation is redone when they or the table's addresses change
+$remap = Join-Path $work 'remap.toml'
+& python (Join-Path $repo 'tools\d8_sites.py') --toml $remap
+if ($LASTEXITCODE -ne 0) { Fail 'tools\d8_sites.py --toml failed' }
+$stamp = Join-Path $retail '.remap.toml'
+$stale = -not (Test-Path $stamp) -or ((Get-FileHash $stamp).Hash -ne (Get-FileHash $remap).Hash)
+if (-not (Test-Path (Join-Path $retail 'register_functions.cpp')) -or $stale) {
     & $env:ComSpec /c "`"$rt\build_tools.bat`" 2>&1" | Select-Object -Last 2
     if ($LASTEXITCODE -ne 0) { Fail 'building the analyzer/recompiler failed' }
-    $work = Join-Path $repo 'recomp\work'
-    New-Item -ItemType Directory -Force $work | Out-Null
     Copy-Item (Join-Path $disc 'SCUS_971.97') (Join-Path $work 'game.elf') -Force
     Push-Location $work
     try {
         & "$rt\build_tools\ps2xAnalyzer\ps2_analyzer.exe" game.elf config.toml | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail 'ps2_analyzer failed' }
         (Get-Content config.toml) -replace '^output = .*', 'output = "../retail/"' | Set-Content config.toml -Encoding ascii
+        Get-Content $remap | Add-Content config.toml -Encoding ascii
+        if (Test-Path $retail) { Remove-Item -Recurse -Force $retail }
         & "$rt\build_tools\ps2xRecomp\ps2_recomp.exe" config.toml | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail 'ps2_recomp failed' }
+        Copy-Item $remap $stamp
     } finally { Pop-Location }
 }
 $cpp = (Get-ChildItem $retail -Filter *.cpp).Count

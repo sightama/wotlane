@@ -206,6 +206,59 @@ class Scan(unittest.TestCase):
         self.assertEqual(found, [])
 
 
+GAME, STRIDE_BYTES = 0x2B35A0, 0x11190
+SLOT0 = GAME + 0xB80
+
+
+def moved(v, windows):
+    """What the translated code does at a site: the first window holding v moves it (32-bit wrap)"""
+    for lo, span, delta in windows:
+        if (v - lo) & 0xFFFFFFFF < span:
+            return (v + delta) & 0xFFFFFFFF
+    return v
+
+
+class Windows(unittest.TestCase):
+    def setUp(self):
+        self.table = d8_sites.read_table()
+
+    def test_the_table_comes_from_the_native_header(self):
+        self.assertEqual(self.table.monsters, self.table.slots + 8 * STRIDE_BYTES)
+        self.assertEqual(self.table.interactives, self.table.monsters + 0x20)
+        self.assertGreaterEqual(self.table.slots, 0x4000000, "above the 64 MB layout")
+
+    def test_a_slot_past_15_moves_onto_the_table_with_its_field(self):
+        t = self.table
+        for k in (0, 0xB80, 0xBBC):
+            w = d8_sites.windows("S", k, t)
+            with self.subTest(k=k):
+                self.assertEqual(moved(GAME + k + 16 * STRIDE_BYTES, w), t.slots + k - 0xB80)
+                self.assertEqual(moved(GAME + k + 23 * STRIDE_BYTES, w), t.slots + k - 0xB80 + 7 * STRIDE_BYTES)
+                self.assertEqual(moved(GAME + k + 15 * STRIDE_BYTES, w), GAME + k + 15 * STRIDE_BYTES, "slot 15 stays")
+                self.assertEqual(moved(GAME + k + 24 * STRIDE_BYTES, w), GAME + k + 24 * STRIDE_BYTES, "past 23 stays")
+
+    def test_a_step_down_from_the_tables_first_slot_lands_on_slot_15(self):
+        w = d8_sites.windows("S", 0xB80, self.table)
+        self.assertEqual(moved(self.table.slots - STRIDE_BYTES, w), SLOT0 + 15 * STRIDE_BYTES)
+        self.assertEqual(moved(self.table.slots, w), self.table.slots, "a pointer already on the table stays")
+
+    def test_entries_16_to_23_of_the_arrays_move_onto_the_table(self):
+        t = self.table
+        m, i = d8_sites.windows("M", 0, t), d8_sites.windows("I", 0, t)
+        self.assertEqual(moved(GAME + 0x120380 + 4 * 16, m), t.monsters)
+        self.assertEqual(moved(GAME + 0x120380 + 4 * 23, m), t.monsters + 4 * 7)
+        self.assertEqual(moved(GAME + 0x120380 + 4 * 15, m), GAME + 0x120380 + 4 * 15)
+        self.assertEqual(moved(GAME + 0x1203FC + 4 * 16, i), t.interactives)
+        self.assertEqual(moved(GAME + 0x1203FC + 4 * 24, i), GAME + 0x1203FC + 4 * 24)
+
+    def test_the_toml_lists_each_site_with_its_windows(self):
+        text = d8_sites.remap_toml([("AddMonster", 0x13784C, "S", 0xB80), ("AddMonster", 0x137888, "I", 0)], self.table)
+        self.assertEqual(text.count("[[remap]]"), 2)
+        self.assertIn("address = 0x13784C", text)
+        lo, span, delta = d8_sites.windows("I", 0, self.table)[0]
+        self.assertIn(f"windows = [[0x{lo:X}, 0x{span:X}, 0x{delta:X}]]", text)
+
+
 class Drift(unittest.TestCase):
     def test_the_scan_of_the_translated_game_equals_the_list(self):
         if not os.path.isfile(os.path.join(REPO, "recomp", "retail", "register_functions.cpp")):
