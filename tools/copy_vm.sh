@@ -1,0 +1,624 @@
+#!/bin/sh
+# ABOUTME: Starts, stops and checks the GCP copy VM over the Compute Engine REST API using the VM metadata server's access token.
+# ABOUTME: Enforces a monthly running-hours cap in a local ledger and optionally falls back to a spare VM after repeated start failures.
+set -eu
+
+usage() {
+    cat <<'EOF'
+usage: copy_vm.sh [--config <file>] start|stop|status|budget
+  start    start the copy VM if under the monthly running-hours budget (no-op if already running)
+  stop     stop the copy VM (and the fallback VM if configured; no-op if already stopped)
+  status   print the VM status and current month's running hours
+  budget   print the current month's running hours from the local ledger (no network call)
+
+Configuration via environment variables or key=value config file (default /etc/wotlane/copy-vm.conf;
+environment variables override the file):
+  COPY_VM_PROJECT         GCP project id (required)
+  COPY_VM_ZONE            GCP zone of the copy VM, e.g. us-east1-b (required)
+  COPY_VM_INSTANCE        GCP instance name of the copy VM (required)
+  COPY_VM_BUDGET_HOURS    monthly cap in running hours (default 75)
+  COPY_VM_STATE_DIR       directory for the monthly usage ledger (default /var/lib/wotlane/copy-vm)
+  COPY_VM_FALLBACK        optional spare VM (<instance> or <zone>/<instance>) tried after failures
+  COPY_VM_FALLBACK_AFTER  consecutive primary start failures before trying fallback (default 2)
+  COPY_VM_CURL_TIMEOUT    max seconds per HTTP request (default 15)
+  COPY_VM_METADATA_URL    metadata token endpoint (default GCE metadata server)
+  COPY_VM_COMPUTE_URL     Compute Engine API base URL (default https://compute.googleapis.com/compute/v1)
+EOF
+}
+
+die_usage() {
+    printf 'copy_vm: %s\n' "$1" >&2
+    exit 2
+}
+
+die() {
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+# Parse CLI flags
+cli_config=
+while [ $# -gt 0 ]; do
+    case $1 in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --config)
+            [ $# -ge 2 ] || die_usage "--config requires a path"
+            cli_config=$2
+            shift 2
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            die_usage "unknown option: $1"
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+[ $# -eq 1 ] || die_usage "expected one command: start|stop|status|budget"
+cmd=$1
+case $cmd in
+    start|stop|status|budget) ;;
+    *) die_usage "unknown command: $cmd (expected start|stop|status|budget)" ;;
+esac
+
+# Remember which env vars were explicitly supplied so config file values do not overwrite them
+env_project=${COPY_VM_PROJECT+set}
+env_zone=${COPY_VM_ZONE+set}
+env_instance=${COPY_VM_INSTANCE+set}
+env_budget=${COPY_VM_BUDGET_HOURS+set}
+env_state_dir=${COPY_VM_STATE_DIR+set}
+env_metadata_url=${COPY_VM_METADATA_URL+set}
+env_compute_url=${COPY_VM_COMPUTE_URL+set}
+env_fallback=${COPY_VM_FALLBACK+set}
+env_fallback_after=${COPY_VM_FALLBACK_AFTER+set}
+env_curl_timeout=${COPY_VM_CURL_TIMEOUT+set}
+
+config_file=${cli_config:-${COPY_VM_CONFIG:-/etc/wotlane/copy-vm.conf}}
+if [ -n "$cli_config" ] && [ ! -r "$cli_config" ]; then
+    die_usage "cannot read config file: $cli_config"
+fi
+
+# Safe key=value parser: never executes shell code in the config file
+if [ -r "$config_file" ]; then
+    while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+        # Strip leading/trailing whitespace and skip empty/comment lines
+        line=$(printf '%s\n' "$raw_line" | awk '{ gsub(/^[ \t]+|[ \t\r]+$/, ""); print }')
+        case $line in
+            ''|'#'*) continue ;;
+            *=*) ;;
+            *) continue ;;
+        esac
+        key=${line%%=*}
+        val=${line#*=}
+        key=$(printf '%s\n' "$key" | awk '{ gsub(/[ \t]+$/, ""); print }')
+        val=$(printf '%s\n' "$val" | awk '{ gsub(/^[ \t]+/, ""); print }')
+        case $val in
+            '"'*'"') val=${val#\"}; val=${val%\"} ;;
+            "'"*"'") val=${val#\'}; val=${val%\'} ;;
+        esac
+        case $key in
+            COPY_VM_PROJECT)        [ -n "$env_project" ]        || COPY_VM_PROJECT=$val ;;
+            COPY_VM_ZONE)           [ -n "$env_zone" ]           || COPY_VM_ZONE=$val ;;
+            COPY_VM_INSTANCE)       [ -n "$env_instance" ]       || COPY_VM_INSTANCE=$val ;;
+            COPY_VM_BUDGET_HOURS)   [ -n "$env_budget" ]         || COPY_VM_BUDGET_HOURS=$val ;;
+            COPY_VM_STATE_DIR)      [ -n "$env_state_dir" ]      || COPY_VM_STATE_DIR=$val ;;
+            COPY_VM_METADATA_URL)   [ -n "$env_metadata_url" ]   || COPY_VM_METADATA_URL=$val ;;
+            COPY_VM_COMPUTE_URL)    [ -n "$env_compute_url" ]    || COPY_VM_COMPUTE_URL=$val ;;
+            COPY_VM_FALLBACK)       [ -n "$env_fallback" ]       || COPY_VM_FALLBACK=$val ;;
+            COPY_VM_FALLBACK_AFTER) [ -n "$env_fallback_after" ] || COPY_VM_FALLBACK_AFTER=$val ;;
+            COPY_VM_CURL_TIMEOUT)   [ -n "$env_curl_timeout" ]   || COPY_VM_CURL_TIMEOUT=$val ;;
+        esac
+    done <"$config_file"
+fi
+
+project=${COPY_VM_PROJECT:-}
+zone=${COPY_VM_ZONE:-}
+instance=${COPY_VM_INSTANCE:-}
+budget_hours=${COPY_VM_BUDGET_HOURS:-75}
+state_dir=${COPY_VM_STATE_DIR:-/var/lib/wotlane/copy-vm}
+metadata_url=${COPY_VM_METADATA_URL:-http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token}
+compute_url=${COPY_VM_COMPUTE_URL:-https://compute.googleapis.com/compute/v1}
+fallback=${COPY_VM_FALLBACK:-}
+fallback_after=${COPY_VM_FALLBACK_AFTER:-2}
+curl_timeout=${COPY_VM_CURL_TIMEOUT:-15}
+now=${COPY_VM_NOW:-$(date -u +%s)}
+
+valid_gce_name() {
+    printf '%s\n' "$1" | awk '/^[A-Za-z0-9][A-Za-z0-9-]*$/ { ok = 1 } END { exit(ok ? 0 : 1) }'
+}
+
+valid_uint() {
+    printf '%s\n' "$1" | awk '/^[0-9]+$/ { ok = 1 } END { exit(ok ? 0 : 1) }'
+}
+
+[ -n "$project" ]  || die_usage "COPY_VM_PROJECT is required"
+[ -n "$zone" ]     || die_usage "COPY_VM_ZONE is required"
+[ -n "$instance" ] || die_usage "COPY_VM_INSTANCE is required"
+valid_gce_name "$project"  || die_usage "invalid COPY_VM_PROJECT: $project"
+valid_gce_name "$zone"     || die_usage "invalid COPY_VM_ZONE: $zone"
+valid_gce_name "$instance" || die_usage "invalid COPY_VM_INSTANCE: $instance"
+valid_uint "$budget_hours" || die_usage "invalid COPY_VM_BUDGET_HOURS: $budget_hours"
+valid_uint "$fallback_after" && [ "$fallback_after" -ge 1 ] || die_usage "invalid COPY_VM_FALLBACK_AFTER: $fallback_after"
+valid_uint "$curl_timeout" && [ "$curl_timeout" -ge 1 ] || die_usage "invalid COPY_VM_CURL_TIMEOUT: $curl_timeout"
+valid_uint "$now" || die_usage "invalid COPY_VM_NOW: $now"
+
+fb_zone=
+fb_instance=
+if [ -n "$fallback" ]; then
+    case $fallback in
+        */*)
+            fb_zone=${fallback%%/*}
+            fb_instance=${fallback#*/}
+            ;;
+        *)
+            fb_zone=$zone
+            fb_instance=$fallback
+            ;;
+    esac
+    valid_gce_name "$fb_zone"     || die_usage "invalid COPY_VM_FALLBACK zone: $fb_zone"
+    valid_gce_name "$fb_instance" || die_usage "invalid COPY_VM_FALLBACK instance: $fb_instance"
+fi
+
+compute_url=${compute_url%/}
+primary_key="$zone/$instance"
+fb_key=
+[ -n "$fb_instance" ] && fb_key="$fb_zone/$fb_instance"
+
+mkdir -p "$state_dir"
+ledger="$state_dir/ledger.log"
+fail_file="$state_dir/primary_failures"
+lock_dir="$state_dir/.lock"
+lock_held=0
+
+cleanup() {
+    if [ "$lock_held" -eq 1 ]; then
+        rm -rf "$lock_dir"
+    fi
+}
+trap cleanup EXIT INT TERM
+
+acquire_lock() {
+    tries=0
+    while ! mkdir "$lock_dir" 2>/dev/null; do
+        # Clear stale lock if holder PID is gone
+        if [ -f "$lock_dir/pid" ]; then
+            holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
+            if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+                rm -rf "$lock_dir"
+                continue
+            fi
+        fi
+        tries=$((tries + 1))
+        [ "$tries" -lt 20 ] || die "state-lock-busy"
+        sleep 1
+    done
+    printf '%s\n' "$$" >"$lock_dir/pid"
+    lock_held=1
+}
+
+# Pure POSIX awk calendar helpers + ledger usage computation for the UTC month of `now`
+month_stats() {
+    awk -v now="$now" -v ledger_path="$ledger" '
+    function floor_div(a, b) {
+        return (a >= 0) ? int(a / b) : -int((-a + b - 1) / b)
+    }
+    function days_from_civil(y, m, d,   era, yoe, doy, doe) {
+        if (m <= 2) y -= 1
+        era = floor_div(y, 400)
+        yoe = y - era * 400
+        doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+        doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+        return era * 146097 + doe - 719468
+    }
+    function civil_ym(days,   z, era, doe, yoe, y, doy, mp, m) {
+        z = days + 719468
+        era = floor_div(z, 146097)
+        doe = z - era * 146097
+        yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+        y = yoe + era * 400
+        doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
+        mp = int((5 * doy + 2) / 153)
+        m = mp + (mp < 10 ? 3 : -9)
+        if (m <= 2) y += 1
+        ym_y = y
+        ym_m = m
+    }
+    function overlap(a, b, lo, hi,   s, e) {
+        s = (a > lo) ? a : lo
+        e = (b < hi) ? b : hi
+        return (e > s) ? (e - s) : 0
+    }
+    BEGIN {
+        days = floor_div(now, 86400)
+        civil_ym(days)
+        month_start = days_from_civil(ym_y, ym_m, 1) * 86400
+        ym_str = sprintf("%04d-%02d", ym_y, ym_m)
+        total = 0
+        while ((getline line < ledger_path) > 0) {
+            n = split(line, f, /[ \t]+/)
+            if (n < 3) continue
+            t = f[1] + 0
+            ev = f[2]
+            vm = f[3]
+            if (ev == "start") {
+                if (!(vm in open_start)) open_start[vm] = t
+            } else if (ev == "stop") {
+                if (vm in open_start) {
+                    total += overlap(open_start[vm], t, month_start, now)
+                    delete open_start[vm]
+                }
+            }
+        }
+        close(ledger_path)
+        for (vm in open_start) {
+            total += overlap(open_start[vm], now, month_start, now)
+        }
+        printf "%d %s\n", total, ym_str
+    }'
+}
+
+ledger_open_start() {
+    vm_target=$1
+    [ -f "$ledger" ] || return 0
+    awk -v target="$vm_target" '
+    {
+        if (NF < 3) next
+        if ($3 != target) next
+        if ($2 == "start") {
+            if (!has) { has = 1; st = $1 }
+        } else if ($2 == "stop") {
+            has = 0; st = ""
+        }
+    }
+    END { if (has) print st }
+    ' "$ledger"
+}
+
+ledger_append() {
+    printf '%s %s %s\n' "$1" "$2" "$3" >>"$ledger"
+}
+
+parse_rfc3339() {
+    awk -v ts="$1" '
+    function floor_div(a, b) {
+        return (a >= 0) ? int(a / b) : -int((-a + b - 1) / b)
+    }
+    function days_from_civil(y, m, d,   era, yoe, doy, doe) {
+        if (m <= 2) y -= 1
+        era = floor_div(y, 400)
+        yoe = y - era * 400
+        doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+        doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+        return era * 146097 + doe - 719468
+    }
+    BEGIN {
+        if (ts !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)?(Z|[+-][0-9][0-9]:[0-9][0-9])$/) {
+            print -1
+            exit
+        }
+        y = substr(ts, 1, 4) + 0
+        m = substr(ts, 6, 2) + 0
+        d = substr(ts, 9, 2) + 0
+        H = substr(ts, 12, 2) + 0
+        M = substr(ts, 15, 2) + 0
+        S = substr(ts, 18, 2) + 0
+        rest = substr(ts, 20)
+        sub(/^\.[0-9]+/, "", rest)
+        tz = 0
+        if (rest != "Z") {
+            sign = (substr(rest, 1, 1) == "+") ? 1 : -1
+            tzh = substr(rest, 2, 2) + 0
+            tzm = substr(rest, 5, 2) + 0
+            tz = sign * (tzh * 3600 + tzm * 60)
+        }
+        epoch = days_from_civil(y, m, d) * 86400 + H * 3600 + M * 60 + S - tz
+        printf "%.0f\n", epoch
+    }'
+}
+
+json_extract() {
+    # Extract the first string value for JSON key "$1" from stdin (simple flat/GCE JSON fields)
+    awk -v key="$1" '
+    { body = body $0 "\n" }
+    END {
+        pat = "\"" key "\""
+        pos = index(body, pat)
+        if (pos == 0) exit 0
+        s = substr(body, pos + length(pat))
+        sub(/^[ \t\r\n]*:[ \t\r\n]*/, "", s)
+        if (substr(s, 1, 1) != "\"") exit 0
+        s = substr(s, 2)
+        out = ""
+        n = length(s)
+        for (i = 1; i <= n; i++) {
+            ch = substr(s, i, 1)
+            if (ch == "\\") {
+                # Keep escaped char marker so caller can detect unexpected escapes in tokens
+                out = out "\\" substr(s, i + 1, 1)
+                i++
+                continue
+            }
+            if (ch == "\"") break
+            out = out ch
+        }
+        print out
+    }'
+}
+
+gce_error_reason() {
+    code=$1
+    body=$2
+    reason=$(printf '%s' "$body" | json_extract reason)
+    if [ -z "$reason" ]; then
+        reason=$(printf '%s' "$body" | json_extract message | awk '{ gsub(/[^A-Za-z0-9._-]+/, "_"); print substr($0, 1, 80) }')
+    fi
+    if [ -n "$reason" ]; then
+        printf '%s' "$reason"
+    else
+        printf 'http-%s' "$code"
+    fi
+}
+
+token=
+fetch_token() {
+    resp=$(curl -sS --connect-timeout 5 --max-time "$curl_timeout" \
+        -H "Metadata-Flavor: Google" \
+        -w '\n%{http_code}' \
+        "$metadata_url" 2>/dev/null) || die "metadata-unreachable"
+    http_code=$(printf '%s\n' "$resp" | tail -n 1)
+    body=$(printf '%s\n' "$resp" | sed '$d')
+    [ "$http_code" = "200" ] || die "metadata-http-$http_code"
+    token=$(printf '%s' "$body" | json_extract access_token)
+    [ -n "$token" ] || die "metadata-no-token"
+    printf '%s\n' "$token" | awk '/^[A-Za-z0-9._~+\/-]+=*$/ { ok = 1 } END { exit(ok ? 0 : 1) }' \
+        || die "metadata-bad-token"
+}
+
+gce_http_code=
+gce_body=
+gce_request() {
+    method=$1
+    url=$2
+    # Pass the bearer token via stdin (-K -) so it never appears in ps / /proc/cmdline
+    if [ "$method" = "POST" ]; then
+        resp=$(printf 'header = "Authorization: Bearer %s"\nheader = "Content-Length: 0"\n' "$token" | \
+            curl -sS --connect-timeout 5 --max-time "$curl_timeout" -K - -X POST -w '\n%{http_code}' "$url" 2>/dev/null) || {
+            gce_http_code=000
+            gce_body=
+            return 1
+        }
+    else
+        resp=$(printf 'header = "Authorization: Bearer %s"\n' "$token" | \
+            curl -sS --connect-timeout 5 --max-time "$curl_timeout" -K - -w '\n%{http_code}' "$url" 2>/dev/null) || {
+            gce_http_code=000
+            gce_body=
+            return 1
+        }
+    fi
+    gce_http_code=$(printf '%s\n' "$resp" | tail -n 1)
+    gce_body=$(printf '%s\n' "$resp" | sed '$d')
+    case $gce_http_code in
+        2??) return 0 ;;
+        *)   return 1 ;;
+    esac
+}
+
+inst_url() {
+    printf '%s/projects/%s/zones/%s/instances/%s' "$compute_url" "$project" "$1" "$2"
+}
+
+# Reconcile an open ledger entry when GCE reports the VM is TERMINATED/STOPPED (e.g. watchdog poweroff)
+reconcile_stopped() {
+    vm_key=$1
+    body=$2
+    open_t=$(ledger_open_start "$vm_key")
+    [ -n "$open_t" ] || return 0
+    stop_t=$now
+    last_stop=$(printf '%s' "$body" | json_extract lastStopTimestamp)
+    if [ -n "$last_stop" ]; then
+        parsed=$(parse_rfc3339 "$last_stop")
+        if [ "$parsed" -ge "$open_t" ] && [ "$parsed" -le "$now" ]; then
+            stop_t=$parsed
+        fi
+    fi
+    ledger_append "$stop_t" stop "$vm_key"
+}
+
+read_failures() {
+    if [ -f "$fail_file" ]; then
+        n=$(cat "$fail_file" 2>/dev/null || echo 0)
+        valid_uint "$n" && printf '%s\n' "$n" && return 0
+    fi
+    printf '0\n'
+}
+
+write_failures() {
+    printf '%s\n' "$1" >"$fail_file"
+}
+
+format_budget_line() {
+    used_s=$1
+    ym=$2
+    budget_s=$((budget_hours * 3600))
+    awk -v u="$used_s" -v b="$budget_s" -v bh="$budget_hours" -v ym="$ym" '
+    BEGIN {
+        rem = (b > u) ? (b - u) : 0
+        printf "month=%s used=%.2fh (%ds) budget=%dh remaining=%.2fh\n", ym, u / 3600.0, u, bh, rem / 3600.0
+    }'
+}
+
+try_start_vm() {
+    z=$1
+    inst=$2
+    vm_key="$z/$inst"
+    if ! gce_request GET "$(inst_url "$z" "$inst")"; then
+        start_err=$(gce_error_reason "$gce_http_code" "$gce_body")
+        return 1
+    fi
+    st=$(printf '%s' "$gce_body" | json_extract status)
+    case $st in
+        RUNNING|STAGING|PROVISIONING)
+            if [ -z "$(ledger_open_start "$vm_key")" ]; then
+                ledger_append "$now" start "$vm_key"
+            fi
+            start_note="already-running $vm_key ($st)"
+            return 0
+            ;;
+        STOPPING)
+            start_err="instance-stopping"
+            return 2
+            ;;
+        TERMINATED|STOPPED)
+            reconcile_stopped "$vm_key" "$gce_body"
+            ;;
+    esac
+    # Enforce monthly budget right before starting
+    stats=$(month_stats)
+    used_s=${stats%% *}
+    budget_s=$((budget_hours * 3600))
+    if [ "$used_s" -ge "$budget_s" ]; then
+        start_err=$(awk -v u="$used_s" -v bh="$budget_hours" 'BEGIN { printf "budget-exhausted (used=%.2fh/%dh)", u / 3600.0, bh }')
+        return 3
+    fi
+    if ! gce_request POST "$(inst_url "$z" "$inst")/start"; then
+        start_err=$(gce_error_reason "$gce_http_code" "$gce_body")
+        return 1
+    fi
+    if [ -z "$(ledger_open_start "$vm_key")" ]; then
+        ledger_append "$now" start "$vm_key"
+    fi
+    start_note="started $vm_key"
+    return 0
+}
+
+try_stop_vm() {
+    z=$1
+    inst=$2
+    vm_key="$z/$inst"
+    if ! gce_request GET "$(inst_url "$z" "$inst")"; then
+        stop_err=$(gce_error_reason "$gce_http_code" "$gce_body")
+        return 1
+    fi
+    st=$(printf '%s' "$gce_body" | json_extract status)
+    case $st in
+        TERMINATED|STOPPED)
+            reconcile_stopped "$vm_key" "$gce_body"
+            stop_note="already-stopped $vm_key"
+            return 0
+            ;;
+    esac
+    if ! gce_request POST "$(inst_url "$z" "$inst")/stop"; then
+        stop_err=$(gce_error_reason "$gce_http_code" "$gce_body")
+        return 1
+    fi
+    if [ -n "$(ledger_open_start "$vm_key")" ]; then
+        ledger_append "$now" stop "$vm_key"
+    fi
+    stop_note="stopped $vm_key"
+    return 0
+}
+
+acquire_lock
+
+case $cmd in
+    budget)
+        stats=$(month_stats)
+        used_s=${stats%% *}
+        ym=${stats#* }
+        format_budget_line "$used_s" "$ym"
+        ;;
+    status)
+        fetch_token
+        if ! gce_request GET "$(inst_url "$zone" "$instance")"; then
+            die "$(gce_error_reason "$gce_http_code" "$gce_body")"
+        fi
+        st=$(printf '%s' "$gce_body" | json_extract status)
+        case $st in TERMINATED|STOPPED) reconcile_stopped "$primary_key" "$gce_body" ;; esac
+        printf 'primary=%s status=%s\n' "$primary_key" "${st:-UNKNOWN}"
+        if [ -n "$fb_instance" ]; then
+            if gce_request GET "$(inst_url "$fb_zone" "$fb_instance")"; then
+                fb_st=$(printf '%s' "$gce_body" | json_extract status)
+                case $fb_st in TERMINATED|STOPPED) reconcile_stopped "$fb_key" "$gce_body" ;; esac
+                printf 'fallback=%s status=%s\n' "$fb_key" "${fb_st:-UNKNOWN}"
+            fi
+        fi
+        stats=$(month_stats)
+        format_budget_line "${stats%% *}" "${stats#* }"
+        ;;
+    start)
+        fetch_token
+        # If a fallback VM has an open start, reconcile it (or reuse it if still running so we never boot two VMs at once)
+        if [ -n "$fb_instance" ] && [ -n "$(ledger_open_start "$fb_key")" ]; then
+            if gce_request GET "$(inst_url "$fb_zone" "$fb_instance")"; then
+                fb_st=$(printf '%s' "$gce_body" | json_extract status)
+                case $fb_st in
+                    TERMINATED|STOPPED) reconcile_stopped "$fb_key" "$gce_body" ;;
+                    RUNNING|STAGING|PROVISIONING)
+                        printf 'already-running %s (%s)\n' "$fb_key" "$fb_st"
+                        exit 0
+                        ;;
+                esac
+            fi
+        fi
+        start_err=
+        start_note=
+        rc=0
+        try_start_vm "$zone" "$instance" || rc=$?
+        if [ "$rc" -eq 0 ]; then
+            write_failures 0
+            printf '%s\n' "$start_note"
+            exit 0
+        fi
+        if [ "$rc" -eq 3 ]; then
+            # Budget cap applies across primary and fallback alike
+            die "$start_err"
+        fi
+        if [ "$rc" -eq 2 ]; then
+            # Transient STOPPING state
+            die "$start_err"
+        fi
+        fails=$(($(read_failures) + 1))
+        write_failures "$fails"
+        primary_err=$start_err
+        if [ -n "$fb_instance" ] && [ "$fails" -ge "$fallback_after" ]; then
+            fb_rc=0
+            try_start_vm "$fb_zone" "$fb_instance" || fb_rc=$?
+            if [ "$fb_rc" -eq 0 ]; then
+                printf '%s (fallback)\n' "$start_note"
+                exit 0
+            fi
+            die "primary=$primary_err fallback=$start_err"
+        fi
+        die "$primary_err"
+        ;;
+    stop)
+        fetch_token
+        stop_err=
+        stop_note=
+        failed=0
+        err_msg=
+        if try_stop_vm "$zone" "$instance"; then
+            printf '%s\n' "$stop_note"
+        else
+            failed=1
+            err_msg=$stop_err
+        fi
+        if [ -n "$fb_instance" ]; then
+            if try_stop_vm "$fb_zone" "$fb_instance"; then
+                printf '%s\n' "$stop_note"
+            else
+                failed=1
+                err_msg=${err_msg:+"$err_msg "}$stop_err
+            fi
+        fi
+        [ "$failed" -eq 0 ] || die "$err_msg"
+        ;;
+esac
