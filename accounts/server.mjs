@@ -200,8 +200,12 @@ export function createAccountsServer({
     const who = await store.account(id);
     if (!who) throw new HttpError(401, 'not signed in');   // deleted since the session was read
     const { email } = who;
-    const meta = await store.savesMeta(id);
-    json(res, 200, { email, saves: meta && { version: meta.version, size: meta.size, hash: meta.hash, uploaded: meta.uploaded } });
+    const meta = await store.versionMeta(id);
+    // `deleted`: the version the saves were deleted at, while no saves came since (a browser that synced an older one asks what to do)
+    json(res, 200, {
+      email, saves: meta && !meta.deleted ? { version: meta.version, size: meta.size, hash: meta.hash, uploaded: meta.uploaded } : null,
+      deleted: meta?.deleted ? meta.version : null,
+    });
   }
 
   async function saves(req, res) {
@@ -213,6 +217,17 @@ export function createAccountsServer({
       return res.writeHead(200, { 'content-type': 'application/zip', etag: `"${newest.version}"` }).end(newest.bytes);
     }
     const ifMatch = /^"(\d+)"$/.exec(req.headers['if-match'] ?? '')?.[1];
+    if (req.method === 'DELETE') {
+      if (!ifMatch) throw new HttpError(428, 'a deletion names the version it deletes (If-Match)');
+      if (!uploads.allow(id)) throw new HttpError(429, 'too many changes to the saves');
+      try {
+        await store.deleteSaves(id, { ifMatch: Number(ifMatch) });
+      } catch (e) {
+        throw savesError(e);
+      }
+      log('saves deleted');
+      return res.writeHead(204).end();
+    }
     const first = req.headers['if-none-match'] === '*';
     if (!ifMatch && !first) throw new HttpError(428, 'an upload names the version it replaces (If-Match) or If-None-Match: *');
     const hash = req.headers['x-saves-hash'];
@@ -238,10 +253,15 @@ export function createAccountsServer({
       const meta = await store.writeSaves(id, new Uint8Array(bytes), { ifMatch: first ? null : Number(ifMatch), hash });
       json(res, 200, meta);
     } catch (e) {
-      if (e.code === 'conflict') throw new HttpError(412, e.message, { version: e.version });
-      if (e.code === 'gone') throw new HttpError(401, 'not signed in');
-      throw e;
+      throw savesError(e);
     }
+  }
+
+  // a store refusal of a saves change, as the HTTP answer: the server's version for a stale one, signed out for a deleted account
+  function savesError(e) {
+    if (e.code === 'conflict') return new HttpError(412, e.message, { version: e.version });
+    if (e.code === 'gone') return new HttpError(401, 'not signed in');
+    return e;
   }
 
   // the page, with a new nonce in its cookie that Google puts in the token it posts back
@@ -273,7 +293,7 @@ export function createAccountsServer({
     '/api/auth/logout': { POST: logout },
     '/api/auth/logout-everywhere': { POST: logoutEverywhere },
     '/api/me': { GET: me, DELETE: me },
-    '/api/saves': { GET: saves, PUT: saves },
+    '/api/saves': { GET: saves, PUT: saves, DELETE: saves },
   };
 
   const server = createServer({ requestTimeout: requestTimeoutMs, headersTimeout: Math.min(10_000, requestTimeoutMs),

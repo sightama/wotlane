@@ -23,7 +23,7 @@ function describe(s) {
 
 export function initSaves() {
   const say = (text) => { $('savesMsg').textContent = text; };
-  let pending = null;   // { text, ok, run }: the action waiting for a yes
+  let pending = null;   // { text, ok, run, alt }: the action waiting for a yes; `alt` ({ok, run}): a second way to say yes
 
   const actions = ['backupSaves', 'restoreSaves', 'deleteSaves'].map($);
 
@@ -31,6 +31,8 @@ export function initSaves() {
     pending = action;
     $('savesConfirmText').textContent = action.text;
     $('savesConfirmOk').textContent = action.ok;
+    $('savesConfirmAlt').textContent = action.alt?.ok ?? '';
+    $('savesConfirmAlt').hidden = !action.alt;
     $('savesConfirm').hidden = false;
     $('savesConfirmOk').focus();
   }
@@ -143,33 +145,55 @@ export function initSaves() {
     }
   });
 
+  // `account()`: the account's side of the deletion, run first (nothing here is deleted when it fails)
+  const deleteHere = (account = async () => {}) => async () => {
+    if (!(await guard())) return;
+    await account();
+    const kept = await withBackup(async () => clearSaves(await root()));
+    say(`Deleted.${kept ? ` Kept as ${kept}.` : ''}`);
+  };
+  const backedUp = `This browser's saves are kept as an automatic backup first (the ${AUTO_BACKUPS} newest are kept).`;
   $('deleteSaves').addEventListener('click', async () => {
     const now = summarize((await readSaves(await root())).entries);
+    const text = `Delete all saves in this browser (${describe(now)})?`;
+    const signedIn = account.state();
+    if (signedIn === 'in') {
+      return confirm({
+        text: `${text} Start fresh: this device starts over and your account keeps its saves as a backup (Restore from account brings ` +
+          'them back). Delete everywhere: this device\'s saves and your account\'s go; other signed-in devices ask whether to clear ' +
+          `theirs too or send them up. ${backedUp}`,
+        ok: 'Start fresh on this device (your account keeps a backup)',
+        run: deleteHere(() => account.startFresh()),
+        alt: { ok: 'Delete everywhere (this device and your account)', run: deleteHere(() => account.deleteEverywhere()) },
+      });
+    }
     confirm({
-      text: `Delete all saves in this browser (${describe(now)})? ${account.signedIn() ? 'You are signed in, so your account\'s saves ' +
-        'come back to this browser at the next sync, a few seconds later.' : 'The game starts fresh.'} They are kept as an automatic ` +
-        `backup first (the ${AUTO_BACKUPS} newest are kept).`,
+      text: `${text} The game starts fresh.${signedIn === 'checking' ? ' Your account could not be checked just now: if you are signed ' +
+        'in, its saves come back to this browser at the next sync.' : ''} ${backedUp}`,
       ok: 'Delete',
-      run: async () => {
-        if (!(await guard())) return;
-        const kept = await withBackup(async () => clearSaves(await root()));
-        say(`Deleted.${kept ? ` Kept as ${kept}.` : ''}`);
-      },
+      run: deleteHere(),
     });
   });
 
-  $('savesConfirmOk').addEventListener('click', async () => {
-    const action = pending;
-    settle();
-    if (!action) return;
+  async function perform(run) {
     try {
       // one restore or delete at a time across this browser's Settings tabs
-      await (navigator.locks ? navigator.locks.request('wotlane-saves', () => action.run()) : action.run());
+      await (navigator.locks ? navigator.locks.request('wotlane-saves', run) : run());
       account.savesChanged();
     } catch (e) {
       say(`Did not finish: ${e.message}`);
     }
     await refresh();
+  }
+  $('savesConfirmOk').addEventListener('click', () => {
+    const action = pending;
+    settle();
+    if (action) perform(() => action.run());
+  });
+  $('savesConfirmAlt').addEventListener('click', () => {
+    const action = pending;
+    settle();
+    if (action?.alt) perform(() => action.alt.run());
   });
   $('savesConfirmCancel').addEventListener('click', () => { settle(); say(''); });
 

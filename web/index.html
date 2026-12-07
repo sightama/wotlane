@@ -489,7 +489,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
         <input type="file" id="restoreFile" accept=".zip,application/zip" hidden><button id="deleteSaves">Delete all saves</button></div>
       <div id="savesConfirm" class="confirm" role="alertdialog" aria-labelledby="savesConfirmText" hidden>
         <p id="savesConfirmText"></p>
-        <div class="row"><button id="savesConfirmOk" class="main"></button><button id="savesConfirmCancel">Cancel</button></div></div>
+        <div class="row"><button id="savesConfirmOk" class="main"></button><button id="savesConfirmAlt" hidden></button><button id="savesConfirmCancel">Cancel</button></div></div>
       <h2>Automatic backups</h2>
       <ul id="savesBackups"></ul>
       <p id="savesMsg" class="note"></p>
@@ -497,11 +497,14 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
         <h2>Account</h2>
         <p id="accountText"></p>
         <p id="accountMsg" class="note" role="status"></p>
-        <div class="row"><button id="signIn">Sign in</button><button id="signOut" hidden>Sign out</button>
+        <div class="row"><button id="signIn">Sign in</button><button id="restoreFromAccount" hidden>Restore from account</button><button id="signOut" hidden>Sign out</button>
           <button id="signOutEverywhere" hidden>Sign out on every device</button><button id="deleteAccount" hidden>Delete my account and saves</button></div>
         <div id="accountConflict" class="confirm" role="alertdialog" aria-labelledby="accountConflictText" hidden>
           <p id="accountConflictText"></p>
           <div class="row"><button id="keepLocal">Keep this browser's</button><button id="keepServer">Keep the account's</button></div></div>
+        <div id="accountDeleted" class="confirm" role="alertdialog" aria-labelledby="accountDeletedText" hidden>
+          <p id="accountDeletedText"></p>
+          <div class="row"><button id="clearHere" class="main">Clear this device</button><button id="keepAndUpload">Keep this device's saves and upload them</button></div></div>
       </div>
     </section>
     <section id="panel-online" role="tabpanel" aria-labelledby="tab-online" hidden>
