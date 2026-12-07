@@ -9,14 +9,38 @@ const ERRORS = {
 
 const escape = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+// The page's own security headers: no other site may frame it, only Google's sign-in script runs (plus the dev email box's inline script
+// when that is on), forms post only here or to Google, and a window it opens (Google's) cannot reach back. Google's script and button
+// URLs are the ones its Sign In With Google CSP guide lists
+export function signinHeaders({ devIdentity }) {
+  const csp = [
+    "default-src 'none'",
+    `script-src ${devIdentity ? "'unsafe-inline' " : ''}https://accounts.google.com/gsi/client`,
+    "style-src 'unsafe-inline' https://accounts.google.com/gsi/style",
+    'frame-src https://accounts.google.com/gsi/',
+    `connect-src ${devIdentity ? "'self' " : ''}https://accounts.google.com/gsi/`,
+    "form-action 'self' https://accounts.google.com",
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+  ];
+  return {
+    'content-security-policy': csp.join('; '),
+    'x-frame-options': 'DENY',
+    'cross-origin-opener-policy': 'same-origin-allow-popups',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+    'x-content-type-options': 'nosniff',
+  };
+}
+
 // `clientId`: Google's OAuth client id (null: no Google button); `loginUri`: where Google posts the token (it must be the redirect URI
-// registered on the client); `devIdentity`: the test email box; `error`: a key of ERRORS (anything else shows nothing)
-export function signinPage({ clientId, loginUri, devIdentity, error }) {
+// registered on the client); `devIdentity`: the test email box; `error`: a key of ERRORS (anything else shows nothing); `nonce`: what
+// Google puts in the token, checked against this browser's cookie when the token comes back
+export function signinPage({ clientId, loginUri, devIdentity, error, nonce }) {
   const message = Object.hasOwn(ERRORS, error ?? '') ? `<p class="error" role="alert">${ERRORS[error]}</p>` : '';
   const google = clientId ? `
   <script src="https://accounts.google.com/gsi/client" async></script>
   <div id="g_id_onload" data-client_id="${escape(clientId)}" data-ux_mode="redirect" data-login_uri="${escape(loginUri)}"
-    data-auto_prompt="false"></div>
+    data-nonce="${escape(nonce)}" data-auto_prompt="false"></div>
   <div class="g_id_signin" data-type="standard" data-theme="filled_black" data-size="large" data-text="signin_with"></div>` : '';
   const dev = devIdentity ? `
   <form id="devForm">

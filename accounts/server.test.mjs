@@ -1,5 +1,5 @@
-// ABOUTME: Tests for the accounts service over real HTTP on a free port: Google's form POST (CSRF double submit, a token signed by a key made
-// ABOUTME: here), the dev identity, sessions, saves with versions, delete-my-data, CSRF header, size caps, rate limits and no-store answers.
+// ABOUTME: Tests for the accounts service over real HTTP on a free port: Google's form POST (CSRF double submit, nonce, a token signed by a key
+// ABOUTME: made here), the dev identity, sessions, saves with versions, delete-my-data, CSRF header, caps, rate limits, timeouts and headers.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, createSign } from 'node:crypto';
@@ -14,13 +14,14 @@ const CLIENT = 'test-client.apps.googleusercontent.com';
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const KEYS = { keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256' }] };
 const HASH = 'c'.repeat(64);
+const NONCE = 'n'.repeat(43);
 const ZIP = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]);
 
 const b64url = (v) => Buffer.from(JSON.stringify(v)).toString('base64url');
 function idToken(over = {}) {
   const now = Math.floor(Date.now() / 1000);
   const head = b64url({ alg: 'RS256', kid: 'k1' });
-  const body = b64url({ iss: 'accounts.google.com', aud: CLIENT, sub: 'g-1', email: 'ana@example.com', email_verified: true, exp: now + 600, ...over });
+  const body = b64url({ iss: 'accounts.google.com', aud: CLIENT, sub: 'g-1', email: 'ana@example.com', email_verified: true, exp: now + 600, nonce: NONCE, ...over });
   return `${head}.${body}.${createSign('RSA-SHA256').update(`${head}.${body}`).sign(privateKey).toString('base64url')}`;
 }
 
@@ -29,19 +30,20 @@ async function start(t, opts = {}) {
   const store = new Store(dir, opts.storeNow ? { now: opts.storeNow } : {});
   const server = createAccountsServer({ store, keys: { get: async () => KEYS }, clientId: CLIENT, ...opts });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  t.after(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { server.closeAllConnections(); server.close(); rmSync(dir, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${server.address().port}`;
   const call = (path, init = {}) => fetch(base + path, { redirect: 'manual', ...init });
-  return { base, call, store };
+  return { base, call, store, server };
 }
 
-const cookieOf = (res) => /wl_account=([^;]*)/.exec(res.headers.get('set-cookie') ?? '')?.[1];
-const authed = (token, headers = {}) => ({ cookie: `wl_account=${token}`, 'x-wotlane': '1', ...headers });
+const cookieOf = (res) => /__Host-wl_account=([^;]*)/.exec(res.headers.get('set-cookie') ?? '')?.[1];
+const authed = (token, headers = {}) => ({ cookie: `__Host-wl_account=${token}`, 'x-wotlane': '1', ...headers });
 
-async function googleSignIn(call, { jwt = idToken(), csrf = 'abc123', cookieCsrf = csrf, ip } = {}) {
+async function googleSignIn(call, { jwt = idToken(), csrf = 'abc123', cookieCsrf = csrf, nonce = NONCE, cookie = '', ip } = {}) {
+  const jar = [`g_csrf_token=${cookieCsrf}`, ...(nonce ? [`__Host-wl_nonce=${nonce}`] : []), ...(cookie ? [cookie] : [])].join('; ');
   return call('/api/auth/google', {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `g_csrf_token=${cookieCsrf}`, ...(ip ? { 'cf-connecting-ip': ip } : {}) },
+    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: jar, ...(ip ? { 'cf-connecting-ip': ip } : {}) },
     body: new URLSearchParams({ credential: jwt, g_csrf_token: csrf }).toString(),
   });
 }
@@ -70,7 +72,7 @@ test("Google's form POST with a good token and matching CSRF cookie signs in and
   assert.match(cookie, /HttpOnly/);
   assert.match(cookie, /Secure/);
   assert.match(cookie, /SameSite=Lax/);
-  assert.match(cookie, /Path=\/api/);
+  assert.match(cookie, /Path=\/;/);
   const me = await call('/api/me', { headers: authed(cookieOf(res)) });
   assert.deepEqual(await me.json(), { email: 'ana@example.com', saves: null });
 });
@@ -191,7 +193,7 @@ test('past the disk cap uploads are refused with 507', async (t) => {
 test('requests that change something need the X-Wotlane header (a cross-site form cannot send it)', async (t) => {
   const { call } = await start(t, { devIdentity: true });
   const token = await devSignIn(call);
-  const cookie = { cookie: `wl_account=${token}` };
+  const cookie = { cookie: `__Host-wl_account=${token}` };
   assert.equal((await call('/api/saves', { method: 'PUT', headers: { ...cookie, 'x-saves-hash': HASH, 'if-none-match': '*' }, body: ZIP })).status, 403);
   assert.equal((await call('/api/me', { method: 'DELETE', headers: cookie })).status, 403);
   assert.equal((await call('/api/auth/logout', { method: 'POST', headers: cookie })).status, 403);
@@ -206,7 +208,7 @@ test('sign out ends only this session; delete my data removes the account and ev
   await call('/api/saves', { method: 'PUT', headers: authed(a, { 'x-saves-hash': HASH, 'if-none-match': '*' }), body: ZIP });
   const out = await call('/api/auth/logout', { method: 'POST', headers: authed(a) });
   assert.equal(out.status, 204);
-  assert.match(out.headers.get('set-cookie'), /wl_account=;.*Max-Age=0/);
+  assert.match(out.headers.get('set-cookie'), /__Host-wl_account=;.*Max-Age=0/);
   assert.equal((await call('/api/me', { headers: authed(a) })).status, 401);
   assert.equal((await call('/api/me', { headers: authed(b) })).status, 200);
   const c = await devSignIn(call);
@@ -274,7 +276,7 @@ test('a session renewed on use sends a fresh cookie with it', async (t) => {
   clock += 86400_000 + 1000;
   const renewed = await call('/api/me', { headers: authed(token) });
   assert.equal(renewed.status, 200);
-  assert.match(renewed.headers.get('set-cookie'), new RegExp(`wl_account=${token};.*Max-Age=2592000`));
+  assert.match(renewed.headers.get('set-cookie'), new RegExp(`__Host-wl_account=${token};.*Max-Age=2592000`));
 });
 
 test('the client address comes from CF-Connecting-IP only when it is an address; anything else counts as the peer', async (t) => {
@@ -283,4 +285,197 @@ test('the client address comes from CF-Connecting-IP only when it is an address;
   assert.ok(cookieOf(await googleSignIn(call, { ip: 'also not one' })));
   assert.equal(cookieOf(await googleSignIn(call)), undefined, 'both junk values were the peer, 127.0.0.1, whose limit is now spent');
   assert.ok(cookieOf(await googleSignIn(call, { ip: '2001:db8::1' })));
+});
+
+test("the sign-in page asks Google for a nonce it keeps in a cookie no other site or subdomain can set", async (t) => {
+  const { call } = await start(t);
+  const res = await call('/api/signin');
+  const set = res.headers.get('set-cookie');
+  const nonce = /__Host-wl_nonce=([A-Za-z0-9_-]{43});/.exec(set)?.[1];
+  assert.ok(nonce, set);
+  assert.match(set, /HttpOnly/);
+  assert.match(set, /Secure/);
+  assert.match(set, /SameSite=None/, "Google's form POST comes from accounts.google.com: a Lax cookie would not come with it");
+  assert.match(set, /Path=\/;/);
+  assert.doesNotMatch(set, /Domain=/i);
+  assert.match(await res.text(), new RegExp(`data-nonce="${nonce}"`));
+  const again = /__Host-wl_nonce=([^;]*)/.exec((await call('/api/signin')).headers.get('set-cookie'))[1];
+  assert.notEqual(again, nonce, 'a new nonce for each page');
+});
+
+test("Google's form POST is refused when the token's nonce is not the one in this browser's cookie", async (t) => {
+  const { call } = await start(t);
+  for (const r of [
+    await googleSignIn(call, { nonce: '' }),
+    await googleSignIn(call, { nonce: 'm'.repeat(43) }),
+    await googleSignIn(call, { jwt: idToken({ nonce: undefined }) }),
+  ]) {
+    assert.match(r.headers.get('location'), /error=/);
+    assert.equal(cookieOf(r), undefined);
+  }
+});
+
+test('a sign-in uses its nonce once: the cookie is cleared with the new session', async (t) => {
+  const { call } = await start(t);
+  const res = await googleSignIn(call);
+  const set = res.headers.getSetCookie();
+  assert.ok(set.some((c) => /^__Host-wl_account=[A-Za-z0-9_-]{43};/.test(c)));
+  assert.ok(set.some((c) => /^__Host-wl_nonce=;.*Max-Age=0/.test(c)));
+});
+
+test('when a cookie name comes twice the first one counts (a subdomain cannot push a second one in front)', async (t) => {
+  const { call } = await start(t, { devIdentity: true });
+  const token = await devSignIn(call);
+  const other = await devSignIn(call, 'other@example.com');
+  const res = await call('/api/me', { headers: { cookie: `__Host-wl_account=${token}; __Host-wl_account=${other}` } });
+  assert.equal((await res.json()).email, 'dev@example.com');
+  assert.equal((await googleSignIn(call, { cookieCsrf: 'abc123; g_csrf_token=zzz' })).status, 303);
+  assert.equal(cookieOf(await googleSignIn(call, { csrf: 'zzz', cookieCsrf: 'abc123; g_csrf_token=zzz' })), undefined);
+});
+
+test('a token signed by a key Google published after the keys were fetched gets the keys again once', async (t) => {
+  const fresh = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const both = { keys: [...KEYS.keys, { ...fresh.publicKey.export({ format: 'jwk' }), kid: 'k2', alg: 'RS256' }] };
+  const asked = [];
+  const keys = { get: async ({ fresh: f = false } = {}) => { asked.push(f); return f ? both : KEYS; } };
+  const { call } = await start(t, { keys });
+  const now = Math.floor(Date.now() / 1000);
+  const head = b64url({ alg: 'RS256', kid: 'k2' });
+  const body = b64url({ iss: 'accounts.google.com', aud: CLIENT, sub: 'g-2', email: 'k2@example.com', email_verified: true, exp: now + 600, nonce: NONCE });
+  const jwt = `${head}.${body}.${createSign('RSA-SHA256').update(`${head}.${body}`).sign(fresh.privateKey).toString('base64url')}`;
+  assert.ok(cookieOf(await googleSignIn(call, { jwt })));
+  assert.deepEqual(asked, [false, true]);
+});
+
+test('the sign-in page cannot be framed, keeps its opener apart, and runs only Google\'s script', async (t) => {
+  const { call } = await start(t);
+  const res = await call('/api/signin');
+  const csp = res.headers.get('content-security-policy');
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /script-src https:\/\/accounts\.google\.com\/gsi\/client(;|$)/);
+  assert.match(csp, /form-action 'self'/);
+  assert.match(csp, /base-uri 'none'/);
+  assert.equal(res.headers.get('x-frame-options'), 'DENY');
+  assert.equal(res.headers.get('cross-origin-opener-policy'), 'same-origin-allow-popups');
+  assert.equal(res.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  const dev = await start(t, { clientId: null, devIdentity: true });
+  const devCsp = (await dev.call('/api/signin')).headers.get('content-security-policy');
+  assert.match(devCsp, /script-src 'unsafe-inline'/, 'the dev email box is an inline script');
+  assert.match(devCsp, /connect-src 'self'/);
+});
+
+test('signing in again from a browser that has a session ends that session', async (t) => {
+  const { call } = await start(t, { devIdentity: true });
+  const first = await devSignIn(call);
+  const res = await call('/api/auth/dev', { method: 'POST', headers: { 'content-type': 'application/json', 'x-wotlane': '1', cookie: `__Host-wl_account=${first}` }, body: '{"email":"dev@example.com"}' });
+  assert.equal(res.status, 204);
+  assert.equal((await call('/api/me', { headers: authed(first) })).status, 401);
+  assert.equal((await call('/api/me', { headers: authed(cookieOf(res)) })).status, 200);
+});
+
+test('sign out everywhere ends every session of the account and keeps its saves', async (t) => {
+  const { call } = await start(t, { devIdentity: true });
+  const a = await devSignIn(call);
+  const b = await devSignIn(call);
+  const other = await devSignIn(call, 'other@example.com');
+  await call('/api/saves', { method: 'PUT', headers: authed(a, { 'x-saves-hash': HASH, 'if-none-match': '*' }), body: ZIP });
+  assert.equal((await call('/api/auth/logout-everywhere', { method: 'POST', headers: { cookie: `__Host-wl_account=${a}` } })).status, 403);
+  const out = await call('/api/auth/logout-everywhere', { method: 'POST', headers: authed(a) });
+  assert.equal(out.status, 204);
+  assert.match(out.headers.get('set-cookie'), /__Host-wl_account=;.*Max-Age=0/);
+  assert.equal((await call('/api/me', { headers: authed(a) })).status, 401);
+  assert.equal((await call('/api/me', { headers: authed(b) })).status, 401);
+  assert.equal((await call('/api/me', { headers: authed(other) })).status, 200);
+  const again = await devSignIn(call);
+  assert.equal((await (await call('/api/me', { headers: authed(again) })).json()).saves.version, 1);
+  assert.equal((await call('/api/auth/logout-everywhere', { method: 'POST', headers: authed('z'.repeat(43)) })).status, 401);
+});
+
+test('a request refused for its missing X-Wotlane header touches no session (no renewal, no cookie)', async (t) => {
+  let clock = Date.now();
+  const { call } = await start(t, { devIdentity: true, storeNow: () => clock });
+  const token = await devSignIn(call);
+  clock += 86400_000 + 1000;
+  for (const [method, path] of [['DELETE', '/api/me'], ['PUT', '/api/saves']]) {
+    const res = await call(path, { method, headers: { cookie: `__Host-wl_account=${token}` }, body: method === 'PUT' ? ZIP : undefined });
+    assert.equal(res.status, 403);
+    assert.equal(res.headers.get('set-cookie'), null, path);
+  }
+});
+
+test('the renewed cookie lasts only as long as the session has left', async (t) => {
+  let clock = Date.now();
+  const { call } = await start(t, { devIdentity: true, storeNow: () => clock });
+  const token = await devSignIn(call);
+  for (let d = 0; d < 80; d++) {
+    clock += 86400_000;
+    assert.equal((await call('/api/me', { headers: authed(token) })).status, 200);
+  }
+  clock += 86400_000;
+  const res = await call('/api/me', { headers: authed(token) });
+  assert.match(res.headers.get('set-cookie'), /Max-Age=(777600|777599)$/);
+});
+
+test('rate limits count an IPv6 /64 as one client, and IPv4 written as IPv6 as itself', async (t) => {
+  const { call } = await start(t, { signInsPerMinute: 2 });
+  assert.ok(cookieOf(await googleSignIn(call, { ip: '2001:db8:1:2::1' })));
+  assert.ok(cookieOf(await googleSignIn(call, { ip: '2001:db8:1:2:ffff:ffff:ffff:fffe' })));
+  assert.equal(cookieOf(await googleSignIn(call, { ip: '2001:0db8:0001:0002::9' })), undefined);
+  assert.ok(cookieOf(await googleSignIn(call, { ip: '2001:db8:1:3::1' })));
+  assert.ok(cookieOf(await googleSignIn(call, { ip: '::ffff:198.51.100.1' })));
+  assert.ok(cookieOf(await googleSignIn(call, { ip: '198.51.100.1' })));
+  assert.equal(cookieOf(await googleSignIn(call, { ip: '::ffff:c633:6401' })), undefined);
+});
+
+test('a flood of addresses never grows a rate limit past its key cap; the newest keys are kept', async (t) => {
+  const { call, server } = await start(t, { signInsPerMinute: 1, rateLimitKeys: 4 });
+  for (let i = 1; i <= 10; i++) await googleSignIn(call, { ip: `203.0.113.${i}` });
+  assert.ok(server.rateLimitKeys() <= 4 * 3);
+  assert.equal(cookieOf(await googleSignIn(call, { ip: '203.0.113.10' })), undefined, 'a recent client is still held back');
+});
+
+// sends the headers and part of a body, then waits; resolves with the status line once the server answers, if it does
+function slowUpload(base, token, { length = 1000, sent = 10 } = {}) {
+  const { port } = new URL(base);
+  const s = connect(Number(port), '127.0.0.1');
+  const answer = new Promise((resolve) => {
+    let out = '';
+    s.on('data', (d) => { out += d; });
+    s.on('close', () => resolve(out.split('\r\n')[0]));
+    s.on('error', () => resolve(out.split('\r\n')[0]));
+  });
+  s.write(`PUT /api/saves HTTP/1.1\r\nHost: x\r\nCookie: __Host-wl_account=${token}\r\nX-Wotlane: 1\r\nX-Saves-Hash: ${HASH}\r\n` +
+    `If-None-Match: *\r\nContent-Length: ${length}\r\n\r\n` + 'PK\x03\x04'.padEnd(sent, 'x'));
+  return { answer, close: () => s.destroy() };
+}
+
+test('one upload at a time per account, and at most maxUploadsInFlight in all', async (t) => {
+  const { call, base } = await start(t, { devIdentity: true, maxUploadsInFlight: 1 });
+  const a = await devSignIn(call);
+  const b = await devSignIn(call, 'b@example.com');
+  const slow = slowUpload(base, a);
+  t.after(slow.close);
+  await new Promise((r) => setTimeout(r, 100));
+  const put = (token) => call('/api/saves', { method: 'PUT', headers: authed(token, { 'x-saves-hash': HASH, 'if-none-match': '*' }), body: ZIP });
+  assert.equal((await put(a)).status, 429);
+  const busy = await put(b);
+  assert.equal(busy.status, 503);
+  assert.ok(Number(busy.headers.get('retry-after')) > 0);
+  slow.close();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await put(b)).status, 200, 'a closed upload frees its place');
+});
+
+test('a body that stops coming is cut off after the request timeout', async (t) => {
+  const { call, base } = await start(t, { devIdentity: true, requestTimeoutMs: 300 });
+  const token = await devSignIn(call);
+  const slow = slowUpload(base, token);
+  t.after(slow.close);
+  const started = Date.now();
+  const line = await slow.answer;
+  assert.match(line, /^HTTP\/1\.1 408/);
+  assert.ok(Date.now() - started < 5000);
+  assert.equal((await call('/api/saves', { method: 'PUT', headers: authed(token, { 'x-saves-hash': HASH, 'if-none-match': '*' }), body: ZIP })).status, 200);
 });
