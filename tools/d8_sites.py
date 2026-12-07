@@ -112,7 +112,8 @@ def scan_text(text):
 
 
 LINK_BRANCHES = {'bal', 'bgezal', 'bltzal', 'bgezall', 'bltzall'}
-CALLER_SAVED = ['at', 'v1', 'a0', 'a1', 'a2', 'a3'] + [f't{i}' for i in range(10)]
+CALLER_SAVED = ['at', 'v1', 'a0', 'a1', 'a2', 'a3', 'lo'] + [f't{i}' for i in range(10)]
+LO_WRITERS = {'div', 'divu', 'madd', 'maddu', 'msub', 'msubu', 'mtlo'}
 TARGET = re.compile(r'\. \+ 4 \+ \((-?0x[0-9A-Fa-f]+) << 2\)')
 
 
@@ -275,6 +276,8 @@ def step(regs, insn, sites):
     if op in ('mult', 'multu') and len(ops) == 2:
         regs['lo'] = product(get(reg(ops[0])), get(reg(ops[1])))   # the two-operand form writes only LO (mflo reads it)
         return
+    if op in LO_WRITERS:
+        regs['lo'] = V(idx=True)   # a divide, a multiply-add or a move to LO: what mflo reads next is no stride term
     rd = reg(ops[0]) if ops else None
     if rd is None or rd == 'zero' or op.startswith(('mt', 'c.', 'teq', 'tne', 'sync', 'syscall', 'cache')):
         return   # moves to other units and the like write no general register
@@ -302,7 +305,7 @@ def step(regs, insn, sites):
     elif op in ('subu', 'dsubu') and len(ops) == 3 and get(reg(ops[1])).ptr and get(reg(ops[2])).const() \
             and stride_step(get(reg(ops[2])).k) and get(reg(ops[1])).k is not None:
         # a pointer walking the slots down by subtracting the stride
-        k = get(reg(ops[1])).k % STRIDE
+        k = stepped(get(reg(ops[1])).k, -signed(get(reg(ops[2])).k))
         site('S', k)
         v = V(ptr=True, stride=True, k=k)
     elif op in ('addu', 'daddu') and len(ops) == 3:
@@ -310,7 +313,7 @@ def step(regs, insn, sites):
         p, c = (a, b) if a.ptr else (b, a)
         if p.ptr and c.const() and stride_step(c.k) and p.k is not None:
             # a pointer walking the slots: the stride (or a multiple) added to it, up or down
-            k = p.k % STRIDE
+            k = stepped(p.k, signed(c.k))
             site('S', k)
             regs[rd] = V(ptr=True, stride=True, k=k)
             return
@@ -323,7 +326,7 @@ def step(regs, insn, sites):
                 v = V(idx=True, k=None)
         v = game_address(v)
         if v.ptr and v.stride and not (a.ptr and a.stride) and not (b.ptr and b.stride) and v.k is not None:
-            site('S', v.k % STRIDE)   # the field within the slot (slot i + 1's field k is slot i's field k + stride)
+            site('S', field(v.k))
     elif op in ('mult', 'multu') and len(ops) == 3:
         v = product(get(reg(ops[1])), get(reg(ops[2])))
         regs['lo'] = v
@@ -336,6 +339,27 @@ def step(regs, insn, sites):
                 'slti', 'sltiu', 'div', 'divu'):
         v = V(idx=True)
     regs[rd] = game_address(v)
+
+
+def signed(k):
+    return k - (1 << 32) if k & 0x80000000 else k
+
+
+def field(k):
+    """A value site's field: this + i * stride + k with k inside one slot. A k past it (this + 0x11D10 is slot i + 1's field 0xB80 or
+    slot i's 0x11D10) would put the window a slot off depending on which, so the scan stops for a review by hand"""
+    if not 0 <= k < STRIDE:
+        raise ValueError(f'd8_sites: a value site with field 0x{k & 0xFFFFFFFF:X}, outside one slot: review it by hand')
+    return k
+
+
+def stepped(k, step):
+    """The field of a slot pointer stepped by `step` bytes: its offset modulo the stride (a walk may start a slot before slot 0, at a
+    negative offset). Down, only one slot at a time: the window back from the table catches one step (the RAM under it is the spilled
+    files')"""
+    if step < 0 and step != -STRIDE:
+        raise ValueError(f'd8_sites: a slot pointer stepped down {-step // STRIDE} slots at once: the table window catches one step')
+    return k % STRIDE
 
 
 def product(a, b):

@@ -213,14 +213,42 @@ class Scan(unittest.TestCase):
                       "subu        $s0, $s0, $v0")
         self.assertEqual(found, [(0x100C, "S", 0xB80)])
 
-    def test_a_value_sites_field_is_within_one_slot(self):
-        found = sites("lui         $t0, 0x1",
-                      "ori         $t0, $t0, 0x1D10",
-                      "addu        $v1, $a0, $t0",
+    def test_a_value_site_with_a_field_a_stride_or_more_fails_the_scan(self):
+        # this + 0x11D10 + i * stride is slot i + 1's field 0xB80 or slot i's 0x11D10: the window would depend on which, so it is
+        # reviewed by hand instead of guessed
+        with self.assertRaisesRegex(ValueError, 'field'):
+            sites("lui         $t0, 0x1",
+                  "ori         $t0, $t0, 0x1D10",
+                  "addu        $v1, $a0, $t0",
+                  *STRIDE,
+                  "mult        $v0, $a1, $v0",
+                  "addu        $v1, $v1, $v0")
+
+    def test_a_walk_that_starts_a_slot_before_slot_0_keeps_its_field(self):
+        found = sites("addiu       $s0, $a0, -0x36E0",   # field 0xDAB0 of the slot before slot 0
                       *STRIDE,
-                      "mult        $v0, $a1, $v0",
-                      "addu        $v1, $v1, $v0")
-        self.assertEqual(found, [(0x1018, "S", 0xB80)], "slot i + 1's field 0xB80 is slot i's field 0x11D10")
+                      "addu        $s0, $s0, $v0")
+        self.assertEqual(found, [(0x100C, "S", 0xDAB0)])
+
+    def test_a_pointer_stepped_down_more_than_one_slot_fails_the_scan(self):
+        # the window back from the table catches one step down only (the RAM under it is the spilled files')
+        with self.assertRaisesRegex(ValueError, 'step'):
+            sites("addiu       $s0, $a0, 0xB80",
+                  "lui         $v0, 0xFFFD",
+                  "ori         $v0, $v0, 0xDCE0",   # -2 strides
+                  "addu        $s0, $s0, $v0")
+
+    def test_a_divide_or_a_call_leaves_no_product_in_lo(self):
+        for clobber in ("div         $zero, $a2, $a3", "mtlo        $a2", "madd        $a2, $a3", "jal         func_100000"):
+            with self.subTest(clobber=clobber):
+                found = sites("daddu       $s1, $a0, $zero",
+                              *STRIDE,
+                              "mult        $a1, $v0",
+                              clobber,
+                              "nop",
+                              "mflo        $a1",
+                              "addu        $s0, $s1, $a1")
+                self.assertEqual(found, [])
 
     def test_a_jump_table_reaches_its_cases(self):
         text = "\n".join([

@@ -131,8 +131,14 @@ Steps (small PRs):
    the recompiler's configuration and regenerates the translated game when the list changes. Frame time at 8 and 16, headless and in a
    browser, before and after.
 3. The native table at 24 (`Monster`s, `m_monsters`, `m_slotInteractive`), the `EnemyInfo` and `m_opponents` hooks, the 20-monster
-   flag.
-4. 20 monsters fighting on the 128 MB server copy, with `WOTM_WATCH` on the slot block.
+   flag. The flag sets `g_wotmSlotsPast16` (nothing sets it yet, so every fight runs the original code), and must:
+   - be set only in a runtime with the 128 MB RAM (in a 64 MB one the table's addresses fold onto the map creator's reserve), and
+     refuse otherwise;
+   - be set from the game's thread before the first slot is formed (`InitBeforeDbLoad`), and cleared only after the fight's teardown,
+     so moved and unmoved addresses never mix;
+   - come with the table in the rollback snapshot and the state hash (both cover 32 MB today);
+   - come with a cap on the files spilled above the 64 MB layout, under the table and its one-slot window below it.
+4. 20 monsters fighting on the 128 MB server copy, with a check that nothing past the table's 24 slots is written.
 
 ### The site list
 
