@@ -230,6 +230,25 @@ class Scan(unittest.TestCase):
                       "addu        $s0, $s0, $v0")
         self.assertEqual(found, [(0x100C, "S", 0xDAB0)])
 
+    def test_a_walk_that_starts_in_slot_0s_tail_fails_the_scan(self):
+        # this + 0x11200 is slot 0's field 0x10680 or slot 1's -0xB10: which slot the walk counts from decides the window
+        with self.assertRaisesRegex(ValueError, 'field'):
+            sites("lui         $t0, 0x1",
+                  "ori         $t0, $t0, 0x1200",
+                  "addu        $s0, $a0, $t0",
+                  *STRIDE,
+                  "addu        $s0, $s0, $v0")
+
+    def test_a_field_out_of_range_only_on_a_path_that_is_widened_away_does_not_stop_the_scan(self):
+        # the first visit of the loop head sees this + 0x11D10 (a field past one slot); the loop's join turns it unknown before any site
+        found = sites("lui         $t0, 0x1",
+                      "ori         $t0, $t0, 0x1D10",
+                      "addu        $v1, $a0, $t0",
+                      "lw          $v1, 0x0($v1)",   # the loop: $v1 is a loaded pointer from here on
+                      "bnez        $v1, . + 4 + (-0x2 << 2)",
+                      "nop")
+        self.assertEqual(found, [])
+
     def test_a_pointer_stepped_down_more_than_one_slot_fails_the_scan(self):
         # the window back from the table catches one step down only (the RAM under it is the spilled files')
         with self.assertRaisesRegex(ValueError, 'step'):

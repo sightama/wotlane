@@ -305,7 +305,7 @@ def step(regs, insn, sites):
     elif op in ('subu', 'dsubu') and len(ops) == 3 and get(reg(ops[1])).ptr and get(reg(ops[2])).const() \
             and stride_step(get(reg(ops[2])).k) and get(reg(ops[1])).k is not None:
         # a pointer walking the slots down by subtracting the stride
-        k = stepped(get(reg(ops[1])).k, -signed(get(reg(ops[2])).k))
+        k = stepped(get(reg(ops[1])).k, -signed(get(reg(ops[2])).k), sites is not None)
         site('S', k)
         v = V(ptr=True, stride=True, k=k)
     elif op in ('addu', 'daddu') and len(ops) == 3:
@@ -313,7 +313,7 @@ def step(regs, insn, sites):
         p, c = (a, b) if a.ptr else (b, a)
         if p.ptr and c.const() and stride_step(c.k) and p.k is not None:
             # a pointer walking the slots: the stride (or a multiple) added to it, up or down
-            k = stepped(p.k, signed(c.k))
+            k = stepped(p.k, signed(c.k), sites is not None)
             site('S', k)
             regs[rd] = V(ptr=True, stride=True, k=k)
             return
@@ -326,7 +326,7 @@ def step(regs, insn, sites):
                 v = V(idx=True, k=None)
         v = game_address(v)
         if v.ptr and v.stride and not (a.ptr and a.stride) and not (b.ptr and b.stride) and v.k is not None:
-            site('S', field(v.k))
+            site('S', field(v.k, sites is not None))
     elif op in ('mult', 'multu') and len(ops) == 3:
         v = product(get(reg(ops[1])), get(reg(ops[2])))
         regs['lo'] = v
@@ -345,20 +345,24 @@ def signed(k):
     return k - (1 << 32) if k & 0x80000000 else k
 
 
-def field(k):
+def field(k, check=True):
     """A value site's field: this + i * stride + k with k inside one slot. A k past it (this + 0x11D10 is slot i + 1's field 0xB80 or
-    slot i's 0x11D10) would put the window a slot off depending on which, so the scan stops for a review by hand"""
-    if not 0 <= k < STRIDE:
+    slot i's 0x11D10) would put the window a slot off depending on which, so the scan stops for a review by hand. Checked only when the
+    sites are recorded: a state the fixpoint passes through may not be the final one"""
+    if check and not 0 <= k < STRIDE:
         raise ValueError(f'd8_sites: a value site with field 0x{k & 0xFFFFFFFF:X}, outside one slot: review it by hand')
     return k
 
 
-def stepped(k, step):
-    """The field of a slot pointer stepped by `step` bytes: its offset modulo the stride (a walk may start a slot before slot 0, at a
-    negative offset). Down, only one slot at a time: the window back from the table catches one step (the RAM under it is the spilled
-    files')"""
-    if step < 0 and step != -STRIDE:
+def stepped(k, step, check=True):
+    """The field of a slot pointer stepped by `step` bytes. A walk from TheGame (0 <= k < stride) keeps it; one that starts a slot
+    before slot 0 (a negative k) is that field of the next slot, which must be inside a Monster (0xB80 or more). A start at a stride or
+    more (slot 0's tail, or slot 1 before its start) is ambiguous and stops the scan. Down, only one slot at a time: the window back from
+    the table catches one step (the RAM under it is the spilled files')"""
+    if check and step < 0 and step != -STRIDE:
         raise ValueError(f'd8_sites: a slot pointer stepped down {-step // STRIDE} slots at once: the table window catches one step')
+    if check and (k >= STRIDE or (k < 0 and k % STRIDE < 0xB80)):
+        raise ValueError(f'd8_sites: a slot pointer walked from field 0x{k & 0xFFFFFFFF:X}, outside one slot: review it by hand')
     return k % STRIDE
 
 
