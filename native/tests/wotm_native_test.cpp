@@ -8194,6 +8194,36 @@ TEST(chase_camera_stops_in_front_of_a_building)
     CHECK(!pocket(target, far));
 }
 
+// What a chase camera's scene collects: a sphere in the camera's view (planes through the eye, the vertical angle from fovy, the
+// horizontal from the widest screen it may be drawn on) or reaching the sphere around the monster where its eye looks for buildings
+TEST(chase_view_keeps_what_the_camera_sees_and_what_is_near_the_monster)
+{
+    namespace cc = wotm::chasecam;
+    // the eye 400 behind the monster on -y, looking along +y, up +z, fovy 60 (half angle 30: tan 0.577); widest screen 2:1
+    const float eye[3] = {0.f, -400.f, 0.f}, fwd[3] = {0.f, 1.f, 0.f}, up[3] = {0.f, 0.f, 1.f}, monster[3] = {0.f, 0.f, 0.f};
+    const cc::View v = cc::view(eye, fwd, up, 60.f, 2.f, monster, 500.f);
+    const float ahead[3] = {0.f, 1000.f, 0.f};
+    CHECK(cc::sees(v, ahead, 1.f));
+    // far behind the eye and far from the monster: out
+    const float behind[3] = {0.f, -2000.f, 0.f};
+    CHECK(!cc::sees(v, behind, 10.f));
+    CHECK(!cc::nearMonster(v, behind, 10.f));
+    // behind the eye but near the monster's sphere: kept (a building the eye may back into)
+    const float backing[3] = {0.f, -700.f, 0.f};
+    CHECK(cc::sees(v, backing, 250.f) && cc::nearMonster(v, backing, 250.f));
+    CHECK(!cc::sees(v, backing, 150.f));
+    // 1000 ahead of the eye: the top edge at z = 577, the side edges at x = 1155 (2:1)
+    const float above[3] = {0.f, 600.f, 700.f}, side[3] = {1100.f, 600.f, 0.f}, past[3] = {1300.f, 600.f, 0.f};
+    CHECK(!cc::sees(v, above, 50.f));
+    CHECK(cc::sees(v, above, 150.f));   // its sphere reaches over the edge
+    CHECK(cc::sees(v, side, 1.f));
+    CHECK(!cc::sees(v, past, 1.f));
+    // far ahead and out of the monster's sphere: seen but not near
+    CHECK(!cc::nearMonster(v, ahead, 1.f));
+    // off: everything is seen (the scene collects the whole stage)
+    CHECK(cc::sees(cc::View{}, behind, 0.f));
+}
+
 // The building collision queries the chase camera uses (wotm_bsp.hpp), on a small stage built in a byte array: a CONTROL node whose
 // volume is the plane y = 100 (solid for y >= 100), as in the game's layout (plane at +0x10..+0x1C, leaves at +0xC and +0xE)
 namespace
