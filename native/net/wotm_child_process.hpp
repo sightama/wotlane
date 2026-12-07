@@ -34,10 +34,11 @@ namespace wotm_net
             std::vector<std::string> env;    // its whole environment, "NAME=value" (nothing of the server's is passed on)
             std::string dir;                 // the folder it runs in ("": the server's)
             std::string log;                 // its standard output and error go to this file, truncated ("": nowhere)
+            bool captureOutput = false;      // when true and log is empty, stdout+stderr are captured non-blockingly into output() (capped at 4 KB)
         };
 
         ChildProcess() = default;
-        ~ChildProcess() override { stop(); }
+        ~ChildProcess() override;
         ChildProcess(const ChildProcess &) = delete;
         ChildProcess &operator=(const ChildProcess &) = delete;
 
@@ -48,13 +49,20 @@ namespace wotm_net
         // how it ended: its exit code, or 128 + the signal that ended it; -1 while it runs or if it never started
         int exitStatus() const override { return status_; }
         long pid() const override { return pid_; }
+        const std::string &output() const { return output_; }
         // SIGTERM, then SIGKILL if it has not ended after graceMs; returns once it has ended
         void stop(int graceMs = 2000) override;
         // asks it to end (SIGTERM) and returns at once; running() tells when it has
         void terminate() override;
+        // sends SIGKILL and returns at once; running() reaps it without blocking
+        void killNow();
 
     private:
+        void drainOutput();
+        void closeOutput();
         long pid_ = -1;
         int status_ = -1;
+        int outFd_ = -1;
+        std::string output_;
     };
 }

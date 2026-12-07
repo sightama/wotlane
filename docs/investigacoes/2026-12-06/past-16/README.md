@@ -115,8 +115,9 @@ stays as it is, and only the instructions that turn a slot index into an address
   goes both ways: a step down from the table's first entry (the table minus one stride) lands back on slot 15.
 - **Address sites (`m_monsters`, `m_slotInteractive`):** the load or store whose address is entry 16 to 23 of those arrays (`this +
   0x1203C0` and up, where the fields after them start) is rebased onto native arrays of 8 more entries.
-- **The check is inline, its constants fixed at recompile time** (`TheGame` is at 0x2B35A0): `if (v - lo < span) v += delta`. In a
-  fight of 16 or fewer no value reaches those ranges, so it runs the original code to the bit, with no call.
+- **The check is inline, its constants fixed at recompile time** (`TheGame` is at 0x2B35A0): `if (g_wotmSlotsPast16 && v - lo < span)
+  v += delta`. The flag is set only for a fight past 16, so every other fight runs the original code to the bit, with no call. Without
+  it a fight of exactly 16 could move a value: a loop over 16 slots ends on slot 16's address, and `m_monsters[16]` is a live field.
 - **`EnemyInfo` (`s_info[16][15]`) and `Ai::m_opponents` (16 entries inside each `Monster`)** get hooks: the first widens to [24][23]
   behind its 9 users, the second keeps the 15 nearest.
 - **Safety nets:** the dataflow scanner and its site list are in the repo, with a test that fails (where the translated game is present)
@@ -130,8 +131,14 @@ Steps (small PRs):
    the recompiler's configuration and regenerates the translated game when the list changes. Frame time at 8 and 16, headless and in a
    browser, before and after.
 3. The native table at 24 (`Monster`s, `m_monsters`, `m_slotInteractive`), the `EnemyInfo` and `m_opponents` hooks, the 20-monster
-   flag.
-4. 20 monsters fighting on the 128 MB server copy, with `WOTM_WATCH` on the slot block.
+   flag. The flag sets `g_wotmSlotsPast16` (nothing sets it yet, so every fight runs the original code), and must:
+   - be set only in a runtime with the 128 MB RAM (in a 64 MB one the table's addresses fold onto the map creator's reserve), and
+     refuse otherwise;
+   - be set from the game's thread before the first slot is formed (`InitBeforeDbLoad`), and cleared only after the fight's teardown,
+     so moved and unmoved addresses never mix;
+   - come with the table in the rollback snapshot and the state hash (both cover 32 MB today);
+   - come with a cap on the files spilled above the 64 MB layout, under the table and its one-slot window below it.
+4. 20 monsters fighting on the 128 MB server copy, with a check that nothing past the table's 24 slots is written.
 
 ### The site list
 
@@ -166,11 +173,35 @@ table at `this + 0x1203E8` (5 words before `m_slotInteractive`; written by `game
 `registerStaminaCredit` and `updateMessage`): a player or camera index keeps it below 5, while a slot index would already run into
 `m_slotInteractive` at 16.
 
+### The recompiler seam
+
+The table sits at the top of the 128 MB server copy's RAM: 8 `Monster`s at 0x7F00000, then `m_monsters[16..23]` and
+`m_slotInteractive[16..23]` (`kExtraSlots`, `kExtraMonsters`, `kExtraInteractives` in `native/wotm_bigfight.hpp`). Files spilled above
+the 64 MB layout grow up from 0x4000000 toward it; step 3 stops them under it. `tools/fight_ab.sh` records an 8-monster and a
+16-monster headless fight (state hash per frame, the whole runtime RAM at frame 1200, then frame cost) on one build and compares two
+recordings.
+
+Before and after the remaps: the same sources and recompiler, translated without `[[remap]]` (`recomp/retail_pre`, 100 files differ:
+the functions with a site) and with them (M1 Max, 60 s runs, `heavy-run --exclusive`; costs are medians of 3 interleaved 45 s pairs,
+which swing up to 10% each):
+
+| | 8 monsters | 16 monsters |
+|---|---|---|
+| state, `build_dev` (64 MB) | identical for 4,277 frames; whole RAM identical | identical for 3,103 frames; whole RAM identical |
+| state, `build_server` (128 MB) | identical for 4,363 frames; whole RAM identical | identical for 3,145 frames; whole RAM identical |
+| headless CPU per frame, `build_dev` | 7.43 ms, then 7.40 | 13.56 ms, then 13.33 |
+| headless CPU per frame, `build_server` | 7.38 ms, then 7.47 | 13.59 ms, then 13.35 |
+| page work per frame, Firefox (`drawbench.mjs`, 3 rounds) | 1.89 ms, then 1.93 | 3.67 ms, then 3.64 |
+| synctest after (`tools/synctest.sh`, 2 back, 90 s, headless) | 0 mismatches in 2,700 checks (`build_dev`), 3,600 (`build_server`) | 0 in 1,800 on each |
+
+The remaps cost nothing measurable. A first build without `g_wotmSlotsPast16` measured the same in Chrome (4.31 then 4.29 ms at 8,
+8.44 then 8.08 at 16).
+
 ### Progress
 
 | Step | Functions | Sites listed | State |
 |---|---|---|---|
 | 1. scanner and site list | 107 reach the slots (lui forms): 80 have a site, 22 read only the scalar fields, 5 only fixed entries; 100 have a site in all (20 more reach `m_monsters` through a loaded `TheGame` pointer, which the lui count misses) | 216: 109 value (S), 104 `m_monsters` (M), 3 `m_slotInteractive` (I) | done |
-| 2. recompiler seam | | | |
+| 2. recompiler seam | 100 functions carry the remaps | 216 translated (`remap sites translated: 216`) | done |
 | 3. native table, hooks | | | |
 | 4. 20 monsters | | | |

@@ -1683,6 +1683,7 @@ namespace
         p::SceneSeat a;
         CHECK(p::decode(p::encode(p::SceneSeat{6}), a) && a.seat == 6u);
         CHECK(!p::decode(p::encode(p::SceneSeat{p::kMaxPlayers}), a));
+        CHECK(p::decode(p::encode(p::SceneSeat{p::kSceneSeats - 1}), a) && !p::decode(p::encode(p::SceneSeat{p::kSceneSeats}), a));   // a mask's seats
         p::SceneSeats m;
         CHECK(p::decode(p::encode(p::SceneSeats{0x85}), m) && m.seats == 0x85u);
     }
@@ -6621,7 +6622,8 @@ namespace
         std::vector<uint8_t> state;
         std::chrono::milliseconds pace{5};
         std::chrono::milliseconds answerDelay{0};   // a slow upload: the state saved at the frame asked reaches the server this much later
-        bool joiner = false, answerAsks = true;
+        bool joiner = false;
+        std::atomic<bool> answerAsks{true};   // false: it never answers an ask for the state (set before or while it plays)
         uint32_t ahead = 0;                   // frames it runs past its confirmed inputs, as a member with rollback does within its window
         std::atomic<uint32_t> askSeenAt{MatchClient::kNoFrame};   // its frame when it first saw the server's ask
         std::atomic<bool> sendHashes{true};   // false: none after its takeover (the test sends them)
@@ -9534,6 +9536,259 @@ namespace
         rs.halt();
         CHECK(rs.server.idle());
     }
+
+    // helper: writes an executable wake script in `dir` that appends each call ("start" or "stop") to `dir/calls.log`
+    fs::path writeWakeScript(const fs::path &dir, const std::string &extraBody = "")
+    {
+        const fs::path script = dir / "wake.sh";
+        std::ofstream(script) << "#!/bin/sh\necho \"$1\" >> \"" << (dir / "calls.log").string() << "\"\n" << extraBody;
+        fs::permissions(script, fs::perms::owner_all);
+        return script;
+    }
+
+    std::vector<std::string> readLines(const fs::path &path)
+    {
+        std::vector<std::string> lines;
+        std::ifstream f(path);
+        for (std::string line; std::getline(f, line);)
+            lines.push_back(line);
+        return lines;
+    }
+
+    // --copy-wake starts the copy VM only on an accepted JOIN WRLD or WATCH WRLD while no copy host is connected:
+    // LIST, private lobbies, rejected joins and joins with a host already connected never run it; repeated joins are throttled
+    TEST(copy_wake_starts_on_join_or_watch_world_only_and_throttles)
+    {
+        const fs::path dir = tempDir("copywakejoin");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldBuild = "build-a";
+        cfg.worldStartWaitMs = 30000;
+        cfg.copyWake = writeWakeScript(dir).string();
+        cfg.copyWakeCooldownMs = 800;
+        cfg.copyIdleSleepMs = 60000;
+        RunningServer rs(cfg);
+
+        // passive and unrelated traffic must never wake the copy VM
+        LineSocket passive;
+        hello(passive, cfg.port, "build-a", "wire=" + std::to_string(p::kWire));
+        passive.sendLine("LIST");
+        CHECK(readUntil(passive, "END").size() > 0u);
+        passive.sendLine("CREATE PrivLobby Priv 3");
+        const std::string created = readUntil(passive, "CREATED");
+        CHECK(created.size() > 8u);
+        const std::string privCode = p::words(created).size() >= 2 ? p::words(created)[1] : "";
+        LineSocket privGuest;
+        hello(privGuest, cfg.port, "build-a", "wire=" + std::to_string(p::kWire));
+        privGuest.sendLine("JOIN " + privCode + " Guest 4");
+        CHECK(readUntil(privGuest, "JOINED " + privCode).size() > 0u);
+        // wrong build on JOIN WRLD is rejected and must not wake the VM
+        LineSocket wrong;
+        CHECK(joinWorld(wrong, cfg.port, "Bad", 3, "build-other").rfind("ERROR", 0) == 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(readLines(dir / "calls.log").empty());
+
+        // WATCH WRLD on an empty world wakes the copy VM once
+        LineSocket watcher;
+        CHECK(watchWorld(watcher, cfg.port, "Wes", "build-a") == "JOINED WRLD");
+        CHECK(waitFor([&] { return readLines(dir / "calls.log").size() == 1u; }));
+        const auto afterWatch = readLines(dir / "calls.log");
+        CHECK(afterWatch.size() == 1u && afterWatch[0] == "start");
+
+        // JOIN WRLD within the cooldown does not run a second start
+        LineSocket fighter;
+        CHECK(joinWorld(fighter, cfg.port, "Ana", 3, "build-a") == "JOINED WRLD");
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(readLines(dir / "calls.log").size() == 1u);
+
+        // once a copy host is connected, even past the cooldown, joins do not wake it
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        watcher.close();
+        fighter.close();
+        std::this_thread::sleep_for(std::chrono::milliseconds(900));
+        LineSocket second;
+        CHECK(joinWorld(second, cfg.port, "Bia", 4, "build-a") == "JOINED WRLD");
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        CHECK(readLines(dir / "calls.log").size() == 1u);
+    }
+
+    // the sleep timer fires once after startup if nobody joins (for a restart that forgot its timer), arms again when a copy host is
+    // connected and the world empties, is cancelled by a join, and stops the VM once empty for copyIdleSleepMs
+    TEST(copy_wake_sleeps_when_world_empties_and_join_cancels_timer)
+    {
+        const fs::path dir = tempDir("copywakesleep");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldStartWaitMs = 30000;
+        cfg.copyWake = writeWakeScript(dir).string();
+        cfg.copyWakeCooldownMs = 60000;
+        cfg.copyIdleSleepMs = 500;
+        RunningServer rs(cfg);
+
+        // startup idle stop fires once and then stays quiet while no copy host is connected
+        CHECK(waitFor([&] { return readLines(dir / "calls.log").size() == 1u; }, 3000));
+        const auto firstStop = readLines(dir / "calls.log");
+        CHECK(firstStop.size() == 1u && firstStop[0] == "stop");
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        CHECK(readLines(dir / "calls.log").size() == 1u);
+
+        // connect a copy host to the empty world -> idle timer arms; a join before 500 ms cancels it
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        std::this_thread::sleep_for(std::chrono::milliseconds(650));
+        CHECK(readLines(dir / "calls.log").size() == 1u);   // join cancelled the timer; still no stop
+
+        // world empties -> after copyIdleSleepMs, stop runs
+        a.close();
+        CHECK(waitFor([&] { return readLines(dir / "calls.log").size() == 2u; }, 3000));
+        const auto secondStop = readLines(dir / "calls.log");
+        CHECK(secondStop.size() == 2u && secondStop[1] == "stop");
+    }
+
+    // a failing wake script logs event=copy_wake_failed why=<reason>, lets the fight run without a copy, retries every
+    // copyWakeCooldownMs while the world stays wanted, and stops retrying once the world empties
+    TEST(copy_wake_logs_failure_and_retries_while_world_is_wanted)
+    {
+        const fs::path dir = tempDir("copywakefail");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldStartWaitMs = 500;
+        cfg.copyWake = writeWakeScript(dir, "echo 'ZONE_RESOURCE_POOL_EXHAUSTED' >&2\nexit 1\n").string();
+        cfg.copyWakeCooldownMs = 500;
+        cfg.copyIdleSleepMs = 60000;
+        RunningServer rs(cfg);
+
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitForDiag(dir / "diag", "event=copy_wake_failed why=ZONE_RESOURCE_POOL_EXHAUSTED").size() > 0u);
+        CHECK(waitForDiag(dir / "diag", "event=sim_failed why=no-host").size() > 0u);
+        // stays wanted -> retries start past cooldown
+        CHECK(waitFor([&] { return readLines(dir / "calls.log").size() >= 2u; }, 3000));
+        // once the world empties, retries stop
+        ana->halt();
+        ana->client.stop();
+        a.close();
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        const size_t afterLeave = readLines(dir / "calls.log").size();
+        std::this_thread::sleep_for(std::chrono::milliseconds(800));
+        CHECK(readLines(dir / "calls.log").size() == afterLeave);
+    }
+
+    // cold start: first fight after wake runs without a copy (VM still booting), and once the copy host connects the next fight gets its copy
+    TEST(copy_wake_first_fight_runs_without_copy_until_host_connects)
+    {
+        const fs::path dir = tempDir("copywakecold");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldStartWaitMs = 400;
+        cfg.worldRotateMs = 1500;
+        cfg.worldVoteMs = 0;
+        cfg.copyWake = writeWakeScript(dir).string();
+        cfg.copyWakeCooldownMs = 60000;
+        cfg.copyIdleSleepMs = 60000;
+        RunningServer rs(cfg);
+
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitFor([&] { return readLines(dir / "calls.log").size() == 1u && readLines(dir / "calls.log")[0] == "start"; }));
+        CHECK(waitForDiag(dir / "diag", "event=sim_failed why=no-host").size() > 0u);
+
+        // now the copy VM finishes booting and connects; the next fight after rotation gets its copy
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        ana->halt();
+        ana->client.stop();
+        a.close();
+        LineSocket b;
+        std::map<std::string, std::string> fight2;
+        auto bia = startWorldFight(cfg, b, fight2);
+        CHECK(waitForDiag(dir / "diag", "event=sim_start").size() > 0u);
+        CHECK(hostedCopyEnv(dir).size() > 0u);
+    }
+
+    // while a copy host is connected, the server runs `<script> enforce` every copyBudgetCheckMs so a long session cannot outrun the
+    // monthly hours cap; once budget-exhausted is reported, start retries back off to copyBudgetBackoffMs instead of firing every minute
+    TEST(copy_wake_enforces_budget_periodically_and_backs_off_after_exhausted)
+    {
+        const fs::path dir = tempDir("copywakebudget");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldStartWaitMs = 30000;
+        cfg.copyWake = writeWakeScript(dir, "if [ \"$1\" = enforce ] || [ \"$1\" = start ]; then echo 'budget-exhausted (used=75.00h/75h)' >&2; exit 1; fi\n").string();
+        cfg.copyWakeCooldownMs = 200;
+        cfg.copyBudgetCheckMs = 300;
+        cfg.copyBudgetBackoffMs = 3000;
+        cfg.copyIdleSleepMs = 60000;
+        RunningServer rs(cfg);
+
+        auto host = std::make_unique<RunningCopyHost>(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host->connected.load(); }));
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        // periodic enforce runs while the copy host is connected and logs event=copy_budget_exhausted
+        CHECK(waitForDiag(dir / "diag", "event=copy_budget_exhausted why=budget-exhausted").size() > 0u);
+        const auto callsAtExhaust = readLines(dir / "calls.log");
+        CHECK(std::find(callsAtExhaust.begin(), callsAtExhaust.end(), "enforce") != callsAtExhaust.end());
+
+        // copy host powers off (disconnects) while Ana stays joined: server must back off instead of retrying start every 200 ms
+        host.reset();
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        const auto callsAfterDrop = readLines(dir / "calls.log");
+        const size_t starts = static_cast<size_t>(std::count(callsAfterDrop.begin(), callsAfterDrop.end(), "start"));
+        CHECK(starts == 0u);
+    }
+
+    // a hung wake script (even one ignoring SIGTERM) is killed non-blockingly past copyWakeTimeoutMs and logged as why=timeout, and the
+    // server stays responsive and can launch later calls once it is reaped
+    TEST(copy_wake_timeout_kills_hung_script_non_blocking_and_logs_timeout)
+    {
+        const fs::path dir = tempDir("copywaketimeout");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldStartWaitMs = 30000;
+        cfg.copyWake = writeWakeScript(dir, "trap '' TERM\nsleep 30\n").string();
+        cfg.copyWakeCooldownMs = 60000;
+        cfg.copyWakeTimeoutMs = 300;
+        cfg.copyIdleSleepMs = 60000;
+        RunningServer rs(cfg);
+
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        // lobby stays responsive while the hung wake script is in flight and during SIGTERM -> SIGKILL escalation
+        LineSocket probe;
+        hello(probe, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        probe.sendLine("LIST");
+        CHECK(readUntil(probe, "END").size() > 0u);
+        // after copyWakeTimeoutMs (300 ms) + 1000 ms SIGKILL escalation, it is reaped and logged as why=timeout
+        CHECK(waitForDiag(dir / "diag", "event=copy_wake_failed why=timeout").size() > 0u);
+    }
+
+    // even when the copy host never connects (dead or crash-looping), the server still runs `<script> enforce` periodically while
+    // copyMayBeRunning_ is true so a running VM cannot bypass the monthly hours cap
+    TEST(copy_wake_enforces_budget_even_when_copy_host_never_connects)
+    {
+        const fs::path dir = tempDir("copywakedeadhost");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldStartWaitMs = 30000;
+        cfg.copyWake = writeWakeScript(dir, "if [ \"$1\" = enforce ]; then echo 'budget-exhausted (used=75.00h/75h)' >&2; exit 1; fi\n").string();
+        cfg.copyWakeCooldownMs = 60000;
+        cfg.copyBudgetCheckMs = 300;
+        cfg.copyBudgetBackoffMs = 3000;
+        cfg.copyIdleSleepMs = 60000;
+        RunningServer rs(cfg);
+
+        // JOIN WRLD runs start (exits 0 -> copyMayBeRunning_ = true), and no copy host ever connects
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(waitFor([&] {
+            const auto calls = readLines(dir / "calls.log");
+            return std::find(calls.begin(), calls.end(), "start") != calls.end();
+        }));
+        // periodic enforce still fires while copyMayBeRunning_ is true, stops the VM and logs event=copy_budget_exhausted
+        CHECK(waitForDiag(dir / "diag", "event=copy_budget_exhausted why=budget-exhausted").size() > 0u);
+        const auto calls = readLines(dir / "calls.log");
+        CHECK(std::find(calls.begin(), calls.end(), "enforce") != calls.end());
+    }
 #endif
 
     // a watcher taken out before it reached the fight (it took too long) is refused when it comes after all, as an unknown one is
@@ -10215,7 +10470,7 @@ namespace
         MatchClient client;
         std::atomic<bool> stop{false};
         std::atomic<uint32_t> frame{0}, lead{0}, delay{0};
-        uint32_t stallAt = MatchClient::kNoFrame;
+        std::atomic<uint32_t> stallAt{MatchClient::kNoFrame};   // the thread sets it back to kNoFrame once it stalled
         int stallMs = 0;
         std::thread thread;
         void play(uint32_t first)
@@ -10351,9 +10606,10 @@ namespace
         ThinPlayer tia;
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
-        tia.stallAt = tia.client.firstMissing() + 5u, tia.stallMs = 700;   // 21 frames at 30 Hz
+        const uint32_t stall = tia.client.firstMissing() + 5u;
+        tia.stallAt = stall, tia.stallMs = 700;   // 21 frames at 30 Hz
         tia.play(tia.client.firstMissing());
-        CHECK(waitFor([&] { return tia.lead > 0u && tia.frame > tia.stallAt + 120u; }, 15000));
+        CHECK(waitFor([&] { return tia.lead > 0u && tia.frame > stall + 120u; }, 15000));
         CHECK(tia.lead <= tia.delay + 1u && !ana->failed && !copy->failed);
     }
 
@@ -10465,6 +10721,136 @@ namespace
         auto bia = startJoiner(cfg, b, "Bia");
         CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 20000));
         CHECK(!bia->failed && !copy->failed && tia.client.status() == MatchClient::Status::Running);
+    }
+
+    // a thin player sends no hash (it runs no game): one it sends anyway is dropped. Here the only one seated, with a hash of frame kNoFrame
+    // (the same as its hashFrom) and a run of hashes of earlier frames (which a joiner's checks would take): the copy is not judged behind
+    // for a frame nobody runs, and the fight goes on
+    TEST(thin_player_hash_is_ignored)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.copyBehindMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket t;
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
+        Member tm;
+        tm.match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        ThinPlayer tia;
+        ClientConfig tc = clientFor(cfg.port, tm);
+        tc.bots = p::seatList(tm.match.at("bots"), 8);
+        std::string err;
+        CHECK(tia.client.start(tc, err) && tia.client.waitStarted(5000));
+        tia.play(0);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
+        tia.client.sendHash(MatchClient::kNoFrame, 0);
+        for (uint32_t f = 0; f < 64; f += 8)
+            tia.client.sendHash(f, 0x1234u + f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        CHECK(copy->client.status() == MatchClient::Status::Running && !copy->failed && tia.client.status() == MatchClient::Status::Running);
+    }
+
+    // a member's hash of a frame far past the frames sealed (Server::kHashAheadMax) is dropped: one of frame kNoFrame from the only
+    // member would otherwise hold the judging until the copy is judged behind for it
+    TEST(member_hash_far_past_the_sealed_frames_is_ignored)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = copyConfig(starts);
+        cfg.copyBehindMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
+        ana->client.sendHash(MatchClient::kNoFrame, 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        CHECK(copy->client.status() == MatchClient::Status::Running && !copy->failed && !ana->failed);
+    }
+
+    // a thin player seated at the fight's start whose copy does not start is taken out before it connects: when it does (the fight goes on
+    // for the member that runs the game), it is told so rather than left waiting in a seat that is gone
+    TEST(thin_player_taken_out_before_it_connects_is_told)
+    {
+        CopyStarts starts;
+        starts.startable = false;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
+        Member am, tm;
+        am.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        tm.match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        CHECK(tm.match.count("thin"));
+        auto ana = std::make_unique<WorldMember>();
+        ClientConfig ac = clientFor(cfg.port, am), tc = clientFor(cfg.port, tm);
+        ac.bots = p::seatList(am.match.at("bots"), 8), tc.bots = p::seatList(tm.match.at("bots"), 8);
+        std::string err;
+        CHECK(ana->client.start(ac, err));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the copy's start fails meanwhile
+        MatchClient tia;
+        CHECK(tia.start(tc, err));
+        CHECK(waitFor([&] { return tia.status() == MatchClient::Status::Rejected; }, 5000));
+        CHECK(tia.message().find("taken out") != std::string::npos);
+    }
+
+    // a thin player joining a fight in progress needs no state: a transfer for another joiner that fails (here no donor: the copy never
+    // answers and no member runs the game) refuses that joiner and leaves the thin one waiting for its seat
+    TEST(thin_joiner_keeps_its_seat_when_a_transfer_fails)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.snapshotTimeoutMs = 500;
+        RunningServer rs(cfg);
+        LineSocket t, u, b;
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
+        Member tm;
+        tm.match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        ThinPlayer tia;
+        ClientConfig tc = clientFor(cfg.port, tm);
+        tc.bots = p::seatList(tm.match.at("bots"), 8);
+        std::string err;
+        CHECK(tia.client.start(tc, err) && tia.client.waitStarted(5000));
+        tia.play(0);
+        auto copy = playCopy(starts.wait());
+        copy->answerAsks = false;
+        CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
+        CHECK(joinWorld(u, cfg.port, "Uma", 9, "b1", "thin=1") == "JOINED WRLD");
+        const auto umaMatch = p::keyValues(p::words(readUntil(u, "MATCH")));
+        CHECK(umaMatch.count("thin") && umaMatch.count("join"));
+        MatchClient uma;   // connected, not ready yet: a joiner with no state
+        CHECK(uma.start(joinerConfig(cfg, umaMatch), err) && uma.waitStarted(5000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.status() == MatchClient::Status::Rejected; }, 15000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(uma.status() == MatchClient::Status::Running && tia.client.status() == MatchClient::Status::Running);
+    }
+
+    // a copy draws seats 1 to 8 (its game views and chase cameras, a mask of 8: proto::kSceneSeats): past those a client that asks to only
+    // draw is seated as a member that runs the game
+    TEST(thin_player_past_the_seats_a_copy_draws_runs_the_game)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.maxPlayers = 16, cfg.worldBuild = "b1";   // (sixteenSeatWorld's)
+        cfg.worldStartWaitMs = 4000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> socks;
+        for (int i = 0; i < p::kSceneSeats + 1; ++i)
+        {
+            socks.push_back(std::make_unique<LineSocket>());
+            CHECK(joinWorld(*socks.back(), cfg.port, "T" + std::to_string(i + 1), kWorldPicks[i % 8], "b1", "thin=1") == "JOINED WRLD");
+        }
+        int thin = 0, member = 0;
+        for (auto &sk : socks)
+        {
+            const auto match = p::keyValues(p::words(readUntil(*sk, "MATCH")));
+            (match.count("thin") ? thin : member) += 1;
+        }
+        CHECK(thin == p::kSceneSeats && member == 1);
     }
 
     // a client that asks to only draw but does not know thin players (below proto::kWireThinPlayer) plays the fight as a member that runs it
@@ -11073,6 +11459,29 @@ namespace
         CHECK(waitFor([&] { return !c.running(); }));
         CHECK(c.exitStatus() == 0 && readFile(dir / "ran.txt") == "ran\n");
         fs::remove(program);
+    }
+
+    // captureOutput reads stdout and stderr non-blockingly into output() and drains past the 4 KB cap without deadlocking
+    TEST(child_process_captures_output_non_blocking_and_caps_large_writes)
+    {
+        const fs::path dir = tempDir("childcap");
+        wotm_net::ChildProcess c;
+        wotm_net::ChildProcess::Spec s;
+        s.program = "/bin/sh";
+        s.args = {"-c", "echo first-line; echo err-line >&2; exit 3"};
+        s.dir = dir.string();
+        s.captureOutput = true;
+        std::string err;
+        CHECK(c.start(s, err));
+        CHECK(waitFor([&] { return !c.running(); }));
+        CHECK(c.exitStatus() == 3);
+        CHECK(c.output().find("first-line") != std::string::npos && c.output().find("err-line") != std::string::npos);
+
+        // writing > 64 KB must still finish cleanly without filling the pipe buffer
+        s.args = {"-c", "i=0; while [ $i -lt 4000 ]; do printf '0123456789abcdef0123456789abcdef'; i=$((i + 1)); done"};
+        CHECK(c.start(s, err));
+        CHECK(waitFor([&] { return !c.running(); }, 5000));
+        CHECK(c.exitStatus() == 0 && c.output().size() == 4096u);
     }
 #endif
 }

@@ -32,6 +32,17 @@ constexpr uint32_t kMarker = 0x46474942u;   // "BIGF": the file table is the one
 // above the layout instead: more than the largest file a fight loads above 32 MB (FINAL0.NGP, 2.54 MB)
 constexpr uint32_t kSpillMargin = 0x400000u;
 
+// ---- Slots 16 to 23 (past-16, docs/investigacoes/2026-12-06/past-16/README.md section 8): TheGame holds 16 Monsters inline and 16
+// words in each of m_monsters and m_slotInteractive. The translated game moves slot 16 to 23 onto this table at its remap sites
+// (config/d8_sites.csv), whose windows tools/d8_sites.py computes from the three addresses below (it reads them from this file, so
+// keep them literal). Only the 128 MB server copy has RAM here; a 64 MB build never forms a slot past 15.
+constexpr uint32_t kSlotStride = 0x11190u;   // sizeof(Monster)
+constexpr uint32_t kExtraSlots = 0x7F00000u;          // 8 Monsters
+constexpr uint32_t kExtraMonsters = 0x7F88C80u;       // m_monsters[16..23]
+constexpr uint32_t kExtraInteractives = 0x7F88CA0u;   // m_slotInteractive[16..23]
+static_assert(kExtraMonsters == kExtraSlots + 8u * kSlotStride && kExtraInteractives == kExtraMonsters + 0x20u, "the table is packed");
+static_assert(kExtraInteractives + 0x20u <= 0x8000000u && kExtraSlots >= guestmem::kLayoutTop, "inside the 128 MB above the layout");
+
 // ---- fileStatus (0x445390) has 14 slots: the stage, 12 monster files and the end mark. Every reader and writer of it is one of the 27
 // file.cpp accessors (src/common/file.cpp; nothing else in the game uses its addresses), so in a big fight they all run on this
 // 32-file table instead, and slots 0 to 13 are mirrored into the retail struct (counts capped at 13) for the native layer's readers.

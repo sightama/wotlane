@@ -136,6 +136,14 @@ namespace wotm_net
         uint16_t copyPort = 0;
         int copyMaxConnections = 4, copyProofTimeoutMs = 5000, copyProofFailures = 5, copyProofWindowMs = 60000;
         int copyHostPingMs = copyhost::kPingMs, copyHostSilenceMs = copyhost::kSilenceMs, copyKillWaitMs = 10000;
+        // on-demand copy VM waker (docs/investigacoes/2026-12-07/on-demand-copy): an executable script called detached as
+        // `<script> start` on JOIN/WATCH WRLD while no copy host is connected (at most once per copyWakeCooldownMs, backed off to
+        // copyBudgetBackoffMs after budget-exhausted), `<script> stop` after copyIdleSleepMs with nobody in the world, and
+        // `<script> enforce` every copyBudgetCheckMs while a copy host is connected (stops the VM once monthly budget is reached). "": off
+        std::string copyWake;
+        std::vector<std::string> copyWakeEnv;   // extra "NAME=value" for the wake script (tests)
+        int copyWakeCooldownMs = 60000, copyIdleSleepMs = 15 * 60000, copyWakeTimeoutMs = 45000;
+        int copyBudgetCheckMs = 5 * 60000, copyBudgetBackoffMs = 60 * 60000;
         // tests: called in place of starting the process, with the environment it would get ("NAME=value"); false: it could not start
         std::function<bool(const std::vector<std::string> &env)> simStart;
         // the longest a frame every member has hashed waits for the copy's hash; past it the copy (booting late, or its game slower than
@@ -381,8 +389,10 @@ namespace wotm_net
             // kNoFrame: none yet); and the seats thin spectators follow, as the copy was last told (sceneSeats, sent to the referee slot
             // sceneSeatsTo)
             proto::SceneAssembly sceneIn[proto::kMaxPlayers];
-            uint32_t sceneFrame[proto::kMaxPlayers] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+            uint32_t sceneFrame[proto::kMaxPlayers] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                                                       0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
                                                        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+            static_assert(proto::kMaxPlayers == 16, "sceneFrame: one kNoFrame per seat");
             std::shared_ptr<const std::vector<uint8_t>> scene[proto::kMaxPlayers];
             uint8_t sceneSeats = 0;
             int sceneSeatsTo = -1;
@@ -582,6 +592,9 @@ namespace wotm_net
         // a joiner's state hashes against the ones the room agreed on: one that differs refuses the joiner alone; kJoinerChecks equal
         // ones after its takeover make it a member like the others (its later hashes join the room's check)
         static constexpr int kJoinerChecks = 2;
+        // a member's hash of a frame further than this past the frames sealed is dropped: no member runs that far ahead (its own input
+        // of a frame can still be on its way when its hash is), and each such frame would hold an entry in the judging (kNoFrame too)
+        static constexpr uint32_t kHashAheadMax = 3600;
         void checkJoiner(Match &m, int si);
         // a joiner not seated within dropInLimitMs, or left with no seated player to catch up with, is refused (the seat is the bot's)
         void tickJoiners(Match &m);
@@ -633,7 +646,8 @@ namespace wotm_net
         bool thinFor(const Lobby &l, Match &m, const Conn &c);
         // a member from this connection is a thin player (docs/ONLINE.md "Thin players"): it runs no game and holds its seat by its samples
         // alone, so it sends no hashes and takes no state. It asked to only draw, its build knows thin players, and the fight runs on the
-        // server clock with the copy drawing (live, for a fight in progress: `midFight`) and no spectate delay, in a seat a frame can name
+        // server clock with the copy drawing (live, for a fight in progress: `midFight`) and no spectate delay, in a seat the copy draws
+        // (proto::kSceneSeats)
         bool thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight);
         // the fight's thin players without the copy's drawing (it left, or never started): taken out, a reserved one too
         void dropThinPlayers(Match &m, const std::string &why);
@@ -686,6 +700,25 @@ namespace wotm_net
         void copyHostGone();
         // starts the copy on the host; false with `err` when none is connected or the environment can't go in a line
         bool startRemoteCopy(const Lobby &l, Match &m, const std::vector<std::string> &env, std::string &err);
+        // on-demand copy VM waker (ServerConfig::copyWake)
+        std::unique_ptr<ChildProcess> copyWakeProc_;
+        std::string copyWakeAction_;              // "start", "stop", or "enforce" while copyWakeProc_ runs
+        Clock::time_point copyWakeStartedAt_{};   // when copyWakeProc_ launched (for copyWakeTimeoutMs)
+        bool copyWakeTerminated_ = false;         // non-blocking timeout kill: SIGTERM sent
+        bool copyWakeKilled_ = false;             // non-blocking timeout kill: SIGKILL sent
+        Clock::time_point copyWakeKillAt_{};      // when to escalate SIGTERM to SIGKILL
+        Clock::time_point copyWakeLastAt_{};      // last time "start" ran (or budget was exhausted)
+        bool copyWakeEver_ = false;
+        bool copyBudgetExhausted_ = false;        // true after budget-exhausted: backs off start retries to copyBudgetBackoffMs
+        Clock::time_point copyBudgetCheckedAt_{}; // last time "enforce" ran (or copy host connected)
+        bool copyMayBeRunning_ = false;           // true after server start, copy host connect, or start ok; cleared after stop ok
+        bool copyIdleArmed_ = false;
+        Clock::time_point copyIdleSince_{};
+        bool worldEmpty() const;
+        void onWorldDemand();
+        void launchCopyWake(const std::string &action);
+        void tickCopyWake();
+        void copyWakeDiag(const std::string &text);
         // DIAG <key=value>...: a page's report, journaled and filed under its player and lobby (never answered, never relayed)
         void diagReport(int c, const std::string &line);
         // a line of the server's own diagnostics, "src=server lobby=<code> <text>", to the journal and to the lobby's file

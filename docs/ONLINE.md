@@ -588,13 +588,28 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   every 2 s.
 - **The copy VM's watchdog.** With `--copy-host-idle <minutes>` the host runs `--copy-host-idle-command` once (a poweroff) when it has
   run no copy and been asked for none for that long, whatever the server did; once more after its next copy.
+- **Starting and stopping the copy VM on demand.** With `--world --copy-secret-file <file> --copy-listen <internal IP>[:7779]
+  --copy-wake <script> [--copy-wake-idle <minutes>]`, `wotm_server` runs `<script> start` detached on an accepted `JOIN WRLD` or
+  `WATCH WRLD` while no copy host is connected (at most once a minute, retrying while the world stays wanted and backing off to hourly
+  after `budget-exhausted`; passive commands and private lobbies never wake it), runs `<script> enforce` every 5 min while a copy host
+  is connected or the VM may be running to stop the VM once the monthly hours cap is reached (independent of `wotm_server`,
+  `wotm-copy-budget.timer` in `docs/investigacoes/2026-12-07/on-demand-copy/` runs `copy_vm.sh enforce` every 10 min on the small VM),
+  and runs `<script> stop` after `--copy-wake-idle` minutes
+  (default 15) with nobody in the world (and once after server startup if nobody joins; any join or watch cancels the timer). A hung
+  script is killed non-blockingly after 45 s (`why=timeout`), a failing script logs `event=copy_wake_failed why=<reason>` (or
+  `copy_sleep_failed`, `copy_budget_exhausted`, `copy_enforce_failed`), and the world plays on without a copy until a host connects.
+  `tools/copy_vm.sh start|stop|status|budget|enforce` calls the GCE Compute Engine REST API with a token from the VM metadata server,
+  tracks monthly running hours in a pruned local ledger (`COPY_VM_BUDGET_HOURS`, default 75), reconciles out-of-band runs and watchdog
+  poweroffs from `lastStartTimestamp`/`lastStopTimestamp`, and optionally falls back to a spare VM (`COPY_VM_FALLBACK`) after repeated
+  primary failures.
 - **Diagnostics:** `event=copy_view rtt_ms= hash_wait_avg_ms= hash_wait_max_ms= frames=` every diagnostics period while a copy is
-  in a fight (local or not): its round trip, and how long the frames every member had hashed waited for its hash; `sim_abandoned`.
-- **Checks:** `wotm_net_test copy_host` and `copy_port` (a real copy host with a script in the game's place, and hand-made ones: its
-  environment, the copy port's caps and throttle, the proof both ways, the MACs a relay can't forge or play back, the variables it
-  passes, stops, one kill, exits, a copy that can't start, the host's limits, silence on either side, a host that goes away or comes
-  late, the newer host, the watchdog) and `wotm_net_test servers_copy_view`. End to end: `sh tools/copy_selftest.sh --copy-host`
-  (native, the copy host on loopback).
+  in a fight (local or not): its round trip, and how long the frames every member had hashed waited for its hash; `sim_abandoned`,
+  `copy_wake`, `copy_wake_ok`, `copy_wake_failed`, `copy_sleep`, `copy_sleep_ok`, `copy_sleep_failed`, `copy_budget_exhausted`,
+  `copy_enforce_failed`.
+- **Checks:** `wotm_net_test copy_host`, `copy_port`, `copy_wake` (a real copy host with a script in the game's place, hand-made ones,
+  and the waker's cooldown, sleep timer, failure logging and cold start) and `wotm_net_test servers_copy_view`; `python3 -m unittest
+  tools/test_copy_vm.py` (`tools/copy_vm.sh` and `wotm_server --copy-wake` against a local HTTP GCE server). End to end:
+  `sh tools/copy_selftest.sh --copy-host` (native, the copy host on loopback).
 ## The server clock
 
 With `--server-clock` (and `--sim-exe`), a world fight whose members are all at wire level 6 runs on the server's frames instead of
@@ -709,13 +724,15 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
 
 - **Asking for it:** the client says `thin=1` in its `HELLO` at wire level 10 and joins the world. In a fight on the server clock its
   `MATCH` says `thin=1` (`Server::thinPlayerFor`); a client below 10, a fight in lockstep, a server with a spectate delay (its frames
-  would come that late), or a fight in progress whose copy is out gets a member's `MATCH` and runs the game.
+  would come that late), a fight in progress whose copy is out, or a seat past the 8 a copy draws (`proto::kSceneSeats`: its game
+  views and chase cameras, a mask of 8 in `SceneSeats`) gets a member's `MATCH` and runs the game.
 - **Its seat:** its samples are proposals like any member's on the server clock. Its game stops at the fight's first frame (as a thin
   spectator's), and from then on it takes a pad sample whenever one is due (`wotmThinSample`, `MatchClient::sampleDue`): when the
   frame it fills is within its delay of the frames sealed, as for a game that runs each frame once it is sealed. Seals it sees late (a
   busy page) make a few samples due at once, whose frames are sealed already (the seal merges them), so its proposals never run far
-  past its delay. It sends no hashes, so it is never in the quorum (`hashFrom` stays `kNoFrame`), and it never donates the fight's
-  state.
+  past its delay. It sends no hashes, so it is never in the quorum (`hashFrom` stays `kNoFrame`; one it sends anyway is dropped, as
+  is any member's hash of a frame further than `Server::kHashAheadMax` past the frames sealed, `kNoFrame` among them), and it never donates the fight's state. A transfer of the state for another
+  joiner that fails leaves a thin joiner waiting for its seat (it needs none).
 - **Joining a fight in progress:** `MATCH ... join=1 thin=1`. It takes a bot's seat with no state: the server asks no donor for one, its
   game skips the drop-in (`wotm_dropin.inc`), and it says it is ready once its game stops at the fight. Its inputs start at the frame
   being sealed when it connects, which the server tells it (`ThinStart`), and it keeps only the last 256 frames of them. The server
@@ -728,14 +745,18 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
   show at once (#305's design C):
   - **Its camera:** in seats 1 to 4 (the copy's game views, whose orbit camera the stick and mouse turn; seats 5 to 8 are chase
     cameras, which follow the monster), each of the copy's frames of that seat carries its orbit's report (`wotm::orbitturn::Report`,
-    `wotm_orbit.inc report`): whether the stick and mouse turn the camera (no target locked or its aim fading, not sliding in, and the
-    stick read this frame: when the game skips the player's input, the orbit turns by the last stick again), the last net frames whose
-    stick and mouse it ran, its pivot, angle and elevation, and an epoch that changes when the orbit sets them afresh (a restart, a cut,
-    another camera's). The thin player turns the frame's camera around the pivot by
+    `wotm_orbit.inc report`, kept apart from the orbit's game state, which the rollback and a drop-in's state carry): whether the stick
+    and mouse turn the camera (no target locked or its aim fading, not sliding in, and the stick read this frame: when the game skips
+    the player's input, the orbit turns by the last stick again), the last net frames whose
+    stick and mouse it ran, its pivot, angle and elevation, and an epoch that changes when they move other than by the stick and mouse (a
+    restart, a cut, another camera's, a recenter). The thin player turns the frame's camera around the pivot by
     the inputs past those frames: its seat's sealed ones as far as they came (a sample that reached the server late landed on a later
     frame, merged, and a missing one repeated the stick), then its own samples (`native/wotm_orbitahead.hpp`: `inputsAhead`, `ahead`,
     `turned`). The turn per input is the orbit's own (the game's right-stick curve, `inputFixAnalogValue`, the orbit's dead zone,
-    sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs). The HUD made for the copy's camera follows
+    sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs). Its own mouse turns it: the window captures the cursor
+    while asked (`wotm::mouse::want`), which the thin player does on every frame of its own seat (1 to 4, the modern camera, not
+    paused), as the orbit does in a game that runs.
+    The HUD made for the copy's camera follows
     (`wotm_photo::followThinCamera`, as photo mode moves it; edge bars it cannot place stay), and the particles are drawn for the turned
     camera (`Snapshot::fxCam`). It checks itself (`[thin] local camera:`): its turn math by the sealed inputs between two of the copy's
     frames against the copy's own change of angle and elevation (`between`), and the angle it drew for its samples through a frame
@@ -745,14 +766,17 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
     the press (`wotm_thin::drawEcho`).
 - **Without the copy** it cannot play: when the copy leaves (it exits, or falls behind the room), each thin player is taken out ("the
   server's drawing of this fight stopped; join again"); when the copy does not start, so is each one seated at the fight's start ("the
-  server could not draw this fight; join again").
+  server could not draw this fight; join again"), and one that connects only afterwards is told it was taken out.
 - **Checks:** `wotm_net_test thin_player_` (its samples drive its seat every frame and the copy runs them, it gets its seat's frames
   and the fight goes on without its hashes; a joiner takes a bot's seat with no state, its inputs from the live frame; a page that
   stalls keeps its proposals within its delay; a copy that falls behind takes it out and the fight goes on; it takes a seat another
-  thin player left; alone with bots it lets a joiner be checked by the copy; a client below level 10 plays as a member) and
+  thin player left; alone with bots it lets a joiner be checked by the copy; a client below level 10 plays as a member; a hash it
+  sends is dropped; taken out before it connects, it is told; a transfer that fails for another joiner leaves it waiting; past the
+  8 seats a copy draws it plays as a member; and `member_hash_far_past_the_sealed_frames_is_ignored`) and
   `tools/browser_mp_test/server_copy.mjs --clock --thin --thin-player` (a phone page joins the fight in progress as a thin player; with
   `--thin-start` it holds a seat from the start, its scripted mouse and right stick turn its camera ahead of the copy's, its turn math
-  gives the copy's turn exactly, the game's stick bytes are the header's, and its presses show at once).
+  gives the copy's turn exactly, the game's stick bytes are the header's, it captures the mouse for its camera, and its presses show at
+  once).
 
 ## Voice chat
 

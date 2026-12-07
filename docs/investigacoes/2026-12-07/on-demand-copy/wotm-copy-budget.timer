@@ -1,0 +1,12 @@
+# ABOUTME: Runs wotm-copy-budget.service every 10 minutes on the small VM so a dead or stuck wotm_server or copy host
+# ABOUTME: cannot leave the copy VM billing past the monthly hours cap.
+[Unit]
+Description=wotlane copy VM monthly budget enforcement timer
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

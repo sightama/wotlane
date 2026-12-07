@@ -211,6 +211,233 @@ index 0000000..9095b52
 +        return {};
 +    }
 +}
+diff --git a/ps2xRecomp/include/ps2recomp/code_generator.h b/ps2xRecomp/include/ps2recomp/code_generator.h
+index 1bdf0f6..cbe6e19 100644
+--- a/ps2xRecomp/include/ps2recomp/code_generator.h
++++ b/ps2xRecomp/include/ps2recomp/code_generator.h
+@@ -7,7 +7,10 @@
+ #include <map>
+ #include <unordered_map>
+ #include <unordered_set>
++#include <memory>
++#include <mutex>
+ #include "ps2recomp/control_flow_analyzer.h"
++#include "ps2recomp/types.h"
+ 
+ namespace ps2recomp
+ {
+@@ -55,6 +58,11 @@ namespace ps2recomp
+         void setResumeEntryTargets(const std::unordered_map<uint32_t, std::vector<uint32_t>> &resumeTargetsByOwner);
+         void setEmitInstructionComments(bool emitInstructionComments);
+         void setReporter(RecompilerReporter *reporter);
++        // WotM: remap sites; while g_wotmSlotsPast16 is set, after an ADDU its result moves when in a window, and an LW or SW accesses
++        // the moved address when its own is in one; a site on any other instruction fails the translation. remapsEmitted() holds the addresses translated so far by this generator and its copies (the output workers'), to
++        // check every configured site was reached
++        void setRemaps(const std::unordered_map<uint32_t, std::vector<RemapWindow>> &remaps);
++        std::unordered_set<uint32_t> remapsEmitted() const;
+ 
+         AnalysisResult collectInternalBranchTargets(const Function &function,
+                                                   const std::vector<Instruction> &instructions,
+@@ -71,7 +79,15 @@ namespace ps2recomp
+         bool m_emitInstructionComments = true;
+         RecompilerReporter *m_reporter = nullptr;
+         std::string m_currentFunctionName;
++        std::unordered_map<uint32_t, std::vector<RemapWindow>> m_remaps;
++        struct RemapRecord
++        {
++            std::mutex mutex;
++            std::unordered_set<uint32_t> emitted;
++        };
++        std::shared_ptr<RemapRecord> m_remapRecord = std::make_shared<RemapRecord>(); // shared by copies
+ 
++        std::string withRemap(const Instruction &inst, std::string translated);
+         std::string translateInstruction(const Instruction &inst);
+         std::string translateInstruction(const Instruction &inst, const MemoryAccessHint &memoryHint);
+         std::string emitUnhandledInstruction(const Instruction &inst, const std::string &message);
+diff --git a/ps2xRecomp/include/ps2recomp/types.h b/ps2xRecomp/include/ps2recomp/types.h
+index 9bd687d..652c038 100644
+--- a/ps2xRecomp/include/ps2recomp/types.h
++++ b/ps2xRecomp/include/ps2recomp/types.h
+@@ -172,6 +172,15 @@ namespace ps2recomp
+         std::string calleeName;
+     };
+ 
++    // WotM: a remap window for one instruction (the site lists of WoTM's tools/d8_sites.py). A value or address v with v - lo < span
++    // moves by delta (modulo 2^32), so a fight's slots past the game's 16 live in a table elsewhere in RAM
++    struct RemapWindow
++    {
++        uint32_t lo;
++        uint32_t span;
++        uint32_t delta;
++    };
++
+     // Recompiler configuration
+     struct RecompilerConfig
+     {
+@@ -190,6 +199,7 @@ namespace ps2recomp
+         std::vector<std::string> entryPointHints;
+         std::unordered_map<uint32_t, uint32_t> mmioByInstructionAddress;
+         std::vector<JumpTable> jumpTables;
++        std::unordered_map<uint32_t, std::vector<RemapWindow>> remaps; // WotM: instruction address -> its windows ([[remap]])
+     };
+ 
+ } // namespace ps2recomp
+diff --git a/ps2xRecomp/src/lib/code_generator.cpp b/ps2xRecomp/src/lib/code_generator.cpp
+index 68b0984..2382433 100644
+--- a/ps2xRecomp/src/lib/code_generator.cpp
++++ b/ps2xRecomp/src/lib/code_generator.cpp
+@@ -225,12 +225,70 @@ namespace ps2recomp
+ 
+     std::string CodeGenerator::translateInstruction(const Instruction &inst)
+     {
+-        return InstructionTranslator(*this).translate(inst, {});
++        return withRemap(inst, InstructionTranslator(*this).translate(inst, {}));
+     }
+ 
+     std::string CodeGenerator::translateInstruction(const Instruction &inst, const MemoryAccessHint &memoryHint)
+     {
+-        return InstructionTranslator(*this).translate(inst, memoryHint);
++        return withRemap(inst, InstructionTranslator(*this).translate(inst, memoryHint));
++    }
++
++    void CodeGenerator::setRemaps(const std::unordered_map<uint32_t, std::vector<RemapWindow>> &remaps)
++    {
++        m_remaps = remaps;
++        m_remapRecord = std::make_shared<RemapRecord>();
++    }
++
++    std::unordered_set<uint32_t> CodeGenerator::remapsEmitted() const
++    {
++        std::lock_guard<std::mutex> lock(m_remapRecord->mutex);
++        return m_remapRecord->emitted;
++    }
++
++    std::string CodeGenerator::withRemap(const Instruction &inst, std::string translated)
++    {
++        const auto it = m_remaps.find(inst.address);
++        if (it == m_remaps.end())
++        {
++            return translated;
++        }
++        const bool value = inst.opcode == OPCODE_SPECIAL && inst.function == SPECIAL_ADDU && inst.rd != 0;
++        const bool address = (inst.opcode == OPCODE_LW && inst.rt != 0) || inst.opcode == OPCODE_SW;
++        if (!value && !address)
++        {
++            throw std::runtime_error(fmt::format("remap site at 0x{:X} is not an ADDU, LW or SW writing a register", inst.address));
++        }
++        {
++            std::lock_guard<std::mutex> lock(m_remapRecord->mutex);
++            m_remapRecord->emitted.insert(inst.address);
++        }
++
++        // the windows as an if / else if chain over `v`, each running `then(delta)`. They apply only while the runtime holds slots
++        // past 16 (g_wotmSlotsPast16): any other fight runs the original code, even where it forms the one-past-the-end slot 16
++        const auto chain = [&](const char *v, const auto &then) {
++            std::string out;
++            for (const RemapWindow &w : it->second)
++            {
++                out += fmt::format("{}if (g_wotmSlotsPast16 && {} - 0x{:x}u < 0x{:x}u) {}", out.empty() ? "" : " else ", v, w.lo, w.span,
++                                   then(w.delta));
++            }
++            return out;
++        };
++
++        if (value)
++        {
++            return "{ " + translated +
++                   fmt::format("\n    {{ const uint32_t remapValue = GPR_U32(ctx, {}); {} }} }}", inst.rd,
++                               chain("remapValue", [&](uint32_t d) {
++                                   return fmt::format("SET_GPR_S32(ctx, {}, (int32_t)(remapValue + 0x{:x}u));", inst.rd, d);
++                               }));
++        }
++        const std::string access = chain("remapAddr", [&](uint32_t d) {
++            return inst.opcode == OPCODE_LW ? fmt::format("SET_GPR_S32(ctx, {}, (int32_t)READ32(remapAddr + 0x{:x}u));", inst.rt, d)
++                                            : fmt::format("WRITE32(remapAddr + 0x{:x}u, GPR_U32(ctx, {}));", d, inst.rt);
++        });
++        return fmt::format("{{ const uint32_t remapAddr = ADD32(GPR_U32(ctx, {}), {}); {} else {{ {} }} }}", inst.rs,
++                           static_cast<int32_t>(inst.simmediate), access, translated);
+     }
+ 
+     std::string CodeGenerator::translateSpecialInstruction(const Instruction &inst)
+diff --git a/ps2xRecomp/src/lib/config_manager.cpp b/ps2xRecomp/src/lib/config_manager.cpp
+index 97dc2dd..e02bacb 100644
+--- a/ps2xRecomp/src/lib/config_manager.cpp
++++ b/ps2xRecomp/src/lib/config_manager.cpp
+@@ -147,6 +147,34 @@ namespace ps2recomp
+                 }
+             }
+ 
++            // WotM: [[remap]] address = <instruction>, windows = [[lo, span, delta], ...] (tools/d8_sites.py writes them)
++            if (data.contains("remap") && data.at("remap").is_array())
++            {
++                for (const auto &site : data.at("remap").as_array())
++                {
++                    const auto address = static_cast<uint32_t>(toml::find<int64_t>(site, "address"));
++                    if (config.remaps.count(address))
++                    {
++                        throw std::runtime_error("remap site listed twice: " + std::to_string(address));
++                    }
++                    if (toml::find(site, "windows").as_array().empty())
++                    {
++                        throw std::runtime_error("remap site with no window: " + std::to_string(address));
++                    }
++                    auto &windows = config.remaps[address];
++                    for (const auto &w : toml::find(site, "windows").as_array())
++                    {
++                        const auto &v = w.as_array();
++                        if (v.size() != 3)
++                        {
++                            throw std::runtime_error("remap window needs [lo, span, delta]");
++                        }
++                        windows.push_back({static_cast<uint32_t>(v[0].as_integer()), static_cast<uint32_t>(v[1].as_integer()),
++                                           static_cast<uint32_t>(v[2].as_integer())});
++                    }
++                }
++            }
++
+             if (data.contains("mmio") && data.at("mmio").is_table())
+             {
+                 const auto &mmioTable = toml::find(data, "mmio").as_table();
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+index 8c1c7c5..2f7dfc6 100644
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -1022,6 +1022,7 @@ namespace ps2recomp
+             m_codeGenerator->setRelocationCallNames(relocationCallNames);
+             m_codeGenerator->setBootstrapInfo(m_bootstrapInfo);
+             m_codeGenerator->setConfiguredJumpTables(m_config.jumpTables);
++            m_codeGenerator->setRemaps(m_config.remaps);
+             m_codeGenerator->setEmitInstructionComments(true);
+ 
+             fs::create_directories(m_config.outputPath);
+@@ -1786,6 +1787,27 @@ namespace ps2recomp
+             {
+                 throw std::runtime_error("Failed to generate stub header");
+             }
++
++            // WotM: a remap site the translation never reached would leave a slot past 16 on the original address
++            std::ostringstream missing;
++            const auto emitted = m_codeGenerator->remapsEmitted();
++            for (const auto &[address, windows] : m_config.remaps)
++            {
++                if (!emitted.count(address))
++                {
++                    missing << " 0x" << std::hex << address;
++                }
++            }
++            if (!missing.str().empty())
++            {
++                throw std::runtime_error("remap sites never translated:" + missing.str());
++            }
++            if (!m_config.remaps.empty())
++            {
++                std::ostringstream msg;
++                msg << "remap sites translated: " << m_config.remaps.size();
++                m_reporter.progress(msg.str());
++            }
+         }
+         catch (const std::exception &e)
+         {
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
 index 589d768..717638d 100644
 --- a/ps2xRuntime/CMakeLists.txt
@@ -1420,7 +1647,7 @@ index f7689e0..2376b51 100644
      if (Ps2IsKseg23Address(addr))
          return true;
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
-index ea86a9c..f326bf3 100644
+index ea86a9c..203e80e 100644
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
 +++ b/ps2xRuntime/include/runtime/ps2_memory.h
 @@ -23,8 +23,35 @@
@@ -1461,7 +1688,7 @@ index ea86a9c..f326bf3 100644
  constexpr uint32_t PS2_RAM_BASE = 0x00000000;          // Physical base of RDRAM
  constexpr uint32_t PS2_SCRATCHPAD_BASE = 0x70000000;
  constexpr uint32_t PS2_SCRATCHPAD_ALIAS_BASE = 0xF0000000;
-@@ -70,6 +97,24 @@ inline constexpr uint32_t PS2_FIO_S_IFREG = 0x2000;
+@@ -70,6 +97,27 @@ inline constexpr uint32_t PS2_FIO_S_IFREG = 0x2000;
  static_assert((PS2_RAM_SIZE & (PS2_RAM_SIZE - 1u)) == 0u, "PS2_RAM_SIZE must be a power of two");
  static_assert(PS2_RAM_MASK == (PS2_RAM_SIZE - 1u), "PS2_RAM_MASK must match PS2_RAM_SIZE");
  
@@ -1472,6 +1699,9 @@ index ea86a9c..f326bf3 100644
 +constexpr uint32_t PS2_PAGE_SHIFT = 12u;
 +constexpr uint32_t PS2_PAGE_COUNT = PS2_RAM_SIZE >> PS2_PAGE_SHIFT;
 +extern uint8_t g_ps2WrittenPages[PS2_PAGE_COUNT];   // defined in ps2_memory.cpp
++// WotM: the translated game's remap sites (the recompiler's [[remap]]) move slots 16 to 23 onto their table only while this is set:
++// the game sets it for a fight past 16 monsters, so every other fight runs the original code. Defined in ps2_memory.cpp
++extern bool g_wotmSlotsPast16;
 +// `bytes` from RDRAM offset `offset` (wrapping at the end of RAM, like the stores)
 +inline void ps2MarkWritten(uint32_t offset, uint64_t bytes)
 +{
@@ -1486,7 +1716,7 @@ index ea86a9c..f326bf3 100644
  inline std::atomic<uint8_t *> &ps2ScratchpadHostPtrStorage()
  {
      static std::atomic<uint8_t *> ptr{nullptr};
-@@ -162,6 +207,7 @@ inline uint8_t *getMemPtr(uint8_t *rdram, uint32_t addr)
+@@ -162,6 +210,7 @@ inline uint8_t *getMemPtr(uint8_t *rdram, uint32_t addr)
          uint8_t *scratchpad = ps2GetScratchpadHostPtr();
          return scratchpad ? (scratchpad + offset) : nullptr;
      }
@@ -1494,7 +1724,7 @@ index ea86a9c..f326bf3 100644
      return rdram + offset;
  }
  
-@@ -345,6 +391,7 @@ public:
+@@ -345,6 +394,7 @@ public:
      void processVIF1Data(const uint8_t *data, uint32_t sizeBytes);
      void processPendingTransfers();
      std::vector<uint32_t> consumeCompletedDmacCauses();
@@ -1502,7 +1732,7 @@ index ea86a9c..f326bf3 100644
  
      int pollDmaRegisters();
  
-@@ -417,12 +464,15 @@ public:
+@@ -417,12 +467,15 @@ public:
          uint32_t srcAddr = 0;
          uint32_t qwc = 0;
          std::vector<uint8_t> chainData;
@@ -4531,10 +4761,10 @@ index 8d46e03..4e89802 100644
      if (level == ps2x::iop::LogLevel::Warning)
      {
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index 37b6a4d..1d2e31f 100644
+index 37b6a4d..3855208 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
-@@ -9,7 +9,20 @@
+@@ -9,7 +9,21 @@
  #include <algorithm>
  #include <string>
  #include <vector>
@@ -4553,10 +4783,11 @@ index 37b6a4d..1d2e31f 100644
 +void (*g_wotmChainTap)(const std::pair<uint32_t, uint32_t> *, size_t, const uint8_t *, uint32_t) = nullptr;
 +uint32_t g_wotmVif1Bad = 0;
 +uint8_t g_ps2WrittenPages[PS2_PAGE_COUNT] = {};
++bool g_wotmSlotsPast16 = false;
  namespace
  {
      inline void inRange(uint32_t offset, size_t bytes, size_t regionSize, const char *op, uint32_t address)
-@@ -347,11 +360,13 @@ bool PS2Memory::initialize(size_t ramSize)
+@@ -347,11 +361,13 @@ bool PS2Memory::initialize(size_t ramSize)
          // Initialize EE TLB entries (R5900 has 48 entries).
          m_tlbEntries.assign(48, TLBEntry{0, 0, 0, false});
  
@@ -4570,7 +4801,7 @@ index 37b6a4d..1d2e31f 100644
  
          // Initialize I/O registers
          m_ioRegisters.clear();
-@@ -875,6 +890,7 @@ void PS2Memory::write8(uint32_t address, uint8_t value)
+@@ -875,6 +891,7 @@ void PS2Memory::write8(uint32_t address, uint8_t value)
      else if (physAddr < PS2_RAM_SIZE)
      {
          m_rdram[physAddr] = value;
@@ -4578,7 +4809,7 @@ index 37b6a4d..1d2e31f 100644
      }
      else
      {
-@@ -919,6 +935,7 @@ void PS2Memory::write16(uint32_t address, uint16_t value)
+@@ -919,6 +936,7 @@ void PS2Memory::write16(uint32_t address, uint16_t value)
      else if (physAddr < PS2_RAM_SIZE)
      {
          storeScalar<uint16_t>(m_rdram, physAddr, PS2_RAM_SIZE, value, "write16 rdram", address);
@@ -4586,7 +4817,7 @@ index 37b6a4d..1d2e31f 100644
      }
      else
      {
-@@ -983,6 +1000,7 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
+@@ -983,6 +1001,7 @@ void PS2Memory::write32(uint32_t address, uint32_t value)
          markModified(address, 4);
  
          storeScalar<uint32_t>(m_rdram, physAddr, PS2_RAM_SIZE, value, "write32 rdram", address);
@@ -4594,7 +4825,7 @@ index 37b6a4d..1d2e31f 100644
      }
      else
      {
-@@ -1038,6 +1056,7 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
+@@ -1038,6 +1057,7 @@ void PS2Memory::write64(uint32_t address, uint64_t value)
      {
          markModified(address, 8);
          storeScalar<uint64_t>(m_rdram, physAddr, PS2_RAM_SIZE, value, "write64 rdram", address);
@@ -4602,7 +4833,7 @@ index 37b6a4d..1d2e31f 100644
      }
      else
      {
-@@ -1095,6 +1114,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
+@@ -1095,6 +1115,7 @@ void PS2Memory::write128(uint32_t address, __m128i value)
          markModified(address, 16);
          inRange(physAddr, sizeof(__m128i), PS2_RAM_SIZE, "write128 rdram", address);
          _mm_storeu_si128(reinterpret_cast<__m128i *>(&m_rdram[physAddr]), value);
@@ -4610,7 +4841,7 @@ index 37b6a4d..1d2e31f 100644
      }
      else
      {
-@@ -1346,9 +1366,23 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1346,9 +1367,23 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                      const bool tieEnabled = (chcr & (1u << 7)) != 0u;
                      const int kMaxChainTags = 4096;
                      std::vector<uint8_t> chainBuf;
@@ -4634,7 +4865,7 @@ index 37b6a4d..1d2e31f 100644
                          const uint64_t bytes64 = static_cast<uint64_t>(qwCount) * 16ull;
                          uint32_t bytes = (bytes64 > 0xFFFFFFFFull) ? 0xFFFFFFFFu : static_cast<uint32_t>(bytes64);
                          const bool scratch = isScratchpad(srcAddr);
-@@ -1392,9 +1426,16 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1392,9 +1427,16 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                          const uint32_t localMax = tagScratch ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
                          if (tagPhys + 16u > localMax)
                              return;
@@ -4651,7 +4882,7 @@ index 37b6a4d..1d2e31f 100644
                          chainBuf.insert(chainBuf.end(), localBase + tagPhys + 8u, localBase + tagPhys + 16u);
                      };
  
-@@ -1446,6 +1487,43 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1446,6 +1488,43 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                          bool hasPayload = (tagQwc > 0);
                          bool endChain = false;
  
@@ -4695,7 +4926,7 @@ index 37b6a4d..1d2e31f 100644
                          switch (id)
                          {
                          case 0:
-@@ -1528,6 +1606,8 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1528,6 +1607,8 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                      chcr = (chcr & 0x0000FFFFu) | (lastTagUpper << 16);
                      m_ioRegisters[channelBase + 0x00] = chcr;
  
@@ -4704,7 +4935,7 @@ index 37b6a4d..1d2e31f 100644
                      if (!chainBuf.empty())
                      {
                          PendingTransfer pt;
-@@ -1535,6 +1615,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1535,6 +1616,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                          pt.srcAddr = 0;
                          pt.qwc = 0;
                          pt.chainData = std::move(chainBuf);
@@ -4712,7 +4943,7 @@ index 37b6a4d..1d2e31f 100644
                          if (channelBase == 0x1000A000)
                          {
                              m_pendingGifTransfers.push_back(std::move(pt));
-@@ -1625,6 +1706,7 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
+@@ -1625,6 +1707,7 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
          {
              std::memcpy(m_rdram + mainOffset + copied, m_scratchpad + scratchOffset, chunk);
              markModified(mainOffset + copied, chunk);
@@ -4720,7 +4951,7 @@ index 37b6a4d..1d2e31f 100644
          }
          else
          {
-@@ -1671,7 +1753,8 @@ void PS2Memory::processPendingTransfers()
+@@ -1671,7 +1754,8 @@ void PS2Memory::processPendingTransfers()
                                           : transfer.qwc;
          observedGifQwc = static_cast<uint32_t>(std::min<uint64_t>(16u, static_cast<uint64_t>(observedGifQwc) + transferQwc));
      }
@@ -4730,7 +4961,7 @@ index 37b6a4d..1d2e31f 100644
      {
          constexpr uint32_t kGifStat = 0x10003020u;
          constexpr uint32_t kGifFqcMask = 0x1F000000u;
-@@ -1802,11 +1885,19 @@ void PS2Memory::processPendingTransfers()
+@@ -1802,11 +1886,19 @@ void PS2Memory::processPendingTransfers()
      m_pendingVif0Transfers.clear();
  
      const bool hadVif1 = !m_pendingVif1Transfers.empty();
@@ -4750,7 +4981,7 @@ index 37b6a4d..1d2e31f 100644
          }
          else if (p.qwc > 0)
          {
-@@ -1909,6 +2000,7 @@ void PS2Memory::queueCompletedDmacCause(uint32_t cause)
+@@ -1909,6 +2001,7 @@ void PS2Memory::queueCompletedDmacCause(uint32_t cause)
  {
      std::lock_guard<std::mutex> lock(m_completedDmacMutex);
      m_completedDmacCauses.push_back(cause);
@@ -4758,7 +4989,7 @@ index 37b6a4d..1d2e31f 100644
  }
  
  std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
-@@ -1916,6 +2008,7 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
+@@ -1916,6 +2009,7 @@ std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
      std::lock_guard<std::mutex> lock(m_completedDmacMutex);
      std::vector<uint32_t> causes;
      causes.swap(m_completedDmacCauses);
@@ -4766,7 +4997,7 @@ index 37b6a4d..1d2e31f 100644
      return causes;
  }
  
-@@ -1956,6 +2049,8 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
+@@ -1956,6 +2050,8 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t
              return;
          }
          flushMaskedPath3Packets(false);
@@ -4775,7 +5006,7 @@ index 37b6a4d..1d2e31f 100644
      }
  
      if (m_gifArbiter)
-@@ -2001,6 +2096,7 @@ void PS2Memory::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
+@@ -2001,6 +2097,7 @@ void PS2Memory::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
          m_gifPacketCallback(data, sizeBytes);
  }
  
@@ -4783,7 +5014,7 @@ index 37b6a4d..1d2e31f 100644
  bool PS2Memory::tryProcessNativeGifImageUploadChain(GS &gs, uint32_t tadr, uint32_t chcr)
  {
      static constexpr uint32_t GIF_CHANNEL = 0x1000A000u;
-@@ -2272,6 +2368,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
+@@ -2272,6 +2369,7 @@ bool PS2Memory::tryProcessNativeGifPackedChain(GS &gs, uint32_t tadr, uint32_t c
      queueCompletedDmacCause(2u);
      return true;
  }
@@ -7032,6 +7263,104 @@ index 563bcbd..46862ae 100644
          runtime.run();
  
  #ifdef _DEBUG
+diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
+index 463b6cf..7f7f40b 100644
+--- a/ps2xTest/src/code_generator_tests.cpp
++++ b/ps2xTest/src/code_generator_tests.cpp
+@@ -2043,6 +2043,92 @@ void register_code_generator_tests()
+             t.Equals(PS2Recompiler::resolveStubTarget("_DefinitelyNotARealCall"), StubTarget::Unknown,
+                      "unknown names must still stay unknown");
+         });
+-    
++
++        // WotM: remap sites (tools/d8_sites.py): a value or address in a window moves by the window's delta
++        tc.Run("remap after ADDU moves the result in a window", [](TestCase &t) {
++            Instruction addu{};
++            addu.address = 0x137ADC;
++            addu.opcode = OPCODE_SPECIAL;
++            addu.function = SPECIAL_ADDU;
++            addu.rs = 16;
++            addu.rt = 3;
++            addu.rd = 16;
++            addu.raw = (OPCODE_SPECIAL << 26) | (16u << 21) | (3u << 16) | (16u << 11) | SPECIAL_ADDU;
++
++            CodeGenerator gen({}, {});
++            gen.setRemaps({{0x137ADC, {{0x3C5E20u, 0x88C80u, 0x7B3C9180u}, {0x7DEDB80u, 0x111900u, 0x84C36E80u}}}});
++            const std::string generated = gen.translateInstruction(addu);
++            printGeneratedCode("remap after ADDU moves the result in a window", generated);
++
++            t.IsTrue(generated.find("{ SET_GPR_S32(ctx, 16, (int32_t)ADD32(GPR_U32(ctx, 16), GPR_U32(ctx, 3)));") == 0,
++                     "the ADDU itself comes first, unchanged, inside one block");
++            t.IsTrue(generated.size() >= 4 && generated.compare(generated.size() - 4, 4, " } }") == 0,
++                     "the remap closes the block (one statement wherever the translation goes)");
++            t.IsTrue(generated.find("const uint32_t remapValue = GPR_U32(ctx, 16);") != std::string::npos, "the result is read once");
++            t.IsTrue(generated.find("if (g_wotmSlotsPast16 && remapValue - 0x3c5e20u < 0x88c80u) SET_GPR_S32(ctx, 16, (int32_t)(remapValue + 0x7b3c9180u));") !=
++                         std::string::npos,
++                     "the first window moves the result up");
++            t.IsTrue(generated.find("else if (g_wotmSlotsPast16 && remapValue - 0x7dedb80u < 0x111900u) SET_GPR_S32(ctx, 16, (int32_t)(remapValue + 0x84c36e80u));") !=
++                         std::string::npos,
++                     "the second window moves the result back");
++        });
++
++        tc.Run("remap of LW and SW accesses the moved address in a window and the original one outside it", [](TestCase &t) {
++            CodeGenerator gen({}, {});
++            gen.setRemaps({{0x1100, {{0x3D3960u, 0x20u, 0x7B2C66A0u}}}, {0x1104, {{0x3D3960u, 0x20u, 0x7B2C66A0u}}}});
++
++            const std::string load = gen.translateInstruction(makeLw(0x1100, 2, 2, 0x0390));
++            printGeneratedCode("remap of LW", load);
++            t.IsTrue(load.find("const uint32_t remapAddr = ADD32(GPR_U32(ctx, 2), 912);") != std::string::npos,
++                     "the address is computed once, before the load can overwrite its base");
++            t.IsTrue(load.find("if (g_wotmSlotsPast16 && remapAddr - 0x3d3960u < 0x20u) SET_GPR_S32(ctx, 2, (int32_t)READ32(remapAddr + 0x7b2c66a0u));") !=
++                         std::string::npos,
++                     "in the window the load reads the moved address");
++            t.IsTrue(load.find("else { SET_GPR_S32(ctx, 2, (int32_t)READ32(ADD32(GPR_U32(ctx, 2), 912))); }") != std::string::npos,
++                     "outside it the original load runs");
++
++            const std::string store = gen.translateInstruction(makeSw(0x1104, 19, 2, 0x0390));
++            printGeneratedCode("remap of SW", store);
++            t.IsTrue(store.find("if (g_wotmSlotsPast16 && remapAddr - 0x3d3960u < 0x20u) WRITE32(remapAddr + 0x7b2c66a0u, GPR_U32(ctx, 19));") != std::string::npos,
++                     "in the window the store writes the moved address");
++            t.IsTrue(store.find("else { WRITE32(ADD32(GPR_U32(ctx, 2), 912), GPR_U32(ctx, 19)); }") != std::string::npos,
++                     "outside it the original store runs");
++        });
++
++        tc.Run("instructions with no remap translate as before", [](TestCase &t) {
++            CodeGenerator gen({}, {});
++            gen.setRemaps({{0x1100, {{0x3D3960u, 0x20u, 0x7B2C66A0u}}}});
++            const std::string load = gen.translateInstruction(makeLw(0x1104, 2, 2, 0x0390));
++            t.Equals(load, std::string("SET_GPR_S32(ctx, 2, (int32_t)READ32(ADD32(GPR_U32(ctx, 2), 912)));"), "no remap code");
++        });
++
++        tc.Run("remap on an instruction it cannot move fails the translation", [](TestCase &t) {
++            CodeGenerator gen({}, {});
++            gen.setRemaps({{0x1100, {{0x3D3960u, 0x20u, 0x7B2C66A0u}}}, {0x1104, {{0x3D3960u, 0x20u, 0x7B2C66A0u}}}});
++            const auto fails = [&](const Instruction &inst) {
++                try
++                {
++                    gen.translateInstruction(inst);
++                }
++                catch (const std::exception &)
++                {
++                    return true;
++                }
++                return false;
++            };
++            t.IsTrue(fails(makeAddiu(0x1100, 2, 2, 0x0390)), "an ADDIU site is not supported");
++            t.IsTrue(fails(makeLw(0x1104, 0, 2, 0x0390)), "a load into $zero is not a site");
++            t.IsTrue(gen.remapsEmitted().empty(), "a refused site is not recorded");
++        });
++
++        tc.Run("remaps emitted are counted once per address", [](TestCase &t) {
++            CodeGenerator gen({}, {});
++            gen.setRemaps({{0x1100, {{0x3D3960u, 0x20u, 0x7B2C66A0u}}}, {0x1108, {{0x3D3960u, 0x20u, 0x7B2C66A0u}}}});
++            gen.translateInstruction(makeLw(0x1100, 2, 2, 0x0390));
++            gen.translateInstruction(makeLw(0x1100, 2, 2, 0x0390));
++            t.Equals(gen.remapsEmitted().size(), size_t(1), "a delay slot translated twice counts once");
++            t.IsTrue(gen.remapsEmitted().count(0x1100) == 1, "the emitted address is recorded");
++        });
++
+     });
+ }
 diff --git a/ps2xTest/src/elf_analyzer_tests.cpp b/ps2xTest/src/elf_analyzer_tests.cpp
 index 8cba9b5..691da93 100644
 --- a/ps2xTest/src/elf_analyzer_tests.cpp
@@ -7238,6 +7567,206 @@ index 0b22fe0..aa5c2da 100644
          });
  
          tc.Run("unaligned accesses throw", [](TestCase &t)
+diff --git a/ps2xTest/src/ps2_recompiler_tests.cpp b/ps2xTest/src/ps2_recompiler_tests.cpp
+index 201b71e..ff2923a 100644
+--- a/ps2xTest/src/ps2_recompiler_tests.cpp
++++ b/ps2xTest/src/ps2_recompiler_tests.cpp
+@@ -329,6 +329,58 @@ static bool writeMinimalMipsElfWithStandaloneEntryBlock(const std::filesystem::p
+     return writer.save(elfPath.string());
+ }
+ 
++// WotM: one function with a load and an ADDU in a delay slot, the two places a remap site can sit
++static bool writeMinimalMipsElfWithRemapSites(const std::filesystem::path &elfPath)
++{
++    ELFIO::elfio writer;
++    writer.create(ELFIO::ELFCLASS32, ELFIO::ELFDATA2LSB);
++    writer.set_os_abi(ELFIO::ELFOSABI_NONE);
++    writer.set_type(ELFIO::ET_EXEC);
++    writer.set_machine(ELFIO::EM_MIPS);
++    writer.set_entry(0x00100000u);
++
++    ELFIO::section *text = writer.sections.add(".text");
++    text->set_type(ELFIO::SHT_PROGBITS);
++    text->set_flags(ELFIO::SHF_ALLOC | ELFIO::SHF_EXECINSTR);
++    text->set_addr_align(4);
++    text->set_address(0x00100000u);
++
++    const std::array<uint32_t, 4> textWords = {
++        0x8C820390u, // lw $v0, 0x390($a0)
++        0x03E00008u, // jr $ra
++        0x00441021u, // addu $v0, $v0, $a0 (delay slot)
++        0x00000000u  // nop
++    };
++    text->set_data(reinterpret_cast<const char *>(textWords.data()),
++                   static_cast<ELFIO::Elf_Word>(textWords.size() * sizeof(uint32_t)));
++
++    ELFIO::section *strtab = writer.sections.add(".strtab");
++    strtab->set_type(ELFIO::SHT_STRTAB);
++    strtab->set_addr_align(1);
++
++    ELFIO::section *symtab = writer.sections.add(".symtab");
++    symtab->set_type(ELFIO::SHT_SYMTAB);
++    symtab->set_info(1);
++    symtab->set_link(strtab->get_index());
++    symtab->set_addr_align(4);
++    symtab->set_entry_size(writer.get_default_entry_size(ELFIO::SHT_SYMTAB));
++
++    ELFIO::symbol_section_accessor symbols(writer, symtab);
++    ELFIO::string_section_accessor strings(strtab);
++    symbols.add_symbol(strings, "", 0, 0,
++                       ELFIO::STB_LOCAL, ELFIO::STT_NOTYPE, 0, ELFIO::SHN_UNDEF);
++    symbols.add_symbol(strings, "slots", 0x00100000u, 0x10u,
++                       ELFIO::STB_GLOBAL, ELFIO::STT_FUNC, 0, text->get_index());
++
++    ELFIO::segment *textSegment = writer.segments.add();
++    textSegment->set_type(ELFIO::PT_LOAD);
++    textSegment->set_flags(ELFIO::PF_R | ELFIO::PF_X);
++    textSegment->set_align(0x1000);
++    textSegment->add_section_index(text->get_index(), text->get_addr_align());
++
++    return writer.save(elfPath.string());
++}
++
+ static bool writeMinimalMipsElfWithAddressTakenCallbacks(const std::filesystem::path &elfPath,
+                                                          bool includePartialDwarf = false)
+ {
+@@ -1390,6 +1442,136 @@ void register_ps2_recompiler_tests()
+             std::filesystem::remove(configPath, removeError);
+         });
+ 
++        tc.Run("config manager parses WotM remap sites", [](TestCase &t) {
++            const auto uniqueSuffix = std::to_string(
++                static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count()));
++            const std::filesystem::path configPath =
++                std::filesystem::temp_directory_path() / ("ps2recomp-remap-" + uniqueSuffix + ".toml");
++
++            std::ofstream configFile(configPath);
++            t.IsTrue(static_cast<bool>(configFile), "temp config file should be writable");
++            if (!configFile)
++            {
++                return;
++            }
++            configFile << "[general]\n";
++            configFile << "input = \"dummy.elf\"\n";
++            configFile << "output = \"out\"\n\n";
++            configFile << "[[remap]]\n";
++            configFile << "address = 0x13784C\n";
++            configFile << "windows = [[0x3C5E20, 0x88C80, 0x7B3C9180], [0x7DEDB80, 0x111900, 0x84C36E80]]\n\n";
++            configFile << "[[remap]]\n";
++            configFile << "address = 0x137888\n";
++            configFile << "windows = [[0x3D39DC, 0x20, 0x7BB2C624]]\n";
++            configFile.close();
++
++            ConfigManager manager(configPath.string());
++            const RecompilerConfig config = manager.loadConfig();
++
++            t.Equals(config.remaps.size(), static_cast<size_t>(2), "two remap sites should load");
++            const auto value = config.remaps.find(0x13784C);
++            t.IsTrue(value != config.remaps.end() && value->second.size() == 2, "the value site has its two windows");
++            if (value != config.remaps.end() && value->second.size() == 2)
++            {
++                t.Equals(value->second[1].lo, 0x7DEDB80u, "lo parses");
++                t.Equals(value->second[1].span, 0x111900u, "span parses");
++                t.Equals(value->second[1].delta, 0x84C36E80u, "a delta past 2^31 parses as the 32-bit word");
++            }
++            const auto address = config.remaps.find(0x137888);
++            t.IsTrue(address != config.remaps.end() && address->second.size() == 1 && address->second[0].delta == 0x7BB2C624u,
++                     "the address site has its window");
++
++            std::error_code removeError;
++            std::filesystem::remove(configPath, removeError);
++        });
++
++        tc.Run("config manager refuses a WotM remap site with no window or listed twice", [](TestCase &t) {
++            const auto refused = [&](const std::string &remaps) {
++                const auto uniqueSuffix = std::to_string(
++                    static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count()));
++                const std::filesystem::path configPath =
++                    std::filesystem::temp_directory_path() / ("ps2recomp-remap-bad-" + uniqueSuffix + ".toml");
++                {
++                    std::ofstream configFile(configPath);
++                    configFile << "[general]\ninput = \"dummy.elf\"\noutput = \"out\"\n\n" << remaps;
++                }
++                bool threw = false;
++                try
++                {
++                    ConfigManager(configPath.string()).loadConfig();
++                }
++                catch (const std::exception &)
++                {
++                    threw = true;
++                }
++                std::error_code removeError;
++                std::filesystem::remove(configPath, removeError);
++                return threw;
++            };
++            t.IsTrue(refused("[[remap]]\naddress = 0x1000\nwindows = []\n"), "a site with no window");
++            t.IsTrue(refused("[[remap]]\naddress = 0x1000\nwindows = [[1, 2, 3]]\n[[remap]]\naddress = 0x1000\nwindows = [[4, 5, 6]]\n"),
++                     "a site listed twice");
++            t.IsTrue(!refused("[[remap]]\naddress = 0x1000\nwindows = [[1, 2, 3]]\n"), "one site with a window loads");
++        });
++
++        tc.Run("a WotM remap site never translated fails the output, a translated one passes", [](TestCase &t) {
++            for (const uint32_t site : {0x00200000u, 0x00100000u, 0x00100008u})
++            {
++                const std::string uniqueSuffix =
++                    std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
++                const std::filesystem::path tempRoot =
++                    std::filesystem::temp_directory_path() / ("ps2recomp-remap-sites-" + uniqueSuffix);
++                const std::filesystem::path elfPath = tempRoot / "remap.elf";
++                const std::filesystem::path configPath = tempRoot / "remap.toml";
++                const std::filesystem::path outputPath = tempRoot / "output";
++                std::filesystem::create_directories(tempRoot);
++
++                const bool elfWritten = writeMinimalMipsElfWithRemapSites(elfPath);
++                bool configWritten = writeRecompilerTestConfig(configPath, elfPath, outputPath, {});
++                {
++                    std::ofstream config(configPath, std::ios::app);
++                    config << "\n[[remap]]\naddress = " << site << "\nwindows = [[0x1000, 0x10, 0x100]]\n";
++                    configWritten = configWritten && static_cast<bool>(config);
++                }
++                t.IsTrue(elfWritten && configWritten, "remap site inputs should be generated");
++                if (elfWritten && configWritten)
++                {
++                    PS2Recompiler recompiler(configPath.string());
++                    t.IsTrue(recompiler.initialize() && recompiler.recompile(), "the ELF recompiles");
++                    bool threw = false;
++                    try
++                    {
++                        recompiler.generateOutput();
++                    }
++                    catch (const std::exception &)
++                    {
++                        threw = true;
++                    }
++                    // 0x200000 is in no function; 0x100000 is the load and 0x100008 the ADDU in the delay slot
++                    t.Equals(threw, site == 0x00200000u,
++                             "only the site in no function fails the output (site " + std::to_string(site) + ")");
++                    if (site != 0x00200000u)
++                    {
++                        std::string generated;
++                        for (const auto &entry : std::filesystem::directory_iterator(outputPath))
++                        {
++                            if (entry.path().filename().string().rfind("slots", 0) == 0)
++                            {
++                                std::ifstream file(entry.path());
++                                generated.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
++                            }
++                        }
++                        t.IsTrue(generated.find(site == 0x00100000u ? "g_wotmSlotsPast16 && remapAddr - 0x1000u < 0x10u" : "g_wotmSlotsPast16 && remapValue - 0x1000u < 0x10u") !=
++                                     std::string::npos,
++                                 "the translated function carries the remap (site " + std::to_string(site) + ")");
++                    }
++                }
++
++                std::error_code removeError;
++                std::filesystem::remove_all(tempRoot, removeError);
++            }
++        });
++
+         tc.Run("config manager loads modern and legacy guest entry hints", [](TestCase &t) {
+             const auto uniqueSuffix = std::to_string(
+                 static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count()));
 diff --git a/ps2xTest/src/ps2_runtime_io_tests.cpp b/ps2xTest/src/ps2_runtime_io_tests.cpp
 index 4f979be..03042b7 100644
 --- a/ps2xTest/src/ps2_runtime_io_tests.cpp
@@ -7283,7 +7812,7 @@ index 4f979be..03042b7 100644
 +    });
  }
 diff --git a/ps2xTest/src/ps2_runtime_kernel_tests.cpp b/ps2xTest/src/ps2_runtime_kernel_tests.cpp
-index 63b12d9..e001558 100644
+index 63b12d9..94eae7c 100644
 --- a/ps2xTest/src/ps2_runtime_kernel_tests.cpp
 +++ b/ps2xTest/src/ps2_runtime_kernel_tests.cpp
 @@ -4,6 +4,7 @@
@@ -7294,7 +7823,143 @@ index 63b12d9..e001558 100644
  
  #include <array>
  #include <atomic>
-@@ -1082,9 +1083,9 @@ void register_ps2_runtime_kernel_tests()
+@@ -12,9 +13,44 @@
+ #include <sstream>
+ #include <thread>
+ #include <vector>
++#include <regex>
++#include "ps2recomp/code_generator.h"
++#include "ps2recomp/instructions.h"
+ 
+ using namespace ps2_syscalls;
+ 
++// WotM: the code CodeGenerator::withRemap writes for a remap site, both as text (compared with what the generator writes) and compiled
++// here as `name` (run on guest RAM), so what runs is what the recompiler emits
++#define WOTM_REMAP_CODE(name, ...)                     \
++    const std::string name##Text = #__VA_ARGS__;      \
++    auto name = [&]() { __VA_ARGS__ };
++
++namespace
++{
++    std::string sameSpacing(const std::string &code) { return std::regex_replace(code, std::regex("\\s+"), " "); }
++
++    ps2recomp::Instruction remapInst(uint32_t opcode, uint32_t function, uint32_t rs, uint32_t rt, uint32_t rd, uint32_t simm)
++    {
++        ps2recomp::Instruction inst{};
++        inst.address = 0x1000u;
++        inst.opcode = opcode;
++        inst.function = function;
++        inst.rs = rs;
++        inst.rt = rt;
++        inst.rd = rd;
++        inst.immediate = simm & 0xFFFFu;
++        inst.simmediate = simm;
++        return inst;
++    }
++
++    std::string remapText(const ps2recomp::Instruction &inst, const std::vector<ps2recomp::RemapWindow> &windows)
++    {
++        ps2recomp::CodeGenerator gen({}, {});
++        gen.setRemaps({{inst.address, windows}});
++        return sameSpacing(gen.translateInstruction(inst));
++    }
++}
++
+ namespace
+ {
+     constexpr uint32_t K_PARAM_ADDR = 0x1000u;
+@@ -572,6 +608,90 @@ void register_ps2_runtime_kernel_tests()
+                      "SET_GPR_U32 must preserve the upper 64 bits of the 128-bit GPR");
+         });
+ 
++        tc.Run("WotM remap of ADDU moves the result only with slots past 16 on, sign-extended, and back down", [](TestCase &t)
++        {
++            TestEnv env;
++            uint8_t *rdram = env.rdram.data();
++            R5900Context *ctx = &env.ctx;
++            PS2Runtime *runtime = &env.runtime;
++            (void)rdram;
++            (void)runtime;
++            const auto addu = remapInst(ps2recomp::OPCODE_SPECIAL, ps2recomp::SPECIAL_ADDU, 16, 3, 16, 0);
++
++            WOTM_REMAP_CODE(step, { SET_GPR_S32(ctx, 16, (int32_t)ADD32(GPR_U32(ctx, 16), GPR_U32(ctx, 3)));
++                { const uint32_t remapValue = GPR_U32(ctx, 16); if (g_wotmSlotsPast16 && remapValue - 0x1000u < 0x100u) SET_GPR_S32(ctx, 16, (int32_t)(remapValue + 0x7f000u)); else if (g_wotmSlotsPast16 && remapValue - 0x7ff00u < 0x100u) SET_GPR_S32(ctx, 16, (int32_t)(remapValue + 0xfff81000u)); } })
++            t.Equals(remapText(addu, {{0x1000u, 0x100u, 0x7F000u}, {0x7FF00u, 0x100u, 0xFFF81000u}}), sameSpacing(stepText),
++                     "the code run here is the generator's");
++
++            const auto run = [&](bool on, uint32_t s0, uint32_t v1) {
++                g_wotmSlotsPast16 = on;
++                SET_GPR_U32(ctx, 16, s0);
++                SET_GPR_U32(ctx, 3, v1);
++                step();
++                g_wotmSlotsPast16 = false;
++                return GPR_U32(ctx, 16);
++            };
++            t.Equals(run(false, 0xF80u, 0x80u), 0x1000u, "off: the window's first value stays (a 16-slot loop's end)");
++            t.Equals(run(true, 0xF80u, 0x80u), 0x80000u, "on: it moves onto the table");
++            t.Equals(run(true, 0x1000u, 0x100u), 0x1100u, "past the window stays");
++            t.Equals(run(true, 0x80000u, 0xFFFFFF00u), 0xF00u, "one step down from the table comes back below the window");
++
++            WOTM_REMAP_CODE(high, { SET_GPR_S32(ctx, 16, (int32_t)ADD32(GPR_U32(ctx, 16), GPR_U32(ctx, 3)));
++                { const uint32_t remapValue = GPR_U32(ctx, 16); if (g_wotmSlotsPast16 && remapValue - 0x1000u < 0x100u) SET_GPR_S32(ctx, 16, (int32_t)(remapValue + 0x80000000u)); } })
++            t.Equals(remapText(addu, {{0x1000u, 0x100u, 0x80000000u}}), sameSpacing(highText), "the code run here is the generator's");
++            g_wotmSlotsPast16 = true;
++            SET_GPR_U32(ctx, 16, 0x1000u);
++            SET_GPR_U32(ctx, 3, 0u);
++            high();
++            g_wotmSlotsPast16 = false;
++            t.Equals(static_cast<uint64_t>(_mm_extract_epi64(ctx->r[16], 0)), 0xFFFFFFFF80001000ull,
++                     "a moved value sign-extends as the ADDU's own result does");
++        });
++
++        tc.Run("WotM remap of LW and SW accesses the moved address only with slots past 16 on, and marks its page", [](TestCase &t)
++        {
++            TestEnv env;
++            uint8_t *rdram = env.rdram.data();
++            R5900Context *ctx = &env.ctx;
++            PS2Runtime *runtime = &env.runtime;
++            const std::vector<ps2recomp::RemapWindow> windows = {{0x1000u, 0x20u, 0x100000u}};
++
++            WOTM_REMAP_CODE(load, { const uint32_t remapAddr = ADD32(GPR_U32(ctx, 2), 16); if (g_wotmSlotsPast16 && remapAddr - 0x1000u < 0x20u) SET_GPR_S32(ctx, 2, (int32_t)READ32(remapAddr + 0x100000u)); else { SET_GPR_S32(ctx, 2, (int32_t)READ32(ADD32(GPR_U32(ctx, 2), 16))); } })
++            t.Equals(remapText(remapInst(ps2recomp::OPCODE_LW, 0, 2, 2, 0, 16), windows), sameSpacing(loadText),
++                     "the load run here is the generator's");
++            WOTM_REMAP_CODE(store, { const uint32_t remapAddr = ADD32(GPR_U32(ctx, 2), 16); if (g_wotmSlotsPast16 && remapAddr - 0x1000u < 0x20u) WRITE32(remapAddr + 0x100000u, GPR_U32(ctx, 19)); else { WRITE32(ADD32(GPR_U32(ctx, 2), 16), GPR_U32(ctx, 19)); } })
++            t.Equals(remapText(remapInst(ps2recomp::OPCODE_SW, 0, 2, 19, 0, 16), windows), sameSpacing(storeText),
++                     "the store run here is the generator's");
++
++            const uint32_t home = 0x11111111u, moved = 0x22222222u;
++            std::memcpy(rdram + 0x1000u, &home, 4);
++            std::memcpy(rdram + 0x101000u, &moved, 4);
++            const auto loaded = [&](bool on) {
++                g_wotmSlotsPast16 = on;
++                SET_GPR_U32(ctx, 2, 0xFF0u);   // the base is also the destination
++                load();
++                g_wotmSlotsPast16 = false;
++                return GPR_U32(ctx, 2);
++            };
++            t.Equals(loaded(false), home, "off: the original address");
++            t.Equals(loaded(true), moved, "on: the moved address, though the load overwrites its own base");
++
++            std::memset(g_ps2WrittenPages, 0, sizeof g_ps2WrittenPages);
++            g_wotmSlotsPast16 = true;
++            SET_GPR_U32(ctx, 2, 0xFF0u);
++            SET_GPR_U32(ctx, 19, 0x33333333u);
++            store();
++            g_wotmSlotsPast16 = false;
++            uint32_t at = 0;
++            std::memcpy(&at, rdram + 0x101000u, 4);
++            t.Equals(at, 0x33333333u, "on: the store goes to the moved address");
++            std::memcpy(&at, rdram + 0x1000u, 4);
++            t.Equals(at, home, "and leaves the original");
++            t.IsTrue(g_ps2WrittenPages[0x101000u >> PS2_PAGE_SHIFT] == 1u && g_ps2WrittenPages[0x1000u >> PS2_PAGE_SHIFT] == 0u,
++                     "the moved store marks its own page for the rollback snapshot");
++            (void)runtime;
++        });
++
+         tc.Run("CreateThread and CreateSema decode the exact PS2SDK EE layouts", [](TestCase &t)
+         {
+             TestEnv env;
+@@ -1082,9 +1202,9 @@ void register_ps2_runtime_kernel_tests()
          tc.Run("SetupThread exposes stable main stack metadata through ReferThreadStatus", [](TestCase &t)
          {
              TestEnv env;
@@ -7306,7 +7971,7 @@ index 63b12d9..e001558 100644
              constexpr uint32_t kMainGp = 0x0036A7F0u;
  
              env.ctx.pc = 0x00100000u;
-@@ -1564,4 +1565,117 @@ void register_ps2_runtime_kernel_tests()
+@@ -1564,4 +1684,117 @@ void register_ps2_runtime_kernel_tests()
                       "GetEntryAddress should read and return the handler address from the table");
          });
      });

@@ -60,7 +60,7 @@ namespace
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
                     "                    [--server-clock] [--thin-stream]]\n"
-                    "                   [--copy-secret-file <file> --copy-listen <internal IP>[:7779]]\n"
+                    "                   [--copy-secret-file <file> --copy-listen <internal IP>[:7779] [--copy-wake <script> [--copy-wake-idle <minutes>]]]\n"
                     "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
                     "       wotm_server --master [--port 7778]\n"
                     "       wotm_server --copy-host <server internal IP>[:7779] --copy-secret-file <file> --sim-exe <wotm> --sim-elf <SCUS_971.97>\n"
@@ -106,6 +106,10 @@ namespace
                     "              --server-clock and --thin-stream apply to the fights that have one\n"
                     "  --copy-listen  with --copy-secret-file: the copy hosts' own TCP port, on this internal address only (never the public\n"
                     "              lobby port; let the firewall take it from the copy VM alone)\n"
+                    "  --copy-wake    with --world and --copy-secret-file: script run detached as `<script> start` on JOIN/WATCH WRLD while no\n"
+                    "              copy host is connected (at most once a minute) and `<script> stop` after --copy-wake-idle minutes (default 15)\n"
+                    "              with nobody in the world (see tools/copy_vm.sh)\n"
+                    "  --copy-wake-idle  with --copy-wake: minutes with an empty world before running `<script> stop` (default 15, at least 1)\n"
                     "  --turn-secret-file  turn voice chat on: the coturn relay's shared secret (static-auth-secret), read from this file\n"
                     "  --turn-urls      the relay's turn: URLs the pages get, comma-separated (e.g. turn:ws.playwotm.com:3478?transport=udp,\n"
                     "                   turn:ws.playwotm.com:3478?transport=tcp)\n"
@@ -128,7 +132,7 @@ namespace
 int main(int argc, char **argv)
 {
     wotm_net::ServerConfig cfg;
-    bool master = false, portGiven = false;
+    bool master = false, portGiven = false, copyWakeIdleGiven = false;
     std::string copyHost, copyListen, copyIdleCommand;   // --copy-host <server>[:port], --copy-listen <IP>[:port], --copy-host-idle-command
     int copyIdleMin = 0;                                  // --copy-host-idle
     for (int i = 1; i < argc; ++i)
@@ -226,6 +230,13 @@ int main(int argc, char **argv)
             copyHost = argv[++i];
         else if (a == "--copy-listen" && hasValue)
             copyListen = argv[++i];
+        else if (a == "--copy-wake" && hasValue)
+            cfg.copyWake = argv[++i];
+        else if (a == "--copy-wake-idle" && hasValue)
+        {
+            cfg.copyIdleSleepMs = std::max(1, std::atoi(argv[++i])) * 60000;
+            copyWakeIdleGiven = true;
+        }
         else if (a == "--copy-host-idle" && hasValue)
             copyIdleMin = std::max(0, std::atoi(argv[++i]));
         else if (a == "--copy-host-idle-command" && hasValue)
@@ -262,6 +273,16 @@ int main(int argc, char **argv)
     if (copyHost.empty() && !cfg.simExe.empty() && !cfg.copySecret.empty())
     {
         std::fprintf(stderr, "wotm_server: the copy runs here (--sim-exe) or on a copy host (--copy-secret-file), not both\n");
+        return usage();
+    }
+    if (copyWakeIdleGiven && cfg.copyWake.empty())
+    {
+        std::fprintf(stderr, "wotm_server: --copy-wake-idle needs --copy-wake\n");
+        return usage();
+    }
+    if (!cfg.copyWake.empty() && (!copyHost.empty() || !cfg.simExe.empty() || cfg.copySecret.empty() || !cfg.world))
+    {
+        std::fprintf(stderr, "wotm_server: --copy-wake needs --world and --copy-secret-file (not --sim-exe or --copy-host)\n");
         return usage();
     }
     if (cfg.serverClock && cfg.simExe.empty() && cfg.copySecret.empty())
