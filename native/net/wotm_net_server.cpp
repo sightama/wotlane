@@ -212,6 +212,8 @@ namespace wotm_net
         l.ghosts.clear();
         l.bans.clear();
         l.worldCounting = false;
+        l.worldStarter = -1;
+        l.worldBotsOff = false;
         l.worldEndsAt = {};
         l.worldVote.clear();
         l.worldRotating = false;
@@ -668,16 +670,19 @@ namespace wotm_net
         for (const Lobby::Ghost &g : l.ghosts)   // a member whose page is reloading keeps its name
             if (g.name == name)
                 return void(c.link->sendLine("ERROR name already taken in the lobby"));
-        if (nameInMatch(l, name, true))   // a watcher whose lobby connection went is still in the match under its name
+        if (nameInMatch(l, name, true) || nameInMatch(l, name, false))   // a watcher or fighter whose lobby connection went keeps its name in the match
             return void(c.link->sendLine("ERROR name already taken in the lobby"));
         std::string err;
-        const bool midFight = l.world && l.match;   // a mid-fight joiner plays the species of the bot whose seat it takes
-        if (!midFight && !monsterFits(l, pick, err))
+        const bool midFightDropIn = l.world && l.match && !l.match->botsOff;   // a mid-fight drop-in joiner plays the species of the bot whose seat it takes
+        const bool restartBotsOff = l.world && l.match && l.match->botsOff;    // a bots-off fight restarts on the same city with the new player
+        if (!midFightDropIn && !monsterFits(l, pick, err))
             return void(c.link->sendLine("ERROR " + err));
         leaveLobby(ci);
+        if (restartBotsOff)
+            restartWorldForJoin(li, name);
         c.watcher = false;
         addMember(ci, li, name, pick);
-        if (midFight)
+        if (midFightDropIn)
             reserveSeat(ci, l, takeableSeat(*l.match, pick.monster));
     }
 
@@ -1479,11 +1484,21 @@ namespace wotm_net
                 fighters = static_cast<int>(std::count_if(l.match->slots.begin(), l.match->slots.end(), [](const Slot &s) { return !s.gone; }));
             if (fighters >= cfg_.maxPlayers)
                 return "ERROR world-full all " + std::to_string(cfg_.maxPlayers) + " places in the world are taken";
-            if (l.match && l.match->clock.on && c.wire < proto::kWireClock)
-                return "ERROR world-busy the fight on runs on the server's clock, which this page does not know; reload the page";
-            if (l.match && (!l.match->dropIn || c.wire < proto::kWireDropIn || takeableSeat(*l.match, 0) < 0))
-                return "ERROR world-busy a fight is on (" + std::to_string(fighters) + "/" + std::to_string(cfg_.maxPlayers) +
-                       ") and the seats a joiner can take are all held; try again soon";
+            if (l.match && l.match->botsOff)
+            {
+                if (fighters >= 2 && cfg_.worldRestartCooldownMs > 0 &&
+                    Clock::now() - l.match->created < std::chrono::milliseconds(cfg_.worldRestartCooldownMs))
+                    return "ERROR world-busy a fight just started (" + std::to_string(fighters) + "/" + std::to_string(cfg_.maxPlayers) +
+                           "); try again in a few seconds";
+            }
+            else
+            {
+                if (l.match && l.match->clock.on && c.wire < proto::kWireClock)
+                    return "ERROR world-busy the fight on runs on the server's clock, which this page does not know; reload the page";
+                if (l.match && (!l.match->dropIn || c.wire < proto::kWireDropIn || takeableSeat(*l.match, 0) < 0))
+                    return "ERROR world-busy a fight is on (" + std::to_string(fighters) + "/" + std::to_string(cfg_.maxPlayers) +
+                           ") and the seats a joiner can take are all held; try again soon";
+            }
             if (!l.build.empty() && l.build != c.build)
                 return "ERROR build differs from the world's (" + l.build + "); reload the page for the current wotlane";
             return {};
@@ -1640,6 +1655,7 @@ namespace wotm_net
             {
                 l.diagFile = archive_.begin(l.code, "lobby");
                 l.worldCounting = true;
+                l.worldStarter = ci;
                 l.worldStartAt = Clock::now() + std::chrono::milliseconds(cfg_.worldStartWaitMs);
             }
             sendWorld(li);
@@ -1701,7 +1717,11 @@ namespace wotm_net
         {
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(l.worldStartAt - l.worldLastLine).count();
             line += " start_in=" + std::to_string(std::max<long long>(0, (left + 999) / 1000));
+            if (l.worldStarter >= 0 && static_cast<size_t>(l.worldStarter) < conns_.size() && conns_[static_cast<size_t>(l.worldStarter)])
+                line += " starter=" + conns_[static_cast<size_t>(l.worldStarter)]->name;
         }
+        if ((l.match && l.match->botsOff) || (!l.match && l.worldBotsOff))
+            line += " bots=0";
         const std::string watching = " watching=" + std::to_string(watcherCount(l));   // level 5 clients also hear how many watch
         for (int m : l.members)
             if (const Conn &c = *conns_[static_cast<size_t>(m)]; c.wire >= 2)
@@ -1772,6 +1792,44 @@ namespace wotm_net
         finishMatchIfEveryoneGone(li);
     }
 
+    // a friend joined a running bots-off fight: end the fight on the same city (same reload/auto-rejoin path as rotateWorld) and keep
+    // bots off into the fresh waiting countdown that the joiner starts next
+    void Server::restartWorldForJoin(int li, const std::string &joinerName)
+    {
+        Lobby &l = lobbies_[static_cast<size_t>(li)];
+        const std::string stage = l.stage;
+        const std::string line = "WORLD " + l.code + " rotating stage=" + stage + " next=" + stage + " joiner=" + joinerName;
+        for (int m : l.members)
+            if (conns_[static_cast<size_t>(m)]->wire >= 2)
+                conns_[static_cast<size_t>(m)]->link->sendLine(line);
+        log("lobby %s: %s joined a bots-off fight on stage %s; restarting the fight", l.code.c_str(), joinerName.c_str(), stage.c_str());
+        diagEvent(l, "event=world_restart stage=" + stage + " joiner=" + joinerName);
+        l.worldRotating = true;
+        Match &m = *l.match;
+        const std::string reason = "world-rotating next=" + stage + " joiner=" + joinerName + " " + joinerName + " joined; restarting the fight";
+        for (size_t si = 0; si < m.slots.size(); ++si)
+        {
+            Slot &s = m.slots[si];
+            if (s.gone)
+                continue;
+            if (s.peer)
+            {
+                dataOf(s.peer) = nullptr;
+                refuse(s.peer, reason);
+            }
+            dropSlot(m, static_cast<int>(si), false);
+        }
+        dropWatchers(m, reason);
+        const std::vector<int> rest = l.members;
+        for (int ci : rest)
+        {
+            conns_[static_cast<size_t>(ci)]->link->sendLine("LEFT " + l.code);
+            leaveLobby(ci);
+        }
+        finishMatchIfEveryoneGone(li);
+        l.worldBotsOff = true;
+    }
+
     // VOTE <stage>: a world member's choice of the next city while the vote is open; voting again moves the vote
     void Server::castVote(int ci, const std::vector<std::string> &w)
     {
@@ -1807,7 +1865,28 @@ namespace wotm_net
             return void(c.link->sendLine("ERROR join a lobby first"));
         Lobby &l = lobbies_[static_cast<size_t>(c.lobby)];
         if (l.world)
-            return void(c.link->sendLine("ERROR the world's stage, wins and modifiers are fixed"));
+        {
+            const std::map<std::string, std::string> kv = proto::keyValues(w);
+            if (kv.size() != 1 || !kv.count("bots"))
+                return void(c.link->sendLine("ERROR the world's stage, wins and modifiers are fixed"));
+            if (l.match || !l.worldCounting)
+                return void(c.link->sendLine("ERROR the world fight has already started"));
+            if (l.worldStarter != ci)
+                return void(c.link->sendLine("ERROR only the player who started the countdown can turn bots on or off"));
+            const std::string &v = kv.at("bots");
+            if (v != "0" && v != "1")
+                return void(c.link->sendLine("ERROR bots= takes 0 (off) or 1 (on)"));
+            const bool off = v == "0";
+            if (off != l.worldBotsOff)
+            {
+                l.worldBotsOff = off;
+                log("lobby %s: %s turned bots %s", l.code.c_str(), c.name.c_str(), off ? "off" : "on");
+                diagEvent(l, "event=world_bots player=" + c.name + " bots=" + (off ? "0" : "1"));
+            }
+            sendSettings(c.lobby);
+            sendWorld(c.lobby);
+            return;
+        }
         if (l.host != ci)
             return void(c.link->sendLine("ERROR only the lobby owner can change the stage, wins and modifiers"));
         const std::map<std::string, std::string> kv = proto::keyValues(w);
@@ -1999,6 +2078,18 @@ namespace wotm_net
         {
             const std::vector<int> rest = fighters(l);   // a watcher never owns the lobby
             l.host = rest.empty() ? -1 : rest.front();
+        }
+        if (l.world && !l.match)
+        {
+            const std::vector<int> rest = fighters(l);
+            if (rest.empty())
+            {
+                l.worldCounting = false;
+                l.worldStarter = -1;
+                l.worldBotsOff = false;
+            }
+            else if (l.worldStarter == ci)
+                l.worldStarter = rest.front();
         }
         log("lobby %s: %s left", l.code.c_str(), c.name.c_str());
         capLingering(li);
@@ -2490,7 +2581,8 @@ namespace wotm_net
 
     std::string Server::settingsLine(const Lobby &l) const
     {
-        return "SETTINGS " + l.code + " stage=" + l.stage + " wins=" + std::to_string(l.wins) + " mods=" + l.mods + (l.voiceOff ? " voice=0" : "");
+        return "SETTINGS " + l.code + " stage=" + l.stage + " wins=" + std::to_string(l.wins) + " mods=" + l.mods +
+               (l.voiceOff ? " voice=0" : "") + (l.world && l.worldBotsOff ? " bots=0" : "");
     }
 
     void Server::sendSettings(int li)
@@ -2512,10 +2604,12 @@ namespace wotm_net
         m->lobby = li;
         m->created = Clock::now();
         const int humans = static_cast<int>(seated.size());
+        m->botsOff = l.world && l.worldBotsOff;
+        l.worldStarter = -1;
         // a world fight whose members all know drop-in (proto::kWireDropIn) seats every place so that a late joiner has a bot's seat
-        // to take: the humans take seats 1 to 4 first (the game's player seats), then 5 to 8; the rest are bots
-        m->dropIn = l.world && std::all_of(seated.begin(), seated.end(),
-                                           [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireDropIn; });
+        // to take, unless the countdown starter turned bots off (humans only; a mid-fight joiner restarts the fight on the same city)
+        m->dropIn = l.world && !m->botsOff && std::all_of(seated.begin(), seated.end(),
+                                                          [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireDropIn; });
         const int players = m->dropIn ? cfg_.maxPlayers : humans;
         // the server clock (docs/investigacoes/2026-12-06/server-clock): a world fight with the server's copy whose members all know it
         const bool clockWanted = cfg_.serverClock && l.world && (cfg_.simStart || !cfg_.simExe.empty());
@@ -3623,6 +3717,11 @@ namespace wotm_net
         dropWatchers(*l.match, "the fight is over");
         retireCopy(*l.match);
         l.match.reset();
+        if (l.world)
+        {
+            l.worldStarter = -1;
+            l.worldBotsOff = false;
+        }
         if (!closeIfEmpty(li))
             sendMembers(li);   // tells the members (each one's launcher) the lobby is waiting again
         return true;

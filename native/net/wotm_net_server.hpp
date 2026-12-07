@@ -89,6 +89,8 @@ namespace wotm_net
         std::string worldStages = wotm::worldstages::kDefaultCities;
         int worldRotateMs = 600000;
         int worldVoteMs = 60000;
+        // minimum time a multi-human bots-off world fight runs before a mid-fight joiner may restart it (anti-grief; a solo player is always joined immediately)
+        int worldRestartCooldownMs = 15000;
         // monsters in a world fight (Server::worldMonstersFor: 8 to 16, capped by worldFightMonsters): past the seats, the game's own AIs,
         // nobody's seat. More than 8 needs the clients' big-fight tables (native/wotm_bigfight.hpp) and a pinned worldBuild; 16 puts 4
         // players and 12 AIs in the game
@@ -297,6 +299,7 @@ namespace wotm_net
             uint32_t seed = 0;
             std::string bots;              // the seats the AI held at the start, "" for none
             bool dropIn = false;           // a world fight whose members all know drop-in (proto::kWireDropIn): 8 seats, bots, mid-fight joiners
+            bool botsOff = false;          // world fight started with bots off (SET bots=0): humans only, mid-fight JOIN restarts on the same city
             bool halfRate = false;
             InputTimeline inputs{0, 0};
             // blocks: the 256 block hashes of the lower 32 MB, when sent, then (newer builds) the 256 of the RAM above it in use
@@ -405,6 +408,8 @@ namespace wotm_net
             bool world = false;              // the server-owned global world (ServerConfig::world)
             Clock::time_point worldStartAt{};   // when its match starts (valid while members wait and no match runs)
             bool worldCounting = false;
+            int worldStarter = -1;              // the fighter that started the countdown (may toggle SET bots=0|1 while waiting)
+            bool worldBotsOff = false;          // SET bots=0 during the countdown: seat only the humans, restart on mid-fight JOIN
             Clock::time_point worldLastLine{};   // the last WORLD line sent
             Clock::time_point worldEndsAt{};     // when the fight rotates (set when its match is made; valid while a match runs)
             wotm::worldstages::Vote worldVote;   // the members' votes for the next stage, by connection index (leaveLobby takes a leaver's back)
@@ -481,6 +486,7 @@ namespace wotm_net
         void tickWorld();
         void tickWorldRotation();
         void rotateWorld(int lobby);
+        void restartWorldForJoin(int lobby, const std::string &joinerName);
         void castVote(int conn, const std::vector<std::string> &w);
         bool voteOpen(const Lobby &l) const;
         // WORLD <code> waiting|fighting seats=<n>/<max> [start_in=<s>]: to the world's members at wire level 2
