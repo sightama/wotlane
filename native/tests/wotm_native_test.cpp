@@ -9087,6 +9087,59 @@ TEST(keyboard_layout_4_keeps_custom_keys_and_moves_the_defaults)
     CHECK(kb[st::BCircle] == st::kDefaultKb[st::BCircle]);
 }
 
+// The cases in keyboard_layout4_cases.txt, which web/keybinds.test.mjs runs on the page's readBinds too: the same layout 4 file must
+// give the same keys in the game and on the page. Each file is all layout 4 defaults plus the case's "in" lines
+TEST(keyboard_layout_4_cases_shared_with_the_page)
+{
+    namespace st = wotm::settings;
+    std::ifstream file(std::filesystem::path(__FILE__).parent_path() / "keyboard_layout4_cases.txt");
+    CHECK(file.good());
+    const auto bindOf = [](const std::string &name) {
+        for (int b = 0; b < st::kBinds; ++b)
+            if (name == st::kBindNames[b]) return b;
+        return -1;
+    };
+    struct Line { int bind; uint32_t keys; };
+    struct Case { std::string name; std::vector<Line> in, out; };
+    std::vector<Case> cases;
+    for (std::string line; std::getline(file, line);)
+    {
+        if (line.rfind("case ", 0) == 0) cases.push_back({line.substr(5), {}, {}});
+        const bool in = line.rfind("in KB_", 0) == 0, out = line.rfind("out KB_", 0) == 0;
+        if (!in && !out) continue;
+        const std::string kv = line.substr(in ? 6 : 7);
+        const size_t eq = kv.find('=');
+        const int bind = bindOf(kv.substr(0, eq));
+        CHECK(!cases.empty() && eq != std::string::npos && bind >= 0);
+        if (cases.empty() || bind < 0) continue;
+        (in ? cases.back().in : cases.back().out).push_back({bind, st::parseKb(kv.substr(eq + 1))});
+    }
+    CHECK(cases.size() >= 7);
+    for (const Case &c : cases)
+    {
+        uint32_t kb[st::kBinds];
+        for (int b = 0; b < st::kBinds; ++b) kb[b] = st::kLayout4DefaultKb[b];
+        for (const Line &l : c.in) kb[l.bind] = l.keys;
+        st::migrateKb(4, kb);
+        bool ok = true;
+        for (const Line &l : c.in)
+            ok = ok && (kb[l.bind] == l.keys || std::any_of(c.out.begin(), c.out.end(), [&](const Line &o) { return o.bind == l.bind; }));
+        for (const Line &l : c.out) ok = ok && st::sameKeys(kb[l.bind], l.keys);
+        for (int b = 0; b < st::kBinds; ++b)
+            for (int o = b + 1; o < st::kBinds; ++o)
+                for (const int code : {int(kb[b] & 0xFFFF), int(kb[b] >> 16)})
+                    ok = ok && (!code || (int(kb[o] & 0xFFFF) != code && int(kb[o] >> 16) != code));
+        if (!ok) std::printf("  case %s\n", c.name.c_str());
+        CHECK(ok);
+    }
+}
+
+// An empty KB_ line is a bind with no key (the page writes the strafe lines that way), not one that falls back to its default
+TEST(keyboard_empty_line_is_no_key)
+{
+    CHECK(wotm::settings::parseKb("") == 0);
+}
+
 // A settings file from layout 3 keeps the player's own keys; only the two binds still on layout 3's defaults (Start Enter+Esc, next
 // target Tab+wheel) move to the layout 4 defaults, and from there on as from layout 4. Layouts older than 3 are not migrated (their keys
 // are ignored altogether).

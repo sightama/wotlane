@@ -2,7 +2,7 @@
 // ABOUTME: and apply the next time the game starts, plus the Controls card, your creations and the player's name.
 import { TABS, OPTIONS, optionsOf, choiceFor, readSettings, updateSetting, editSettings } from './settings.js';
 import {
-  MAX_KEYS, PRESETS, assignKey, clearKey, keyNameOfCode, labelOfKey, mouseNameOfButton, presetBinds, readBinds, wheelNameOfDelta, writeBinds,
+  MAX_KEYS, PRESETS, assignKey, bindName, clearKey, keyNameOfCode, labelOfKey, mouseNameOfButton, presetBinds, readBinds, wheelNameOfDelta, writeBinds,
 } from './keybinds.js';
 import { gameRunningElsewhere } from './gamelock.js';
 import { initSaves } from './saves_ui.js';
@@ -136,7 +136,7 @@ export function initSettings({ remember, recall, onPage = () => {} }) {
   let capturing = false;
 
   const keyWords = (name) => labelOfKey(name, layoutMap, globalThis.keyLabel);
-  const nameOf = (bind) => globalThis.CONTROLS.find((c) => c.bind === bind).does;
+  const nameOf = (bind) => bindName(bind, globalThis.CONTROLS, globalThis.ACTIONS);
 
   async function saveKeys(next, notice) {
     const before = binds;

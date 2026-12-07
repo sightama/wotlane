@@ -62,9 +62,13 @@ export const LAYOUT_4_KEYS = {
   TARGET_PREV: ['R', 'WHEEL_UP'], TRIANGLE_CIRCLE: ['1'], CROSS_SQUARE: ['2'], WALK: ['LALT'],
 };
 
-// today's default keys of every bind the page writes: the rows of `controls` and the binds that only had keys in layout 4
+// the native binds that are on no row and never had a default key (pad buttons the actions above drive); a key a player gave one of them
+// in the game's panel is still taken, so the page reads and writes them too
+const KEYLESS_BINDS = ['L1', 'R1', 'L2', 'R2', 'L1_R1', 'L3', 'R3'];
+
+// today's default keys of every native bind: the rows of `controls`, the binds that only had keys in layout 4 and the keyless ones
 function defaultBinds(controls) {
-  const binds = new Map(Object.keys(LAYOUT_4_KEYS).map((b) => [b, []]));
+  const binds = new Map([...KEYLESS_BINDS, ...Object.keys(LAYOUT_4_KEYS)].map((b) => [b, []]));
   for (const c of controls.filter((x) => x.bind)) binds.set(c.bind, [...c.keys]);
   return binds;
 }
@@ -150,4 +154,9 @@ export const PRESETS = [
 // the binds of `controls` with the preset's keys over the defaults
 export function presetBinds(controls, preset) {
   return new Map([...defaultBinds(controls)].map(([b, keys]) => [b, [...(preset.keys[b] ?? keys)]]));
+}
+
+// What a bind is called in the card's notices: its row's words, else its action's (`actions`: controls.js ACTIONS), else its pad name
+export function bindName(bind, controls, actions) {
+  return controls.find((c) => c.bind === bind)?.does ?? actions[bind] ?? bind.replace('_', ' + ');
 }
