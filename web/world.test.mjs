@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldStatusLine, canToggleWorldBots, bindWorldBots, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote } from './world.js';
+import { worldSummary, worldStatusLine, canToggleWorldBots, bindWorldBots, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote, fellBehind } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -299,4 +299,17 @@ test('bindWorldBots toggles bots on click, disables during the request, reports 
   // locked after a restart -> button hides even for the first fighter
   ctl.sync({ ...world, botsLocked: true }, { myName: 'Ana', firstFighter: 'Ana', watching: false });
   assert.equal(button.hidden, true);
+});
+
+test('a fight that took this member out for falling behind rejoins it once a minute, then says what to do', () => {
+  const store = new Map();
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  const server = 'rejected by the server: you were taken out of the match: your device or connection could not keep up (your game was 7.1 s behind the fight; the others play on)';
+  const dropin = "this device can't catch up with the fight (it falls further behind); try again later";
+  assert.deepEqual(fellBehind(storage, server, 1000), { rejoin: true, line: 'Your device fell behind the fight. Rejoining.' });
+  assert.deepEqual(fellBehind(storage, dropin, 30000), { rejoin: false,
+    line: 'Your device fell behind the fight again. Close other apps and tabs, or pick Bots: off, then join again.' });
+  assert.equal(fellBehind(storage, server, 62000).rejoin, true);   // a minute later it may try again
+  assert.equal(fellBehind(storage, 'rejected by the server: world-rotating next=4 the world moves to the next city', 200000), null);
+  assert.equal(fellBehind(undefined, server, 1000).rejoin, true);   // no storage: it still rejoins (the cap is per tab)
 });

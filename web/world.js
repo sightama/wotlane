@@ -151,6 +151,21 @@ export function takeWorldRejoin(storage, now) {
   return ok ? { name: kept.name, monster: kept.monster, watch: kept.watch === true } : null;
 }
 
+// The server takes a member out of a world fight when its game falls 7 s behind the server's clock, and a joiner that can't catch up
+// gives up. The page then rejoins the running fight once (a fresh state from the server's copy), at most once a minute per tab, and
+// otherwise says what helps. `text`: the reason the match stopped. { rejoin, line }, or null when it stopped for another reason
+const BEHIND_KEY = 'wotlane.worldFellBehind';
+const BEHIND_RETRY_MS = 60000;
+export function fellBehind(storage, text, now) {
+  if (!/could not keep up|can't catch up with the fight/.test(String(text))) return null;
+  let last = NaN;
+  try { last = Number(storage?.getItem(BEHIND_KEY)); } catch { /* storage refused */ }
+  if (Number.isFinite(last) && last > 0 && now - last < BEHIND_RETRY_MS)
+    return { rejoin: false, line: 'Your device fell behind the fight again. Close other apps and tabs, or pick Bots: off, then join again.' };
+  try { storage?.setItem(BEHIND_KEY, String(now)); } catch { /* storage refused: no cap, a minute's rejoins at most */ }
+  return { rejoin: true, line: 'Your device fell behind the fight. Rejoining.' };
+}
+
 // the monster ids four other members already play (all four stock costumes taken): the picker greys those out
 export const MAX_PER_SPECIES = 4;
 export function takenSpecies(members, myName) {

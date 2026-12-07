@@ -178,7 +178,8 @@
         const stopped = prompt.stopped(wait);   // refused, desync or connection lost: only the way back is left
         const moving = window.wotmRotationNext(text);   // a world fight that the rotation ended: the page moves on by itself (front.js)
         if (moving) window.wotmWorldRotated?.(moving, window.wotmRotationJoiner?.(text) ?? null);
-        document.getElementById('stallText').textContent = moving ? window.wotmLogStatus(text) : stopped ? `The match stopped: ${text}.` : text + '.';
+        const behind = !moving && stopped ? window.wotmWorldFellBehind?.(text) ?? null : null;   // front.js: a world fight rejoins by itself
+        document.getElementById('stallText').textContent = moving ? window.wotmLogStatus(text) : behind ?? (stopped ? `The match stopped: ${text}.` : text + '.');
         document.getElementById('stallNote').hidden = stopped;
         document.getElementById('keepWaiting').hidden = stopped;
         document.getElementById('leaveMatch').textContent = stopped ? 'Back to the front page' : 'Leave the match';
