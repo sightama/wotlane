@@ -1,10 +1,10 @@
-# Nightly copy of the accounts data (/var/lib/wotlane-accounts) to /var/backups/wotlane-accounts/accounts-<date>.tar.gz, keeping 14 days
-# (the privacy text on the sign-in page promises that a deleted account leaves the backups within 14 days). Run by
-# wotlane-accounts-backup.timer. This guards against a bad write or a bug; a GCP snapshot schedule on the VM's disk guards against losing the disk.
+# Nightly copy of the accounts data (/var/lib/wotlane-accounts) to /var/backups/wotlane-accounts/accounts-<date>.tar.gz, keeping 13 days
+# (the privacy text on the sign-in page promises that a deleted account leaves the backups within 14 days; backup.sh has the details).
+# Run by wotlane-accounts-backup.timer. At the 2 GiB saves cap the folder holds up to about 13 x 2 GiB. This guards against a bad write or a bug; a GCP snapshot schedule on the VM's disk guards against losing the disk.
 [Unit]
 Description=wotlane accounts nightly backup
 
 [Service]
 Type=oneshot
 UMask=0077
-ExecStart=/bin/sh -c 'tar -C /var/lib/wotlane-accounts/ -czf /var/backups/wotlane-accounts/accounts-$(date -u +%%Y%%m%%d).tar.gz . && find /var/backups/wotlane-accounts -name "accounts-*.tar.gz" -mtime +13 -delete'
+ExecStart=/bin/sh /opt/wotlane/accounts/backup.sh /var/lib/wotlane-accounts /var/backups/wotlane-accounts
