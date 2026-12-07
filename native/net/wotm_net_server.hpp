@@ -394,7 +394,7 @@ namespace wotm_net
                                                        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
             static_assert(proto::kMaxPlayers == 16, "sceneFrame: one kNoFrame per seat");
             std::shared_ptr<const std::vector<uint8_t>> scene[proto::kMaxPlayers];
-            uint8_t sceneSeats = 0;
+            uint32_t sceneSeats = 0;
             int sceneSeatsTo = -1;
             std::vector<proto::Score> scores;
             // the server clock (ServerConfig::serverClock): `inputs` holds the sealed frames only, what members send waits in `proposals`

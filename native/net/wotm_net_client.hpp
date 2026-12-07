@@ -112,7 +112,7 @@ namespace wotm_net
         // for seat n). A thin spectator (MATCH thin=1): the seat it follows, and true with the newest whole frame of the copy's drawing
         // (and the seat it is drawn for), once; false when none newer came
         void sendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat = 0);
-        uint8_t sceneSeats() const;
+        uint32_t sceneSeats() const;
         void sendSceneSeat(uint8_t seat);
         bool takeScene(uint32_t &frame, std::vector<uint8_t> &bytes, uint8_t *seat = nullptr);
         // what came so far: frames of drawing opened, the bytes they took on the wire (packed), and whole frames that did not open (one
@@ -189,7 +189,7 @@ namespace wotm_net
         // by seat, the newest frame of the copy's drawing not sent yet, in parts (sent once the frames before have left:
         // Transport::drained); and the seats thin spectators follow, as the server says
         std::map<uint8_t, std::vector<std::vector<uint8_t>>> sceneQueue_;
-        uint8_t sceneSeats_ = 0;
+        uint32_t sceneSeats_ = 0;
         // the copy's drawing arriving (a thin spectator): its parts put together, every frame unpacked against the one before (so none
         // can be skipped), the newest kept for takeScene
         proto::SceneAssembly sceneIn_;

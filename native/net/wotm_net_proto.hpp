@@ -31,15 +31,18 @@ namespace wotm_net::proto
     // frames come packed with zstd against the frame before (wotm_net_scenezip.hpp); 9: a thin spectator follows a seat (SceneSeat), each
     // frame names the seat it is drawn for, and the server tells its copy every seat followed (SceneSeats); only a client at 9 is one;
     // 10: a thin player, a member that runs no game, holds a seat in a world fight on the server clock (MATCH thin=1 to a member, and
-    // with join=1 no state: the seat is its own from its takeover once it says it is ready)
-    constexpr int kWire = 10;
+    // with join=1 no state: the seat is its own from its takeover once it says it is ready); 11: thin clients follow seats past 8 (SceneSeats
+    // carries the whole mask after its first byte when a seat past 8 is followed), and a thin player holds a seat past 8
+    constexpr int kWire = 11;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
     constexpr int kWireClock = 6;
     constexpr int kWireThin = 9;
     constexpr int kWireThinPlayer = 10;
+    constexpr int kWireWideSeats = 11;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
-    constexpr int kSceneSeats = 8;    // the seats a server's copy draws for thin clients (its game views and chase cameras): a mask of 8
+    constexpr int kSceneSeats = 32;   // the seats a server's copy draws for thin clients (its game views and chase cameras): a mask of 32
+    constexpr int kSceneSeatsByte = 8;   // the seats in SceneSeats' first byte, all a client or copy below kWireWideSeats knows
     constexpr int kMaxPlayers = 16;   // 4 in the game's player slots and up to 12 in AI slots driven by the network (wotm_multi.inc); past 8 the world only
     constexpr uint16_t kDefaultPort = 7777;
     constexpr uint16_t kDefaultMasterPort = 7778;   // the master server (list of public servers, wotm_net_master.hpp)
@@ -196,7 +199,7 @@ namespace wotm_net::proto
     };
     struct SceneSeats
     {
-        uint8_t seats = 0;   // bit n: seat n is followed
+        uint32_t seats = 0;   // bit n: seat n is followed
     };
     struct ThinStart
     {
@@ -623,7 +626,7 @@ namespace wotm_net::proto
     {
         Reader r(b, Type::SceneSeat);
         m.seat = r.u8();
-        return r.done() && m.seat < kSceneSeats;
+        return r.done() && m.seat < kSceneSeats && m.seat < kMaxPlayers;
     }
     inline std::vector<uint8_t> encode(const ThinStart &m)
     {
@@ -640,14 +643,22 @@ namespace wotm_net::proto
     inline std::vector<uint8_t> encode(const SceneSeats &m)
     {
         Writer w(Type::SceneSeats);
-        w.u8(m.seats);
+        w.u8(static_cast<uint8_t>(m.seats));
+        if (m.seats >> kSceneSeatsByte)   // a seat past 8 (kWireWideSeats): the whole mask follows
+            w.u32(m.seats);
         return w.take();
     }
     inline bool decode(const std::vector<uint8_t> &b, SceneSeats &m)
     {
         Reader r(b, Type::SceneSeats);
         m.seats = r.u8();
-        return r.done();
+        if (r.done())
+            return true;
+        const uint32_t whole = r.u32();
+        if (!r.done() || static_cast<uint8_t>(whole) != m.seats)
+            return false;
+        m.seats = whole;
+        return true;
     }
 
     // a frame of the copy's drawing in the parts it travels in

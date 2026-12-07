@@ -1682,10 +1682,14 @@ namespace
     {
         p::SceneSeat a;
         CHECK(p::decode(p::encode(p::SceneSeat{6}), a) && a.seat == 6u);
-        CHECK(!p::decode(p::encode(p::SceneSeat{p::kMaxPlayers}), a));
-        CHECK(p::decode(p::encode(p::SceneSeat{p::kSceneSeats - 1}), a) && !p::decode(p::encode(p::SceneSeat{p::kSceneSeats}), a));   // a mask's seats
+        CHECK(p::decode(p::encode(p::SceneSeat{12}), a) && a.seat == 12u);   // a seat past 8 (kWireWideSeats)
+        CHECK(!p::decode(p::encode(p::SceneSeat{p::kMaxPlayers}), a));   // a seat the fight cannot have
         p::SceneSeats m;
         CHECK(p::decode(p::encode(p::SceneSeats{0x85}), m) && m.seats == 0x85u);
+        // seats 1 to 8 alone go in the one byte a copy below kWireWideSeats reads; seats past 8 add the whole mask after it
+        CHECK(p::encode(p::SceneSeats{0x85}).size() == 2u);
+        CHECK(p::decode(p::encode(p::SceneSeats{0x80001085u}), m) && m.seats == 0x80001085u);
+        CHECK(p::kSceneSeats == 32);
     }
 
     // a frame of drawing like the copy's, `n` bytes: mostly what the frame before had (not compressible alone), a little moved
@@ -10361,7 +10365,7 @@ namespace
     struct SeatSceneSender
     {
         std::atomic<bool> stop{false};
-        std::atomic<uint8_t> draws{0xFF};   // the seats this copy can draw (the game's copy draws a seat only from a view it has)
+        std::atomic<uint32_t> draws{0xFFFFFFFFu};   // the seats this copy can draw (the game's copy draws a seat only from a view it has)
         std::thread thread;
         explicit SeatSceneSender(WorldMember &copy)
         {
@@ -10369,7 +10373,7 @@ namespace
                 while (!stop)
                 {
                     const uint32_t f = copy.frame;
-                    const uint8_t seats = (copy.client.sceneSeats() & draws) | 1u;
+                    const uint32_t seats = (copy.client.sceneSeats() & draws) | 1u;
                     for (uint8_t seat = 0; seat < p::kMaxPlayers; ++seat)
                         if (seats & (1u << seat))
                             copy.client.sendScene(f, sceneOf(f, seat), seat);
@@ -10459,6 +10463,44 @@ namespace
         xia.stop();
         CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x4u; }, 5000));
         CHECK(shows(wes, 2) && wes.sceneStats().refused == 0u && !ana->failed && !copy->failed);
+    }
+
+    // in a 16-seat world a thin spectator follows a seat past 8: the copy is told the whole mask (SceneSeats past kSceneSeatsByte) and
+    // the spectator gets that seat's frames; back on a seat of the first 8, the mask goes back to its one byte
+    TEST(thin_spectator_follows_a_seat_past_eight)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinConfig(starts);
+        cfg.maxPlayers = 16, cfg.worldBuild = "b1";   // (sixteenSeatWorld's)
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        SeatSceneSender sender(*copy);
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        const auto match = watchThin(cfg, w, "Wes");
+        CHECK(match.count("thin"));
+        MatchClient wes;
+        ClientConfig c = joinerConfig(cfg, match);
+        c.watch = true;
+        std::string err;
+        CHECK(wes.start(c, err) && wes.waitStarted(5000));
+        uint32_t frame = 0;
+        std::vector<uint8_t> got;
+        uint8_t seatGot = 0xFF;
+        auto shows = [&](uint8_t seat) {
+            return waitFor([&] { return wes.takeScene(frame, got, &seatGot) && got == sceneOf(frame, seat) && seatGot == seat; }, 5000);
+        };
+        CHECK(shows(0));
+        wes.sendSceneSeat(12);
+        CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x1000u; }, 5000));
+        CHECK(shows(12));
+        wes.sendSceneSeat(16);   // no such seat in a 16-seat fight: it keeps seat 12
+        wes.sendSceneSeat(3);
+        CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x8u; }, 5000));
+        CHECK(shows(3));
+        CHECK(wes.sceneStats().refused == 0u && !ana->failed && !copy->failed);
     }
 
     // a thin player (docs/ONLINE.md "Thin players"): a member that runs no game. It takes a pad sample whenever one is due
@@ -10829,28 +10871,36 @@ namespace
         CHECK(uma.status() == MatchClient::Status::Running && tia.client.status() == MatchClient::Status::Running);
     }
 
-    // a copy draws seats 1 to 8 (its game views and chase cameras, a mask of 8: proto::kSceneSeats): past those a client that asks to only
-    // draw is seated as a member that runs the game
+    // a copy draws every seat of a 16-seat world (its game views and chase cameras); a client below kWireWideSeats only follows seats 1 to
+    // 8 (proto::kSceneSeatsByte, the one byte of SceneSeats its copy reads), so past those it is seated as a member that runs the game
     TEST(thin_player_past_the_seats_a_copy_draws_runs_the_game)
     {
-        CopyStarts starts;
-        ServerConfig cfg = thinPlayerConfig(starts);
-        cfg.maxPlayers = 16, cfg.worldBuild = "b1";   // (sixteenSeatWorld's)
-        cfg.worldStartWaitMs = 4000;
-        RunningServer rs(cfg);
-        std::vector<std::unique_ptr<LineSocket>> socks;
-        for (int i = 0; i < p::kSceneSeats + 1; ++i)
+        for (const int wire : {p::kWireWideSeats - 1, p::kWireWideSeats})
         {
-            socks.push_back(std::make_unique<LineSocket>());
-            CHECK(joinWorld(*socks.back(), cfg.port, "T" + std::to_string(i + 1), kWorldPicks[i % 8], "b1", "thin=1") == "JOINED WRLD");
+            CopyStarts starts;
+            ServerConfig cfg = thinPlayerConfig(starts);
+            cfg.maxPlayers = 16, cfg.worldBuild = "b1";   // (sixteenSeatWorld's)
+            cfg.worldStartWaitMs = 4000;
+            RunningServer rs(cfg);
+            std::vector<std::unique_ptr<LineSocket>> socks;
+            for (int i = 0; i < p::kSceneSeatsByte + 1; ++i)
+            {
+                socks.push_back(std::make_unique<LineSocket>());
+                hello(*socks.back(), cfg.port, "b1", "wire=" + std::to_string(wire) + " thin=1");
+                socks.back()->sendLine("JOIN WRLD T" + std::to_string(i + 1) + " " + std::to_string(kWorldPicks[i % 8]));
+                CHECK(readUntil(*socks.back(), "") == "JOINED WRLD");
+            }
+            int thin = 0, member = 0;
+            for (auto &sk : socks)
+            {
+                const auto match = p::keyValues(p::words(readUntil(*sk, "MATCH")));
+                (match.count("thin") ? thin : member) += 1;
+            }
+            if (wire < p::kWireWideSeats)
+                CHECK(thin == p::kSceneSeatsByte && member == 1);
+            else
+                CHECK(thin == p::kSceneSeatsByte + 1 && member == 0);
         }
-        int thin = 0, member = 0;
-        for (auto &sk : socks)
-        {
-            const auto match = p::keyValues(p::words(readUntil(*sk, "MATCH")));
-            (match.count("thin") ? thin : member) += 1;
-        }
-        CHECK(thin == p::kSceneSeats && member == 1);
     }
 
     // a client that asks to only draw but does not know thin players (below proto::kWireThinPlayer) plays the fight as a member that runs it

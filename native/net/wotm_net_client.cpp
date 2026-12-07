@@ -620,7 +620,7 @@ namespace wotm_net
         sceneQueue_[seat] = std::move(parts);
     }
 
-    uint8_t MatchClient::sceneSeats() const
+    uint32_t MatchClient::sceneSeats() const
     {
         std::lock_guard<std::mutex> lk(mu_);
         return sceneSeats_;
