@@ -89,12 +89,14 @@ copy port and the watchdog now but have not been run since.
 
 ### Who calls the GCE API
 
-A small script on the small VM, `copy_vm.sh start|stop|status`, called by `wotm_server` through a new option
-(`--copy-wake <script>`). `wotm_server` keeps no cloud credentials and no HTTP client: it only decides when, and runs the script
-detached (as it runs the copy today). The script takes an access token from the metadata server
-(`http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token`) and calls
+`tools/copy_vm.sh start|stop|status|budget|enforce` on the small VM, called by `wotm_server` through `--copy-wake <script>
+[--copy-wake-idle <minutes>]`. `wotm_server` keeps no cloud credentials and no HTTP client: it only decides when, and runs the script
+detached (as it runs the copy today), capturing its output non-blockingly so failures carry their reason into diagnostics. The script
+takes an access token from the metadata server (`http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token`),
+passes the bearer header to `curl` via a lock-scoped mode-600 config file (`-K`) so it never shows in `ps`, and calls
 `POST https://compute.googleapis.com/compute/v1/projects/<project>/zones/<zone>/instances/<copy VM>/start` (or `/stop`, or a `GET` of
-the instance for its status) with `curl`: no gcloud on the e2-micro.
+the instance for its status): no gcloud on the e2-micro. Configuration comes from `/etc/wotlane/copy-vm.conf` (or `--config <file>`)
+and/or `COPY_VM_*` environment variables (forwarded by `wotm_server` alongside `PATH`, `HOME` and `TMPDIR`).
 
 ### Service account
 
@@ -103,18 +105,28 @@ the instance for its status) with `curl`: no gcloud on the e2-micro.
 - A custom role `copyVmPower` with exactly `compute.instances.start`, `compute.instances.stop` and `compute.instances.get`.
 - Bound on the copy VM alone, not the project: `gcloud compute instances add-iam-policy-binding <copy VM> --zone <zone>
   --member serviceAccount:copy-waker@... --role projects/<project>/roles/copyVmPower`. It can start, stop and read that one VM and
-  nothing else. To check during the migration: that `start` needs nothing on the VM's disk (if GCE refuses, add the disk to the
-  binding the same way, never the project).
+  nothing else. Confirmed in `playwotm` (two temporary e2-micro VMs, 6 min wall time, under 0.01 USD, all deleted after): `start` and
+  `stop` through `tools/copy_vm.sh` over the metadata server work with this single-instance binding and need no disk IAM binding;
+  reading an unbound VM returns `forbidden` (403).
+- Threat note: any process on the small VM (Caddy, coturn, the accounts service) can read the VM's metadata server token and start or
+  stop the copy VM directly without going through the ledger; blast radius is bounded by the single-instance IAM binding (at most the
+  copy VM running all month, about 65 USD).
 
 ### When it wakes and when it sleeps
 
-- **Wake** on a `JOIN WRLD` or `WATCH WRLD` while no copy host is connected; nothing passive (a page load, a crawler, the world list)
-  wakes it. `wotm_server` runs `copy_vm.sh start` at most once a minute. The cost bound is in the script, not in who asks: it keeps
-  the month's start and stop times and refuses to start past a monthly budget of running hours (180 h, for instance), so a bot that
-  joins every 14 min cannot keep the VM up all month; past the budget the world plays without the copy, as it did before `--sim-exe`.
-- **Sleep** after 15 min with nobody in the world (no member, no watcher, no world match): `copy_vm.sh stop`. Any join cancels the
-  timer. The timer is armed whenever the world is empty and a copy host is connected, also right after `wotm_server` starts (a
-  restart forgets the timer it had).
+- **Wake and budget enforcement.** Wake on a `JOIN WRLD` or `WATCH WRLD` while no copy host is connected; nothing passive (a page
+  load, a crawler, the world list) wakes it. `wotm_server` runs `copy_vm.sh start` at most once a minute (backing off to hourly once
+  `budget-exhausted` is reported so logs stay quiet until the next UTC month). While a copy host is connected or the VM may be running,
+  `wotm_server` runs `copy_vm.sh enforce` every 5 min (and `wotm-copy-budget.timer` + `wotm-copy-budget.service` on the small VM run
+  `copy_vm.sh enforce` every 10 min independent of `wotm_server`) so neither a session that stays occupied nor a dead or crash-looping
+  copy host or server can outrun the monthly cap: once `used >= budget`, `enforce` (and `start` on an already-running VM) stops the
+  running copy VM and the world plays on without the copy, as on a cold start. The cost bound is in the script, not in who asks: it
+  keeps the month's start and stop times in a local ledger (`COPY_VM_STATE_DIR/ledger.log`, pruned to the current month past 200 lines,
+  reconciling watchdog poweroffs and out-of-band starts from GCE's `lastStartTimestamp`/`lastStopTimestamp`) and refuses to start (or
+  stops on `enforce` or `start`) past `COPY_VM_BUDGET_HOURS` (default 75 h to stay under 20 USD with a paid e2-micro and static IP).
+- **Sleep** after 15 min (`--copy-wake-idle`, default 15) with nobody in the world (no member, no watcher, no world match):
+  `copy_vm.sh stop`. Any join or watch cancels the timer. The timer is armed whenever the world is empty and a copy host is connected,
+  also right after `wotm_server` starts (a restart forgets the timer it had).
 - **The watchdog on the copy VM**, independent of the server: the copy host unit runs with `--copy-host-idle 25
   --copy-host-idle-command 'sudo /sbin/poweroff'` (a sudoers line allows that one command to the service user). 25 min with no copy
   run and none asked for powers the VM off, which stops its billing like an API stop: a lost or failed stop costs at most 25 min, not
@@ -127,11 +139,17 @@ the instance for its status) with `curl`: no gcloud on the e2-micro.
 - **The VM fails to start** (no c4d capacity in the zone, a quota, an API error): the script logs the error and `wotm_server` logs
   `event=copy_wake_failed why=<GCE error>`, tries again every minute while the world is wanted, and the world plays on without the
   copy exactly as it did before `--sim-exe`. A spare stopped VM of another family or zone (an n2d-standard-2, say: only its disk costs
-  while stopped) is a second name for the script to try after two failures. A copy VM that dies mid-fight is a host that goes away
-  (measured above): its fight goes on without the copy.
+  while stopped) is a second name for the script to try after two failures (`COPY_VM_FALLBACK`; note it shares the same running-hours
+  cap at its own hourly rate, and its stopped disk adds to the monthly fixed cost if provisioned). A copy VM that dies mid-fight is a
+  host that goes away (measured above): its fight goes on without the copy.
 - **The copy VM itself**: no external IP (nothing it does needs the internet; the deploy gives it one for the length of an update, or
   updates it through the small VM), the copy host as a systemd unit that starts at boot and restarts on exit
   (`wotm-copyhost.service` in this folder, the one the test used), the game, its ELF and the disc on its own disk.
+- **Checks:** `wotm_net_test copy_wake` (passive traffic, private lobbies and rejected joins never wake; `JOIN WRLD` and `WATCH WRLD`
+  wake with cooldown; startup and empty-world sleep timers cancelled by joins; failure logging and retries while wanted; cold start
+  running the first fight without a copy and the next fight with it), `wotm_net_test child_process` (non-blocking output capture), and
+  `python3 -m unittest tools/test_copy_vm.py` (`tools/copy_vm.sh` against a real local HTTP server for metadata and GCE APIs, plus an
+  end-to-end test launching `wotm_server --copy-wake tools/copy_vm.sh`).
 
 ## Moving the site and the lobby to the small VM
 
@@ -165,33 +183,38 @@ For the deploy owner, who runs the migration; nothing here touches the live `wot
 
 Prices: Compute Engine on-demand in us-east1, from the Cloud Billing catalog on this date (E2 core 0.021812 USD/h, E2 memory
 0.002924 USD/GiB-h, C4D core 0.032704 USD/h, C4D memory 0.003496 USD/GiB-h, Hyperdisk Balanced 0.09 USD/GiB-month with its baseline
-3000 IOPS and 140 MiB/s free, standard persistent disk 0.04 USD/GiB-month with the first 30 GiB free, disk snapshots 0.05
-USD/GiB-month, an external IPv4 on a VM 0.005 USD/h with the first 744 h a month free). A month is 730 h.
+3000 IOPS and 140 MiB/s free, standard persistent disk 0.04 USD/GiB-month, disk snapshots 0.05 USD/GiB-month, an in-use external IPv4
+on a VM 0.005 USD/h). A month is 730 h.
+
+The GCP Always Free `e2-micro` on billing account `0158FF-7CAD44-D5B46D` is already used by the cifdt WhatsApp bridge, so the wotlane
+small VM is NOT free: the small VM, its static external IPv4 and its boot disk are priced as paid below.
 
 | Item | How | USD a month |
 | --- | --- | --- |
-| Today: `wotlane-server` c4d-standard-2, always on | 2 vCPU, 7 GiB, 730 h | 65.61 + disk |
-| Small VM, e2-micro | 0.25 vCPU, 1 GiB: 6.12; the free tier covers one e2-micro in us-east1 | 0 (6.12 without the free tier) |
-| or small VM, e2-small | 0.5 vCPU, 2 GiB | 12.23 |
-| Small VM disk | 30 GiB standard persistent disk (free tier) | 0 |
+| Today: `wotlane-server` c4d-standard-2, always on | 2 vCPU, 7 GiB, 730 h | 65.61 + disk + IP |
+| Small VM, e2-micro (paid) | 0.25 vCPU, 1 GiB, 730 h (free tier used by cifdt bridge) | 6.12 |
+| or small VM, e2-small (paid) | 0.5 vCPU, 2 GiB, 730 h | 12.23 |
+| Small VM disk | 30 GiB standard persistent disk (0.04 USD/GiB-month; 0.40 for 10 GiB) | 1.20 |
 | Small VM snapshots | 14 days of daily snapshots, incremental: about 7 GiB stored for a disk with 5 GiB in use (an estimate) | 0.35 |
-| Small VM external IP | one, in the 744 free hours | 0 |
+| Small VM external static IP | one in-use external IPv4, 0.005 USD/h for 730 h | 3.65 |
 | Copy VM disk, always (stopped too) | 20 GiB Hyperdisk Balanced | 1.80 |
 | Copy VM running, c4d-standard-2 | 0.0899 USD per hour of world use (plus the 15 min idle tail per session) | see below |
 | Copy VM external IP, snapshots | none | 0 |
 | Traffic between the two VMs | same zone | 0 |
 | Internet egress | the page and its data through Cloudflare, the direct WebSocket host and coturn's voice relay: the same before and after the move | not counted |
 
-Fixed part: 2.15 with the e2-micro (free tier), 14.38 with an e2-small. Hours the world is used in a month, and the total:
+Fixed part (with a 30 GiB standard disk): 13.12 with a paid e2-micro (12.32 with a 10 GiB disk), 19.23 with a paid e2-small (18.43
+with a 10 GiB disk). Hours the world is used in a month, and the total (30 GiB disk):
 
 | Copy VM hours | Copy VM | Total with e2-micro | Total with e2-small |
 | --- | --- | --- | --- |
-| 20 | 1.80 | 3.95 | 16.18 |
-| 50 | 4.49 | 6.64 | 18.87 |
-| 100 | 8.99 | 11.14 | 23.37 |
-| 200 | 17.98 | 20.13 | 32.36 |
+| 20 | 1.80 | 14.92 | 21.03 |
+| 50 | 4.49 | 17.61 | 23.72 |
+| 75 | 6.74 | 19.86 | 25.97 |
+| 100 | 8.99 | 22.11 | 28.22 |
+| 200 | 17.98 | 31.10 | 37.21 |
 
-With the e2-micro the 20 USD cap covers about 195 hours of world use a month (6.5 hours a day); with an e2-small, about 62. The free
-tier is one e2-micro per billing account: if another of Lane's projects on the same billing account already uses it, the small VM
-costs 6.12 more. The egress left out is the one cost here not measured: read it from the live project's billing before the move, as
-the voice relay's share can grow with players.
+With a paid e2-micro and static IP, the 20 USD cap covers about 76 hours of world use a month (2.5 hours a day; about 85 hours with a
+10 GiB disk), so `tools/copy_vm.sh` defaults to `COPY_VM_BUDGET_HOURS=75`. With a paid e2-small, the fixed part alone is 19.23 USD
+(about 8 hours under 20 USD, or 17 hours with a 10 GiB disk). The egress left out is the one cost here not measured: read it from the
+live project's billing before the move, as the voice relay's share can grow with players.

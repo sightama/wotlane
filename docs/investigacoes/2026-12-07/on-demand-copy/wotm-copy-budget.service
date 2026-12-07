@@ -1,0 +1,12 @@
+# ABOUTME: Systemd oneshot unit on the small VM that enforces the copy VM's monthly running-hours cap independent of wotm_server.
+# ABOUTME: Run by wotm-copy-budget.timer every 10 minutes. Replace User and ExecStart path with the deploy's own.
+[Unit]
+Description=wotlane copy VM monthly budget enforcement
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=wotlane
+UMask=0077
+ExecStart=/usr/local/bin/copy_vm.sh enforce
