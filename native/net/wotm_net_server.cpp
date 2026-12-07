@@ -456,7 +456,7 @@ namespace wotm_net
             return;
         const std::string &cmd = w[0];
         if (c.copyHost)
-            return copyHostLine(w);
+            return copyHostLine(ci, line);
         if (cmd == "COPYHOST" || cmd == "COPYPROOF")
             return copyHostHello(ci, w);
         if (cmd == "HELLO")
@@ -2721,10 +2721,10 @@ namespace wotm_net
         auto state = std::make_shared<RemoteCopy::State>();
         remoteCopies_[id] = state;
         const int host = copyHost_;
-        conns_[static_cast<size_t>(host)]->link->sendLine("COPY START " + id + " " + l.code + " " + join(env, " "));
+        sendToCopyHost("COPY START " + id + " " + l.code + " " + join(env, " "));
         m.copy = std::make_unique<RemoteCopy>(id, state, [this, host](const std::string &line) {
             if (copyHost_ == host)
-                conns_[static_cast<size_t>(host)]->link->sendLine(line);
+                sendToCopyHost(line);
         });
         return true;
     }
@@ -2743,6 +2743,7 @@ namespace wotm_net
             w[2].size() <= 64u)
         {
             c.copyNonce = copyhost::nonce();
+            c.copyHostNonce = w[2];
             c.link->sendLine("COPYCHALLENGE " + c.copyNonce + " " + copyhost::proof(cfg_.copySecret, "server", w[2]));
             return;
         }
@@ -2758,7 +2759,8 @@ namespace wotm_net
             }
             c.copyHost = true;
             copyHost_ = ci;
-            c.link->sendLine("COPYHOST ok");
+            c.copySession = copyhost::Session(cfg_.copySecret, c.copyHostNonce, c.copyNonce);
+            c.link->sendLine(c.copySession.seal("server", "COPYHOST ok"));
             log("a copy host connected: the world's fights get their copy there");
             return;
         }
@@ -2770,8 +2772,23 @@ namespace wotm_net
             ws->close();
     }
 
-    void Server::copyHostLine(const std::vector<std::string> &w)
+    void Server::sendToCopyHost(const std::string &line)
     {
+        Conn &c = *conns_[static_cast<size_t>(copyHost_)];
+        c.link->sendLine(c.copySession.seal("server", line));
+    }
+
+    void Server::copyHostLine(int ci, std::string line)
+    {
+        Conn &c = *conns_[static_cast<size_t>(ci)];
+        if (!c.copySession.open("host", line))   // not the host's next line: something between the two
+        {
+            log("a line on the copy host's connection has no valid MAC: it is closed");
+            c.link->sendLine("ERROR copy-host-refused");
+            static_cast<LineSocket &>(*c.link).close();
+            return;
+        }
+        const std::vector<std::string> w = proto::words(line);
         // COPY STARTED <id> <pid> | COPY FAILED <id> <why> | COPY EXIT <id> <status>
         const auto it = w.size() >= 3 && w[0] == "COPY" ? remoteCopies_.find(w[2]) : remoteCopies_.end();
         if (it == remoteCopies_.end())

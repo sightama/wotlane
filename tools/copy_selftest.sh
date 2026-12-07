@@ -75,7 +75,8 @@ case $out in /*) ;; *) out=$PWD/$out ;; esac
 rm -rf "$out"
 mkdir -p "$out/diag"
 need caffeinate python3
-build_id=$(python3 "$REPO/tools/build_id.py" --runtime "$rt")   # the runtime the games come from (WOTM_RECOMP_DIR too)
+# the id the games send: their wotm.buildid (the build may come from another checkout), else this checkout's for that runtime
+build_id=$(cat "$(dirname "$exe")/wotm.buildid" 2>/dev/null || python3 "$REPO/tools/build_id.py" --runtime "$rt")
 port=$((7900 + $$ % 90))
 
 export PS2X_CD_IMAGE PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X_FMV=1 WOTM_MUTE=1 WOTM_AIVSAI=1

@@ -545,11 +545,13 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   `COPYCHALLENGE <nonce> <proof>` (its nonce fresh per connection, its proof `HMAC-SHA1(secret, "wotm copy server " + host nonce)` in
   hex), and a host that does not get the right proof hangs up (it obeys nobody else at that address); the host sends
   `COPYPROOF <hex HMAC-SHA1(secret, "wotm copy host " + nonce)>`, the server answers `COPYHOST ok` or `ERROR copy-host-refused` and
-  closes. The lines themselves carry no MAC: the link belongs on the internal network, never across the internet. The host passes a
-  copy only the game's own variables (`WOTM_*`, `PS2X_*`), never a loader's (`LD_*`, `DYLD_*`) or the shell's. A browser's WebSocket, a connection that sent `HELLO`, a
-  wrong proof or another connection's nonce are refused; a server with no secret answers `ERROR copy-host-off`. The secret is 16
-  characters at least (`openssl rand -hex 32`). One host at a time: a newer proven one takes over (`ERROR copy-host-replaced` to the
-  older). The host alone keeps the server idle (its slow poll).
+  closes. From `COPYHOST ok` on every line ends with a MAC (HMAC-SHA1 under a key made from the secret and both nonces, over the
+  sending side, its line count and the line), so something between the two can drop lines but never make or replay one. The link is
+  not encrypted (the copy's match token rides in it): it belongs on the internal network. The host passes a copy only the game's own
+  variables (`WOTM_*`, `PS2X_*`), never a loader's (`LD_*`, `DYLD_*`) or the shell's. A browser's WebSocket, a connection that sent
+  `HELLO`, a wrong proof, a reflected one or another connection's nonce are refused; a server with no secret answers
+  `ERROR copy-host-off`. The secret is 16 characters at least (`openssl rand -hex 32`). One host at a time: a newer proven one takes
+  over (`ERROR copy-host-replaced` to the older). The host alone keeps the server idle (its slow poll).
 - **A copy.** At each world fight the server sends `COPY START <id> <lobby> <NAME=value>...`, the environment it gives its own child.
   The host points `WOTM_NET` at the server's address as it dialed it, puts its own disc in `PS2X_CD_IMAGE`, starts the game in the
   ELF's folder with its output in `<sim-log>/copy-<lobby>.log`, and answers `COPY STARTED <id> <pid>` or `COPY FAILED <id> <why>`
@@ -562,9 +564,9 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   every 2 s.
 - **Diagnostics:** `event=copy_view rtt_ms= hash_wait_avg_ms= hash_wait_max_ms= frames=` every diagnostics period while a copy is
   in a fight (local or not): its round trip, and how long the frames every member had hashed waited for its hash.
-- **Checks:** `wotm_net_test copy_host` (a real copy host with a script in the game's place: its environment, the proof both ways, the
-  variables it passes, stops, exits, a host that goes away or comes late, the newer host) and `wotm_net_test servers_copy_view`. End to end:
-  `sh tools/copy_selftest.sh --copy-host` (native, the copy host on loopback).
+- **Checks:** `wotm_net_test copy_host` (a real copy host with a script in the game's place: its environment, the proof both ways,
+  the MACs a relay can't forge, the variables it passes, stops, exits, a host that goes away or comes late, the newer host) and
+  `wotm_net_test servers_copy_view`. End to end: `sh tools/copy_selftest.sh --copy-host` (native, the copy host on loopback).
 ## The server clock
 
 With `--server-clock` (and `--sim-exe`), a world fight whose members are all at wire level 6 runs on the server's frames instead of

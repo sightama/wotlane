@@ -9150,7 +9150,10 @@ namespace
         honest.sendLine("COPYHOST 1 " + kHostNonce);
         CHECK(honest.readLine(line, 2000) && p::words(line).size() == 3u);
         honest.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, "host", p::words(line).at(1)));
-        CHECK(honest.readLine(line, 2000) && line == "COPYHOST ok");
+        CHECK(honest.readLine(line, 2000) && line.rfind("COPYHOST ok ", 0) == 0u);
+        honest.sendLine("COPY EXIT WRLD-1 0");   // with no MAC: not the host's
+        CHECK(honest.readLine(line, 2000) && line == "ERROR copy-host-refused");
+        CHECK(waitFor([&] { return !honest.pump(); }, 2000));
         wotm_net::WsLink browser;
         std::string err;
         CHECK(browser.connect(wsUrl(cfg, "/lobby"), 2000, err));
@@ -9186,8 +9189,9 @@ namespace
             CHECK(w.size() == 3u && w[0] == "COPYHOST" && w[2].size() == 32u);
             s.sendLine("COPYCHALLENGE " + kHostNonce + " " + wotm_net::copyhost::proof(secret, "server", w.size() == 3u ? w[2] : ""));
             proofSeen = s.readLine(line, 1000) ? line : "";
-            s.sendLine("COPYHOST ok");
-            s.sendLine(start);
+            wotm_net::copyhost::Session session(secret, w.size() == 3u ? w[2] : "", kHostNonce);   // its lines as the server seals them
+            s.sendLine(session.seal("server", "COPYHOST ok"));
+            s.sendLine(session.seal("server", start));
             return s;
         };
         RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
@@ -9206,6 +9210,36 @@ namespace
         CHECK(env.count("LD_PRELOAD") == 0u && env.count("DYLD_INSERT_LIBRARIES") == 0u && env.count("HOME") == 0u);
     }
 
+    // a relay at the server's address that passes the handshake between the host and the real server can't slip in a line of its own:
+    // every line after the handshake carries a MAC under the key both nonces made, and the host hangs up on one that fails
+    TEST(copy_host_hangs_up_on_a_line_a_relay_slips_in)
+    {
+        const fs::path dir = tempDir("copyhostrelay");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        RunningServer rs(cfg);
+        ServerConfig relayAt;
+        relayAt.port = freePort();
+        wotm_net::Listener relay;
+        CHECK(relay.listen(relayAt.port, "127.0.0.1"));
+        RunningCopyHost host(copyHostConfig(relayAt, dir, kHostedCopyScript));
+        LineSocket fromHost, toServer;
+        std::string line;
+        CHECK(waitFor([&] { return relay.accept(fromHost); }, 5000));
+        CHECK(toServer.connect("127.0.0.1", cfg.port, 2000));
+        for (int i = 0; i < 2; ++i)   // COPYHOST and COPYPROOF up, COPYCHALLENGE and COPYHOST ok down
+        {
+            CHECK(fromHost.readLine(line, 2000));
+            toServer.sendLine(line);
+            CHECK(toServer.readLine(line, 2000));
+            fromHost.sendLine(line);
+        }
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        fromHost.sendLine("COPY START WRLD-9 WRLD WOTM_NET=127.0.0.1:" + std::to_string(cfg.port) + " WOTM_SEED=1 " + std::string(40, '0'));
+        CHECK(waitFor([&] { return !host.connected.load(); }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(!fs::exists(dir / "env.txt") && host.copies.load() == 0u);
+    }
+
     // one copy host at a time: a newer one that proves the secret (the machine restarted, its old connection not closed yet) takes over
     TEST(copy_host_newer_one_takes_over)
     {
@@ -9218,7 +9252,7 @@ namespace
             s.sendLine("COPYHOST 1 " + kHostNonce);
             CHECK(s.readLine(line, 2000) && p::words(line).size() == 3u);
             s.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, "host", p::words(line).at(1)));
-            CHECK(s.readLine(line, 2000) && line == "COPYHOST ok");
+            CHECK(s.readLine(line, 2000) && line.rfind("COPYHOST ok ", 0) == 0u);
         };
         LineSocket older, newer;
         prove(older);

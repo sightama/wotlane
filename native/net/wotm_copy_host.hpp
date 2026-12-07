@@ -29,6 +29,7 @@ namespace wotm_net
         //   host:   COPYHOST <kVersion> <host nonce>
         //   server: COPYCHALLENGE <nonce> <proof(secret, "server", host nonce)>   (ERROR copy-host-off: it takes none)
         //   host:   COPYPROOF <proof(secret, "host", nonce)>   server: COPYHOST ok (ERROR copy-host-refused, and it closes)
+        // and from COPYHOST ok on, each line ends with its MAC (Session):
         //   server: COPY START <id> <lobby> <NAME=value>...    the copy's environment, as the server gives its own child
         //   server: COPY STOP <id>                             SIGTERM, then SIGKILL kStopGraceMs later if it is still there
         //   server: COPY KILL <id>                             SIGKILL
@@ -41,10 +42,45 @@ namespace wotm_net
         // hex HMAC-SHA1(secret, "wotm copy <who> " + nonce): `who` is the side proving ("host" or "server"), so a proof is never
         // good reflected back
         inline std::string proof(const std::string &secret, const std::string &who, const std::string &nonce);
-        // the variables a copy may get from the server: the game's own (WOTM_*, PS2X_*), never a loader's or the shell's
-        inline bool gameVariable(const std::string &nameValue);
         // compares two proofs in a time that does not depend on where they differ
         inline bool sameProof(const std::string &a, const std::string &b);
+        // the variables a copy may get from the server: the game's own (WOTM_*, PS2X_*), never a loader's or the shell's
+        inline bool gameVariable(const std::string &nameValue);
+
+        // every line after the proofs (COPYHOST ok on) ends with a MAC: HMAC-SHA1 under the session's key (proof(secret, "session",
+        // host nonce + " " + server nonce)) of the side sending, its count of lines sent so far and the line. Something between the two
+        // (a relay at the server's address) can pass lines on or drop them, never make or replay one
+        class Session
+        {
+        public:
+            Session() = default;
+            Session(const std::string &secret, const std::string &hostNonce, const std::string &serverNonce)
+                : key_(proof(secret, "session", hostNonce + " " + serverNonce))
+            {
+            }
+            // `line` with its MAC as side `who` ("host" or "server") sends it
+            std::string seal(const std::string &who, const std::string &line)
+            {
+                return line + " " + proof(key_, who, std::to_string(sent_++) + " " + line);
+            }
+            // takes the MAC off a line from side `who`; false when it is not that side's next line under this key
+            bool open(const std::string &who, std::string &line)
+            {
+                const size_t sp = line.rfind(' ');
+                if (key_.empty() || sp == std::string::npos)
+                    return false;
+                const std::string body = line.substr(0, sp);
+                if (!sameProof(line.substr(sp + 1), proof(key_, who, std::to_string(got_) + " " + body)))
+                    return false;
+                ++got_;
+                line = body;
+                return true;
+            }
+
+        private:
+            std::string key_;
+            uint64_t sent_ = 0, got_ = 0;
+        };
         // a fresh unguessable nonce (32 hex digits)
         inline std::string nonce();
         // the copy's process: the game `exe` on the ELF `elf`, run in the ELF's folder (mods/, saves) with `env`, its output to
@@ -125,13 +161,14 @@ namespace wotm_net
         void log(const char *fmt, ...);
         void connect();
         void lost(const std::string &why);
-        void handleLine(const std::string &line);
+        void handleLine(std::string line);
         void start(const std::vector<std::string> &w);
         Copy *find(const std::string &id);
 
         CopyHostConfig cfg_;
         LineSocket link_;
         bool proven_ = false;
+        copyhost::Session session_;   // the MACs of the lines after the proofs
         std::string lastWhy_;   // why the last connection was lost or refused
         Clock::time_point nextTry_{};
         std::vector<Copy> copies_;
@@ -238,7 +275,8 @@ namespace wotm_net
         if (w.size() != 3u || !copyhost::sameProof(w[2], copyhost::proof(cfg_.secret, "server", mine)))
             return lost("the server did not prove the secret");
         link_.sendLine("COPYPROOF " + copyhost::proof(cfg_.secret, "host", w[1]));
-        if (!link_.readLine(line, 2000) || line != "COPYHOST ok")
+        session_ = copyhost::Session(cfg_.secret, mine, w[1]);
+        if (!link_.readLine(line, 2000) || !session_.open("server", line) || line != "COPYHOST ok")
             return lost(line.empty() ? "no answer to the proof" : line);
         proven_ = true;
         log("connected to %s:%u", cfg_.server.c_str(), cfg_.port);
@@ -292,16 +330,20 @@ namespace wotm_net
         if (!err.empty())
         {
             log("copy %s of lobby %s did not start: %s", id.c_str(), lobby.c_str(), err.c_str());
-            link_.sendLine("COPY FAILED " + id + " " + err);
+            link_.sendLine(session_.seal("host", "COPY FAILED " + id + " " + err));
             return;
         }
         log("copy %s of lobby %s starts (pid %ld)", id.c_str(), lobby.c_str(), c.process->pid());
-        link_.sendLine("COPY STARTED " + id + " " + std::to_string(c.process->pid()));
+        link_.sendLine(session_.seal("host", "COPY STARTED " + id + " " + std::to_string(c.process->pid())));
         copies_.push_back(std::move(c));
     }
 
-    inline void CopyHost::handleLine(const std::string &line)
+    inline void CopyHost::handleLine(std::string line)
     {
+        if (line.rfind("ERROR", 0) == 0)   // the server's refusals carry no MAC: the worst a stranger does with one is a reconnect
+            return lost(line);
+        if (!session_.open("server", line))
+            return lost("a line without the session's MAC");
         const std::vector<std::string> w = proto::words(line);
         if (w.size() >= 4 && w[0] == "COPY" && w[1] == "START")
             start(w);
@@ -316,8 +358,6 @@ namespace wotm_net
                 c->killAt = Clock::now() + std::chrono::milliseconds(copyhost::kStopGraceMs);
             }
         }
-        else if (w.size() >= 1 && w[0] == "ERROR")
-            lost(line);
     }
 
     inline void CopyHost::poll(int ms)
@@ -352,7 +392,7 @@ namespace wotm_net
                 continue;
             }
             log("copy %s ended (exit status %d)", it->id.c_str(), it->process->exitStatus());
-            link_.sendLine("COPY EXIT " + it->id + " " + std::to_string(it->process->exitStatus()));
+            link_.sendLine(session_.seal("host", "COPY EXIT " + it->id + " " + std::to_string(it->process->exitStatus())));
             it = copies_.erase(it);
         }
     }

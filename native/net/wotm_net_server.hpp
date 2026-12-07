@@ -181,6 +181,8 @@ namespace wotm_net
             bool watcher = false;    // WATCH: a member of its lobby that only watches (no seat, no vote, no species)
             bool copyHost = false;   // proved ServerConfig::copySecret (Server::copyHost_): only copy lines, never a member
             std::string copyNonce;   // the challenge it was sent (COPYCHALLENGE), "" before COPYHOST
+            std::string copyHostNonce;        // the one it sent (COPYHOST)
+            copyhost::Session copySession;    // the MACs of a proven host's lines
             int lobby = -1;
             std::string name;
             std::string address;   // where it connects from (proto::clientAddress), "" if unknown; never logged or sent
@@ -648,7 +650,8 @@ namespace wotm_net
         uint64_t nextCopyId_ = 1;
         // COPYHOST and COPYPROOF from a connection that is no member, and the lines of the proven host
         void copyHostHello(int c, const std::vector<std::string> &w);
-        void copyHostLine(const std::vector<std::string> &w);
+        void copyHostLine(int c, std::string line);
+        void sendToCopyHost(const std::string &line);   // sealed with the host's session
         void copyHostGone();
         // starts the copy on the host; false with `err` when none is connected or the environment can't go in a line
         bool startRemoteCopy(const Lobby &l, Match &m, const std::vector<std::string> &env, std::string &err);
