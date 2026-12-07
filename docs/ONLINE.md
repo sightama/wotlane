@@ -592,7 +592,9 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   --copy-wake <script> [--copy-wake-idle <minutes>]`, `wotm_server` runs `<script> start` detached on an accepted `JOIN WRLD` or
   `WATCH WRLD` while no copy host is connected (at most once a minute, retrying while the world stays wanted and backing off to hourly
   after `budget-exhausted`; passive commands and private lobbies never wake it), runs `<script> enforce` every 5 min while a copy host
-  is connected to stop the VM once the monthly hours cap is reached, and runs `<script> stop` after `--copy-wake-idle` minutes
+  is connected or the VM may be running to stop the VM once the monthly hours cap is reached (independent of `wotm_server`,
+  `wotm-copy-budget.timer` in `docs/investigacoes/2026-12-07/on-demand-copy/` runs `copy_vm.sh enforce` every 10 min on the small VM),
+  and runs `<script> stop` after `--copy-wake-idle` minutes
   (default 15) with nobody in the world (and once after server startup if nobody joins; any join or watch cancels the timer). A hung
   script is killed non-blockingly after 45 s (`why=timeout`), a failing script logs `event=copy_wake_failed why=<reason>` (or
   `copy_sleep_failed`, `copy_budget_exhausted`, `copy_enforce_failed`), and the world plays on without a copy until a host connects.

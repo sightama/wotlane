@@ -197,19 +197,23 @@ trap 'cleanup; exit 143' TERM
 acquire_lock() {
     tries=0
     while ! mkdir "$lock_dir" 2>/dev/null; do
-        # Clear stale lock if holder PID is gone
+        # Clear stale lock (and any leftover curl.cfg after a SIGKILL) if holder PID is gone or missing
         if [ -f "$lock_dir/pid" ]; then
             holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
             if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
                 rm -rf "$lock_dir"
                 continue
             fi
+        elif [ "$tries" -ge 2 ]; then
+            rm -rf "$lock_dir"
+            continue
         fi
         tries=$((tries + 1))
         [ "$tries" -lt 10 ] || die "state-lock-busy"
         sleep 1
     done
     printf '%s\n' "$$" >"$lock_dir/pid"
+    rm -f "$lock_dir/curl.cfg" "$lock_dir/curl.out"
     lock_held=1
 }
 
@@ -615,6 +619,9 @@ try_start_vm() {
             used_s=${stats%% *}
             budget_s=$((budget_hours * 3600))
             if [ "$used_s" -ge "$budget_s" ]; then
+                stop_err=
+                stop_note=
+                try_stop_vm "$z" "$inst" || true
                 start_err=$(awk -v u="$used_s" -v bh="$budget_hours" 'BEGIN { printf "budget-exhausted (used=%.2fh/%dh)", u / 3600.0, bh }')
                 return 3
             fi
@@ -764,6 +771,17 @@ case $cmd in
                 case $fb_st in
                     TERMINATED|STOPPED) reconcile_stopped "$fb_key" "$gce_body" ;;
                     RUNNING|STAGING|PROVISIONING)
+                        ensure_open_start "$fb_key" "$gce_body"
+                        stats=$(month_stats)
+                        used_s=${stats%% *}
+                        budget_s=$((budget_hours * 3600))
+                        if [ "$used_s" -ge "$budget_s" ]; then
+                            stop_err=
+                            stop_note=
+                            try_stop_vm "$fb_zone" "$fb_instance" || true
+                            msg=$(awk -v u="$used_s" -v bh="$budget_hours" 'BEGIN { printf "budget-exhausted (used=%.2fh/%dh)", u / 3600.0, bh }')
+                            die "$msg"
+                        fi
                         printf 'already-running %s (%s)\n' "$fb_key" "$fb_st"
                         exit 0
                         ;;

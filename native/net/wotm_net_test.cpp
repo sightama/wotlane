@@ -9760,6 +9760,33 @@ namespace
         // after copyWakeTimeoutMs (300 ms) + 1000 ms SIGKILL escalation, it is reaped and logged as why=timeout
         CHECK(waitForDiag(dir / "diag", "event=copy_wake_failed why=timeout").size() > 0u);
     }
+
+    // even when the copy host never connects (dead or crash-looping), the server still runs `<script> enforce` periodically while
+    // copyMayBeRunning_ is true so a running VM cannot bypass the monthly hours cap
+    TEST(copy_wake_enforces_budget_even_when_copy_host_never_connects)
+    {
+        const fs::path dir = tempDir("copywakedeadhost");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldStartWaitMs = 30000;
+        cfg.copyWake = writeWakeScript(dir, "if [ \"$1\" = enforce ]; then echo 'budget-exhausted (used=75.00h/75h)' >&2; exit 1; fi\n").string();
+        cfg.copyWakeCooldownMs = 60000;
+        cfg.copyBudgetCheckMs = 300;
+        cfg.copyBudgetBackoffMs = 3000;
+        cfg.copyIdleSleepMs = 60000;
+        RunningServer rs(cfg);
+
+        // JOIN WRLD runs start (exits 0 -> copyMayBeRunning_ = true), and no copy host ever connects
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(waitFor([&] {
+            const auto calls = readLines(dir / "calls.log");
+            return std::find(calls.begin(), calls.end(), "start") != calls.end();
+        }));
+        // periodic enforce still fires while copyMayBeRunning_ is true, stops the VM and logs event=copy_budget_exhausted
+        CHECK(waitForDiag(dir / "diag", "event=copy_budget_exhausted why=budget-exhausted").size() > 0u);
+        const auto calls = readLines(dir / "calls.log");
+        CHECK(std::find(calls.begin(), calls.end(), "enforce") != calls.end());
+    }
 #endif
 
     // a watcher taken out before it reached the fight (it took too long) is refused when it comes after all, as an unknown one is

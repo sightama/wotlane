@@ -220,6 +220,7 @@ namespace wotm_net
             copyMayBeRunning_ = true;
             copyIdleArmed_ = true;
             copyIdleSince_ = Clock::now();
+            copyBudgetCheckedAt_ = copyIdleSince_;
             log("copy wake: %s (cooldown %d s, sleep after %d s empty)", cfg_.copyWake.c_str(), cfg_.copyWakeCooldownMs / 1000,
                 cfg_.copyIdleSleepMs / 1000);
         }
@@ -3375,6 +3376,7 @@ namespace wotm_net
                     {
                         copyMayBeRunning_ = true;
                         copyBudgetExhausted_ = false;
+                        copyBudgetCheckedAt_ = now;
                     }
                     else
                     {
@@ -3422,7 +3424,8 @@ namespace wotm_net
                 }
             }
         }
-        if (copyHost_ >= 0 && cfg_.copyBudgetCheckMs > 0 && now - copyBudgetCheckedAt_ >= std::chrono::milliseconds(cfg_.copyBudgetCheckMs))
+        if ((copyHost_ >= 0 || copyMayBeRunning_) && cfg_.copyBudgetCheckMs > 0 &&
+            now - copyBudgetCheckedAt_ >= std::chrono::milliseconds(cfg_.copyBudgetCheckMs))
         {
             launchCopyWake("enforce");
             return;

@@ -116,12 +116,14 @@ and/or `COPY_VM_*` environment variables (forwarded by `wotm_server` alongside `
 
 - **Wake and budget enforcement.** Wake on a `JOIN WRLD` or `WATCH WRLD` while no copy host is connected; nothing passive (a page
   load, a crawler, the world list) wakes it. `wotm_server` runs `copy_vm.sh start` at most once a minute (backing off to hourly once
-  `budget-exhausted` is reported so logs stay quiet until the next UTC month). While a copy host is connected, `wotm_server` runs
-  `copy_vm.sh enforce` every 5 min so a session that stays occupied cannot outrun the monthly cap: once `used >= budget`, `enforce`
-  stops the running copy VM and the world plays on without the copy, as on a cold start. The cost bound is in the script, not in who
-  asks: it keeps the month's start and stop times in a local ledger (`COPY_VM_STATE_DIR/ledger.log`, pruned to the current month past
-  200 lines, reconciling watchdog poweroffs and out-of-band starts from GCE's `lastStartTimestamp`/`lastStopTimestamp`) and refuses to
-  start (or stops on `enforce`) past `COPY_VM_BUDGET_HOURS` (default 75 h to stay under 20 USD with a paid e2-micro and static IP).
+  `budget-exhausted` is reported so logs stay quiet until the next UTC month). While a copy host is connected or the VM may be running,
+  `wotm_server` runs `copy_vm.sh enforce` every 5 min (and `wotm-copy-budget.timer` + `wotm-copy-budget.service` on the small VM run
+  `copy_vm.sh enforce` every 10 min independent of `wotm_server`) so neither a session that stays occupied nor a dead or crash-looping
+  copy host or server can outrun the monthly cap: once `used >= budget`, `enforce` (and `start` on an already-running VM) stops the
+  running copy VM and the world plays on without the copy, as on a cold start. The cost bound is in the script, not in who asks: it
+  keeps the month's start and stop times in a local ledger (`COPY_VM_STATE_DIR/ledger.log`, pruned to the current month past 200 lines,
+  reconciling watchdog poweroffs and out-of-band starts from GCE's `lastStartTimestamp`/`lastStopTimestamp`) and refuses to start (or
+  stops on `enforce` or `start`) past `COPY_VM_BUDGET_HOURS` (default 75 h to stay under 20 USD with a paid e2-micro and static IP).
 - **Sleep** after 15 min (`--copy-wake-idle`, default 15) with nobody in the world (no member, no watcher, no world match):
   `copy_vm.sh stop`. Any join or watch cancels the timer. The timer is armed whenever the world is empty and a copy host is connected,
   also right after `wotm_server` starts (a restart forgets the timer it had).

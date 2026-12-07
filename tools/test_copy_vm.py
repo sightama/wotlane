@@ -570,6 +570,48 @@ class CopyVmTest(unittest.TestCase):
         r = self.run_script("budget", env_extra={"COPY_VM_NOW": str(dec_t0 + 4200)})
         self.assertIn("(2400s)", r.stdout)
 
+    def test_start_on_running_vm_over_budget_stops_it(self):
+        t0 = 1796637600  # 2026-12-07 10:00:00Z
+        # Start primary VM, then 2h later (at budget=2h) VM is still RUNNING and start is called again (e.g. crash-looping copy host)
+        self.assertEqual(self.run_script("start", env_extra={"COPY_VM_NOW": str(t0)}).returncode, 0)
+        r = self.run_script("start", env_extra={"COPY_VM_NOW": str(t0 + 7200)})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("budget-exhausted", r.stderr)
+        self.assertEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "TERMINATED")
+
+        # Same for a running fallback VM over budget
+        spare = ("proj1", "us-east1-c", "copy-spare")
+        self.gce.state.instances[spare] = {"status": "RUNNING"}
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        with (self.state_dir / "ledger.log").open("a", encoding="utf-8") as f:
+            f.write(f"{t0 + 7300} start us-east1-c/copy-spare\n")
+        r = self.run_script(
+            "start",
+            env_extra={"COPY_VM_NOW": str(t0 + 7400), "COPY_VM_FALLBACK": "us-east1-c/copy-spare"},
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("budget-exhausted", r.stderr)
+        self.assertEqual(self.gce.state.instances[spare]["status"], "TERMINATED")
+
+    def test_stale_curl_cfg_removed_on_next_run(self):
+        lock_dir = self.state_dir / ".lock"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        (lock_dir / "pid").write_text("999999\n", encoding="utf-8")
+        cfg_file = lock_dir / "curl.cfg"
+        cfg_file.write_text('header = "Authorization: Bearer stale-secret"\n', encoding="utf-8")
+
+        r = self.run_script("budget")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(cfg_file.exists())
+        self.assertFalse(lock_dir.exists())
+
+    def test_systemd_budget_timer_units_exist_and_run_enforce(self):
+        unit_dir = REPO / "docs" / "investigacoes" / "2026-12-07" / "on-demand-copy"
+        service = (unit_dir / "wotm-copy-budget.service").read_text(encoding="utf-8")
+        timer = (unit_dir / "wotm-copy-budget.timer").read_text(encoding="utf-8")
+        self.assertIn("copy_vm.sh enforce", service)
+        self.assertIn("10min", timer)
+
 
 def _free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
