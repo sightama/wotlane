@@ -1,5 +1,5 @@
 // ABOUTME: Optional sign-in check in real browsers, without the game: the accounts service with its dev identity, web/ served as the site
-// ABOUTME: through serve_web.py --api, two muted browser profiles of one account. Sign in, carry a save across, settle a conflict, delete.
+// ABOUTME: through serve_web.py --api, two muted browser profiles of one account. Sign in, carry saves, settle a conflict, sign out, delete.
 // Usage: node tools/browser_mp_test/account_saves.mjs [--browser chromium|chrome|firefox] [--headed] [--keep-shots <dir>]
 //   headless and muted by default; chrome is the installed Google Chrome, firefox Playwright's Firefox (media.volume_scale 0)
 import { spawn } from 'node:child_process';
@@ -113,11 +113,21 @@ try {
   check("keeping the account's brings its saves in", (await tokensOf(laptop)) === 500, String(await tokensOf(laptop)));
   check('the choice goes away', await laptop.locator('#accountConflict').isHidden());
 
+  await phone.click('#signOutEverywhere');
+  await phone.waitForFunction(() => /every device/.test(document.getElementById('accountMsg').textContent), null, { timeout: 10000 });
+  check('sign out everywhere signs this browser out', /Sign in to keep your saves/.test(await text(phone, '#accountText')));
+  check('and forgets the account here', (await phone.evaluate(() => localStorage.getItem('wotlane.cloudSaves'))) === null);
+  await reload(laptop).catch(() => {});
+  check('and the other browser too', /Sign in to keep your saves/.test(await text(laptop, '#accountText')), await text(laptop, '#accountText'));
+  await signIn(laptop, 'ana@example.com');
+  await signIn(phone, 'ana@example.com');
+
   await laptop.click('#deleteAccount');
   await laptop.click('#savesConfirmOk');
   await laptop.waitForFunction(() => /deleted/.test(document.getElementById('accountMsg').textContent), null, { timeout: 10000 });
   check('delete my account signs out', /Sign in to keep your saves/.test(await text(laptop, '#accountText')));
   check("and leaves this browser's saves", (await tokensOf(laptop)) === 500);
+  check('and forgets the account here', (await laptop.evaluate(() => localStorage.getItem('wotlane.cloudSaves'))) === null);
   await reload(phone).catch(() => {});
   check('the other browser is signed out too', /Sign in to keep your saves/.test(await text(phone, '#accountText')), await text(phone, '#accountText'));
   await browser.close();

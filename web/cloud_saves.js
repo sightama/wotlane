@@ -69,6 +69,11 @@ export function accountsApi(fetchFn = (...a) => fetch(...a)) {
       const res = await send('/api/auth/logout', { method: 'POST' });
       if (!res.ok) throw await failed(res);
     },
+    // ends the account's sessions in every browser, this one included
+    async logoutEverywhere() {
+      const res = await send('/api/auth/logout-everywhere', { method: 'POST' });
+      if (!res.ok) throw await failed(res);
+    },
     async deleteAccount() {
       const res = await send('/api/me', { method: 'DELETE' });
       if (!res.ok) throw await failed(res);
@@ -87,6 +92,10 @@ function recall(memory, email) {
 }
 function remember(memory, email, version, hash) {
   try { memory.setItem(MEMORY_KEY, JSON.stringify({ email, version, hash })); } catch { /* a browser that keeps nothing asks again next time */ }
+}
+// drops what this browser remembers of the account (its email among it), for a sign out or a deletion on a shared browser
+export function forgetAccount(memory) {
+  try { memory.removeItem(MEMORY_KEY); } catch { /* nothing kept, nothing to drop */ }
 }
 
 async function local(root) {

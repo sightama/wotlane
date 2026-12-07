@@ -1,6 +1,6 @@
 // ABOUTME: The Saves tab's Account section: sign in (the accounts service's /api/signin page), sync this browser's saves with the account
-// ABOUTME: at page load and on Sync now, the choice when both sides have new progress, sign out, and delete my account. Hidden without /api.
-import { accountsApi, syncSaves, settleConflict } from './cloud_saves.js';
+// ABOUTME: at page load and on Sync now, the choice when both sides have new progress, sign out (here or everywhere), and delete my account.
+import { accountsApi, syncSaves, settleConflict, forgetAccount } from './cloud_saves.js';
 import { gameRunningElsewhere } from './gamelock.js';
 
 const $ = (id) => document.getElementById(id);
@@ -27,7 +27,7 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
       ? `Signed in as ${me.email}.${me.saves ? ` Your account's saves were last sent ${when(me.saves.uploaded)}.` : ' Your account has no saves yet.'}`
       : 'Sign in to keep your saves on the server and carry on with your campaign from any browser. Optional: everything works without it.';
     $('signIn').hidden = Boolean(me);
-    for (const id of ['syncNow', 'signOut', 'deleteAccount']) $(id).hidden = !me;
+    for (const id of ['syncNow', 'signOut', 'signOutEverywhere', 'deleteAccount']) $(id).hidden = !me;
   }
 
   function ask(conflict) {
@@ -70,25 +70,33 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
   };
   $('keepLocal').addEventListener('click', () => settle('local'));
   $('keepServer').addEventListener('click', () => settle('server'));
-  $('signOut').addEventListener('click', async () => {
+  // the section after the account left this browser: no choice on screen, and nothing of the account kept here
+  function signedOut(message) {
+    say(message);
+    pending = null;
+    $('accountConflict').hidden = true;
+    $('cloudNote').hidden = true;
+    forgetAccount(memory);
+    show(null);
+  }
+  const signOut = (logout, message) => async () => {
     try {
-      await api.logout();
+      await logout();
     } catch (e) {
       return say(`Could not sign out: ${e.message}`);
     }
-    say('Signed out. Your saves stay in this browser.');
-    $('accountConflict').hidden = true;
-    $('cloudNote').hidden = true;
-    show(null);
-  });
+    signedOut(message);
+  };
+  $('signOut').addEventListener('click', signOut(() => api.logout(), 'Signed out. Your saves stay in this browser.'));
+  $('signOutEverywhere').addEventListener('click', signOut(() => api.logoutEverywhere(),
+    'Signed out on every device. Your saves stay in this browser and in your account.'));
   $('deleteAccount').addEventListener('click', () => confirm({
     text: `Delete your account (${email}) and every save kept on the server? This browser's saves stay here. Server backups that still ` +
       'hold them are gone within 14 days.',
     ok: 'Delete my account',
     run: async () => {
       await api.deleteAccount();
-      say('Your account and its saves were deleted.');
-      show(null);
+      signedOut('Your account and its saves were deleted.');
     },
   }));
 
