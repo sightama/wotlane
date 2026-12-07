@@ -5,7 +5,7 @@
 // [pattern of the server's text, the sentence]; a function gets the match. The first pattern that matches wins
 const MESSAGES = [
   [/^different protocol/, 'This page is out of date for the game server. Reload the page and try again.'],
-  [/^(send HELLO first|join a lobby first|unknown command)/, 'Something went wrong talking to the game server. Reload the page and try again.'],
+  [/^(send HELLO first|join a lobby first|unknown command|copy-host-)/, 'Something went wrong talking to the game server. Reload the page and try again.'],
   [/^world-full/, 'The world is full: all 8 places are taken. Watch the fight, or try again in a minute.'],
   [/^world-busy(?: a fight is on \((\d+)\/(\d+)\))?/, (m) => `A fight is on in the world${m[1] ? ` (${m[1]} of ${m[2]} fighting)` : ''}. ` +
     'It can\'t take new players right now. Watch it, or try again in a minute.'],

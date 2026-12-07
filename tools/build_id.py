@@ -87,7 +87,7 @@ SERVER_ONLY = (
     'native/net/wotm_net_server.cpp', 'native/net/wotm_net_server.hpp', 'native/net/wotm_server.cpp', 'native/net/wotm_net_master.cpp',
     'native/net/wotm_net_master.hpp', 'native/net/wotm_net_holdback.hpp', 'native/net/wotm_net_pacewatch.hpp', 'native/net/wotm_net_diag.hpp',
     'native/net/wotm_net_visitors.hpp', 'native/net/wotm_net_quorum.hpp', 'native/net/wotm_world_stages.hpp', 'native/net/wotm_net_voice.hpp',
-    'native/net/wotm_child_process.cpp', 'native/net/wotm_child_process.hpp', 'native/net/wotm_net_clock.hpp',
+    'native/net/wotm_child_process.cpp', 'native/net/wotm_child_process.hpp', 'native/net/wotm_net_clock.hpp', 'native/net/wotm_copy_host.hpp',
 )
 
 # Everything else in native/ decides the game's states (or mixes drawing with game hooks) and is hashed into the simulation id.

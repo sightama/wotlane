@@ -145,6 +145,15 @@ namespace wotm_net
             }
             log("WebSocket (browser) lobby and match on %s:%u (/lobby, /match)", cfg_.wsBind.c_str(), cfg_.wsPort);
         }
+        if (cfg_.copyPort)
+        {
+            if (cfg_.copySecret.empty() || cfg_.copyBind.empty() || !copyListener_.listen(cfg_.copyPort, cfg_.copyBind.c_str()))
+            {
+                err = "could not listen for copy hosts on " + cfg_.copyBind + ":" + std::to_string(cfg_.copyPort) + " (it needs the secret too)";
+                return false;
+            }
+            log("copy hosts on %s:%u", cfg_.copyBind.c_str(), cfg_.copyPort);
+        }
         if (archive_.enabled())
         {
             archive_.prune();
@@ -196,6 +205,8 @@ namespace wotm_net
                 n - cfg_.maxPlayers, cfg_.worldMonsters);
         if (!cfg_.simExe.empty())
             log("every world fight gets the server's own copy: %s (its ELF %s, disc %s)", cfg_.simExe.c_str(), cfg_.simElf.c_str(), cfg_.simIso.c_str());
+        else if (!cfg_.copySecret.empty())
+            log("every world fight gets the server's copy on a copy host while one is connected (wotm_server --copy-host)");
     }
 
     // nobody left in the world: it takes the next build; the next match is on the stage the rotation reached
@@ -230,7 +241,7 @@ namespace wotm_net
         if (!host_)   // start failed or was never called
             return;
         // the wait is for any socket, not only ENet's: a browser's pong or input is read as it arrives, not after the poll's wait
-        std::vector<SocketHandle> sockets{host_->socket, listener_.handle(), wsListener_.handle()};
+        std::vector<SocketHandle> sockets{host_->socket, listener_.handle(), wsListener_.handle(), copyListener_.handle()};
         for (const std::unique_ptr<Conn> &c : conns_)
             if (c)
                 sockets.push_back(c->link->handle());
@@ -264,7 +275,8 @@ namespace wotm_net
             return false;
         if (!wsPending_.empty() || !wsPeers_.empty())
             return false;
-        if (std::any_of(conns_.begin(), conns_.end(), [](const std::unique_ptr<Conn> &c) { return c != nullptr; }))
+        // a copy host alone keeps nothing to tick
+        if (std::any_of(conns_.begin(), conns_.end(), [](const std::unique_ptr<Conn> &c) { return c != nullptr && !c->copyHost; }))
             return false;
         return std::none_of(lobbies_.begin(), lobbies_.end(), [](const Lobby &l) { return l.match != nullptr; });
     }
@@ -331,6 +343,18 @@ namespace wotm_net
             }
             addConn(std::make_unique<LineSocket>(std::move(s)), false, address);
         }
+        while (copyListener_.accept(s, &peerIp))   // its own cap: no lobby crowd keeps the copy host out
+        {
+            if (std::count_if(conns_.begin(), conns_.end(), [](const auto &c) { return c && c->onCopyPort; }) >= cfg_.copyMaxConnections)
+            {
+                s.sendLine("ERROR copy-host-busy");
+                s.close();
+                continue;
+            }
+            Conn &c = addConn(std::make_unique<LineSocket>(std::move(s)), false, proto::clientAddress(peerIp, ""));
+            c.onCopyPort = true;
+            c.acceptedAt = Clock::now();
+        }
         for (size_t i = 0; i < conns_.size(); ++i)
         {
             if (!conns_[i])
@@ -343,6 +367,8 @@ namespace wotm_net
             {
                 if (const std::string why = conns_[i]->link->closeWhy(); !why.empty() && !conns_[i]->name.empty())
                     log("%s's lobby connection closed: %s", conns_[i]->name.c_str(), why.c_str());
+                if (static_cast<int>(i) == copyHost_)
+                    copyHostGone();
                 dropMember(static_cast<int>(i));
                 conns_[i].reset();
             }
@@ -367,7 +393,7 @@ namespace wotm_net
         return n;
     }
 
-    void Server::addConn(std::unique_ptr<LineLink> link, bool halfRate, std::string address, std::string country)
+    Server::Conn &Server::addConn(std::unique_ptr<LineLink> link, bool halfRate, std::string address, std::string country)
     {
         auto c = std::make_unique<Conn>();
         c->address = std::move(address);
@@ -375,10 +401,12 @@ namespace wotm_net
         c->link = std::move(link);
         c->halfRate = halfRate;
         auto free = std::find(conns_.begin(), conns_.end(), nullptr);
+        Conn &added = *c;
         if (free != conns_.end())
             *free = std::move(c);
         else
             conns_.push_back(std::move(c));
+        return added;
     }
 
     static int64_t utcDay()
@@ -459,6 +487,15 @@ namespace wotm_net
         if (w.empty())
             return;
         const std::string &cmd = w[0];
+        if (c.copyHost)
+            return copyHostLine(ci, line);
+        if (c.onCopyPort)   // the copy port: the proof, or nothing
+            return copyHostHello(ci, w);
+        if (cmd == "COPYHOST" || cmd == "COPYPROOF")   // never on the public lobby port
+        {
+            c.link->sendLine("ERROR copy-host-off");
+            return;
+        }
         if (cmd == "HELLO")
         {
             if (w.size() < 3 || w[1] != std::to_string(proto::kProtocol))
@@ -2688,6 +2725,16 @@ namespace wotm_net
             diagEvent(l, "player=" + s.name + " slot=" + std::to_string(i) + " transport=" + (s.peer.ws ? "ws" : "enet") + " hz=" +
                              std::to_string(60 / m.step) + " delay=" + std::to_string(s.advised) + stats + clockStats);
         }
+        if (Slot *copy = refereeOf(m); copy && copy->peer)   // how the copy keeps up (on another machine: its hop)
+        {
+            const Match::CopyWait w = m.copyWait;
+            m.copyWait = {};
+            char stats[160];
+            std::snprintf(stats, sizeof stats, " rtt_ms=%u hash_wait_avg_ms=%.1f hash_wait_max_ms=%.1f frames=%u",
+                          copy->peer.enet ? copy->peer.enet->roundTripTime : copy->peer.ws->link->rttMs(),
+                          w.frames ? w.sumMs / w.frames : 0.0, w.maxMs, w.frames);
+            diagEvent(l, std::string("event=copy_view") + stats);
+        }
     }
 
     int Server::leastUsedSpecies(const std::vector<std::string> &monsters)
@@ -2738,7 +2785,7 @@ namespace wotm_net
                                                           [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireDropIn; });
         const int players = m->dropIn ? cfg_.maxPlayers : humans;
         // the server clock (docs/investigacoes/2026-12-06/server-clock): a world fight with the server's copy whose members all know it
-        const bool clockWanted = cfg_.serverClock && l.world && (cfg_.simStart || !cfg_.simExe.empty());
+        const bool clockWanted = cfg_.serverClock && l.world && copyAvailable();
         m->clock.on = clockWanted && std::all_of(seated.begin(), seated.end(),
                                                  [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireClock; });
         if (clockWanted && !m->clock.on)
@@ -2858,7 +2905,7 @@ namespace wotm_net
 
     void Server::startCopy(Lobby &l, Match &m)
     {
-        if (!cfg_.simStart && cfg_.simExe.empty())
+        if (!cfg_.simStart && cfg_.simExe.empty() && cfg_.copySecret.empty())
             return;
         Slot s;
         s.watcher = s.referee = true;
@@ -2883,25 +2930,14 @@ namespace wotm_net
             if (!ok)
                 err = "the stand-in refused";
         }
+        else if (cfg_.simExe.empty())
+            ok = startRemoteCopy(l, m, env, err);
         else
         {
-            ChildProcess::Spec spec;
-            spec.program = cfg_.simExe;
-            spec.args = {cfg_.simElf};
-            spec.env = env;
-            spec.dir = fs::path(cfg_.simElf).parent_path().string();   // the game runs in its discroot (mods/, saves)
-            if (!cfg_.simLogDir.empty())
-            {
-                std::error_code ec;
-                const fs::path log = fs::path(cfg_.simLogDir) / ("copy-" + l.code + ".log");
-                fs::create_directories(log.parent_path(), ec);
-                fs::rename(log, fs::path(cfg_.simLogDir) / ("copy-" + l.code + ".prev.log"), ec);   // the fight before stays
-                spec.log = log.string();
-            }
-            m.copy = std::make_unique<ChildProcess>();
-            ok = m.copy->start(spec, err);
-            if (!ok)
-                m.copy.reset();
+            auto child = std::make_unique<ChildProcess>();
+            ok = child->start(copyhost::processSpec(cfg_.simExe, cfg_.simElf, cfg_.simLogDir, l.code, env), err);
+            if (ok)
+                m.copy = std::move(child);
         }
         if (!ok)
         {
@@ -2913,8 +2949,176 @@ namespace wotm_net
         }
         m.referee = static_cast<int>(at);
         log("lobby %s: the server's copy of the fight starts%s", l.code.c_str(),
-            m.copy ? (" (pid " + std::to_string(m.copy->pid()) + ")").c_str() : "");
+            !m.copy ? "" : m.copy->pid() > 0 ? (" (pid " + std::to_string(m.copy->pid()) + ")").c_str() : " on the copy host");
         diagEvent(l, "event=sim_start");
+    }
+
+    bool Server::copyAvailable() const { return cfg_.simStart || !cfg_.simExe.empty() || copyHost_ >= 0; }
+
+    bool Server::startRemoteCopy(const Lobby &l, Match &m, const std::vector<std::string> &env, std::string &err)
+    {
+        if (copyHost_ < 0)
+        {
+            err = "no-host";   // its machine is stopped or still booting
+            return false;
+        }
+        for (const std::string &e : env)   // the line carries one word per variable
+            if (e.find_first_of(" \t\r\n") != std::string::npos)
+            {
+                err = "spaces in " + e.substr(0, e.find('='));
+                return false;
+            }
+        const std::string id = l.code + "-" + std::to_string(nextCopyId_++);
+        auto state = std::make_shared<RemoteCopy::State>();
+        remoteCopies_[id] = state;
+        const int host = copyHost_;
+        if (!sendToCopyHost("COPY START " + id + " " + l.code + " " + join(env, " ")))   // the host is gone with its copies
+        {
+            err = "no-host";
+            return false;
+        }
+        m.copy = std::make_unique<RemoteCopy>(id, state, [this, host](const std::string &line) {
+            if (copyHost_ == host)
+                sendToCopyHost(line);
+        });
+        return true;
+    }
+
+    void Server::copyHostHello(int ci, const std::vector<std::string> &w)
+    {
+        // on the copy port (a plain TCP connection on the internal address): COPYHOST once, then the proof of the secret for its own
+        // nonce; anything else, a second COPYHOST or a wrong proof closes it
+        Conn &c = *conns_[static_cast<size_t>(ci)];
+        auto *tcp = static_cast<LineSocket *>(c.link.get());
+        const Clock::time_point now = Clock::now();
+        copyProofFails_.erase(std::remove_if(copyProofFails_.begin(), copyProofFails_.end(),
+                                             [&](Clock::time_point t) { return now - t > std::chrono::milliseconds(cfg_.copyProofWindowMs); }),
+                              copyProofFails_.end());
+        if (w[0] == "COPYHOST" && c.copyNonce.empty() && copyProofFails_.size() >= static_cast<size_t>(cfg_.copyProofFailures))
+        {
+            c.link->sendLine("ERROR copy-host-busy");   // too many wrong proofs lately: nobody gets a challenge for a while
+            tcp->close();
+            return;
+        }
+        if (w[0] == "COPYHOST" && c.copyNonce.empty() && w.size() >= 3 && w[1] == std::to_string(copyhost::kVersion) && w[2].size() >= 16u &&
+            w[2].size() <= 64u)
+        {
+            c.copyNonce = copyhost::nonce();
+            c.copyHostNonce = w[2];
+            c.link->sendLine("COPYCHALLENGE " + c.copyNonce + " " + copyhost::proof(cfg_.copySecret, "server", w[2]));
+            return;
+        }
+        if (w[0] == "COPYPROOF" && w.size() >= 2 && !c.copyNonce.empty() &&
+            copyhost::sameProof(w[1], copyhost::proof(cfg_.copySecret, "host", c.copyNonce)))
+        {
+            if (copyHost_ >= 0)   // one host at a time: the newer (its machine restarted before the old connection closed)
+            {
+                Conn &old = *conns_[static_cast<size_t>(copyHost_)];
+                old.link->sendLine("ERROR copy-host-replaced");
+                static_cast<LineSocket &>(*old.link).close();
+                copyHostGone();
+            }
+            c.copyHost = true;
+            copyHost_ = ci;
+            c.copySession = copyhost::Session(cfg_.copySecret, c.copyHostNonce, c.copyNonce);
+            c.copyHeard = now;
+            sendToCopyHost("COPYHOST ok");
+            log("a copy host connected: the world's fights get their copy there");
+            return;
+        }
+        if (w[0] == "COPYPROOF")
+            copyProofFails_.push_back(now);
+        log("a copy host was refused (%s)", w[0].c_str());
+        c.link->sendLine("ERROR copy-host-refused");
+        tcp->close();
+    }
+
+    bool Server::sendToCopyHost(const std::string &line)
+    {
+        Conn &c = *conns_[static_cast<size_t>(copyHost_)];
+        if (c.link->sendLine(c.copySession.seal("server", line)))
+        {
+            c.copySent = Clock::now();
+            return true;
+        }
+        log("a send to the copy host failed");
+        copyHostGone();
+        return false;
+    }
+
+    void Server::tickCopyHost()
+    {
+        const Clock::time_point now = Clock::now();
+        for (auto &cp : conns_)   // a copy port connection has copyProofTimeoutMs to prove itself
+            if (cp && cp->onCopyPort && !cp->copyHost && cp->link->open() &&
+                now - cp->acceptedAt > std::chrono::milliseconds(cfg_.copyProofTimeoutMs))
+            {
+                cp->link->sendLine("ERROR copy-host-refused");
+                static_cast<LineSocket &>(*cp->link).close();
+            }
+        if (copyHost_ < 0)
+            return;
+        Conn &c = *conns_[static_cast<size_t>(copyHost_)];
+        if (now - c.copyHeard > std::chrono::milliseconds(cfg_.copyHostSilenceMs))
+        {
+            log("the copy host said nothing for %d ms", cfg_.copyHostSilenceMs);
+            static_cast<LineSocket &>(*c.link).close();
+            copyHostGone();
+        }
+        else if (now - c.copySent >= std::chrono::milliseconds(cfg_.copyHostPingMs))
+            sendToCopyHost("COPY PING");
+    }
+
+    // a whole non-negative number, or -1
+    static long wholeNumber(const std::string &s)
+    {
+        if (s.empty() || s.size() > 9u || s.find_first_not_of("0123456789") != std::string::npos)
+            return -1;
+        return std::atol(s.c_str());
+    }
+
+    void Server::copyHostLine(int ci, std::string line)
+    {
+        Conn &c = *conns_[static_cast<size_t>(ci)];
+        if (!c.copySession.open("host", line))   // not the host's next line: something between the two
+        {
+            log("a line on the copy host's connection has no valid MAC: it is closed");
+            c.link->sendLine("ERROR copy-host-refused");
+            static_cast<LineSocket &>(*c.link).close();
+            return;
+        }
+        c.copyHeard = Clock::now();
+        const std::vector<std::string> w = proto::words(line);
+        // COPY STARTED <id> <pid> | COPY FAILED <id> <why> | COPY EXIT <id> <status> | COPY PING
+        const auto it = w.size() >= 3 && w[0] == "COPY" ? remoteCopies_.find(w[2]) : remoteCopies_.end();
+        if (it == remoteCopies_.end())
+            return;
+        RemoteCopy::State &s = *it->second;
+        if (w[1] == "STARTED" && w.size() >= 4)
+            s.pid = wholeNumber(w[3]);
+        else if (w[1] == "FAILED")
+        {
+            log("the copy host could not start copy %s: %s", w[2].c_str(), join(std::vector<std::string>(w.begin() + 3, w.end()), " ").c_str());
+            s.running = false, s.status = copyhost::kStartFailed;
+            remoteCopies_.erase(it);
+        }
+        else if (w[1] == "EXIT" && w.size() >= 4 && wholeNumber(w[3]) >= 0)
+        {
+            s.running = false, s.status = static_cast<int>(wholeNumber(w[3]));
+            remoteCopies_.erase(it);
+        }
+    }
+
+    void Server::copyHostGone()
+    {
+        if (copyHost_ < 0)
+            return;
+        log("the copy host went away%s", remoteCopies_.empty() ? "" : ": the copies it ran are out of their fights");
+        for (auto &kv : remoteCopies_)
+            kv.second->running = false, kv.second->status = copyhost::kHostGone;
+        remoteCopies_.clear();
+        conns_[static_cast<size_t>(copyHost_)]->copyHost = false;
+        copyHost_ = -1;
     }
 
     bool Server::thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight)
@@ -3086,10 +3290,11 @@ namespace wotm_net
             if (l.match && l.match->copy && !l.match->copy->running())
             {
                 const int status = l.match->copy->exitStatus();
-                log("lobby %s: the server's copy of the fight ended (exit status %d)", l.code.c_str(), status);
-                diagEvent(l, "event=sim_exit status=" + std::to_string(status));
+                const std::string how = status == copyhost::kHostGone ? "host-gone" : std::to_string(status);
+                log("lobby %s: the server's copy of the fight ended (exit status %s)", l.code.c_str(), how.c_str());
+                diagEvent(l, "event=sim_exit status=" + how);
                 l.match->copy.reset();
-                dropReferee(*l.match, "exited (exit status " + std::to_string(status) + ")");
+                dropReferee(*l.match, "exited (exit status " + how + ")");
             }
         for (auto it = retiring_.begin(); it != retiring_.end();)
         {
@@ -3099,8 +3304,22 @@ namespace wotm_net
                 it->asked = true;
                 it->killAt = now + std::chrono::milliseconds(kCopyGraceMs);
             }
-            if (it->asked && it->process->running() && now >= it->killAt)
+            if (it->asked && !it->killed && it->process->running() && now >= it->killAt)   // one SIGKILL (one COPY KILL), not one a tick
+            {
                 it->process->stop(0);
+                it->killed = true;
+                it->giveUpAt = now + std::chrono::milliseconds(cfg_.copyKillWaitMs);
+            }
+            if (it->killed && it->process->running() && now >= it->giveUpAt)   // its host never said it ended
+            {
+                log("lobby %s: the server's copy of the fight was killed %d ms ago and its host never said it ended: given up",
+                    it->lobby.c_str(), cfg_.copyKillWaitMs);
+                for (const Lobby &l : lobbies_)
+                    if (l.code == it->lobby)
+                        diagEvent(l, "event=sim_abandoned");
+                it = retiring_.erase(it);
+                continue;
+            }
             if (it->process->running())
             {
                 ++it;
@@ -3109,6 +3328,9 @@ namespace wotm_net
             log("lobby %s: the server's copy of the fight ended (exit status %d)", it->lobby.c_str(), it->process->exitStatus());
             it = retiring_.erase(it);
         }
+        for (auto it = remoteCopies_.begin(); it != remoteCopies_.end();)   // a copy given up is in no match and in no retiring list
+            it = it->second.use_count() == 1 ? remoteCopies_.erase(it) : std::next(it);
+        tickCopyHost();
     }
 
     std::string Server::matchLine(const Lobby &l, const Match &m, size_t seat, const std::string &token) const
@@ -4280,6 +4502,12 @@ namespace wotm_net
             }
             if (referee && !q.refereeOut)
                 ++m.refereed;
+            if (referee)
+            {
+                const auto waited = m.refereeWaits.find(frame);
+                const double ms = waited == m.refereeWaits.end() ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - waited->second).count();
+                m.copyWait.sumMs += ms, m.copyWait.maxMs = std::max(m.copyWait.maxMs, ms), ++m.copyWait.frames;
+            }
             if (rh != m.refereeHashes.end())
                 m.refereeHashes.erase(m.refereeHashes.begin(), std::next(rh));
             m.refereeWaits.erase(m.refereeWaits.begin(), m.refereeWaits.upper_bound(frame));
