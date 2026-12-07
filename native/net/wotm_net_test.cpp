@@ -8934,12 +8934,14 @@ namespace
     const std::string kHostedCopyScript = "env > env.tmp && mv env.tmp env.txt\ntrap 'echo stopped > stopped.txt; exit 0' TERM\n"
                                           "while :; do sleep 0.05; done\n";
 
-    // a server with no game of its own that takes copy hosts proving the test secret
+    // a server with no game of its own that takes copy hosts proving the test secret on its copy port (loopback here)
     ServerConfig hostedCopyConfig(const fs::path &dir)
     {
         ServerConfig c = worldConfig();
         c.diagDir = (dir / "diag").string();
         c.copySecret = kCopySecret;
+        c.copyBind = "127.0.0.1";
+        c.copyPort = freePort();
         return c;
     }
 
@@ -8948,7 +8950,7 @@ namespace
     {
         wotm_net::CopyHostConfig h;
         h.server = "localhost";   // a name, not the 127.0.0.1 the server writes: the copy's WOTM_NET must name the server as the host knows it
-        h.port = server.port;
+        h.port = server.copyPort;
         h.secret = secret;
         h.exe = "/bin/sh";
         h.elf = (dir / "copy.sh").string();
@@ -8960,11 +8962,11 @@ namespace
         return h;
     }
 
-    // a copy host polled on its own thread, as wotm_server --copy-host runs it; `connected` and `copies` mirror it after every poll
+    // a copy host polled on its own thread, as wotm_server --copy-host runs it; `connected`, `copies` and `idle` mirror it after every poll
     struct RunningCopyHost
     {
         wotm_net::CopyHost host;
-        std::atomic<bool> stop{false}, connected{false};
+        std::atomic<bool> stop{false}, connected{false}, idle{false};
         std::atomic<size_t> copies{0};
         std::thread thread;
         explicit RunningCopyHost(wotm_net::CopyHostConfig c) : host(std::move(c))
@@ -8975,6 +8977,7 @@ namespace
                     host.poll(5);
                     connected = host.connected();
                     copies = host.running();
+                    idle = host.idleTooLong();
                 }
             });
         }
@@ -9002,6 +9005,59 @@ namespace
                 kv[line.substr(0, eq)] = line.substr(eq + 1);
         }
         return kv;
+    }
+
+    // a copy host made by hand, to do what the real one never does (go silent, ignore its orders): its link and its session
+    struct HandMadeHost
+    {
+        LineSocket s;
+        wotm_net::copyhost::Session session;
+        // the server's next line with its MAC taken off ("" for none within `ms`, or one that fails); the server's pings are skipped
+        std::string next(int ms)
+        {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+            std::string line;
+            while (std::chrono::steady_clock::now() < until)
+            {
+                if (!s.readLine(line, 50))
+                    continue;
+                if (!session.open("server", line))
+                    return "";
+                if (line != "COPY PING")
+                    return line;
+            }
+            return "";
+        }
+        void ping() { s.sendLine(session.seal("host", "COPY PING")); }
+    };
+
+    // connects to the copy port and proves the test secret; false if the server did not take it
+    bool proveCopyHost(HandMadeHost &h, uint16_t copyPort)
+    {
+        std::string line;
+        if (!h.s.connect("127.0.0.1", copyPort, 2000))
+            return false;
+        h.s.sendLine("COPYHOST 1 " + kHostNonce);
+        if (!h.s.readLine(line, 2000) || p::words(line).size() != 3u)
+            return false;
+        const std::string nonce = p::words(line)[1];
+        h.s.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, "host", nonce));
+        h.session = wotm_net::copyhost::Session(kCopySecret, kHostNonce, nonce);
+        return h.s.readLine(line, 2000) && h.session.open("server", line) && line == "COPYHOST ok";
+    }
+
+    // one try at the copy port: COPYHOST, then a proof made with `secret`; the server's last answer
+    std::string copyPortTry(uint16_t copyPort, const std::string &secret)
+    {
+        LineSocket s;
+        std::string line;
+        if (!s.connect("127.0.0.1", copyPort, 2000))
+            return "no connection";
+        s.sendLine("COPYHOST 1 " + kHostNonce);
+        if (!s.readLine(line, 2000) || p::words(line).size() != 3u)
+            return line;
+        s.sendLine("COPYPROOF " + wotm_net::copyhost::proof(secret, "host", p::words(line)[1]));
+        return s.readLine(line, 2000) ? line : "no answer";
     }
 
     // a server with no game of its own runs its copy of a world fight on a copy host that proved the secret: the host starts the game
@@ -9115,28 +9171,49 @@ namespace
         CHECK(hostedCopyEnv(dir).size() > 0u);
     }
 
-    // only a connection that proved the secret for a nonce of its own is a copy host (and the server proves it back for the host's
-    // nonce): copy lines from any other are a stranger's, a proof for another connection's nonce or the server's own proof reflected
-    // is refused, a browser's WebSocket can't be one, and a server with no secret takes none
+    // the copy host has a port of its own on the internal address (--copy-listen): the public lobby port takes no COPYHOST, nor does a
+    // browser. On the copy port only a connection that proved the secret for a nonce of its own is a host (and the server proves it
+    // back for the host's nonce): a lobby line or a copy line before the proof, a second COPYHOST (another free proof of the server's),
+    // a proof for another connection's nonce or the server's own proof reflected are refused and closed; so is a line with no MAC from
+    // a proven host
     TEST(copy_host_must_prove_the_secret_on_its_own_connection)
     {
         const fs::path dir = tempDir("copyhostproof");
         ServerConfig cfg = hostedCopyConfig(dir);
         cfg.wsPort = freePort();
         RunningServer rs(cfg);
-        LineSocket stranger, first, replay;
+        LineSocket lobby, stranger, twice, first, replay, honest;
         std::string line;
-        CHECK(stranger.connect("127.0.0.1", cfg.port, 2000));
-        stranger.sendLine("COPY EXIT x 3");
-        CHECK(stranger.readLine(line, 2000) && line == "ERROR send HELLO first");
-        CHECK(first.connect("127.0.0.1", cfg.port, 2000));
+        CHECK(lobby.connect("127.0.0.1", cfg.port, 2000));
+        lobby.sendLine("COPYHOST 1 " + kHostNonce);
+        CHECK(lobby.readLine(line, 2000) && line == "ERROR copy-host-off");
+        wotm_net::WsLink browser;
+        std::string err;
+        CHECK(browser.connect(wsUrl(cfg, "/lobby"), 2000, err));
+        browser.sendLine("COPYHOST 1 " + kHostNonce);
+        CHECK(readUntil(browser, "ERROR") == "ERROR copy-host-off");
+        for (const std::string &early : {"HELLO " + std::to_string(p::kProtocol) + " b1", std::string("COPY EXIT x 3")})
+        {
+            LineSocket s;
+            CHECK(s.connect("127.0.0.1", cfg.copyPort, 2000));
+            s.sendLine(early);
+            CHECK(s.readLine(line, 2000) && line == "ERROR copy-host-refused");
+            CHECK(waitFor([&] { return !s.pump(); }, 2000));
+        }
+        CHECK(twice.connect("127.0.0.1", cfg.copyPort, 2000));
+        twice.sendLine("COPYHOST 1 " + kHostNonce);
+        CHECK(twice.readLine(line, 2000) && p::words(line).size() == 3u);
+        twice.sendLine("COPYHOST 1 " + kHostNonce);
+        CHECK(twice.readLine(line, 2000) && line == "ERROR copy-host-refused");
+        CHECK(waitFor([&] { return !twice.pump(); }, 2000));
+        CHECK(first.connect("127.0.0.1", cfg.copyPort, 2000));
         first.sendLine("COPYHOST 1 " + kHostNonce);
         CHECK(first.readLine(line, 2000));
         auto w = p::words(line);   // COPYCHALLENGE <its nonce> <the server's proof for the host's nonce>
         CHECK(w.size() == 3u && w[0] == "COPYCHALLENGE" && w[1].size() == 32u);
         CHECK(w.size() == 3u && w[2] == wotm_net::copyhost::proof(kCopySecret, "server", kHostNonce));
         const std::string nonce = w.size() == 3u ? w[1] : std::string();
-        CHECK(replay.connect("127.0.0.1", cfg.port, 2000));
+        CHECK(replay.connect("127.0.0.1", cfg.copyPort, 2000));
         replay.sendLine("COPYHOST 1 " + kHostNonce);
         CHECK(replay.readLine(line, 2000) && p::words(line).size() == 3u && p::words(line)[1] != nonce);
         replay.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, "host", nonce));   // another connection's nonce
@@ -9145,26 +9222,46 @@ namespace
         first.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, "server", nonce));   // the server's proof, reflected
         CHECK(first.readLine(line, 2000) && line == "ERROR copy-host-refused");
         CHECK(waitFor([&] { return !first.pump(); }, 2000));
-        LineSocket honest;
-        CHECK(honest.connect("127.0.0.1", cfg.port, 2000));
-        honest.sendLine("COPYHOST 1 " + kHostNonce);
-        CHECK(honest.readLine(line, 2000) && p::words(line).size() == 3u);
-        honest.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, "host", p::words(line).at(1)));
-        CHECK(honest.readLine(line, 2000) && line.rfind("COPYHOST ok ", 0) == 0u);
-        honest.sendLine("COPY EXIT WRLD-1 0");   // with no MAC: not the host's
-        CHECK(honest.readLine(line, 2000) && line == "ERROR copy-host-refused");
-        CHECK(waitFor([&] { return !honest.pump(); }, 2000));
-        wotm_net::WsLink browser;
-        std::string err;
-        CHECK(browser.connect(wsUrl(cfg, "/lobby"), 2000, err));
-        browser.sendLine("COPYHOST 1 " + kHostNonce);
-        CHECK(readUntil(browser, "ERROR") == "ERROR copy-host-refused");
+        HandMadeHost h;
+        CHECK(proveCopyHost(h, cfg.copyPort));
+        h.s.sendLine("COPY EXIT WRLD-1 0");   // with no MAC: not the host's
+        CHECK(h.s.readLine(line, 2000) && line == "ERROR copy-host-refused");
+        CHECK(waitFor([&] { return !h.s.pump(); }, 2000));
         ServerConfig plain = worldConfig();
         RunningServer other(plain);
         LineSocket asks;
         CHECK(asks.connect("127.0.0.1", plain.port, 2000));
         asks.sendLine("COPYHOST 1 " + kHostNonce);
         CHECK(asks.readLine(line, 2000) && line == "ERROR copy-host-off");
+    }
+
+    // the copy port holds a few connections (copyMaxConnections), one that has not proved itself within copyProofTimeoutMs is closed,
+    // and wrong proofs are throttled: after copyProofFailures of them within copyProofWindowMs every COPYHOST is refused until the
+    // window passes, the right secret's too
+    TEST(copy_port_holds_few_connections_and_throttles_wrong_proofs)
+    {
+        const fs::path dir = tempDir("copyhostthrottle");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.copyMaxConnections = 2;
+        cfg.copyProofTimeoutMs = 800;
+        cfg.copyProofFailures = 3;
+        cfg.copyProofWindowMs = 1500;
+        RunningServer rs(cfg);
+        std::string line;
+        {
+            LineSocket idle1, idle2, third;
+            CHECK(idle1.connect("127.0.0.1", cfg.copyPort, 2000) && idle2.connect("127.0.0.1", cfg.copyPort, 2000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            CHECK(third.connect("127.0.0.1", cfg.copyPort, 2000));
+            CHECK(third.readLine(line, 2000) && line == "ERROR copy-host-busy");
+            CHECK(idle1.readLine(line, 3000) && line == "ERROR copy-host-refused");   // its time to prove itself ran out
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the server notices those three are closed
+        for (int i = 0; i < 3; ++i)
+            CHECK(copyPortTry(cfg.copyPort, "not-the-secret-of-this-server") == "ERROR copy-host-refused");
+        CHECK(copyPortTry(cfg.copyPort, kCopySecret) == "ERROR copy-host-busy");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+        CHECK(copyPortTry(cfg.copyPort, kCopySecret).rfind("COPYHOST ok ", 0) == 0u);
     }
 
     // the host checks the server too: anything else listening at the server's address, unable to prove the secret for the host's own
@@ -9174,9 +9271,9 @@ namespace
     {
         const fs::path dir = tempDir("copyhostfake");
         ServerConfig cfg;
-        cfg.port = freePort();
+        cfg.copyPort = freePort();
         wotm_net::Listener fake;
-        CHECK(fake.listen(cfg.port, "127.0.0.1"));
+        CHECK(fake.listen(cfg.copyPort, "127.0.0.1"));
         const std::string start = "COPY START WRLD-1 WRLD WOTM_NET=127.0.0.1:" + std::to_string(cfg.port) +
                                   " WOTM_SEED=7 PS2X_SKIP_MOVIES=1 LD_PRELOAD=/tmp/x.so DYLD_INSERT_LIBRARIES=/tmp/x.dylib HOME=/tmp";
         // one connection from the host, answered with a server proof made with `secret`; then COPYHOST ok and a start, whatever came
@@ -9210,32 +9307,39 @@ namespace
         CHECK(env.count("LD_PRELOAD") == 0u && env.count("DYLD_INSERT_LIBRARIES") == 0u && env.count("HOME") == 0u);
     }
 
-    // a relay at the server's address that passes the handshake between the host and the real server can't slip in a line of its own:
-    // every line after the handshake carries a MAC under the key both nonces made, and the host hangs up on one that fails
+    // a relay at the server's address that passes the handshake between the host and the real server can't slip in a line of its own,
+    // nor play back one the server sent: every line after the handshake carries a MAC under the key both nonces made over its count,
+    // and the host hangs up on one that fails
     TEST(copy_host_hangs_up_on_a_line_a_relay_slips_in)
     {
         const fs::path dir = tempDir("copyhostrelay");
         ServerConfig cfg = hostedCopyConfig(dir);
         RunningServer rs(cfg);
         ServerConfig relayAt;
-        relayAt.port = freePort();
+        relayAt.copyPort = freePort();
         wotm_net::Listener relay;
-        CHECK(relay.listen(relayAt.port, "127.0.0.1"));
+        CHECK(relay.listen(relayAt.copyPort, "127.0.0.1"));
         RunningCopyHost host(copyHostConfig(relayAt, dir, kHostedCopyScript));
-        LineSocket fromHost, toServer;
-        std::string line;
-        CHECK(waitFor([&] { return relay.accept(fromHost); }, 5000));
-        CHECK(toServer.connect("127.0.0.1", cfg.port, 2000));
-        for (int i = 0; i < 2; ++i)   // COPYHOST and COPYPROOF up, COPYCHALLENGE and COPYHOST ok down
+        for (int round = 0; round < 2; ++round)   // a line of its own, then the server's COPYHOST ok played back
         {
-            CHECK(fromHost.readLine(line, 2000));
-            toServer.sendLine(line);
-            CHECK(toServer.readLine(line, 2000));
-            fromHost.sendLine(line);
+            LineSocket fromHost, toServer;
+            std::string line, ok;
+            CHECK(waitFor([&] { return relay.accept(fromHost); }, 5000));
+            CHECK(toServer.connect("127.0.0.1", cfg.copyPort, 2000));
+            for (int i = 0; i < 2; ++i)   // COPYHOST and COPYPROOF up, COPYCHALLENGE and COPYHOST ok down
+            {
+                CHECK(fromHost.readLine(line, 2000));
+                toServer.sendLine(line);
+                CHECK(toServer.readLine(line, 2000));
+                fromHost.sendLine(line);
+                ok = line;
+            }
+            CHECK(waitFor([&] { return host.connected.load(); }));
+            fromHost.sendLine(round == 0 ? "COPY START WRLD-9 WRLD WOTM_NET=127.0.0.1:" + std::to_string(cfg.port) + " WOTM_SEED=1 " +
+                                               std::string(40, '0')
+                                         : ok);
+            CHECK(waitFor([&] { return !host.connected.load(); }));
         }
-        CHECK(waitFor([&] { return host.connected.load(); }));
-        fromHost.sendLine("COPY START WRLD-9 WRLD WOTM_NET=127.0.0.1:" + std::to_string(cfg.port) + " WOTM_SEED=1 " + std::string(40, '0'));
-        CHECK(waitFor([&] { return !host.connected.load(); }));
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(!fs::exists(dir / "env.txt") && host.copies.load() == 0u);
     }
@@ -9246,21 +9350,177 @@ namespace
         const fs::path dir = tempDir("copyhostnewer");
         ServerConfig cfg = hostedCopyConfig(dir);
         RunningServer rs(cfg);
-        auto prove = [&](LineSocket &s) {
-            std::string line;
-            CHECK(s.connect("127.0.0.1", cfg.port, 2000));
-            s.sendLine("COPYHOST 1 " + kHostNonce);
-            CHECK(s.readLine(line, 2000) && p::words(line).size() == 3u);
-            s.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, "host", p::words(line).at(1)));
-            CHECK(s.readLine(line, 2000) && line.rfind("COPYHOST ok ", 0) == 0u);
-        };
-        LineSocket older, newer;
-        prove(older);
-        prove(newer);
+        HandMadeHost older, newer;
+        CHECK(proveCopyHost(older, cfg.copyPort));
+        CHECK(proveCopyHost(newer, cfg.copyPort));
         std::string line;
-        CHECK(older.readLine(line, 2000) && line == "ERROR copy-host-replaced");
-        CHECK(waitFor([&] { return !older.pump(); }, 2000));
-        CHECK(newer.pump());
+        CHECK(older.s.readLine(line, 2000) && line == "ERROR copy-host-replaced");
+        CHECK(waitFor([&] { return !older.s.pump(); }, 2000));
+        CHECK(newer.s.pump());
+    }
+
+    // the host sends a ping when it has nothing else to say, so a quiet link is not a silent one; a host that says nothing for
+    // copyHostSilenceMs (its machine froze, the network dropped it without a reset) is gone at once: its copy is out of the fight and
+    // the fight goes on
+    TEST(copy_host_that_goes_silent_is_gone_in_seconds)
+    {
+        const fs::path dir = tempDir("copyhostsilent");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.copyHostPingMs = 100;
+        cfg.copyHostSilenceMs = 600;
+        RunningServer rs(cfg);
+        {
+            wotm_net::CopyHostConfig hc = copyHostConfig(cfg, dir, kHostedCopyScript);
+            hc.pingMs = 100;
+            hc.silenceMs = 600;
+            RunningCopyHost quiet(hc);
+            CHECK(waitFor([&] { return quiet.connected.load(); }));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            CHECK(quiet.connected.load());
+        }
+        HandMadeHost h;
+        CHECK(proveCopyHost(h, cfg.copyPort));
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(h.next(5000).rfind("COPY START ", 0) == 0u);   // and from here on it says nothing
+        CHECK(waitForDiag(dir / "diag", "event=sim_exit").find("event=sim_exit status=host-gone") != std::string::npos);
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // the server, gone silent the same way, is gone for the host too: it hangs up and dials again
+    TEST(copy_host_leaves_a_server_gone_silent)
+    {
+        const fs::path dir = tempDir("copyhostserversilent");
+        ServerConfig cfg;
+        cfg.copyPort = freePort();
+        wotm_net::Listener fake;
+        CHECK(fake.listen(cfg.copyPort, "127.0.0.1"));
+        wotm_net::CopyHostConfig hc = copyHostConfig(cfg, dir, kHostedCopyScript);
+        hc.pingMs = 100;
+        hc.silenceMs = 600;
+        RunningCopyHost host(hc);
+        LineSocket s;
+        std::string line;
+        CHECK(waitFor([&] { return fake.accept(s); }, 5000));
+        CHECK(s.readLine(line, 2000) && p::words(line).size() == 3u);
+        const std::string hostNonce = p::words(line).size() == 3u ? p::words(line)[2] : "";
+        s.sendLine("COPYCHALLENGE " + kHostNonce + " " + wotm_net::copyhost::proof(kCopySecret, "server", hostNonce));
+        CHECK(s.readLine(line, 2000));
+        wotm_net::copyhost::Session session(kCopySecret, hostNonce, kHostNonce);
+        s.sendLine(session.seal("server", "COPYHOST ok"));
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        CHECK(waitFor([&] { return !host.connected.load(); }, 3000));   // the fake server never says another word
+    }
+
+    // a copy that ignores SIGTERM gets one COPY KILL from the server once the grace is over, not one per tick; a copy the host never
+    // reports as ended is given up after copyKillWaitMs (event=sim_abandoned)
+    TEST(copy_host_retiring_copy_gets_one_kill)
+    {
+        const fs::path dir = tempDir("copyhostkill");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldRotateMs = 1000;
+        cfg.worldVoteMs = 0;
+        cfg.copyKillWaitMs = 1500;
+        RunningServer rs(cfg);
+        HandMadeHost h;
+        CHECK(proveCopyHost(h, cfg.copyPort));
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        const std::string start = h.next(5000);
+        CHECK(start.rfind("COPY START ", 0) == 0u);
+        const std::string id = p::words(start).size() > 2u ? p::words(start)[2] : "";
+        int stops = 0, kills = 0;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(6500);
+        while (std::chrono::steady_clock::now() < until)
+        {
+            h.ping();   // alive, but it never stops the copy nor says it ended
+            const std::string line = h.next(100);
+            stops += line == "COPY STOP " + id ? 1 : 0;
+            kills += line == "COPY KILL " + id ? 1 : 0;
+        }
+        CHECK(stops == 1 && kills == 1);
+        CHECK(waitForDiag(dir / "diag", "event=sim_abandoned").size() > 0u);
+    }
+
+    // a copy the host can't start comes back as COPY FAILED: the server takes it as exit status 127 and the fight goes on without it
+    TEST(copy_host_that_cannot_start_the_copy_says_so)
+    {
+        const fs::path dir = tempDir("copyhostfailed");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        RunningServer rs(cfg);
+        wotm_net::CopyHostConfig hc = copyHostConfig(cfg, dir, kHostedCopyScript);
+        hc.exe = (dir / "no-such-game").string();
+        RunningCopyHost host(hc);
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitForDiag(dir / "diag", "event=sim_exit").find("event=sim_exit status=127") != std::string::npos);
+        CHECK(waitForDiag(dir / "diag", "event=sim_gone").size() > 0u);
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
+    }
+
+    // the host runs at most maxCopies at once, and a start whose WOTM_NET names no port is refused: both come back as COPY FAILED
+    TEST(copy_host_refuses_a_bad_start_and_past_its_copies)
+    {
+        const fs::path dir = tempDir("copyhostlimits");
+        ServerConfig cfg;
+        cfg.copyPort = freePort();
+        wotm_net::Listener fake;
+        CHECK(fake.listen(cfg.copyPort, "127.0.0.1"));
+        wotm_net::CopyHostConfig hc = copyHostConfig(cfg, dir, kHostedCopyScript);
+        hc.maxCopies = 1;
+        RunningCopyHost host(hc);
+        LineSocket s;
+        std::string line;
+        CHECK(waitFor([&] { return fake.accept(s); }, 5000));
+        CHECK(s.readLine(line, 2000) && p::words(line).size() == 3u);
+        const std::string hostNonce = p::words(line).size() == 3u ? p::words(line)[2] : "";
+        s.sendLine("COPYCHALLENGE " + kHostNonce + " " + wotm_net::copyhost::proof(kCopySecret, "server", hostNonce));
+        CHECK(s.readLine(line, 2000));
+        wotm_net::copyhost::Session session(kCopySecret, hostNonce, kHostNonce);
+        s.sendLine(session.seal("server", "COPYHOST ok"));
+        // the host's next line that is not a ping, its MAC taken off
+        auto next = [&] {
+            for (int i = 0; i < 100; ++i)
+                if (s.readLine(line, 50) && session.open("host", line) && line != "COPY PING")
+                    return line;
+            return std::string();
+        };
+        s.sendLine(session.seal("server", "COPY START WRLD-1 WRLD WOTM_NET=nowhere WOTM_SEED=1"));
+        CHECK(next().rfind("COPY FAILED WRLD-1 ", 0) == 0u);
+        s.sendLine(session.seal("server", "COPY START WRLD-2 WRLD WOTM_NET=127.0.0.1:7777 WOTM_SEED=1"));
+        CHECK(next().rfind("COPY STARTED WRLD-2 ", 0) == 0u);
+        s.sendLine(session.seal("server", "COPY START WRLD-3 WRLD WOTM_NET=127.0.0.1:7777 WOTM_SEED=1"));
+        CHECK(next().rfind("COPY FAILED WRLD-3 ", 0) == 0u);
+        CHECK(host.copies.load() == 1u);
+    }
+
+    // the copy VM's own watchdog: a host that has run no copy and been asked for none for idleStopMs says so (idleTooLong), so a stop
+    // that never came does not leave the VM billing; a copy running keeps it from idling
+    TEST(copy_host_idle_too_long_only_with_no_copy)
+    {
+        const fs::path dir = tempDir("copyhostidletoolong");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        RunningServer rs(cfg);
+        wotm_net::CopyHostConfig hc = copyHostConfig(cfg, dir, kHostedCopyScript);
+        hc.idleStopMs = 700;
+        RunningCopyHost host(hc);
+        CHECK(waitFor([&] { return host.connected.load(); }));
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitFor([&] { return host.copies.load() == 1u; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        CHECK(!host.idle.load());
+        ana->halt();
+        ana->client.stop();
+        a.close();   // the world empties: the fight and its copy end
+        CHECK(waitFor([&] { return host.copies.load() == 0u; }, 8000));
+        CHECK(!host.idle.load());
+        CHECK(waitFor([&] { return host.idle.load(); }, 3000));
     }
 
     // a copy host alone keeps no server busy: with nobody else connected the server polls at its idle pace

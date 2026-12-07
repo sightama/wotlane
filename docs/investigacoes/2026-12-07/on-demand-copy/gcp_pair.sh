@@ -78,12 +78,12 @@ up() {
 run_fight() {
     sip=$(g compute instances describe copytest-server --zone "$zone" --format='value(networkInterfaces[0].networkIP)')
     on copytest-server "pkill -x wotm_server; rm -rf diag; mkdir -p diag; nohup ./wotm_server --port 7777 --world --world-wait 5 \
-        --server-clock --diag-dir diag --copy-secret-file \$(ls *.secret) --sim-env WOTM_AIVSAI=1 \
+        --server-clock --diag-dir diag --copy-secret-file \$(ls *.secret) --copy-listen $sip:7779 --sim-env WOTM_AIVSAI=1 \
         >server.log 2>&1 </dev/null & sleep 1"
     # the games' common environment, as tools/copy_selftest.sh gives its members, headless (no display here)
     genv='PS2X_CD_IMAGE=$HOME/game.iso PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X_FMV=1 WOTM_MUTE=1 WOTM_AIVSAI=1 WOTM_HEADLESS=1'
     on copytest-copy "pkill -x wotm; pkill -x wotm_server; pkill -f '^python3 net_lobby.py'; rm -rf logs; mkdir -p logs; \
-        nohup ./wotm_server --copy-host $sip:7777 --copy-secret-file \$(ls *.secret) --sim-exe \$HOME/wotm \
+        nohup ./wotm_server --copy-host $sip:7779 --copy-secret-file \$(ls *.secret) --sim-exe \$HOME/wotm \
         --sim-elf \$HOME/discroot/SCUS_971.97 --sim-iso \$HOME/game.iso --sim-log \$HOME/logs >logs/copyhost.log 2>&1 </dev/null & \
         sleep 2; b=\$(cat wotm.buildid); \
         nohup python3 net_lobby.py --server $sip:7777 --code WRLD --name Ana --monster 3 --build \$b --stay >logs/Ana.env 2>logs/Ana.lobby.log </dev/null & \

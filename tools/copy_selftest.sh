@@ -92,14 +92,14 @@ pids="$pids $!"
 echo "== server on port $port with its copy (logs in $out)"
 timing="--delay 3"   # lockstep with a fixed delay of 3 frames; on the clock each member's delay comes from its own path
 [ -z "$clock" ] || timing="--server-clock"
-# the copy's files: given to the server, or with --copy-host to the copy host (the server then gets the secret only)
+# the copy's files: given to the server, or with --copy-host to the copy host (the server then gets the secret and its copy port)
 set -- --sim-exe "${copy_exe:-$exe}" --sim-elf "$elf" --sim-iso "$PS2X_CD_IMAGE" --sim-log "$out"
 if [ -n "$copy_host" ]; then
     need openssl
     (umask 077 && openssl rand -hex 32 >"$out/copy.secret")
-    "$server" --copy-host "127.0.0.1:$port" --copy-secret-file "$out/copy.secret" "$@" >"$out/copyhost.log" 2>&1 &
+    "$server" --copy-host "127.0.0.1:$((port + 100))" --copy-secret-file "$out/copy.secret" "$@" >"$out/copyhost.log" 2>&1 &
     pids="$pids $!"
-    set -- --copy-secret-file "$out/copy.secret"
+    set -- --copy-secret-file "$out/copy.secret" --copy-listen "127.0.0.1:$((port + 100))"   # the copy port, on loopback here
 fi
 # shellcheck disable=SC2086
 "$server" --port "$port" --world --world-wait 5 $timing --diag-dir "$out/diag" "$@" \

@@ -122,6 +122,15 @@ namespace wotm_net
         // the copy on another machine (docs/investigacoes/2026-12-07/on-demand-copy): with no simExe, a copy host (wotm_copy_host.hpp) that
         // proves this secret on the TCP lobby port runs each world fight's copy; with none connected a fight goes on without a copy. "": none
         std::string copySecret;
+        // the copy hosts' own TCP port, on the internal address only (copyBind): the public lobby port takes no copy host. It holds
+        // copyMaxConnections at once, closes one that has not proved itself in copyProofTimeoutMs, and after copyProofFailures wrong
+        // proofs within copyProofWindowMs refuses every COPYHOST until the window passes. A proven host and the server each send a ping
+        // every copyHostPingMs with nothing else to say; one that hears nothing for copyHostSilenceMs takes the other for gone. A copy
+        // sent COPY KILL that its host never reports ended is given up copyKillWaitMs later (event=sim_abandoned)
+        std::string copyBind;
+        uint16_t copyPort = 0;
+        int copyMaxConnections = 4, copyProofTimeoutMs = 5000, copyProofFailures = 5, copyProofWindowMs = 60000;
+        int copyHostPingMs = copyhost::kPingMs, copyHostSilenceMs = copyhost::kSilenceMs, copyKillWaitMs = 10000;
         // tests: called in place of starting the process, with the environment it would get ("NAME=value"); false: it could not start
         std::function<bool(const std::vector<std::string> &env)> simStart;
         // the longest a frame every member has hashed waits for the copy's hash; past it the copy (booting late, or its game slower than
@@ -182,6 +191,8 @@ namespace wotm_net
             bool copyHost = false;   // proved ServerConfig::copySecret (Server::copyHost_): only copy lines, never a member
             std::string copyNonce;   // the challenge it was sent (COPYCHALLENGE), "" before COPYHOST
             std::string copyHostNonce;        // the one it sent (COPYHOST)
+            bool onCopyPort = false;          // came in on the copy port (ServerConfig::copyPort): copy lines only
+            Clock::time_point acceptedAt{}, copyHeard{}, copySent{};   // when it came; a proven host's last line each way
             copyhost::Session copySession;    // the MACs of a proven host's lines
             int lobby = -1;
             std::string name;
@@ -431,7 +442,7 @@ namespace wotm_net
         size_t connections() const;
         size_t connectionsFrom(const std::string &address) const;
         static constexpr const char *kServerBusy = "ERROR server-busy too many connections right now; try again in a minute";
-        void addConn(std::unique_ptr<LineLink> link, bool halfRate = false, std::string address = {}, std::string country = {});   // halfRate: a phone (its WebSocket User-Agent)
+        Conn &addConn(std::unique_ptr<LineLink> link, bool halfRate = false, std::string address = {}, std::string country = {});   // halfRate: a phone (its WebSocket User-Agent)
         void handleLine(int c, const std::string &line);
         void createLobby(int c, const std::vector<std::string> &w);
         void joinLobby(int c, const std::vector<std::string> &w);
@@ -637,6 +648,8 @@ namespace wotm_net
             Clock::time_point askAt, killAt;
             bool asked = false;
             std::string lobby;   // its lobby's code, for the log
+            bool killed = false;            // sent its one SIGKILL (a remote one: COPY KILL); given up at giveUpAt if still there
+            Clock::time_point giveUpAt{};
         };
         std::vector<RetiringCopy> retiring_;
         void retireCopy(Match &m, int askAfterMs = 0);
@@ -651,7 +664,9 @@ namespace wotm_net
         // COPYHOST and COPYPROOF from a connection that is no member, and the lines of the proven host
         void copyHostHello(int c, const std::vector<std::string> &w);
         void copyHostLine(int c, std::string line);
-        void sendToCopyHost(const std::string &line);   // sealed with the host's session
+        // sealed with the host's session; false (and the host is gone) when its connection failed
+        bool sendToCopyHost(const std::string &line);
+        void tickCopyHost();   // the copy port's unproven connections' time, the host's pings and silence
         void copyHostGone();
         // starts the copy on the host; false with `err` when none is connected or the environment can't go in a line
         bool startRemoteCopy(const Lobby &l, Match &m, const std::vector<std::string> &env, std::string &err);
@@ -739,7 +754,8 @@ namespace wotm_net
         void pace(Match &m, const Lobby &l);
 
         ServerConfig cfg_;
-        Listener listener_, wsListener_;
+        Listener listener_, wsListener_, copyListener_;
+        std::vector<Clock::time_point> copyProofFails_;   // wrong proofs on the copy port within copyProofWindowMs
         std::vector<std::unique_ptr<Conn>> conns_;
         std::vector<std::unique_ptr<WsLink>> wsPending_;   // accepted, handshake not done yet
         std::vector<std::unique_ptr<WsPeer>> wsPeers_;     // browsers on /match

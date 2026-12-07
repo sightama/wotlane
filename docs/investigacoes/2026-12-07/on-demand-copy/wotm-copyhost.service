@@ -8,7 +8,7 @@ Wants=network-online.target
 [Service]
 User=vulcan
 WorkingDirectory=/home/vulcan
-ExecStart=/bin/sh -c 'exec /home/vulcan/wotm_server --copy-host 10.142.0.8:7777 --copy-secret-file /home/vulcan/gcp4.secret --sim-exe /home/vulcan/wotm --sim-elf /home/vulcan/discroot/SCUS_971.97 --sim-iso /home/vulcan/game.iso --sim-log /home/vulcan/logs'
+ExecStart=/bin/sh -c 'exec /home/vulcan/wotm_server --copy-host 10.142.0.8:7779 --copy-host-idle 25 --copy-host-idle-command "sudo /sbin/poweroff" --copy-secret-file /home/vulcan/gcp4.secret --sim-exe /home/vulcan/wotm --sim-elf /home/vulcan/discroot/SCUS_971.97 --sim-iso /home/vulcan/game.iso --sim-log /home/vulcan/logs'
 Restart=always
 RestartSec=2
 

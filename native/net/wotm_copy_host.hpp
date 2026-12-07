@@ -24,8 +24,8 @@ namespace wotm_net
 {
     namespace copyhost
     {
-        // the lines, on the server's TCP lobby port (never a browser's WebSocket); the host speaks first, and each side proves the
-        // secret for the other's nonce (the host runs what the server says: a stranger at the server's address must not be obeyed):
+        // the lines, on the server's copy port (ServerConfig::copyPort, on the internal address only); the host speaks first, each side
+        // proves the secret for the other's nonce (the host runs what the server says: a stranger at the server's address must not be obeyed):
         //   host:   COPYHOST <kVersion> <host nonce>
         //   server: COPYCHALLENGE <nonce> <proof(secret, "server", host nonce)>   (ERROR copy-host-off: it takes none)
         //   host:   COPYPROOF <proof(secret, "host", nonce)>   server: COPYHOST ok (ERROR copy-host-refused, and it closes)
@@ -34,8 +34,12 @@ namespace wotm_net
         //   server: COPY STOP <id>                             SIGTERM, then SIGKILL kStopGraceMs later if it is still there
         //   server: COPY KILL <id>                             SIGKILL
         //   host:   COPY STARTED <id> <pid> | COPY FAILED <id> <why> | COPY EXIT <id> <status>
+        //   either: COPY PING                                  when it has said nothing for kPingMs
         constexpr int kVersion = 1;
         constexpr int kStopGraceMs = 2000;
+        // either side sends a sealed COPY PING when it has said nothing for kPingMs, and takes the other for gone after kSilenceMs of
+        // nothing (a frozen machine or a link dropped without a reset is noticed in seconds, not when TCP gives up)
+        constexpr int kPingMs = 2000, kSilenceMs = 6000;
         // the exit status of a copy the host could not start (as a program execve could not run), and of one whose host went away
         constexpr int kStartFailed = 127, kHostGone = -2;
 
@@ -131,6 +135,11 @@ namespace wotm_net
         std::string exe, elf, iso;   // the game, its ELF and the disc image on this machine
         std::string logDir;          // each copy's output, as wotm_server --sim-log
         int retryMs = 2000;          // a lost or refused connection is tried again this often
+        int pingMs = copyhost::kPingMs, silenceMs = copyhost::kSilenceMs;
+        size_t maxCopies = 2;        // copies at once (a fight's and the one before it, ending); a start past it is refused
+        // the VM's own watchdog: no copy run and none asked for in this long (0: never) is idleTooLong(), so a stop that never came does
+        // not leave the machine billing (wotm_server --copy-host-idle runs a command then, such as a poweroff)
+        int idleStopMs = 0;
         bool log = true;
     };
 
@@ -148,6 +157,10 @@ namespace wotm_net
         // the server took its proof
         bool connected() const { return proven_; }
         size_t running() const { return copies_.size(); }
+        bool idleTooLong() const
+        {
+            return cfg_.idleStopMs > 0 && copies_.empty() && Clock::now() - idleSince_ >= std::chrono::milliseconds(cfg_.idleStopMs);
+        }
 
     private:
         using Clock = std::chrono::steady_clock;
@@ -163,6 +176,7 @@ namespace wotm_net
         void lost(const std::string &why);
         void handleLine(std::string line);
         void start(const std::vector<std::string> &w);
+        bool send(const std::string &line);   // sealed; false (and the connection is lost) when it failed
         Copy *find(const std::string &id);
 
         CopyHostConfig cfg_;
@@ -171,6 +185,8 @@ namespace wotm_net
         copyhost::Session session_;   // the MACs of the lines after the proofs
         std::string lastWhy_;   // why the last connection was lost or refused
         Clock::time_point nextTry_{};
+        Clock::time_point heard_{}, sent_{};             // the last line each way on the proven link
+        Clock::time_point idleSince_ = Clock::now();     // since when no copy runs or was asked for
         std::vector<Copy> copies_;
     };
 
@@ -205,7 +221,7 @@ namespace wotm_net
 
         inline std::string nonce()
         {
-            static std::random_device rd;   // unguessable: a proof for one nonce must not serve another connection
+            thread_local std::random_device rd;   // unguessable: a proof for one nonce must not serve another connection
             static const char *const hex = "0123456789abcdef";
             std::string t;
             for (int i = 0; i < 4; ++i)
@@ -279,6 +295,7 @@ namespace wotm_net
         if (!link_.readLine(line, 2000) || !session_.open("server", line) || line != "COPYHOST ok")
             return lost(line.empty() ? "no answer to the proof" : line);
         proven_ = true;
+        heard_ = sent_ = Clock::now();
         log("connected to %s:%u", cfg_.server.c_str(), cfg_.port);
     }
 
@@ -290,9 +307,22 @@ namespace wotm_net
         link_.close();
         proven_ = false;
         // a copy whose server went away has no fight left to follow
+        if (!copies_.empty())
+            idleSince_ = Clock::now();
         for (Copy &c : copies_)
             c.process->stop(copyhost::kStopGraceMs);
         copies_.clear();
+    }
+
+    inline bool CopyHost::send(const std::string &line)
+    {
+        if (!link_.sendLine(session_.seal("host", line)))
+        {
+            lost("a send failed");
+            return false;
+        }
+        sent_ = Clock::now();
+        return true;
     }
 
     inline CopyHost::Copy *CopyHost::find(const std::string &id)
@@ -305,14 +335,23 @@ namespace wotm_net
     {
         // COPY START <id> <lobby> <NAME=value>...
         const std::string &id = w[2], &lobby = w[3];
+        idleSince_ = Clock::now();
         std::vector<std::string> env;
+        std::string err;
         for (size_t i = 4; i < w.size(); ++i)
         {
             const std::string &e = w[i];
             if (!copyhost::gameVariable(e))
                 log("copy %s: %s is not the game's, left out", id.c_str(), e.substr(0, e.find('=')).c_str());
             else if (e.rfind("WOTM_NET=", 0) == 0)   // the server says where it is from its own machine; from here it is cfg_.server
-                env.push_back("WOTM_NET=" + cfg_.server + ":" + std::to_string(std::atoi(e.c_str() + e.rfind(':') + 1)));
+            {
+                const size_t colon = e.rfind(':');
+                const std::string port = colon == std::string::npos ? std::string() : e.substr(colon + 1);
+                if (port.empty() || port.size() > 5u || port.find_first_not_of("0123456789") != std::string::npos)
+                    err = "no port in WOTM_NET";
+                else
+                    env.push_back("WOTM_NET=" + cfg_.server + ":" + port);
+            }
             else if (e.rfind("PS2X_CD_IMAGE=", 0) != 0)   // the disc is this machine's
                 env.push_back(e);
         }
@@ -321,21 +360,22 @@ namespace wotm_net
         Copy c;
         c.id = id;
         c.process = std::make_unique<ChildProcess>();
-        std::string err;
+        if (err.empty() && copies_.size() >= cfg_.maxCopies)
+            err = "busy (" + std::to_string(copies_.size()) + " copies run)";
         // the lobby names the log file: a lobby code only
-        if (find(id) || lobby.size() != 4u || lobby.find_first_not_of(proto::kCodeLetters) != std::string::npos)
+        if (err.empty() && (find(id) || lobby.size() != 4u || lobby.find_first_not_of(proto::kCodeLetters) != std::string::npos))
             err = "bad start line";
-        else if (!c.process->start(copyhost::processSpec(cfg_.exe, cfg_.elf, cfg_.logDir, lobby, env), err))
+        if (err.empty() && !c.process->start(copyhost::processSpec(cfg_.exe, cfg_.elf, cfg_.logDir, lobby, env), err))
             err = err.empty() ? "it did not start" : err;
         if (!err.empty())
         {
             log("copy %s of lobby %s did not start: %s", id.c_str(), lobby.c_str(), err.c_str());
-            link_.sendLine(session_.seal("host", "COPY FAILED " + id + " " + err));
+            send("COPY FAILED " + id + " " + err);
             return;
         }
         log("copy %s of lobby %s starts (pid %ld)", id.c_str(), lobby.c_str(), c.process->pid());
-        link_.sendLine(session_.seal("host", "COPY STARTED " + id + " " + std::to_string(c.process->pid())));
         copies_.push_back(std::move(c));
+        send("COPY STARTED " + id + " " + std::to_string(copies_.back().process->pid()));
     }
 
     inline void CopyHost::handleLine(std::string line)
@@ -344,6 +384,7 @@ namespace wotm_net
             return lost(line);
         if (!session_.open("server", line))
             return lost("a line without the session's MAC");
+        heard_ = Clock::now();
         const std::vector<std::string> w = proto::words(line);
         if (w.size() >= 4 && w[0] == "COPY" && w[1] == "START")
             start(w);
@@ -382,6 +423,12 @@ namespace wotm_net
         if (!alive || !link_.open())
             return lost("the connection closed");
         const Clock::time_point now = Clock::now();
+        if (now - heard_ > std::chrono::milliseconds(cfg_.silenceMs))
+            return lost("the server went silent");
+        if (now - sent_ >= std::chrono::milliseconds(cfg_.pingMs) && !send("COPY PING"))
+            return;
+        if (!copies_.empty())
+            idleSince_ = now;
         for (auto it = copies_.begin(); it != copies_.end();)
         {
             if (it->asked && now >= it->killAt && it->process->running())
@@ -392,8 +439,10 @@ namespace wotm_net
                 continue;
             }
             log("copy %s ended (exit status %d)", it->id.c_str(), it->process->exitStatus());
-            link_.sendLine(session_.seal("host", "COPY EXIT " + it->id + " " + std::to_string(it->process->exitStatus())));
+            const std::string exit = "COPY EXIT " + it->id + " " + std::to_string(it->process->exitStatus());
             it = copies_.erase(it);
+            if (!send(exit))
+                return;
         }
     }
 }

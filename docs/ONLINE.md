@@ -537,36 +537,48 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
 The copy can run on a machine of its own (a big VM started only while the world is in use) while `wotm_server` stays on a small one.
 Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md`.
 
-- **The two sides.** The server runs with `--copy-secret-file <file>` and no `--sim-exe`. The copy's machine runs
-  `wotm_server --copy-host <server>[:7777] --copy-secret-file <file> --sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso>
-  [--sim-log <folder>]` (`native/net/wotm_copy_host.hpp`): the game files are that machine's, `<server>` is the server's internal
-  address. `--sim-env`, `--server-clock` and `--thin-stream` stay on the server.
-- **Proof, both ways.** The copy host dials the server's TCP lobby port: `COPYHOST 1 <host nonce>`; the server answers
-  `COPYCHALLENGE <nonce> <proof>` (its nonce fresh per connection, its proof `HMAC-SHA1(secret, "wotm copy server " + host nonce)` in
-  hex), and a host that does not get the right proof hangs up (it obeys nobody else at that address); the host sends
-  `COPYPROOF <hex HMAC-SHA1(secret, "wotm copy host " + nonce)>`, the server answers `COPYHOST ok` or `ERROR copy-host-refused` and
-  closes. From `COPYHOST ok` on every line ends with a MAC (HMAC-SHA1 under a key made from the secret and both nonces, over the
-  sending side, its line count and the line), so something between the two can drop lines but never make or replay one. The link is
-  not encrypted (the copy's match token rides in it): it belongs on the internal network. The host passes a copy only the game's own
-  variables (`WOTM_*`, `PS2X_*`), never a loader's (`LD_*`, `DYLD_*`) or the shell's. A browser's WebSocket, a connection that sent
-  `HELLO`, a wrong proof, a reflected one or another connection's nonce are refused; a server with no secret answers
-  `ERROR copy-host-off`. The secret is 16 characters at least (`openssl rand -hex 32`). One host at a time: a newer proven one takes
-  over (`ERROR copy-host-replaced` to the older). The host alone keeps the server idle (its slow poll).
+- **The two sides.** The server runs with `--copy-secret-file <file> --copy-listen <internal IP>[:7779]` and no `--sim-exe`. The
+  copy's machine runs `wotm_server --copy-host <server internal IP>[:7779] --copy-secret-file <file> --sim-exe <wotm> --sim-elf
+  <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--copy-host-idle <minutes> --copy-host-idle-command <command>]`
+  (`native/net/wotm_copy_host.hpp`): the game files are that machine's. `--sim-env`, `--server-clock` and `--thin-stream` stay on
+  the server.
+- **The copy port.** Copy hosts have a TCP port of their own, `--copy-listen`, bound to the internal address only (the firewall takes
+  it from the copy VM alone); the public lobby port, and a browser, get `ERROR copy-host-off`. The copy port holds 4 connections
+  (`ERROR copy-host-busy` past them), closes one that has not proved itself in 5 s, and after 5 wrong proofs within a minute answers
+  every `COPYHOST` with `ERROR copy-host-busy` until the minute is over.
+- **Proof, both ways.** The host sends `COPYHOST 1 <host nonce>` once; the server answers `COPYCHALLENGE <nonce> <proof>` (its nonce
+  fresh per connection, its proof `HMAC-SHA1(secret, "wotm copy server " + host nonce)` in hex), and a host that does not get the
+  right proof hangs up (it obeys nobody else at that address); the host sends `COPYPROOF <hex HMAC-SHA1(secret, "wotm copy host " +
+  nonce)>`, the server answers `COPYHOST ok` or `ERROR copy-host-refused` and closes. Anything else before the proof, a second
+  `COPYHOST`, a reflected proof or another connection's nonce are refused the same way. From `COPYHOST ok` on every line ends with a
+  MAC (HMAC-SHA1 under a key made from the secret and both nonces, over the sending side, its line count and the line), so something
+  between the two can drop lines but never make or replay one. The link is not encrypted (the copy's match token rides in it): it
+  belongs on the internal network. The secret is 16 characters at least (`openssl rand -hex 32`). One host at a time: a newer proven
+  one takes over (`ERROR copy-host-replaced` to the older). The host alone keeps the server idle (its slow poll).
+- **Liveness.** Either side sends `COPY PING` when it has said nothing for 2 s and takes the other for gone after 6 s of nothing, as
+  it does when a send fails: a frozen machine or a link dropped without a reset is noticed in seconds.
 - **A copy.** At each world fight the server sends `COPY START <id> <lobby> <NAME=value>...`, the environment it gives its own child.
-  The host points `WOTM_NET` at the server's address as it dialed it, puts its own disc in `PS2X_CD_IMAGE`, starts the game in the
-  ELF's folder with its output in `<sim-log>/copy-<lobby>.log`, and answers `COPY STARTED <id> <pid>` or `COPY FAILED <id> <why>`
-  (the server takes that as exit status 127). The game connects to the match like the local copy, with its own token. The server's
-  stops are `COPY STOP <id>` (SIGTERM, SIGKILL 2 s later on the host) and `COPY KILL <id>`; the host reports `COPY EXIT <id>
-  <status>`. Everything else (donor, referee, score, falling behind) is as for the local copy.
+  The host passes on only the game's own variables (`WOTM_*`, `PS2X_*`, never a loader's such as `LD_*` or the shell's), points
+  `WOTM_NET` at the server's address as it dialed it (a `WOTM_NET` with no port is refused), puts its own disc in `PS2X_CD_IMAGE`,
+  starts the game in the ELF's folder with its output in `<sim-log>/copy-<lobby>.log`, and answers `COPY STARTED <id> <pid>` or `COPY
+  FAILED <id> <why>` (the server takes that as exit status 127; a host already running 2 copies refuses more). The game connects to
+  the match like the local copy, with its own token. The server's stops are `COPY STOP <id>` (SIGTERM, SIGKILL 2 s later on the
+  host) and one `COPY KILL <id>` 2 s after that if the host has not said it ended; 10 s after the kill the server gives it up
+  (`event=sim_abandoned`). The host reports `COPY EXIT <id> <status>`. Everything else (donor, referee, score, falling behind) is as
+  for the local copy.
 - **No host.** With no host connected a world fight runs without a copy (`event=sim_failed why=no-host`): lockstep even with
   `--server-clock`, members as donors, the members' quorum. A host that connects mid-fight takes the next fight. A host that goes
   away takes its copies out at once (`event=sim_exit status=host-gone`, then `sim_gone`), and stops what it ran; it dials again
   every 2 s.
+- **The copy VM's watchdog.** With `--copy-host-idle <minutes>` the host runs `--copy-host-idle-command` once (a poweroff) when it has
+  run no copy and been asked for none for that long, whatever the server did; once more after its next copy.
 - **Diagnostics:** `event=copy_view rtt_ms= hash_wait_avg_ms= hash_wait_max_ms= frames=` every diagnostics period while a copy is
-  in a fight (local or not): its round trip, and how long the frames every member had hashed waited for its hash.
-- **Checks:** `wotm_net_test copy_host` (a real copy host with a script in the game's place: its environment, the proof both ways,
-  the MACs a relay can't forge, the variables it passes, stops, exits, a host that goes away or comes late, the newer host) and
-  `wotm_net_test servers_copy_view`. End to end: `sh tools/copy_selftest.sh --copy-host` (native, the copy host on loopback).
+  in a fight (local or not): its round trip, and how long the frames every member had hashed waited for its hash; `sim_abandoned`.
+- **Checks:** `wotm_net_test copy_host` and `copy_port` (a real copy host with a script in the game's place, and hand-made ones: its
+  environment, the copy port's caps and throttle, the proof both ways, the MACs a relay can't forge or play back, the variables it
+  passes, stops, one kill, exits, a copy that can't start, the host's limits, silence on either side, a host that goes away or comes
+  late, the newer host, the watchdog) and `wotm_net_test servers_copy_view`. End to end: `sh tools/copy_selftest.sh --copy-host`
+  (native, the copy host on loopback).
 ## The server clock
 
 With `--server-clock` (and `--sim-exe`), a world fight whose members are all at wire level 6 runs on the server's frames instead of
