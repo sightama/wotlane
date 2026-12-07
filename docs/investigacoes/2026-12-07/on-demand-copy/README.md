@@ -1,0 +1,163 @@
+# The server's copy on its own machine, started on demand
+
+Question: can the server's copy of a world fight (`wotm_server --sim-exe`) run on a different machine than `wotm_server`, so the
+expensive VM runs only while someone uses the world and the rest (site, lobby, private matches, voice, accounts) lives on a small
+always-on VM? Budget: about 20 USD a month for everything.
+
+Answer: yes. The copy host (`wotm_server --copy-host`, `native/net/wotm_copy_host.hpp`, reference in `docs/ONLINE.md`, "The copy on
+another machine") runs the copies on another machine over the internal network. Measured on two GCP VMs it adds about 1 ms of round
+trip and nothing a member can see; a stopped copy VM is back and connected 19 to 20 s after the start call. The design for starting
+and stopping it, the move of the site to the small VM and the monthly costs follow.
+
+## What was built
+
+- **Server** (small VM): `wotm_server --world ... --copy-secret-file <file>` with no `--sim-exe`. With a copy host connected each world
+  fight's copy runs there; with none the fight runs as before `--sim-exe` (lockstep, members as donors, the members' quorum), logged
+  `event=sim_failed why=no-host`. The fight after the host connects gets its copy.
+- **Copy host** (copy VM): `wotm_server --copy-host <server internal IP>:7777 --copy-secret-file <file> --sim-exe <wotm> --sim-elf
+  <SCUS_971.97> --sim-iso <iso> --sim-log <folder>`. It dials the server's TCP lobby port, retries every 2 s, and runs each copy as
+  `--sim-exe` does on the server, pointed back at the server's address.
+- **Authentication.** A shared secret (16 characters at least), proved both ways over fresh nonces: the host proves it to the server
+  and the server to the host (the host runs programs on the server's word, so a stranger answering at the server's address must not
+  be obeyed). Every line after the handshake carries an HMAC under a key from the secret and both nonces, with a line counter, so a
+  relay can pass lines on or drop them but not make or replay one. A browser's WebSocket can never be the host. The host passes a
+  copy only `WOTM_*` and `PS2X_*` variables (no `LD_PRELOAD` and the like). The link is not encrypted (the copy's match token rides in
+  it), so it stays on the internal network; the copy VM needs no external address at all.
+- **Diagnostics:** `event=copy_view rtt_ms= hash_wait_avg_ms= hash_wait_max_ms= frames=` every diagnostics period, for the local copy
+  and the remote one alike: the copy's round trip and how long the frames every member had hashed waited for the copy's hash.
+- **Checks:** `wotm_net_test copy_host` (a real copy host whose game is a shell script: environment, proof both ways, an impostor
+  server, a relay slipping a line in, the variables passed, stop at the fight's end, an exit, a host that goes away mid-fight, one
+  that comes late, a newer host, idle server) and `servers_copy_view`; end to end `sh tools/copy_selftest.sh --copy-host`.
+
+## Measurements
+
+The game in all runs: the AI on every seat, 8 seats (one or two humans, the rest bots), 30 Hz, the copy headless.
+
+| Where | Copy round trip (`copy_view rtt_ms`) | Frames waiting for the copy's hash | Donor state to the joiner | Copy CPU per frame |
+| --- | --- | --- | --- | --- |
+| Mac, copy as the server's child (`copy_selftest.sh`) | 1 ms | none (81 frames judged) | 4.9 MB in 392 ms | 17-18 ms |
+| Mac, copy host on loopback (`copy_selftest.sh --copy-host`) | 2 ms avg | none (82 frames) | 5.0 MB in 379 ms | 17 ms |
+| GCP, e2-small server and c4d-standard-4 copy VM, us-east1-b, internal network | 1 ms (ping 0.28 ms avg, 1.8 ms max) | 0.26 ms avg, 3.1 ms max (89 frames) | 4.7 MB in 343 ms | 10.6-11.8 ms |
+
+- Both local runs pass every check of `copy_selftest.sh` (the copy reached the fight, never left, its state hash equal to the
+  members' on every frame both ran: 2508 frames for Ana, 1547 for the joiner; the joiner's state came from the copy alone; the copy's
+  process ended with the fight). A first loopback run under load (a Docker build at the same time) showed 8 ms and 1065 ms for the
+  donor state: load, not the link.
+- On GCP the member and the joiner ran headless on the copy VM (on the server clock, so their frames are paced by the server), so
+  their hashes and the copy's travel the same internal hop: the wait above is what the copy itself adds. The joiner (Cy) restored the
+  copy's state, caught up 39 frames in 0.4 s and took its seat 3.0 s after joining. No desync, no `sim_desync`.
+- **A host that goes away**, on the VMs: SIGTERM to the copy host mid-fight logs `event=sim_exit status=host-gone` and
+  `sim_gone refereed=92 why=exited` at once; the members played on.
+- **Cold start**, the copy VM (c4d-standard-4, Debian 12, the copy host as a systemd unit) stopped and started through the API, three
+  tries (`boot_time.sh`): the start call returns after 8 to 9 s (RUNNING), and the server logs "a copy host connected" 19 to 20 s
+  after the call (the polling over ssh adds about a second). The scripted run (`gcp_pair.sh boot`, ssh answering instead of the copy
+  host): RUNNING after 8 to 9 s, ssh after 22 to 24 s.
+- **Cost of these runs:** six short lives of the pair (e2-small and c4d-standard-4, about 47 min of wall time in all, the c4d stopped
+  part of it), boot disks deleted with the VMs, no snapshots, no addresses left: at most 0.17 USD at the list prices below (wall time
+  times both VMs, two external IPs and the disks). `gcloud compute instances list`,
+  `disks list`, `addresses list` and `snapshots list` on `playwotm` are empty after. The Compute Engine and Cloud Billing APIs were
+  enabled on `playwotm` for this (free).
+
+Tools in this folder: `gcp_pair.sh` (create the pair, copy the files, one fight, fetch the logs, time a restart, delete; `all` does
+everything and deletes on any failure) and `boot_time.sh` (stop and start the copy VM, time until the server sees the host). The
+measured fight above was run by hand with the commands `gcp_pair.sh run` holds; in the one scripted run its member and the copy ran
+across the VMs as above, but its joiner got no seat in the running fight and joined the next one after the world's rotation (not
+looked into further: the hand-run joiner, same commands, took its seat mid-fight).
+
+## Start and stop on demand
+
+### Who calls the GCE API
+
+A small script on the small VM, `copy_vm.sh start|stop|status`, called by `wotm_server` through a new option
+(`--copy-wake <script>`). `wotm_server` keeps no cloud credentials and no HTTP client: it only decides when, and runs the script
+detached (as it runs the copy today). The script takes an access token from the metadata server
+(`http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token`) and calls
+`POST https://compute.googleapis.com/compute/v1/projects/<project>/zones/<zone>/instances/<copy VM>/start` (or `/stop`, or a `GET` of
+the instance for its status) with `curl`: no gcloud on the e2-micro.
+
+### Service account
+
+- A service account for the small VM, say `copy-waker@<project>.iam.gserviceaccount.com`, the VM's own (access scope
+  `cloud-platform`; IAM does the limiting).
+- A custom role `copyVmPower` with exactly `compute.instances.start`, `compute.instances.stop` and `compute.instances.get`.
+- Bound on the copy VM alone, not the project: `gcloud compute instances add-iam-policy-binding <copy VM> --zone <zone>
+  --member serviceAccount:copy-waker@... --role projects/<project>/roles/copyVmPower`. It can start, stop and read that one VM and
+  nothing else. To check during the migration: that `start` needs nothing on the VM's disk (if GCE refuses, add the disk to the
+  binding the same way, never the project).
+
+### When it wakes and when it sleeps
+
+- **Wake** when the world is wanted and no copy host is connected: a `JOIN WRLD` or `WATCH WRLD`, and earlier, as soon as a page opens
+  the world (a lobby line the world page sends on load; that line is a small change to the page and the server). `wotm_server` runs
+  `copy_vm.sh start` at most once a minute while the world is wanted and no host is connected.
+- **Sleep** after 15 min with nobody in the world (no member, no watcher, no world match): `copy_vm.sh stop`. Any join cancels the
+  timer. The copy host on its way down drops its copies (none by then).
+- **Cold start.** The VM is back in about 20 s; the world's countdown is 15 s (`--world-wait`). So with the wake on `JOIN`, the first
+  fight after a cold start usually starts without the copy, as planned: lockstep, the members as donors, the members' quorum, no server
+  clock and no thin devices in that fight (a thin seat or a thin spectator's drawing comes from the copy, so `wotm_server` gives
+  neither without one; the page should say "the world is warming up" to such a device). The copy takes over from the next fight. Two cheap
+  ways to give even the first fight its copy, for later: wake on the world page's load (most visitors look before they join), or hold
+  a countdown that started while a wake is in flight until the host connects, at most 30 s.
+- **The VM fails to start** (no c4d capacity in the zone, a quota, an API error): the script logs the error and `wotm_server` logs
+  `event=copy_wake_failed why=<GCE error>`, tries again every minute while the world is wanted, and the world plays on without the
+  copy exactly as it did before `--sim-exe`. A spare stopped VM of another family or zone (an n2d-standard-2, say: only its disk costs
+  while stopped) is a second name for the script to try after two failures. A copy VM that dies mid-fight is a host that goes away
+  (measured above): its fight goes on without the copy.
+- **The copy VM itself**: no external IP (nothing it does needs the internet; the deploy gives it one for the length of an update, or
+  updates it through the small VM), the copy host as a systemd unit that starts at boot and restarts on exit
+  (`wotm-copyhost.service` in this folder, the one the test used), the game, its ELF and the disc on its own disk.
+
+## Moving the site and the lobby to the small VM
+
+For the deploy owner, who runs the migration; nothing here touches the live `wotlane-server`.
+
+1. **One project and one VPC.** The copy host must reach the server's internal address, so both VMs go in the same project (or a
+   peered VPC). `playwotm` is the new project with billing on; the live server is in `heylane-c6002`. The default network's
+   `default-allow-internal` rule already lets the two VMs talk; nothing else needs opening between them.
+2. **The small VM** (e2-micro, `us-east1-b`, a static external IP): Caddy and the page, `wotm_server --world ...
+   --copy-secret-file /etc/wotlane/copy.secret` (no `--sim-exe`), coturn, the accounts service. Same config as today otherwise.
+   `docs/investigacoes/2026-12-02/server-sizing` sized an e2-micro for the lobby; voice through coturn is the part to watch (relay
+   bandwidth and CPU). If it does not fit, an e2-small.
+3. **The copy VM** (c4d-standard-2 as today, 10 GB Hyperdisk Balanced, no external IP): the Linux game build, its ELF and the disc
+   image, `/etc/wotlane/copy.secret`, the copy host unit pointing at the small VM's internal IP.
+4. **The secret**: `openssl rand -hex 32`, the same file on both VMs, mode 600, owned by the service user. Never in a repo or in VM
+   metadata.
+5. **Waker**: the service account and role above, `copy_vm.sh` on the small VM, `wotm_server --copy-wake` (the next step of this
+   plan).
+6. **Cutover**: bring both up beside the live server, test with the site pointed at the new IP by hand (a hosts entry), then switch
+   DNS (Cloudflare) to the small VM's IP. Keep `wotlane-server` stopped, not deleted, until the new pair has run a week, then delete it
+   and its disk.
+7. **Rollback**: DNS back to the old IP and start `wotlane-server`.
+
+## Monthly cost
+
+Prices: Compute Engine on-demand in us-east1, from the Cloud Billing catalog on this date (E2 core 0.021812 USD/h, E2 memory
+0.002924 USD/GiB-h, C4D core 0.032704 USD/h, C4D memory 0.003496 USD/GiB-h, Hyperdisk Balanced 0.09 USD/GiB-month with its baseline
+3000 IOPS and 140 MiB/s free, standard persistent disk 0.04 USD/GiB-month with the first 30 GiB free, an external IPv4 on a VM
+0.005 USD/h with the first 744 h a month free). A month is 730 h. Internet egress is the same before and after the move and is not
+counted.
+
+| Item | How | USD a month |
+| --- | --- | --- |
+| Today: `wotlane-server` c4d-standard-2, always on | 2 vCPU, 7 GiB, 730 h | 65.61 + disk |
+| Small VM, e2-micro | 0.25 vCPU, 1 GiB: 6.12; the free tier covers one e2-micro in us-east1 | 0 (6.12 without the free tier) |
+| or small VM, e2-small | 0.5 vCPU, 2 GiB | 12.23 |
+| Small VM disk | 30 GiB standard persistent disk (free tier), or 10 GiB balanced | 0 (1.00) |
+| Small VM external IP | one, in the 744 free hours | 0 |
+| Copy VM disk, always (stopped too) | 10 GiB Hyperdisk Balanced | 0.90 |
+| Copy VM running, c4d-standard-2 | 0.0899 USD per hour of world use (plus 15 min of idle tail per session) | see below |
+| Copy VM external IP | none | 0 |
+| Traffic between the two VMs | same zone | 0 |
+
+Hours the world is used in a month, and the total (e2-micro small VM, free tier):
+
+| Copy VM hours | Copy VM | Total with e2-micro | Total with e2-small |
+| --- | --- | --- | --- |
+| 20 | 1.80 | 2.70 | 14.93 |
+| 50 | 4.49 | 5.39 | 17.62 |
+| 100 | 8.99 | 9.89 | 22.12 |
+| 200 | 17.98 | 18.88 | 31.11 |
+
+With the e2-micro the 20 USD cap covers about 210 hours of world use a month (7 hours a day); with an e2-small, about 76. The free
+tier is one e2-micro per billing account: if another of Lane's projects on the same billing account already uses it, the small VM
+costs 6.12 more.

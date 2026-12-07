@@ -1,0 +1,16 @@
+# ABOUTME: The copy host as a systemd unit on the copy VM, as boot_time.sh measured it: starts at boot, restarts on exit.
+# ABOUTME: Replace the user, the paths, the server's internal IP and the secret file with the real ones.
+[Unit]
+Description=wotlane copy host (the server's copy of each world fight)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=vulcan
+WorkingDirectory=/home/vulcan
+ExecStart=/bin/sh -c 'exec /home/vulcan/wotm_server --copy-host 10.142.0.8:7777 --copy-secret-file /home/vulcan/gcp4.secret --sim-exe /home/vulcan/wotm --sim-elf /home/vulcan/discroot/SCUS_971.97 --sim-iso /home/vulcan/game.iso --sim-log /home/vulcan/logs'
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
