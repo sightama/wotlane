@@ -6,7 +6,9 @@ const HelpRows = typeof module !== 'undefined' && module.exports
   ? { ...require('./controls.js'), touchRows: require('./touch.js').touchRows }
   : { controlRows: globalThis.controlRows, padRows: globalThis.padRows, touchRows: globalThis.wotTouchRows, voiceRows: globalThis.voiceRows };
 
-const VOICE_NOTE = 'The voice chat rows are the defaults: change them, or pick push to talk or open mic, in Settings, Voice.';
+const VOICE_NOTE = 'Voice chat turns on as you join a lobby or the world and asks for your microphone (you can say no and still hear others). '
+  + 'In a fight, the Voice button at the bottom left (VOICE on a phone) turns it on or off, picks push to talk or open mic, and hides it. '
+  + 'The voice chat rows are the defaults: change them in Settings, Voice.';
 
 // one tab per way to play: its column headings, its rows (the game's, then voice chat's) and what the table cannot show
 function helpTabs() {

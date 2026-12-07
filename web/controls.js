@@ -97,9 +97,13 @@ const voiceRows = ({ key = 'V', pad = 'None (pick one in Settings, Voice)' } = {
     ['Talk in voice chat (hold)', key],
     ['Mute or unmute your microphone', 'Mic button at the bottom left of the game (Esc frees the mouse to click it)'],
     ['Push to talk or open mic (always on)', 'Settings, Voice, or the voice line in the lobby'],
+    ['Voice chat menu: on or off, push to talk or open mic, mute, hide', 'Voice button at the bottom left of the game (Esc frees the mouse to click it)'],
   ],
   pad: [['Talk in voice chat (hold)', pad]],
-  touch: [['Talk in voice chat (hold)', 'TALK button under L1'], ['Mute or unmute your microphone', 'MIC button under TALK']],
+  touch: [
+    ['Talk in voice chat (hold)', 'TALK button under L1'], ['Mute or unmute your microphone', 'MIC button under TALK'],
+    ['Voice chat menu: on or off, push to talk or open mic, mute, hide', 'VOICE button under MIC'],
+  ],
 });
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { ACTIONS, CONTROLS, keyLabel, controlRows, PAD_CONTROLS, PAD_UNLISTED, padRows, voiceRows };

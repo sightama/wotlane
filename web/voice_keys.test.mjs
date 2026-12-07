@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import {
-  DEFAULT_TALK_CODE, GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, isTalkRelease, padButtonLabel, talkKeyClash, micSpot, padTalkHeld, parsePadButton, parseTalkCode, spotRect,
+  DEFAULT_TALK_CODE, GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, isTalkRelease, padButtonLabel, talkKeyClash, menuSpot, micSpot, padTalkHeld, parsePadButton, parseTalkCode, spotRect,
   talkKeyLabel, talkKeyProblem, talkSpot,
 } from './voice_keys.js';
 import { readBinds } from './keybinds.js';
@@ -147,15 +147,15 @@ test('the controller talk button is held while any real controller holds it; the
 
 const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
-test('the touch talk and mic buttons cover no touch control or each other and stay on screen: phones 360 to 430 tall in landscape, every size, either hand', () => {
+test('the touch talk, mic and voice menu buttons cover no touch control or each other and stay on screen: phones 360 to 430 tall in landscape, every size, either hand', () => {
   for (const vh of [360, 375, 390, 412, 430]) {
     for (const vw of [640, 667, 740, 780, 844, 915, 932]) {
       for (const scale of [SCALE_RANGE.min, 1, SCALE_RANGE.max]) {
         for (const mirror of [false, true]) {
           const u = unitFor(vh, scale);
           const where = `${vw}x${vh} scale ${scale}${mirror ? ' mirrored' : ''}`;
-          const spots = [talkSpot(mirror), micSpot(mirror)].map((s) => rectOf(s, vw, vh, u));
-          assert.ok(!overlaps(spots[0], spots[1]), `${where}: talk and mic`);
+          const spots = [talkSpot(mirror), micSpot(mirror), menuSpot(mirror)].map((s) => rectOf(s, vw, vh, u));
+          for (const [a, b] of [[0, 1], [0, 2], [1, 2]]) assert.ok(!overlaps(spots[a], spots[b]), `${where}: spots ${a} and ${b}`);
           for (const spot of spots) {
             assert.ok(spot.left >= 0 && spot.top >= 0 && spot.right <= vw && spot.bottom <= vh, where);
             for (const item of layoutFor({ mirror, place: {} })) assert.ok(!overlaps(spot, rectOf(item, vw, vh, u)), `${where}: ${item.id}`);

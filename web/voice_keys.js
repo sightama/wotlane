@@ -103,6 +103,11 @@ export function micSpot(mirror) {
   return { anchor: mirror ? 'tr' : 'tl', x: 4.1, y: 3.5, w: 1.5, h: 0.9 };
 }
 
+// the touch button that opens the voice chat menu (on or off, push to talk or open mic, hide), under the mic button
+export function menuSpot(mirror) {
+  return { anchor: mirror ? 'tr' : 'tl', x: 4.1, y: 4.6, w: 1.5, h: 0.9 };
+}
+
 // a spot's place in pixels on a screen `vw` wide with the touch controls' unit `u`: left, top, width and height
 export function spotRect(spot, vw, u) {
   const cx = spot.anchor === 'tl' ? spot.x * u : vw - spot.x * u;

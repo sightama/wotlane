@@ -739,6 +739,7 @@ async function enterLobby(enter, rematch = false, joinCode = '', world = false) 
     else showLobby(code, isOwner, rematch);
     voiceUi = spectating ? null : mountVoice({ doc: document, win: window, client: lobby, me: myName, storage: safeLocalStorage(), onMembers: showMemberList });
     voiceUi?.setLobbyVoice(!lobby.settings.voiceOff);   // the SETTINGS that came with the join (a watcher has no voice)
+    voiceUi?.autoStart();   // voice on by itself, asking for the microphone, unless this browser said no before (web/voice_ui.js)
     if (rematch && isOwner) showLobbySettings(lobby.settings);   // what the lobby still has, not what this page remembers
     // what the last match showed of this device, and whether it draws in software, for the other members
     const health = healthLine(rememberedHealth(localStorage), readSoftwareGl(window) === 1);
