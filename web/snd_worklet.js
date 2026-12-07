@@ -5,6 +5,7 @@
 
 export const RING_HEADER = 64;
 const REPORT_FRAMES = 12000;   // a report to the page about every 250 ms of sound
+const QUIET_FRAMES = 5 * 48000;   // this long without running dry and the head start goes down a step
 
 export class WotmSoundProcessor extends AudioWorkletProcessor {
   constructor(options) {
@@ -13,8 +14,13 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
     this.ctl = new Uint32Array(o.buffer, o.ringPtr, 2);
     this.pcm = new Int16Array(o.buffer, o.ringPtr + RING_HEADER, o.frames * 2);
     this.cap = o.frames;
+    // The head start (frames queued before it plays, and about what stays queued) grows when the ring runs dry and goes back down after a
+    // quiet stretch: a game thread that sometimes takes a long frame (an online match mixes the sound one game frame at a time, so the
+    // sound can only be as far ahead as the game is) gets a longer cushion after the first one it ran dry on, and the latency comes back.
+    this.basePrebuffer = o.prebuffer;
     this.prebuffer = o.prebuffer;
-    this.resync = o.prebuffer * 2;   // where a ring of stale sound is caught up to: this many frames behind the newest
+    this.maxPrebuffer = o.maxPrebuffer || o.prebuffer;
+    this.quiet = 0;
     this.stale = (o.frames * 3) / 4;   // more than this queued: nothing was reading it (a hidden tab); the game thread never writes over unread frames
     this.read = Atomics.load(this.ctl, 1);
     this.playing = false;
@@ -23,6 +29,8 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
   }
 
   loadWritten() { return Atomics.load(this.ctl, 0); }
+
+  get resync() { return Math.min(this.prebuffer * 2, this.stale / 2); }   // where a ring of stale sound is caught up to: this many frames behind the newest
 
   process(inputs, outputs) {
     const out = outputs[0];
@@ -52,9 +60,11 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
         s.peak = Math.max(s.peak, Math.abs(l), Math.abs(r));
       }
       s.frames += take;
-      if (take < n) {   // ran dry: wait for a head start again
+      if (take < n) {   // ran dry: wait for a head start again, a longer one
         ++s.underruns;
         this.playing = false;
+        this.prebuffer = Math.min(this.maxPrebuffer, this.prebuffer * 2);
+        this.quiet = 0;
         read = (read + take) >>> 0;
       } else {
         read = (read + take) >>> 0;
@@ -64,6 +74,11 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
     this.read = read;
     Atomics.store(this.ctl, 1, read);
     ++s.buffers;
+    this.quiet += n;
+    if (this.quiet >= QUIET_FRAMES && this.prebuffer > this.basePrebuffer) {
+      this.prebuffer = Math.max(this.basePrebuffer, Math.floor((this.prebuffer * 3) / 4));
+      this.quiet = 0;
+    }
     this.sinceReport += n;
     if (this.sinceReport >= REPORT_FRAMES) {
       this.port.postMessage(s);

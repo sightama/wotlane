@@ -8,10 +8,10 @@ globalThis.AudioWorkletProcessor = class { constructor() { this.port = { posted:
 globalThis.registerProcessor = (name, cls) => { registered = { name, cls }; };
 const { WotmSoundProcessor, RING_HEADER } = await import('./snd_worklet.js');
 
-const FRAMES = 1024;   // ring capacity in frames
+const FRAMES = 1024;   // ring capacity in frames (the tests of a small ring)
 const PREBUFFER = 256;
 // A ring in a plain buffer, laid out as the game's: the counters (written, read) then the frames
-function makeRing(start = 0) {
+function makeRing(start = 0, { frames: FRAMES = 1024, prebuffer: PREBUFFER = 256, maxPrebuffer } = {}) {
   const buffer = new ArrayBuffer(RING_HEADER + FRAMES * 4);
   const ctl = new Uint32Array(buffer, 0, 2);
   const pcm = new Int16Array(buffer, RING_HEADER, FRAMES * 2);
@@ -26,7 +26,7 @@ function makeRing(start = 0) {
     }
     Atomics.store(ctl, 0, w);
   };
-  const processor = new WotmSoundProcessor({ processorOptions: { buffer, ringPtr: 0, frames: FRAMES, prebuffer: PREBUFFER } });
+  const processor = new WotmSoundProcessor({ processorOptions: { buffer, ringPtr: 0, frames: FRAMES, prebuffer: PREBUFFER, maxPrebuffer } });
   const quantum = () => {
     const out = [new Float32Array(128), new Float32Array(128)];
     processor.process([], [out]);
@@ -120,4 +120,49 @@ test('a ring that filled up while nothing read it (a hidden tab) holds stale sou
   const first = Math.round(out[0][0] * 32768);
   assert.ok(first >= 900 - PREBUFFER * 2 - 1 && first <= 900 - PREBUFFER, `played from frame ${first}, a recent one`);
   assert.equal(Math.round(out[0][1] * 32768), first + 1, 'in order from there');
+});
+
+// A game thread that makes one 800-frame frame per 16.7 ms and now and then takes `stallMs` over one (an online match: the sound is mixed
+// one game frame at a time, so a long frame is a gap in what the ring receives, and the frames after it come unpaced until the game has caught up). Returns the underruns after each stall.
+function stalledRun(r, { seconds, stallEverySec, stallMs, firstStallSec = stallEverySec }) {
+  const total = () => r.processor.port.posted.reduce((n, m) => n + m.underruns, 0) + r.processor.stats.underruns;
+  const perQuantumMs = 128 / 48;
+  const afterStall = [];
+  let owed = 800;
+  let stalled = false;
+  for (let q = 0, t = 0; t < seconds * 1000; ++q, t = q * perQuantumMs) {
+    const phase = t - firstStallSec * 1000;
+    const inStall = phase >= 0 && phase % (stallEverySec * 1000) < stallMs;
+    if (stalled && !inStall) afterStall.push(total());
+    stalled = inStall;
+    owed += 128;   // the game's time goes on during a stall, and it catches up unpaced after (wotm_sync.inc clockBehind)
+    if (!inStall) while (owed >= 800) { r.push(ramp(800)); owed -= 800; }
+    r.quantum();
+  }
+  return afterStall;
+}
+const ONLINE = { frames: 16384, prebuffer: 1024, maxPrebuffer: 7200 };
+
+test('a stall that ran the ring dry makes the head start longer, so the same stall does not run it dry again', () => {
+  const r = makeRing(0, ONLINE);
+  const afterStall = stalledRun(r, { seconds: 16, stallEverySec: 2, stallMs: 90 });
+  assert.ok(afterStall.length >= 6);
+  assert.ok(afterStall[0] >= 1, 'the first stall of 90 ms found 21 ms of head start');
+  assert.equal(afterStall.at(-1), afterStall[3], 'from the fourth stall on none runs it dry');
+  assert.ok(afterStall.at(-1) <= 3, 'it took at most three to learn');
+  assert.ok(r.processor.prebuffer > 1024 && r.processor.prebuffer <= 7200);
+});
+
+test('the head start never grows past the limit the page gave, however long the stalls', () => {
+  const r = makeRing(0, ONLINE);
+  stalledRun(r, { seconds: 20, stallEverySec: 2, stallMs: 600 });
+  assert.equal(r.processor.prebuffer, 7200);
+});
+
+test('after a quiet stretch the head start goes back down to the one it began with', () => {
+  const r = makeRing(0, ONLINE);
+  stalledRun(r, { seconds: 8, stallEverySec: 2, stallMs: 90 });
+  assert.ok(r.processor.prebuffer > 1024);
+  stalledRun(r, { seconds: 60, stallEverySec: 1000, stallMs: 0 });   // no stalls at all
+  assert.equal(r.processor.prebuffer, 1024);
 });
