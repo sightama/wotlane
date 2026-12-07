@@ -222,6 +222,25 @@ Audited all 100 functions in `config/d8_sites.csv` (118 distinct site-containing
 - **1 writer:** `TheGame::gameInitCamera(int view, int slot)` (`0x137E48`) stores `slot` at `this + 0x1203E8 + view * 4`. Its only callers are `SetPlayerMonster` (passes camera/HUD `view` when `>= 0`, at most 3) and `SetAIMonster` (passes literal `1` when `m_numMonsters < 2`, else literal `3`).
 - **11 readers:** 5 `Hud` methods (`Hud::initForReplay`, `Hud::update`, `Hud::addHealthIndicators`, `Hud::registerStaminaCredit`, `Hud::updateMessage`) index by `Hud::m_view` (`*(int *)this`, 0..3 for `TheGame::m_huds[4]`); 5 fixed `[0]` readers (`Shell::EvaluateOnePlayerStoryStatus`, `AiPathTool::init`, `PowerUpTool::init`, `StartPointTool::init`, `PathTool::init`); and `Shell::EvaluateMultiPlayerBattleStatusNoAI` loops `0 .. shell->m_numPlayers - 1` (human split-view players, at most 4). Every user multiplies the loaded slot value by `0x11190` at an `S` site already in `config/d8_sites.csv`.
 
+### Step 3b audit: per-monster tables outside `TheGame` (sized 16 or less)
+
+Before `WOTM_PAST16=1` can form slot 17, every per-monster or per-seat table outside `TheGame` that is indexed by slot or monster number must either hold the requested slot count or clamp safely; the flag refuses to form slots that its active tables cannot hold.
+
+| Table | Location and size | Indexed by | Step 3b vs step 4 |
+|---|---|---|---|
+| `EnemyInfo::s_info` | Guest RAM `0x7CD570`, retail `[15][15]` + part-1 `RowSwap` = 16 slots | Slot (`0..m_numSlots - 1`) | **Step 3b (PR 2):** widened to `[24][23]` in upper 128 MB RAM behind its 9 users |
+| `Ai::m_opponents` | Inside each `Monster` (`+0x4E4`), 16 pointers null-terminated (15 opponents max = 16 monsters) | Opponent list fill (`Ai::updateOpponentList`) | **Step 3b (PR 2):** hooked to keep the 15 nearest opponents plus null |
+| `fileStatus` | Guest RAM `0x445390`, retail 14; part-1 `FileTable` = 32 files (stage + 31 monsters) | File index (`0..31`) | **Covered (part 1);** **Step 3b (PR 3)** caps files spilled above 64 MB under `kExtraSlots` and its one-slot window below it |
+| `animMgrs` | Guest RAM `0x735690`, retail 14 + 18 borrowed `animEvalTable` words = 32 managers | NGP file index (`0..31`) | **Covered (part 1)** (holds stage + 31 monsters) |
+| `Shell::m_monsterSel` | Guest RAM `Shell + 0x2938`, header `[8]` + unused `pad2958` up to `m_levelNumAIs` (`+0x29E0`) = 42 words | Player `[0..3]`, AI `[4..]` | **Covered** (holds 4 players + up to 38 AIs) |
+| `Shell::m_costume` | Guest RAM `Shell + 0x2BE0`, retail 12 + `m_mode` `[12]` + part-1 `CostumeLend` `[13..16]` = 17 entries (up to 15 AI-path loads: 16 monsters with 1 player, 17 with 2..4 players) | Player `[0..1]`, AI `[2 + ai]` | **Step 4** past 17 (needs more lent words or loader hooks past `+0x2C20`; `+0x2C30` starts a `Shell` sub-object). In step 3b, the flag caps fights at what `CostumeLend` holds (16 before PR 2; 17 with 2..4 players after PR 2) |
+| `WOTM_MATCH` lists and `wotm_monsters::kMaxList` | `native/runtime/wotm_overrides.cpp` (`kMatchMaxMonsters = 16`), `native/net/wotm_monsters.hpp` (`kMaxList = 16`, `maxInFight = players + 12`) | Monster index in `WOTM_MATCH` | **Step 3b (PR 1/PR 2)** raises the parser and `fits()` limit to 24 behind the flag while enforcing the active table cap |
+| Pad seats and controllers | `native/runtime/wotm_multi.inc` (`kPadSeats = 12`, `g_seats[12]`, `g_padMove[12]`, `g_padPorts[12]`), `native/runtime/wotm_sync.inc` (`kControllers = 16`) | Pad seat `4..15` | **Step 4** (safe while `WOTM_PLAYERS <= 16`: extra monsters are pure AI and `padAI` checks `k < g_padAIs`) |
+| Native HUD and chase HUD | `emitChaseHud` (`wotm_overrides.cpp`, seats `5..min(4+g_padAIs, 8)`), `wotm::hudedge::barView` (`0..15`), `wotm_netstatus::localViewOf` (`1..16`) | Seat `0..15` | **Step 4** (safe: clamped to `<= 16`, unfollowed seats emit no chase HUD) |
+| K/D and respawn arrays | `wotm::fightbook::Book` (`kMaxSlots = 16`), `wotm_lms::g_aiOut[16]`, `wotm_arcade::g_aiOut[16]`, `wotm_world` (`kSlots = 16`) | Slot `0..15` | **Step 4** (safe: all clamp or ignore slots `>= 16`) |
+| Match result and voice pos | `wotm::matchresult` (`kMaxFighters = 8`, `kMaxSeats = 16`), `wotm::voicepos` (`kSlots = 16`) | Slot `0..15` | **Step 4** (safe: both clamp reads and writes to `<= 16`) |
+| Modifiers (`GrowScope` and fast clips) | `native/net/wotm_modifiers.hpp` (`kMaxMonsters = 16`), `native/runtime/wotm_modifiers.inc` (`kMaxMonsters = 8`) | Monster index | **Step 4** (safe: both bound their loops by `kMaxMonsters`) |
+
 ### Progress
 
 | Step | Functions | Sites listed | State |
