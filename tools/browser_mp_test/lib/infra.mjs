@@ -75,10 +75,10 @@ export async function startLocal({ site, data, server, outDir, maxPlayers = 8, d
 // A latency proxy between the tabs and the local server's WebSocket port (tools/net_lagproxy.py --tcp): one listening port per link,
 // each `{ rtt, jitter }` in ms; every connection to a link's port gets that round trip (several tabs may share one link). `spikes`:
 // "<link (1-based)>:<every s>:<extra rtt ms>:<length ms>". Returns the links' ports and stop(), which writes the proxy's log to `logPath`
-export async function startLagProxy({ wsPort, links, spikes = [], logPath }) {
+export async function startLagProxy({ wsPort, to = `127.0.0.1:${wsPort}`, links, spikes = [], logPath }) {   // to: another host:port (a live site's WebSocket host)
   const ports = [];
   for (let i = 0; i < links.length; i++) ports.push(await freePort());
-  const args = [join(REPO, 'tools/net_lagproxy.py'), '--tcp', '--to', `127.0.0.1:${wsPort}`];
+  const args = [join(REPO, 'tools/net_lagproxy.py'), '--tcp', '--to', to];
   ports.forEach((port, i) => args.push('--link', `${port}:${links[i].rtt}:${links[i].jitter}`));
   for (const s of spikes) {
     const [link, ...rest] = s.split(':');
