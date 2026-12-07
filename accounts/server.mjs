@@ -200,8 +200,12 @@ export function createAccountsServer({
     const who = await store.account(id);
     if (!who) throw new HttpError(401, 'not signed in');   // deleted since the session was read
     const { email } = who;
-    const meta = await store.savesMeta(id);
-    json(res, 200, { email, saves: meta && { version: meta.version, size: meta.size, hash: meta.hash, uploaded: meta.uploaded } });
+    const meta = await store.versionMeta(id);
+    // `deleted`: the version the saves were deleted at, while no saves came since (a browser that synced an older one asks what to do)
+    json(res, 200, {
+      email, saves: meta && !meta.deleted ? { version: meta.version, size: meta.size, hash: meta.hash, uploaded: meta.uploaded } : null,
+      deleted: meta?.deleted ? meta.version : null,
+    });
   }
 
   async function saves(req, res) {
@@ -215,6 +219,7 @@ export function createAccountsServer({
     const ifMatch = /^"(\d+)"$/.exec(req.headers['if-match'] ?? '')?.[1];
     if (req.method === 'DELETE') {
       if (!ifMatch) throw new HttpError(428, 'a deletion names the version it deletes (If-Match)');
+      if (!uploads.allow(id)) throw new HttpError(429, 'too many changes to the saves');
       try {
         await store.deleteSaves(id, { ifMatch: Number(ifMatch) });
       } catch (e) {
