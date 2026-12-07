@@ -251,6 +251,10 @@ try {
   await laptop.click('#restoreFromAccount');
   await laptop.click('#savesConfirmOk');
   check('Restore from account brings the account\'s saves back', await until(async () => (await tokensOf(laptop)) === 600), String(await tokensOf(laptop)));
+  // a third browser signed in to the account, synced before the deletion
+  const tablet = await open('tablet');
+  await signIn(tablet, 'ana@example.com');
+  check('another browser brings the account\'s saves in', (await tokensOf(tablet)) === 600, String(await tokensOf(tablet)));
   await deleteAll(laptop);
   await laptop.click('#savesConfirmAlt');
   check('delete everywhere deletes the account\'s saves', await until(async () => (await accountVersion(laptop)) === 0));
@@ -258,6 +262,18 @@ try {
   await sleep(3000);
   check('and nothing comes back', (await tokensOf(laptop)) === null && (await accountVersion(laptop)) === 0);
   check('Restore from account hides with no saves in the account', await laptop.locator('#restoreFromAccount').isHidden());
+
+  await hideAndShow(tablet);
+  check('the other browser asks instead of sending its saves back up', await until(() => tablet.locator('#accountDeleted').isVisible()));
+  check('it says the saves were deleted on another device', /deleted on another device/.test(await text(tablet, '#accountDeletedText')),
+    await text(tablet, '#accountDeletedText'));
+  check('and nothing went up meanwhile', (await accountVersion(tablet)) === 0);
+  check('Clear this device has the focus', (await tablet.evaluate(() => document.activeElement?.id)) === 'clearHere');
+  await widths(tablet, '#accountDeleted', 'deleted-elsewhere');
+  await tablet.click('#clearHere');
+  check('clearing deletes this browser\'s saves too', await until(async () => (await tokensOf(tablet)) === null), String(await tokensOf(tablet)));
+  await reload(tablet);
+  check('and it does not ask again', (await tablet.locator('#accountDeleted').isHidden()) && (await accountVersion(tablet)) === 0);
   await browser.close();
 } catch (e) {
   check('run', false, e.stack);
