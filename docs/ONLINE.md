@@ -326,7 +326,9 @@ from before it), so the wire changes only by adding, and every addition is negot
   Level 7 adds thin spectators (see "Thin spectators"): `HELLO thin=1`, `MATCH thin=1` and the `ScenePart` match message; at level 8
   a thin spectator's frames come packed (`wotm_net_scenezip.hpp`); at level 9 a thin spectator follows a seat (`SceneSeat`), each
   `ScenePart` names the seat it is drawn for, and the server tells its copy the seats followed (`SceneSeats`). Only a client at 9 is
-  one. Level 10 adds thin players (see "Thin players"): `MATCH thin=1` to a member, with `join=1` a seat taken with no state.
+  one. Level 10 adds thin players (see "Thin players"): `MATCH thin=1` to a member, with `join=1` a seat taken with no state. Level 11
+  adds seats past 8 for thin clients: a thin spectator follows seats 9 to 16, a thin player holds one, and `SceneSeats` carries the
+  whole 32-seat mask after its first byte whenever such a seat is followed (the first byte alone, all a copy below 11 reads, otherwise).
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -655,17 +657,30 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   no `join=1` even mid-fight, since it needs no state. A client below level 9, a server without `--thin-stream`, or one with
   `--spectate-delay` (the drawing is live, and the delay is there against ghosting) gives a plain spectator's `MATCH`. Deploy the
   server before the page: a page at 9 reads the seat in each `ScenePart`, which a server at 8 does not send.
-- **Following a seat:** a thin spectator's keys pick the seat it follows (1 to 8), and it says so (`SceneSeat`); the server tells its
-  copy every seat followed (`SceneSeats`). The copy draws seat 1's view always and every followed seat's besides, each `ScenePart`
+- **Following a seat:** a thin spectator's keys pick the seat it follows (1 to 8, Shift + 1 to 8 for seats 9 to 16), and it says so
+  (`SceneSeat`, a seat the fight has); the server tells its copy every seat followed (`SceneSeats`, a mask of 32: `proto::kSceneSeats`). The copy draws seat 1's view always and every followed seat's besides, each `ScenePart`
   naming its seat: seats 2 to 4 from its game views 1 to 3 (the quadrants), each with its own HUD (the hooks keep a followed seat's
   fades, health-icon quads, text and enemy bars apart, moved to the whole screen as that seat's player sees them; from the frame after
-  the seat is followed). Seats 5 to 8 have no game view: the copy draws each followed one with its own chase camera, as a player of that
+  the seat is followed). Seats 5 to 16 have no game view: the copy draws each followed one with its own chase camera, as a player of that
   seat sees it (a collection of the whole scene per seat, `chaseScene`/`chaseCamera` per seat, the seat's HUD block from
   `emitChaseHud`, the particles turned to its camera with `Snapshot::fxCam`, which the frame carries). A spectator gets its seat's
   frames while they keep up with seat 1's (within `kSceneStale`, 15 of the copy's frames), and seat 1's otherwise: before the copy
   draws that seat, or when it stops (a frame without that view). A seat nobody follows any more has its frames dropped. Each extra
-  seat costs the copy about 0.1 to 0.2 ms a frame at 8 to 16 monsters for seats 2 to 4, and 0.25 to 0.4 ms for seats 5 to 8 (their
-  scene is not culled, so their frames are bigger too). The sound is the copy's mix, for one listener.
+  seat costs the copy about 0.1 to 0.2 ms a frame at 8 to 16 monsters for seats 2 to 4, and 0.25 to 0.4 ms for seats 5 to 16 (their
+  scene is not culled, so their frames are bigger too).
+- **Area of interest:** with `WOTM_THIN_AOI=<radius>` on the copy (`wotm_server --sim-env`), every seat's frame leaves out what lies
+  past that many world units from the seat's camera (`native/wotm_aoi.hpp`): the draw items of objects (a `_cs`: monsters, buildings,
+  vehicles), sprites, shadows, and particle systems with no particle inside. The stage itself (items of no object), the sky and the
+  screen lists always go. Off by default; a `[thin] area of interest` line every 300 frames counts what it left out.
+- **Sound for the seat:** each frame carries the copy's sounds mixed for its seat, as the game mixes them for a single player
+  (`calcDualMonoMixVolPan` with one monster): the volume by the distance from the seat's camera (its monster with `gUseEarsOnMonster`),
+  the pan by its monster's place and heading. The copy learns where each sound is from the game's own placement (it runs
+  `calcDualMonoMixVolPan` as the game has it and pairs it with the `snd_Play*` and `snd_SetSoundParams` calls after it that pass its
+  volume and pan on unchanged: `wotm_soundstream.hpp` `LastPlace`). A sound the game did not place that way (music, the HUD's, one it
+  scaled after placing) keeps the copy's mix, and a sound the copy's game never started (out of earshot of its own listeners) is not
+  heard. A full game with several players in the game's player slots mixes every sound for all of their cameras at once (the louder
+  in one ear), the same on every PC; a thin client hears its own seat's listener instead. With one player the copy checks itself: a
+  `[thin] sounds placed` line every 300 frames counts how many of seat 1's came out as the game mixed them.
 - **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; a newer frame replaces one
   not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
   only. A frame is recorded quantized (`native/runtime/wotm_thin.inc`, `wotm_scenestream.hpp`): a world item's affine matrix as its
@@ -717,8 +732,8 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
 
 - **Asking for it:** the client says `thin=1` in its `HELLO` at wire level 10 and joins the world. In a fight on the server clock its
   `MATCH` says `thin=1` (`Server::thinPlayerFor`); a client below 10, a fight in lockstep, a server with a spectate delay (its frames
-  would come that late), a fight in progress whose copy is out, or a seat past the 8 a copy draws (`proto::kSceneSeats`: its game
-  views and chase cameras, a mask of 8 in `SceneSeats`) gets a member's `MATCH` and runs the game.
+  would come that late), a fight in progress whose copy is out, or a seat past 8 for a client below level 11 (`proto::kSceneSeatsByte`,
+  the first byte of `SceneSeats`) gets a member's `MATCH` and runs the game.
 - **Its seat:** its samples are proposals like any member's on the server clock. Its game stops at the fight's first frame (as a thin
   spectator's), and from then on it takes a pad sample whenever one is due (`wotmThinSample`, `MatchClient::sampleDue`): when the
   frame it fills is within its delay of the frames sealed, as for a game that runs each frame once it is sealed. Seals it sees late (a
@@ -733,10 +748,10 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
   its frames start alone (none packed against the last holder's).
 - **The fight's hashes:** with no member seated that runs the game (bots and thin players only), the copy's hash is the fight's, so a
   joiner that runs the game is checked against it.
-- **What it draws:** the frames of its own seat (it follows its seat as a thin spectator does), and the copy's sound (one listener).
+- **What it draws:** the frames of its own seat (it follows its seat as a thin spectator does), and the copy's sound mixed for it.
   Nothing of the gameplay is predicted: a press acts once the server's frame with it comes back. Two things that change no game state
   show at once (#305's design C):
-  - **Its camera:** in seats 1 to 4 (the copy's game views, whose orbit camera the stick and mouse turn; seats 5 to 8 are chase
+  - **Its camera:** in seats 1 to 4 (the copy's game views, whose orbit camera the stick and mouse turn; seats 5 to 16 are chase
     cameras, which follow the monster), each of the copy's frames of that seat carries its orbit's report (`wotm::orbitturn::Report`,
     `wotm_orbit.inc report`, kept apart from the orbit's game state, which the rollback and a drop-in's state carry): whether the stick
     and mouse turn the camera (no target locked or its aim fading, not sliding in, and the stick read this frame: when the game skips

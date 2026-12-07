@@ -55,6 +55,7 @@
 #include "wotm_dropin.hpp"           // the state a late joiner gets, as what changed since the fight's first frame (wotm_dropin.inc)
 #include "wotm_seats.hpp"            // a world fight's seats 5 to 16 between the AI and a player (wotm_multi.inc)
 #include "wotm_padports.hpp"         // seats 9 to 16 borrow the input library's port 7 (wotm_multi.inc)
+#include "wotm_chasecam.hpp"         // seats 5 to 16 in the chase view (emitChaseHud)
 #ifdef __EMSCRIPTEN__
 #include "wotm_web.h"                 // browser: the tab is hidden (Away), a long network wait for the page to offer leaving (wotm_sync.inc)
 #endif
@@ -89,7 +90,7 @@ extern uint32_t g_wotmFreeSpinPc;
 extern void (*g_wotmCallTrace)(const R5900Context *ctx, uint32_t targetPc);   // ps2_runtime.cpp (dispatchGuestBranch), WOTM_CALLTRACE
 bool wotmHeadless();   // wotm_live.inc: WOTM_HEADLESS=1, no window or audio device: fight frames unpaced, sound with no output
 bool wotmThin();         // wotm_thin.inc: WOTM_THIN=1, a thin spectator: it draws the server copy's frames with no game of its own
-uint8_t wotmThinSeats();   // wotm_thin.inc: the seats thin spectators follow on the server's copy (bit n: seat n + 1)
+uint32_t wotmThinSeats();   // wotm_thin.inc: the seats thin spectators follow on the server's copy (bit n: seat n + 1)
 void wotmThinWatch(uint8_t *rdram);   // wotm_thin.inc: the thin spectator's drawing of the server's frames, until the match ends
 void wotmCaptureFrame(const uint8_t *rdram);   // wotm_live.inc: copies the finished frame for native drawing
 void wotmCaptureDrop();   // wotm_framecapture.inc: drops what the hooks queued for the frame being built (a rollback goes back over it)
@@ -1252,7 +1253,7 @@ namespace
     }
 
 
-    void emitChaseHud(uint8_t *rdram);   // HUD for players 5..8 in the chase view, further below (next to the bars)
+    void emitChaseHud(uint8_t *rdram);   // HUD for players 5..16 in the chase view, further below (next to the bars)
     // 3 and 4 players at 60: the game turns on a "30 Hz mode" with 3+ players (Shell::Use30HzMode: m_numPlayers >= 3), and
     // Shell::BootInitGame calls timerInit(30), which sets the updateRate ceiling (D_006F8DD8) to 30: timerWaitForMinUpdateRate waits
     // one extra vsync on every frame that fit in 1 field. Here timerInit at that call site gets 60; the rest of the mode (the VRAM layout
@@ -2619,10 +2620,10 @@ namespace
     void emitChaseHud(uint8_t *rdram)
     {
         const int local = wotm_netstatus::g_localView.load(std::memory_order_relaxed) + 1;   // WOTM_LOCALPLAYER, or the seat a spectator follows now
-        const uint8_t followed = wotmThinSeats();
+        const uint32_t followed = wotmThinSeats();
         constexpr float kScale = 3.f, kLeft = 18.f, kTop = 10.f, kHalfW = 30.f * kScale, kHalfH = 3.6f * kScale;
         const float box[4] = {kLeft + kHalfW - 1.f, kTop + kHalfH - 1.f, kLeft + kHalfW + 1.f, kTop + kHalfH + 1.f};
-        for (int seat = 5; seat <= 4 + g_padAIs && seat <= 8; ++seat)
+        for (int seat = 5; seat <= 4 + g_padAIs && seat <= 4 + wotm::chasecam::kSeats; ++seat)
         {
             if (seat != local && !((followed >> (seat - 1)) & 1u))
                 continue;
@@ -3455,7 +3456,7 @@ void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t
     if (wotm_sync::g_net)
         wotm_sync::g_net->sendScene(frame, bytes, seat);
 }
-uint8_t wotmNetSceneSeats() { return wotm_sync::g_net ? wotm_sync::g_net->sceneSeats() : 0u; }
+uint32_t wotmNetSceneSeats() { return wotm_sync::g_net ? wotm_sync::g_net->sceneSeats() : 0u; }
 // A thin player's samples as it sent them (the net frame each fills, oldest first): its local camera turns by the ones not sealed yet
 // (wotmThinAhead), and its presses show at once (wotmThinPresses)
 constexpr size_t kThinSentKept = 64;   // more than a delay and a frame's way back
