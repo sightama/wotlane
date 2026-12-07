@@ -96,8 +96,8 @@ namespace wotm_bigfight
 
     void addFile(uint8_t *rdram, PS2Runtime *runtime, bf::Kind k, uint32_t addr, uint32_t size)
     {
-        // a file that ended past the end of RAM wrapped to its bottom: the stage's RTX and TEX unzip (zipInflateAll) without the
-        // read guard below seeing them, so this is where it shows. Stop rather than play on
+        // a file that ended past the end of RAM wrapped to its bottom. The read guard below and the unzip's (zipInflateCodes,
+        // wotm_overrides.cpp) stop such a load before it writes; this catches any other way a file gets registered. Stop rather than play on
         if (uint64_t(addr & 0x1FFFFFFFu) + size > PS2_RAM_SIZE)
         {
             std::fprintf(stderr, "[bigfight] ERROR: a file at 0x%07x (%u bytes) runs past the end of RAM (%u MB); stopping\n",

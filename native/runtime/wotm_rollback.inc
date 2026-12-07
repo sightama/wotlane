@@ -311,7 +311,7 @@ namespace wotm_rollback
         if (loadEnd > kHighBase)
             r.emplace_back(kHighBase, loadEnd);
         if (wotm_bigfight::active() && loadEnd <= wotm::bigfight::kBase)   // a big fight's tables, one page under the reserve
-            r.emplace_back(wotm::bigfight::kBase, wotm::bigfight::kBase + 0x1000u);
+            r.emplace_back(wotm::bigfight::kBase, wotm::bigfight::kTablesEnd);
         r.emplace_back(wotm::stagemap::kReserve, wotm::guestmem::kLayoutTop);   // the reserve (4 MB) and the slots above it
         if (end > wotm::guestmem::kLayoutTop && end <= PS2_RAM_SIZE)   // files above the 64 MB layout (wotm_bigfight.hpp loadAddr)
             r.emplace_back(wotm::guestmem::kLayoutTop, end);

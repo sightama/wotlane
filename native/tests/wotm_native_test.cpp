@@ -8749,8 +8749,9 @@ TEST(zip_crc32_is_zlibs)
     CHECK(wotm::zip::crc32(tab.data(), 0, ram.m.data(), 0x021F6B80, 9) == 0xCBF43926u);
 }
 
-// Inflates zipt::sample() to `dest` and checks the output, the globals and the CRC; guest addresses wrap at the end of RAM
-static void checkInflateTo(uint32_t dest)
+// Inflates zipt::sample() to `dest` and checks the output, the globals and the CRC; guest addresses wrap at the end of RAM. With a guard
+// (`ramEnd`, `keepLo`..`keepHi`) that refuses a window, checks the result 2 and that nothing was written past the limit or in the range
+static void checkInflateTo(uint32_t dest, uint32_t ramEnd = 0, uint32_t keepLo = 0, uint32_t keepHi = 0, bool refused = false)
 {
     namespace z = wotm::zip;
     zipt::Ram ram;
@@ -8782,11 +8783,22 @@ static void checkInflateTo(uint32_t dest)
     s.fileBuf = z::kReadBuf;
     s.outBuf = s.outWindow = dest;
     s.outSize = data.size();
+    s.ramEnd = ramEnd, s.keepLo = keepLo, s.keepHi = keepHi;
     // the block header's 3 bits are already in the bit buffer, as zipInflateBlock leaves them
     s.bitBucket = ram.m[z::kReadBuf] >> 3;
     s.bitCount = 5;
     s.fileBuf++;
-    CHECK(z::inflateCodes(ram.m.data(), tab.data(), zipt::kMaskAddr, s, tl, td, bl, bd, refill) == 0);
+    const int r = z::inflateCodes(ram.m.data(), tab.data(), zipt::kMaskAddr, s, tl, td, bl, bd, refill);
+    if (refused)
+    {
+        CHECK(r == 2);
+        bool clean = true;
+        for (uint32_t a = ramEnd ? ramEnd : keepLo; a < (ramEnd ? uint32_t(ram.m.size()) : keepHi); ++a)
+            clean = clean && ram.m[a] == 0;
+        CHECK(clean);
+        return;
+    }
+    CHECK(r == 0);
     CHECK(s.outWindow == s.outBuf || s.outWindow == s.outBuf - z::kWindow);   // where the last copy read from
     z::flush(ram.m.data(), tab.data(), s, s.windowPos);   // zipInflateAll's last zipFlush
 
@@ -8852,6 +8864,41 @@ TEST(zip_inflate_codes_wraps_at_the_end_of_ram)
 {
     for (uint32_t end : {0x40000u, 0x80000u + 1000u, 0x80000u + 70001u, 0x123457u})   // ends among the copies, in several windows
         checkInflateTo(0x04000000u - end);
+}
+
+// The guard the stages' unzip runs with (wotm_overrides.cpp): a window of output that would run past the end of RAM or into a kept-out
+// range (a big fight's tables) is refused with 2 before any byte of it is written; within them the output is the same
+TEST(zip_inflate_codes_refuses_a_window_past_the_end_of_ram_or_into_the_kept_out_range)
+{
+    checkInflateTo(0x02000000u, 0x03000000u);                              // far from both: the same output
+    checkInflateTo(0x03000000u - 0x40000u, 0x03000000u, 0, 0, true);    // the first window already runs past the end
+    checkInflateTo(0x03000000u - 0x90000u, 0x03000000u, 0, 0, true);    // a later window does: the earlier ones were written
+    checkInflateTo(0x02000000u, 0x04000000u, 0x02100000u, 0x02101000u, true);   // the output reaches the kept-out page
+    checkInflateTo(0x02000000u, 0x04000000u, 0x03BFE000u, 0x03BFF000u);       // a page far above it: the same output
+}
+
+// windowOk's edges: a window may end exactly at the end of RAM or at the kept-out range, start exactly at its end, and the address is
+// taken without the KSEG bits (never folded into the RAM)
+TEST(zip_window_guard_edges)
+{
+    namespace z = wotm::zip;
+    z::State s;
+    s.ramEnd = 0x04000000u;
+    s.outBuf = 0x04000000u - z::kWindow;
+    CHECK(z::windowOk(s));
+    s.outBuf += 1;
+    CHECK(!z::windowOk(s));
+    s.outBuf = 0x80000000u | (0x04000000u - z::kWindow);   // KSEG0: the same window
+    CHECK(z::windowOk(s));
+    s.outBuf = 0x04000100u;   // past the end: never folded back to the bottom
+    CHECK(!z::windowOk(s));
+    s.keepLo = 0x03000000u, s.keepHi = 0x03001000u;
+    s.outBuf = 0x03000000u - z::kWindow;   // ends where the range starts
+    CHECK(z::windowOk(s));
+    s.outBuf = 0x03001000u;   // starts where it ends
+    CHECK(z::windowOk(s));
+    s.outBuf = 0x03000FFFu;
+    CHECK(!z::windowOk(s));
 }
 
 // An invalid code (e 99) stops with 1 and leaves the bit state and window position as they were
