@@ -236,6 +236,7 @@ test('every control tip names the keys the controls table lists for that action'
     const tip = tips.find((t) => word.test(t));
     assert.ok(tip, `a tip about ${bind}`);
     for (const k of keysOf(bind)) assert.ok(tip.includes(k), `${tip} names ${k}`);
+    if (bind === 'LOCK') assert.match(tip, /^Hold .* then .*A and D/, 'lock-on is held, and A and D strafe while it is');
   }
 });
 
@@ -255,7 +256,7 @@ test('the tips cover controls, rules and game night, and read cleanly', () => {
 test('a tip list that lacks an action in the controls skips that tip instead of printing undefined', () => {
   const tips = loadingTips(CONTROLS.filter((c) => c.bind !== 'BLOCK'), keyLabel);
   assert.ok(!tips.some((t) => /undefined/.test(t)));
-  assert.ok(!tips.some((t) => /^Hold /.test(t)));
+  assert.ok(!tips.some((t) => /to block/.test(t)));
 });
 
 test('time left grows while chunks stop coming', () => {
