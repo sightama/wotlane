@@ -1,8 +1,10 @@
-// ABOUTME: Measures the input latency of an online match on this computer: N browser tabs on a local wotm_server, each behind its own
-// ABOUTME: latency proxy link (round trip, jitter, spikes), pressing a button now and then; prints each player's latency stages.
+// ABOUTME: Measures the input latency of an online match: N browser tabs on a local wotm_server (or a live site's world with --url), each
+// ABOUTME: behind its own latency proxy link (round trip, jitter, spikes), pressing a button now and then; prints each player's latency stages.
+import { execFileSync } from 'node:child_process';
+import { lookup } from 'node:dns/promises';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { REPO, launchBrowsers, launchFirefox, loadPlaywright, startLagProxy, startLocal } from './lib/infra.mjs';
+import { REPO, chromiumOptions, launchBrowsers, launchFirefox, loadPlaywright, startLagProxy, startLocal } from './lib/infra.mjs';
 import { Player, sleep } from './lib/player.mjs';
 import { formLobby, startMatch, waitAll, hasStart, stopped, MONSTER_IDS } from './lib/session.mjs';
 import { latencySummary } from './lib/latency.mjs';
@@ -24,6 +26,12 @@ const USAGE = `Usage: node tools/browser_mp_test/latency.mjs [options]
                            with the server's own copy of it (--sim-exe: <runtime>/build_dev, its discroot ELF and ISO)
   --clock                  with --world: the server clock (wotm_server --server-clock, docs/ONLINE.md "The server clock")
   --runtime <dir>          the runtime folder the copy comes from (default <repo>/runtime)
+  --url <site>             live: the tabs join that site's global world (its server, its copy and clock as deployed; nothing starts here).
+                           A player whose --rtt is above 0 (default: none) reaches the site's direct WebSocket host (ws.<host>, the page's ?path=direct)
+                           through a local latency proxy link adding that round trip on top of its own path (its own Chromium,
+                           --host-resolver-rules: TLS stays end to end); 0: straight. --firefox, --spike and --http-mbps: local only
+  --vm <name:zone:project> live: the VM whose diagnostics files (/var/log/private/wotlane) are fetched with gcloud compute ssh
+                           (default wotlane-server:us-east1-b:heylane-c6002)
   --out <dir>              results (default <repo>/runtime/latency/<time>): summary.json, the diag files, each tab's log (P1.log...),
                            server.log, proxy.log
 The game's AI plays every seat (WOTM_AIVSAI=1), so the match runs on its own; the presses only feed the latency probe (they reach
@@ -31,14 +39,14 @@ the game like any press). Run under caffeinate -dis on a Mac (display sleep free
 
 function parseArgs(argv) {
   const o = { players: 4, rtt: [60], jitter: 15, spikes: [], secs: 90, pressMs: 700, browser: 'chromium', firefox: 0, headed: false,
-    unlockFrames: false, env: {}, httpMbps: 0, lobbySecs: 0, world: false, clock: false, runtime: join(REPO, 'runtime'),
+    unlockFrames: false, env: {}, httpMbps: 0, lobbySecs: 0, world: false, clock: false, runtime: join(REPO, 'runtime'), url: '', vm: 'wotlane-server:us-east1-b:heylane-c6002',
     site: join(REPO, 'runtime/web_dist'), data: join(REPO, 'runtime/web_data'), server: join(REPO, 'native/net/build/wotm_server'),
     out: join(REPO, 'runtime/latency', new Date().toISOString().replace(/[:.]/g, '-')) };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i], v = () => argv[++i];
     if (a === '--help' || a === '-h') { console.log(USAGE); process.exit(0); }
     else if (a === '--players') o.players = Number(v());
-    else if (a === '--rtt') o.rtt = v().split(',').map(Number);
+    else if (a === '--rtt') { o.rtt = v().split(',').map(Number); o.rttGiven = true; }
     else if (a === '--jitter') o.jitter = Number(v());
     else if (a === '--spike') o.spikes.push(v());
     else if (a === '--secs') o.secs = Number(v());
@@ -56,10 +64,17 @@ function parseArgs(argv) {
     else if (a === '--world') o.world = true;
     else if (a === '--clock') o.world = o.clock = true;
     else if (a === '--runtime') o.runtime = v();
+    else if (a === '--url') o.url = v();
+    else if (a === '--vm') o.vm = v();
     else if (a === '--env') { const [k, ...rest] = v().split('='); o.env[k] = rest.join('='); }
     else { console.error(`unknown option ${a}\n${USAGE}`); process.exit(2); }
   }
   if (!(o.players >= 2 && o.players <= 8)) { console.error('--players: 2 to 8'); process.exit(2); }
+  if (o.url && (o.firefox > 0 || o.spikes.length || o.httpMbps > 0 || o.clock)) { console.error('--url: --firefox, --spike, --http-mbps and --clock are local only'); process.exit(2); }
+  if (o.url) {
+    o.world = true;
+    if (!o.rttGiven) o.rtt = [0];   // live: everyone on their own path unless a round trip is added
+  }
   return o;
 }
 
@@ -89,22 +104,58 @@ async function main() {
   const diagDir = join(o.out, 'diag');
   const pw = await loadPlaywright();
   // a world fight: the server's copy runs it headless (and the clock, with --clock); the countdown leaves every tab time to join
-  const exe = join(o.runtime, 'build_dev/ps2xRuntime/wotm'), elf = join(o.runtime, 'discroot/SCUS_971.97'), isoFile = join(o.runtime, '.wotm_iso');
-  if (o.world && !(existsSync(exe) && existsSync(elf) && existsSync(isoFile))) { console.error(`--world: no ${exe}, ${elf} or ${isoFile}`); process.exit(2); }
-  const serverArgs = o.world ? ['--world', '--world-wait', '30', '--sim-exe', exe, '--sim-elf', elf, '--sim-iso', readFileSync(isoFile, 'utf8').trim(),
-    '--sim-log', o.out, ...(o.clock ? ['--server-clock'] : [])] : [];
-  const target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs });
-  // one link per tab: link i listens on proxy.ports[i]
-  const links = Array.from({ length: o.players }, (_, i) => ({ rtt: o.rtt[Math.min(i, o.rtt.length - 1)], jitter: o.jitter }));
-  const proxy = await startLagProxy({ wsPort: target.wsPort, links, spikes: o.spikes, logPath: join(o.out, 'proxy.log') });
-  const [chromium] = await launchBrowsers(pw, { n: o.players, browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
-  const firefox = o.firefox > 0 ? await launchFirefox(pw, { headed: o.headed }) : null;
+  const rttOf = (i) => o.rtt[Math.min(i, o.rtt.length - 1)];
+  let target = null, proxy = null, siteProxy = null, chromium = null, firefox = null;
+  const farBrowsers = [], tag = Math.random().toString(16).slice(2, 6);
+  const urlOf = [];   // each tab's page
+  let far = [];      // live: the players behind a proxy link
   const players = [];
-  try {
+  try {   // from the first proxy or browser on: whatever started is stopped in the finally, an error or not
+    if (o.url) {
+      // live: the site's world as deployed. A far player (--rtt above 0) reaches the site through its own proxy links, one to the direct
+      // WebSocket host and one to the site's own host (the page falls back to it when the direct host is slow to answer): its Chromium
+      // resolves each host to its link's port and the proxy forwards the TLS bytes to the host's address, unchanged. Either path has the round trip
+      const site = new URL(o.url), wsHost = `ws.${site.hostname}`;
+      far = Array.from({ length: o.players }, (_, i) => i).filter((i) => rttOf(i) > 0);
+      if (far.length) {
+        const farLinks = far.map((i) => ({ rtt: rttOf(i), jitter: o.jitter }));
+        proxy = await startLagProxy({ to: `${(await lookup(wsHost, { family: 4 })).address}:443`, links: farLinks, logPath: join(o.out, 'proxy.log') });
+        siteProxy = await startLagProxy({ to: `${(await lookup(site.hostname, { family: 4 })).address}:443`, links: farLinks,
+          logPath: join(o.out, 'proxy-site.log') });
+      }
+      [chromium] = await launchBrowsers(pw, { n: 1, browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
+      for (let i = 0; i < o.players; i++) {
+        const page = new URL(site.href);
+        page.searchParams.set('world', '1');
+        page.searchParams.set('WOTM_AIVSAI', '1');
+        const link = far.indexOf(i);
+        if (link >= 0) {
+          page.searchParams.set('path', 'direct');
+          const opts = chromiumOptions({ browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
+          opts.args.push(`--host-resolver-rules=MAP ${wsHost} 127.0.0.1:${proxy.ports[link]}, MAP ${site.hostname} 127.0.0.1:${siteProxy.ports[link]}`);
+          farBrowsers[i] = await pw.chromium.launch(opts);
+        }
+        urlOf.push(page.href);
+      }
+      console.log(`live: ${site.origin}; far: ${far.map((i) => `P${i + 1} +${rttOf(i)} ms`).join(', ') || 'none'}`);
+    } else {
+      const exe = join(o.runtime, 'build_dev/ps2xRuntime/wotm'), elf = join(o.runtime, 'discroot/SCUS_971.97'), isoFile = join(o.runtime, '.wotm_iso');
+      if (o.world && !(existsSync(exe) && existsSync(elf) && existsSync(isoFile))) { console.error(`--world: no ${exe}, ${elf} or ${isoFile}`); process.exit(2); }
+      const serverArgs = o.world ? ['--world', '--world-wait', '30', '--sim-exe', exe, '--sim-elf', elf, '--sim-iso', readFileSync(isoFile, 'utf8').trim(),
+        '--sim-log', o.out, ...(o.clock ? ['--server-clock'] : [])] : [];
+      target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs });
+      // one link per tab: link i listens on proxy.ports[i]
+      const links = Array.from({ length: o.players }, (_, i) => ({ rtt: rttOf(i), jitter: o.jitter }));
+      proxy = await startLagProxy({ wsPort: target.wsPort, links, spikes: o.spikes, logPath: join(o.out, 'proxy.log') });
+      [chromium] = await launchBrowsers(pw, { n: o.players, browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
+      firefox = o.firefox > 0 ? await launchFirefox(pw, { headed: o.headed }) : null;
+      for (let i = 0; i < o.players; i++)
+        urlOf.push(`http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[i]}&WOTM_AIVSAI=1${o.world ? '&world=1' : ''}`);
+    }
     for (let i = 0; i < o.players; i++) {
-      const url = `http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[i]}&WOTM_AIVSAI=1${o.world ? '&world=1' : ''}`;
-      players.push(await Player.open(i >= o.players - o.firefox ? firefox : chromium,
-        { name: `P${i + 1}`, index: i, monster: MONSTER_IDS[i], url, env: o.env, viewport: { width: 640, height: 900 }, gameViewport: { width: 640, height: 400 } }));
+      const browser = farBrowsers[i] ?? (i >= o.players - o.firefox ? firefox : chromium);
+      players.push(await Player.open(browser, { name: o.url ? `P${i + 1}-${tag}` : `P${i + 1}`, index: i, monster: MONSTER_IDS[i], url: urlOf[i], env: o.env,
+        viewport: { width: 640, height: 900 }, gameViewport: { width: 640, height: 400 } }));
     }
     if (o.httpMbps > 0) await Promise.all(players.filter((p, i) => i < o.players - o.firefox).map((p) => throttle(p.page, o.httpMbps)));
     let code = 'WRLD';
@@ -137,12 +188,37 @@ async function main() {
     }
     await chromium?.close().catch(() => {});
     await firefox?.close().catch(() => {});
-    proxy.stop();
-    await target.stop();
+    for (const b of farBrowsers) await b?.close().catch(() => {});
+    proxy?.stop();
+    siteProxy?.stop();
+    await target?.stop();
+  }
+  if (o.url) {
+    // the server's diagnostics files are on its VM: the newest world fights' files that name this run's players
+    const [vm, zone, project] = o.vm.split(':');
+    const cmd = `sudo sh -c 'cd /var/log/private/wotlane && for f in $(ls -t *-WRLD-match.log | head -12); do grep -q -- "-${tag}" "$f" && cat "$f"; done; true'`;   // true: the last file not naming them is no failure
+    mkdirSync(diagDir, { recursive: true });
+    let fetched = '';
+    try {
+      fetched = execFileSync('gcloud', ['compute', 'ssh', vm, '--zone', zone, '--project', project, '--tunnel-through-iap', '--quiet',
+        '--command', cmd], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {   // the tabs' logs are written already: the run still ends with its (empty) summary
+      console.error(`WARNING: fetching the diagnostics from ${vm} failed: ${String(e.stderr || e.message).trim().split('\n').slice(-3).join(' | ')}`);
+    }
+    writeFileSync(join(diagDir, 'live-WRLD-match.log'), fetched);
+    if (!fetched.includes(`-${tag}`)) console.error(`WARNING: no world fight's diagnostics on ${vm} name this run's players (-${tag})`);
+    // the path each far player's reports name (direct, or the site's own host after a fallback: both go through its links)
+    for (const i of far) {
+      const paths = [...new Set([...fetched.matchAll(new RegExp(`player=P${i + 1}-${tag} [^\\n]*?path=([a-z]+)`, 'g'))].map((m) => m[1]))];
+      if (paths.length) console.log(`P${i + 1}-${tag} (+${rttOf(i)} ms) played on the ${paths.join(' then ')} path`);
+      else console.error(`WARNING: P${i + 1}-${tag} sent no report naming its path`);
+    }
   }
   const files = readdirSync(diagDir, { recursive: true }).map(String).filter((f) => f.endsWith('-match.log'));
   const text = files.map((f) => readFileSync(join(diagDir, f), 'utf8')).join('\n');
   const summary = { options: o, ...latencySummary(text) };
+  // live, the world fight's file can name players of other runs (a fight goes on while they come and go): only this run's
+  if (o.url) summary.players = Object.fromEntries(Object.entries(summary.players).filter(([name]) => name.endsWith(`-${tag}`)));
   writeFileSync(join(o.out, 'summary.json'), JSON.stringify(summary, null, 2));
   console.log(`start delay ${summary.startDelay}, ${summary.delayChanges.length} delay changes`);
   console.log("each stage: the mean of the windows' medians weighted by presses; p95 and max: the worst window's");
