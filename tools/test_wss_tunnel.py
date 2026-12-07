@@ -88,7 +88,7 @@ class TunnelTest(unittest.TestCase):
         cls.dir = tempfile.mkdtemp()
         cls.cert, cls.key = str(Path(cls.dir) / 'cert.pem'), str(Path(cls.dir) / 'key.pem')
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', cls.key, '-out', cls.cert, '-days', '1',
-                        '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost'],
+                        '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,DNS:ws.example.invalid'],
                        check=True, capture_output=True)
 
     @classmethod
@@ -210,6 +210,24 @@ class TunnelTest(unittest.TestCase):
         t.close()
         self.assertEqual(t.stats()['refused'], 1)
         self.assertIn('refused a connection', self.log.getvalue())
+        self.assertEqual(self.requests, [])
+
+    def test_connect_dials_that_address_and_keeps_the_name_for_tls_and_host(self):
+        t = self.tunnel(host='ws.example.invalid', connect='127.0.0.1')   # a name no resolver knows: only --connect reaches the server
+        c = self.handshake(t)
+        c.sendall(b'hi')
+        self.assertEqual(self.read_until(c, b'HI'), b'HI')
+        c.close()
+        self.assertIn(b'Host: ws.example.invalid:%d\r\n' % self.port, self.requests[0])
+
+    def test_connect_still_checks_the_certificate_against_the_name(self):
+        t = self.tunnel(host='other.example.invalid', connect='127.0.0.1')   # the certificate does not name it
+        c = self.connect(t)
+        c.sendall(REQUEST)
+        self.assertEqual(self.read_until(c, b'\r\n\r\n'), b'')
+        c.close()
+        t.close()
+        self.assertEqual(t.stats()['refused'], 1)
         self.assertEqual(self.requests, [])
 
     def test_a_server_that_is_not_there_is_refused_and_counted(self):
