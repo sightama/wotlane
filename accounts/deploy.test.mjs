@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -17,6 +17,7 @@ function folders(t) {
   const data = join(dir, 'data'), dest = join(dir, 'backups'), bin = join(dir, 'bin');
   for (const d of [data, dest, bin]) mkdirSync(d);
   writeFileSync(join(data, 'account.json'), '{}');
+  fakeDf(bin, 50 * 1024 * 1024);   // plenty free, whatever the machine running the tests has
   return { data, dest, bin };
 }
 
@@ -59,9 +60,9 @@ test('a tar that fails leaves no archive, still drops old ones, and fails the un
 });
 
 test('the backup with the real tar archives the data folder', { skip: !/GNU tar/.test(spawnSync('tar', ['--version'], { encoding: 'utf8' }).stdout ?? '') && 'needs GNU tar' }, (t) => {
-  const { data, dest } = folders(t);
+  const { data, dest, bin } = folders(t);
   writeFileSync(join(data, 'saves.json.abc.tmp'), 'half written');
-  const r = backup(data, dest);
+  const r = backup(data, dest, bin);   // bin holds only the fake df: the real tar runs
   assert.equal(r.status, 0, r.stderr);
   const [archive] = readdirSync(dest);
   const list = spawnSync('tar', ['-tzf', join(dest, archive)], { encoding: 'utf8' }).stdout;
@@ -119,10 +120,60 @@ test('with too little free space the backup skips tonight, says so and fails the
   fakeTar(bin, 0);
   fakeDf(bin, 1024 * 1024);   // 1 GiB free: under the 2 GiB that must stay free
   sized(dest, 'accounts-a.tar.gz', 2, 1);
+  sized(dest, 'accounts-expired.tar.gz', 20, 1);
   const r = backupCapped(data, dest, bin, 3072);
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /free/);
-  assert.deepEqual(readdirSync(dest), ['accounts-a.tar.gz']);
+  assert.deepEqual(readdirSync(dest), ['accounts-a.tar.gz']);   // the 13-day rule holds on a skipped night too
+});
+
+test('the data folder as a symlink (systemd DynamicUser) counts its target: a night that would leave under 2 GiB free is skipped', (t) => {
+  const { data, dest, bin } = folders(t);
+  fakeTar(bin, 0);
+  const target = join(dest, '..', 'private-data');
+  mkdirSync(target);
+  writeFileSync(join(target, 'saves.bin'), Buffer.alloc(1024 * 1024));
+  rmSync(data, { recursive: true });
+  symlinkSync(target, data);
+  fakeDf(bin, 2 * 1024 * 1024 + 512);   // 2 GiB + 512 KiB free, 1 MiB of data
+  const r = backupCapped(data, dest, bin, 3072);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /free/);
+  assert.deepEqual(readdirSync(dest), []);
+});
+
+test('the 13-day rule holds when df gives nothing readable, and the unit fails saying so', (t) => {
+  const { data, dest, bin } = folders(t);
+  fakeTar(bin, 0);
+  writeFileSync(join(bin, 'df'), '#!/bin/sh\nexit 1\n');
+  chmodSync(join(bin, 'df'), 0o755);
+  sized(dest, 'accounts-expired.tar.gz', 20, 1);
+  const r = backupCapped(data, dest, bin, 3072);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /free space/);
+  assert.deepEqual(readdirSync(dest), []);
+});
+
+test('a cap that is not a number is refused before anything is touched', (t) => {
+  const { data, dest, bin } = folders(t);
+  fakeTar(bin, 0);
+  sized(dest, 'accounts-expired.tar.gz', 20, 1);
+  const r = backupCapped(data, dest, bin, '3G');
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /usage/i);
+  assert.deepEqual(readdirSync(dest), ['accounts-expired.tar.gz']);
+});
+
+test("tonight's archive stays even when an older one has a newer time (a clock step, a restored file)", (t) => {
+  const { data, dest, bin } = folders(t);
+  writeFileSync(join(bin, 'tar'), `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -czf ] && head -c 2097152 /dev/zero >"$2"; shift; done\n`);
+  chmodSync(join(bin, 'tar'), 0o755);
+  sized(dest, 'accounts-20000101.tar.gz', -1, 2048);   // made "tomorrow"
+  const r = backupCapped(data, dest, bin, 3);
+  assert.equal(r.status, 0, r.stderr);
+  const left = readdirSync(dest);
+  assert.equal(left.length, 1, left.join(' '));
+  assert.notEqual(left[0], 'accounts-20000101.tar.gz');
 });
 
 test('backup.sh without its two folders prints its usage and exits 2', () => {
