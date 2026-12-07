@@ -415,7 +415,9 @@ inst_url() {
     printf '%s/projects/%s/zones/%s/instances/%s' "$compute_url" "$project" "$1" "$2"
 }
 
-# Reconcile an open ledger entry when GCE reports the VM is TERMINATED/STOPPED (e.g. watchdog poweroff)
+# Reconcile an open ledger entry when GCE reports the VM is TERMINATED/STOPPED (e.g. watchdog poweroff).
+# GCE /start is asynchronous and can leave status=TERMINATED for a few seconds with the previous run's lastStopTimestamp;
+# ignore a stale TERMINATED right after start unless lastStopTimestamp is at or after open_t (or 60s have passed).
 reconcile_stopped() {
     vm_key=$1
     body=$2
@@ -427,7 +429,12 @@ reconcile_stopped() {
         parsed=$(parse_rfc3339 "$last_stop")
         if [ "$parsed" -ge "$open_t" ] && [ "$parsed" -le "$now" ]; then
             stop_t=$parsed
+            ledger_append "$stop_t" stop "$vm_key"
+            return 0
         fi
+    fi
+    if [ $((now - open_t)) -lt 60 ]; then
+        return 0
     fi
     ledger_append "$stop_t" stop "$vm_key"
 }

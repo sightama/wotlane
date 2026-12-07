@@ -341,6 +341,23 @@ class CopyVmTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("budget-exhausted", r.stderr)
 
+    def test_async_start_stale_terminated_does_not_close_ledger_early(self):
+        # GCE POST /start is asynchronous: a GET a few seconds later can still show TERMINATED with the prior run's lastStopTimestamp
+        t_start = 1796637600  # 2026-12-07 10:00:00Z
+        self.assertEqual(self.run_script("start", env_extra={"COPY_VM_NOW": str(t_start)}).returncode, 0)
+        # Simulate stale TERMINATED 2 seconds after start with an older lastStopTimestamp
+        self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")] = {
+            "status": "TERMINATED",
+            "lastStopTimestamp": "2026-12-07T09:00:00.000Z",
+        }
+        r = self.run_script("status", env_extra={"COPY_VM_NOW": str(t_start + 2)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # VM finishes booting and runs for 30 minutes
+        self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")] = {"status": "RUNNING"}
+        r = self.run_script("budget", env_extra={"COPY_VM_NOW": str(t_start + 1800)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("(1800s)", r.stdout)
+
     def test_gce_error_parsing_and_metadata_error(self):
         key = ("proj1", "us-east1-b", "copy-vm")
         self.gce.state.start_errors[key] = (

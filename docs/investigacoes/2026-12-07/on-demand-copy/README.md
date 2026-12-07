@@ -105,8 +105,9 @@ and/or `COPY_VM_*` environment variables (forwarded by `wotm_server` alongside `
 - A custom role `copyVmPower` with exactly `compute.instances.start`, `compute.instances.stop` and `compute.instances.get`.
 - Bound on the copy VM alone, not the project: `gcloud compute instances add-iam-policy-binding <copy VM> --zone <zone>
   --member serviceAccount:copy-waker@... --role projects/<project>/roles/copyVmPower`. It can start, stop and read that one VM and
-  nothing else. To check during the migration: that `start` needs nothing on the VM's disk (if GCE refuses, add the disk to the
-  binding the same way, never the project).
+  nothing else. Confirmed in `playwotm` (two temporary e2-micro VMs, 6 min wall time, under 0.01 USD, all deleted after): `start` and
+  `stop` through `tools/copy_vm.sh` over the metadata server work with this single-instance binding and need no disk IAM binding;
+  reading an unbound VM returns `forbidden` (403).
 
 ### When it wakes and when it sleeps
 
