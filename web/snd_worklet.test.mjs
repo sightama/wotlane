@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 let registered = null;
 globalThis.AudioWorkletProcessor = class { constructor() { this.port = { posted: [], postMessage(m) { this.posted.push(m); }, onmessage: null }; } };
 globalThis.registerProcessor = (name, cls) => { registered = { name, cls }; };
+globalThis.currentFrame = 0;   // the audio thread's frame count (AudioWorkletGlobalScope): the tests move it as the audio thread would
 const { WotmSoundProcessor, RING_HEADER } = await import('./snd_worklet.js');
 
 const FRAMES = 1024;   // ring capacity in frames (the tests of a small ring)
@@ -16,9 +17,10 @@ function makeRing(start = 0, { frames: FRAMES = 1024, prebuffer: PREBUFFER = 256
   const ctl = new Uint32Array(buffer, 0, 2);
   const pcm = new Int16Array(buffer, RING_HEADER, FRAMES * 2);
   ctl[0] = ctl[1] = start;   // both counters, as the game leaves them
-  const push = (frames) => {   // what the game thread does: write the frames, then publish the counter
+  const push = (frames) => {   // what the game thread does: write the frames (as many as fit: it never writes over unread ones), then publish the counter
     let w = Atomics.load(ctl, 0);
-    for (const [l, r] of frames) {
+    const room = FRAMES - ((w - Atomics.load(ctl, 1)) >>> 0);
+    for (const [l, r] of frames.slice(0, Math.max(room, 0))) {
       const at = (w % FRAMES) * 2;
       pcm[at] = l;
       pcm[at + 1] = r;
@@ -30,6 +32,7 @@ function makeRing(start = 0, { frames: FRAMES = 1024, prebuffer: PREBUFFER = 256
   const quantum = () => {
     const out = [new Float32Array(128), new Float32Array(128)];
     processor.process([], [out]);
+    globalThis.currentFrame += 128;
     return out;
   };
   return { buffer, ctl, push, processor, quantum };
@@ -114,12 +117,24 @@ test('a mono output gets the two channels mixed, not the right channel written o
 
 test('a ring that filled up while nothing read it (a hidden tab) holds stale sound: the worklet skips to the newest, one overrun', () => {
   const r = makeRing();
+  r.quantum();
+  globalThis.currentFrame += 96000;   // the audio thread did not run for two seconds
   r.push(ramp(900));   // 900 of 1024: the writer stops there (it never writes over unread frames), more than a quarter is stale
   const out = r.quantum();
   assert.equal(r.processor.stats.overruns, 1);
   const first = Math.round(out[0][0] * 32768);
   assert.ok(first >= 900 - PREBUFFER * 2 - 1 && first <= 900 - PREBUFFER, `played from frame ${first}, a recent one`);
   assert.equal(Math.round(out[0][1] * 32768), first + 1, 'in order from there');
+});
+
+test('a burst that fills the ring while the worklet is running is played, not skipped (the game catching up after a long frame)', () => {
+  const r = makeRing();
+  r.push(ramp(PREBUFFER));
+  r.quantum();
+  r.push(ramp(800));   // 900 queued: more than the stale limit, but the worklet has been reading all along
+  const out = r.quantum();
+  assert.equal(r.processor.stats.overruns, 0);
+  assert.equal(Math.round(out[0][0] * 32768), 128, 'the next frames in order, nothing dropped');
 });
 
 // A game thread that makes one 800-frame frame per 16.7 ms and now and then takes `stallMs` over one (an online match: the sound is mixed

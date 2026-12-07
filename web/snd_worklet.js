@@ -5,6 +5,7 @@
 
 export const RING_HEADER = 64;
 const REPORT_FRAMES = 12000;   // a report to the page about every 250 ms of sound
+const ASLEEP_FRAMES = 24000;   // the audio thread did not run for this long (0.5 s): what queued meanwhile is old
 const QUIET_FRAMES = 5 * 48000;   // this long without running dry and the head start goes down a step
 
 export class WotmSoundProcessor extends AudioWorkletProcessor {
@@ -21,6 +22,7 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
     this.prebuffer = o.prebuffer;
     this.maxPrebuffer = o.maxPrebuffer || Math.min(o.prebuffer * 7, o.frames / 2);   // 150 ms from the 21 ms online; the ring's half at most
     this.quiet = 0;
+    this.lastFrame = null;   // the audio thread's frame count at the last process: a long gap means it was not running (a hidden tab, a suspended context)
     this.stale = (o.frames * 3) / 4;   // more than this queued: nothing was reading it (a hidden tab); the game thread never writes over unread frames
     this.read = Atomics.load(this.ctl, 1);
     this.playing = false;
@@ -41,7 +43,10 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
     const written = this.loadWritten();
     let read = this.read;
     let avail = (written - read) >>> 0;
-    if (avail > this.stale) {   // old sound that nothing played: skip to the newest
+    const now = typeof currentFrame === 'number' ? currentFrame : 0;
+    const asleep = this.lastFrame !== null && now - this.lastFrame > ASLEEP_FRAMES;
+    this.lastFrame = now;
+    if (asleep && avail > this.stale) {   // old sound that nothing played while it was not running: skip to the newest (a burst while it ran is played)
       read = (written - this.resync) >>> 0;
       avail = this.resync;
       ++s.overruns;
