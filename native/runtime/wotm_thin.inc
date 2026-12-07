@@ -7,6 +7,7 @@
 #include "wotm_soundstream.hpp"   // what the copy's game has playing (wotm_snd.inc: wotmSoundLive, wotmSoundFollow)
 #include "wotm_net_scenezip.hpp"   // the round trip measures the frames packed as the server packs them for a thin spectator
 #include "wotm_orbitahead.hpp"   // a thin player's local camera: the copy's orbit report, and the turn of its samples
+#include "wotm_mouse.hpp"   // and the mouse that turns it (the window captures the cursor while asked)
 
 // the match connection (wotm_overrides.cpp, wotm_sync::g_net): the copy's drawing out, a thin spectator's in
 void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat);   // a frame drawn for that seat's view
@@ -20,6 +21,7 @@ uint16_t wotmThinPresses();   // and the buttons it pressed since this was asked
 // and the copy's turn between two of its frames of that seat, by the sealed inputs it ran (false: not all sealed here yet)
 bool wotmThinBetween(int seat, const wotm::orbitturn::Report &r1, const wotm::orbitturn::Report &r2, wotm::orbitturn::Ahead &a);
 void wotmThinForget();   // a thin player's match starts: no sample or press of an earlier one
+bool wotmThinPlaying();  // a thin client that holds a seat (not a spectator)
 namespace wotm_photo   // wotm_photo.inc: the HUD made for the copy's camera follows a thin player's turned one
 {
 static void followThinCamera(wotm::Snapshot &s, const wotm::GameCamera &from);
@@ -551,6 +553,7 @@ static void drawEcho(const Rectangle &frame, int r)
     };
     std::lock_guard<std::mutex> lk(g_echoM);
     const double now = nowSec();
+    g_echo.erase(std::remove_if(g_echo.begin(), g_echo.end(), [&](const Echo &e) { return now - e.at > kEchoSec; }), g_echo.end());
     const float cx = frame.x + 0.5f * frame.width, cy = frame.y + frame.height - 7.f * static_cast<float>(r);   // above the game's WINS line
     for (const Echo &e : g_echo)
     {
@@ -741,7 +744,8 @@ void wotmThinWatch(uint8_t *rdram)
     uint8_t drawnSeat = 0;   // and the seat of the newest frame drawn (seat 1's while the copy has not drawn that one)
     while (wotmNetRunning())
     {
-        if (const int follow = std::clamp(wotm_live::localView(), 0, 7); follow != seat)   // its keys (wotm_live::watchKeys): 1-8 a seat, 0 all
+        // a spectator's keys (wotm_live::watchKeys): 1-8 a seat, 0 all (a thin player's frames are its own seat's)
+        if (const int follow = std::clamp(wotm_live::localView(), 0, 7); follow != seat && !wotmThinPlaying())
             wotmNetSendSceneSeat(static_cast<uint8_t>(seat = follow));
         while (wotmThinSample())   // a thin player: its samples, one per frame the server seals (docs/ONLINE.md "Thin players")
         {
@@ -780,6 +784,9 @@ void wotmThinWatch(uint8_t *rdram)
             lastTurn.on = 0;
         if (more.turn.on && s.cam.ok && wotmThinAhead(drawnSeat, more.turn, ahead, through))
         {
+            // its mouse turns this camera: the window captures the cursor while asked (the orbit asks in a game that runs; here the game is
+            // stopped), its motion goes into the samples (wotm_sync::sampleMouse)
+            wotm::mouse::want();
             wotm::orbitturn::Ahead ran;
             if (!lastTurn.on || lastTurn.epoch != more.turn.epoch)
                 lastTurn = more.turn;
