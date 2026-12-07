@@ -168,8 +168,8 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #kdList li { display: flex; gap: 12px; justify-content: space-between; white-space: nowrap; }
   #kdList li.you { color: var(--accent); font-weight: 700; }
   /* right edge, vertically centred, over the game: the vote on the next city (web/vote_panel.js), clear of the middle third of the view and
-     of the versus HUD's health bars at the top. On the touch controls it sits under the shoulder buttons on the face buttons' side (its
-     top comes from vote_panel.js, in the controls' unit) as a three column grid that ends above SP1; pointer-events only on the buttons */
+     of the versus HUD's health bars at the top. On the touch controls vote_panel.js places it where it covers none of them: a three column
+     grid in a side third, else with shorter buttons (compact), else one row (strip); pointer-events only on the buttons */
   #vote { position: absolute; z-index: 6; right: 8px; top: 50%; translate: 0 -50%; width: min(240px, calc(33vw - 16px)); display: grid; gap: 4px;
           padding: 6px 8px; background: rgba(11, 11, 13, .8); border-radius: 10px; color: #fff; pointer-events: none; }
   #voteLine { margin: 0; font-size: clamp(13px, 3.4vw, 15px); }
@@ -180,12 +180,13 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
     background: rgba(255, 255, 255, .22); font-family: ui-monospace, monospace; font-weight: bold; }   /* the key that votes, outside the button's text */
   #voteChoices button.leading { border-color: #fff; }
   #voteChoices button.mine { background: var(--accent); color: #000; border-color: var(--accent); }
-  #vote.touch { translate: none; width: calc(33vw - 16px); grid-template-columns: repeat(3, 1fr); padding: 2px; }
-  #vote.mirror { right: auto; left: 8px; }
+  #vote.touch { right: auto; translate: none; width: calc(33vw - 16px); grid-template-columns: repeat(3, 1fr); padding: 2px; }
+  #vote.touch.strip { width: max-content; max-width: calc(100vw - 16px); grid-template-columns: none; grid-auto-flow: column; }
   #vote.touch #voteChoices { display: contents; }
   #vote.touch #voteLine { align-self: center; padding: 0 4px; font-size: 12px; line-height: 1.2; }
   #vote.touch #voteChoices button { padding: 2px 4px; font-size: 12px; line-height: 1.15; text-align: center; }
   #vote.touch #voteChoices button::before { content: none; }   /* a tap votes: no key to show */
+  #vote.touch.compact #voteChoices button, #vote.touch.strip #voteChoices button { min-height: 32px; }
   #stage[inert] #vote { visibility: hidden; }
   @media (pointer: coarse), (any-pointer: coarse) { #kd { top: calc(18% + 4px); } }   /* below the touch buttons' top row (touch.js ZONE.top) */
   #stage[inert] #kd { visibility: hidden; }

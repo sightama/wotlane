@@ -509,13 +509,20 @@ for (const [w, h] of [[844, 390], [568, 320]]) {
   await ctx.close();
 }
 // ---- the world fight's vote on the next city (web/vote_panel.js): at a side of the screen, never over the middle third of the view, the
-// touch controls (web/touch.js LAYOUT), the touch TALK and MIC buttons (web/voice_keys.js) or the kills and deaths counter
-for (const [view, viewport, opts, min, mirror] of [['desktop', { width: 1280, height: 800 }, {}, 24, false], ['phone 740x360', { width: 740, height: 360 }, { isMobile: true, hasTouch: true }, 44, false],
-  ['phone 844x390', { width: 844, height: 390 }, { isMobile: true, hasTouch: true }, 44, false], ['phone 932x430', { width: 932, height: 430 }, { isMobile: true, hasTouch: true }, 44, false],
-  ['left handed phone 844x390', { width: 844, height: 390 }, { isMobile: true, hasTouch: true }, 44, true]]) {
+// touch controls (web/touch.js LAYOUT, at any size, left handed or moved by hand: `touch` is what the touch panel keeps), the touch TALK
+// and MIC buttons (web/voice_keys.js) or the kills and deaths counter
+const phone = { isMobile: true, hasTouch: true };
+for (const [view, viewport, opts, min, touch] of [['desktop', { width: 1280, height: 800 }, {}, 24, null], ['phone 740x360', { width: 740, height: 360 }, phone, 44, null],
+  ['phone 844x390', { width: 844, height: 390 }, phone, 44, null], ['phone 932x430', { width: 932, height: 430 }, phone, 44, null],
+  ['left handed phone 844x390', { width: 844, height: 390 }, phone, 44, { mirror: true }],
+  ['size 1.2 phone 740x360', { width: 740, height: 360 }, phone, 44, { scale: 1.2 }],
+  ['size 1.2 left handed phone 740x360', { width: 740, height: 360 }, phone, 44, { scale: 1.2, mirror: true }],
+  ['triangle moved under R2 phone 844x390', { width: 844, height: 390 }, phone, 44, { place: { triangle: { x: 2.5, y: 6.7 } } }],
+  ['buttons moved into both sides phone 844x390', { width: 844, height: 390 }, phone, 44, { place: { triangle: { x: 2.5, y: 6.7 }, square: { x: 14, y: 3 }, circle: { x: 17, y: 5.5 } } }],
+  ['face buttons moved left phone 844x390', { width: 844, height: 390 }, phone, 44, { place: { triangle: { x: 2.5, y: 6.7 }, square: { x: 14, y: 3 }, circle: { x: 17, y: 5.5 }, cross: { x: 15, y: 1.5 } } }]]) {
   const { ctx, page } = await openPage(viewport, opts, { refuseFullscreen: true });
-  if (mirror) {
-    await page.evaluate(() => localStorage.setItem('wotlane.touch', JSON.stringify({ mirror: true })));
+  if (touch) {
+    await page.evaluate((t) => localStorage.setItem('wotlane.touch', JSON.stringify(t)), touch);
     await page.reload({ waitUntil: 'load' });
     await page.waitForSelector('#home:not([hidden])');
   }
@@ -538,6 +545,7 @@ for (const [view, viewport, opts, min, mirror] of [['desktop', { width: 1280, he
     if (overlay?.visible) for (const [id, spot] of [['TALK', talkSpot(overlay.settings.mirror)], ['MIC', micSpot(overlay.settings.mirror)]]) touch.push([id, box(spotRect(spot, innerWidth, overlay.u))]);
     return {
       vote: box(document.getElementById('vote').getBoundingClientRect()),
+      shape: document.getElementById('vote').className || 'column',
       buttons: [...document.querySelectorAll('#voteChoices button')].map((b) => box(b.getBoundingClientRect())),
       kd: box(document.getElementById('kdMain').getBoundingClientRect()),
       touch,
@@ -551,7 +559,7 @@ for (const [view, viewport, opts, min, mirror] of [['desktop', { width: 1280, he
     expect(boxes.buttons.length === 5, `${boxes.buttons.length} buttons`);
     const v = boxes.vote;
     expect(v.left >= 0 && v.top >= 0 && v.right <= viewport.width && v.bottom <= viewport.height, `vote spans ${span(v)}`);
-    return `vote spans ${span(v)}`;
+    return `vote spans ${span(v)} (${boxes.shape})`;
   });
   await check(`[vote, ${view}] the vote stays out of the middle third of the view`, async () => {
     drawn();
@@ -564,10 +572,12 @@ for (const [view, viewport, opts, min, mirror] of [['desktop', { width: 1280, he
     expect(!hit.length, `vote spans ${span(boxes.vote)} and covers ${hit.join(', ')}`);
     if (opts.hasTouch) expect(boxes.touch.length >= 14, `only ${boxes.touch.length} touch controls measured`);
   });
-  await check(`[vote, ${view}] each city button is at least ${min}px tall and a ${opts.hasTouch ? 'tap' : 'click'} on it votes`, async () => {
+  // where no full size grid fits between the controls, vote_panel.js shortens the buttons (compact) or puts them in one row (strip), 32px tall
+  await check(`[vote, ${view}] each city button is at least ${min}px tall (32px when shortened to fit) and a ${opts.hasTouch ? 'tap' : 'click'} on it votes`, async () => {
     drawn();
-    const small = boxes.buttons.filter((b) => b.bottom - b.top < min - 0.5);
-    expect(!small.length, `${small.length} buttons under ${min}px`);
+    const least = /compact|strip/.test(boxes.shape) ? 32 : min;
+    const small = boxes.buttons.filter((b) => b.bottom - b.top < least - 0.5);
+    expect(!small.length, `${small.length} buttons under ${least}px`);
     const first = page.locator('#voteChoices button').first();
     await (opts.hasTouch ? first.tap() : first.click());
     const picks = await page.evaluate(() => window.votePicks);
