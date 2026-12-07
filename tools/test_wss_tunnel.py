@@ -220,6 +220,10 @@ class TunnelTest(unittest.TestCase):
         c.close()
         self.assertIn(b'Host: ws.example.invalid:%d\r\n' % self.port, self.requests[0])
 
+    def test_an_empty_connect_is_refused_not_taken_for_none(self):
+        with self.assertRaises(ValueError):   # an empty variable in a script must not send the test to the real DNS name
+            wss_tunnel.Tunnel('localhost', self.port, connect='')
+
     def test_connect_still_checks_the_certificate_against_the_name(self):
         t = self.tunnel(host='other.example.invalid', connect='127.0.0.1')   # the certificate does not name it
         c = self.connect(t)

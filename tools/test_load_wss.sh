@@ -27,6 +27,7 @@ refused "an hour needs --force" "--seconds 3600 is over the limit of 300" $base 
 refused "four rounds need --force" "--rounds 4 is over the limit of 3" $base --rounds 4
 refused "an unknown option is refused" "unknown option" $base --bogus
 refused "--connect without an address is refused" "needs a value" $base --connect
+refused "an empty --connect is refused" "--connect is empty" $base --connect ''
 }
 [ "$fails" -eq 0 ] || { echo "$fails failure(s)"; exit 1; }
 

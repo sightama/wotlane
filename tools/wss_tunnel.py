@@ -45,7 +45,9 @@ class Tunnel:
 
     def __init__(self, host, port, cafile=None, connect=None, connect_timeout=10, header_timeout=10):
         self.host, self.port_upstream = host, port
-        self.address = connect or host   # where to dial; the certificate and the Host header still name `host`
+        if connect == '':
+            raise ValueError('connect is empty: give an address, or None to dial the host')
+        self.address = host if connect is None else connect   # where to dial; the certificate and the Host header still name `host`
         self.connect_timeout, self.header_timeout = connect_timeout, header_timeout
         self.ctx = ssl.create_default_context()   # the system's authorities
         if cafile:
@@ -185,13 +187,15 @@ def main():
     ap.add_argument('url', help='the server, for example wss://ws.playwotm.com/match (only the host and port are used)')
     ap.add_argument('--cafile', help='also trust this certificate file (a local Caddy), on top of the system authorities')
     ap.add_argument('--connect', metavar='ADDRESS',
-                    help='dial this address instead of the URL\'s host, still checking the certificate against and sending the URL\'s '
+                    help='dial this address (an IP or a name, no port or brackets: the port is the URL\'s) instead of the URL\'s host, still checking the certificate against and sending the URL\'s '
                          'host (a server before its DNS points at it)')
     args = ap.parse_args()
     try:
         host, port = parse_wss(args.url)
     except ValueError as e:
         ap.error(str(e))
+    if args.connect == '':
+        ap.error('--connect is empty')
     tunnel = Tunnel(host, port, cafile=args.cafile, connect=args.connect)
     tunnel.start()
     print(f'listening 127.0.0.1:{tunnel.port}', flush=True)
