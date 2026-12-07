@@ -178,21 +178,24 @@ table at `this + 0x1203E8` (5 words before `m_slotInteractive`; written by `game
 The table sits at the top of the 128 MB server copy's RAM: 8 `Monster`s at 0x7F00000, then `m_monsters[16..23]` and
 `m_slotInteractive[16..23]` (`kExtraSlots`, `kExtraMonsters`, `kExtraInteractives` in `native/wotm_bigfight.hpp`). Files spilled above
 the 64 MB layout grow up from 0x4000000 toward it; step 3 stops them under it. `tools/fight_ab.sh` records an 8-monster and a
-16-monster headless fight (state hash per frame, then frame cost) on one build and compares two recordings.
+16-monster headless fight (state hash per frame, the whole runtime RAM at frame 1200, then frame cost) on one build and compares two
+recordings.
 
-Before and after the remaps (M1 Max, 60 s each, `heavy-run --exclusive`):
+Before and after the remaps: the same sources and recompiler, translated without `[[remap]]` (`recomp/retail_pre`, 100 files differ:
+the functions with a site) and with them (M1 Max, 60 s runs, `heavy-run --exclusive`; costs are medians of 3 interleaved 45 s pairs,
+which swing up to 10% each):
 
 | | 8 monsters | 16 monsters |
 |---|---|---|
-| state, `build_dev` | identical for 4,469 frames | identical for 3,207 frames |
-| state, `build_server` (128 MB) | identical for 4,483 frames | identical for 3,219 frames |
-| headless CPU per frame, `build_dev` | 7.48 ms, then 7.49 | 13.10 ms, then 12.92 |
-| headless CPU per frame, `build_server` | 7.50 ms, then 7.52 | 13.09 ms, then 12.94 |
-| page work per frame, Chrome (`drawbench.mjs`, 3 rounds) | 4.31 ms, then 4.29 | 8.44 ms, then 8.08 |
-| page work per frame, Firefox | 1.93 ms, then 1.93 | 3.98 ms, then 3.64 |
-| synctest after (`tools/synctest.sh`, 2 back, 90 s, headless) | 0 mismatches in 2,700 checks (`build_dev`), 3,000 (`build_server`) | 0 in 1,800 (`build_dev`), 2,100 (`build_server`) |
+| state, `build_dev` (64 MB) | identical for 4,277 frames; whole RAM identical | identical for 3,103 frames; whole RAM identical |
+| state, `build_server` (128 MB) | identical for 4,363 frames; whole RAM identical | identical for 3,145 frames; whole RAM identical |
+| headless CPU per frame, `build_dev` | 7.43 ms, then 7.40 | 13.56 ms, then 13.33 |
+| headless CPU per frame, `build_server` | 7.38 ms, then 7.47 | 13.59 ms, then 13.35 |
+| page work per frame, Firefox (`drawbench.mjs`, 3 rounds) | 1.89 ms, then 1.93 | 3.67 ms, then 3.64 |
+| synctest after (`tools/synctest.sh`, 2 back, 90 s, headless) | 0 mismatches in 2,700 checks (`build_dev`), 3,600 (`build_server`) | 0 in 1,800 on each |
 
-The remaps cost nothing measurable, so no gate keeps fights of 16 or fewer on another path.
+The remaps cost nothing measurable. A first build without `g_wotmSlotsPast16` measured the same in Chrome (4.31 then 4.29 ms at 8,
+8.44 then 8.08 at 16).
 
 ### Progress
 
