@@ -9737,6 +9737,11 @@ TEST(scenestream_half_or_whole_keeps_what_a_half_cannot_hold)
     ss::In badIn(bad);
     ss::halfOr(badIn, fallBack);
     CHECK(!badIn.ok());
+    // a frame is recorded from a const snapshot (DrawItem's point lights)
+    const float constFar[3] = {70000.f, 1.f, 2.f}, constFall = 2e5f;
+    ss::Out constOut;
+    ss::halfOr(constOut, constFar), ss::halfOr(constOut, constFall);
+    CHECK(constOut.take().size() == 13u + 5u);
 }
 
 // raw bytes (a thin frame's particle RAM ranges) go as they are, and a read past the end fails without touching the destination

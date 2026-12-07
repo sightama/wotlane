@@ -308,7 +308,7 @@ namespace wotm::scenestream
 
     // Floats that all fit in halves go as halves after a flag byte 1; otherwise every one of them goes whole after a flag byte 0 (never as
     // an infinity: a point light's falloff or far position can pass a half's range). A layout (Shape) takes both ways
-    template <class A, size_t N> void halfOr(A &a, float (&v)[N])
+    template <class A, class F, size_t N> void halfOr(A &a, F (&v)[N])
     {
         uint8_t fits = 1;
         if constexpr (kWriting<A>)
@@ -324,11 +324,12 @@ namespace wotm::scenestream
             return a(v);
         half(a, v);
     }
-    template <class A> void halfOr(A &a, float &v)
+    template <class A, class F> std::enable_if_t<std::is_floating_point_v<std::remove_const_t<F>>> halfOr(A &a, F &v)
     {
-        float one[1] = {v};
+        std::remove_const_t<F> one[1] = {v};
         halfOr(a, one);
-        v = one[0];
+        if constexpr (!std::is_const_v<F>)
+            v = one[0];
     }
 
     // A 4 x 4 matrix (translation in row 3): an affine one (last column 0, 0, 0, 1) whose 3 x 3 part fits in halves and whose translation
