@@ -36,9 +36,10 @@ namespace wotm_monsters
     // doesn't fit, *bad gets the index of the first entry with no files.
     inline bool fits(const int *monsters, const int *asked, int n, int *bad = nullptr)
     {
-        if (n > kMaxList)
-            n = kMaxList;
-        int given[kMaxList];
+        constexpr int kFitsCap = 24;
+        if (n > kFitsCap)
+            n = kFitsCap;
+        int given[kFitsCap];
         auto taken = [&](int i, int c) {
             for (int j = 0; j < n; ++j)
                 if (j != i && given[j] == c && monsters[j] == monsters[i])

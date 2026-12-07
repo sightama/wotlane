@@ -40,8 +40,96 @@ constexpr uint32_t kSlotStride = 0x11190u;   // sizeof(Monster)
 constexpr uint32_t kExtraSlots = 0x7F00000u;          // 8 Monsters
 constexpr uint32_t kExtraMonsters = 0x7F88C80u;       // m_monsters[16..23]
 constexpr uint32_t kExtraInteractives = 0x7F88CA0u;   // m_slotInteractive[16..23]
-static_assert(kExtraMonsters == kExtraSlots + 8u * kSlotStride && kExtraInteractives == kExtraMonsters + 0x20u, "the table is packed");
-static_assert(kExtraInteractives + 0x20u <= 0x8000000u && kExtraSlots >= guestmem::kLayoutTop, "inside the 128 MB above the layout");
+constexpr uint32_t kRetailSlots = 16u;
+constexpr uint32_t kExtraSlotCount = 8u;
+constexpr uint32_t kMaxSlots24 = kRetailSlots + kExtraSlotCount;
+constexpr uint32_t kExtraTableEnd = kExtraInteractives + 4u * kExtraSlotCount;   // 0x7F88CC0
+constexpr uint32_t kExtraTablePageEnd = (kExtraTableEnd + 0xFFFu) & ~0xFFFu;     // 0x7F89000
+// Lowest byte of d8_sites.py's downward-step window below the table (k = 0: kExtraSlots - kSlotStride - 0xB80)
+constexpr uint32_t kExtraWindowLo = kExtraSlots - kSlotStride - 0xB80u;          // 0x7EEE2F0
+constexpr uint32_t kSpillLimit = kExtraWindowLo & ~0xFFFu;                       // 0x7EEE000: spilled files stay under this
+static_assert(kExtraMonsters == kExtraSlots + kExtraSlotCount * kSlotStride &&
+              kExtraInteractives == kExtraMonsters + 4u * kExtraSlotCount, "the table is packed");
+static_assert(kExtraTablePageEnd <= 0x8000000u && kExtraSlots >= guestmem::kLayoutTop, "inside the 128 MB above the layout");
+static_assert(kSpillLimit > guestmem::kLayoutTop && kSpillLimit <= kExtraWindowLo, "spill cap sits below the downward-step window");
+
+inline uint32_t slotAddr(uint32_t game, uint32_t i)
+{
+    return i < kRetailSlots ? game + 0xB80u + i * kSlotStride : kExtraSlots + (i - kRetailSlots) * kSlotStride;
+}
+inline uint32_t monsterEntryAddr(uint32_t game, uint32_t i)
+{
+    return i < kRetailSlots ? game + 0x120380u + 4u * i : kExtraMonsters + 4u * (i - kRetailSlots);
+}
+inline uint32_t interactiveEntryAddr(uint32_t game, uint32_t i)
+{
+    return i < kRetailSlots ? game + 0x1203FCu + 4u * i : kExtraInteractives + 4u * (i - kRetailSlots);
+}
+inline void clearExtraArrays(uint8_t *ram)
+{
+    guestmem::fill(ram, kExtraMonsters, 0, 4u * kExtraSlotCount);
+    guestmem::fill(ram, kExtraInteractives, 0, 4u * kExtraSlotCount);
+}
+
+// Gate for g_wotmSlotsPast16 (WOTM_PAST16=1): only valid in a 128 MB runtime with constructed extra slots, armed at match setup only
+// when the fight exceeds 16 monsters and every active per-monster table can hold the count, turned on at InitBeforeDbLoad on the game
+// thread before slot 0 forms, and cleared only after fight teardown (resetShellSoundFlags).
+struct Past16Gate
+{
+    static constexpr int kCostumeAiCap = 15;   // m_costume[2..16]: 10 retail + m_mode + 4 CostumeLend words
+    uint32_t ramSize = 0x4000000u;
+    bool constructed = false;
+    bool armed = false;
+    bool active = false;
+
+    static bool hasRam(uint32_t bytes) { return bytes > guestmem::kLayoutTop && kExtraTablePageEnd <= bytes; }
+
+    // Maximum monsters every active table outside TheGame can hold for `players` human game slots (1..4).
+    // Without widened EnemyInfo/m_opponents (or without WOTM_PAST16=1 / 128 MB RAM), stays at maxMonsters(players) (<= 16).
+    // With widened EnemyInfo/m_opponents, CostumeLend holds 15 AI-path entries (m_costume[2..16]): 16 with 1 player, 17 with 2..4.
+    static int tableCap(int players, uint32_t bytes, bool flagRequested, bool widenedTables)
+    {
+        const int p = players < 1 ? 1 : players > 4 ? 4 : players;
+        if (!flagRequested || !hasRam(bytes) || !widenedTables)
+            return maxMonsters(p);
+        const int loadExtra = p >= 3 ? p - 2 : 0;
+        const int maxAis = kCostumeAiCap - loadExtra;
+        return std::min<int>(p + maxAis, int(kMaxSlots24));
+    }
+
+    // Validate an upcoming fight at match setup. Returns false if the fight asks for > 16 slots that cannot be formed safely.
+    bool arm(int monsters, int players, bool flagRequested, bool widenedTables)
+    {
+        if (monsters <= int(kRetailSlots))
+        {
+            armed = false;
+            return true;
+        }
+        const int cap = tableCap(players, ramSize, flagRequested, widenedTables);
+        if (!flagRequested || !hasRam(ramSize) || !constructed || monsters > cap)
+        {
+            armed = false;
+            return false;
+        }
+        armed = true;
+        return true;
+    }
+
+    // Game thread, entry of TheGame::InitBeforeDbLoad (before slot 0 forms)
+    bool onInitBeforeDbLoad()
+    {
+        active = armed && constructed && hasRam(ramSize);
+        return active;
+    }
+
+    // Game thread, after fight teardown (ShellSound::resetShellSoundFlags)
+    bool onTeardown()
+    {
+        active = false;
+        armed = false;
+        return active;
+    }
+};
 
 // ---- fileStatus (0x445390) has 14 slots: the stage, 12 monster files and the end mark. Every reader and writer of it is one of the 27
 // file.cpp accessors (src/common/file.cpp; nothing else in the game uses its addresses), so in a big fight they all run on this

@@ -12,17 +12,50 @@ namespace wotm_bigfight
 
     bf::Fight g_fight;   // on in a fight of more than 8 monsters: the file table, the evaluator copy, the 16th row, the costumes
     bool g_on = false;   // g_fight.on, for the hooks
+    // Past-16 slots (D8 step 3): widened EnemyInfo/m_opponents hooks land in PR 2; until then the gate refuses slots past 16.
+    constexpr bool kPast16WidenedTables = false;
+    bf::Past16Gate g_past16{PS2_RAM_SIZE};
 
-    // Called by userintMainDirect with the fight's monster count and players (game slots 0..3)
-    void setFight(uint8_t *rdram, int monsters, int players)
+    bool past16Requested()
+    {
+        static const bool req = [] {
+            const char *e = std::getenv("WOTM_PAST16");
+            if (!e || std::strcmp(e, "1") != 0)
+                return false;
+            if (!bf::Past16Gate::hasRam(PS2_RAM_SIZE))
+            {
+                std::fprintf(stderr, "[bigfight] ERROR: WOTM_PAST16=1 requires 128 MB runtime RAM (have %u MB); refusing\n",
+                             PS2_RAM_SIZE >> 20);
+                return false;
+            }
+            return true;
+        }();
+        return req;
+    }
+
+    int maxMonsters(int players)
+    {
+        return bf::Past16Gate::tableCap(players, PS2_RAM_SIZE, past16Requested(), kPast16WidenedTables);
+    }
+
+    // Called by userintMainDirect with the fight's monster count and players (game slots 0..3). Returns false if refused.
+    bool setFight(uint8_t *rdram, int monsters, int players)
     {
         g_fight.set(rdram, monsters);
         g_on = g_fight.on;
+        if (!g_past16.arm(monsters, players, past16Requested(), kPast16WidenedTables))
+        {
+            std::fprintf(stderr, "[bigfight] ERROR: %d monsters (%d players) cannot be formed (past-16 cap %d, ram %u MB, constructed %d); refusing\n",
+                         monsters, players, maxMonsters(players), PS2_RAM_SIZE >> 20, g_past16.constructed ? 1 : 0);
+            return false;
+        }
         if (g_on)
             std::fprintf(stderr, "[bigfight] %d monsters (%d players): 32-file table, curve evaluators apart, the 16th EnemyInfo row in its "
-                                 "side buffer\n", monsters, players);
+                                 "side buffer%s\n", monsters, players, g_past16.armed ? ", past-16 slots armed" : "");
+        return true;
     }
     bool active() { return g_on; }
+    bool past16Active() { return g_wotmSlotsPast16; }
 
     // the match setup writes m_costume[13..16] into the four borrowed Shell words: their own values are kept first
     void lendCostumeWords(uint8_t *rdram)
@@ -267,9 +300,65 @@ namespace wotm_bigfight
         ret(ctx, 1);
     }
 
+    // ---- D8 step 3: native table at 24 (kExtraSlots, kExtraMonsters, kExtraInteractives) ----
+    // 1) Startup constructor (ps2___7TheGame): only in a 128 MB runtime, construct kExtraSlots[0..7] with ps2___7Monster.
+    // 2) TheGame::InitBeforeDbLoad: on the game thread before slot 0 forms, latch g_wotmSlotsPast16 and, when active, run
+    //    Monster::initBeforeDbLoad on kExtraSlots[0..7] and zero kExtraMonsters[0..7] and kExtraInteractives[0..7].
+    // 3) ShellSound::resetShellSoundFlags: on the game thread after fight teardown, clear g_wotmSlotsPast16.
+    Fn g_origTheGameCtor = nullptr, g_origGameInitBeforeDbLoad = nullptr, g_origResetShellSoundFlags = nullptr;
+
+    void theGameCtor(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t ra = GPR_U32(ctx, 31);
+        const bool entry = ctx->pc == wotm::fn::x__7TheGame;
+        g_origTheGameCtor(rdram, ctx, runtime);
+        if (!entry || ctx->pc != ra || !bf::Past16Gate::hasRam(PS2_RAM_SIZE) || g_past16.constructed)
+            return;
+        if (!runtime->lookupFunction(wotm::fn::x__7Monster))
+        {
+            std::fprintf(stderr, "[bigfight] ERROR: ps2___7Monster missing; cannot construct kExtraSlots\n");
+            return;
+        }
+        const uint32_t sp = GPR_U32(ctx, 29) & bf::kRamMask;
+        constexpr uint32_t kScratch = 0x200u;
+        uint8_t savedStack[kScratch];
+        const bool keepStack = sp >= kScratch && sp <= PS2_GUEST_RAM_SIZE;
+        if (keepStack)
+            std::memcpy(savedStack, rdram + sp - kScratch, kScratch);
+        for (uint32_t i = 0; i < bf::kExtraSlotCount; ++i)
+            wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::x__7Monster, {bf::kExtraSlots + i * bf::kSlotStride});
+        if (keepStack)
+            wotm::guestmem::copy(rdram, sp - kScratch, savedStack, kScratch);
+        g_past16.constructed = true;
+    }
+
+    void gameInitBeforeDbLoad(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t ra = GPR_U32(ctx, 31);
+        const bool entry = ctx->pc == wotm::fn::InitBeforeDbLoad__7TheGame;
+        if (entry)
+            g_wotmSlotsPast16 = g_past16.onInitBeforeDbLoad();
+        g_origGameInitBeforeDbLoad(rdram, ctx, runtime);
+        if (!entry || ctx->pc != ra || !g_wotmSlotsPast16)
+            return;
+        for (uint32_t i = 0; i < bf::kExtraSlotCount; ++i)
+            wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::initBeforeDbLoad__7Monster, {bf::kExtraSlots + i * bf::kSlotStride});
+        bf::clearExtraArrays(rdram);
+    }
+
+    void resetShellSoundFlags(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t ra = GPR_U32(ctx, 31);
+        const bool entry = ctx->pc == wotm::fn::resetShellSoundFlags__10ShellSound;
+        g_origResetShellSoundFlags(rdram, ctx, runtime);
+        if (entry && ctx->pc == ra)
+            g_wotmSlotsPast16 = g_past16.onTeardown();
+    }
+
     // After the 64 MB loader, the mods' sceCdRead and every other hook on these functions: these wrap theirs
     void install(PS2Runtime &runtime)
     {
+        (void)past16Requested();   // log refusal early if WOTM_PAST16=1 in a 64 MB runtime
         struct Hook { uint32_t addr; Fn fn; };
         const Hook files[27] = {
             {wotm::fn::getTexFilesLoaded__Fv, &texFilesLoaded}, {wotm::fn::getNgpFilesLoaded__Fv, &ngpFilesLoaded},
@@ -302,5 +391,11 @@ namespace wotm_bigfight
             runtime.registerFunction(wotm::fn::InitPlayers__5Shell, &initPlayers);
         if ((g_origCdRead = runtime.lookupFunction(wotm::fn::sceCdRead)))
             runtime.registerFunction(wotm::fn::sceCdRead, hostLeaf<cdRead>);
+        if ((g_origTheGameCtor = runtime.lookupFunction(wotm::fn::x__7TheGame)))
+            runtime.registerFunction(wotm::fn::x__7TheGame, &theGameCtor);
+        if ((g_origGameInitBeforeDbLoad = runtime.lookupFunction(wotm::fn::InitBeforeDbLoad__7TheGame)))
+            runtime.registerFunction(wotm::fn::InitBeforeDbLoad__7TheGame, &gameInitBeforeDbLoad);
+        if ((g_origResetShellSoundFlags = runtime.lookupFunction(wotm::fn::resetShellSoundFlags__10ShellSound)))
+            runtime.registerFunction(wotm::fn::resetShellSoundFlags__10ShellSound, &resetShellSoundFlags);
     }
 }
