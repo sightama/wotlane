@@ -8,8 +8,8 @@
 //     clock. Without it dt depends on how long the frame took on this machine.
 //   WOTM_STATEHASH=<file>: per frame writes {index, g_frame, total hash, 256 hashes of 128 KB blocks} of the 32 MB the game sees
 //     (tools/statediff.py compares two runs and reports the first frame and the blocks that differ).
-//   WOTM_STATEDUMP=<index>[,<index>...]: writes the game's RAM (32 MB) at those frames to state_<index>.bin in the current folder (the
-//     discroot); with a rollback, the frame's final state.
+//   WOTM_STATEDUMP=<index>[,<index>...]: writes the runtime's RAM (64 MB, or 128 in the server's copy) at those frames to state_<index>.bin
+//     in the current folder (the discroot); with a rollback, the frame's final state (the game's 32 MB).
 //   WOTM_CALLTRACE=<file>[,<index>]: register hashes at every guest call while frame <index> is computed (see callTraced).
 //   WOTM_CALLDUMP=<call>[,<call>...]: with WOTM_CALLTRACE, the raw VU0 and FPU registers at those calls of the trace (see dumpRegisters).
 //   WOTM_PADLOG=<frames>: logs every scePad* call the game makes in its first <frames> frames (see padLogged).
@@ -998,8 +998,9 @@ namespace wotm_sync
     }
 
     // WOTM_STATEHASH and WOTM_STATEDUMP: the state of frame `index` (the game's 32 MB at `ram`: the live RAM, or a rollback's kept state
-    // once the frame is final)
-    void stateHash(const uint8_t *ram, uint32_t index)
+    // once the frame is final). The dump writes `dumpBytes` of it: the live RAM's whole runtime RAM (64 or 128 MB, past what the hash
+    // covers), a kept state's 32 MB
+    void stateHash(const uint8_t *ram, uint32_t index, size_t dumpBytes = kGuestRam)
     {
         callTraceFrameDone(index);
         if (!g_ring.empty() && g_levelLoaded)
@@ -1009,7 +1010,7 @@ namespace wotm_sync
             const std::string name = "state_" + std::to_string(index) + ".bin";
             if (FILE *f = std::fopen(name.c_str(), "wb"))
             {
-                std::fwrite(ram, 1, kGuestRam, f);
+                std::fwrite(ram, 1, dumpBytes, f);
                 std::fclose(f);
                 std::fprintf(stderr, "[sync] RAM of frame %u in %s\n", index, name.c_str());
             }
@@ -1119,7 +1120,7 @@ namespace wotm_sync
             std::fprintf(stderr, "[sync] WOTM_DESYNC_AT: this PC's state made to differ at frame %u\n", index);
         }
         if (!(g_net && wotm_rollback::on() && g_levelLoaded && g_fixedStep))   // a rollback writes final frames only (wotm_rollback.inc netFrame)
-            stateHash(rdram, index);
+            stateHash(rdram, index, size_t(wotm::guestmem::kRamMask) + 1u);
         headlessProgress(index);
         if (g_net && g_levelLoaded && g_fixedStep)
         {
