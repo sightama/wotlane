@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from 'node:net';
 import { Store } from './store.mjs';
-import { createAccountsServer } from './server.mjs';
+import { createAccountsServer, RateLimit } from './server.mjs';
 
 const CLIENT = 'test-client.apps.googleusercontent.com';
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -478,4 +478,29 @@ test('a body that stops coming is cut off after the request timeout', async (t) 
   assert.match(line, /^HTTP\/1\.1 408/);
   assert.ok(Date.now() - started < 5000);
   assert.equal((await call('/api/saves', { method: 'PUT', headers: authed(token, { 'x-saves-hash': HASH, 'if-none-match': '*' }), body: ZIP })).status, 200);
+});
+
+test('a rate limit at its key cap takes a new key in constant time, not a walk of every key', () => {
+  const limit = new RateLimit(1, 60_000, () => 1000, 50_000);
+  for (let i = 0; i < 50_000; i++) limit.allow(`a${i}`);
+  const started = performance.now();
+  for (let i = 0; i < 5_000; i++) limit.allow(`b${i}`);
+  const ms = performance.now() - started;
+  assert.equal(limit.seen.size, 50_000);
+  assert.ok(ms < 1000, `5000 new keys at the cap took ${ms.toFixed(0)} ms`);
+  assert.equal(limit.allow('b4999'), false, 'the newest keys are still held back');
+});
+
+test('a sign-in whose session is ended at once (sign out everywhere elsewhere) answers, not 500', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'wl-accounts-race-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir);
+  const start = store.startSession.bind(store);
+  store.startSession = async (id) => { const token = await start(id); await store.endAllSessions(id); return token; };
+  const server = createAccountsServer({ store, keys: { get: async () => KEYS }, clientId: CLIENT, devIdentity: true });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const res = await fetch(`http://127.0.0.1:${server.address().port}/api/auth/dev`,
+    { method: 'POST', headers: { 'content-type': 'application/json', 'x-wotlane': '1' }, body: '{"email":"a@b.c"}' });
+  assert.equal(res.status, 204);
 });

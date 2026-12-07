@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
 import { verifyIdToken } from './google_token.mjs';
+import { SESSION_DAYS } from './store.mjs';
 import { signinPage, signinHeaders } from './signin_page.mjs';
 
 // __Host- cookies: the browser takes them only from this host (Secure, Path=/, no Domain), so a sibling subdomain cannot set or replace them
@@ -24,7 +25,7 @@ class HttpError extends Error {
 
 // at most `limit` events per key in a sliding window of `windowMs`, for at most `maxKeys` keys: past that the least recently seen key is
 // forgotten, so a flood of addresses costs a bounded amount of memory (and only lets the flood's own oldest addresses start over)
-class RateLimit {
+export class RateLimit {
   constructor(limit, windowMs, now, maxKeys) {
     Object.assign(this, { limit, windowMs, now, maxKeys });
     this.seen = new Map();
@@ -41,7 +42,8 @@ class RateLimit {
     }
     recent.push(now);
     this.seen.set(key, recent);
-    if (now - this.pruned >= this.windowMs || this.seen.size > this.maxKeys) this.prune(now);
+    if (now - this.pruned >= this.windowMs) this.prune(now);
+    // least recently seen first, so this drops one key per new one at the cap, never walking the rest
     for (const oldest of this.seen.keys()) {
       if (this.seen.size <= this.maxKeys) break;
       this.seen.delete(oldest);
@@ -143,8 +145,7 @@ export function createAccountsServer({
     if (!(await store.account(store.accountId(sub))) && !newAccounts.allow(address(req))) throw new HttpError(429, 'too many new accounts');
     const id = await store.signIn(sub, email);
     await store.endSession(cookies(req)[COOKIE]);
-    const token = await store.startSession(id);
-    return sessionCookie(token, (await store.session(token)).maxAge);
+    return sessionCookie(await store.startSession(id), SESSION_DAYS * 86400);
   }
 
   // the credential checked against Google's keys, fetched again once when it names a key they did not list

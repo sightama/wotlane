@@ -119,12 +119,17 @@ export class Store {
     return this.serial(file, async () => {
       const s = await readJson(file);
       const now = this.now();
-      if (!s || now >= s.expires || s.gen !== (await this.account(s.account))?.gen) return null;
+      if (!s || now >= s.expires || !(await this.current(s))) return null;
       const renewed = now - s.renewed >= DAY;
       const next = renewed ? { ...s, renewed: now, expires: Math.min(now + SESSION_DAYS * DAY, s.created + MAX_SESSION_DAYS * DAY) } : s;
       if (renewed) await writeAtomic(file, JSON.stringify(next));
       return { account: s.account, renewed, maxAge: Math.floor((next.expires - now) / 1000) };
     });
+  }
+
+  // whether a session's account exists and still has the session's gen
+  async current(s) {
+    return typeof s.gen === 'string' && s.gen !== '' && ID.test(String(s.account)) && s.gen === (await this.account(s.account))?.gen;
   }
 
   async sessionAccount(token) { return (await this.session(token))?.account ?? null; }
@@ -220,7 +225,7 @@ export class Store {
     for (const name of names.filter((n) => n.endsWith('.json'))) {
       const path = join(this.dir, 'sessions', name);
       const s = await readJson(path);
-      if (s && (this.now() >= s.expires || !ID.test(s.account) || s.gen !== (await this.account(s.account))?.gen)) await this.removeSession(path);
+      if (s && (this.now() >= s.expires || !(await this.current(s)))) await this.removeSession(path);
     }
   }
 

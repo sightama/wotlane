@@ -2,7 +2,8 @@
 // ABOUTME: saves with versions and compare-and-swap, the previous copy, delete-my-data, and that nothing on disk names the sub or token.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, SESSION_DAYS, MAX_SESSION_DAYS, MAX_SESSIONS } from './store.mjs';
@@ -312,4 +313,15 @@ test('total disk use stays right across uploads and deletions without walking ev
   await store.deleteAccount(a);
   assert.equal(await store.savesBytes(), 200);
   assert.equal(await new Store(dir).savesBytes(), 250, 'a new store counts what is on disk once');
+});
+
+test('a session file without a gen never counts, and the sweep removes it', async (t) => {
+  const { dir, store } = fresh(t);
+  const token = 'g'.repeat(43);
+  mkdirSync(join(dir, 'sessions'), { recursive: true });
+  const file = join(dir, 'sessions', `${createHash('sha256').update(token).digest('hex')}.json`);
+  writeFileSync(file, JSON.stringify({ account: 'd'.repeat(64), renewed: 1_700_000_000_000, expires: 1_800_000_000_000 }));
+  assert.equal(await store.session(token), null);
+  await store.sweepSessions();
+  assert.deepEqual(readdirSync(join(dir, 'sessions')), []);
 });
