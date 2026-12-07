@@ -1,5 +1,6 @@
 // ABOUTME: wotm_server: dedicated server for wotlane netcode (player-created lobbies with a code and optional password, lockstep matches),
-// ABOUTME: no game code; or, with --master, the master server that lists the public ones. Forward the ports in the router (see usage).
+// ABOUTME: no game code; or --master (lists the public ones) or --copy-host (runs a server's copies). Forward the ports in the router (see usage).
+#include "wotm_copy_host.hpp"
 #include "wotm_net_master.hpp"
 #include "wotm_net_server.hpp"
 
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -30,6 +32,25 @@ namespace
         return !out.empty();
     }
 
+    constexpr uint16_t kCopyPort = 7779;   // the copy hosts' port when --copy-listen and --copy-host name none
+
+    // "<host>[:<port>]" with a port from 1 to 65535 (`port` keeps its value when none is given); false for anything else
+    bool hostPort(const std::string &v, std::string &host, uint16_t &port)
+    {
+        const size_t colon = v.rfind(':');
+        host = v.substr(0, colon);
+        if (host.empty())
+            return false;
+        if (colon == std::string::npos)
+            return true;
+        const std::string p = v.substr(colon + 1);
+        if (p.empty() || p.size() > 5u || p.find_first_not_of("0123456789") != std::string::npos || std::atoi(p.c_str()) < 1 ||
+            std::atoi(p.c_str()) > 65535)
+            return false;
+        port = static_cast<uint16_t>(std::atoi(p.c_str()));
+        return true;
+    }
+
     int usage()
     {
         std::printf("usage: wotm_server [--port 7777] [--lobbies 16] [--players 8] [--delay <frames>] [--announce <host>[:7778] [--name <name>]]\n"
@@ -39,8 +60,11 @@ namespace
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
                     "                    [--server-clock] [--thin-stream]]\n"
+                    "                   [--copy-secret-file <file> --copy-listen <internal IP>[:7779]]\n"
                     "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
                     "       wotm_server --master [--port 7778]\n"
+                    "       wotm_server --copy-host <server internal IP>[:7779] --copy-secret-file <file> --sim-exe <wotm> --sim-elf <SCUS_971.97>\n"
+                    "                   --sim-iso <iso> [--sim-log <folder>] [--copy-host-idle <minutes> --copy-host-idle-command <command>]\n"
                     "  --port      TCP (lobby) and UDP (match) port; forward both in the router to play over the internet\n"
                     "              (with --master: the TCP port clients and servers reach the master on)\n"
                     "  --lobbies   how many lobbies can be open at the same time (default 16)\n"
@@ -77,6 +101,11 @@ namespace
                     "              every member's build knows it (wire level 6); else that fight plays lockstep\n"
                     "  --thin-stream  with --sim-exe: a spectator whose device only draws (HELLO thin=1, wire level 7) gets the server's\n"
                     "              copy's drawing of a world fight instead of its inputs, and runs no game during the fight\n"
+                    "  --copy-secret-file  with no --sim-exe: every world fight's copy runs on another machine, on the copy host that\n"
+                    "              proves this file's secret (wotm_server --copy-host); with none connected a fight goes on without a copy.\n"
+                    "              --server-clock and --thin-stream apply to the fights that have one\n"
+                    "  --copy-listen  with --copy-secret-file: the copy hosts' own TCP port, on this internal address only (never the public\n"
+                    "              lobby port; let the firewall take it from the copy VM alone)\n"
                     "  --turn-secret-file  turn voice chat on: the coturn relay's shared secret (static-auth-secret), read from this file\n"
                     "  --turn-urls      the relay's turn: URLs the pages get, comma-separated (e.g. turn:ws.playwotm.com:3478?transport=udp,\n"
                     "                   turn:ws.playwotm.com:3478?transport=tcp)\n"
@@ -85,7 +114,13 @@ namespace
                     "                   players with their renewals; times coturn's user-quota it must stay well under its total-quota)\n"
                     "              Secrets come from files so they never show in the process list. Voice goes through the relay only,\n"
                     "              never peer to peer\n"
-                    "  --master    run the master server instead: the list of servers that announce themselves\n");
+                    "  --master    run the master server instead: the list of servers that announce themselves\n"
+                    "  --copy-host run a copy host instead: the server's copy of each world fight runs on this machine (the --sim-* files\n"
+                    "              are this machine's); it dials that server (its --copy-listen address and port), proves the\n"
+                    "              --copy-secret-file secret, and tries again every 2 s while the server is unreachable\n"
+                    "  --copy-host-idle  the copy VM's own watchdog: with no copy run and none asked for in this many minutes it runs\n"
+                    "              --copy-host-idle-command once (e.g. 'sudo /sbin/poweroff'), so a stop the server never sent leaves no\n"
+                    "              machine billing\n");
         return 2;
     }
 }
@@ -94,6 +129,8 @@ int main(int argc, char **argv)
 {
     wotm_net::ServerConfig cfg;
     bool master = false, portGiven = false;
+    std::string copyHost, copyListen, copyIdleCommand;   // --copy-host <server>[:port], --copy-listen <IP>[:port], --copy-host-idle-command
+    int copyIdleMin = 0;                                  // --copy-host-idle
     for (int i = 1; i < argc; ++i)
     {
         const std::string a = argv[i];
@@ -180,17 +217,61 @@ int main(int argc, char **argv)
             cfg.turnTtlS = std::max(60, std::atoi(argv[++i]));
         else if (a == "--master")
             master = true;
+        else if (a == "--copy-secret-file" && hasValue)
+        {
+            if (!readSecret(argv[++i], cfg.copySecret))
+                return 1;
+        }
+        else if (a == "--copy-host" && hasValue)
+            copyHost = argv[++i];
+        else if (a == "--copy-listen" && hasValue)
+            copyListen = argv[++i];
+        else if (a == "--copy-host-idle" && hasValue)
+            copyIdleMin = std::max(0, std::atoi(argv[++i]));
+        else if (a == "--copy-host-idle-command" && hasValue)
+            copyIdleCommand = argv[++i];
         else
             return usage();
     }
-    if (cfg.serverClock && cfg.simExe.empty())
+    if (!cfg.copySecret.empty() && cfg.copySecret.size() < 16)
     {
-        std::fprintf(stderr, "wotm_server: --server-clock needs --sim-exe (the server's copy of the fight)\n");
+        std::fprintf(stderr, "wotm_server: the --copy-secret-file secret is too short (16 characters at least; e.g. openssl rand -hex 32)\n");
+        return 1;
+    }
+    if (!copyHost.empty() && (cfg.copySecret.empty() || cfg.simExe.empty()))
+    {
+        std::fprintf(stderr, "wotm_server: --copy-host needs --copy-secret-file and --sim-exe\n");
         return usage();
     }
-    if (cfg.thinStream && cfg.simExe.empty())
+    if (copyHost.empty() && cfg.copySecret.empty() != copyListen.empty())
     {
-        std::fprintf(stderr, "wotm_server: --thin-stream needs --sim-exe (the server's copy of the fight)\n");
+        std::fprintf(stderr, "wotm_server: --copy-secret-file and --copy-listen go together on the server\n");
+        return usage();
+    }
+    cfg.copyPort = copyListen.empty() ? 0 : kCopyPort;
+    if (!copyListen.empty() && !hostPort(copyListen, cfg.copyBind, cfg.copyPort))
+    {
+        std::fprintf(stderr, "wotm_server: --copy-listen takes <IP>[:<port 1-65535>]: %s\n", copyListen.c_str());
+        return usage();
+    }
+    if ((copyIdleMin > 0) != !copyIdleCommand.empty())
+    {
+        std::fprintf(stderr, "wotm_server: --copy-host-idle and --copy-host-idle-command go together\n");
+        return usage();
+    }
+    if (copyHost.empty() && !cfg.simExe.empty() && !cfg.copySecret.empty())
+    {
+        std::fprintf(stderr, "wotm_server: the copy runs here (--sim-exe) or on a copy host (--copy-secret-file), not both\n");
+        return usage();
+    }
+    if (cfg.serverClock && cfg.simExe.empty() && cfg.copySecret.empty())
+    {
+        std::fprintf(stderr, "wotm_server: --server-clock needs --sim-exe or --copy-secret-file (the server's copy of the fight)\n");
+        return usage();
+    }
+    if (cfg.thinStream && cfg.simExe.empty() && cfg.copySecret.empty())
+    {
+        std::fprintf(stderr, "wotm_server: --thin-stream needs --sim-exe or --copy-secret-file (the server's copy of the fight)\n");
         return usage();
     }
     if (!cfg.simExe.empty() && (cfg.simElf.empty() || cfg.simIso.empty()))
@@ -227,6 +308,46 @@ int main(int argc, char **argv)
         while (!g_stop)
             m.poll(5);
         std::printf("[master] shut down\n");
+        return 0;
+    }
+    if (!copyHost.empty())
+    {
+        wotm_net::CopyHostConfig hc;
+        hc.port = kCopyPort;
+        if (!hostPort(copyHost, hc.server, hc.port))
+        {
+            std::fprintf(stderr, "wotm_server: --copy-host takes <server>[:<port 1-65535>]: %s\n", copyHost.c_str());
+            return usage();
+        }
+        hc.idleStopMs = copyIdleMin * 60000;
+        hc.secret = cfg.copySecret;
+        hc.exe = cfg.simExe, hc.elf = cfg.simElf, hc.iso = cfg.simIso, hc.logDir = cfg.simLogDir;
+        wotm_net::CopyHost host(hc);
+        std::printf("[copy host] runs the copies of %s:%u's world fights: %s (its ELF %s, disc %s)\n", hc.server.c_str(), hc.port,
+                    hc.exe.c_str(), hc.elf.c_str(), hc.iso.c_str());
+        bool idleRan = false;   // the idle command runs once per idle spell
+        while (!g_stop)
+        {
+            host.poll(50);
+            if (host.idleTooLong() && !idleRan)
+            {
+                std::printf("[copy host] no copy for %d min: %s\n", copyIdleMin, copyIdleCommand.c_str());
+                std::fflush(stdout);
+                wotm_net::ChildProcess::Spec spec;
+                spec.program = "/bin/sh";
+                spec.args = {"-c", copyIdleCommand};
+                spec.env = {"PATH=/usr/sbin:/usr/bin:/sbin:/bin"};
+                std::string err;
+                wotm_net::ChildProcess idle;
+                if (!idle.start(spec, err))
+                    std::printf("[copy host] the idle command did not start: %s\n", err.c_str());
+                else
+                    while (idle.running())
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            idleRan = host.idleTooLong();
+        }
+        std::printf("[copy host] shut down\n");
         return 0;
     }
     wotm_net::Server server(cfg);

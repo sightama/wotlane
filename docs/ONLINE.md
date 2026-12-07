@@ -344,8 +344,9 @@ from before it), so the wire changes only by adding, and every addition is negot
 `wotm_server --world` opens one server-owned lobby, code `WRLD`, that exists from the start, is listed like any lobby and never closes.
 It is one fight at a time, free for all with the stock roster, that moves to the next city every `--world-rotate` seconds.
 
-- **No owner, fixed settings.** `SET`, `START`, `KICK` and `OWNER` are refused. Wins 0 and the modifiers come from
-  `--world-mods` (a lobby's list, default `glass,grow,kills`); the stage is the rotation's (below).
+- **No owner, fixed settings.** `START`, `KICK` and `OWNER` are refused, and `SET` refuses everything except `bots=0|1` during the
+  countdown (below). Wins 0 and the modifiers come from `--world-mods` (a lobby's list, default `glass,grow,kills`); the stage is the
+  rotation's (below).
 - **Seats.** 8. Up to four of each of the ten playable species (one per stock costume), no created skins. A page reload gives the seat up (the world keeps no ghosts).
   A fight always seats all 8 (its members all at wire level 4, see "Wire versions"; otherwise only its humans): the humans take
   seats 1 to 4 first, then 5 to 8, and every seat nobody took is a bot with the lowest free stock species (`MATCH ... bots=<seats>`,
@@ -364,6 +365,19 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   per frame against 9.
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken. With no member left the world starts over: the next fight is on the stage the rotation reached.
+- **Bots off.** During the initial countdown only, the first waiting fighter (handed to the next waiting fighter if they leave before the
+  fight starts) may send `SET bots=0` or `SET bots=1` (**Bots: on / off** on the waiting card). With bots off the fight seats only its
+  humans (no bots, no `--world-monsters` extras, 60 Hz for 1 or 2 players; `LOBBY WRLD playing ... bots=0` tells joiners on the front
+  panel that joining restarts the fight). When a new player sends `JOIN WRLD` while a bots-off fight is running (and seats are free),
+  the server restarts the fight on the same city (`WORLD WRLD rotating stage=<city> next=<city> joiner=<name>`, `Reject world-rotating
+  next=<city> joiner=<name> ...`), preserving the city's rotation timer, returning fighters' votes, and the bots-off setting. On a
+  restart, bots stay locked off (`locked=1`; the joiner cannot flip bots back on) and only return to on once every member has left past
+  the restart grace window (`worldRestartGraceMs`, default 20 s). The grace window also holds the restarted countdown until returning
+  fighters are back or the grace expires so a slow reload never causes a second restart. Restarts are rate-limited to at most one per
+  `worldRestartCooldownMs` (default 30 s) whatever the fighter count: joiners arriving during the cooldown wait in the lobby
+  (`restart_in=<s>`) and are all seated together by the next restart. Because a bots-off fight has no drop-in state baseline, a non-thin
+  watcher who reloads after a restart and arrives after the countdown ends gets `watch-unsupported` until the next fight (thin
+  spectators still watch from any frame).
 - **Rotation.** The first fight is on Tsunopolis (9). A fight lasts `--world-rotate` seconds (default 600; 0: it never rotates) from its
   match being made; then every member gets `WORLD WRLD rotating stage=<city> next=<city>`, is refused out of the match (`Reject`
   `world-rotating next=<city> ...`) and leaves the world's lobby (`LEFT WRLD`), and the empty world starts over on `next`. The cities are
@@ -420,9 +434,11 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 - **Sizing.** `sh tools/load_server.sh [--groups N] [--bots N] [--watchers N] [--seconds S] [--rounds N] [--world] [--ws]` starts a local server and
   runs `wotm_net_load` bots against it (private lobbies, or the world; `--ws` plays the matches over the WebSocket as the site
   does; `--watchers` adds spectators per lobby, from the start). It prints matches played and failed, frame wait percentiles, round trip and the server's CPU time and peak memory.
-- **`WORLD <code> waiting|fighting seats=<n>/8 [stage=<city>] [start_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]`**
+- **`WORLD <code> waiting|fighting seats=<n>/8 [stage=<city>] [start_in=<seconds>] [bots=0] [locked=1] [restart_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]`**
   goes to members at wire level 2 on every change, each second of a countdown and each second while the vote is open (`stage` only on a server
-  that rotates). `WORLD <code> rotating stage=<city> next=<city>` is the end of a fight. Members at level 5 also get `watching=<n>`, the
+  that rotates; `bots=0` appears while bots are off, `locked=1` during a restart countdown, `restart_in` while joiners wait out the
+  restart cooldown; bots-on lines carry none of these). `WORLD <code> rotating stage=<city> next=<city> [joiner=<name>]`
+  is the end of a fight (`joiner` when a player joined a bots-off fight and restarted the same city). Members at level 5 also get `watching=<n>`, the
   watchers (below).
 
 ## Watching a fight
@@ -531,6 +547,54 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   files, the only donor, the referee settling two members, the copy alone out, the score per holder, the configuration check, the
   spectate delay, a copy that falls behind, exits or never comes, the end with its fight) and `wotm_net_test child_process`. End to end:
   `sh tools/copy_selftest.sh` (native) and `node tools/browser_mp_test/server_copy.mjs` (browsers and a native member).
+
+### The copy on another machine
+
+The copy can run on a machine of its own (a big VM started only while the world is in use) while `wotm_server` stays on a small one.
+Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md`.
+
+- **The two sides.** The server runs with `--copy-secret-file <file> --copy-listen <internal IP>[:7779]` and no `--sim-exe`. The
+  copy's machine runs `wotm_server --copy-host <server internal IP>[:7779] --copy-secret-file <file> --sim-exe <wotm> --sim-elf
+  <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--copy-host-idle <minutes> --copy-host-idle-command <command>]`
+  (`native/net/wotm_copy_host.hpp`): the game files are that machine's. `--sim-env`, `--server-clock` and `--thin-stream` stay on
+  the server.
+- **The copy port.** Copy hosts have a TCP port of their own, `--copy-listen`, bound to the internal address only (the firewall takes
+  it from the copy VM alone); the public lobby port, and a browser, get `ERROR copy-host-off`. The copy port holds 4 connections
+  (`ERROR copy-host-busy` past them), closes one that has not proved itself in 5 s, and after 5 wrong proofs within a minute answers
+  every `COPYHOST` with `ERROR copy-host-busy` until the minute is over.
+- **Proof, both ways.** The host sends `COPYHOST 1 <host nonce>` once; the server answers `COPYCHALLENGE <nonce> <proof>` (its nonce
+  fresh per connection, its proof `HMAC-SHA1(secret, "wotm copy server " + host nonce)` in hex), and a host that does not get the
+  right proof hangs up (it obeys nobody else at that address); the host sends `COPYPROOF <hex HMAC-SHA1(secret, "wotm copy host " +
+  nonce)>`, the server answers `COPYHOST ok` or `ERROR copy-host-refused` and closes. Anything else before the proof, a second
+  `COPYHOST`, a reflected proof or another connection's nonce are refused the same way. From `COPYHOST ok` on every line ends with a
+  MAC (HMAC-SHA1 under a key made from the secret and both nonces, over the sending side, its line count and the line), so something
+  between the two can drop lines but never make or replay one. The link is not encrypted (the copy's match token rides in it): it
+  belongs on the internal network. The secret is 16 characters at least (`openssl rand -hex 32`). One host at a time: a newer proven
+  one takes over (`ERROR copy-host-replaced` to the older). The host alone keeps the server idle (its slow poll).
+- **Liveness.** Either side sends `COPY PING` when it has said nothing for 2 s and takes the other for gone after 6 s of nothing, as
+  it does when a send fails: a frozen machine or a link dropped without a reset is noticed in seconds.
+- **A copy.** At each world fight the server sends `COPY START <id> <lobby> <NAME=value>...`, the environment it gives its own child.
+  The host passes on only the game's own variables (`WOTM_*`, `PS2X_*`, never a loader's such as `LD_*` or the shell's), points
+  `WOTM_NET` at the server's address as it dialed it (a `WOTM_NET` with no port is refused), puts its own disc in `PS2X_CD_IMAGE`,
+  starts the game in the ELF's folder with its output in `<sim-log>/copy-<lobby>.log`, and answers `COPY STARTED <id> <pid>` or `COPY
+  FAILED <id> <why>` (the server takes that as exit status 127; a host already running 2 copies refuses more). The game connects to
+  the match like the local copy, with its own token. The server's stops are `COPY STOP <id>` (SIGTERM, SIGKILL 2 s later on the
+  host) and one `COPY KILL <id>` 2 s after that if the host has not said it ended; 10 s after the kill the server gives it up
+  (`event=sim_abandoned`). The host reports `COPY EXIT <id> <status>`. Everything else (donor, referee, score, falling behind) is as
+  for the local copy.
+- **No host.** With no host connected a world fight runs without a copy (`event=sim_failed why=no-host`): lockstep even with
+  `--server-clock`, members as donors, the members' quorum. A host that connects mid-fight takes the next fight. A host that goes
+  away takes its copies out at once (`event=sim_exit status=host-gone`, then `sim_gone`), and stops what it ran; it dials again
+  every 2 s.
+- **The copy VM's watchdog.** With `--copy-host-idle <minutes>` the host runs `--copy-host-idle-command` once (a poweroff) when it has
+  run no copy and been asked for none for that long, whatever the server did; once more after its next copy.
+- **Diagnostics:** `event=copy_view rtt_ms= hash_wait_avg_ms= hash_wait_max_ms= frames=` every diagnostics period while a copy is
+  in a fight (local or not): its round trip, and how long the frames every member had hashed waited for its hash; `sim_abandoned`.
+- **Checks:** `wotm_net_test copy_host` and `copy_port` (a real copy host with a script in the game's place, and hand-made ones: its
+  environment, the copy port's caps and throttle, the proof both ways, the MACs a relay can't forge or play back, the variables it
+  passes, stops, one kill, exits, a copy that can't start, the host's limits, silence on either side, a host that goes away or comes
+  late, the newer host, the watchdog) and `wotm_net_test servers_copy_view`. End to end: `sh tools/copy_selftest.sh --copy-host`
+  (native, the copy host on loopback).
 ## The server clock
 
 With `--server-clock` (and `--sim-exe`), a world fight whose members are all at wire level 6 runs on the server's frames instead of

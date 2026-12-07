@@ -1,28 +1,33 @@
 // ABOUTME: The accounts service's HTTP routes under /api: sign in with Google (its form POST) or the dev identity, sessions in a cookie,
-// ABOUTME: the account's saves with versions, sign out and delete my data. Caps, rate limits and CSRF checks are here; storage is store.mjs.
+// ABOUTME: the account's saves with versions, sign out (here or everywhere) and delete my data. Caps, rate limits and CSRF checks are here.
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
 import { verifyIdToken } from './google_token.mjs';
-import { signinPage } from './signin_page.mjs';
+import { SESSION_DAYS } from './store.mjs';
+import { signinPage, signinHeaders } from './signin_page.mjs';
 
-const COOKIE = 'wl_account';
-const SESSION_SECONDS = 30 * 86400;
+// __Host- cookies: the browser takes them only from this host (Secure, Path=/, no Domain), so a sibling subdomain cannot set or replace them
+const COOKIE = '__Host-wl_account';
+const NONCE_COOKIE = '__Host-wl_nonce';
+const NONCE_SECONDS = 600;
 const MAX_FORM = 16 << 10;
 const HASH = /^[0-9a-f]{64}$/;
 const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04];
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}$/;
 
 class HttpError extends Error {
-  constructor(status, message, body) {
+  constructor(status, message, body, headers) {
     super(message);
-    Object.assign(this, { status, body });
+    Object.assign(this, { status, body, headers });
   }
 }
 
-// at most `limit` events per key in a sliding window of `windowMs`
-class RateLimit {
-  constructor(limit, windowMs, now) {
-    Object.assign(this, { limit, windowMs, now });
+// at most `limit` events per key in a sliding window of `windowMs`, for at most `maxKeys` keys: past that the least recently seen key is
+// forgotten, so a flood of addresses costs a bounded amount of memory (and only lets the flood's own oldest addresses start over)
+export class RateLimit {
+  constructor(limit, windowMs, now, maxKeys) {
+    Object.assign(this, { limit, windowMs, now, maxKeys });
     this.seen = new Map();
     this.pruned = now();
   }
@@ -30,6 +35,7 @@ class RateLimit {
   allow(key) {
     const now = this.now();
     const recent = (this.seen.get(key) ?? []).filter((t) => now - t < this.windowMs);
+    this.seen.delete(key);   // set again below, last: the map's order is least recently seen first
     if (recent.length >= this.limit) {
       this.seen.set(key, recent);
       return false;
@@ -37,6 +43,11 @@ class RateLimit {
     recent.push(now);
     this.seen.set(key, recent);
     if (now - this.pruned >= this.windowMs) this.prune(now);
+    // least recently seen first, so this drops one key per new one at the cap, never walking the rest
+    for (const oldest of this.seen.keys()) {
+      if (this.seen.size <= this.maxKeys) break;
+      this.seen.delete(oldest);
+    }
     return true;
   }
 
@@ -47,16 +58,36 @@ class RateLimit {
   }
 }
 
+// the request's cookies by name; of a name sent twice the first counts
 function cookies(req) {
-  const out = {};
+  const out = Object.create(null);
   for (const part of (req.headers.cookie ?? '').split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+    const name = part.slice(0, i).trim();
+    if (i > 0 && !(name in out)) out[name] = part.slice(i + 1).trim();
   }
   return out;
 }
 
-const sessionCookie = (token, maxAge) => `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/api; Max-Age=${maxAge}`;
+const sessionCookie = (token, maxAge) => `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
+// Google's form POST comes from accounts.google.com, a cross-site request that a Lax cookie would not come with
+const nonceCookie = (nonce, maxAge) => `${NONCE_COOKIE}=${nonce}; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=${maxAge}`;
+
+// the key an address is rate limited by: an IPv4 address (also written as IPv6), or the /64 of an IPv6 one, which one client usually holds whole
+function limitKey(addr) {
+  const mapped = /^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/i.exec(addr);
+  if (mapped) {
+    if (mapped[1]) return mapped[1];
+    const [hi, lo] = [parseInt(mapped[2], 16), parseInt(mapped[3], 16)];
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  }
+  if (isIP(addr) !== 6) return addr;
+  const [head, tail = ''] = addr.toLowerCase().split('::');
+  const left = head ? head.split(':') : [];
+  const right = addr.includes('::') && tail ? tail.split(':') : [];
+  const groups = [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`;
+}
 
 // the body, refused with 413 as soon as it passes `max` bytes (a huge upload is never held in memory)
 async function body(req, max) {
@@ -74,13 +105,17 @@ async function body(req, max) {
 
 // `store`: a Store; `keys`: {get()} giving Google's key set; `clientId`: the OAuth client id (null: Google sign-in off); `devIdentity`: the
 // test identity provider (POST /api/auth/dev signs in as any email; only for a service on 127.0.0.1, wotlane_accounts.mjs enforces it)
+// `maxUploadsInFlight`: upload bodies read at once (each holds up to maxSaves in memory); `requestTimeoutMs`: a request whose body has not
+// all come by then is cut off; `rateLimitKeys`: addresses (or accounts) each rate limit remembers
 export function createAccountsServer({
   store, keys, clientId, devIdentity = false, page = '/', origin = 'https://playwotm.com', now = () => Date.now(), log = () => {},
   maxSaves = 512 << 10, maxTotal = 2 * 2 ** 30, signInsPerMinute = 10, newAccountsPerDay = 20, uploadsPerHour = 30,
+  maxUploadsInFlight = 16, requestTimeoutMs = 30_000, rateLimitKeys = 20_000,
 }) {
-  const signIns = new RateLimit(signInsPerMinute, 60_000, now);
-  const newAccounts = new RateLimit(newAccountsPerDay, 86400_000, now);
-  const uploads = new RateLimit(uploadsPerHour, 3600_000, now);
+  const signIns = new RateLimit(signInsPerMinute, 60_000, now, rateLimitKeys);
+  const newAccounts = new RateLimit(newAccountsPerDay, 86400_000, now, rateLimitKeys);
+  const uploads = new RateLimit(uploadsPerHour, 3600_000, now, rateLimitKeys);
+  const uploading = new Set();   // accounts with an upload body being read
   const on = Boolean(clientId || devIdentity);
 
   // the client's address: what Caddy (a peer on this machine) puts in CF-Connecting-IP, when that is an address; otherwise the peer
@@ -88,7 +123,7 @@ export function createAccountsServer({
     const peer = String(req.socket.remoteAddress ?? '');
     const said = String(req.headers['cf-connecting-ip'] ?? '');
     const local = peer === '::1' || peer.startsWith('127.') || peer.startsWith('::ffff:127.');
-    return local && isIP(said) ? said : peer;
+    return limitKey(local && isIP(said) ? said : peer);
   };
 
   function needHeader(req) {
@@ -100,32 +135,47 @@ export function createAccountsServer({
     const token = cookies(req)[COOKIE];
     const s = await store.session(token);
     if (!s) throw new HttpError(401, 'not signed in');
-    if (s.renewed) res.setHeader('set-cookie', sessionCookie(token, SESSION_SECONDS));
+    if (s.renewed) res.setHeader('set-cookie', sessionCookie(token, s.maxAge));
     return s.account;
   }
 
-  // signs `sub` in (a new account counts against the address's daily cap) and returns the Set-Cookie of a new session
+  // signs `sub` in (a new account counts against the address's daily cap) and returns the Set-Cookie of a new session. A session this
+  // browser already sent ends: a sign-in never leaves the one it replaces alive
   async function signIn(req, sub, email) {
     if (!(await store.account(store.accountId(sub))) && !newAccounts.allow(address(req))) throw new HttpError(429, 'too many new accounts');
     const id = await store.signIn(sub, email);
-    return sessionCookie(await store.startSession(id), SESSION_SECONDS);
+    await store.endSession(cookies(req)[COOKIE]);
+    return sessionCookie(await store.startSession(id), SESSION_DAYS * 86400);
+  }
+
+  // the credential checked against Google's keys, fetched again once when it names a key they did not list
+  async function verify(credential, nonce) {
+    const check = async (fresh) => verifyIdToken(credential, { clientId, keys: await keys.get({ fresh }), now: now() / 1000, nonce });
+    try {
+      return await check(false);
+    } catch (e) {
+      if (e.code !== 'unknown-key') throw e;
+      return check(true);
+    }
   }
 
   async function googleForm(req, res) {
-    const back = (error) => res.writeHead(303, { location: `/api/signin?error=${error}` }).end();
+    const back = (error) => res.writeHead(303, { location: `/api/signin?error=${error}`, 'set-cookie': nonceCookie('', 0) }).end();
     let cookie;
     try {
       if (!signIns.allow(address(req))) return back('busy');
       const form = new URLSearchParams((await body(req, MAX_FORM)).toString('utf8'));
+      const jar = cookies(req);
       const csrf = form.get('g_csrf_token');
-      if (!csrf || csrf !== cookies(req).g_csrf_token) return back('csrf');
-      const who = verifyIdToken(form.get('credential') ?? '', { clientId, keys: await keys.get(), now: now() / 1000 });
+      if (!csrf || csrf !== jar.g_csrf_token) return back('csrf');
+      if (!jar[NONCE_COOKIE]) return back('csrf');
+      const who = await verify(form.get('credential') ?? '', jar[NONCE_COOKIE]);
       cookie = await signIn(req, who.sub, who.email);
     } catch (e) {
       log(`google sign-in refused: ${e.message}`);
       return back(e.status === 429 ? 'busy' : 'refused');
     }
-    res.writeHead(303, { location: page, 'set-cookie': cookie }).end();
+    res.writeHead(303, { location: page, 'set-cookie': [cookie, nonceCookie('', 0)] }).end();
   }
 
   async function devForm(req, res) {
@@ -140,9 +190,9 @@ export function createAccountsServer({
   }
 
   async function me(req, res) {
+    if (req.method === 'DELETE') needHeader(req);
     const id = await account(req, res);
     if (req.method === 'DELETE') {
-      needHeader(req);
       await store.deleteAccount(id);
       log('account deleted');
       return res.writeHead(204, { 'set-cookie': sessionCookie('', 0) }).end();
@@ -155,20 +205,28 @@ export function createAccountsServer({
   }
 
   async function saves(req, res) {
+    if (req.method !== 'GET') needHeader(req);
     const id = await account(req, res);
     if (req.method === 'GET') {
       const newest = await store.readNewest(id);
       if (!newest) throw new HttpError(404, 'no saves');
       return res.writeHead(200, { 'content-type': 'application/zip', etag: `"${newest.version}"` }).end(newest.bytes);
     }
-    needHeader(req);
     const ifMatch = /^"(\d+)"$/.exec(req.headers['if-match'] ?? '')?.[1];
     const first = req.headers['if-none-match'] === '*';
     if (!ifMatch && !first) throw new HttpError(428, 'an upload names the version it replaces (If-Match) or If-None-Match: *');
     const hash = req.headers['x-saves-hash'];
     if (!HASH.test(hash ?? '')) throw new HttpError(400, 'X-Saves-Hash is not a SHA-256');
+    if (uploading.has(id)) throw new HttpError(429, 'another upload of this account is still coming in');
+    if (uploading.size >= maxUploadsInFlight) throw new HttpError(503, 'the server is busy, try again shortly', undefined, { 'retry-after': '5' });
     if (!uploads.allow(id)) throw new HttpError(429, 'too many uploads');
-    const bytes = await body(req, maxSaves);
+    uploading.add(id);
+    let bytes;
+    try {
+      bytes = await body(req, maxSaves);
+    } finally {
+      uploading.delete(id);
+    }
     if (bytes.length < 4 || ZIP_MAGIC.some((b, i) => bytes[i] !== b)) throw new HttpError(400, 'not a zip');
     // a soft cap: uploads of different accounts that pass this check together can go over it by a few maxSaves, which is fine for a
     // limit that only keeps the disk from filling
@@ -186,15 +244,24 @@ export function createAccountsServer({
     }
   }
 
+  // the page, with a new nonce in its cookie that Google puts in the token it posts back
   function signin(req, res) {
     const error = new URL(req.url, 'http://x').searchParams.get('error');
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-      .end(signinPage({ clientId, loginUri: `${origin}/api/auth/google`, devIdentity, error }));
+    const nonce = randomBytes(32).toString('base64url');
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...signinHeaders({ devIdentity }), 'set-cookie': nonceCookie(nonce, NONCE_SECONDS) })
+      .end(signinPage({ clientId, loginUri: `${origin}/api/auth/google`, devIdentity, error, nonce }));
   }
 
   async function logout(req, res) {
     needHeader(req);
     await store.endSession(cookies(req)[COOKIE]);
+    res.writeHead(204, { 'set-cookie': sessionCookie('', 0) }).end();
+  }
+
+  // ends every session of the account, on every device (one left signed in somewhere the player no longer controls); the saves stay
+  async function logoutEverywhere(req, res) {
+    needHeader(req);
+    await store.endAllSessions(await account(req, res));
     res.writeHead(204, { 'set-cookie': sessionCookie('', 0) }).end();
   }
 
@@ -204,11 +271,13 @@ export function createAccountsServer({
     '/api/auth/google': clientId ? { POST: googleForm } : null,
     '/api/auth/dev': devIdentity ? { POST: devForm } : null,
     '/api/auth/logout': { POST: logout },
+    '/api/auth/logout-everywhere': { POST: logoutEverywhere },
     '/api/me': { GET: me, DELETE: me },
     '/api/saves': { GET: saves, PUT: saves },
   };
 
-  return createServer(async (req, res) => {
+  const server = createServer({ requestTimeout: requestTimeoutMs, headersTimeout: Math.min(10_000, requestTimeoutMs),
+    connectionsCheckingInterval: Math.min(1000, requestTimeoutMs) }, async (req, res) => {
     res.setHeader('cache-control', 'no-store');
     let path = '';
     try {
@@ -221,12 +290,15 @@ export function createAccountsServer({
     } catch (e) {
       if (!(e instanceof HttpError)) log(`${req.method} ${path} failed: ${e.stack ?? e}`);
       const status = e instanceof HttpError ? e.status : 500;
-      if (!res.headersSent) json(res, status, { error: e instanceof HttpError ? e.message : 'server error', ...e.body });
+      if (!res.headersSent) json(res, status, { error: e instanceof HttpError ? e.message : 'server error', ...e.body }, e.headers);
       else res.destroy();
     }
   });
+  // how many keys the rate limits hold, for the check that a flood of addresses cannot grow them without end
+  server.rateLimitKeys = () => signIns.seen.size + newAccounts.seen.size + uploads.seen.size;
+  return server;
 }
 
-function json(res, status, value) {
-  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+function json(res, status, value, headers = {}) {
+  res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(value));
 }

@@ -5,7 +5,7 @@
 // [pattern of the server's text, the sentence]; a function gets the match. The first pattern that matches wins
 const MESSAGES = [
   [/^different protocol/, 'This page is out of date for the game server. Reload the page and try again.'],
-  [/^(send HELLO first|join a lobby first|unknown command)/, 'Something went wrong talking to the game server. Reload the page and try again.'],
+  [/^(send HELLO first|join a lobby first|unknown command|copy-host-)/, 'Something went wrong talking to the game server. Reload the page and try again.'],
   [/^world-full/, 'The world is full: all 8 places are taken. Watch the fight, or try again in a minute.'],
   [/^world-busy(?: a fight is on \((\d+)\/(\d+)\))?/, (m) => `A fight is on in the world${m[1] ? ` (${m[1]} of ${m[2]} fighting)` : ''}. ` +
     'It can\'t take new players right now. Watch it, or try again in a minute.'],
@@ -21,6 +21,9 @@ const MESSAGES = [
   [/^that monster is not playable in the world/, 'That monster isn\'t available in the world.'],
   [/^build differs from the world's/, 'The world runs a different version of the game. Reload the page and try again.'],
   [/^the world's stage, wins and modifiers are fixed|^the world starts its own fights/, 'The world sets its own rules and starts its own fights.'],
+  [/^the world fight has already started/, 'The fight has already started. Bots can only be changed during the countdown.'],
+  [/^only the player who started the countdown/, 'Only the player who started the countdown can turn bots on or off.'],
+  [/^bots= takes/, 'Bots could not be changed. Try again.'],
   [/^no vote is open/, 'The vote on the next city opens in the last minute of a fight.'],
   [/^that city is not a choice/, 'Pick one of the other cities: the one you are in can\'t be next.'],
   [/^join the world first/, 'Join the world first: the vote is its.'],

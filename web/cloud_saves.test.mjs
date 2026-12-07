@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Dir } from './fakefs.mjs';
 import { readSaves, listAutoBackups } from './saves.js';
-import { savesHash, plan, accountsApi, syncSaves, settleConflict } from './cloud_saves.js';
+import { savesHash, plan, accountsApi, syncSaves, settleConflict, forgetAccount } from './cloud_saves.js';
 import { Store } from '../accounts/store.mjs';
 import { createAccountsServer } from '../accounts/server.mjs';
 
@@ -36,7 +36,7 @@ const tokensOf = async (root) => {
   return json ? JSON.parse(dec(json.data)).battleTokens : null;
 };
 // localStorage's stand-in
-const memoryStore = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }; };
+const memoryStore = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
 
 async function service(t) {
   const dir = mkdtempSync(join(tmpdir(), 'wl-cloud-saves-'));
@@ -223,4 +223,24 @@ test("keeping this browser's saves after they were deleted elsewhere uploads not
   const r = await settleConflict({ root: laptop, api: laptopApi, memory: laptopMem, keep: 'local', conflict });
   assert.equal(r.state, 'error');
   assert.equal((await phoneApi.me()).saves.version, 2, 'the account keeps its saves');
+});
+
+test("forgetting the account leaves nothing of it in this browser's storage, so the next sync starts from no agreement", async (t) => {
+  const open = await service(t);
+  const root = await browser(5);
+  const memory = memoryStore();
+  await syncSaves({ root, api: await open('ana@example.com'), memory });
+  assert.match(String(memory.getItem('wotlane.cloudSaves')), /ana@example\.com/);
+  forgetAccount(memory);
+  assert.equal(memory.getItem('wotlane.cloudSaves'), null);
+  forgetAccount({ removeItem: () => { throw new Error('storage off'); } });
+});
+
+test('sign out everywhere ends the sessions of every browser of the account', async (t) => {
+  const open = await service(t);
+  const laptop = await open('ana@example.com');
+  const phone = await open('ana@example.com');
+  await phone.logoutEverywhere();
+  assert.equal(await laptop.me(), null);
+  assert.equal(await phone.me(), null);
 });

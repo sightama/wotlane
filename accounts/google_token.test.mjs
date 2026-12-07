@@ -1,5 +1,5 @@
 // ABOUTME: Tests for accounts/google_token.mjs with a key pair made here: a good token passes, and every check Google lists (signature, key
-// ABOUTME: id, algorithm, audience, issuer, expiry, verified email) refuses a token that fails it. Also the key cache's refetch rules.
+// ABOUTME: id, algorithm, audience, authorized party, issuer, expiry, verified email, nonce) refuses a token that fails it. Also the key cache.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, createSign } from 'node:crypto';
@@ -61,9 +61,50 @@ test('a token whose body was changed after signing is refused', () => {
   assert.throws(() => verify(`${h}.${b64url(good({ sub: 'someone' }))}.${s}`), /signature/);
 });
 
-test('an audience list that holds this client passes, one that does not is refused', () => {
-  assert.equal(verify(sign(good({ aud: ['x', CLIENT] }))).sub, '1234567890');
-  assert.throws(() => verify(sign(good({ aud: ['x', 'y'] }))), /audience/);
+test('an audience list that holds this client passes only when the authorized party is this client too', () => {
+  assert.equal(verify(sign(good({ aud: ['x', CLIENT], azp: CLIENT }))).sub, '1234567890');
+  assert.equal(verify(sign(good({ aud: [CLIENT] }))).sub, '1234567890');
+  assert.throws(() => verify(sign(good({ aud: ['x', CLIENT] }))), /authorized party/);
+  assert.throws(() => verify(sign(good({ aud: ['x', CLIENT], azp: 'x' }))), /authorized party/);
+  assert.throws(() => verify(sign(good({ aud: ['x', 'y'], azp: CLIENT }))), /audience/);
+});
+
+test('an authorized party other than this client is refused even with a single audience', () => {
+  assert.equal(verify(sign(good({ azp: CLIENT }))).sub, '1234567890');
+  assert.throws(() => verify(sign(good({ azp: 'other.apps.googleusercontent.com' }))), /authorized party/);
+});
+
+test('a token without a key id is refused even when a listed key has none', () => {
+  const { kid, ...bare } = A.jwk;
+  assert.throws(() => verify(sign(good(), { header: { kid: undefined } }), { keys: [bare] }), /key/);
+});
+
+test('a key Google does not list is refused with code unknown-key, so the caller can fetch the keys again', () => {
+  assert.throws(() => verify(sign(good(), { key: B })), { code: 'unknown-key' });
+});
+
+test('with a nonce asked for, only a token that carries that nonce passes', () => {
+  const withNonce = (jwt, nonce) => verifyIdToken(jwt, { clientId: CLIENT, keys: KEYS, now: NOW, nonce });
+  assert.equal(withNonce(sign(good({ nonce: 'n-123' })), 'n-123').sub, '1234567890');
+  assert.throws(() => withNonce(sign(good({ nonce: 'n-123' })), 'n-124'), /nonce/);
+  assert.throws(() => withNonce(sign(good()), 'n-123'), /nonce/);
+  assert.throws(() => withNonce(sign(good({ nonce: 'n-123' })), ''), /nonce/);
+});
+
+test('GoogleKeys fetches again when asked for fresh keys, at most once a minute', async () => {
+  let calls = 0, clock = 0;
+  const fetchFn = async () => { calls++; return new Response(JSON.stringify(calls === 1 ? KEYS : { keys: [A.jwk, B.jwk] }), { headers: { 'cache-control': 'max-age=3600' } }); };
+  const keys = new GoogleKeys({ fetchFn, now: () => clock });
+  await keys.get();
+  clock = 30;
+  assert.deepEqual(await keys.get({ fresh: true }), KEYS, 'not within a minute of the last fetch');
+  assert.equal(calls, 1);
+  clock = 61;
+  assert.equal((await keys.get({ fresh: true })).keys.length, 2);
+  assert.equal(calls, 2);
+  clock = 100;
+  await keys.get({ fresh: true });
+  assert.equal(calls, 2);
 });
 
 test('GoogleKeys fetches once, keeps the keys as long as Cache-Control says, then fetches again', async () => {

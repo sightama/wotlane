@@ -12,6 +12,7 @@ export function worldSummary(lobbies, { canWatch = false } = {}) {
   const watching = w.watching ? ` ${w.watching} watching.` : '';
   const out = (joinable, text) => ({ available: true, joinable, watchable: canWatch, text: text + watching });
   if (w.playing && w.count >= w.max) return out(false, `Full: ${w.count} of ${w.max} fighting.`);
+  if (w.playing && w.botsOff) return out(true, `${w.count} of ${w.max} fighting (bots off). Joining restarts the fight with you.`);
   if (w.playing) return out(true, `${w.count} of ${w.max} fighting. A fight is on: join takes a free seat.`);
   if (w.count === 0) return out(true, 'Empty. Be the first in.');
   return out(true, `${w.count} of ${w.max} waiting for the fight to start.`);
@@ -28,14 +29,48 @@ export function cityName(stage) {
   return CITY_NAMES[stage] ?? `Stage ${stage}`;
 }
 
+// whether this page can toggle bots on or off in the global world: only the first waiting fighter during an unlocked countdown, never a watcher
+export function canToggleWorldBots(w, { myName = '', firstFighter = '', watching = false } = {}) {
+  return !!(w && !w.fighting && !w.rotating && !watching && w.startIn !== null && !w.botsLocked && firstFighter && firstFighter === myName);
+}
+
+// wires the world waiting card's Bots toggle button to `setBots(nextBots)` and updates its visibility/label/aria-pressed state
+export function bindWorldBots({ button, isActive, getWorld, setBots, onError }) {
+  button.addEventListener('click', async () => {
+    if (!isActive()) return;
+    const nextBots = getWorld()?.bots === false;
+    button.disabled = true;
+    try {
+      await setBots(nextBots);
+    } catch (e) {
+      onError?.(e);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return {
+    sync(w, state) {
+      button.hidden = !isActive() || !canToggleWorldBots(w, state);
+      const on = w?.bots !== false;
+      button.textContent = on ? 'Bots: on' : 'Bots: off';
+      button.setAttribute('aria-pressed', on ? 'true' : 'false');
+    },
+  };
+}
+
 // the waiting card's line, from a WORLD line (parseWorld); `watching`: this page watches rather than fights
 export function worldStatusLine(w, { watching = false } = {}) {
   const you = watching ? ' You are watching.' : '';
+  const bots = w.bots === false ? ' Bots off.' : '';
+  if (w.rotating && w.joiner) return `${w.joiner} joined. Restarting the fight in ${cityName(w.next)}.`;
   if (w.rotating) return `The fight is over. Next city: ${cityName(w.next)}.`;
-  if (w.fighting) return `The fight is on: ${w.seats} of ${w.max}.${you}`;
+  if (w.fighting) {
+    const restart = w.restartIn !== null && w.restartIn !== undefined ? ` Restarting in ${w.restartIn} s.` : '';
+    return `The fight is on: ${w.seats} of ${w.max}.${bots}${restart}${you}`;
+  }
   const city = w.stage ? `in ${cityName(w.stage)}` : '';
-  if (w.startIn === null) return `All ${w.max} places are taken. Starting${city ? ', ' + city : ''}.${you}`;
-  return `The fight starts in ${w.startIn} s${city ? ', ' + city : ''}. ${w.seats} of ${w.max} seated.${you}`;
+  if (w.startIn === null) return `All ${w.max} places are taken. Starting${city ? ', ' + city : ''}.${bots}${you}`;
+  return `The fight starts in ${w.startIn} s${city ? ', ' + city : ''}. ${w.seats} of ${w.max} seated.${bots}${you}`;
 }
 
 // Keys that vote, in the order the cities show: the bottom row next to the WASD hand (Z and C strafe, the digits are the specials and

@@ -7,10 +7,11 @@
 set -eu
 
 client_id=${1:-}
-case $client_id in
-  *.apps.googleusercontent.com) ;;
-  *) echo "error: give the Google OAuth client id (ends in .apps.googleusercontent.com)" >&2; exit 2 ;;
-esac
+# one line of letters, digits, dots, dashes and underscores: the id goes into the env file, where a newline would add a variable
+if ! printf '%s' "$client_id" | grep -Eqx '[A-Za-z0-9._-]+\.apps\.googleusercontent\.com' || [ "$(printf '%s' "$client_id" | wc -l)" -ne 0 ]; then
+  echo "error: give the Google OAuth client id (letters, digits, dots and dashes, ending in .apps.googleusercontent.com)" >&2
+  exit 2
+fi
 src=$(cd "$(dirname "$0")/.." && pwd)
 [ -f "$src/wotlane_accounts.mjs" ] || { echo "error: run from a checkout that has accounts/wotlane_accounts.mjs" >&2; exit 2; }
 
@@ -23,6 +24,7 @@ major=$(node -p 'process.versions.node.split(".")[0]')
 
 install -d -m 755 /opt/wotlane/accounts
 install -m 644 "$src"/google_token.mjs "$src"/store.mjs "$src"/server.mjs "$src"/signin_page.mjs "$src"/wotlane_accounts.mjs /opt/wotlane/accounts/
+install -m 755 "$src"/deploy/backup.sh /opt/wotlane/accounts/
 install -d -m 755 /etc/wotlane
 printf 'WOTLANE_GOOGLE_CLIENT_ID=%s\n' "$client_id" >/etc/wotlane/accounts.env
 chmod 644 /etc/wotlane/accounts.env

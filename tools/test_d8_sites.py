@@ -169,6 +169,151 @@ class Scan(unittest.TestCase):
             "// 0x1008: 0x00000000  jr          $ra"])
         self.assertEqual(d8_sites.unresolved_jumps(text), [0x1000])
 
+    def test_the_game_by_its_absolute_address_is_a_base(self):
+        found = sites("lui         $v0, 0x2B",
+                      "addiu       $v0, $v0, 0x35A0",
+                      "lui         $v1, 0x1",
+                      "ori         $v1, $v1, 0x1190",
+                      "mult        $a1, $a1, $v1",
+                      "addu        $v0, $v0, $a1")
+        self.assertEqual(found, [(0x1014, "S", 0)])
+
+    def test_m_monsters_by_its_absolute_address_is_an_array(self):
+        found = sites("lui         $v0, 0x3D",
+                      "addiu       $v0, $v0, 0x3920",
+                      "sll         $v1, $a1, 2",
+                      "addu        $v0, $v0, $v1",
+                      "lw          $v0, 0x0($v0)")
+        self.assertEqual(found, [(0x1010, "M", 0)])
+
+    def test_a_jump_inside_the_function_is_followed(self):
+        found = sites(*STRIDE,
+                      "j           func_1014",
+                      "nop",
+                      "lw          $v0, 0x0($a2)",
+                      "addu        $s0, $a0, $v0")
+        self.assertEqual(found, [(0x1014, "S", 0)], "the jump skips the load")
+        found = sites("addiu       $s0, $a0, 0xB80",
+                      *STRIDE,
+                      "j           func_1014",
+                      "nop",
+                      "addu        $s0, $s0, $v0")
+        self.assertEqual(found, [(0x1014, "S", 0xB80)])
+
+    def test_a_two_operand_multiply_by_the_stride_reads_back_from_lo(self):
+        found = sites(*STRIDE,
+                      "mult        $a1, $v0",
+                      "mflo        $a1",
+                      "addu        $s0, $a0, $a1")
+        self.assertEqual(found, [(0x1010, "S", 0)])
+
+    def test_a_pointer_stepped_down_by_subtracting_the_stride_is_a_value_site(self):
+        found = sites("addiu       $s0, $a0, 0xB80",
+                      *STRIDE,
+                      "subu        $s0, $s0, $v0")
+        self.assertEqual(found, [(0x100C, "S", 0xB80)])
+
+    def test_a_value_site_with_a_field_a_stride_or_more_fails_the_scan(self):
+        # this + 0x11D10 + i * stride is slot i + 1's field 0xB80 or slot i's 0x11D10: the window would depend on which, so it is
+        # reviewed by hand instead of guessed
+        with self.assertRaisesRegex(ValueError, 'field'):
+            sites("lui         $t0, 0x1",
+                  "ori         $t0, $t0, 0x1D10",
+                  "addu        $v1, $a0, $t0",
+                  *STRIDE,
+                  "mult        $v0, $a1, $v0",
+                  "addu        $v1, $v1, $v0")
+
+    def test_a_walk_that_starts_a_slot_before_slot_0_keeps_its_field(self):
+        found = sites("addiu       $s0, $a0, -0x36E0",   # field 0xDAB0 of the slot before slot 0
+                      *STRIDE,
+                      "addu        $s0, $s0, $v0")
+        self.assertEqual(found, [(0x100C, "S", 0xDAB0)])
+
+    def test_a_walk_that_starts_in_slot_0s_tail_fails_the_scan(self):
+        # this + 0x11200 is slot 0's field 0x10680 or slot 1's -0xB10: which slot the walk counts from decides the window
+        with self.assertRaisesRegex(ValueError, 'field'):
+            sites("lui         $t0, 0x1",
+                  "ori         $t0, $t0, 0x1200",
+                  "addu        $s0, $a0, $t0",
+                  *STRIDE,
+                  "addu        $s0, $s0, $v0")
+
+    def test_a_loop_that_starts_in_slot_0s_tail_fails_the_scan(self):
+        with self.assertRaisesRegex(ValueError, 'field'):
+            sites("lui         $t0, 0x1",
+                  "ori         $t0, $t0, 0x1200",
+                  "addu        $s0, $a0, $t0",
+                  *STRIDE,
+                  "addu        $s0, $s0, $v0",
+                  "bnez        $a1, . + 4 + (-0x2 << 2)",
+                  "nop")
+
+    def test_a_loop_from_a_slot_before_slot_0_keeps_its_field(self):
+        found = sites("addiu       $s0, $a0, -0x36E0",
+                      *STRIDE,
+                      "addu        $s0, $s0, $v0",
+                      "bnez        $a1, . + 4 + (-0x2 << 2)",
+                      "nop")
+        self.assertEqual(found, [(0x100C, "S", 0xDAB0)])
+
+    def test_where_a_walk_may_start(self):
+        # (exactly one stride is the stride constant itself: a step from this, not a start)
+        for start, ok in ((0, True), (0x11190 - 1, True), (0x11190 + 0x10, False), (-0x11190 + 0xB80, True), (-0x11190 + 0x100, False)):
+            with self.subTest(start=hex(start)):
+                lines = ("lui         $t0, 0x%X" % (((start & 0xFFFFFFFF) >> 16) & 0xFFFF),
+                         "ori         $t0, $t0, 0x%X" % (start & 0xFFFF),
+                         "addu        $s0, $a0, $t0",
+                         *STRIDE,
+                         "addu        $s0, $s0, $v0")
+                if ok:
+                    self.assertEqual(sites(*lines), [(0x1014, "S", start % 0x11190)])
+                else:
+                    with self.assertRaisesRegex(ValueError, 'field'):
+                        sites(*lines)
+
+    def test_a_join_keeps_a_walk_start_the_check_refuses_whichever_path_comes_first(self):
+        V = d8_sites.V
+        stepped_first = d8_sites.join(V(ptr=True, stride=True, k=0x70), V(ptr=True, k=0x11200))
+        self.assertEqual(stepped_first.k, 0x11200)
+        tail_first = d8_sites.join(V(ptr=True, k=0x11200), V(ptr=True, k=0x70))
+        self.assertEqual(tail_first.k, 0x11200)
+
+    def test_an_indexed_field_is_checked_only_when_the_sites_are_recorded(self):
+        regs = {'a0': d8_sites.V(ptr=True, k=0x11D10), 'v0': d8_sites.V(stride=True)}
+        insn = (0x1000, 'addu', ['$v1', '$a0', '$v0'])
+        d8_sites.step(dict(regs), insn, None)   # a pass of the fixpoint: no check
+        with self.assertRaisesRegex(ValueError, 'field'):
+            d8_sites.step(dict(regs), insn, set())
+
+    def test_a_walk_down_from_slot_0s_tail_fails_the_scan(self):
+        with self.assertRaisesRegex(ValueError, 'field'):
+            sites("lui         $t0, 0x1",
+                  "ori         $t0, $t0, 0x1200",
+                  "addu        $s0, $a0, $t0",
+                  *STRIDE,
+                  "subu        $s0, $s0, $v0")
+
+    def test_a_pointer_stepped_down_more_than_one_slot_fails_the_scan(self):
+        # the window back from the table catches one step down only (the RAM under it is the spilled files')
+        with self.assertRaisesRegex(ValueError, 'step'):
+            sites("addiu       $s0, $a0, 0xB80",
+                  "lui         $v0, 0xFFFD",
+                  "ori         $v0, $v0, 0xDCE0",   # -2 strides
+                  "addu        $s0, $s0, $v0")
+
+    def test_a_divide_or_a_call_leaves_no_product_in_lo(self):
+        for clobber in ("div         $zero, $a2, $a3", "mtlo        $a2", "madd        $a2, $a3", "jal         func_100000"):
+            with self.subTest(clobber=clobber):
+                found = sites("daddu       $s1, $a0, $zero",
+                              *STRIDE,
+                              "mult        $a1, $v0",
+                              clobber,
+                              "nop",
+                              "mflo        $a1",
+                              "addu        $s0, $s1, $a1")
+                self.assertEqual(found, [])
+
     def test_a_jump_table_reaches_its_cases(self):
         text = "\n".join([
             "// 0x1000: 0x00000000  addiu       $s0, $a0, 0xB80",
@@ -204,6 +349,102 @@ class Scan(unittest.TestCase):
                       "addu        $a1, $a0, $v1",
                       "lw          $v0, 0x380($a1)")
         self.assertEqual(found, [])
+
+
+GAME, STRIDE_BYTES = 0x2B35A0, 0x11190
+SLOT0 = GAME + 0xB80
+FIELDS = (0, 0xB80, 0x84F0, 0x8FEC, 0xDAB0)   # the fields of the listed value sites (Windows checks the list holds no other)
+
+
+def moved(v, windows):
+    """What the translated code does at a site: the first window holding v moves it (32-bit wrap)"""
+    for lo, span, delta in windows:
+        if (v - lo) & 0xFFFFFFFF < span:
+            return (v + delta) & 0xFFFFFFFF
+    return v
+
+
+class Windows(unittest.TestCase):
+    def setUp(self):
+        self.table = d8_sites.read_table()
+
+    def test_every_listed_field_is_one_these_tests_cover(self):
+        listed = {k for _, _, kind, k in d8_sites.read_list(d8_sites.os.path.join(REPO, 'config', 'd8_sites.csv')) if kind == 'S'}
+        self.assertEqual(listed - set(FIELDS), set())
+
+    def test_the_table_comes_from_the_native_header(self):
+        self.assertEqual(self.table.monsters, self.table.slots + 8 * STRIDE_BYTES)
+        self.assertEqual(self.table.interactives, self.table.monsters + 0x20)
+        self.assertGreaterEqual(self.table.slots, 0x4000000, "above the 64 MB layout")
+
+    def test_a_slot_past_15_moves_onto_the_table_with_its_field(self):
+        t = self.table
+        for k in FIELDS:
+            w = d8_sites.windows("S", k, t)
+            with self.subTest(k=k):
+                self.assertEqual(moved(GAME + k + 16 * STRIDE_BYTES, w), t.slots + k - 0xB80)
+                self.assertEqual(moved(GAME + k + 23 * STRIDE_BYTES, w), t.slots + k - 0xB80 + 7 * STRIDE_BYTES)
+                self.assertEqual(moved(GAME + k + 15 * STRIDE_BYTES, w), GAME + k + 15 * STRIDE_BYTES, "slot 15 stays")
+                self.assertEqual(moved(GAME + k + 24 * STRIDE_BYTES, w), t.slots + k - 0xB80 + 8 * STRIDE_BYTES,
+                                 "a loop's end past slot 23 moves with it")
+                self.assertEqual(moved(GAME + k + 25 * STRIDE_BYTES, w), GAME + k + 25 * STRIDE_BYTES, "past 24 stays")
+
+    def test_a_step_down_from_the_tables_first_slot_lands_on_slot_15(self):
+        t = self.table
+        for k in FIELDS:
+            w = d8_sites.windows("S", k, t)
+            first = t.slots + k - 0xB80   # slot 16's field k, on the table
+            with self.subTest(k=k):
+                self.assertEqual(moved(first - STRIDE_BYTES, w), GAME + k + 15 * STRIDE_BYTES)
+                self.assertEqual(moved(first, w), first, "a pointer already on the table stays")
+                self.assertEqual(moved(first - 2 * STRIDE_BYTES, w), first - 2 * STRIDE_BYTES,
+                                 "only one step below the table comes back: the RAM under it is the spilled files'")
+
+    def test_entries_16_to_23_of_the_arrays_move_onto_the_table(self):
+        t = self.table
+        m, i = d8_sites.windows("M", 0, t), d8_sites.windows("I", 0, t)
+        self.assertEqual(moved(GAME + 0x120380 + 4 * 16, m), t.monsters)
+        self.assertEqual(moved(GAME + 0x120380 + 4 * 23, m), t.monsters + 4 * 7)
+        self.assertEqual(moved(GAME + 0x120380 + 4 * 15, m), GAME + 0x120380 + 4 * 15)
+        self.assertEqual(moved(GAME + 0x1203FC + 4 * 16, i), t.interactives)
+        self.assertEqual(moved(GAME + 0x1203FC + 4 * 24, i), GAME + 0x1203FC + 4 * 24)
+
+    def test_the_toml_lists_each_site_with_its_windows(self):
+        text = d8_sites.remap_toml([("AddMonster", 0x13784C, "S", 0xB80), ("AddMonster", 0x137888, "I", 0)], self.table)
+        self.assertEqual(text.count("[[remap]]"), 2)
+        self.assertIn("address = 0x13784C", text)
+        lo, span, delta = d8_sites.windows("I", 0, self.table)[0]
+        self.assertIn(f"windows = [[0x{lo:X}, 0x{span:X}, 0x{delta:X}]]", text)
+
+
+class Reach(unittest.TestCase):
+    def test_functions_that_form_the_arrays_or_the_stride_any_way_reach_the_slots(self):
+        import tempfile
+        bodies = {
+            'relative': ["lui         $v0, 0x12", "addiu       $v0, $v0, 0x390"],
+            'absolute': ["lui         $v0, 0x3D", "addiu       $v0, $v0, 0x3920"],
+            'stride': ["lui         $v0, 0x1", "ori         $v0, $v0, 0x1190"],
+            'down': ["lui         $v0, 0xFFFE", "ori         $v0, $v0, 0xEE70"],
+            'scalar': ["lui         $v0, 0x12", "lw          $v0, 0x3C8($v0)"],
+            'other': ["lui         $v0, 0x12", "addiu       $v0, $v0, 0x10"],
+        }
+        with tempfile.TemporaryDirectory() as d:
+            for name, lines in bodies.items():
+                with open(os.path.join(d, f'{name}_0x1000.cpp'), 'w') as f:
+                    f.write("\n".join(f"// 0x{0x1000 + 4 * i:x}: 0x00000000  {line}" for i, line in enumerate(lines)))
+            self.assertEqual(d8_sites.reaching(d), {'relative', 'absolute', 'stride', 'down', 'scalar'})
+            self.assertEqual(d8_sites.reaching(d, arrays_only=True), {'relative', 'absolute', 'stride', 'down'})
+
+
+class Supported(unittest.TestCase):
+    def test_a_site_the_recompiler_cannot_move_fails_the_scan(self):
+        import tempfile
+        lines = ["addiu       $s0, $a0, 0xB80", "lui         $v0, 0x1", "addiu       $v0, $v0, 0x1190", "subu        $s0, $s0, $v0"]
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'down_0x1000.cpp'), 'w') as f:
+                f.write("\n".join(f"// 0x{0x1000 + 4 * i:x}: 0x00000000  {line}" for i, line in enumerate(lines)))
+            with self.assertRaisesRegex(ValueError, 'subu'):
+                d8_sites.scan(d)
 
 
 class Drift(unittest.TestCase):

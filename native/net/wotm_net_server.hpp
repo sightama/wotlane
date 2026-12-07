@@ -3,6 +3,7 @@
 #pragma once
 
 #include "wotm_child_process.hpp"
+#include "wotm_copy_host.hpp"
 #include "wotm_lockstep.hpp"
 #include "wotm_monsters.hpp"
 #include "wotm_net_clock.hpp"
@@ -27,6 +28,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -89,6 +91,10 @@ namespace wotm_net
         std::string worldStages = wotm::worldstages::kDefaultCities;
         int worldRotateMs = 600000;
         int worldVoteMs = 60000;
+        // rate limit on bots-off restarts (at most one per worldRestartCooldownMs, whatever the fighter count); joiners during cooldown wait
+        int worldRestartCooldownMs = 30000;
+        // grace window after a bots-off restart: holds bots-off if the joiner leaves and waits for slow-reloading fighters before starting
+        int worldRestartGraceMs = 20000;
         // monsters in a world fight (Server::worldMonstersFor: 8 to 16, capped by worldFightMonsters): past the seats, the game's own AIs,
         // nobody's seat. More than 8 needs the clients' big-fight tables (native/wotm_bigfight.hpp) and a pinned worldBuild; 16 puts 4
         // players and 12 AIs in the game
@@ -118,6 +124,18 @@ namespace wotm_net
         // the source of the kills and deaths. Its output goes to simLogDir (the last two fights per lobby). simExe "": none
         std::string simExe, simElf, simIso, simLogDir;
         std::vector<std::string> simEnv;        // more of its environment, "NAME=value" (checks: WOTM_AIVSAI=1 as the members have, WOTM_STATEHASH)
+        // the copy on another machine (docs/investigacoes/2026-12-07/on-demand-copy): with no simExe, a copy host (wotm_copy_host.hpp) that
+        // proves this secret on the TCP lobby port runs each world fight's copy; with none connected a fight goes on without a copy. "": none
+        std::string copySecret;
+        // the copy hosts' own TCP port, on the internal address only (copyBind): the public lobby port takes no copy host. It holds
+        // copyMaxConnections at once, closes one that has not proved itself in copyProofTimeoutMs, and after copyProofFailures wrong
+        // proofs within copyProofWindowMs refuses every COPYHOST until the window passes. A proven host and the server each send a ping
+        // every copyHostPingMs with nothing else to say; one that hears nothing for copyHostSilenceMs takes the other for gone. A copy
+        // sent COPY KILL that its host never reports ended is given up copyKillWaitMs later (event=sim_abandoned)
+        std::string copyBind;
+        uint16_t copyPort = 0;
+        int copyMaxConnections = 4, copyProofTimeoutMs = 5000, copyProofFailures = 5, copyProofWindowMs = 60000;
+        int copyHostPingMs = copyhost::kPingMs, copyHostSilenceMs = copyhost::kSilenceMs, copyKillWaitMs = 10000;
         // tests: called in place of starting the process, with the environment it would get ("NAME=value"); false: it could not start
         std::function<bool(const std::vector<std::string> &env)> simStart;
         // the longest a frame every member has hashed waits for the copy's hash; past it the copy (booting late, or its game slower than
@@ -175,6 +193,12 @@ namespace wotm_net
             bool thin = false;       // HELLO thin=1: the device only draws (ServerConfig::thinStream); as a spectator it gets the copy's drawing
             std::string token;       // its current REJOIN token (TOKEN line), "" without rejoin
             bool watcher = false;    // WATCH: a member of its lobby that only watches (no seat, no vote, no species)
+            bool copyHost = false;   // proved ServerConfig::copySecret (Server::copyHost_): only copy lines, never a member
+            std::string copyNonce;   // the challenge it was sent (COPYCHALLENGE), "" before COPYHOST
+            std::string copyHostNonce;        // the one it sent (COPYHOST)
+            bool onCopyPort = false;          // came in on the copy port (ServerConfig::copyPort): copy lines only
+            Clock::time_point acceptedAt{}, copyHeard{}, copySent{};   // when it came; a proven host's last line each way
+            copyhost::Session copySession;    // the MACs of a proven host's lines
             int lobby = -1;
             std::string name;
             std::string address;   // where it connects from (proto::clientAddress), "" if unknown; never logged or sent
@@ -297,6 +321,7 @@ namespace wotm_net
             uint32_t seed = 0;
             std::string bots;              // the seats the AI held at the start, "" for none
             bool dropIn = false;           // a world fight whose members all know drop-in (proto::kWireDropIn): 8 seats, bots, mid-fight joiners
+            bool botsOff = false;          // world fight started with bots off (SET bots=0): humans only, mid-fight JOIN restarts on the same city
             bool halfRate = false;
             InputTimeline inputs{0, 0};
             // blocks: the 256 block hashes of the lower 32 MB, when sent, then (newer builds) the 256 of the RAM above it in use
@@ -345,7 +370,13 @@ namespace wotm_net
             // the frames every member has hashed that wait for the copy's hash, and since when (the oldest one's wait is the copy's lag)
             std::map<uint32_t, Clock::time_point> refereeWaits;
             bool rejudge = false;   // the copy left the fight outside checkHashes: the frames that waited for it are judged on the next tick
-            std::unique_ptr<ChildProcess> copy;
+            // since the last diagnostics line: how long the frames every member had hashed waited for the copy's (event=copy_view)
+            struct CopyWait
+            {
+                double sumMs = 0, maxMs = 0;
+                uint32_t frames = 0;
+            } copyWait;
+            std::unique_ptr<Process> copy;
             // the copy's drawing (ServerConfig::thinStream), by seat: its parts arriving, and the newest whole frame (sceneFrame
             // kNoFrame: none yet); and the seats thin spectators follow, as the copy was last told (sceneSeats, sent to the referee slot
             // sceneSeatsTo)
@@ -407,6 +438,14 @@ namespace wotm_net
             bool world = false;              // the server-owned global world (ServerConfig::world)
             Clock::time_point worldStartAt{};   // when its match starts (valid while members wait and no match runs)
             bool worldCounting = false;
+            int worldStarter = -1;              // the fighter that started the countdown (may toggle SET bots=0|1 while waiting; -1 after a restart)
+            bool worldBotsOff = false;          // SET bots=0 during the countdown: seat only the humans, restart on mid-fight JOIN
+            bool worldRestarted = false;        // true after a bots-off restart until the world empties past grace: locks bots off
+            Clock::time_point worldLastRestart{};        // enforces worldRestartCooldownMs between restarts whatever the fighter count
+            Clock::time_point worldRestartGraceUntil{};  // holds bots-off and waits for worldReturning before starting a restarted fight
+            std::set<std::string> worldReturning;        // names of fighters from the restarted fight still reloading
+            std::vector<int> worldQueuedJoiners;         // fighters waiting in the lobby for the restart cooldown to expire
+            std::map<std::string, std::string> worldSavedVotes;   // votes kept by player name across a restart
             Clock::time_point worldLastLine{};   // the last WORLD line sent
             Clock::time_point worldEndsAt{};     // when the fight rotates (set when its match is made; valid while a match runs)
             wotm::worldstages::Vote worldVote;   // the members' votes for the next stage, by connection index (leaveLobby takes a leaver's back)
@@ -419,7 +458,7 @@ namespace wotm_net
         size_t connections() const;
         size_t connectionsFrom(const std::string &address) const;
         static constexpr const char *kServerBusy = "ERROR server-busy too many connections right now; try again in a minute";
-        void addConn(std::unique_ptr<LineLink> link, bool halfRate = false, std::string address = {}, std::string country = {});   // halfRate: a phone (its WebSocket User-Agent)
+        Conn &addConn(std::unique_ptr<LineLink> link, bool halfRate = false, std::string address = {}, std::string country = {});   // halfRate: a phone (its WebSocket User-Agent)
         void handleLine(int c, const std::string &line);
         void createLobby(int c, const std::vector<std::string> &w);
         void joinLobby(int c, const std::vector<std::string> &w);
@@ -483,6 +522,8 @@ namespace wotm_net
         void tickWorld();
         void tickWorldRotation();
         void rotateWorld(int lobby);
+        void restartWorldForJoin(int lobby, const std::string &joinerName);
+        long long restartCooldownLeftMs(const Lobby &l, Clock::time_point now) const;
         void castVote(int conn, const std::vector<std::string> &w);
         bool voteOpen(const Lobby &l) const;
         // WORLD <code> waiting|fighting seats=<n>/<max> [start_in=<s>]: to the world's members at wire level 2
@@ -625,14 +666,32 @@ namespace wotm_net
         static constexpr int kCopyToldMs = 5000;   // what a copy told its state differs gets to end by itself
         struct RetiringCopy
         {
-            std::unique_ptr<ChildProcess> process;
+            std::unique_ptr<Process> process;
             Clock::time_point askAt, killAt;
             bool asked = false;
             std::string lobby;   // its lobby's code, for the log
+            bool killed = false;            // sent its one SIGKILL (a remote one: COPY KILL); given up at giveUpAt if still there
+            Clock::time_point giveUpAt{};
         };
         std::vector<RetiringCopy> retiring_;
         void retireCopy(Match &m, int askAfterMs = 0);
         void tickCopies();
+        // a world fight can have a copy now: the server's own child (simExe, or the tests' simStart), or a copy host connected
+        bool copyAvailable() const;
+        // the copy host (ServerConfig::copySecret, wotm_copy_host.hpp): its connection (-1: none), the copies it runs by id (their state
+        // follows its COPY lines; all end with copyhost::kHostGone when it goes) and the next id
+        int copyHost_ = -1;
+        std::map<std::string, std::shared_ptr<RemoteCopy::State>> remoteCopies_;
+        uint64_t nextCopyId_ = 1;
+        // COPYHOST and COPYPROOF from a connection that is no member, and the lines of the proven host
+        void copyHostHello(int c, const std::vector<std::string> &w);
+        void copyHostLine(int c, std::string line);
+        // sealed with the host's session; false (and the host is gone) when its connection failed
+        bool sendToCopyHost(const std::string &line);
+        void tickCopyHost();   // the copy port's unproven connections' time, the host's pings and silence
+        void copyHostGone();
+        // starts the copy on the host; false with `err` when none is connected or the environment can't go in a line
+        bool startRemoteCopy(const Lobby &l, Match &m, const std::vector<std::string> &env, std::string &err);
         // DIAG <key=value>...: a page's report, journaled and filed under its player and lobby (never answered, never relayed)
         void diagReport(int c, const std::string &line);
         // a line of the server's own diagnostics, "src=server lobby=<code> <text>", to the journal and to the lobby's file
@@ -717,7 +776,8 @@ namespace wotm_net
         void pace(Match &m, const Lobby &l);
 
         ServerConfig cfg_;
-        Listener listener_, wsListener_;
+        Listener listener_, wsListener_, copyListener_;
+        std::vector<Clock::time_point> copyProofFails_;   // wrong proofs on the copy port within copyProofWindowMs
         std::vector<std::unique_ptr<Conn>> conns_;
         std::vector<std::unique_ptr<WsLink>> wsPending_;   // accepted, handshake not done yet
         std::vector<std::unique_ptr<WsPeer>> wsPeers_;     // browsers on /match
