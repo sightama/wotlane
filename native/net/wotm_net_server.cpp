@@ -2739,14 +2739,15 @@ namespace wotm_net
         }
         // a plain TCP connection only (never a browser's WebSocket), that is nobody in the lobby, proving the secret for its own nonce
         auto *tcp = dynamic_cast<LineSocket *>(c.link.get());
-        if (tcp && !c.hello && w[0] == "COPYHOST" && w.size() >= 2 && w[1] == std::to_string(copyhost::kVersion))
+        if (tcp && !c.hello && w[0] == "COPYHOST" && w.size() >= 3 && w[1] == std::to_string(copyhost::kVersion) && w[2].size() >= 16u &&
+            w[2].size() <= 64u)
         {
             c.copyNonce = copyhost::nonce();
-            c.link->sendLine("COPYCHALLENGE " + c.copyNonce);
+            c.link->sendLine("COPYCHALLENGE " + c.copyNonce + " " + copyhost::proof(cfg_.copySecret, "server", w[2]));
             return;
         }
         if (tcp && !c.hello && w[0] == "COPYPROOF" && w.size() >= 2 && !c.copyNonce.empty() &&
-            copyhost::sameProof(w[1], copyhost::proof(cfg_.copySecret, c.copyNonce)))
+            copyhost::sameProof(w[1], copyhost::proof(cfg_.copySecret, "host", c.copyNonce)))
         {
             if (copyHost_ >= 0)   // one host at a time: the newer (its machine restarted before the old connection closed)
             {

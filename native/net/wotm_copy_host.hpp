@@ -24,9 +24,11 @@ namespace wotm_net
 {
     namespace copyhost
     {
-        // the lines, on the server's TCP lobby port (never a browser's WebSocket); the host speaks first:
-        //   host:   COPYHOST <kVersion>                        server: COPYCHALLENGE <nonce> (ERROR copy-host-off: it takes none)
-        //   host:   COPYPROOF <proof(secret, nonce)>           server: COPYHOST ok (ERROR copy-host-refused, and it closes)
+        // the lines, on the server's TCP lobby port (never a browser's WebSocket); the host speaks first, and each side proves the
+        // secret for the other's nonce (the host runs what the server says: a stranger at the server's address must not be obeyed):
+        //   host:   COPYHOST <kVersion> <host nonce>
+        //   server: COPYCHALLENGE <nonce> <proof(secret, "server", host nonce)>   (ERROR copy-host-off: it takes none)
+        //   host:   COPYPROOF <proof(secret, "host", nonce)>   server: COPYHOST ok (ERROR copy-host-refused, and it closes)
         //   server: COPY START <id> <lobby> <NAME=value>...    the copy's environment, as the server gives its own child
         //   server: COPY STOP <id>                             SIGTERM, then SIGKILL kStopGraceMs later if it is still there
         //   server: COPY KILL <id>                             SIGKILL
@@ -36,8 +38,11 @@ namespace wotm_net
         // the exit status of a copy the host could not start (as a program execve could not run), and of one whose host went away
         constexpr int kStartFailed = 127, kHostGone = -2;
 
-        // hex HMAC-SHA1(secret, "wotm copy host " + nonce)
-        inline std::string proof(const std::string &secret, const std::string &nonce);
+        // hex HMAC-SHA1(secret, "wotm copy <who> " + nonce): `who` is the side proving ("host" or "server"), so a proof is never
+        // good reflected back
+        inline std::string proof(const std::string &secret, const std::string &who, const std::string &nonce);
+        // the variables a copy may get from the server: the game's own (WOTM_*, PS2X_*), never a loader's or the shell's
+        inline bool gameVariable(const std::string &nameValue);
         // compares two proofs in a time that does not depend on where they differ
         inline bool sameProof(const std::string &a, const std::string &b);
         // a fresh unguessable nonce (32 hex digits)
@@ -134,13 +139,21 @@ namespace wotm_net
 
     namespace copyhost
     {
-        inline std::string proof(const std::string &secret, const std::string &nonce)
+        inline std::string proof(const std::string &secret, const std::string &who, const std::string &nonce)
         {
             static const char *const hex = "0123456789abcdef";
             std::string out;
-            for (const uint8_t b : voice::hmacSha1(secret, "wotm copy host " + nonce))
+            for (const uint8_t b : voice::hmacSha1(secret, "wotm copy " + who + " " + nonce))
                 out += hex[b >> 4], out += hex[b & 15u];
             return out;
+        }
+
+        inline bool gameVariable(const std::string &nameValue)
+        {
+            const size_t eq = nameValue.find('=');
+            const std::string name = nameValue.substr(0, eq);
+            return eq != std::string::npos && (name.rfind("WOTM_", 0) == 0 || name.rfind("PS2X_", 0) == 0) &&
+                   name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string::npos;
         }
 
         inline bool sameProof(const std::string &a, const std::string &b)
@@ -217,10 +230,14 @@ namespace wotm_net
         std::string line;
         if (!link_.connect(cfg_.server, cfg_.port, 2000))
             return;
-        link_.sendLine("COPYHOST " + std::to_string(copyhost::kVersion));
+        const std::string mine = copyhost::nonce();
+        link_.sendLine("COPYHOST " + std::to_string(copyhost::kVersion) + " " + mine);
         if (!link_.readLine(line, 2000) || line.rfind("COPYCHALLENGE ", 0) != 0)
             return lost(line.empty() ? "no challenge" : line);
-        link_.sendLine("COPYPROOF " + copyhost::proof(cfg_.secret, line.substr(std::string("COPYCHALLENGE ").size())));
+        const std::vector<std::string> w = proto::words(line);   // COPYCHALLENGE <nonce> <the server's proof for mine>
+        if (w.size() != 3u || !copyhost::sameProof(w[2], copyhost::proof(cfg_.secret, "server", mine)))
+            return lost("the server did not prove the secret");
+        link_.sendLine("COPYPROOF " + copyhost::proof(cfg_.secret, "host", w[1]));
         if (!link_.readLine(line, 2000) || line != "COPYHOST ok")
             return lost(line.empty() ? "no answer to the proof" : line);
         proven_ = true;
@@ -254,8 +271,10 @@ namespace wotm_net
         for (size_t i = 4; i < w.size(); ++i)
         {
             const std::string &e = w[i];
-            if (e.rfind("WOTM_NET=", 0) == 0)   // the server says where it is from its own machine; from here it is cfg_.server
-                env.push_back("WOTM_NET=" + cfg_.server + e.substr(e.rfind(':')));
+            if (!copyhost::gameVariable(e))
+                log("copy %s: %s is not the game's, left out", id.c_str(), e.substr(0, e.find('=')).c_str());
+            else if (e.rfind("WOTM_NET=", 0) == 0)   // the server says where it is from its own machine; from here it is cfg_.server
+                env.push_back("WOTM_NET=" + cfg_.server + ":" + std::to_string(std::atoi(e.c_str() + e.rfind(':') + 1)));
             else if (e.rfind("PS2X_CD_IMAGE=", 0) != 0)   // the disc is this machine's
                 env.push_back(e);
         }

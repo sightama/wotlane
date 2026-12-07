@@ -541,9 +541,12 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   `wotm_server --copy-host <server>[:7777] --copy-secret-file <file> --sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso>
   [--sim-log <folder>]` (`native/net/wotm_copy_host.hpp`): the game files are that machine's, `<server>` is the server's internal
   address. `--sim-env`, `--server-clock` and `--thin-stream` stay on the server.
-- **Proof.** The copy host dials the server's TCP lobby port and proves the secret: `COPYHOST 1`, the server answers
-  `COPYCHALLENGE <nonce>` (fresh per connection), the host sends `COPYPROOF <hex HMAC-SHA1(secret, "wotm copy host " + nonce)>`,
-  the server answers `COPYHOST ok` or `ERROR copy-host-refused` and closes. A browser's WebSocket, a connection that sent `HELLO`, a
+- **Proof, both ways.** The copy host dials the server's TCP lobby port: `COPYHOST 1 <host nonce>`; the server answers
+  `COPYCHALLENGE <nonce> <proof>` (its nonce fresh per connection, its proof `HMAC-SHA1(secret, "wotm copy server " + host nonce)` in
+  hex), and a host that does not get the right proof hangs up (it obeys nobody else at that address); the host sends
+  `COPYPROOF <hex HMAC-SHA1(secret, "wotm copy host " + nonce)>`, the server answers `COPYHOST ok` or `ERROR copy-host-refused` and
+  closes. The lines themselves carry no MAC: the link belongs on the internal network, never across the internet. The host passes a
+  copy only the game's own variables (`WOTM_*`, `PS2X_*`), never a loader's (`LD_*`, `DYLD_*`) or the shell's. A browser's WebSocket, a connection that sent `HELLO`, a
   wrong proof or another connection's nonce are refused; a server with no secret answers `ERROR copy-host-off`. The secret is 16
   characters at least (`openssl rand -hex 32`). One host at a time: a newer proven one takes over (`ERROR copy-host-replaced` to the
   older). The host alone keeps the server idle (its slow poll).
@@ -559,8 +562,8 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   every 2 s.
 - **Diagnostics:** `event=copy_view rtt_ms= hash_wait_avg_ms= hash_wait_max_ms= frames=` every diagnostics period while a copy is
   in a fight (local or not): its round trip, and how long the frames every member had hashed waited for its hash.
-- **Checks:** `wotm_net_test copy_host` (a real copy host with a script in the game's place: its environment, the proof, stops,
-  exits, a host that goes away or comes late, the newer host) and `wotm_net_test servers_copy_view`. End to end:
+- **Checks:** `wotm_net_test copy_host` (a real copy host with a script in the game's place: its environment, the proof both ways, the
+  variables it passes, stops, exits, a host that goes away or comes late, the newer host) and `wotm_net_test servers_copy_view`. End to end:
   `sh tools/copy_selftest.sh --copy-host` (native, the copy host on loopback).
 ## The server clock
 

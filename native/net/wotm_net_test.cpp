@@ -8927,6 +8927,7 @@ namespace
     // ---- The copy host: the server's copy on another machine (docs/investigacoes/2026-12-07/on-demand-copy) ----
 
     const std::string kCopySecret = "a-test-secret-of-the-copy-host-0123";
+    const std::string kHostNonce = "0123456789abcdef0123456789abcdef";   // what a test's hand-made copy host sends in COPYHOST
 
     // the copy host's "game": /bin/sh running a script in the ELF's place. This one writes the environment it got, then runs until
     // SIGTERM, which it notes in stopped.txt
@@ -9114,8 +9115,9 @@ namespace
         CHECK(hostedCopyEnv(dir).size() > 0u);
     }
 
-    // only a connection that proved the secret for a nonce of its own is a copy host: copy lines from any other are a stranger's, a
-    // proof for another connection's nonce is refused, a browser's WebSocket can't be one, and a server with no secret takes none
+    // only a connection that proved the secret for a nonce of its own is a copy host (and the server proves it back for the host's
+    // nonce): copy lines from any other are a stranger's, a proof for another connection's nonce or the server's own proof reflected
+    // is refused, a browser's WebSocket can't be one, and a server with no secret takes none
     TEST(copy_host_must_prove_the_secret_on_its_own_connection)
     {
         const fs::path dir = tempDir("copyhostproof");
@@ -9128,29 +9130,80 @@ namespace
         stranger.sendLine("COPY EXIT x 3");
         CHECK(stranger.readLine(line, 2000) && line == "ERROR send HELLO first");
         CHECK(first.connect("127.0.0.1", cfg.port, 2000));
-        first.sendLine("COPYHOST 1");
-        CHECK(first.readLine(line, 2000) && line.rfind("COPYCHALLENGE ", 0) == 0u);
-        const std::string nonce = line.substr(std::string("COPYCHALLENGE ").size());
-        CHECK(nonce.size() == 32u);
+        first.sendLine("COPYHOST 1 " + kHostNonce);
+        CHECK(first.readLine(line, 2000));
+        auto w = p::words(line);   // COPYCHALLENGE <its nonce> <the server's proof for the host's nonce>
+        CHECK(w.size() == 3u && w[0] == "COPYCHALLENGE" && w[1].size() == 32u);
+        CHECK(w.size() == 3u && w[2] == wotm_net::copyhost::proof(kCopySecret, "server", kHostNonce));
+        const std::string nonce = w.size() == 3u ? w[1] : std::string();
         CHECK(replay.connect("127.0.0.1", cfg.port, 2000));
-        replay.sendLine("COPYHOST 1");
-        CHECK(replay.readLine(line, 2000) && line.rfind("COPYCHALLENGE ", 0) == 0u && line.substr(14) != nonce);
-        replay.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, nonce));   // another connection's nonce
+        replay.sendLine("COPYHOST 1 " + kHostNonce);
+        CHECK(replay.readLine(line, 2000) && p::words(line).size() == 3u && p::words(line)[1] != nonce);
+        replay.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, "host", nonce));   // another connection's nonce
         CHECK(replay.readLine(line, 2000) && line == "ERROR copy-host-refused");
         CHECK(waitFor([&] { return !replay.pump(); }, 2000));
-        first.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, nonce));
-        CHECK(first.readLine(line, 2000) && line == "COPYHOST ok");
+        first.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, "server", nonce));   // the server's proof, reflected
+        CHECK(first.readLine(line, 2000) && line == "ERROR copy-host-refused");
+        CHECK(waitFor([&] { return !first.pump(); }, 2000));
+        LineSocket honest;
+        CHECK(honest.connect("127.0.0.1", cfg.port, 2000));
+        honest.sendLine("COPYHOST 1 " + kHostNonce);
+        CHECK(honest.readLine(line, 2000) && p::words(line).size() == 3u);
+        honest.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, "host", p::words(line).at(1)));
+        CHECK(honest.readLine(line, 2000) && line == "COPYHOST ok");
         wotm_net::WsLink browser;
         std::string err;
         CHECK(browser.connect(wsUrl(cfg, "/lobby"), 2000, err));
-        browser.sendLine("COPYHOST 1");
+        browser.sendLine("COPYHOST 1 " + kHostNonce);
         CHECK(readUntil(browser, "ERROR") == "ERROR copy-host-refused");
         ServerConfig plain = worldConfig();
         RunningServer other(plain);
         LineSocket asks;
         CHECK(asks.connect("127.0.0.1", plain.port, 2000));
-        asks.sendLine("COPYHOST 1");
+        asks.sendLine("COPYHOST 1 " + kHostNonce);
         CHECK(asks.readLine(line, 2000) && line == "ERROR copy-host-off");
+    }
+
+    // the host checks the server too: anything else listening at the server's address, unable to prove the secret for the host's own
+    // nonce, gets no proof and starts nothing whatever it sends; and from a server that proved it the host takes only the game's own
+    // variables (WOTM_*, PS2X_*), never the loader's or the shell's
+    TEST(copy_host_checks_the_server_and_takes_only_the_games_variables)
+    {
+        const fs::path dir = tempDir("copyhostfake");
+        ServerConfig cfg;
+        cfg.port = freePort();
+        wotm_net::Listener fake;
+        CHECK(fake.listen(cfg.port, "127.0.0.1"));
+        const std::string start = "COPY START WRLD-1 WRLD WOTM_NET=127.0.0.1:" + std::to_string(cfg.port) +
+                                  " WOTM_SEED=7 PS2X_SKIP_MOVIES=1 LD_PRELOAD=/tmp/x.so DYLD_INSERT_LIBRARIES=/tmp/x.dylib HOME=/tmp";
+        // one connection from the host, answered with a server proof made with `secret`; then COPYHOST ok and a start, whatever came
+        auto serve = [&](const std::string &secret, std::string &proofSeen) {
+            LineSocket s;
+            std::string line;
+            CHECK(waitFor([&] { return fake.accept(s); }, 5000));
+            CHECK(s.readLine(line, 2000));
+            const auto w = p::words(line);
+            CHECK(w.size() == 3u && w[0] == "COPYHOST" && w[2].size() == 32u);
+            s.sendLine("COPYCHALLENGE " + kHostNonce + " " + wotm_net::copyhost::proof(secret, "server", w.size() == 3u ? w[2] : ""));
+            proofSeen = s.readLine(line, 1000) ? line : "";
+            s.sendLine("COPYHOST ok");
+            s.sendLine(start);
+            return s;
+        };
+        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
+        std::string seen;
+        {
+            LineSocket impostor = serve("a-guess-at-the-secret-of-the-host", seen);
+            CHECK(seen.rfind("COPYPROOF", 0) != 0u);
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            CHECK(!host.connected.load() && host.copies.load() == 0u && !fs::exists(dir / "env.txt"));
+        }
+        LineSocket server = serve(kCopySecret, seen);
+        CHECK(seen == "COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, "host", kHostNonce));
+        const auto env = hostedCopyEnv(dir);
+        CHECK(env.count("WOTM_SEED") && env.at("WOTM_SEED") == "7" && env.count("PS2X_SKIP_MOVIES"));
+        CHECK(env.count("WOTM_NET") && env.at("WOTM_NET") == "localhost:" + std::to_string(cfg.port));
+        CHECK(env.count("LD_PRELOAD") == 0u && env.count("DYLD_INSERT_LIBRARIES") == 0u && env.count("HOME") == 0u);
     }
 
     // one copy host at a time: a newer one that proves the secret (the machine restarted, its old connection not closed yet) takes over
@@ -9162,9 +9215,9 @@ namespace
         auto prove = [&](LineSocket &s) {
             std::string line;
             CHECK(s.connect("127.0.0.1", cfg.port, 2000));
-            s.sendLine("COPYHOST 1");
-            CHECK(s.readLine(line, 2000) && line.rfind("COPYCHALLENGE ", 0) == 0u);
-            s.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, line.substr(14)));
+            s.sendLine("COPYHOST 1 " + kHostNonce);
+            CHECK(s.readLine(line, 2000) && p::words(line).size() == 3u);
+            s.sendLine("COPYPROOF " + wotm_net::copyhost::proof(kCopySecret, "host", p::words(line).at(1)));
             CHECK(s.readLine(line, 2000) && line == "COPYHOST ok");
         };
         LineSocket older, newer;
