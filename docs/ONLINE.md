@@ -637,7 +637,8 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
 (section 8) and #305's design C.
 
 - **Asking for it:** the client says `thin=1` in its `HELLO` at wire level 10 and joins the world. In a fight on the server clock its
-  `MATCH` says `thin=1` (`Server::thinPlayerFor`); a client below 10, or a fight in lockstep, gets a member's `MATCH` and runs the game.
+  `MATCH` says `thin=1` (`Server::thinPlayerFor`); a client below 10, a fight in lockstep, a server with a spectate delay (its frames
+  would come that late), or a fight in progress whose copy is out gets a member's `MATCH` and runs the game.
 - **Its seat:** its samples are proposals like any member's on the server clock. Its game stops at the fight's first frame (as a thin
   spectator's), and from then on it takes a pad sample whenever one is due (`wotmThinSample`, `MatchClient::sampleDue`): when the
   frame it fills is within its delay of the frames sealed, as for a game that runs each frame once it is sealed. Seals it sees late (a
@@ -645,15 +646,21 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
   past its delay. It sends no hashes, so it is never in the quorum (`hashFrom` stays `kNoFrame`), and it never donates the fight's
   state.
 - **Joining a fight in progress:** `MATCH ... join=1 thin=1`. It takes a bot's seat with no state: the server asks no donor for one, its
-  game skips the drop-in (`wotm_dropin.inc`), and it says it is ready once its game stops at the fight. The server seats it at once,
-  from a frame its delay can reach, as a member outside the quorum.
+  game skips the drop-in (`wotm_dropin.inc`), and it says it is ready once its game stops at the fight. Its inputs start at the frame
+  being sealed when it connects, which the server tells it (`ThinStart`), and it keeps only the last 256 frames of them. The server
+  seats it at once, from a frame its delay can reach, as a member outside the quorum. A seat its last holder left starts over for it:
+  its frames start alone (none packed against the last holder's).
+- **The fight's hashes:** with no member seated that runs the game (bots and thin players only), the copy's hash is the fight's, so a
+  joiner that runs the game is checked against it.
 - **What it draws:** the frames of its own seat (it follows its seat as a thin spectator does), and the copy's sound (one listener).
   Nothing of the gameplay is predicted: a press shows once the server's frame with it comes back.
-- **Without the copy** it cannot play: when the copy leaves, each thin player is taken out ("the server's drawing of this fight stopped;
-  join again").
+- **Without the copy** it cannot play: when the copy leaves (it exits, or falls behind the room), each thin player is taken out ("the
+  server's drawing of this fight stopped; join again"); when the copy does not start, so is each one seated at the fight's start ("the
+  server could not draw this fight; join again").
 - **Checks:** `wotm_net_test thin_player_` (its samples drive its seat every frame and the copy runs them, it gets its seat's frames
-  and the fight goes on without its hashes; a joiner takes a bot's seat with no state; a page that stalls keeps its proposals within its delay; a client below level 10
-  plays as a member) and
+  and the fight goes on without its hashes; a joiner takes a bot's seat with no state, its inputs from the live frame; a page that
+  stalls keeps its proposals within its delay; a copy that falls behind takes it out and the fight goes on; it takes a seat another
+  thin player left; alone with bots it lets a joiner be checked by the copy; a client below level 10 plays as a member) and
   `tools/browser_mp_test/server_copy.mjs --clock --thin --thin-player` (a phone page joins the fight in progress as a thin player).
 
 ## Voice chat

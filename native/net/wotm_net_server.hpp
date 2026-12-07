@@ -592,8 +592,10 @@ namespace wotm_net
         bool thinFor(const Lobby &l, Match &m, const Conn &c);
         // a member from this connection is a thin player (docs/ONLINE.md "Thin players"): it runs no game and holds its seat by its samples
         // alone, so it sends no hashes and takes no state. It asked to only draw, its build knows thin players, and the fight runs on the
-        // server clock with the copy drawing
-        bool thinPlayerFor(const Match &m, const Conn &c) const;
+        // server clock with the copy drawing (live, for a fight in progress: `midFight`) and no spectate delay, in a seat a frame can name
+        bool thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight);
+        // the fight's thin players without the copy's drawing (it left, or never started): taken out, a reserved one too
+        void dropThinPlayers(Match &m, const std::string &why);
         // the thin spectators' and thin players' frames of the copy's drawing, a part at a time as each one's connection takes them
         void sendScenes(Match &m);
         void sendScene(Match &m, Slot &w);

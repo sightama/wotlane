@@ -3395,8 +3395,10 @@ uint8_t wotmNetSceneSeats() { return wotm_sync::g_net ? wotm_sync::g_net->sceneS
 bool wotmThinSample()
 {
     using namespace wotm_sync;
-    if (!g_net || g_net->watching() || g_net->localPlayer() < 0)
+    if (!g_net || g_net->watching() || g_net->localPlayer() < 0 || !g_inputPlay.empty())   // (a replay pushes no sample)
         return false;
+    g_taps.poll(sampleLocal(0).buttons, tapClockMs());   // a tap shorter than the wait for a seal reaches the next sample, as in netWaitFrame
+    netAwayUpdate();
     static const bool joiner = std::getenv("WOTM_NETJOIN") && std::strcmp(std::getenv("WOTM_NETJOIN"), "1") == 0;
     static uint32_t readyAt = wotm_net::MatchClient::kNoFrame;
     if (joiner && g_net->takeoverFrame() == wotm_net::MatchClient::kNoFrame && g_net->firstMissing() / 15u != readyAt)

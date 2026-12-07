@@ -9676,7 +9676,7 @@ namespace
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
         auto copy = playCopy(starts.wait());
-        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));   // far enough in that the fight's first frames are not live
         CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
         const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
         CHECK(match.count("thin") && match.at("thin") == "1" && match.count("join") && match.at("join") == "1");
@@ -9684,6 +9684,7 @@ namespace
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
         tia.play(tia.client.firstMissing());
+        CHECK(waitFor([&] { return tia.client.firstMissing() + 30u > static_cast<uint32_t>(ana->frame); }, 3000));   // from the live frame (ThinStart)
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
         const uint32_t takeover = tia.client.takeoverFrame();
         const size_t seat = static_cast<size_t>(tia.client.localPlayer());
@@ -9714,6 +9715,116 @@ namespace
         tia.play(tia.client.firstMissing());
         CHECK(waitFor([&] { return tia.lead > 0u && tia.frame > tia.stallAt + 120u; }, 15000));
         CHECK(tia.lead <= tia.delay + 1u && !ana->failed && !copy->failed);
+    }
+
+    // a thin player holding a seat when the copy falls behind (no hash within copyBehindMs, judged inside the hash check) is taken out
+    // with it, and the server goes on: the member keeps its fight
+    TEST(thin_player_is_taken_out_when_the_copy_falls_behind)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.copyBehindMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        tia.play(tia.client.firstMissing());
+        CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
+        copy->halt();   // its game stops; its connection stays (no hash of the frames the members hash)
+        CHECK(waitFor([&] { return tia.client.status() != MatchClient::Status::Running; }, 15000));
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 60; }, 10000) && !ana->failed);
+        LineSocket w;
+        hello(w, cfg.port);
+        w.sendLine("LIST");
+        CHECK(readUntil(w, "LOBBY").rfind("LOBBY WRLD", 0) == 0u);   // the server still answers
+    }
+
+    // a thin player takes a seat another thin player held and left: its inputs come from the live frame, not the last holder's, its
+    // frames start alone (none packed against the last holder's, here while a spectator keeps that seat drawn), and it keeps the seat
+    TEST(thin_player_takes_a_seat_left_by_a_player)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, b, t, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        SeatSceneSender sender(*copy);
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        const auto sceneOfSeat = [](ThinPlayer &tp, int seat) {
+            uint32_t frame = 0;
+            uint8_t drawn = 0xFF;
+            std::vector<uint8_t> got;
+            return waitFor([&] { return tp.client.takeScene(frame, got, &drawn) && drawn == seat && got == sceneOf(frame, static_cast<uint8_t>(seat)); },
+                           2000);
+        };
+        CHECK(joinWorld(b, cfg.port, "Bia", 10, "b1", "thin=1") == "JOINED WRLD");
+        ThinPlayer bia;
+        std::string err;
+        CHECK(bia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && bia.client.waitStarted(5000));
+        const int seat = bia.client.localPlayer();
+        bia.play(bia.client.firstMissing());
+        CHECK(waitFor([&] { return bia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
+        CHECK(sceneOfSeat(bia, seat));
+        MatchClient wes;   // follows the seat, so the copy keeps drawing it between its holders
+        ClientConfig wc = joinerConfig(cfg, watchThin(cfg, w, "Wes"));
+        wc.watch = true;
+        CHECK(wes.start(wc, err) && wes.waitStarted(5000));
+        wes.sendSceneSeat(static_cast<uint8_t>(seat));
+        CHECK(waitFor([&] { return (copy->client.sceneSeats() >> seat) & 1u; }, 5000));
+        bia.stop = true;
+        bia.thread.join();
+        bia.client.stop();
+        CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
+        const uint32_t left = static_cast<uint32_t>(ana->frame);
+        CHECK(waitFor([&] { return ana->frame > left + 60; }, 10000));
+        CHECK(joinWorld(t, cfg.port, "Tia", 10, "b1", "thin=1") == "JOINED WRLD");   // Bia's monster: her seat
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        ThinPlayer tia;
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.localPlayer() == seat);
+        tia.play(tia.client.firstMissing());
+        CHECK(waitFor([&] { return tia.client.firstMissing() + 30u > static_cast<uint32_t>(ana->frame); }, 3000));
+        CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
+        CHECK(sceneOfSeat(tia, seat));   // a key frame comes only every kKeyEvery: a frame packed against Bia's last is never unpacked
+        const uint32_t takeover = tia.client.takeoverFrame();
+        CHECK(waitFor([&] { return copy->frame > takeover + 400u; }, 20000));   // past behind-the-clock's 5 s and grace
+        CHECK(!copy->inputsOf(takeover + 380u).at(static_cast<size_t>(seat)).bot() && tia.client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !copy->failed);
+    }
+
+    // with only a thin player seated (no member's hash to agree with), a joiner that runs the game is checked by the copy's hashes and
+    // seated
+    TEST(thin_player_alone_lets_a_joiner_be_checked_by_the_copy)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket t, b;
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
+        Member tm;
+        tm.match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        CHECK(tm.match.count("thin"));
+        ThinPlayer tia;
+        ClientConfig tc = clientFor(cfg.port, tm);
+        tc.bots = p::seatList(tm.match.at("bots"), 8);
+        std::string err;
+        CHECK(tia.client.start(tc, err) && tia.client.waitStarted(5000));
+        tia.play(0);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 20000));
+        CHECK(!bia->failed && !copy->failed && tia.client.status() == MatchClient::Status::Running);
     }
 
     // a client that asks to only draw but does not know thin players (below proto::kWireThinPlayer) plays the fight as a member that runs it

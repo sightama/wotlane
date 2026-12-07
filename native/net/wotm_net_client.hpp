@@ -28,6 +28,7 @@ namespace wotm_net
         std::string token, buildId, configHash, name;
         std::vector<bool> bots;     // the seats the AI holds from the start (MATCH bots=, proto::seatList): their first frames are bot inputs
         bool lateJoin = false;      // MATCH join=1: this PC takes a bot's seat in a running fight (snapshot, catch-up, takeover)
+        bool thin = false;          // MATCH thin=1: this PC runs no game (it never waits for a frame, so its samples drop the old inputs)
         // MATCH watch=1: a spectator. It takes Welcome with proto::kWatcherSlot (no seat; any seat is refused), gets every seat's inputs
         // and sends acks and hashes only: pushSample and pushLocal do nothing, ready() is never sent. With lateJoin it gets the room's
         // state first, as a joiner does

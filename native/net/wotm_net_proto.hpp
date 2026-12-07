@@ -87,6 +87,7 @@ namespace wotm_net::proto
                       // 2026-12-06/thin-client), in order, for one seat's view; only a spectator at kWireThin that asked for it gets any
         SceneSeat,    // a thin spectator -> server: the seat it follows, whose frames it gets
         SceneSeats,   // server -> its copy: every seat thin spectators follow (a mask), so the copy draws a frame for each
+        ThinStart,    // server -> a thin player joining a fight in progress (it takes no state): the inputs it gets start at this frame
     };
 
     struct Join
@@ -195,6 +196,10 @@ namespace wotm_net::proto
     struct SceneSeats
     {
         uint8_t seats = 0;   // bit n: seat n is followed
+    };
+    struct ThinStart
+    {
+        uint32_t frame = 0;
     };
     struct Ready
     {
@@ -618,6 +623,18 @@ namespace wotm_net::proto
         Reader r(b, Type::SceneSeat);
         m.seat = r.u8();
         return r.done() && m.seat < kMaxPlayers;
+    }
+    inline std::vector<uint8_t> encode(const ThinStart &m)
+    {
+        Writer w(Type::ThinStart);
+        w.u32(m.frame);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, ThinStart &m)
+    {
+        Reader r(b, Type::ThinStart);
+        m.frame = r.u32();
+        return r.done();
     }
     inline std::vector<uint8_t> encode(const SceneSeats &m)
     {

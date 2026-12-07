@@ -828,7 +828,7 @@ namespace wotm_net
         s.stats = {};
         s.endedAt = s.seatedAt = {};
         s.halfRate = c.halfRate;
-        s.thin = thinPlayerFor(m, c), s.sceneSeat = static_cast<uint8_t>(seat);   // a thin player takes the seat with no state
+        s.thin = thinPlayerFor(m, c, static_cast<size_t>(seat), true), s.sceneSeat = static_cast<uint8_t>(seat);   // a thin player takes the seat with no state
         s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
         if (s.away)
             setAway(m, seat, false);
@@ -848,6 +848,7 @@ namespace wotm_net
         s.joiner = false;
         s.joined = false;
         s.thin = false;
+        s.scenePack.reset(), s.packSeat = 0xFF, s.sceneOut.clear(), s.scenePart = 0, s.sceneFrame = kNoFrame;   // its next holder's frames start alone
         s.ownFrom = s.stateSent = s.hashFrom = s.lastHash = 0;
         s.hasState = false;
         s.joinerHashes.clear();
@@ -1006,6 +1007,14 @@ namespace wotm_net
         s.gone = false;
         s.advised = s.path = m.delay;
         sendStartAndDrops(m, s);
+        if (s.thin)   // no state: its inputs from the frame being sealed, which it is told (its timeline starts there)
+        {
+            const uint32_t from = m.inputs.firstMissing();
+            s.need.assign(m.slots.size(), from);
+            s.sent = s.need;
+            send(s.peer, proto::kControl, proto::encode(proto::ThinStart{from}), true);
+            return;
+        }
         if (m.transfer.active && !m.transfer.complete && !m.transfer.unwanted)
         {
             s.need.assign(m.slots.size(), m.transfer.asked);
@@ -1191,12 +1200,7 @@ namespace wotm_net
             for (size_t ti = 0; ti < m.watchers.size(); ++ti)
                 if (m.watchers[ti].thin && !m.watchers[ti].gone)
                     dropWatcher(m, ti, "the server's drawing of this fight stopped; watch again");
-            for (size_t si = 0; si < m.slots.size(); ++si)   // a thin player sees nothing without it
-                if (m.slots[si].thin && !m.slots[si].gone && m.slots[si].peer)
-                {
-                    refuse(m.slots[si].peer, "the server's drawing of this fight stopped; join again");
-                    dropSlot(m, static_cast<int>(si));
-                }
+            dropThinPlayers(m, "the server's drawing of this fight stopped; join again");   // a thin player sees nothing without it
             return;
         }
         log("lobby %s: %s stopped watching%s%s", l.code.c_str(), w.name.c_str(), why.empty() ? "" : ": ", why.c_str());
@@ -2540,7 +2544,7 @@ namespace wotm_net
             s.country = c.country;
             s.via = c.path;
             s.halfRate = c.halfRate;
-            s.thin = thinPlayerFor(*m, c);
+            s.thin = thinPlayerFor(*m, c, static_cast<size_t>(i), false);
             if (s.thin)   // no game, no hashes: never in the quorum
                 s.hashFrom = kNoFrame, s.sceneSeat = static_cast<uint8_t>(i);
             m->monsters[static_cast<size_t>(i)] = c.pick.text();
@@ -2681,6 +2685,7 @@ namespace wotm_net
             m.watchers[at].gone = true;
             log("lobby %s: the server's copy of the fight did not start (%s): the fight goes on without it", l.code.c_str(), err.c_str());
             diagEvent(l, "event=sim_failed why=" + err.substr(0, err.find(' ')));
+            dropThinPlayers(m, "the server could not draw this fight; join again");
             return;
         }
         m.referee = static_cast<int>(at);
@@ -2689,9 +2694,23 @@ namespace wotm_net
         diagEvent(l, "event=sim_start");
     }
 
-    bool Server::thinPlayerFor(const Match &m, const Conn &c) const
+    bool Server::thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight)
     {
-        return c.thin && c.wire >= proto::kWireThinPlayer && cfg_.thinStream && m.clock.on;
+        return c.thin && c.wire >= proto::kWireThinPlayer && cfg_.thinStream && m.clock.on && cfg_.spectateDelayMs == 0 &&
+               seat < proto::kMaxPlayers && (!midFight || refereeOf(m));
+    }
+
+    void Server::dropThinPlayers(Match &m, const std::string &why)
+    {
+        for (size_t si = 0; si < m.slots.size(); ++si)
+        {
+            Slot &s = m.slots[si];
+            if (!s.thin || (s.gone && !s.joiner))
+                continue;
+            if (s.peer)
+                refuse(s.peer, why);
+            dropSlot(m, static_cast<int>(si), false);   // never a re-judge from here: the hash check may be the caller
+        }
     }
 
     bool Server::thinFor(const Lobby &l, Match &m, const Conn &c)
@@ -3106,6 +3125,13 @@ namespace wotm_net
                 r->lastHash = h.frame;
                 if (r->referee)   // the server's own copy: its hash is the referee's (checkHashes)
                 {
+                    // no member to agree with (bots and thin players only): the copy's hash is the fight's, which a joiner is checked by
+                    if (std::none_of(m->slots.begin(), m->slots.end(), [](const Slot &o) { return !o.gone && !o.bot && !o.thin && !o.joiner; }))
+                    {
+                        m->agreed[h.frame] = h.hash;
+                        if (m->agreed.size() > 512u)
+                            m->agreed.erase(m->agreed.begin());
+                    }
                     if (m->refereeHashes.size() < 1024u)
                         m->refereeHashes[h.frame] = Match::SlotHash{h.hash, std::move(h.blocks)};
                     checkHashes(*m);

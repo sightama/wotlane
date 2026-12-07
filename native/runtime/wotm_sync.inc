@@ -852,6 +852,7 @@ namespace wotm_sync
         // a world fight (MATCH bots=): the seats the AI holds from the start, and whether this PC joins it in progress (wotm_dropin.inc)
         c.bots = wotm_net::proto::seatList(std::getenv("WOTM_NETBOTS") ? std::getenv("WOTM_NETBOTS") : "", kControllers);
         c.lateJoin = std::getenv("WOTM_NETJOIN") && std::strcmp(std::getenv("WOTM_NETJOIN"), "1") == 0;
+        c.thin = wotmThin();
         c.watch = std::getenv("WOTM_NETWATCH") && std::strcmp(std::getenv("WOTM_NETWATCH"), "1") == 0;   // a spectator (MATCH watch=1)
         c.clock = g_netClock = std::getenv("WOTM_NETCLOCK") && std::strcmp(std::getenv("WOTM_NETCLOCK"), "1") == 0;   // MATCH clock=1
         g_net = std::make_unique<wotm_net::MatchClient>();
