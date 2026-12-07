@@ -80,8 +80,10 @@ step 'translated game'
 retail=$REPO/recomp/retail
 work=$REPO/recomp/work
 mkdir -p "$work"
-# the remap sites of slots 16 to 23 (config/d8_sites.csv): the translation is redone when they or the table's addresses change
+# the remap sites of slots 16 to 23 (config/d8_sites.csv): the translation is redone when they, the table's addresses or the runtime
+# patch (the recompiler that writes them) change
 python3 "$REPO/tools/d8_sites.py" --toml "$work/remap.toml"
+echo "# runtime patch $(sha1 "$REPO/tools/runtime_patch/wotm-runtime.patch")" >>"$work/remap.toml"
 if [ ! -f "$retail/register_functions.cpp" ] || ! cmp -s "$work/remap.toml" "$retail/.remap.toml"; then
     if [ ! -f "$rt/build_tools/build.ninja" ]; then
         run_logged "$logs/setup_tools_configure.log" cmake -S "$pr" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_BUILD_RUNTIME=OFF \
@@ -90,11 +92,15 @@ if [ ! -f "$retail/register_functions.cpp" ] || ! cmp -s "$work/remap.toml" "$re
     run_logged "$logs/setup_tools_build.log" cmake --build "$rt/build_tools"   # the recompiler as the patches have it now
     cp "$disc/SCUS_971.97" "$work/game.elf"
     (cd "$work" && run_logged "$logs/setup_analyzer.log" "$rt/build_tools/ps2xAnalyzer/ps2_analyzer" game.elf config.toml)
-    sed 's|^output = .*|output = "../retail/"|' "$work/config.toml" >"$work/config.toml.tmp" && mv "$work/config.toml.tmp" "$work/config.toml"
+    # into retail.new, which replaces recomp/retail only once it is whole: a failed translation keeps the previous one (whose stamp
+    # differs, so the next setup tries again)
+    sed 's|^output = .*|output = "../retail.new/"|' "$work/config.toml" >"$work/config.toml.tmp" && mv "$work/config.toml.tmp" "$work/config.toml"
     cat "$work/remap.toml" >>"$work/config.toml"
+    rm -rf "$retail.new"
+    (cd "$work" && run_logged "$logs/setup_recomp.log" "$rt/build_tools/ps2xRecomp/ps2_recomp" config.toml) || { rm -rf "$retail.new"; exit 1; }
+    cp "$work/remap.toml" "$retail.new/.remap.toml"
     rm -rf "$retail"
-    (cd "$work" && run_logged "$logs/setup_recomp.log" "$rt/build_tools/ps2xRecomp/ps2_recomp" config.toml)
-    cp "$work/remap.toml" "$retail/.remap.toml"
+    mv "$retail.new" "$retail"
 fi
 echo "$(find "$retail" -maxdepth 1 -name '*.cpp' | wc -l | tr -d ' ') translated files"
 

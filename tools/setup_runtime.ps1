@@ -101,10 +101,13 @@ Step 'translated game'
 $retail = Join-Path $repo 'recomp\retail'
 $work = Join-Path $repo 'recomp\work'
 New-Item -ItemType Directory -Force $work | Out-Null
-# the remap sites of slots 16 to 23 (config\d8_sites.csv): the translation is redone when they or the table's addresses change
+# the remap sites of slots 16 to 23 (config\d8_sites.csv): the translation is redone when they, the table's addresses or the runtime
+# patch (the recompiler that writes them) change
 $remap = Join-Path $work 'remap.toml'
 & python (Join-Path $repo 'tools\d8_sites.py') --toml $remap
 if ($LASTEXITCODE -ne 0) { Fail 'tools\d8_sites.py --toml failed' }
+$patchHash = (Get-FileHash -Algorithm SHA1 (Join-Path $repo 'tools\runtime_patch\wotm-runtime.patch')).Hash.ToLower()
+Add-Content $remap "# runtime patch $patchHash" -Encoding ascii
 $stamp = Join-Path $retail '.remap.toml'
 $stale = -not (Test-Path $stamp) -or ((Get-FileHash $stamp).Hash -ne (Get-FileHash $remap).Hash)
 if (-not (Test-Path (Join-Path $retail 'register_functions.cpp')) -or $stale) {
@@ -115,12 +118,20 @@ if (-not (Test-Path (Join-Path $retail 'register_functions.cpp')) -or $stale) {
     try {
         & "$rt\build_tools\ps2xAnalyzer\ps2_analyzer.exe" game.elf config.toml | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail 'ps2_analyzer failed' }
-        (Get-Content config.toml) -replace '^output = .*', 'output = "../retail/"' | Set-Content config.toml -Encoding ascii
+        # into retail.new, which replaces recomp\retail only once it is whole: a failed translation keeps the previous one (whose
+        # stamp differs, so the next setup tries again)
+        $fresh = "$retail.new"
+        (Get-Content config.toml) -replace '^output = .*', 'output = "../retail.new/"' | Set-Content config.toml -Encoding ascii
         Get-Content $remap | Add-Content config.toml -Encoding ascii
-        if (Test-Path $retail) { Remove-Item -Recurse -Force $retail }
+        if (Test-Path $fresh) { Remove-Item -Recurse -Force $fresh }
         & "$rt\build_tools\ps2xRecomp\ps2_recomp.exe" config.toml | Out-Null
-        if ($LASTEXITCODE -ne 0) { Fail 'ps2_recomp failed' }
-        Copy-Item $remap $stamp
+        if ($LASTEXITCODE -ne 0) {
+            if (Test-Path $fresh) { Remove-Item -Recurse -Force $fresh }
+            Fail 'ps2_recomp failed'
+        }
+        Copy-Item $remap (Join-Path $fresh '.remap.toml')
+        if (Test-Path $retail) { Remove-Item -Recurse -Force $retail }
+        Move-Item $fresh $retail
     } finally { Pop-Location }
 }
 $cpp = (Get-ChildItem $retail -Filter *.cpp).Count

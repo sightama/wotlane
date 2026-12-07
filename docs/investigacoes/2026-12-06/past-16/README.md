@@ -115,8 +115,9 @@ stays as it is, and only the instructions that turn a slot index into an address
   goes both ways: a step down from the table's first entry (the table minus one stride) lands back on slot 15.
 - **Address sites (`m_monsters`, `m_slotInteractive`):** the load or store whose address is entry 16 to 23 of those arrays (`this +
   0x1203C0` and up, where the fields after them start) is rebased onto native arrays of 8 more entries.
-- **The check is inline, its constants fixed at recompile time** (`TheGame` is at 0x2B35A0): `if (v - lo < span) v += delta`. In a
-  fight of 16 or fewer no value reaches those ranges, so it runs the original code to the bit, with no call.
+- **The check is inline, its constants fixed at recompile time** (`TheGame` is at 0x2B35A0): `if (g_wotmSlotsPast16 && v - lo < span)
+  v += delta`. The flag is set only for a fight past 16, so every other fight runs the original code to the bit, with no call. Without
+  it a fight of exactly 16 could move a value: a loop over 16 slots ends on slot 16's address, and `m_monsters[16]` is a live field.
 - **`EnemyInfo` (`s_info[16][15]`) and `Ai::m_opponents` (16 entries inside each `Monster`)** get hooks: the first widens to [24][23]
   behind its 9 users, the second keeps the 15 nearest.
 - **Safety nets:** the dataflow scanner and its site list are in the repo, with a test that fails (where the translated game is present)

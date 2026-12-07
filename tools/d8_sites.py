@@ -120,6 +120,17 @@ def same(a, b):
     return (a.ptr, a.stride, a.idx, a.k) == (b.ptr, b.stride, b.idx, b.k)
 
 
+def target_of(addr, op, ops):
+    """Where a branch (. + 4 + (n << 2)) or a j (func_<address>) goes; None for anything else"""
+    if not ops:
+        return None
+    m = TARGET.search(ops[-1])
+    if m:
+        return addr + 4 + (int(m.group(1), 16) << 2)
+    m = re.fullmatch(r'func_([0-9A-Fa-f]+)', ops[-1]) if op == 'j' else None
+    return int(m.group(1), 16) if m else None
+
+
 def join(old, new):
     """The value of a register where two paths meet. Two constants that differ become an index (a loop counter), or a stride term when
     they differ by a multiple of the stride (an offset stepped over the slots); once widened, the old constant stays, so loops converge"""
@@ -173,15 +184,12 @@ def scan_function(insns, tables=None):
                 after.pop(r, None)
             after['v0'] = V(ptr=True)   # a call's result may be a pointer
             return [(next_of(i), after)]
-        if op == 'j':
-            return []   # a tail call
         if op == 'jr':
             return [(at[t], after) for t in tables.get(addr, []) if t in at]
-        m = TARGET.search(ops[-1]) if ops else None
-        target = at.get(addr + 4 + (int(m.group(1), 16) << 2)) if m else None
-        out = [(target, after)] if target is not None else []
-        if op == 'b':
-            return out
+        t = target_of(addr, op, ops)
+        out = [(at[t], after)] if t in at else []
+        if op in ('b', 'j'):
+            return out   # a j out of the function is a tail call: nothing follows here
         likely = op.endswith('l') and op not in LINK_BRANCHES
         return out + [(next_of(i), before if likely else after)]
 
@@ -192,9 +200,8 @@ def scan_function(insns, tables=None):
     for i, (addr, op, ops) in enumerate(code):
         if is_branch(op):
             leaders.add(next_of(i))
-            m = TARGET.search(ops[-1]) if ops else None
-            if m and addr + 4 + (int(m.group(1), 16) << 2) in at:
-                leaders.add(at[addr + 4 + (int(m.group(1), 16) << 2)])
+            if target_of(addr, op, ops) in at:
+                leaders.add(at[target_of(addr, op, ops)])
             leaders.update(at[t] for t in tables.get(addr, []) if t in at)
 
     def run(start, regs, sites):
@@ -265,6 +272,9 @@ def step(regs, insn, sites):
         if op in LOADS:
             regs[reg(ops[0])] = V(ptr=True)   # a loaded value may be a pointer (a TheGame pointer field, a Monster)
         return
+    if op in ('mult', 'multu') and len(ops) == 2:
+        regs['lo'] = product(get(reg(ops[0])), get(reg(ops[1])))   # the two-operand form writes only LO (mflo reads it)
+        return
     rd = reg(ops[0]) if ops else None
     if rd is None or rd == 'zero' or op.startswith(('mt', 'c.', 'teq', 'tne', 'sync', 'syscall', 'cache')):
         return   # moves to other units and the like write no general register
@@ -289,6 +299,12 @@ def step(regs, insn, sites):
         a, i = get(reg(ops[1])), imm(ops[2])
         if a.k is not None and i is not None:
             v = V(a.ptr, a.stride, a.idx, (a.k | i) if op == 'ori' else a.k + s16(i & 0xFFFF))
+    elif op in ('subu', 'dsubu') and len(ops) == 3 and get(reg(ops[1])).ptr and get(reg(ops[2])).const() \
+            and stride_step(get(reg(ops[2])).k) and get(reg(ops[1])).k is not None:
+        # a pointer walking the slots down by subtracting the stride
+        k = get(reg(ops[1])).k % STRIDE
+        site('S', k)
+        v = V(ptr=True, stride=True, k=k)
     elif op in ('addu', 'daddu') and len(ops) == 3:
         a, b = get(reg(ops[1])), get(reg(ops[2]))
         p, c = (a, b) if a.ptr else (b, a)
@@ -305,32 +321,52 @@ def step(regs, insn, sites):
             v = V(a.ptr or b.ptr, a.stride or b.stride, a.idx or b.idx, None if a.k is None or b.k is None else a.k + b.k)
             if not a.ptr and not b.ptr and a.k is None and b.k is None:
                 v = V(idx=True, k=None)
-        if v.ptr is False and v.k is not None and GAME <= v.k < GAME + GAME_SIZE and not v.stride and not v.idx:
-            v = V(ptr=True, k=v.k - GAME)   # TheGame by its address
+        v = game_address(v)
         if v.ptr and v.stride and not (a.ptr and a.stride) and not (b.ptr and b.stride) and v.k is not None:
-            site('S', v.k)
+            site('S', v.k % STRIDE)   # the field within the slot (slot i + 1's field k is slot i's field k + stride)
     elif op in ('mult', 'multu') and len(ops) == 3:
-        a, b = get(reg(ops[1])), get(reg(ops[2]))
-        if (a.const() and a.k == STRIDE) or (b.const() and b.k == STRIDE):
-            v = V(stride=True)
-        elif a.const() and b.const():
-            v = V(k=(a.k * b.k) & 0xFFFFFFFF)
-        else:
-            v = V(idx=True)
+        v = product(get(reg(ops[1])), get(reg(ops[2])))
+        regs['lo'] = v
     elif op in ('sll', 'dsll') and len(ops) == 3:
         a = get(reg(ops[1]))
         v = V(k=(a.k << imm(ops[2])) & 0xFFFFFFFF) if a.const() else V(idx=True)
-    elif op in ('subu', 'dsubu', 'and', 'andi', 'or', 'xor', 'xori', 'srl', 'sra', 'dsrl', 'dsra', 'mflo', 'mfhi', 'slt', 'sltu',
+    elif op == 'mflo' and len(ops) == 1:
+        v = regs.get('lo', V(idx=True))
+    elif op in ('subu', 'dsubu', 'and', 'andi', 'or', 'xor', 'xori', 'srl', 'sra', 'dsrl', 'dsra', 'mfhi', 'slt', 'sltu',
                 'slti', 'sltiu', 'div', 'divu'):
         v = V(idx=True)
-    regs[rd] = v
+    regs[rd] = game_address(v)
+
+
+def product(a, b):
+    """The value of a multiply: the stride times an index is a stride term"""
+    if (a.const() and a.k == STRIDE) or (b.const() and b.k == STRIDE):
+        return V(stride=True)
+    if a.const() and b.const():
+        return V(k=(a.k * b.k) & 0xFFFFFFFF)
+    return V(idx=True)
+
+
+def game_address(v):
+    """A constant inside TheGame (lui with addiu, ori or addu) is TheGame as a pointer base plus that offset"""
+    if v.const() and GAME <= v.k < GAME + GAME_SIZE:
+        return V(ptr=True, k=v.k - GAME)
+    return v
+
+
+# What the recompiler's remap can move (tools/runtime_patch, CodeGenerator::withRemap): any other site would fail the translation
+MOVABLE = {'S': {'addu'}, 'M': {'lw', 'sw'}, 'I': {'lw', 'sw'}}
 
 
 def scan(recomp):
     found = []
     for path in sorted(glob.glob(os.path.join(recomp, '*_0x*.cpp'))):
         name = os.path.basename(path).rsplit('_0x', 1)[0]
-        for addr, kind, k in scan_text(open(path, errors='replace').read()):
+        text = open(path, errors='replace').read()
+        ops = {a: op for a, op, _ in parse_text(text)}
+        for addr, kind, k in scan_text(text):
+            if ops[addr] not in MOVABLE[kind]:
+                raise ValueError(f'd8_sites: {name} 0x{addr:X} is a {kind} site on {ops[addr]}, which the recompiler cannot move')
             found.append((name, addr, kind, k))
     return sorted(set(found), key=lambda s: s[1])
 
@@ -340,8 +376,9 @@ def in_arrays(off):
 
 
 def reaching(recomp, arrays_only=False):
-    """The functions that form this + 0x1203xx (lui 0x12 with a low half in 0x380..0x43F) or the slot stride (lui 1 with 0x1190).
-    arrays_only leaves out the ones that form only the scalar fields between and after the two arrays (m_gameMode, m_numMonsters...)"""
+    """The functions that form an offset in this + 0x120380..0x12043F or that address in TheGame (a lui and a low half, the low half in
+    an addiu, an ori or a load or store), or the slot stride up or down. arrays_only leaves out the ones that form only the scalar fields
+    between and after the two arrays (m_gameMode, m_numMonsters...)"""
     names = set()
     for path in glob.glob(os.path.join(recomp, '*_0x*.cpp')):
         lui = {}
@@ -354,10 +391,14 @@ def reaching(recomp, arrays_only=False):
                 base, low = (m.group(2), imm(m.group(1))) if m else (ops[1] if len(ops) == 3 else None, imm(ops[-1]))
                 if base not in lui or low is None:
                     continue
-                field = lui[base] == 0x12 and 0x380 <= (low & 0xFFFF) < 0x440
+                c = ((lui[base] << 16) | (low & 0xFFFF)) if op == 'ori' else ((lui[base] << 16) + s16(low & 0xFFFF))
+                c &= 0xFFFFFFFF
+                off = c - GAME if GAME <= c < GAME + GAME_SIZE else c
+                field = MONSTERS[0] <= off < INTERACTIVES[1] + 4
                 if field and arrays_only:
-                    field = in_arrays(0x120000 + (low & 0xFFFF))
-                if field or (lui[base] == 1 and low == 0x1190):
+                    field = in_arrays(off)
+                step = c - (1 << 32) if c & 0x80000000 else c
+                if field or (stride_step(c) and abs(step) <= 24 * STRIDE):   # a global's address can be a multiple too
                     names.add(os.path.basename(path).rsplit('_0x', 1)[0])
     return names
 
@@ -386,12 +427,13 @@ def read_table(header=HEADER):
 
 
 def windows(kind, k, table):
-    """The remap windows [(lo, span, delta)] of a site (32-bit words). S: a slot 16 to 23 pointer with field k onto the table, and a
-    step down from the table's first slot back onto slot 15. M and I: entries 16 to 23 of m_monsters or m_slotInteractive"""
+    """The remap windows [(lo, span, delta)] of a site (32-bit words). S: a slot 16 to 24 pointer with field k onto the table (slot 24
+    is the end pointer of a loop over 24 slots: it lands just past the table, so the loop's compare still meets it), and a step down
+    from the table's first slot back onto slot 15. M and I: entries 16 to 23 of m_monsters or m_slotInteractive"""
     if kind == 'S':
         delta = (table.slots - (SLOT0 + 16 * STRIDE)) & 0xFFFFFFFF
-        back = (table.slots + k - 0xB80 - 16 * STRIDE) & 0xFFFFFFFF
-        return [((GAME + k + 16 * STRIDE) & 0xFFFFFFFF, 8 * STRIDE, delta), (back, 16 * STRIDE, (-delta) & 0xFFFFFFFF)]
+        back = (table.slots + k - 0xB80 - STRIDE) & 0xFFFFFFFF
+        return [((GAME + k + 16 * STRIDE) & 0xFFFFFFFF, 9 * STRIDE, delta), (back, STRIDE, (-delta) & 0xFFFFFFFF)]
     lo, to = (GAME + MONSTERS[1], table.monsters) if kind == 'M' else (GAME + INTERACTIVES[1], table.interactives)
     return [(lo, 0x20, (to - lo) & 0xFFFFFFFF)]
 
