@@ -245,10 +245,12 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   browser until a page of the site loads again; a download or a choice a hidden page left waits until it shows again. Signed in, Delete
   all offers "Start fresh on this device" (the account keeps its saves; this browser neither downloads nor uploads until Restore from
   account, `fresh` in `wotlane.cloudSaves`) and "Delete everywhere" (`DELETE /api/saves` with the version this browser last synced, then
-  this browser's saves; other signed-in browsers keep theirs and send them up at their next sync). Restore from account shows while the
+  this browser's saves; another signed-in browser that synced before the deletion asks once, "Clear this device" (focused, its saves
+  kept as an automatic backup) or "Keep this device's saves and upload them", and sends nothing up before the answer, from the
+  `deleted` version in `/api/me`; a browser whose own saves came after it, or that never synced, uploads as usual). Restore from account shows while the
   account has saves and brings them in, this browser's kept as an automatic backup. A service out of reach keeps the section signed in;
   at page load it shows "Checking your account..." until the service answers. A sync that fails waits 30 s before the next
-  try, twice as long after each further failure, up to 30 min (the service allows 30 uploads an hour). A status line under the text says
+  try, twice as long after each further failure, up to 30 min (the service allows 30 uploads and deletions an hour). A status line under the text says
   "Saves synced 2 min ago", "Syncing..." or the error. No sync starts by itself while a choice waits or a game runs. With no game running in this browser and one
   sync at a time across its tabs (Web Lock `wotlane-saves`, which a game started meanwhile waits for before it reads its saves, `web/boot.js`), it compares this browser's saves (a SHA-256 of every file's name and bytes),
   the account's (version and hash) and what the two last agreed on (`localStorage` `wotlane.cloudSaves`, per email): only this browser
@@ -277,13 +279,13 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   its last renewal, and ends 90 days after its sign-in whatever happens; an account keeps at most 10 (a sign-in ends the oldest, and the
   session the browser sent). Each account has a random `gen` that its sessions carry: deleting the account, or signing out everywhere,
   ends every session for good, also when the same Google account signs up again. Routes: `GET /api/config` (the client id; 404 when
-  sign-in is off), `GET /api/me` (email and the saves' version, size, hash, upload time), `GET /api/saves` (the zip, `ETag` its version),
+  sign-in is off), `GET /api/me` (email, the saves' version, size, hash and upload time, and `deleted`: the version the saves were deleted at while none came since), `GET /api/saves` (the zip, `ETag` its version),
   `PUT /api/saves` (a zip of at most 512 KB with `X-Saves-Hash` and `If-Match: "<version>"` or `If-None-Match: *`; 412 with the server's
   version when another upload came first), `DELETE /api/saves` (`If-Match: "<version>"`: the newest and previous zips go and `saves.json`
   becomes `{version, deleted: true}`, so versions keep counting and a browser that saw an older one gets 412), `POST /api/auth/logout`, `POST /api/auth/logout-everywhere` (every session of the account; the
   saves stay), `DELETE /api/me` (delete my data: account, saves and every session).
   Every request that changes something sends `X-Wotlane: 1`. Limits: 10 sign-ins a minute per address, 20 new accounts a day per address,
-  30 uploads an hour per account (an IPv6 /64 counts as one address; each limit remembers at most 20000 keys), one upload body per account
+  30 uploads and deletions of the saves an hour per account (an IPv6 /64 counts as one address; each limit remembers at most 20000 keys), one upload body per account
   and 16 in all read at once (429, 503 with `Retry-After`), 30 s for a whole request (408), 2 GB of saves in all (then 507; the total is
   counted from disk once and kept up to date). Storage (`accounts/store.mjs`): one folder per account named by a hash
   of Google's `sub` (`account.json` with the email, `gen` and the account's session files; `saves-<version>.zip` for the newest and previous versions, written before `saves.json`

@@ -160,8 +160,8 @@ export function initSaves() {
     if (signedIn === 'in') {
       return confirm({
         text: `${text} Start fresh: this device starts over and your account keeps its saves as a backup (Restore from account brings ` +
-          'them back). Delete everywhere: this device\'s saves and your account\'s go; other signed-in devices keep theirs and send ' +
-          `them up at their next sync. ${backedUp}`,
+          'them back). Delete everywhere: this device\'s saves and your account\'s go; other signed-in devices ask whether to clear ' +
+          `theirs too or send them up. ${backedUp}`,
         ok: 'Start fresh on this device (your account keeps a backup)',
         run: deleteHere(() => account.startFresh()),
         alt: { ok: 'Delete everywhere (this device and your account)', run: deleteHere(() => account.deleteEverywhere()) },

@@ -1,6 +1,8 @@
 // ABOUTME: The Saves tab's Account section: sign in (the accounts service's /api/signin page), saves that sync with the account by themselves
 // ABOUTME: (web/auto_sync.js), the choice when both sides have new progress, Restore from account, sign out, and delete my account.
-import { accountsApi, syncSaves, settleConflict, forgetAccount, startFresh, restoreFromAccount, deleteEverywhere } from './cloud_saves.js';
+import {
+  accountsApi, syncSaves, settleConflict, settleDeleted, forgetAccount, startFresh, restoreFromAccount, deleteEverywhere,
+} from './cloud_saves.js';
 import { gameRunningElsewhere } from './gamelock.js';
 import { autoSync, syncedText } from './auto_sync.js';
 
@@ -17,7 +19,7 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
   const say = (text) => { $('accountMsg').textContent = text; };
   let email = null;
   let unreached = false;   // the service could not be reached at page load: signed in or not is still unknown
-  let pending = null;   // the conflict the choice on screen answers
+  let pending = null;   // what the choice on screen answers: a 'conflict' or a 'deleted' result of a sync
   let synced = null;    // when the last sync finished (ms), for the status line
   let downloaded = false;   // the last sync brought the account's saves in (what was here is kept as an automatic backup)
   let later = false;    // a hidden page's sync left a download or a choice for when the page shows again
@@ -45,20 +47,44 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
     $('accountConflictText').textContent = `This browser and your account both have progress the other lacks. This browser: ` +
       `${brief(conflict.local)}. Your account: ${brief(conflict.server)}. Which one do you keep? The other is kept as a backup.`;
     $('accountConflict').hidden = false;
+    note('This browser and your account both have new progress: choose which to keep in Settings, Saves.');
+  }
+
+  // the account's saves were deleted on another device after this browser last synced: asked once, before anything goes up
+  function askDeleted(deleted) {
+    pending = deleted;
+    $('accountDeletedText').textContent = 'Your saves were deleted on another device. Clear this device too, or keep this device\'s saves ' +
+      `(${brief(deleted.local)}) and upload them? Cleared saves are kept as an automatic backup.`;
+    $('accountDeleted').hidden = false;
+    $('clearHere').focus();
+    note('Your saves were deleted on another device: choose what to do with this browser\'s in Settings, Saves.');
+  }
+
+  // the front panel's line that a choice waits
+  function note(text) {
+    $('cloudNote').textContent = text;
     $('cloudNote').hidden = false;
+  }
+  function hideChoices() {
+    $('accountConflict').hidden = true;
+    $('accountDeleted').hidden = true;
+    $('cloudNote').hidden = true;
   }
 
   async function report(result) {
     pending = null;
-    $('accountConflict').hidden = true;
-    $('cloudNote').hidden = true;
+    hideChoices();
     if (result.state === 'conflict') {
       say('');
       ask(result);
+    } else if (result.state === 'deleted') {
+      say('');
+      askDeleted(result);
     } else if (result.state === 'error') {
       say(`Could not sync: ${result.message}`);
     } else if (result.state === 'later') {
-      later = true;
+      if (document.hidden) later = true;
+      else auto.request();   // the page showed again while this sync ran
       say(status());
     } else if (result.state === 'fresh') {
       say('This browser started fresh. Your account keeps its saves: Restore from account brings them here.');
@@ -115,22 +141,29 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
   window.addEventListener('pagehide', () => auto.flush());
 
   $('signIn').addEventListener('click', () => { location.href = '/api/signin'; });
-  // the choice answers the conflict on screen once: a second click while it applies does nothing
-  const settle = (keep) => {
-    const conflict = pending;
-    if (!conflict) return;
+  // a choice answers what is on screen once: a second click while it applies does nothing
+  const answer = (state, apply) => {
+    const asked = pending;
+    if (asked?.state !== state) return;
     pending = null;
     say('Syncing...');
-    exclusive(async () => settleConflict({ root: await root(), api, memory, keep, conflict }));
+    exclusive(async () => apply(asked, await root()));
   };
+  const settle = (keep) => answer('conflict', (conflict, at) => settleConflict({ root: at, api, memory, keep, conflict }));
   $('keepLocal').addEventListener('click', () => settle('local'));
   $('keepServer').addEventListener('click', () => settle('server'));
+  const settleGone = (keep) => answer('deleted', async (deleted, at) => {
+    const result = await settleDeleted({ root: at, api, memory, keep });
+    if (keep === 'clear') await refreshSaves();
+    return result;
+  });
+  $('clearHere').addEventListener('click', () => settleGone('clear'));
+  $('keepAndUpload').addEventListener('click', () => settleGone('local'));
   // the section after the account left this browser: no choice on screen, and nothing of the account kept here
   function signedOut(message) {
     say(message);
     pending = null;
-    $('accountConflict').hidden = true;
-    $('cloudNote').hidden = true;
+    hideChoices();
     forgetAccount(memory);
     show(null);
   }

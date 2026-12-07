@@ -468,6 +468,9 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
         <div id="accountConflict" class="confirm" role="alertdialog" aria-labelledby="accountConflictText" hidden>
           <p id="accountConflictText"></p>
           <div class="row"><button id="keepLocal">Keep this browser's</button><button id="keepServer">Keep the account's</button></div></div>
+        <div id="accountDeleted" class="confirm" role="alertdialog" aria-labelledby="accountDeletedText" hidden>
+          <p id="accountDeletedText"></p>
+          <div class="row"><button id="clearHere" class="main">Clear this device</button><button id="keepAndUpload">Keep this device's saves and upload them</button></div></div>
       </div>
     </section>
     <section id="panel-online" role="tabpanel" aria-labelledby="tab-online" hidden>

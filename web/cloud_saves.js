@@ -227,7 +227,7 @@ export async function restoreFromAccount({ root, api, memory }) {
 }
 
 // Deletes the account's saves (the caller deletes this browser's), only the version this browser last synced: saves another device sent
-// since are not deleted unseen. Other signed-in browsers keep theirs and send them up at their next sync
+// since are not deleted unseen. Other signed-in browsers that synced before ask what to do with theirs ('deleted')
 export async function deleteEverywhere({ api, memory }) {
   const me = await api.me();
   if (!me) throw new Error('you are signed out');
