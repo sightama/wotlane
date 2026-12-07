@@ -30,6 +30,7 @@ export class VoiceChat {
     this.track = null;
     this.talking = false;
     this.openMic = false;
+    this.micMuted = false;   // the player muted their own microphone: nothing is sent, held key or open mic
     this.muted = new Set();
     this.match = null;      // { names (seats in order), you }
     this.gates = new Map();
@@ -102,7 +103,12 @@ export class VoiceChat {
     this.applyTalk();
   }
 
-  applyTalk() { this.transport.send(this.on && this.track && (this.talking || this.openMic) ? this.track : null); }
+  setMicMuted(muted) {
+    this.micMuted = muted;
+    this.applyTalk();
+  }
+
+  applyTalk() { this.transport.send(this.on && this.track && !this.micMuted && (this.talking || this.openMic) ? this.track : null); }
 
   // the match's seats (names in seat order, this player's seat): proximity applies to them from the next frame
   setMatch({ names, you }) {
