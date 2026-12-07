@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store, SESSION_DAYS } from './store.mjs';
+import { Store, SESSION_DAYS, MAX_SESSION_DAYS, MAX_SESSIONS } from './store.mjs';
 
 const DAY = 86400_000;
 const HASH = 'a'.repeat(64);
@@ -158,10 +158,11 @@ test('session() says when it renewed the session, so the cookie can be renewed w
   const { store, tick } = fresh(t);
   const id = await store.signIn('sub-1', 'ana@example.com');
   const token = await store.startSession(id);
-  assert.deepEqual(await store.session(token), { account: id, renewed: false });
+  const brief = async () => { const s = await store.session(token); return { account: s.account, renewed: s.renewed }; };
+  assert.deepEqual(await brief(), { account: id, renewed: false });
   tick(DAY + 1);
-  assert.deepEqual(await store.session(token), { account: id, renewed: true });
-  assert.deepEqual(await store.session(token), { account: id, renewed: false });
+  assert.deepEqual(await brief(), { account: id, renewed: true });
+  assert.deepEqual(await brief(), { account: id, renewed: false });
 });
 
 test('a session ended while it is being renewed stays ended', async (t) => {
@@ -201,4 +202,114 @@ test('reading the newest saves retries once when two uploads landed between the 
   const r = await store.readNewest(id);
   assert.deepEqual(r, { version: 1, bytes: bytes('one') });
   assert.equal(await store.readNewest(await store.signIn('sub-2', 'b@example.com')), null);
+});
+
+test('a session started while its account was being deleted never comes back when the account is made again', async (t) => {
+  const { store } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  const [, late] = await Promise.allSettled([store.deleteAccount(id), store.startSession(id)]);
+  assert.equal(late.status, 'rejected');
+  assert.equal(late.reason.code, 'gone');
+  const token = await store.startSession(await store.signIn('sub-1', 'ana@example.com'));
+  assert.equal(await store.sessionAccount(token), id);
+});
+
+test('a session of a deleted account stays dead after the account is made again, even if its file survived', async (t) => {
+  const { dir, store, tick } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  const token = await store.startSession(id);
+  const file = join(dir, 'sessions', readdirSync(join(dir, 'sessions'))[0]);
+  const saved = readFileSync(file);
+  tick(DAY + 1);
+  await store.deleteAccount(id);
+  writeFileSync(file, saved);   // what a renewal that lost the race to the deletion writes back
+  await store.signIn('sub-1', 'ana@example.com');
+  assert.equal(await store.sessionAccount(token), null);
+});
+
+test('an account keeps at most MAX_SESSIONS sessions: a new one ends the oldest', async (t) => {
+  const { dir, store, tick } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  const tokens = [];
+  for (let i = 0; i < MAX_SESSIONS + 2; i++) {
+    tokens.push(await store.startSession(id));
+    tick(1000);
+  }
+  assert.equal(await store.sessionAccount(tokens[0]), null);
+  assert.equal(await store.sessionAccount(tokens[1]), null);
+  for (const token of tokens.slice(2)) assert.equal(await store.sessionAccount(token), id);
+  assert.equal(readdirSync(join(dir, 'sessions')).length, MAX_SESSIONS);
+});
+
+test('a session ends MAX_SESSION_DAYS after sign-in however often it is used', async (t) => {
+  const { store, tick } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  const token = await store.startSession(id);
+  let days = 0;
+  while (await store.sessionAccount(token)) {
+    tick(DAY);
+    days++;
+    assert.ok(days <= MAX_SESSION_DAYS, 'still alive past the cap');
+  }
+  assert.equal(days, MAX_SESSION_DAYS);
+});
+
+test('session() gives the seconds the cookie has left, never past the cap', async (t) => {
+  const { store, tick } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  const token = await store.startSession(id);
+  assert.equal((await store.session(token)).maxAge, SESSION_DAYS * 86400);
+  for (let d = 0; d < MAX_SESSION_DAYS - 10; d++) {
+    tick(DAY);
+    await store.session(token);
+  }
+  tick(DAY);
+  const late = await store.session(token);
+  assert.equal(late.renewed, true);
+  assert.equal(late.maxAge, 9 * 86400);
+});
+
+test('signing out everywhere ends every session of the account and keeps its saves', async (t) => {
+  const { store } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  const other = await store.signIn('sub-2', 'bia@example.com');
+  const keep = await store.startSession(other);
+  const a = await store.startSession(id);
+  const b = await store.startSession(id);
+  await store.writeSaves(id, bytes('one'), { ifMatch: null, hash: HASH });
+  await store.endAllSessions(id);
+  assert.equal(await store.sessionAccount(a), null);
+  assert.equal(await store.sessionAccount(b), null);
+  assert.equal(await store.sessionAccount(keep), other);
+  assert.deepEqual(await store.readSaves(id), bytes('one'));
+  assert.equal(await store.sessionAccount(await store.startSession(id)), id);
+});
+
+test('the expired-session sweep also drops sessions whose account is gone', async (t) => {
+  const { dir, store } = fresh(t);
+  const id = await store.signIn('sub-1', 'ana@example.com');
+  await store.startSession(id);
+  const file = readdirSync(join(dir, 'sessions'))[0];
+  const saved = readFileSync(join(dir, 'sessions', file));
+  await store.deleteAccount(id);
+  writeFileSync(join(dir, 'sessions', file), saved);
+  await store.sweepSessions();
+  assert.deepEqual(readdirSync(join(dir, 'sessions')), []);
+});
+
+test('total disk use stays right across uploads and deletions without walking every account again', async (t) => {
+  const { dir, store } = fresh(t);
+  const a = await store.signIn('sub-1', 'a@example.com');
+  const b = await store.signIn('sub-2', 'b@example.com');
+  await store.writeSaves(a, new Uint8Array(1000), { ifMatch: null, hash: HASH });
+  assert.equal(await store.savesBytes(), 1000);
+  await store.writeSaves(a, new Uint8Array(500), { ifMatch: 1, hash: HASH });
+  await store.writeSaves(a, new Uint8Array(300), { ifMatch: 2, hash: HASH });
+  await store.writeSaves(b, new Uint8Array(200), { ifMatch: null, hash: HASH });
+  assert.equal(await store.savesBytes(), 1000 - 1000 + 500 + 300 + 200);
+  writeFileSync(join(dir, 'accounts', b, 'saves-7.zip'), 'x'.repeat(50));   // not seen until b's next upload: the count is kept, not walked
+  assert.equal(await store.savesBytes(), 1000);
+  await store.deleteAccount(a);
+  assert.equal(await store.savesBytes(), 200);
+  assert.equal(await new Store(dir).savesBytes(), 250, 'a new store counts what is on disk once');
 });
