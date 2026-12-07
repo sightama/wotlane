@@ -66,6 +66,13 @@ public:
     {
         votes_.erase(std::remove_if(votes_.begin(), votes_.end(), [member](const auto &v) { return v.first == member; }), votes_.end());
     }
+    std::string choiceOf(int member) const
+    {
+        for (const auto &v : votes_)
+            if (v.first == member)
+                return v.second;
+        return {};
+    }
     void clear() { votes_.clear(); }
     // keeps the votes of the members `keep(member)` accepts: a member who left the world takes theirs back
     template <class Keep> void retain(Keep keep)

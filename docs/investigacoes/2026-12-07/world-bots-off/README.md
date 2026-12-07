@@ -1,0 +1,107 @@
+# Global world: "bots off" design note
+
+Date: 2026-12-07
+Base: `origin/wip/browser`
+
+Lane's request: when the first player joins the global world (`WRLD`) and starts the `--world-wait` countdown, give them a button/setting to turn bots off. Reason: friends may show up later, and bot monsters are annoying when nobody else is there.
+
+## Current engine constraints
+
+- **Fixed monster array at stage load.** `userintMainDirect` (`native/runtime/wotm_overrides.cpp`) sets `m_numPlayers = min(WOTM_PLAYERS, 4)` and `m_numAIs` once on stage load. The game cannot load a new monster model or allocate a new monster slot mid-fight without reloading the stage.
+- **Seats 1-4 vs seats 5-N.** In `Server::startMatch` (`native/net/wotm_net_server.cpp`), a drop-in world fight (`m->dropIn`) always seats all `cfg_.maxPlayers` (8 by default, up to 16 with `--players`). Unoccupied seats in 1-4 are listed in `WOTM_NETBOTS`, which sets `g_aiVsAiMask` (`wotm_overrides.cpp:3290`) and runs them under game AI for the entire fight; they are never takeable (`Server::kFirstTakeableSeat = 4`). Unoccupied seats in 5-N are pad-AI slots (`wotm_multi.inc`) that switch per frame between AI and pad based on `PadState::kBotMark` (`wotm_lockstep.hpp`). Extra monsters from `--world-monsters > seats` are game-only AIs past the seats.
+- **Alone in the city already works.** `wotm_overrides.cpp:3256` already supports `WOTM_PLAYERS=1` and `WOTM_MATCH=<monster>,<stage>` ("alone on the stage, no AI").
+- **Simulation id (`tools/build_id.py`).** `wotm_net_server.{hpp,cpp}` are `SERVER_ONLY` (changes do not fork the sim id). `wotm_net_proto.hpp`, `wotm_confighash.hpp`, `wotm_multi.inc`, `wotm_overrides.cpp`, and `wotm_world.inc` are all in `SIMULATION` (any edit forks the sim id and requires rebuilding native, wasm, and the server copy).
+- **World rotation auto-rejoin already exists.** `Server::rotateWorld` sends `WORLD WRLD rotating ...` and `Reject world-rotating ...`; `web/front.js` saves identity with `storeWorldRejoin` (`web/world.js`), reloads, and rejoins automatically (retrying `world-busy` up to 10 times).
+
+## 1. Options for what "bots off" means
+
+### Option (a1): Seat only the humans, no drop-in (late joiners wait)
+
+`startMatch` sets `players = humans`, `m->dropIn = false`, no bot seats, no `--world-monsters` extras.
+
+- **Lines of code:** ~100 LOC (server ~50, web ~50, runtime 0).
+- **Sim id / wire level / config hash:** Zero runtime or config-hash changes. Sim id unchanged unless `kWire` is bumped in `wotm_net_proto.hpp` (see Wire note below).
+- **Drop-in and server copy:** Drop-in is off for the fight; late joiners get `ERROR world-busy` until everyone leaves or the fight rotates (default 600 s). Non-thin mid-fight watchers get `watch-unsupported` (thin spectators still work). Server copy (`--sim-exe`), server clock, and seated thin players work with `players = humans` (low CPU).
+- **Gameplay oddities:** Clean empty city and 60 Hz for 1-2 humans, **but fails Lane's reason** because friends who arrive after the 15 s countdown are locked out for up to 10 minutes.
+
+### Option (a2): Seat only the humans; restart the fight on the same city when a friend joins
+
+`startMatch` seats only the humans (`players = humans`, `m->dropIn = false`, no `--world-monsters` extras). While the running fight has `botsOff` and `fighters < maxPlayers`, a mid-fight `JOIN WRLD` triggers a restart on the same stage (same path as `rotateWorld`: `WORLD WRLD restarting stage=<city> next=<city>` and `Reject world-restarting ...`). Existing fighters auto-rejoin via `storeWorldRejoin` (with a short countdown or immediate restart), `botsOff` stays sticky until the world truly empties after a grace window (or is carried by the incoming joiner), and the friend joins the fresh fight with them.
+
+- **Lines of code:** ~200-260 LOC (server ~130, web ~80-110, runtime 0).
+- **Sim id / wire level / config hash:** Zero runtime or config-hash changes. Sim id unchanged if we avoid editing `wotm_net_proto.hpp` (see Wire note below); forks sim id only if `kWire` is bumped to 11.
+- **Drop-in and server copy:** No snapshot transfer needed. Every mid-fight joiner tears down the match, restarts the server copy (`--sim-exe`) with the new human count, and reloads existing fighters' and watchers' pages (~5-10 s). Works with `--server-clock`, thin spectators, and thin players at match start. Non-thin watchers can still join from frame 0 on restart. Needs a simple cooldown (e.g. 15-30 s) so join/leave spam cannot repeatedly reset an active fight.
+- **Gameplay oddities:**
+  - Empty city with zero bots and zero statues; 60 Hz for 1-2 humans; lowest CPU on clients and server copy.
+  - All 8 seats (including seats 2-4) are available for friends, instead of capping a solo starter at 5 humans (seat 1 + seats 5-8).
+  - Tradeoff: every friend arriving mid-fight resets city destruction and kill/grow streaks and causes a ~5-10 s reload for everyone already in the city. Fine when 1 player was roaming alone; noticeable if 2+ friends are already fighting and a 3rd arrives later.
+
+### Option (b1): Keep drop-in seats, server sends neutral inputs instead of bot inputs (motionless statues)
+
+`startMatch` still sets `players = cfg_.maxPlayers` (8) and `m->dropIn = true`, omits `--world-monsters` extras, and sets `m->bots = ""` (empty, identical to an 8-human world fight). On the server, unoccupied seats stay `s.bot = true` (so `takeableSeat` still hands seats 5-8 to drop-in joiners), but `fillBots`, `sealFrame`, and `onReady` send `PadState{}` (neutral, no `kBotMark`) instead of `PadState::botInput()`. Because `WOTM_NETBOTS=""` is set-but-empty: `g_aiVsAiMask` stays 0 (`wotm_overrides.cpp:3290`), `g_takeable` stays true (`wotm_multi.inc:85`), and `wotm_dropin.inc:87` stays enabled.
+
+- **Lines of code:** ~100-130 LOC (server ~50, web ~50-70, runtime 0).
+- **Sim id / wire level / config hash:** Zero runtime or config-hash changes (reuses the existing `WOTM_NETBOTS=""` path). Sim id unchanged unless `kWire` is bumped.
+- **Drop-in and server copy:** Full seamless drop-in works unchanged (seats 5-8, donors, server copy, server clock, thin spectators, thin players, mid-fight watchers). Leaving hands seat 5-8 back to neutral/idle.
+- **Gameplay oddities:**
+  - **7 motionless statue monsters stand in the arena** (3 of them in seats 2-4 can never even be taken over by drop-in).
+  - Under default `--world-mods glass,grow,kills`, players can punch the statues for free kills and max `grow` size before friends arrive.
+  - Still runs 8 monsters at 30 Hz (same CPU cost as a full 8-player fight), and caps drop-in at 5 humans total if 1 player started alone (seats 2-4 stay permanently idle).
+
+### Option (b2): Keep drop-in seats, engine hides/parks unoccupied bot seats until a human takes them
+
+`startMatch` keeps `players = cfg_.maxPlayers` (8) and `m->dropIn = true` (no `--world-monsters` extras), and passes a new flag (e.g. `MATCH bots_off=1` -> `WOTM_NETBOTS_HIDE=1`, added to `wotm_confighash.hpp`). In the runtime (`wotm_multi.inc`, `wotm_overrides.cpp`, `wotm_world.inc`), unoccupied seats (1-4 permanently, 5-N while `g_seats[k].ai == 1`) are parked: hidden (`hierSetCsDrawMe(0)`, `setShadowOnOff(0)`), invulnerable/out (`m_out = 1`, `takeDamage` ignored, `Monster::update` / collision / lock-on / enemy bars skipped). On the frame `kBotMark` clears (a human takes over seat 5-N), the monster unparks and spawns fresh at full health; when the human leaves (`kBotMark` returns), it parks again.
+
+- **Lines of code:** ~280-380 LOC (server ~60, web ~60, runtime ~160-240 + native determinism/rollback/drop-in tests).
+- **Sim id / wire level / config hash:** **Forks the simulation id** (edits `SIMULATION` files), adds an env var to `wotm_confighash.hpp`, and bumps `kWire` to 11 in `wotm_net_proto.hpp` (clients below 11 cannot join a parked-bots fight). Requires rebuilding native, wasm, and server copy and deploying together.
+- **Drop-in and server copy:** Full seamless drop-in with zero reload (donors, server copy, server clock, thin spectators, thin players, mid-fight watchers all work once updated to the new build). Parked state lives in `seatsPiece` (already in the rollback snapshot).
+- **Gameplay oddities:**
+  - Empty city when alone, no statues to farm, seamless zero-reload drop-in when friends arrive, fresh spawn on takeover.
+  - High engine risk: must verify every PS2 subsystem that iterates `m_monsters` (lock-on targeting, camera framing, collision, `gameResolveLifeAndDeath`, enemy bars, radar/HUD, thin-stream capture, rollback) so parked seats never cause phantom hits, camera snaps, or desyncs.
+  - Still runs 8 monster slots at 30 Hz and still limits a solo starter to 5 total humans (seats 2-4 remain permanently parked).
+
+### Summary table
+
+| Option | LOC | Sim id fork? | Config hash? | Seamless drop-in? | Empty city (no statues)? | 60 Hz for 1-2p & all 8 seats? |
+|---|---|---|---|---|---|---|
+| (a1) Humans only, wait | ~100 | No* | No | No (locked out) | Yes | Yes |
+| (a2) Humans only, restart on join | ~230 | No* | No | Reload (~5-10 s) | Yes | Yes |
+| (b1) Server-only neutral inputs | ~115 | No* | No | Yes (seats 5-8) | No (7 statues, farmable) | No (30 Hz, max 5p from solo) |
+| (b2) Engine hides/parks seats | ~330 | Yes | Yes | Yes (seats 5-8) | Yes | No (30 Hz, max 5p from solo) |
+
+*Sim id stays unchanged unless `kWire` is bumped in `native/net/wotm_net_proto.hpp` (which is in `SIMULATION`).
+
+## 2. Control, wire protocol, and UI
+
+- **Who controls it:** The fighter who starts the `--world-wait` countdown (`Lobby::worldStarter`, set in `addMember` when `!l.worldCounting && !l.match && !c.watcher`).
+  - Only during the countdown (`!l.match && l.worldCounting`). Once the fight starts, changing bots is refused (`ERROR the fight has already started`).
+  - Non-starters and watchers are refused (`ERROR only the player who started the countdown can change bots`).
+  - If the starter leaves during the countdown, control passes to the next waiting fighter (`fighters(l).front()`). If all fighters leave during the countdown (even if watchers remain), `worldCounting`, `worldStarter`, and `worldBotsOff` reset cleanly.
+  - All other world settings (`stage`, `wins`, `mods`, `voice`, `watch`) and commands (`START`, `KICK`, `OWNER`) remain fixed and refused.
+- **Wire protocol:**
+  - Client -> Server: `SET bots=0` or `SET bots=1` (in `Server::setLobby`, when `l.world`, allow only `bots=0|1` from `worldStarter` while counting; any other key or bad state returns an `ERROR`).
+  - Server -> Clients (`sendWorld`): append `bots=0` (or `bots=1`) and, while waiting/counting, `starter=<name>` to the `WORLD` line, e.g.:
+    `WORLD WRLD waiting seats=1/8 stage=9 start_in=14 bots=0 starter=Ana watching=0`
+  - **Wire-level note (`kWire` vs sim id):** `docs/ONLINE.md` ("Wire versions") says `kWire` moves when an optional field is added, but `wotm_net_proto.hpp` is in `SIMULATION` (`tools/build_id.py`), so bumping `kWire` to 11 forks the simulation id. Existing web clients at wire 2-10 parse `WORLD` via `parseLine` + `parseWorld` (`web/lobby.js`), which safely ignores unknown `key=value` fields (similar to how `SETTINGS ... voice=0` was added without bumping `kWire`), and native clients have `wire=0` and never receive `WORLD`. For an engine option like (b2), bumping `kWire=11` comes for free with the sim-id fork; for a server+web option like (a2), keeping `kWire=10` avoids a sim-id fork and lets the server + page deploy without rebuilding wasm/native/sim-exe.
+- **World page UI (`web/index.html`, `web/front.js`, `web/world.js`):**
+  - On the world waiting card (`showWorldCard`), add a toggle button `#worldBots` in `.actions` next to `#leave`, styled like `#voiceToggle`:
+    `<button id="worldBots" type="button" hidden aria-pressed="true">Bots: on</button>`
+  - Visible only while `!w.fighting && !w.rotating && !spectating && w.starter === myName`. Clicking sends `SET bots=0` or `SET bots=1` and updates on the next `WORLD` line.
+  - Hidden for other waiting fighters and watchers; `worldStatusLine` appends ` Bots off.` whenever `w.bots === false` (leaving the default `Bots: on` text unchanged).
+  - For (a2), `worldSummary` on the front panel still shows the fight as joinable when `w.count < w.max` (for a bots-off fight, `lobbyLine` reports human count `< max`, so friends see e.g. `1 of 8 fighting. A fight is on: join takes a free seat.` and clicking Join brings them in).
+
+## 3. Recommendation
+
+**Recommend Option (a2): seat only the humans, and restart the fight on the same city when a friend joins mid-fight.**
+
+Why (a2) over the others:
+1. **Matches Lane's goal cleanly:** When alone, the city is truly empty (no annoying bots, no motionless statues, no free kill/grow farming), runs at 60 Hz instead of 30 Hz, and uses minimal CPU on both the browser and `--sim-exe`.
+2. **Friends who show up later can actually join, up to all 8 seats:** Unlike (a1), friends are not locked out until rotation. Unlike (b1)/(b2), seats 2-4 are not wasted, so a solo starter can end up in a full 8-human bots-off fight.
+3. **Zero engine/desync risk and zero simulation-id fork:** Reuses the existing `rotateWorld` + `storeWorldRejoin` reload flow with no PS2 guest memory hooks, no rollback/lock-on/collision edge cases, and no wasm/native/server-copy rebuild required.
+4. **Honest tradeoff:** A mid-fight joiner triggers a ~5-10 s reload and resets the stage/streaks for players already in the city. We should include a short restart cooldown (e.g. 15 s) or keep the restart countdown short (e.g. 3 s while rejoining) so joining feels snappy and cannot be grief-spammed.
+
+If seamless zero-reload drop-in during multi-human fights is more important than 60 Hz / 8-human seats / avoiding a sim-id fork, **Option (b2)** is the right alternative (with higher scope and full native + wasm + copy verification).
+
+### Questions for coordinator before Phase 2
+1. Confirm option: proceed with **(a2)** (humans-only + restart on mid-fight join), or prefer **(b2)** (engine-parked drop-in seats) or **(b1)** (server-only neutral statues)?
+2. If **(a2)**: should we keep `kWire=10` (avoid touching `wotm_net_proto.hpp` so the simulation id stays unchanged, sending `bots=`/`starter=` on `WORLD` to wire >= 2 like `SETTINGS voice=0`), or bump `kWire=11` in `wotm_net_proto.hpp`?

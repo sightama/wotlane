@@ -9956,6 +9956,399 @@ namespace
         CHECK(!ana.failed && !copy->failed);
     }
 
+    // ---- Global world: bots off (docs/investigacoes/2026-12-07/world-bots-off) ----
+
+    // bots-on world lines stay byte-identical: no starter=, bots=, locked=, or restart_in= on WORLD, SETTINGS, or LOBBY
+    TEST(world_bots_off_leaves_bots_on_lines_byte_identical)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 200;
+        RunningServer rs(cfg);
+        LineSocket a, probe;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        const std::string w = readUntil(a, "WORLD ");
+        CHECK(w.find("starter=") == std::string::npos && w.find("bots=") == std::string::npos &&
+              w.find("locked=") == std::string::npos && w.find("restart_in=") == std::string::npos);
+        readUntil(a, "MATCH");
+        hello(probe, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        probe.sendLine("LIST");
+        const std::string listed = readUntil(probe, "LOBBY WRLD");
+        CHECK(listed.find("bots=") == std::string::npos);
+    }
+
+    // the first fighter to join the waiting world (the countdown starter) may turn bots off during the countdown; the fight then seats
+    // only the humans with no bots or --world-monsters extras, and other settings stay fixed
+    TEST(world_bots_off_starter_toggles_during_countdown_and_seats_only_humans)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600;
+        cfg.worldMonsters = 12;
+        cfg.worldBuild = "b1";
+        std::mutex envMu;
+        std::map<std::string, std::string> copyEnv;
+        cfg.simStart = [&](const std::vector<std::string> &env) {
+            std::lock_guard<std::mutex> lk(envMu);
+            copyEnv.clear();
+            for (const std::string &e : env)
+                if (const size_t eq = e.find('='); eq != std::string::npos)
+                    copyEnv[e.substr(0, eq)] = e.substr(eq + 1);
+            return true;
+        };
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "WORLD ").find("bots=0") == std::string::npos);
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        CHECK(readUntil(b, "WORLD ").find("bots=0") == std::string::npos);
+
+        // non-starter is refused; other settings and bad values are refused
+        b.sendLine("SET bots=0");
+        CHECK(readUntil(b, "ERROR").find("countdown") != std::string::npos);
+        a.sendLine("SET stage=2");
+        CHECK(readUntil(a, "ERROR").find("fixed") != std::string::npos);
+        a.sendLine("SET bots=0 stage=2");
+        CHECK(readUntil(a, "ERROR").find("fixed") != std::string::npos);
+        a.sendLine("SET bots=2");
+        CHECK(readUntil(a, "ERROR").find("bots=") != std::string::npos);
+
+        // starter turns bots off, back on, then off again
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump bots=0");
+        const std::string wOff = readUntil(a, "WORLD ");
+        CHECK(wOff.find("bots=0") != std::string::npos && wOff.find("locked=1") == std::string::npos);
+        a.sendLine("SET bots=1");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        CHECK(readUntil(a, "WORLD ").find("bots=0") == std::string::npos);
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump bots=0");
+
+        const auto ma = p::keyValues(p::words(readUntil(a, "MATCH")));
+        const auto mb = p::keyValues(p::words(readUntil(b, "MATCH")));
+        CHECK(ma.at("players") == "2" && mb.at("players") == "2");
+        CHECK(ma.at("monsters") == "3,5" && ma.at("step") == "1" && !ma.count("bots"));
+        CHECK(waitFor([&] {
+            std::lock_guard<std::mutex> lk(envMu);
+            return copyEnv.count("WOTM_PLAYERS") != 0u;
+        }));
+        {
+            std::lock_guard<std::mutex> lk(envMu);
+            CHECK(copyEnv["WOTM_PLAYERS"] == "2" && copyEnv["WOTM_MATCH"] == "3,5,9" && !copyEnv.count("WOTM_NETBOTS"));
+        }
+
+        // once the fight started, toggling bots is refused
+        a.sendLine("SET bots=1");
+        CHECK(readUntil(a, "ERROR").find("started") != std::string::npos);
+    }
+
+    TEST(world_bots_off_solo_runs_sixty_hz_with_server_clock_and_copy)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 250;
+        cfg.serverClock = true;
+        std::mutex envMu;
+        std::map<std::string, std::string> copyEnv;
+        cfg.simStart = [&](const std::vector<std::string> &env) {
+            std::lock_guard<std::mutex> lk(envMu);
+            for (const std::string &e : env)
+                if (const size_t eq = e.find('='); eq != std::string::npos)
+                    copyEnv[e.substr(0, eq)] = e.substr(eq + 1);
+            return true;
+        };
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        const auto m = p::keyValues(p::words(readUntil(a, "MATCH")));
+        CHECK(m.at("players") == "1" && m.at("monsters") == "3" && m.at("step") == "1" && m.at("clock") == "1" && !m.count("bots"));
+        CHECK(waitFor([&] {
+            std::lock_guard<std::mutex> lk(envMu);
+            return copyEnv.count("WOTM_PLAYERS") != 0u;
+        }));
+        std::lock_guard<std::mutex> lk(envMu);
+        CHECK(copyEnv["WOTM_PLAYERS"] == "1" && copyEnv["WOTM_MATCH"] == "3,9" && !copyEnv.count("WOTM_NETBOTS"));
+    }
+
+    TEST(world_bots_off_starter_handover_and_reset_when_fighters_leave)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 2500;
+        RunningServer rs(cfg);
+        LineSocket a, b, w;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        readUntil(b, "WORLD ");
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        // Ana leaves: starter passes to Bia (first remaining fighter), keeping bots=0; Bia can toggle back
+        a.sendLine("LEAVE");
+        CHECK(readUntil(a, "LEFT") == "LEFT WRLD");
+        const std::string handed = readUntil(b, "WORLD WRLD waiting seats=1/8");
+        CHECK(handed.find("bots=0") != std::string::npos && handed.find("locked=1") == std::string::npos);
+        b.sendLine("SET bots=1");
+        CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        b.sendLine("SET bots=0");
+        CHECK(readUntil(b, "SETTINGS").find("bots=0") != std::string::npos);
+        // Bia leaves (watcher Wes still stays): bots-off resets and the next fighter becomes starter with bots on
+        b.sendLine("LEAVE");
+        CHECK(readUntil(b, "LEFT") == "LEFT WRLD");
+        LineSocket c;
+        CHECK(joinWorld(c, cfg.port, "Cy", 1) == "JOINED WRLD");
+        const std::string fresh = readUntil(c, "WORLD ");
+        CHECK(fresh.find("bots=0") == std::string::npos);
+        c.sendLine("SET bots=0");
+        CHECK(readUntil(c, "SETTINGS").find("bots=0") != std::string::npos);
+    }
+
+    // Important #1 + Minor #7 + Minor #9: restart locks bots off (joiner cannot flip bots back on), LOBBY marks bots=0,
+    // and a duplicate name still in the running match (whose lobby connection closed) hits nameInMatch(false) without disturbing the fight
+    TEST(world_bots_off_mid_fight_join_restarts_and_locks_bots_off)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldStartWaitMs = 200;
+        cfg.worldRestartGraceMs = 400;
+        cfg.worldRotateMs = 60000;
+        cfg.worldRestartCooldownMs = 30000;
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        const auto m1 = p::keyValues(p::words(readUntil(a, "MATCH")));
+        CHECK(m1.at("players") == "1" && m1.at("stage") == "9" && m1.at("step") == "1" && !m1.count("bots"));
+        CHECK(p::keyValues(p::words(readUntil(w, "MATCH"))).at("watch") == "1");
+
+        // LIST marks the running bots-off fight with bots=0 so the front panel can warn joiners
+        LineSocket lister;
+        hello(lister, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
+        lister.sendLine("LIST");
+        const std::string listed = readUntil(lister, "LOBBY WRLD");
+        CHECK(listed.find("playing 1/8") != std::string::npos && listed.find("bots=0") != std::string::npos);
+
+        // connect Ana to the running fight, then close Ana's lobby socket so Ana is only in m->slots (exercises nameInMatch(false))
+        Member ana;
+        ana.match = m1;
+        MatchClient mc;
+        std::string err;
+        CHECK(mc.start(clientFor(cfg.port, ana), err) && mc.waitStarted(5000));
+        a.close();
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+
+        LineSocket dup, bad;
+        CHECK(joinWorld(dup, cfg.port, "Ana", 5).find("ERROR name already taken") == 0u);
+        CHECK(joinWorld(bad, cfg.port, "Bad", 5, "other").find("ERROR build differs") == 0u);
+        CHECK(mc.status() != MatchClient::Status::Rejected);
+
+        // Bia joins: restarts in the same city with bots locked off (joiner cannot flip bots back on)
+        LineSocket b;
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        CHECK(readUntil(b, "SETTINGS").find("bots=0") != std::string::npos);
+        const std::string wb = readUntil(b, "WORLD ");
+        CHECK(wb.find("waiting") != std::string::npos && wb.find("stage=9") != std::string::npos &&
+              wb.find("bots=0") != std::string::npos && wb.find("locked=1") != std::string::npos && wb.find("starter=") == std::string::npos);
+        b.sendLine("SET bots=1");
+        CHECK(readUntil(b, "ERROR").find("countdown") != std::string::npos);
+
+        const std::string wesOut = linesUntil(w, "LEFT WRLD");
+        CHECK(wesOut.find("WORLD WRLD rotating stage=9 next=9 joiner=Bia") != std::string::npos);
+        CHECK(waitFor([&] { return mc.status() == MatchClient::Status::Rejected; }));
+        CHECK(mc.message().find("world-rotating next=9 joiner=Bia") != std::string::npos);
+        mc.stop();
+
+        // Ana rejoins during the countdown and both start a 2-human bots-off fight on the same stage
+        LineSocket a2;
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto m2b = p::keyValues(p::words(readUntil(b, "MATCH")));
+        const auto m2a = p::keyValues(p::words(readUntil(a2, "MATCH")));
+        CHECK(m2b.at("players") == "2" && m2a.at("players") == "2" && m2b.at("stage") == "9" && m2b.at("step") == "1" && !m2b.count("bots"));
+    }
+
+    // Important #2: a joiner leaving during a restart does not flip bots back on; only once the grace window expires with nobody left
+    // does bots return to on
+    TEST(world_bots_off_joiner_leaving_during_restart_keeps_bots_off_until_grace_expires)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldStartWaitMs = 200;
+        cfg.worldRestartGraceMs = 450;
+        cfg.worldRotateMs = 60000;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        readUntil(a, "MATCH");
+
+        // Gus triggers restart, then leaves before Ana finishes reloading
+        LineSocket g;
+        CHECK(joinWorld(g, cfg.port, "Gus", 5) == "JOINED WRLD");
+        readUntil(g, "WORLD ");
+        g.sendLine("LEAVE");
+        CHECK(readUntil(g, "LEFT") == "LEFT WRLD");
+
+        // Ana returns inside the grace window: bots are STILL off and locked
+        LineSocket a2;
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a2, "SETTINGS").find("bots=0") != std::string::npos);
+        const std::string wa = readUntil(a2, "WORLD ");
+        CHECK(wa.find("bots=0") != std::string::npos && wa.find("locked=1") != std::string::npos);
+        const auto m2 = p::keyValues(p::words(readUntil(a2, "MATCH")));
+        CHECK(m2.at("players") == "1" && !m2.count("bots"));
+
+        // another restart where the joiner leaves AND nobody returns until after grace expires: bots return to on
+        LineSocket g2;
+        cfg.worldRestartCooldownMs = 0;   // fresh server below tests grace expiry cleanly without waiting 30 s
+        ServerConfig cfg2 = rotatingWorldConfig();
+        cfg2.worldStartWaitMs = 150;
+        cfg2.worldRestartGraceMs = 250;
+        cfg2.worldRotateMs = 60000;
+        RunningServer rs2(cfg2);
+        LineSocket p1, p2, p3;
+        CHECK(joinWorld(p1, cfg2.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(p1, "WORLD ");
+        p1.sendLine("SET bots=0");
+        CHECK(readUntil(p1, "SETTINGS").find("bots=0") != std::string::npos);
+        readUntil(p1, "MATCH");
+        CHECK(joinWorld(p2, cfg2.port, "Gus", 5) == "JOINED WRLD");
+        readUntil(p2, "WORLD ");
+        p2.sendLine("LEAVE");
+        CHECK(readUntil(p2, "LEFT") == "LEFT WRLD");
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));   // grace expires with nobody left
+        CHECK(joinWorld(p3, cfg2.port, "Cy", 1) == "JOINED WRLD");
+        CHECK(readUntil(p3, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump");
+        const std::string wc = readUntil(p3, "WORLD ");
+        CHECK(wc.find("bots=0") == std::string::npos && wc.find("locked=1") == std::string::npos);
+    }
+
+    // Important #3: a slow reloader returning after worldStartWaitMs but inside worldRestartGraceMs is waited for, so no second restart fires
+    TEST(world_bots_off_slow_reload_waits_for_returning_fighter_without_second_restart)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldStartWaitMs = 150;
+        cfg.worldRestartGraceMs = 900;
+        cfg.worldRotateMs = 60000;
+        cfg.worldRestartCooldownMs = 30000;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        readUntil(a, "MATCH");
+
+        LineSocket g;
+        CHECK(joinWorld(g, cfg.port, "Gus", 5) == "JOINED WRLD");
+        readUntil(g, "WORLD ");
+        // sleep past worldStartWaitMs (150 ms) while still inside worldRestartGraceMs (900 ms): Gus must NOT have started solo
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        LineSocket a2;
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        // as soon as Ana returns, both start together (players=2) with zero second restart
+        const auto mg = p::keyValues(p::words(readUntil(g, "MATCH")));
+        const auto ma = p::keyValues(p::words(readUntil(a2, "MATCH")));
+        CHECK(mg.at("players") == "2" && ma.at("players") == "2" && !mg.count("bots"));
+    }
+
+    // Important #3/4: restarts are rate-limited whatever the fighter count (solo included); joiners arriving during cooldown wait in the
+    // lobby and are all seated together when the next restart fires
+    TEST(world_bots_off_restart_cooldown_queues_joiners_whatever_fighter_count)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldStartWaitMs = 120;
+        cfg.worldRestartGraceMs = 200;
+        cfg.worldRotateMs = 60000;
+        cfg.worldRestartCooldownMs = 700;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        readUntil(a, "MATCH");
+
+        // restart #1: Bia joins (triggers cooldown of 700 ms); Ana returns, then Bia leaves so Ana is solo again
+        LineSocket b;
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        LineSocket a2;
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto mb1 = p::keyValues(p::words(readUntil(b, "MATCH")));
+        const auto ma1 = p::keyValues(p::words(readUntil(a2, "MATCH")));
+        Member anaM, biaM;
+        anaM.match = ma1, biaM.match = mb1;
+        MatchClient mcA, mcB;
+        std::string err;
+        CHECK(mcA.start(clientFor(cfg.port, anaM), err) && mcB.start(clientFor(cfg.port, biaM), err));
+        CHECK(mcA.waitStarted(5000) && mcB.waitStarted(5000));
+        mcB.stop();
+        b.close();
+        // wait until Bia is dropped so Ana is solo (fighters == 1) while still inside the 700 ms cooldown
+        CHECK(readUntil(a2, "WORLD WRLD fighting seats=1/8").size() > 0u);
+
+        // Cy and Dan arrive during cooldown: neither is refused and Ana is NOT restarted yet
+        LineSocket c, d;
+        CHECK(joinWorld(c, cfg.port, "Cy", 1) == "JOINED WRLD");
+        const std::string wc = readUntil(c, "WORLD ");
+        CHECK(wc.find("fighting") != std::string::npos && wc.find("bots=0") != std::string::npos && wc.find("restart_in=") != std::string::npos);
+        CHECK(joinWorld(d, cfg.port, "Dan", 4) == "JOINED WRLD");
+        CHECK(readUntil(d, "WORLD ").find("restart_in=") != std::string::npos);
+        CHECK(mcA.status() != MatchClient::Status::Rejected);
+
+        // once cooldown expires, server restarts ONCE, keeping Cy and Dan in the waiting lobby while Ana reloads
+        CHECK(linesUntil(a2, "LEFT WRLD").find("WORLD WRLD rotating stage=9 next=9 joiner=Cy") != std::string::npos);
+        CHECK(waitFor([&] { return mcA.status() == MatchClient::Status::Rejected; }));
+        mcA.stop();
+        const std::string wcWait = readUntil(c, "WORLD WRLD waiting seats=2/8");
+        CHECK(wcWait.find("bots=0") != std::string::npos && wcWait.find("locked=1") != std::string::npos);
+
+        // Ana rejoins and all 3 are seated together
+        LineSocket a3;
+        CHECK(joinWorld(a3, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto m3c = p::keyValues(p::words(readUntil(c, "MATCH")));
+        const auto m3d = p::keyValues(p::words(readUntil(d, "MATCH")));
+        const auto m3a = p::keyValues(p::words(readUntil(a3, "MATCH")));
+        CHECK(m3c.at("players") == "3" && m3d.at("players") == "3" && m3a.at("players") == "3" && !m3c.count("bots"));
+    }
+
+    // Minor #6: a bots-off restart preserves the city's rotation timer and returning fighters' votes
+    TEST(world_bots_off_restart_preserves_rotation_timer_and_votes)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldStartWaitMs = 120;
+        cfg.worldRestartGraceMs = 250;
+        cfg.worldRotateMs = 1500;
+        cfg.worldVoteMs = 1200;
+        cfg.worldRestartCooldownMs = 50;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        readUntil(a, "MATCH");
+        // wait until vote opens, then Ana votes for city 1 (overriding default rotation next city 4)
+        CHECK(linesUntil(a, "WORLD WRLD fighting seats=1/8 stage=9 ends_in=1 vote=1").size() > 0u);
+        a.sendLine("VOTE 1");
+        CHECK(readUntil(a, "WORLD ").find("next=1") != std::string::npos);
+
+        // Bia joins and triggers restart on stage 9; Ana rejoins before rotation expires
+        LineSocket b;
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        LineSocket a2;
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(p::keyValues(p::words(readUntil(a2, "MATCH"))).at("stage") == "9");
+        CHECK(p::keyValues(p::words(readUntil(b, "MATCH"))).at("stage") == "9");
+
+        // rotation fires on the preserved deadline with Ana's preserved vote winning (next=1, not 4)
+        const std::string rot = linesUntil(a2, "WORLD WRLD rotating stage=9 next=1", 2000);
+        CHECK(rot.find("next=1") != std::string::npos);
+    }
+
     // ---- The child process the server starts for its own copy of a world fight (wotm_child_process.hpp) ----
 
 #ifndef _WIN32
