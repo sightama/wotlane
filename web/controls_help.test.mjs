@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 
 const require = createRequire(import.meta.url);
-const { helpTabs, firstHelpTab } = require('./controls_help.js');
+const { helpTabs, firstHelpTab, openAtStart } = require('./controls_help.js');
 const { controlRows, padRows } = require('./controls.js');
 const { touchRows } = require('./touch.js');
 const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
@@ -35,6 +35,8 @@ test('each tab says how to change it and the things the table does not show', ()
   assert.match(pad.notes.join(' '), /phone/i, 'a controller works on a phone too');
   assert.match(touch.notes.join(' '), /sideways/i);
   assert.match(touch.notes.join(' '), /controller/i, 'the touch buttons step aside for a controller');
+  assert.match(pad.notes.join(' '), /Lock-on Off/, 'the table is for the default Lock-on');
+  assert.match(pad.notes.join(' '), /block to LB/, 'Lock-on Tap or Hold moves block');
 });
 
 test('a phone or tablet opens on Touch, anything with a mouse on Keyboard and mouse', () => {
@@ -46,13 +48,20 @@ test('a phone or tablet opens on Touch, anything with a mouse on Keyboard and mo
 
 test('the page has the Controls section on the front card, before the Settings button, and loads the script after its data', () => {
   const body = html.slice(html.indexOf('<body>'));
-  const section = body.indexOf('<section id="help"');
+  const section = body.indexOf('<details id="help"');
   assert.ok(section > body.indexOf('<div id="home"') && section < body.indexOf('id="openSettings"'));
-  assert.match(body, /<section id="help" aria-labelledby="helpHeading">\s*<h2 id="helpHeading">Controls<\/h2>/);
+  assert.match(body, /<details id="help" hidden>\s*<summary><h2 id="helpHeading">Controls<\/h2> <span class="hint">[^<]+<\/span><\/summary>/, 'closed in the HTML, with a heading and a hint line');
   for (const t of helpTabs()) {
     assert.match(body, new RegExp(`<button type="button" role="tab" id="help-${t.id}"[^>]*>${t.label}</button>`), t.id);
     assert.match(body, new RegExp(`<div id="helpPanel-${t.id}" role="tabpanel" aria-labelledby="help-${t.id}"`), t.id);
   }
   const script = (name) => body.indexOf(`<script src="${name}"></script>`);
   assert.ok(script('controls_help.js') > script('controls.js') && script('controls_help.js') > script('touch.js'));
+});
+
+test('the section starts open on a wide screen and closed on a phone, where it would push Settings two screens down', () => {
+  const media = (wide) => (q) => ({ matches: q === '(min-width: 700px)' ? wide : false });
+  assert.equal(openAtStart(media(true)), true);
+  assert.equal(openAtStart(media(false)), false);
+  assert.equal(openAtStart(undefined), false);
 });

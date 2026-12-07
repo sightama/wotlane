@@ -15,7 +15,8 @@ function helpTabs() {
     ] },
     { id: 'pad', label: 'Controller', head: ['Action', 'Xbox', 'PlayStation'], rows: HelpRows.padRows(), notes: [
       'Connect a controller and press any button. It works on a computer and on a phone.',
-      'Change the buttons in the game: main menu, Recompiled options, Controls. Settings, Game, Lock-on locks on with RB (R1) alone.',
+      'Change the buttons in the game: main menu, Recompiled options, Controls.',
+      'The table is for Lock-on Off (Settings, Game). Tap or Hold locks on with RB (R1) alone and moves block to LB (L1) and strafe to LT and RT (L2 and R2).',
     ] },
     { id: 'touch', label: 'Touch', head: ['Action', 'How'], rows: HelpRows.touchRows(), notes: [
       'Hold the phone sideways: the buttons show in landscape.',
@@ -26,6 +27,9 @@ function helpTabs() {
 
 // the tab to open: Touch on a screen with no mouse or trackpad (`matchMedia`: the window's)
 const firstHelpTab = (matchMedia) => (matchMedia && !matchMedia('(any-pointer: fine)').matches ? 'touch' : 'keys');
+
+// whether the section starts open: on a wide screen; on a phone its tables would push Settings and the rest of the card two screens down
+const openAtStart = (matchMedia) => !!matchMedia?.('(min-width: 700px)').matches;
 
 function fillHelpTable(document, table, tab) {
   const cell = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
@@ -43,7 +47,8 @@ function fillHelpTable(document, table, tab) {
   table.tBodies[0].append(...body);
 }
 
-// fills the section's tables and notes, wires the tabs (arrow keys move between them, like the Settings tabs) and opens the first one
+// fills the section's tables and notes, wires the tabs (arrow keys move between them, Home and End go to the first and last) and opens the
+// first one; the section shows once it is filled, open on a wide screen
 function mountControlsHelp(document, matchMedia) {
   const tabs = helpTabs();
   const $ = (id) => document.getElementById(id);
@@ -60,15 +65,18 @@ function mountControlsHelp(document, matchMedia) {
     $('help-' + t.id).addEventListener('click', () => show(t.id));
   }
   $('helpTabs').addEventListener('keydown', (e) => {
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-    if (!step) return;
     const at = tabs.findIndex((t) => $('help-' + t.id).getAttribute('aria-selected') === 'true');
-    const next = tabs[(at + step + tabs.length) % tabs.length].id;
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const next = tabs[(to + tabs.length) % tabs.length].id;
     show(next);
     $('help-' + next).focus();
   });
   show(firstHelpTab(matchMedia));
+  $('help').open = openAtStart(matchMedia);
+  $('help').hidden = false;
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { helpTabs, firstHelpTab, mountControlsHelp };
+if (typeof module !== 'undefined' && module.exports) module.exports = { helpTabs, firstHelpTab, openAtStart, mountControlsHelp };
 else if (globalThis.document?.getElementById('help')) mountControlsHelp(globalThis.document, globalThis.matchMedia?.bind(globalThis));

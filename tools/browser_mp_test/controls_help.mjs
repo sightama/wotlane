@@ -36,7 +36,12 @@ try {
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
       await page.goto(`http://127.0.0.1:${web}/`);
-      await page.locator('#help tbody tr').first().waitFor({ state: 'attached', timeout: 15000 });
+      await page.locator('#help:not([hidden])').waitFor({ state: 'attached', timeout: 15000 });
+      const wide = viewport.width >= 700;
+      const start = await page.evaluate(() => ({ open: document.getElementById('help').open, tall: document.getElementById('help').getBoundingClientRect().height, settings: document.getElementById('openSettings').getBoundingClientRect().top }));
+      check(`${at}: starts ${wide ? 'open' : 'closed, one short line'}`, start.open === wide && (wide || start.tall < 80), JSON.stringify(start));
+      if (shots) await page.screenshot({ path: join(shots, `${engine}-${size}-start.png`) });
+      if (!wide) await page.click('#help summary');
       const fine = await page.evaluate(() => matchMedia('(any-pointer: fine)').matches);
       const open = await page.locator('#helpTabs [aria-selected="true"]').getAttribute('id');
       check(`${at}: opens on ${fine ? 'Keyboard and mouse' : 'Touch'} (any-pointer: fine is ${fine})`, open === (fine ? 'help-keys' : 'help-touch'), open);
@@ -66,6 +71,11 @@ try {
       await page.keyboard.press('ArrowRight');
       const moved = await page.evaluate(() => document.activeElement.id === 'help-pad' && document.getElementById('helpPanel-pad').hidden === false);
       check(`${at}: the right arrow moves to the Controller tab`, moved);
+      await page.keyboard.press('End');
+      const end = await page.evaluate(() => document.activeElement.id);
+      await page.keyboard.press('Home');
+      const home = await page.evaluate(() => document.activeElement.id);
+      check(`${at}: End and Home go to the last and first tab`, end === 'help-touch' && home === 'help-keys', `${end} ${home}`);
       check(`${at}: no page errors`, errors.length === 0, errors.join('; '));
       if (shots) await page.locator('#help').screenshot({ path: join(shots, `${engine}-${size}-section.png`) });
       await context.close();
