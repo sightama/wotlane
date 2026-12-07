@@ -64,8 +64,11 @@ namespace
             float lift = 0.f;        // height added to stay above the ground (smoothed on the way down)
             uint32_t lastPin = 0;    // m_pinTarget seen on the previous frame (log)
             int slot = -1;           // the player whose monster it follows
+            uint32_t turnEpoch = 0;  // changes whenever az and elev are set other than by turning (a restart, a cut, another camera's)
+            uint32_t stickRan = 0xFFFFFFFFu;   // the frame of the stick the last post turned it by (Input::stickFrame then)
             wotm::orbitturn::Report report;   // this frame's, for a thin player's local camera (report())
         } g_cam[kMaxCams];
+        uint32_t g_turnEpochs = 0;   // every camera's turnEpoch comes from here: never the same twice
 
         struct Input
         {
@@ -434,6 +437,7 @@ namespace
                     s.cutSeen = cut;
                     std::memcpy(s.shake, shake, sizeof shake);
                     g_cam[from].active = false;
+                    s.turnEpoch = ++g_turnEpochs;
                     if (log)
                         std::fprintf(stderr, "[orbit] camera %d: continues from camera %d (az %.1f)\n", v, from, s.az * 57.2958f);
                 }
@@ -452,6 +456,7 @@ namespace
                     s.reach = 1.f;
                     s.lift = 0.f;
                     s.mon = mon;
+                    s.turnEpoch = ++g_turnEpochs;
                     in.stick[0] = in.stick[1] = 0.f;
                     if (log)
                     {
@@ -619,12 +624,23 @@ namespace
                 wrF(rdram, cs + 0x64, 0.f);
                 wrF(rdram, cs + 0x68, p.heading);
                 // what a thin player of this seat turns its drawn camera from (report()): only while the stick and mouse turn the camera
-                // as wotm_orbitturn.hpp does (online, no target locked or its aim fading, not sliding in)
+                // as wotm_orbitturn.hpp does (online, no target locked or its aim fading, not sliding in, this frame's stick)
+                // a stick read on an earlier frame turns it again when the game skips the player's interpretInputs (no input of that frame
+                // to turn by: the thin player's math has none of that)
+                const bool stickFresh = in.stickFrame != s.stickRan;
+                if (log && !stickFresh && in.stickTaken && (in.stick[0] != 0.f || in.stick[1] != 0.f))
+                {
+                    static unsigned again = 0;
+                    if (++again <= 5u)
+                        std::fprintf(stderr, "[orbit] camera %d: the stick of net frame %u turned it again at net frame %u (player %d's input not read)\n",
+                                     v, in.stickFrame, wotm_sync::g_index, slot + 1);
+                }
+                s.stickRan = in.stickFrame;
                 s.slot = slot;
-                s.report.on = wotm_sync::g_fixedStep && in.stickTaken && !locked && s.lockW < 0.01f && s.blend == 0.f;
+                s.report.on = wotm_sync::g_fixedStep && in.stickTaken && stickFresh && !locked && s.lockW < 0.01f && s.blend == 0.f;
                 s.report.stickFrame = in.stickFrame, s.report.mouseFrame = wotm_sync::g_index;
                 std::memcpy(s.report.pivot, s.pivot, sizeof s.pivot);
-                s.report.elev = s.elev, s.report.base = e0, s.report.az = s.az;
+                s.report.elev = s.elev, s.report.base = e0, s.report.az = s.az, s.report.epoch = s.turnEpoch;
                 if (log && frames % logEvery == 0)
                     std::fprintf(stderr, "[orbit] camera %d: frame %u az %.1f (back %.1f) elev %.1f dist %.0f alt %.0f stick %.2f,%.2f still %d reach %.2f ground +%.0f monster %.0f,%.0f\n", v, frames,
                                  s.az * 57.2958f, wrapPi(monHeading + kPi) * 57.2958f, s.elev * 57.2958f, horiz, height, sx, sy, s.still, s.reach, s.lift, mt[0], mt[1]);
@@ -670,6 +686,27 @@ namespace
         }
 
         // interpretInputs entry (a0 = PadFlags, a1 = GamePad). Returns the forced player (or -1)
+        // WOTM_ORBITLOG with the fixed step: the right-stick bytes the game made from this frame's input (GamePad::loadPadInputs) against
+        // the ones wotm_orbitturn.hpp makes from the same input, which a thin player's local camera turns by. A line every 600 frames
+        void checkStickBytes(int slot, const uint8_t *b)
+        {
+            static const bool log = std::getenv("WOTM_ORBITLOG") != nullptr;
+            static unsigned checked = 0, differ = 0;
+            if (!log || !wotm_sync::g_fixedStep)
+                return;
+            const wotm_net::PadState p = wotm_sync::inputFor(slot, wotm_sync::g_index);
+            const wotm::orbitturn::StickBytes want = wotm::orbitturn::stickBytes(p.rx, p.ry);
+            if (want.left != b[0x10] || want.right != b[0x11] || want.up != b[0x12] || want.down != b[0x13])
+            {
+                if (differ < 5)
+                    std::fprintf(stderr, "[orbit] right stick of player %d: the game's bytes %u,%u,%u,%u for rx %u ry %u, wotm_orbitturn's %u,%u,%u,%u\n",
+                                 slot + 1, b[0x10], b[0x11], b[0x12], b[0x13], p.rx, p.ry, want.left, want.right, want.up, want.down);
+                ++differ;
+            }
+            if (++checked % 600u == 0u)
+                std::fprintf(stderr, "[orbit] right stick: %u frames' GamePad bytes checked against wotm_orbitturn's, %u differ\n", checked, differ);
+        }
+
         int inputEnter(uint8_t *rdram, uint32_t pf, uint32_t gp)
         {
             for (Input &in : g_in)
@@ -718,6 +755,7 @@ namespace
             // (radial dead zone: player 2's pad (idle) raised the camera by itself from the stick's slack)
             wotm::orbitturn::stick(wotm::orbitturn::StickBytes{b[0x10], b[0x11], b[0x12], b[0x13]}, in.stick[0], in.stick[1]);
             in.stickFrame = wotm_sync::g_index, in.stickTaken = true;
+            checkStickBytes(slot, b);
             b[0x10] = b[0x11] = b[0x12] = b[0x13] = 0;
             const uint32_t owner2 = owner & 0x1FFFFFFFu;
             const uint32_t e4 = FAST_READ32(pf + kPfConfigActive), e8 = FAST_READ32(pf + kPfConfigWanted);

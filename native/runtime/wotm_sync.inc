@@ -131,6 +131,32 @@ namespace wotm_sync
             }
     }
 
+    // Stickless test: WOTM_RIGHTSTICK="frame:frames:rx:ry;..." holds this PC's right stick at those raw values (0 to 255, 128 the middle,
+    // ry low = up) from the given frame for that many, in the samples a network match sends (the frame as WOTM_ORBITMOUSE's: the input
+    // index)
+    void scriptedStick(unsigned frame, wotm_net::PadState &s)
+    {
+        struct Step { unsigned f0, n, rx, ry; };
+        static const std::vector<Step> steps = [] {
+            std::vector<Step> v;
+            if (const char *e = std::getenv("WOTM_RIGHTSTICK"))
+                for (const char *p = e; *p;)
+                {
+                    Step st{};
+                    if (std::sscanf(p, "%u:%u:%u:%u", &st.f0, &st.n, &st.rx, &st.ry) == 4 && st.rx < 256u && st.ry < 256u)
+                        v.push_back(st);
+                    const char *semi = std::strchr(p, ';');
+                    if (!semi)
+                        break;
+                    p = semi + 1;
+                }
+            return v;
+        }();
+        for (const Step &st : steps)
+            if (frame >= st.f0 && frame < st.f0 + st.n)
+                s.rx = static_cast<uint8_t>(st.rx), s.ry = static_cast<uint8_t>(st.ry);
+    }
+
     void sampleMouse(wotm_net::PadState &s, uint32_t index)
     {
         static float restX = 0.f, restY = 0.f;
@@ -235,6 +261,7 @@ namespace wotm_sync
                 g_taps.drop();
             s.buttons = g_taps.sample(s.buttons, tapClockMs());   // a press made during the last network wait comes first
             sampleMouse(s, index);   // the mouse is this PC's player's, like game pad 0
+            scriptedStick(index, s);
             // personal pause (#16): with this player's own menu open (and until its buttons are released) the monster gets neutral
             // input, the camera settings still travel; PAUSE MATCH FOR EVERYONE sends one frame of Start alone
             bool start = false;

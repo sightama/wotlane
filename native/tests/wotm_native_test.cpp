@@ -23,6 +23,7 @@
 #include "wotm_hudedge.hpp"
 #include "wotm_chasecam.hpp"
 #include "wotm_orbitturn.hpp"
+#include "wotm_orbitahead.hpp"
 #include "wotm_bsp.hpp"
 #include "wotm_pace.hpp"
 #include "wotm_pad_clock.hpp"
@@ -7987,6 +7988,102 @@ TEST(orbitturn_ahead_counts_only_the_samples_the_copy_has_not_run)
     r.on = 0;
     const ot::Ahead off = ot::ahead(r, frames, samples, 5);
     CHECK(off.az == 0.f && off.elev == 0.88f);
+}
+
+// the orbit's per-frame math, written out as plain expressions, against the header the orbit runs: the same bits for every stick byte
+// combination tried, sensitivity, invert, elevation and mouse motion (the orbit's turn is game state: a replay must turn alike)
+TEST(orbitturn_gives_the_bits_of_the_orbits_math_written_out)
+{
+    namespace ot = wotm::orbitturn;
+    const uint8_t bytes[] = {0, 17, 51, 128, 200, 254};
+    const float elevs[] = {-0.6f, 0.f, 0.5f, 0.89f};
+    const int16_t mice[] = {0, 3, -40};
+    auto same = [](float a, float b) { return std::memcmp(&a, &b, sizeof a) == 0; };
+    int differ = 0;
+    for (uint8_t l : bytes)
+        for (uint8_t r : bytes)
+            for (uint8_t u : bytes)
+                for (uint8_t d : bytes)
+                {
+                    float x = (float(r) - float(l)) / 255.f, y = (float(u) - float(d)) / 255.f;
+                    const float mag = std::sqrt(x * x + y * y);
+                    const float scale = mag > 0.2f ? std::min(1.f, (mag - 0.2f) / 0.8f) / mag : 0.f;
+                    x *= scale;
+                    y *= scale;
+                    float hx = 0.f, hy = 0.f;
+                    ot::stick(ot::StickBytes{l, r, u, d}, hx, hy);
+                    differ += same(x, hx) && same(y, hy) ? 0 : 1;
+                    for (int sensSetting = 1; sensSetting <= 10; ++sensSetting)
+                        for (bool invert : {false, true})
+                        {
+                            wotm::camsettings::Settings cam;
+                            cam.sens = sensSetting, cam.invertY = invert;
+                            const float sens = float(std::clamp(cam.sens, 1, 10)) * 0.2f;
+                            const float sx = x * sens, sy = y * (cam.invertY ? -sens : sens);
+                            const float hsx = hx * ot::sensitivity(cam), hsy = hy * ot::verticalSensitivity(cam);
+                            differ += same(sx, hsx) && same(sy, hsy) ? 0 : 1;
+                            for (float elev : elevs)
+                                for (int16_t m : mice)
+                                {
+                                    const float e1 = std::clamp(elev - sy * 0.012f, -0.6f, 0.9f), he1 = ot::stickElevation(elev, hsy);
+                                    float mx = m, my = m, hmx = m, hmy = m;
+                                    mx *= 0.0025f * sens;
+                                    my *= 0.0025f * (cam.invertY ? -sens : sens);
+                                    hmx *= ot::kMousePx * sens;
+                                    hmy *= ot::kMousePx * ot::verticalSensitivity(cam);
+                                    const float e2 = std::clamp(e1 + my, -0.6f, 0.9f), he2 = ot::mouseElevation(he1, hmy);
+                                    const float az = 0.3f + sx * 0.05f + mx, haz = 0.3f + hsx * ot::kStickAz + hmx;
+                                    differ += same(e1, he1) && same(e2, he2) && same(mx, hmx) && same(az, haz) ? 0 : 1;
+                                }
+                        }
+                }
+    CHECK(differ == 0);
+}
+
+// the inputs ahead of a report: the seat's sealed ones from the first frame the report's stick or mouse had not run, up to the end of the
+// sealed frames, then the player's own samples past that (an own sample of a sealed frame is the sealed one's business: it came late)
+TEST(orbitturn_inputs_ahead_are_the_sealed_ones_then_the_players_own)
+{
+    namespace ot = wotm::orbitturn;
+    ot::Report r;
+    r.on = 1, r.stickFrame = 9, r.mouseFrame = 10;
+    auto sealed = [](uint32_t frame) {
+        wotm_net::PadState s;
+        s.mouseX = static_cast<int16_t>(frame);
+        return s;
+    };
+    std::deque<std::pair<uint32_t, wotm_net::PadState>> sent;
+    for (uint32_t f = 11; f <= 15; ++f)
+    {
+        wotm_net::PadState s;
+        s.mouseX = static_cast<int16_t>(1000 + f);
+        sent.emplace_back(f, s);
+    }
+    std::vector<uint32_t> frames;
+    std::vector<wotm_net::PadState> inputs;
+    ot::inputsAhead(r, 13, sealed, sent, frames, inputs);
+    CHECK((frames == std::vector<uint32_t>{10, 11, 12, 13, 14, 15}));
+    CHECK(inputs[0].mouseX == 10 && inputs[2].mouseX == 12 && inputs[3].mouseX == 1013 && inputs[5].mouseX == 1015);
+    ot::inputsAhead(r, 1000, sealed, sent, frames, inputs);   // the copy far behind: the last kAheadMax sealed frames only
+    CHECK(frames.size() == ot::kAheadMax && frames.front() == 1000 - ot::kAheadMax && frames.back() == 999);
+}
+
+// between two of the copy's reports: each one's stick and mouse frames bound what counts (its stick may run a frame behind its mouse)
+TEST(orbitturn_between_two_reports_counts_each_ones_frames)
+{
+    namespace ot = wotm::orbitturn;
+    wotm::camsettings::Settings cam;
+    cam.modern = true;
+    auto sealed = [&](uint32_t) {
+        wotm_net::PadState s;
+        s.rx = 255, s.mouseX = 100, s.cam = wotm::camsettings::pack(cam);
+        return s;
+    };
+    ot::Report r1, r2;
+    r1.on = 1, r1.stickFrame = 9, r1.mouseFrame = 10;
+    r2.on = 1, r2.stickFrame = 13, r2.mouseFrame = 14;
+    const ot::Ahead a = ot::between(r1, r2, sealed);   // stick of 10 to 13, mouse of 11 to 14
+    CHECK(std::fabs(a.az - (4.f * 0.9951f * 0.05f + 4.f * 100.f * 0.0025f)) < 1e-4f);
 }
 
 // the drawn camera turned around the pivot: at the same distance, still aimed at the point above the pivot; no turn leaves it as it was
