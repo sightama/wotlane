@@ -1,13 +1,26 @@
 // ABOUTME: Thin spectators (docs/investigacoes/2026-12-06/thin-client): the captured frame's drawing recorded as bytes and played back,
 // ABOUTME: the server's copy sending it (WOTM_THIN_STREAM), a spectator drawing it with no game (WOTM_THIN), a round-trip check (WOTM_THIN_SELFTEST).
+#include <deque>
+#include <mutex>
+
 #include "wotm_scenestream.hpp"
 #include "wotm_soundstream.hpp"   // what the copy's game has playing (wotm_snd.inc: wotmSoundLive, wotmSoundFollow)
 #include "wotm_net_scenezip.hpp"   // the round trip measures the frames packed as the server packs them for a thin spectator
+#include "wotm_orbitturn.hpp"   // a thin player's local camera: the copy's orbit report, and the turn of its samples
 
 // the match connection (wotm_overrides.cpp, wotm_sync::g_net): the copy's drawing out, a thin spectator's in
 void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat);   // a frame drawn for that seat's view
 uint8_t wotmNetSceneSeats();             // the copy: the seats thin spectators follow (bit n: seat n), as the server says
 bool wotmThinSample();                   // wotm_overrides.cpp: a thin player's pad sample for the next sealed frame, when due
+// the copy: camera `view`'s orbit this frame and the player it follows (wotm_orbit.inc report); false when the orbit is off
+bool wotmOrbitReport(int view, int &slot, wotm::orbitturn::Report &r);
+// a thin player: the turn of its samples the copy had not run, and the frame of the last one (false: no seat of its own, or not `seat`)
+bool wotmThinAhead(int seat, const wotm::orbitturn::Report &r, wotm::orbitturn::Ahead &a, uint32_t &through);
+uint16_t wotmThinPresses();   // and the buttons it pressed since this was asked last (bits set)
+namespace wotm_photo   // wotm_photo.inc: the HUD made for the copy's camera follows a thin player's turned one
+{
+static void followThinCamera(wotm::Snapshot &s, const wotm::GameCamera &from);
+}
 void wotmNetSendSceneSeat(uint8_t seat);   // a thin spectator: the seat it follows
 bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes, uint8_t &seat);   // and the seat it is drawn for
 bool wotmNetRunning();
@@ -70,6 +83,13 @@ template <class A, class S> IfIs<S, DrawItem> io(A &a, S &s)
     a(s.palBlk);
 }
 template <class A, class S> IfIs<S, FxSystem> io(A &a, S &s) { a(s.base), a(s.index), a(s.type), a(s.n), a(s.key); }
+namespace orbitturn
+{
+template <class A, class S> IfIs<S, Report> io(A &a, S &s)
+{
+    a(s.on), a(s.stickFrame), a(s.mouseFrame), a(s.pivot), a(s.elev), a(s.base), a(s.az);
+}
+}
 // A float's bits as they are (a particle's w: a sprite's bits in a position, the color position in a velocity)
 template <class A> void bits(A &a, float &v)
 {
@@ -97,6 +117,7 @@ WOTM_THIN_FIELDS(Sprite, 96);
 WOTM_THIN_FIELDS(TextQuad, 56);
 WOTM_THIN_FIELDS(ScreenRect, 56);
 WOTM_THIN_FIELDS(FxSystem, 20);
+WOTM_THIN_FIELDS(orbitturn::Report, 36);
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu   // with a shared_ptr or a vector inside: the 64-bit builds (wasm32 has the same fields)
 WOTM_THIN_FIELDS(DrawItem, 296);
 WOTM_THIN_FIELDS(ShadowBlocker, 72);
@@ -240,6 +261,7 @@ static uint64_t layout()
         sh(s.screenRects), sh(s.screenPolys), sh(std::vector<wotm::TextQuad>{});   // bars and fades, HUD polygons, text
         sh(s.fx), sh(uint32_t{}), sh(uint32_t{}), sh(uint32_t{}), sh(uint8_t{}), wotm::particlePos(sh, v), wotm::particleVel(sh, v), sh(s.fxCam);   // particles
         sh(wotm::soundstream::State{});   // sounds
+        sh(wotm::orbitturn::Report{});    // the orbit's report
         sh(s.anchors), sh(s.lights), sh(s.fog), sh(s.cam), sh(s.vctx), sh(s.g), sh(s.fields), sh(s.culled), sh(s.valid), sh(s.paused);
         return sh.id();
     }();
@@ -254,11 +276,13 @@ struct Sections
     size_t end[kParts] = {}, count[kParts] = {};
 };
 
-// What a thin frame carries besides the snapshot: the game text the font hooks sent last and what the game has playing
+// What a thin frame carries besides the snapshot: the game text the font hooks sent last, what the game has playing, and its seat's
+// orbit (a thin player of that seat turns its drawn camera by its own samples the copy has not run yet: wotm_orbitturn.hpp)
 struct TextAndSound
 {
     std::vector<wotm::TextQuad> text;
     wotm::soundstream::State sound;
+    wotm::orbitturn::Report turn;
 };
 
 // The frame's drawing as bytes: what the present draws from a snapshot, its text and sound (`more`) and the particles (the systems the
@@ -331,6 +355,7 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     mark(Sections::kParticles, particles);
     o(more.sound);
     mark(Sections::kSound, more.sound.live.size());
+    o(more.turn);
     o(s.anchors), o(s.lights), o(s.fog), o(s.cam), o(s.vctx);
     o(s.g), o(s.fields), o(s.culled), o(s.valid), o(s.paused);
     mark(Sections::kRest, 0);
@@ -420,6 +445,7 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSo
         playRange(in, fxRam, PS2_RAM_SIZE);
     in(s.fxCam);
     in(more.sound);
+    in(more.turn);
     in(s.anchors), in(s.lights), in(s.fog), in(s.cam), in(s.vctx);
     in(s.g), in(s.fields), in(s.culled), in(s.valid), in(s.paused);
     if (!in.done())
@@ -464,6 +490,72 @@ static double msSince(std::chrono::steady_clock::time_point t)
 // a followed chase seat drawn by the capture in `ms` (the round trip's report)
 static void chaseDrawn(double ms) { g_chaseMs += ms, ++g_chaseFrames; }
 
+// The orbit report of seat `seat`'s frame: camera `seat` (seats 1 to 4 are the game's views 0 to 3), when it follows that seat's monster
+static wotm::orbitturn::Report seatTurn(int seat)
+{
+    wotm::orbitturn::Report r;
+    int slot = -1;
+    if (seat < 0 || seat > 3 || !wotmOrbitReport(seat, slot, r) || slot != seat)
+        return {};
+    return r;
+}
+
+// A thin player's presses, shown at once at the bottom of the screen while the server's frame with them is on its way: a ring per
+// button, in a pad's layout (face buttons in a diamond, the shoulders above), that grows and fades over kEchoSec
+constexpr double kEchoSec = 0.25;
+struct Echo
+{
+    uint16_t buttons;
+    double at;
+};
+static std::mutex g_echoM;
+static std::vector<Echo> g_echo;
+static double nowSec() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+static void echoPresses(uint16_t buttons)
+{
+    std::lock_guard<std::mutex> lk(g_echoM);
+    const double now = nowSec();
+    g_echo.erase(std::remove_if(g_echo.begin(), g_echo.end(), [&](const Echo &e) { return now - e.at > kEchoSec; }), g_echo.end());
+    g_echo.push_back({buttons, now});
+}
+// the present, over the game's frame (`frame`, in window pixels); `r`: a ring's radius
+static void drawEcho(const Rectangle &frame, int r)
+{
+    struct Button
+    {
+        uint16_t bit;
+        float dx, dy;   // from the diamond's center, in radii
+        Color color;
+    };
+    static const Button kButtons[] = {
+        {0x1000, 0.f, -1.8f, Color{60, 216, 154, 255}},   // triangle
+        {0x2000, 1.8f, 0.f, Color{232, 74, 74, 255}},     // circle
+        {0x4000, 0.f, 1.8f, Color{90, 140, 240, 255}},    // cross
+        {0x8000, -1.8f, 0.f, Color{224, 120, 200, 255}},  // square
+        {0x0400, -3.6f, -3.2f, Color{200, 200, 200, 255}},  // L1
+        {0x0800, 3.6f, -3.2f, Color{200, 200, 200, 255}},   // R1
+        {0x0100, -5.4f, -3.2f, Color{150, 150, 150, 255}},  // L2
+        {0x0200, 5.4f, -3.2f, Color{150, 150, 150, 255}},   // R2
+    };
+    std::lock_guard<std::mutex> lk(g_echoM);
+    const double now = nowSec();
+    const float cx = frame.x + 0.5f * frame.width, cy = frame.y + frame.height - 7.f * static_cast<float>(r);   // above the game's WINS line
+    for (const Echo &e : g_echo)
+    {
+        const float t = static_cast<float>((now - e.at) / kEchoSec);
+        if (t < 0.f || t > 1.f)
+            continue;
+        for (const Button &b : kButtons)
+            if (e.buttons & b.bit)
+            {
+                Color c = b.color;
+                c.a = static_cast<unsigned char>(230.f * (1.f - t));
+                const float x = cx + b.dx * static_cast<float>(r), y = cy + b.dy * static_cast<float>(r), rad = static_cast<float>(r) * (1.f + 0.6f * t);
+                DrawRing(Vector2{x, y}, rad * 0.7f, rad, 0.f, 360.f, 24, c);
+            }
+    }
+}
+
 // A captured frame on its way to the present (wotmCollectFrame): the copy sends it; the round-trip check swaps it for what came back
 static void captured(wotm::Snapshot &s)
 {
@@ -477,6 +569,7 @@ static void captured(wotm::Snapshot &s)
     TextAndSound more;
     wotm_live::liveText(more.text);
     more.sound = wotmSoundLive();
+    more.turn = seatTurn(0);
     const int view = wotm_live::localView();   // once: a spectator's keys can change it meanwhile
     std::vector<uint8_t> bytes = record(s, more, view, &sections);
     recordMs += msSince(t0);
@@ -504,6 +597,7 @@ static void captured(wotm::Snapshot &s)
         else
             wotm_live::viewText(seat, seatMore.text);
         seatMore.sound = more.sound;   // the copy's mix, one listener
+        seatMore.turn = seatTurn(seat);
         const std::vector<uint8_t> seatBytes1 = record(seatSnap, seatMore, seat);
         seatMs += msSince(ts), seatBytes += static_cast<double>(seatBytes1.size()), ++seatFrames;
         if (streaming())
@@ -604,6 +698,16 @@ void wotmThinWatch(uint8_t *rdram)
     std::fprintf(stderr, "[thin] the fight's level is loaded: drawing the server's frames from here, with no game\n");
     wotmSoundStopAll();   // its own game's: from here it plays the copy's (wotmSoundFollow)
     unsigned shown = 0, bad = 0;
+    // a thin player's local camera checks itself: the orbit angle it drew for its samples through a frame, against the copy's once the
+    // copy's mouse has run exactly those (a frame whose report says so); and how far ahead it turned
+    struct TurnedTo
+    {
+        uint32_t through;
+        float az;
+    };
+    std::deque<TurnedTo> turnedTo;
+    unsigned turnedFrames = 0, checked = 0;
+    double aheadMax = 0, offSum = 0, offMax = 0;
     size_t sounds = 0;   // the copy's sounds this engine plays
     bool saidLayout = false;
     uint64_t wireAt = wotmNetSceneWireBytes(), unopenedAt = wotmNetSceneUnopened();
@@ -624,6 +728,8 @@ void wotmThinWatch(uint8_t *rdram)
         while (wotmThinSample())   // a thin player: its samples, one per frame the server seals (docs/ONLINE.md "Thin players")
         {
         }
+        if (const uint16_t pressed = wotmThinPresses())
+            wotm_thin::echoPresses(pressed);
         fieldsDue = std::min(fieldsDue + wotm_thin::msSince(soundAt) * 0.06, 12.0);
         soundAt = std::chrono::steady_clock::now();
         if (fieldsDue >= 1.0)
@@ -649,6 +755,31 @@ void wotmThinWatch(uint8_t *rdram)
             saidLayout = saidLayout || otherLayout;
             continue;
         }
+        // a thin player's own seat: its camera turned by the stick and mouse the copy has not run yet, and the HUD with it
+        wotm::orbitturn::Ahead ahead;
+        uint32_t through = 0;
+        if (more.turn.on && s.cam.ok && wotmThinAhead(drawnSeat, more.turn, ahead, through))
+        {
+            while (!turnedTo.empty() && turnedTo.front().through < more.turn.mouseFrame)
+                turnedTo.pop_front();
+            if (!turnedTo.empty() && turnedTo.front().through == more.turn.mouseFrame)
+            {
+                const double off = std::fabs(std::remainder(static_cast<double>(more.turn.az - turnedTo.front().az), 2.0 * 3.14159265358979)) * 57.29578;
+                offSum += off, offMax = std::max(offMax, off), ++checked;
+                turnedTo.pop_front();
+            }
+            if (wotm::orbitturn::turns(more.turn, ahead))
+            {
+                const wotm::GameCamera drawn = s.cam;
+                s.cam = wotm::orbitturn::turned(drawn, more.turn, ahead);
+                if (!s.fxCam.ok)
+                    s.fxCam = drawn;   // the particle RAM was built with the copy's camera
+                wotm_photo::followThinCamera(s, drawn);
+                ++turnedFrames, aheadMax = std::max(aheadMax, std::fabs(static_cast<double>(ahead.az)) * 57.29578);
+                if (ahead.az != 0.f && (turnedTo.empty() || turnedTo.back().through < through) && turnedTo.size() < 64u)
+                    turnedTo.push_back({through, more.turn.az + ahead.az});
+            }
+        }
         wotm::guestmem::put(rdram, wotm::sym::g_frame, s.g);
         wotm_live::setLiveText(std::move(more.text));
         sounds = wotmSoundFollow(more.sound);
@@ -669,10 +800,16 @@ void wotmThinWatch(uint8_t *rdram)
                                  "%u refused, %llu that did not open, %zu of the copy's sounds playing, seat %d's view\n",
                          frame, secs, 300.0 / secs, wireKbit, bytes * 8.0 / 1000.0 / secs, playMs / 300.0, bad,
                          static_cast<unsigned long long>(unopened >= unopenedAt ? unopened - unopenedAt : 0u), sounds, drawnSeat + 1);
+            if (turnedFrames)
+                std::fprintf(stderr, "[thin] local camera: %u of those frames turned (up to %.1f degrees ahead of the copy's), %u checked against "
+                                     "the copy's: %.2f degrees off on average, %.2f at most\n",
+                             turnedFrames, aheadMax, checked, checked ? offSum / checked : 0.0, offMax);
             wireAt = wire, unopenedAt = unopened;
             since = std::chrono::steady_clock::now();
             bytes = playMs = 0;
             bad = 0;
+            turnedFrames = checked = 0;
+            aheadMax = offSum = offMax = 0;
         }
     }
     std::fprintf(stderr, "[thin] the match ended after %u frame(s) drawn\n", shown);

@@ -22,6 +22,7 @@
 #include "wotm_lockon.hpp"
 #include "wotm_hudedge.hpp"
 #include "wotm_chasecam.hpp"
+#include "wotm_orbitturn.hpp"
 #include "wotm_bsp.hpp"
 #include "wotm_pace.hpp"
 #include "wotm_pad_clock.hpp"
@@ -7929,6 +7930,100 @@ TEST(hud_half43_reads_the_projection_of_the_strip_and_of_a_full_view)
         CHECK(std::fabs(he::shift(he::half43(1.f / stripAspect, 1.f, 8.f / 3.f), false) - he::shift(he::half43(1.f / fullAspect, 1.f, 4.f / 3.f), false)) < 1e-5f);
     }
     CHECK(he::half43(0.f, 0.f, 4.f / 3.f) == 1.f);   // no projection yet
+}
+
+// The game's right-stick curve (inputFixAnalogValue): a dead zone in the middle, then piecewise lines to +-127
+TEST(orbitturn_analog_value_is_the_games_curve)
+{
+    namespace ot = wotm::orbitturn;
+    const int want[][2] = {{0, -127}, {29, -65}, {30, -64}, {60, -33}, {90, -2}, {91, 0}, {92, 0}, {128, 0}, {162, 0},
+                           {163, 0},  {164, 2},  {200, 38}, {225, 63}, {226, 66}, {240, 96}, {255, 127}};
+    for (const auto &w : want)
+        CHECK(ot::analogValue(static_cast<uint8_t>(w[0])) == w[1]);
+    for (int v = 0; v < 255; ++v)   // never decreasing
+        CHECK(ot::analogValue(static_cast<uint8_t>(v)) <= ot::analogValue(static_cast<uint8_t>(v + 1)));
+}
+
+// a sample's raw right stick becomes the GamePad's bytes (twice the value, on its side; up is a low raw value) and then the orbit's stick
+TEST(orbitturn_stick_from_a_sample)
+{
+    namespace ot = wotm::orbitturn;
+    const ot::StickBytes full = ot::stickBytes(255, 0), left = ot::stickBytes(0, 128);
+    CHECK(full.right == 254 && full.left == 0 && full.up == 254 && full.down == 0);
+    CHECK(left.left == 254 && left.right == 0 && left.up == 0 && left.down == 0);
+    float x = 0.f, y = 0.f;
+    ot::stick(ot::stickBytes(255, 128), x, y);
+    CHECK(std::fabs(x - 0.9951f) < 1e-4f && y == 0.f);
+    ot::stick(ot::StickBytes{0, 40, 0, 0}, x, y);   // inside the radial dead zone
+    CHECK(x == 0.f && y == 0.f);
+}
+
+// a thin player's turn ahead of the copy: only the samples of frames past the ones the copy ran, the stick and the mouse each from its
+// own frame; the elevation stays in its range; nothing while the orbit does not take the stick (a target locked)
+TEST(orbitturn_ahead_counts_only_the_samples_the_copy_has_not_run)
+{
+    namespace ot = wotm::orbitturn;
+    wotm::camsettings::Settings cam;
+    cam.modern = true;
+    uint32_t frames[5];
+    wotm_net::PadState samples[5];
+    for (int i = 0; i < 5; ++i)
+    {
+        frames[i] = 9u + static_cast<uint32_t>(i);
+        samples[i].rx = 255, samples[i].mouseX = 100, samples[i].cam = wotm::camsettings::pack(cam);
+    }
+    ot::Report r;
+    r.on = 1, r.stickFrame = 10, r.mouseFrame = 11;
+    const ot::Ahead a = ot::ahead(r, frames, samples, 5);
+    CHECK(std::fabs(a.az - (3.f * 0.9951f * 0.05f + 2.f * 100.f * 0.0025f)) < 1e-4f && a.elev == 0.f);   // stick 11 to 13, mouse 12 and 13
+    for (wotm_net::PadState &s : samples)
+        s.rx = 128, s.ry = 255, s.mouseX = 0;   // stick down
+    r.elev = 0.88f;   // three frames of stick at 0.012 each reach the top
+    CHECK(ot::ahead(r, frames, samples, 5).elev == 0.9f);
+    cam.invertY = true;
+    for (wotm_net::PadState &s : samples)
+        s.cam = wotm::camsettings::pack(cam);
+    CHECK(ot::ahead(r, frames, samples, 5).elev < 0.88f);
+    r.on = 0;
+    const ot::Ahead off = ot::ahead(r, frames, samples, 5);
+    CHECK(off.az == 0.f && off.elev == 0.88f);
+}
+
+// the drawn camera turned around the pivot: at the same distance, still aimed at the point above the pivot; no turn leaves it as it was
+TEST(orbitturn_turned_camera_orbits_its_pivot)
+{
+    namespace ot = wotm::orbitturn;
+    wotm::GameCamera c;
+    c.ok = true;
+    c.pos[0] = 0.f, c.pos[1] = 200.f, c.pos[2] = 100.f;   // az 0: on +Y of the pivot
+    const float aim[3] = {0.f, 0.f, ot::kAimUp};
+    auto aimsAt = [&](const wotm::GameCamera &k) {
+        float d[3], n = 0.f;
+        for (int i = 0; i < 3; ++i)
+            d[i] = aim[i] - k.pos[i], n += d[i] * d[i];
+        n = std::sqrt(n);
+        return std::fabs(d[0] / n - k.fwd[0]) < 1e-4f && std::fabs(d[1] / n - k.fwd[1]) < 1e-4f && std::fabs(d[2] / n - k.fwd[2]) < 1e-4f;
+    };
+    {
+        const float d[3] = {0.f, -200.f, ot::kAimUp - 100.f}, n = std::sqrt(d[1] * d[1] + d[2] * d[2]);
+        for (int i = 0; i < 3; ++i)
+            c.fwd[i] = d[i] / n;
+    }
+    ot::Report r;
+    r.on = 1, r.base = 0.4f;
+    ot::Ahead a;
+    const wotm::GameCamera same = ot::turned(c, r, a);
+    CHECK(std::memcmp(&same, &c, sizeof c) == 0);
+    a.az = 3.14159265f / 2.f;
+    const wotm::GameCamera side = ot::turned(c, r, a);
+    CHECK(std::fabs(side.pos[0] - 200.f) < 1e-3f && std::fabs(side.pos[1]) < 1e-3f && std::fabs(side.pos[2] - 100.f) < 1e-3f && aimsAt(side));
+    a.az = 0.f, a.elev = 0.1f;
+    const wotm::GameCamera up = ot::turned(c, r, a);
+    const float dist = std::sqrt(up.pos[1] * up.pos[1] + up.pos[2] * up.pos[2]);
+    CHECK(std::fabs(dist - std::sqrt(200.f * 200.f + 100.f * 100.f)) < 1e-2f && up.pos[2] > 100.f && std::fabs(up.pos[0]) < 1e-3f && aimsAt(up));
+    CHECK(std::fabs(std::atan2(up.pos[2], up.pos[1]) - (std::atan2(100.f, 200.f) + 0.1f)) < 1e-4f);
+    r.on = 0;
+    CHECK(std::memcmp(&c, &static_cast<const wotm::GameCamera &>(ot::turned(c, r, a)), sizeof c) == 0);
 }
 
 // Chase camera of players 5 to 8 (drawing only): the eye is pulled along the line to its monster until the segment between them is

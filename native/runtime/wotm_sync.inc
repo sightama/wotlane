@@ -69,6 +69,9 @@ namespace wotm_sync
     uint32_t g_index = 0;         // frame since the level load
     int g_mods = 0;               // gameplay modifiers of the current fight (wotm::modifiers bits; wotm_modifiers.inc latches them)
     bool g_loggedLocal = false, g_loggedApplied = false;
+    // a network match: the last sample this PC sent and the net frame it fills (a thin player's local camera and press echo read it)
+    uint32_t g_sentFrame = 0xFFFFFFFFu;
+    wotm_net::PadState g_sentSample;
 
     // Network match (WOTM_NET=<host>:<port> and WOTM_NETTOKEN=<token>, given by the lobby: the launcher or tools/net_lobby.py). Every PC
     // runs the whole simulation in deterministic mode and only the inputs travel (native/net). The local controller (keyboard and first
@@ -247,6 +250,7 @@ namespace wotm_sync
                     s.buttons &= static_cast<uint16_t>(~wotm::personalpause::kStart);
             }
             const uint32_t at = g_net->pushSample(s);   // fills frame index + this player's current delay (the delay may step: LocalSchedule)
+            g_sentFrame = at, g_sentSample = s;
             latencyProbe(s, at, g_taps.pressAt(), g_taps.live());
             if (!g_loggedLocal && !idle(s))
             {

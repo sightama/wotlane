@@ -653,7 +653,19 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
 - **The fight's hashes:** with no member seated that runs the game (bots and thin players only), the copy's hash is the fight's, so a
   joiner that runs the game is checked against it.
 - **What it draws:** the frames of its own seat (it follows its seat as a thin spectator does), and the copy's sound (one listener).
-  Nothing of the gameplay is predicted: a press shows once the server's frame with it comes back.
+  Nothing of the gameplay is predicted: a press acts once the server's frame with it comes back. Two things that change no game state
+  show at once (#305's design C):
+  - **Its camera:** in seats 1 to 4 (the copy's game views, whose orbit camera the stick and mouse turn; seats 5 to 8 are chase
+    cameras, which follow the monster), each of the copy's frames of that seat carries its orbit's report (`wotm::orbitturn::Report`,
+    `wotm_orbit.inc report`): whether the stick and mouse turn the camera (no target locked or its aim fading, not sliding in), the last
+    net frames whose stick and mouse it ran, its pivot and elevation. The thin player turns the frame's camera around the pivot by its
+    own samples past those frames (`wotm::orbitturn::ahead`, `turned`), with the orbit's own turn per sample (the game's right-stick curve,
+    `inputFixAnalogValue`, the orbit's dead zone, sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs too). The
+    HUD made for the copy's camera follows (`wotm_photo::followThinCamera`, as photo mode moves it), and the particles are drawn for the
+    turned camera (`Snapshot::fxCam`). It checks itself: the orbit angle it drew for its samples through a frame against the copy's once the
+    copy ran those (`[thin] local camera: ... degrees off`).
+  - **Its presses:** a ring per button at the bottom of the screen, in a pad's layout, the moment it samples the press
+    (`wotm_thin::drawEcho`).
 - **Without the copy** it cannot play: when the copy leaves (it exits, or falls behind the room), each thin player is taken out ("the
   server's drawing of this fight stopped; join again"); when the copy does not start, so is each one seated at the fight's start ("the
   server could not draw this fight; join again").
@@ -661,7 +673,9 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
   and the fight goes on without its hashes; a joiner takes a bot's seat with no state, its inputs from the live frame; a page that
   stalls keeps its proposals within its delay; a copy that falls behind takes it out and the fight goes on; it takes a seat another
   thin player left; alone with bots it lets a joiner be checked by the copy; a client below level 10 plays as a member) and
-  `tools/browser_mp_test/server_copy.mjs --clock --thin --thin-player` (a phone page joins the fight in progress as a thin player).
+  `tools/browser_mp_test/server_copy.mjs --clock --thin --thin-player` (a phone page joins the fight in progress as a thin player; with
+  `--thin-start` it holds a seat from the start and its scripted mouse turns its camera ahead of the copy's, landing where the copy's
+  does).
 
 ## Voice chat
 

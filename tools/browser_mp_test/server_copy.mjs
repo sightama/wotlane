@@ -26,6 +26,9 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
   --thin-player        a thin player (with --clock and --thin; docs/ONLINE.md "Thin players"): a phone-sized page with ?thin=1 that
                        joins the fight in progress as a player: it takes a seat with no state, its samples go to the server as
                        proposals and it draws its own seat's frames
+  --thin-start         the thin player joins with the members instead, so it holds a seat from the fight's start (1 to 4: the orbit
+                       camera), and its mouse turns the camera (WOTM_ORBITMOUSE): its local camera must turn ahead of the copy's and
+                       land where the copy's does
   --copy-exe <program>  what the server runs as its copy (default: the runtime's wotm; tools/linux_copy.sh: the x86-64 Linux build)
   --join-after S       seconds of fight before a joiner page comes (default 30; 0: none): its state must come from the copy alone
   --run S              seconds of fight after that (default 60)    --delay F  the server's fixed input delay (default 3)
@@ -39,7 +42,7 @@ const { values: v } = parseArgs({
     firefox: { type: 'string', default: '0' }, browser: { type: 'string', default: 'chromium' }, native: { type: 'boolean', default: false },
     'desync-at': { type: 'string' }, 'join-after': { type: 'string', default: '30' }, run: { type: 'string', default: '60' }, 'copy-exe': { type: 'string' },
     clock: { type: 'boolean', default: false }, thin: { type: 'boolean', default: false }, 'load-bots': { type: 'string', default: '0' },
-    'thin-player': { type: 'boolean', default: false },
+    'thin-player': { type: 'boolean', default: false }, 'thin-start': { type: 'boolean', default: false },
     natives: { type: 'string', default: '0' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] },
     help: { type: 'boolean', default: false },
@@ -107,8 +110,9 @@ async function joinWorld(browser, name, monster, env = {}) {
 
 // a thin spectator: a phone-sized page (touch, mobile) that watches the world's fight with ?thin=1, so it draws the copy's frames
 // a thin player: a phone-sized page with ?thin=1 that joins the world's fight as a player (the server makes it one on the server clock)
-async function joinThinPlayer(browser, name, monster) {
+async function joinThinPlayer(browser, name, monster, env = {}) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  await context.addInitScript(envInit, env);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.stack || e.message));
@@ -164,8 +168,15 @@ try {
   const picks = ['3', '1', '2', '4'];
   const engines = Array.from({ length: members }, (_, i) => (i >= members - firefoxMembers ? 'firefox' : v.browser));
   const memberBrowsers = await Promise.all(engines.map((e) => browserFor(e)));
-  players.push(...await Promise.all(memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i],
-    desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {}))));
+  // a thin player from the fight's start, joining with the members: its mouse turns right then left, 12 pixels a frame for 60 frames each
+  // way, from its frame 300
+  const thinAtStart = v['thin-player'] && v['thin-start'];
+  const mouseTurns = Array.from({ length: 12 }, (_, k) => `${300 + 120 * k}:60:${k % 2 ? -12 : 12}:0`).join(';');
+  const thinBrowser = thinAtStart ? await browserFor(v.browser) : null;
+  const [startThin, ...memberPages] = await Promise.all([
+    thinAtStart ? joinThinPlayer(thinBrowser, 'P1', '9', { WOTM_ORBITMOUSE: mouseTurns }) : null,
+    ...memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {}))]);
+  players.push(...memberPages);
   // network players beside the real games: they hold the seats after the members' until the fight's end. They join before the native
   // member (net_lobby.py returns only once the fight formed) and send the fight's game configuration, which the first member's game
   // logs once it has its MATCH ("[net] connecting to ... config <hash>)")
@@ -253,11 +264,19 @@ try {
   // a thin player joins the fight in progress: a bot's seat with no state, its own seat's frames, its samples as proposals
   let thinPlayer = null;
   if (v['thin-player']) {
-    thinPlayer = await joinThinPlayer(await browserFor(v.browser), 'P1', '9');
-    const until = Date.now() + 120000;
-    while (Date.now() < until && !/P1 takes seat \d+ over/.test(serverLog())) await sleep(2000);
-    const seated = /P1 takes seat (\d+) over[^\n]*/.exec(serverLog());
-    check('the thin player takes a seat', !!seated, seated?.[0] ?? 'not seated');
+    let seated = null;
+    if (startThin) {
+      thinPlayer = startThin;
+      const names = /lobby WRLD: match with \d+ player\(s\) \(([^)]*)\)/.exec(serverLog())?.[1]?.split(',') ?? [];
+      seated = names.includes('P1') ? [null, String(names.indexOf('P1') + 1)] : null;
+      check('the thin player holds a seat from the start', !!seated && Number(seated[1]) <= 4, names.join(',') || 'no fight line');
+    } else {
+      thinPlayer = await joinThinPlayer(await browserFor(v.browser), 'P1', '9');
+      const until = Date.now() + 120000;
+      while (Date.now() < until && !/P1 takes seat \d+ over/.test(serverLog())) await sleep(2000);
+      seated = /P1 takes seat (\d+) over[^\n]*/.exec(serverLog());
+      check('the thin player takes a seat', !!seated, seated?.[0] ?? 'not seated');
+    }
     check('with no state asked for it', !/sends the fight's state at frame \d+ for/.test(serverLog()), 'a state was asked');
     await thinPlayer.page.focus('#canvas').catch(() => {});
     for (const key of ['KeyJ', 'KeyK', 'Space', 'KeyJ']) {   // a few presses, held for some frames
@@ -278,6 +297,36 @@ try {
     // input landing that much later)
     check('the server gets its samples on its clock, within its delay', lagged().length > 0 && lagged().every((l) => l >= -4) &&
       !/player=P1 [^\n]*reason=behind_clock/.test(diagText()), `clock_lag ${lagged().join(',')}`);
+    if (startThin) {
+      // its mouse turns its camera at once (wotm_orbitturn.hpp): the frames it turned ahead of the copy's, and the orbit angle it drew for its
+      // samples through a frame against the copy's once the copy ran those
+      const camLines = async () => [...(await thinPlayer.gameLog()).matchAll(/\[thin\] local camera: (\d+) of those frames turned \(up to ([\d.]+) degrees ahead[^)]*\), (\d+) checked against the copy's: ([\d.]+) degrees off on average, ([\d.]+) at most/g)]
+        .map((m) => ({ turned: Number(m[1]), ahead: Number(m[2]), checked: Number(m[3]), avg: Number(m[4]), max: Number(m[5]) }));
+      const camUntil = Date.now() + 60000;
+      while (Date.now() < camUntil && (await camLines()).filter((c) => c.checked > 0).length < 2) await sleep(2000);
+      const cams = await camLines();
+      const summary = cams.map((c) => `${c.turned} turned, ${c.ahead} deg ahead, ${c.checked} checked, ${c.avg}/${c.max} deg off`).join('; ');
+      check('its local camera turns ahead of the copy\'s', cams.some((c) => c.turned > 0 && c.ahead > 1), summary || 'no local camera line');
+      // a sample that reaches the server late lands on the next frame: for that frame the turn lacks it (one sample, 1.7 degrees here)
+      const checkedAll = cams.reduce((n, c) => n + c.checked, 0), offAll = cams.reduce((n, c) => n + c.checked * c.avg, 0);
+      check('and lands where the copy\'s camera does', checkedAll > 0 && offAll / checkedAll < 0.5 && cams.every((c) => c.max < 3),
+        `${checkedAll ? (offAll / checkedAll).toFixed(2) : '-'} degrees off on average over ${checkedAll} checks; ${summary || 'nothing checked'}`);
+      if (thin) {   // the thin spectator follows the thin player's seat: the copy's view of it beside the player's own, at the same moment
+        await thin.page.focus('#canvas').catch(() => {});
+        await thin.page.keyboard.down(`Digit${seated[1]}`);
+        await sleep(200);
+        await thin.page.keyboard.up(`Digit${seated[1]}`);
+        await sleep(4000);
+        await Promise.all([thin.page.screenshot({ path: join(work, 'thin_follows_player.png') }).catch(() => {}),
+          thinPlayer.page.screenshot({ path: join(work, 'thin_player_turned.png') }).catch(() => {})]);
+      }
+      // a press shows at once (its echo ring), before the server's frame with it comes back
+      await thinPlayer.page.focus('#canvas').catch(() => {});
+      await thinPlayer.page.keyboard.down('Space');
+      await sleep(60);
+      await thinPlayer.page.screenshot({ path: join(work, 'thin_player_echo.png') }).catch(() => {});
+      await thinPlayer.page.keyboard.up('Space');
+    }
     await thinPlayer.page.screenshot({ path: join(work, 'thin_player.png') }).catch(() => {});
   }
 

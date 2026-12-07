@@ -378,6 +378,14 @@ static void fromEye(const Eye &e, const float q[3], bool point, float p[3])
 // Game projection: horizontal (GS px) and vertical (lines) focal lengths from view 0's worldToScreenMat (row 0 = fh*right +
 // c*forward, row 1 = -fv*up + c*forward, row 3 = forward). With the RAM still (paused) the matrix is the paused frame's.
 struct Focus { float fh = 384.f, fv = 180.48f; };
+// from the camera's vertical field of view alone
+static Focus cameraFocus(const wotm::GameCamera &gc)
+{
+    Focus f;
+    f.fv = 112.f / std::tan(gc.fovy * 3.14159265f / 360.f);
+    f.fh = f.fv * (384.f / 180.48f);
+    return f;
+}
 static Focus gameFocus(const wotm::Ram &ram, const wotm::GameCamera &gc)
 {
     Focus f;
@@ -396,9 +404,7 @@ static Focus gameFocus(const wotm::Ram &ram, const wotm::GameCamera &gc)
         const float fh = perp(r0), fv = perp(r1);
         if (fh > 1.f && fv > 1.f && std::isfinite(fh) && std::isfinite(fv)) { f.fh = fh; f.fv = fv; return f; }
     }
-    f.fv = 112.f / std::tan(gc.fovy * 3.14159265f / 360.f);
-    f.fh = f.fv * (384.f / 180.48f);
-    return f;
+    return cameraFocus(gc);
 }
 // World point -> offset from the game screen's center (GS px in x, lines in y); false when behind the camera
 static bool project(const Eye &e, const Focus &fc, const float w[3], float &x, float &y, float *depth = nullptr)
@@ -579,6 +585,11 @@ static void synthFire(wotm::Scene &scene, const wotm::Ram &ram)
     if (!sys.sprites.empty()) scene.fx.synth.push_back(std::move(sys));
 }
 
+constexpr int kAnyView = -1, kNoView = -2;   // followCamera's views
+template <class S>
+static void followCamera(S &scene, const Eye &g, const Eye &f, const Focus &fg, const Focus &ff, float zoom,
+                         const std::vector<wotm::HudAnchor> &anchors, int view, bool keepUnplaced);
+
 // Paused in photo mode, after show: the HUD and everything else the game attached to its camera move to the free one (or vanish
 // with the HUD hidden). split = the paused frame was split screen.
 static void applyToScene(wotm::Scene &scene, const wotm::Ram &ram, const wotm::GameCamera &gameCam, const wotm::GameCamera &freeCam,
@@ -627,22 +638,41 @@ static void applyToScene(wotm::Scene &scene, const wotm::Ram &ram, const wotm::G
         scene.screenRects.erase(std::remove_if(scene.screenRects.begin(), scene.screenRects.end(), isBar), scene.screenRects.end());
         return;
     }
+    followCamera(scene, g, f, fg, ff, v.zoom, anchors, split ? kNoView : 0, false);
+}
+
+// A thin player's local camera (wotm_thin.inc) turned the frame's camera away from `from`, which its HUD was made for: the HUD follows,
+// and what it cannot place (the edge bars of enemies off screen) stays where the copy put it, for a turn of a few frames
+static void followThinCamera(wotm::Snapshot &s, const wotm::GameCamera &from)
+{
+    const Focus fc = cameraFocus(from);
+    followCamera(s, eyeOf(from), eyeOf(s.cam), fc, fc, 1.f, s.anchors, kAnyView, true);
+}
+
+// The HUD that follows the game camera (made for camera `g`) moved to camera `f`: the 3D icons rebased, the bars over the enemies and the
+// game's health icon quads moved as their anchor moves on screen. A bar or icon with no anchor, one behind `f` or of no view taken stays
+// as it was (`keepUnplaced`) or goes. `view`: the anchors of that view (kAnyView: every one; kNoView: none). For a Scene or a Snapshot
+template <class S>
+static void followCamera(S &scene, const Eye &g, const Eye &f, const Focus &fg, const Focus &ff, float zoom,
+                         const std::vector<wotm::HudAnchor> &anchors, int view, bool keepUnplaced)
+{
+    auto isBar = [](const wotm::ScreenRect &r) { return r.barView >= 0; };
     for (auto *list : {&scene.hud, &scene.hp, &scene.hpOverlay, &scene.overlay})
-        for (wotm::DrawItem &it : *list) rebase(it.m, g, f, v.zoom);
-    // offset (game screen, 640 x 224) of each health icon in view 0; NAN = behind the free camera
+        for (wotm::DrawItem &it : *list) rebase(it.m, g, f, zoom);
+    // offset (game screen, 640 x 224) of each health icon in the view; NAN = behind the free camera
     std::vector<std::array<float, 2>> shift(anchors.size(), {NAN, NAN});
     for (size_t i = 0; i < anchors.size(); ++i)
     {
         const wotm::HudAnchor &a = anchors[i];
         float xg, yg, xf, yf;
-        if (a.view == 0 && !split && project(g, fg, a.w, xg, yg) && project(f, ff, a.w, xf, yf))
+        if (view != kNoView && (view == kAnyView || a.view == view) && project(g, fg, a.w, xg, yg) && project(f, ff, a.w, xf, yf))
             shift[i] = {xf - xg, yf - yg};
     }
     auto &rects = scene.screenRects;
     rects.erase(std::remove_if(rects.begin(), rects.end(),
                                [&](wotm::ScreenRect &r) {
                                    if (!isBar(r)) return false;
-                                   if (r.anchor < 0 || size_t(r.anchor) >= shift.size() || std::isnan(shift[r.anchor][0])) return true;
+                                   if (r.anchor < 0 || size_t(r.anchor) >= shift.size() || std::isnan(shift[r.anchor][0])) return !keepUnplaced;
                                    const auto &s = shift[r.anchor];
                                    r.x0 += s[0]; r.x1 += s[0]; r.y0 += s[1]; r.y1 += s[1];
                                    return false;
@@ -656,7 +686,7 @@ static void applyToScene(wotm::Scene &scene, const wotm::Ram &ram, const wotm::G
                                    for (size_t i = 0; i < anchors.size(); ++i)
                                        if (std::fabs(anchors[i].x - cx) < 1.5f && std::fabs(anchors[i].y - cy) < 1.5f)
                                        {
-                                           if (std::isnan(shift[i][0])) return true;
+                                           if (std::isnan(shift[i][0])) return !keepUnplaced;
                                            t.x0 += shift[i][0]; t.x1 += shift[i][0]; t.y0 += shift[i][1]; t.y1 += shift[i][1];
                                            return false;
                                        }
