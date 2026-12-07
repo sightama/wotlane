@@ -339,10 +339,12 @@ export function mountVoiceSettings({ doc, win, storage, readText }) {
   async function captureKey() {
     stopCapture();
     capturing.key = true;
+    stopCapture = () => { capturing.key = false; stopCapture = () => {}; render(); };
+    const text = await readText().catch(() => '');
+    if (!capturing.key) return;   // given up while the file was read
+    const taken = gameKeys(win.CONTROLS, readBinds(text, win.CONTROLS));
     keyButton.textContent = 'Press a key…';
     say('Press the key you will hold to talk. Esc cancels.');
-    const text = await readText().catch(() => '');
-    const taken = gameKeys(win.CONTROLS, readBinds(text, win.CONTROLS));
     const onKey = (e) => {
       e.preventDefault();
       e.stopPropagation();   // Esc must not also close the card
