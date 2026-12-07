@@ -244,11 +244,15 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   mid-write, so what would download or ask waits for the page in front). A game tab closed without quitting keeps its progress in this
   browser until a page of the site loads again; a download or a choice a hidden page left waits until it shows again. Signed in, Delete
   all offers "Start fresh on this device" (the account keeps its saves; this browser neither downloads nor uploads until Restore from
-  account, `fresh` in `wotlane.cloudSaves`) and "Delete everywhere" (`DELETE /api/saves` with the version this browser last synced, then
-  this browser's saves; another signed-in browser that synced before the deletion asks once, "Clear this device" (focused, its saves
+  account or Use this device's saves for my account, `fresh` in `wotlane.cloudSaves`; it needs no connection) and "Delete everywhere"
+  (`DELETE /api/saves` with the version this browser last synced, then this browser's saves; it needs a connection, and offline the
+  choice says so and deletes nothing; another signed-in browser that synced before the deletion asks once, "Clear this device" (focused, its saves
   kept as an automatic backup) or "Keep this device's saves and upload them", and sends nothing up before the answer, from the
-  `deleted` version in `/api/me`; a browser whose own saves came after it, or that never synced, uploads as usual). Restore from account shows while the
-  account has saves and brings them in, this browser's kept as an automatic backup. A service out of reach keeps the section signed in;
+  `deleted` version in `/api/me`; a browser whose own saves came after it, or that never synced, uploads as usual; a conflict answered
+  after the deletion turns into that question). Restore from account shows while the
+  account has saves and brings them in, this browser's kept as an automatic backup. Use this device's saves for my account shows while
+  this browser started fresh and, after a confirm, sends this browser's saves up in place of the account's, which are kept here as an
+  automatic backup first; sync carries on from there. A service out of reach keeps the section signed in;
   at page load it shows "Checking your account..." until the service answers. A sync that fails waits 30 s before the next
   try, twice as long after each further failure, up to 30 min (the service allows 30 uploads and deletions an hour). A status line under the text says
   "Saves synced 2 min ago", "Syncing..." or the error. No sync starts by itself while a choice waits or a game runs. With no game running in this browser and one
