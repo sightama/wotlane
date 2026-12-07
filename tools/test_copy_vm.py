@@ -4,15 +4,19 @@
 import http.server
 import json
 import os
+import socket
 import socketserver
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "tools" / "copy_vm.sh"
+SERVER = REPO / "native" / "net" / "build" / ("wotm_server.exe" if sys.platform == "win32" else "wotm_server")
 
 
 class FakeGceState:
@@ -429,6 +433,129 @@ class CopyVmTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("budget-exhausted", r.stderr)
         self.assertEqual(self.gce.state.instances[spare]["status"], "TERMINATED")
+
+
+def _free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@unittest.skipIf(sys.platform == "win32" or not SERVER.is_file(), "needs POSIX wotm_server binary")
+class WotmServerCopyWakeIntegrationTest(unittest.TestCase):
+    """End-to-end check: real wotm_server --copy-wake invoking real tools/copy_vm.sh against a real local HTTP GCE server."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.gce = FakeGceServer()
+        self.secret_file = Path(self.tmp.name) / "copy.secret"
+        self.secret_file.write_text("0123456789abcdef0123456789abcdef\n", encoding="utf-8")
+        self.state_dir = Path(self.tmp.name) / "state"
+        self.diag_dir = Path(self.tmp.name) / "diag"
+        self.diag_dir.mkdir()
+
+    def tearDown(self):
+        self.gce.close()
+        self.tmp.cleanup()
+
+    def test_cli_validation_rejects_bad_flag_combinations(self):
+        # --copy-wake without --world
+        r = subprocess.run(
+            [str(SERVER), "--copy-secret-file", str(self.secret_file), "--copy-listen", "127.0.0.1:7779", "--copy-wake", str(SCRIPT)],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--copy-wake", r.stderr)
+
+        # --copy-wake-idle without --copy-wake
+        r = subprocess.run(
+            [str(SERVER), "--world", "--copy-secret-file", str(self.secret_file), "--copy-listen", "127.0.0.1:7779", "--copy-wake-idle", "5"],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--copy-wake-idle", r.stderr)
+
+    def test_server_wakes_copy_vm_on_join_world_and_not_on_list(self):
+        port = _free_port()
+        copy_port = _free_port()
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "COPY_VM_PROJECT": "proj1",
+            "COPY_VM_ZONE": "us-east1-b",
+            "COPY_VM_INSTANCE": "copy-vm",
+            "COPY_VM_BUDGET_HOURS": "75",
+            "COPY_VM_STATE_DIR": str(self.state_dir),
+            "COPY_VM_METADATA_URL": self.gce.metadata_url,
+            "COPY_VM_COMPUTE_URL": self.gce.compute_url,
+            "COPY_VM_CONFIG": "/nonexistent/copy-vm.conf",
+        }
+        proc = subprocess.Popen(
+            [
+                str(SERVER),
+                "--port", str(port),
+                "--world",
+                "--world-wait", "30",
+                "--diag-dir", str(self.diag_dir),
+                "--copy-secret-file", str(self.secret_file),
+                "--copy-listen", f"127.0.0.1:{copy_port}",
+                "--copy-wake", str(SCRIPT),
+            ],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            # Wait for server to listen
+            deadline = time.monotonic() + 5.0
+            sock = None
+            while time.monotonic() < deadline:
+                try:
+                    sock = socket.create_connection(("127.0.0.1", port), timeout=1.0)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            self.assertIsNotNone(sock, "wotm_server did not start listening")
+            with sock:
+                sock.settimeout(2.0)
+                f = sock.makefile("rwb", buffering=0)
+                f.write(b"HELLO 5 testbuild wire=7\nLIST\n")
+                hello_resp = f.readline().decode()
+                self.assertTrue(hello_resp.startswith("WELCOME"), hello_resp)
+                list_lines = []
+                while True:
+                    line = f.readline().decode().strip()
+                    list_lines.append(line)
+                    if line == "END":
+                        break
+                self.assertTrue(any(l.startswith("LOBBY WRLD") for l in list_lines), list_lines)
+                time.sleep(0.3)
+                # Passive LIST must not touch GCE
+                self.assertEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "TERMINATED")
+                self.assertEqual(len(self.gce.state.requests), 0)
+
+                # JOIN WRLD triggers real copy_vm.sh start -> curl -> GCE POST /start
+                f.write(b"JOIN WRLD Ana 3\n")
+                joined = f.readline().decode()
+                self.assertEqual(joined.strip(), "JOINED WRLD")
+
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    if self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"] == "RUNNING":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "RUNNING")
+                post_starts = [req for req in self.gce.state.requests if req[0] == "POST" and req[1].endswith("/start")]
+                self.assertEqual(len(post_starts), 1)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            if proc.stdout:
+                proc.stdout.close()
 
 
 if __name__ == "__main__":

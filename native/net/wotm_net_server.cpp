@@ -16,6 +16,13 @@
 #include <random>
 #include <set>
 #include <tuple>
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#ifdef __APPLE__
+#include <crt_externs.h>
+#else
+extern char **environ;
+#endif
+#endif
 
 namespace wotm_net
 {
@@ -207,6 +214,15 @@ namespace wotm_net
             log("every world fight gets the server's own copy: %s (its ELF %s, disc %s)", cfg_.simExe.c_str(), cfg_.simElf.c_str(), cfg_.simIso.c_str());
         else if (!cfg_.copySecret.empty())
             log("every world fight gets the server's copy on a copy host while one is connected (wotm_server --copy-host)");
+        if (!cfg_.copyWake.empty())
+        {
+            // a restart forgets any timer it had: arm the idle stop timer from startup until someone joins or it fires once
+            copyMayBeRunning_ = true;
+            copyIdleArmed_ = true;
+            copyIdleSince_ = Clock::now();
+            log("copy wake: %s (cooldown %d s, sleep after %d s empty)", cfg_.copyWake.c_str(), cfg_.copyWakeCooldownMs / 1000,
+                cfg_.copyIdleSleepMs / 1000);
+        }
     }
 
     // nobody left in the world: it takes the next build; the next match is on the stage the rotation reached
@@ -255,6 +271,7 @@ namespace wotm_net
         serviceEnet(0);
         tickMatches();
         tickCopies();
+        tickCopyWake();
         tickWorld();
         tickWorldRotation();
         tickLobbyPings();
@@ -729,11 +746,14 @@ namespace wotm_net
             {
                 l.worldQueuedJoiners.push_back(ci);
                 addMember(ci, li, name, pick);
+                onWorldDemand();
                 return;
             }
             restartWorldForJoin(li, name);
         }
         addMember(ci, li, name, pick);
+        if (l.world)
+            onWorldDemand();
         if (midFightDropIn)
             reserveSeat(ci, l, takeableSeat(*l.match, pick.monster));
     }
@@ -791,6 +811,8 @@ namespace wotm_net
         c.watcher = true;
         c.pick = {};
         addMember(ci, li, name, c.pick);
+        if (l.world)
+            onWorldDemand();
         if (l.match)
             addWatcher(l, *l.match, c, midFight);
     }
@@ -3024,6 +3046,15 @@ namespace wotm_net
             c.copyHeard = now;
             sendToCopyHost("COPYHOST ok");
             log("a copy host connected: the world's fights get their copy there");
+            if (!cfg_.copyWake.empty() && cfg_.world)
+            {
+                copyMayBeRunning_ = true;
+                if (worldEmpty() && !copyIdleArmed_)
+                {
+                    copyIdleArmed_ = true;
+                    copyIdleSince_ = now;
+                }
+            }
             return;
         }
         if (w[0] == "COPYPROOF")
@@ -3119,6 +3150,239 @@ namespace wotm_net
         remoteCopies_.clear();
         conns_[static_cast<size_t>(copyHost_)]->copyHost = false;
         copyHost_ = -1;
+        if (!copyMayBeRunning_)
+            copyIdleArmed_ = false;
+    }
+
+    namespace
+    {
+        // single-token diagnostic reason from a wake script's first non-empty output line
+        std::string sanitizeWakeWhy(const std::string &raw, int fallbackStatus)
+        {
+            std::string line;
+            size_t i = 0;
+            while (i < raw.size())
+            {
+                const size_t nl = raw.find('\n', i);
+                const std::string part = raw.substr(i, nl == std::string::npos ? std::string::npos : nl - i);
+                size_t a = 0, b = part.size();
+                while (a < b && std::isspace(static_cast<unsigned char>(part[a])))
+                    ++a;
+                while (b > a && std::isspace(static_cast<unsigned char>(part[b - 1])))
+                    --b;
+                if (b > a)
+                {
+                    line = part.substr(a, b - a);
+                    break;
+                }
+                if (nl == std::string::npos)
+                    break;
+                i = nl + 1;
+            }
+            if (line.empty())
+                return "exit-" + std::to_string(fallbackStatus);
+            std::string out;
+            out.reserve(std::min<size_t>(line.size(), 120u));
+            bool lastSep = false;
+            for (char ch : line)
+            {
+                if (out.size() >= 120u)
+                    break;
+                const unsigned char u = static_cast<unsigned char>(ch);
+                if (std::isalnum(u) || ch == '-' || ch == '_' || ch == '.' || ch == ':' || ch == '/' || ch == '=' || ch == '(' || ch == ')')
+                {
+                    out.push_back(ch);
+                    lastSep = false;
+                }
+                else if (!lastSep && !out.empty())
+                {
+                    out.push_back('_');
+                    lastSep = true;
+                }
+            }
+            while (!out.empty() && out.back() == '_')
+                out.pop_back();
+            return out.empty() ? ("exit-" + std::to_string(fallbackStatus)) : out;
+        }
+
+        std::vector<std::string> wakeEnvironment(const std::vector<std::string> &extra)
+        {
+            std::map<std::string, std::string> vars;
+            vars["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+            auto keep = [&](const char *entry) {
+                const char *eq = std::strchr(entry, '=');
+                if (!eq || eq == entry)
+                    return;
+                const std::string key(entry, static_cast<size_t>(eq - entry));
+                if (key == "PATH" || key == "HOME" || key == "TMPDIR" || key.rfind("COPY_VM_", 0) == 0)
+                    vars[key] = eq + 1;
+            };
+#ifdef __APPLE__
+            char **envp = *_NSGetEnviron();
+#else
+            char **envp = environ;
+#endif
+            if (envp)
+                for (char **p = envp; *p; ++p)
+                    keep(*p);
+#endif
+            for (const std::string &e : extra)
+            {
+                const size_t eq = e.find('=');
+                if (eq != std::string::npos && eq > 0)
+                    vars[e.substr(0, eq)] = e.substr(eq + 1);
+            }
+            std::vector<std::string> out;
+            out.reserve(vars.size());
+            for (const auto &kv : vars)
+                out.push_back(kv.first + "=" + kv.second);
+            return out;
+        }
+    }
+
+    bool Server::worldEmpty() const
+    {
+        if (!cfg_.world || lobbies_.empty())
+            return true;
+        const Lobby &l = lobbies_.front();
+        return !l.open || (l.members.empty() && l.ghosts.empty() && !l.match);
+    }
+
+    void Server::copyWakeDiag(const std::string &text)
+    {
+        if (!cfg_.world || lobbies_.empty())
+            return;
+        const Lobby &l = lobbies_.front();
+        const std::string file = l.diagFile.empty() ? archive_.reportsFile() : l.diagFile;
+        diagLine(file, "src=server lobby=" + l.code + " " + text);
+    }
+
+    void Server::onWorldDemand()
+    {
+        if (cfg_.copyWake.empty() || !cfg_.world)
+            return;
+        copyIdleArmed_ = false;
+        if (copyHost_ >= 0 || copyWakeProc_)
+            return;
+        const Clock::time_point now = Clock::now();
+        if (!copyWakeEver_ || now - copyWakeLastAt_ >= std::chrono::milliseconds(cfg_.copyWakeCooldownMs))
+            launchCopyWake("start");
+    }
+
+    void Server::launchCopyWake(const std::string &action)
+    {
+        const Clock::time_point now = Clock::now();
+        if (action == "start")
+        {
+            copyWakeLastAt_ = now;
+            copyWakeEver_ = true;
+        }
+        else
+            copyIdleArmed_ = false;
+        ChildProcess::Spec spec;
+        spec.program = cfg_.copyWake;
+        spec.args = {action};
+        spec.env = wakeEnvironment(cfg_.copyWakeEnv);
+        spec.captureOutput = true;
+        auto proc = std::make_unique<ChildProcess>();
+        std::string err;
+        if (!proc->start(spec, err))
+        {
+            const std::string why = sanitizeWakeWhy(err, -1);
+            log("copy wake: %s %s did not start: %s", cfg_.copyWake.c_str(), action.c_str(), err.c_str());
+            copyWakeDiag(std::string("event=") + (action == "start" ? "copy_wake_failed" : "copy_sleep_failed") + " why=" + why);
+            if (action == "stop" && (copyHost_ >= 0 || copyMayBeRunning_))
+            {
+                copyIdleArmed_ = true;
+                copyIdleSince_ = now;
+            }
+            return;
+        }
+        copyWakeProc_ = std::move(proc);
+        copyWakeAction_ = action;
+        copyWakeStartedAt_ = now;
+        log("copy wake: running %s %s", cfg_.copyWake.c_str(), action.c_str());
+        copyWakeDiag(action == "start" ? "event=copy_wake" : "event=copy_sleep");
+    }
+
+    void Server::tickCopyWake()
+    {
+        if (cfg_.copyWake.empty() || !cfg_.world)
+            return;
+        const Clock::time_point now = Clock::now();
+        if (copyWakeProc_)
+        {
+            if (copyWakeProc_->running())
+            {
+                if (cfg_.copyWakeTimeoutMs > 0 && now - copyWakeStartedAt_ >= std::chrono::milliseconds(cfg_.copyWakeTimeoutMs))
+                {
+                    copyWakeProc_->stop(500);
+                    const std::string action = copyWakeAction_;
+                    copyWakeProc_.reset();
+                    copyWakeAction_.clear();
+                    log("copy wake: %s %s timed out after %d ms", cfg_.copyWake.c_str(), action.c_str(), cfg_.copyWakeTimeoutMs);
+                    copyWakeDiag(std::string("event=") + (action == "start" ? "copy_wake_failed" : "copy_sleep_failed") + " why=timeout");
+                    if (action == "start")
+                        copyMayBeRunning_ = true;
+                    else if (copyHost_ >= 0 || copyMayBeRunning_)
+                    {
+                        copyIdleArmed_ = true;
+                        copyIdleSince_ = now;
+                    }
+                }
+                return;
+            }
+            const int st = copyWakeProc_->exitStatus();
+            const std::string out = copyWakeProc_->output();
+            const std::string action = copyWakeAction_;
+            copyWakeProc_.reset();
+            copyWakeAction_.clear();
+            if (st == 0)
+            {
+                log("copy wake: %s %s ok", cfg_.copyWake.c_str(), action.c_str());
+                copyWakeDiag(action == "start" ? "event=copy_wake_ok" : "event=copy_sleep_ok");
+                if (action == "start")
+                    copyMayBeRunning_ = true;
+                else
+                {
+                    copyMayBeRunning_ = false;
+                    if (copyHost_ >= 0 && worldEmpty())
+                    {
+                        copyIdleArmed_ = true;
+                        copyIdleSince_ = now;
+                    }
+                }
+            }
+            else
+            {
+                const std::string why = sanitizeWakeWhy(out, st);
+                log("copy wake: %s %s failed (status %d): %s", cfg_.copyWake.c_str(), action.c_str(), st, why.c_str());
+                copyWakeDiag(std::string("event=") + (action == "start" ? "copy_wake_failed" : "copy_sleep_failed") + " why=" + why);
+                if (action == "stop" && (copyHost_ >= 0 || copyMayBeRunning_))
+                {
+                    copyIdleArmed_ = true;
+                    copyIdleSince_ = now;
+                }
+            }
+        }
+        const bool empty = worldEmpty();
+        if (!empty)
+        {
+            copyIdleArmed_ = false;
+            if (copyHost_ < 0 && (!copyWakeEver_ || now - copyWakeLastAt_ >= std::chrono::milliseconds(cfg_.copyWakeCooldownMs)))
+                launchCopyWake("start");
+        }
+        else
+        {
+            if (!copyIdleArmed_ && (copyHost_ >= 0 || copyMayBeRunning_))
+            {
+                copyIdleArmed_ = true;
+                copyIdleSince_ = now;
+            }
+            if (copyIdleArmed_ && now - copyIdleSince_ >= std::chrono::milliseconds(cfg_.copyIdleSleepMs))
+                launchCopyWake("stop");
+        }
     }
 
     bool Server::thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight)
