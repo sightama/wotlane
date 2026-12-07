@@ -75,18 +75,19 @@ try {
   await b.locator('#front[hidden]').waitFor({ state: 'attached', timeout: 15000 });
   check('bots-off fight starts when countdown ends', true);
 
-  // Cy arrives mid-fight, clicks Join: the bots-off fight restarts in the same city and Bia auto-rejoins Cy
+  // Cy arrives mid-fight, sees the restart warning, clicks Join: the bots-off fight restarts in the same city with bots locked off
   const c = await open('Cy');
-  await c.waitForFunction(() => /1 of 8 fighting/.test(document.getElementById('worldStatus').textContent), null, { timeout: 10000 });
-  check('front panel shows 1 of 8 fighting for the bots-off solo fight', true);
+  await c.waitForFunction(() => /1 of 8 fighting \(bots off\)\. Joining restarts the fight with you\./.test(document.getElementById('worldStatus').textContent), null, { timeout: 10000 });
+  check('front panel warns that joining a bots-off fight restarts it', true);
   await c.selectOption('#monster', '1');
   await c.click('#joinWorld');
-  await c.locator('#worldBots:not([hidden])').waitFor({ timeout: 10000 });
-  check('mid-fight joiner starts the restarted countdown with Bots: off preserved', (await c.locator('#worldBots').textContent()) === 'Bots: off');
+  await c.locator('#inLobby:not([hidden])').waitFor({ timeout: 10000 });
+  await c.waitForFunction(() => /Bots off\./.test(document.getElementById('frontMsg').textContent), null, { timeout: 5000 });
+  check('mid-fight joiner sees Bots off and cannot toggle bots back on', await c.locator('#worldBots').isHidden());
 
   // Bia's page reloads automatically (storeWorldRejoin) and rejoins Cy in the waiting card
   await b.waitForFunction(() => !document.getElementById('inLobby').hidden && /2 of 8 seated\. Bots off\./.test(document.getElementById('frontMsg').textContent), null, { timeout: 20000 });
-  check('existing player reloads and rejoins the restarted bots-off countdown', true);
+  check('existing player reloads and rejoins the restarted bots-off countdown', await b.locator('#worldBots').isHidden());
 
   check('no page threw', pageErrors.length === 0, pageErrors.join('; '));
   await browser.close();

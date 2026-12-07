@@ -69,12 +69,13 @@ export function lobbySocketUrl(location, path) {
   return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + path;
 }
 
-// LOBBY <code> <waiting|playing> <n>/<max> <open|locked> <lobby> <owner> <names,... or -> [watching=<n>] (the watchers, wire level 5)
+// LOBBY <code> <waiting|playing> <n>/<max> <open|locked> <lobby> <owner> <names,... or -> [bots=0] [watching=<n>] (the watchers, wire level 5)
 export function parseLobby(parsed) {
   const [code, state, fill, lock, name, host, names = '-'] = parsed.words;
   const [count, max] = fill.split('/').map(Number);
   return { code, playing: state === 'playing', count, max, locked: lock === 'locked', name, host: host === '-' ? '' : host,
-    names: names === '-' ? [] : names.split(','), watching: parsed.fields.watching === undefined ? null : Number(parsed.fields.watching) };
+    names: names === '-' ? [] : names.split(','), watching: parsed.fields.watching === undefined ? null : Number(parsed.fields.watching),
+    ...(parsed.fields.bots === '0' ? { botsOff: true } : {}) };
 }
 
 // one line of the open-lobby list: what to show, and whether Join can work (this page can't send a password)
@@ -107,11 +108,11 @@ export function parseHealth(parsed) {
   return out;
 }
 
-// WORLD <code> <waiting|fighting> seats=<n>/<max> [stage=<city>] [start_in=<seconds> [starter=<name>]] [bots=0] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]:
+// WORLD <code> <waiting|fighting> seats=<n>/<max> [stage=<city>] [start_in=<seconds>] [bots=0] [locked=1] [restart_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]:
 // the global world's state, to its members (wire level 2); `stage` is the city of the fight (or of the coming one), `ends_in` the time the
-// fight has left, `vote` says the members can vote for the next city (`tally`, and `next`: the city that would follow now), `starter` is
-// the member who started the countdown and may toggle bots (`bots=0` while bots are off). WORLD <code> rotating stage=<city> next=<city>
-// [joiner=<name>] says the fight is over and the world moves to `next` (or restarts on the same city when a player joins a bots-off fight)
+// fight has left, `vote` says the members can vote for the next city (`tally`, and `next`: the city that would follow now), `bots=0` says
+// bots are off (`locked=1` after a restart, when the joiner cannot flip bots back on), and `restart_in` counts down for joiners waiting out
+// the restart cooldown. WORLD <code> rotating stage=<city> next=<city> [joiner=<name>] says the fight is over and the world moves to `next`
 export function parseWorld(parsed) {
   const [seats, max] = (parsed.fields.seats ?? '0/0').split('/').map(Number);
   const num = (v) => (v === undefined ? null : Number(v));
@@ -119,7 +120,8 @@ export function parseWorld(parsed) {
   return { code: parsed.words[0], fighting: parsed.words[1] === 'fighting', rotating: parsed.words[1] === 'rotating', seats, max,
     startIn: num(parsed.fields.start_in), stage: parsed.fields.stage ?? null, endsIn: num(parsed.fields.ends_in),
     vote: parsed.fields.vote === '1', tally, next: parsed.fields.next ?? null, watching: num(parsed.fields.watching),
-    bots: parsed.fields.bots !== '0', starter: parsed.fields.starter ?? null, joiner: parsed.fields.joiner ?? null };
+    bots: parsed.fields.bots !== '0', botsLocked: parsed.fields.locked === '1', restartIn: num(parsed.fields.restart_in),
+    joiner: parsed.fields.joiner ?? null };
 }
 
 // the server's reason for refusing a JOIN of the world: 'full' (every place taken), 'busy' (a fight is on and takes no one in yet), or

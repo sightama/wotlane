@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldStatusLine, canToggleWorldBots, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote } from './world.js';
+import { worldSummary, worldStatusLine, canToggleWorldBots, bindWorldBots, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -225,24 +225,78 @@ test('the keys the player\'s buttons take come from settings.ini, the defaults w
   assert.deepEqual(boundKeys('KB_LAYOUT=4\nKB_STRAFE_LEFT=V\n', controls), ['V', 'E', 'F']);
 });
 
-test('only the countdown starter can toggle bots during the countdown, and the status line says when bots are off or a friend joined', () => {
-  const w = { fighting: false, rotating: false, seats: 2, max: 8, startIn: 11, stage: '9', starter: 'Ana', bots: false };
-  assert.equal(canToggleWorldBots(w, { myName: 'Ana', watching: false }), true);
-  assert.equal(canToggleWorldBots(w, { myName: 'Bia', watching: false }), false);
-  assert.equal(canToggleWorldBots(w, { myName: 'Ana', watching: true }), false);
-  assert.equal(canToggleWorldBots({ ...w, fighting: true }, { myName: 'Ana', watching: false }), false);
-  assert.equal(canToggleWorldBots({ ...w, rotating: true }, { myName: 'Ana', watching: false }), false);
-  assert.equal(canToggleWorldBots(null, { myName: 'Ana', watching: false }), false);
+test('only the first waiting fighter can toggle bots during an unlocked countdown, and status/summary describe bots-off restarts', () => {
+  const w = { fighting: false, rotating: false, seats: 2, max: 8, startIn: 11, stage: '9', bots: false, botsLocked: false };
+  assert.equal(canToggleWorldBots(w, { myName: 'Ana', firstFighter: 'Ana', watching: false }), true);
+  assert.equal(canToggleWorldBots(w, { myName: 'Bia', firstFighter: 'Ana', watching: false }), false);
+  assert.equal(canToggleWorldBots(w, { myName: 'Ana', firstFighter: 'Ana', watching: true }), false);
+  assert.equal(canToggleWorldBots({ ...w, botsLocked: true }, { myName: 'Ana', firstFighter: 'Ana', watching: false }), false);
+  assert.equal(canToggleWorldBots({ ...w, startIn: null }, { myName: 'Ana', firstFighter: 'Ana', watching: false }), false);
+  assert.equal(canToggleWorldBots({ ...w, fighting: true }, { myName: 'Ana', firstFighter: 'Ana', watching: false }), false);
+  assert.equal(canToggleWorldBots({ ...w, rotating: true }, { myName: 'Ana', firstFighter: 'Ana', watching: false }), false);
+  assert.equal(canToggleWorldBots(null, { myName: 'Ana', firstFighter: 'Ana', watching: false }), false);
 
   assert.equal(worldStatusLine(w), 'The fight starts in 11 s, in Tsunopolis. 2 of 8 seated. Bots off.');
   assert.equal(worldStatusLine(w, { watching: true }), 'The fight starts in 11 s, in Tsunopolis. 2 of 8 seated. Bots off. You are watching.');
   assert.equal(worldStatusLine({ fighting: true, seats: 2, max: 8, bots: false }), 'The fight is on: 2 of 8. Bots off.');
+  assert.equal(worldStatusLine({ fighting: true, seats: 1, max: 8, bots: false, restartIn: 18 }), 'The fight is on: 1 of 8. Bots off. Restarting in 18 s.');
   assert.equal(worldStatusLine({ rotating: true, next: '9', stage: '9', joiner: 'Bia' }), 'Bia joined. Restarting the fight in Tsunopolis.');
+
+  // front panel warns joiners that joining a running bots-off fight restarts it
+  const botsOffFight = worldSummary([lobby('LOBBY WRLD playing 1/8 open World - Ana bots=0')]);
+  assert.equal(botsOffFight.joinable, true);
+  assert.equal(botsOffFight.text, '1 of 8 fighting (bots off). Joining restarts the fight with you.');
 });
 
-test('the world waiting card wires the Bots toggle button to SET bots=0|1', () => {
-  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
-  assert.match(html, /id="worldBots"/);
-  assert.match(front, /\$\('worldBots'\)\.addEventListener\('click'/);
-  assert.match(front, /lobby\.set\(\{ bots: nextBots \}\)/);
+test('bindWorldBots toggles bots on click, disables during the request, reports errors and hides when locked or not starter', async () => {
+  const attrs = {};
+  let onClick = null;
+  const button = {
+    hidden: true,
+    disabled: false,
+    textContent: 'Bots: on',
+    setAttribute: (k, v) => { attrs[k] = v; },
+    addEventListener: (ev, fn) => { if (ev === 'click') onClick = fn; },
+  };
+  let world = { fighting: false, rotating: false, startIn: 10, bots: true, botsLocked: false };
+  const sent = [];
+  const errors = [];
+  let resolveReq = null;
+  const ctl = bindWorldBots({
+    button,
+    isActive: () => true,
+    getWorld: () => world,
+    setBots: (v) => { sent.push(v); return new Promise((r, j) => { resolveReq = { r, j }; }); },
+    onError: (e) => errors.push(e.message),
+  });
+
+  ctl.sync(world, { myName: 'Ana', firstFighter: 'Ana', watching: false });
+  assert.equal(button.hidden, false);
+  assert.equal(button.textContent, 'Bots: on');
+  assert.equal(attrs['aria-pressed'], 'true');
+
+  // click toggles from on -> off, disables button while waiting for server reply
+  const click1 = onClick();
+  assert.equal(button.disabled, true);
+  assert.deepEqual(sent, [false]);
+  resolveReq.r();
+  await click1;
+  assert.equal(button.disabled, false);
+
+  // server sends WORLD bots=0 -> button updates, next click toggles back on
+  world = { ...world, bots: false };
+  ctl.sync(world, { myName: 'Ana', firstFighter: 'Ana', watching: false });
+  assert.equal(button.textContent, 'Bots: off');
+  assert.equal(attrs['aria-pressed'], 'false');
+
+  const click2 = onClick();
+  assert.deepEqual(sent, [false, true]);
+  resolveReq.j(new Error('only the player who started the countdown can turn bots on or off'));
+  await click2;
+  assert.equal(button.disabled, false);
+  assert.deepEqual(errors, ['only the player who started the countdown can turn bots on or off']);
+
+  // locked after a restart -> button hides even for the first fighter
+  ctl.sync({ ...world, botsLocked: true }, { myName: 'Ana', firstFighter: 'Ana', watching: false });
+  assert.equal(button.hidden, true);
 });

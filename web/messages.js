@@ -7,7 +7,6 @@ const MESSAGES = [
   [/^different protocol/, 'This page is out of date for the game server. Reload the page and try again.'],
   [/^(send HELLO first|join a lobby first|unknown command)/, 'Something went wrong talking to the game server. Reload the page and try again.'],
   [/^world-full/, 'The world is full: all 8 places are taken. Watch the fight, or try again in a minute.'],
-  [/^world-busy a fight just started \((\d+)\/(\d+)\)/, (m) => `A fight just started in the world (${m[1]} of ${m[2]} fighting). Try again in a few seconds.`],
   [/^world-busy(?: a fight is on \((\d+)\/(\d+)\))?/, (m) => `A fight is on in the world${m[1] ? ` (${m[1]} of ${m[2]} fighting)` : ''}. ` +
     'It can\'t take new players right now. Watch it, or try again in a minute.'],
   [/^watch-full/, 'Too many people are watching that fight already. Try again in a minute.'],

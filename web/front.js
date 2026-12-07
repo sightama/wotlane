@@ -3,7 +3,7 @@
 import { isSubmitEnter } from './enter_key.js';
 import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
-import { canToggleWorldBots, cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
+import { bindWorldBots, cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
@@ -109,13 +109,10 @@ function showLobby(code, isOwner, rematch = false) {
   else say(isOwner ? 'Send the code to your friends. Start when everyone is in.' : 'Waiting for the owner to start.');
 }
 
-// the world's Bots toggle button: shown only to the countdown starter during the countdown
-function showWorldBots(w) {
-  const btn = $('worldBots');
-  btn.hidden = !inWorld || !canToggleWorldBots(w, { myName, watching: spectating });
-  const on = w?.bots !== false;
-  btn.textContent = on ? 'Bots: on' : 'Bots: off';
-  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+// the world's Bots toggle button: shown only to the first waiting fighter during an unlocked countdown
+let worldBotsUi = null;
+function syncWorldBots(w = lastWorld) {
+  worldBotsUi?.sync(w, { myName, firstFighter: members.members[0]?.name ?? '', watching: spectating });
 }
 
 // The waiting card of the global world: the lobby's members and Leave, with the countdown in the message line instead of a code,
@@ -132,7 +129,7 @@ function showWorldCard() {
   $('guestSettings').hidden = true;
   $('start').hidden = true;
   $('playInstead').hidden = !spectating;   // a watcher of a waiting world can take a seat before the fight starts
-  showWorldBots(lastWorld);
+  syncWorldBots(lastWorld);
   showFreeSpecies();
   say(lastWorld ? worldStatusLine(lastWorld, { watching: spectating }) : spectating ? 'Waiting for the fight to start. You are watching.' : 'Waiting for the fight to start.');
 }
@@ -284,7 +281,10 @@ function showMembers(m) {
   showMemberList();
   $('watchers').hidden = !m.watching?.length;   // the lobby's watchers (members with no seat), listed apart
   $('watchers').textContent = m.watching?.length ? `Watching: ${m.watching.join(', ')}` : '';
-  if (inWorld) showFreeSpecies();
+  if (inWorld) {
+    showFreeSpecies();
+    syncWorldBots();
+  }
   warmLobbyMatch(lobby?.settings?.stage);
 }
 
@@ -485,7 +485,7 @@ function wireLobby(client, build, state) {
     if (inWorld) {
       say(worldStatusLine(w, { watching: spectating }));
       if (w.stage) $('code').textContent = cityName(w.stage);
-      showWorldBots(w);
+      syncWorldBots(w);
     }
     showVote(w, client);
     if (w.rotating) leaveForNextCity(w);
@@ -946,17 +946,12 @@ function init() {
   $('joinWorld').addEventListener('click', joinWorld);
   $('watchWorld').addEventListener('click', watchWorld);
   $('playInstead').addEventListener('click', playInstead);
-  $('worldBots').addEventListener('click', async () => {
-    if (!lobby || !inWorld) return;
-    const nextBots = lastWorld?.bots === false;
-    $('worldBots').disabled = true;
-    try {
-      await lobby.set({ bots: nextBots });
-    } catch (e) {
-      say(friendlyError(e.message));
-    } finally {
-      $('worldBots').disabled = false;
-    }
+  worldBotsUi = bindWorldBots({
+    button: $('worldBots'),
+    isActive: () => !!lobby && inWorld,
+    getWorld: () => lastWorld,
+    setBots: (bots) => lobby.set({ bots }),
+    onError: (e) => say(friendlyError(e.message)),
   });
   $('host').addEventListener('click', () => hostOrJoin(false));
   $('join').addEventListener('click', () => hostOrJoin(true));

@@ -365,13 +365,19 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   per frame against 9.
 - **Start.** The first member to join starts a countdown (`--world-wait` seconds, default 15); the match starts when it ends or when
   all 8 seats are taken. With no member left the world starts over: the next fight is on the stage the rotation reached.
-- **Bots off.** During the countdown only, the fighter who started it (handed to the next waiting fighter if they leave, reset if all
-  fighters leave) may send `SET bots=0` or `SET bots=1` (**Bots: on / off** on the waiting card). With bots off the fight seats only its
-  humans (no bots, no `--world-monsters` extras, 60 Hz for 1 or 2 players). When a new player sends `JOIN WRLD` while a bots-off fight
-  is running (and seats are free), the server restarts the fight on the same city (`WORLD WRLD rotating stage=<city> next=<city>
-  joiner=<name>`, `Reject world-rotating next=<city> joiner=<name> ...`), keeping bots off so existing fighters and watchers reload and
-  rejoin into the fresh countdown with the joiner. A solo player is joined immediately; a multi-human bots-off fight has a short restart
-  cooldown (`worldRestartCooldownMs`, default 15 s) against repeated resets.
+- **Bots off.** During the initial countdown only, the first waiting fighter (handed to the next waiting fighter if they leave before the
+  fight starts) may send `SET bots=0` or `SET bots=1` (**Bots: on / off** on the waiting card). With bots off the fight seats only its
+  humans (no bots, no `--world-monsters` extras, 60 Hz for 1 or 2 players; `LOBBY WRLD playing ... bots=0` tells joiners on the front
+  panel that joining restarts the fight). When a new player sends `JOIN WRLD` while a bots-off fight is running (and seats are free),
+  the server restarts the fight on the same city (`WORLD WRLD rotating stage=<city> next=<city> joiner=<name>`, `Reject world-rotating
+  next=<city> joiner=<name> ...`), preserving the city's rotation timer, returning fighters' votes, and the bots-off setting. On a
+  restart, bots stay locked off (`locked=1`; the joiner cannot flip bots back on) and only return to on once every member has left past
+  the restart grace window (`worldRestartGraceMs`, default 20 s). The grace window also holds the restarted countdown until returning
+  fighters are back or the grace expires so a slow reload never causes a second restart. Restarts are rate-limited to at most one per
+  `worldRestartCooldownMs` (default 30 s) whatever the fighter count: joiners arriving during the cooldown wait in the lobby
+  (`restart_in=<s>`) and are all seated together by the next restart. Because a bots-off fight has no drop-in state baseline, a non-thin
+  watcher who reloads after a restart and arrives after the countdown ends gets `watch-unsupported` until the next fight (thin
+  spectators still watch from any frame).
 - **Rotation.** The first fight is on Tsunopolis (9). A fight lasts `--world-rotate` seconds (default 600; 0: it never rotates) from its
   match being made; then every member gets `WORLD WRLD rotating stage=<city> next=<city>`, is refused out of the match (`Reject`
   `world-rotating next=<city> ...`) and leaves the world's lobby (`LEFT WRLD`), and the empty world starts over on `next`. The cities are
@@ -428,9 +434,10 @@ It is one fight at a time, free for all with the stock roster, that moves to the
 - **Sizing.** `sh tools/load_server.sh [--groups N] [--bots N] [--watchers N] [--seconds S] [--rounds N] [--world] [--ws]` starts a local server and
   runs `wotm_net_load` bots against it (private lobbies, or the world; `--ws` plays the matches over the WebSocket as the site
   does; `--watchers` adds spectators per lobby, from the start). It prints matches played and failed, frame wait percentiles, round trip and the server's CPU time and peak memory.
-- **`WORLD <code> waiting|fighting seats=<n>/8 [stage=<city>] [start_in=<seconds> [starter=<name>]] [bots=0] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]`**
+- **`WORLD <code> waiting|fighting seats=<n>/8 [stage=<city>] [start_in=<seconds>] [bots=0] [locked=1] [restart_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]`**
   goes to members at wire level 2 on every change, each second of a countdown and each second while the vote is open (`stage` only on a server
-  that rotates; `starter` names the countdown starter while waiting; `bots=0` appears while bots are off). `WORLD <code> rotating stage=<city> next=<city> [joiner=<name>]`
+  that rotates; `bots=0` appears while bots are off, `locked=1` during a restart countdown, `restart_in` while joiners wait out the
+  restart cooldown; bots-on lines carry none of these). `WORLD <code> rotating stage=<city> next=<city> [joiner=<name>]`
   is the end of a fight (`joiner` when a player joined a bots-off fight and restarted the same city). Members at level 5 also get `watching=<n>`, the
   watchers (below).
 
