@@ -243,18 +243,48 @@ try {
     await text(laptop, '#savesConfirmOk'));
   check('or to delete everywhere', /Delete everywhere/.test(await text(laptop, '#savesConfirmAlt')), await text(laptop, '#savesConfirmAlt'));
   await widths(laptop, '#savesConfirm', 'delete-all-signed-in');
+  // with no connection: starting fresh needs none, deleting everywhere says it needs one
+  await laptop.context().setOffline(true);
+  await laptop.click('#savesConfirmCancel');
+  await deleteAll(laptop);
+  check('offline, Delete all says Delete everywhere needs a connection', await until(async () =>
+    /You are offline: Delete everywhere needs a connection/.test(await text(laptop, '#savesConfirmText'))), await text(laptop, '#savesConfirmText'));
+  await laptop.click('#savesConfirmAlt');
+  check('offline, Delete everywhere says it needs a connection',
+    await until(async () => /needs a connection.*Nothing was deleted/.test(await text(laptop, '#savesMsg'))), await text(laptop, '#savesMsg'));
+  check('and deletes nothing here', (await tokensOf(laptop)) === 600, String(await tokensOf(laptop)));
+  await deleteAll(laptop);
   await laptop.click('#savesConfirmOk');
-  await sleep(4000);
-  check('starting fresh deletes the saves here and brings nothing down', (await tokensOf(laptop)) === null, String(await tokensOf(laptop)));
+  check('offline, starting fresh deletes the saves here', await until(async () => (await tokensOf(laptop)) === null), String(await tokensOf(laptop)));
+  check('and says so', /^Deleted\./.test(await text(laptop, '#savesMsg')), await text(laptop, '#savesMsg'));
+  await laptop.context().setOffline(false);
+  await reload(laptop);
+  check('back online it brings nothing down', (await tokensOf(laptop)) === null, String(await tokensOf(laptop)));
   check('the account keeps its saves', (await accountVersion(laptop)) === 1);
   check('the status line says so', /started fresh/.test(await text(laptop, '#accountMsg')), await text(laptop, '#accountMsg'));
+  check('started fresh, it offers this device\'s saves for the account', await laptop.locator('#useForAccount').isVisible());
   await laptop.click('#restoreFromAccount');
   await laptop.click('#savesConfirmOk');
   check('Restore from account brings the account\'s saves back', await until(async () => (await tokensOf(laptop)) === 600), String(await tokensOf(laptop)));
+  check('the offer to use this device\'s saves hides once it syncs again', await until(() => laptop.locator('#useForAccount').isHidden()));
+  // start fresh again, play on, and make this device's saves the account's
+  await deleteAll(laptop);
+  await laptop.click('#savesConfirmOk');
+  check('starting fresh online deletes the saves here', await until(async () => (await tokensOf(laptop)) === null), String(await tokensOf(laptop)));
+  check('and offers this device\'s saves for the account', await until(() => laptop.locator('#useForAccount').isVisible()));
+  await putSave(laptop, 650);
+  await laptop.click('#useForAccount');
+  check('it asks first', await until(async () => /Send this browser's saves .*650 battle tokens/.test(await text(laptop, '#savesConfirmText'))),
+    await text(laptop, '#savesConfirmText'));
+  await widths(laptop, '#account', 'use-for-account');
+  await laptop.click('#savesConfirmOk');
+  check('this device\'s saves become the account\'s', await uploadedSince(laptop, 1));
+  check('and sync carries on', await until(() => laptop.locator('#useForAccount').isHidden()) &&
+    /^Saves synced/.test(await text(laptop, '#accountMsg')), await text(laptop, '#accountMsg'));
   // a third browser signed in to the account, synced before the deletion
   const tablet = await open('tablet');
   await signIn(tablet, 'ana@example.com');
-  check('another browser brings the account\'s saves in', (await tokensOf(tablet)) === 600, String(await tokensOf(tablet)));
+  check('another browser brings the account\'s saves in', (await tokensOf(tablet)) === 650, String(await tokensOf(tablet)));
   await deleteAll(laptop);
   await laptop.click('#savesConfirmAlt');
   check('delete everywhere deletes the account\'s saves', await until(async () => (await accountVersion(laptop)) === 0));
