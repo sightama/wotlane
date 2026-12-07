@@ -71,7 +71,7 @@ of the pause.
 | Menu up / down / left / right | arrows | arrows | Already fine. |
 
 Cost: a new `kDefaultKb` (bump `kKbLayout` to 5 with a `migrateKb` step for players still on layout 4 defaults), the rows of
-`web/controls.js`, the touch-free tips in `web/loading.js`, and the keyboard preset list in `web/keybinds.js`. No game code changes.
+`web/controls.js`, the key tips in `web/loading.js`, and the keyboard preset list in `web/keybinds.js`. No game code changes.
 
 ## Alternative: keyboard only (no mouse)
 
