@@ -166,11 +166,32 @@ table at `this + 0x1203E8` (5 words before `m_slotInteractive`; written by `game
 `registerStaminaCredit` and `updateMessage`): a player or camera index keeps it below 5, while a slot index would already run into
 `m_slotInteractive` at 16.
 
+### The recompiler seam
+
+The table sits at the top of the 128 MB server copy's RAM: 8 `Monster`s at 0x7F00000, then `m_monsters[16..23]` and
+`m_slotInteractive[16..23]` (`kExtraSlots`, `kExtraMonsters`, `kExtraInteractives` in `native/wotm_bigfight.hpp`). Files spilled above
+the 64 MB layout grow up from 0x4000000 toward it; step 3 stops them under it. `tools/fight_ab.sh` records an 8-monster and a
+16-monster headless fight (state hash per frame, then frame cost) on one build and compares two recordings.
+
+Before and after the remaps (M1 Max, 60 s each, `heavy-run --exclusive`):
+
+| | 8 monsters | 16 monsters |
+|---|---|---|
+| state, `build_dev` | identical for 4,469 frames | identical for 3,207 frames |
+| state, `build_server` (128 MB) | identical for 4,483 frames | identical for 3,219 frames |
+| headless CPU per frame, `build_dev` | 7.48 ms, then 7.49 | 13.10 ms, then 12.92 |
+| headless CPU per frame, `build_server` | 7.50 ms, then 7.52 | 13.09 ms, then 12.94 |
+| page work per frame, Chrome (`drawbench.mjs`, 3 rounds) | 4.31 ms, then 4.29 | 8.44 ms, then 8.08 |
+| page work per frame, Firefox | 1.93 ms, then 1.93 | 3.98 ms, then 3.64 |
+| synctest after (`tools/synctest.sh`, 2 back, 90 s, headless) | 0 mismatches in 2,700 checks (`build_dev`), 3,000 (`build_server`) | 0 in 1,800 (`build_dev`), 2,100 (`build_server`) |
+
+The remaps cost nothing measurable, so no gate keeps fights of 16 or fewer on another path.
+
 ### Progress
 
 | Step | Functions | Sites listed | State |
 |---|---|---|---|
 | 1. scanner and site list | 107 reach the slots (lui forms): 80 have a site, 22 read only the scalar fields, 5 only fixed entries; 100 have a site in all (20 more reach `m_monsters` through a loaded `TheGame` pointer, which the lui count misses) | 216: 109 value (S), 104 `m_monsters` (M), 3 `m_slotInteractive` (I) | done |
-| 2. recompiler seam | | | |
+| 2. recompiler seam | 100 functions carry the remaps | 216 translated (`remap sites translated: 216`) | done |
 | 3. native table, hooks | | | |
 | 4. 20 monsters | | | |
