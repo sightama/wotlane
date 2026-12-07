@@ -5,7 +5,7 @@ import { VoiceChat } from './voice_chat.js';
 import { VoiceMixer } from './voice_mixer.js';
 import { DEFAULT_SPACE, readPositions } from './voice_space.js';
 import {
-  GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, micSpot, padButtonLabel, padTalkHeld, parsePadButton, parseTalkCode,
+  GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, isTalkRelease, micSpot, padButtonLabel, padTalkHeld, parsePadButton, parseTalkCode,
   spotRect, talkKeyLabel, talkKeyProblem, talkSpot,
 } from './voice_keys.js';
 import { keyNameOfCode, readBinds } from './keybinds.js';
@@ -239,13 +239,11 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   on($('voiceHide'), 'click', () => setHidden(true));
   on($('voiceShow'), 'click', () => setHidden(false));
   for (const box of modeBoxes) on(box, 'change', () => saveVoicePref(storage, win, 'OpenMic', box.value === 'open' ? '1' : '0'));
-  const key = (down) => (e) => {
-    if (!chat || !isTalkKey(e, prefs.talkCode)) return;
-    setHeld('key', down);
-  };
-  on(win, 'keydown', key(true), true);
-  on(win, 'keyup', key(false), true);
-  on(win, 'blur', () => { for (const s of [...held]) setHeld(s, false); });   // a release the page never saw
+  const letGo = () => { for (const s of [...held]) setHeld(s, false); };
+  on(win, 'keydown', (e) => { if (chat && isTalkKey(e, prefs.talkCode)) setHeld('key', true); }, true);
+  on(win, 'keyup', (e) => { if (isTalkRelease(e, prefs.talkCode)) setHeld('key', false); }, true);   // any release of the key lets go
+  on(win, 'blur', letGo);   // a release the page never saw
+  on(doc, 'visibilitychange', () => { if (doc.visibilityState === 'hidden') letGo(); });
   on(win, 'storage', prefsChanged);   // the radii or a switch changed in another tab (read once, not per frame)
   on(win, VOICE_EVENT, prefsChanged);
   holdToTalk(hold, 'hold');
@@ -255,7 +253,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
 
   // read by tools/browser_mp_test/voice.mjs and the diagnostics: never an address
   win.wotmVoice = {
-    state: () => ({ on: !!chat, mic, talking: !!chat?.talking, micMuted: !!chat?.micMuted, openMic: !!chat?.openMic, peers: chat?.transport.peers() ?? [] }),
+    state: () => ({ on: !!chat, mic, talking: !!chat?.talking, micMuted: !!chat?.micMuted, micLive: !!chat?.track?.enabled, openMic: !!chat?.openMic, peers: chat?.transport.peers() ?? [] }),
     stats: () => chat?.transport.stats() ?? Promise.resolve([]),
     level: (name) => mixer?.level(name) ?? 0,
     heard: (name) => mixer?.heard(name) ?? 0,
@@ -382,7 +380,7 @@ export function mountVoiceSettings({ doc, win, storage, readText }) {
       const fresh = now.find((b) => !before.has(b));
       if (fresh !== undefined) {
         saveVoicePref(storage, win, 'PadButton', String(fresh));
-        const also = GAME_PAD_BUTTONS.has(fresh) ? ' It also does its own action in the game.' : ' Some systems also open a menu with it.';
+        const also = GAME_PAD_BUTTONS.has(fresh) ? ' It also does its own action in the game.' : ' Some browsers and apps (Game Bar, Steam) keep it for themselves: if it does nothing, pick any other button, which then also does its game action.';
         return finish(`Hold ${PAD_BUTTON_NAMES[fresh]} to talk.${also}`);
       }
       if (win.performance.now() > until) finish('No controller button came. Connect a controller, press any of its buttons, then try again.');

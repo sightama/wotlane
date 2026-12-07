@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import {
-  DEFAULT_TALK_CODE, GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, padButtonLabel, micSpot, padTalkHeld, parsePadButton, parseTalkCode, spotRect,
+  DEFAULT_TALK_CODE, GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, isTalkRelease, padButtonLabel, talkKeyClash, micSpot, padTalkHeld, parsePadButton, parseTalkCode, spotRect,
   talkKeyLabel, talkKeyProblem, talkSpot,
 } from './voice_keys.js';
 import { readBinds } from './keybinds.js';
@@ -66,6 +66,28 @@ test('isTalkKey: the chosen key, not while typing in a field, not with a modifie
   assert.equal(isTalkKey({ code: 'KeyB', target: {} }), false);
   assert.equal(isTalkKey({ code: 'KeyB', target: {} }, 'KeyB'), true);
   assert.equal(isTalkKey({ code: 'KeyV', target: {} }, 'KeyB'), false);
+});
+
+test('the talk key\'s release always lets go: with a modifier held, in a text field, anywhere', () => {
+  assert.equal(isTalkRelease({ code: 'KeyV', target: {} }), true);
+  assert.equal(isTalkRelease({ code: 'KeyV', ctrlKey: true, metaKey: true, altKey: true, target: { tagName: 'INPUT' } }), true);
+  assert.equal(isTalkRelease({ code: 'KeyV', target: { isContentEditable: true } }), true);
+  assert.equal(isTalkRelease({ code: 'KeyB', target: {} }, 'KeyB'), true);
+  assert.equal(isTalkRelease({ code: 'KeyV', target: {} }, 'KeyB'), false);
+});
+
+test('a game key picked in the Controls card that is the talk key is refused, with where to change the talk key', () => {
+  assert.equal(talkKeyClash('B', 'KeyV'), '');
+  assert.equal(talkKeyClash('V', 'KeyV'), 'V is your voice chat talk key. Pick another key, or change the talk key in Settings, Voice.');
+  assert.match(talkKeyClash('B', 'KeyB'), /^B is your voice chat talk key/);
+  assert.equal(talkKeyClash('MOUSE_LEFT', 'KeyV'), '');
+});
+
+test('a refused talk key names a game action by its words, also for a bind that has no row (ACTIONS)', () => {
+  const taken = gameKeys(CONTROLS, new Map([['L2', ['K']]]), { L2: 'Camera' });
+  assert.match(talkKeyProblem('KeyK', taken), /^K is Camera in the game/);
+  const bare = gameKeys(CONTROLS, new Map([['NO_ROW', ['K']]]), {});
+  assert.match(talkKeyProblem('KeyK', bare), /^K is NO_ROW in the game/);
 });
 
 test('a talk key reads as the letter this keyboard prints, else in words', () => {

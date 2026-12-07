@@ -87,6 +87,22 @@ test('push to talk sends the microphone only while held', async () => {
   assert.equal(transport.sent, track);
 });
 
+test('the microphone track is enabled only while it sends, so the browser\'s recording mark follows push to talk and mute', async () => {
+  const { chat, track } = stands();
+  await chat.start();
+  assert.equal(track.enabled, false);
+  chat.talk(true);
+  assert.equal(track.enabled, true);
+  chat.talk(false);
+  assert.equal(track.enabled, false);
+  chat.setOpenMic(true);
+  assert.equal(track.enabled, true);
+  chat.setMicMuted(true);
+  assert.equal(track.enabled, false);
+  chat.setMicMuted(false);
+  assert.equal(track.enabled, true);
+});
+
 test('a muted microphone sends nothing, open mic or push to talk held, until it is unmuted', async () => {
   const { chat, transport, track } = stands();
   await chat.start();

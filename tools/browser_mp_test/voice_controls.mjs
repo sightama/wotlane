@@ -175,8 +175,29 @@ try {
   await setPad(ana, [16]);
   check('a controller button pressed during the capture becomes the talk button',
     await until(async () => (await ana.locator('#voicePadButton').textContent()) === 'Guide (PS button)', 3000));
+  check('picking the Guide button says some systems keep it and any other button works too',
+    /Game Bar|Steam/.test(await ana.locator('#voiceSettingsMsg').textContent()));
   await setPad(ana, []);
   await shot(ana, 'settings_voice');
+  // the Controls card will not give a game button the talk key (not in WebKit: Playwright's throwaway WebKit contexts refuse OPFS, so
+  // settings.ini cannot be read and the key buttons stay disabled there)
+  await ana.click('#tab-controls');
+  if (kind !== 'webkit') {
+    const jump = ana.locator('#controlsTable .key[data-bind="CROSS"][data-slot="0"]');
+    await jump.waitFor({ timeout: 5000 });
+    await until(() => jump.isEnabled(), 5000);
+    const jumpWas = await jump.textContent();
+    await jump.click();
+    await ana.keyboard.press('b');
+    const clash = await ana.locator('#settingsMsg').textContent();
+    check('the Controls card refuses the talk key for a game button', /^B is your voice chat talk key/.test(clash) && (await jump.textContent()) !== 'B', clash);
+    await ana.keyboard.press('Escape');
+    check('and the game button keeps its key', (await jump.textContent()) === jumpWas);
+  }
+  check('the click-a-key note sits above the voice table', await ana.evaluate(() => {
+    const note = document.querySelector('#panel-controls p.note');
+    return !!(note.compareDocumentPosition(document.getElementById('voiceTable')) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }));
   await ana.click('#closeSettings');
 
   check('the voice line names the new key', await until(async () => /hold B/i.test(await ana.locator('#voiceNote').textContent()), 3000));
@@ -186,8 +207,23 @@ try {
   await ana.keyboard.up('v');
   await ana.keyboard.down('b');
   check('V no longer talks; B does', !vTalks && await until(async () => (await state(ana)).talking, 3000));
+  check('the microphone track is live while B is held', (await state(ana)).micLive);
+  await ana.evaluate(() => document.getElementById('chatText').focus());
+  await ana.keyboard.down('Control');
   await ana.keyboard.up('b');
-  await until(async () => !(await state(ana)).talking, 3000);
+  check('letting B go in a text field with Ctrl held still stops, and the track goes quiet', await until(async () => !(await state(ana)).talking, 3000)
+    && !(await state(ana)).micLive);
+  await ana.keyboard.up('Control');
+  await ana.evaluate(() => document.getElementById('chatText').blur());
+  await ana.keyboard.down('b');
+  await until(async () => (await state(ana)).talking, 3000);
+  await ana.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  check('the page going to the background lets push to talk go', await until(async () => !(await state(ana)).talking, 3000));
+  await ana.evaluate(() => { delete document.visibilityState; });
+  await ana.keyboard.up('b');
   await setPad(ana, [16]);
   check('holding the controller talk button talks', await until(async () => (await state(ana)).talking, 3000));
   await setPad(ana, []);

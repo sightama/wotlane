@@ -108,7 +108,12 @@ export class VoiceChat {
     this.applyTalk();
   }
 
-  applyTalk() { this.transport.send(this.on && this.track && !this.micMuted && (this.talking || this.openMic) ? this.track : null); }
+  // the track is disabled while nothing is sent, so the browser's recording mark shows only while the player can be heard
+  applyTalk() {
+    const sending = !!(this.on && this.track && !this.micMuted && (this.talking || this.openMic));
+    if (this.track) this.track.enabled = sending;
+    this.transport.send(sending ? this.track : null);
+  }
 
   // the match's seats (names in seat order, this player's seat): proximity applies to them from the next frame
   setMatch({ names, you }) {

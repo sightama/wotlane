@@ -6,6 +6,7 @@ import {
 } from './keybinds.js';
 import { gameRunningElsewhere } from './gamelock.js';
 import { initSaves } from './saves_ui.js';
+import { parseTalkCode, talkKeyClash } from './voice_keys.js';
 
 const $ = (id) => document.getElementById(id);
 const SAVED = 'Saved as you change them. Changes apply the next time you press Play.';
@@ -185,6 +186,8 @@ export function initSettings({ remember, recall, onPage = () => {} }) {
       if (e.code === 'Escape') return cancel();
       const name = keyNameOfCode(e.code);
       if (!name) return say('The game cannot use that key (F1 to F12 belong to the runtime, and the game has no name for some keys). Press another.');
+      const clash = talkKeyClash(name, parseTalkCode(recall('voiceTalkKey', null)));   // voice chat's talk key (web/voice_ui.js voicePrefs)
+      if (clash) return say(clash);
       take(name);
     };
     const onMouse = (e) => {

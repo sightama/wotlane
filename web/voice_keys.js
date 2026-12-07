@@ -23,6 +23,17 @@ export function isTalkKey(e, code = DEFAULT_TALK_CODE) {
   return !(t.isContentEditable || TEXT_FIELDS.includes(t.tagName));
 }
 
+// the release of the push-to-talk key, whatever else is held or focused: a press may start on the game, a release must always let go
+export function isTalkRelease(e, code = DEFAULT_TALK_CODE) {
+  return e.code === code;
+}
+
+// why a game key (`name`, the game's key name) picked in the Controls card cannot be taken: it is the talk key (`talkCode`); '' when it can
+export function talkKeyClash(name, talkCode) {
+  if (keyNameOfCode(talkCode) !== name) return '';
+  return `${talkKeyLabel(talkCode)} is your voice chat talk key. Pick another key, or change the talk key in Settings, Voice.`;
+}
+
 // What a key reads as: the letter or sign this keyboard prints (`layoutMap`, navigator.keyboard.getLayoutMap()), else the Controls card's
 // words for the game's name of the key (web/controls.js keyLabel), else the key's place in words ("Shift Right")
 export function talkKeyLabel(code, layoutMap) {
@@ -35,11 +46,12 @@ export function talkKeyLabel(code, layoutMap) {
 }
 
 // every key the game takes, as a Map of the game's key name -> what it does: the default keys of every row of `controls` (web/controls.js
-// CONTROLS) and the keys the player gave its buttons (`binds`, keybinds.js readBinds)
-export function gameKeys(controls, binds) {
+// CONTROLS) and the keys the player gave its buttons (`binds`, keybinds.js readBinds); a bind with no row says what it does by `actions`
+// (web/controls.js ACTIONS), else by its name
+export function gameKeys(controls, binds, actions = globalThis.ACTIONS) {
   const taken = new Map();
   for (const c of controls) for (const k of c.keys) taken.set(k, c.does);
-  for (const [bind, keys] of binds ?? []) for (const k of keys) taken.set(k, controls.find((c) => c.bind === bind)?.does ?? bind);
+  for (const [bind, keys] of binds ?? []) for (const k of keys) taken.set(k, controls.find((c) => c.bind === bind)?.does ?? actions?.[bind] ?? bind);
   return taken;
 }
 
