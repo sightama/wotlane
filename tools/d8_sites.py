@@ -100,6 +100,11 @@ def jump_tables(text):
     return tables
 
 
+def unresolved_jumps(text):
+    """The jr through a register with no case list: the scan follows nothing past them, so code reached only that way goes unscanned"""
+    return sorted(a for a, targets in jump_tables(text).items() if not targets)
+
+
 def scan_text(text):
     return scan_function(parse_text(text), jump_tables(text))
 
@@ -121,7 +126,7 @@ def join(old, new):
     ptr, stride, idx = old.ptr or new.ptr, old.stride or new.stride, old.idx or new.idx
     if old.k is None or new.k is None:
         return V(ptr, stride, idx, None)
-    if old.idx or old.stride:
+    if old.idx or old.stride or old.k == new.k:
         return V(ptr, stride, idx, old.k)
     if stride_step((new.k - old.k) & 0xFFFFFFFF):
         return V(ptr, True, idx, old.k % STRIDE)
@@ -147,18 +152,25 @@ def scan_function(insns, tables=None):
             code.append(insn)
     at = {insn[0]: i for i, insn in enumerate(code)}
 
+    def slot(i):
+        """The branch at i has a delay slot written out (the translator leaves out a nop one)"""
+        return i + 1 < len(code) and code[i + 1][0] == code[i][0] + 4
+
+    def next_of(i):
+        return i + 2 if slot(i) else i + 1
+
     def exits(i, regs, sites):
         """Run the branch at i and its delay slot; [(index, state)] where control goes next"""
         addr, op, ops = code[i]
         before = dict(regs)
         after = dict(regs)
-        if i + 1 < len(code):
+        if slot(i):
             step(after, code[i + 1], sites)
         if op in ('jal', 'jalr') or op in LINK_BRANCHES:
             for r in CALLER_SAVED:
                 after.pop(r, None)
             after['v0'] = V(ptr=True)   # a call's result may be a pointer
-            return [(i + 2, after)]
+            return [(next_of(i), after)]
         if op == 'j':
             return []   # a tail call
         if op == 'jr':
@@ -169,7 +181,7 @@ def scan_function(insns, tables=None):
         if op == 'b':
             return out
         likely = op.endswith('l') and op not in LINK_BRANCHES
-        return out + [(i + 2, before if likely else after)]
+        return out + [(next_of(i), before if likely else after)]
 
     def is_branch(op):
         return op.startswith(('b', 'j')) and op not in ('break',)
@@ -177,7 +189,7 @@ def scan_function(insns, tables=None):
     leaders = {0}
     for i, (addr, op, ops) in enumerate(code):
         if is_branch(op):
-            leaders.add(i + 2)
+            leaders.add(next_of(i))
             m = TARGET.search(ops[-1]) if ops else None
             if m and addr + 4 + (int(m.group(1), 16) << 2) in at:
                 leaders.add(at[addr + 4 + (int(m.group(1), 16) << 2)])
@@ -212,6 +224,10 @@ def scan_function(insns, tables=None):
     sites = set()
     for start in state:
         run(start, dict(state[start]), sites)
+    addrs = [s[0] for s in sites]
+    for a in {a for a in addrs if addrs.count(a) > 1}:
+        # one remap has one window: a site reached as two different fields cannot be listed
+        raise ValueError(f'd8_sites: the site at 0x{a:X} is reached as {sorted((s[1], hex(s[2])) for s in sites if s[0] == a)}')
     return sorted(sites)
 
 
@@ -385,6 +401,12 @@ def main():
         print(f'{len(quiet)} form an array offset or the stride with no site found (review them by hand):')
         for name in quiet:
             print(f'  {name}')
+        jumps = []
+        for path in sorted(glob.glob(os.path.join(a.recomp, '*_0x*.cpp'))):
+            jumps += [(os.path.basename(path).rsplit('_0x', 1)[0], j) for j in unresolved_jumps(open(path, errors='replace').read())]
+        print(f'{len(jumps)} jumps through a register with no case list (the scan stops there; check what follows by hand):')
+        for name, j in jumps:
+            print(f'  {name} 0x{j:X}')
         return 0
     listed = read_list(a.list)
     gone = sorted(set(listed) - set(sites), key=lambda s: s[1])

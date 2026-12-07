@@ -156,6 +156,8 @@ Checked by hand:
 - No site, by design: 22 functions read only `m_gameMode`, `m_matchMode`, `m_levelId`, `m_numMonsters` or `m_defaultHeight`; 5
   (`gameGetStartPoint`, `RigidPickup::takeHit` and `updateActive`, `Hud::updateTextBoxMessage`, `StateCannonHands::update`) read fixed
   entries (`m_monsters[0]`, `[1]`, `[4]`).
+- Not scanned: what follows the 4 jumps through a register with no case list (`--summary` lists them). In `InitBeforeDbLoad` (0x136A70)
+  that is the per-level setup calls, with no slot access; the other 3 are the C++ runtime's `__throw`, `__rethrow` and `__sjthrow`.
 
 Loops with a fixed trip count are a separate gap that no remap closes: `InitBeforeDbLoad` clears `m_monsters` 4 entries and then 12
 (down from entry 15), so entries 16 and up need native code in step 3. Step 3 starts with an inventory of the loops over the slots and the

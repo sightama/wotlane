@@ -126,6 +126,49 @@ class Scan(unittest.TestCase):
                       "lw          $v0, 0x380($v0)")
         self.assertEqual(found, [(0x101C, "M", 0)])
 
+    def test_a_nop_delay_slot_the_translator_leaves_out_runs_nothing(self):
+        text = "\n".join([
+            "// 0x1000: 0x00000000  addiu       $s0, $a0, 0xB80",
+            "// 0x1004: 0x00000000  lui         $v0, 0x1",
+            "// 0x1008: 0x00000000  addiu       $v0, $v0, 0x1190",
+            "// 0x100c: 0x00000000  beqz        $a1, . + 4 + (0x4 << 2)",
+            "// 0x1014: 0x00000000  lw          $v0, 0x0($a2)",
+            "// 0x1018: 0x00000000  jr          $ra",
+            "// 0x1020: 0x00000000  addu        $s0, $s0, $v0"])
+        self.assertEqual(d8_sites.scan_text(text), [(0x1020, "S", 0xB80)])
+
+    def test_a_call_clobbers_a_temporary_holding_the_stride(self):
+        found = sites("addiu       $s0, $a0, 0xB80",
+                      "lui         $t0, 0x1",
+                      "addiu       $t0, $t0, 0x1190",
+                      "jal         func_100000",
+                      "nop",
+                      "addu        $s0, $s0, $t0")
+        self.assertEqual(found, [])
+
+    def test_a_site_reached_with_two_fields_fails_the_scan(self):
+        with self.assertRaises(ValueError):
+            sites(*STRIDE,
+                  "bnez        $a2, . + 4 + (0x3 << 2)",
+                  "addiu       $s0, $a0, 0x10",
+                  "addiu       $s0, $s0, 0xB70",
+                  "b           . + 4 + (0x2 << 2)",
+                  "addu        $s1, $s0, $v0",
+                  "nop",
+                  "jr          $ra",
+                  "nop")
+
+    def test_a_jump_through_a_register_with_no_cases_is_reported(self):
+        text = "\n".join([
+            "// 0x1000: 0x00000000  jr          $a3",
+            "// 0x1004: 0x00000000  jr          $v0",
+            "        switch (jumpTarget) {",
+            "            case 0x1010u: goto label_1010;",
+            "            default: break;",
+            "        }",
+            "// 0x1008: 0x00000000  jr          $ra"])
+        self.assertEqual(d8_sites.unresolved_jumps(text), [0x1000])
+
     def test_a_jump_table_reaches_its_cases(self):
         text = "\n".join([
             "// 0x1000: 0x00000000  addiu       $s0, $a0, 0xB80",
@@ -167,7 +210,7 @@ class Drift(unittest.TestCase):
     def test_the_scan_of_the_translated_game_equals_the_list(self):
         if not os.path.isfile(os.path.join(REPO, "recomp", "retail", "register_functions.cpp")):
             self.skipTest("no translated game in recomp/retail (game code, not in the repo)")
-        done =subprocess.run([sys.executable, TOOL, "--check"], capture_output=True, text=True, cwd=REPO)
+        done = subprocess.run([sys.executable, TOOL, "--check"], capture_output=True, text=True, cwd=REPO)
         self.assertEqual(done.returncode, 0, "the remap sites changed; review and run tools/d8_sites.py --write:\n" + done.stdout + done.stderr)
 
 
