@@ -46,6 +46,7 @@
 #include "wotm_mouse.hpp"
 #include "wotm_scenestream.hpp"
 #include "wotm_soundstream.hpp"
+#include "wotm_aoi.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
 #include "net/wotm_inputfile.hpp"
@@ -2962,6 +2963,192 @@ namespace
         e.calls.clear();
         f.follow(e, s);
         CHECK((e.calls == std::vector<std::string>{"load 800", "play 0x10320 1 1024 0 0 0", "stream 9000 1024 0 1"}) && f.playing() == 3u);
+    }
+
+    // A sound heard by one listener, as the game mixes it with a single player (calcDualMonoMixVolPan): the volume falls off linearly
+    // between the near and far distance (calculateRangedVolume, by mathfManhatDist: largest + 11/32 middle + 1/4 smallest component), and
+    // the pan is the angle from the monster's heading, clockwise in degrees (calculatePanAngle: ahead is 360, right 90, behind 180, left 270)
+    TEST(soundstream_places_a_sound_as_the_game_does_for_one_listener)
+    {
+        namespace ss = wotm::soundstream;
+        const float o[3] = {0, 0, 0};
+        auto at = [](float x, float y, float z) { return std::array<float, 3>{x, y, z}; };
+        CHECK(ss::rangedVolume(o, at(100, 0, 0).data(), 200, 1000) == 0x400);
+        CHECK(ss::rangedVolume(o, at(1200, 0, 0).data(), 200, 1000) == 0);
+        CHECK(ss::rangedVolume(o, at(600, 0, 0).data(), 200, 1000) == 512);
+        CHECK(ss::rangedVolume(o, at(300, -400, 0).data(), 200, 1000) == 636);   // 400 + 300 * 11/32 = 503.125
+        CHECK(ss::rangedVolume(o, at(0, 0, -800).data(), 200, 1000) == 256);
+        CHECK(ss::panAngle(0.f, o, o) == 0);
+        CHECK(ss::panAngle(0.f, o, at(0, 100, 0).data()) == 360);
+        CHECK(ss::panAngle(0.f, o, at(100, 0, 0).data()) == 90);
+        CHECK(ss::panAngle(0.f, o, at(0, -100, 0).data()) == 180);
+        CHECK(ss::panAngle(0.f, o, at(-100, 0, 0).data()) == 270);
+        CHECK(ss::panAngle(0.f, o, at(100, 100, 0).data()) == 45);
+        CHECK(ss::panAngle(1.5707964f, o, at(100, 0, 0).data()) == 0);     // turned right: the sound on the right is ahead
+        CHECK(ss::panAngle(-1.5707964f, o, at(100, 0, 0).data()) == 180);  // turned left: behind
+        CHECK(ss::panAngle(0.f, at(1000, 1000, 0).data(), at(1100, 1000, 0).data()) == 90);   // from where the monster stands
+    }
+
+    // Each placed sound of the copy is mixed again for one seat's listener: the volume by the distance from its ears, the pan by its
+    // monster's heading. A sound the game did not place (music, the HUD's) keeps the copy's values; the placement is the copy's own and
+    // never goes in a frame
+    TEST(soundstream_mixes_placed_sounds_for_a_seat)
+    {
+        namespace ss = wotm::soundstream;
+        ss::Tracker t;
+        t.play(5, 700, 3, 0x400, 999, 0, 0);
+        t.play(6, 700, 4, 0x300, 0, 0, 0);
+        t.stream(7, 9000, 0x200, 0, 1);
+        ss::Place p;
+        p.on = true, p.pos[0] = 600, p.minDist = 200, p.maxDist = 1000;
+        t.place(5, p);
+        t.place(8, p);   // no such sound: nothing
+        ss::Listener l;   // at the origin, looking along +y
+        ss::State s = ss::placedFor(t.state(), l);
+        CHECK(s.live.size() == 3u && s.live[0].vol == 512 && s.live[0].pan == 90);
+        CHECK(s.live[1].vol == 0x300 && s.live[1].pan == 0 && s.live[2].vol == 0x200);
+        l.ears[0] = 600, l.at[0] = 600, l.at[1] = -100;   // ears on the sound, the monster in front of it
+        s = ss::placedFor(t.state(), l);
+        CHECK(s.live[0].vol == 0x400 && s.live[0].pan == 360);
+        wotm::scenestream::Out with, without;
+        with(t.state());
+        ss::Tracker plain;
+        plain.play(5, 700, 3, 0x400, 999, 0, 0), plain.play(6, 700, 4, 0x300, 0, 0, 0), plain.stream(7, 9000, 0x200, 0, 1);
+        without(plain.state());
+        CHECK(with.take() == without.take());
+        t.play(5, 700, 3, 0x400, 999, 0, 0);   // the handle started again: not placed until the game places it
+        CHECK(ss::placedFor(t.state(), l).live.back().vol == 0x400);
+    }
+
+    // ---- a thin frame's area of interest (wotm_aoi.hpp): what lies past a radius around the seat's camera stays out of its frame
+    namespace aoi_test
+    {
+        struct M4
+        {
+            float m[4][4];
+        };
+        struct Item
+        {
+            M4 m{};
+            uint32_t cs = 0;
+            int tag = 0;
+        };
+        struct Sprite
+        {
+            float pos[3] = {};
+        };
+        struct Shadow
+        {
+            float origin[3] = {};
+            std::vector<Item> casters;
+        };
+        struct System
+        {
+            uint32_t base = 0;
+            int n = 0;
+        };
+        struct Frame
+        {
+            std::vector<Item> items, sky, hud;
+            std::vector<Sprite> sprites;
+            std::vector<Shadow> shadows;
+            std::vector<System> fx;
+        };
+        inline Item item(float x, float y, float z, uint32_t cs, int tag)
+        {
+            Item i;
+            i.m.m[3][0] = x, i.m.m[3][1] = y, i.m.m[3][2] = z, i.m.m[3][3] = 1.f, i.cs = cs, i.tag = tag;
+            return i;
+        }
+    }
+
+    // The area is a sphere around the camera; WOTM_THIN_AOI gives its radius in world units (none, 0 or junk: no area, everything goes)
+    TEST(aoi_area_is_a_sphere_around_the_camera)
+    {
+        namespace aoi = wotm::aoi;
+        const float cam[3] = {1000, 0, 50};
+        const aoi::Area a = aoi::around(cam, 1500.f);
+        const float in[3] = {2000, 1000, 50}, out[3] = {2500, 0, 60}, nan[3] = {NAN, 0, 0};
+        CHECK(a.on && a.contains(cam) && a.contains(in) && !a.contains(out));
+        CHECK(a.contains(nan));   // a position that is no number says nothing: kept
+        CHECK(!aoi::around(cam, 0.f).on && aoi::around(cam, 0.f).contains(out));
+        CHECK(aoi::radiusFrom(nullptr) == 0.f && aoi::radiusFrom("") == 0.f && aoi::radiusFrom("abc") == 0.f && aoi::radiusFrom("-5") == 0.f);
+        CHECK(aoi::radiusFrom("1500") == 1500.f && aoi::radiusFrom("2500.5") == 2500.5f);
+    }
+
+    // A frame cut to its area: the world's moving things (draw items of an object, _cs), sprites, shadows (their casters with them) and
+    // particle systems with no particle inside go; the stage itself (items of no object), the sky and the HUD always stay
+    TEST(aoi_cuts_a_frame_to_its_area)
+    {
+        namespace aoi = wotm::aoi;
+        aoi_test::Frame f;
+        f.items = {aoi_test::item(0, 0, 0, 0x100, 1), aoi_test::item(3000, 0, 0, 0x200, 2), aoi_test::item(5000, 0, 0, 0, 3),
+                   aoi_test::item(0, 900, 0, 0x300, 4)};
+        f.sky = {aoi_test::item(9000, 0, 0, 0x400, 5)};
+        f.hud = {aoi_test::item(9000, 0, 0, 0x500, 6)};
+        f.sprites.resize(3);
+        f.sprites[1].pos[0] = 2000;
+        f.sprites[2].pos[2] = -900;
+        f.shadows.resize(2);
+        f.shadows[0].origin[1] = 4000, f.shadows[0].casters = {aoi_test::item(0, 0, 0, 0x100, 7)};
+        f.fx = {{0x10, 3}, {0x20, 2}, {0x30, 0}};
+        const float cam[3] = {0, 0, 0};
+        // particle positions by system: 0x10 has one inside, 0x20 none, 0x30 no particles at all
+        auto inside = [](const aoi_test::System &s, const aoi::Area &a) {
+            const float far[3] = {4000, 0, 0}, near[3] = {100, 0, 0};
+            return s.base == 0x10 ? a.contains(far) || a.contains(near) : s.base == 0x20 ? a.contains(far) : false;
+        };
+        const aoi::Dropped d = aoi::cut(f, aoi::around(cam, 1000.f), inside);
+        std::vector<int> tags;
+        for (const aoi_test::Item &i : f.items)
+            tags.push_back(i.tag);
+        CHECK((tags == std::vector<int>{1, 3, 4}) && f.sky.size() == 1u && f.hud.size() == 1u);
+        CHECK(f.sprites.size() == 2u && f.sprites[1].pos[2] == -900.f);
+        CHECK(f.shadows.size() == 1u && f.shadows[0].origin[1] == 0.f);
+        CHECK(f.fx.size() == 1u && f.fx[0].base == 0x10);
+        CHECK(d.items == 1u && d.sprites == 1u && d.shadows == 1u && d.fx == 2u);
+        aoi_test::Frame g = f;
+        const aoi::Dropped none = aoi::cut(g, aoi::around(cam, 0.f), inside);   // no area: nothing goes
+        CHECK(g.items.size() == 3u && g.fx.size() == 1u && none.items + none.sprites + none.shadows + none.fx == 0u);
+    }
+
+    // A particle system is inside when any of its particles is: positions are read from the particle RAM, 16 bytes each (x, y, z, w)
+    TEST(aoi_reads_particle_positions_from_the_particle_ram)
+    {
+        namespace aoi = wotm::aoi;
+        std::vector<uint8_t> ram(0x2000);
+        auto put = [&](uint32_t at, float x, float y, float z) {
+            const float v[4] = {x, y, z, 1.f};
+            std::memcpy(ram.data() + at, v, sizeof v);
+        };
+        put(0x1000, 5000, 0, 0), put(0x1010, 5000, 10, 0), put(0x1020, 10, 10, 0);
+        const float cam[3] = {0, 0, 0};
+        const aoi::Area a = aoi::around(cam, 1000.f);
+        CHECK(aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1000, 3));
+        CHECK(!aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1000, 2));
+        CHECK(!aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1000, 0));
+        CHECK(aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1FF8, 4));   // positions past the RAM: kept, nothing to judge by
+        CHECK(aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1000, -1) == false);
+    }
+
+    // The copy pairs a sound call with the placement the game computed just before it (calcDualMonoMixVolPan, then snd_Play* or
+    // snd_SetSoundParams with the volume and pan it returned): one placement serves every call that passes it on as it is, within the frame
+    TEST(soundstream_pairs_calls_with_the_placement_before_them)
+    {
+        namespace ss = wotm::soundstream;
+        ss::Place p, got;
+        p.on = true, p.pos[1] = 50, p.minDist = 700, p.maxDist = 1500;
+        ss::LastPlace last;
+        CHECK(!last.match(0x400, 90, got));
+        last.computed(p, 0x300, 90);
+        CHECK(last.match(0x300, 90, got) && got.pos[1] == 50 && got.maxDist == 1500);
+        CHECK(last.match(0x300, 90, got));   // a second sound from the same placement
+        CHECK(!last.match(0x300, 0, got) && !last.match(0x2FF, 90, got));   // another pan or volume: not this placement's
+        last.computed(p, 0, 0);   // out of earshot: volume 0 tells nothing about where a call's sound is
+        CHECK(!last.match(0, 0, got));
+        last.computed(p, 0x300, 90);
+        last.newFrame();
+        CHECK(!last.match(0x300, 90, got));
     }
 
     // what the copy has playing goes in a thin frame and comes back the same; a sound that is neither a bank's sound nor a stream, a

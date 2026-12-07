@@ -54,6 +54,8 @@ PRESENTATION = (
     # the bytes of a recorded frame of drawing for thin spectators (its reader and writer only; wotm_thin.inc, which stops a thin
     # spectator's game, is in SIMULATION)
     'native/wotm_scenestream.hpp',
+    # a thin frame's area of interest: what of the copy's drawing stays out of a seat's frame (wotm_thin.inc cuts with it)
+    'native/wotm_aoi.hpp',
     # drawn screens: the menu font, the legend and prompts (not the map editor's view, which hands the pad to the free camera, nor the
     # training view, which resets the training state it shares with the hooks)
     'native/runtime/wotm_menufont.inc', 'native/runtime/wotm_legend.inc', 'native/runtime/wotm_prompts.inc',

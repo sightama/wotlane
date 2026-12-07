@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -18,6 +19,15 @@ namespace wotm::soundstream
     // what a sound's volume, pan and pitch can be in a frame: the game's are well inside, and the engine's sums cannot overflow
     constexpr int32_t kValueMin = -0x8000, kValueMax = 0x7FFF;
 
+    // Where the game placed a sound: the world position and the near and far distances it gave calcDualMonoMixVolPan for the volume and
+    // pan it played the sound with (LastPlace pairs them). Kept on the copy only: a frame carries the values mixed for its seat (placedFor)
+    struct Place
+    {
+        bool on = false;
+        float pos[3] = {};
+        int32_t minDist = 0, maxDist = 0;
+    };
+
     // A sound or a stream the copy's game has playing, its values as the engine applied them (play or playStream starts it so again)
     struct Live
     {
@@ -27,6 +37,7 @@ namespace wotm::soundstream
         int32_t sound = 0;     // the sound in the bank, or the stream's group
         int32_t vol = 0, pan = 0, pm = 0, pb = 0;
         bool paused = false;
+        Place place;           // not in a frame (io below)
     };
     inline bool operator==(const Live &a, const Live &b)
     {
@@ -116,6 +127,12 @@ namespace wotm::soundstream
                 s_.master[group] = std::clamp<int32_t>(vol, 0, 0x400);
         }
         void mono(bool m) { s_.mono = m; }
+        // the game placed sound `h` (a call paired with its placement: LastPlace); it stays placed until the handle starts again
+        void place(uint32_t h, const Place &p)
+        {
+            if (Live *l = find(h))
+                l->place = p;
+        }
         // drops what is no longer playing (`playing(handle)`: a sound that ended by itself)
         template <class Playing> void prune(Playing playing)
         {
@@ -139,6 +156,88 @@ namespace wotm::soundstream
         }
         template <class Gone> void drop(Gone gone) { s_.live.erase(std::remove_if(s_.live.begin(), s_.live.end(), gone), s_.live.end()); }
         State s_;
+    };
+
+    // One listener as the game hears with a single player (calcDualMonoMixVolPan with one monster): the volume by the distance from its
+    // ears (the camera's position, or the monster's with gUseEarsOnMonster), the pan by its monster's position and heading (_cs::rot.z)
+    struct Listener
+    {
+        float ears[3] = {}, at[3] = {};
+        float heading = 0.f;
+    };
+    // calculateRangedVolume: full (0x400) within nearDist, none past farDist, linear between, by mathfManhatDist (largest + 11/32 middle
+    // + 1/4 smallest component of b - a), in the game's float steps
+    inline int32_t rangedVolume(const float a[3], const float b[3], int nearDist, int farDist)
+    {
+        float hi = std::fabs(b[0] - a[0]), mid = std::fabs(b[1] - a[1]), lo = std::fabs(b[2] - a[2]);
+        if (hi < mid)
+            std::swap(hi, mid);
+        if (hi < lo)
+            std::swap(hi, lo);
+        if (mid < lo)
+            std::swap(mid, lo);
+        const float d = hi + mid * 0.34375f + lo * 0.25f;
+        if (d < static_cast<float>(nearDist))
+            return 0x400;
+        if (static_cast<float>(farDist) < d)
+            return 0;
+        return static_cast<int32_t>((static_cast<float>(farDist) - d) / static_cast<float>(farDist - nearDist) * 1024.0f);
+    }
+    // calculatePanAngle: the sound at `src` heard from `listener` facing `heading` (radians), in degrees clockwise from straight ahead
+    // (the game gives 360 for straight ahead and 0 for a sound on the listener)
+    inline int32_t panAngle(float heading, const float listener[3], const float src[3])
+    {
+        float h = heading * 57.29578f;
+        if (h < 0.0f)
+            h += 360.0f;
+        const float dx = src[0] - listener[0], dy = src[1] - listener[1];
+        float a = std::atan2(std::fabs(dx), std::fabs(dy)) * 57.29578f;
+        if (dx == 0.0f && dy == 0.0f)
+            return 0;
+        if (dx <= 0.0f && 0.0f <= dy)
+            a = 360.0f - a;
+        else if (0.0f <= dx && dy <= 0.0f)
+            a = 180.0f - a;
+        else if (dx <= 0.0f && dy <= 0.0f)
+            a += 180.0f;
+        a -= h;
+        if (a < 0.0f)
+            a += 360.0f;
+        return static_cast<int32_t>(a);
+    }
+    // What the copy has playing as `l` hears it: every placed sound's volume and pan mixed again for that listener; the others (music,
+    // the HUD's, a sound the game scaled after placing it) as the copy plays them
+    inline State placedFor(const State &s, const Listener &l)
+    {
+        State out = s;
+        for (Live &v : out.live)
+            if (v.place.on)
+                v.vol = rangedVolume(l.ears, v.place.pos, v.place.minDist, v.place.maxDist),
+                v.pan = panAngle(l.heading, l.at, v.place.pos);
+        return out;
+    }
+
+    // The copy pairs the game's sound calls with the placement computed just before them: calcDualMonoMixVolPan returns a volume and pan,
+    // and the snd_Play* or snd_SetSoundParams calls after it that pass both on unchanged play the placed sound (one placement can serve
+    // several: a stomp plays two). A volume of 0 is out of earshot and places nothing; a new frame forgets the placement
+    class LastPlace
+    {
+    public:
+        void computed(const Place &p, int32_t vol, int32_t pan) { p_ = p, vol_ = vol, pan_ = pan, on_ = vol > 0; }
+        bool match(int32_t vol, int32_t pan, Place &out) const
+        {
+            if (!on_ || vol != vol_ || pan != pan_)
+                return false;
+            out = p_;
+            out.on = true;
+            return true;
+        }
+        void newFrame() { on_ = false; }
+
+    private:
+        Place p_;
+        int32_t vol_ = 0, pan_ = 0;
+        bool on_ = false;
     };
 
     // A thin spectator: its engine brought to the copy's sounds, a frame at a time. A sound that appears starts (its bank found by sector,
