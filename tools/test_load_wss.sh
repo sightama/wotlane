@@ -26,6 +26,8 @@ refused "nine bots need --force" "--bots 9 is over the limit of 8" $base --bots 
 refused "an hour needs --force" "--seconds 3600 is over the limit of 300" $base --seconds 3600
 refused "four rounds need --force" "--rounds 4 is over the limit of 3" $base --rounds 4
 refused "an unknown option is refused" "unknown option" $base --bogus
+refused "--connect without an address is refused" "needs a value" $base --connect
+refused "an empty --connect is refused" "--connect is empty" $base --connect ''
 }
 [ "$fails" -eq 0 ] || { echo "$fails failure(s)"; exit 1; }
 
@@ -44,7 +46,7 @@ cat >"$tmp/Caddyfile" <<EOF
     admin off
     auto_https disable_redirects
 }
-https://localhost:8443 {
+https://localhost:8443, https://ws.example.invalid:8443 {
     tls internal
     reverse_proxy 127.0.0.1:7898
 }
@@ -69,3 +71,12 @@ printf '%s\n' "$out" | grep -q 'PASS  1 match(es) played, 0 failed' || fail "the
 printf '%s\n' "$out" | grep -q '^tunnel: connections 8, refused 0,' || fail "the 8 bots did not all go through the tunnel"
 printf '%s\n' "$out" | grep -q '^check: every match kept' || fail "the bots did not keep the nominal rate"
 echo "ok     8 bots played a match over wss:// through Caddy"
+
+# a server named in the URL that no resolver knows, reached at --connect: what a new VM looks like before DNS points at it
+out=$(sh "$REPO/tools/load_wss.sh" --lobby 127.0.0.1:7899 --wss wss://ws.example.invalid:8443/match --connect 127.0.0.1 --cafile "$root" --groups 1 --bots 8 --seconds 8) || {
+    printf '%s\n' "$out" >&2
+    fail "the load run with --connect failed"
+}
+printf '%s\n' "$out" | grep -q '^tunnel: connections 8, refused 0,' || fail "with --connect the 8 bots did not all go through the tunnel"
+printf '%s\n' "$out" | grep -q 'PASS  1 match(es) played, 0 failed' || fail "with --connect the match did not run"
+echo "ok     --connect: 8 bots played over wss:// to a name no resolver knows"
