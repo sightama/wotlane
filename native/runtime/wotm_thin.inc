@@ -503,6 +503,16 @@ static wotm::orbitturn::Report seatTurn(int seat)
     return r;
 }
 
+// A recorded seat whose orbit the stick and mouse turn: a thin player there draws its camera up to kLeadMax ahead of the copy's, so the
+// capture collects that seat's view wider by as much (wotm_framecapture.inc, Scene::wide). Seat 0 is always recorded; seats 1 to 3 when
+// a thin client follows them (g_seats)
+static bool turnsSeat(int seat)
+{
+    if (!recording() || seat < 0 || seat > 3 || (seat > 0 && !((g_seats >> seat) & 1u)))
+        return false;
+    return seatTurn(seat).on != 0;
+}
+
 // A thin player's presses, shown at once at the bottom of the screen while the server's frame with them is on its way: a ring per
 // button, in a pad's layout (face buttons in a diamond, the shoulders above), that grows and fades over kEchoSec
 constexpr double kEchoSec = 0.25;
@@ -725,7 +735,7 @@ void wotmThinWatch(uint8_t *rdram)
     std::deque<TurnedTo> turnedTo;
     wotm::orbitturn::Report lastTurn;   // the copy's last report of this seat with the orbit on (lastTurn.on 0: none)
     unsigned turnedFrames = 0, checked = 0, mathChecked = 0, echoed = 0;
-    double aheadMax = 0, offSum = 0, offMax = 0, mathAzMax = 0, mathElevMax = 0;
+    double aheadMax = 0, drawnMax = 0, offSum = 0, offMax = 0, mathAzMax = 0, mathElevMax = 0;
     size_t sounds = 0;   // the copy's sounds this engine plays
     bool saidLayout = false;
     uint64_t wireAt = wotmNetSceneWireBytes(), unopenedAt = wotmNetSceneUnopened();
@@ -802,14 +812,16 @@ void wotmThinWatch(uint8_t *rdram)
                 offSum += off, offMax = std::max(offMax, off), ++checked;
                 turnedTo.pop_front();
             }
-            if (wotm::orbitturn::turns(more.turn, ahead))
+            const wotm::orbitturn::Ahead drawnAhead = wotm::orbitturn::capped(more.turn, ahead);   // no further than the copy collected
+            if (wotm::orbitturn::turns(more.turn, drawnAhead))
             {
                 const wotm::GameCamera drawn = s.cam;
-                s.cam = wotm::orbitturn::turned(drawn, more.turn, ahead);
+                s.cam = wotm::orbitturn::turned(drawn, more.turn, drawnAhead);
                 if (!s.fxCam.ok)
                     s.fxCam = drawn;   // the particle RAM was built with the copy's camera
                 wotm_photo::followThinCamera(s, drawn);
                 ++turnedFrames, aheadMax = std::max(aheadMax, std::fabs(static_cast<double>(ahead.az)) * 57.29578);
+                drawnMax = std::max(drawnMax, std::fabs(static_cast<double>(drawnAhead.az)) * 57.29578);
                 if (ahead.az != 0.f && (turnedTo.empty() || turnedTo.back().through < through) && turnedTo.size() < 64u)
                     turnedTo.push_back({through, more.turn.az + ahead.az, more.turn.epoch});
             }
@@ -835,10 +847,10 @@ void wotmThinWatch(uint8_t *rdram)
                          frame, secs, 300.0 / secs, wireKbit, bytes * 8.0 / 1000.0 / secs, playMs / 300.0, bad,
                          static_cast<unsigned long long>(unopened >= unopenedAt ? unopened - unopenedAt : 0u), sounds, drawnSeat + 1);
             if (turnedFrames)
-                std::fprintf(stderr, "[thin] local camera: %u of those frames turned (up to %.1f degrees ahead of the copy's), %u checked against "
+                std::fprintf(stderr, "[thin] local camera: %u of those frames turned (up to %.1f degrees ahead of the copy's, drawn up to %.1f), %u checked against "
                                      "the copy's: %.2f degrees off on average, %.2f at most; its turn math, %u checked between the copy's "
                                      "frames: %.4f degrees of angle and %.4f of elevation off at most\n",
-                             turnedFrames, aheadMax, checked, checked ? offSum / checked : 0.0, offMax, mathChecked, mathAzMax, mathElevMax);
+                             turnedFrames, aheadMax, drawnMax, checked, checked ? offSum / checked : 0.0, offMax, mathChecked, mathAzMax, mathElevMax);
             if (echoed)
                 std::fprintf(stderr, "[thin] presses shown at once: %u\n", echoed);
             wireAt = wire, unopenedAt = unopened;
@@ -846,7 +858,7 @@ void wotmThinWatch(uint8_t *rdram)
             bytes = playMs = 0;
             bad = 0;
             turnedFrames = checked = mathChecked = echoed = 0;
-            aheadMax = offSum = offMax = mathAzMax = mathElevMax = 0;
+            aheadMax = drawnMax = offSum = offMax = mathAzMax = mathElevMax = 0;
         }
     }
     std::fprintf(stderr, "[thin] the match ended after %u frame(s) drawn\n", shown);

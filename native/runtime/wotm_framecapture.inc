@@ -651,6 +651,31 @@ static wotm::Snapshot g_sceneSnap[kMaxViews];   // scene from the last hier(v, 0
 static bool g_sceneFresh[kMaxViews] = {};
 }
 
+// The culling width a view is collected with (Scene::wide, the window's): wider for a seat a thin player turns its camera in
+// (wotm_thin::turnsSeat), by the lead's cap (wotm::orbitturn::leadWidening, from the view's half-width over its focal length)
+static float collectWide(const wotm::Ram &ram, int view, const wotm::ViewCtx &vctx, float wide)
+{
+    if (!wotm_thin::turnsSeat(view))
+        return wide;
+    float M[4][4];
+    const uint32_t wm = wotm::addr::worldToScreenMat + 0x40u * uint32_t(view);
+    for (uint32_t r = 0; r < 4; ++r)
+        for (uint32_t k = 0; k < 4; ++k)
+            M[r][k] = ram.f32(wm + 16u * r + 4u * k);
+    float fx = 0.f, fy = 0.f;
+    if (!wotm::Particles::screenFoci(M, fx, fy) || !(fx > 1.f))
+        return wide;
+    const float m = wotm::orbitturn::leadWidening(0.5f * vctx.w * wide / fx);
+    static bool said[4] = {};
+    if (!said[view])
+    {
+        said[view] = true;
+        std::fprintf(stderr, "[thin] seat %d's view is collected %.2f times as wide (its thin player's camera turns up to %.0f degrees ahead)\n",
+                     view + 1, m, wotm::orbitturn::kLeadMax * 57.29578f);
+    }
+    return wide * m;
+}
+
 void wotmCaptureScene(const uint8_t *rdram, int view)
 {
     wotm_live::Capture &c = wotm_live::capture();
@@ -661,8 +686,8 @@ void wotmCaptureScene(const uint8_t *rdram, int view)
     if (!ram.ok(wc, 0x40) || !ram.ok(ram.u32(wc)))
         return;
     wotm::Scene &cap = wotm_live::captureScene(view);
-    cap.wide = c.wide.load(std::memory_order_relaxed);
     cap.vctx = wotm::readViewCtx(ram, view);
+    cap.wide = collectWide(ram, view, cap.vctx, c.wide.load(std::memory_order_relaxed));
     static const bool splitLog = std::getenv("WOTM_SPLITLOG") != nullptr;   // diagnostics: the captured view and its geometry
     if (splitLog)
     {
@@ -775,6 +800,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
     if (haveScene) {   // scene from this frame's hier(0, 0); particles from now
         sn = std::move(wotm_live::g_sceneSnap[0]);
         cap.vctx = sn.vctx;
+        cap.wide = collectWide(ram, 0, cap.vctx, cap.wide);
         cap.collectFx(ram);
         sn.fx = cap.fx.systems;
         sn.flares = cap.fx.flares;
@@ -787,8 +813,8 @@ static void wotmCollectFrame(const uint8_t *rdram)
                 continue;
             auto vs = std::make_shared<wotm::Snapshot>(std::move(wotm_live::g_sceneSnap[v]));
             wotm::Scene &capv = wotm_live::captureScene(v);
-            capv.wide = cap.wide;
             capv.vctx = vs->vctx;
+            capv.wide = collectWide(ram, v, capv.vctx, c.wide.load(std::memory_order_relaxed));
             capv.collectFx(ram);
             vs->fx = capv.fx.systems;
             vs->flares = capv.fx.flares;

@@ -306,15 +306,19 @@ try {
       // its mouse and stick turn its camera at once (wotm_orbitahead.hpp): the frames it turned ahead of the copy's; its turn math against
       // the copy's own turn between two frames (exact); where it lands against the copy's angle once the copy ran its samples (a sample that
       // reaches the server late lands a frame later, merged: it lacks that one for a frame)
-      const camLines = async () => [...(await thinPlayer.gameLog()).matchAll(/\[thin\] local camera: (\d+) of those frames turned \(up to ([\d.]+) degrees ahead[^)]*\), (\d+) checked against the copy's: ([\d.]+) degrees off on average, ([\d.]+) at most; its turn math, (\d+) checked between the copy's frames: ([\d.]+) degrees of angle and ([\d.]+) of elevation off at most/g)]
-        .map((m) => ({ turned: Number(m[1]), ahead: Number(m[2]), checked: Number(m[3]), avg: Number(m[4]), max: Number(m[5]),
-          math: Number(m[6]), mathAz: Number(m[7]), mathElev: Number(m[8]) }));
+      const camLines = async () => [...(await thinPlayer.gameLog()).matchAll(/\[thin\] local camera: (\d+) of those frames turned \(up to ([\d.]+) degrees ahead of the copy's, drawn up to ([\d.]+)\), (\d+) checked against the copy's: ([\d.]+) degrees off on average, ([\d.]+) at most; its turn math, (\d+) checked between the copy's frames: ([\d.]+) degrees of angle and ([\d.]+) of elevation off at most/g)]
+        .map((m) => ({ turned: Number(m[1]), ahead: Number(m[2]), drawn: Number(m[3]), checked: Number(m[4]), avg: Number(m[5]), max: Number(m[6]),
+          math: Number(m[7]), mathAz: Number(m[8]), mathElev: Number(m[9]) }));
       const camUntil = Date.now() + 90000;
       while (Date.now() < camUntil && (await camLines()).filter((c) => c.math > 0).length < 4) await sleep(2000);
       const cams = await camLines();
-      const summary = cams.map((c) => `${c.turned} turned, ${c.ahead} deg ahead, ${c.checked} landed ${c.avg}/${c.max} deg off, ` +
+      const summary = cams.map((c) => `${c.turned} turned, ${c.ahead} deg ahead (drawn ${c.drawn}), ${c.checked} landed ${c.avg}/${c.max} deg off, ` +
         `${c.math} math ${c.mathAz}/${c.mathElev} deg off`).join('; ');
       check('its local camera turns ahead of the copy\'s', cams.some((c) => c.turned > 0 && c.ahead > 1), summary || 'no local camera line');
+      // the copy collects its seat's view wider by the cap on how far ahead it draws (a lead early in the fight goes past it)
+      const widened = new RegExp(`\\[thin\\] seat ${seated?.[1]}'s view is collected ([\\d.]+) times as wide[^\\n]*`).exec(copyLog());
+      check('the copy collects its seat\'s view wider, and it draws no further ahead than that', !!widened && Number(widened[1]) > 1 &&
+        cams.length > 0 && cams.every((c) => c.drawn <= 20.1), `${widened?.[0] ?? 'no widening line'}; drawn up to ${Math.max(0, ...cams.map((c) => c.drawn))} degrees`);
       const mathAll = cams.reduce((n, c) => n + c.math, 0);
       check('its turn math gives the copy\'s turn between two frames (stick and mouse, angle and elevation)',
         mathAll > 0 && cams.every((c) => c.mathAz < 0.01 && c.mathElev < 0.01), `${mathAll} checks; ${summary}`);

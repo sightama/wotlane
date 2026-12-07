@@ -105,6 +105,35 @@ inline float elevationTurn(const Report &r, const Ahead &a)
 {
     return std::clamp(r.base + a.elev, kAngleMin, kAngleMax) - std::clamp(r.base + r.elev, kAngleMin, kAngleMax);
 }
+// A thin player draws at most this far ahead of the copy's camera, in angle and in elevation angle, and the copy collects a followed
+// seat's view that much wider (leadWidening): early in a fight the copy's frames lag, and the lead would grow past what it collected
+constexpr float kLeadMax = 0.35f;   // ~20 degrees
+
+// `a` with its lead held within kLeadMax (the angle, and the elevation angle as elevationTurn measures it)
+inline Ahead capped(const Report &r, const Ahead &a)
+{
+    Ahead c = a;
+    c.az = std::clamp(a.az, -kLeadMax, kLeadMax);
+    const float eServer = std::clamp(r.base + r.elev, kAngleMin, kAngleMax);
+    const float de = std::clamp(r.base + a.elev, kAngleMin, kAngleMax) - eServer;
+    if (de > kLeadMax)
+        c.elev = eServer + kLeadMax - r.base;
+    else if (de < -kLeadMax)
+        c.elev = eServer - kLeadMax - r.base;
+    return c;
+}
+
+// The factor a followed seat's view's culling width takes (Scene::wide) so that view turned kLeadMax either way still finds what was
+// collected: `halfTan` is the tangent of the view's half-width angle (its half-width over its focal length). The angle grows short of
+// straight sideways at most; the culling only ever gets wider
+inline float leadWidening(float halfTan)
+{
+    if (!(halfTan > 0.f))
+        return 1.f;
+    const float half = std::min(std::atan(halfTan) + kLeadMax, 1.48f);
+    return std::max(1.f, std::tan(half) / halfTan);
+}
+
 // whether `a` turns the drawn camera at all
 inline bool turns(const Report &r, const Ahead &a) { return r.on && (a.az != 0.f || elevationTurn(r, a) != 0.f); }
 

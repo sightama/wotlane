@@ -8086,6 +8086,39 @@ TEST(orbitturn_between_two_reports_counts_each_ones_frames)
     CHECK(std::fabs(a.az - (4.f * 0.9951f * 0.05f + 4.f * 100.f * 0.0025f)) < 1e-4f);
 }
 
+// a thin player draws at most kLeadMax ahead of the copy's camera, in angle and in elevation angle (a copy far behind, early in a fight,
+// collected nothing past that); a smaller lead stays as it is
+TEST(orbitturn_drawn_lead_is_capped)
+{
+    namespace ot = wotm::orbitturn;
+    ot::Report r;
+    r.on = 1, r.base = 0.4f, r.elev = 0.1f;
+    ot::Ahead a;
+    a.az = 1.5f, a.elev = 0.85f;
+    const ot::Ahead far = ot::capped(r, a);
+    CHECK(far.az == ot::kLeadMax && std::fabs(ot::elevationTurn(r, far) - ot::kLeadMax) < 1e-6f);
+    a.az = -1.5f, a.elev = -0.6f;
+    const ot::Ahead back = ot::capped(r, a);
+    CHECK(back.az == -ot::kLeadMax && std::fabs(ot::elevationTurn(r, back) + ot::kLeadMax) < 1e-6f);
+    a.az = 0.05f, a.elev = 0.12f;
+    const ot::Ahead near = ot::capped(r, a);
+    CHECK(near.az == a.az && near.elev == a.elev);
+}
+
+// the copy widens a followed seat's culling so a view turned kLeadMax either way still finds what it collected: the half-angle grows by
+// kLeadMax (short of straight sideways), for any view width
+TEST(orbitturn_culling_widens_by_the_lead)
+{
+    namespace ot = wotm::orbitturn;
+    for (float halfTan : {0.5f, 0.8333f, 1.111f, 1.5f})
+    {
+        const float m = ot::leadWidening(halfTan);
+        const float grown = std::atan(m * halfTan) - std::atan(halfTan);
+        CHECK(m > 1.f && (std::fabs(grown - ot::kLeadMax) < 1e-4f || std::atan(m * halfTan) > 1.47f));
+    }
+    CHECK(ot::leadWidening(0.f) == 1.f && ot::leadWidening(100.f) >= 1.f);
+}
+
 // the drawn camera turned around the pivot: at the same distance, still aimed at the point above the pivot; no turn leaves it as it was
 TEST(orbitturn_turned_camera_orbits_its_pivot)
 {

@@ -664,7 +664,11 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
     the inputs past those frames: its seat's sealed ones as far as they came (a sample that reached the server late landed on a later
     frame, merged, and a missing one repeated the stick), then its own samples (`native/wotm_orbitahead.hpp`: `inputsAhead`, `ahead`,
     `turned`). The turn per input is the orbit's own (the game's right-stick curve, `inputFixAnalogValue`, the orbit's dead zone,
-    sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs). The HUD made for the copy's camera follows
+    sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs). It draws at most `kLeadMax` (about 20 degrees) ahead of
+    the copy's camera, in angle and in elevation angle (`capped`; early in a fight the copy's frames lag and the lead grows past that),
+    and the copy collects the view of each seat turned this way that much wider (`wotm_thin::turnsSeat`, `collectWide` in
+    `wotm_framecapture.inc`: the culling's side planes, `Scene::wide`, by `leadWidening`; a `[thin] seat N's view is collected ... times
+    as wide` line once), so the turned view finds what it shows. The top and bottom planes stay the game's. The HUD made for the copy's camera follows
     (`wotm_photo::followThinCamera`, as photo mode moves it; edge bars it cannot place stay), and the particles are drawn for the turned
     camera (`Snapshot::fxCam`). It checks itself (`[thin] local camera:`): its turn math by the sealed inputs between two of the copy's
     frames against the copy's own change of angle and elevation (`between`), and the angle it drew for its samples through a frame
