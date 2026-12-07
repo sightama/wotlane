@@ -70,8 +70,8 @@ try {
   };
   // the account's saves version, as the service has it
   const accountVersion = (page) => page.evaluate(async () => (await (await fetch('/api/me', { headers: { 'x-wotlane': '1' } })).json()).saves?.version ?? 0);
-  const uploadedSince = async (page, version) => {
-    for (let i = 0; i < 60; i++) {
+  const uploadedSince = async (page, version, ms = 15000) => {
+    for (let i = 0; i < ms / 250; i++) {
       if ((await accountVersion(page)) > version) return true;
       await sleep(250);
     }
@@ -135,6 +135,9 @@ try {
   version = await accountVersion(laptop);
   await laptop.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   check('progress goes up when the page is closed', await uploadedSince(laptop, version));
+  await hideAndShow(phone);
+  await sleep(3000);
+  check('a hidden page brings nothing down', (await tokensOf(phone)) === 300, String(await tokensOf(phone)));
 
   // a restore on the Saves tab: a backup zip made from other saves
   const zip = await laptop.evaluate(async () => {
@@ -149,6 +152,23 @@ try {
   check('a restore on the Saves tab goes up by itself', await uploadedSince(laptop, version));
   await reload(phone);
   check('and reaches the phone on its next load', (await tokensOf(phone)) === 350, String(await tokensOf(phone)));
+
+  // the account service out of reach for a moment: the section stays signed in and the sync tries again after its wait
+  await putSave(laptop, 360);
+  version = await accountVersion(laptop);
+  await laptop.route('**/api/me', (route) => route.abort());
+  await hideAndShow(laptop);
+  await laptop.waitForFunction(() => /^Could not sync/.test(document.getElementById('accountMsg').textContent), null, { timeout: 10000 });
+  check('an unreachable service leaves the section signed in', /Signed in as/.test(await text(laptop, '#accountText')), await text(laptop, '#accountText'));
+  await laptop.unroute('**/api/me');
+  check('and the sync tries again by itself', await uploadedSince(laptop, version, 45000));
+  await reload(phone);
+  check('and the phone catches up on its next load', (await tokensOf(phone)) === 360, String(await tokensOf(phone)));
+
+  await laptop.click('#deleteSaves');
+  await laptop.waitForFunction(() => /^Delete all/.test(document.getElementById('savesConfirmText').textContent), null, { timeout: 10000 });
+  check('signed in, Delete all says the account\'s saves come back', /come back/.test(await text(laptop, '#savesConfirmText')), await text(laptop, '#savesConfirmText'));
+  await laptop.click('#savesConfirmCancel');
 
   await putSave(laptop, 400);
   await putSave(phone, 500);

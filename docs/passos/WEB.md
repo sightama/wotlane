@@ -240,7 +240,10 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   menu, and offers Sign out, Delete my account and saves (the tab's confirmation; this browser's saves stay), and Sign out on every device.
   Signing out and deleting drop `wotlane.cloudSaves` (which holds the email) from this browser. Saves sync by themselves
   (`web/auto_sync.js`): at page load (which covers the return from sign-in and the end of a game, which reloads the page), 2 s after a
-  restore or delete on the Saves tab, and when the page is hidden or closed (best effort). A sync that fails waits 30 s before the next
+  restore or delete on the Saves tab, and when the page is hidden or closed (best effort, upload only: a hidden page may be killed
+  mid-write, so what would download or ask waits for the page in front). A game tab closed without quitting keeps its progress in this
+  browser until a page of the site loads again. Signed in, Delete all says the account's saves come back at the next sync (this browser
+  holding no saves always downloads). A service out of reach keeps the section signed in. A sync that fails waits 30 s before the next
   try, twice as long after each further failure, up to 30 min (the service allows 30 uploads an hour). A status line under the text says
   "Saves synced 2 min ago", "Syncing..." or the error. No sync starts by itself while a choice waits or a game runs. With no game running in this browser and one
   sync at a time across its tabs (Web Lock `wotlane-saves`, which a game started meanwhile waits for before it reads its saves, `web/boot.js`), it compares this browser's saves (a SHA-256 of every file's name and bytes),

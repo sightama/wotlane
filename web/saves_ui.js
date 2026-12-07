@@ -146,8 +146,9 @@ export function initSaves() {
   $('deleteSaves').addEventListener('click', async () => {
     const now = summarize((await readSaves(await root())).entries);
     confirm({
-      text: `Delete all saves in this browser (${describe(now)})? The game starts fresh. They are kept as an automatic backup first ` +
-        `(the ${AUTO_BACKUPS} newest are kept).`,
+      text: `Delete all saves in this browser (${describe(now)})? ${account.signedIn() ? 'You are signed in, so your account\'s saves ' +
+        'come back to this browser at the next sync, a few seconds later.' : 'The game starts fresh.'} They are kept as an automatic ` +
+        `backup first (the ${AUTO_BACKUPS} newest are kept).`,
       ok: 'Delete',
       run: async () => {
         if (!(await guard())) return;

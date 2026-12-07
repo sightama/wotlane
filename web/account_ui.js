@@ -10,10 +10,11 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const brief = (s) => (s.files ? `${plural(s.slots.length, 'adventure slot', 'adventure slots')}, ${s.tokens ?? 0} battle tokens` : 'no saves');
 
 // `confirm({text, ok, run})`: the Saves tab's own yes/no; `refreshSaves()`: redraws the tab after the saves changed. Returns
-// {savesChanged()}: the Saves tab changed this browser's saves (a restore, a delete), so they sync after a quiet moment
+// {savesChanged()}: the Saves tab changed this browser's saves (a restore, a delete), so they sync after a quiet moment; {signedIn()}
 export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory = globalThis.localStorage }) {
   const say = (text) => { $('accountMsg').textContent = text; };
   let email = null;
+  let unreached = false;   // the service could not be reached at page load: signed in or not is still unknown
   let pending = null;   // the conflict the choice on screen answers
   let synced = null;    // when the last sync finished (ms), for the status line
   let downloaded = false;   // the last sync brought the account's saves in (what was here is kept as an automatic backup)
@@ -50,13 +51,22 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
       ask(result);
     } else if (result.state === 'error') {
       say(`Could not sync: ${result.message}`);
+    } else if (result.state === 'later') {
+      say(status());
     } else if (result.state !== 'signed-out') {
       synced = Date.now();
       downloaded = result.state === 'downloaded';
       say(status());
     }
     if (result.state === 'downloaded') await refreshSaves();
-    show(await api.me().catch(() => null));
+    let me;
+    try {
+      me = await api.me();
+    } catch {
+      return;   // out of reach for now: the last known account stays, and the next sync tries again
+    }
+    unreached = false;
+    show(me);
   }
 
   // the saves change only on the front panel, never while a game runs in this browser, one sync at a time across its tabs. A game
@@ -74,15 +84,15 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
     return result;
   }
 
-  const syncNow = async () => syncSaves({ root: await root(), api, memory });
-
   // a sync the page starts by itself: only signed in, with no choice waiting on the player, and never under a running game (it reads
   // and writes its saves itself; a game that ends reloads its page, and the load syncs). True unless it failed (auto_sync.js waits longer)
+  // A hidden page only sends its progress up: it may be killed at any moment, which would tear a download
   async function syncByItself() {
-    if (!email || pending) return true;
+    const uploadOnly = document.hidden;
+    if ((!email && !unreached) || pending) return true;
     if (await gameRunningElsewhere(navigator.locks)) return true;
     say('Syncing...');
-    return (await exclusive(syncNow)).state !== 'error';
+    return (await exclusive(async () => syncSaves({ root: await root(), api, memory, uploadOnly }))).state !== 'error';
   }
   const auto = autoSync({ run: syncByItself });
   // best effort: a hidden page may be closed or frozen next, and a closing one may not finish the sync
@@ -139,10 +149,11 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
       me = await api.me();
     } catch (e) {
       say(`Your account could not be reached: ${e.message}`);
+      unreached = true;
     }
     show(me);
-    if (me) auto.flush();   // the return from sign-in, and the end of a game, land here too
+    if (me || unreached) auto.flush();   // the return from sign-in, and the end of a game, land here too
   })();
 
-  return { savesChanged: () => auto.request() };
+  return { savesChanged: () => auto.request(), signedIn: () => email !== null };
 }
