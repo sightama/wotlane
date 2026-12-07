@@ -185,7 +185,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   // `auto`: voice turned on by itself on joining; a toast says how to talk or that the microphone was refused
   async function start({ auto = false } = {}) {
     ctx = new win.AudioContext({ latencyHint: 'interactive' });
-    ctx.resume?.();   // inside the click: the autoplay policy lets it run
+    ctx.resume?.().catch(() => {});   // inside the click: the autoplay policy lets it run (voice turned off at once closes it first)
     mixer = new VoiceMixer(ctx, {
       attach: (stream) => {
         const el = doc.createElement('audio');
@@ -271,7 +271,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   on(menuButton, 'click', () => { sheet.hidden = !sheet.hidden; show(); });
   on($('voiceSheetHide'), 'click', () => setHidden(true));
   // a voice turned on by itself after a reload has no click behind it: its audio starts on the player's first press
-  const wake = () => { if (ctx?.state === 'suspended') ctx.resume?.(); };
+  const wake = () => { if (ctx?.state === 'suspended') ctx.resume?.().catch(() => {}); };   // closed meanwhile: nothing to wake
   on(win, 'pointerdown', wake, true);
   on(win, 'keydown', wake, true);
   const setHidden = (on) => {

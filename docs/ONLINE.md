@@ -12,7 +12,7 @@ and can be shared freely.
    components). Online play is tested with 14.44, so the setup insists on it.
 2. Clone the fork on the same commit as your friends:
    `git clone -b wotlane/mac https://github.com/sightama/wotlane.git` (agree on the commit: `git log -1 --format=%h`).
-3. Put your own ISO in `ISO\` and run `powershell -ExecutionPolicy Bypass -File tools\setup_runtime.ps1` (about 10 minutes the first
+3. Put your own ISO in `ISO` and run `powershell -ExecutionPolicy Bypass -File tools\setup_runtime.ps1` (about 10 minutes the first
    time). Later updates: `git pull`, then `build_runtime.bat`.
 4. Compare build ids in your chat: `python tools\build_id.py`. Everyone must print the same `wl-...` id. The server refuses players with
    a different build (different commit or runtime patch), because the simulation would drift apart. The id is the simulation id: it
@@ -773,8 +773,13 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
 
 ## Voice chat
 
-The browser version has proximity voice chat in every lobby and in the world. It is off until a player presses **Voice chat** in the
-lobby panel. **How you talk** in the voice line (and in **Settings, Voice**) picks **Push to talk** (the default) or **Open mic (always on)**;
+The browser version has proximity voice chat in every lobby and in the world. Joining the world, hosting or joining a lobby with voice on
+turns it on by itself and asks for the microphone once (`web/voice_ui.js` autoStart): allowed, it is push to talk with a toast that says
+the key ("Voice on: hold V to talk"; "hold TALK" on a phone); refused, the player listens only ("Mic blocked: you can still hear others").
+A refusal, or the player turning voice off, is kept in the browser (`wotlane.voiceDeclined`) and the next join asks nothing; nor does
+one whose browser permission is already denied, or safe mode. Turning voice on by hand forgets the refusal. A player who chose open mic
+before starts muted when voice turns on by itself, so nothing is sent before they act. In the fight, **Voice** at the bottom left (VOICE
+under MIC on a phone) opens a menu: turn voice on or off, push to talk or open mic, Hide voice chat. **How you talk** in the voice line (and in **Settings, Voice**) picks **Push to talk** (the default) or **Open mic (always on)**;
 the choice is kept in the browser and applies at once. Push to talk is held by a key (V by default; Settings, Voice changes it and refuses
 a key the game's buttons or the browser use), an optional controller button (none by default; the Guide button is the only one the game
 leaves free), **Hold to talk** in the voice line, or **TALK** on a touch screen (under L1, clear of the touch controls; MIC under it
@@ -843,6 +848,7 @@ Cost: one stream per listener per speaker in range, about 58 kbps on the wire (e
 relay's in any signal, push to talk, proximity in a world fight, and no desync with voice on. Without the game:
 `node tools/browser_mp_test/voice_lobby.mjs` checks the owner's switch, safe mode and one session after Leave and Join again;
 `node tools/browser_mp_test/voice_controls.mjs` checks push to talk and open mic, the talk key and controller button, Mute mic and a phone's TALK and MIC;
+`node tools/browser_mp_test/voice_auto.mjs` checks voice turning on at a world join, the allowed and refused microphone, no second ask, and the fight's Voice menu;
 `node tools/browser_mp_test/voice_mesh.mjs` checks a full lobby of 8 (28 links, a credential renewal, no refused signal) and measures
 coturn's CPU with everyone talking.
 
@@ -952,7 +958,7 @@ cause can be read afterwards without asking anyone to copy logs.
 - "different build": someone is on another commit. Compare `python tools\build_id.py`; `git pull` and rebuild.
 - "game configuration differs from the others": the text after it says what differs. "the game settings differ": someone launched with
   different game options (enemy bars, cheats, `WOTM_RATEMIN`, wins target); use the same launcher checkboxes in the Mods group. "the mods
-  (creations) differ": a different set of mods in `mods\`; copy the same mod folders (folders whose name starts with `_` are off and do not
+  (creations) differ": a different set of mods in `mods`; copy the same mod folders (folders whose name starts with `_` are off and do not
   count), or in the browser import the same creations. Without either text, a player runs a much older build.
 - "no answer from the server": the server is not running, the port is not forwarded (TCP and UDP), or a firewall blocks it.
   `native/net/build/wotm_net_probe <host>[:7777]` (built with the server) checks a server from any PC without the game: two clients
