@@ -105,49 +105,53 @@ async function main() {
   const pw = await loadPlaywright();
   // a world fight: the server's copy runs it headless (and the clock, with --clock); the countdown leaves every tab time to join
   const rttOf = (i) => o.rtt[Math.min(i, o.rtt.length - 1)];
-  let target = null, proxy = null, chromium = null, firefox = null;
+  let target = null, proxy = null, siteProxy = null, chromium = null, firefox = null;
   const farBrowsers = [], tag = Math.random().toString(16).slice(2, 6);
   const urlOf = [];   // each tab's page
-  if (o.url) {
-    // live: the site's world as deployed. A far player (--rtt above 0) reaches the direct WebSocket host through its own proxy link:
-    // its Chromium resolves that host to the link's port (the proxy forwards the TLS bytes to the host's address, unchanged)
-    const site = new URL(o.url), wsHost = `ws.${site.hostname}`;
-    const far = Array.from({ length: o.players }, (_, i) => i).filter((i) => rttOf(i) > 0);
-    if (far.length) {
-      const address = (await lookup(wsHost, { family: 4 })).address;
-      proxy = await startLagProxy({ to: `${address}:443`, links: far.map((i) => ({ rtt: rttOf(i), jitter: o.jitter })), logPath: join(o.out, 'proxy.log') });
-    }
-    [chromium] = await launchBrowsers(pw, { n: 1, browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
-    for (let i = 0; i < o.players; i++) {
-      const page = new URL(site.href);
-      page.searchParams.set('world', '1');
-      page.searchParams.set('WOTM_AIVSAI', '1');
-      const link = far.indexOf(i);
-      if (link >= 0) {
-        page.searchParams.set('path', 'direct');
-        const opts = chromiumOptions({ browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
-        opts.args.push(`--host-resolver-rules=MAP ${wsHost} 127.0.0.1:${proxy.ports[link]}`);
-        farBrowsers[i] = await pw.chromium.launch(opts);
-      }
-      urlOf.push(page.href);
-    }
-    console.log(`live: ${site.origin}; far: ${far.map((i) => `P${i + 1} +${rttOf(i)} ms`).join(', ') || 'none'}`);
-  } else {
-    const exe = join(o.runtime, 'build_dev/ps2xRuntime/wotm'), elf = join(o.runtime, 'discroot/SCUS_971.97'), isoFile = join(o.runtime, '.wotm_iso');
-    if (o.world && !(existsSync(exe) && existsSync(elf) && existsSync(isoFile))) { console.error(`--world: no ${exe}, ${elf} or ${isoFile}`); process.exit(2); }
-    const serverArgs = o.world ? ['--world', '--world-wait', '30', '--sim-exe', exe, '--sim-elf', elf, '--sim-iso', readFileSync(isoFile, 'utf8').trim(),
-      '--sim-log', o.out, ...(o.clock ? ['--server-clock'] : [])] : [];
-    target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs });
-    // one link per tab: link i listens on proxy.ports[i]
-    const links = Array.from({ length: o.players }, (_, i) => ({ rtt: rttOf(i), jitter: o.jitter }));
-    proxy = await startLagProxy({ wsPort: target.wsPort, links, spikes: o.spikes, logPath: join(o.out, 'proxy.log') });
-    [chromium] = await launchBrowsers(pw, { n: o.players, browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
-    firefox = o.firefox > 0 ? await launchFirefox(pw, { headed: o.headed }) : null;
-    for (let i = 0; i < o.players; i++)
-      urlOf.push(`http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[i]}&WOTM_AIVSAI=1${o.world ? '&world=1' : ''}`);
-  }
+  let far = [];      // live: the players behind a proxy link
   const players = [];
-  try {
+  try {   // from the first proxy or browser on: whatever started is stopped in the finally, an error or not
+    if (o.url) {
+      // live: the site's world as deployed. A far player (--rtt above 0) reaches the site through its own proxy links, one to the direct
+      // WebSocket host and one to the site's own host (the page falls back to it when the direct host is slow to answer): its Chromium
+      // resolves each host to its link's port and the proxy forwards the TLS bytes to the host's address, unchanged. Either path has the round trip
+      const site = new URL(o.url), wsHost = `ws.${site.hostname}`;
+      far = Array.from({ length: o.players }, (_, i) => i).filter((i) => rttOf(i) > 0);
+      if (far.length) {
+        const farLinks = far.map((i) => ({ rtt: rttOf(i), jitter: o.jitter }));
+        proxy = await startLagProxy({ to: `${(await lookup(wsHost, { family: 4 })).address}:443`, links: farLinks, logPath: join(o.out, 'proxy.log') });
+        siteProxy = await startLagProxy({ to: `${(await lookup(site.hostname, { family: 4 })).address}:443`, links: farLinks,
+          logPath: join(o.out, 'proxy-site.log') });
+      }
+      [chromium] = await launchBrowsers(pw, { n: 1, browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
+      for (let i = 0; i < o.players; i++) {
+        const page = new URL(site.href);
+        page.searchParams.set('world', '1');
+        page.searchParams.set('WOTM_AIVSAI', '1');
+        const link = far.indexOf(i);
+        if (link >= 0) {
+          page.searchParams.set('path', 'direct');
+          const opts = chromiumOptions({ browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
+          opts.args.push(`--host-resolver-rules=MAP ${wsHost} 127.0.0.1:${proxy.ports[link]}, MAP ${site.hostname} 127.0.0.1:${siteProxy.ports[link]}`);
+          farBrowsers[i] = await pw.chromium.launch(opts);
+        }
+        urlOf.push(page.href);
+      }
+      console.log(`live: ${site.origin}; far: ${far.map((i) => `P${i + 1} +${rttOf(i)} ms`).join(', ') || 'none'}`);
+    } else {
+      const exe = join(o.runtime, 'build_dev/ps2xRuntime/wotm'), elf = join(o.runtime, 'discroot/SCUS_971.97'), isoFile = join(o.runtime, '.wotm_iso');
+      if (o.world && !(existsSync(exe) && existsSync(elf) && existsSync(isoFile))) { console.error(`--world: no ${exe}, ${elf} or ${isoFile}`); process.exit(2); }
+      const serverArgs = o.world ? ['--world', '--world-wait', '30', '--sim-exe', exe, '--sim-elf', elf, '--sim-iso', readFileSync(isoFile, 'utf8').trim(),
+        '--sim-log', o.out, ...(o.clock ? ['--server-clock'] : [])] : [];
+      target = await startLocal({ site: o.site, data: o.data, server: o.server, outDir: o.out, diagDir, serverArgs });
+      // one link per tab: link i listens on proxy.ports[i]
+      const links = Array.from({ length: o.players }, (_, i) => ({ rtt: rttOf(i), jitter: o.jitter }));
+      proxy = await startLagProxy({ wsPort: target.wsPort, links, spikes: o.spikes, logPath: join(o.out, 'proxy.log') });
+      [chromium] = await launchBrowsers(pw, { n: o.players, browser: o.browser, headed: o.headed, unlockFrames: o.unlockFrames });
+      firefox = o.firefox > 0 ? await launchFirefox(pw, { headed: o.headed }) : null;
+      for (let i = 0; i < o.players; i++)
+        urlOf.push(`http://127.0.0.1:${target.webPort}/?server=ws://127.0.0.1:${proxy.ports[i]}&WOTM_AIVSAI=1${o.world ? '&world=1' : ''}`);
+    }
     for (let i = 0; i < o.players; i++) {
       const browser = farBrowsers[i] ?? (i >= o.players - o.firefox ? firefox : chromium);
       players.push(await Player.open(browser, { name: o.url ? `P${i + 1}-${tag}` : `P${i + 1}`, index: i, monster: MONSTER_IDS[i], url: urlOf[i], env: o.env,
@@ -186,6 +190,7 @@ async function main() {
     await firefox?.close().catch(() => {});
     for (const b of farBrowsers) await b?.close().catch(() => {});
     proxy?.stop();
+    siteProxy?.stop();
     await target?.stop();
   }
   if (o.url) {
@@ -193,8 +198,21 @@ async function main() {
     const [vm, zone, project] = o.vm.split(':');
     const cmd = `sudo sh -c 'cd /var/log/private/wotlane && for f in $(ls -t *-WRLD-match.log | head -12); do grep -q -- "-${tag}" "$f" && cat "$f"; done; true'`;   // true: the last file not naming them is no failure
     mkdirSync(diagDir, { recursive: true });
-    writeFileSync(join(diagDir, 'live-WRLD-match.log'), execFileSync('gcloud', ['compute', 'ssh', vm, '--zone', zone, '--project', project,
-      '--tunnel-through-iap', '--quiet', '--command', cmd], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }));
+    let fetched = '';
+    try {
+      fetched = execFileSync('gcloud', ['compute', 'ssh', vm, '--zone', zone, '--project', project, '--tunnel-through-iap', '--quiet',
+        '--command', cmd], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {   // the tabs' logs are written already: the run still ends with its (empty) summary
+      console.error(`WARNING: fetching the diagnostics from ${vm} failed: ${String(e.stderr || e.message).trim().split('\n').slice(-3).join(' | ')}`);
+    }
+    writeFileSync(join(diagDir, 'live-WRLD-match.log'), fetched);
+    if (!fetched.includes(`-${tag}`)) console.error(`WARNING: no world fight's diagnostics on ${vm} name this run's players (-${tag})`);
+    // the path each far player's reports name (direct, or the site's own host after a fallback: both go through its links)
+    for (const i of far) {
+      const paths = [...new Set([...fetched.matchAll(new RegExp(`player=P${i + 1}-${tag} [^\\n]*?path=([a-z]+)`, 'g'))].map((m) => m[1]))];
+      if (paths.length) console.log(`P${i + 1}-${tag} (+${rttOf(i)} ms) played on the ${paths.join(' then ')} path`);
+      else console.error(`WARNING: P${i + 1}-${tag} sent no report naming its path`);
+    }
   }
   const files = readdirSync(diagDir, { recursive: true }).map(String).filter((f) => f.endsWith('-match.log'));
   const text = files.map((f) => readFileSync(join(diagDir, f), 'utf8')).join('\n');
