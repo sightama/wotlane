@@ -74,6 +74,8 @@ function parseArgs(argv) {
   if (o.url) {
     o.world = true;
     if (!o.rttGiven) o.rtt = [0];   // live: everyone on their own path unless a round trip is added
+    if (Object.keys(o.env).length)   // the server's copy runs with the site's settings only: one in its configuration hash makes it leave
+      console.error(`WARNING: --env ${Object.keys(o.env).join(',')} reaches the tabs only; a variable in the configuration hash (native/net/wotm_confighash.hpp) gets the server's copy taken out`);
   }
   return o;
 }
