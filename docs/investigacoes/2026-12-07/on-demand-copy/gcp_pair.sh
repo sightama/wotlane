@@ -77,26 +77,26 @@ up() {
 
 run_fight() {
     sip=$(g compute instances describe copytest-server --zone "$zone" --format='value(networkInterfaces[0].networkIP)')
-    on copytest-server "pkill -x wotm_server; rm -rf diag; mkdir -p diag; nohup ./wotm_server --port 7777 --world --world-wait 5 \
+    on copytest-server "pkill -x wotm_server; rm -rf diag; mkdir -p diag; setsid -f ./wotm_server --port 7777 --world --world-wait 5 \
         --server-clock --diag-dir diag --copy-secret-file \$(ls *.secret) --copy-listen $sip:7779 --sim-env WOTM_AIVSAI=1 \
-        >server.log 2>&1 </dev/null & sleep 1"
+        >server.log 2>&1 </dev/null; sleep 1"
     # the games' common environment, as tools/copy_selftest.sh gives its members, headless (no display here)
     genv='PS2X_CD_IMAGE=$HOME/game.iso PS2X_NO_VU1=1 PS2X_NO_VIF1=1 PS2X_NO_GS=1 PS2X_SCENE=1 PS2X_FMV=1 WOTM_MUTE=1 WOTM_AIVSAI=1 WOTM_HEADLESS=1'
     on copytest-copy "pkill -x wotm; pkill -x wotm_server; pkill -f '^python3 net_lobby.py'; rm -rf logs; mkdir -p logs; \
-        nohup ./wotm_server --copy-host $sip:7779 --copy-secret-file \$(ls *.secret) --sim-exe \$HOME/wotm \
-        --sim-elf \$HOME/discroot/SCUS_971.97 --sim-iso \$HOME/game.iso --sim-log \$HOME/logs >logs/copyhost.log 2>&1 </dev/null & \
+        setsid -f ./wotm_server --copy-host $sip:7779 --copy-secret-file \$(ls *.secret) --sim-exe \$HOME/wotm \
+        --sim-elf \$HOME/discroot/SCUS_971.97 --sim-iso \$HOME/game.iso --sim-log \$HOME/logs >logs/copyhost.log 2>&1 </dev/null; \
         sleep 2; b=\$(cat wotm.buildid); \
-        nohup python3 net_lobby.py --server $sip:7777 --code WRLD --name Ana --monster 3 --build \$b --stay >logs/Ana.env 2>logs/Ana.lobby.log </dev/null & \
+        setsid -f python3 net_lobby.py --server $sip:7777 --code WRLD --name Ana --monster 3 --build \$b --stay >logs/Ana.env 2>logs/Ana.lobby.log </dev/null; \
         for i in \$(seq 1 60); do grep -q '^WOTM_NETBOTS=' logs/Ana.env && break; sleep 1; done; \
-        (cd discroot && set -a && . ../logs/Ana.env && export $genv && set +a && nohup ../wotm SCUS_971.97 >../logs/Ana.err.log 2>&1 </dev/null &)"
-    echo "== the fight runs ($run s; Cy joins after $join_after s)"
+        (cd discroot && set -a && . ../logs/Ana.env && export $genv && set +a && setsid -f ../wotm SCUS_971.97 >../logs/Ana.err.log 2>&1 </dev/null)"
+    echo "== $(date -u +%T) the fight runs ($run s; Cy joins after $join_after s)"
     sleep "$join_after"
     on copytest-copy "b=\$(cat wotm.buildid); \
-        nohup python3 net_lobby.py --server $sip:7777 --code WRLD --name Cy --monster 4 --build \$b --stay >logs/Cy.env 2>logs/Cy.lobby.log </dev/null & \
+        setsid -f python3 net_lobby.py --server $sip:7777 --code WRLD --name Cy --monster 4 --build \$b --stay >logs/Cy.env 2>logs/Cy.lobby.log </dev/null; \
         for i in \$(seq 1 60); do grep -q '^WOTM_NETBOTS=' logs/Cy.env && break; sleep 1; done; \
-        (cd discroot && set -a && . ../logs/Cy.env && export $genv && set +a && nohup ../wotm SCUS_971.97 >../logs/Cy.err.log 2>&1 </dev/null &)"
+        (cd discroot && set -a && . ../logs/Cy.env && export $genv && set +a && setsid -f ../wotm SCUS_971.97 >../logs/Cy.err.log 2>&1 </dev/null)"
     sleep "$((run - join_after))"
-    echo "== the members leave"
+    echo "== $(date -u +%T) the members leave"
     on copytest-copy "pkill -x wotm; pkill -f '^python3 net_lobby.py'; sleep 8; pkill -x wotm_server; true"
     on copytest-server "pkill -x wotm_server; true"
 }

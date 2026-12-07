@@ -52,6 +52,7 @@ The game in all runs: the AI on every seat, 8 seats (one or two humans, the rest
 | Mac, copy as the server's child (`copy_selftest.sh`) | 1 ms | none (81 frames judged) | 4.9 MB in 392 ms | 17-18 ms |
 | Mac, copy host on loopback (`copy_selftest.sh --copy-host`) | 2 ms avg | none (82 frames) | 5.0 MB in 379 ms | 17 ms |
 | GCP, e2-small server and c4d-standard-4 copy VM, us-east1-b, internal network | 1 ms (ping 0.28 ms avg, 1.8 ms max) | 0.26 ms avg, 3.1 ms max (89 frames) | 4.7 MB in 343 ms | 10.6-11.8 ms |
+| GCP, the same pair, the fixed code (copy port 7779, heartbeat), `gcp_pair.sh all` | 2 ms (ping 0.44 ms avg, 2.4 ms max) | 0.23 ms avg, 5.2 ms max (112 frames) | 5.4 MB in 376 ms | 11.6-12.7 ms |
 
 - Both local runs pass every check of `copy_selftest.sh` (the copy reached the fight, never left, its state hash equal to the
   members' on every frame both ran: 2508 frames for Ana, 1547 for the joiner; the joiner's state came from the copy alone; the copy's
@@ -66,21 +67,23 @@ The game in all runs: the AI on every seat, 8 seats (one or two humans, the rest
   tries (`boot_time.sh`): the start call returns after 8 to 9 s (RUNNING), and the server logs "a copy host connected" 19 to 20 s
   after the call (the polling over ssh adds about a second). The scripted run (`gcp_pair.sh boot`, ssh answering instead of the copy
   host): RUNNING after 8 to 9 s, ssh after 22 to 24 s.
-- **Cost of these runs:** six short lives of the pair (e2-small and c4d-standard-4, about 47 min of wall time in all, the c4d stopped
-  part of it), boot disks deleted with the VMs, no snapshots, no addresses left: at most 0.17 USD at the list prices below (wall time
+- **Cost of these runs:** seven short lives of the pair (e2-small and c4d-standard-4, about 54 min of wall time in all, the c4d stopped
+  part of it), boot disks deleted with the VMs, no snapshots, no addresses left: at most 0.20 USD at the list prices below (wall time
   times both VMs, two external IPs and the disks). `gcloud compute instances list`, `disks list`, `addresses list` and
   `snapshots list` on `playwotm` are empty after. The Compute Engine and Cloud Billing APIs were enabled on `playwotm` for this
   (free).
-- The GCP runs used the copy host before its copy port, heartbeat and watchdog: it dialed the lobby port. Those parts are measured by
-  the tests and by `copy_selftest.sh --copy-host` on loopback; the internal hop they ride is the one measured above.
+- **The fixed code on the VMs** (`gcp_pair.sh all`, the last row): the server listened for copy hosts on its internal address only
+  (`copy hosts on 10.142.0.14:7779`), the host proved the secret there, the link stayed up on its pings through the 2 min fight, the
+  copy refereed 116 frames, Cy took seat 5 from the copy's state 2.8 s after joining, no desync. The script's cleanup (`pkill -x
+  wotm`) ended the copy with the members (exit status 143 before the fight's own end), so that run shows no stop by the server; the
+  tests and the loopback run do. Restarts: RUNNING after 9 to 10 s, ssh after 23 to 24 s. That run cost about 0.03 USD (7 min).
 
 Tools in this folder: `gcp_pair.sh` (create the pair, copy the files, one fight, fetch the logs, time a restart, delete; `all` does
 everything and deletes on any failure), `boot_time.sh` (stop and start the copy VM, time until the server sees the host) and
-`wotm-copyhost.service` (the copy host as a systemd unit). The measured fight above was run by hand with the commands
-`gcp_pair.sh run` holds; in the one scripted run its member and the copy ran across the VMs as above, but its joiner got no seat in
-the running fight and joined the next one after the world's rotation (not looked into further: the hand-run joiner, same commands,
-took its seat mid-fight). Both scripts and the unit now use the copy port (7779) and the unit the watchdog; they ran before those, and have not been run
-again since.
+`wotm-copyhost.service` (the copy host as a systemd unit). The first measured fight was run by hand; an
+earlier version of `gcp_pair.sh run` left a background game holding its ssh session, so its joiner came after the world's rotation;
+it now detaches every process (`setsid -f`) and its last run is the fixed-code row above. `boot_time.sh` and the unit file use the
+copy port and the watchdog now but have not been run since.
 
 ## Start and stop on demand
 
