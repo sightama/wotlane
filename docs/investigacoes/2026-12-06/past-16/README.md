@@ -111,14 +111,16 @@ stays as it is, and only the instructions that turn a slot index into an address
 - **Value sites (slots):** the instruction that forms `this + i * 0x11190 + K` (a `Monster` pointer, or a field of one). Right after it,
   a value in slots 16 to 23 (`this + K + 16 * 0x11190` up to `+ 24 * 0x11190`) is rebased onto a native table of 8 more `Monster`s.
   Everything that follows (field accesses, the pointer stored into `m_monsters`, the calls it is passed to) uses the rebased pointer.
+  Some loops step a slot pointer by the stride, up or down (`InitAfterDbLoad` walks from the last slot to the first), so the remap
+  goes both ways: a step down from the table's first entry (the table minus one stride) lands back on slot 15.
 - **Address sites (`m_monsters`, `m_slotInteractive`):** the load or store whose address is entry 16 to 23 of those arrays (`this +
   0x1203C0` and up, where the fields after them start) is rebased onto native arrays of 8 more entries.
 - **The check is inline, its constants fixed at recompile time** (`TheGame` is at 0x2B35A0): `if (v - lo < span) v += delta`. In a
   fight of 16 or fewer no value reaches those ranges, so it runs the original code to the bit, with no call.
 - **`EnemyInfo` (`s_info[16][15]`) and `Ai::m_opponents` (16 entries inside each `Monster`)** get hooks: the first widens to [24][23]
   behind its 9 users, the second keeps the 15 nearest.
-- **Safety nets:** the dataflow scanner and its site list are in the repo, with a test that fails when a listed site disappears or an
-  unlisted access appears; runs at 20 and more guard the slot block with `WOTM_WATCH`; synctest at 8 and 16 stays byte-identical by
+- **Safety nets:** the dataflow scanner and its site list are in the repo, with a test that fails (where the translated game is present)
+  when a listed site disappears or an unlisted access appears; runs at 20 and more guard the slot block with `WOTM_WATCH`; synctest at 8 and 16 stays byte-identical by
   state hash, and at 20 runs with 0 mismatches.
 
 Steps (small PRs):
@@ -133,20 +135,40 @@ Steps (small PRs):
 
 ### The site list
 
-`python3 tools/d8_sites.py --summary` prints the counts and any function that forms an array offset or the stride with no site (none
-today). `tools/test_d8_sites.py` checks the dataflow on made-up snippets in CI and, where the translated game is present, fails when the
-scan and `config/d8_sites.csv` differ. Checked by hand: `AddMonster` (S at its slot pointer, I at its three `m_slotInteractive` stores),
-`GetNumAIsAlive`, `AiScript3Mile::update`, `setReticles`, `vegasUpdate`, `Pickup::isTargetClear` and `doGroup` (M, `m_monsters[i]` with
-`i` a loop counter or bounded by `m_numMonsters`). The 22 functions with no site read `m_gameMode`, `m_matchMode`, `m_levelId`,
-`m_numMonsters` or `m_defaultHeight` only. The list leans toward too many sites (`McSaveSettings::update` lists a read of
-`m_monsters[0]` through a register an earlier loop stepped); an extra site costs one compare and never fires, since its address stays
-below entry 16.
+The scan follows each function's control flow (branches, delay slots, likely branches, jump tables, calls) and stack spills, and joins
+register values where paths meet. `python3 tools/d8_sites.py --summary` prints the counts and the functions that form an array offset or
+the stride with no site. `tools/test_d8_sites.py` checks the dataflow on made-up snippets in CI and, where the translated game is present,
+fails when the scan and `config/d8_sites.csv` differ.
+
+Precision matters both ways. A missed site corrupts memory past 16. An extra value site can too: its window starts at `this + k + 16 *
+0x11190`, inside `TheGame`'s own fields after the slots (`this + 0x112490` is one, passed to calls in `InitBeforeDbLoad`), so a pointer to
+one of them going through a false site would be moved. An extra address site cannot fire: its address is a fixed entry below 16.
+
+Checked by hand:
+
+- S: `AddMonster`, `SetPlayerMonster` (a slot pointer stepped up, its stride register reloaded only on a path that returns),
+  `InitAfterDbLoad` (stepped down from the last slot), `StateDeath::transitionInto` and `Shell::EvaluateOnePlayerChallengeStatus` (index
+  times the stride plus `TheGame` from a global).
+- M: `GetNumAIsAlive`, `AiScript3Mile::update`, `setReticles`, `vegasUpdate`, `Pickup::isTargetClear`, `doGroup`, `triggerAnimation`,
+  `gameCheckForCloseCombat`, `pauseLevelOverlay` (`m_monsters[i]` or `m_monsters[4 + i]`), `SetAIMonster` (its index spilled to the
+  stack and reloaded).
+- I: `AddMonster`'s three `m_slotInteractive` stores.
+- No site, by design: 22 functions read only `m_gameMode`, `m_matchMode`, `m_levelId`, `m_numMonsters` or `m_defaultHeight`; 5
+  (`gameGetStartPoint`, `RigidPickup::takeHit` and `updateActive`, `Hud::updateTextBoxMessage`, `StateCannonHands::update`) read fixed
+  entries (`m_monsters[0]`, `[1]`, `[4]`).
+
+Loops with a fixed trip count are a separate gap that no remap closes: `InitBeforeDbLoad` clears `m_monsters` 4 entries and then 12
+(down from entry 15), so entries 16 and up need native code in step 3. Step 3 starts with an inventory of the loops over the slots and the
+two arrays whose bound is a constant rather than `m_numSlots` or `m_numMonsters`. The same inventory confirms the index of the small
+table at `this + 0x1203E8` (5 words before `m_slotInteractive`; written by `gameInitCamera`, read by `Hud::initForReplay`,
+`registerStaminaCredit` and `updateMessage`): a player or camera index keeps it below 5, while a slot index would already run into
+`m_slotInteractive` at 16.
 
 ### Progress
 
 | Step | Functions | Sites listed | State |
 |---|---|---|---|
-| 1. scanner and site list | 107 reach the slots (lui forms); 85 have a site, 22 read only the scalar fields after the arrays; 126 have a site in all (41 more reach `m_monsters` through a loaded `TheGame` pointer, which the lui count misses) | 283: 102 value (S), 178 `m_monsters` (M), 3 `m_slotInteractive` (I) | done |
+| 1. scanner and site list | 107 reach the slots (lui forms): 80 have a site, 22 read only the scalar fields, 5 only fixed entries; 100 have a site in all (20 more reach `m_monsters` through a loaded `TheGame` pointer, which the lui count misses) | 216: 109 value (S), 104 `m_monsters` (M), 3 `m_slotInteractive` (I) | done |
 | 2. recompiler seam | | | |
 | 3. native table, hooks | | | |
 | 4. 20 monsters | | | |

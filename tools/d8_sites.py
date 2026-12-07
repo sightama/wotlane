@@ -9,14 +9,15 @@ table; these are the instructions where that index becomes an address:
 
   S  value site: the instruction whose result first combines a pointer with the slot stride (this + i * 0x11190 + k). The remap goes on
      that register right after it; k is recorded (its range is this + k + 16 * stride up to + 24 * stride).
-  M  address site: a load or store into m_monsters through an index or a walking pointer.
+  M  address site: a load or store into m_monsters through an index or a stepped pointer (a fixed entry such as m_monsters[3] is none).
   I  address site: the same into m_slotInteractive.
 
-The scan reads only the instruction comments of the translated files: per function, in address order, each register holds an abstract
-value (a pointer base, a stride term, an index term and a constant). It is an approximation (no control-flow joins), so the list is
-reviewed by hand and kept in the repo; --check fails when the scan and the list differ. It errs toward listing too much: a register
-stepped by any loop in the function counts as walking everywhere in it, so a fixed entry such as m_monsters[0] can be listed. That is
-harmless, since a remap compares the runtime address with entries 16 to 23, which a fixed entry below 16 never reaches.
+The scan reads only the instruction comments of the translated files (and the case lists the translator writes after a jr through a
+register). Each register and each stack slot holds an abstract value: a pointer base, a stride term, an index term and a constant. The
+values flow over the function's control flow (branches with their delay slots, likely branches, jump tables, calls that clobber the
+caller-saved registers) and meet where paths join, until nothing changes. A missed site corrupts memory past 16 monsters; an extra value
+site can too, since its window (this + k + 16 * stride onward) covers TheGame's own fields after the slots. So the list is reviewed by
+hand (docs/investigacoes/2026-12-06/past-16/README.md) and kept in the repo; --check fails when the scan and the list differ.
 
 Usage:
   python3 tools/d8_sites.py --write          scan recomp/retail and write config/d8_sites.csv
@@ -39,7 +40,7 @@ MONSTERS = (0x120380, 0x1203C0)        # m_monsters[16]
 INTERACTIVES = (0x1203FC, 0x12043C)    # m_slotInteractive[16]
 LOADS = {'lb', 'lbu', 'lh', 'lhu', 'lw', 'lwu', 'ld', 'lq', 'lwc1', 'ldc1', 'lqc2'}
 STORES = {'sb', 'sh', 'sw', 'sd', 'sq', 'swc1', 'sdc1', 'sqc2'}
-INSN = re.compile(r'// (0x[0-9a-f]+): 0x[0-9a-f]+\s+(\w+(?:\.\w+)?)\s*(.*?)\s*(?:\(Delay Slot\))?$', re.M)
+INSN = re.compile(r'// (0x[0-9a-f]+): 0x[0-9a-f]+[ \t]+(\w+(?:\.\w+)?)[ \t]*(.*?)[ \t]*(?:\(Delay Slot\))?$', re.M)
 
 
 class V:
@@ -60,6 +61,12 @@ def unknown():
 
 def s16(x):
     return x - 0x10000 if x & 0x8000 else x
+
+
+def stride_step(k):
+    """k, read as a signed 32-bit constant, is a nonzero multiple of the stride: a step up or down the slots"""
+    k = k - (1 << 32) if k & 0x80000000 else k
+    return k != 0 and k % STRIDE == 0
 
 
 def parse(path):
@@ -85,104 +92,227 @@ def imm(o):
         return None
 
 
-def scan_function(insns):
-    """The sites of one function: [(address, kind, k)]. Two passes: the first finds the registers a loop steps by the stride (an
-    integer offset i * 0x11190 + k kept apart from the pointer it is added to), the second treats every value they hold as carrying it"""
-    _, walkers = scan_pass(insns, frozenset())
-    return scan_pass(insns, walkers)[0]
+def jump_tables(text):
+    """{address of a jr through a register: [its case targets]}, from the switch the translator writes after it"""
+    tables = {}
+    for m in re.finditer(r'// (0x[0-9a-f]+): 0x[0-9a-f]+\s+jr\s+\$(?!ra\b)\w+[^\n]*\n((?:(?!// 0x)[^\n]*\n){0,60})', text):
+        tables[int(m.group(1), 16)] = [int(t, 16) for t in re.findall(r'case (0x[0-9A-Fa-f]+)u: goto', m.group(2))]
+    return tables
 
 
-def scan_pass(insns, stride_walkers):
-    regs = {'a0': V(ptr=True)}   # a method's `this`; any other pointer comes from a load
-    walking = {r for _, op, ops in insns if op in ('addiu', 'daddiu') and len(ops) == 3 and ops[0] == ops[1] for r in [reg(ops[0])]}
-    counters = {reg(ops[0]) for _, op, ops in insns
-                if op in ('addiu', 'daddiu') and len(ops) == 3 and ops[0] == ops[1] and 0 < abs(s16(imm(ops[2]) & 0xFFFF)) <= 0x10}
-    sites, walkers = [], set()
+def scan_text(text):
+    return scan_function(parse_text(text), jump_tables(text))
+
+
+LINK_BRANCHES = {'bal', 'bgezal', 'bltzal', 'bgezall', 'bltzall'}
+CALLER_SAVED = ['at', 'v1', 'a0', 'a1', 'a2', 'a3'] + [f't{i}' for i in range(10)]
+TARGET = re.compile(r'\. \+ 4 \+ \((-?0x[0-9A-Fa-f]+) << 2\)')
+
+
+def same(a, b):
+    return (a.ptr, a.stride, a.idx, a.k) == (b.ptr, b.stride, b.idx, b.k)
+
+
+def join(old, new):
+    """The value of a register where two paths meet. Two constants that differ become an index (a loop counter), or a stride term when
+    they differ by a multiple of the stride (an offset stepped over the slots); once widened, the old constant stays, so loops converge"""
+    if same(old, new):
+        return old
+    ptr, stride, idx = old.ptr or new.ptr, old.stride or new.stride, old.idx or new.idx
+    if old.k is None or new.k is None:
+        return V(ptr, stride, idx, None)
+    if old.idx or old.stride:
+        return V(ptr, stride, idx, old.k)
+    if stride_step((new.k - old.k) & 0xFFFFFFFF):
+        return V(ptr, True, idx, old.k % STRIDE)
+    return V(ptr, stride, True, old.k)
+
+
+def join_state(old, new):
+    out = {}
+    for r in old.keys() | new.keys():
+        out[r] = join(old.get(r, unknown()), new.get(r, unknown()))
+    return out
+
+
+def scan_function(insns, tables=None):
+    """The sites of one function: [(address, kind, k)]. A dataflow over its control flow: blocks start at the entry, at branch targets
+    (jump table cases included) and after calls; register values meet at block starts (join) until nothing changes, then one pass over
+    the blocks records the sites"""
+    tables = tables or {}
+    seen, code = set(), []
+    for insn in sorted(insns, key=lambda x: x[0]):
+        if insn[0] not in seen:   # the translator writes a delay slot twice
+            seen.add(insn[0])
+            code.append(insn)
+    at = {insn[0]: i for i, insn in enumerate(code)}
+
+    def exits(i, regs, sites):
+        """Run the branch at i and its delay slot; [(index, state)] where control goes next"""
+        addr, op, ops = code[i]
+        before = dict(regs)
+        after = dict(regs)
+        if i + 1 < len(code):
+            step(after, code[i + 1], sites)
+        if op in ('jal', 'jalr') or op in LINK_BRANCHES:
+            for r in CALLER_SAVED:
+                after.pop(r, None)
+            after['v0'] = V(ptr=True)   # a call's result may be a pointer
+            return [(i + 2, after)]
+        if op == 'j':
+            return []   # a tail call
+        if op == 'jr':
+            return [(at[t], after) for t in tables.get(addr, []) if t in at]
+        m = TARGET.search(ops[-1]) if ops else None
+        target = at.get(addr + 4 + (int(m.group(1), 16) << 2)) if m else None
+        out = [(target, after)] if target is not None else []
+        if op == 'b':
+            return out
+        likely = op.endswith('l') and op not in LINK_BRANCHES
+        return out + [(i + 2, before if likely else after)]
+
+    def is_branch(op):
+        return op.startswith(('b', 'j')) and op not in ('break',)
+
+    leaders = {0}
+    for i, (addr, op, ops) in enumerate(code):
+        if is_branch(op):
+            leaders.add(i + 2)
+            m = TARGET.search(ops[-1]) if ops else None
+            if m and addr + 4 + (int(m.group(1), 16) << 2) in at:
+                leaders.add(at[addr + 4 + (int(m.group(1), 16) << 2)])
+            leaders.update(at[t] for t in tables.get(addr, []) if t in at)
+
+    def run(start, regs, sites):
+        """Run the block at start; [(index, state)] at its end"""
+        i = start
+        while i < len(code):
+            if is_branch(code[i][1]):
+                return exits(i, regs, sites)
+            step(regs, code[i], sites)
+            i += 1
+            if i in leaders:
+                return [(i, regs)]
+        return []
+
+    state = {0: {'a0': V(ptr=True)}}   # a method's `this`; any other pointer comes from a load
+    work, visits = [0], {}
+    while work:
+        start = work.pop()
+        visits[start] = visits.get(start, 0) + 1
+        if visits[start] > 1000:
+            raise RuntimeError(f'd8_sites: no fixpoint at 0x{code[start][0]:X}')
+        for nxt, regs in run(start, dict(state[start]), None):
+            if nxt >= len(code):
+                continue
+            merged = regs if nxt not in state else join_state(state[nxt], regs)
+            if nxt not in state or any(not same(merged[r], state[nxt].get(r, unknown())) for r in merged):
+                state[nxt] = merged
+                work.append(nxt)
+    sites = set()
+    for start in state:
+        run(start, dict(state[start]), sites)
+    return sorted(sites)
+
+
+def step(regs, insn, sites):
+    """Apply one non-branch instruction to the register values; with sites (a set), record the sites it is"""
+    addr, op, ops = insn
 
     def get(r):
-        if r == 'zero':
-            return V()
-        v = regs.get(r, unknown())
-        if r in counters and v.const() and 0 <= v.k < 0x100:
-            return V(idx=True)   # a loop counter: its first small constant is only the start
-        return v
+        return V() if r == 'zero' else regs.get(r, unknown())
 
-    for addr, op, ops in insns:
-        if op in LOADS | STORES and len(ops) == 2:
-            m = re.match(r'(-?0x[0-9A-Fa-f]+|-?\d+)\((\$\w+)\)', ops[1])
-            if m:
-                base = get(reg(m.group(2)))
-                off = (base.k or 0) + imm(m.group(1))
-                indexed = base.idx or base.stride or reg(m.group(2)) in walking
-                if base.ptr and base.k is not None and indexed:
-                    if MONSTERS[0] <= off < MONSTERS[1]:
-                        sites.append((addr, 'M', 0))
-                    elif INTERACTIVES[0] <= off < INTERACTIVES[1]:
-                        sites.append((addr, 'I', 0))
-            if op in LOADS:
-                regs[reg(ops[0])] = V(ptr=True)   # a loaded value may be a pointer (a TheGame pointer field, a Monster)
-            continue
-        if op.startswith(('b', 'j', 'mt', 'c.', 'teq', 'tne', 'sync', 'syscall', 'cache')) and op != 'jalr':
-            continue   # branches, jumps and moves to other units write no general register (jal's $ra is never an address here)
-        rd = reg(ops[0]) if ops else None
-        if rd is None or rd == 'zero':
-            continue
-        v = unknown()
-        if op == 'lui' and len(ops) == 2:
-            v = V(k=(imm(ops[1]) << 16) & 0xFFFFFFFF)
-        elif op in ('ori', 'addiu', 'daddiu') and len(ops) == 3:
-            a, i = get(reg(ops[1])), imm(ops[2])
-            if a.k is not None and i is not None:
-                v = V(a.ptr, a.stride, a.idx, (a.k | i) if op == 'ori' else a.k + s16(i & 0xFFFF))
-        elif op in ('addu', 'daddu') and len(ops) == 3:
-            a, b = get(reg(ops[1])), get(reg(ops[2]))
-            p, c = (a, b) if a.ptr else (b, a)
-            if not a.ptr and not b.ptr and rd in (reg(ops[1]), reg(ops[2])):
-                o = b if rd == reg(ops[1]) else a   # the other operand: a stride step makes rd a walker
-                if o.const() and o.k and o.k % STRIDE == 0:
-                    walkers.add(rd)
-            if p.ptr and c.const() and c.k and c.k % STRIDE == 0 and p.k is not None:
-                # a pointer walking the slots: the stride (or a multiple) added to it. The remap goes on the result, so a walk past slot 15
-                # continues on the native table, which is contiguous
-                k = p.k % STRIDE
-                sites.append((addr, 'S', k))
-                regs[rd] = V(ptr=True, stride=True, k=k)
-                continue
-            if a.ptr and b.ptr:
-                v = unknown()
+    def site(kind, k):
+        if sites is not None:
+            sites.add((addr, kind, k))
+
+    if op in LOADS | STORES and len(ops) == 2:
+        m = re.match(r'(-?0x[0-9A-Fa-f]+|-?\d+)\((\$\w+)\)', ops[1])
+        if not m:
+            return
+        base_reg, off_imm = reg(m.group(2)), imm(m.group(1))
+        if base_reg == 'sp':   # a spill or a reload: the stack slot keeps the value
+            if op in STORES:
+                regs[f'sp{off_imm:+#x}'] = get(reg(ops[0]))
             else:
-                v = V(a.ptr or b.ptr, a.stride or b.stride, a.idx or b.idx, None if a.k is None or b.k is None else a.k + b.k)
-                if not a.ptr and not b.ptr and a.k is None and b.k is None:
-                    v = V(idx=True, k=None)
-            if v.ptr is False and v.k is not None and GAME <= v.k < GAME + GAME_SIZE and not v.stride and not v.idx:
-                v = V(ptr=True, k=v.k - GAME)   # TheGame by its address
-            if v.ptr and v.stride and not (a.ptr and a.stride) and not (b.ptr and b.stride) and v.k is not None:
-                sites.append((addr, 'S', v.k))
-        elif op in ('mult', 'multu') and len(ops) == 3:
-            a, b = get(reg(ops[1])), get(reg(ops[2]))
-            if (a.const() and a.k == STRIDE) or (b.const() and b.k == STRIDE):
-                v = V(stride=True)
-            elif a.const() and b.const():
-                v = V(k=(a.k * b.k) & 0xFFFFFFFF)
-            else:
-                v = V(idx=True)
-        elif op in ('sll', 'dsll') and len(ops) == 3:
-            a = get(reg(ops[1]))
-            v = V(k=(a.k << imm(ops[2])) & 0xFFFFFFFF) if a.const() else V(idx=True)
-        elif op in ('subu', 'dsubu', 'and', 'andi', 'or', 'xor', 'xori', 'srl', 'sra', 'dsrl', 'dsra', 'mflo', 'mfhi', 'slt', 'sltu',
-                    'slti', 'sltiu', 'div', 'divu'):
+                regs[reg(ops[0])] = regs.get(f'sp{off_imm:+#x}', V(ptr=True))
+            return
+        base = get(base_reg)
+        off = (base.k or 0) + off_imm
+        if base.ptr and base.k is not None and (base.idx or base.stride):
+            if MONSTERS[0] <= off < MONSTERS[1]:
+                site('M', 0)
+            elif INTERACTIVES[0] <= off < INTERACTIVES[1]:
+                site('I', 0)
+        if op in LOADS:
+            regs[reg(ops[0])] = V(ptr=True)   # a loaded value may be a pointer (a TheGame pointer field, a Monster)
+        return
+    rd = reg(ops[0]) if ops else None
+    if rd is None or rd == 'zero' or op.startswith(('mt', 'c.', 'teq', 'tne', 'sync', 'syscall', 'cache')):
+        return   # moves to other units and the like write no general register
+    if op in ('add', 'dadd'):
+        op = 'addu'   # the trapping forms compute the same value
+    elif op in ('addi', 'daddi'):
+        op = 'addiu'
+    if op == 'move' and len(ops) == 2:
+        regs[rd] = get(reg(ops[1]))
+        return
+    if op in ('or', 'por') and len(ops) == 3 and 'zero' in (reg(ops[1]), reg(ops[2])):
+        regs[rd] = get(reg(ops[2]) if reg(ops[1]) == 'zero' else reg(ops[1]))
+        return
+    if op in ('movz', 'movn') and len(ops) == 3:
+        old, new = get(rd), get(reg(ops[1]))
+        regs[rd] = new if same(old, unknown()) else join(old, new)   # a conditional move: either value
+        return
+    v = unknown()
+    if op == 'lui' and len(ops) == 2:
+        v = V(k=(imm(ops[1]) << 16) & 0xFFFFFFFF)
+    elif op in ('ori', 'addiu', 'daddiu') and len(ops) == 3:
+        a, i = get(reg(ops[1])), imm(ops[2])
+        if a.k is not None and i is not None:
+            v = V(a.ptr, a.stride, a.idx, (a.k | i) if op == 'ori' else a.k + s16(i & 0xFFFF))
+    elif op in ('addu', 'daddu') and len(ops) == 3:
+        a, b = get(reg(ops[1])), get(reg(ops[2]))
+        p, c = (a, b) if a.ptr else (b, a)
+        if p.ptr and c.const() and stride_step(c.k) and p.k is not None:
+            # a pointer walking the slots: the stride (or a multiple) added to it, up or down
+            k = p.k % STRIDE
+            site('S', k)
+            regs[rd] = V(ptr=True, stride=True, k=k)
+            return
+        if a.ptr and b.ptr:
+            # a pointer plus a loaded value: the value may be an index already scaled (an index spilled and reloaded from a field)
+            v = V(True, a.stride or b.stride, True, None if a.k is None or b.k is None else a.k + b.k)
+        else:
+            v = V(a.ptr or b.ptr, a.stride or b.stride, a.idx or b.idx, None if a.k is None or b.k is None else a.k + b.k)
+            if not a.ptr and not b.ptr and a.k is None and b.k is None:
+                v = V(idx=True, k=None)
+        if v.ptr is False and v.k is not None and GAME <= v.k < GAME + GAME_SIZE and not v.stride and not v.idx:
+            v = V(ptr=True, k=v.k - GAME)   # TheGame by its address
+        if v.ptr and v.stride and not (a.ptr and a.stride) and not (b.ptr and b.stride) and v.k is not None:
+            site('S', v.k)
+    elif op in ('mult', 'multu') and len(ops) == 3:
+        a, b = get(reg(ops[1])), get(reg(ops[2]))
+        if (a.const() and a.k == STRIDE) or (b.const() and b.k == STRIDE):
+            v = V(stride=True)
+        elif a.const() and b.const():
+            v = V(k=(a.k * b.k) & 0xFFFFFFFF)
+        else:
             v = V(idx=True)
-        if rd in stride_walkers and v.k is not None and not v.ptr:
-            v = V(stride=True, idx=v.idx, k=v.k % STRIDE)
-        regs[rd] = v
-    return sites, walkers
+    elif op in ('sll', 'dsll') and len(ops) == 3:
+        a = get(reg(ops[1]))
+        v = V(k=(a.k << imm(ops[2])) & 0xFFFFFFFF) if a.const() else V(idx=True)
+    elif op in ('subu', 'dsubu', 'and', 'andi', 'or', 'xor', 'xori', 'srl', 'sra', 'dsrl', 'dsra', 'mflo', 'mfhi', 'slt', 'sltu',
+                'slti', 'sltiu', 'div', 'divu'):
+        v = V(idx=True)
+    regs[rd] = v
 
 
 def scan(recomp):
     found = []
     for path in sorted(glob.glob(os.path.join(recomp, '*_0x*.cpp'))):
         name = os.path.basename(path).rsplit('_0x', 1)[0]
-        for addr, kind, k in scan_function(parse(path)):
+        for addr, kind, k in scan_text(open(path, errors='replace').read()):
             found.append((name, addr, kind, k))
     return sorted(set(found), key=lambda s: s[1])
 
