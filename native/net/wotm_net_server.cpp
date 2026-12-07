@@ -1910,6 +1910,11 @@ namespace wotm_net
         l.stage = next;
         l.worldRotating = true;   // from here the members only hear that it is over (the line above) and LEFT
         Match &m = *l.match;
+        const bool botsOff = m.botsOff;
+        std::set<std::string> returning;
+        for (const Slot &s : m.slots)
+            if (!s.gone)
+                returning.insert(s.name);
         for (size_t si = 0; si < m.slots.size(); ++si)
         {
             Slot &s = m.slots[si];
@@ -1932,6 +1937,15 @@ namespace wotm_net
             leaveLobby(ci);
         }
         finishMatchIfEveryoneGone(li);
+        if (botsOff)   // the fighters who turned bots off keep them off on the next city if they come back within the grace
+        {
+            l.worldRotating = false;
+            l.worldBotsOff = true;
+            l.worldRestarted = true;
+            l.worldStarter = -1;
+            l.worldRestartGraceUntil = Clock::now() + std::chrono::milliseconds(std::max(cfg_.worldStartWaitMs, cfg_.worldRestartGraceMs));
+            l.worldReturning = std::move(returning);
+        }
     }
 
     // a friend joined a running bots-off fight: end the fight on the same city (same reload/auto-rejoin path as rotateWorld), preserve
