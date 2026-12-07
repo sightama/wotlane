@@ -87,6 +87,7 @@ test('the Controls card gets one row per control in plain words', () => {
   assert.ok(rows.some(([does, how]) => /Jump/.test(does) && /✕/.test(how)));
   assert.ok(rows.some(([does]) => /Move/.test(does)));
   assert.ok(rows.some(([does]) => /camera/i.test(does)));
+  assert.ok(rows.some(([does, how]) => /menu/i.test(does) && /tap/i.test(how)), 'a tap picks a menu line (TouchOverlay.tap)');
 });
 
 test('a tap is a quick touch that hardly moved; a held touch or a drag is not', () => {

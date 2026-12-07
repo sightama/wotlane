@@ -131,6 +131,7 @@ function touchRows() {
   return [
     ['Move', 'Drag a thumb anywhere on the left half'],
     ['Turn the camera', 'Drag a thumb on the right half, away from the buttons'],
+    ['Pick a menu line', 'Tap it (in a fight a quick tap is a light attack)'],
     ...LAYOUT.map((b) => [b.does, b.id === 'gear' ? `${b.label} at the top` : `${b.label} button`]),
   ];
 }
