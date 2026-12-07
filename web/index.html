@@ -50,6 +50,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <link rel="modulepreload" href="hold_note.js">
 <link rel="modulepreload" href="server_path.js">
 <link rel="modulepreload" href="world.js">
+<link rel="modulepreload" href="vote_panel.js">
 <link rel="modulepreload" href="rate.js">
 <link rel="modulepreload" href="creations_ui.js">
 <link rel="modulepreload" href="creations.js">
@@ -166,15 +167,26 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #kdList { margin: 0; padding: 6px 12px; list-style: none; background: rgba(11, 11, 13, .8); border-radius: 10px; font-size: clamp(14px, 3.6vw, 18px); color: #fff; pointer-events: none; }
   #kdList li { display: flex; gap: 12px; justify-content: space-between; white-space: nowrap; }
   #kdList li.you { color: var(--accent); font-weight: 700; }
-  #vote { padding: 6px 10px; background: rgba(11, 11, 13, .8); border-radius: 10px; color: #fff; text-align: center; pointer-events: none; }
-  #voteLine { margin: 0 0 4px; font-size: clamp(13px, 3.4vw, 16px); }
-  #voteChoices { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; }
+  /* right edge, vertically centred, over the game: the vote on the next city (web/vote_panel.js), clear of the middle third of the view and
+     of the versus HUD's health bars at the top. On the touch controls it sits under the shoulder buttons on the face buttons' side (its
+     top comes from vote_panel.js, in the controls' unit) as a three column grid that ends above SP1; pointer-events only on the buttons */
+  #vote { position: absolute; z-index: 6; right: 8px; top: 50%; translate: 0 -50%; width: min(240px, calc(33vw - 16px)); display: grid; gap: 4px;
+          padding: 6px 8px; background: rgba(11, 11, 13, .8); border-radius: 10px; color: #fff; pointer-events: none; }
+  #voteLine { margin: 0; font-size: clamp(13px, 3.4vw, 15px); }
+  #voteChoices { display: grid; gap: 4px; }
   #voteChoices button { pointer-events: auto; min-height: var(--target); min-width: var(--target); padding: 2px 10px; border-radius: 16px; background: rgba(11, 11, 13, .72);
-    color: #fff; border: 1px solid rgba(255, 255, 255, .4); font-size: clamp(13px, 3.4vw, 16px); }
+    color: #fff; border: 1px solid rgba(255, 255, 255, .4); font-size: clamp(13px, 3.4vw, 16px); text-align: left; }
   #voteChoices button[data-key]::before { content: attr(data-key); display: inline-block; min-width: 1.4em; margin-right: 6px; padding: 0 4px; border-radius: 4px;
     background: rgba(255, 255, 255, .22); font-family: ui-monospace, monospace; font-weight: bold; }   /* the key that votes, outside the button's text */
   #voteChoices button.leading { border-color: #fff; }
   #voteChoices button.mine { background: var(--accent); color: #000; border-color: var(--accent); }
+  #vote.touch { translate: none; width: calc(33vw - 16px); grid-template-columns: repeat(3, 1fr); padding: 2px; }
+  #vote.mirror { right: auto; left: 8px; }
+  #vote.touch #voteChoices { display: contents; }
+  #vote.touch #voteLine { align-self: center; padding: 0 4px; font-size: 12px; line-height: 1.2; }
+  #vote.touch #voteChoices button { padding: 2px 4px; font-size: 12px; line-height: 1.15; text-align: center; }
+  #vote.touch #voteChoices button::before { content: none; }   /* a tap votes: no key to show */
+  #stage[inert] #vote { visibility: hidden; }
   @media (pointer: coarse), (any-pointer: coarse) { #kd { top: calc(18% + 4px); } }   /* below the touch buttons' top row (touch.js ZONE.top) */
   #stage[inert] #kd { visibility: hidden; }
   /* bottom middle, over the game: who holds an online match back and what it looks like (web/hold_note.js). Small, never takes a press
@@ -397,8 +409,8 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
     <div id="stall" hidden><p id="stallText"></p><p id="stallNote">The match is paused until they are back.</p>
       <div class="row"><button id="keepWaiting" class="main">Keep waiting</button><button id="leaveMatch">Leave the match</button></div></div></div>
   <div id="kd" hidden><button id="kdMain" type="button" aria-expanded="false" aria-controls="kdList" aria-label="Your kills and deaths. Press for the standings."></button>
-    <ol id="kdList" hidden aria-label="Standings"></ol>
-    <div id="vote" hidden role="group" aria-labelledby="voteLine"><p id="voteLine"></p><div id="voteChoices"></div></div></div>
+    <ol id="kdList" hidden aria-label="Standings"></ol></div>
+  <div id="vote" hidden role="group" aria-labelledby="voteLine"><p id="voteLine"></p><div id="voteChoices"></div></div>
   <div id="hold" hidden role="status" aria-live="polite"><div><p id="holdHead"></p><p id="holdDetail"></p></div></div>
   <button id="resultSave" type="button" hidden>Save result card</button>
   <p id="mouseHint" hidden role="status" aria-live="polite"></p>

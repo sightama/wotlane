@@ -508,6 +508,75 @@ for (const [w, h] of [[844, 390], [568, 320]]) {
   await shot(page, `touchpanel-${w}x${h}`);
   await ctx.close();
 }
+// ---- the world fight's vote on the next city (web/vote_panel.js): at a side of the screen, never over the middle third of the view, the
+// touch controls (web/touch.js LAYOUT), the touch TALK and MIC buttons (web/voice_keys.js) or the kills and deaths counter
+for (const [view, viewport, opts, min, mirror] of [['desktop', { width: 1280, height: 800 }, {}, 24, false], ['phone 740x360', { width: 740, height: 360 }, { isMobile: true, hasTouch: true }, 44, false],
+  ['phone 844x390', { width: 844, height: 390 }, { isMobile: true, hasTouch: true }, 44, false], ['phone 932x430', { width: 932, height: 430 }, { isMobile: true, hasTouch: true }, 44, false],
+  ['left handed phone 844x390', { width: 844, height: 390 }, { isMobile: true, hasTouch: true }, 44, true]]) {
+  const { ctx, page } = await openPage(viewport, opts, { refuseFullscreen: true });
+  if (mirror) {
+    await page.evaluate(() => localStorage.setItem('wotlane.touch', JSON.stringify({ mirror: true })));
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForSelector('#home:not([hidden])');
+  }
+  await (opts.hasTouch ? page.locator('#single').tap() : page.click('#single'));
+  await page.waitForFunction(() => document.getElementById('front').hidden);
+  if (opts.hasTouch) await page.waitForSelector('#touchpad.on', { timeout: 5000 });
+  const boxes = await page.evaluate(async () => {
+    const { voteView } = await import('./world.js');
+    const { drawVotePanel } = await import('./vote_panel.js');
+    const { talkSpot, micSpot, spotRect } = await import('./voice_keys.js');
+    document.getElementById('kd').hidden = false;
+    document.getElementById('kdMain').textContent = '12 / 3';
+    window.votePicks = [];
+    // the default rotation (wotm_server --world-stages 1,2,4,7,9,11) fighting in Tsunopolis: five cities to vote for
+    const w = { fighting: true, vote: true, stage: '9', endsIn: 40, next: '4', tally: ['1', '2', '4', '7', '11'].map((stage) => ({ stage, votes: stage === '4' ? 2 : 0 })) };
+    drawVotePanel(document, voteView(w, '4', []), (c) => window.votePicks.push(c.stage));
+    const box = (r) => ({ left: r.left, top: r.top, right: r.left + r.width, bottom: r.top + r.height });
+    const overlay = window.wotTouch?.overlay;
+    const touch = overlay?.visible ? [...document.querySelectorAll('#touchpad .tp-ctl')].filter((e) => e.offsetParent !== null).map((e) => [e.dataset.id, box(e.getBoundingClientRect())]) : [];
+    if (overlay?.visible) for (const [id, spot] of [['TALK', talkSpot(overlay.settings.mirror)], ['MIC', micSpot(overlay.settings.mirror)]]) touch.push([id, box(spotRect(spot, innerWidth, overlay.u))]);
+    return {
+      vote: box(document.getElementById('vote').getBoundingClientRect()),
+      buttons: [...document.querySelectorAll('#voteChoices button')].map((b) => box(b.getBoundingClientRect())),
+      kd: box(document.getElementById('kdMain').getBoundingClientRect()),
+      touch,
+    };
+  }).catch((e) => ({ error: String(e.message).split('\n')[0] }));   // an older page (--site) without vote_panel.js fails the checks
+  const drawn = () => expect(!boxes.error, `the page could not draw the vote: ${boxes.error}`);
+  const overlaps = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+  const span = (b) => `${Math.round(b.left)},${Math.round(b.top)} to ${Math.round(b.right)},${Math.round(b.bottom)}`;
+  await check(`[vote, ${view}] the vote shows five cities inside the window`, async () => {
+    drawn();
+    expect(boxes.buttons.length === 5, `${boxes.buttons.length} buttons`);
+    const v = boxes.vote;
+    expect(v.left >= 0 && v.top >= 0 && v.right <= viewport.width && v.bottom <= viewport.height, `vote spans ${span(v)}`);
+    return `vote spans ${span(v)}`;
+  });
+  await check(`[vote, ${view}] the vote stays out of the middle third of the view`, async () => {
+    drawn();
+    const middle = { left: viewport.width / 3, right: viewport.width * 2 / 3, top: 0, bottom: viewport.height };
+    expect(!overlaps(boxes.vote, middle), `vote spans ${span(boxes.vote)}, the middle third ${Math.round(middle.left)} to ${Math.round(middle.right)}`);
+  });
+  await check(`[vote, ${view}] the vote covers no touch control, TALK, MIC or the kills and deaths counter`, async () => {
+    drawn();
+    const hit = [...boxes.touch, ['kills and deaths', boxes.kd]].filter(([, b]) => overlaps(boxes.vote, b)).map(([id, b]) => `${id} at ${span(b)}`);
+    expect(!hit.length, `vote spans ${span(boxes.vote)} and covers ${hit.join(', ')}`);
+    if (opts.hasTouch) expect(boxes.touch.length >= 14, `only ${boxes.touch.length} touch controls measured`);
+  });
+  await check(`[vote, ${view}] each city button is at least ${min}px tall and a ${opts.hasTouch ? 'tap' : 'click'} on it votes`, async () => {
+    drawn();
+    const small = boxes.buttons.filter((b) => b.bottom - b.top < min - 0.5);
+    expect(!small.length, `${small.length} buttons under ${min}px`);
+    const first = page.locator('#voteChoices button').first();
+    await (opts.hasTouch ? first.tap() : first.click());
+    const picks = await page.evaluate(() => window.votePicks);
+    expect(picks.length === 1 && picks[0] === '1', `picks ${JSON.stringify(picks)}`);
+  });
+  await shot(page, `vote-${view.replaceAll(' ', '-')}`);
+  await ctx.close();
+}
+
 // ---- the loading screen: the parts, contrast over its art, the button, and motion only where the player allows it
 for (const [view, viewport, opts, min] of [['phone', { width: 844, height: 390 }, { isMobile: true, hasTouch: true }, 44], ['small phone', { width: 568, height: 320 }, { isMobile: true, hasTouch: true }, 44], ['desktop', { width: 1280, height: 800 }, {}, 24]]) {
   const { ctx, page } = await openPage(viewport, opts, { refuseFullscreen: true });   // Firefox's window grows to the screen in fullscreen

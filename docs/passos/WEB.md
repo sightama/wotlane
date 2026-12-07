@@ -497,8 +497,11 @@ nothing. Cells 21 (the number of fighters the game counts K/D for, up to 16, 0 w
 fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), published once a fight runs with the `kills` modifier; without it the counter shows rounds won (the game keeps those for players 1 and 2 only) and no deaths.
 
 **Next city.** The card's countdown names the city of the coming fight. In the last part of a fight (`vote=1` on the `WORLD` line) the vote panel
-(`#vote`, under the counter, `showVote` in `web/front.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
-the player's own pick marked; a press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. The game holds the mouse in a
+(`#vote`, `showVote` in `web/front.js`, drawn by `web/vote_panel.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
+the player's own pick marked. It sits at the right edge, vertically centred, clear of the middle third of the view; while the touch controls
+show it is a three column grid under the shoulder buttons on the face buttons' side (the left for a left handed layout), with a short line
+and no key labels. `node tools/page_check.mjs` checks that it stays out of the middle third and off every touch control, TALK, MIC and the
+counter, on desktop and on phones 360 to 430 px tall held sideways. A press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. The game holds the mouse in a
 fight, so each button also shows the key that votes for it (`voteKeys`: X, V, B, N, M, then Y, U, I, O, P, H, J, K, L, skipping any key the
 player's buttons take in `settings.ini`, the defaults until that file is read and if it can't be, and voice chat's talk key, V unless the player picked another; C walks and the digits are the debug menu) and the line says Esc frees the mouse for
 a click. A vote key is taken on `window` in the capture phase before the game's GLFW handler (`installVoteKeys`, like `movies.js`), so the game
