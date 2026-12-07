@@ -345,6 +345,16 @@ try {
       while (Date.now() < captureUntil && !(await captured())) await sleep(500);
       await sleep(2000);   // and keeps it
       check('it captures the mouse for its camera', await captured(), await lastMouse());
+      // and keeps it while walking forward with no camera input (past 90 frames the copy's orbit turns back behind the monster by
+      // itself: the camera is still the mouse's to turn)
+      const releases = async () => [...(await thinPlayer.gameLog()).matchAll(/\[mouse\] cursor released/g)].length;
+      const releasedBefore = await releases();
+      await thinPlayer.page.keyboard.down('ArrowUp');
+      await sleep(8000);
+      const walking = await lastMouse(), releasedWalking = (await releases()) - releasedBefore;
+      await thinPlayer.page.keyboard.up('ArrowUp');
+      check('it keeps the mouse while walking forward', releasedWalking === 0 && /^\[mouse\] cursor captured \(camera\)/.test(walking),
+        `${releasedWalking} release(s) while walking; ${walking}`);
       // a press shows at once (its echo ring), before the server's frame with it comes back
       await thinPlayer.page.focus('#canvas').catch(() => {});
       await thinPlayer.page.keyboard.down('Space');

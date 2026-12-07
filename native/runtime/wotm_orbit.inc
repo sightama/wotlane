@@ -80,9 +80,9 @@ namespace
         struct Turn
         {
             int slot = -1;           // the player whose monster it follows
-            uint32_t epoch = 0;      // changes whenever az and elev are set other than by turning (a restart, a cut, another camera's)
+            uint32_t epoch = 0;      // changes whenever az and elev move other than by the stick and mouse (a restart, a cut, another
+                                     // camera's, a recenter)
             uint32_t stickRan = 0xFFFFFFFFu;   // the frame of the stick the last post turned it by (StickRead::frame then)
-            bool recentered = false; // this frame's post turned it back behind the monster by itself (no stick or mouse)
             wotm::orbitturn::Report report;   // this frame's
         } g_turn[kMaxCams];
         uint32_t g_turnEpochs = 0;   // every camera's epoch comes from here: never the same twice
@@ -414,7 +414,6 @@ namespace
                 uint32_t mon = 0;
                 int slot = 0;
                 turn.report.on = 0;
-                turn.recentered = false;
                 if (v >= n || !eligible(rdram, v, mon, slot))
                 {
                     if (s.active && log)
@@ -565,7 +564,7 @@ namespace
                         const float rate = 0.025f * (align - 0.5f) / 0.5f;
                         s.az = wrapPi(s.az + wrapPi(back - s.az) * rate);
                         s.elev -= s.elev * rate;
-                        turn.recentered = true;
+                        turn.epoch = ++g_turnEpochs;   // turned by itself: nothing a thin player's math can follow
                     }
                 }
                 else
@@ -651,8 +650,7 @@ namespace
                 }
                 turn.stickRan = read.frame;
                 turn.slot = slot;
-                turn.report.on = wotm_sync::g_fixedStep && read.taken && stickFresh && !locked && s.lockW < 0.01f && s.blend == 0.f &&
-                                 !turn.recentered;
+                turn.report.on = wotm_sync::g_fixedStep && read.taken && stickFresh && !locked && s.lockW < 0.01f && s.blend == 0.f;
                 turn.report.stickFrame = read.frame, turn.report.mouseFrame = wotm_sync::g_index;
                 std::memcpy(turn.report.pivot, s.pivot, sizeof s.pivot);
                 turn.report.elev = s.elev, turn.report.base = e0, turn.report.az = s.az, turn.report.epoch = turn.epoch;

@@ -660,15 +660,16 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
   - **Its camera:** in seats 1 to 4 (the copy's game views, whose orbit camera the stick and mouse turn; seats 5 to 8 are chase
     cameras, which follow the monster), each of the copy's frames of that seat carries its orbit's report (`wotm::orbitturn::Report`,
     `wotm_orbit.inc report`, kept apart from the orbit's game state, which the rollback and a drop-in's state carry): whether the stick
-    and mouse turn the camera (no target locked or its aim fading, not sliding in, not turning back behind the monster by itself, and
-    the stick read this frame: when the game skips the player's input, the orbit turns by the last stick again), the last net frames whose
-    stick and mouse it ran, its pivot, angle and elevation, and an epoch that changes when the orbit sets them afresh (a restart, a cut,
-    another camera's). The thin player turns the frame's camera around the pivot by
+    and mouse turn the camera (no target locked or its aim fading, not sliding in, and the stick read this frame: when the game skips
+    the player's input, the orbit turns by the last stick again), the last net frames whose
+    stick and mouse it ran, its pivot, angle and elevation, and an epoch that changes when they move other than by the stick and mouse (a
+    restart, a cut, another camera's, a recenter). The thin player turns the frame's camera around the pivot by
     the inputs past those frames: its seat's sealed ones as far as they came (a sample that reached the server late landed on a later
     frame, merged, and a missing one repeated the stick), then its own samples (`native/wotm_orbitahead.hpp`: `inputsAhead`, `ahead`,
     `turned`). The turn per input is the orbit's own (the game's right-stick curve, `inputFixAnalogValue`, the orbit's dead zone,
     sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs). Its own mouse turns it: the window captures the cursor
-    while asked (`wotm::mouse::want`), which the thin player does while its seat's orbit turns, as the orbit does in a game that runs.
+    while asked (`wotm::mouse::want`), which the thin player does on every frame of its own seat (1 to 4, the modern camera, not
+    paused), as the orbit does in a game that runs.
     The HUD made for the copy's camera follows
     (`wotm_photo::followThinCamera`, as photo mode moves it; edge bars it cannot place stay), and the particles are drawn for the turned
     camera (`Snapshot::fxCam`). It checks itself (`[thin] local camera:`): its turn math by the sealed inputs between two of the copy's

@@ -782,11 +782,14 @@ void wotmThinWatch(uint8_t *rdram)
         uint32_t through = 0;
         if (!more.turn.on)
             lastTurn.on = 0;
-        if (more.turn.on && s.cam.ok && wotmThinAhead(drawnSeat, more.turn, ahead, through))
-        {
-            // its mouse turns this camera: the window captures the cursor while asked (the orbit asks in a game that runs; here the game is
-            // stopped), its motion goes into the samples (wotm_sync::sampleMouse)
+        // its own mouse turns its orbit camera (seats 1 to 4, the modern camera): the window captures the cursor while asked, as the
+        // orbit asks on every frame of a fight in a game that runs (here the game is stopped), and its motion goes into the samples
+        // (wotm_sync::sampleMouse). Not at the pause
+        if (wotmThinPlaying() && drawnSeat < 4 && drawnSeat == wotm_live::localView() && !s.paused &&
+            wotm::settings::on(wotm::settings::Camera))
             wotm::mouse::want();
+        if (more.turn.on && s.cam.ok && !s.paused && wotmThinAhead(drawnSeat, more.turn, ahead, through))
+        {
             wotm::orbitturn::Ahead ran;
             if (!lastTurn.on || lastTurn.epoch != more.turn.epoch)
                 lastTurn = more.turn;
