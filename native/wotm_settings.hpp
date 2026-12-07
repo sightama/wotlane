@@ -332,29 +332,70 @@ inline constexpr const char *kPadButtonNames[18] = {"",        "DPAD_UP", "DPAD_
                                                     "R2",      "BACK",    "GUIDE",      "START",     "L3",        "R3"};
 inline constexpr int kPadButtons = 18;
 
-// Default keyboard (layout 4): WASD moves (left stick), the mouse turns the camera, left button light attack (square), right button
-// heavy (triangle), Space jumps (X), E or F grabs (circle), Shift blocks, Q or the middle button locks on, T/R or the wheel switch
-// targets, Z/C strafe, 1 and 2 the specials (triangle+circle, X+square), Alt walks slowly, Tab or Enter pause (Esc leaves the browser's fullscreen, so it is
-// no default key: it and Backspace go back in the menus, and Esc closes the pause, wotm_pad.inc), G or Ctrl taunts (Select), arrows on the D-pad. L1, R1, L2, R2 and L1+R1 have no key: the actions
-// above drive them.
+// Default keyboard (layout 5): WASD moves (left stick), the mouse turns the camera, left button light attack (square), right button
+// heavy (triangle), Space jumps (X), E grabs (circle), Shift blocks, Q or the middle button locks on (held, the game's L1+R1; A and D
+// then strafe around the target), the wheel switches targets, R and F the specials (triangle+circle, X+square), C walks slowly, Tab or
+// Enter pause (Esc leaves the browser's fullscreen, so it is no default key: it and Backspace go back in the menus, and Esc closes the
+// pause, wotm_pad.inc), G taunts (Select), arrows on the D-pad. No Ctrl or Alt key: a browser keeps Ctrl+W, Alt+D and the like for
+// itself. L1, R1, L2, R2 and L1+R1 have no key: the actions above drive them; the strafe binds (L1 or R1 alone) have none either.
 inline constexpr uint32_t kbPair(int a, int b = 0) { return uint32_t(a) | (uint32_t(b) << 16); }
 inline constexpr uint32_t kDefaultKb[kBinds] = {kbPair(265), kbPair(264), kbPair(263), kbPair(262),           // D-pad: arrows
-                                                kbPair(32), kbPair(69, 70), kbPair(1000), kbPair(1001),      // X, circle, square, triangle
+                                                kbPair(32), kbPair(69), kbPair(1000), kbPair(1001),          // X, circle, square, triangle
                                                 0, 0, 0, 0, 0,                                               // L1, R1, L2, R2, L1+R1
-                                                kbPair(257, 258), kbPair(71, 341), 0, 0,                     // Start, Select, L3, R3
+                                                kbPair(257, 258), kbPair(71), 0, 0,                          // Start, Select, L3, R3
                                                 kbPair(87), kbPair(83), kbPair(65), kbPair(68),              // left stick: WASD
-                                                kbPair(81, 1002), kbPair(340), kbPair(90), kbPair(67),       // lock-on, block, strafe
-                                                kbPair(84, 1011), kbPair(82, 1010),                         // next, previous target
-                                                kbPair(49), kbPair(50), kbPair(342)};                        // specials, walk
-// KB_LAYOUT in settings.ini: the KB_ lines of a file from an older layout are ignored (the player gets the new defaults)
-inline constexpr int kKbLayout = 4;
-// Keys read from a file of layout 3: the two binds still on that layout's defaults (Start Enter+Esc, next target Tab+wheel) move to the
-// current defaults; everything the player changed stays
+                                                kbPair(81, 1002), kbPair(340), 0, 0,                         // lock-on, block, strafe
+                                                kbPair(1011), kbPair(1010),                                  // next, previous target
+                                                kbPair(82), kbPair(70), kbPair(67)};                         // specials, walk
+// The defaults of layout 4, which settings files from before layout 5 were written with: E or F grab, G or Ctrl taunt, Z/C strafe,
+// T/R and the wheel targets, 1 and 2 the specials, Alt walks
+inline constexpr uint32_t kLayout4DefaultKb[kBinds] = {kbPair(265), kbPair(264), kbPair(263), kbPair(262),
+                                                       kbPair(32), kbPair(69, 70), kbPair(1000), kbPair(1001),
+                                                       0, 0, 0, 0, 0,
+                                                       kbPair(257, 258), kbPair(71, 341), 0, 0,
+                                                       kbPair(87), kbPair(83), kbPair(65), kbPair(68),
+                                                       kbPair(81, 1002), kbPair(340), kbPair(90), kbPair(67),
+                                                       kbPair(84, 1011), kbPair(82, 1010),
+                                                       kbPair(49), kbPair(50), kbPair(342)};
+// KB_LAYOUT in settings.ini: the KB_ lines of a file from a layout before 3 are ignored (the player gets the new defaults)
+inline constexpr int kKbLayout = 5;
+
+// whether two key pairs hold the same keys, in either order
+inline constexpr bool sameKeys(uint32_t a, uint32_t b) { return a == b || a == ((b >> 16) | (b << 16)); }
+// pair `v` without the keys another bind in `kb` holds (with `keptOnly`, only the binds `kept` marks)
+inline uint32_t withoutTaken(uint32_t v, const uint32_t (&kb)[kBinds], int self, const bool (&kept)[kBinds], bool keptOnly)
+{
+    int left[2] = {}, n = 0;
+    for (const int code : {int(v & 0xFFFF), int(v >> 16)})
+    {
+        bool taken = false;
+        for (int o = 0; o < kBinds && code && !taken; ++o)
+            taken = o != self && (!keptOnly || kept[o]) && (int(kb[o] & 0xFFFF) == code || int(kb[o] >> 16) == code);
+        if (code && !taken) left[n++] = code;
+    }
+    return n ? kbPair(left[0], left[1]) : 0;
+}
+
+// Keys read from a file of an older layout: everything the player changed stays. From layout 3 the two binds still on that layout's
+// defaults (Start Enter+Esc, next target Tab+wheel) move to layout 4's, and the file goes on as one of layout 4. From layout 4 a bind
+// still on its layout 4 default takes the current default without the keys a changed bind holds; one left with no key keeps the
+// layout 4 keys no other bind holds
 inline void migrateKb(int fromLayout, uint32_t (&kb)[kBinds])
 {
-    if (fromLayout != 3) return;
-    if (kb[BStart] == kbPair(257, 256)) kb[BStart] = kDefaultKb[BStart];
-    if (kb[BTargetNext] == kbPair(258, 1011)) kb[BTargetNext] = kDefaultKb[BTargetNext];
+    if (fromLayout == 3)
+    {
+        if (kb[BStart] == kbPair(257, 256)) kb[BStart] = kLayout4DefaultKb[BStart];
+        if (kb[BTargetNext] == kbPair(258, 1011)) kb[BTargetNext] = kLayout4DefaultKb[BTargetNext];
+        fromLayout = 4;
+    }
+    if (fromLayout != 4) return;
+    bool kept[kBinds];
+    for (int b = 0; b < kBinds; ++b)
+        kept[b] = !sameKeys(kb[b], kLayout4DefaultKb[b]);
+    for (int b = 0; b < kBinds; ++b)
+        if (!kept[b]) kb[b] = withoutTaken(kDefaultKb[b], kb, b, kept, true);
+    for (int b = 0; b < kBinds; ++b)
+        if (!kept[b] && !kb[b] && kDefaultKb[b]) kb[b] = withoutTaken(kLayout4DefaultKb[b], kb, b, kept, false);
 }
 inline constexpr int kDefaultPad[kBinds] = {1, 3, 4, 2, 7, 6, 8, 5, 9, 11, 10, 12, 0, 15, 13, 16, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
@@ -580,13 +621,13 @@ inline void load(const std::filesystem::path &dir)
             int kbFromFile = 0;
             for (int b = 0; b < kBinds; ++b)
                 kbFromFile += kbSeen[b];
-            if (kbLayout == 3 && kbFromFile)
+            if ((kbLayout == 3 || kbLayout == 4) && kbFromFile)
             {
                 for (int b = 0; b < kBinds; ++b)
-                    if (!kbSeen[b]) fileKb[b] = kDefaultKb[b];
+                    if (!kbSeen[b]) fileKb[b] = kLayout4DefaultKb[b], kbSeen[b] = true;
                 migrateKb(kbLayout, fileKb);
                 kbLayout = kKbLayout;
-                g_pathPending = true;   // the file is rewritten as layout 4
+                g_pathPending = true;   // the file is rewritten as the current layout
             }
             if (kbLayout == kKbLayout)
             {

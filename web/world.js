@@ -73,8 +73,8 @@ export function worldStatusLine(w, { watching = false } = {}) {
   return `The fight starts in ${w.startIn} s${city ? ', ' + city : ''}. ${w.seats} of ${w.max} seated.${bots}${you}`;
 }
 
-// Keys that vote, in the order the cities show: the bottom row next to the WASD hand (Z and C strafe, the digits are the specials and
-// the debug menu), then the right-hand letters; a key the player gave to a button (`used`, native key names) is skipped
+// Keys that vote, in the order the cities show: the bottom row next to the WASD hand (C walks, the digits are the debug menu), then the
+// right-hand letters; a key the player gave to a button (`used`, native key names) is skipped
 const VOTE_KEY_ROW = ['X', 'V', 'B', 'N', 'M', 'Y', 'U', 'I', 'O', 'P', 'H', 'J', 'K', 'L'];
 export function voteKeys(count, used) {
   return VOTE_KEY_ROW.filter((k) => !used.includes(k)).slice(0, count);

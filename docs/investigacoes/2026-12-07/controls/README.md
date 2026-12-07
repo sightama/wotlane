@@ -110,9 +110,23 @@ default.
 - **Space** scrolls a page when the game does not have focus; the game canvas takes it once clicked, as today.
 - **Left Shift** five times: Windows Sticky Keys prompt (above).
 
+## Lane's pick and the strafe check
+
+Lane picked the recommended layout (layout 5 in `kDefaultKb`). Before dropping Z and C, a run checked that A and D strafe while locked
+on: the native build in a direct training match (`WOTM_MATCH=1,2,3`, idle dummy, `WOTM_POSLOG=30`, hidden and muted), the pad script
+holding L1 and R1 (the game's lock-on, held) while pushing right for 4 s (the script has no stick, so right on the d-pad, which the
+game reads from the same direction bytes as the stick, `wotm_overrides.cpp`). Locked, the monster circled the dummy: its distance stayed at
+710 to 730 units while its bearing from the dummy went from 115 to 179 degrees. Without the lock, the same push moved it 683 to 817
+units away along a line. So A and D strafe around a locked target. In the game's own buttons lock-on is held (L1 and R1 together,
+`wotm_pad.inc`), so a keyboard player holds Q (or the middle button) and presses A or D. What goes away with Z and C is strafing without
+a lock (L1 or R1 alone); those binds keep no key and can still be given one in Settings, Controls.
+
+Files written with layout 4 keep every key the player changed; a button still on its layout 4 default moves to the layout 5 one, unless a
+key the player gave another button has it, and then keeps its old keys nobody else holds (`migrateKb`).
+
 ## Open questions found on the way
 
-- What L2 and R3 do on a controller in a fight is not written in the repo (`L2` is labelled `CAM` in the training input list; one
-  investigation calls R3 the climb button). The front page's Controller tab leaves both out (`PAD_UNLISTED` in `web/controls.js`) until
-  someone checks in game.
+- R3 on a controller: one investigation calls it the climb button (`docs/investigacoes/2026-12-04/grow-cap/README.md`); nobody has
+  checked it in a fight, so the front page's Controller tab leaves it out (`PAD_UNLISTED` in `web/controls.js`). L2 is the original
+  game's camera button (`docs/passos/NATIVO.md`, `WOTM_LOCKTOGGLE`).
 - The keyboard has no default key for L2, R2 alone, L3 or R3. If R3 really is climb, keyboard players cannot climb with the defaults.

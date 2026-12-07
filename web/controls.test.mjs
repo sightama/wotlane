@@ -47,7 +47,7 @@ test('keys read as words and rows are [what it does, keys]', () => {
   assert.equal(keyLabel('W'), 'W');
   assert.equal(keyLabel('MOUSE_MIDDLE'), 'Middle mouse button');
   assert.deepEqual(controlRows().find((r) => r[0] === 'Jump (in menus: choose)'), ['Jump (in menus: choose)', 'Space']);
-  assert.deepEqual(controlRows().find((r) => r[0] === 'Grab'), ['Grab', 'E, F']);
+  assert.deepEqual(controlRows().find((r) => r[0] === 'Grab'), ['Grab', 'E']);
 });
 
 // the default gamepad button of each bind (kDefaultPad, raylib GamepadButton by place) and the PS2 button bits of each bind (kBindMask)
@@ -146,4 +146,8 @@ test('each touch button says the words of the controller buttons it presses', ()
     assert.ok(row, `${b.id} presses ${buttons}, a controller row`);
     assert.ok(b.does.startsWith(ACTIONS[row.action]), `${b.id}: "${b.does}" should start with "${ACTIONS[row.action]}"`);
   }
+});
+
+test('no default key is one the browser keeps for itself (Ctrl, Alt, Super, Esc, F1 to F12)', () => {
+  for (const c of CONTROLS) for (const k of c.keys) assert.doesNotMatch(k, /^(L|R)?(CTRL|ALT|SUPER)$|^ESC$|^F\d+$/, `${c.does}: ${k}`);
 });
