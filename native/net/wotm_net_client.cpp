@@ -244,6 +244,16 @@ namespace wotm_net
             }
             break;
         }
+        case proto::Type::ThinStart:   // a thin player joining a fight in progress: its inputs start here (it took no state)
+        {
+            proto::ThinStart t;
+            if (cfg_.lateJoin && proto::decode(data, t))
+            {
+                inputs_.startAt(t.frame);
+                cv_.notify_all();
+            }
+            break;
+        }
         case proto::Type::SceneSeats:
         {
             proto::SceneSeats s;
@@ -454,12 +464,22 @@ namespace wotm_net
         dirty_ = true;
     }
 
+    bool MatchClient::sampleDue() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (status_ != Status::Running || local_ < 0 || watching_ || !cfg_.clock || (cfg_.lateJoin && takeover_ == kNoFrame))
+            return false;
+        return proposedNext_ <= inputs_.firstMissing() + schedule_.delay();
+    }
+
     uint32_t MatchClient::pushSample(const PadState &s)
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (status_ != Status::Running || local_ < 0 || watching_ || (cfg_.lateJoin && takeover_ == kNoFrame))
             return kNoFrame;
         const auto fills = schedule_.push(s);
+        if (cfg_.thin && inputs_.firstMissing() > 256u)   // no game waits for a frame here: the inputs a frame long gone held go now
+            inputs_.discardBefore(inputs_.firstMissing() - 256u);
         for (const auto &f : fills)
         {
             if (cfg_.clock)   // a proposal: the server seals the frame it lands on

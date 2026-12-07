@@ -86,7 +86,7 @@ namespace wotm_dropin
             std::fprintf(stderr, "[dropin] the server's copy of the fight: a spectator that donates the state and reports the score\n");
         if (!wotm_sync::g_net || !bots)   // empty in a world fight of 8 humans: drop-in all the same
             return;
-        g_joiner = join && std::strcmp(join, "1") == 0;
+        g_joiner = join && std::strcmp(join, "1") == 0 && !wotmThin();   // a thin player joins with no state (wotmThinSample)
         g_phase = Phase::FirstFrame;
         std::fprintf(stderr, "[dropin] on: %s%s (bots %s)\n", g_referee ? "the server's copy" : g_watcher ? "watching" : g_joiner ? "joining" : "a member",
                      g_joiner ? " a fight in progress" : "", bots);

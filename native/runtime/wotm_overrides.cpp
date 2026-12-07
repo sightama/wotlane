@@ -3453,6 +3453,28 @@ void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t
         wotm_sync::g_net->sendScene(frame, bytes, seat);
 }
 uint8_t wotmNetSceneSeats() { return wotm_sync::g_net ? wotm_sync::g_net->sceneSeats() : 0u; }
+// A thin player's game (wotm_thin.inc), stopped at the fight: a pad sample whenever one is due (MatchClient::sampleDue: its frame within
+// the delay of the frames sealed), as the game takes one at each frame boundary. A joiner says it is ready, every 15 frames sealed, until
+// the server seats it. False while no sample is due
+bool wotmThinSample()
+{
+    using namespace wotm_sync;
+    if (!g_net || g_net->watching() || g_net->localPlayer() < 0 || !g_inputPlay.empty())   // (a replay pushes no sample)
+        return false;
+    g_taps.poll(sampleLocal(0).buttons, tapClockMs());   // a tap shorter than the wait for a seal reaches the next sample, as in netWaitFrame
+    netAwayUpdate();
+    static const bool joiner = std::getenv("WOTM_NETJOIN") && std::strcmp(std::getenv("WOTM_NETJOIN"), "1") == 0;
+    static uint32_t readyAt = wotm_net::MatchClient::kNoFrame;
+    if (joiner && g_net->takeoverFrame() == wotm_net::MatchClient::kNoFrame && g_net->firstMissing() / 15u != readyAt)
+    {
+        readyAt = g_net->firstMissing() / 15u;
+        g_net->ready(g_net->firstMissing());
+    }
+    if (!g_net->sampleDue())
+        return false;
+    sampleInputs(++g_index);   // its frame count (the sample's own frame is the schedule's)
+    return true;
+}
 void wotmNetSendSceneSeat(uint8_t seat)
 {
     if (wotm_sync::g_net)

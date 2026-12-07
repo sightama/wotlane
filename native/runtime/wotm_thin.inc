@@ -7,6 +7,7 @@
 // the match connection (wotm_overrides.cpp, wotm_sync::g_net): the copy's drawing out, a thin spectator's in
 void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat);   // a frame drawn for that seat's view
 uint8_t wotmNetSceneSeats();             // the copy: the seats thin spectators follow (bit n: seat n), as the server says
+bool wotmThinSample();                   // wotm_overrides.cpp: a thin player's pad sample for the next sealed frame, when due
 void wotmNetSendSceneSeat(uint8_t seat);   // a thin spectator: the seat it follows
 bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes, uint8_t &seat);   // and the seat it is drawn for
 bool wotmNetRunning();
@@ -620,6 +621,9 @@ void wotmThinWatch(uint8_t *rdram)
     {
         if (const int follow = std::clamp(wotm_live::localView(), 0, 7); follow != seat)   // its keys (wotm_live::watchKeys): 1-8 a seat, 0 all
             wotmNetSendSceneSeat(static_cast<uint8_t>(seat = follow));
+        while (wotmThinSample())   // a thin player: its samples, one per frame the server seals (docs/ONLINE.md "Thin players")
+        {
+        }
         fieldsDue = std::min(fieldsDue + wotm_thin::msSince(soundAt) * 0.06, 12.0);
         soundAt = std::chrono::steady_clock::now();
         if (fieldsDue >= 1.0)
