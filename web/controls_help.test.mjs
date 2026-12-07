@@ -1,0 +1,58 @@
+// ABOUTME: Tests for web/controls_help.js: the front page's Controls section has a Keyboard and mouse, a Controller and a Touch tab, built
+// ABOUTME: from the same rows the input code is checked against, and opens on Touch on a phone. Run: node --test web/
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+
+const require = createRequire(import.meta.url);
+const { helpTabs, firstHelpTab } = require('./controls_help.js');
+const { controlRows, padRows } = require('./controls.js');
+const { touchRows } = require('./touch.js');
+const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+
+test('three tabs: keyboard and mouse, controller, touch', () => {
+  assert.deepEqual(helpTabs().map((t) => [t.id, t.label]), [['keys', 'Keyboard and mouse'], ['pad', 'Controller'], ['touch', 'Touch']]);
+});
+
+test('each tab shows the rows the input code is checked against, under one heading per column', () => {
+  const [keys, pad, touch] = helpTabs();
+  assert.deepEqual(keys.rows, controlRows());
+  assert.deepEqual(pad.rows, padRows());
+  assert.deepEqual(touch.rows, touchRows());
+  for (const t of helpTabs()) {
+    assert.ok(t.rows.length > 5, t.id);
+    for (const r of t.rows) assert.equal(r.length, t.head.length, `${t.id}: ${r[0]}`);
+  }
+  assert.deepEqual(pad.head, ['Action', 'Xbox', 'PlayStation']);
+});
+
+test('each tab says how to change it and the things the table does not show', () => {
+  const [keys, pad, touch] = helpTabs();
+  assert.match(keys.notes.join(' '), /Settings, Controls/);
+  assert.match(keys.notes.join(' '), /click the game/i);
+  assert.match(pad.notes.join(' '), /Recompiled options, Controls/);
+  assert.match(pad.notes.join(' '), /phone/i, 'a controller works on a phone too');
+  assert.match(touch.notes.join(' '), /sideways/i);
+  assert.match(touch.notes.join(' '), /controller/i, 'the touch buttons step aside for a controller');
+});
+
+test('a phone or tablet opens on Touch, anything with a mouse on Keyboard and mouse', () => {
+  const media = (fine) => (q) => ({ matches: q === '(any-pointer: fine)' ? fine : false });
+  assert.equal(firstHelpTab(media(false)), 'touch');
+  assert.equal(firstHelpTab(media(true)), 'keys');
+  assert.equal(firstHelpTab(undefined), 'keys');
+});
+
+test('the page has the Controls section on the front card, before the Settings button, and loads the script after its data', () => {
+  const body = html.slice(html.indexOf('<body>'));
+  const section = body.indexOf('<section id="help"');
+  assert.ok(section > body.indexOf('<div id="home"') && section < body.indexOf('id="openSettings"'));
+  assert.match(body, /<section id="help" aria-labelledby="helpHeading">\s*<h2 id="helpHeading">Controls<\/h2>/);
+  for (const t of helpTabs()) {
+    assert.match(body, new RegExp(`<button type="button" role="tab" id="help-${t.id}"[^>]*>${t.label}</button>`), t.id);
+    assert.match(body, new RegExp(`<div id="helpPanel-${t.id}" role="tabpanel" aria-labelledby="help-${t.id}"`), t.id);
+  }
+  const script = (name) => body.indexOf(`<script src="${name}"></script>`);
+  assert.ok(script('controls_help.js') > script('controls.js') && script('controls_help.js') > script('touch.js'));
+});

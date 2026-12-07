@@ -1,0 +1,74 @@
+// ABOUTME: The front page's Controls section: Keyboard and mouse, Controller and Touch tabs filled from the rows the input code is checked
+// ABOUTME: against (web/controls.js, web/touch.js), opening on Touch on a phone. Loaded after those two; builds its tables when the page loads.
+'use strict';
+
+const HelpRows = typeof module !== 'undefined' && module.exports
+  ? { ...require('./controls.js'), touchRows: require('./touch.js').touchRows }
+  : { controlRows: globalThis.controlRows, padRows: globalThis.padRows, touchRows: globalThis.wotTouchRows };
+
+// one tab per way to play: its column headings, its rows and what the table cannot show
+function helpTabs() {
+  return [
+    { id: 'keys', label: 'Keyboard and mouse', head: ['Action', 'Keys'], rows: HelpRows.controlRows(), notes: [
+      'Click the game once so the mouse turns the camera. Esc lets the mouse go.',
+      'These are the default keys. Change them in Settings, Controls.',
+    ] },
+    { id: 'pad', label: 'Controller', head: ['Action', 'Xbox', 'PlayStation'], rows: HelpRows.padRows(), notes: [
+      'Connect a controller and press any button. It works on a computer and on a phone.',
+      'Change the buttons in the game: main menu, Recompiled options, Controls. Settings, Game, Lock-on locks on with RB (R1) alone.',
+    ] },
+    { id: 'touch', label: 'Touch', head: ['Action', 'How'], rows: HelpRows.touchRows(), notes: [
+      'Hold the phone sideways: the buttons show in landscape.',
+      'The touch buttons step aside while a controller is connected.',
+    ] },
+  ];
+}
+
+// the tab to open: Touch on a screen with no mouse or trackpad (`matchMedia`: the window's)
+const firstHelpTab = (matchMedia) => (matchMedia && !matchMedia('(any-pointer: fine)').matches ? 'touch' : 'keys');
+
+function fillHelpTable(document, table, tab) {
+  const cell = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
+  const head = document.createElement('tr');
+  head.append(...tab.head.map((t) => cell('th', t)));
+  const body = tab.rows.map((r) => {
+    const tr = document.createElement('tr');
+    tr.append(cell('th', r[0]), ...r.slice(1).map((t) => cell('td', t)));
+    tr.firstChild.scope = 'row';
+    return tr;
+  });
+  for (const th of head.children) th.scope = 'col';
+  table.replaceChildren(document.createElement('thead'), document.createElement('tbody'));
+  table.tHead.append(head);
+  table.tBodies[0].append(...body);
+}
+
+// fills the section's tables and notes, wires the tabs (arrow keys move between them, like the Settings tabs) and opens the first one
+function mountControlsHelp(document, matchMedia) {
+  const tabs = helpTabs();
+  const $ = (id) => document.getElementById(id);
+  const show = (id) => {
+    for (const t of tabs) {
+      $('help-' + t.id).setAttribute('aria-selected', String(t.id === id));
+      $('help-' + t.id).tabIndex = t.id === id ? 0 : -1;
+      $('helpPanel-' + t.id).hidden = t.id !== id;
+    }
+  };
+  for (const t of tabs) {
+    fillHelpTable(document, $('helpPanel-' + t.id).querySelector('table'), t);
+    $('helpPanel-' + t.id).querySelector('ul').replaceChildren(...t.notes.map((n) => Object.assign(document.createElement('li'), { textContent: n })));
+    $('help-' + t.id).addEventListener('click', () => show(t.id));
+  }
+  $('helpTabs').addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    const at = tabs.findIndex((t) => $('help-' + t.id).getAttribute('aria-selected') === 'true');
+    const next = tabs[(at + step + tabs.length) % tabs.length].id;
+    show(next);
+    $('help-' + next).focus();
+  });
+  show(firstHelpTab(matchMedia));
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { helpTabs, firstHelpTab, mountControlsHelp };
+else if (globalThis.document?.getElementById('help')) mountControlsHelp(globalThis.document, globalThis.matchMedia?.bind(globalThis));
