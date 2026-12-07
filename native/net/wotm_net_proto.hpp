@@ -39,6 +39,7 @@ namespace wotm_net::proto
     constexpr int kWireThin = 9;
     constexpr int kWireThinPlayer = 10;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
+    constexpr int kSceneSeats = 8;    // the seats a server's copy draws for thin clients (its game views and chase cameras): a mask of 8
     constexpr int kMaxPlayers = 16;   // 4 in the game's player slots and up to 12 in AI slots driven by the network (wotm_multi.inc); past 8 the world only
     constexpr uint16_t kDefaultPort = 7777;
     constexpr uint16_t kDefaultMasterPort = 7778;   // the master server (list of public servers, wotm_net_master.hpp)
@@ -622,7 +623,7 @@ namespace wotm_net::proto
     {
         Reader r(b, Type::SceneSeat);
         m.seat = r.u8();
-        return r.done() && m.seat < kMaxPlayers;
+        return r.done() && m.seat < kSceneSeats;
     }
     inline std::vector<uint8_t> encode(const ThinStart &m)
     {

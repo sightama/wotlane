@@ -389,8 +389,10 @@ namespace wotm_net
             // kNoFrame: none yet); and the seats thin spectators follow, as the copy was last told (sceneSeats, sent to the referee slot
             // sceneSeatsTo)
             proto::SceneAssembly sceneIn[proto::kMaxPlayers];
-            uint32_t sceneFrame[proto::kMaxPlayers] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+            uint32_t sceneFrame[proto::kMaxPlayers] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                                                       0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
                                                        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+            static_assert(proto::kMaxPlayers == 16, "sceneFrame: one kNoFrame per seat");
             std::shared_ptr<const std::vector<uint8_t>> scene[proto::kMaxPlayers];
             uint8_t sceneSeats = 0;
             int sceneSeatsTo = -1;
@@ -590,6 +592,9 @@ namespace wotm_net
         // a joiner's state hashes against the ones the room agreed on: one that differs refuses the joiner alone; kJoinerChecks equal
         // ones after its takeover make it a member like the others (its later hashes join the room's check)
         static constexpr int kJoinerChecks = 2;
+        // a member's hash of a frame further than this past the frames sealed is dropped: no member runs that far ahead (its own input
+        // of a frame can still be on its way when its hash is), and each such frame would hold an entry in the judging (kNoFrame too)
+        static constexpr uint32_t kHashAheadMax = 3600;
         void checkJoiner(Match &m, int si);
         // a joiner not seated within dropInLimitMs, or left with no seated player to catch up with, is refused (the seat is the bot's)
         void tickJoiners(Match &m);
@@ -641,7 +646,8 @@ namespace wotm_net
         bool thinFor(const Lobby &l, Match &m, const Conn &c);
         // a member from this connection is a thin player (docs/ONLINE.md "Thin players"): it runs no game and holds its seat by its samples
         // alone, so it sends no hashes and takes no state. It asked to only draw, its build knows thin players, and the fight runs on the
-        // server clock with the copy drawing (live, for a fight in progress: `midFight`) and no spectate delay, in a seat a frame can name
+        // server clock with the copy drawing (live, for a fight in progress: `midFight`) and no spectate delay, in a seat the copy draws
+        // (proto::kSceneSeats)
         bool thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight);
         // the fight's thin players without the copy's drawing (it left, or never started): taken out, a reserved one too
         void dropThinPlayers(Match &m, const std::string &why);

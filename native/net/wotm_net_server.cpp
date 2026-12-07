@@ -865,9 +865,9 @@ namespace wotm_net
         else
             m.watchers.push_back(std::move(s));
         const Slot &added = m.watchers[at];
-        // the seat to follow first: the first seat a player holds (the page may pick another)
+        // the seat to follow first: the first seat a player holds among those the copy draws (the page may pick another)
         size_t follow = 0;
-        for (size_t i = 0; i < m.slots.size(); ++i)
+        for (size_t i = 0; i < m.slots.size() && i < static_cast<size_t>(proto::kSceneSeats); ++i)
             if (!m.slots[i].gone && !m.slots[i].bot)
             {
                 follow = i;
@@ -1328,7 +1328,7 @@ namespace wotm_net
         Match::Transfer &t = m.transfer;
         t = Match::Transfer{};
         for (size_t i = 0; i < m.slots.size(); ++i)
-            if (m.slots[i].joiner && m.slots[i].peer && !m.slots[i].gone && !m.slots[i].hasState)
+            if (m.slots[i].joiner && m.slots[i].peer && !m.slots[i].gone && !m.slots[i].hasState && !m.slots[i].thin)   // (a thin one takes none)
             {
                 refuse(m.slots[i].peer, why);
                 dropSlot(m, static_cast<int>(i));
@@ -3453,7 +3453,7 @@ namespace wotm_net
     bool Server::thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight)
     {
         return c.thin && c.wire >= proto::kWireThinPlayer && cfg_.thinStream && m.clock.on && cfg_.spectateDelayMs == 0 &&
-               seat < proto::kMaxPlayers && (!midFight || refereeOf(m));
+               seat < static_cast<size_t>(proto::kSceneSeats) && (!midFight || refereeOf(m));
     }
 
     void Server::dropThinPlayers(Match &m, const std::string &why)
@@ -3996,6 +3996,10 @@ namespace wotm_net
             if (!m || !m->started || !proto::decode(data, h))
                 break;
             Slot &s = m->slots[static_cast<size_t>(si)];
+            // a thin player runs no game: no hash of its counts; nor does one far past the frames sealed (kHashAheadMax)
+            const uint32_t sealedEnd = m->inputs.firstMissing();
+            if (s.thin || (h.frame >= sealedEnd && h.frame - sealedEnd > kHashAheadMax))
+                break;
             if (h.frame < s.hashFrom)   // a joiner's: checked against the room's, never part of it
             {
                 s.lastHash = std::max(s.lastHash, h.frame);
@@ -4132,6 +4136,8 @@ namespace wotm_net
                     continue;
                 if (s.joined)
                     return reject("token already used");
+                if (s.gone && !s.joiner && !s.bot)   // a member taken out before it came (a thin player whose copy did not start)
+                    return reject("you were taken out of this fight before you reached it; join again");
                 // a seat that can't play this match: refused, and remembered so the match never starts with it neutral (a joiner's
                 // goes back to its bot: the fight is not its to stop)
                 auto refuseSeat = [&](const std::string &why) {

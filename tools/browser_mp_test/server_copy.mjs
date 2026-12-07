@@ -335,6 +335,26 @@ try {
         await Promise.all([thin.page.screenshot({ path: join(work, 'thin_follows_player.png') }).catch(() => {}),
           thinPlayer.page.screenshot({ path: join(work, 'thin_player_turned.png') }).catch(() => {})]);
       }
+      // its own mouse turns its camera: the page holds the cursor captured while its seat's orbit turns (the game is stopped, so the thin
+      // player asks for it, as the orbit does in a game that runs; the page's own game had it before the fight, and lets it go once
+      // nobody asks): its last [mouse] line says captured
+      await thinPlayer.page.mouse.click(195, 420).catch(() => {});
+      const lastMouse = async () => [...(await thinPlayer.gameLog()).matchAll(/\[mouse\][^\n]*/g)].pop()?.[0] ?? 'no [mouse] line';
+      const captured = async () => /^\[mouse\] cursor captured \(camera\)/.test(await lastMouse());
+      const captureUntil = Date.now() + 10000;
+      while (Date.now() < captureUntil && !(await captured())) await sleep(500);
+      await sleep(2000);   // and keeps it
+      check('it captures the mouse for its camera', await captured(), await lastMouse());
+      // and keeps it while walking forward with no camera input (past 90 frames the copy's orbit turns back behind the monster by
+      // itself: the camera is still the mouse's to turn)
+      const releases = async () => [...(await thinPlayer.gameLog()).matchAll(/\[mouse\] cursor released/g)].length;
+      const releasedBefore = await releases();
+      await thinPlayer.page.keyboard.down('ArrowUp');
+      await sleep(8000);
+      const walking = await lastMouse(), releasedWalking = (await releases()) - releasedBefore;
+      await thinPlayer.page.keyboard.up('ArrowUp');
+      check('it keeps the mouse while walking forward', releasedWalking === 0 && /^\[mouse\] cursor captured \(camera\)/.test(walking),
+        `${releasedWalking} release(s) while walking; ${walking}`);
       // a press shows at once (its echo ring), before the server's frame with it comes back
       await thinPlayer.page.focus('#canvas').catch(() => {});
       await thinPlayer.page.keyboard.down('Space');

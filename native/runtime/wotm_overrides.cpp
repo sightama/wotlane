@@ -3462,6 +3462,7 @@ constexpr size_t kThinSentKept = 64;   // more than a delay and a frame's way ba
 static std::deque<std::pair<uint32_t, wotm_net::PadState>> g_thinSent;
 static uint16_t g_thinPressed = 0;     // buttons pressed (bits set) since wotmThinPresses took them
 static uint16_t g_thinHeld = 0xFFFFu;  // the buttons of the sample before (active low)
+static uint32_t g_thinReadyAt = wotm_net::MatchClient::kNoFrame;   // a joiner's: the step of 15 sealed frames it last said it is ready at
 // A thin player's game (wotm_thin.inc), stopped at the fight: a pad sample whenever one is due (MatchClient::sampleDue: its frame within
 // the delay of the frames sealed), as the game takes one at each frame boundary. A joiner says it is ready, every 15 frames sealed, until
 // the server seats it. False while no sample is due
@@ -3472,11 +3473,10 @@ bool wotmThinSample()
         return false;
     g_taps.poll(sampleLocal(0).buttons, tapClockMs());   // a tap shorter than the wait for a seal reaches the next sample, as in netWaitFrame
     netAwayUpdate();
-    static const bool joiner = std::getenv("WOTM_NETJOIN") && std::strcmp(std::getenv("WOTM_NETJOIN"), "1") == 0;
-    static uint32_t readyAt = wotm_net::MatchClient::kNoFrame;
-    if (joiner && g_net->takeoverFrame() == wotm_net::MatchClient::kNoFrame && g_net->firstMissing() / 15u != readyAt)
+    static const bool joiner = std::getenv("WOTM_NETJOIN") && std::strcmp(std::getenv("WOTM_NETJOIN"), "1") == 0;   // this process's match
+    if (joiner && g_net->takeoverFrame() == wotm_net::MatchClient::kNoFrame && g_net->firstMissing() / 15u != g_thinReadyAt)
     {
-        readyAt = g_net->firstMissing() / 15u;
+        g_thinReadyAt = g_net->firstMissing() / 15u;
         g_net->ready(g_net->firstMissing());
     }
     if (!g_net->sampleDue())
@@ -3523,7 +3523,9 @@ void wotmThinForget()
     g_thinSent.clear();
     g_thinPressed = 0;
     g_thinHeld = 0xFFFFu;
+    g_thinReadyAt = wotm_net::MatchClient::kNoFrame;
 }
+bool wotmThinPlaying() { return wotm_sync::g_net && !wotm_sync::g_net->watching() && wotm_sync::g_net->localPlayer() >= 0; }
 uint16_t wotmThinPresses()
 {
     const uint16_t pressed = g_thinPressed;
