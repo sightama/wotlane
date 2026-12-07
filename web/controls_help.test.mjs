@@ -48,9 +48,12 @@ test('a phone or tablet opens on Touch, anything with a mouse on Keyboard and mo
 
 test('the page has the Controls section on the front card, before the Settings button, and loads the script after its data', () => {
   const body = html.slice(html.indexOf('<body>'));
-  const section = body.indexOf('<details id="help"');
+  const section = body.indexOf('<section id="help"');
   assert.ok(section > body.indexOf('<div id="home"') && section < body.indexOf('id="openSettings"'));
-  assert.match(body, /<details id="help" hidden>\s*<summary><h2 id="helpHeading">Controls<\/h2> <span class="hint">[^<]+<\/span><\/summary>/, 'closed in the HTML, with a heading and a hint line');
+  assert.match(body, /<section id="help" hidden aria-labelledby="helpHeading">\s*<h2 id="helpHeading">Controls<\/h2>\s*<details id="helpFold">\s*<summary>Controls <span class="hint">[^<]+<\/span><\/summary>/,
+    'a heading screen readers reach outside the summary (some flatten a summary), then the fold, closed in the HTML');
+  const css = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
+  assert.match(css, /#helpFold summary::before \{ content: "▸"; content: "▸" \/ ""; /, 'a plain arrow first, for Safari before 17.4, which drops the alt-text form');
   for (const t of helpTabs()) {
     assert.match(body, new RegExp(`<button type="button" role="tab" id="help-${t.id}"[^>]*>${t.label}</button>`), t.id);
     assert.match(body, new RegExp(`<div id="helpPanel-${t.id}" role="tabpanel" aria-labelledby="help-${t.id}"`), t.id);

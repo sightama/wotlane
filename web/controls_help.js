@@ -74,7 +74,7 @@ function mountControlsHelp(document, matchMedia) {
     $('help-' + next).focus();
   });
   show(firstHelpTab(matchMedia));
-  $('help').open = openAtStart(matchMedia);
+  $('helpFold').open = openAtStart(matchMedia);
   $('help').hidden = false;
 }
 

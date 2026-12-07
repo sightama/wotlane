@@ -308,13 +308,14 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #touchTable { border-collapse: collapse; font-size: 13px; width: 100%; }
   #touchTable td { padding: 3px 8px 3px 0; vertical-align: top; }
   #help { min-width: 0; }
-  #help > :not(summary) { margin-top: 8px; }
-  #help summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-height: var(--target); padding-block: 4px; cursor: pointer; }
-  #help summary .hint { color: var(--dim); font-size: 12px; }
-  #help summary::-webkit-details-marker { display: none; }
-  #help summary::before { content: "▸" / ""; color: var(--accent); }
-  #help[open] summary::before { content: "▾" / ""; }
-  #help h2 { display: inline; margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+  #helpFold > :not(summary) { margin-top: 8px; }
+  #helpFold summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-height: var(--target); padding-block: 4px; cursor: pointer;
+    font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+  #helpFold summary .hint { font-weight: 400; letter-spacing: normal; text-transform: none; }
+  #helpFold summary::-webkit-details-marker { display: none; }
+  #helpFold summary::before { content: "▸"; content: "▸" / ""; color: var(--accent); }
+  #helpFold[open] summary::before { content: "▾"; content: "▾" / ""; }
+  #helpHeading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   #helpTabs { display: flex; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
   #helpTabs button { flex: 1 1 auto; position: relative; border: 0; border-radius: 0; padding: 6px 8px; color: var(--dim); }
   #helpTabs button[aria-selected="true"] { color: var(--fg); }
@@ -451,17 +452,20 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <ul id="chatLog" aria-live="polite"></ul>
       <div class="joinrow"><input id="chatText" maxlength="200" placeholder="Say something" aria-label="Chat message" autocomplete="off"><button id="chatSend">Send</button></div>
     </div>
-    <details id="help" hidden>
-      <summary><h2 id="helpHeading">Controls</h2> <span class="hint">Keyboard and mouse, controller and touch</span></summary>
-      <div id="helpTabs" role="tablist" aria-labelledby="helpHeading">
-        <button type="button" role="tab" id="help-keys" aria-selected="true">Keyboard and mouse</button>
-        <button type="button" role="tab" id="help-pad" aria-selected="false" tabindex="-1">Controller</button>
-        <button type="button" role="tab" id="help-touch" aria-selected="false" tabindex="-1">Touch</button>
-      </div>
-      <div id="helpPanel-keys" role="tabpanel" aria-labelledby="help-keys" tabindex="0"><table></table><ul></ul></div>
-      <div id="helpPanel-pad" role="tabpanel" aria-labelledby="help-pad" tabindex="0" hidden><table></table><ul></ul></div>
-      <div id="helpPanel-touch" role="tabpanel" aria-labelledby="help-touch" tabindex="0" hidden><table></table><ul></ul></div>
-    </details>
+    <section id="help" hidden aria-labelledby="helpHeading">
+      <h2 id="helpHeading">Controls</h2>
+      <details id="helpFold">
+        <summary>Controls <span class="hint">Keyboard and mouse, controller and touch</span></summary>
+        <div id="helpTabs" role="tablist" aria-labelledby="helpHeading">
+          <button type="button" role="tab" id="help-keys" aria-selected="true">Keyboard and mouse</button>
+          <button type="button" role="tab" id="help-pad" aria-selected="false" tabindex="-1">Controller</button>
+          <button type="button" role="tab" id="help-touch" aria-selected="false" tabindex="-1">Touch</button>
+        </div>
+        <div id="helpPanel-keys" role="tabpanel" aria-labelledby="help-keys" tabindex="0"><table></table><ul></ul></div>
+        <div id="helpPanel-pad" role="tabpanel" aria-labelledby="help-pad" tabindex="0" hidden><table></table><ul></ul></div>
+        <div id="helpPanel-touch" role="tabpanel" aria-labelledby="help-touch" tabindex="0" hidden><table></table><ul></ul></div>
+      </details>
+    </section>
     <div class="row"><button id="openSettings">Settings</button><button id="openReport" hidden>Send report</button></div>
     <p id="deviceNote" hidden role="note"></p>
     <p id="cloudNote" hidden role="note">This browser and your account both have new progress: choose which to keep in Settings, Saves.</p>

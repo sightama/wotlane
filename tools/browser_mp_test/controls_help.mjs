@@ -38,7 +38,7 @@ try {
       await page.goto(`http://127.0.0.1:${web}/`);
       await page.locator('#help:not([hidden])').waitFor({ state: 'attached', timeout: 15000 });
       const wide = viewport.width >= 700;
-      const start = await page.evaluate(() => ({ open: document.getElementById('help').open, tall: document.getElementById('help').getBoundingClientRect().height, settings: document.getElementById('openSettings').getBoundingClientRect().top }));
+      const start = await page.evaluate(() => ({ open: document.getElementById('helpFold').open, tall: document.getElementById('help').getBoundingClientRect().height, settings: document.getElementById('openSettings').getBoundingClientRect().top }));
       check(`${at}: starts ${wide ? 'open' : 'closed, one short line'}`, start.open === wide && (wide || start.tall < 80), JSON.stringify(start));
       if (shots) await page.screenshot({ path: join(shots, `${engine}-${size}-start.png`) });
       if (!wide) await page.click('#help summary');

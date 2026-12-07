@@ -151,3 +151,9 @@ test('each touch button says the words of the controller buttons it presses', ()
 test('no default key is one the browser keeps for itself (Ctrl, Alt, Super, Esc, F1 to F12)', () => {
   for (const c of CONTROLS) for (const k of c.keys) assert.doesNotMatch(k, /^(L|R)?(CTRL|ALT|SUPER)$|^ESC$|^F\d+$/, `${c.does}: ${k}`);
 });
+
+test('the strafe row names the keys that move left and right', () => {
+  const strafe = CONTROLS.find((c) => /^Strafe/.test(c.does));
+  const keysOf = (bind) => CONTROLS.find((c) => c.bind === bind).keys;
+  assert.deepEqual(strafe.keys, [...keysOf('STICK_LEFT'), ...keysOf('STICK_RIGHT')]);
+});
