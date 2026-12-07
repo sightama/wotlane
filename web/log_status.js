@@ -11,11 +11,19 @@ window.wotmRotationNext = function (text) {
   return m ? m[1] : null;
 };
 
+// When a friend joins a bots-off world fight, the refusal names the joiner ("world-rotating next=<city> joiner=<name> ...")
+window.wotmRotationJoiner = function (text) {
+  const m = /world-rotating next=\d+ joiner=([A-Za-z0-9_-]+)/.exec(text);
+  return m ? m[1] : null;
+};
+
 window.wotmLogStatus = function (text) {
   const next = window.wotmRotationNext(text);
   if (next) {   // front.js gives the city's name (window.wotmCityName); before it has loaded the line stays general
     const city = window.wotmCityName ? window.wotmCityName(next) : 'the next city';
-    return `Fight over: moving to ${city}. Rejoining the world.`;
+    const joiner = window.wotmRotationJoiner ? window.wotmRotationJoiner(text) : null;
+    return joiner ? `${joiner} joined: restarting in ${city}. Rejoining the world.`
+      : `Fight over: moving to ${city}. Rejoining the world.`;
   }
   if (/\(ISO\).* FAILED/.test(text))   // the game waits for that read (data_retry.js already tried again)
     return 'Lost the connection to the game server. Check your connection and reload the page.';

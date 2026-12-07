@@ -107,17 +107,19 @@ export function parseHealth(parsed) {
   return out;
 }
 
-// WORLD <code> <waiting|fighting> seats=<n>/<max> [stage=<city>] [start_in=<seconds>] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]:
+// WORLD <code> <waiting|fighting> seats=<n>/<max> [stage=<city>] [start_in=<seconds> [starter=<name>]] [bots=0] [ends_in=<seconds> [vote=1 tally=<city>:<votes>,... next=<city>]]:
 // the global world's state, to its members (wire level 2); `stage` is the city of the fight (or of the coming one), `ends_in` the time the
-// fight has left, `vote` says the members can vote for the next city (`tally`, and `next`: the city that would follow now). WORLD <code>
-// rotating stage=<city> next=<city> says the fight is over and the world moves to `next`
+// fight has left, `vote` says the members can vote for the next city (`tally`, and `next`: the city that would follow now), `starter` is
+// the member who started the countdown and may toggle bots (`bots=0` while bots are off). WORLD <code> rotating stage=<city> next=<city>
+// [joiner=<name>] says the fight is over and the world moves to `next` (or restarts on the same city when a player joins a bots-off fight)
 export function parseWorld(parsed) {
   const [seats, max] = (parsed.fields.seats ?? '0/0').split('/').map(Number);
   const num = (v) => (v === undefined ? null : Number(v));
   const tally = (parsed.fields.tally ?? '').split(',').filter(Boolean).map((t) => { const [stage, votes] = t.split(':'); return { stage, votes: Number(votes) }; });
   return { code: parsed.words[0], fighting: parsed.words[1] === 'fighting', rotating: parsed.words[1] === 'rotating', seats, max,
     startIn: num(parsed.fields.start_in), stage: parsed.fields.stage ?? null, endsIn: num(parsed.fields.ends_in),
-    vote: parsed.fields.vote === '1', tally, next: parsed.fields.next ?? null, watching: num(parsed.fields.watching) };
+    vote: parsed.fields.vote === '1', tally, next: parsed.fields.next ?? null, watching: num(parsed.fields.watching),
+    bots: parsed.fields.bots !== '0', starter: parsed.fields.starter ?? null, joiner: parsed.fields.joiner ?? null };
 }
 
 // the server's reason for refusing a JOIN of the world: 'full' (every place taken), 'busy' (a fight is on and takes no one in yet), or
@@ -257,7 +259,8 @@ export class LobbyClient {
     if (p.cmd === 'WELCOME') {
       this.serverWire = Number(p.fields.wire ?? 0);
     } else if (p.cmd === 'SETTINGS') {
-      this.settings = { stage: p.fields.stage, wins: p.fields.wins, mods: p.fields.mods ?? '', ...(p.fields.voice === '0' ? { voiceOff: true } : {}) };
+      this.settings = { stage: p.fields.stage, wins: p.fields.wins, mods: p.fields.mods ?? '',
+        ...(p.fields.voice === '0' ? { voiceOff: true } : {}), ...(p.fields.bots === '0' ? { botsOff: true } : {}) };
       this.onSettings?.(this.settings);
     } else if (p.cmd === 'MEMBERS') {
       this.onMembers?.(parseMembers(p));
@@ -344,14 +347,15 @@ export class LobbyClient {
     return joined.words[0];
   }
 
-  // owner only: stage, wins and modifiers for the next match, and voice chat on or off for the lobby (`voice`: a boolean); resolves with
-  // what the server stored (`voiceOff` true while voice is off)
-  async set({ stage, wins, mods, voice }) {
+  // owner only (or the world's countdown starter for `bots`): stage, wins, modifiers, voice chat or world bots; resolves with what the
+  // server stored (`voiceOff` while voice is off, `botsOff` while bots are off)
+  async set({ stage, wins, mods, voice, bots }) {
     const parts = [];
     if (stage !== undefined) parts.push(`stage=${stage}`);
     if (wins !== undefined) parts.push(`wins=${wins}`);
     if (mods !== undefined) parts.push(`mods=${mods}`);
     if (voice !== undefined) parts.push(`voice=${voice ? 1 : 0}`);
+    if (bots !== undefined) parts.push(`bots=${bots ? 1 : 0}`);
     await this.request('SET ' + parts.join(' '), ['SETTINGS']);
     return this.settings;
   }

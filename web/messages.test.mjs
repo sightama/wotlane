@@ -57,6 +57,10 @@ test('the global world\'s refusals read as plain sentences', () => {
   assert.match(friendlyError('that monster is not playable in the world'), /isn't available/i);
   assert.match(friendlyError('build differs from the world\'s (b1); reload the page for the current wotlane'), /Reload the page/);
   assert.match(friendlyError('the world\'s stage, wins and modifiers are fixed'), /world/i);
+  assert.match(friendlyError('the world fight has already started'), /countdown/i);
+  assert.match(friendlyError('only the player who started the countdown can turn bots on or off'), /countdown/i);
+  assert.match(friendlyError('bots= takes 0 (off) or 1 (on)'), /bots/i);
+  assert.match(friendlyError('world-busy a fight just started (2/8); try again in a few seconds'), /just started.*2 of 8/i);
 });
 
 test('an unknown text passes through unchanged', () => {

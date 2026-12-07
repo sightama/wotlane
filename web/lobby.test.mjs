@@ -368,7 +368,7 @@ test('parsePings reads each member\'s round trip, null where the server has none
   assert.deepEqual(parsePings(parseLine('PINGS QZXW Ana:-,Bia:23,Cy:0')), { Ana: null, Bia: 23, Cy: 0 });
 });
 
-const noRotation = { rotating: false, stage: null, endsIn: null, vote: false, tally: [], next: null, watching: null };
+const noRotation = { rotating: false, stage: null, endsIn: null, vote: false, tally: [], next: null, watching: null, bots: true, starter: null, joiner: null };
 
 test('parseWorld reads the world line: state, seats and the countdown', () => {
   assert.deepEqual(parseWorld(parseLine('WORLD WRLD waiting seats=2/8 start_in=11')), { code: 'WRLD', fighting: false, seats: 2, max: 8, startIn: 11, ...noRotation });
@@ -382,11 +382,57 @@ test('parseWorld reads the rotation: the city, the time left, the open vote with
     { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, ...noRotation, stage: '9', endsIn: 120 });
   assert.deepEqual(parseWorld(parseLine('WORLD WRLD fighting seats=3/8 stage=9 ends_in=40 vote=1 tally=1:0,4:2,11:1 next=4')),
     { code: 'WRLD', fighting: true, seats: 3, max: 8, startIn: null, rotating: false, stage: '9', endsIn: 40, vote: true, watching: null,
+      bots: true, starter: null, joiner: null,
       tally: [{ stage: '1', votes: 0 }, { stage: '4', votes: 2 }, { stage: '11', votes: 1 }], next: '4' });
   const moving = parseWorld(parseLine('WORLD WRLD rotating stage=9 next=4'));
   assert.equal(moving.rotating, true);
   assert.equal(moving.fighting, false);
   assert.equal(moving.next, '4');
+});
+
+test('parseWorld reads starter, bots=0 and joiner, and an older-style parser ignores them', () => {
+  const waiting = parseWorld(parseLine('WORLD WRLD waiting seats=1/8 stage=9 start_in=14 starter=Ana bots=0 watching=0'));
+  assert.equal(waiting.starter, 'Ana');
+  assert.equal(waiting.bots, false);
+  assert.equal(waiting.stage, '9');
+  assert.equal(waiting.startIn, 14);
+  assert.equal(waiting.watching, 0);
+
+  const restarting = parseWorld(parseLine('WORLD WRLD rotating stage=9 next=9 joiner=Bia'));
+  assert.equal(restarting.rotating, true);
+  assert.equal(restarting.stage, '9');
+  assert.equal(restarting.next, '9');
+  assert.equal(restarting.joiner, 'Bia');
+
+  // an older page (before bots=, starter=, joiner= were added) parses WORLD by reading only the fields it knew
+  const oldParseWorld = (parsed) => {
+    const [seats, max] = (parsed.fields.seats ?? '0/0').split('/').map(Number);
+    const num = (v) => (v === undefined ? null : Number(v));
+    const tally = (parsed.fields.tally ?? '').split(',').filter(Boolean).map((t) => { const [stage, votes] = t.split(':'); return { stage, votes: Number(votes) }; });
+    return { code: parsed.words[0], fighting: parsed.words[1] === 'fighting', rotating: parsed.words[1] === 'rotating', seats, max,
+      startIn: num(parsed.fields.start_in), stage: parsed.fields.stage ?? null, endsIn: num(parsed.fields.ends_in),
+      vote: parsed.fields.vote === '1', tally, next: parsed.fields.next ?? null, watching: num(parsed.fields.watching) };
+  };
+  assert.deepEqual(
+    oldParseWorld(parseLine('WORLD WRLD waiting seats=1/8 stage=9 start_in=14 starter=Ana bots=0 watching=0')),
+    oldParseWorld(parseLine('WORLD WRLD waiting seats=1/8 stage=9 start_in=14 watching=0')),
+  );
+  assert.deepEqual(
+    oldParseWorld(parseLine('WORLD WRLD rotating stage=9 next=9 joiner=Bia')),
+    oldParseWorld(parseLine('WORLD WRLD rotating stage=9 next=9')),
+  );
+});
+
+test('LobbyClient.set sends bots=0 or 1 and SETTINGS keeps botsOff while bots are off', async () => {
+  const { ws, client } = await connected();
+  const off = client.set({ bots: false });
+  assert.equal(ws.sent.at(-1), 'SET bots=0');
+  ws.reply('SETTINGS WRLD stage=9 wins=0 mods=jump bots=0');
+  assert.equal((await off).botsOff, true);
+  const on = client.set({ bots: true });
+  assert.equal(ws.sent.at(-1), 'SET bots=1');
+  ws.reply('SETTINGS WRLD stage=9 wins=0 mods=jump');
+  assert.equal('botsOff' in (await on), false);
 });
 
 test('worldRefusal tells a full world from a fight that takes no one in yet, and passes other errors', () => {

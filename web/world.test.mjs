@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { worldSummary, worldStatusLine, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote } from './world.js';
+import { worldSummary, worldStatusLine, canToggleWorldBots, takenSpecies, withoutWorld, worldEnabled, cityName, voteView, voteLine, voteKeys, voteKeyChoice, boundKeys, storeWorldRejoin, takeWorldRejoin, retryWorldJoin, withVote } from './world.js';
 import { parseLine, parseLobby } from './lobby.js';
 
 const lobby = (line) => parseLobby(parseLine(line));
@@ -223,4 +223,26 @@ test('the keys the player\'s buttons take come from settings.ini, the defaults w
   assert.deepEqual(boundKeys('', controls), ['Z', 'E', 'F']);
   assert.deepEqual(boundKeys(undefined, controls), ['Z', 'E', 'F']);
   assert.deepEqual(boundKeys('KB_LAYOUT=4\nKB_STRAFE_LEFT=V\n', controls), ['V', 'E', 'F']);
+});
+
+test('only the countdown starter can toggle bots during the countdown, and the status line says when bots are off or a friend joined', () => {
+  const w = { fighting: false, rotating: false, seats: 2, max: 8, startIn: 11, stage: '9', starter: 'Ana', bots: false };
+  assert.equal(canToggleWorldBots(w, { myName: 'Ana', watching: false }), true);
+  assert.equal(canToggleWorldBots(w, { myName: 'Bia', watching: false }), false);
+  assert.equal(canToggleWorldBots(w, { myName: 'Ana', watching: true }), false);
+  assert.equal(canToggleWorldBots({ ...w, fighting: true }, { myName: 'Ana', watching: false }), false);
+  assert.equal(canToggleWorldBots({ ...w, rotating: true }, { myName: 'Ana', watching: false }), false);
+  assert.equal(canToggleWorldBots(null, { myName: 'Ana', watching: false }), false);
+
+  assert.equal(worldStatusLine(w), 'The fight starts in 11 s, in Tsunopolis. 2 of 8 seated. Bots off.');
+  assert.equal(worldStatusLine(w, { watching: true }), 'The fight starts in 11 s, in Tsunopolis. 2 of 8 seated. Bots off. You are watching.');
+  assert.equal(worldStatusLine({ fighting: true, seats: 2, max: 8, bots: false }), 'The fight is on: 2 of 8. Bots off.');
+  assert.equal(worldStatusLine({ rotating: true, next: '9', stage: '9', joiner: 'Bia' }), 'Bia joined. Restarting the fight in Tsunopolis.');
+});
+
+test('the world waiting card wires the Bots toggle button to SET bots=0|1', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="worldBots"/);
+  assert.match(front, /\$\('worldBots'\)\.addEventListener\('click'/);
+  assert.match(front, /lobby\.set\(\{ bots: nextBots \}\)/);
 });

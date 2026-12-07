@@ -28,14 +28,21 @@ export function cityName(stage) {
   return CITY_NAMES[stage] ?? `Stage ${stage}`;
 }
 
+// whether this page can toggle bots on or off in the global world: only the countdown starter, during the countdown, never a watcher
+export function canToggleWorldBots(w, { myName = '', watching = false } = {}) {
+  return !!(w && !w.fighting && !w.rotating && !watching && w.starter && w.starter === myName);
+}
+
 // the waiting card's line, from a WORLD line (parseWorld); `watching`: this page watches rather than fights
 export function worldStatusLine(w, { watching = false } = {}) {
   const you = watching ? ' You are watching.' : '';
+  const bots = w.bots === false ? ' Bots off.' : '';
+  if (w.rotating && w.joiner) return `${w.joiner} joined. Restarting the fight in ${cityName(w.next)}.`;
   if (w.rotating) return `The fight is over. Next city: ${cityName(w.next)}.`;
-  if (w.fighting) return `The fight is on: ${w.seats} of ${w.max}.${you}`;
+  if (w.fighting) return `The fight is on: ${w.seats} of ${w.max}.${bots}${you}`;
   const city = w.stage ? `in ${cityName(w.stage)}` : '';
-  if (w.startIn === null) return `All ${w.max} places are taken. Starting${city ? ', ' + city : ''}.${you}`;
-  return `The fight starts in ${w.startIn} s${city ? ', ' + city : ''}. ${w.seats} of ${w.max} seated.${you}`;
+  if (w.startIn === null) return `All ${w.max} places are taken. Starting${city ? ', ' + city : ''}.${bots}${you}`;
+  return `The fight starts in ${w.startIn} s${city ? ', ' + city : ''}. ${w.seats} of ${w.max} seated.${bots}${you}`;
 }
 
 // Keys that vote, in the order the cities show: the bottom row next to the WASD hand (Z and C strafe, the digits are the specials and
