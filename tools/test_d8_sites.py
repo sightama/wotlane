@@ -272,6 +272,20 @@ class Scan(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'field'):
                         sites(*lines)
 
+    def test_a_join_keeps_a_walk_start_the_check_refuses_whichever_path_comes_first(self):
+        V = d8_sites.V
+        stepped_first = d8_sites.join(V(ptr=True, stride=True, k=0x70), V(ptr=True, k=0x11200))
+        self.assertEqual(stepped_first.k, 0x11200)
+        tail_first = d8_sites.join(V(ptr=True, k=0x11200), V(ptr=True, k=0x70))
+        self.assertEqual(tail_first.k, 0x11200)
+
+    def test_an_indexed_field_is_checked_only_when_the_sites_are_recorded(self):
+        regs = {'a0': d8_sites.V(ptr=True, k=0x11D10), 'v0': d8_sites.V(stride=True)}
+        insn = (0x1000, 'addu', ['$v1', '$a0', '$v0'])
+        d8_sites.step(dict(regs), insn, None)   # a pass of the fixpoint: no check
+        with self.assertRaisesRegex(ValueError, 'field'):
+            d8_sites.step(dict(regs), insn, set())
+
     def test_a_walk_down_from_slot_0s_tail_fails_the_scan(self):
         with self.assertRaisesRegex(ValueError, 'field'):
             sites("lui         $t0, 0x1",

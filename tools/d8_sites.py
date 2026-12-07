@@ -134,17 +134,20 @@ def target_of(addr, op, ops):
 
 def join(old, new):
     """The value of a register where two paths meet. Two constants that differ become an index (a loop counter), or a stride term when
-    they differ by a multiple of the stride (an offset stepped over the slots); once widened, the old constant stays, so loops converge"""
+    they differ by a multiple of the stride (an offset stepped over the slots); once widened, the old constant stays, so loops converge.
+    Between the offsets of a slot walk, one it may not start from wins, whichever path came first, so stepped() still sees it"""
     if same(old, new):
         return old
     ptr, stride, idx = old.ptr or new.ptr, old.stride or new.stride, old.idx or new.idx
     if old.k is None or new.k is None:
         return V(ptr, stride, idx, None)
+    walk = ptr and (old.stride or new.stride or stride_step((new.k - old.k) & 0xFFFFFFFF))
+    k = new.k if walk and walk_start_ok(old.k) and not walk_start_ok(new.k) else old.k
     if old.idx or old.stride or old.k == new.k:
-        return V(ptr, stride, idx, old.k)
+        return V(ptr, stride, idx, k)
     if stride_step((new.k - old.k) & 0xFFFFFFFF):
-        return V(ptr, True, idx, old.k)   # the walk's start: stepped() reduces it at the site, after checking it
-    return V(ptr, stride, True, old.k)
+        return V(ptr, True, idx, k)   # the walk's start: stepped() reduces it at the site, after checking it
+    return V(ptr, stride, True, k)
 
 
 def join_state(old, new):
@@ -357,6 +360,11 @@ def field(k, check=True):
     return k
 
 
+def walk_start_ok(k):
+    """A slot walk may start at offset k from TheGame: inside one stride of it, or a slot before slot 0 at a field inside a Monster"""
+    return 0 <= k < STRIDE or (k < 0 and k % STRIDE >= 0xB80)
+
+
 def stepped(k, step, check=True):
     """The field of a slot pointer stepped by `step` bytes. A walk from TheGame (0 <= k < stride) keeps it; one that starts a slot
     before slot 0 (a negative k) is that field of the next slot, which must be inside a Monster (0xB80 or more). A start at a stride or
@@ -364,7 +372,7 @@ def stepped(k, step, check=True):
     the table catches one step (the RAM under it is the spilled files')"""
     if check and step < 0 and step != -STRIDE:
         raise ValueError(f'd8_sites: a slot pointer stepped down {-step // STRIDE} slots at once: the table window catches one step')
-    if check and (k >= STRIDE or (k < 0 and k % STRIDE < 0xB80)):
+    if check and not walk_start_ok(k):
         raise ValueError(f'd8_sites: a slot pointer walked from field 0x{k & 0xFFFFFFFF:X}, outside one slot: review it by hand')
     return k % STRIDE
 
