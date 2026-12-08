@@ -249,9 +249,12 @@ try {
   const fight = Date.now() + 600000;
   const fightLine = new RegExp(`lobby WRLD: match with ${seats} player\\(s\\)`);
   while (Date.now() < fight && !fightLine.test(serverLog())) await sleep(1000);
+  const copyLine = /the server's copy of the fight starts \(pid \d+\)/;   // logged just after the match line: waited for too
+  const copyBy = Date.now() + 30000;
+  while (Date.now() < copyBy && fightLine.test(serverLog()) && !copyLine.test(serverLog())) await sleep(500);
   let text = serverLog();
   check('the world fight started', fightLine.test(text), new RegExp(`match with ${seats} player\\(s\\) \\([^)]*\\)`).exec(text)?.[0] ?? '');
-  check('the server started its copy of the fight', /the server's copy of the fight starts \(pid \d+\)/.test(text));
+  check('the server started its copy of the fight', copyLine.test(text));
   const started = Date.now();
   while (Date.now() < started + 600000 && players.filter((p) => !p.native).some((p) => frameOf(p.name) < 1)) await sleep(1000);
   check('the copy reached the fight from its first frame', /\(server\) reached the match \(watching\)/.test(serverLog()) &&
