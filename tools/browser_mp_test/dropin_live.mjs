@@ -52,7 +52,7 @@ try {
   const desync = texts.some((t) => /state differs|desync/i.test(t));
   console.log(desync ? 'a page reported a desync' : 'no page reported a desync');
   ok = joined && !!restored && !!seat && !desync;
-  console.log(`names: M1-${tag} M2-${tag} J${tag} (look for "J${tag} takes seat" in the server's journal)`);
+  console.log(`names: M1-${tag} M2-${tag} J${tag} (the server's journal shows the same takeover as "J${tag} takes seat N over")`);
 } finally {
   await browser.close().catch(() => {});
 }
