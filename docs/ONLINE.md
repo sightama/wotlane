@@ -281,7 +281,8 @@ page then leaves alone) sets the cap for one PC, 0 turning it off (`wotm_predict
   a rollback at every frame. The window drops at once and rises
   only after two measuring windows with room, after a drop only after four (`WindowChooser`: a device that affords 1, 1 and 0 by
   turns keeps 0 instead of stepping its delay up and down). Between measuring windows each present frame's whole cost (the frame, the
-  state kept at its start, a rollback's restore and redone frames) is watched: when the last 30 average over 90% of a frame (inputs
+  state kept at its start, a rollback's restore and redone frames, each counting 1.8 frames at most, so one stall doesn't count as
+  rollbacks) is watched: when the last 30 average over 90% of a frame (inputs
   started changing more often than measured, so the window rolls back more than it can afford), the window comes down a frame at once
   (`OverrunWatch`), instead of the game running slow until the next measuring window.
 - **State:** the snapshot is the synctest's (`docs/investigacoes/2026-11-18/rollback-synctest/README.md`): guest RAM in use,

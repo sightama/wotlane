@@ -173,7 +173,8 @@ namespace wotm_net
 
     // Each frame's cost on the game thread (ms: the frame played and any frames it redid), between the measuring windows: true once the
     // last kFrames average over kWindowBudgetShare of the frame, so a window that inputs changing more often than measured made too deep
-    // comes down within a second instead of at the next measuring window. One long frame doesn't trip it; after a trip it starts over
+    // comes down within a second instead of at the next measuring window. One long frame doesn't trip it: each counts kWindowWorstShare
+    // frames at most (a stall, such as a garbage collection, is no rollback's cost); after a trip it starts over
     class OverrunWatch
     {
     public:
@@ -181,6 +182,7 @@ namespace wotm_net
 
         bool add(double ms, double frameMs)
         {
+            ms = std::min(ms, kWindowWorstShare * frameMs);
             costs_.push_back(ms);
             sum_ += ms;
             if (costs_.size() > kFrames)

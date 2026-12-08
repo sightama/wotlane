@@ -1636,6 +1636,9 @@ namespace
         wotm_net::OverrunWatch spike;
         for (uint32_t k = 0; k < 100; ++k)
             CHECK(!spike.add(k % 30 == 0 ? 60.0 : 20.0, f30));   // one long frame now and then is the next frame's slack
+        wotm_net::OverrunWatch hitch;
+        for (uint32_t k = 0; k < 100; ++k)
+            CHECK(!hitch.add(k == 50 ? 200.0 : 25.0, f30));   // one stall (a garbage collection) among frames near the budget
     }
 
     // a device that affords 1, 1 and 0 by turns (Firefox on a busy Mac) keeps 0 instead of stepping its delay up and down every 30 s
