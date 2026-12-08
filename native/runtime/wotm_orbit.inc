@@ -838,9 +838,10 @@ namespace
             g_origOkToUnify(rdram, ctx, runtime);
             if (ctx->pc != ra || wotm::settings::on(wotm::settings::CloseCam))
                 return;
-            const uint32_t slots = std::min<uint32_t>(FAST_READ32(kNumSlots), 16u);
+            const uint32_t cap = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+            const uint32_t slots = std::min<uint32_t>(FAST_READ32(kNumSlots), cap);
             for (uint32_t i = 0; i < slots; ++i)
-                FAST_WRITE32(kSlots + kSlotStride * i + kMonCamUnify, 0);
+                FAST_WRITE32(wotm::bigfight::slotAddr(kGame, i) + kMonCamUnify, 0);
         }
 
         // Cameras::LeaveUnifiedTask (a0 = Cameras): with the pair separated (1P, no AI nearby), the game schedules leaving the close

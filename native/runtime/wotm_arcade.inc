@@ -44,7 +44,7 @@ constexpr uint32_t kPlayerNum = 0x18;
 using wotm_coop::kNumSlots;
 using wotm_coop::kSlots;
 using wotm_coop::kSlotStride;
-constexpr int kMaxSlots = 16;
+constexpr int kMaxSlots = wotm::fightbook::kMaxSlots;
 constexpr uint32_t kSlotSize = 0x2C;   // SelectSlot: taken +0, state +4; 4 costumes per column
 constexpr int kFights = 5, kBoss = 4, kMaxCpus = 7, kWinTimeout = 300;   // victory frames without kVictorious before the exit is forced
 
@@ -442,10 +442,11 @@ void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         return;
     }
     int cpus = 0;
-    const int slots = std::min(int(rd32(rdram, kNumSlots)), kMaxSlots);
+    const int cap = wotm_bigfight::past16Active() ? kMaxSlots : int(wotm::bigfight::kRetailSlots);
+    const int slots = std::min(int(rd32(rdram, kNumSlots)), cap);
     for (int s = 0; s < slots; ++s)
     {
-        const uint32_t m = kSlots + kSlotStride * uint32_t(s);
+        const uint32_t m = wotm::bigfight::slotAddr(kGame, uint32_t(s));
         if (g_aiOut[s] || wotm_modes4::playerOf(rdram, m, n) >= 0)
             continue;
         if (rd8(rdram, m + kOut))
@@ -559,8 +560,9 @@ int sideOf(uint8_t *rdram, uint32_t m)
 {
     if (wotm_modes4::playerOf(rdram, m, g_run.players) >= 0)
         return 0;
-    const uint32_t slots = std::min<uint32_t>(rd32(rdram, kNumSlots), kMaxSlots);
-    return m >= kSlots && m < kSlots + kSlotStride * slots && (m - kSlots) % kSlotStride == 0 ? 1 : -1;
+    const uint32_t cap = wotm_bigfight::past16Active() ? uint32_t(kMaxSlots) : wotm::bigfight::kRetailSlots;
+    const uint32_t slots = std::min<uint32_t>(rd32(rdram, kNumSlots), cap);
+    return wotm::bigfight::slotOfAddr(kGame, m, slots, wotm_bigfight::past16Active()) >= 0 ? 1 : -1;
 }
 void takeDamageHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {

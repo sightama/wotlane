@@ -10935,6 +10935,73 @@ TEST(bigfight_add_monster_cap_and_past_24_tail_bounds)
     CHECK(bf::kPast16ActiveEnd < bf::kPast16TablePageEnd);
 }
 
+TEST(bigfight_slot_of_addr_covers_retail_and_extra_slots)
+{
+    constexpr uint32_t kGame = 0x2B35A0u;
+    CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 0u), 20u, true) == 0);
+    CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 15u), 20u, true) == 15);
+    CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 16u), 20u, true) == 16);
+    CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 19u), 20u, true) == 19);
+    CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 20u), 20u, true) == -1);
+    CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 23u), 24u, true) == 23);
+    CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 16u) + 4u, 24u, true) == -1);
+    CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 16u), 24u, false) == -1);
+    CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 15u), 16u, false) == 15);
+    CHECK(bf::slotOfAddr(kGame, 0u, 24u, true) == -1);
+}
+
+TEST(fightbook_and_body_scope_widen_to_24_slots)
+{
+    CHECK(wotm::fightbook::kMaxSlots == int(bf::kMaxSlots24));
+    CHECK(wotm::modifiers::BodyScope::kMaxMonsters == int(bf::kMaxSlots24));
+
+    wotm::fightbook::Book b;
+    b.reset(2, 24);
+    CHECK(b.slots() == 24);
+    b.recordDeath(19, 16);
+    CHECK(b.deaths(19) == 1 && b.kills(16) == 1);
+    CHECK(b.spendRespawn(23) && b.respawnsLeft(23) == 1);
+    b.recordDeath(24, 16);   // out of range: ignored
+    CHECK(b.kills(16) == 1 && b.deaths(24) == 0);
+    b.reset(1, 99);
+    CHECK(b.slots() == 24);
+
+    // BodyScope scales all 24 monsters including kExtraSlots[0..7] on 128 MB RAM and puts exact bits back
+    constexpr uint32_t kGame = 0x2B35A0u;
+    std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0u);
+    uint32_t addrs[24];
+    int milli[24];
+    for (int i = 0; i < 24; ++i)
+    {
+        addrs[i] = bf::slotAddr(kGame, uint32_t(i));
+        milli[i] = 1500;
+        for (uint32_t d = 0; d < wotm::modifiers::kBodyDims; ++d)
+        {
+            const float v = float(10 + i);
+            uint32_t bits;
+            std::memcpy(&bits, &v, 4);
+            wr32v(ram, addrs[i] + wotm::modifiers::kBodyDimOffsets[d], bits);
+        }
+    }
+    int depth = 0;
+    {
+        wotm::modifiers::BodyScope scope(ram.data(), uint32_t(ram.size()), depth, addrs, milli, 24);
+        CHECK(scope.active());
+        float scaled23 = 0.f;
+        const uint32_t bits = rd32v(ram, addrs[23] + wotm::modifiers::kBodyDimOffsets[0]);
+        std::memcpy(&scaled23, &bits, 4);
+        CHECK(std::fabs(scaled23 - 49.5f) < 1e-4f);
+    }
+    CHECK(depth == 0);
+    for (int i = 0; i < 24; ++i)
+    {
+        float restored = 0.f;
+        const uint32_t bits = rd32v(ram, addrs[i] + wotm::modifiers::kBodyDimOffsets[0]);
+        std::memcpy(&restored, &bits, 4);
+        CHECK(std::fabs(restored - float(10 + i)) < 1e-4f);
+    }
+}
+
 int main()
 {
     for (const Test &t : tests())

@@ -615,11 +615,12 @@ namespace
         if (ctx->pc == kEvaluateGameStatus)
         {
             std::fprintf(stderr, "[match] round %u ended (rtMain returned %d):", ++g_rounds, static_cast<int32_t>(GPR_U32(ctx, 5)));
-            for (uint32_t slot = 0; slot < 16u; ++slot)   // m_monsters[0..] (players) and [4..] (AIs)
+            const uint32_t maxSlots = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+            for (uint32_t slot = 0; slot < maxSlots; ++slot)   // m_monsters[0..] (players) and [4..] (AIs)
             {
                 if (slot < 4u && slot >= static_cast<uint32_t>(std::max(g_matchPlayers, 1)))
                     continue;
-                const uint32_t m = READ32(kGame + 0x120380 + 4 * slot);
+                const uint32_t m = READ32(wotm::bigfight::monsterEntryAddr(kGame, slot));
                 if (!m)
                     continue;
                 const uint32_t hw = READ32(m + 0x44C);   // m_health
@@ -1986,9 +1987,8 @@ namespace
     constexpr uint32_t kInterpretInputs = wotm::fn::interpretInputs__8PadFlagsR7GamePad;
     constexpr uint32_t kPadFlagsLockA = 0x1658u, kPadFlagsLockB = 0x165Eu, kPadFlagsHoldTweak = 0x16C4u, kPadFlagsConfig = 0x16ECu,
                        kPadFlagsOwner = 0x1810u, kPadFlagsScreenRel = 0x16E4u;
-    // m_monsters (TheGame +0x120380): 4 player slots and the AIs from [4] on; with fights of up to 8, AI 7 is at [10], and
-    // TheGame has room for 16. Walking only 8 left AIs 5 to 7 out of lock-on.
-    constexpr uint32_t kMonsterSlots = 16u;
+    // m_monsters (TheGame +0x120380, plus kExtraMonsters in past-16 fights): 4 player slots and the AIs from [4] on.
+    constexpr uint32_t kMonsterSlots = wotm::bigfight::kMaxSlots24;
     // m_playerNum (+0x18) 0 = slot allocated but out of the fight: in Endurance the queued AIs sit in m_monsters from the start,
     // idle and "alive", and only the one that came in has m_playerNum; the game's getClosestMonster skips the 0 ones (lock-on used to lock onto them).
     constexpr uint32_t kMonsterCs = 0xCu, kMonsterPlayerNum = 0x18u, kMonsterPinTarget = 0x6C04u, kMonsterDead = 0xE8u,
@@ -2038,8 +2038,9 @@ namespace
         const uint32_t target = FAST_READ32(owner + kMonsterPinTarget);
         if (!target)
             return false;
-        for (uint32_t i = 0; i < kMonsterSlots; ++i)
-            if (FAST_READ32(kGame + 0x120380 + 4 * i) == target)
+        const uint32_t slots = wotm_bigfight::past16Active() ? kMonsterSlots : wotm::bigfight::kRetailSlots;
+        for (uint32_t i = 0; i < slots; ++i)
+            if (FAST_READ32(wotm::bigfight::monsterEntryAddr(kGame, i)) == target)
                 return ramOk(target, kMonsterDead + 1u) &&
                        (static_cast<int8_t>(rdram[target + kMonsterDead]) != 0 || FAST_READ32(target + kMonsterPlayerNum) == 0u);
         return false;   // building, boss part, etc.
@@ -2096,9 +2097,10 @@ namespace
             return;
         uint32_t best = 0;
         float bestD = 0.f;
-        for (uint32_t i = 0; i < kMonsterSlots; ++i)
+        const uint32_t slots = wotm_bigfight::past16Active() ? kMonsterSlots : wotm::bigfight::kRetailSlots;
+        for (uint32_t i = 0; i < slots; ++i)
         {
-            const uint32_t m = FAST_READ32(kGame + 0x120380 + 4 * i);   // m_monsters[i]
+            const uint32_t m = FAST_READ32(wotm::bigfight::monsterEntryAddr(kGame, i));   // m_monsters[i]
             if (!lockCandidate(rdram, m, owner, tp))
                 continue;
             const float d = (tp[0] - me[0]) * (tp[0] - me[0]) + (tp[1] - me[1]) * (tp[1] - me[1]) + (tp[2] - me[2]) * (tp[2] - me[2]);            if (!best || d < bestD)
@@ -2141,9 +2143,10 @@ namespace
         const float curA = targetPos(rdram, cur, tp) ? wotm::lockon::screenAngle(me, tp, right, fwd) : 0.f;
         wotm::lockon::Candidate cands[kMonsterSlots];
         size_t n = 0;
-        for (uint32_t i = 0; i < kMonsterSlots; ++i)
+        const uint32_t slots = wotm_bigfight::past16Active() ? kMonsterSlots : wotm::bigfight::kRetailSlots;
+        for (uint32_t i = 0; i < slots; ++i)
         {
-            const uint32_t m = FAST_READ32(kGame + 0x120380 + 4 * i);   // m_monsters[i]
+            const uint32_t m = FAST_READ32(wotm::bigfight::monsterEntryAddr(kGame, i));   // m_monsters[i]
             if (m != cur && lockCandidate(rdram, m, owner, cands[n].pos))
                 cands[n++].id = m;
         }
