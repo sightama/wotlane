@@ -16,11 +16,11 @@ def client(t, player, gfps=30.0, busy=11.0, fr_len='150,0,0,0', delay=3, extra='
             'fr_len=%s waits=10 wait_ms=100 delay=%d late=0 au_gaps=0 lat_ms=120.0%s\n' % (t, player, gfps, busy, fr_len, delay, extra))
 
 
-def server(t, player, slot, delay, slack_min=None, clock_lag=1, behind=0.0):
+def server(t, player, slot, delay, slack_min=None, clock_lag=1, behind=0.0, tail=''):
     slack = '' if slack_min is None else ' slack_min_ms=%d slack_med_ms=%d' % (slack_min, slack_min + 40)
     return ('2026-12-07T23:%sZ src=server lobby=WRLD player=%s slot=%d transport=ws hz=30 delay=%d rtt_ms=40 rtt_high_ms=40 '
             'rtt_level_ms=40 in_pkts=150 in_gap_avg_ms=33 in_gap_max_ms=50 behind_max=1 behind_avg=%.1f away=0 rb_budget=0 '
-            'clock_lag=%d%s\n' % (t, player, slot, delay, behind, clock_lag, slack))
+            'clock_lag=%d%s%s\n' % (t, player, slot, delay, behind, clock_lag, slack, tail))
 
 
 def event(t, body):
@@ -78,6 +78,38 @@ class MatchTimelineTest(unittest.TestCase):
         self.assertLess(abs(old - real), 1.5, out)   # the model of today's rule follows what the server did
         self.assertLess(new, old - 2.0, out)          # the decay by every spare frame comes down much sooner
         self.assertEqual(int(cols[4]), 0, out)        # and no proposal it models came late
+
+    def test_replay_models_the_slack_rules_of_pr_410(self):
+        # three members whose path needs 3 frames (40 ms): lane is late on a few frames of every window and today's rule took it to 11;
+        # uplink is late on most of its frames; stall catches up 100 frames behind the sealed ones, late on every proposal
+        lines = [server('16:00', 'lane', 0, 3, 40), server('16:00', 'uplink', 1, 3, 40), server('16:00', 'stall', 2, 3, 40)]
+        times = ['17:01', '17:06', '17:11', '17:16', '17:21', '17:26', '17:31', '17:36', '17:41', '17:46']
+        for k, t in enumerate(times):
+            real = min(11, 3 + k)
+            lines.append(server(t, 'lane', 0, real, -8 + (real - 3) * 33,
+                                tail=' slack_p5_ms=%d slack_p10_ms=%d slack_late=4 slack_n=240' % (20 + (real - 3) * 33, 30 + (real - 3) * 33)))
+            lines.append(server(t, 'uplink', 1, 3, -20, tail=' slack_p5_ms=-15 slack_p10_ms=-12 slack_late=200 slack_n=240'))
+            lines.append(server(t, 'stall', 2, 3, -900, clock_lag=100, tail=' slack_p5_ms=-880 slack_p10_ms=-850 slack_late=240 slack_n=240'))
+        status, out, err = self.run_tool('--replay', self.write_log(lines))
+        self.assertEqual(status, 0, err)
+        cols = {l.split()[0]: l.split() for l in out.splitlines() if l.split() and l.split()[0] in ('lane', 'uplink', 'stall')}
+        self.assertEqual(set(cols), {'lane', 'uplink', 'stall'}, out)
+        self.assertIn('slack410', out.splitlines()[0])
+        self.assertLess(float(cols['lane'][5]), 3.5, out)     # a few late ones: no rise, the path's 3
+        self.assertGreater(float(cols['lane'][1]), 6.0, out)  # where the server went
+        self.assertLessEqual(float(cols['uplink'][5]), 5.0, out)   # late on most frames: up, 2 frames over the path at most
+        self.assertGreater(float(cols['uplink'][5]), 3.5, out)
+        self.assertLess(float(cols['stall'][5]), 3.5, out)    # behind the sealed frames: no slack
+
+    def test_replay_says_when_a_log_cannot_show_the_slacks_rises(self):
+        # rows of a server before slack_late (PR #393) give no count of late proposals: the model cannot tell a rise, and says so
+        lines = [server('16:00', 'lane', 0, 3, 40), server('17:01', 'lane', 0, 3, -20), server('17:06', 'lane', 0, 4, -10)]
+        status, out, err = self.run_tool('--replay', self.write_log(lines))
+        self.assertEqual(status, 0, err)
+        self.assertIn('no slack_late', out)
+        lines = [server('16:00', 'lane', 0, 3, 40, tail=' slack_p5_ms=30 slack_p10_ms=35 slack_late=0 slack_n=240')]
+        status, out, err = self.run_tool('--replay', self.write_log(lines))
+        self.assertNotIn('no slack_late', out)
 
     def test_no_log_is_an_error(self):
         status, _, err = self.run_tool('/no/such/file.log')

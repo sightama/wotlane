@@ -666,17 +666,18 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   own round trip plus 5 ms in frames, less its rollback window (`Window`), between 1 and 15; the others' windows and round trips do not
   count. It is corrected by the member's slack (how long before its frame's deadline each proposal arrived): one frame more once more
   than a twentieth of an 8 s window's frames came late (none while its round trip rises: that part covers it), 2 frames over the path
-  at most. A proposal more than the member's window plus 2 frames past its seal is not slack: its game was behind the sealed frames
-  (a slow stage load, a hitch, a background tab), which no delay helps (`clock::fromBehind`). After a full 8 s where every one came
-  with more than a frame plus the margin to spare, as many frames less as the least of them had to spare beyond the margin (after a
-  stall, the delay comes back in one step). After a drop the slack made, nothing more is taken off until a full second of the member's
-  proposals shows it got there (it steps down a frame at a time on quiet frames: their median slack falls by the frames dropped), or
-  10 s have passed (a member whose slack rose meanwhile never shows it; a lowering made too soon is undone by the late share); a
-  frame the slack adds before then moves that target, a change of the path does not. The advice waits for every member's
-  first second, by what it proposed. `event=delay ... clock=1` in the
-  diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones, by its proposals)
-  and `slack_min_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack in the window: the least, the tenth
-  percentile, the median, how many came late and how many there were).
+  at most. Proposals count as slack only while the member's game keeps the sealed frames' pace (`clock::Pace`): not while its
+  `clock_lag` is past its delay plus its window (a slow stage load, a hitch, a background tab), nor while it slips behind (the least
+  `clock_lag` of the last half second a frame or more above the least of the half second 3 s before: a game just under real time). No
+  delay helps either. After a full 8 s whose 5th percentile of proposals came with more than a frame plus the margin to spare, as many
+  frames less as it had to spare beyond the margin (after a stall, the delay comes back in one step; one outlier does not hold it).
+  After a drop the slack made, nothing more is taken off until a full second of the member's proposals shows it got there (it steps
+  down a frame at a time on quiet frames: their median slack falls by the frames dropped), or 10 s have passed (a member whose slack
+  rose meanwhile never shows it; a lowering made too soon is undone by the late share); a frame the slack adds before then moves that
+  target, a change of the path does not. The advice waits for every member's first second, by what it proposed. `event=delay ...
+  clock=1` in the diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones,
+  by its proposals) and `slack_min_ms`, `slack_p5_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack
+  in the window: the least, the fifth and tenth percentiles, the median, how many came late and how many there were).
 - **Nobody holds the match back.** The holdback and the `HOLD` note are off. A member whose proposals trail the sealed frames by
   `clockBehindMs` (5 s; not in the first `clockGraceMs`, 10 s, after both the frames moving and its own first frame) is taken out with "your device or connection could
   not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time. The page

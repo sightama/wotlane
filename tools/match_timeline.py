@@ -14,15 +14,21 @@ by the server's rows).
 the one-frame decay (wotm_net_clock.hpp before the decay by spare frames), modeled with the decay by every frame the window had to
 spare, and how many rows the second model would have seen a late proposal in. The model works from the rows only: a row's
 slack_min_ms, seen at the real delay, moves by a frame period for each frame the model's delay differs; a negative slack raises the
-modeled delay by the frames it lacks; a decay needs 10 s since the last change (the 8 s window after the 2 s hold).
+modeled delay by the frames it lacks; a decay needs 10 s since the last change (the 8 s window after the 2 s hold). Then slack410 and
+lates410: the delay with the slack of PR #410 and its follow-ups (model_slack: the path from the row's round trip level and window
+plus at most 2 frames, a rise only when more than a twentieth of a window's frames came late and the member was not behind the
+sealed frames, a fall by the window's 5th percentile), and the rows where it counted a late proposal.
 
 Get a match's file with `sh scripts/match_diag.sh <code> --raw` (private coord repo) or from the server's /var/log/wotlane.
 Exit status 1 when the log can't be read, 2 on a bad option."""
 import math
 import sys
 
-MARGIN_MS = 5.0   # wotm_net_clock.hpp kMarginMs
-HOLD_S = 10.0     # Slack::kWindow less kRecent plus kHold: the soonest a decay can follow a change
+MARGIN_MS = 5.0         # wotm_net_clock.hpp kMarginMs
+HOLD_S = 10.0           # Slack::kWindow less kRecent plus kHold: the soonest a decay can follow a change
+WINDOW_MS = 8000.0      # Slack::kWindow
+LATE_SHARE = 0.05       # Slack::kLateShare: a rise needs more than this share of a window's frames late
+MAX_SLACK_FRAMES = 2    # kMaxSlackFrames: the most the slack adds to the path
 
 
 def fields(line):
@@ -125,7 +131,7 @@ def model(items, spare_decay):
                 delay += max(0, (to - was) - max(0, delay - was))
             last = t
             continue
-        _, t, real, least, frame = item
+        _, t, real, least, frame = item[:5]
         if delay is None:
             delay = real
         if last is None:
@@ -142,6 +148,40 @@ def model(items, spare_decay):
     return out, late
 
 
+def advise(rtt_ms, window, frame):
+    """wotm_net_clock.hpp adviseDelay: the member's own path in frames, less its rollback window, between 1 and 15"""
+    need = 1 + math.ceil((rtt_ms + MARGIN_MS) / frame - 1e-9) - window
+    return max(1, min(15, need))
+
+
+def model_slack(items):
+    """The delay with the slack of wotm_net_clock.hpp after PR #410 and its follow-ups, from the rows only (the server's own rises are
+    left out): the path from the row's round trip level and window, plus a bias of 2 frames at most; a rise when more than a twentieth
+    of a window's frames came late at the model's delay and the member was not behind (clock_lag past its delay plus its window); a fall
+    by every frame the window's 5th percentile (else 10th) had to spare beyond the margin, HOLD_S after the last change. Returns the
+    delay at each row and how many rows had a late proposal it counted"""
+    bias, last, out, late = 0, None, [], 0
+    for item in items:
+        if item[0] != 'row':
+            continue
+        _, t, real, least, frame, d = item
+        path = advise(num(d, 'rtt_level_ms') or 0, int(num(d, 'rb_budget') or 0), frame)
+        delay = max(1, min(15, path + bias))
+        last = t if last is None else last
+        behind = (num(d, 'clock_lag') or 0) > real + (num(d, 'rb_budget') or 0)
+        sim = None if least is None else least + (delay - real) * frame
+        tail = num(d, 'slack_p5_ms') if 'slack_p5_ms' in d else num(d, 'slack_p10_ms')
+        if sim is not None and sim < 0 and not behind:
+            late += 1
+            if (num(d, 'slack_late') or 0) > round(LATE_SHARE * WINDOW_MS / frame) and bias < MAX_SLACK_FRAMES:
+                bias, last = bias + 1, t
+        elif tail is not None and t - last >= HOLD_S and tail + (delay - real) * frame > frame + MARGIN_MS:
+            bias = max(1 - path, bias - int(math.floor((tail + (delay - real) * frame - MARGIN_MS) / frame)))
+            last = t
+        out.append(max(1, min(15, path + bias)))
+    return out, late
+
+
 def replay(rows):
     members = {}
     for _, s, d in rows:
@@ -149,16 +189,21 @@ def replay(rows):
             members.setdefault(d['player'], []).append(('rise', s, int(num(d, 'from')), int(num(d, 'to'))))
         if d.get('src') == 'server' and 'slot' in d and 'event' not in d and 'clock_lag' in d:
             frame = 1000.0 / (num(d, 'hz') or 60.0)
-            members.setdefault(d['player'], []).append(('row', s, int(num(d, 'delay') or 0), num(d, 'slack_min_ms'), frame))
-    print('%-12s %8s %8s %8s %6s' % ('member', 'real', 'old', 'spare', 'lates'))
+            members.setdefault(d['player'], []).append(('row', s, int(num(d, 'delay') or 0), num(d, 'slack_min_ms'), frame, d))
+    print('%-12s %8s %8s %8s %6s %8s %8s' % ('member', 'real', 'old', 'spare', 'lates', 'slack410', 'lates410'))
     mean = lambda xs: sum(xs) / len(xs)
+    uncounted = False   # a row with a slack but no slack_late: a server before PR #393, whose rows cannot show a rise of slack410
     for name, items in members.items():
         real = [item[2] for item in items if item[0] == 'row']
         if not real:
             continue
         old, _ = model(items, False)
         new, lates = model(items, True)
-        print('%-12s %8.2f %8.2f %8.2f %6d' % (name, mean(real), mean(old), mean(new), lates))
+        rules, rule_lates = model_slack(items)
+        uncounted = uncounted or any(item[0] == 'row' and item[3] is not None and 'slack_late' not in item[5] for item in items)
+        print('%-12s %8.2f %8.2f %8.2f %6d %8.2f %8d' % (name, mean(real), mean(old), mean(new), lates, mean(rules), rule_lates))
+    if uncounted:
+        print('slack410: rows with no slack_late (a server before PR #393) cannot show a rise; their late rows are in lates410')
 
 
 def main(argv):

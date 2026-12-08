@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <map>
 #include <vector>
 
@@ -97,13 +98,45 @@ namespace wotm_net::clock
     // the frames of lateness a member's delay may take on for what its round trip does not show (Slack, DelayAdvice)
     constexpr uint32_t kMaxSlackFrames = 2;
 
-    // A proposal for `frame` that arrives once the frames before `sealed` are sealed, later than its member's rollback window plus
-    // kMaxSlackFrames, was made by a game behind the sealed frames (a slow stage load, a hitch, a background tab), not slowed by its
-    // path: no delay brings it in time, so it is no slack
-    inline bool fromBehind(uint32_t sealed, uint32_t frame, uint32_t window)
+    // Whether a member's game keeps the sealed frames' pace, from its clock lag: the frames its game trails the sealed ones, by its
+    // proposals (Server::reach). Its proposals are slack only while it does. A game behind (its lag past its delay plus its window: a
+    // slow stage load, a hitch, a background tab) or slipping behind (the least lag of its last kRecent a frame or more above the least
+    // of the kRecent a kSpan before: a game just under real time) makes late proposals that no delay brings in time. A path's jitter
+    // leaves the least lag where it was, and a lag past a frame's slack shows as the game behind
+    class Pace
     {
-        return sealed > frame + window + kMaxSlackFrames;
-    }
+    public:
+        using Clock = std::chrono::steady_clock;
+        static constexpr std::chrono::milliseconds kSpan{3000}, kRecent{500};
+
+        void add(Clock::time_point at, int lag)
+        {
+            lags_.push_back({at, lag});
+            while (at - lags_.front().first > kSpan + kRecent)
+                lags_.pop_front();
+        }
+
+        bool keeping(Clock::time_point now, uint32_t delay, uint32_t window) const
+        {
+            if (lags_.empty())
+                return true;
+            if (lags_.back().second > static_cast<int>(delay + window))
+                return false;
+            const int none = std::numeric_limits<int>::max();
+            int recent = none, before = none;
+            for (const auto &[at, lag] : lags_)
+            {
+                if (now - at <= kRecent)
+                    recent = std::min(recent, lag);
+                else if (now - at >= kSpan && now - at <= kSpan + kRecent)
+                    before = std::min(before, lag);
+            }
+            return recent == none || before == none || recent - before < 1;
+        }
+
+    private:
+        std::deque<std::pair<Clock::time_point, int>> lags_;
+    };
 
     // The delay (frames) to advise a member from its own figures only: its round trip (the level RttWindow gives) and its rollback window.
     // A member without rollback runs frame G once the sealed G came back and samples its input at G's end, a frame later, for G + delay:
@@ -118,9 +151,11 @@ namespace wotm_net::clock
     // A member's slack: how long before its frame's deadline each proposal arrived (negative: late), over the last kWindow. It corrects the
     // advised delay for what the round trip does not show (the member's own frame time, its send loop, jitter on its uplink): one frame
     // more once more than kLateShare of a window's frames came late (a late proposal costs that press a frame, a frame of delay costs
-    // every press, so a few late ones are let be), and once every proposal of a full window came with more than a frame plus the margin to
-    // spare, as many frames less as the least of them had to spare beyond the margin (a stall's frames come back in one step), with at least a quarter of its frames' proposals in it, and the member is still sending. After a change of the
-    // delay (restart()) it ignores the proposals of the next kHold, which the member made before its delay moved (it moves a frame at a
+    // every press, so a few late ones are let be), and once the window's 5th percentile of proposals came with more than a frame plus the
+    // margin to spare, as many frames less as it had to spare beyond the margin (a stall's frames come back in one step, and one outlier,
+    // a phone's network hiccup, no longer holds them), with the window full: at least a quarter of its frames' proposals in it, and the
+    // member still sending. After a change of the delay (restart()) it ignores the proposals of the next kHold, which the member made
+    // before its delay moved (it moves a frame at a
     // time, on a quiet frame: LocalSchedule), then starts the window over. After a drop the slack made it lowers nothing more until the
     // member got there: a full second of its proposals (a quarter of its frames' at least) has a median slack within half a frame of
     // the window's before the drop less the frames dropped (a member in a busy fight may take many seconds, and until then its proposals
@@ -158,12 +193,13 @@ namespace wotm_net::clock
         // the slack of the proposals in the window now (ms): the least and the median; false with none
         bool summary(double &least, double &median) const
         {
-            double low = 0;
+            double low = 0, p5 = 0;
             int late = 0, n = 0;
-            return summary(least, median, low, late, n);
+            return summary(least, median, low, late, n, p5);
         }
-        // the same, with the tenth percentile, how many came late and how many there are: the shape of the tail the delay is set by
-        bool summary(double &least, double &median, double &low, int &late, int &n) const
+        // the same, with the tenth percentile, how many came late, how many there are and the fifth percentile: the shape of the tail the
+        // delay is set by (its fall goes by the fifth: change)
+        bool summary(double &least, double &median, double &low, int &late, int &n, double &p5) const
         {
             if (samples_.empty())
                 return false;
@@ -171,7 +207,7 @@ namespace wotm_net::clock
             for (const Sample &s : samples_)
                 v.push_back(s.ms);
             std::sort(v.begin(), v.end());
-            least = v.front(), median = v[v.size() / 2], low = v[v.size() / 10];
+            least = v.front(), median = v[v.size() / 2], low = v[v.size() / 10], p5 = v[v.size() / 20];
             late = static_cast<int>(std::count_if(v.begin(), v.end(), [](double ms) { return ms < 0.0; }));
             n = static_cast<int>(v.size());
             return true;
@@ -181,17 +217,12 @@ namespace wotm_net::clock
         int change(Clock::time_point now, double frameMs)
         {
             evict(now);
-            int late = 0;
-            double least = 1e9;
-            for (const Sample &s : samples_)
-            {
-                late += s.ms < 0.0 ? 1 : 0;
-                least = std::min(least, s.ms);
-            }
+            double least = 0, median = 0, low = 0, p5 = 0;
+            int late = 0, n = 0;
+            if (!summary(least, median, low, late, n, p5))
+                return 0;
             if (late > std::lround(kLateShare * std::chrono::duration<double, std::milli>(kWindow).count() / frameMs))
                 return 1;
-            if (samples_.empty())
-                return 0;
             if (reaching_ && now >= reachUntil_)
                 reaching_ = false;   // it never showed the target (its slack rose meanwhile): the window decides as usual
             if (reaching_)
@@ -215,7 +246,7 @@ namespace wotm_net::clock
             const double spanMs = std::chrono::duration<double, std::milli>(now - samples_.front().at).count();
             const bool full = now - samples_.front().at >= kWindow - kRecent && now - samples_.back().at <= kRecent &&
                               static_cast<double>(samples_.size()) * frameMs * 4.0 >= spanMs;
-            return full && least > frameMs + kMarginMs ? -static_cast<int>(std::floor((least - kMarginMs) / frameMs)) : 0;
+            return full && p5 > frameMs + kMarginMs ? -static_cast<int>(std::floor((p5 - kMarginMs) / frameMs)) : 0;
         }
 
     private:
@@ -239,8 +270,8 @@ namespace wotm_net::clock
     // A member's delay on the clock: its own path (adviseDelay of the rise level of its round trip, up at once; of the fall level plus a
     // fifth of a frame, down only below that, so a round trip on a frame boundary does not move it back and forth) plus the slack's bias,
     // which is held so the sum stays between 1 and kMaxDelayFrames (a bias past a bound would wind up and keep the delay there long after
-    // the path changed) and adds kMaxSlackFrames at most (lateness past that is a game behind the sealed frames, fromBehind, which no
-    // delay helps). Lateness seen while the path rises is that rise, which the path's part already covers: it adds no bias
+    // the path changed) and adds kMaxSlackFrames at most (lateness past that is a game behind the sealed frames, Pace, which no delay
+    // helps). Lateness seen while the path rises is that rise, which the path's part already covers: it adds no bias
     class DelayAdvice
     {
     public:
