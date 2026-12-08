@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <map>
 #include <utility>
+#include <vector>
 
 #include "wotm_lockstep.hpp"
 #include "wotm_net_proto.hpp"
@@ -113,32 +114,59 @@ namespace wotm_net
         return clock && seated ? proto::kMaxClockWindow : 0u;
     }
 
+    // How many of `wanted` blocks of `bytes` the allocator gives, asked one by one, each given back once counted: the states a device can
+    // hold. A device short of memory then runs with a smaller cap, or none, instead of failing at its first save into the last slot (a
+    // failed wasm allocation aborts the game)
+    template <class Alloc, class Release> uint32_t blocksThatFit(uint32_t wanted, size_t bytes, Alloc alloc, Release release)
+    {
+        std::vector<void *> got;
+        for (uint32_t k = 0; k < wanted; ++k)
+        {
+            void *p = alloc(bytes);
+            if (!p)
+                break;
+            got.push_back(p);
+        }
+        for (void *p : got)
+            release(p);
+        return static_cast<uint32_t>(got.size());
+    }
+
+    // The cap a device can hold `states` states for: the ring's cap + 2 and the one the window's timing uses (0: no room for a window)
+    inline uint32_t capThatFits(uint32_t cap, uint32_t states) { return states >= 4u ? std::min(cap, states - 3u) : 0u; }
+
     // The window a PC declares, from what it can afford each measuring window: down at once (a PC over budget slows the match), up only
-    // after two windows in a row with room, to the smaller of the two (one quiet window doesn't move it)
+    // after kRise windows in a row with room, to the least of them (one quiet window doesn't move it), and after a drop only after
+    // kRiseAfterDrop (a device that affords 1, 1 and 0 by turns would otherwise step its delay up and down every 30 s)
     class WindowChooser
     {
     public:
+        static constexpr uint32_t kRise = 2, kRiseAfterDrop = 4;
+
         uint32_t window() const { return window_; }
         uint32_t update(uint32_t affordable)
         {
             if (affordable <= window_)
             {
+                if (affordable < window_)
+                    needed_ = kRiseAfterDrop;
                 window_ = affordable;
-                room_ = 0;
+                run_ = 0;
                 return window_;
             }
-            if (room_ == 0)
-            {
-                room_ = affordable;
+            least_ = run_ == 0 ? affordable : std::min(least_, affordable);
+            if (++run_ < needed_)
                 return window_;
-            }
-            window_ = std::min(room_, affordable);
-            room_ = 0;
+            window_ = least_;
+            run_ = 0;
+            needed_ = kRise;
             return window_;
         }
 
     private:
         uint32_t window_ = 0;
-        uint32_t room_ = 0;   // what the previous window could afford, when it had room (0: no run with room)
+        uint32_t run_ = 0;      // windows in a row with room
+        uint32_t least_ = 0;    // the least of them could afford
+        uint32_t needed_ = kRise;
     };
 }

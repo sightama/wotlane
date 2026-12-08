@@ -621,6 +621,8 @@ namespace wotm_rollback
     namespace hybrid
     {
         constexpr uint32_t kNone = wotm_net::PredictedInputs::kNone;
+        // a state: the guest RAM in use (57 MB measured at 16 monsters) and the host pieces (scratchpad, context, sound: under 1 MB)
+        constexpr size_t kStateBytes = size_t(64) << 20, kStatePieceBytes = size_t(1) << 20;
         uint32_t g_cap = 0;           // WOTM_ROLLBACK: the most frames this PC may run past its newest confirmed input (0: lockstep)
         int g_fixedWindow = -1;       // WOTM_ROLLBACK_WINDOW
         bool g_mispredict = false;    // WOTM_ROLLBACK_MISPREDICT
@@ -861,7 +863,7 @@ namespace wotm_rollback
             }
             if (g_matchMode && g_matchPlayers >= 3)   // wotm_modes4.inc keeps the modes' counters (hits, continues, wins, scores) in host state no snapshot holds
             {
-                std::fprintf(stderr, "[rollback] WOTM_ROLLBACK with a game mode (WOTM_MODE=%d): off, today's lockstep\n", g_matchMode);
+                std::fprintf(stderr, "[rollback] off with a game mode (WOTM_MODE=%d): today's lockstep\n", g_matchMode);
                 return;
             }
             g_cap = cap;
@@ -878,8 +880,29 @@ namespace wotm_rollback
                 g_logFrom = static_cast<uint32_t>(std::strtoul(l, &end, 10));
                 g_logTo = *end == ',' ? static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 10)) : g_logFrom;
             }
+            // the states it keeps (the cap + 2 slots and the timing one), each the guest RAM in use and the host pieces: a device short of
+            // memory gets a smaller cap, or none, and each state's room is taken now, so no save allocates mid-fight (a failed wasm
+            // allocation aborts the game; with memory growth a failed malloc returns null, which the count sees)
+            const uint32_t states = wotm_net::blocksThatFit(g_cap + 3u, kStateBytes, [](size_t n) { return std::malloc(n); },
+                                                            [](void *p) { std::free(p); });
+            if (const uint32_t fits = wotm_net::capThatFits(g_cap, states); fits < g_cap)
+            {
+                std::fprintf(stderr, "[rollback] room for %u state(s) of %zu MB: cap %u -> %u%s\n", states, kStateBytes >> 20, g_cap, fits,
+                             fits ? "" : ", off");
+                g_cap = fits;
+                if (g_cap == 0)
+                    return;
+                g_fixedWindow = std::min(g_fixedWindow, static_cast<int>(g_cap));
+            }
             g_slots.resize(g_cap + 2u);
             g_slotFrame.assign(g_cap + 2u, kNone);
+            g_live.paged.reserve(kStateBytes);
+            g_live.bytes.reserve(kStatePieceBytes);
+            for (rb::Snapshot &s : g_slots)
+            {
+                s.paged.reserve(kStateBytes);
+                s.bytes.reserve(kStatePieceBytes);
+            }
             std::fprintf(stderr, "[rollback] on: up to %u frame(s) past the newest confirmed input%s\n", g_cap,
                          g_fixedWindow >= 0 ? (", fixed at " + std::to_string(g_fixedWindow)).c_str() : "");
         }
