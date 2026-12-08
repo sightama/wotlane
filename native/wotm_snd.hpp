@@ -537,8 +537,8 @@ public:
             load->lsn = lsn; load->start = hd.start; load->perCh = hd.perCh; load->inter = hd.inter; load->nch = hd.nch;
             load->read = rd;
             if (size_t(hd.perCh) * hd.nch >= kMusicBytes) {
-                if (frameLocked_) load->startFrame = frames_ + kMusicLoadFrames;
-                else load->notBefore = std::chrono::steady_clock::now() + std::chrono::milliseconds(musicLoadDelayMs_);
+                if (frameLocked_) { if (musicLoadFrames_) load->startFrame = frames_ + musicLoadFrames_; }
+                else if (musicLoadDelayMs_) load->notBefore = std::chrono::steady_clock::now() + std::chrono::milliseconds(musicLoadDelayMs_);
             }
             for (u32 c = 0; c < hd.nch; ++c) load->bytes[c] = std::make_shared<std::vector<u8>>(hd.perCh, u8(0));
             while (loads_.size() >= kStreamLoads && loads_.back()->done) loads_.pop_back();   // the oldest finished ones make room
@@ -555,8 +555,8 @@ public:
         for (u32 c = 0; c < hd.nch; ++c) sd.data[c] = load->bytes[c];
         return startStream(sd, vol, pan, group);
     }
-    // How long after it starts a piece of music (not frame locked) waits before it is read (tests shorten it)
-    void setMusicLoadDelayMs(u32 ms) { musicLoadDelayMs_ = ms; }
+    // How long after it starts a piece of music waits before it is read: `frames` game frames when frame locked, `ms` when not (0: not at all)
+    void setMusicLoadDelay(u32 frames, u32 ms) { musicLoadFrames_ = frames; musicLoadDelayMs_ = ms; }
     // Waits until every stream's samples are in (tests and the tools that record a stream to a file)
     void waitStreams() {
         std::unique_lock<std::mutex> lk(loadM_);
@@ -763,9 +763,9 @@ private:
         std::chrono::steady_clock::time_point notBefore{};   // music, not frame locked: the time from which it loads
     };
     static constexpr size_t kStreamLoads = 4;
-    // Music (a stream of 2 MB or more) is read once the stage is on screen: its downloads, on the browser, would otherwise be in the line with
-    // the stage's own. Frame locked (online) that is kMusicLoadFrames game frames after it starts; not frame locked (single player, no frame is
-    // counted) a delay from its start that the stage's last loads fit in. A voice or a short stream loads at once
+    // Music (a stream of 2 MB or more) on the page build is read once the stage is on screen: its downloads would otherwise be in the line
+    // with the stage's own. Frame locked (online) that is kMusicLoadFrames game frames after it starts; not frame locked (single player, no
+    // frame is counted) a delay from its start that the stage's last loads fit in. A desktop build reads at once, as does a voice or a short stream
     static constexpr size_t kMusicBytes = 2u << 20;
     static constexpr u32 kMusicLoadFrames = 30;
 
@@ -1427,7 +1427,11 @@ private:
     std::condition_variable loadCv_;
     std::thread loadThread_;
     bool loadStop_ = false, loadBusy_ = false, loadNow_ = false;   // loadNow_: every queued stream loads, whatever frame it is (waitStreams)
-    u32 musicLoadDelayMs_ = 2500;
+#ifdef __EMSCRIPTEN__
+    u32 musicLoadFrames_ = kMusicLoadFrames, musicLoadDelayMs_ = 2500;   // the page build: a download
+#else
+    u32 musicLoadFrames_ = 0, musicLoadDelayMs_ = 0;                      // a desktop build reads a file
+#endif
     std::atomic<u32> framesRun_{0};                                // frames_, for the loader thread
     int voiceHigh_ = 0;   // every used voice is below this index
     std::array<std::atomic<int>, 2> player_{{100, 100}};   // setPlayerVolume: this PC's effects and music percent

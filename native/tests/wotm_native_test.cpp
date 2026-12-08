@@ -1907,6 +1907,13 @@ namespace
         return f;
     }
 
+    // What the page build waits for and a desktop build does not: its streams are downloads, a desktop's are files on disk
+#ifdef __EMSCRIPTEN__
+    constexpr uint32_t kDefaultMusicFrames = 30, kDefaultMusicMs = 2500;
+#else
+    constexpr uint32_t kDefaultMusicFrames = 0, kDefaultMusicMs = 0;
+#endif
+
     // Music is big: its samples are read only once the game has run frames (the stage is on screen), so the downloads of a first fight
     // are the fight's; a voice or any small stream loads at once, and a tool that waits for the streams does not wait for frames
     TEST(sound_engine_big_stream_loads_after_the_stage_is_on_screen)
@@ -1925,6 +1932,7 @@ namespace
             return true;
         });
         e.setFrameLocked(true);
+        e.setMusicLoadDelay(30, 2500);
         const uint32_t voice = e.playStream(701, 0x400, 0, 1);
         CHECK(voice != 0);
         auto settle = [&](auto done) {
@@ -1957,10 +1965,36 @@ namespace
         settle([&] { return e.streamsLoaded(); });
         CHECK(e.streamsLoaded());
         CHECK(sectorsRead > voiceSectors);
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
         e.stopAll();
         e.setFrameLocked(false);
         e.setReader(nullptr);
     }
+
+#ifndef __EMSCRIPTEN__
+    TEST(sound_engine_music_loads_at_once_on_a_desktop_build)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 720 || sectors * 2048u > big.size())
+                return false;
+            std::memcpy(dst, big.data(), sectors * 2048u);
+            return true;
+        });
+        for (bool locked : {false, true})   // single player and online: no frame runs, no delay passes
+        {
+            e.setFrameLocked(locked);
+            CHECK(e.playStream(720, 0x400, 0, 1) != 0);
+            for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            CHECK(e.streamsLoaded());
+            e.stopAll();
+        }
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+#endif
 
     TEST(sound_engine_waitStreams_does_not_wait_for_frames_and_an_unlocked_engine_loads_music_after_a_delay)
     {
@@ -1973,13 +2007,14 @@ namespace
             return true;
         });
         e.setFrameLocked(true);
+        e.setMusicLoadDelay(30, 2500);
         CHECK(e.playStream(710, 0x400, 0, 1) != 0);
         e.waitStreams();   // returns although no frame has run
         CHECK(e.streamsLoaded());
         e.stopAll();
         e.setFrameLocked(false);
         // not frame locked (single player: no frames are counted): the music loads after a delay from its start (another stream: a finished load is shared)
-        e.setMusicLoadDelayMs(400);
+        e.setMusicLoadDelay(30, 400);
         const auto t0 = std::chrono::steady_clock::now();
         CHECK(e.playStream(711, 0x400, 0, 1) != 0);
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -1988,7 +2023,7 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(e.streamsLoaded());
         CHECK(std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(400));
-        e.setMusicLoadDelayMs(2500);
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
         e.stopAll();
         e.setReader(nullptr);
     }
