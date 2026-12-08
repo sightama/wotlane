@@ -36,7 +36,7 @@ try {
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
       await page.goto(`http://127.0.0.1:${web}/`);
-      await page.locator('#help:not([hidden])').waitFor({ state: 'attached', timeout: 15000 });
+      await page.locator('#helpPanel-keys tbody tr').first().waitFor({ state: 'attached', timeout: 15000 });   // controls_help.js has filled the section
       const wide = viewport.width >= 700;
       const start = await page.evaluate(() => ({ open: document.getElementById('helpFold').open, tall: document.getElementById('help').getBoundingClientRect().height, settings: document.getElementById('openSettings').getBoundingClientRect().top }));
       check(`${at}: starts ${wide ? 'open' : 'closed, one short line'}`, start.open === wide && (wide || start.tall < 80), JSON.stringify(start));

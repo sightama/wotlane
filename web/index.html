@@ -510,7 +510,8 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <ul id="chatLog" aria-live="polite"></ul>
       <div class="joinrow"><input id="chatText" maxlength="200" placeholder="Say something" aria-label="Chat message" autocomplete="off"><button id="chatSend">Send</button></div>
     </div>
-    <section id="help" hidden aria-labelledby="helpHeading">
+    <div class="row"><button id="openSettings">Settings</button><button id="openReport" hidden>Send report</button></div>
+    <section id="help" aria-labelledby="helpHeading">
       <h2 id="helpHeading">Controls</h2>
       <details id="helpFold">
         <summary>Controls <span class="hint">Keyboard and mouse, controller and touch</span></summary>
@@ -524,7 +525,6 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
         <div id="helpPanel-touch" role="tabpanel" aria-labelledby="help-touch" tabindex="0" hidden><table></table><ul></ul></div>
       </details>
     </section>
-    <div class="row"><button id="openSettings">Settings</button><button id="openReport" hidden>Send report</button></div>
     <p id="deviceNote" hidden role="note"></p>
     <p id="cloudNote" hidden role="note">This browser and your account both have new progress: choose which to keep in Settings, Saves.</p>
     <p id="firefoxTip" hidden role="note"><span id="firefoxTipText"></span> <button id="firefoxTipOk" type="button">Got it</button></p>

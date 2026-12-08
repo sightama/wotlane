@@ -56,7 +56,7 @@ function fillHelpTable(document, table, tab) {
 }
 
 // fills the section's tables and notes, wires the tabs (arrow keys move between them, Home and End go to the first and last) and opens the
-// first one; the section shows once it is filled, open on a wide screen
+// first one; the section opens on a wide screen
 function mountControlsHelp(document, matchMedia) {
   const tabs = helpTabs();
   const $ = (id) => document.getElementById(id);
@@ -83,7 +83,6 @@ function mountControlsHelp(document, matchMedia) {
   });
   show(firstHelpTab(matchMedia));
   $('helpFold').open = openAtStart(matchMedia);
-  $('help').hidden = false;
 }
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { helpTabs, firstHelpTab, openAtStart, mountControlsHelp };
