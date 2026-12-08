@@ -7536,27 +7536,37 @@ namespace
     }
 
     // a joiner still catching up plays no seat: its path doesn't count toward the lead the members are measured against, so a long round
-    // trip of its doesn't make the member look behind (held back or taken out as slow)
+    // trip of its doesn't make the member look behind (held back or taken out as slow). The joiner's delay is cut by the member's
+    // rollback window, so its path runs that many frames past its own inputs: counted, it would be the lead, the member that many
+    // frames behind it. The server's own measure of that, each window's behind_max, is exact with one member: no machine's load moves it
     TEST(world_joiner_catching_up_moves_no_members_holdback)
     {
+        const fs::path dir = tempDir("joinerholdback");
         ServerConfig cfg = worldConfig();
+        cfg.diagDir = dir.string();
+        cfg.diagEveryMs = 500;
         RunningServer rs(cfg);
         LineSocket a, b;
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
+        ana->client.setBudget(3);
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;   // gets the state and never says ready
         std::string err;
         CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
         rs.server.setTestRtt(250);
-        const size_t from = ana->waits.size();
         std::this_thread::sleep_for(std::chrono::seconds(6));
         rs.server.setTestRtt(0);
         CHECK(!ana->failed && ana->client.status() == Status::Running);
-        double waited = 0;
-        for (size_t i = from; i < ana->waits.size(); ++i)
-            waited += ana->waits[i];
-        CHECK(waited < 500.0);
+        int windows = 0, behind = 0;
+        std::istringstream diag(readDiagDir(dir));
+        for (std::string line; std::getline(diag, line);)
+            if (line.find(" player=Ana slot=") != std::string::npos && line.find(" behind_max=") != std::string::npos)
+            {
+                ++windows;
+                behind += line.find(" behind_max=0 ") == std::string::npos;
+            }
+        CHECK(windows >= 6 && behind == 0);
     }
 
     // a joiner's Window (a hostile one, or its own rollback) changes nothing for the fight's other joiners
