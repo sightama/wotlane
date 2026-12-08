@@ -260,5 +260,5 @@ Measured on the final step 3 tree (`build_dev` 64 MB and `build_server` 128 MB, 
 |---|---|---|---|
 | 1. scanner and site list | 107 reach the slots (lui forms): 80 have a site, 22 read only the scalar fields, 5 only fixed entries; 100 have a site in all (20 more reach `m_monsters` through a loaded `TheGame` pointer, which the lui count misses) | 216: 109 value (S), 104 `m_monsters` (M), 3 `m_slotInteractive` (I) | done |
 | 2. recompiler seam | 100 functions carry the remaps | 216 translated (`remap sites translated: 216`) | done |
-| 3. native table, hooks | 2 constant-bound ctor/init hooks (`ps2___7TheGame`, `InitBeforeDbLoad`), 9 `EnemyInfo` hooks (`[24][23]` at `0x7F89000`), `Ai::updateOpponentList` (15 nearest), rollback range `[0x7F00000, 0x7F90000)`, folded state/net hash, spill cap at `0x7EEE000`, `WOTM_PAST16=1` gate | 216 translated; 17 slots formed and synctested at 0 mismatches | done (PRs #379, #389, PR 3) |
+| 3. native table, hooks | 2 constant-bound ctor/init hooks (`ps2___7TheGame`, `InitBeforeDbLoad`), 9 `EnemyInfo` hooks (`[24][23]` at `0x7F89000`), `Ai::updateOpponentList` (15 nearest), rollback range `[0x7F00000, 0x7F90000)`, folded state/net hash, spill cap at `0x7EEE000`, `WOTM_PAST16=1` gate | 216 translated; 17 slots formed and synctested at 0 mismatches | done (PRs #379, #389, #400) |
 | 4. 20 monsters | | | |
