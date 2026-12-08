@@ -2127,6 +2127,123 @@ namespace
         CHECK(differ == 0);
     }
 
+    // A voice's unheard samples in stretches (wotm::snd::advanceUnheard) leave the voice and its block history ring byte for byte where
+    // the same samples one at a time (VoiceState::run<false>) leave them: random ADPCM data (1 to 40 blocks, end, end and repeat, loop
+    // start flags, flags honored or not, a stream's samples still arriving), pitch 0 to 0xffff with the edges of the stretch arithmetic,
+    // the envelope on or off in every phase near its thresholds and counter overflow, a pitch counter out of range as a bad restore could
+    // bring, and between chunks of 1 to 2000 samples what a tick does: a pitch change, key off, key on, a pause
+    TEST(sound_voice_unheard_stretches_match_one_sample_at_a_time)
+    {
+        using namespace wotm::snd;
+        uint64_t state = 0x9E3779B97F4A7C15ull;
+        const auto next = [&state]() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            return uint32_t(state >> 16);
+        };
+        const auto pick = [&next](uint32_t n) { return next() % n; };
+        struct Voice
+        {
+            VoiceState v;
+            std::vector<BlockHistory> hist;
+            BlockHistory *ring() { return hist.empty() ? nullptr : hist.data(); }
+        };
+        const auto same = [](const Voice &a, const Voice &b) {
+            return std::memcmp(&a.v, &b.v, sizeof a.v) == 0 && a.hist.size() == b.hist.size() &&
+                   (a.hist.empty() || std::memcmp(a.hist.data(), b.hist.data(), a.hist.size() * sizeof(BlockHistory)) == 0);
+        };
+        const auto randomPitch = [&]() -> u16 {
+            static const u16 special[] = {0, 1, 2, 0x7ff, 0x800, 0x1000, 0x1001, 0x2000, 0x2fff, 0x3000, 0x3ffe, 0x3fff, 0x4000, 0xffff};
+            return pick(3) == 0 ? special[pick(sizeof special / sizeof special[0])] : u16(next());
+        };
+        const auto randomEnvelope = [&](Adsr &a) {
+            a.reg = next() ^ (next() << 16);
+            switch (pick(6))
+            {
+            case 0: a.attack(); break;
+            case 1: a.attack(); a.phase = Adsr::Decay; a.update(); break;
+            case 2: a.attack(); a.phase = Adsr::Sustain; a.update(); break;
+            case 3: a.attack(); a.release(); break;
+            case 4: a.stop(); break;
+            default: a.attack(); break;
+            }
+            if (pick(2))
+            {
+                const s32 levels[] = {0, 1, 0x5fff, 0x6000, 0x6001, 0x7ffe, 0x7fff, a.target - 1, a.target, a.target + 1};
+                a.level = std::clamp<s32>(pick(2) ? levels[pick(10)] : s32(pick(0x8000)), 0, 0x7fff);
+                a.counter = pick(2) ? 0x800000u - 1u - pick(64) : pick(0x800000);
+            }
+        };
+        long chunks = 0, differ = 0, deaths = 0;
+        std::vector<u8> data;
+        for (int c = 0; c < 30000; ++c)
+        {
+            const unsigned blocks = 1 + pick(40);
+            data.assign(blocks * 16u, 0);
+            for (unsigned b = 0; b < blocks; ++b)
+            {
+                u8 *p = data.data() + b * 16u;
+                p[0] = u8(pick(5) << 4 | pick(13));
+                const uint32_t f = pick(10);
+                p[1] = f < 6 ? 0 : f == 6 ? 4 : f == 7 ? 1 : f == 8 ? 3 : u8(pick(8));
+                for (int i = 2; i < 16; ++i)
+                    p[i] = u8(next());
+            }
+            if (pick(2))
+                data[(blocks - 1) * 16u + 1] |= pick(2) ? 1 : 3;   // an end, or an end and a repeat, on the last block
+            const u32 avail = pick(4) == 0 ? u32(pick(blocks * 16u + 1)) : ~0u;   // a stream still arriving
+            Voice a;
+            a.v.src.size = blocks * 16u;
+            a.v.src.honorFlags = pick(5) ? 1 : 0;
+            a.v.used = 1;
+            a.v.envelope = pick(4) ? 1 : 0;
+            a.v.pitch = randomPitch();
+            if (pick(2))
+                a.hist.assign(kHistoryBlocks, BlockHistory{});
+            randomEnvelope(a.v.adsr);
+            a.v.keyOn(data.data(), avail, a.ring());
+            if (pick(3) == 0)
+                randomEnvelope(a.v.adsr);   // a phase, level or counter that keyOn would not leave
+            if (pick(8) == 0)
+                a.v.counter = pick(0x10000);   // out of range: both paths must step one sample at a time
+            if (pick(20) == 0)
+                a.v.paused = 1;
+            Voice b = a;
+            const unsigned nChunks = 1 + pick(12);
+            for (unsigned k = 0; k < nChunks; ++k)
+            {
+                const unsigned n = pick(4) == 0 ? 1 + pick(8) : 1 + pick(pick(5) == 0 ? 2000 : 200);
+                const bool wasDead = a.v.dead;
+                s32 l = 0, r = 0;
+                for (unsigned i = 0; i < n && !a.v.dead && !a.v.paused; ++i)
+                    a.v.run<false>(l, r, data.data(), avail, a.ring(), 0, 0);
+                advanceUnheard(b.v, n, data.data(), avail, b.ring());
+                ++chunks;
+                deaths += (!wasDead && a.v.dead) ? 1 : 0;
+                if (!same(a, b))
+                {
+                    ++differ;
+                    break;
+                }
+                switch (pick(8))
+                {
+                case 0: a.v.pitch = b.v.pitch = randomPitch(); break;
+                case 1: a.v.keyOff(); b.v.keyOff(); break;
+                case 2:
+                    a.v.keyOn(data.data(), avail, a.ring());
+                    b.v.keyOn(data.data(), avail, b.ring());
+                    break;
+                case 3: a.v.paused = b.v.paused = u8(!a.v.paused); break;
+                default: break;
+                }
+            }
+        }
+        CHECK(chunks > 150000);
+        CHECK(deaths > 1000);   // the voices' ends and envelope stops are reached, not only long sustains
+        CHECK(differ == 0);
+    }
+
     // A two-channel .VPK whose last turn is partial (every one on the disc): the left channel's last piece is padded to a whole turn on
     // the disc and the right channel's comes after the padding. Both channels load whole
     TEST(sound_engine_stream_loads_both_channels_of_a_partial_last_turn)
