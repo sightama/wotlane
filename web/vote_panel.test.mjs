@@ -4,9 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { freeSpot, votePlace } from './vote_panel.js';
-import { voiceButtonRects } from './voice_keys.js';
+import { voiceButtonRects, voteRooms } from './voice_keys.js';
 
-const { ZONE, layoutFor, fitOnScreen, rectOf, unitFor, zonesFor } = createRequire(import.meta.url)('./touch.js');
+const { layoutFor, fitOnScreen, rectOf, unitFor, zonesFor } = createRequire(import.meta.url)('./touch.js');
 
 const edges = (r) => ({ left: r.left, top: r.top, right: r.left + r.width, bottom: r.top + r.height });
 const stickZone = (vw, vh, mirror) => edges(zonesFor(mirror, vw, vh).stick);
@@ -15,8 +15,8 @@ const stickZone = (vw, vh, mirror) => edges(zonesFor(mirror, vw, vh).stick);
 function controls(vw, vh, { scale = 1, mirror = false, place = {} } = {}) {
   const u = unitFor(vh, scale);
   const drawn = layoutFor({ mirror, place }).map((item) => rectOf(fitOnScreen(item, vw, vh, u), vw, vh, u));
-  const split = ZONE.split * vw;
-  const voice = voiceButtonRects({ vw, vh, u, taken: [...drawn, stickZone(vw, vh, mirror)], side: mirror ? { left: 0, right: vw - split } : { left: split, right: vw } });
+  const taken = [...drawn, stickZone(vw, vh, mirror)];
+  const voice = voiceButtonRects({ vw, vh, u, taken, mirror, keep: voteRooms(vw, vh, taken, mirror) });
   return [...drawn, ...Object.values(voice).filter(Boolean)];
 }
 // what the page measures for each shape of the panel (index.html): a three column grid a third wide, the same with 32px buttons, one slim row
@@ -26,7 +26,7 @@ const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bot
 const MOVED_TRIANGLE = { triangle: { x: 2.5, y: 6.7 } };
 const BOTH_SIDES = { triangle: { x: 2.5, y: 6.7 }, square: { x: 14, y: 3 }, circle: { x: 17, y: 5.5 } };
 const cases = [];
-for (const [vw, vh] of [[640, 360], [740, 360]]) {
+for (const [vw, vh] of [[568, 320], [640, 360], [740, 360]]) {
   for (const scale of [1, 1.2]) for (const mirror of [false, true]) cases.push([`${vw}x${vh} size ${scale}${mirror ? ' left handed' : ''}`, vw, vh, { scale, mirror }]);
 }
 cases.push(['844x390 triangle moved under R2', 844, 390, { place: MOVED_TRIANGLE }], ['844x390 face buttons moved into both sides', 844, 390, { place: BOTH_SIDES }],
@@ -58,4 +58,12 @@ test('no spot when the panel fits nowhere', () => {
   assert.equal(freeSpot(400, 200, [{ left: 0, top: 0, right: 400, bottom: 100 }], 120, 120, [8, 272]), null);
   assert.equal(freeSpot(400, 200, [], 120, 300, [8]), null);   // taller than the screen
   assert.equal(freeSpot(400, 200, [{ left: 0, top: 0, right: 400, bottom: 100 }], 120, 40, [8], 50), null);   // only free below maxTop
+});
+
+test('the slim row tries its narrowest, 200 pixels, whatever its own width: a 200 pixel gap at the top edge takes it', () => {
+  const vw = 932, vh = 430, h = 28;
+  // everything blocked but a gap at y 40 to 68, from 8 pixels in from the face side's edge, 200 pixels wide (and its 4 pixel gaps)
+  const taken = [{ left: 0, top: 0, right: vw, bottom: 36 }, { left: 0, top: 36, right: vw - 8 - 200 - 4, bottom: vh }, { left: 0, top: 72, right: vw, bottom: vh }];
+  const p = votePlace(vw, vh, taken, { left: 0, top: vh, right: 1, bottom: vh + 1 }, false, { grid: { w: 300, h: 96 }, compact: { w: 300, h: 72 }, strip: { w: 549, h } });
+  assert.deepEqual([p.layout, p.left, p.top, p.width], ['strip', vw - 8 - 200, 40, 200]);
 });

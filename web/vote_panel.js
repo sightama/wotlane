@@ -33,7 +33,10 @@ export function votePlace(vw, vh, taken, stick, mirror, sizes) {
     if (spot) return { layout, ...spot, width: w, height: h };
   }
   const h = sizes.strip.h;
-  for (let w = Math.min(sizes.strip.w, vw - 2 * EDGE); w >= MIN_STRIP; w -= 20) {
+  // as wide as it fits, in 20 pixel steps from its own width, and last exactly MIN_STRIP (the voice buttons keep a room that wide for it)
+  const widths = [];
+  for (let w = Math.min(sizes.strip.w, vw - 2 * EDGE); w > MIN_STRIP; w -= 20) widths.push(w);
+  for (const w of [...widths, MIN_STRIP]) {
     const lefts = [];
     for (let x = 0; x <= vw - 2 * EDGE - w; x += 8) lefts.push(mirror ? EDGE + x : vw - EDGE - w - x);
     const spot = freeSpot(vw, vh, blocked, w, h, lefts, vh / 4);

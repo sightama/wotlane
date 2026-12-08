@@ -524,6 +524,9 @@ for (const [view, viewport, opts, min, touch, shape] of [['desktop', { width: 12
   ['size 1.2 left handed phone 640x360', { width: 640, height: 360 }, phone, 44, { scale: 1.2, mirror: true }, 'strip'],
   ['size 1.2 phone 740x360', { width: 740, height: 360 }, phone, 44, { scale: 1.2 }],
   ['size 1.2 left handed phone 740x360', { width: 740, height: 360 }, phone, 44, { scale: 1.2, mirror: true }],
+  ['phone 568x320', { width: 568, height: 320 }, phone, 44, null], ['left handed phone 568x320', { width: 568, height: 320 }, phone, 44, { mirror: true }],
+  ['size 1.2 phone 568x320', { width: 568, height: 320 }, phone, 44, { scale: 1.2 }], ['size 1.2 left handed phone 568x320', { width: 568, height: 320 }, phone, 44, { scale: 1.2, mirror: true }],
+  ['size 1.2 phone 932x430', { width: 932, height: 430 }, phone, 44, { scale: 1.2 }], ['size 1.2 left handed phone 932x430', { width: 932, height: 430 }, phone, 44, { scale: 1.2, mirror: true }],
   ['triangle moved under R2 phone 844x390', { width: 844, height: 390 }, phone, 44, { place: MOVED_TRIANGLE }],
   ['left handed, triangle moved phone 844x390', { width: 844, height: 390 }, phone, 44, { mirror: true, place: MOVED_TRIANGLE }],
   ['buttons moved into both sides phone 844x390', { width: 844, height: 390 }, phone, 44, { place: BOTH_SIDES }],
@@ -588,6 +591,13 @@ for (const [view, viewport, opts, min, touch, shape] of [['desktop', { width: 12
     const hit = [...boxes.touch, ['kills and deaths', boxes.kd]].filter(([, b]) => overlaps(boxes.vote, b)).map(([id, b]) => `${id} at ${span(b)}`);
     expect(!hit.length, `vote spans ${span(boxes.vote)} and covers ${hit.join(', ')}`);
     if (opts.hasTouch) expect(boxes.touch.length >= 17 && ['TALK', 'MIC', 'MENU'].every((id) => boxes.touch.some(([t]) => t === id)), `only ${boxes.touch.length} touch controls and voice places measured`);
+  });
+  if (opts.hasTouch) await check(`[vote, ${view}] TALK, MIC and VOICE stay out of the middle third of the view and off the stick's zone`, async () => {
+    drawn();
+    const voice = boxes.touch.filter(([id]) => ['TALK', 'MIC', 'MENU'].includes(id));
+    const middle = { left: viewport.width / 3, right: viewport.width * 2 / 3, top: 0, bottom: viewport.height };
+    const bad = voice.filter(([, b]) => overlaps(b, middle) || overlaps(b, boxes.stick)).map(([id, b]) => `${id} at ${span(b)}`);
+    expect(voice.length === 3 && !bad.length, `${voice.length} voice places; ${bad.join(', ')}`);
   });
   if (opts.hasTouch) await check(`[vote, ${view}] the vote stays off the stick's zone`, async () => {
     drawn();

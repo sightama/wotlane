@@ -204,8 +204,8 @@ try {
           await cara.evaluate(([sc, m]) => { const o = window.wotTouch.overlay; Object.assign(o.settings, { scale: sc, mirror: m }); o.apply(); }, [scale, mirror]);
           // the buttons take their places on the page's next quarter second tick: waited for (a busy machine runs late), then measured
           await until(() => cara.evaluate(() => {
-            const o = window.wotTouch.overlay, z = o.zoneLeft.getBoundingClientRect(), m = document.getElementById('voiceMenu').getBoundingClientRect();
-            return document.getElementById('voiceMenu').classList.contains('touch') && (o.settings.mirror ? m.right <= z.left : m.left >= z.right);
+            const o = window.wotTouch.overlay, m = document.getElementById('voiceMenu').getBoundingClientRect();
+            return document.getElementById('voiceMenu').classList.contains('touch') && (o.settings.mirror ? m.right <= innerWidth / 3 : m.left >= innerWidth * 2 / 3);
           }), 3000);
           await sleep(300);
           const r = await cara.evaluate(() => {
@@ -222,6 +222,7 @@ try {
             const name = ['TALK', 'MIC', 'VOICE'][i];
             if (!m) return misses.push(`${where}: ${name} not shown`);
             const offStick = r.mirror ? m.right <= r.zone.left : m.left >= r.zone.right;
+            if (m.right > w / 3 && m.left < w * 2 / 3) misses.push(`${where}: ${name} over the middle third ${JSON.stringify(m)}`);
             const over = [r.zone, r.circle, ...r.others, ...r.mine.filter((x, j) => x && j !== i)].filter((c) => overlaps(m, c));
             if (!offStick || over.length || m.left < 0 || m.top < 0 || m.right > w || m.bottom > h) misses.push(`${where}: ${name} ${JSON.stringify(m)}`);
           });
@@ -230,7 +231,7 @@ try {
         }
       }
     }
-    check('phone 568x320 to 932x430, sizes 1.0 to 1.4, either hand: TALK, MIC and VOICE off the stick side, clear of its zone and resting circle, the controls, the counter and each other',
+    check('phone 568x320 to 932x430, sizes 1.0 to 1.4, either hand: TALK, MIC and VOICE off the stick side and the middle third, clear of its zone and resting circle, the controls, the counter and each other',
       misses.length === 0, misses.slice(0, 6).join('; '));
     await cara.evaluate(() => { const o = window.wotTouch.overlay; Object.assign(o.settings, { scale: 1, mirror: false }); o.apply(); });
     await cara.setViewportSize({ width: 740, height: 360 });

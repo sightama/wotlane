@@ -785,7 +785,9 @@ under MIC on a phone) opens a menu: turn voice on or off, push to talk or open m
 the choice is kept in the browser and applies at once. Push to talk is held by a key (V by default; Settings, Voice changes it and refuses
 a key the game's buttons or the browser use), an optional controller button (none by default; the Guide button is the only one the game
 leaves free), **Hold to talk** in the voice line, or **TALK** on a touch screen (MIC under it mutes, VOICE under that opens the menu). The three are placed among the touch controls as
-drawn, never on the stick's half of the screen (the stick floats where the thumb lands), clear of the controls and the counter
+drawn, in the face buttons' third of the screen from its outer edge inward (never the middle third, the view, nor the stick's side, where
+the stick floats under the thumb), clear of the controls and the counter, leaving the world vote one of its rooms (grid, 32px grid or slim row) where they fit elsewhere;
+smaller where the screen is cramped, and as a last resort one row of small buttons at the top edge
 (`web/touch_room.js`, `web/voice_keys.js` voiceButtonRects); things placed over the game avoid them through `reservedRects`. **Mute mic** in the fight (bottom left, over the badge) stops sending until it is pressed again. The keys and buttons are listed
 in Settings, Controls, Voice chat (`web/controls.js` voiceRows). In the lobby everyone is heard at full volume; in the fight a voice is as
 loud as the two monsters are close and comes from the side of the screen it is on. A player who refuses the microphone still hears
