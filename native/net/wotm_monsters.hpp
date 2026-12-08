@@ -20,6 +20,7 @@ namespace wotm_monsters
     inline int firstCostume(int monster) { return monster == 13 ? 1 : 0; }
 
     constexpr int kMaxList = 16;
+    constexpr int kFitsCap = 24;   // matches wotm::bigfight::kMaxSlots24 (checked by static_assert in wotm_overrides.cpp)
 
     // A fight holds the game's players (TheGame::m_monsters[0..3]) and up to 12 AIs ([4..15]): with p players, p + 12 monsters. A
     // lobby's seats past the fourth are AIs on the players' pads, so seats count as min(seats, 4) players here.
@@ -36,9 +37,9 @@ namespace wotm_monsters
     // doesn't fit, *bad gets the index of the first entry with no files.
     inline bool fits(const int *monsters, const int *asked, int n, int *bad = nullptr)
     {
-        if (n > kMaxList)
-            n = kMaxList;
-        int given[kMaxList];
+        if (n > kFitsCap)
+            n = kFitsCap;
+        int given[kFitsCap];
         auto taken = [&](int i, int c) {
             for (int j = 0; j < n; ++j)
                 if (j != i && given[j] == c && monsters[j] == monsters[i])

@@ -10324,6 +10324,117 @@ TEST(bigfight_limits)
     CHECK(bf::big(9) == true);
 }
 
+TEST(bigfight_past16_table_layout_and_address_helpers)
+{
+    constexpr uint32_t kGame = 0x2B35A0u;
+    CHECK(bf::kRetailSlots == 16u);
+    CHECK(bf::kExtraSlotCount == 8u);
+    CHECK(bf::kMaxSlots24 == 24u);
+    CHECK(bf::kExtraTableEnd == bf::kExtraInteractives + 0x20u);
+    CHECK(bf::kExtraTablePageEnd == 0x7F89000u);
+    CHECK(bf::kExtraWindowLo == bf::kExtraSlots - bf::kSlotStride - 0xB80u);
+    CHECK(bf::kSpillLimit == (bf::kExtraWindowLo & ~0xFFFu));
+    CHECK(bf::slotAddr(kGame, 0) == kGame + 0xB80u);
+    CHECK(bf::slotAddr(kGame, 15) == kGame + 0xB80u + 15u * bf::kSlotStride);
+    CHECK(bf::slotAddr(kGame, 16) == bf::kExtraSlots);
+    CHECK(bf::slotAddr(kGame, 23) == bf::kExtraSlots + 7u * bf::kSlotStride);
+    CHECK(bf::monsterEntryAddr(kGame, 0) == kGame + 0x120380u);
+    CHECK(bf::monsterEntryAddr(kGame, 15) == kGame + 0x1203BCu);
+    CHECK(bf::monsterEntryAddr(kGame, 16) == bf::kExtraMonsters);
+    CHECK(bf::monsterEntryAddr(kGame, 23) == bf::kExtraMonsters + 28u);
+    CHECK(bf::interactiveEntryAddr(kGame, 0) == kGame + 0x1203FCu);
+    CHECK(bf::interactiveEntryAddr(kGame, 15) == kGame + 0x120438u);
+    CHECK(bf::interactiveEntryAddr(kGame, 16) == bf::kExtraInteractives);
+    CHECK(bf::interactiveEntryAddr(kGame, 23) == bf::kExtraInteractives + 28u);
+
+    std::vector<uint8_t> ram(bf::kExtraTablePageEnd, 0xA5u);
+    bf::clearExtraArrays(ram.data());
+    CHECK(ram[bf::kExtraMonsters - 1u] == 0xA5u);
+    for (uint32_t i = 0; i < 0x20u; ++i)
+    {
+        CHECK(ram[bf::kExtraMonsters + i] == 0u);
+        CHECK(ram[bf::kExtraInteractives + i] == 0u);
+    }
+    CHECK(ram[bf::kExtraTableEnd] == 0xA5u);
+}
+
+TEST(bigfight_past16_gate_refuses_64mb_and_tables_that_cannot_hold_slot_17)
+{
+    constexpr uint32_t k64 = 0x4000000u, k128 = 0x8000000u;
+    CHECK(!bf::Past16Gate::hasRam(k64));
+    CHECK(bf::Past16Gate::hasRam(k128));
+    // 64 MB runtime always refuses past 16
+    CHECK(bf::Past16Gate::tableCap(4, k64, true, true) == 16);
+    CHECK(bf::Past16Gate::tableCap(2, k64, true, true) == 14);
+    // flag off never exceeds retail bigfight cap
+    CHECK(bf::Past16Gate::tableCap(4, k128, false, true) == 16);
+    CHECK(bf::Past16Gate::tableCap(2, k128, false, true) == 14);
+    // without widened EnemyInfo/m_opponents, refuses slot 17 even with flag on in 128 MB
+    CHECK(bf::Past16Gate::tableCap(4, k128, true, false) == 16);
+    CHECK(bf::Past16Gate::tableCap(2, k128, true, false) == 14);
+    // with widened EnemyInfo/m_opponents, CostumeLend (4 borrowed words: m_costume[13..16]) holds 15 AI-path entries
+    CHECK(bf::Past16Gate::tableCap(1, k128, true, true) == 16);
+    CHECK(bf::Past16Gate::tableCap(2, k128, true, true) == 17);
+    CHECK(bf::Past16Gate::tableCap(3, k128, true, true) == 17);
+    CHECK(bf::Past16Gate::tableCap(4, k128, true, true) == 17);
+}
+
+TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
+{
+    constexpr uint32_t k64 = 0x4000000u, k128 = 0x8000000u;
+    // 64 MB refuses
+    bf::Past16Gate g64{k64};
+    CHECK(!g64.arm(17, 2, true, true));
+    CHECK(!g64.armed && !g64.onInitBeforeDbLoad());
+
+    // 128 MB before startup constructor refuses
+    bf::Past16Gate g{k128};
+    CHECK(!g.arm(17, 2, true, true));
+    CHECK(!g.onInitBeforeDbLoad());
+
+    g.constructed = true;
+    static_assert(wotm_monsters::kFitsCap == bf::kMaxSlots24, "WOTM_MATCH parser cap matches past-16 native slot table");
+    // fights whose slots and m_monsters[4 + ai] indices stay within 0..15 never arm g_wotmSlotsPast16
+    CHECK(g.arm(8, 2, true, true));
+    CHECK(!g.armed && !g.onInitBeforeDbLoad());
+    CHECK(g.arm(13, 1, true, true));   // 1 player + 12 AIs -> m_monsters[4..15]
+    CHECK(!g.armed && !g.onInitBeforeDbLoad());
+    CHECK(g.arm(16, 4, true, true));   // 4 players + 12 AIs -> m_monsters[0..15]
+    CHECK(!g.armed && !g.onInitBeforeDbLoad());
+    // fights with >12 AIs write m_monsters[16+] even when total monsters <= 16: must arm (or refuse without flag/widened tables)
+    CHECK(!g.arm(16, 2, false, true));   // 2 players + 14 AIs: refused without flag
+    CHECK(!g.arm(14, 1, false, true));   // 1 player + 13 AIs: refused without flag
+    CHECK(!g.arm(16, 2, true, false));   // refused before tables widened
+    CHECK(g.arm(16, 2, true, true));     // 2 players + 14 AIs -> m_monsters[16..17]: must arm
+    CHECK(g.armed && !g.active);
+    CHECK(g.arm(14, 1, true, true));     // 1 player + 13 AIs -> m_monsters[16]: must arm
+    CHECK(g.armed && !g.active);
+    CHECK(g.arm(15, 2, true, true));     // 2 players + 13 AIs -> m_monsters[16]: must arm
+    CHECK(g.armed && !g.active);
+    // refuses >16 when flag is off, or tables are not widened, or count exceeds CostumeLend cap
+    CHECK(!g.arm(17, 2, false, true));
+    CHECK(!g.arm(17, 2, true, false));
+    CHECK(!g.arm(18, 2, true, true));
+    CHECK(!g.arm(17, 1, true, true));
+    // valid 17-monster fight with 2 players: arms at setup, activates at InitBeforeDbLoad, clears active on teardown
+    CHECK(g.arm(17, 2, true, true));
+    CHECK(g.armed && !g.active);
+    CHECK(g.onInitBeforeDbLoad());
+    CHECK(g.active);
+    // teardown clears active (g_wotmSlotsPast16) while keeping armed for the retail restart/rematch path
+    // (finishedMultPlayBattleLevel row 1 sets m_inMenus=1 -> ps2_main reruns InitBeforeDbLoad without userintMain/setFight)
+    CHECK(!g.onTeardown());
+    CHECK(!g.active && g.armed);
+    // rematch: InitBeforeDbLoad after teardown re-activates the flag
+    CHECK(g.onInitBeforeDbLoad());
+    CHECK(g.active);
+    CHECK(!g.onTeardown());
+    CHECK(!g.active && g.armed);
+    // next setFight with a normal fight disarms cleanly
+    CHECK(g.arm(8, 4, true, true));
+    CHECK(!g.armed && !g.onInitBeforeDbLoad());
+}
+
 // ---- seats 9 to 16: their pad read through the input library's port 7, borrowed around loadPadInputs (wotm_padports.hpp) ----
 
 namespace pp = wotm::padports;
