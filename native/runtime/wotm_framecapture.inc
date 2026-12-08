@@ -887,7 +887,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
     static float prevMats[wotm_live::kMaxViews][16];
     static bool havePrev = false;
     sn.fxRam = wotm::Particles::shadowRam(ram, multi ? fxAll : sn.fx, multi && havePrev ? &prevMats[0][0] : nullptr);
-    sn.fxRamSize = sn.fxRam ? ram.size : 0;
+    sn.fxRamSize = sn.fxRam ? wotm::Particles::shadowBytes(ram) : 0;
     for (int k = 0; k < wotm_live::kMaxViews * 16; ++k)
         prevMats[k / 16][k % 16] = ram.f32(wotm::fxaddr::viewPrevMat + 4u * uint32_t(k));
     havePrev = true;

@@ -212,7 +212,7 @@ static void playRange(In &in, uint8_t *fxRam, uint32_t fxRamSize)
 // A thin spectator's copy of the particle RAM (the round trip's too): played frames write what their particles' drawing reads into it
 static uint8_t *particleRam()
 {
-    static const std::unique_ptr<uint8_t[]> ram(new uint8_t[PS2_RAM_SIZE]());
+    static const std::unique_ptr<uint8_t[]> ram(new uint8_t[wotm::Particles::kShadowBytes]());
     return ram.get();
 }
 // a count read from the bytes, refused past what they could hold (every element takes more than a byte); the elements are then read
@@ -447,7 +447,7 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSo
         return false;
     uint8_t *fxRam = particleRam();
     for (uint32_t i = 0; i < n && in.ok(); ++i)
-        playRange(in, fxRam, PS2_RAM_SIZE);
+        playRange(in, fxRam, wotm::Particles::kShadowBytes);
     in(s.fxCam);
     in(more.sound);
     in(more.turn);
@@ -458,11 +458,11 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSo
     // shadowRam writes the views' previous matrices over their range: the copy's, which came in it. Without a shadow copy (all of them
     // still held) no particles: the drawing would read the game's RAM, stopped at the fight's first frame
     if (!s.fx.empty())
-        s.fxRam = wotm::Particles::shadowRam(wotm::Ram{fxRam, PS2_RAM_SIZE}, s.fx,
+        s.fxRam = wotm::Particles::shadowRam(wotm::Ram{fxRam, wotm::Particles::kShadowBytes}, s.fx,
                                              reinterpret_cast<const float *>(fxRam + wotm::fxaddr::viewPrevMat));
     if (!s.fxRam)
         s.fx.clear();
-    s.fxRamSize = s.fxRam ? PS2_RAM_SIZE : 0;
+    s.fxRamSize = s.fxRam ? wotm::Particles::kShadowBytes : 0;
     s.fxDust = s.fxRam != nullptr;   // the dust texture's inputs came in the ranges
     return true;
 }

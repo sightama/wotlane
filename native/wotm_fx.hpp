@@ -1358,16 +1358,23 @@ public:
     }
     partgpu::ParticleGpu partGpu;
 
+    // The shadow copy's size: the game's own 32 MB (PS2_GUEST_RAM_SIZE) of the runtime's RAM (64 MB, 128 on the server's copy). What
+    // particles draw from lives there: fx[] and the tables in the ELF's data, and what systems point to (their own fx[] slot, the stage's
+    // trail colors below its load ceiling); monster and texture files are loaded above it and particles never point into them
+    static constexpr uint32_t kShadowBytes = 32u << 20;
+    static size_t shadowBytes(const Ram &ram) { return std::min<size_t>(ram.size, kShadowBytes); }
+
     // Shadow copy of what draw reads from RAM (docs/investigacoes/2026-10-17/09_magmo_impacto.md). The snapshot only stores each system's
     // count; positions, ages and packet headers used to be read from live RAM during presentation, and if the next frame's particleMove
     // had already killed particles, pos[n] was the packet terminator (0, 0, 0, huge w): a giant quad at the map origin.
-    // Called only on the EE thread (wotmCaptureFrame), with freshly collected systems. Returns a RAM-sized buffer with the
+    // Called only on the EE thread (wotmCaptureFrame), with freshly collected systems. Returns a buffer of shadowBytes(ram) with the
     // ranges copied (the rest holds garbage from earlier uses, which draw never reads); nullptr = off (WOTM_FXLIVE=1).
     // prevMats (split screen): float[4][16], each view's matrix (0 to 3) on the previous frame, written to fxaddr::viewPrevMat
     // (prevViewMat); without it the range stays zeroed and the packet's is used
-    static std::shared_ptr<const uint8_t> shadowRam(const Ram &ram, const std::vector<FxSystem> &systems, const float *prevMats = nullptr) {
+    static std::shared_ptr<const uint8_t> shadowRam(const Ram &full, const std::vector<FxSystem> &systems, const float *prevMats = nullptr) {
         static const bool live = std::getenv("WOTM_FXLIVE") != nullptr;   // diagnostic: reads live RAM, the old way
-        if (live || !ram.p || systems.empty()) return nullptr;
+        if (live || !full.p || systems.empty()) return nullptr;
+        const Ram ram{full.p, shadowBytes(full)};
         // pool: a free buffer = only the pool holds it (the published snapshot, the presentation's and Scene's hold the others)
         static std::vector<std::shared_ptr<uint8_t>> pool;
         std::shared_ptr<uint8_t> buf;
@@ -1413,7 +1420,10 @@ public:
         auto outside = [&](uint32_t a, uint32_t n) { return a < lo || uint64_t(a) + n > hi; };
         for (const FxSystem &s : systems) {
             const uint32_t b = s.base, n = uint32_t(std::max(s.n, 0)) + 1;
-            copy(fxaddr::colors + 4 * ram.u32(b + fxoff::colorIndex), 4 * std::min<uint32_t>(ram.u32(b + fxoff::numColors), 256));
+            // the color table from vis.colorIndex; a pedestrian's colorIndex is its RGBA color and an arc's its CLUT pointer (electric.cpp:
+            // drawn from the colors before pos), never an index, and the table at such an "index" is far past the game's RAM
+            if (s.type != FX_PEDS && s.type != FX_ARC && s.type != FX_ARC2)
+                copy(fxaddr::colors + 4 * ram.u32(b + fxoff::colorIndex), 4 * std::min<uint32_t>(ram.u32(b + fxoff::numColors), 256));
             // info.useThisColor (bit 0x200: dust trail, frag) points outside fx[] (the stage's trailColoring, 0x5B4F60 on VEGAS);
             // without the copy the stripe read garbage/zeros live (black color, alpha 0) and the trail vanished, although the replay (whole RAM) drew it
             if (ram.u32(b + fxoff::infoAttribs) & 0x200) copy(ram.u32(b + fxoff::useThisColor), 16);
