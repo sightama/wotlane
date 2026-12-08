@@ -116,11 +116,14 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${w}px`, height: `${r.bottom - r.top}px`, bottom: 'auto',
       fontSize: `${Math.min(14, Math.max(9, (w - 8) / 4.4))}px` });
   };
+  // a label written only when it changes: a new text node under a press that is going on makes Safari drop its click (show() runs four times
+  // a second, and on every press)
+  const label = (el, text) => { if (el.textContent !== text) el.textContent = text; };
   const show = () => {
-    button.textContent = chat ? 'Voice chat: on' : 'Voice chat: off';
+    label(button, chat ? 'Voice chat: on' : 'Voice chat: off');
     button.setAttribute('aria-pressed', chat ? 'true' : 'false');
     button.disabled = sheetToggle.disabled = unsupported || lobbyOff;
-    sheetToggle.textContent = chat ? 'Turn voice off' : 'Turn voice on';
+    label(sheetToggle, chat ? 'Turn voice off' : 'Turn voice on');
     hud.hidden = gone || hidden || !win.RTCPeerConnection;
     if (hud.hidden) sheet.hidden = true;
     menuButton.setAttribute('aria-expanded', String(!sheet.hidden));
@@ -130,7 +133,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     const talking = !!(mic && !chat?.micMuted && (chat?.talking || chat?.openMic));
     const talk = !mic ? 'listening only' : chat?.micMuted ? 'mic muted' : chat?.openMic ? 'open mic' : chat?.talking ? 'talking' : talkHint();
     badge.hidden = !chat;
-    badge.textContent = `Voice: ${talk}`;
+    label(badge, `Voice: ${talk}`);
     badge.classList.toggle('talking', talking);
     const pushToTalk = !!(chat && mic && !chat.openMic);
     hold.hidden = !pushToTalk;
@@ -139,23 +142,27 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     talkButton.hidden = !(pushToTalk && onTouch);
     talkButton.classList.toggle('talking', pushToTalk && chat.talking && !chat.micMuted);
     micButton.hidden = !(chat && mic);
-    micButton.textContent = chat?.micMuted ? 'Unmute mic' : 'Mute mic';
+    const micText = chat?.micMuted ? 'Unmute mic' : 'Mute mic';
     micButton.setAttribute('aria-pressed', chat?.micMuted ? 'true' : 'false');
     micButton.classList.toggle('touch', onTouch);
     menuButton.classList.toggle('touch', onTouch);
     menuButton.hidden = false;   // until place() finds no room for it
-    menuButton.textContent = onTouch ? 'VOICE' : 'Voice';
+    label(menuButton, onTouch ? 'VOICE' : 'Voice');
     if (onTouch) {
       const places = voicePlaces(doc, touch());
       if (!talkButton.hidden) place(talkButton, places.talk);
       if (!micButton.hidden) place(micButton, places.mic);
       place(menuButton, places.menu);
-      micButton.textContent = chat?.micMuted ? 'MIC off' : 'MIC';
-      // the menu opens over the controls of the face buttons' third, from its top: never over the stick's zone (it floats under the thumb)
-      const width = win.innerWidth / 3 - 16;
-      Object.assign(sheet.style, { left: touch().settings?.mirror ? '8px' : `${win.innerWidth - 8 - width}px`, top: '8px', width: `${width}px`,
-        maxHeight: `${win.innerHeight - 16}px` });
+      label(micButton, chat?.micMuted ? 'MIC off' : 'MIC');
+      // the menu opens over the controls of the face buttons' third, never over the stick's zone (it floats under the thumb), above or
+      // below VOICE, where there is more room, so VOICE stays free to fold it (the menu scrolls when it is taller than that room)
+      const width = win.innerWidth / 3 - 16, vh = win.innerHeight, voice = places.menu ?? { top: vh, bottom: vh };
+      const above = voice.top - 4 - 8, below = vh - 8 - (voice.bottom + 4);
+      Object.assign(sheet.style, { left: touch().settings?.mirror ? '8px' : `${win.innerWidth - 8 - width}px`, width: `${width}px`,
+        ...(above >= below ? { top: 'auto', bottom: `${vh - voice.top + 4}px`, maxHeight: `${above}px` }
+          : { top: `${voice.bottom + 4}px`, bottom: 'auto', maxHeight: `${below}px` }) });
     } else {
+      label(micButton, micText);
       micButton.removeAttribute('style');
       menuButton.removeAttribute('style');
       sheet.removeAttribute('style');
@@ -284,7 +291,11 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   };
   on(button, 'click', toggleByPlayer);
   on(sheetToggle, 'click', toggleByPlayer);
+  const fold = () => { sheet.hidden = true; show(); };
   on(menuButton, 'click', () => { sheet.hidden = !sheet.hidden; show(); });
+  on($('voiceSheetClose'), 'click', fold);
+  // a press anywhere but the menu and VOICE folds the open menu (the press still does what it does there)
+  on(doc, 'pointerdown', (e) => { if (!sheet.hidden && !sheet.contains(e.target) && !menuButton.contains(e.target)) fold(); }, true);
   on($('voiceSheetHide'), 'click', () => setHidden(true));
   // a voice turned on by itself after a reload has no click behind it: its audio starts on the player's first press
   const wake = () => { if (ctx?.state === 'suspended') ctx.resume?.().catch(() => {}); };   // closed meanwhile: nothing to wake

@@ -119,7 +119,7 @@ test('the game\'s stage has a voice menu: on or off, push to talk or open mic, m
   assert.match(hud, /<div id="voiceHud" hidden>/);
   assert.match(hud, /<button id="voiceMenu" type="button" aria-expanded="false" aria-controls="voiceSheet">Voice<\/button>/);
   assert.match(hud, /<div id="voiceSheet" hidden role="group" aria-label="Voice chat">/);
-  for (const id of ['voiceSheetToggle', 'voiceSheetHide', 'voiceMic', 'voiceBadge']) assert.match(hud, new RegExp(`id="${id}"`));
+  for (const id of ['voiceSheetToggle', 'voiceSheetHide', 'voiceSheetClose', 'voiceMic', 'voiceBadge']) assert.match(hud, new RegExp(`id="${id}"`));
   assert.match(hud, /<input type="radio" name="voiceModeHud" value="ptt"> Push to talk<\/label>/);
   assert.match(hud, /<input type="radio" name="voiceModeHud" value="open"> Open mic \(always on\)<\/label>/);
 });
