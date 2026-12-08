@@ -174,6 +174,15 @@ export function halfRateDevice(win) {
   return rememberedSlow(storage);
 }
 
+// Rollback (docs/ONLINE.md "Rollback") is on by default for a member of a fight on the server clock. A device that plays at 30 Hz because
+// it is a phone or was measured slow (halfRateDevice) has no room for a redone frame, nor memory to spare for the states: its page
+// turns it off, unless the address sets WOTM_ROLLBACK itself (web/pageenv.js). `win`: the page's window
+export function halfRateRollback(win) {
+  if (new URLSearchParams(win.location?.search ?? '').has('WOTM_ROLLBACK'))
+    return {};
+  return halfRateDevice(win) ? { WOTM_ROLLBACK: '0' } : {};
+}
+
 // a phone or tablet: the browser's own mobile flag, an Android or mobile User-Agent, or a touch screen as the primary pointer
 export function phoneDevice(win) {
   const nav = win.navigator ?? {};

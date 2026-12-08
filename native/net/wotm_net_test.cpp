@@ -1359,6 +1359,22 @@ namespace
         CHECK(wotm_net::affordableWindow(FrameCosts{5.8, 1.4, 1.4, 5.5}, f60, 0) == 0u);    // rollback off
     }
 
+    // Rollback's cap: WOTM_ROLLBACK asks for one (0: off, past kMaxWindow: kMaxWindow); unset, a seated member of a fight on the server
+    // clock gets kMaxWindow, which its measured costs bring down (affordableWindow), and everyone else none: a lockstep fight, a
+    // spectator or the server's copy (they predict nothing), a thin player (it runs no game)
+    TEST(rollback_is_on_by_default_for_a_member_on_the_server_clock)
+    {
+        CHECK(wotm_net::rollbackCap(nullptr, true, true) == wotm_net::proto::kMaxWindow);
+        CHECK(wotm_net::rollbackCap("", true, true) == wotm_net::proto::kMaxWindow);   // set to nothing: as unset
+        CHECK(wotm_net::rollbackCap(nullptr, false, true) == 0u);                       // lockstep
+        CHECK(wotm_net::rollbackCap(nullptr, true, false) == 0u);                       // a watcher, the copy or a thin player
+        CHECK(wotm_net::rollbackCap("0", true, true) == 0u);                            // turned off (a phone, by its page)
+        CHECK(wotm_net::rollbackCap("2", false, true) == 2u);                           // asked for in lockstep
+        CHECK(wotm_net::rollbackCap("2", true, true) == 2u);
+        CHECK(wotm_net::rollbackCap("9", true, true) == wotm_net::proto::kMaxWindow);
+        CHECK(wotm_net::rollbackCap("no", true, true) == 0u);                           // not a number: off, as before
+    }
+
     // With the measured rate of remote input changes q, a window of w frames rolls back on about min(1, w x q) of the frames: the mean
     // cost must fit 90% of the frame, and one rollback frame at the worst within 1.8 frames (the next frame's slack absorbs it)
     TEST(window_affordable_counts_how_often_inputs_change)
