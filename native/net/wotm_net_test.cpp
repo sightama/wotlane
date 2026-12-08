@@ -11152,7 +11152,7 @@ namespace
     TEST(world_watcher_receiving_a_fight_stays_and_is_taken_out_between_fights)
     {
         ServerConfig cfg = rotatingWorldConfig();
-        cfg.worldRotateMs = 2500;
+        cfg.worldRotateMs = 4000;
         cfg.worldVoteMs = 0;
         cfg.worldIdleMs = 1000;
         RunningServer rs(cfg);
@@ -11160,16 +11160,12 @@ namespace
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
         CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
-        const auto match = p::keyValues(p::words(readUntil(w, "MATCH")));
-        MatchClient wes;
-        ClientConfig c = joinerConfig(cfg, match);
-        c.watch = true;
-        std::string err;
-        CHECK(wes.start(c, err) && wes.waitStarted(5000));
-        const std::string wesEnd = linesUntil(w, "LEFT WRLD");
+        auto wes = playWatcher(cfg, w);   // it takes the room's state and runs the fight, as a watching page does
+        CHECK(waitFor([&] { return wes->frame > 30; }));   // it receives the fight, well past worldIdleMs before the rotation
+        const std::string wesEnd = linesUntil(w, "LEFT WRLD", 8000);
         CHECK(wesEnd.find("rotating") != std::string::npos && wesEnd.find("IDLE") == std::string::npos);
         ana->halt();
-        wes.stop();
+        wes->halt();
         LineSocket w2;   // the reloaded page watches again and waits in the lobby
         CHECK(watchWorld(w2, cfg.port, "Wes") == "JOINED WRLD");
         CHECK(readUntil(w2, "IDLE") == "IDLE WRLD 1");
