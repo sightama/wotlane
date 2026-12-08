@@ -167,7 +167,7 @@ inline bool inMenus() { return g_waitModes.inMenus(GetTime() - g_menuTime.load(s
 //   toggle lock-on on (WOTM_LOCKTOGGLE, the mod swaps the buttons; wotm_overrides.cpp): lock R1, block L1, strafe L2/R2;
 //   off (the game's own buttons): lock is L1+R1 held, block R2, strafe L1/R1.
 // Target switch: a direct request to the lock-on (wotm_mouse.hpp), on the key's edge; the d-pad isn't used (released, it would walk).
-// Esc: in the menus it acts as triangle (back), and in the pause it is Start (closes it). Walk (Alt): the stick goes to ~40% of its travel.
+// Esc: in the menus it acts as triangle (back), and in the pause it is Start (closes it). Walk (C by default): the stick goes to ~40% of its travel.
 // In the menus the mouse bypasses the map (step 9): right goes back (triangle), wheel moves up and down (d-pad), left confirms (X),
 // except over a native menu that finds the item under the cursor (wotm_mainmenu.inc: the click belongs to it).
 static void keyboard(uint16_t &btns, uint8_t *data)

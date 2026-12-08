@@ -152,8 +152,14 @@ export class Store {
     });
   }
 
-  // {version, size, hash, uploaded} of the newest saves, or null before the first upload
-  savesMeta(id) { return readJson(join(this.accountDir(id), 'saves.json')); }
+  // {version, size, hash, uploaded} of the newest saves, or null before the first upload and after the saves were deleted
+  async savesMeta(id) {
+    const meta = await this.versionMeta(id);
+    return meta?.deleted ? null : meta;
+  }
+  // saves.json as it is: after a deletion {version, deleted: true}, so the versions keep counting (a browser that saw an old version can
+  // never match a new one by its number)
+  versionMeta(id) { return readJson(join(this.accountDir(id), 'saves.json')); }
 
   // the zip of a version (default: the newest; `previous`: the one before it), or null when it is not kept. Each version has its own
   // file, written before saves.json names it and removed only two versions later, so a read never sees a half-replaced file
@@ -191,16 +197,33 @@ export class Store {
       if (!(await this.account(id))) throw new Gone();
       const meta = await this.savesMeta(id);
       if ((meta?.version ?? null) !== ifMatch) throw new Conflict(meta?.version ?? null);
-      const next = { version: (meta?.version ?? 0) + 1, size: bytes.length, hash, uploaded: this.now() };
+      const next = { version: ((await this.versionMeta(id))?.version ?? 0) + 1, size: bytes.length, hash, uploaded: this.now() };
       await writeAtomic(join(dir, `saves-${next.version}.zip`), bytes);
       await writeAtomic(join(dir, 'saves.json'), JSON.stringify(next));
-      const keep = new Set([`saves-${next.version}.zip`, `saves-${next.version - 1}.zip`]);
-      for (const name of await readdir(dir)) {
-        if ((/^saves-\d+\.zip$/.test(name) && !keep.has(name)) || name.endsWith('.tmp')) await rm(join(dir, name), { force: true });
-      }
-      (await this.counted()).set(id, await zipBytes(dir));
+      await this.dropZips(id, new Set([`saves-${next.version}.zip`, `saves-${next.version - 1}.zip`]));
       return next;
     });
+  }
+
+  // Deletes the saves (newest and previous) when the server's version is still `ifMatch`; the versions keep counting. Throws like
+  // writeSaves
+  deleteSaves(id, { ifMatch }) {
+    return this.serial(id, async () => {
+      if (!(await this.account(id))) throw new Gone();
+      const meta = await this.savesMeta(id);
+      if (!meta || meta.version !== ifMatch) throw new Conflict(meta?.version ?? null);
+      await writeAtomic(join(this.accountDir(id), 'saves.json'), JSON.stringify({ version: meta.version + 1, deleted: true }));
+      await this.dropZips(id, new Set());
+    });
+  }
+
+  // removes every saves zip of an account but `keep`, and any temporary file, after saves.json committed; recounts its bytes
+  async dropZips(id, keep) {
+    const dir = this.accountDir(id);
+    for (const name of await readdir(dir)) {
+      if ((/^saves-\d+\.zip$/.test(name) && !keep.has(name)) || name.endsWith('.tmp')) await rm(join(dir, name), { force: true });
+    }
+    (await this.counted()).set(id, await zipBytes(dir));
   }
 
   // delete my data: the account's folder and every session of it (a session file that survives a race is dead anyway: its gen is gone)

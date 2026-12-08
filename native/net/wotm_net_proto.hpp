@@ -868,6 +868,8 @@ namespace wotm_net::proto
     //         END | CREATED <code> | JOINED <code> | LEFT <code> | SETTINGS <code> stage=<stage> wins=<wins> mods=<list> | CHAT <code> <name> <text> |
     //         MEMBERS <code> <owner> <name:monster,...> |
     //         KICKED <code> <seconds> (this member was removed; the seconds are the ban) |
+    //         IDLE <code> <minutes> (this world member or watcher did nothing for that long and was taken out; a client that doesn't
+    //         know it ignores it) |
     //         HEALTH <code> <name:fps:work_ms:hz[:sw],...> (every second with PINGS, for the members that sent one; "-" for numbers not
     //         measured yet) |
     //         HOLD <code> <slot|-> [connection|device] (to a client at level 3, in a match: the seat the others keep waiting on and what it

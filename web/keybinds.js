@@ -3,7 +3,7 @@
 import { setIni, parseIni } from './settings.js';
 
 // kKbLayout: the game applies the KB_ lines of a file only when it says this layout
-export const KB_LAYOUT = 4;
+export const KB_LAYOUT = 5;
 // the most keys one button takes (kbPair)
 export const MAX_KEYS = 2;
 
@@ -55,21 +55,57 @@ function parseKeyList(value) {
   return [a, b !== a ? b : null].filter(Boolean);
 }
 
-// The keys of every row in `controls` (web/controls.js CONTROLS) as a Map of native bind name -> key names, from settings.ini text,
-// read as the game reads them: the defaults without KB_ lines; the file of layout 3 (the game moves the two defaults of that layout to
-// the current ones and keeps the rest); any other layout is ignored
+// The keys of layout 4 where they differ from today's defaults (native kLayout4DefaultKb): a settings file of layout 3 or 4 was written
+// with them. The strafe binds have no key today, so they are not rows of the card, but a migrated file still needs their lines
+export const LAYOUT_4_KEYS = {
+  CIRCLE: ['E', 'F'], SELECT: ['G', 'LCTRL'], STRAFE_LEFT: ['Z'], STRAFE_RIGHT: ['C'], TARGET_NEXT: ['T', 'WHEEL_DOWN'],
+  TARGET_PREV: ['R', 'WHEEL_UP'], TRIANGLE_CIRCLE: ['1'], CROSS_SQUARE: ['2'], WALK: ['LALT'],
+};
+
+// the native binds that are on no row and never had a default key (pad buttons the actions above drive); a key a player gave one of them
+// in the game's panel is still taken, so the page reads and writes them too
+const KEYLESS_BINDS = ['L1', 'R1', 'L2', 'R2', 'L1_R1', 'L3', 'R3'];
+
+// today's default keys of every native bind: the rows of `controls`, the binds that only had keys in layout 4 and the keyless ones
+function defaultBinds(controls) {
+  const binds = new Map([...KEYLESS_BINDS, ...Object.keys(LAYOUT_4_KEYS)].map((b) => [b, []]));
+  for (const c of controls.filter((x) => x.bind)) binds.set(c.bind, [...c.keys]);
+  return binds;
+}
+
+const sameKeys = (a, b) => a.length === b.length && a.every((k) => b.includes(k));
+
+// A layout 4 file's keys (`binds`) read as the game's migrateKb reads them: a bind the player changed keeps its keys; one still on its
+// layout 4 default takes today's default without the keys a changed bind holds, and one left with no key keeps the layout 4 keys no
+// other bind holds
+function migrateLayout4(binds, defaults) {
+  const old = (b) => LAYOUT_4_KEYS[b] ?? defaults.get(b);
+  const kept = new Set([...binds].filter(([b, keys]) => !sameKeys(keys, old(b))).map(([b]) => b));
+  const next = new Map(binds);
+  const heldBy = (b, onlyKept) => new Set([...next].filter(([o]) => o !== b && (!onlyKept || kept.has(o))).flatMap(([, keys]) => keys));
+  for (const b of binds.keys()) if (!kept.has(b)) next.set(b, defaults.get(b).filter((k) => !heldBy(b, true).has(k)));
+  for (const b of binds.keys()) {
+    if (!kept.has(b) && !next.get(b).length && defaults.get(b).length) next.set(b, old(b).filter((k) => !heldBy(b, false).has(k)));
+  }
+  return next;
+}
+
+// The keys of every bind the page writes (the rows of `controls` and the binds that had keys in layout 4) as a Map of native bind name ->
+// key names, from settings.ini text, read as the game reads them: the defaults without KB_ lines; a file of layout 3 or 4 moved on to
+// today's defaults where the player kept the old ones (layout 3 first moves its two defaults to layout 4's); any other layout is ignored
 export function readBinds(text, controls) {
   const file = parseIni(text);
   const layout = parseInt(file.get('KB_LAYOUT') ?? '0', 10);
-  const used = layout === KB_LAYOUT || layout === 3;
-  const binds = new Map();
-  for (const c of controls.filter((x) => x.bind)) {
-    const line = used ? file.get('KB_' + c.bind) : undefined;
-    let keys = line === undefined ? [...c.keys] : parseKeyList(line);
-    if (layout === 3 && ((c.bind === 'START' && keys.join() === 'ENTER,ESC') || (c.bind === 'TARGET_NEXT' && keys.join() === 'TAB,WHEEL_DOWN'))) keys = [...c.keys];
-    binds.set(c.bind, keys);
+  const defaults = defaultBinds(controls);
+  const line = (b) => file.get('KB_' + b);
+  if (layout === KB_LAYOUT) return new Map([...defaults].map(([b, keys]) => [b, line(b) === undefined ? keys : parseKeyList(line(b))]));
+  if (layout !== 3 && layout !== 4) return defaults;
+  const binds = new Map([...defaults].map(([b, keys]) => [b, line(b) === undefined ? [...(LAYOUT_4_KEYS[b] ?? keys)] : parseKeyList(line(b))]));
+  if (layout === 3) {
+    if (binds.get('START')?.join() === 'ENTER,ESC') binds.set('START', [...defaults.get('START')]);
+    if (binds.get('TARGET_NEXT')?.join() === 'TAB,WHEEL_DOWN') binds.set('TARGET_NEXT', [...LAYOUT_4_KEYS.TARGET_NEXT]);
   }
-  return binds;
+  return migrateLayout4(binds, defaults);
 }
 
 // `text` with the keys of every bind in `binds` written as KB_ lines (and the layout line the game needs to read them); other lines stay
@@ -117,5 +153,10 @@ export const PRESETS = [
 
 // the binds of `controls` with the preset's keys over the defaults
 export function presetBinds(controls, preset) {
-  return new Map(controls.filter((c) => c.bind).map((c) => [c.bind, [...(preset.keys[c.bind] ?? c.keys)]]));
+  return new Map([...defaultBinds(controls)].map(([b, keys]) => [b, [...(preset.keys[b] ?? keys)]]));
+}
+
+// What a bind is called in the card's notices: its row's words, else its action's (`actions`: controls.js ACTIONS), else its pad name
+export function bindName(bind, controls, actions) {
+  return controls.find((c) => c.bind === bind)?.does ?? actions[bind] ?? bind.replace('_', ' + ');
 }
