@@ -10380,9 +10380,9 @@ TEST(bigfight_opponents_cap_keeps_15_nearest_and_never_overflows_pad)
     const size_t n23 = bf::selectNearestOpponents(cand, distSq, 23u, out);
     CHECK(n23 == bf::kMaxOpponents);
     CHECK(out[15] == 0u);   // null terminator at [15], never reaches Ai::pad at +0x44
-    // the 15 closest are indices 8..22 (distSq 150 down to 10)
+    // the 15 closest are indices 8..22 (distSq 150 down to 10), kept in original slot order like retail
     for (size_t i = 0; i < 15u; ++i)
-        CHECK(out[i] >= 0x1008u && out[i] <= 0x1016u);
+        CHECK(out[i] == 0x1008u + static_cast<uint32_t>(i));
 }
 
 // ---- seats 9 to 16: their pad read through the input library's port 7, borrowed around loadPadInputs (wotm_padports.hpp) ----

@@ -166,6 +166,7 @@ struct EnemyInfo24
     }
     static void wrf(uint8_t *ram, uint32_t a, float v) { guestmem::put<float>(ram, a, v); }
 
+    // Returns 0 on out-of-range or self-index (row == col); every EnemyInfo user guards m != self before lookup.
     static uint32_t infoAddr(uint32_t row, uint32_t col)
     {
         if (row >= kMaxSlots24 || col >= kMaxSlots24 || row == col)
@@ -173,6 +174,8 @@ struct EnemyInfo24
         return kEnemyInfo24 + row * kEnemyInfoRowLen24 + kEnemyInfoStride * (col > row ? col - 1u : col);
     }
 
+    // Mirrors retail EnemyInfo::init (0x1311B0) and also sets +0x10 (dist2D) to initDistBits so 2D queries before the first
+    // update never treat unpopulated entries as distance 0.
     static void initTable(uint8_t *ram, uint32_t initDistBits)
     {
         guestmem::fill(ram, kEnemyInfo24, 0, kEnemyInfo24Bytes);
@@ -223,6 +226,7 @@ struct EnemyInfo24
         wrf(ram, infoAB + 0x1Cu, facing);
         wrf(ram, infoBA + 0x1Cu, facing);
 
+        // Guard zero-length denominators to 0 instead of INF/NaN (only possible if two monsters share exact coordinates)
         const float invDist = dist > 0.f ? 1.f / dist : 0.f;
         wrf(ram, infoAB + 0x14u, (fax * dx + fay * dy + faz * dz) * invDist);
         wrf(ram, infoBA + 0x14u, (fbx * (-dx) + fby * (-dy) + fbz * (-dz)) * invDist);
@@ -402,6 +406,7 @@ inline size_t selectNearestOpponents(const uint32_t *candidates, const float *di
     for (size_t i = 0; i < n; ++i)
         idx[i] = i;
     std::stable_sort(idx, idx + n, [&](size_t a, size_t b) { return distSq[a] < distSq[b]; });
+    std::sort(idx, idx + kMaxOpponents);   // keep the 15 nearest in retail slot order
     for (size_t i = 0; i < kMaxOpponents; ++i)
         out[i] = candidates[idx[i]];
     out[kMaxOpponents] = 0u;
