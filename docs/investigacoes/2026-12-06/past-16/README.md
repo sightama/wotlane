@@ -247,12 +247,13 @@ Measured on the final step 3 tree (`build_dev` 64 MB and `build_server` 128 MB, 
 
 | Check | Result |
 |---|---|
-| `wotm_native_test` | 47,415 checks, 0 failures (`EnemyInfo24`, 15-nearest `Ai::m_opponents`, `Past16Gate`, `spillCap`, paged rollback of `[0x7F00000, 0x7F90000)`, `memhash::foldRange`) |
-| `tools/guest_write_lint.py` / `tools/d8_sites.py --check` / `tools/test_d8_sites.py` | 0 lint hits; 216/216 sites; 44/44 tests OK |
+| `sh tools/test_native.sh` | `wotm_native_test`: 47,429 checks, 0 failures (`EnemyInfo24`, 15-nearest `Ai::m_opponents` in slot order, `Past16Gate` `needsPast16`/rematch lifecycle, `spillCap`, paged rollback of `[0x7F00000, 0x7F90000)`, `memhash::foldRange`); `wotm_vu0_test`: 0 failures |
+| `tools/wotm_env.py` / `tools/guest_write_lint.py` / `tools/d8_sites.py --check` / `tools/test_d8_sites.py` | 272/272 env vars; 0 lint hits; 216/216 sites; 44/44 tests OK |
 | Flag off, `build_dev` (64 MB), `tools/fight_ab.sh` vs pre-step-3 baseline | 8 monsters: identical for 1,455 frames, whole 64 MB RAM at frame 1200 identical; 16 monsters: identical for 1,967 frames, whole 64 MB RAM identical |
-| Flag off, `build_server` (128 MB), `tools/fight_ab.sh` vs pre-step-3 baseline | 8 monsters: identical for 3,665 frames; 16 monsters: identical for 4,713 frames; lower 32 MB and all 127 MB below `kExtraSlots` (`0x7F00000`) byte-for-byte identical; all 8 extra slots constructed at startup |
+| Flag off, `build_server` (128 MB), `tools/fight_ab.sh` vs pre-step-3 baseline | 8 monsters: identical for 3,665 frames, whole 128 MB RAM at frame 1200 identical (134,217,728 bytes); 16 monsters: identical for 3,155 frames, whole 128 MB RAM identical (134,217,728 bytes) |
+| Flag on, 128 MB, >12 AIs with 1 to 2 players (`WOTM_PAST16=1`, 2p+14AI and 1p+15AI) | Both arm `g_wotmSlotsPast16`; frame 600 dumps confirm `m_defaultHeight` (`0xC2C80000`), `m_gravity` (`0xC420D998`), and `m_gameMode` are intact and `m_monsters[16+]` live in `kExtraMonsters` (`0x7F88C80+`) |
 | Flag on, 128 MB, 17 monsters (`WOTM_PAST16=1`, `WOTM_PLAYERS=2`, 2 players + 15 AI) | 3,815 fight frames at 64.1 frames/s median (15.94 ms CPU/frame, 203 MB RSS), no crash; frame 1200 dump confirms `m_numSlots == 17`, `slot[16]` active at `0x7F00000` (`pnum=2`, `mnum=16`), `m_slotInteractive[16] == 0x54`, `EnemyInfo24` row 16 populated (`dist(16,0) == 663.78`), and `stateHash` frame 1200 equals the folded hash over `[0x7F00000, 0x7F90000)` |
-| Synctest (`tools/synctest.sh`, 2 back, step 2, headless) | 17 monsters (`build_server`, `WOTM_PAST16=1`, `WOTM_ROLLBACK_VERIFY=1`): 2,400 checks, 0 mismatches, 0 written-page verify errors; 16 monsters flag off (`build_server`): 300 checks, 0 mismatches; 8 monsters flag off (`build_dev`): 600 checks, 0 mismatches |
+| Synctest (`tools/synctest.sh`, 2 back, step 2, headless) | 17 monsters (`build_server`, `WOTM_PAST16=1`, `WOTM_ROLLBACK_VERIFY=1`): 1,500 checks (and 2,400 prior), 0 mismatches, 0 written-page verify errors; 16 monsters flag off (`build_server`): 300 checks, 0 mismatches; 8 monsters flag off (`build_dev`): 600 checks, 0 mismatches |
 
 ### Progress
 
