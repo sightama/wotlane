@@ -80,3 +80,22 @@ visits 0.0 and 0.2 MiB over the line, from the cache, in both the fight and the 
   the channel blobs behind an atomic watermark, a block past the watermark decodes as zeros (what a zero block decodes to: silence, history 0),
   `saveState` zeroes the stream voices' `h1`/`h2`/fifo and `loadState` rebuilds them from a host-side ring of per-block histories (a few blocks
   re-decoded; a miss, as in a drop-in, re-decodes from the stream's start once).
+
+## Music after the stage is on screen (native/wotm_snd.hpp)
+The loader of 0bd82c53 started reading a stage's two music streams the moment the stream started, so their downloads shared the line with the stage's last loads
+(the game's start-to-ready measured 1 s better and the bytes before ready did not move). Now a stream of 2 MB or more (music; voices stay immediate)
+is read 30 game frames after it starts when the sound is frame locked (online), and 2.5 s after it starts when it is not (single player counts no frames);
+`waitStreams` (tools and tests) does not wait. Native tests `sound_engine_big_stream_loads_after_the_stage_is_on_screen` and
+`..._loads_music_after_a_delay` (red on the loader that started at once, green now; 44867 checks, 0 failures).
+Chrome (bundled Chromium), 20 Mbit/s, 30 ms round trip, two interleaved rounds, machine load 20 to 40, wip/browser before against after:
+
+| | before | after |
+|---|---|---|
+| cold direct fight 3,1,1: ready | 20.2 / 21.8 s | 17.6 / 18.9 s |
+| bytes over the line by ready | 34.9 / 34.1 MiB | 27.1 / 27.1 MiB |
+| stage 8 after title and 30 s idle: ready | 11.6 / 13.3 s | 8.7 / 9.5 s |
+| bytes still to download by ready | 12.5 MiB | 4.6 MiB |
+
+The music (11.5 MiB raw) arrives after the stage is on screen. Its position runs from the start as before, so the first seconds of a track are silent when the data comes late;
+the ADPCM decode of a late block starts from a silent history, as it did in 0bd82c53. No fade-in is added. Synctest (Chromium, 4 frames back, 1 minute): 1500 checks, 0 mismatches.
+`native/wotm_snd.hpp` is in the simulation id, so this change gives a new one (every lobby member needs this build); the engine state's layout and what is hashed are unchanged.
