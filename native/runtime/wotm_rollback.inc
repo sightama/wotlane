@@ -1129,7 +1129,7 @@ namespace wotm_rollback
     void played()
     {
         using namespace hybrid;
-        if (!on() || !g_frameValid || g_lockstep || g_redo)
+        if (!hybrid::on() || !g_frameValid || g_lockstep || g_redo)
             return;
         const double cost = ms(g_frameBegin, clk::now()) - g_paceWaitMs;
         if (!g_rolledBack)
