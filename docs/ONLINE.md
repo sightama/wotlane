@@ -254,8 +254,9 @@ simulation, the sim id or the guest state reads it, and nobody is dropped by it 
 
 On by default for a member of a fight on the server clock ("The server clock"), with a cap of 6 frames (`proto::kMaxClockWindow`:
 enough for a 150 ms round trip with no delay over offline) that its measured costs bring down; off in lockstep, for a spectator, the
-server's copy and a thin player. The page turns it off on a phone or a computer measured slow (no room for a redone frame) and keeps
-it at 3 frames on a computer whose browser says it has under 8 GB (`navigator.deviceMemory`; `web/lobby.js` `deviceRollback`).
+server's copy and a thin player. The page turns it off on a phone or a computer measured slow (no room for a redone frame) and, for a
+clock member, keeps it at 3 frames on a computer whose browser says it has under 8 GB or does not say (`navigator.deviceMemory`, which
+Firefox and Safari leave out; `web/lobby.js` `deviceRollback`); it never turns rollback on where it is off.
 `WOTM_ROLLBACK=<n>` (n = 0 to 6 on the clock, 0 to 3 in lockstep; in the browser `?WOTM_ROLLBACK=<n>` in the page address, which the
 page then leaves alone) sets the cap for one PC, 0 turning it off (`wotm_prediction.hpp` `rollbackCap`;
 `docs/superpowers/specs/2026-11-25-rollback-hybrid-design.md` has the design and its decisions).
@@ -287,7 +288,7 @@ page then leaves alone) sets the cap for one PC, 0 turning it off (`wotm_predict
   way goes unseen there; `WOTM_ROLLBACK_MISPREDICT` with 3 and 4 players (`rollback_3p_mispredict`, `rollback_4p_mispredict` in
   `tools/net_checks.py`) redoes them with other inputs and shows it. A state is kept only when a rollback could come back to it (the next frame runs on a prediction, or this one did
   and its inputs are not all in). It keeps cap + 2 states plus one for timing, each about 40 MB (47 MB with 8 monsters): about
-  200 MB at cap 2, 240 MB at cap 3, 420 MB at cap 6.
+  200 MB at cap 2, 240 MB at cap 3, 420 MB at cap 6 (about 57 MB a state and 510 MB at cap 6 with 16 monsters).
 - **Pages written:** the RAM in a kept state is copied in 4 KB pages, and a save or a restore copies only the pages written since
   that state was last saved (`wotm_rollback.hpp`, `State::addPaged`). Every write into guest RAM marks its page in the runtime's
   written-page flags: the recompiled code's stores, the runtime's host writers (memcpy and the other C library stubs, file and disc

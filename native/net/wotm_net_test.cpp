@@ -183,6 +183,7 @@ namespace
         CHECK(wotm_net::clock::adviseDelay(200, 0, f) == 8u);
         CHECK(wotm_net::clock::adviseDelay(200, 2, f) == 6u);
         CHECK(wotm_net::clock::adviseDelay(60, 3, f) == 1u);
+        CHECK(wotm_net::clock::adviseDelay(150, 5, f) == 1u);   // a window of 5 brings a 150 ms member to no delay over offline
         CHECK(wotm_net::clock::adviseDelay(5000, 0, f) == 15u);
     }
 
