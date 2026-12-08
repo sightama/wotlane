@@ -156,6 +156,7 @@ test('BootStatus locks terminal log errors and aborts against later updates', ()
 
 const { formatEta, loadingTips } = createRequire(import.meta.url)('./loading.js');
 const { CONTROLS, keyLabel } = createRequire(import.meta.url)('./controls.js');
+const { playersLine } = createRequire(import.meta.url)('./players.js');
 
 test('no time left until the downloads have gone on for a second', () => {
   const p = new LoadingProgress(20 * MB);
@@ -235,6 +236,7 @@ test('every control tip names the keys the controls table lists for that action'
     const tip = tips.find((t) => word.test(t));
     assert.ok(tip, `a tip about ${bind}`);
     for (const k of keysOf(bind)) assert.ok(tip.includes(k), `${tip} names ${k}`);
+    if (bind === 'LOCK') assert.match(tip, /^Hold .* then .*A and D/, 'lock-on is held, and A and D strafe while it is');
   }
 });
 
@@ -242,7 +244,8 @@ test('the tips cover controls, rules and game night, and read cleanly', () => {
   const tips = loadingTips(CONTROLS, keyLabel);
   assert.ok(tips.length >= 8);
   assert.equal(new Set(tips).size, tips.length);
-  for (const word of [/Jump, Fast and Turbo/, /invite/i, /rematch/i, /8 players/]) assert.ok(tips.some((t) => word.test(t)), `a tip matching ${word}`);
+  assert.ok(tips.some((t) => t.startsWith(playersLine())), 'a tip says how many players a lobby holds (web/players.js)');
+  for (const word of [/Jump, Fast and Turbo/, /invite/i, /rematch/i]) assert.ok(tips.some((t) => word.test(t)), `a tip matching ${word}`);
   for (const t of tips) {
     assert.ok(t.length > 20 && t.length <= 140, `short enough to read at a glance: ${t}`);
     assert.doesNotMatch(t, /[\u2013\u2014]/, 'no em or en dashes');
@@ -253,7 +256,7 @@ test('the tips cover controls, rules and game night, and read cleanly', () => {
 test('a tip list that lacks an action in the controls skips that tip instead of printing undefined', () => {
   const tips = loadingTips(CONTROLS.filter((c) => c.bind !== 'BLOCK'), keyLabel);
   assert.ok(!tips.some((t) => /undefined/.test(t)));
-  assert.ok(!tips.some((t) => /^Hold /.test(t)));
+  assert.ok(!tips.some((t) => /to block/.test(t)));
 });
 
 test('time left grows while chunks stop coming', () => {

@@ -177,7 +177,9 @@ to the console) and starts once that many players are in; `--code <code> --name 
   pointer; the server also checks the lobby WebSocket's User-Agent) says `hz=30` in its lobby `HELLO`, and so does a computer that
   this browser measured unable to hold 60 in its last 60 Hz match (`web/rate.js`: its own game frames per second, not counting the
   time it waited for the network, median of 5 s windows after the first 20 s, under 55 of 60 or 27.5 of 30; its first slow match still
-  runs at its old rate). Such a computer also draws light in its matches, like a phone (60 Hz, 75% scale). A match
+  runs at its old rate; a window in which the game ran no frames, loading or stopped, is no reading). A 30 Hz match measures it again:
+  when its game thread had room for 75 frames a second (1000 / `ee_busy_ms`, the same median), it asks for 60 again, and a 60 Hz match
+  clears it from 58 of 60 (above the 55 it fell under, so a device near the line does not flip from session to session). Such a computer also draws light in its matches, like a phone (60 Hz, 75% scale). A match
   with such a member runs in the game's 30 Hz mode (`proto::matchStep`): half the frames for the same game time. Offline the game
   measures real time and lowers its own update rate, so a phone keeps normal speed there either way.
 - **A player who holds the match back is taken out:** in lockstep everyone runs at the slowest member's pace, so the server
@@ -373,7 +375,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   next=<city> joiner=<name> ...`), preserving the city's rotation timer, returning fighters' votes, and the bots-off setting. On a
   restart, bots stay locked off (`locked=1`; the joiner cannot flip bots back on) and only return to on once every member has left past
   the restart grace window (`worldRestartGraceMs`, default 20 s). The grace window also holds the restarted countdown until returning
-  fighters are back or the grace expires so a slow reload never causes a second restart. Restarts are rate-limited to at most one per
+  fighters are back or the grace expires so a slow reload never causes a second restart. A rotation to the next city keeps bots off the
+  same way: locked off, the countdown held for the fighters of the bots-off fight, and back on only when nobody of that fight is there
+  past the grace. Restarts are rate-limited to at most one per
   `worldRestartCooldownMs` (default 30 s) whatever the fighter count: joiners arriving during the cooldown wait in the lobby
   (`restart_in=<s>`) and are all seated together by the next restart. Because a bots-off fight has no drop-in state baseline, a non-thin
   watcher who reloads after a restart and arrives after the countdown ends gets `watch-unsupported` until the next fight (thin
@@ -628,13 +632,18 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
 - **Each member's delay** covers its own path only: `clock::adviseDelay` is a frame (its sample is taken at its frame's end) plus its
   own round trip plus 5 ms in frames, less its rollback window (`Window`), between 1 and 15; the others' windows and round trips do not
   count. It is corrected by the member's slack (how long before its frame's deadline each proposal arrived): one frame more as soon as
-  two came late (none while its round trip rises: that part covers it), one less after a full 8 s where every one came with more than a
-  frame plus the margin to spare. The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
+  two came late (none while its round trip rises: that part covers it), and after a full 8 s where every one came with more than a
+  frame plus the margin to spare, as many frames less as the least of them had to spare beyond the margin (after a stall, the delay
+  comes back in one step). The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
   diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones, by its proposals)
-  and `slack_min_ms`, `slack_med_ms` (its proposals' slack in the window).
+  and `slack_min_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack in the window: the least, the tenth
+  percentile, the median, how many came late and how many there were).
 - **Nobody holds the match back.** The holdback and the `HOLD` note are off. A member whose proposals trail the sealed frames by
   `clockBehindMs` (5 s; not in the first `clockGraceMs`, 10 s, of the frames moving) is taken out with "your device or connection could
-  not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time.
+  not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time. The page
+  (`web/world.js` `fellBehind`) then rejoins the running fight by itself, a fresh state from the server's copy, at most once a minute per
+  tab ("Your device fell behind the fight. Rejoining."), and the same after a drop-in that could not catch up; a second fall within the
+  minute says to close other apps and tabs (the first to join an empty world can turn Bots off).
 - **The member's game** (`MatchClient` with `ClientConfig::clock`): its own samples are proposals sent to the server, its own seat's
   inputs in the timeline are the sealed ones, and `prediction(player, frame)` predicts its own seat by what it proposed for that frame.
   The sealed frames pace the game (`wotm_sync::clockBehind`): the vsync pacing wait is skipped while the next frame is already sealed,
@@ -774,7 +783,12 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
 ## Voice chat
 
 The browser version has proximity voice chat in every lobby and in the world. It is off until a player presses **Voice chat** in the
-lobby panel; then **hold V** to talk (or tick **Open mic**). In the lobby everyone is heard at full volume; in the fight a voice is as
+lobby panel. **How you talk** in the voice line (and in **Settings, Voice**) picks **Push to talk** (the default) or **Open mic (always on)**;
+the choice is kept in the browser and applies at once. Push to talk is held by a key (V by default; Settings, Voice changes it and refuses
+a key the game's buttons or the browser use), an optional controller button (none by default; the Guide button is the only one the game
+leaves free), **Hold to talk** in the voice line, or **TALK** on a touch screen (under L1, clear of the touch controls; MIC under it
+mutes). **Mute mic** in the fight (bottom left, over the badge) stops sending until it is pressed again. The keys and buttons are listed
+in Settings, Controls, Voice chat (`web/controls.js` voiceRows). In the lobby everyone is heard at full volume; in the fight a voice is as
 loud as the two monsters are close and comes from the side of the screen it is on. A player who refuses the microphone still hears
 everyone. **Mute** on a member's row stops their audio and tells their page to stop sending it; mutes are kept in the browser by
 name (a convenience: names are not unique). The owner of a private lobby can untick **Voice chat in this lobby**: everyone leaves
@@ -837,6 +851,7 @@ Cost: one stream per listener per speaker in range, about 58 kbps on the wire (e
 --site <web_dist> --data <folder>` checks it in real browsers against a local coturn and server: relay-only links, no address but the
 relay's in any signal, push to talk, proximity in a world fight, and no desync with voice on. Without the game:
 `node tools/browser_mp_test/voice_lobby.mjs` checks the owner's switch, safe mode and one session after Leave and Join again;
+`node tools/browser_mp_test/voice_controls.mjs` checks push to talk and open mic, the talk key and controller button, Mute mic and a phone's TALK and MIC;
 `node tools/browser_mp_test/voice_mesh.mjs` checks a full lobby of 8 (28 links, a credential renewal, no refused signal) and measures
 coturn's CPU with everyone talking.
 
@@ -859,6 +874,9 @@ cause can be read afterwards without asking anyone to copy logs.
   and `wait_ms` (how often and for how long the game was blocked waiting for the other players' input; `waits_tot` and `wait_tot_ms`
   since the start), `delay` (input delay, frames), `ping_ms`, `ping_max_ms` and `jitter_ms` (the round trip the server measures and
   sends each player every 500 ms: a browser can't time its WebSocket pings itself), `late` (animation frames that took over 25 ms),
+  `ee_busy_max_ms` and `ee_busy_max_frame` (the window's worst half second of game-thread time per frame, and the frame it ended on:
+  a hitch lined up with a death or a respawn), `cpu_pressure` (the browser's CPU pressure, the worst of `nominal`, `fair`, `serious`,
+  `critical` in the window: the whole device, other apps and heat included; Chrome and Edge only),
   `raf_med_ms` (the median interval: the rate the page really gets, about 33 under a 30 fps power-saving cap), `raf_p95_ms` and
   `raf_max_ms`, `lt_n`, `lt_ms` and `lt_max_ms` (main-thread tasks over 50 ms, Chrome and Edge only), `au_cb`, `au_gaps` and
   `au_max_ms` (audio callbacks, and the ones later than 1.5 buffers, which are dropped buffers), `au_buf_ms` (the length of one audio
@@ -936,7 +954,9 @@ cause can be read afterwards without asking anyone to copy logs.
 - **Reading it.** `sh scripts/match_diag.sh <lobby code>|latest` in the private coord repo pulls the files over `gcloud compute ssh`
   and prints, per player, the device, the numbers, what looks wrong (a game that computes fewer frames than the match needs, time blocked
   waiting, high ping or jitter, bursts of input packets, late frames, long tasks, dropped audio buffers, a hidden tab), who likely held the
-  match back, the events and the players' notes; `--raw` prints the lines.
+  match back, the events and the players' notes; `--raw` prints the lines. `python3 tools/match_timeline.py <match.log>` prints one
+  match as a timeline: each member's 5 s rows with flags (STARVED, STALLS, BEHIND, HIDDEN, PRESSURE) between the deaths, delay changes
+  and rotations; `--replay` models the server clock's delay from the rows, with the one-frame decay and with the decay by spare frames.
 - **Older servers and pages.** A server from before this answers a DIAG line with `ERROR unknown command: DIAG`, which the page
   recognizes, stops sending, and never mistakes for the answer to something else. A page from before this sends none, and the summary
   says the match has no client reports. The protocol number stays 5.

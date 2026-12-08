@@ -218,6 +218,30 @@ namespace
         CHECK(s.change(t0 + ms(20100), f) == -1);   // it left the window
     }
 
+    // after a stall the delay comes back down in one step: by as many frames as every proposal of the full window could have lost and still
+    // been on time with the margin (a member held at 11 frames by a 10 s hitch, its proposals now 280 ms early, drops 8 at once)
+    TEST(clock_slack_lowers_by_every_frame_the_whole_window_had_to_spare)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), t == 3000 ? 250.0 : 280.0);
+        CHECK(s.change(t0 + ms(7000), f) == -7);   // the least, 250 ms, spares 7 frames and the margin
+        double least = 0, median = 0, low = 0;
+        int late = -1, n = 0;
+        CHECK(s.summary(least, median, low, late, n) && least == 250.0 && median == 280.0 && low == 280.0 && late == 0 && n == 71);
+        s.add(t0 + ms(7100), -4.0);
+        CHECK(s.summary(least, median, low, late, n) && least == -4.0 && late == 1 && n == 72);
+        wotm_net::clock::DelayAdvice a;
+        CHECK(a.update(40, 40, 0, f, 0) == 3u);
+        CHECK(a.update(40, 40, 0, f, 8) == 11u);
+        CHECK(a.update(40, 40, 0, f, -7) == 4u);
+        CHECK(a.update(40, 40, 0, f, -9) == 1u);   // never under one frame
+    }
+
     // two early proposals at the ends of a long silence are no full window: it takes a quarter of its frames to lower the delay
     TEST(clock_slack_lowers_nothing_on_a_sparse_window)
     {
@@ -9886,6 +9910,31 @@ namespace
         CHECK(!ana->failed && !copy->failed);
     }
 
+    // the server's view of a member on the clock gives the shape of its proposals' slack over the last 8 s: the least, the tenth
+    // percentile, the median, how many came late and how many there were (the late tail is what raises its delay)
+    TEST(clock_diag_line_gives_the_slacks_tail)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        const fs::path dir = tempDir("slacktail");
+        cfg.diagDir = dir.string();
+        cfg.diagEveryMs = 300;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        const std::string all = waitForDiag(dir, "slack_late=");
+        const size_t at = all.find("slack_min_ms=");
+        CHECK(at != std::string::npos);
+        const std::string line = all.substr(at, all.find('\n', at) - at);
+        const auto kv = p::keyValues(p::words(line));
+        CHECK(kv.count("slack_p10_ms") && kv.count("slack_med_ms") && kv.count("slack_late") && kv.count("slack_n"));
+        CHECK(std::stoi(kv.at("slack_n")) > 0 && std::stoi(kv.at("slack_late")) >= 0);
+        CHECK(!ana->failed && !copy->failed);
+    }
+
     // a member whose inputs reach the server 200 ms late (its uplink held back) holds nobody back: the other keeps the server's pace
     // and a delay of a frame, the far one's delay rises to cover its own path, and all of them hold the same sealed inputs
     TEST(clock_far_member_holds_nobody_back)
@@ -11371,6 +11420,51 @@ namespace
         // rotation fires on the preserved deadline with Ana's preserved vote winning (next=1, not 4)
         const std::string rot = linesUntil(a2, "WORLD WRLD rotating stage=9 next=1", 2000);
         CHECK(rot.find("next=1") != std::string::npos);
+    }
+
+    // a rotation keeps the bots-off choice for the fighters who come back to the next city: the next fight seats only the humans
+    TEST(world_bots_off_survives_a_rotation_for_the_returning_fighters)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldStartWaitMs = 120;
+        cfg.worldRestartGraceMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        CHECK(p::keyValues(p::words(readUntil(a, "MATCH"))).at("players") == "2");
+        CHECK(linesUntil(a, "LEFT WRLD").find("WORLD WRLD rotating stage=9 next=4") != std::string::npos);
+        linesUntil(b, "LEFT WRLD");
+        // both pages come back on their own, Bia first: the world still has bots off on the next city
+        LineSocket b2, a2;
+        CHECK(joinWorld(b2, cfg.port, "Bia", 5) == "JOINED WRLD");
+        CHECK(readUntil(b2, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump bots=0");
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto m = p::keyValues(p::words(readUntil(a2, "MATCH")));
+        CHECK(m.at("stage") == "4" && m.at("players") == "2" && m.at("monsters") == "5,3" && !m.count("bots"));
+    }
+
+    // with nobody of the bots-off fight back by the end of the grace, the next city goes back to bots on
+    TEST(world_bots_off_after_a_rotation_ends_when_no_fighter_comes_back)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldStartWaitMs = 120;
+        cfg.worldRestartGraceMs = 300;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        readUntil(a, "MATCH");
+        linesUntil(a, "LEFT WRLD");
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        LineSocket c;
+        CHECK(joinWorld(c, cfg.port, "Cy", 7) == "JOINED WRLD");
+        CHECK(readUntil(c, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
     }
 
     // ---- The child process the server starts for its own copy of a world fight (wotm_child_process.hpp) ----

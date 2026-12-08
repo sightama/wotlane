@@ -6,7 +6,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>War of the Monsters</title>
-<meta name="description" content="Play War of the Monsters in your browser: a fan-made port for preservation and play, with online lobbies for up to 8 players. Nothing to install.">
+<meta name="description" content="Play War of the Monsters in your browser, a fan-made port. Online lobbies and the global world fight hold up to 8 players. Nothing to install.">
 <meta name="theme-color" content="#e0592a">
 <link rel="canonical" href="https://playwotm.com/">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -14,16 +14,16 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="War of the Monsters in the browser">
 <meta property="og:title" content="War of the Monsters">
-<meta property="og:description" content="A fan-made browser port of War of the Monsters, for preservation and play. Online lobbies for up to 8 players.">
+<meta property="og:description" content="A fan-made browser port of War of the Monsters, for preservation and play. Online lobbies and the global world fight hold up to 8 players.">
 <meta property="og:url" content="https://playwotm.com/">
 <meta property="og:image" content="https://playwotm.com/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="War of the Monsters">
-<meta name="twitter:description" content="A fan-made browser port of War of the Monsters, for preservation and play. Online lobbies for up to 8 players.">
+<meta name="twitter:description" content="A fan-made browser port of War of the Monsters, for preservation and play. Online lobbies and the global world fight hold up to 8 players.">
 <meta name="twitter:image" content="https://playwotm.com/og.png">
 <script type="application/ld+json">
 {"@context": "https://schema.org", "@type": "VideoGame", "name": "War of the Monsters", "url": "https://playwotm.com/",
- "description": "A fan-made browser port of War of the Monsters for preservation and play, with online lobbies for up to 8 players.",
+ "description": "A fan-made browser port of War of the Monsters for preservation and play. Online lobbies and the global world fight hold up to 8 players.",
  "gamePlatform": "Web browser", "applicationCategory": "Game", "operatingSystem": "Any with desktop Chrome, Edge, Brave, Firefox or Safari 27, Android with Chrome, or iOS 27",
  "image": "https://playwotm.com/og.png", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
 </script>
@@ -50,6 +50,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <link rel="modulepreload" href="hold_note.js">
 <link rel="modulepreload" href="server_path.js">
 <link rel="modulepreload" href="world.js">
+<link rel="modulepreload" href="vote_panel.js">
 <link rel="modulepreload" href="rate.js">
 <link rel="modulepreload" href="creations_ui.js">
 <link rel="modulepreload" href="creations.js">
@@ -62,6 +63,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <link rel="modulepreload" href="saves.js">
 <link rel="modulepreload" href="saves_ui.js">
 <link rel="modulepreload" href="account_ui.js">
+<link rel="modulepreload" href="auto_sync.js">
 <link rel="modulepreload" href="cloud_saves.js">
 <link rel="modulepreload" href="movies.js">
 <link rel="modulepreload" href="diag.js">
@@ -76,6 +78,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <link rel="modulepreload" href="voice_chat.js">
 <link rel="modulepreload" href="voice_mixer.js">
 <link rel="modulepreload" href="voice_space.js">
+<link rel="modulepreload" href="voice_keys.js">
 <style>
   :root { color-scheme: dark; --bg: #0b0b0d; --panel: #16161a; --fg: #d8d8dc; --dim: #8b8b94; --accent: #e0592a; --accent-fill: #c8461a; --accent-fill-hover: #b83f15; --field-line: #6a6a74; --target: 24px; --line: #2a2a30; --good: #3fb950; --warn: #d29922; --bad: #f85149; --bar-fill: #e0592a; --bar-track: #2e2e36; }
   @media (pointer: coarse), (any-pointer: coarse) { :root { --target: 44px; } }
@@ -164,15 +167,31 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #kdList { margin: 0; padding: 6px 12px; list-style: none; background: rgba(11, 11, 13, .8); border-radius: 10px; font-size: clamp(14px, 3.6vw, 18px); color: #fff; pointer-events: none; }
   #kdList li { display: flex; gap: 12px; justify-content: space-between; white-space: nowrap; }
   #kdList li.you { color: var(--accent); font-weight: 700; }
-  #vote { padding: 6px 10px; background: rgba(11, 11, 13, .8); border-radius: 10px; color: #fff; text-align: center; pointer-events: none; }
-  #voteLine { margin: 0 0 4px; font-size: clamp(13px, 3.4vw, 16px); }
-  #voteChoices { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; }
+  /* right edge, vertically centred, over the game: the vote on the next city (web/vote_panel.js), clear of the middle third of the view and
+     of the versus HUD's health bars at the top. On the touch controls vote_panel.js places it where it covers none of them: a three column
+     grid in the face buttons' third (never the stick's side), else with shorter buttons (compact), else one slim row at the top (strip);
+     pointer-events only on the buttons; on desktop a column that scrolls when the window is too short */
+  #vote { position: absolute; z-index: 6; right: 8px; top: 50%; translate: 0 -50%; width: min(240px, calc(33vw - 16px)); max-height: calc(100% - 16px); overflow-y: auto; display: grid; gap: 4px;
+          padding: 6px 8px; background: rgba(11, 11, 13, .8); border-radius: 10px; color: #fff; pointer-events: none; }
+  #voteLine { margin: 0; font-size: clamp(13px, 3.4vw, 15px); }
+  #voteChoices { display: grid; gap: 4px; }
   #voteChoices button { pointer-events: auto; min-height: var(--target); min-width: var(--target); padding: 2px 10px; border-radius: 16px; background: rgba(11, 11, 13, .72);
-    color: #fff; border: 1px solid rgba(255, 255, 255, .4); font-size: clamp(13px, 3.4vw, 16px); }
+    color: #fff; border: 1px solid rgba(255, 255, 255, .4); font-size: clamp(13px, 3.4vw, 16px); text-align: left; }
   #voteChoices button[data-key]::before { content: attr(data-key); display: inline-block; min-width: 1.4em; margin-right: 6px; padding: 0 4px; border-radius: 4px;
     background: rgba(255, 255, 255, .22); font-family: ui-monospace, monospace; font-weight: bold; }   /* the key that votes, outside the button's text */
   #voteChoices button.leading { border-color: #fff; }
   #voteChoices button.mine { background: var(--accent); color: #000; border-color: var(--accent); }
+  #vote.touch { right: auto; translate: none; width: calc(33vw - 16px); grid-template-columns: repeat(3, 1fr); padding: 2px; }
+  #vote.touch.strip { width: max-content; grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: max-content; overflow-x: auto; overflow-y: hidden; }
+  #vote.touch #voteChoices { display: contents; }
+  #vote.touch #voteLine { align-self: center; padding: 0 4px; font-size: 12px; line-height: 1.2; }
+  #vote.touch #voteChoices button { padding: 2px 4px; font-size: 12px; line-height: 1.15; text-align: center; }
+  #vote.touch #voteChoices button::before { content: none; }   /* a tap votes: no key to show */
+  #vote.touch.compact #voteChoices button { min-height: 32px; }
+  #vote.touch.strip #voteLine, #vote.touch.strip #voteChoices button { font-size: 11px; white-space: nowrap; }   /* slim: fits between the top row and the stick */
+  #vote.touch.strip #voteChoices button { min-height: 0; min-width: 0; height: 22px; padding: 0 8px; }
+  #stage:has(#tpPanel:not([hidden])) #touchpad { z-index: 7; }   /* the touch controls' settings panel, while open, over the vote and the counter */
+  #stage[inert] #vote { visibility: hidden; }
   @media (pointer: coarse), (any-pointer: coarse) { #kd { top: calc(18% + 4px); } }   /* below the touch buttons' top row (touch.js ZONE.top) */
   #stage[inert] #kd { visibility: hidden; }
   /* bottom middle, over the game: who holds an online match back and what it looks like (web/hold_note.js). Small, never takes a press
@@ -236,13 +255,24 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #rules { display: flex; gap: 0 20px; align-items: center; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 4px 12px 8px; min-width: 0; }
   #rules legend { color: var(--dim); font-size: 12px; padding: 0 6px; }
   #rules label { display: flex; gap: 8px; align-items: center; color: var(--fg); font-size: 14px; }
+  .voiceMode { display: flex; gap: 0 20px; align-items: center; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 4px 12px 8px; min-width: 0; }
+  .voiceMode legend { color: var(--dim); font-size: 12px; padding: 0 6px; }
+  .voiceMode label { display: flex; gap: 8px; align-items: center; color: var(--fg); font-size: 14px; min-height: var(--target); }
+  #voiceHold { min-height: var(--target); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #voiceHold.talking, #voiceTalk.talking { color: #fff; background: rgba(40, 140, 70, 0.9); }
+  #panel-voice .keyrow { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 8px; align-items: center; }
+  #panel-voice .keyrow > span:first-child { color: var(--fg); }
+  #panel-voice .keyrow button { min-height: var(--target); }
+  #voiceTable { border-collapse: collapse; font-size: 13px; width: 100%; }
+  #voiceTable td { padding: 3px 8px 3px 0; vertical-align: top; }
+  #voiceTable td + td { color: var(--dim); }
   #rules input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent-fill); }
   #choose .online { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 16px; }
   #choose .online h2, .listhead h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
   .online > .hint { margin: 2px 0 -4px; color: var(--dim); font-size: 12px; }
   #worldStatus { margin: -4px 0 0; color: var(--dim); font-size: 13px; text-align: center; }
   .joinrow { display: flex; gap: 8px; }
-  .joinrow input { flex: 1; min-width: 0; }
+  .joinrow input { flex: 1; min-width: 0; width: 0; }
   .listhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .codebar { display: flex; justify-content: space-between; align-items: end; gap: 12px; flex-wrap: wrap; }
   .label { display: block; color: var(--dim); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }
@@ -275,6 +305,13 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
     background: rgba(0, 0, 0, 0.5); pointer-events: none; }
   #voiceBadge.talking { color: #fff; background: rgba(40, 140, 70, 0.8); }
   #stage:fullscreen #voiceBadge, #stage[inert] #voiceBadge { display: none; }
+  /* the mic button sits over the badge; on a touch screen it and TALK take spots clear of the touch controls (web/voice_keys.js) */
+  #voiceMic { position: absolute; z-index: 6; left: 8px; bottom: 34px; min-height: var(--target); padding: 2px 10px; border-radius: 10px; font-size: 12px; }
+  #voiceMic[aria-pressed="true"] { color: #fff; background: rgba(160, 40, 40, 0.85); }
+  #voiceTalk { position: absolute; z-index: 6; border-radius: 10px; font: 700 14px system-ui, sans-serif; color: #fff; background: rgba(30, 30, 36, .75);
+    border: 2px solid rgba(255, 255, 255, .7); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #stage[inert] #voiceMic, #stage[inert] #voiceTalk { display: none; }
+  @media (orientation: portrait) and (pointer: coarse) { #voiceTalk, #voiceMic.touch { display: none; } }
   #lobbyList[inert] { opacity: .5; }
   #lobbies { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; min-height: 1.4em; }
   #lobbies li { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
@@ -307,6 +344,26 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #controlsTable .keyclear { padding: 0 6px; margin-right: 8px; }
   #touchTable { border-collapse: collapse; font-size: 13px; width: 100%; }
   #touchTable td { padding: 3px 8px 3px 0; vertical-align: top; }
+  #help { min-width: 0; }
+  #helpFold > :not(summary) { margin-top: 8px; }
+  #helpFold summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-height: var(--target); padding-block: 4px; cursor: pointer;
+    font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+  #helpFold summary .hint { font-weight: 400; letter-spacing: normal; text-transform: none; }
+  #helpFold summary::-webkit-details-marker { display: none; }
+  #helpFold summary::before { content: "▸"; content: "▸" / ""; color: var(--accent); }
+  #helpFold[open] summary::before { content: "▾"; content: "▾" / ""; }
+  #helpHeading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #helpTabs { display: flex; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+  #helpTabs button { flex: 1 1 auto; position: relative; border: 0; border-radius: 0; padding: 6px 8px; color: var(--dim); }
+  #helpTabs button[aria-selected="true"] { color: var(--fg); }
+  #helpTabs button[aria-selected="true"]::after { content: ""; position: absolute; inset: auto 0 0; border-bottom: 2px solid var(--accent); }
+  #help table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  #help th, #help td { padding: 4px 8px 4px 0; text-align: left; vertical-align: top; overflow-wrap: break-word; }
+  #help thead th { color: var(--dim); font-size: 12px; font-weight: 600; }
+  #help tbody th { font-weight: 400; }
+  #help td { color: var(--dim); }
+  #help tbody tr + tr > * { border-top: 1px solid var(--line); }
+  #help ul { margin: 8px 0 0; padding-left: 18px; color: var(--dim); font-size: 12px; display: grid; gap: 4px; }
   #creationList { margin: 8px 0; padding: 0; list-style: none; display: grid; gap: 6px; }
   #creationList span { flex: 1; }
   #legal { border-top: 1px solid var(--line); padding-top: 10px; color: var(--dim); font-size: 11px; }
@@ -357,12 +414,14 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
     <div id="stall" hidden><p id="stallText"></p><p id="stallNote">The match is paused until they are back.</p>
       <div class="row"><button id="keepWaiting" class="main">Keep waiting</button><button id="leaveMatch">Leave the match</button></div></div></div>
   <div id="kd" hidden><button id="kdMain" type="button" aria-expanded="false" aria-controls="kdList" aria-label="Your kills and deaths. Press for the standings."></button>
-    <ol id="kdList" hidden aria-label="Standings"></ol>
-    <div id="vote" hidden role="group" aria-labelledby="voteLine"><p id="voteLine"></p><div id="voteChoices"></div></div></div>
+    <ol id="kdList" hidden aria-label="Standings"></ol></div>
+  <div id="vote" hidden role="group" aria-labelledby="voteLine"><p id="voteLine"></p><div id="voteChoices"></div></div>
   <div id="hold" hidden role="status" aria-live="polite"><div><p id="holdHead"></p><p id="holdDetail"></p></div></div>
   <button id="resultSave" type="button" hidden>Save result card</button>
   <p id="mouseHint" hidden role="status" aria-live="polite"></p>
   <p id="voiceBadge" hidden role="status"></p>
+  <button id="voiceMic" type="button" hidden aria-pressed="false">Mute mic</button>
+  <button id="voiceTalk" type="button" hidden aria-label="Hold to talk in voice chat">TALK</button>
   <div id="bar"><span id="status">Choose how to play</span><label id="volumeBar" title="Master volume"><span class="vis">Volume</span>
       <input id="volume" type="range" min="0" max="100" step="5" value="100" aria-label="Master volume"></label><button id="fullscreen" title="Fullscreen">Fullscreen</button>
     <button id="logToggle" title="Show the log">L</button></div>
@@ -372,7 +431,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   <div id="home" class="card">
     <div class="banner" aria-hidden="true"><svg class="art" aria-hidden="true" focusable="false"><use href="#skyline"/></svg></div>
     <h1>War of the Monsters</h1>
-    <p class="tagline">A fan-made browser port. Up to 8 players online.</p>
+    <p class="tagline">A fan-made browser port. Online lobbies and the global world fight hold up to 8 players.</p>
     <div id="profile" class="fields">
       <label>Name <input id="name" maxlength="16" autocomplete="nickname"></label>
       <label>Monster <select id="monster"></select></label>
@@ -420,7 +479,10 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <div id="voicePanel" class="stack" hidden>
         <div id="voiceControls" class="stack">
           <div class="row"><button id="voiceToggle" type="button" aria-pressed="false">Voice chat: off</button>
-            <label><input type="checkbox" id="voiceOpenMic"> Open mic</label><button id="voiceHide" type="button">Hide voice chat</button></div>
+            <button id="voiceHold" type="button" hidden>Hold to talk</button><button id="voiceHide" type="button">Hide voice chat</button></div>
+          <fieldset class="voiceMode"><legend>How you talk</legend>
+            <label><input type="radio" name="voiceMode" value="ptt"> Push to talk</label>
+            <label><input type="radio" name="voiceMode" value="open"> Open mic (always on)</label></fieldset>
           <p id="voiceNote" class="hint" role="status">Talk to the players in this lobby; louder the closer their monster is in the fight. Nothing is recorded.</p>
         </div>
         <button id="voiceShow" type="button" hidden>Show voice chat</button>
@@ -433,6 +495,20 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <div class="joinrow"><input id="chatText" maxlength="200" placeholder="Say something" aria-label="Chat message" autocomplete="off"><button id="chatSend">Send</button></div>
     </div>
     <div class="row"><button id="openSettings">Settings</button><button id="openReport" hidden>Send report</button></div>
+    <section id="help" aria-labelledby="helpHeading">
+      <h2 id="helpHeading">Controls</h2>
+      <details id="helpFold">
+        <summary>Controls <span class="hint">Keyboard and mouse, controller and touch</span></summary>
+        <div id="helpTabs" role="tablist" aria-labelledby="helpHeading">
+          <button type="button" role="tab" id="help-keys" aria-selected="true">Keyboard and mouse</button>
+          <button type="button" role="tab" id="help-pad" aria-selected="false" tabindex="-1">Controller</button>
+          <button type="button" role="tab" id="help-touch" aria-selected="false" tabindex="-1">Touch</button>
+        </div>
+        <div id="helpPanel-keys" role="tabpanel" aria-labelledby="help-keys" tabindex="0"><table></table><ul></ul></div>
+        <div id="helpPanel-pad" role="tabpanel" aria-labelledby="help-pad" tabindex="0" hidden><table></table><ul></ul></div>
+        <div id="helpPanel-touch" role="tabpanel" aria-labelledby="help-touch" tabindex="0" hidden><table></table><ul></ul></div>
+      </details>
+    </section>
     <p id="deviceNote" hidden role="note"></p>
     <p id="cloudNote" hidden role="note">This browser and your account both have new progress: choose which to keep in Settings, Saves.</p>
     <p id="firefoxTip" hidden role="note"><span id="firefoxTipText"></span> <button id="firefoxTipOk" type="button">Got it</button></p>
@@ -454,19 +530,22 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
         <input type="file" id="restoreFile" accept=".zip,application/zip" hidden><button id="deleteSaves">Delete all saves</button></div>
       <div id="savesConfirm" class="confirm" role="alertdialog" aria-labelledby="savesConfirmText" hidden>
         <p id="savesConfirmText"></p>
-        <div class="row"><button id="savesConfirmOk" class="main"></button><button id="savesConfirmCancel">Cancel</button></div></div>
+        <div class="row"><button id="savesConfirmOk" class="main"></button><button id="savesConfirmAlt" hidden></button><button id="savesConfirmCancel">Cancel</button></div></div>
       <h2>Automatic backups</h2>
       <ul id="savesBackups"></ul>
       <p id="savesMsg" class="note"></p>
       <div id="account" hidden>
         <h2>Account</h2>
         <p id="accountText"></p>
-        <div class="row"><button id="signIn">Sign in</button><button id="syncNow" hidden>Sync now</button><button id="signOut" hidden>Sign out</button>
+        <p id="accountMsg" class="note" role="status"></p>
+        <div class="row"><button id="signIn">Sign in</button><button id="restoreFromAccount" hidden>Restore from account</button><button id="useForAccount" hidden>Use this device's saves for my account</button><button id="signOut" hidden>Sign out</button>
           <button id="signOutEverywhere" hidden>Sign out on every device</button><button id="deleteAccount" hidden>Delete my account and saves</button></div>
         <div id="accountConflict" class="confirm" role="alertdialog" aria-labelledby="accountConflictText" hidden>
           <p id="accountConflictText"></p>
           <div class="row"><button id="keepLocal">Keep this browser's</button><button id="keepServer">Keep the account's</button></div></div>
-        <p id="accountMsg" class="note" role="status"></p>
+        <div id="accountDeleted" class="confirm" role="alertdialog" aria-labelledby="accountDeletedText" hidden>
+          <p id="accountDeletedText"></p>
+          <div class="row"><button id="clearHere" class="main">Clear this device</button><button id="keepAndUpload">Keep this device's saves and upload them</button></div></div>
       </div>
     </section>
     <section id="panel-online" role="tabpanel" aria-labelledby="tab-online" hidden>
@@ -494,6 +573,20 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <h2>Touch screen</h2>
       <table id="touchTable"></table>
       <p class="note">Click a key to change it, then press the new key, click a mouse button or turn the wheel (Esc cancels). A key goes to one button: giving it to another swaps the two. Gamepad buttons are changed in the game: main menu, Recompiled options, Controls.</p>
+      <h2>Voice chat</h2>
+      <table id="voiceTable"></table>
+      <p class="note">Change the voice chat keys and buttons in Settings, Voice.</p>
+    </section>
+    <section id="panel-voice" role="tabpanel" aria-labelledby="tab-voice" hidden>
+      <fieldset class="voiceMode"><legend>How you talk in voice chat</legend>
+        <label><input type="radio" name="voiceModeSettings" value="ptt"> Push to talk</label>
+        <label><input type="radio" name="voiceModeSettings" value="open"> Open mic (always on)</label></fieldset>
+      <p class="note">Push to talk sends your voice only while you hold the talk key or button. Open mic sends it all the time: headphones recommended. Your voice choices apply at once.</p>
+      <h2>Push to talk</h2>
+      <div class="keyrow"><span>Keyboard</span><button id="voiceTalkKey" type="button"></button><button id="voiceTalkKeyReset" type="button">Use V</button></div>
+      <div class="keyrow"><span>Controller</span><button id="voicePadButton" type="button"></button><button id="voicePadClear" type="button">None</button></div>
+      <p class="note">On a touch screen, hold TALK under the L1 button in the game. Mute your microphone with the Mic button in the game, or MIC on a touch screen.</p>
+      <p id="voiceSettingsMsg" class="note" role="status"></p>
     </section>
     <p id="settingsMsg" class="note">Saved as you change them. Changes apply the next time you press Play.</p>
   </div>
@@ -514,6 +607,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <script src="match_prefetch.js"></script>
 <script src="game_prefetch.js"></script>
 <script src="wasm_cache.js"></script>
+<script src="players.js"></script>
 <script src="loading.js"></script>
 <script src="builtin_mods.js"></script>
 <script src="reload.js"></script>
@@ -524,6 +618,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <script src="display.js"></script>
 <script src="pads.js"></script>
 <script src="touch.js"></script>
+<script src="controls_help.js"></script>
 <script src="gameinput.js"></script>
 <script src="mouse_hint.js"></script>
 <script src="log_status.js"></script>

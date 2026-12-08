@@ -1910,6 +1910,11 @@ namespace wotm_net
         l.stage = next;
         l.worldRotating = true;   // from here the members only hear that it is over (the line above) and LEFT
         Match &m = *l.match;
+        const bool botsOff = m.botsOff;
+        std::set<std::string> returning;
+        for (const Slot &s : m.slots)
+            if (!s.gone)
+                returning.insert(s.name);
         for (size_t si = 0; si < m.slots.size(); ++si)
         {
             Slot &s = m.slots[si];
@@ -1932,6 +1937,15 @@ namespace wotm_net
             leaveLobby(ci);
         }
         finishMatchIfEveryoneGone(li);
+        if (botsOff)   // the fighters who turned bots off keep them off on the next city if they come back within the grace
+        {
+            l.worldRotating = false;
+            l.worldBotsOff = true;
+            l.worldRestarted = true;
+            l.worldStarter = -1;
+            l.worldRestartGraceUntil = Clock::now() + std::chrono::milliseconds(std::max(cfg_.worldStartWaitMs, cfg_.worldRestartGraceMs));
+            l.worldReturning = std::move(returning);
+        }
     }
 
     // a friend joined a running bots-off fight: end the fight on the same city (same reload/auto-rejoin path as rotateWorld), preserve
@@ -2735,13 +2749,14 @@ namespace wotm_net
             if (m.clock.on && m.clock.moving && !s.bot)
             {
                 const uint32_t game = reach(m, i);
-                double least = 0, median = 0;
-                char c[120];
+                double least = 0, median = 0, low = 0;
+                int late = 0, n = 0;
+                char c[160];
                 std::snprintf(c, sizeof c, " clock_lag=%d", static_cast<int>(m.clock.sealed) - static_cast<int>(game));
                 clockStats = c;
-                if (m.clock.slack[i].summary(least, median))
+                if (m.clock.slack[i].summary(least, median, low, late, n))
                 {
-                    std::snprintf(c, sizeof c, " slack_min_ms=%.0f slack_med_ms=%.0f", least, median);
+                    std::snprintf(c, sizeof c, " slack_min_ms=%.0f slack_p10_ms=%.0f slack_med_ms=%.0f slack_late=%d slack_n=%d", least, low, median, late, n);
                     clockStats += c;
                 }
             }
