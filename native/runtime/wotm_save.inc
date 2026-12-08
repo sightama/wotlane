@@ -813,12 +813,12 @@ namespace wotm_save
 
     // Calls a non-blocking game function, with up to 8 integer arguments (a0..a3, t0..t3) and up to 4 floats ($f12..$f15); the context
     // is restored afterwards. `sp`: the call's stack (0 = the current one).
-    void guestCall(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t fn, std::initializer_list<uint32_t> args, uint32_t sp = 0,
-                   std::initializer_list<float> fargs = {})
+    uint32_t guestCall(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt, uint32_t fn, std::initializer_list<uint32_t> args, uint32_t sp = 0,
+                       std::initializer_list<float> fargs = {})
     {
         const PS2Runtime::RecompiledFunction f = rt->lookupFunction(fn);
         if (!f)
-            return;
+            return 0u;
         const R5900Context saved = *ctx;
         int r = 4;
         for (uint32_t a : args)
@@ -832,7 +832,9 @@ namespace wotm_save
         ctx->pc = fn;
         f(rdram, ctx, rt);
         wotmFinishGuestCall(rdram, ctx, rt);
+        const uint32_t out = GPR_U32(ctx, 2);
         *ctx = saved;
+        return out;
     }
 
     struct Row

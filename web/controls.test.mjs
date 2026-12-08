@@ -174,4 +174,8 @@ test('the Voice rows show this browser\'s talk key and controller button, and na
   assert.match(html, /<button id="voiceTalk"[^>]*>TALK<\/button>/);
   assert.match(d.touch[1][1], /MIC/);
   assert.match(html, /<button id="voiceMic"[^>]*>/);
+  assert.deepEqual(d.keys.find((r) => /menu/.test(r[0])), ['Voice chat menu: on or off, push to talk or open mic, mute, hide', 'Voice button at the bottom left of the game (Esc frees the mouse to click it)']);
+  assert.deepEqual(d.touch.find((r) => /menu/.test(r[0])), ['Voice chat menu: on or off, push to talk or open mic, mute, hide', 'VOICE button under MIC']);
+  assert.deepEqual(d.touch[0], ['Talk in voice chat (hold)', 'TALK button on the face buttons\' side of the screen']);
+  assert.match(html, /<button id="voiceMenu"[^>]*>Voice<\/button>/);
 });

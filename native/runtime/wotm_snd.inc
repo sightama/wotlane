@@ -123,11 +123,12 @@ void startSoundSystem(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
     const bool ok = Engine::get().startOutput();
     if (Engine::get().hasSink() && !Engine::get().frameLocked())   // the browser's worklet, not locked to the game frame: a thread keeps it fed
-        Engine::get().startOutputThread(4800);   // 100 ms ahead
+        Engine::get().startOutputThread(wotm::snd::web::kAheadFree);   // 100 ms ahead
     std::fprintf(stderr, "[snd] snd_StartSoundSystem: native sound %s\n", ok ? "on (48 kHz)" : "has NO audio output (did InitAudioDevice fail?)");
     if (const char *m = std::getenv("WOTM_MUTE"); m && m[0] == '1')   // raylib's master volume: sound and movies
     {
-        SetMasterVolume(0.0f);
+        if (IsAudioDeviceReady())   // not in the browser, where the worklet's gain below is the mute and raylib's device is not open
+            SetMasterVolume(0.0f);
 #ifdef __EMSCRIPTEN__
         wotm::snd::web::setGain(0.0f);   // the worklet output is not raylib's
 #endif

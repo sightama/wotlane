@@ -4,12 +4,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DEFAULT_SPACE } from './voice_space.js';
-import { loadMuted, saveMuted, saveVoicePref, talkVoteKeys, voicePrefs } from './voice_ui.js';
+import { autoVoiceStart, loadMuted, saveMuted, saveVoicePref, talkVoteKeys, voicePrefs, voiceToast } from './voice_ui.js';
 import { voteKeys } from './world.js';
 
 const store = (o = {}) => ({ m: new Map(Object.entries(o)), getItem(k) { return this.m.get(k) ?? null; }, setItem(k, v) { this.m.set(k, String(v)); } });
 
-const BASE = { openMic: false, hidden: false, talkCode: 'KeyV', padButton: null };
+const BASE = { openMic: false, hidden: false, declined: false, talkCode: 'KeyV', padButton: null };
 
 test('voicePrefs: push to talk on V, no controller button and proximity by default, the radii this browser chose when they make sense', () => {
   assert.deepEqual(voicePrefs(store()), { ...BASE, space: { ...DEFAULT_SPACE } });
@@ -83,4 +83,50 @@ test('the page offers push to talk or open mic in the voice line and in a Voice 
   assert.match(html, /<section id="panel-voice" role="tabpanel" aria-labelledby="tab-voice" hidden>/);
   for (const id of ['voiceTalkKey', 'voiceTalkKeyReset', 'voicePadButton', 'voicePadClear', 'voiceHold', 'voiceTable']) assert.match(html, new RegExp(`id="${id}"`));
   assert.match(html, /<link rel="modulepreload" href="voice_keys.js">/);
+});
+
+test('joining asks for the microphone by itself, unless this browser said no or turned voice off, the browser blocks it, or voice is hidden', () => {
+  const go = { hidden: false, declined: false, lobbyOff: false, supported: true, permission: 'prompt' };
+  assert.equal(autoVoiceStart(go), true);
+  assert.equal(autoVoiceStart({ ...go, permission: 'granted' }), true);
+  assert.equal(autoVoiceStart({ ...go, permission: 'denied' }), false);   // the browser would refuse without asking: nothing to gain
+  assert.equal(autoVoiceStart({ ...go, declined: true }), false);
+  assert.equal(autoVoiceStart({ ...go, declined: true, permission: 'granted' }), false);   // the player turned it off: their choice stands
+  assert.equal(autoVoiceStart({ ...go, hidden: true }), false);   // safe mode
+  assert.equal(autoVoiceStart({ ...go, lobbyOff: true }), false);
+  assert.equal(autoVoiceStart({ ...go, supported: false }), false);
+});
+
+test('voicePrefs: a refusal or a player turning voice off is kept', () => {
+  assert.equal(voicePrefs(store()).declined, false);
+  assert.equal(voicePrefs(store({ 'wotlane.voiceDeclined': '1' })).declined, true);
+});
+
+test('the toast after voice starts by itself says how to talk, or that the player can still hear', () => {
+  assert.equal(voiceToast({ mic: true }, { openMic: false, talkCode: 'KeyV' }, false), 'Voice on: hold V to talk');
+  assert.equal(voiceToast({ mic: true }, { openMic: false, talkCode: 'KeyB' }, false), 'Voice on: hold B to talk');
+  assert.equal(voiceToast({ mic: true }, { openMic: false, talkCode: 'KeyV' }, true), 'Voice on: hold TALK to talk');
+  // open mic never sends on its own: voice turned on by itself starts that player muted
+  assert.equal(voiceToast({ mic: true }, { openMic: true, talkCode: 'KeyV' }, false), 'Voice on, mic muted (open mic): press Mute mic to unmute');
+  assert.equal(voiceToast({ mic: true }, { openMic: true, talkCode: 'KeyV' }, true), 'Voice on, mic muted (open mic): press MIC to unmute');
+  assert.equal(voiceToast({ mic: false, reason: 'blocked' }, { openMic: false, talkCode: 'KeyV' }, false), 'Mic blocked: you can still hear others');
+  for (const reason of ['no mic', 'mic error']) assert.equal(voiceToast({ mic: false, reason }, { openMic: false, talkCode: 'KeyV' }, false), 'No microphone found: you can still hear others');
+});
+
+test('the game\'s stage has a voice menu: on or off, push to talk or open mic, mute, hide', () => {
+  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const hud = html.slice(html.indexOf('<div id="voiceHud"'), html.indexOf('<button id="voiceTalk"'));
+  assert.match(hud, /<div id="voiceHud" hidden>/);
+  assert.match(hud, /<button id="voiceMenu" type="button" aria-expanded="false" aria-controls="voiceSheet">Voice<\/button>/);
+  assert.match(hud, /<div id="voiceSheet" hidden role="group" aria-label="Voice chat">/);
+  for (const id of ['voiceSheetToggle', 'voiceSheetHide', 'voiceSheetClose', 'voiceMic', 'voiceBadge']) assert.match(hud, new RegExp(`id="${id}"`));
+  assert.match(hud, /<input type="radio" name="voiceModeHud" value="ptt"> Push to talk<\/label>/);
+  assert.match(hud, /<input type="radio" name="voiceModeHud" value="open"> Open mic \(always on\)<\/label>/);
+});
+
+test('voice turned on with no tap behind it (the reload at each world city) starts its audio on the first press of any kind: a touch\'s pointerdown is no user activation on a phone, its touchend and click are', async () => {
+  const { WAKE_EVENTS } = await import('./voice_ui.js');
+  for (const type of ['pointerdown', 'keydown', 'touchend', 'click']) assert.ok(WAKE_EVENTS.includes(type), type);
+  const src = readFileSync(new URL('./voice_ui.js', import.meta.url), 'utf8');
+  assert.match(src, /for \(const type of WAKE_EVENTS\) on\(win, type, wake, true\);/);
 });

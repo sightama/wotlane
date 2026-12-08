@@ -48,11 +48,12 @@ test('a phone or tablet opens on Touch, anything with a mouse on Keyboard and mo
   assert.equal(firstHelpTab(undefined), 'keys');
 });
 
-test('the page has the Controls section on the front card, before the Settings button, and loads the script after its data', () => {
+test('the page has the Controls section on the front card, after the Settings button, and loads the script after its data', () => {
   const body = html.slice(html.indexOf('<body>'));
   const section = body.indexOf('<section id="help"');
-  assert.ok(section > body.indexOf('<div id="home"') && section < body.indexOf('id="openSettings"'));
-  assert.match(body, /<section id="help" hidden aria-labelledby="helpHeading">\s*<h2 id="helpHeading">Controls<\/h2>\s*<details id="helpFold">\s*<summary>Controls <span class="hint">[^<]+<\/span><\/summary>/,
+  assert.ok(section > body.indexOf('<div id="home"') && section > body.indexOf('id="openSettings"'),
+    'below Settings: the section fills and opens after first paint, which must not move a control');
+  assert.match(body, /<section id="help" aria-labelledby="helpHeading">\s*<h2 id="helpHeading">Controls<\/h2>\s*<details id="helpFold">\s*<summary>Controls <span class="hint">[^<]+<\/span><\/summary>/,
     'a heading screen readers reach outside the summary (some flatten a summary), then the fold, closed in the HTML');
   const css = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
   assert.match(css, /#helpFold summary::before \{ content: "▸"; content: "▸" \/ ""; /, 'a plain arrow first, for Safari before 17.4, which drops the alt-text form');

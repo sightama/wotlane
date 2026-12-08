@@ -548,6 +548,30 @@ class CopyVmTest(unittest.TestCase):
             if proc.stderr:
                 proc.stderr.close()
 
+    def test_sigterm_the_moment_the_lock_appears_never_leaves_it_behind(self):
+        # TERM sent as soon as .lock exists lands while the shell still waits for its mkdir: the lock it just made must still go
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "COPY_VM_PROJECT": "proj1",
+            "COPY_VM_ZONE": "us-east1-b",
+            "COPY_VM_INSTANCE": "copy-vm",
+            "COPY_VM_CONFIG": "/nonexistent/copy-vm.conf",
+        }
+        left = 0
+        for i in range(20):
+            state_dir = Path(self.tmp.name) / f"race{i}"
+            lock_dir = state_dir / ".lock"
+            proc = subprocess.Popen(["/bin/sh", str(SCRIPT), "budget"], env={**env, "COPY_VM_STATE_DIR": str(state_dir)},
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + 10.0
+            while not lock_dir.exists() and proc.poll() is None and time.monotonic() < deadline:
+                pass
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=10)
+            left += lock_dir.exists()
+        self.assertEqual(left, 0, f"{left} of 20 runs left the lock behind")
+
     def test_ledger_prunes_old_months_without_losing_current_month(self):
         self.state_dir.mkdir(parents=True, exist_ok=True)
         ledger = self.state_dir / "ledger.log"
@@ -653,7 +677,10 @@ class WotmServerCopyWakeIntegrationTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("--copy-wake-idle", r.stderr)
 
-    def test_server_wakes_copy_vm_on_join_world_and_not_on_list(self):
+    def test_server_never_wakes_copy_vm_on_join_and_stops_it_with_an_idle_member_in(self):
+        # A VM left running (out of band) with an idle member in the world: the join wakes nothing, and the real copy_vm.sh stop
+        # reaches GCE after --copy-wake-idle 1 minute anyway. Only real input in a fight wakes the VM (wotm_net_test copy_wake).
+        self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"] = "RUNNING"
         port = _free_port()
         copy_port = _free_port()
         env = {
@@ -672,11 +699,12 @@ class WotmServerCopyWakeIntegrationTest(unittest.TestCase):
                 str(SERVER),
                 "--port", str(port),
                 "--world",
-                "--world-wait", "30",
+                "--world-wait", "300",
                 "--diag-dir", str(self.diag_dir),
                 "--copy-secret-file", str(self.secret_file),
                 "--copy-listen", f"127.0.0.1:{copy_port}",
                 "--copy-wake", str(SCRIPT),
+                "--copy-wake-idle", "1",
             ],
             env=env,
             stdout=subprocess.PIPE,
@@ -707,24 +735,24 @@ class WotmServerCopyWakeIntegrationTest(unittest.TestCase):
                     if line == "END":
                         break
                 self.assertTrue(any(l.startswith("LOBBY WRLD") for l in list_lines), list_lines)
-                time.sleep(0.3)
-                # Passive LIST must not touch GCE
-                self.assertEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "TERMINATED")
-                self.assertEqual(len(self.gce.state.requests), 0)
-
-                # JOIN WRLD triggers real copy_vm.sh start -> curl -> GCE POST /start
+                # Passive LIST and a JOIN WRLD that never plays must not touch GCE
                 f.write(b"JOIN WRLD Ana 3\n")
                 joined = f.readline().decode()
                 self.assertEqual(joined.strip(), "JOINED WRLD")
-
-                deadline = time.monotonic() + 5.0
-                while time.monotonic() < deadline:
-                    if self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"] == "RUNNING":
-                        break
-                    time.sleep(0.05)
+                time.sleep(1.0)
                 self.assertEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "RUNNING")
-                post_starts = [req for req in self.gce.state.requests if req[0] == "POST" and req[1].endswith("/start")]
-                self.assertEqual(len(post_starts), 1)
+                self.assertEqual(len(self.gce.state.requests), 0)
+
+                # Ana stays in the world, idle: a minute after startup the real copy_vm.sh stop reaches GCE (POST /stop)
+                deadline = time.monotonic() + 80.0
+                while time.monotonic() < deadline:
+                    if self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"] == "TERMINATED":
+                        break
+                    time.sleep(0.25)
+                self.assertEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "TERMINATED")
+                posts = [req[1] for req in self.gce.state.requests if req[0] == "POST"]
+                self.assertTrue(any(p.endswith("/stop") for p in posts), posts)
+                self.assertFalse(any(p.endswith("/start") for p in posts), posts)
         finally:
             proc.terminate()
             try:

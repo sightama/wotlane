@@ -186,9 +186,9 @@ namespace
         CHECK(wotm_net::clock::adviseDelay(5000, 0, f) == 15u);
     }
 
-    // the slack: one frame more as soon as two proposals came late; one less once the early ones cover a full window (the oldest at least
-    // 7 s old, the newest under a second) with more than a frame and the margin to spare. After a change (or restart()) it ignores
-    // proposals for kHold, which the member sent before its delay moved, then starts the window over
+    // the slack: one frame more once more than a twentieth of a window's frames came late; one less once the early ones cover a full
+    // window (the oldest at least 7 s old, the newest under a second) with more than a frame and the margin to spare. After a change (or
+    // restart()) it ignores proposals for kHold, which the member sent before its delay moved, then starts the window over
     TEST(clock_slack_raises_on_lateness_and_lowers_after_a_full_early_window)
     {
         using C = std::chrono::steady_clock;
@@ -196,8 +196,11 @@ namespace
         const double f = wotm_net::proto::frameMs(2);
         const C::time_point t0 = C::now();
         wotm_net::clock::Slack s;
-        s.add(t0, -3.0);
-        CHECK(s.change(t0, f) == 0);
+        for (int k = 0; k < 12; ++k)   // 12 of the 240 frames of a window at 30 Hz
+        {
+            s.add(t0 + ms(k * 8), -3.0);
+            CHECK(s.change(t0 + ms(k * 8), f) == 0);
+        }
         s.add(t0 + ms(100), -1.0);
         CHECK(s.change(t0 + ms(100), f) == 1);
         s.restart(t0 + ms(100));   // the delay moved (Server::pace)
@@ -229,15 +232,14 @@ namespace
         const C::time_point t0 = C::now();
         wotm_net::clock::Slack s;
         wotm_net::clock::DelayAdvice a;
-        CHECK(a.update(40, 40, 0, f, 0) == 3u);
-        CHECK(a.update(40, 40, 0, f, 8) == 11u);
+        CHECK(a.update(300, 300, 0, f, 0) == 11u);   // a 300 ms round trip
         for (int t = 0; t <= 7000; t += 100)
             s.add(t0 + ms(t), 280.0);
-        CHECK(a.update(40, 40, 0, f, s, t0 + ms(7000)) == 3u);   // 280 ms spare 8 frames: down to 3
+        CHECK(a.update(300, 300, 0, f, s, t0 + ms(7000)) == 3u);   // 280 ms spare 8 frames: down to 3
         for (int t = 9100; t <= 25000; t += 100)   // still at 11 in a busy fight: the old slack goes on
         {
             s.add(t0 + ms(t), 280.0);
-            CHECK(a.update(40, 40, 0, f, s, t0 + ms(t)) == 3u);
+            CHECK(a.update(300, 300, 0, f, s, t0 + ms(t)) == 3u);
             CHECK(s.change(t0 + ms(t), f) == 0);
         }
         for (int t = 25100; t <= 40000; t += 100)   // there at last: 280 less 8 frames, 13 ms
@@ -273,8 +275,8 @@ namespace
         CHECK(s.summary(least, median, low, late, n) && least == -4.0 && late == 1 && n == 72);
         wotm_net::clock::DelayAdvice a;
         CHECK(a.update(40, 40, 0, f, 0) == 3u);
-        CHECK(a.update(40, 40, 0, f, 8) == 11u);
-        CHECK(a.update(40, 40, 0, f, -7) == 4u);
+        CHECK(a.update(40, 40, 0, f, 8) == 5u);    // the slack adds two frames at most
+        CHECK(a.update(40, 40, 0, f, -1) == 4u);
         CHECK(a.update(40, 40, 0, f, -9) == 1u);   // never under one frame
     }
 
@@ -298,8 +300,8 @@ namespace
         const double f = wotm_net::proto::frameMs(2);
         wotm_net::clock::Slack s;
         const C::time_point t = C::now();
-        s.add(t, -3.0);
-        s.add(t + std::chrono::milliseconds(33), -3.0);
+        for (int k = 0; k <= 12; ++k)
+            s.add(t + std::chrono::milliseconds(3 * k), -3.0);
         CHECK(s.change(t + std::chrono::milliseconds(40), f) == 1);
         CHECK(s.change(t + std::chrono::milliseconds(80), f) == 1);
         s.add(t + std::chrono::milliseconds(100), -3.0);
@@ -348,7 +350,8 @@ namespace
     }
 
     // the advice: the own path rises at once and falls only with a fifth of a frame to spare (a round trip that dithers on a frame
-    // boundary does not move it back and forth), and the slack's bias never takes the sum past 1 or 15, so it cannot wind up
+    // boundary does not move it back and forth), and the slack's bias stays between what the floor of 1 allows and 2 frames, so it
+    // cannot wind up
     TEST(clock_delay_advice_has_hysteresis_and_a_bounded_bias)
     {
         const double f = wotm_net::proto::frameMs(2);
@@ -368,8 +371,36 @@ namespace
         CHECK(c.update(20, 20, 0, f, 1) == 3u);
         for (int k = 0; k < 20; ++k)
             a.update(200, 200, 0, f, +1);
-        CHECK(a.update(200, 200, 0, f, 0) == 15u);
-        CHECK(a.update(20, 18, 0, f, 0) < 15u);       // the bias wound no further than the ceiling
+        CHECK(a.update(200, 200, 0, f, 0) == 10u);    // the path's 8 frames and the slack's 2
+        CHECK(a.update(20, 18, 0, f, 0) == 4u);       // the bias wound no further than its 2 frames
+    }
+
+    // a member late on a few frames (a phone's network hiccups) keeps its delay: a later press costs that press a frame, a frame of delay
+    // costs every press. Only lateness on more than a twentieth of a window's frames raises it
+    TEST(clock_slack_raises_nothing_on_a_few_late_proposals_in_a_window)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        for (int k = 0; k < 240; ++k)   // a full window at 30 Hz, its frames mostly 75 ms early and every twentieth one late
+            s.add(t0 + ms(33 * k), k % 20 == 7 ? -12.0 : 75.0);
+        CHECK(s.change(t0 + ms(33 * 239), f) == 0);
+        s.add(t0 + ms(33 * 240), -5.0);   // the 13th late one in the window
+        CHECK(s.change(t0 + ms(33 * 240), f) == 1);
+    }
+
+    // a proposal that comes more than its member's window plus two frames after its frame was sealed was made by a game behind the
+    // sealed frames (a slow stage load, a hitch, a background tab), not slowed by its path: no delay brings it in time, so it is no slack
+    TEST(clock_a_proposal_far_past_its_seal_comes_from_a_game_behind)
+    {
+        CHECK(!wotm_net::clock::fromBehind(100, 100, 0));   // on time: frame 100 is not sealed yet
+        CHECK(!wotm_net::clock::fromBehind(100, 98, 0));    // two frames late: the path's jitter
+        CHECK(wotm_net::clock::fromBehind(100, 97, 0));
+        CHECK(!wotm_net::clock::fromBehind(100, 96, 2));    // a member with rollback runs its window ahead: its lateness may be that much more
+        CHECK(wotm_net::clock::fromBehind(100, 95, 2));
+        CHECK(!wotm_net::clock::fromBehind(1, 0, 0));
     }
 
 
@@ -3149,6 +3180,61 @@ namespace
         CHECK(a.pushSample(pressed(0x4000)) == d + 1u);
         MatchClient idle;
         CHECK(idle.pushSample(pressed(0x4000)) == MatchClient::kNoFrame);   // not in a match
+    }
+
+    // pushSample also says every frame its sample filled and with what, through a delay rise (a repeat of the sample before, its mouse
+    // off) and a fall (a skipped sample's mouse carried into the next): what a thin player keeps of its own inputs (wotm_overrides.cpp)
+    TEST(match_sample_names_every_frame_it_fills_through_delay_steps)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.paceMs = 20;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        std::map<uint32_t, PadState> filled;   // what a's samples filled, by frame
+        uint32_t i = 0, next = a.delay(), repeats = 0, skips = 0;
+        int64_t mouseIn = 0, mouseFilled = 0;
+        bool ok = true, inOrder = true, lastIsReturned = true;
+        const auto run = [&](uint32_t samples) {
+            for (const uint32_t end = i + samples; i < end && ok; ++i)
+            {
+                PadState s = pressed(0x10);   // steady buttons, so the delay can step; the mouse moves every sample
+                s.mouseX = static_cast<int16_t>(1 + i % 7);
+                mouseIn += s.mouseX;
+                std::vector<std::pair<uint32_t, PadState>> fills;
+                const uint32_t at = a.pushSample(s, &fills);
+                b.pushSample(pressed(0x20));
+                lastIsReturned = lastIsReturned && (fills.empty() ? at == MatchClient::kNoFrame : at == fills.back().first);
+                repeats += fills.size() > 1u;
+                skips += fills.empty();
+                for (const auto &[frame, state] : fills)
+                {
+                    inOrder = inOrder && frame == next++;
+                    filled[frame] = state;
+                    mouseFilled += state.mouseX;
+                }
+                ok = a.waitFrame(i, 5000) && b.waitFrame(i, 5000);
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        };
+        run(60);
+        rs.server.setTestRtt(150);   // the delay rises to 10 or more
+        run(400);
+        rs.server.setTestRtt(0);     // and comes back down
+        run(600);
+        CHECK(ok && inOrder && lastIsReturned);
+        CHECK(repeats >= 5u && skips >= 4u);
+        bool same = true;
+        unsigned compared = 0;
+        for (const auto &[frame, state] : filled)
+            if (frame < i && frame + 200u >= i)   // still kept (waitFrame lets go of the frames 256 back)
+                same = same && a.input(0, frame) == state && b.input(0, frame) == state, ++compared;
+        CHECK(same && compared >= 150u);   // each fill is what the frame holds on both PCs
+        // the mouse not yet carried is at most a fall's worth: every other movement reached a frame
+        CHECK(mouseFilled <= mouseIn && mouseIn - mouseFilled <= 7);
     }
 
     TEST(match_delay_follows_the_ping_without_losing_a_frame)
@@ -6687,6 +6773,7 @@ namespace
         uint32_t ahead = 0;                   // frames it runs past its confirmed inputs, as a member with rollback does within its window
         std::atomic<uint32_t> askSeenAt{MatchClient::kNoFrame};   // its frame when it first saw the server's ask
         std::atomic<bool> sendHashes{true};   // false: none after its takeover (the test sends them)
+        std::atomic<bool> idle{false};        // true: it sends the neutral pad, as a tab nobody plays in does
         uint64_t hashSalt = 0;
         std::atomic<uint32_t> frame{0};
         std::atomic<bool> stop{false}, failed{false}, saidReady{false};
@@ -6731,7 +6818,7 @@ namespace
                 }
                 while (!stop)
                 {
-                    client.pushSample(pressed(static_cast<uint16_t>(frame.load() & 0xFF)));
+                    client.pushSample(idle ? PadState{} : pressed(static_cast<uint16_t>(frame.load() & 0xFF)));
                     const uint32_t asked = client.snapshotAsked();
                     if (asked != MatchClient::kNoFrame && askSeenAt == MatchClient::kNoFrame)
                         askSeenAt = frame.load();
@@ -6786,9 +6873,10 @@ namespace
         ~WorldMember() { halt(); }
     };
 
-    // a world member whose lobby connection `a` is in the world: plays the fight on its own thread once its MATCH line comes
+    // a world member whose lobby connection `a` is in the world: plays the fight on its own thread once its MATCH line comes (`idle`:
+    // it sends the neutral pad from the start)
     std::unique_ptr<WorldMember> playWorldMember(const ServerConfig &cfg, LineSocket &a, std::map<std::string, std::string> &fight,
-                                                 std::chrono::milliseconds answerDelay = {}, size_t stateBytes = 100000)
+                                                 std::chrono::milliseconds answerDelay = {}, size_t stateBytes = 100000, bool idle = false)
     {
         fight = p::keyValues(p::words(readUntil(a, "MATCH")));
         Member ana;
@@ -6800,6 +6888,7 @@ namespace
         for (size_t i = 0; i < m->state.size(); ++i)
             m->state[i] = static_cast<uint8_t>(i * 7 + 3);
         m->answerDelay = answerDelay;
+        m->idle = idle;
         std::string err;
         CHECK(m->client.start(c, err) && m->client.waitStarted(5000));
         m->play();
@@ -9615,14 +9704,16 @@ namespace
         return lines;
     }
 
-    // --copy-wake starts the copy VM only on an accepted JOIN WRLD or WATCH WRLD while no copy host is connected:
-    // LIST, private lobbies, rejected joins and joins with a host already connected never run it; repeated joins are throttled
-    TEST(copy_wake_starts_on_join_or_watch_world_only_and_throttles)
+    // --copy-wake starts the copy VM only for play: a world seat's real input (a press, a stick moved) while no copy host is connected.
+    // LIST, private lobbies, rejected joins, a join or a watch on its own and a fighter sending the neutral pad never run it (an idle tab
+    // or a script that joins now and then must not keep a VM up); presses within the cooldown are throttled, and a connected host is
+    // never woken again
+    TEST(copy_wake_starts_on_real_input_only_and_throttles)
     {
         const fs::path dir = tempDir("copywakejoin");
         ServerConfig cfg = hostedCopyConfig(dir);
-        cfg.worldBuild = "build-a";
-        cfg.worldStartWaitMs = 30000;
+        cfg.worldBuild = "b1";
+        cfg.worldStartWaitMs = 600;
         cfg.copyWake = writeWakeScript(dir).string();
         cfg.copyWakeCooldownMs = 800;
         cfg.copyIdleSleepMs = 60000;
@@ -9630,7 +9721,7 @@ namespace
 
         // passive and unrelated traffic must never wake the copy VM
         LineSocket passive;
-        hello(passive, cfg.port, "build-a", "wire=" + std::to_string(p::kWire));
+        hello(passive, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
         passive.sendLine("LIST");
         CHECK(readUntil(passive, "END").size() > 0u);
         passive.sendLine("CREATE PrivLobby Priv 3");
@@ -9638,7 +9729,7 @@ namespace
         CHECK(created.size() > 8u);
         const std::string privCode = p::words(created).size() >= 2 ? p::words(created)[1] : "";
         LineSocket privGuest;
-        hello(privGuest, cfg.port, "build-a", "wire=" + std::to_string(p::kWire));
+        hello(privGuest, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
         privGuest.sendLine("JOIN " + privCode + " Guest 4");
         CHECK(readUntil(privGuest, "JOINED " + privCode).size() > 0u);
         // wrong build on JOIN WRLD is rejected and must not wake the VM
@@ -9647,68 +9738,78 @@ namespace
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         CHECK(readLines(dir / "calls.log").empty());
 
-        // WATCH WRLD on an empty world wakes the copy VM once
+        // a watcher, and a fighter whose fight runs on the neutral pad, never wake it
         LineSocket watcher;
-        CHECK(watchWorld(watcher, cfg.port, "Wes", "build-a") == "JOINED WRLD");
-        CHECK(waitFor([&] { return readLines(dir / "calls.log").size() == 1u; }));
-        const auto afterWatch = readLines(dir / "calls.log");
-        CHECK(afterWatch.size() == 1u && afterWatch[0] == "start");
-
-        // JOIN WRLD within the cooldown does not run a second start
+        CHECK(watchWorld(watcher, cfg.port, "Wes", "b1") == "JOINED WRLD");
         LineSocket fighter;
-        CHECK(joinWorld(fighter, cfg.port, "Ana", 3, "build-a") == "JOINED WRLD");
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(joinWorld(fighter, cfg.port, "Ana", 3, "b1") == "JOINED WRLD");
+        std::map<std::string, std::string> fight;
+        auto ana = playWorldMember(cfg, fighter, fight, {}, 100000, true);
+        CHECK(waitFor([&] { return ana->frame > 60; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(readLines(dir / "calls.log").empty());
+
+        // her first presses wake it once
+        ana->idle = false;
+        CHECK(waitFor([&] { return readLines(dir / "calls.log").size() == 1u; }));
+        const auto afterPress = readLines(dir / "calls.log");
+        CHECK(afterPress.size() == 1u && afterPress[0] == "start");
+
+        // more presses within the cooldown do not run a second start
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(readLines(dir / "calls.log").size() == 1u);
 
-        // once a copy host is connected, even past the cooldown, joins do not wake it
+        // once a copy host is connected, even past the cooldown, presses do not wake it
         RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
         CHECK(waitFor([&] { return host.connected.load(); }));
-        watcher.close();
-        fighter.close();
         std::this_thread::sleep_for(std::chrono::milliseconds(900));
-        LineSocket second;
-        CHECK(joinWorld(second, cfg.port, "Bia", 4, "build-a") == "JOINED WRLD");
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
         CHECK(readLines(dir / "calls.log").size() == 1u);
+        CHECK(!ana->failed);
     }
 
-    // the sleep timer fires once after startup if nobody joins (for a restart that forgot its timer), arms again when a copy host is
-    // connected and the world empties, is cancelled by a join, and stops the VM once empty for copyIdleSleepMs
-    TEST(copy_wake_sleeps_when_world_empties_and_join_cancels_timer)
+    // the sleep timer fires once after startup if nobody plays (for a restart that forgot its timer), arms when a copy host connects to
+    // a world nobody plays in, is held off by real input, and stops the VM copyIdleSleepMs after the last press even with the idle
+    // fighter and a watcher still in the world (a join or a watch alone never holds it off)
+    TEST(copy_wake_sleeps_after_the_last_press_with_idle_members_still_in)
     {
         const fs::path dir = tempDir("copywakesleep");
         ServerConfig cfg = hostedCopyConfig(dir);
-        cfg.worldStartWaitMs = 30000;
+        cfg.worldStartWaitMs = 300;
         cfg.copyWake = writeWakeScript(dir).string();
         cfg.copyWakeCooldownMs = 60000;
-        cfg.copyIdleSleepMs = 500;
+        cfg.copyIdleSleepMs = 800;
         RunningServer rs(cfg);
 
         // startup idle stop fires once and then stays quiet while no copy host is connected
         CHECK(waitFor([&] { return readLines(dir / "calls.log").size() == 1u; }, 3000));
         const auto firstStop = readLines(dir / "calls.log");
         CHECK(firstStop.size() == 1u && firstStop[0] == "stop");
-        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
         CHECK(readLines(dir / "calls.log").size() == 1u);
 
-        // connect a copy host to the empty world -> idle timer arms; a join before 500 ms cancels it
+        // a copy host connects; a watcher comes and a fighter plays, pressing: no stop while she presses, however long
         RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
         CHECK(waitFor([&] { return host.connected.load(); }));
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        LineSocket w;
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
         LineSocket a;
-        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
-        std::this_thread::sleep_for(std::chrono::milliseconds(650));
-        CHECK(readLines(dir / "calls.log").size() == 1u);   // join cancelled the timer; still no stop
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+        CHECK(readLines(dir / "calls.log").size() == 1u);
 
-        // world empties -> after copyIdleSleepMs, stop runs
-        a.close();
-        CHECK(waitFor([&] { return readLines(dir / "calls.log").size() == 2u; }, 3000));
+        // she stops pressing but stays: the stop comes about copyIdleSleepMs later, her fight still running
+        ana->idle = true;
+        const auto idleFrom = std::chrono::steady_clock::now();
+        CHECK(waitFor([&] { return readLines(dir / "calls.log").size() == 2u; }, 4000));
         const auto secondStop = readLines(dir / "calls.log");
         CHECK(secondStop.size() == 2u && secondStop[1] == "stop");
+        CHECK(std::chrono::steady_clock::now() - idleFrom >= std::chrono::milliseconds(600));
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed);
     }
 
     // a failing wake script logs event=copy_wake_failed why=<reason>, lets the fight run without a copy, retries every
-    // copyWakeCooldownMs while the world stays wanted, and stops retrying once the world empties
+    // copyWakeCooldownMs while the world stays wanted, and stops retrying once nobody has played for copyIdleSleepMs
     TEST(copy_wake_logs_failure_and_retries_while_world_is_wanted)
     {
         const fs::path dir = tempDir("copywakefail");
@@ -9716,8 +9817,12 @@ namespace
         cfg.worldStartWaitMs = 500;
         cfg.copyWake = writeWakeScript(dir, "echo 'ZONE_RESOURCE_POOL_EXHAUSTED' >&2\nexit 1\n").string();
         cfg.copyWakeCooldownMs = 500;
-        cfg.copyIdleSleepMs = 60000;
+        cfg.copyIdleSleepMs = 1500;
         RunningServer rs(cfg);
+        const auto starts = [&] {
+            const auto calls = readLines(dir / "calls.log");
+            return static_cast<size_t>(std::count(calls.begin(), calls.end(), "start"));
+        };
 
         LineSocket a;
         std::map<std::string, std::string> fight;
@@ -9725,15 +9830,15 @@ namespace
         CHECK(waitForDiag(dir / "diag", "event=copy_wake_failed why=ZONE_RESOURCE_POOL_EXHAUSTED").size() > 0u);
         CHECK(waitForDiag(dir / "diag", "event=sim_failed why=no-host").size() > 0u);
         // stays wanted -> retries start past cooldown
-        CHECK(waitFor([&] { return readLines(dir / "calls.log").size() >= 2u; }, 3000));
-        // once the world empties, retries stop
+        CHECK(waitFor([&] { return starts() >= 2u; }, 3000));
+        // she leaves: once nobody has played for copyIdleSleepMs, retries stop
         ana->halt();
         ana->client.stop();
         a.close();
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        const size_t afterLeave = readLines(dir / "calls.log").size();
+        std::this_thread::sleep_for(std::chrono::milliseconds(cfg.copyIdleSleepMs + 200));
+        const size_t afterPlay = starts();
         std::this_thread::sleep_for(std::chrono::milliseconds(800));
-        CHECK(readLines(dir / "calls.log").size() == afterLeave);
+        CHECK(starts() == afterPlay);
     }
 
     // cold start: first fight after wake runs without a copy (VM still booting), and once the copy host connects the next fight gets its copy
@@ -9774,7 +9879,7 @@ namespace
     {
         const fs::path dir = tempDir("copywakebudget");
         ServerConfig cfg = hostedCopyConfig(dir);
-        cfg.worldStartWaitMs = 30000;
+        cfg.worldStartWaitMs = 300;
         cfg.copyWake = writeWakeScript(dir, "if [ \"$1\" = enforce ] || [ \"$1\" = start ]; then echo 'budget-exhausted (used=75.00h/75h)' >&2; exit 1; fi\n").string();
         cfg.copyWakeCooldownMs = 200;
         cfg.copyBudgetCheckMs = 300;
@@ -9785,13 +9890,14 @@ namespace
         auto host = std::make_unique<RunningCopyHost>(copyHostConfig(cfg, dir, kHostedCopyScript));
         CHECK(waitFor([&] { return host->connected.load(); }));
         LineSocket a;
-        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
         // periodic enforce runs while the copy host is connected and logs event=copy_budget_exhausted
         CHECK(waitForDiag(dir / "diag", "event=copy_budget_exhausted why=budget-exhausted").size() > 0u);
         const auto callsAtExhaust = readLines(dir / "calls.log");
         CHECK(std::find(callsAtExhaust.begin(), callsAtExhaust.end(), "enforce") != callsAtExhaust.end());
 
-        // copy host powers off (disconnects) while Ana stays joined: server must back off instead of retrying start every 200 ms
+        // copy host powers off (disconnects) while Ana keeps playing: server must back off instead of retrying start every 200 ms
         host.reset();
         std::this_thread::sleep_for(std::chrono::milliseconds(700));
         const auto callsAfterDrop = readLines(dir / "calls.log");
@@ -9805,7 +9911,7 @@ namespace
     {
         const fs::path dir = tempDir("copywaketimeout");
         ServerConfig cfg = hostedCopyConfig(dir);
-        cfg.worldStartWaitMs = 30000;
+        cfg.worldStartWaitMs = 300;
         cfg.copyWake = writeWakeScript(dir, "trap '' TERM\nsleep 30\n").string();
         cfg.copyWakeCooldownMs = 60000;
         cfg.copyWakeTimeoutMs = 300;
@@ -9813,7 +9919,8 @@ namespace
         RunningServer rs(cfg);
 
         LineSocket a;
-        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
         // lobby stays responsive while the hung wake script is in flight and during SIGTERM -> SIGKILL escalation
         LineSocket probe;
         hello(probe, cfg.port, "b1", "wire=" + std::to_string(p::kWire));
@@ -9829,7 +9936,7 @@ namespace
     {
         const fs::path dir = tempDir("copywakedeadhost");
         ServerConfig cfg = hostedCopyConfig(dir);
-        cfg.worldStartWaitMs = 30000;
+        cfg.worldStartWaitMs = 300;
         cfg.copyWake = writeWakeScript(dir, "if [ \"$1\" = enforce ]; then echo 'budget-exhausted (used=75.00h/75h)' >&2; exit 1; fi\n").string();
         cfg.copyWakeCooldownMs = 60000;
         cfg.copyBudgetCheckMs = 300;
@@ -9837,9 +9944,10 @@ namespace
         cfg.copyIdleSleepMs = 60000;
         RunningServer rs(cfg);
 
-        // JOIN WRLD runs start (exits 0 -> copyMayBeRunning_ = true), and no copy host ever connects
+        // Ana's presses run start (exits 0 -> copyMayBeRunning_ = true), and no copy host ever connects
         LineSocket a;
-        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
         CHECK(waitFor([&] {
             const auto calls = readLines(dir / "calls.log");
             return std::find(calls.begin(), calls.end(), "start") != calls.end();
@@ -9848,6 +9956,50 @@ namespace
         CHECK(waitForDiag(dir / "diag", "event=copy_budget_exhausted why=budget-exhausted").size() > 0u);
         const auto calls = readLines(dir / "calls.log");
         CHECK(std::find(calls.begin(), calls.end(), "enforce") != calls.end());
+    }
+
+    // each `<script> enforce` reports the month's use as copy_vm.sh prints it ("ok month=<YYYY-MM> used=<h>h (<s>s) budget=<h>h ...");
+    // the first report in a month at or past 50% and at or past 80% of the budget each raise a budget alert once (a log line and
+    // event=copy_budget_alert), and a new month starts over
+    TEST(copy_wake_alerts_at_half_and_four_fifths_of_the_monthly_budget)
+    {
+        const fs::path dir = tempDir("copywakealert");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldStartWaitMs = 30000;
+        cfg.copyWake = writeWakeScript(dir, "if [ \"$1\" = enforce ]; then cat \"" + (dir / "use").string() + "\"; fi\n").string();
+        cfg.copyWakeCooldownMs = 60000;
+        cfg.copyBudgetCheckMs = 150;
+        cfg.copyIdleSleepMs = 60000;
+        const auto writeUse = [&](const std::string &month, const std::string &used) {
+            std::ofstream(dir / "use.tmp") << "ok month=" << month << " used=" << used << "h (0s) budget=75h remaining=0.00h\n";
+            fs::rename(dir / "use.tmp", dir / "use");
+        };
+        const auto enforces = [&] {
+            const auto calls = readLines(dir / "calls.log");
+            return static_cast<size_t>(std::count(calls.begin(), calls.end(), "enforce"));
+        };
+        const auto alerts = [&](const std::string &what) { return countOf(readDiagDir(dir / "diag"), "event=copy_budget_alert " + what); };
+        writeUse("2026-12", "10.00");
+        RunningServer rs(cfg);   // the VM may be running from startup: enforce runs every copyBudgetCheckMs
+
+        CHECK(waitFor([&] { return enforces() >= 3u; }));
+        CHECK(alerts("") == 0u);
+
+        writeUse("2026-12", "40.00");
+        CHECK(waitFor([&] { return alerts("pct=50 month=2026-12 used_h=40.00 budget_h=75") == 1u; }));
+        size_t seen = enforces();
+        CHECK(waitFor([&] { return enforces() >= seen + 3u; }));
+        CHECK(alerts("pct=50") == 1u && alerts("pct=80") == 0u);
+
+        writeUse("2026-12", "61.00");
+        CHECK(waitFor([&] { return alerts("pct=80 month=2026-12 used_h=61.00 budget_h=75") == 1u; }));
+        seen = enforces();
+        CHECK(waitFor([&] { return enforces() >= seen + 3u; }));
+        CHECK(alerts("pct=50") == 1u && alerts("pct=80") == 1u);
+
+        writeUse("2027-01", "40.00");   // a new month: its 50% alerts again
+        CHECK(waitFor([&] { return alerts("pct=50 month=2027-01") == 1u; }));
+        CHECK(alerts("pct=80") == 1u);
     }
 #endif
 
@@ -9971,10 +10123,12 @@ namespace
         CHECK(!ana->failed && !copy->failed);
     }
 
-    // a member whose inputs reach the server 200 ms late (its uplink held back) holds nobody back: the other keeps the server's pace
-    // and a delay from its own path only, the far one's delay rises to cover its own path, and all of them hold the same sealed inputs.
-    // The near member's delay is checked by what the server advised it and why (each event=delay: its own path's part is what its own
-    // round trip asks, never the far one's), so a loaded machine, which makes its own proposals late and adds slack, does not fail it
+    // a member whose inputs reach the server 200 ms late (its uplink held back, which its round trip does not show) holds nobody back:
+    // the other keeps the server's pace and a delay from its own path only. The late one's proposals come 5 frames past their seal, which
+    // no slack is for (more than 2 frames: a game behind), so its delay stays within the slack's 2 frames and its inputs land on later
+    // frames; all of them hold the same sealed inputs. The near member's delay is checked by what the server advised it and why (each
+    // event=delay: its own path's part is what its own round trip asks, never the far one's), so a loaded machine, which makes its own
+    // proposals late and adds slack, does not fail it
     TEST(clock_far_member_holds_nobody_back)
     {
         CopyStarts starts;
@@ -9990,14 +10144,15 @@ namespace
         CHECK(waitFor([&] { return ana->frame > 90; }, 15000));
         const double fps = framesPerSecond(*ana, 2000);
         CHECK(fps > 24.0 && fps < 36.0);
-        CHECK(waitFor([&] { return bia->client.delay() >= 6u; }, 15000));   // 200 ms at 33.3 ms a frame
+        std::this_thread::sleep_for(std::chrono::milliseconds(4000));
+        CHECK(bia->client.delayTarget() <= 4u);   // its path's 2 frames and at most the slack's 2
         const double frame = wotm_net::proto::frameMs(2);
         uint32_t anaRtt = 0;
         int anaEvents = 0;
-        std::istringstream diag(waitForDiag(dir, "event=delay player=Bia"));
+        std::istringstream diag(readDiagDir(dir));
         for (std::string line; std::getline(diag, line);)
         {
-            if (line.find("event=delay player=Ana ") == std::string::npos)
+            if (line.find("event=delay player=Ana ") == std::string::npos || line.find(" clock=1") == std::string::npos)
                 continue;
             const auto kv = p::keyValues(p::words(line.substr(line.find("event="))));
             anaRtt = std::max(anaRtt, static_cast<uint32_t>(std::stoul(kv.at("rtt_level_ms"))));
@@ -10006,7 +10161,6 @@ namespace
             CHECK(anaRtt < 150u);   // its own loopback, never Bia's 200 ms
             ++anaEvents;
         }
-        CHECK(ana->client.delay() < bia->client.delay());
         if (anaEvents == 0)
             CHECK(ana->client.delay() <= 2u);   // never moved: the start's delay
         const uint32_t f = std::min(ana->frame.load(), bia->frame.load()) - 10u;
@@ -10015,10 +10169,39 @@ namespace
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 
+    // a member whose game stops for 2 s (a hitch: a garbage collection, a tab in the background) catches up at once when it comes back.
+    // What it proposed while catching up came late because its game was behind, not because of its path: its delay does not move
+    TEST(clock_hitch_raises_no_delay)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return bia->frame > 90; }, 15000));   // past every member's first second: the slack counts from here
+        const uint32_t before = bia->client.delayTarget();
+        bia->halt();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+        bia->stop = false;
+        bia->play();
+        uint32_t most = before;
+        for (int k = 0; k < 200; ++k)   // 4 s: the catch-up, and what the advice makes of it
+        {
+            most = std::max(most, bia->client.delayTarget());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(most == before);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
     // the delay advice waits for every member's first second of the fight, as in lockstep: on the clock every seat's frames are sealed
-    // whether its member runs or not, so a member still loading holds it back by what it proposed. Here Ana's uplink is held back 200 ms
-    // (its proposals late, so its slack raises its delay once advised) while Bia has not started (the clock starts without it); the
-    // server advises Ana another delay only once Bia played
+    // whether its member runs or not, so a member still loading holds it back by what it proposed. Here Ana's uplink is held back 100 ms
+    // (its proposals 2 frames late, so its slack raises its delay once advised) while Bia has not started (the clock starts without it);
+    // the server advises Ana another delay only once Bia played
     TEST(clock_delay_advice_waits_for_every_members_first_second)
     {
         CopyStarts starts;
@@ -10039,7 +10222,7 @@ namespace
             mm.match = p::keyValues(p::words(readUntil(*lines[i], "MATCH")));
             ClientConfig c = clientFor(cfg.port, mm);
             c.bots = p::seatList(mm.match.at("bots"), 8);
-            c.sendDelayMs = i == 0 ? 200 : 0;
+            c.sendDelayMs = i == 0 ? 100 : 0;
             ms.push_back(std::make_unique<WorldMember>());
             std::string err;
             CHECK(ms.back()->client.start(c, err));
@@ -11084,6 +11267,97 @@ namespace
         CHECK(waitFor([&] { return ana.frame > 30; }, 10000));
         CHECK(watchThin(cfg, w, "Wes").count("thin"));
         CHECK(!ana.failed && !copy->failed);
+    }
+
+    // ---- Idle world members and watchers ----
+
+    // a world member or watcher out of a live fight that does nothing for worldIdleMs is taken out with an IDLE line (its page says why
+    // and goes back to the choice); a chat line counts as something done, and a name taken out may join again at once
+    TEST(world_idle_member_and_watcher_are_taken_out_out_of_a_fight)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 30000;   // no fight starts: nobody is in a live fight
+        cfg.worldIdleMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket a, w, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        CHECK(joinWorld(b, cfg.port, "Bia", 4) == "JOINED WRLD");
+        for (int i = 0; i < 4; ++i)   // Bia chats every 300 ms, past the time Ana and Wes are taken out
+        {
+            b.sendLine("CHAT hello " + std::to_string(i));
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(readUntil(a, "IDLE") == "IDLE WRLD 1");   // the minutes it idled, rounded up
+        CHECK(readUntil(w, "IDLE") == "IDLE WRLD 1");
+        CHECK(readUntil(b, "IDLE", 300).empty());
+        LineSocket a2;
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a2, "IDLE", 300).empty());
+    }
+
+    // a fighter in a running world fight is never taken out for idling, however long; once the fight is over (the rotation) the reloaded
+    // page of one who sent only the neutral pad is taken out before the next fight, and one who pressed comes back to fight
+    TEST(world_idle_fighter_stays_while_its_fight_runs_and_is_taken_out_after_it)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 2500;
+        cfg.worldVoteMs = 0;
+        cfg.worldIdleMs = 1000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto members = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        members[0]->idle = true;   // Ana stops pressing at once; Bia presses until the fight ends
+        const std::string anaEnd = linesUntil(*lines[0], "LEFT WRLD");
+        CHECK(anaEnd.find("rotating") != std::string::npos && anaEnd.find("IDLE") == std::string::npos);
+        CHECK(linesUntil(*lines[1], "LEFT WRLD").find("IDLE") == std::string::npos);
+        for (auto &m : members)
+            m->halt();
+        LineSocket a2, b2;   // the reloaded pages join again
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(joinWorld(b2, cfg.port, "Bia", 4) == "JOINED WRLD");
+        CHECK(readUntil(a2, "IDLE") == "IDLE WRLD 1");
+        CHECK(readUntil(b2, "MATCH").rfind("MATCH", 0) == 0);
+    }
+
+    // a watcher receiving a fight is present: never taken out for idling while the fight runs (watching costs no copy hours), and
+    // once the fight is over its reloaded page, idle in the lobby between fights, is taken out
+    TEST(world_watcher_receiving_a_fight_stays_and_is_taken_out_between_fights)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 4000;
+        cfg.worldVoteMs = 0;
+        cfg.worldIdleMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        auto wes = playWatcher(cfg, w);   // it takes the room's state and runs the fight, as a watching page does
+        CHECK(waitFor([&] { return wes->frame > 30; }));   // it receives the fight, well past worldIdleMs before the rotation
+        const std::string wesEnd = linesUntil(w, "LEFT WRLD", 8000);
+        CHECK(wesEnd.find("rotating") != std::string::npos && wesEnd.find("IDLE") == std::string::npos);
+        ana->halt();
+        wes->halt();
+        LineSocket w2;   // the reloaded page watches again and waits in the lobby
+        CHECK(watchWorld(w2, cfg.port, "Wes") == "JOINED WRLD");
+        CHECK(readUntil(w2, "IDLE") == "IDLE WRLD 1");
+    }
+
+    // a fight still loading (its match made, not started yet) is a fight: neither its fighter nor its watcher is taken out for idling
+    TEST(world_idle_fighter_and_watcher_of_a_loading_fight_stay)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldIdleMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "MATCH").rfind("MATCH", 0) == 0);   // her game never comes: the fight stays loading
+        CHECK(readUntil(w, "MATCH").rfind("MATCH", 0) == 0);
+        CHECK(readUntil(a, "IDLE", 1500).empty());
+        CHECK(readUntil(w, "IDLE", 300).empty());
     }
 
     // ---- Global world: bots off (docs/investigacoes/2026-12-07/world-bots-off) ----

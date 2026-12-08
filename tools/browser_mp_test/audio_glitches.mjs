@@ -2,7 +2,7 @@
 // ABOUTME: two builds interleaved (A B A B ...) so the machine's load falls on both alike. Muted: the browser plays nothing aloud.
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
-import { REPO, freePort, loadPlaywright, launchBrowsers } from './lib/infra.mjs';
+import { REPO, freePort, loadPlaywright, launchBrowsers, launchFirefox } from './lib/infra.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/audio_glitches.mjs --site DIR [--site DIR2] [options]
   --site DIR      a built page (a second one is run interleaved with the first: A B A B ...)
@@ -10,12 +10,13 @@ const USAGE = `usage: node tools/browser_mp_test/audio_glitches.mjs --site DIR [
   --runs N        runs per site (default 3)             --seconds S   fight seconds measured per run, after a 15 s warmup (default 40)
   --stall MS/EVERY  blocks the page's main thread MS ms every EVERY ms (default 30/250; 0/1 for none): a loaded device
   --match SPEC    direct fight (WOTM_MATCH, default 3,1,1)   --fixed   fixed step 60 Hz, as an online match (default: free-running, as offline)
+  --break-worklet   the worklet's module fails to load: the engine must fall back to raylib's audio (opened then, not at startup)
   --data DIR      game.iso and SCUS_971.97 (default <runtime>/web_data)   --browser chrome|chromium (default chrome)
 Prints one line per run: dropouts counted by the audio thread (the worklet's underruns) or, for a build that still uses raylib's
 ScriptProcessorNode, the callbacks that came later than 1.5 buffers; then the totals per site.`;
 
 function args() {
-  const o = { sites: [], runs: 3, seconds: 40, warmup: 15, stall: [30, 250], match: '3,1,1', fixed: false, data: '', browser: 'chrome' };
+  const o = { sites: [], runs: 3, seconds: 40, warmup: 15, stall: [30, 250], match: '3,1,1', fixed: false, breakWorklet: false, data: '', browser: 'chrome' };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => a[++i];
@@ -27,6 +28,7 @@ function args() {
     else if (k === '--stall') o.stall = v().split('/').map(Number);
     else if (k === '--match') o.match = v();
     else if (k === '--fixed') o.fixed = true;
+    else if (k === '--break-worklet') o.breakWorklet = true;
     else if (k === '--data') o.data = resolve(v());
     else if (k === '--browser') o.browser = v();
     else { console.error(USAGE); process.exit(2); }
@@ -40,7 +42,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // before the game runs: its environment, the stall, and a count of the ScriptProcessor callbacks that came late (what a build without the
 // worklet reports; a build with it reports through Module.wotmAudio)
-function pageInit({ env, stall }) {
+function pageInit({ env, stall, breakWorklet }) {
+  if (breakWorklet && window.AudioWorklet) window.AudioWorklet.prototype.addModule = () => Promise.reject(new Error('the test broke the worklet'));
   let module;
   Object.defineProperty(window, 'Module', {
     configurable: true,
@@ -50,7 +53,7 @@ function pageInit({ env, stall }) {
       if (v && Array.isArray(v.preRun)) v.preRun.push(() => Object.assign(v.ENV, env));
     },
   });
-  window.__sp = { cb: 0, gaps: 0, maxGapMs: 0, bufferMs: 0 };
+  window.__sp = { cb: 0, gaps: 0, maxGapMs: 0, bufferMs: 0, handlerMs: 0 };
   const proto = (window.AudioContext || window.webkitAudioContext)?.prototype;
   const make = proto?.createScriptProcessor;
   if (make) {
@@ -59,6 +62,19 @@ function pageInit({ env, stall }) {
       const period = ((node.bufferSize || args[0] || 4096) / (this.sampleRate || 48000)) * 1000;
       let last = null;
       window.__sp.bufferMs = period;
+      // the time the page's main thread spends in the game's audio callback (raylib's ScriptProcessor handler)
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'onaudioprocess')?.set;
+      if (setter) {
+        let handler = null;
+        Object.defineProperty(node, 'onaudioprocess', {
+          configurable: true,
+          get: () => handler,
+          set: (f) => {
+            handler = f;
+            setter.call(node, f ? function (e) { const t = performance.now(); try { return f.call(this, e); } finally { window.__sp.handlerMs += performance.now() - t; } } : f);
+          },
+        });
+      }
       node.addEventListener('audioprocess', () => {
         const now = performance.now();
         ++window.__sp.cb;
@@ -91,19 +107,21 @@ function pageInit({ env, stall }) {
 const readFrames = () => ({ ...window.__fg });
 const readAudio = () => {
   const w = window.Module?.wotmAudio;
-  if (w) return { kind: 'worklet', cb: w.buffers, gaps: w.underruns, overruns: w.overruns, state: w.state, maxQueuedMs: w.maxQueued / 48, rms: w.frames ? Math.sqrt(w.sumSquares / (2 * w.frames)) : 0 };
-  return { kind: 'script-processor', cb: window.__sp.cb, gaps: window.__sp.gaps, overruns: 0, state: 'n/a', maxQueuedMs: window.__sp.bufferMs, maxGapMs: window.__sp.maxGapMs };
+  if (w) return { kind: 'worklet', cb: w.buffers, gaps: w.underruns, overruns: w.overruns, state: w.state, maxQueuedMs: w.maxQueued / 48, rms: w.frames ? Math.sqrt(w.sumSquares / (2 * w.frames)) : 0,
+    spCb: window.__sp.cb, handlerMs: window.__sp.handlerMs };   // an idle ScriptProcessor next to the worklet: raylib's device, open or not
+  return { kind: 'script-processor', cb: window.__sp.cb, gaps: window.__sp.gaps, overruns: 0, state: 'n/a', maxQueuedMs: window.__sp.bufferMs, maxGapMs: window.__sp.maxGapMs, handlerMs: window.__sp.handlerMs };
 };
 
 async function runOnce(o, site) {
   const port = await freePort();
   const web = spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(port), '--site', site, '--data', o.data], { stdio: 'ignore' });
   const pw = await loadPlaywright();
-  const browser = (await launchBrowsers(pw, { n: 1, browser: o.browser, headed: false, unlockFrames: true }))[0];   // muted: infra.mjs
+  const browser = o.browser === 'firefox' ? await launchFirefox(pw, { headed: false, prefs: {} })   // muted: infra.mjs
+    : (await launchBrowsers(pw, { n: 1, browser: o.browser, headed: false, unlockFrames: true }))[0];
   try {
     const context = await browser.newContext({ viewport: { width: 960, height: 540 } });
     const env = { WOTM_SEED: '7', ...(o.fixed ? { WOTM_FIXEDSTEP: '1' } : {}) };
-    await context.addInitScript(pageInit, { env, stall: o.stall });
+    await context.addInitScript(pageInit, { env, stall: o.stall, breakWorklet: o.breakWorklet });
     const page = await context.newPage();
     const problems = [];
     page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
@@ -123,7 +141,7 @@ async function runOnce(o, site) {
       console.log([...log, ...problems.slice(0, 5)].map((l) => `    ${l.slice(0, 300)}`).join('\n'));
     }
     return { kind: after.kind, cb: after.cb - before.cb, gaps: after.gaps - before.gaps, overruns: after.overruns - before.overruns, state: after.state,
-      maxQueuedMs: after.maxQueuedMs, maxGapMs: after.maxGapMs ?? 0, frameGapMs: fg.max, framesOver100: fg.over100 - fgBefore.over100 };
+      maxQueuedMs: after.maxQueuedMs, maxGapMs: after.maxGapMs ?? 0, handlerMs: (after.handlerMs ?? 0) - (before.handlerMs ?? 0), spCb: (after.spCb ?? after.cb) - (before.spCb ?? before.cb), frameGapMs: fg.max, framesOver100: fg.over100 - fgBefore.over100 };
   } finally {
     await browser.close().catch(() => {});
     web.kill();
@@ -140,7 +158,7 @@ async function main() {
       totals[s].runs++;
       totals[s].gaps += m.gaps;
       totals[s].cb += m.cb;
-      console.log(`run ${r + 1} site ${'AB'[s] ?? s} (${o.sites[s].split('/').slice(-1)[0]}): ${m.kind}, ${m.cb} buffers, ${m.gaps} dropouts, ${m.overruns} overruns, state ${m.state}, queued up to ${m.maxQueuedMs.toFixed(0)} ms${m.maxGapMs ? `, longest gap ${m.maxGapMs.toFixed(0)} ms` : ''}; the game waited up to ${m.frameGapMs.toFixed(0)} ms for a frame, ${m.framesOver100} over 100 ms`);
+      console.log(`run ${r + 1} site ${'AB'[s] ?? s} (${o.sites[s].split('/').slice(-1)[0]}): ${m.kind}, ${m.cb} buffers, ${m.gaps} dropouts, ${m.overruns} overruns, state ${m.state}, queued up to ${m.maxQueuedMs.toFixed(0)} ms${m.maxGapMs ? `, longest gap ${m.maxGapMs.toFixed(0)} ms` : ''}; main thread in raylib's audio callback ${(m.handlerMs / o.seconds).toFixed(2)} ms per second (${(m.spCb / o.seconds).toFixed(0)} callbacks per second); the game waited up to ${m.frameGapMs.toFixed(0)} ms for a frame, ${m.framesOver100} over 100 ms`);
     }
   }
   totals.forEach((t, s) => console.log(`site ${'AB'[s] ?? s}: ${t.gaps} dropouts in ${t.runs} runs (${t.cb} buffers)`));

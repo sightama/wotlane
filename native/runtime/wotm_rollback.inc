@@ -313,8 +313,11 @@ namespace wotm_rollback
         if (wotm_bigfight::active() && loadEnd <= wotm::bigfight::kBase)   // a big fight's tables, one page under the reserve
             r.emplace_back(wotm::bigfight::kBase, wotm::bigfight::kTablesEnd);
         r.emplace_back(wotm::stagemap::kReserve, wotm::guestmem::kLayoutTop);   // the reserve (4 MB) and the slots above it
-        if (end > wotm::guestmem::kLayoutTop && end <= PS2_RAM_SIZE)   // files above the 64 MB layout (wotm_bigfight.hpp loadAddr)
-            r.emplace_back(wotm::guestmem::kLayoutTop, end);
+        const uint32_t spillEnd = std::min<uint32_t>(end, wotm::bigfight::spillCap(PS2_RAM_SIZE));
+        if (spillEnd > wotm::guestmem::kLayoutTop)   // files above the 64 MB layout (wotm_bigfight.hpp loadAddr)
+            r.emplace_back(wotm::guestmem::kLayoutTop, spillEnd);
+        if (wotm_bigfight::past16Active())   // past-16 extra slots, pointer arrays and widened EnemyInfo (0x7F00000..0x7F90000)
+            r.emplace_back(wotm::bigfight::kExtraSlots, wotm::bigfight::kPast16TablePageEnd);
         return r;
     }
 
@@ -1056,7 +1059,7 @@ namespace wotm_rollback
             if (logged(f))
                 std::fprintf(stderr, "[rollback] frame %u final at frame %u%s, hashed from %s\n", f, index, redo ? " (redo)" : "",
                              f == index ? "the live RAM" : "its slot");
-            wotm_sync::stateHash(ram.data, f);
+            wotm_sync::stateHash(ram, f);
             wotm_sync::netHash(ram, f);
             wotm_sync::recordInputs(f);
             if (!(g_lockstep && f == index))   // a dialog frame (pause, round end): inputs there don't move the window

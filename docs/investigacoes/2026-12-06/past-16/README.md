@@ -197,11 +197,69 @@ which swing up to 10% each):
 The remaps cost nothing measurable. A first build without `g_wotmSlotsPast16` measured the same in Chrome (4.31 then 4.29 ms at 8,
 8.44 then 8.08 at 16).
 
+### Step 3a inventory: constant-bound loops and `this + 0x1203E8`
+
+Audited all 100 functions in `config/d8_sites.csv` (118 distinct site-containing loop headers across 75 functions; 25 functions have no site in a loop), the 27 remaining `reaching()` functions and all 38 `TheGame` methods in `recomp/retail`.
+
+**Constant-bound loops over `m_slots`, `m_monsters` or `m_slotInteractive`:**
+
+1. **Need native extension to slots 16 to 23 (2 functions, 4 loops):**
+   - `ps2___7TheGame` (`TheGame::TheGame`, static constructor at startup): `0x1ABD38..0x1AC130` runs 16 times (`$s2 = 15` down to `0`), constructing `m_slots[0..15]` inline with the exact same 65 sub-object calls as standalone `ps2___7Monster` (`0x163078`). Because this runs once at process startup before `g_wotmSlotsPast16` is set, `kExtraSlots` (`m_slots[16..23]`) is never constructed unless native code calls `ps2___7Monster` on each extra slot.
+   - `InitBeforeDbLoad__7TheGame`:
+     - `0x136608..0x13661C`: runs 16 times (`$s1 = 15` down to `0`), calling `Monster::initBeforeDbLoad` (`0x165AC0`) on `m_slots[0..15]`. Native code must call `initBeforeDbLoad` on `m_slots[16..23]`.
+     - `0x136648..0x13665C`: runs 4 times (`$s2 = 3` down to `0`), zeroing `m_monsters[0..3]` alongside `TokenManager::init` on `m_tokens[0..3]`.
+     - `0x136678..0x13668C`: runs 12 times (`$v1 = 11` down to `0`, stepping `-4` from `+0x1203BC`), zeroing `m_monsters[15..4]`. Native code must zero `m_monsters[16..23]` at `kExtraMonsters` (and `m_slotInteractive[16..23]` at `kExtraInteractives` for clean state).
+2. **Fixed subset loops that do not need extension (11 functions, 14 loops; all stay below 8):**
+   - Player and 2-player minigame subsets (`m_monsters[0..3]` or `[0..1]`): `oldStyleRead__5resetPc` (`0x189378..0x1893B8`, `< 4`), `CrushLevel::initAfterDbLoad` (`0x12E008..0x12E024`, `< 2`), `CrushLevel::initSuddenDeath` (`0x12E348..0x12E37C`, `< 2`), `DodgeBallLevel::initAfterDbLoad` (`0x12EB98..0x12EBB4`, `< 2`).
+   - Story-mode AI subsets (`m_monsters[4..]`): `vegasUpdate__Fv` (`0x1DDA10..0x1DDA50`, `< 2`); `canyon2BossIntro__Fv` (`0x1223C8..0x122404`, `< 3`), `canyon2Update__Fv` (`0x1215D8..0x1215FC`, `0x121670..0x121684`, `0x121B90..0x121BE0`, 3), `updateRespawn__Fv` (`0x121D90..0x121EA4`, `< 3`), `ufoUpdate__Fv` (`0x1D76C0..0x1D76EC`, `< 3`); `threeMileStackDestroyed__Fi` (`0x1D2F10..0x1D2F48`, `< 4`), `threeMileUpdateCountDown__Fv` (`0x1D2260..0x1D2284`, `0x1D2458..0x1D2494`, `< 4`), `threeMileUpdateRespawn__Fv` (`0x1D27F8..0x1D280C`, `0x1D2860..0x1D2AA4`, 4).
+3. **All other loops over slots or arrays:**
+   - Every remaining slot or `m_monsters` loop (95 loops across 63 functions, including `StateZapAttack::update` which caches `m_numSlots` on the stack at `0xB4($sp)`) is bounded dynamically by `m_numSlots` (`+0x1203D4`), `m_numMonsters` (`+0x1203D8`), `m_numAIs` (`+0x1203E0`), `Shell::m_numPlayers` (`+0x2BB4`) or `Shell::m_numAIs` (`+0x2BB8`). (The other 5 site-containing loop headers are outer loops over flames, level sound objects, cameras or `ActGroup` actions, plus one non-loop backward jump in `EvaluateOnePlayerChallengeStatus`.)
+   - `m_slotInteractive` (`+0x1203FC`) has no loops anywhere; only `AddMonster` indexes it by `m_numSlots`.
+
+**Small table at `this + 0x1203E8` (`m_viewSlot`, 5 words before `m_slotInteractive` at `+0x1203FC`):**
+
+- **Confirmed: indexed by camera/player view (always 0..3, below 5), never by slot index.** No remap or move needed.
+- **1 writer:** `TheGame::gameInitCamera(int view, int slot)` (`0x137E48`) stores `slot` at `this + 0x1203E8 + view * 4`. Its only callers are `SetPlayerMonster` (passes camera/HUD `view` when `>= 0`, at most 3) and `SetAIMonster` (passes literal `1` when `m_numMonsters < 2`, else literal `3`).
+- **11 readers:** 5 `Hud` methods (`Hud::initForReplay`, `Hud::update`, `Hud::addHealthIndicators`, `Hud::registerStaminaCredit`, `Hud::updateMessage`) index by `Hud::m_view` (`*(int *)this`, 0..3 for `TheGame::m_huds[4]`); 5 fixed `[0]` readers (`Shell::EvaluateOnePlayerStoryStatus`, `AiPathTool::init`, `PowerUpTool::init`, `StartPointTool::init`, `PathTool::init`); and `Shell::EvaluateMultiPlayerBattleStatusNoAI` loops `0 .. shell->m_numPlayers - 1` (human split-view players, at most 4). Every user multiplies the loaded slot value by `0x11190` at an `S` site already in `config/d8_sites.csv`.
+
+### Step 3b audit: per-monster tables outside `TheGame` (sized 16 or less)
+
+Before `WOTM_PAST16=1` can form slot 17, every per-monster or per-seat table outside `TheGame` that is indexed by slot or monster number must either hold the requested slot count or clamp safely; the flag refuses to form slots that its active tables cannot hold.
+
+| Table | Location and size | Indexed by | Step 3b vs step 4 |
+|---|---|---|---|
+| `EnemyInfo::s_info` | Guest RAM `0x7CD570`, retail `[15][15]` + part-1 `RowSwap` = 16 slots | Slot (`0..m_numSlots - 1`) | **Step 3b (PR 2):** widened to `[24][23]` in upper 128 MB RAM behind its 9 users |
+| `Ai::m_opponents` | Inside each `Monster` (`+0x4E4`), 16 pointers null-terminated (15 opponents max = 16 monsters) | Opponent list fill (`Ai::updateOpponentList`) | **Step 3b (PR 2):** hooked to keep the 15 nearest opponents plus null |
+| `fileStatus` | Guest RAM `0x445390`, retail 14; part-1 `FileTable` = 32 files (stage + 31 monsters) | File index (`0..31`) | **Covered (part 1);** **Step 3b (PR 3)** caps files spilled above 64 MB under `kExtraSlots` and its one-slot window below it |
+| `animMgrs` | Guest RAM `0x735690`, retail 14 + 18 borrowed `animEvalTable` words = 32 managers | NGP file index (`0..31`) | **Covered (part 1)** (holds stage + 31 monsters) |
+| `Shell::m_monsterSel` | Guest RAM `Shell + 0x2938`, header `[8]` + unused `pad2958` up to `m_levelNumAIs` (`+0x29E0`) = 42 words | Player `[0..3]`, AI `[4..]` | **Covered** (holds 4 players + up to 38 AIs) |
+| `Shell::m_costume` | Guest RAM `Shell + 0x2BE0`, retail 12 + `m_mode` `[12]` + part-1 `CostumeLend` `[13..16]` = 17 entries (up to 15 AI-path loads: 16 monsters with 1 player, 17 with 2..4 players) | Player `[0..1]`, AI `[2 + ai]` | **Step 4** past 17 (needs more lent words or loader hooks past `+0x2C20`; `+0x2C30` starts a `Shell` sub-object). In step 3b, the flag caps fights at what `CostumeLend` holds (16 before PR 2; 17 with 2..4 players after PR 2) |
+| `WOTM_MATCH` lists and `wotm_monsters::kMaxList` | `native/runtime/wotm_overrides.cpp` (`kMatchMaxMonsters = 16`), `native/net/wotm_monsters.hpp` (`kMaxList = 16`, `maxInFight = players + 12`) | Monster index in `WOTM_MATCH` | **Step 3b (PR 1/PR 2)** raises the parser and `fits()` limit to 24 behind the flag while enforcing the active table cap |
+| Pad seats and controllers | `native/runtime/wotm_multi.inc` (`kPadSeats = 12`, `g_seats[12]`, `g_padMove[12]`, `g_padPorts[12]`), `native/runtime/wotm_sync.inc` (`kControllers = 16`) | Pad seat `4..15` | **Step 4** (safe while `WOTM_PLAYERS <= 16`: extra monsters are pure AI and `padAI` checks `k < g_padAIs`) |
+| Native HUD and chase HUD | `emitChaseHud` (`wotm_overrides.cpp`, seats `5..min(4+g_padAIs, 8)`), `wotm::hudedge::barView` (`0..15`), `wotm_netstatus::localViewOf` (`1..16`) | Seat `0..15` | **Step 4** (safe: clamped to `<= 16`, unfollowed seats emit no chase HUD) |
+| K/D and respawn arrays | `wotm::fightbook::Book` (`kMaxSlots = 16`), `wotm_lms::g_aiOut[16]`, `wotm_arcade::g_aiOut[16]`, `wotm_world` (`kSlots = 16`) | Slot `0..15` | **Step 4** (safe: all clamp or ignore slots `>= 16`) |
+| Match result and voice pos | `wotm::matchresult` (`kMaxFighters = 8`, `kMaxSeats = 16`), `wotm::voicepos` (`kSlots = 16`) | Slot `0..15` | **Step 4** (safe: both clamp reads and writes to `<= 16`) |
+| Modifiers (`GrowScope` and fast clips) | `native/net/wotm_modifiers.hpp` (`kMaxMonsters = 16`), `native/runtime/wotm_modifiers.inc` (`kMaxMonsters = 8`) | Monster index | **Step 4** (safe: both bound their loops by `kMaxMonsters`) |
+
+### Step 3c proof
+
+Measured on the final step 3 tree (`build_dev` 64 MB and `build_server` 128 MB, headless):
+
+| Check | Result |
+|---|---|
+| `sh tools/test_native.sh` | `wotm_native_test`: 47,429 checks, 0 failures (`EnemyInfo24`, 15-nearest `Ai::m_opponents` in slot order, `Past16Gate` `needsPast16`/rematch lifecycle, `spillCap`, paged rollback of `[0x7F00000, 0x7F90000)`, `memhash::foldRange`); `wotm_vu0_test`: 0 failures |
+| `tools/wotm_env.py` / `tools/guest_write_lint.py` / `tools/d8_sites.py --check` / `tools/test_d8_sites.py` | 272/272 env vars; 0 lint hits; 216/216 sites; 44/44 tests OK |
+| Flag off, `build_dev` (64 MB), `tools/fight_ab.sh` vs pre-step-3 baseline | 8 monsters: identical for 1,455 frames, whole 64 MB RAM at frame 1200 identical; 16 monsters: identical for 1,967 frames, whole 64 MB RAM identical |
+| Flag off, `build_server` (128 MB), `tools/fight_ab.sh` vs pre-step-3 baseline | 8 monsters: identical for 3,665 frames, whole 128 MB RAM at frame 1200 identical (134,217,728 bytes); 16 monsters: identical for 3,155 frames, whole 128 MB RAM identical (134,217,728 bytes) |
+| Flag on, 128 MB, >12 AIs with 1 to 2 players (`WOTM_PAST16=1`, 2p+14AI and 1p+15AI) | Both arm `g_wotmSlotsPast16`; frame 600 dumps confirm `m_defaultHeight` (`0xC2C80000`), `m_gravity` (`0xC420D998`), and `m_gameMode` are intact and `m_monsters[16+]` live in `kExtraMonsters` (`0x7F88C80+`) |
+| Flag on, 128 MB, 17 monsters (`WOTM_PAST16=1`, `WOTM_PLAYERS=2`, 2 players + 15 AI) | 3,815 fight frames at 64.1 frames/s median (15.94 ms CPU/frame, 203 MB RSS), no crash; frame 1200 dump confirms `m_numSlots == 17`, `slot[16]` active at `0x7F00000` (`pnum=2`, `mnum=16`), `m_slotInteractive[16] == 0x54`, `EnemyInfo24` row 16 populated (`dist(16,0) == 663.78`), and `stateHash` frame 1200 equals the folded hash over `[0x7F00000, 0x7F90000)` |
+| Synctest (`tools/synctest.sh`, 2 back, step 2, headless) | 17 monsters (`build_server`, `WOTM_PAST16=1`, `WOTM_ROLLBACK_VERIFY=1`): 1,500 checks (and 2,400 prior), 0 mismatches, 0 written-page verify errors; 16 monsters flag off (`build_server`): 300 checks, 0 mismatches; 8 monsters flag off (`build_dev`): 600 checks, 0 mismatches |
+
 ### Progress
 
 | Step | Functions | Sites listed | State |
 |---|---|---|---|
 | 1. scanner and site list | 107 reach the slots (lui forms): 80 have a site, 22 read only the scalar fields, 5 only fixed entries; 100 have a site in all (20 more reach `m_monsters` through a loaded `TheGame` pointer, which the lui count misses) | 216: 109 value (S), 104 `m_monsters` (M), 3 `m_slotInteractive` (I) | done |
 | 2. recompiler seam | 100 functions carry the remaps | 216 translated (`remap sites translated: 216`) | done |
-| 3. native table, hooks | | | |
+| 3. native table, hooks | 2 constant-bound ctor/init hooks (`ps2___7TheGame`, `InitBeforeDbLoad`), 9 `EnemyInfo` hooks (`[24][23]` at `0x7F89000`), `Ai::updateOpponentList` (15 nearest), rollback range `[0x7F00000, 0x7F90000)`, folded state/net hash, spill cap at `0x7EEE000`, `WOTM_PAST16=1` gate | 216 translated; 17 slots formed and synctested at 0 mismatches | done (PRs #379, #389, #400) |
 | 4. 20 monsters | | | |
