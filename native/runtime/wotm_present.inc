@@ -166,6 +166,7 @@ static bool wotmDrawNative(const uint8_t *rdram)
                 S.rtxPath = log;
                 std::fprintf(stderr, "[native] resources: %s\n", log.c_str());
                 wotmBootDone("stage on screen");
+                wotmSoundStageOnScreen();
             }
         }
         S.prev2 = std::move(S.prev);   // interpolation's P and A

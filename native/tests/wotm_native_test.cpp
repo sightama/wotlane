@@ -1909,7 +1909,7 @@ namespace
 
     // What the page build waits for and a desktop build does not: its streams are downloads, a desktop's are files on disk
 #ifdef __EMSCRIPTEN__
-    constexpr uint32_t kDefaultMusicFrames = 30, kDefaultMusicMs = 2500;
+    constexpr uint32_t kDefaultMusicFrames = 30, kDefaultMusicMs = 20000;
 #else
     constexpr uint32_t kDefaultMusicFrames = 0, kDefaultMusicMs = 0;
 #endif
@@ -2021,6 +2021,41 @@ namespace
         }
         e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
         e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // Single player counts no frames: the music's gate is the page's stage on screen (the native layer says so), with a time as the cap
+    TEST(sound_engine_music_loads_when_the_stage_is_on_screen)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if ((lsn != 750 && lsn != 751) || sectors * 2048u > big.size())
+                return false;
+            if (sectors == 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            std::memcpy(dst, big.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(false);
+        e.setMusicLoadDelay(30, 5000);
+        CHECK(e.playStream(750, 0x400, 0, 1) != 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(!e.streamsLoaded());   // the stage is not on screen yet
+        e.stageOnScreen();
+        for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(e.streamsLoaded());   // long before the 5 s cap
+        // a stage that was on screen before this music started is not this music's stage: it waits for its own
+        CHECK(e.playStream(751, 0x400, 0, 1) != 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(!e.streamsLoaded());
+        e.stageOnScreen();
+        for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(e.streamsLoaded());
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.stopAll();
         e.setReader(nullptr);
     }
 

@@ -540,6 +540,7 @@ public:
             load->lsn = lsn; load->start = hd.start; load->perCh = hd.perCh; load->inter = hd.inter; load->nch = hd.nch;
             load->read = rd;
             if (!readAtOnce && size_t(hd.perCh) * hd.nch >= kMusicBytes) {
+                load->stageSeq = stageSeq_.load() + 1;
                 if (frameLocked_) { if (musicLoadFrames_) load->startFrame = frames_ + musicLoadFrames_; }
                 else if (musicLoadDelayMs_) load->notBefore = std::chrono::steady_clock::now() + std::chrono::milliseconds(musicLoadDelayMs_);
             }
@@ -560,6 +561,8 @@ public:
     }
     // How long after it starts a piece of music waits before it is read: `frames` game frames when frame locked, `ms` when not (0: not at all)
     void setMusicLoadDelay(u32 frames, u32 ms) { musicLoadFrames_ = frames; musicLoadDelayMs_ = ms; }
+    // The native layer calls it when a stage is first drawn: music that started before then (the stage's own) loads now, whatever its delay
+    void stageOnScreen() { stageSeq_.fetch_add(1); loadCv_.notify_all(); }
     // Waits until every stream's samples are in (tests and the tools that record a stream to a file)
     void waitStreams() {
         std::unique_lock<std::mutex> lk(loadM_);
@@ -763,7 +766,8 @@ private:
         std::array<std::atomic<u32>, 2> filled{};
         std::atomic<bool> done{false};
         u32 startFrame = 0;   // music, frame locked: the engine frame from which it loads
-        std::chrono::steady_clock::time_point notBefore{};   // music, not frame locked: the time from which it loads
+        std::chrono::steady_clock::time_point notBefore{};   // music, not frame locked: the time from which it loads whatever happens
+        u32 stageSeq = 0;     // music: it loads once the stage on screen count (stageOnScreen) has reached this, 0: no such wait
     };
     static constexpr size_t kStreamLoads = 4;
     // Music (a stream of 2 MB or more) on the page build is read once the stage is on screen: its downloads would otherwise be in the line
@@ -1258,7 +1262,7 @@ private:
                 for (;;) {   // the first stream that may load now: music waits for frames, a voice behind it does not
                     if (loadStop_) return;
                     const auto ready = std::find_if(loadQueue_.begin(), loadQueue_.end(), [&](const std::shared_ptr<StreamLoad> &s) {
-                        return loadNow_ || (s->startFrame ? framesRun_.load(std::memory_order_relaxed) >= s->startFrame : std::chrono::steady_clock::now() >= s->notBefore);
+                        return loadNow_ || (s->stageSeq && stageSeq_.load() >= s->stageSeq) || (s->startFrame ? framesRun_.load(std::memory_order_relaxed) >= s->startFrame : std::chrono::steady_clock::now() >= s->notBefore);
                     });
                     if (ready != loadQueue_.end()) { l = *ready; loadQueue_.erase(ready); break; }
                     if (loadQueue_.empty()) loadCv_.wait(lk);
@@ -1450,11 +1454,12 @@ private:
     std::thread loadThread_;
     bool loadStop_ = false, loadBusy_ = false, loadNow_ = false;   // loadNow_: every queued stream loads, whatever frame it is (waitStreams)
 #ifdef __EMSCRIPTEN__
-    u32 musicLoadFrames_ = kMusicLoadFrames, musicLoadDelayMs_ = 2500;   // the page build: a download
+    u32 musicLoadFrames_ = kMusicLoadFrames, musicLoadDelayMs_ = 20000;   // the page build: a download; the stage on screen opens it sooner
 #else
     u32 musicLoadFrames_ = 0, musicLoadDelayMs_ = 0;                      // a desktop build reads a file
 #endif
-    std::atomic<u32> framesRun_{0};                                // frames_, for the loader thread
+    std::atomic<u32> framesRun_{0};
+    std::atomic<u32> stageSeq_{0};                                 // stages drawn so far (stageOnScreen)                                // frames_, for the loader thread
     int voiceHigh_ = 0;   // every used voice is below this index
     std::array<std::atomic<int>, 2> player_{{100, 100}};   // setPlayerVolume: this PC's effects and music percent
     bool hostSound_ = false;
