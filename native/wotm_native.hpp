@@ -1300,7 +1300,7 @@ public:
     // particles draw (gpu false) is rasterized on the CPU.
     unsigned dustTexture(const Ram &ram, bool gpu = false) {
         constexpr uint32_t kPkt = fxaddr::dustPkt, kCtx = fxaddr::dustCtx;
-        const Ram at = dustFromShadow_ && fxRam_ ? Ram{fxRam_.get(), ram.size} : ram;   // where the inputs are (the textures: `ram`)
+        const Ram at = dustFromShadow_ && fxRam_ ? Ram{fxRam_.get(), fxRamSize_} : ram;   // where the inputs are (the textures: `ram`)
         const uint32_t pa = at.u32(fxaddr::dustParams), na = at.u32(fxaddr::dustNormals), ca = at.u32(fxaddr::dustColors);
         if (!at.ok(pa - 16, 48) || !at.ok(na, 48) || !at.ok(ca, 80) || !at.ok(kPkt + 0xB4, 128)) return dustId_[dustLast_];
         dust::Inputs in;
@@ -2204,12 +2204,14 @@ public:
         sprites = s.sprites;
         fx.systems = s.fx;
         fxRam_ = s.fxRam;
+        fxRamSize_ = s.fxRam ? s.fxRamSize : 0;
         dustFromShadow_ = s.fxDust;
         if (s.fxCam.ok && s.fxRam && s.fxRamSize) {   // particles built with another camera (chase view)
             uint8_t *dst = fxMixBuffer(s.fxRamSize);
             Particles::copyRanges(dst, Ram{s.fxRam.get(), s.fxRamSize}, fx.systems);
             aimFxRam(dst, s.vctx.view, s.fxCam, s.cam);
             fxRam_ = fxMix_;
+            fxRamSize_ = fxMixSize_;
         }
         fx.flares = s.flares;
         fx.synth.clear();   // photo mode sprites: rebuilt by it every frame
@@ -2361,6 +2363,7 @@ public:
                 Particles::blendRam(dst, Ram{B.fxRam.get(), B.fxRamSize}, fx.systems, back, f);
                 aimFxRam(dst, B.vctx.view, B.fxCam.ok ? B.fxCam : B.cam, c);
                 fxRam_ = fxMix_;
+                fxRamSize_ = fxMixSize_;
             }
         }
         // 2D attached to 3D: from B's screen to the blended camera's (B's focal from the view's worldToScreenMat; the blended FOV scales it)
@@ -3465,7 +3468,7 @@ public:
             const int16_t fxAlphaRef = sprites.empty() ? 0 : 3;
             if (!wire) setAlphaRef(fxAlphaRef);
             // particles with the RAM from the capture instant (fxRam_), not the live one the game is already rewriting; textures still come from live RAM
-            const Ram fxRam = fxRam_ ? Ram{fxRam_.get(), ram.size} : ram;
+            const Ram fxRam = fxRam_ ? Ram{fxRam_.get(), fxRamSize_} : ram;
             if (!wire) prepareDust(ram, fxRam);
             if (!wire) fx.draw(fxRam, [&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); }, eye_,
                                useShader ? &fogU_ : nullptr, float(fxAlphaRef));
@@ -4430,6 +4433,7 @@ private:
     bool eyeOk_ = false;
     float eye_[3] = {0, 0, 0};
     std::shared_ptr<const uint8_t> fxRam_;   // Snapshot::fxRam of the displayed frame (or fxMix_ during interpolation)
+    size_t fxRamSize_ = 0;                   // its size (Snapshot::fxRamSize, the game's 32 MB: the live RAM can be larger)
     std::shared_ptr<uint8_t> fxMix_;         // particle shadow copy at the blended instant (showBlend, Particles::blendRam)
     // cameras A, B and the blended one from the last showBlend (no cut), with each one's focal: blendFlares and blendAnchors; show turns it off
     int attached_ = 0;   // objects the last showBlend carried with the camera (same relative pose in A and B)
