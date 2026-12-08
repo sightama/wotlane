@@ -9434,30 +9434,44 @@ namespace
 
     // the copy port holds a few connections (copyMaxConnections), one that has not proved itself within copyProofTimeoutMs is closed,
     // and wrong proofs are throttled: after copyProofFailures of them within copyProofWindowMs every COPYHOST is refused until the
-    // window passes, the right secret's too
+    // window passes, the right secret's too. Each limit has its own server, and a limit that must not run out while the test works is
+    // a minute: a loaded machine can take longer than a short timeout or window between two steps
     TEST(copy_port_holds_few_connections_and_throttles_wrong_proofs)
     {
         const fs::path dir = tempDir("copyhostthrottle");
+        std::string line;
+        {
+            ServerConfig cfg = hostedCopyConfig(dir);
+            cfg.copyMaxConnections = 2;
+            cfg.copyProofTimeoutMs = 60000;
+            RunningServer rs(cfg);
+            LineSocket idle1, idle2, third;
+            CHECK(idle1.connect("127.0.0.1", cfg.copyPort, 2000) && idle2.connect("127.0.0.1", cfg.copyPort, 2000));
+            CHECK(third.connect("127.0.0.1", cfg.copyPort, 2000));   // the server accepts connections in the order they came
+            CHECK(third.readLine(line, 5000) && line == "ERROR copy-host-busy");
+        }
+        {
+            ServerConfig cfg = hostedCopyConfig(dir);
+            cfg.copyProofFailures = 3;
+            cfg.copyProofWindowMs = 60000;
+            RunningServer rs(cfg);
+            for (int i = 0; i < 3; ++i)
+                CHECK(copyPortTry(cfg.copyPort, "not-the-secret-of-this-server") == "ERROR copy-host-refused");
+            CHECK(copyPortTry(cfg.copyPort, kCopySecret) == "ERROR copy-host-busy");
+        }
         ServerConfig cfg = hostedCopyConfig(dir);
-        cfg.copyMaxConnections = 2;
         cfg.copyProofTimeoutMs = 800;
         cfg.copyProofFailures = 3;
         cfg.copyProofWindowMs = 1500;
         RunningServer rs(cfg);
-        std::string line;
         {
-            LineSocket idle1, idle2, third;
-            CHECK(idle1.connect("127.0.0.1", cfg.copyPort, 2000) && idle2.connect("127.0.0.1", cfg.copyPort, 2000));
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            CHECK(third.connect("127.0.0.1", cfg.copyPort, 2000));
-            CHECK(third.readLine(line, 2000) && line == "ERROR copy-host-busy");
-            CHECK(idle1.readLine(line, 3000) && line == "ERROR copy-host-refused");   // its time to prove itself ran out
+            LineSocket idle;
+            CHECK(idle.connect("127.0.0.1", cfg.copyPort, 2000));
+            CHECK(idle.readLine(line, 10000) && line == "ERROR copy-host-refused");   // its time to prove itself ran out
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the server notices those three are closed
         for (int i = 0; i < 3; ++i)
             CHECK(copyPortTry(cfg.copyPort, "not-the-secret-of-this-server") == "ERROR copy-host-refused");
-        CHECK(copyPortTry(cfg.copyPort, kCopySecret) == "ERROR copy-host-busy");
-        std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1600));   // the window passes after the last wrong proof came back
         CHECK(copyPortTry(cfg.copyPort, kCopySecret).rfind("COPYHOST ok ", 0) == 0u);
     }
 
