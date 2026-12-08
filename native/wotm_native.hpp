@@ -1543,9 +1543,12 @@ public:
             ProfScope ps(DrawProf::ShadowTex);
             rlDrawRenderBatchActive();
             if (!silJobs_.empty())   // every silhouette reused: nothing to draw
-                gpuSil_.render(silJobs_.size(), kShadowRes, [&](size_t i) {
-                    return std::pair<const RenderTexture2D &, const std::vector<float> &>(shadowCache_[silJobs_[i].entry].rt, silJobs_[i].xy);
-                });
+                gpuSil_.render(silJobs_.size(), kShadowRes, [&](size_t i) -> const RenderTexture2D & { return shadowCache_[silJobs_[i].entry].rt; },
+                               [&](size_t i) {
+                                   const SilJob &j = silJobs_[i];
+                                   if (j.fromArena) coverCasters(j);
+                                   else GpuSilhouette::coverCorners(j.xy);
+                               });
             static const bool silCheck = std::getenv("WOTM_SILCHECK") != nullptr;
             if (silCheck)   // diagnostics: each GPU silhouette against the CPU one from the same corners (texels off by more than 2 levels)
                 for (const SilJob &j : silJobs_) {
@@ -1772,6 +1775,51 @@ public:
         return true;
     }
 
+    // a caster of a silhouette drawn on the GPU from the mesh arena: its range (every slot), its matrix and palette (null: not skinned)
+    struct SilCaster { long off = 0; uint32_t n = 0; float m[16] = {}; const std::vector<M4> *pal = nullptr; };
+    // a silhouette shadowTexture queued for drawShadows to draw: its triangles in texels (xy), or its casters from the mesh arena and the
+    // light frame (origin and extent, R, U) when the GPU meshes are on
+    struct SilJob { size_t entry, slot; std::vector<float> xy; std::vector<SilCaster> casters; float light[12] = {}; bool fromArena = false; };
+    // With the GPU meshes on: the blocker's casters as ranges of the mesh arena (every slot) with their matrices and palettes, and the
+    // light frame, for coverCasters to skin and place on the GPU instead of shadowCorners on the CPU. False (the CPU corners) when a
+    // skinned caster has no palette copy (the viewer) or a mesh does not fit the arena.
+    bool silFromArena(const Ram &ram, const ShadowBlocker &b, const float R[3], const float U[3], SilJob &j) {
+        if (silShader_.id == 0 || meshOff_) return false;
+        j.casters.clear();
+        for (const DrawItem &it : b.casters) {
+            const MeshData *md = mesh(ram, it.node);
+            if (!md || !md->valid) continue;   // forEachTriPos skips these too
+            if (md->skinned && !(it.pal && it.pal->size() >= 32)) return false;
+            const MeshGpu *g = meshEntry(md, kSlotAll, false, lastMesh_);
+            if (!g) return false;
+            SilCaster c;
+            c.off = g->off;
+            for (const gpumesh::Run &r : g->runs) c.n += r.n;
+            std::memcpy(c.m, it.m.m, sizeof c.m);
+            c.m[3] = md->skinned ? 1.f : 0.f;   // M[0].w: skinned (row 0's w is not part of the affine transform)
+            c.pal = md->skinned ? it.pal.get() : nullptr;
+            if (c.n) j.casters.push_back(c);
+        }
+        const float light[12] = {b.origin[0], b.origin[1], b.origin[2], b.extent, R[0], R[1], R[2], 0.f, U[0], U[1], U[2], 0.f};
+        std::memcpy(j.light, light, sizeof light);
+        return true;
+    }
+    // A silhouette's coverage from the mesh arena (gpumesh::silhouetteVertexShader), into the tile GpuSilhouette::render set up; a
+    // palette shared by the casters (one monster's) is loaded once
+    void coverCasters(const SilJob &j) {
+        rlDrawRenderBatchActive();
+        glad_glUseProgram(silShader_.id);
+        glad_glUniform4fv(silLightLoc_, 3, j.light);
+        glad_glBindVertexArray(meshVao_);
+        const std::vector<M4> *loaded = nullptr;
+        for (const SilCaster &c : j.casters) {
+            glad_glUniform4fv(silMLoc_, 4, c.m);
+            if (c.pal && c.pal != loaded) { glad_glUniform4fv(silPalLoc_, gpumesh::kPalVec4s, &(*c.pal)[0].m[0][0]); loaded = c.pal; }
+            glad_glDrawArrays(0x0004 /* GL_TRIANGLES */, int(c.off), int(c.n));
+        }
+        glad_glBindVertexArray(0);
+    }
+
     // The blocker's casting triangles in silhouette texels (x, y per corner, 6 floats a triangle; y = texture row), degenerate ones out
     std::vector<float> shadowCorners(const Ram &ram, const ShadowBlocker &b, const float R[3], const float U[3]) {
         constexpr int N = kShadowRes;
@@ -1884,14 +1932,18 @@ public:
             }
             std::fprintf(stderr, "\n");
         }
-        std::vector<float> xy = shadowCorners(ram, b, R, U);
         if (gpuSilOn_) {   // drawn by drawShadows with the other blockers' (GpuSilhouette::render)
             ShadowCacheEntry &e = shadowEntry(cacheable, key, b, R);
             if (!e.rt.id) e.rt = OffscreenPass::target(N);
             if (!e.rt.id) return 0;
-            silJobs_.push_back({size_t(&e - shadowCache_.data()), slot, std::move(xy)});
+            SilJob j{size_t(&e - shadowCache_.data()), slot, {}, {}, {}, false};
+            j.fromArena = silFromArena(ram, b, R, U, j);
+            static const bool silCheck = std::getenv("WOTM_SILCHECK") != nullptr;   // compares with the CPU raster of the corners
+            if (!j.fromArena || silCheck) j.xy = shadowCorners(ram, b, R, U);
+            silJobs_.push_back(std::move(j));
             return e.rt.texture.id;
         }
+        std::vector<float> xy = shadowCorners(ram, b, R, U);
         std::vector<uint32_t> &px = shadowPx_;
         rasterSilhouette(xy, px);
         if (slogTex) {   // diagnostics: silhouette in shadow_<slot>.png (white = shadow) in the current directory
@@ -4411,7 +4463,6 @@ private:
     GpuSilhouette gpuSil_;
     bool gpuSilOn_ = false;   // this drawShadows makes its silhouettes on the GPU
     bool shaderOn_ = false;   // draw() turned the GS shader on (beginShader)
-    struct SilJob { size_t entry, slot; std::vector<float> xy; };   // a silhouette shadowTexture queued for drawShadows to draw
     std::vector<SilJob> silJobs_;
     static constexpr float kShadowTol = 1.5f;   // world units (the silhouette has ~2 per texel)
     std::vector<ShadowCacheEntry> shadowCache_;   // shadow silhouettes by the entries' key (shadowKey), least recently used goes out
@@ -4961,6 +5012,24 @@ private:
     };
 
     // The program (the draw shader's fragment shader `fs`, wotm_gpumesh's vertex shader) and the arena; without them, emitVerts draws
+    // The shadow silhouettes' coverage from the mesh arena (silFromArena, coverCasters); without it, or without a location for one of its
+    // uniforms, the silhouettes keep the CPU corners
+    Shader silShader_{};
+    int silMLoc_ = -1, silPalLoc_ = -1, silLightLoc_ = -1;
+    void loadSilhouetteShader() {
+        silShader_ = LoadShaderFromMemory(wotm_glsl::forTarget(gpumesh::silhouetteVertexShader(), WOTM_GLSL_ES).c_str(),
+                                          wotm_glsl::forTarget(gpumesh::silhouetteFragmentShader(), WOTM_GLSL_ES).c_str());
+        if (silShader_.id == 0 || silShader_.id == rlGetShaderIdDefault()) { silShader_ = Shader{}; return; }
+        auto loc = [this](const char *first, const char *bare) { const int l = GetShaderLocation(silShader_, first); return l >= 0 ? l : GetShaderLocation(silShader_, bare); };
+        silMLoc_ = loc("M[0]", "M");
+        silPalLoc_ = loc("Pal[0]", "Pal");
+        silLightLoc_ = loc("Light[0]", "Light");
+        if (silMLoc_ < 0 || silPalLoc_ < 0 || silLightLoc_ < 0) {
+            std::fprintf(stderr, "[native] GPU meshes: no location for the silhouette shader's M, Pal or Light; silhouettes keep the CPU corners\n");
+            UnloadShader(silShader_);
+            silShader_ = Shader{};
+        }
+    }
     void loadMeshShader(const char *fs, float gsTrunc) {
         meshShader_ = LoadShaderFromMemory(wotm_glsl::forTarget(gpumesh::vertexShader(), WOTM_GLSL_ES).c_str(), wotm_glsl::forTarget(fs, WOTM_GLSL_ES).c_str());
         if (meshShader_.id == 0 || meshShader_.id == rlGetShaderIdDefault() || !vs_.ok()) {
@@ -4990,6 +5059,7 @@ private:
         if (meshAlphaRefLoc_ >= 0) SetShaderValue(meshShader_, meshAlphaRefLoc_, &aref, SHADER_UNIFORM_FLOAT);
         const int tex0 = GetShaderLocation(meshShader_, "texture0");
         if (tex0 >= 0) SetShaderValue(meshShader_, tex0, &unit, SHADER_UNIFORM_INT);
+        loadSilhouetteShader();
         rlEnableShader(alphaShader_.id);
         glad_glGenVertexArrays(1, &meshVao_);
         glad_glGenBuffers(1, &meshVbo_);
@@ -5021,19 +5091,19 @@ private:
     }
     // Queues the chunk as a GPU mesh draw (true), or leaves it to emitVerts (false: no program, arena full). pal: the palette's matrices
     // (in.pm) that exist; tex: the texture the chunk's batch binds; envV: the list's environment map camera.
-    bool meshDraw(const EmitIn &in, const std::shared_ptr<const MeshData> &keep, size_t palN, unsigned tex, const EnvView &envV) {
-        if (meshShader_.id == 0 || meshOff_) return false;
-        const DrawItem &it = *in.it;
-        const MeshData *md = in.md;
+    // A mesh's triangles of `slot` (all of them unless `multi`; kSlotAll: every slot) in the arena, packed in the first time: null when
+    // they don't fit (the CPU path until the arena starts over)
+    static constexpr uint32_t kSlotAll = 32;
+    const MeshGpu *meshEntry(const MeshData *md, uint32_t slot, bool multi, const std::shared_ptr<const MeshData> &keep) {
         // mesh, slot and multi mixed with odd multipliers (a shift of the pointer alone collides, and a collision repacks both pieces)
-        const uint64_t key = uint64_t(reinterpret_cast<uintptr_t>(md)) * 0x9E3779B97F4A7C15ull ^ (uint64_t(in.slot) * 2 + uint64_t(in.multi)) * 0xC2B2AE3D27D4EB4Full;
+        const uint64_t key = uint64_t(reinterpret_cast<uintptr_t>(md)) * 0x9E3779B97F4A7C15ull ^ (uint64_t(slot) * 2 + uint64_t(multi)) * 0xC2B2AE3D27D4EB4Full;
         auto f = meshGpu_.find(key);
-        if (f == meshGpu_.end() || f->second.md != md || f->second.slot != in.slot || f->second.multi != in.multi) {
+        if (f == meshGpu_.end() || f->second.md != md || f->second.slot != slot || f->second.multi != multi) {
             MeshGpu g;
-            gpumesh::pack(md->tris, in.slot, in.multi, meshTmp_, g.runs);
+            gpumesh::pack(md->tris, slot, multi, meshTmp_, g.runs);
             g.off = meshArena_.alloc(meshTmp_.size(), meshLists_);
-            if (g.off < 0) return false;   // does not fit: the CPU path, until the arena starts over
-            g.md = md; g.slot = in.slot; g.multi = in.multi; g.keep = keep;
+            if (g.off < 0) return nullptr;
+            g.md = md; g.slot = slot; g.multi = multi; g.keep = keep;
             if (!meshTmp_.empty()) {
                 glad_glBindBuffer(0x8892, meshVbo_);
                 glad_glBufferSubData(0x8892, ptrdiff_t(size_t(g.off) * sizeof(gpumesh::MVtx)), ptrdiff_t(meshTmp_.size() * sizeof(gpumesh::MVtx)), meshTmp_.data());
@@ -5042,7 +5112,15 @@ private:
             if (drawProfOn()) drawProf().resUp += long(meshTmp_.size());
             f = meshGpu_.insert_or_assign(key, std::move(g)).first;
         }
-        if (f->second.runs.empty()) return true;   // nothing of this slot in the triangles (emitVerts would emit nothing either)
+        return &f->second;
+    }
+    bool meshDraw(const EmitIn &in, const std::shared_ptr<const MeshData> &keep, size_t palN, unsigned tex, const EnvView &envV) {
+        if (meshShader_.id == 0 || meshOff_) return false;
+        const DrawItem &it = *in.it;
+        const MeshData *md = in.md;
+        const MeshGpu *entry = meshEntry(md, in.slot, in.multi, keep);
+        if (!entry) return false;   // does not fit: the CPU path, until the arena starts over
+        if (entry->runs.empty()) return true;   // nothing of this slot in the triangles (emitVerts would emit nothing either)
         if (nMeshRecs_ == meshRecs_.size()) meshRecs_.emplace_back();
         const size_t recIdx = nMeshRecs_++;
         MeshRec *rec = &meshRecs_[recIdx];   // reused: every field is set again
@@ -5050,8 +5128,8 @@ private:
         rec->pal.clear();
         rec->d.prog = meshShader_.id;
         rec->d.vao = meshVao_;
-        rec->d.off = f->second.off;
-        rec->d.runs = f->second.runs;
+        rec->d.off = entry->off;
+        rec->d.runs = entry->runs;
         rec->d.tex = tex;
         gpumesh::Uniforms &U = rec->u;
         const M4 &m = in.pm ? in.skinM : it.m;
