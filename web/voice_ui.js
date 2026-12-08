@@ -108,7 +108,9 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   // a touch button at its place (web/touch_room.js), or hidden where the screen has no room for it
   const place = (el, r) => {
     if (!r) return void (el.hidden = true);
-    Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.right - r.left}px`, height: `${r.bottom - r.top}px`, bottom: 'auto' });
+    const w = r.right - r.left;   // the label fits the width: VOICE, the longest, is about 4.4 letters of its font size wide
+    Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${w}px`, height: `${r.bottom - r.top}px`, bottom: 'auto',
+      fontSize: `${Math.min(14, Math.max(9, (w - 8) / 4.4))}px` });
   };
   const show = () => {
     button.textContent = chat ? 'Voice chat: on' : 'Voice chat: off';

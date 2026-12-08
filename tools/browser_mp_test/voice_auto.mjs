@@ -213,11 +213,13 @@ try {
             const o = window.wotTouch.overlay, vh = innerHeight, u = o.u, mirror = o.settings.mirror;
             const cx = mirror ? innerWidth - 2.6 * u : 2.6 * u, cy = vh - 2.6 * u, rad = 1.5 * u;   // touch.js restStick, STICK_RADIUS
             const kd = document.getElementById('kd');
-            return { mirror, mine: ['voiceTalk', 'voiceMic', 'voiceMenu'].map((id) => document.getElementById(id).checkVisibility() ? box(document.getElementById(id)) : null),
+            const clipped = ['voiceTalk', 'voiceMic', 'voiceMenu'].filter((id) => { const e = document.getElementById(id); return e.checkVisibility() && e.scrollWidth > e.clientWidth + 1; });
+            return { clipped, mirror, mine: ['voiceTalk', 'voiceMic', 'voiceMenu'].map((id) => document.getElementById(id).checkVisibility() ? box(document.getElementById(id)) : null),
               zone: box(o.zoneLeft), circle: { left: cx - rad, top: cy - rad, right: cx + rad, bottom: cy + rad },
               others: [...document.querySelectorAll('#touchpad .tp-ctl')].filter((c) => c.checkVisibility()).map(box).concat(kd.hidden ? [] : [box(kd)]) };
           });
           const where = `${w}x${h} size ${scale}${mirror ? ' left handed' : ''}`;
+          for (const id of r.clipped) misses.push(`${where}: ${id}'s label is cut off`);
           r.mine.forEach((m, i) => {
             const name = ['TALK', 'MIC', 'VOICE'][i];
             if (!m) return misses.push(`${where}: ${name} not shown`);
@@ -231,7 +233,7 @@ try {
         }
       }
     }
-    check('phone 568x320 to 932x430, sizes 1.0 to 1.4, either hand: TALK, MIC and VOICE off the stick side and the middle third, clear of its zone and resting circle, the controls, the counter and each other',
+    check('phone 568x320 to 932x430, sizes 1.0 to 1.4, either hand: TALK, MIC and VOICE off the stick side and the middle third, labels whole, clear of its zone and resting circle, the controls, the counter and each other',
       misses.length === 0, misses.slice(0, 6).join('; '));
     await cara.evaluate(() => { const o = window.wotTouch.overlay; Object.assign(o.settings, { scale: 1, mirror: false }); o.apply(); });
     await cara.setViewportSize({ width: 740, height: 360 });
