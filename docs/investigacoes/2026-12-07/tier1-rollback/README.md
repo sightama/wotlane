@@ -20,11 +20,11 @@ Base: `wip/browser` at `ef8eb799`. Measurements: `measure.sh` in this folder (se
    it is server only (no player reload) and is the first code step.
 4. **Local delay:** a delay of 1 frame is offline's feel (no netcode delay); every frame of window takes a frame off the delay. Zero
    netcode delay needs a window of 1 at a 20 ms round trip, 2 at 50, 4 at 100, 5 at 150 (30 Hz).
-5. **Cost:** a redone frame costs a played one (Chrome 15.5 ms on the loaded Mac, 7.5 quiet, at 8 monsters; about twice that at 16);
-   saving and restoring a state 0.6 ms. Against humans who move all the time today's per-frame correction affords a window of 2 on a
-   fast desktop Chrome at 8 monsters. **Correcting stick and mouse mispredictions every k frames (buttons at once)** brings any depth
-   under 3 simulated frames a frame: a window of 5 or more on a fast desktop at 8 monsters. At 16 monsters no browser affords a window
-   against active humans.
+5. **Cost:** a redone frame costs a played one (Chrome 15.5 ms on the loaded Mac, 7.5 quiet, at 8 monsters; 16 monsters measured 1.25
+   times 8 in synctest, 1.8 times in the headless copy); saving and restoring a state about 1 ms. Against humans who move all the
+   time today's per-frame correction affords a window of 2 on a fast desktop Chrome at 8 monsters. **Correcting stick and mouse
+   mispredictions every k frames (buttons at once)** brings any depth under 3 simulated frames a frame: a window of 5 or more on a
+   fast desktop at 8 monsters, and at 16 if 16 costs near 1.25 times 8. Firefox gets 1 to 3 frames.
 6. **A slow member costs the others nothing** (the clock never waits; demonstrated in prod and here). It keeps its path delay (at
    most +2 frames of slack), recovers 2 to 3 s after a hitch, and when it falls behind it is **demoted to a thin player of its own seat**
    (the copy's stream, its camera and presses local) instead of being taken out, and promoted back when its game holds pace.
@@ -170,11 +170,25 @@ windows, ms:
 - The inputs changed on 13 to 15% of frames because the other seats were bots (never wrong) and two pages pressing a button every
   700 ms. A human with a mouse or a stick changes input on nearly every frame (`docs/ONLINE.md` "Rollback").
 
-**8 against 16 monsters** (synctest, `measure.sh` cost runs): (measuring)
+**8 against 16 monsters** (`measure.sh` cost runs: `tools/scale_measure.sh`, rollback's synctest going 2 frames back at every frame of
+an AI-only fight on Central at the 30 Hz step, `WOTM_PLAYERS` 8 and 16 as in a world fight, 150 s each, one heavy-run job, load
+average 9 to 38; Chromium is Playwright's bundled one, headless; means of the 300-frame windows, ms):
+
+| Engine | Monsters | Redone frame | Played frame | Save | Restore | Checks, mismatches |
+|---|---|---|---|---|---|---|
+| native | 8 | 8.92 | 9.63 | 0.43 | 0.42 | 2,700, 0 |
+| native | 16 | 11.29 | 12.21 | 0.53 | 0.52 | 2,700, 0 |
+| Chromium | 8 | 13.34 | 14.56 | 0.47 | 0.48 | 2,400, 0 |
+| Chromium | 16 | 16.66 | 17.77 | 0.57 | 0.52 | 2,100, 0 |
+| Firefox | 8 | 20.68 | 22.06 | 0.70 | 0.49 | 1,800, 0 |
+| Firefox | 16 | 26.29 | 28.39 | 0.86 | 0.60 | 1,500, 0 |
+
+- 16 monsters cost 1.25 to 1.27 times 8 in every engine here. The headless copy measured 1.8 times (7.4 and 13.5 ms,
+  `docs/investigacoes/2026-12-06/past-16/README.md`, 4 players and 12 AIs); the tables below take 16 as 1.25 to 1.8 times 8.
+- Save and restore stay under 1 ms at 16 monsters.
 
 **On a quiet machine** (earlier runs of the same rollback): a simulated frame at 8 monsters costs 7.45 ms in Chrome and 11.05 in Firefox
-on this M1 Max (`docs/investigacoes/2026-12-01/sim-speed/README.md`); 16 monsters is about twice 8 (headless native: 7.4 and 13.5 ms,
-`docs/investigacoes/2026-12-06/past-16/README.md`); players' Windows PCs run Firefox 3 to 4.5 times slower.
+on this M1 Max (`docs/investigacoes/2026-12-01/sim-speed/README.md`); players' Windows PCs run Firefox 3 to 4.5 times slower.
 
 **The window each affords** (`affordableWindow`: played + save + the rollback share x (restore + W redone) within 90% of the frame,
 30 ms; q is the share of frames that roll back):
@@ -184,14 +198,14 @@ on this M1 Max (`docs/investigacoes/2026-12-01/sim-speed/README.md`); 16 monster
 | Chrome, quiet M1 Max, 8 | 7.5 | 4 | 2 | 5 and more (2.8 simulated frames a frame at k = W: 21 ms) |
 | Firefox, quiet M1 Max, 8 | 11 | 3 | 1 | 3 (2.7 x 11 = 29 ms) |
 | Chrome, loaded (this run), 8 | 15.5 | 2 (measured) | 0 | 0 (the floor is 2 x 15.5 = 31 ms) |
-| Chrome, quiet M1 Max, 16 | about 15 | 2 | 0 | 0 |
-| Firefox, quiet, 16 | about 22 | 1 | 0 | 0 |
+| Chrome, quiet M1 Max, 16 | 9.4 to 13.5 | 2 to 3 | 1 to 2 | 1 to 5 and more (2.8 x 9.4 = 26 ms; at 13.5 only the floor's 2 frames fit) |
+| Firefox, quiet, 16 | 14 to 20 | 1 to 2 | 0 to 1 | 0 to 1 |
 | Players' Windows PCs, Firefox, 8 | 33 to 50 | 0 | 0 | 0 (cannot keep real time) |
 | The steady phone of section 8.5, 8 | 20 to 27 | 1 at 22 ms or less, else 0 | 0 | 0 |
 
-So, with the deferred corrections, **tier 1 at full depth (L = 0 up to 150 ms) is a fast desktop browser at 8 monsters**; Firefox on a
-fast Mac gets L = 0 up to about 95 ms; at 16 monsters no browser affords a window against humans who move all the time, only in a
-quiet fight (q low). Every other device is tier 2 or thin (sections 7 and 8). The window is measured on the device all fight long,
+So, with the deferred corrections, **tier 1 at full depth (L = 0 up to 150 ms) is a fast desktop browser at 8 monsters**, and at 16
+if 16 costs near the 1.25 times measured here; Firefox on a fast Mac gets L = 0 up to about 95 ms at 8 and a frame at 16. Every other
+device is tier 2 or thin (sections 7 and 8). The window is measured on the device all fight long,
 so a phone in a fight of bots and one quiet human still gets a frame.
 
 ## 6. Making the depth affordable: one correction every k frames
