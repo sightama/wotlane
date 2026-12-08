@@ -80,3 +80,14 @@ visits 0.0 and 0.2 MiB over the line, from the cache, in both the fight and the 
   the channel blobs behind an atomic watermark, a block past the watermark decodes as zeros (what a zero block decodes to: silence, history 0),
   `saveState` zeroes the stream voices' `h1`/`h2`/fifo and `loadState` rebuilds them from a host-side ring of per-block histories (a few blocks
   re-decoded; a miss, as in a drop-in, re-decodes from the stream's start once).
+
+## Deferred stage music: already in wip/browser (0bd82c53), measured
+A stream now starts from its header sector and a loader thread fills it (`playStream`, `fillStream` in `native/wotm_snd.hpp`), so a stage no longer
+waits for its two music streams. Chrome, 20 Mbit/s, load 20 to 100, old wasm (before 0bd82c53) against current `wip/browser`, cold direct fight 3,1,1,
+time from the runtime's start to `ready: stage on screen`: old 10.3 / 10.3 s, current 9.5 / 9.5 / 9.1 s. Bytes over the line by that mark: 34.6 MiB
+old, 34.9 MiB current (not fewer). The page log of a current cold fight shows why: `ready` (8.0 s after the game's start) comes while the loader is
+3 MiB into GEN1AMB.VPK, 1.4 s after the loader's first read, and the loader pulls the music at the full line rate from then on, so the music bytes
+still share the line with the last loads and are in flight when the mark is reached. The stage after a 30 s menu dwell (stage 8): 10.3 / 12.6 s old,
+11.2 / 11.7 s current, 12 MiB to download in both.
+So the engine change removes the dependency but not the cost at this line speed: a start that does not wait for the music needs the loader to
+wait until the stage is on screen (or to read at a lower priority), which is a change in when `fillStream` starts, not in `playStream`.
