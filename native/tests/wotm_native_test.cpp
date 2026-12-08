@@ -1962,12 +1962,12 @@ namespace
         e.setReader(nullptr);
     }
 
-    TEST(sound_engine_waitStreams_does_not_wait_for_frames_and_an_unlocked_engine_loads_music_at_once)
+    TEST(sound_engine_waitStreams_does_not_wait_for_frames_and_an_unlocked_engine_loads_music_after_a_delay)
     {
         auto &e = wotm::snd::Engine::get();
         const std::vector<uint8_t> big = testStream(1500);
         e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
-            if (lsn != 710 || sectors * 2048u > big.size())
+            if ((lsn != 710 && lsn != 711) || sectors * 2048u > big.size())
                 return false;
             std::memcpy(dst, big.data(), sectors * 2048u);
             return true;
@@ -1978,9 +1978,17 @@ namespace
         CHECK(e.streamsLoaded());
         e.stopAll();
         e.setFrameLocked(false);
-        CHECK(e.playStream(710, 0x400, 0, 1) != 0);   // not frame locked: nothing counts frames, so nothing waits for them
-        e.waitStreams();
+        // not frame locked (single player: no frames are counted): the music loads after a delay from its start (another stream: a finished load is shared)
+        e.setMusicLoadDelayMs(400);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(e.playStream(711, 0x400, 0, 1) != 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(!e.streamsLoaded());
+        for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(e.streamsLoaded());
+        CHECK(std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(400));
+        e.setMusicLoadDelayMs(2500);
         e.stopAll();
         e.setReader(nullptr);
     }
