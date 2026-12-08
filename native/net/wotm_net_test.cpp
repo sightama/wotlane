@@ -1987,16 +1987,17 @@ namespace
         return c;
     }
 
-    // freePort never hands out a port someone holds on 127.0.0.1, nor one in a block another test process claimed
+    // freePort never hands out a port someone holds on 127.0.0.1, nor one in a block another test process claimed. Not on Windows,
+    // whose SO_REUSEADDR lets a bind share a port anyone holds (no probe sees a holder there) and which has no claims
     TEST(free_port_skips_ports_held_on_loopback_or_claimed_by_another_test_process)
     {
         const uint16_t next = g_nextPort;
         CHECK(freePort() < next + 10u);   // a free port passes its own probes (a few may be held by other programs)
+#ifndef _WIN32
         wotm_net::Listener loopback;
         const uint16_t held = g_nextPort;
         CHECK(loopback.listen(held, "127.0.0.1"));
         CHECK(freePort() != held);
-#ifndef _WIN32
         g_nextPort = static_cast<uint16_t>((g_nextPort / kPortBlock + 1) * kPortBlock);   // a block this process has not claimed
         const uint16_t claimed = g_nextPort;
         const int fd = ::open(portClaimPath(claimed).c_str(), O_CREAT | O_RDWR, 0644);   // as the other process holds it
