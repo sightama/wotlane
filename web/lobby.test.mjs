@@ -631,6 +631,16 @@ test('LobbyClient hands KICKED to onKicked with the ban in seconds, and forgets 
   assert.equal(client.code, '');
 });
 
+test('LobbyClient hands IDLE (taken out of the world for doing nothing) to onIdle with the minutes, and forgets the lobby', async () => {
+  const { ws, client } = await connected();
+  const seen = [];
+  client.onIdle = (k) => seen.push(k);
+  client.code = WORLD_CODE;
+  ws.reply(`IDLE ${WORLD_CODE} 30`);
+  assert.deepEqual(seen, [{ code: WORLD_CODE, minutes: 30 }]);
+  assert.equal(client.code, '');
+});
+
 // quick rematch: the server gives a token after a join; after the page reloads, REJOIN with it lands in the same lobby
 test('LobbyClient hands the TOKEN line to onToken with the lobby code', async () => {
   const { ws, client } = await connected();

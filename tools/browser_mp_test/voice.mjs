@@ -18,7 +18,8 @@ import os from 'node:os';
 import { REPO, chromiumOptions, freePort, launchFirefox, loadPlaywright } from './lib/infra.mjs';
 import { startRelay } from './lib/voice_relay.mjs';
 import { TRACE, mark } from './lib/voice_trace.mjs';
-import { CELLS, distance, readPositions } from '../../web/voice_space.js';
+import { voiceOn } from './lib/voice_pages.mjs';
+import { CELLS, distance } from '../../web/voice_space.js';
 import { parseLine } from '../../web/lobby.js';
 
 const USAGE = `usage: node tools/browser_mp_test/voice.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97> [--browser chromium|chrome|firefox] [--frames 400] [--deadline 900] [--keep-shots <dir>]
@@ -131,10 +132,21 @@ async function peakHeard(page, name, ms) {
 }
 const statsOf = (page) => page.evaluate(() => window.wotmVoice.stats());
 const linkTo = async (page, name) => (await statsOf(page)).find((s) => s.name === name) ?? {};
-const positionsOf = async (page) => {
-  const cells = await page.evaluate((n) => Array.from({ length: n }, (_, i) => window.Module?._wotm_web_voice?.(i)), CELLS.total);
-  return readPositions((i) => cells[i]);
-};
+// The page's own voice_space.js (the URL it loaded, so --local-voice's too): its cell layout is the one its game publishes, which
+// another build's (this checkout's) need not be
+const PAGE_VOICE_SPACE = `import(performance.getEntriesByType('resource').map((e) => e.name).find((n) => /\\/voice_space\\.js(\\?|$)/.test(n))
+  ?? new URL('voice_space.js', document.baseURI).href)`;
+const positionsOf = (page) => page.evaluate(`${PAGE_VOICE_SPACE}.then((m) => m.readPositions((i) => window.Module?._wotm_web_voice?.(i)))`);
+// the page's build (version.json's page id) and its cell layout; warns when that layout is not this checkout's
+async function pageLayout(page) {
+  const [cells, id] = await Promise.all([
+    page.evaluate(`${PAGE_VOICE_SPACE}.then((m) => m.CELLS)`),
+    page.evaluate(() => fetch('version.json', { cache: 'no-store' }).then((r) => r.json()).then((v) => v.page ?? v.build).catch(() => null)),
+  ]);
+  if (JSON.stringify(cells) !== JSON.stringify(CELLS))
+    note(`WARNING: page ${id ?? '(no version.json)'} publishes voice cells in another layout than this checkout's web/voice_space.js (the page's ${JSON.stringify(cells)}, this checkout's ${JSON.stringify(CELLS)}): positions are read with the page's`);
+  else note(`page ${id ?? '(no version.json)'}: voice cell layout as this checkout's`);
+}
 // as another tab would: the page reads its voice preferences again on a storage event
 const setSpace = (page, space) => mark(page, `space ${JSON.stringify(space)}`).then(() => page.evaluate((s) => {
   for (const [k, v] of Object.entries(s)) localStorage.setItem('wotlane.voice' + k, String(v));
@@ -185,8 +197,10 @@ try {
     if (tracing) traced.push({ name, page });
   }
   const [ana, bia] = players;
-  // live, a page may have dropped into the fight already, which hides the panel holding the button: clicked through the DOM
-  for (const p of players) await p.page.evaluate(() => document.getElementById('voiceToggle').click());
+  await pageLayout(ana.page);
+  // voice turns on by itself as a page joins; live, an older site's page is turned on with its button, clicked through the DOM (a page
+  // that dropped into the fight already has the panel hidden)
+  for (const p of players) await voiceOn(p.page);
   // each page's link to the other (live, the world can hold more players with voice on: their links are checked as relay only too)
   const linked = async () => (await Promise.all([linkTo(ana.page, B), linkTo(bia.page, A)])).every((s) => s.state === 'connected');
   for (let i = 0; i < 60 && !(await linked()); i++) await sleep(250);

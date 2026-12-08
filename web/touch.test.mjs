@@ -87,6 +87,7 @@ test('the Controls card gets one row per control in plain words', () => {
   assert.ok(rows.some(([does, how]) => /Jump/.test(does) && /✕/.test(how)));
   assert.ok(rows.some(([does]) => /Move/.test(does)));
   assert.ok(rows.some(([does]) => /camera/i.test(does)));
+  assert.ok(rows.some(([does, how]) => /menu/i.test(does) && /tap/i.test(how)), 'a tap picks a menu line (TouchOverlay.tap)');
 });
 
 test('a tap is a quick touch that hardly moved; a held touch or a drag is not', () => {
@@ -219,4 +220,9 @@ test('an iPhone (no fullscreen for a page) is told how to get the game full scre
   assert.equal(fullscreenTip({ canFullscreen: false, ios: true, standalone: true }), '');   // already opened from the Home Screen
   assert.equal(fullscreenTip({ canFullscreen: true, ios: true, standalone: false }), '');    // an iPad: the page goes fullscreen itself
   assert.equal(fullscreenTip({ canFullscreen: false, ios: false, standalone: false }), '');  // another browser without fullscreen: nothing to suggest
+});
+
+test('a touch row reads as one sentence: no two brackets in a row, and a pair says which buttons it presses together', () => {
+  for (const [does, how] of touchRows()) assert.doesNotMatch(`${does} ${how}`, /\)\s*\(/, `${does} | ${how}`);
+  assert.ok(touchRows().some(([does, how]) => /^Lock on/.test(does) && /L1 and R1 together/.test(how)));
 });

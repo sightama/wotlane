@@ -73,8 +73,8 @@ export function worldStatusLine(w, { watching = false } = {}) {
   return `The fight starts in ${w.startIn} s${city ? ', ' + city : ''}. ${w.seats} of ${w.max} seated.${bots}${you}`;
 }
 
-// Keys that vote, in the order the cities show: the bottom row next to the WASD hand (Z and C strafe, the digits are the specials and
-// the debug menu), then the right-hand letters; a key the player gave to a button (`used`, native key names) is skipped
+// Keys that vote, in the order the cities show: the bottom row next to the WASD hand (C walks, the digits are the debug menu), then the
+// right-hand letters; a key the player gave to a button (`used`, native key names) is skipped
 const VOTE_KEY_ROW = ['X', 'V', 'B', 'N', 'M', 'Y', 'U', 'I', 'O', 'P', 'H', 'J', 'K', 'L'];
 export function voteKeys(count, used) {
   return VOTE_KEY_ROW.filter((k) => !used.includes(k)).slice(0, count);
@@ -114,8 +114,10 @@ export function withVote(w, from, to) {
   return { ...w, tally: w.tally.map((t) => ({ ...t, votes: t.votes + (t.stage === to ? 1 : 0) - (t.stage === from ? 1 : 0) })) };
 }
 
-// The line over the buttons: the game holds the mouse during the fight, so it says the keys vote and that Esc gives the mouse back
-export function voteLine(view) {
+// The line over the buttons: the game holds the mouse during the fight, so it says the keys vote and that Esc gives the mouse back. On the
+// touch controls (`touch`) a tap votes and the panel is small, so it says only the time left
+export function voteLine(view, { touch = false } = {}) {
+  if (touch) return `Next city in ${view.endsIn} s`;
   const top = Math.max(0, ...view.choices.map((c) => c.votes));
   const how = 'Press a city\'s key to vote (Esc frees the mouse).';
   return top > 0 ? `Next city in ${view.endsIn} s: ${view.nextName} leads. ${how}` : `Next city in ${view.endsIn} s. ${how} With no votes it is ${view.nextName}.`;
@@ -149,6 +151,21 @@ export function takeWorldRejoin(storage, now) {
   }
   const ok = kept && now - kept.at < REJOIN_MS && /^[A-Za-z0-9_-]{1,16}$/.test(kept.name) && typeof kept.monster === 'string' && /^[0-9]+$/.test(kept.monster);
   return ok ? { name: kept.name, monster: kept.monster, watch: kept.watch === true } : null;
+}
+
+// The server takes a member out of a world fight when its game falls 7 s behind the server's clock, and a joiner that can't catch up
+// gives up. The page then rejoins the running fight once (a fresh state from the server's copy), at most once a minute per tab, and
+// otherwise says what helps. `text`: the reason the match stopped. { rejoin, line }, or null when it stopped for another reason
+const BEHIND_KEY = 'wotlane.worldFellBehind';
+const BEHIND_RETRY_MS = 60000;
+export function fellBehind(storage, text, now) {
+  if (!/could not keep up|can't catch up with the fight/.test(String(text))) return null;
+  let last = NaN;
+  try { last = Number(storage?.getItem(BEHIND_KEY)); } catch { /* storage refused */ }
+  if (Number.isFinite(last) && last > 0 && now - last < BEHIND_RETRY_MS)
+    return { rejoin: false, line: 'Your device fell behind the fight again. Close other apps and tabs, then join again (the first to join an empty world can turn Bots off).' };
+  try { storage?.setItem(BEHIND_KEY, String(now)); } catch { /* storage refused: no cap, a minute's rejoins at most */ }
+  return { rejoin: true, line: 'Your device fell behind the fight. Rejoining.' };
 }
 
 // the monster ids four other members already play (all four stock costumes taken): the picker greys those out
