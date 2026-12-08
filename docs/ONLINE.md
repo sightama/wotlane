@@ -628,10 +628,12 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
 - **Each member's delay** covers its own path only: `clock::adviseDelay` is a frame (its sample is taken at its frame's end) plus its
   own round trip plus 5 ms in frames, less its rollback window (`Window`), between 1 and 15; the others' windows and round trips do not
   count. It is corrected by the member's slack (how long before its frame's deadline each proposal arrived): one frame more as soon as
-  two came late (none while its round trip rises: that part covers it), one less after a full 8 s where every one came with more than a
-  frame plus the margin to spare. The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
+  two came late (none while its round trip rises: that part covers it), and after a full 8 s where every one came with more than a
+  frame plus the margin to spare, as many frames less as the least of them had to spare beyond the margin (after a stall, the delay
+  comes back in one step). The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
   diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones, by its proposals)
-  and `slack_min_ms`, `slack_med_ms` (its proposals' slack in the window).
+  and `slack_min_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack in the window: the least, the tenth
+  percentile, the median, how many came late and how many there were).
 - **Nobody holds the match back.** The holdback and the `HOLD` note are off. A member whose proposals trail the sealed frames by
   `clockBehindMs` (5 s; not in the first `clockGraceMs`, 10 s, of the frames moving) is taken out with "your device or connection could
   not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time.
@@ -865,6 +867,9 @@ cause can be read afterwards without asking anyone to copy logs.
   and `wait_ms` (how often and for how long the game was blocked waiting for the other players' input; `waits_tot` and `wait_tot_ms`
   since the start), `delay` (input delay, frames), `ping_ms`, `ping_max_ms` and `jitter_ms` (the round trip the server measures and
   sends each player every 500 ms: a browser can't time its WebSocket pings itself), `late` (animation frames that took over 25 ms),
+  `ee_busy_max_ms` and `ee_busy_max_frame` (the window's worst half second of game-thread time per frame, and the frame it ended on:
+  a hitch lined up with a death or a respawn), `cpu_pressure` (the browser's CPU pressure, the worst of `nominal`, `fair`, `serious`,
+  `critical` in the window: the whole device, other apps and heat included; Chrome and Edge only),
   `raf_med_ms` (the median interval: the rate the page really gets, about 33 under a 30 fps power-saving cap), `raf_p95_ms` and
   `raf_max_ms`, `lt_n`, `lt_ms` and `lt_max_ms` (main-thread tasks over 50 ms, Chrome and Edge only), `au_cb`, `au_gaps` and
   `au_max_ms` (audio callbacks, and the ones later than 1.5 buffers, which are dropped buffers), `au_buf_ms` (the length of one audio
@@ -942,7 +947,9 @@ cause can be read afterwards without asking anyone to copy logs.
 - **Reading it.** `sh scripts/match_diag.sh <lobby code>|latest` in the private coord repo pulls the files over `gcloud compute ssh`
   and prints, per player, the device, the numbers, what looks wrong (a game that computes fewer frames than the match needs, time blocked
   waiting, high ping or jitter, bursts of input packets, late frames, long tasks, dropped audio buffers, a hidden tab), who likely held the
-  match back, the events and the players' notes; `--raw` prints the lines.
+  match back, the events and the players' notes; `--raw` prints the lines. `python3 tools/match_timeline.py <match.log>` prints one
+  match as a timeline: each member's 5 s rows with flags (STARVED, STALLS, BEHIND, HIDDEN, PRESSURE) between the deaths, delay changes
+  and rotations; `--replay` models the server clock's delay from the rows, with the one-frame decay and with the decay by spare frames.
 - **Older servers and pages.** A server from before this answers a DIAG line with `ERROR unknown command: DIAG`, which the page
   recognizes, stops sending, and never mistakes for the answer to something else. A page from before this sends none, and the summary
   says the match has no client reports. The protocol number stays 5.

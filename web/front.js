@@ -9,7 +9,7 @@ import { initSettings } from './settings_ui.js';
 import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
 import { lightMatchDrawing, readSettings, settingsSaved } from './settings.js';
 import { playStartupMovies } from './movies.js';
-import { DiagReporter, DiscWatch, FrameWatch, LongTaskWatch, TaskLagWatch, deviceFields, diagLine, flushSocket, installAudioWatch, joinFields, latencySource, readGame, readSoftwareGl, reportFields } from './diag.js';
+import { DiagReporter, DiscWatch, FrameWatch, LongTaskWatch, PressureWatch, TaskLagWatch, deviceFields, diagLine, flushSocket, installAudioWatch, joinFields, latencySource, readGame, readSoftwareGl, reportFields } from './diag.js';
 import { deliverReport, initReport } from './report_ui.js';
 import { RateMemory, healthLine, rememberedHealth } from './rate.js';
 import { lobbyWarnings, memberStatus } from './lobby_status.js';
@@ -421,6 +421,7 @@ function startDiag(client, socket, match, build) {
     timerLag: new TaskLagWatch({ now: () => performance.now(), post: (fn) => setTimeout(fn, 0) }),
     latency: latencySource(window),
     disc: new DiscWatch(typeof BroadcastChannel === 'function' ? new BroadcastChannel('wotlane-disc') : null),
+    pressure: new PressureWatch(window.PressureObserver),
   });
   diagReporter.begin();
   // the last report goes out as the match ends: boot.js calls this before it reloads the page (the game quit, or Leave the match)

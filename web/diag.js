@@ -245,6 +245,33 @@ export class LongTaskWatch {
   }
 }
 
+// The browser's CPU pressure (the Compute Pressure API: nominal, fair, serious, critical; Chrome and Edge), which reflects the whole
+// device: other apps, thermal throttling. take() gives the worst state since the last call (the current one when none came), or
+// undefined where the browser has none
+const PRESSURE = ['nominal', 'fair', 'serious', 'critical'];
+export class PressureWatch {
+  constructor(Observer) {
+    this.current = undefined;
+    this.worst = undefined;
+    try {
+      const observer = new Observer((records) => {
+        for (const r of records) {
+          if (!PRESSURE.includes(r.state)) continue;
+          this.current = r.state;
+          if (PRESSURE.indexOf(r.state) > PRESSURE.indexOf(this.worst)) this.worst = r.state;
+        }
+      });
+      Promise.resolve(observer.observe('cpu')).catch(() => { /* no CPU source on this device */ });
+    } catch { /* no Compute Pressure in this browser */ }
+  }
+
+  take() {
+    const out = this.worst ?? this.current;
+    this.worst = undefined;
+    return out;
+  }
+}
+
 // The game's sound plays from an AudioWorklet (web/snd_worklet.js), which counts its own buffers and underruns on the audio thread and
 // reports them into Module.wotmAudio (native/wotm_snd_web.hpp); take() gives what it counted since the last call. A browser without
 // worklets gets raylib's ScriptProcessorNode instead, whose callback is due once per buffer: a callback that comes later than 1.5 buffers
@@ -394,6 +421,9 @@ export function windowFields(prev, cur) {
     ['au_state', audio?.state],
     ['hid_s', cur.hiddenMs > 0 ? whole(cur.hiddenMs / 1000) : undefined],
     ['focus_pct', whole(cur.focusPct)],
+    ['cpu_pressure', cur.pressure],
+    ['ee_busy_max_ms', fix(cur.worst?.ms)],
+    ['ee_busy_max_frame', cur.worst?.frame],
     ['lag_ms', fix(cur.taskLag?.avg)],
     ['lag_max_ms', whole(cur.taskLag?.max)],
     ['tmr_ms', fix(cur.timerLag?.avg)],
@@ -443,8 +473,8 @@ export function reportFields({ saved, device, lobby, name, build, full }) {
 // `hasFocus()`, `lag` and `timerLag` (TaskLagWatch, the second one posting through setTimeout) are read at every sample, `latency` (latencySource) once per report
 // after the page reloads. A source that throws is left out, never reported as a failure of the page.
 export class DiagReporter {
-  constructor({ send, base, now, setTimer, clearTimer, store, frames, longTasks, audio, game, device, isHidden, hasFocus, lag, timerLag, latency, disc }) {
-    Object.assign(this, { send, base, now, setTimer, clearTimer, store, frames, longTasks, audio, game, device, isHidden, hasFocus, lag, timerLag, latency, disc });
+  constructor({ send, base, now, setTimer, clearTimer, store, frames, longTasks, audio, game, device, isHidden, hasFocus, lag, timerLag, latency, disc, pressure }) {
+    Object.assign(this, { send, base, now, setTimer, clearTimer, store, frames, longTasks, audio, game, device, isHidden, hasFocus, lag, timerLag, latency, disc, pressure });
     this.seq = 0;
     this.started = false;
     this.pings = [];
@@ -456,6 +486,8 @@ export class DiagReporter {
   begin() {
     this.start = this.now();
     this.prev = { t: 0, ...this.read() };
+    this.lastSample = this.prev;
+    this.worst = undefined;
     this.lastReportAt = this.start;
     this.started = true;
     this.frames.start();
@@ -476,6 +508,7 @@ export class DiagReporter {
     try { this.lag?.probe(); } catch { /* no task probe */ }
     try { this.timerLag?.probe(); } catch { /* no timer probe */ }
     this.latest = game;
+    this.noteWorst({ t: this.now() - this.start, ...game });
     if (this.now() - this.lastReportAt >= REPORT_EVERY_MS) this.report('periodic', game);
   }
 
@@ -483,10 +516,21 @@ export class DiagReporter {
     try { return source?.take() ?? undefined; } catch { return undefined; }
   }
 
+  // the game thread's busy time per frame over this sample (as windowFields counts it for the window), kept when it is the window's
+  // worst, with the frame the sample ended on
+  noteWorst(cur) {
+    const prev = this.lastSample;
+    this.lastSample = cur;
+    const frames = cur.frame - (prev.frame ?? 0);
+    if (!(frames > 0) || !Number.isFinite(cur.idleMs)) return;
+    const busy = cur.t - prev.t - (cur.idleMs - (prev.idleMs ?? 0)) - ((cur.waitMs ?? 0) - (prev.waitMs ?? 0));
+    if (busy >= 0 && !(busy / frames <= this.worst?.ms)) this.worst = { ms: busy / frames, frame: cur.frame };
+  }
+
   report(why, game) {
     const now = this.now();
     const cur = { t: now - this.start, ...game, pings: this.pings, raf: this.take(this.frames), lt: this.take(this.longTasks),
-      audio: this.take(this.audio), hiddenMs: this.hiddenMs, taskLag: this.take(this.lag), timerLag: this.take(this.timerLag), lat: this.take(this.latency), disc: this.take(this.disc),
+      audio: this.take(this.audio), hiddenMs: this.hiddenMs, pressure: this.take(this.pressure), worst: this.worst, taskLag: this.take(this.lag), timerLag: this.take(this.timerLag), lat: this.take(this.latency), disc: this.take(this.disc),
       focusPct: this.hasFocus && this.samples ? (100 * this.focused) / this.samples : undefined };
     const fields = [['v', SCHEMA], ['why', why], ['seq', ++this.seq], ...this.base, ...windowFields(this.prev, cur)];
     if (why === 'end') fields.push(...this.device());
@@ -494,6 +538,7 @@ export class DiagReporter {
     const get = (key) => this.base.find(([k]) => k === key)?.[1];
     try { this.store?.set({ lobby: get('lobby'), name: get('name'), fields }); } catch { /* storage may be off */ }
     this.prev = { ...cur, t: cur.t };
+    this.worst = undefined;
     this.pings = [];
     this.hiddenMs = 0;
     this.samples = 0;
