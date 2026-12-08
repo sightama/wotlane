@@ -190,7 +190,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #vote.touch #voteChoices button::before { content: none; }   /* a tap votes: no key to show */
   #vote.touch.compact #voteChoices button { min-height: 32px; }
   #vote.touch.strip #voteLine, #vote.touch.strip #voteChoices button { font-size: 11px; white-space: nowrap; }   /* slim: fits between the top row and the stick */
-  #vote.touch.strip #voteChoices button { min-height: 0; min-width: 0; height: 22px; padding: 0 8px; }
+  #vote.touch.strip #voteChoices button { min-height: 0; min-width: 0; height: 24px; padding: 0 8px; }
   #stage:has(#tpPanel:not([hidden])) #touchpad { z-index: 7; }   /* the touch controls' settings panel, while open, over the vote and the counter */
   #stage[inert] #vote { visibility: hidden; }
   @media (pointer: coarse), (any-pointer: coarse) { #kd { top: calc(18% + 4px); } }   /* below the touch buttons' top row (touch.js ZONE.top) */

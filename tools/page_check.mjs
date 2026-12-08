@@ -510,8 +510,8 @@ for (const [w, h] of [[844, 390], [568, 320]]) {
 }
 // ---- the world fight's vote on the next city (web/vote_panel.js): at a side of the screen, never over the middle third of the view (but
 // for the slim row at the top edge, the last resort), the touch controls (web/touch.js LAYOUT, at any size, left handed or moved by hand:
-// `touch` is what the touch panel keeps, whose largest size is 1.2), the stick's zone (the stick starts where the thumb lands), the touch
-// TALK and MIC buttons (web/voice_keys.js) or the kills and deaths counter. `shape` is the one the view must take, when it matters
+// `touch` is what the touch panel keeps, whose largest size is 1.2), the stick's zone (the stick starts where the thumb lands), the places
+// of the touch TALK, MIC and VOICE buttons (web/touch_room.js voicePlaces) or the kills and deaths counter. `shape` is the one the view must take, when it matters
 const phone = { isMobile: true, hasTouch: true };
 const MOVED_TRIANGLE = { triangle: { x: 2.5, y: 6.7 } };
 const BOTH_SIDES = { triangle: { x: 2.5, y: 6.7 }, square: { x: 14, y: 3 }, circle: { x: 17, y: 5.5 } };
@@ -540,7 +540,7 @@ for (const [view, viewport, opts, min, touch, shape] of [['desktop', { width: 12
   const boxes = await page.evaluate(async () => {
     const { voteView } = await import('./world.js');
     const { drawVotePanel } = await import('./vote_panel.js');
-    const { talkSpot, micSpot, spotRect } = await import('./voice_keys.js');
+    const { voicePlaces } = await import('./touch_room.js');
     document.getElementById('kd').hidden = false;
     document.getElementById('kdMain').textContent = '12 / 3';
     window.votePicks = [];
@@ -550,7 +550,8 @@ for (const [view, viewport, opts, min, touch, shape] of [['desktop', { width: 12
     const box = (r) => ({ left: r.left, top: r.top, right: r.left + r.width, bottom: r.top + r.height });
     const overlay = window.wotTouch?.overlay;
     const touch = overlay?.visible ? [...document.querySelectorAll('#touchpad .tp-ctl')].filter((e) => e.offsetParent !== null).map((e) => [e.dataset.id, box(e.getBoundingClientRect())]) : [];
-    if (overlay?.visible) for (const [id, spot] of [['TALK', talkSpot(overlay.settings.mirror)], ['MIC', micSpot(overlay.settings.mirror)]]) touch.push([id, box(spotRect(spot, innerWidth, overlay.u))]);
+    const edges = (r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+    if (overlay?.visible) for (const [id, r] of Object.entries(voicePlaces(document, overlay))) if (r) touch.push([id.toUpperCase(), edges(r)]);
     return {
       vote: box(document.getElementById('vote').getBoundingClientRect()),
       shape: document.getElementById('vote').className || 'column',
@@ -582,21 +583,21 @@ for (const [view, viewport, opts, min, touch, shape] of [['desktop', { width: 12
     const middle = { left: viewport.width / 3, right: viewport.width * 2 / 3, top: 0, bottom: viewport.height };
     expect(!overlaps(boxes.vote, middle), `vote spans ${span(boxes.vote)}, the middle third ${Math.round(middle.left)} to ${Math.round(middle.right)}`);
   });
-  await check(`[vote, ${view}] the vote covers no touch control, TALK, MIC or the kills and deaths counter`, async () => {
+  await check(`[vote, ${view}] the vote covers no touch control, TALK, MIC, VOICE or the kills and deaths counter`, async () => {
     drawn();
     const hit = [...boxes.touch, ['kills and deaths', boxes.kd]].filter(([, b]) => overlaps(boxes.vote, b)).map(([id, b]) => `${id} at ${span(b)}`);
     expect(!hit.length, `vote spans ${span(boxes.vote)} and covers ${hit.join(', ')}`);
-    if (opts.hasTouch) expect(boxes.touch.length >= 14, `only ${boxes.touch.length} touch controls measured`);
+    if (opts.hasTouch) expect(boxes.touch.length >= 17 && ['TALK', 'MIC', 'MENU'].every((id) => boxes.touch.some(([t]) => t === id)), `only ${boxes.touch.length} touch controls and voice places measured`);
   });
   if (opts.hasTouch) await check(`[vote, ${view}] the vote stays off the stick's zone`, async () => {
     drawn();
     expect(!overlaps(boxes.vote, boxes.stick), `vote spans ${span(boxes.vote)}, the stick's zone ${span(boxes.stick)}`);
   });
   // where no full size grid fits between the controls, vote_panel.js shortens the buttons to 32px (compact) or puts them in one slim row
-  // of 22px (strip)
+  // of 24px (strip)
   await check(`[vote, ${view}] each city button is at least ${min}px tall (less when shortened to fit) and a ${opts.hasTouch ? 'tap' : 'click'} on it votes`, async () => {
     drawn();
-    const least = { compact: 32, strip: 22 }[['compact', 'strip'].find((s) => boxes.shape.split(' ').includes(s))] ?? min;
+    const least = { compact: 32, strip: 24 }[['compact', 'strip'].find((s) => boxes.shape.split(' ').includes(s))] ?? min;
     const small = boxes.buttons.filter((b) => b.bottom - b.top < least - 0.5);
     expect(!small.length, `${small.length} buttons under ${least}px`);
     const first = page.locator('#voteChoices button').first();

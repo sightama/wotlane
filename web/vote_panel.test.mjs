@@ -4,18 +4,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { freeSpot, votePlace } from './vote_panel.js';
-import { micSpot, spotRect, talkSpot } from './voice_keys.js';
+import { voiceButtonRects } from './voice_keys.js';
 
-const { layoutFor, fitOnScreen, rectOf, unitFor, zonesFor } = createRequire(import.meta.url)('./touch.js');
+const { ZONE, layoutFor, fitOnScreen, rectOf, unitFor, zonesFor } = createRequire(import.meta.url)('./touch.js');
 
 const edges = (r) => ({ left: r.left, top: r.top, right: r.left + r.width, bottom: r.top + r.height });
-// the touch controls' rectangles on a vw x vh screen, as touch.js draws them, and the TALK and MIC spots beside them
+const stickZone = (vw, vh, mirror) => edges(zonesFor(mirror, vw, vh).stick);
+// the touch controls' rectangles on a vw x vh screen, as touch.js draws them, and the places of the TALK, MIC and VOICE buttons among them
+// (web/touch_room.js reservedRects does the same from the page)
 function controls(vw, vh, { scale = 1, mirror = false, place = {} } = {}) {
   const u = unitFor(vh, scale);
-  const voice = [talkSpot(mirror), micSpot(mirror)].map((spot) => edges(spotRect(spot, vw, u)));
-  return [...layoutFor({ mirror, place }).map((item) => rectOf(fitOnScreen(item, vw, vh, u), vw, vh, u)), ...voice];
+  const drawn = layoutFor({ mirror, place }).map((item) => rectOf(fitOnScreen(item, vw, vh, u), vw, vh, u));
+  const split = ZONE.split * vw;
+  const voice = voiceButtonRects({ vw, vh, u, taken: [...drawn, stickZone(vw, vh, mirror)], side: mirror ? { left: 0, right: vw - split } : { left: split, right: vw } });
+  return [...drawn, ...Object.values(voice).filter(Boolean)];
 }
-const stickZone = (vw, vh, mirror) => edges(zonesFor(mirror, vw, vh).stick);
 // what the page measures for each shape of the panel (index.html): a three column grid a third wide, the same with 32px buttons, one slim row
 const sizes = (vw) => ({ grid: { w: vw / 3 - 16, h: 96 }, compact: { w: vw / 3 - 16, h: 72 }, strip: { w: 560, h: 26 } });
 const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;

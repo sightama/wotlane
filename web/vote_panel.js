@@ -1,6 +1,6 @@
 // ABOUTME: Draws the world fight's vote on the next city over the game (index.html #vote): the line and one button per city with its
 // ABOUTME: votes and the key that votes for it, placed among the touch controls where it covers none. front.js feeds it the view.
-import { micSpot, spotRect, talkSpot } from './voice_keys.js';
+import { reservedRects } from './touch_room.js';
 import { voteLine } from './world.js';
 
 const GAP = 4;   // pixels kept between the panel and a control
@@ -42,17 +42,6 @@ export function votePlace(vw, vh, taken, stick, mirror, sizes) {
   return { layout: 'strip', left: faceLeft(MIN_STRIP), top: GAP, width: MIN_STRIP, height: h };
 }
 
-// What the vote must leave uncovered: the touch controls as drawn (any size, moved by hand), the counter, and the spots of the touch TALK
-// and MIC buttons (web/voice_keys.js) even while voice chat is off, so turning it on mid-vote finds them free
-function takenRects(doc, overlay) {
-  const els = [...doc.querySelectorAll('#touchpad .tp-ctl'), doc.getElementById('kd')];
-  const shown = els.filter((e) => e && !e.hidden).map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
-  const mirror = !!overlay.settings?.mirror, vw = doc.defaultView.innerWidth;
-  const voice = [talkSpot(mirror), micSpot(mirror)].map((spot) => spotRect(spot, vw, overlay.u))
-    .map((r) => ({ left: r.left, top: r.top, right: r.left + r.width, bottom: r.top + r.height }));
-  return [...shown, ...voice];
-}
-
 // Measures the panel in each shape (index.html: grid, compact, strip), places it with votePlace and keeps the chosen shape
 function placeAmongControls(doc, panel, overlay) {
   const vw = doc.defaultView.innerWidth, vh = doc.defaultView.innerHeight;
@@ -69,7 +58,8 @@ function placeAmongControls(doc, panel, overlay) {
   }
   shape('strip', null);
   sizes.strip = { w: panel.offsetWidth, h: panel.offsetHeight };
-  const p = votePlace(vw, vh, takenRects(doc, overlay), overlay.zoneLeft.getBoundingClientRect(), !!overlay.settings?.mirror, sizes);
+  // what the vote leaves uncovered: the touch controls as drawn, the counter, the stick's side and the TALK, MIC and VOICE places
+  const p = votePlace(vw, vh, reservedRects(doc, overlay), overlay.zoneLeft.getBoundingClientRect(), !!overlay.settings?.mirror, sizes);
   shape(p.layout, p.width);
   Object.assign(panel.style, { left: `${p.left}px`, top: `${p.top}px` });
 }
