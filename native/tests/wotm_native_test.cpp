@@ -20,6 +20,7 @@
 #include "wotm_glsl.hpp"
 #include "wotm_fightbook.hpp"
 #include "wotm_lockon.hpp"
+#include "keyboard_layout4_cases.h"
 #include "wotm_hudedge.hpp"
 #include "wotm_chasecam.hpp"
 #include "wotm_orbitturn.hpp"
@@ -66,6 +67,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <functional>
 #include <atomic>
 #include <thread>
@@ -3649,6 +3651,24 @@ TEST(detmath_same_bits_on_every_machine)
 // packet's table of 4 sub-images x 4 mirrorings): the sprite list stays within the microprogram's 199, the alpha comes only from
 // half of pass 1's G (at most 127), and the texture's bits are the same on every machine (the SSE4.1 raster and the scalar one agree).
 // The GPU path (WOTM_GPUDUST) is checked against this raster in the game, with WOTM_DUSTCHECK.
+// the sprite loop runs the packet's count of steps (the game's: 70 normals x 4 cells) at most kMaxLoop: a thin frame's particle bytes
+// are not the game's, and a huge count where no sprite ever shows (here every alpha below 1) ends as fast as the game's
+TEST(dust_sprites_bound_the_packets_count)
+{
+    namespace dust = wotm::dust;
+    dust::Inputs in{};
+    in.P[7] = -1000.f;   // every sprite's depth, and so its alpha, below 1: none is emitted, the count alone ends the loop
+    in.nloop = 50000000u;
+    in.seed = 12345u;
+    std::vector<dust::Sprite> spr;
+    int bg[3] = {};
+    const auto t0 = std::chrono::steady_clock::now();
+    dust::sprites(in, spr, bg);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(spr.empty() && ms < 200.0);
+    CHECK(dust::kMaxLoop >= 280u);
+}
+
 TEST(dust_texture_same_bits_on_every_machine)
 {
     namespace dust = wotm::dust;
@@ -9050,7 +9070,7 @@ static void checkInflateTo(uint32_t dest, uint32_t ramEnd = 0, uint32_t keepLo =
 }
 
 // Esc leaves fullscreen and the pointer lock in a browser and cannot be prevented, so the pause (Start) is on Tab and Enter, and the next
-// target on T and the wheel; Esc is no default key at all (it only closes menus, wotm_pad.inc)
+// target on the wheel; Esc is no default key at all (it only closes menus, wotm_pad.inc)
 TEST(default_keyboard_opens_the_pause_with_tab_not_esc)
 {
     namespace st = wotm::settings;
@@ -9058,16 +9078,134 @@ TEST(default_keyboard_opens_the_pause_with_tab_not_esc)
         const uint32_t v = st::kDefaultKb[b];
         return int(v & 0xFFFF) == code || int(v >> 16) == code;
     };
-    constexpr int kTab = 258, kEnter = 257, kEsc = 256, kT = 84, kWheelDown = 1011;
+    constexpr int kTab = 258, kEnter = 257, kEsc = 256, kWheelDown = 1011;
     CHECK(has(st::BStart, kTab) && has(st::BStart, kEnter) && !has(st::BStart, kEsc));
-    CHECK(has(st::BTargetNext, kT) && has(st::BTargetNext, kWheelDown) && !has(st::BTargetNext, kTab));
+    CHECK(st::kDefaultKb[st::BTargetNext] == st::kbPair(kWheelDown));
     for (int b = 0; b < st::kBinds; ++b)
         CHECK(!has(st::Bind(b), kEsc));
-    CHECK(st::kKbLayout == 4);
+    CHECK(st::kKbLayout == 5);
+}
+
+// Layout 5: specials on R and F next to WASD, grab on E, taunt on G, walk on C, targets on the wheel only; strafing is A and D with the
+// lock-on held, so the strafe binds have no key
+TEST(default_keyboard_layout_5_puts_the_specials_next_to_wasd)
+{
+    namespace st = wotm::settings;
+    constexpr int kC = 67, kE = 69, kF = 70, kG = 71, kR = 82, kWheelUp = 1010, kWheelDown = 1011;
+    CHECK(st::kDefaultKb[st::BTriCircle] == st::kbPair(kR));
+    CHECK(st::kDefaultKb[st::BCrossSquare] == st::kbPair(kF));
+    CHECK(st::kDefaultKb[st::BCircle] == st::kbPair(kE));
+    CHECK(st::kDefaultKb[st::BSelect] == st::kbPair(kG));
+    CHECK(st::kDefaultKb[st::BWalk] == st::kbPair(kC));
+    CHECK(st::kDefaultKb[st::BTargetNext] == st::kbPair(kWheelDown) && st::kDefaultKb[st::BTargetPrev] == st::kbPair(kWheelUp));
+    CHECK(st::kDefaultKb[st::BStrafeL] == 0 && st::kDefaultKb[st::BStrafeR] == 0);
+}
+
+// A page in a browser cannot keep Ctrl+W (close the tab), Alt+D or Alt+F (address bar, browser menu) or Esc (leaves fullscreen) from
+// the browser, so no default key is a Ctrl, Alt, Super or Esc key, and no two binds share a key
+TEST(default_keyboard_binds_no_browser_shortcut_key)
+{
+    namespace st = wotm::settings;
+    constexpr int kBanned[] = {256, 341, 342, 343, 345, 346, 347};   // Esc, left and right Ctrl, Alt, Super
+    std::vector<int> seen;
+    for (int b = 0; b < st::kBinds; ++b)
+        for (const int code : {int(st::kDefaultKb[b] & 0xFFFF), int(st::kDefaultKb[b] >> 16)})
+        {
+            if (!code) continue;
+            for (const int banned : kBanned) CHECK(code != banned);
+            CHECK(std::find(seen.begin(), seen.end(), code) == seen.end());
+            seen.push_back(code);
+        }
+}
+
+// A settings file from layout 4 keeps every key the player changed; a bind still on its layout 4 default moves to the layout 5 default,
+// minus any key a changed bind already holds; one left with no key keeps the layout 4 keys nobody else holds
+TEST(keyboard_layout_4_keeps_custom_keys_and_moves_the_defaults)
+{
+    namespace st = wotm::settings;
+    constexpr int kR = 82, kP = 80;
+    uint32_t kb[st::kBinds];
+    for (int b = 0; b < st::kBinds; ++b) kb[b] = st::kLayout4DefaultKb[b];
+    st::migrateKb(4, kb);
+    for (int b = 0; b < st::kBinds; ++b) CHECK(kb[b] == st::kDefaultKb[b]);
+
+    for (int b = 0; b < st::kBinds; ++b) kb[b] = st::kLayout4DefaultKb[b];
+    kb[st::BSelect] = st::kbPair(kR);           // the player's taunt on R: kept, so special 1 cannot take R
+    kb[st::BTargetPrev] = st::kbPair(kP);       // the player's own previous target: kept
+    st::migrateKb(4, kb);
+    CHECK(kb[st::BSelect] == st::kbPair(kR));
+    CHECK(kb[st::BTargetPrev] == st::kbPair(kP));
+    CHECK(kb[st::BTriCircle] == st::kLayout4DefaultKb[st::BTriCircle]);   // R is taken: it keeps 1
+    CHECK(kb[st::BCrossSquare] == st::kDefaultKb[st::BCrossSquare]);
+    CHECK(kb[st::BTargetNext] == st::kDefaultKb[st::BTargetNext]);
+    for (int b = 0; b < st::kBinds; ++b)
+        for (int o = b + 1; o < st::kBinds; ++o)
+            for (const int code : {int(kb[b] & 0xFFFF), int(kb[b] >> 16)})
+                CHECK(!code || (int(kb[o] & 0xFFFF) != code && int(kb[o] >> 16) != code));
+
+    for (int b = 0; b < st::kBinds; ++b) kb[b] = st::kLayout4DefaultKb[b];
+    kb[st::BCircle] = st::kbPair(70, 69);   // F and E: the layout 4 default in the other order is still the default
+    st::migrateKb(4, kb);
+    CHECK(kb[st::BCircle] == st::kDefaultKb[st::BCircle]);
+}
+
+// The cases in keyboard_layout4_cases.txt (compiled in, keyboard_layout4_cases.h), which web/keybinds.test.mjs runs on the page's readBinds
+// too: the same layout 4 file must give the same keys in the game and on the page. Each file is all layout 4 defaults plus the case's
+// "in" lines
+TEST(keyboard_layout_4_cases_shared_with_the_page)
+{
+    namespace st = wotm::settings;
+    std::istringstream file(kKeyboardLayout4Cases);
+    CHECK(std::string(kKeyboardLayout4Cases).find("case ") != std::string::npos);
+    const auto bindOf = [](const std::string &name) {
+        for (int b = 0; b < st::kBinds; ++b)
+            if (name == st::kBindNames[b]) return b;
+        return -1;
+    };
+    struct Line { int bind; uint32_t keys; };
+    struct Case { std::string name; std::vector<Line> in, out; };
+    std::vector<Case> cases;
+    for (std::string line; std::getline(file, line);)
+    {
+        if (line.rfind("case ", 0) == 0) cases.push_back({line.substr(5), {}, {}});
+        const bool in = line.rfind("in KB_", 0) == 0, out = line.rfind("out KB_", 0) == 0;
+        if (!in && !out) continue;
+        const std::string kv = line.substr(in ? 6 : 7);
+        const size_t eq = kv.find('=');
+        const int bind = bindOf(kv.substr(0, eq));
+        CHECK(!cases.empty() && eq != std::string::npos && bind >= 0);
+        if (cases.empty() || bind < 0) continue;
+        (in ? cases.back().in : cases.back().out).push_back({bind, st::parseKb(kv.substr(eq + 1))});
+    }
+    CHECK(cases.size() >= 7);
+    for (const Case &c : cases)
+    {
+        uint32_t kb[st::kBinds];
+        for (int b = 0; b < st::kBinds; ++b) kb[b] = st::kLayout4DefaultKb[b];
+        for (const Line &l : c.in) kb[l.bind] = l.keys;
+        st::migrateKb(4, kb);
+        bool ok = true;
+        for (const Line &l : c.in)
+            ok = ok && (kb[l.bind] == l.keys || std::any_of(c.out.begin(), c.out.end(), [&](const Line &o) { return o.bind == l.bind; }));
+        for (const Line &l : c.out) ok = ok && st::sameKeys(kb[l.bind], l.keys);
+        for (int b = 0; b < st::kBinds; ++b)
+            for (int o = b + 1; o < st::kBinds; ++o)
+                for (const int code : {int(kb[b] & 0xFFFF), int(kb[b] >> 16)})
+                    ok = ok && (!code || (int(kb[o] & 0xFFFF) != code && int(kb[o] >> 16) != code));
+        if (!ok) std::printf("  case %s\n", c.name.c_str());
+        CHECK(ok);
+    }
+}
+
+// An empty KB_ line is a bind with no key (the page writes the strafe lines that way), not one that falls back to its default
+TEST(keyboard_empty_line_is_no_key)
+{
+    CHECK(wotm::settings::parseKb("") == 0);
 }
 
 // A settings file from layout 3 keeps the player's own keys; only the two binds still on layout 3's defaults (Start Enter+Esc, next
-// target Tab+wheel) move to the new defaults. Layouts older than 3 are not migrated (their keys are ignored altogether).
+// target Tab+wheel) move to the layout 4 defaults, and from there on as from layout 4. Layouts older than 3 are not migrated (their keys
+// are ignored altogether).
 TEST(keyboard_layout_3_keeps_custom_keys_and_moves_the_two_changed_defaults)
 {
     namespace st = wotm::settings;
@@ -9730,6 +9868,42 @@ TEST(scenestream_matrix_goes_quantized_only_when_it_fits)
     ss::In in(bytes);
     ss::matrix(in, back);
     CHECK(!in.ok());
+}
+
+// values that fit go as halves after a flag byte; past a half's range (a point light's falloff or far position) they all go whole, never
+// as infinity; a scalar the same way
+TEST(scenestream_half_or_whole_keeps_what_a_half_cannot_hold)
+{
+    namespace ss = wotm::scenestream;
+    auto there = [](float (&v)[3], float (&back)[3]) {
+        ss::Out out;
+        ss::halfOr(out, v);
+        const std::vector<uint8_t> bytes = out.take();
+        ss::In in(bytes);
+        ss::halfOr(in, back);
+        return in.done() ? bytes.size() : size_t{0};
+    };
+    float near[3] = {1.5f, -20.25f, 0.125f}, back[3] = {};
+    CHECK(there(near, back) == 7u && back[0] == 1.5f && back[1] == -20.25f && back[2] == 0.125f);
+    float far[3] = {70000.f, -1e6f, 0.3f};
+    CHECK(there(far, back) == 13u && back[0] == 70000.f && back[1] == -1e6f && back[2] == 0.3f);
+    float fall = 2e5f, fallBack = 0.f;
+    ss::Out out;
+    ss::halfOr(out, fall);
+    const std::vector<uint8_t> bytes = out.take();
+    ss::In in(bytes);
+    ss::halfOr(in, fallBack);
+    CHECK(in.done() && fallBack == 2e5f);
+    std::vector<uint8_t> bad = bytes;
+    bad[0] = 2;
+    ss::In badIn(bad);
+    ss::halfOr(badIn, fallBack);
+    CHECK(!badIn.ok());
+    // a frame is recorded from a const snapshot (DrawItem's point lights)
+    const float constFar[3] = {70000.f, 1.f, 2.f}, constFall = 2e5f;
+    ss::Out constOut;
+    ss::halfOr(constOut, constFar), ss::halfOr(constOut, constFall);
+    CHECK(constOut.take().size() == 13u + 5u);
 }
 
 // raw bytes (a thin frame's particle RAM ranges) go as they are, and a read past the end fails without touching the destination

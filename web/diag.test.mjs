@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SCHEMA, diagValue, diagLine, browserName, deviceFields, FrameWatch, LongTaskWatch, installAudioWatch, readGame, latencySource, windowFields, gpuName,
-  TaskLagWatch, DiscWatch, readSoftwareGl,
+  TaskLagWatch, DiscWatch, readSoftwareGl, PressureWatch,
   DiagReporter, joinFields, reportFields,
 } from './diag.js';
 
@@ -463,4 +463,38 @@ test('audio: a page whose sound plays from the worklet reports what the worklet 
   Module.wotmAudio.maxQueued = 2400;
   assert.deepEqual(watch.take(), { cb: 50, gaps: 0, maxGapMs: 0, state: 'running', bufferMs: 50 });
   assert.equal(installAudioWatch({ AudioContext: class {}, Module: {}, performance: { now: () => 0 } }).take(), null);
+});
+
+test('the report names its worst half second of game-thread time per frame and the frame it ended on, so a hitch lines up with a death', () => {
+  const r = reporterFor();
+  r.reporter.begin();
+  // nine calm half seconds (15 frames, 330 ms idle each: 11.3 ms busy a frame) and one starved one (12 frames, no idle: 41.7 ms)
+  let frame = 0, idle = 0;
+  for (let i = 0; i < 10; ++i) {
+    const starved = i === 6;
+    frame += starved ? 12 : 15;
+    idle += starved ? 0 : 330;
+    r.advance(500);
+    r.samples.push({ presented: frame, frame, idleMs: idle, waitMs: 0, waits: 0 });
+    r.t.tick();
+  }
+  const f = fieldsOf(r.sent[0]);
+  assert.equal(f.ee_busy_max_ms, '41.7');
+  assert.equal(f.ee_busy_max_frame, '102');   // 6 calm samples of 15, then 12
+});
+
+test('PressureWatch keeps the worst CPU pressure state the browser gave since the last report, and nothing where it has none', async () => {
+  let cb;
+  class Observer {
+    constructor(fn) { cb = fn; }
+    observe(source) { this.source = source; return Promise.resolve(); }
+  }
+  const w = new PressureWatch(Observer);
+  assert.equal(w.take(), undefined);
+  cb([{ state: 'fair' }, { state: 'serious' }]);
+  cb([{ state: 'nominal' }]);
+  assert.equal(w.take(), 'serious');
+  assert.equal(w.take(), 'nominal');   // the state it is in now carries over
+  assert.equal(new PressureWatch(undefined).take(), undefined);
+  assert.equal(windowFields({ t: 0 }, { t: 5000, pressure: 'critical' }).find(([k]) => k === 'cpu_pressure')?.[1], 'critical');
 });

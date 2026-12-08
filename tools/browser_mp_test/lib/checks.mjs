@@ -740,8 +740,8 @@ export async function remapSession(run) {
     await settled('CROSS', 0, 'Space');
     const readIni = () => p.page.evaluate(async () => (await (await (await navigator.storage.getDirectory()).getFileHandle('settings.ini')).getFile()).text());
     let ini = await readIni();
-    for (let i = 0; i < 20 && !/^KB_CIRCLE=J,F$/m.test(ini); i++) { await sleep(250); ini = await readIni(); }   // the page saves after it shows
-    row('remap_file', /^KB_LAYOUT=4$/m.test(ini) && /^KB_CIRCLE=J,F$/m.test(ini) && /^KB_CROSS=SPACE$/m.test(ini), `settings.ini: ${ini.split('\n').filter((l) => /^KB_(LAYOUT|CIRCLE|CROSS)=/.test(l)).join(' ')}`);
+    for (let i = 0; i < 20 && !/^KB_CIRCLE=J$/m.test(ini); i++) { await sleep(250); ini = await readIni(); }   // the page saves after it shows
+    row('remap_file', /^KB_LAYOUT=5$/m.test(ini) && /^KB_CIRCLE=J$/m.test(ini) && /^KB_CROSS=SPACE$/m.test(ini), `settings.ini: ${ini.split('\n').filter((l) => /^KB_(LAYOUT|CIRCLE|CROSS)=/.test(l)).join(' ')}`);
     await p.page.click('#closeSettings');
     const lobby = await formLobby(players);
     const started = lobby.ok && (await startMatch(players)).ok;

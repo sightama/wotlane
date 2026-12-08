@@ -512,7 +512,7 @@ struct DrawItem {
     uint32_t node;   // HierObject
     uint32_t animPkt = 0;   // CHAR_INSTANCE::animPktPtr (matrix palette of skinned objects)
     int lodIdx = 0;         // index of the chosen LOD (diagnostics; the palette chain is animPktPtr[packetPtrIdx], Scene::palette)
-    std::shared_ptr<std::vector<M4>> pal;   // copy of the palette's 31 matrices (filled by takeSnapshot; empty = read from RAM)
+    std::shared_ptr<std::vector<M4>> pal;   // copy of the palette's 32 matrices (filled by takeSnapshot; empty = read from RAM)
     uint8_t blend = kGsAlphaNormal;   // low byte of ALPHA_1 of the nearest node with a ctx (GROUP, TRANSLATE...; Scene::CtxScope, gsBlend)
     float fade = 1.f;       // LOD cross-fade (hierLod): multiplies alpha; < 1 goes to the translucent pass
     float uvOff[2] = {0, 0};   // UV offset (qword 4 of the VU1 header, added to the normalized UV): Scene::objectUvOffset
@@ -4028,7 +4028,7 @@ public:
             std::vector<M4> pmTmp;   // palette read from RAM (item without a copy: viewer, or WOTM_PALBLOCK)
             const M4 *pm = nullptr;
             if (md->skinned && !noSkin) {
-                if (!palOverride && it.pal && it.pal->size() >= 31) pm = it.pal->data();
+                if (!palOverride && it.pal && it.pal->size() >= 32) pm = it.pal->data();   // bone codes index 32
                 else if (pal) { for (uint32_t kk = 0; kk < 32; ++kk) pmTmp.push_back(readM4(ram, pal + 0x10 + 0x40 * kk)); pm = pmTmp.data(); }
             }
             M4 skinM = it.m;

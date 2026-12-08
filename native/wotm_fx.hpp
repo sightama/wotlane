@@ -1431,7 +1431,7 @@ public:
                 copy(pos, 16 * n, joined(s.type) ? FxBytes::raw : FxBytes::positions);
                 copy(vel, 16 * n, FxBytes::velocities);
                 copy(age, 4 * n);
-                if (pm) copy(pm, 64);
+                if (pm >= 16) copy(pm - 16, 80);   // the previous view matrix and the wind before it (prevViewMat)
                 continue;
             }
             if (outside(pos - 0x400, 0x400 + 16 * n)) copy(pos - 0x400, 0x400 + 16 * n);
@@ -1490,8 +1490,10 @@ public:
                 std::memcpy(v, dst + vel + 16 * uint32_t(i), 12);
                 stepOffset(o, v, fields, d);
                 if (!std::isfinite(d[0] + d[1] + d[2]) || d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 400.f * 400.f) continue;
-                float *p = reinterpret_cast<float *>(dst + pos + 16 * uint32_t(i));
+                float p[3];   // (a position at any byte: a thin frame's RAM is not the game's)
+                std::memcpy(p, dst + pos + 16 * uint32_t(i), sizeof p);
                 for (int k = 0; k < 3; ++k) p[k] -= back * d[k];
+                std::memcpy(dst + pos + 16 * uint32_t(i), p, sizeof p);
             }
         }
     }
