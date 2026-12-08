@@ -818,7 +818,7 @@ static void wotmCollectFrame(const uint8_t *rdram)
     // is kept here)
     // players 5..16: the whole scene (without the game views' culling) with the chase camera; its particles go into the shadow copy
     // and project with view 0's matrix swapped for the chase camera's (Snapshot::fxCam, Scene::aimFxRam)
-    // (a local player's of seat 5 to 8, and on the server's copy every such seat a thin spectator follows: wotm_thin::g_chase)
+    // (a local player's of seat 5 to 16, and on the server's copy every seat of 5 to 8 a thin spectator follows: wotm_thin::g_chase)
     const int localChase = wotm_live::localView() >= 4 ? wotm_live::localView() - 4 : -1;
     for (int k = 0; k < wotm_live::kChaseSeats && haveScene; ++k)
     {
