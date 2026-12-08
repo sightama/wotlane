@@ -22,7 +22,10 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
                        build's id. Load only: they send no state hashes, so while they hold seats the room's hashes never complete and
                        nothing is checked (no desync check, no joiner check); for state proofs use --natives
   --thin               a thin spectator (wotm_server --thin-stream; docs/ONLINE.md "Thin spectators"): a phone-sized page (--browser)
-                       that watches with ?thin=1 and draws the copy's frames with no game; its rate, bytes and a screenshot
+                       that watches with ?thin=1 and draws the copy's frames with no game; its rate, bytes and a screenshot per seat
+                       it follows (1, 2, 5, and 13 in a world of more than 8 seats), and the copy's sounds placed for the seat; with
+                       --server-arg=--sim-env --server-arg=WOTM_THIN_AOI=<radius> the copy's area of interest too
+  --thin-browser B     the thin page's browser: chromium, chrome or firefox (default --browser)
   --thin-player        a thin player (with --clock and --thin; docs/ONLINE.md "Thin players"): a phone-sized page with ?thin=1 that
                        joins the fight in progress as a player: it takes a seat with no state, its samples go to the server as
                        proposals and it draws its own seat's frames
@@ -43,7 +46,7 @@ const { values: v } = parseArgs({
     firefox: { type: 'string', default: '0' }, browser: { type: 'string', default: 'chromium' }, native: { type: 'boolean', default: false },
     'desync-at': { type: 'string' }, 'join-after': { type: 'string', default: '30' }, run: { type: 'string', default: '60' }, 'copy-exe': { type: 'string' },
     clock: { type: 'boolean', default: false }, thin: { type: 'boolean', default: false }, 'load-bots': { type: 'string', default: '0' },
-    'thin-player': { type: 'boolean', default: false }, 'thin-start': { type: 'boolean', default: false },
+    'thin-player': { type: 'boolean', default: false }, 'thin-start': { type: 'boolean', default: false }, 'thin-browser': { type: 'string' },
     natives: { type: 'string', default: '0' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] },
     help: { type: 'boolean', default: false },
@@ -215,7 +218,7 @@ try {
 
   let thin = null;
   if (v.thin) {
-    thin = await watchThin(await browserFor(v.browser), 'T1');
+    thin = await watchThin(await browserFor(v['thin-browser'] ?? v.browser), 'T1');
     const until = Date.now() + 240000;
     while (Date.now() < until && !/\[thin\] frame \d+: 300 frames drawn/.test(await thin.gameLog())) await sleep(2000);
     check('the thin spectator got its MATCH thin=1 and stopped its game at the fight\'s first frame',
@@ -264,6 +267,28 @@ try {
     const drawsSeat5 = async () => /seat 5's view/.test(await thin.gameLog());
     while (Date.now() < seatUntil && !(await drawsSeat5())) await sleep(1000);
     check('it draws seat 5\'s frames', await drawsSeat5(), [...(await thin.gameLog()).matchAll(/\[thin\] frame [^\n]*/g)].pop()?.[0] ?? 'none');
+    // past 8 seats: Shift + 5 follows seat 13, a chase camera the copy draws from the mask's bytes past the first (wire level 11)
+    if (seats > 8) {
+      await thin.page.keyboard.down('Shift');
+      await thin.page.keyboard.down('Digit5');
+      await sleep(200);
+      await thin.page.keyboard.up('Digit5');
+      await thin.page.keyboard.up('Shift');
+      const seat13Until = Date.now() + 30000;
+      const drawsSeat13 = async () => /seat 13's view/.test(await thin.gameLog());
+      while (Date.now() < seat13Until && !(await drawsSeat13())) await sleep(1000);
+      await thin.page.screenshot({ path: join(work, 'thin_seat13.png') }).catch(() => {});
+      check('it draws seat 13\'s frames', await drawsSeat13(), [...(await thin.gameLog()).matchAll(/\[thin\] frame [^\n]*/g)].pop()?.[0] ?? 'none');
+    }
+    // the copy mixes its sounds again for each seat's listener (the game's single-player mix)
+    const placedUntil = Date.now() + 15000;
+    const placedLine = () => [...copyLog().matchAll(/\[thin\] sounds placed for their seat: (\d+)[^\n]*/g)].pop();
+    while (Date.now() < placedUntil && !placedLine()) await sleep(1000);
+    check('the copy places its sounds for each seat', Number(placedLine()?.[1] ?? 0) > 0, placedLine()?.[0] ?? 'no sound placed');
+    if (v['server-arg'].some((a) => a.startsWith('WOTM_THIN_AOI='))) {
+      const aoi = [...copyLog().matchAll(/\[thin\] area of interest [^\n]*/g)].pop()?.[0];
+      check('the copy cuts each seat\'s frame to its area of interest', !!aoi, aoi ?? 'no area of interest line');
+    }
   }
 
   // a thin player joins the fight in progress: a bot's seat with no state, its own seat's frames, its samples as proposals

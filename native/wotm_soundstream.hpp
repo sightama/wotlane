@@ -28,6 +28,29 @@ namespace wotm::soundstream
         int32_t minDist = 0, maxDist = 0;
     };
 
+    // The copy pairs the game's sound calls with the placement computed just before them: calcDualMonoMixVolPan returns a volume and pan,
+    // and the snd_Play* or snd_SetSoundParams calls after it that pass both on unchanged play the placed sound (one placement can serve
+    // several: a stomp plays two). A volume of 0 is out of earshot and places nothing; a new frame forgets the placement
+    class LastPlace
+    {
+    public:
+        void computed(const Place &p, int32_t vol, int32_t pan) { p_ = p, vol_ = vol, pan_ = pan, on_ = vol > 0; }
+        bool match(int32_t vol, int32_t pan, Place &out) const
+        {
+            if (!on_ || vol != vol_ || pan != pan_)
+                return false;
+            out = p_;
+            out.on = true;
+            return true;
+        }
+        void newFrame() { on_ = false; }
+
+    private:
+        Place p_;
+        int32_t vol_ = 0, pan_ = 0;
+        bool on_ = false;
+    };
+
     // A sound or a stream the copy's game has playing, its values as the engine applied them (play or playStream starts it so again)
     struct Live
     {
@@ -133,6 +156,14 @@ namespace wotm::soundstream
             if (Live *l = find(h))
                 l->place = p;
         }
+        // a call set sound `h`'s volume or pan: placed when it passes on the placement computed before it (`last`), else not placed (a
+        // volume the game scaled after placing it: a fade, which only the copy's mix keeps)
+        void placeBy(uint32_t h, int32_t vol, int32_t pan, const LastPlace &last)
+        {
+            Place p;
+            last.match(vol, pan, p);
+            place(h, p);
+        }
         // drops what is no longer playing (`playing(handle)`: a sound that ended by itself)
         template <class Playing> void prune(Playing playing)
         {
@@ -205,6 +236,9 @@ namespace wotm::soundstream
             a += 360.0f;
         return static_cast<int32_t>(a);
     }
+    // A sound this close to the listener's monster on the ground plane is its own (a roar, a step): the game places it exactly where the
+    // monster is (pan 0, the middle), and the frame moves the monster a few units before its listener is read
+    constexpr float kOnListener = 32.f;
     // What the copy has playing as `l` hears it: every placed sound's volume and pan mixed again for that listener; the others (music,
     // the HUD's, a sound the game scaled after placing it) as the copy plays them
     inline State placedFor(const State &s, const Listener &l)
@@ -212,33 +246,13 @@ namespace wotm::soundstream
         State out = s;
         for (Live &v : out.live)
             if (v.place.on)
-                v.vol = rangedVolume(l.ears, v.place.pos, v.place.minDist, v.place.maxDist),
-                v.pan = panAngle(l.heading, l.at, v.place.pos);
+            {
+                const float dx = v.place.pos[0] - l.at[0], dy = v.place.pos[1] - l.at[1];
+                v.vol = rangedVolume(l.ears, v.place.pos, v.place.minDist, v.place.maxDist);
+                v.pan = dx * dx + dy * dy < kOnListener * kOnListener ? 0 : panAngle(l.heading, l.at, v.place.pos);
+            }
         return out;
     }
-
-    // The copy pairs the game's sound calls with the placement computed just before them: calcDualMonoMixVolPan returns a volume and pan,
-    // and the snd_Play* or snd_SetSoundParams calls after it that pass both on unchanged play the placed sound (one placement can serve
-    // several: a stomp plays two). A volume of 0 is out of earshot and places nothing; a new frame forgets the placement
-    class LastPlace
-    {
-    public:
-        void computed(const Place &p, int32_t vol, int32_t pan) { p_ = p, vol_ = vol, pan_ = pan, on_ = vol > 0; }
-        bool match(int32_t vol, int32_t pan, Place &out) const
-        {
-            if (!on_ || vol != vol_ || pan != pan_)
-                return false;
-            out = p_;
-            out.on = true;
-            return true;
-        }
-        void newFrame() { on_ = false; }
-
-    private:
-        Place p_;
-        int32_t vol_ = 0, pan_ = 0;
-        bool on_ = false;
-    };
 
     // A thin spectator: its engine brought to the copy's sounds, a frame at a time. A sound that appears starts (its bank found by sector,
     // or loaded), one that changed is set, one that is gone stops; a handle the copy gave to another sound starts that one. A stream that

@@ -1,6 +1,7 @@
 // ABOUTME: Thin spectators (docs/investigacoes/2026-12-06/thin-client): the captured frame's drawing recorded as bytes and played back,
 // ABOUTME: the server's copy sending it (WOTM_THIN_STREAM), a spectator drawing it with no game (WOTM_THIN), a round-trip check (WOTM_THIN_SELFTEST).
 #include <deque>
+#include <map>
 #include <mutex>
 
 #include "wotm_scenestream.hpp"
@@ -626,6 +627,8 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
     static wotm::aoi::Dropped cutSum;   // what the area of interest left out of the frames since the last report
     // the sounds placed for seat 0, checked against the game's own mix where that is a single listener's (one player in its slots)
     static unsigned placed = 0, oneListener = 0, sameAsGame = 0;
+    static double volOff = 0, panOff = 0, volOffMax = 0, panOffMax = 0;   // and how far the others are from the game's
+    static std::map<uint32_t, std::pair<int32_t, int32_t>> gameMix;   // each placed sound's volume and pan as the game last set them
     auto addCut = [](const wotm::aoi::Dropped &d) {
         cutSum.items += d.items, cutSum.sprites += d.sprites, cutSum.shadows += d.shadows, cutSum.fx += d.fx;
     };
@@ -642,12 +645,18 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
             if (copySound.live[i].place.on)
             {
                 ++placed;
-                if (!single)
+                const wotm::soundstream::Live &game = copySound.live[i], &mine = more.sound.live[i];
+                // checked in the frame the game set it (a sound keeps the mix it started with while its listener moves on)
+                const auto was = gameMix.find(game.handle);
+                const bool set = was == gameMix.end() || was->second != std::make_pair(game.vol, game.pan);
+                gameMix[game.handle] = {game.vol, game.pan};
+                if (!single || !set)
                     continue;
                 ++oneListener;
-                const wotm::soundstream::Live &game = copySound.live[i], &mine = more.sound.live[i];
                 const int pan = std::abs(game.pan - mine.pan) % 360;   // the game's atan2f against the host's: a degree apart at most
                 sameAsGame += std::abs(game.vol - mine.vol) <= 1 && std::min(pan, 360 - pan) <= 1;
+                volOff += std::abs(game.vol - mine.vol), volOffMax = std::max<double>(volOffMax, std::abs(game.vol - mine.vol));
+                panOff += std::min(pan, 360 - pan), panOffMax = std::max<double>(panOffMax, std::min(pan, 360 - pan));
             }
     }
     more.turn = seatTurn(0);
@@ -763,10 +772,16 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
             std::fprintf(stderr, "[thin] area of interest %.0f: left out %zu draw items, %zu sprites, %zu shadows and %zu particle systems\n",
                          aoiRadius(), cutSum.items, cutSum.sprites, cutSum.shadows, cutSum.fx);
         if (placed)   // seat 0's: with one player the game's mix is a single listener's, and placing it again must give the same
-            std::fprintf(stderr, "[thin] sounds placed for their seat: %u, %u with one player, %u of those as the game mixed them\n", placed,
-                         oneListener, sameAsGame);
+            std::fprintf(stderr, "[thin] sounds placed for their seat: %u, %u set by the game with one player, %u of those as the game mixed them; "
+                                 "off by %.1f of 1024 in volume (at most %.0f) and %.1f degrees of pan (at most %.0f) on average\n",
+                         placed, oneListener, sameAsGame, oneListener ? volOff / oneListener : 0.0, volOffMax,
+                         oneListener ? panOff / oneListener : 0.0, panOffMax);
         cutSum = {};
         placed = oneListener = sameAsGame = 0;
+        volOff = panOff = volOffMax = panOffMax = 0;
+        for (auto it = gameMix.begin(); it != gameMix.end();)   // sounds that ended
+            it = std::any_of(copySound.live.begin(), copySound.live.end(), [&](const auto &l) { return l.handle == it->first; }) ? std::next(it)
+                                                                                                                              : gameMix.erase(it);
         seatMs = seatBytes = seatPacked = 0, seatFrames = 0;
         g_chaseMs = 0, g_chaseFrames = 0;
         bytesSum = bytesMax = recordMs = playMs = packedSum = packMs = 0;

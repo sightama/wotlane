@@ -3010,6 +3010,12 @@ namespace
         l.ears[0] = 600, l.at[0] = 600, l.at[1] = -100;   // ears on the sound, the monster in front of it
         s = ss::placedFor(t.state(), l);
         CHECK(s.live[0].vol == 0x400 && s.live[0].pan == 360);
+        // a sound at the listener's monster (its own: a roar, a step) is in the middle, as the game has it (it places the sound where the
+        // monster is, and the frame then moves the monster a few units before its listener is read)
+        l.at[0] = 600 + ss::kOnListener - 1, l.at[1] = 1;
+        CHECK(ss::placedFor(t.state(), l).live[0].pan == 0);
+        l.at[0] = 600 + ss::kOnListener + 1, l.at[1] = 0;   // just past it, on its left
+        CHECK(ss::placedFor(t.state(), l).live[0].pan == 270);
         wotm::scenestream::Out with, without;
         with(t.state());
         ss::Tracker plain;
@@ -3149,6 +3155,28 @@ namespace
         last.computed(p, 0x300, 90);
         last.newFrame();
         CHECK(!last.match(0x300, 90, got));
+    }
+
+    // A call that sets a sound's volume or pan places it when it passes on the placement computed before it, and unplaces it otherwise:
+    // the game fades a placed sound by setting a scaled volume each frame, which only the copy's own mix keeps
+    TEST(soundstream_a_call_off_the_placement_unplaces_the_sound)
+    {
+        namespace ss = wotm::soundstream;
+        ss::Place p;
+        p.on = true, p.pos[0] = 600, p.minDist = 200, p.maxDist = 1000;
+        ss::LastPlace last;
+        ss::Tracker t;
+        t.play(5, 700, 3, 0x300, 90, 0, 0);
+        last.computed(p, 0x300, 90);
+        t.placeBy(5, 0x300, 90, last);
+        CHECK(t.state().live[0].place.on && t.state().live[0].place.pos[0] == 600.f);
+        t.volPan(5, 0x200, 90);
+        t.placeBy(5, 0x200, 90, last);   // faded: three quarters of what was placed
+        CHECK(!t.state().live[0].place.on);
+        ss::Listener l;
+        CHECK(ss::placedFor(t.state(), l).live[0].vol == 0x200);   // the copy's value
+        t.placeBy(5, 0x300, 90, last);   // placed again by the next call that passes the placement on
+        CHECK(t.state().live[0].place.on);
     }
 
     // what the copy has playing goes in a thin frame and comes back the same; a sound that is neither a bank's sound nor a stream, a

@@ -40,12 +40,11 @@ template <class F> inline void track(F f)
 // and pan it computed (wotm_soundstream.hpp LastPlace), so a thin spectator hears it mixed for its own seat's listener
 static wotm::soundstream::LastPlace g_lastPlace;
 static PS2Runtime::RecompiledFunction g_origMixVolPan = nullptr;
-// a call that plays or sets sound `h` with this volume and pan: placed when it passes on what the game computed just before
+// a call that plays or sets sound `h` with this volume and pan: placed when it passes on what the game computed just before, else not
 inline void placeIfComputed(uint32_t h, int32_t vol, int32_t pan)
 {
-    wotm::soundstream::Place p;
-    if (g_track && h && g_lastPlace.match(vol, pan, p))
-        g_live.place(h, p);
+    if (g_track && h)
+        g_live.placeBy(h, vol, pan, g_lastPlace);
 }
 
 inline uint32_t arg(R5900Context *ctx, int i) { return getRegU32(ctx, 4 + i); }   // a0..a3, t0..t3 (EABI: 8 in registers)
@@ -277,8 +276,8 @@ void setParams(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
     Engine::get().setParams(arg(ctx, 0), arg(ctx, 1), sarg(ctx, 2), sarg(ctx, 3), sarg(ctx, 4), sarg(ctx, 5));
     track([&](auto &t) { t.params(arg(ctx, 0), arg(ctx, 1), sarg(ctx, 2), sarg(ctx, 3), sarg(ctx, 4), sarg(ctx, 5)); });
-    if ((arg(ctx, 1) & 5u) == 5u)   // both the volume and the pan
-        placeIfComputed(arg(ctx, 0), sarg(ctx, 2), sarg(ctx, 3));
+    if (arg(ctx, 1) & 5u)   // the volume or the pan (a call with one of them only is no placement's)
+        placeIfComputed(arg(ctx, 0), (arg(ctx, 1) & 1u) ? sarg(ctx, 2) : -1, (arg(ctx, 1) & 4u) ? sarg(ctx, 3) : -1);
 }
 void setParamsCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
