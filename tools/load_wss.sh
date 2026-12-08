@@ -6,7 +6,7 @@ set -eu
 
 usage() {
     cat <<EOF
-usage: sh tools/load_wss.sh --lobby HOST[:PORT] --wss wss://HOST[:PORT]/match [--cafile FILE] [--groups N] [--bots N] [--seconds S] [--rounds N] [--force]
+usage: sh tools/load_wss.sh --lobby HOST[:PORT] --wss wss://HOST[:PORT]/match [--cafile FILE] [--connect ADDRESS] [--groups N] [--bots N] [--seconds S] [--rounds N] [--force]
   The bots form lobbies over TCP on --lobby (default port 7777) and play each match over the wss URL: tools/wss_tunnel.py listens on
   127.0.0.1, rewrites the Host header and speaks TLS to the server, so Caddy and the server see what a browser sends.
   Prints the load generator's summary line (matches played and failed, frame wait p50/p95/p99/max, round trip, the slowest match's frame
@@ -16,20 +16,23 @@ usage: sh tools/load_wss.sh --lobby HOST[:PORT] --wss wss://HOST[:PORT]/match [-
   A client that cannot keep the rate sends less than a real match and makes the server and Caddy look cheaper, so such a run fails.
   Limits, since this points real load at a server: at most 2 groups, 8 bots, 300 s and 3 rounds each; --force lifts them.
   --cafile FILE  also trust this certificate (a local Caddy's root); the system's authorities are always trusted.
+  --connect ADDRESS  dial this address (an IP or a name, no port or brackets: the port is the --wss URL's) for the wss matches,
+                 still checking TLS against and sending the --wss host: a server before its DNS points at it (give --lobby the
+                 same address)
   Needs python3 and a built tools/test_net.sh (this script builds it). Run it from a machine that is not the server: the bots and the
   tunnel use CPU of their own. For the server's own cost run tools/server_vm_probe.sh on the VM during the run.
 EOF
 }
 
-lobby='' wss='' cafile='' groups=1 bots=8 seconds=20 rounds=1 force=''
+lobby='' wss='' cafile='' connect='' connect_given='' groups=1 bots=8 seconds=20 rounds=1 force=''
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) usage; exit 0 ;;
         --force) force=1; shift ;;
-        --lobby|--wss|--cafile|--groups|--bots|--seconds|--rounds)
+        --lobby|--wss|--cafile|--connect|--groups|--bots|--seconds|--rounds)
             [ $# -ge 2 ] || { usage >&2; fail "$1 needs a value"; }
             case $1 in
-                --lobby) lobby=$2 ;; --wss) wss=$2 ;; --cafile) cafile=$2 ;;
+                --lobby) lobby=$2 ;; --wss) wss=$2 ;; --cafile) cafile=$2 ;; --connect) connect=$2 connect_given=1 ;;
                 --groups) groups=$2 ;; --bots) bots=$2 ;; --seconds) seconds=$2 ;; --rounds) rounds=$2 ;;
             esac
             shift 2 ;;
@@ -38,6 +41,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$lobby" ] || { usage >&2; fail "--lobby is required"; }
 [ -n "$wss" ] || { usage >&2; fail "--wss is required"; }
+[ -z "$connect_given" ] || [ -n "$connect" ] || fail "--connect is empty (an unset variable?): it would dial the --wss host instead"
 case $wss in wss://*) ;; *) fail "--wss must start with wss:// (got $wss)" ;; esac
 
 # limit_check <option> <value> <largest without --force>
@@ -59,6 +63,7 @@ path=/${wss#wss://*/}
 
 set -- "$wss"
 [ -n "$cafile" ] && set -- "$wss" --cafile "$cafile"
+[ -n "$connect" ] && set -- "$@" --connect "$connect"
 python3 "$REPO/tools/wss_tunnel.py" "$@" >"$build/tunnel_wss.log" 2>&1 &
 tunnel=$!
 load=''

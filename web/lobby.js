@@ -277,6 +277,9 @@ export class LobbyClient {
     } else if (p.cmd === 'KICKED') {
       this.code = '';
       this.onKicked?.({ code: p.words[0], seconds: Number(p.words[1]) });
+    } else if (p.cmd === 'IDLE') {   // the server took this page out of the world: it did nothing for that many minutes
+      this.code = '';
+      this.onIdle?.({ code: p.words[0], minutes: Number(p.words[1]) });
     } else if (p.cmd === 'CHAT') {
       this.onChat?.(parseChat(p));
     } else if (p.cmd === 'VOICE') {

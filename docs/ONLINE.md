@@ -12,7 +12,7 @@ and can be shared freely.
    components). Online play is tested with 14.44, so the setup insists on it.
 2. Clone the fork on the same commit as your friends:
    `git clone -b wotlane/mac https://github.com/sightama/wotlane.git` (agree on the commit: `git log -1 --format=%h`).
-3. Put your own ISO in `ISO\` and run `powershell -ExecutionPolicy Bypass -File tools\setup_runtime.ps1` (about 10 minutes the first
+3. Put your own ISO in `ISO` and run `powershell -ExecutionPolicy Bypass -File tools\setup_runtime.ps1` (about 10 minutes the first
    time). Later updates: `git pull`, then `build_runtime.bat`.
 4. Compare build ids in your chat: `python tools\build_id.py`. Everyone must print the same `wl-...` id. The server refuses players with
    a different build (different commit or runtime patch), because the simulation would drift apart. The id is the simulation id: it
@@ -177,7 +177,9 @@ to the console) and starts once that many players are in; `--code <code> --name 
   pointer; the server also checks the lobby WebSocket's User-Agent) says `hz=30` in its lobby `HELLO`, and so does a computer that
   this browser measured unable to hold 60 in its last 60 Hz match (`web/rate.js`: its own game frames per second, not counting the
   time it waited for the network, median of 5 s windows after the first 20 s, under 55 of 60 or 27.5 of 30; its first slow match still
-  runs at its old rate). Such a computer also draws light in its matches, like a phone (60 Hz, 75% scale). A match
+  runs at its old rate; a window in which the game ran no frames, loading or stopped, is no reading). A 30 Hz match measures it again:
+  when its game thread had room for 75 frames a second (1000 / `ee_busy_ms`, the same median), it asks for 60 again, and a 60 Hz match
+  clears it from 58 of 60 (above the 55 it fell under, so a device near the line does not flip from session to session). Such a computer also draws light in its matches, like a phone (60 Hz, 75% scale). A match
   with such a member runs in the game's 30 Hz mode (`proto::matchStep`): half the frames for the same game time. Offline the game
   measures real time and lowers its own update rate, so a phone keeps normal speed there either way.
 - **A player who holds the match back is taken out:** in lockstep everyone runs at the slowest member's pace, so the server
@@ -375,7 +377,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   next=<city> joiner=<name> ...`), preserving the city's rotation timer, returning fighters' votes, and the bots-off setting. On a
   restart, bots stay locked off (`locked=1`; the joiner cannot flip bots back on) and only return to on once every member has left past
   the restart grace window (`worldRestartGraceMs`, default 20 s). The grace window also holds the restarted countdown until returning
-  fighters are back or the grace expires so a slow reload never causes a second restart. Restarts are rate-limited to at most one per
+  fighters are back or the grace expires so a slow reload never causes a second restart. A rotation to the next city keeps bots off the
+  same way: locked off, the countdown held for the fighters of the bots-off fight, and back on only when nobody of that fight is there
+  past the grace. Restarts are rate-limited to at most one per
   `worldRestartCooldownMs` (default 30 s) whatever the fighter count: joiners arriving during the cooldown wait in the lobby
   (`restart_in=<s>`) and are all seated together by the next restart. Because a bots-off fight has no drop-in state baseline, a non-thin
   watcher who reloads after a restart and arrives after the countdown ends gets `watch-unsupported` until the next fight (thin
@@ -390,6 +394,12 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   being fought; voting again moves the vote; `ERROR no vote is open`, `ERROR that city is not a choice`). The city with most votes is next;
   a tie goes to the first tied city after the current one in the list's order, and no votes to the list's next. A member who leaves takes their
   vote back. The tally is `native/net/wotm_world_stages.hpp` `Vote`.
+- **Idle.** A member or watcher whose name did nothing for `--world-idle` minutes (default 30; 0: never) is taken out with
+  `IDLE WRLD <minutes>`, and its page goes back to the choice saying why. Doing something is real input in a fight (a button, a stick
+  out of its rest, the mouse; the neutral pad an idle tab sends is not), `CHAT`, `VOTE` or `MONSTER`; a name's first join starts its
+  clock. The server keeps the clock by name, since a page reloads at every rotation, and forgets a name out of the world for 2
+  minutes. Nobody is taken out of a running fight: an idle fighter goes when its page comes back after the rotation, before the
+  next fight starts.
 - **Bots.** The server makes a bot seat's inputs: neutral, with the bot mark (bit 15 of the camera settings, `PadState::kBotMark`,
   which no player's input carries: the server clears it), up to the newest frame any member has sent, so nobody waits for a bot.
   Seats 1 to 4 are the game's player seats and stay as they started for the whole fight; a bot of seats 5 to 8 can be taken.
@@ -591,25 +601,35 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
 - **The copy VM's watchdog.** With `--copy-host-idle <minutes>` the host runs `--copy-host-idle-command` once (a poweroff) when it has
   run no copy and been asked for none for that long, whatever the server did; once more after its next copy.
 - **Starting and stopping the copy VM on demand.** With `--world --copy-secret-file <file> --copy-listen <internal IP>[:7779]
-  --copy-wake <script> [--copy-wake-idle <minutes>]`, `wotm_server` runs `<script> start` detached on an accepted `JOIN WRLD` or
-  `WATCH WRLD` while no copy host is connected (at most once a minute, retrying while the world stays wanted and backing off to hourly
-  after `budget-exhausted`; passive commands and private lobbies never wake it), runs `<script> enforce` every 5 min while a copy host
-  is connected or the VM may be running to stop the VM once the monthly hours cap is reached (independent of `wotm_server`,
-  `wotm-copy-budget.timer` in `docs/investigacoes/2026-12-07/on-demand-copy/` runs `copy_vm.sh enforce` every 10 min on the small VM),
-  and runs `<script> stop` after `--copy-wake-idle` minutes
-  (default 15) with nobody in the world (and once after server startup if nobody joins; any join or watch cancels the timer). A hung
+  --copy-wake <script> [--copy-wake-idle <minutes>]`, `wotm_server` runs `<script> start` detached when a world seat sends real input
+  (a button, a stick out of its rest, the mouse) while no copy host is connected (at most once a minute, retrying while the world stays
+  wanted and backing off to hourly after `budget-exhausted`). The world is wanted for `--copy-wake-idle` minutes (default 15) after its
+  last real input: a join, a watch, a fighter on the neutral pad (an idle tab), passive commands and private lobbies never wake the VM
+  or keep it up, so a tab left open or a script that joins now and then cannot spend the month's hours. It runs `<script> enforce` every
+  5 min while a copy host is connected or the VM may be running to stop the VM once the monthly hours cap is reached (independent of
+  `wotm_server`, `wotm-copy-budget.timer` in `docs/investigacoes/2026-12-07/on-demand-copy/` runs `copy_vm.sh enforce` every 10 min on
+  the small VM), and runs `<script> stop` `--copy-wake-idle` minutes after the last real input, whoever is still in the world (and once
+  after server startup if nobody plays). A hung
   script is killed non-blockingly after 45 s (`why=timeout`), a failing script logs `event=copy_wake_failed why=<reason>` (or
   `copy_sleep_failed`, `copy_budget_exhausted`, `copy_enforce_failed`), and the world plays on without a copy until a host connects.
   `tools/copy_vm.sh start|stop|status|budget|enforce` calls the GCE Compute Engine REST API with a token from the VM metadata server,
   tracks monthly running hours in a pruned local ledger (`COPY_VM_BUDGET_HOURS`, default 75), reconciles out-of-band runs and watchdog
   poweroffs from `lastStartTimestamp`/`lastStopTimestamp`, and optionally falls back to a spare VM (`COPY_VM_FALLBACK`) after repeated
   primary failures.
+- **Budget alerts.** Each `enforce` that reports the month's use (`ok month=<YYYY-MM> used=<h>h (<s>s) budget=<h>h ...`, as
+  `copy_vm.sh enforce` prints it) is checked against 50% and 80% of the budget: the first report in a month at or past each logs once
+  `copy budget alert: <pct>% of the copy VM's monthly hours used (<used>h of <budget>h, month <YYYY-MM>)` to the server's journal
+  (`journalctl -u wotlane-server`) and writes `event=copy_budget_alert pct= month= used_h= budget_h=`. A server restart may log a
+  month's alert again. To be told in Google Cloud, the deploy owner makes a log-based alert policy (Monitoring, Alerting, or Logs
+  Explorer, Create alert) on the server VM's logs with the query `"copy budget alert:"` (a plain text search), which needs the
+  journal shipped to Cloud Logging (the Ops Agent with a journald receiver).
 - **Diagnostics:** `event=copy_view rtt_ms= hash_wait_avg_ms= hash_wait_max_ms= frames=` every diagnostics period while a copy is
   in a fight (local or not): its round trip, and how long the frames every member had hashed waited for its hash; `sim_abandoned`,
   `copy_wake`, `copy_wake_ok`, `copy_wake_failed`, `copy_sleep`, `copy_sleep_ok`, `copy_sleep_failed`, `copy_budget_exhausted`,
-  `copy_enforce_failed`.
+  `copy_enforce_failed`, `copy_budget_alert`, `world_idle` (a member or watcher taken out for doing nothing).
 - **Checks:** `wotm_net_test copy_host`, `copy_port`, `copy_wake` (a real copy host with a script in the game's place, hand-made ones,
-  and the waker's cooldown, sleep timer, failure logging and cold start) and `wotm_net_test servers_copy_view`; `python3 -m unittest
+  and the waker's real-input rule, cooldown, sleep timer, failure logging, cold start and budget alerts), `wotm_net_test world_idle`
+  and `wotm_net_test servers_copy_view`; `python3 -m unittest
   tools/test_copy_vm.py` (`tools/copy_vm.sh` and `wotm_server --copy-wake` against a local HTTP GCE server). End to end:
   `sh tools/copy_selftest.sh --copy-host` (native, the copy host on loopback).
 ## The server clock
@@ -630,13 +650,18 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
 - **Each member's delay** covers its own path only: `clock::adviseDelay` is a frame (its sample is taken at its frame's end) plus its
   own round trip plus 5 ms in frames, less its rollback window (`Window`), between 1 and 15; the others' windows and round trips do not
   count. It is corrected by the member's slack (how long before its frame's deadline each proposal arrived): one frame more as soon as
-  two came late (none while its round trip rises: that part covers it), one less after a full 8 s where every one came with more than a
-  frame plus the margin to spare. The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
+  two came late (none while its round trip rises: that part covers it), and after a full 8 s where every one came with more than a
+  frame plus the margin to spare, as many frames less as the least of them had to spare beyond the margin (after a stall, the delay
+  comes back in one step). The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
   diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones, by its proposals)
-  and `slack_min_ms`, `slack_med_ms` (its proposals' slack in the window).
+  and `slack_min_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack in the window: the least, the tenth
+  percentile, the median, how many came late and how many there were).
 - **Nobody holds the match back.** The holdback and the `HOLD` note are off. A member whose proposals trail the sealed frames by
   `clockBehindMs` (5 s; not in the first `clockGraceMs`, 10 s, of the frames moving) is taken out with "your device or connection could
-  not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time.
+  not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time. The page
+  (`web/world.js` `fellBehind`) then rejoins the running fight by itself, a fresh state from the server's copy, at most once a minute per
+  tab ("Your device fell behind the fight. Rejoining."), and the same after a drop-in that could not catch up; a second fall within the
+  minute says to close other apps and tabs (the first to join an empty world can turn Bots off).
 - **The member's game** (`MatchClient` with `ClientConfig::clock`): its own samples are proposals sent to the server, its own seat's
   inputs in the timeline are the sealed ones, and `prediction(player, frame)` predicts its own seat by what it proposed for that frame.
   The sealed frames pace the game (`wotm_sync::clockBehind`): the vsync pacing wait is skipped while the next frame is already sealed,
@@ -685,7 +710,8 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
   only. A frame is recorded quantized (`native/runtime/wotm_thin.inc`, `wotm_scenestream.hpp`): a world item's affine matrix as its
   3 x 3 part in half floats and its translation in sixteenths of a unit (a matrix past what those hold goes whole), sprite and shadow
-  positions in sixteenths, colors and the other floats of a draw item or a sprite as halves. What stays whole: the matrices of the
+  positions in sixteenths, colors and the other floats of a draw item or a sprite as halves (a point light's position and falloff go
+  whole when a half cannot hold them). What stays whole: the matrices of the
   lists the game places in front of the camera (sky, buttons, HUD), a draw item's fade and UV offset, and the HUD's screen positions.
   Each value comes back the same once quantized, so a frame recorded again from one played back has the same bytes. Of the enemy
   bars (`WOTM_ENEMYBARS`), only the copy's own view's go: its game builds them for each of its 4 views, and a thin spectator draws the
@@ -703,6 +729,12 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   engine steps on time, since its game has no frames. The mix is the copy's view's, like the picture. A stream that began before the
   spectator came (the stage's music) starts from its beginning. A frame whose sounds are neither a bank's sound nor a stream, a
   stream outside the groups or a value outside 16 bits is refused.
+  A thin spectator takes every frame as untrusted bytes: it plays one only whole, of this build's layout, with nothing the copy never
+  records, or refuses it. A palette has exactly the 32 matrices a skinned item's bones index; at most `kMaxPalettes`, `kMaxRects`,
+  `kMaxPolys`, `kMaxText` and `kMaxAnchors` of each list; a particle system of `fx[]` at most once; a particle RAM range inside the
+  RAM; and its particle bytes go into its copy of the RAM only once the whole frame was read. The smoke texture's step count is held
+  to `wotm::dust::kMaxLoop`. Check: `tools/thin_hostile_selftest.sh` (`WOTM_THIN_HOSTILE`: frames made hostile from a captured one
+  are refused with the particle RAM left as it was).
 - **The server** keeps the newest whole frame, while some thin spectator watches, and sends each one a frame a part at a time, every
   part once its connection took the one before (`Server::sendScenes`, as the state's parts go: a WebSocket may hold
   `LineSocket::kMaxQueued`, 256 KB, and a frame can be bigger); a frame on its way is finished, then the newest goes. A slow device gets
@@ -788,8 +820,21 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
 
 ## Voice chat
 
-The browser version has proximity voice chat in every lobby and in the world. It is off until a player presses **Voice chat** in the
-lobby panel; then **hold V** to talk (or tick **Open mic**). In the lobby everyone is heard at full volume; in the fight a voice is as
+The browser version has proximity voice chat in every lobby and in the world. Joining the world, hosting or joining a lobby with voice on
+turns it on by itself and asks for the microphone once (`web/voice_ui.js` autoStart): allowed, it is push to talk with a toast that says
+the key ("Voice on: hold V to talk"; "hold TALK" on a phone); refused, the player listens only ("Mic blocked: you can still hear others").
+A refusal, or the player turning voice off, is kept in the browser (`wotlane.voiceDeclined`) and the next join asks nothing; nor does
+one whose browser permission is already denied, or safe mode. Turning voice on by hand forgets the refusal. A player who chose open mic
+before starts muted when voice turns on by itself, so nothing is sent before they act. In the fight, **Voice** at the bottom left (VOICE
+under MIC on a phone) opens a menu: turn voice on or off, push to talk or open mic, Hide voice chat. **How you talk** in the voice line (and in **Settings, Voice**) picks **Push to talk** (the default) or **Open mic (always on)**;
+the choice is kept in the browser and applies at once. Push to talk is held by a key (V by default; Settings, Voice changes it and refuses
+a key the game's buttons or the browser use), an optional controller button (none by default; the Guide button is the only one the game
+leaves free), **Hold to talk** in the voice line, or **TALK** on a touch screen (MIC under it mutes, VOICE under that opens the menu). The three are placed among the touch controls as
+drawn, in the face buttons' third of the screen from its outer edge inward (never the middle third, the view, nor the stick's side, where
+the stick floats under the thumb), clear of the controls and the counter, leaving the world vote one of its rooms (grid, 32px grid or slim row) where they fit elsewhere;
+smaller where the screen is cramped, and as a last resort one row of small buttons at the top edge
+(`web/touch_room.js`, `web/voice_keys.js` voiceButtonRects); things placed over the game avoid them through `reservedRects`. **Mute mic** in the fight (bottom left, over the badge) stops sending until it is pressed again. The keys and buttons are listed
+in Settings, Controls, Voice chat (`web/controls.js` voiceRows). In the lobby everyone is heard at full volume; in the fight a voice is as
 loud as the two monsters are close and comes from the side of the screen it is on. A player who refuses the microphone still hears
 everyone. **Mute** on a member's row stops their audio and tells their page to stop sending it; mutes are kept in the browser by
 name (a convenience: names are not unique). The owner of a private lobby can untick **Voice chat in this lobby**: everyone leaves
@@ -852,6 +897,8 @@ Cost: one stream per listener per speaker in range, about 58 kbps on the wire (e
 --site <web_dist> --data <folder>` checks it in real browsers against a local coturn and server: relay-only links, no address but the
 relay's in any signal, push to talk, proximity in a world fight, and no desync with voice on. Without the game:
 `node tools/browser_mp_test/voice_lobby.mjs` checks the owner's switch, safe mode and one session after Leave and Join again;
+`node tools/browser_mp_test/voice_controls.mjs` checks push to talk and open mic, the talk key and controller button, Mute mic and a phone's TALK and MIC;
+`node tools/browser_mp_test/voice_auto.mjs` checks voice turning on at a world join, the allowed and refused microphone, no second ask, and the fight's Voice menu;
 `node tools/browser_mp_test/voice_mesh.mjs` checks a full lobby of 8 (28 links, a credential renewal, no refused signal) and measures
 coturn's CPU with everyone talking.
 
@@ -874,6 +921,9 @@ cause can be read afterwards without asking anyone to copy logs.
   and `wait_ms` (how often and for how long the game was blocked waiting for the other players' input; `waits_tot` and `wait_tot_ms`
   since the start), `delay` (input delay, frames), `ping_ms`, `ping_max_ms` and `jitter_ms` (the round trip the server measures and
   sends each player every 500 ms: a browser can't time its WebSocket pings itself), `late` (animation frames that took over 25 ms),
+  `ee_busy_max_ms` and `ee_busy_max_frame` (the window's worst half second of game-thread time per frame, and the frame it ended on:
+  a hitch lined up with a death or a respawn), `cpu_pressure` (the browser's CPU pressure, the worst of `nominal`, `fair`, `serious`,
+  `critical` in the window: the whole device, other apps and heat included; Chrome and Edge only),
   `raf_med_ms` (the median interval: the rate the page really gets, about 33 under a 30 fps power-saving cap), `raf_p95_ms` and
   `raf_max_ms`, `lt_n`, `lt_ms` and `lt_max_ms` (main-thread tasks over 50 ms, Chrome and Edge only), `au_cb`, `au_gaps` and
   `au_max_ms` (audio callbacks, and the ones later than 1.5 buffers, which are dropped buffers), `au_buf_ms` (the length of one audio
@@ -951,7 +1001,9 @@ cause can be read afterwards without asking anyone to copy logs.
 - **Reading it.** `sh scripts/match_diag.sh <lobby code>|latest` in the private coord repo pulls the files over `gcloud compute ssh`
   and prints, per player, the device, the numbers, what looks wrong (a game that computes fewer frames than the match needs, time blocked
   waiting, high ping or jitter, bursts of input packets, late frames, long tasks, dropped audio buffers, a hidden tab), who likely held the
-  match back, the events and the players' notes; `--raw` prints the lines.
+  match back, the events and the players' notes; `--raw` prints the lines. `python3 tools/match_timeline.py <match.log>` prints one
+  match as a timeline: each member's 5 s rows with flags (STARVED, STALLS, BEHIND, HIDDEN, PRESSURE) between the deaths, delay changes
+  and rotations; `--replay` models the server clock's delay from the rows, with the one-frame decay and with the decay by spare frames.
 - **Older servers and pages.** A server from before this answers a DIAG line with `ERROR unknown command: DIAG`, which the page
   recognizes, stops sending, and never mistakes for the answer to something else. A page from before this sends none, and the summary
   says the match has no client reports. The protocol number stays 5.
@@ -961,7 +1013,7 @@ cause can be read afterwards without asking anyone to copy logs.
 - "different build": someone is on another commit. Compare `python tools\build_id.py`; `git pull` and rebuild.
 - "game configuration differs from the others": the text after it says what differs. "the game settings differ": someone launched with
   different game options (enemy bars, cheats, `WOTM_RATEMIN`, wins target); use the same launcher checkboxes in the Mods group. "the mods
-  (creations) differ": a different set of mods in `mods\`; copy the same mod folders (folders whose name starts with `_` are off and do not
+  (creations) differ": a different set of mods in `mods`; copy the same mod folders (folders whose name starts with `_` are off and do not
   count), or in the browser import the same creations. Without either text, a player runs a much older build.
 - "no answer from the server": the server is not running, the port is not forwarded (TCP and UDP), or a firewall blocks it.
   `native/net/build/wotm_net_probe <host>[:7777]` (built with the server) checks a server from any PC without the game: two clients

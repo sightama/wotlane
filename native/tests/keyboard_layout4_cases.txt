@@ -1,0 +1,47 @@
+# ABOUTME: Settings files of keyboard layout 4 and the keys the current layout reads from them, run by both the native test
+# ABOUTME: (wotm_native_test.cpp, migrateKb; compiled in by native/tests/CMakeLists.txt) and the page's (web/keybinds.test.mjs), so both migrate alike.
+# A case starts with "case <name>". "in KB_<BIND>=<keys>" changes a line of a file that is otherwise all layout 4 defaults (every bind,
+# as the game writes it); "out KB_<BIND>=<keys>" is what that bind must read after the migration (keys in any order, empty = no key).
+# Every case also checks that no key ends on two binds and that the binds given in "in" keep their keys (unless an "out" line says
+# otherwise). A bind whose new and old keys are both taken ends with none (the last case: R went to special 1 first); the player gives it
+# a key in Settings.
+
+case all_defaults
+out KB_CIRCLE=E
+out KB_SELECT=G
+out KB_WALK=C
+out KB_TARGET_NEXT=WHEEL_DOWN
+out KB_TARGET_PREV=WHEEL_UP
+out KB_TRIANGLE_CIRCLE=R
+out KB_CROSS_SQUARE=F
+out KB_STRAFE_LEFT=
+out KB_STRAFE_RIGHT=
+out KB_START=ENTER,TAB
+
+case grab_in_the_other_order_is_still_the_default
+in KB_CIRCLE=F,E
+out KB_CIRCLE=E
+out KB_CROSS_SQUARE=F
+
+case taunt_on_r_keeps_special_1_on_1
+in KB_SELECT=R
+in KB_TARGET_PREV=P
+out KB_TRIANGLE_CIRCLE=1
+out KB_CROSS_SQUARE=F
+
+case r3_on_f_keeps_special_2_on_2
+in KB_R3=F
+out KB_CROSS_SQUARE=2
+out KB_TRIANGLE_CIRCLE=R
+
+case l2_on_r_keeps_special_1_on_1
+in KB_L2=R
+out KB_TRIANGLE_CIRCLE=1
+
+case l3_on_c_keeps_walk_on_alt
+in KB_L3=C
+out KB_WALK=LALT
+
+case l1_on_wheel_up_leaves_previous_target_without_a_key
+in KB_L1=WHEEL_UP
+out KB_TARGET_PREV=

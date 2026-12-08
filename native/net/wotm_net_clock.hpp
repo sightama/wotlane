@@ -107,8 +107,8 @@ namespace wotm_net::clock
 
     // A member's slack: how long before its frame's deadline each proposal arrived (negative: late), over the last kWindow. It corrects the
     // advised delay for what the round trip does not show (the member's own frame time, its send loop, jitter on its uplink): one frame
-    // more as soon as two proposals came late, one less once every proposal of a full window came with more than a frame plus the
-    // margin to spare, with at least a quarter of its frames' proposals in it, and the member is still sending. After a change of the
+    // more as soon as two proposals came late, and once every proposal of a full window came with more than a frame plus the margin to
+    // spare, as many frames less as the least of them had to spare beyond the margin (a stall's frames come back in one step), with at least a quarter of its frames' proposals in it, and the member is still sending. After a change of the
     // delay (restart()) it ignores the proposals of the next kHold, which the member made before its delay moved (it moves a frame at a
     // time, on a quiet frame: LocalSchedule), then starts the window over
     class Slack
@@ -136,17 +136,26 @@ namespace wotm_net::clock
         // the slack of the proposals in the window now (ms): the least and the median; false with none
         bool summary(double &least, double &median) const
         {
+            double low = 0;
+            int late = 0, n = 0;
+            return summary(least, median, low, late, n);
+        }
+        // the same, with the tenth percentile, how many came late and how many there are: the shape of the tail the delay is set by
+        bool summary(double &least, double &median, double &low, int &late, int &n) const
+        {
             if (samples_.empty())
                 return false;
             std::vector<double> v;
             for (const Sample &s : samples_)
                 v.push_back(s.ms);
             std::sort(v.begin(), v.end());
-            least = v.front(), median = v[v.size() / 2];
+            least = v.front(), median = v[v.size() / 2], low = v[v.size() / 10];
+            late = static_cast<int>(std::count_if(v.begin(), v.end(), [](double ms) { return ms < 0.0; }));
+            n = static_cast<int>(v.size());
             return true;
         }
 
-        // +1, -1 or 0: the change to make to the member's delay now
+        // +1, 0 or minus the frames to take off: the change to make to the member's delay now
         int change(Clock::time_point now, double frameMs)
         {
             evict(now);
@@ -164,7 +173,7 @@ namespace wotm_net::clock
             const double spanMs = std::chrono::duration<double, std::milli>(now - samples_.front().at).count();
             const bool full = now - samples_.front().at >= kWindow - kRecent && now - samples_.back().at <= kRecent &&
                               static_cast<double>(samples_.size()) * frameMs * 4.0 >= spanMs;
-            return full && least > frameMs + kMarginMs ? -1 : 0;
+            return full && least > frameMs + kMarginMs ? -static_cast<int>(std::floor((least - kMarginMs) / frameMs)) : 0;
         }
 
     private:

@@ -3,13 +3,13 @@
 import { isSubmitEnter } from './enter_key.js';
 import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
-import { bindWorldBots, cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
+import { bindWorldBots, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
 import { lightMatchDrawing, readSettings, settingsSaved } from './settings.js';
 import { playStartupMovies } from './movies.js';
-import { DiagReporter, DiscWatch, FrameWatch, LongTaskWatch, TaskLagWatch, deviceFields, diagLine, flushSocket, installAudioWatch, joinFields, latencySource, readGame, readSoftwareGl, reportFields } from './diag.js';
+import { DiagReporter, DiscWatch, FrameWatch, LongTaskWatch, PressureWatch, TaskLagWatch, deviceFields, diagLine, flushSocket, installAudioWatch, joinFields, latencySource, readGame, readSoftwareGl, reportFields } from './diag.js';
 import { deliverReport, initReport } from './report_ui.js';
 import { RateMemory, healthLine, rememberedHealth } from './rate.js';
 import { lobbyWarnings, memberStatus } from './lobby_status.js';
@@ -18,7 +18,8 @@ import { dismissFirefoxTip, firefoxTip } from './firefox_tip.js';
 import { lobbyBuildUrl, siteRoot } from './builds.js';
 import { mountHold } from './hold_note.js';
 import { clearRejoin, isInMatchError, isRejoinTokenError, leavingPage, peekRejoin, retryRejoin, storeRejoin } from './rematch.js';
-import { TALK_KEY, mountVoice } from './voice_ui.js';
+import { mountVoice, mountVoiceSettings, talkVoteKeys } from './voice_ui.js';
+import { drawVotePanel } from './vote_panel.js';
 
 const MONSTERS = [[1, 'Congar'], [2, 'Robo-47'], [3, 'Togera'], [4, 'Ultra V'], [5, 'Preytor'], [7, 'Kineticlops'], [8, 'Magmo'],
   [9, 'Raptros'], [10, 'Agamo'], [11, 'Zorgulon']];
@@ -140,7 +141,6 @@ function showWorldCard() {
 // never gets the press, so it is no input and no desync), and the line says that Esc frees the mouse for a click
 let myVote = null;
 let newestWorld = null;   // the newest WORLD line: a press shows its vote on this, not on the line the buttons were built from
-let drawnVote = '';   // what the panel's buttons show now: they are rebuilt only when it changes, so a press and the focus are not lost each second
 let shownVote = null;   // the view the panel shows (the keys listen to it)
 let voteUsedKeys = null;   // the keys the player's buttons take (settings.ini, read once; the defaults until then and if the read fails) and voice chat's talk key: the vote keys avoid them
 let voteKeysRead = null;
@@ -150,10 +150,10 @@ function showVote(w, client) {
   voteClient = client;
   if (w?.vote && !voteKeysRead) {
     voteKeysRead = navigator.storage?.getDirectory?.().then(readSettings).then((text) => {
-      voteUsedKeys = [...boundKeys(text, globalThis.CONTROLS), TALK_KEY];
+      voteUsedKeys = [...boundKeys(text, globalThis.CONTROLS), ...talkVoteKeys(safeLocalStorage())];
       if (newestWorld) drawVote(voteView(newestWorld, myVote, voteUsedKeys), client);
     }).catch(() => {}) ?? Promise.resolve();
-    voteUsedKeys ??= [...boundKeys('', globalThis.CONTROLS), TALK_KEY];
+    voteUsedKeys ??= [...boundKeys('', globalThis.CONTROLS), ...talkVoteKeys(safeLocalStorage())];
   }
   drawVote(spectating ? null : voteView(w, myVote, voteUsedKeys), client);   // watchers don't vote
 }
@@ -180,34 +180,12 @@ function installVoteKeys() {
 installVoteKeys();
 
 function drawVote(view, client) {
-  $('vote').hidden = !view;
   shownVote = view;
-  if (!view) {
-    myVote = null;   // the next fight's vote starts empty
-    drawnVote = '';
-    return;
-  }
-  $('voteLine').textContent = voteLine(view);
-  const key = JSON.stringify(view.choices);
-  if (key === drawnVote) return;
-  drawnVote = key;
-  $('voteChoices').replaceChildren(...view.choices.map((c) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = `${c.name} ${c.votes}`;
-    b.className = (c.mine ? 'mine ' : '') + (c.leading ? 'leading' : '');
-    b.setAttribute('aria-pressed', String(c.mine));
-    if (c.key) {
-      b.dataset.key = c.key;   // drawn before the name (index.html), outside the text
-      b.setAttribute('aria-keyshortcuts', c.key);
-      b.title = `Press ${c.key}`;
-    }
-    b.addEventListener('click', (e) => {
-      castVote(c, client);
-      if (e.detail > 0) document.getElementById('canvas')?.focus();
-    });
-    return b;
-  }));
+  if (!view) myVote = null;   // the next fight's vote starts empty
+  drawVotePanel(document, view, (c, e) => {
+    castVote(c, client);
+    if (e.detail > 0) document.getElementById('canvas')?.focus();
+  });
 }
 
 // the fight is over and the world moves to the next city: this page keeps who it is and reloads, and the reloaded page joins the world
@@ -225,6 +203,21 @@ function leaveForNextCity(w) {
 // the match connection's refusal ("world-rotating next=<city>") reaches the page through boot.js, sometimes before the lobby's WORLD line
 window.wotmCityName = cityName;
 window.wotmWorldRotated = (next, joiner = null) => leaveForNextCity({ rotating: true, next, stage: null, joiner });
+
+// the server took this member out of a world fight for falling behind its clock, or the drop-in could not catch up: the page rejoins the
+// running fight once a minute (it reloads, and the reloaded page joins by itself as after a rotation). The status line, or null when the
+// match stopped for another reason
+window.wotmWorldFellBehind = (text) => {
+  if (!inWorld) return null;
+  const r = fellBehind(tabStorage(), text, Date.now());
+  if (r?.rejoin && !leavingForNextCity) {
+    leavingForNextCity = true;
+    storeWorldRejoin(tabStorage(), { name: myName, monster: myMonster, watch: spectating }, Date.now());
+    const reload = window.wotmReloadWhenDone ?? ((work, o) => Promise.resolve(work).then(() => location.reload()));
+    reload(new Promise((res) => setTimeout(res, 1200)), { ms: 3000 });
+  }
+  return r?.line ?? null;
+};
 
 // the reloaded page of a player the rotation moved: the same name and monster in the world again (a watcher as a watcher); the world is
 // still emptying for a moment, so a refusal is tried again a few times
@@ -367,7 +360,7 @@ function showMemberStatus() {
       chip.className = `chip ${kind} ${status[kind].level}`;
     }
   }
-  $('lobbyWarnings').replaceChildren(...lobbyWarnings(names, pings, healths).map((text) => Object.assign(document.createElement('li'), { textContent: text })));
+  $('lobbyWarnings').replaceChildren(...lobbyWarnings(names, pings, healths, { world: inWorld, canToggleBots: inWorld && !$('worldBots').hidden }).map((text) => Object.assign(document.createElement('li'), { textContent: text })));
 }
 
 // Diagnostics: while a match runs, the lobby connection (which stays open) carries a DIAG report every 5 s and a last one when the match
@@ -421,6 +414,7 @@ function startDiag(client, socket, match, build) {
     timerLag: new TaskLagWatch({ now: () => performance.now(), post: (fn) => setTimeout(fn, 0) }),
     latency: latencySource(window),
     disc: new DiscWatch(typeof BroadcastChannel === 'function' ? new BroadcastChannel('wotlane-disc') : null),
+    pressure: new PressureWatch(window.PressureObserver),
   });
   diagReporter.begin();
   // the last report goes out as the match ends: boot.js calls this before it reloads the page (the game quit, or Leave the match)
@@ -492,6 +486,7 @@ function wireLobby(client, build, state) {
   };
   client.onToken = ({ code, token }) => { if (code !== WORLD_CODE) storeRejoin(tabStorage(), code, token, Date.now(), { name: myName, monster: myMonster }); };
   client.onKicked = ({ seconds }) => backToChoice(`The owner removed you from the lobby. You can join it again in ${seconds} seconds.`);
+  client.onIdle = ({ minutes }) => backToChoice(`You were away for ${minutes} minutes, so you left the world. Join or watch again any time.`);
   client.onSettings = (s) => {
     // a saved map shows by its name when this browser has it (Your creations), else by its id
     const stage = [...$('lobbyStage').options].find((o) => o.value === s.stage);
@@ -739,6 +734,7 @@ async function enterLobby(enter, rematch = false, joinCode = '', world = false) 
     else showLobby(code, isOwner, rematch);
     voiceUi = spectating ? null : mountVoice({ doc: document, win: window, client: lobby, me: myName, storage: safeLocalStorage(), onMembers: showMemberList });
     voiceUi?.setLobbyVoice(!lobby.settings.voiceOff);   // the SETTINGS that came with the join (a watcher has no voice)
+    voiceUi?.autoStart();   // voice on by itself, asking for the microphone, unless this browser said no before (web/voice_ui.js)
     if (rematch && isOwner) showLobbySettings(lobby.settings);   // what the lobby still has, not what this page remembers
     // what the last match showed of this device, and whether it draws in software, for the other members
     const health = healthLine(rememberedHealth(localStorage), readSoftwareGl(window) === 1);
@@ -900,6 +896,7 @@ function init() {
   }
   initCreations(STAGES);
   initSettings({ remember, recall, onPage: (key, value) => { if (key === VOLUME_KEY) volume.set(value); } });
+  mountVoiceSettings({ doc: document, win: window, storage: safeLocalStorage(), readText: () => navigator.storage.getDirectory().then(readSettings) });
   initReport({ send: sendReport }).available(!!lastDiag());   // after a match the page has reloaded: its numbers are what the report holds
   readSoftwareGl(window);   // before any game starts: the GPU drawing defaults read it (pageenv.js, boot.js wotmStart)
   if (window.wotmDirect) {

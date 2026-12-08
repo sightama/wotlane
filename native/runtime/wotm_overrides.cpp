@@ -3534,6 +3534,11 @@ uint16_t wotmThinPresses()
     return pressed;
 }
 bool wotmOrbitReport(int view, int &slot, wotm::orbitturn::Report &r) { return orbit::report(view, slot, r); }
+void wotmRequestStop()
+{
+    if (wotm_sync::g_runtime)
+        wotm_sync::g_runtime->requestStop();
+}
 void wotmNetSendSceneSeat(uint8_t seat)
 {
     if (wotm_sync::g_net)

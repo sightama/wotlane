@@ -2,6 +2,8 @@
 // ABOUTME: chunk has arrived for a while (then the game is running, or its data came from the browser's cache).
 'use strict';
 
+const Players = typeof module !== 'undefined' && module.exports ? require('./players.js') : { playersLine: globalThis.wotmPlayersLine };
+
 class LoadingProgress {
   // `expectedBytes`: what a first visit downloads before the game is on screen (measured: about 27 MB to the title, 57 MB to a fight)
   // `rateWindowMs`: how far back the download rate looks, for the time left
@@ -89,13 +91,14 @@ function loadingTips(controls, label) {
   const tips = [];
   const control = (bind, make) => { const k = keys(bind); if (k) tips.push(make(k)); };
   control('BLOCK', (k) => `Hold ${k} to block. Blocking is the best answer to a heavy hitter.`);
-  control('LOCK', (k) => `Press ${k} to lock on to an enemy, then strafe around them.`);
+  const strafe = [keys('STICK_LEFT'), keys('STICK_RIGHT')];
+  control('LOCK', (k) => `Hold ${k} to lock on to an enemy${strafe.every(Boolean) ? `, then strafe around them with ${strafe.join(' and ')}` : ''}.`);
   control('CIRCLE', (k) => `Press ${k} to grab. A grab gets through a block.`);
   control('SELECT', (k) => `Press ${k} to taunt. It does nothing but it feels great.`);
   tips.push(
     'Jump, Fast and Turbo are rules the host switches on in the lobby.',
     'Game night: the host copies the invite link and friends join with one click.',
-    'A lobby holds up to 8 players, so bring everyone.',
+    `${Players.playersLine()} Bring everyone.`,
     'After a match the lobby stays open for a rematch, so keep the crew together.',
     'Back up your memory card saves from Settings, as a zip.',
   );

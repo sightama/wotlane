@@ -55,13 +55,21 @@ export async function join(page, code) {
   await page.locator('#inLobby:not([hidden])').waitFor({ timeout: 10000 });
 }
 
-export const voiceState = (page) => page.evaluate(() => window.wotmVoice.state());
+export const voiceState = (page) => page.evaluate(() => window.wotmVoice?.state());
 export const voiceStats = (page) => page.evaluate(() => window.wotmVoice.stats());
 
 // every page has `links` links, all connected, relay on both ends
 export async function allLinked(pages, links) {
   const stats = await Promise.all(pages.map(voiceStats));
   return stats.every((s) => s.length === links && s.every((l) => l.state === 'connected' && l.local === 'relay' && l.remote === 'relay'));
+}
+
+// voice on: a page turns it on by itself as it joins (web/voice_ui.js autoStart); one where it did not within `ms` (a site from before
+// that, a browser that said no earlier) is turned on with its button, clicked through the DOM (a page in the fight has the panel hidden)
+export async function voiceOn(page, ms = 5000) {
+  if (await until(async () => (await voiceState(page))?.on, ms)) return true;
+  await page.evaluate(() => document.getElementById('voiceToggle').click());
+  return until(async () => (await voiceState(page)).on, 5000);
 }
 
 export async function until(fn, ms = 15000) {
