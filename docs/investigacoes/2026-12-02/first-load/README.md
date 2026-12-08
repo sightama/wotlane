@@ -99,3 +99,17 @@ Chrome (bundled Chromium), 20 Mbit/s, 30 ms round trip, two interleaved rounds, 
 The music (11.5 MiB raw) arrives after the stage is on screen. Its position runs from the start as before, so the first seconds of a track are silent when the data comes late;
 the ADPCM decode of a late block starts from a silent history, as it did in 0bd82c53. No fade-in is added. Synctest (Chromium, 4 frames back, 1 minute): 1500 checks, 0 mismatches.
 `native/wotm_snd.hpp` is in the simulation id, so this change gives a new one (every lobby member needs this build); the engine state's layout and what is hashed are unchanged.
+
+### Music: cached and late cases (PR #419, second round)
+- A stream whose first (header) read comes back in under 100 ms (the page's cache has it, or a disk does) is read at once, with no delay: a returning
+  player's single-player track no longer loses its first seconds. The decision is the load's timing only (nothing in the sound state or its hash).
+- A download-backed stream waits for the native layer's "stage on screen" (`Engine::stageOnScreen`, called where `ready: stage on screen` is logged),
+  with the old frame count (online) and a 20 s cap as fallbacks. Single player used a 2.5 s timer before: on a slow stage it opened before the stage was up.
+- Music whose samples come late fades in over 50 ms: output gain per voice in the mixer, outside the sound state (`fadeLeft_`, `noSamples_`).
+- Native tests: music that reads at once is not held back, the late-music fade-in (first 48 samples under a quarter of the peak 3000 samples on), the
+  stage-on-screen gate (red on the old header: no `stageOnScreen`, no `setMusicLoadDelay`), 44887 checks, 0 failures.
+- Browser (bundled Chromium, 20 Mbit/s, two interleaved rounds, machine load 20 to 60 so wall times are noisy; the game's own `[boot] ... ready` time is steadier):
+  cold fight 3,1,1, start of the game to stage on screen 8.36 / 8.30 s before, 7.06 / 7.02 s after; the music's samples are in 2 and 3.4 s after the stage is
+  on screen. Stage 1 cached (after the title and 30 s idle): both tracks loaded within 50 ms, before the ready mark, no delay. Stage 8 not cached: 5.7 / 5.9 s
+  before, 6.3 / 6.5 s after, inside the noise of the run (the bytes over the line are the same, 23.8 and 23.9 MiB, the music comes after the mark).
+  Synctest: 1200 checks, 0 mismatches. The simulation id changes (`native/wotm_snd.hpp` is in it).
