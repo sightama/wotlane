@@ -55,6 +55,7 @@
 #include "net/wotm_confighash.hpp"
 #include "wotm_dust.hpp"
 #include "wotm_gpumesh.hpp"
+#include "wotm_shadowkey.hpp"
 #include "wotm_flare_gpu.hpp"
 #include "wotm_part_gpu.hpp"
 
@@ -4210,6 +4211,37 @@ TEST(gpumesh_binder_issues_only_the_calls_that_change)
     gl.calls.clear();
     binder.draw(gl, rec(4, mvpB, u1, nullptr, 400, {{0, 3, true}}), true);   // after another GL user: bindings again, the culling assumed off
     CHECK(gl.calls == V({"program 5", "vao 9", "unit0", "tex 4", "U 11", "cull on", "draw 400+3"}));
+}
+
+// The shadow silhouette's key quantizes what goes into it (positions in 1/4 unit, rotations in 1/1024): the last bits that change from
+// one view's walk to the next leave it alone, a move the silhouette can show changes it (Scene::shadowKey)
+TEST(shadow_key_ignores_last_bits_and_sees_real_moves)
+{
+    namespace sk = wotm::shadowkey;
+    float m[4][4] = {{0.6f, 0.8f, 0.f, 0.f}, {-0.8f, 0.6f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {1234.3f, -567.5f, 89.f, 1.f}};
+    auto keyOf = [](const float (&mm)[4][4]) { sk::Hash h; h.matrix(mm); return h.value(); };
+    const uint64_t k = keyOf(m);
+    float lastBits[4][4];
+    std::memcpy(lastBits, m, sizeof m);
+    lastBits[0][0] = std::nextafter(lastBits[0][0], 1.f);
+    lastBits[3][0] = std::nextafter(lastBits[3][0], 2000.f);
+    CHECK(keyOf(lastBits) == k);
+    float moved[4][4];
+    std::memcpy(moved, m, sizeof m);
+    moved[3][1] += 0.5f;   // half a unit: two quarters
+    CHECK(keyOf(moved) != k);
+    float turned[4][4];
+    std::memcpy(turned, m, sizeof m);
+    turned[1][0] += 3.f / 1024.f;
+    CHECK(keyOf(turned) != k);
+    float broken[4][4];
+    std::memcpy(broken, m, sizeof m);
+    broken[2][2] = std::nanf("");
+    CHECK(keyOf(broken) != k && keyOf(broken) == keyOf(broken));   // a NaN keys alike every time, apart from any number
+    sk::Hash a, b;   // the order of the values counts
+    a.mix(1); a.mix(2);
+    b.mix(2); b.mix(1);
+    CHECK(a.value() != b.value());
 }
 
 // The GPU mesh path keeps a slot's triangles in object space, in the order the CPU path emits them (Scene::emitVerts), with the

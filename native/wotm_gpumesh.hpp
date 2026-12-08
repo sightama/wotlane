@@ -210,4 +210,36 @@ inline const char *vertexShader() {
            "}\n";
 }
 
+// A shadow silhouette's coverage from the same vertices (Scene::shadowTexture, GpuSilhouette::render): each caster skinned and
+// placed as Scene::forEachTriPos does (M: the object matrix's rows, M[0].w = 1 when skinned; Pal: the palette), then taken into the
+// light frame as Scene::shadowCorners does, d = p - origin, clip = (d . R, d . U) / extent (Light: origin and extent, R, U). The
+// tile's viewport does the rest; every fragment is covered.
+inline const char *silhouetteVertexShader() {
+    return "#version 330\n"
+           "layout(location = 0) in vec3 mPos; layout(location = 2) in float mW; layout(location = 5) in vec4 mBones;\n"
+           "uniform vec4 M[4]; uniform vec4 Pal[128]; uniform vec4 Light[3];\n"
+           "vec3 xf(vec3 p) { return p.x * M[0].xyz + p.y * M[1].xyz + p.z * M[2].xyz + M[3].xyz; }\n"
+           "vec3 bxf(int b, vec3 p) { return p.x * Pal[b].xyz + p.y * Pal[b + 1].xyz + p.z * Pal[b + 2].xyz + Pal[b + 3].xyz; }\n"
+           "int bone(float code) { return (int(code) & 127) / 4 * 4; }\n"
+           "void main() {\n"
+           "  vec3 p;\n"
+           "  if (M[0].w > 0.5) {\n"
+           "    float s = mW * 2048.0; float w2 = s - trunc(s); float w3 = 1.0 - mW - w2;\n"
+           "    vec3 q = vec3(0.0);\n"
+           "    if (mW != 0.0) q += bxf(bone(mBones.x), mPos) * mW;\n"
+           "    if (w2 != 0.0) q += bxf(bone(mBones.y), mPos) * w2;\n"
+           "    if (w3 != 0.0) q += bxf(bone(mBones.z), mPos) * w3;\n"
+           "    p = xf(q);\n"
+           "  } else p = xf(mPos);\n"
+           "  vec3 d = p - Light[0].xyz;\n"
+           "  gl_Position = vec4((d.x * Light[1].x + d.y * Light[1].y + d.z * Light[1].z) / Light[0].w,\n"
+           "                     (d.x * Light[2].x + d.y * Light[2].y + d.z * Light[2].z) / Light[0].w, 0.0, 1.0);\n"
+           "}\n";
+}
+inline const char *silhouetteFragmentShader() {
+    return "#version 330\n"
+           "out vec4 finalColor;\n"
+           "void main() { finalColor = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+}
+
 }  // namespace wotm::gpumesh
