@@ -75,7 +75,9 @@ namespace
         uint32_t mac = 0, cur = 0, ext = 0;
     };
 
-    WOTM_VU0_FI void commit(VU1State &s, const Fm &f)
+    // s: a VU1State, or a WotmVu0Regs on the EE context's registers (the same field names)
+    template <class S>
+    WOTM_VU0_FI void commit(S &s, const Fm &f)
     {
         s.mac = f.mac;
         s.status = (s.status & 0xFF0u) | f.cur | ((f.cur | f.ext) << 6);
@@ -374,7 +376,8 @@ namespace
         return (int32_t)scaled;
     }
 
-    WOTM_VU0_FI void finish(VU1State &s, uint32_t pc, uint64_t cycles)
+    template <class S>
+    WOTM_VU0_FI void finish(S &s, uint32_t pc, uint64_t cycles)
     {
         s.vf[0][0] = 0.0f;
         s.vf[0][1] = 0.0f;
@@ -401,7 +404,9 @@ namespace vu0fast
     WOTM_VU0_FI __m128 MUL4(__m128 a, __m128 b, Fm &f) { return mulFast4<D>(a, b, f); }
     template <int D>
     WOTM_VU0_FI __m128 MADD4(__m128 c, __m128 a, __m128 b, Fm &f, bool sub) { return maddFast4<D>(c, a, b, f, sub); }
+#define WOTM_VU0_REGS_PROGRAMS   // and the same programs on the EE context's registers (kRegsPrograms)
 #include "wotm_vu0_native.gen.inc"
+#undef WOTM_VU0_REGS_PROGRAMS
 }
 // The same programs with every operand normalized and every operation's flags from the exact values in double (no float-only path):
 // what WOTM_VU0AB checks the programs above against, call by call
@@ -445,6 +450,7 @@ namespace vu0fast
 {
     static const WotmVu0Program kPrograms[] = {{0, 0, 0, 0, nullptr}};
     static constexpr size_t kProgramCount = 0;
+    static const WotmVu0RegsFn kRegsPrograms[] = {nullptr};
 }
 #endif
 using vu0fast::kPrograms;
@@ -531,53 +537,82 @@ namespace
     }
 }
 
-// Called on the EE thread only (the runtime's VU0 calls run there): the statics below and the floating-point mode the guard sets
-// belong to that one thread
-WotmVu0Fn wotmVu0NativeLookup(const uint8_t *vu0Code, uint32_t codeSize, uint64_t generation, uint32_t pc)
+namespace
 {
-    static WotmVu0Fn s_byPc[512];
-#ifdef WOTM_VU0_HAVE_EXACT
-    static WotmVu0Fn s_exactByPc[512], s_baseByPc[512];
-#endif
-    static uint64_t s_generation = ~0ull;
-    static uint32_t s_lookups = 0;
-    readModes();
-    if (g_modes.interp || pc >= codeSize)
-        return nullptr;
-    if ((++s_lookups & 255u) == 0)   // the mode, also between code generations (which change at a stage load)
-        ensureIeeeDefaults();
-    if (generation != s_generation)
+    // Each copy's program by entry pc, for the VU0 code generation they were checked against. Plain statics, like the floating-point
+    // mode the guard sets: EE thread only (the runtime's VU0 calls run there)
+    struct Tables
     {
-        s_generation = generation;
-        ensureIeeeDefaults();
-        std::memset(s_byPc, 0, sizeof(s_byPc));
-#ifdef WOTM_VU0_HAVE_EXACT
-        std::memset(s_exactByPc, 0, sizeof(s_exactByPc));
-        std::memset(s_baseByPc, 0, sizeof(s_baseByPc));
-#endif
-        for (size_t k = 0; k < kProgramCount; ++k)
+        WotmVu0Fn fast[512], exact[512], base[512];
+        WotmVu0RegsFn regs[512];
+        uint64_t generation = ~0ull;
+        uint32_t lookups = 0;
+    } g_tables;
+
+    // The tables brought up to the current code generation; false when there is no native program to look up (WOTM_VU0_INTERP, or a pc
+    // past the code)
+    bool prepare(const uint8_t *vu0Code, uint32_t codeSize, uint64_t generation, uint32_t pc)
+    {
+        readModes();
+        if (g_modes.interp || pc >= codeSize)
+            return false;
+        Tables &t = g_tables;
+        if ((++t.lookups & 255u) == 0)   // the mode, also between code generations (which change at a stage load)
+            ensureIeeeDefaults();
+        if (generation != t.generation)
         {
-            const WotmVu0Program &p = kPrograms[k];
-            if (p.hashStart + p.length <= codeSize && fnv1a(vu0Code + p.hashStart, p.length) == p.hash)
+            t.generation = generation;
+            ensureIeeeDefaults();
+            std::memset(t.fast, 0, sizeof(t.fast));
+            std::memset(t.exact, 0, sizeof(t.exact));
+            std::memset(t.base, 0, sizeof(t.base));
+            std::memset(t.regs, 0, sizeof(t.regs));
+            for (size_t k = 0; k < kProgramCount; ++k)
             {
-                s_byPc[(p.start >> 3) & 511u] = p.fn;
+                const WotmVu0Program &p = kPrograms[k];
+                if (p.hashStart + p.length <= codeSize && fnv1a(vu0Code + p.hashStart, p.length) == p.hash)
+                {
+                    const uint32_t slot = (p.start >> 3) & 511u;
+                    t.fast[slot] = p.fn;
+                    t.regs[slot] = vu0fast::kRegsPrograms[k];   // the same program, same place in each table
 #ifdef WOTM_VU0_HAVE_EXACT
-                s_exactByPc[(p.start >> 3) & 511u] = vu0exact::kPrograms[k].fn;   // the same program, same place in its table
-                s_baseByPc[(p.start >> 3) & 511u] = vu0base::kPrograms[k].fn;
+                    t.exact[slot] = vu0exact::kPrograms[k].fn;
+                    t.base[slot] = vu0base::kPrograms[k].fn;
 #endif
+                }
             }
         }
+        return true;
     }
+}
+
+WotmVu0Fn wotmVu0NativeLookup(const uint8_t *vu0Code, uint32_t codeSize, uint64_t generation, uint32_t pc)
+{
+    if (!prepare(vu0Code, codeSize, generation, pc))
+        return nullptr;
+    const uint32_t slot = (pc >> 3) & 511u;
 #ifdef WOTM_VU0_HAVE_EXACT
     if (!g_modes.check)   // the check runs the float-path program and the exact one itself
     {
         if (g_modes.exact)
-            return s_exactByPc[(pc >> 3) & 511u];
+            return g_tables.exact[slot];
         if (g_modes.base)
-            return s_baseByPc[(pc >> 3) & 511u];
+            return g_tables.base[slot];
     }
 #endif
-    return s_byPc[(pc >> 3) & 511u];
+    return g_tables.fast[slot];
+}
+
+bool g_wotmVu0ClearState = false;
+bool g_wotmVu0CopyState = false;
+
+WotmVu0RegsFn wotmVu0NativeLookupRegs(const uint8_t *vu0Code, uint32_t codeSize, uint64_t generation, uint32_t pc)
+{
+    if (!prepare(vu0Code, codeSize, generation, pc))
+        return nullptr;
+    if (g_modes.check || g_modes.exact || g_modes.base || g_wotmVu0ClearState || g_wotmVu0CopyState)
+        return nullptr;   // these go through a VU1State copy (wotmVu0NativeLookup and wotmVu0NativeRun)
+    return g_tables.regs[(pc >> 3) & 511u];
 }
 
 namespace
@@ -627,8 +662,6 @@ namespace
     }
 #endif
 }
-
-bool g_wotmVu0ClearState = false;
 
 void wotmVu0UseBase(bool base)
 {

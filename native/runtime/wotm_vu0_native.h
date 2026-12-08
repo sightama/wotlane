@@ -13,6 +13,20 @@
 // that its arithmetic rounds to nearest where the interpreter, like the PS2, rounds toward zero.
 using WotmVu0Fn = void (*)(VU1State &state, uint8_t *vu0Data);
 
+// The VU0 registers a program reads and writes, where the EE context keeps them: vf, acc, i and vi point into the context (vi as the
+// 16-bit values the context holds: every program write truncates to 16 bits, as the copy into VU1State's 32-bit vi would read back),
+// mac, status and pc are copied in and out. Named like VU1State's fields, so the same generated program runs on either.
+struct WotmVu0Regs
+{
+    float (*vf)[4];
+    float *acc;
+    float &i;
+    int16_t *vi;
+    uint32_t mac, status, pc;
+    uint64_t cycles;
+};
+using WotmVu0RegsFn = void (*)(WotmVu0Regs &regs, uint8_t *vu0Data);
+
 struct WotmVu0Program
 {
     uint32_t start;       // entry pc (bytes)
@@ -24,6 +38,10 @@ struct WotmVu0Program
 
 // Native version of the program at pc, or nullptr (no native version, code differs from what's expected, or WOTM_VU0_INTERP is set).
 WotmVu0Fn wotmVu0NativeLookup(const uint8_t *vu0Code, uint32_t codeSize, uint64_t generation, uint32_t pc);
+// The same program running on the context's registers (WotmVu0Regs), or nullptr when the call must go through a VU1State copy: no
+// native version, or a check or timing mode is on (WOTM_VU0AB, WOTM_VU0_EXACT, wotmVu0UseBase, g_wotmVu0ClearState,
+// g_wotmVu0CopyState). EE thread only.
+WotmVu0RegsFn wotmVu0NativeLookupRegs(const uint8_t *vu0Code, uint32_t codeSize, uint64_t generation, uint32_t pc);
 // 4096-byte image of the VU0 code memory that the ELF's packet leaves behind (hierLoadVu0Ucode sends it through VIF0), or nullptr
 // if the .gen.inc predates it. The game executable copies it directly, without VIF0 (FRONTEIRA.md, step 7).
 const uint8_t *wotmVu0CodeImage();
@@ -37,5 +55,9 @@ void wotmVu0UseBase(bool base);
 // does (true), or only copies them (false, the default: a program reads nothing else of the state, and sets what it writes).
 // Same results either way; the switch is for timing one against the other (WOTM_SIMAB=wrap). EE thread only.
 extern bool g_wotmVu0ClearState;
+// Whether the wrapper copies the context's VU0 registers into a VU1State and back around every program (true) or runs the program on
+// the context's registers (false, the default: wotmVu0NativeLookupRegs). Same results either way; the switch is for timing one
+// against the other (WOTM_SIMAB=regs). EE thread only.
+extern bool g_wotmVu0CopyState;
 
 #endif

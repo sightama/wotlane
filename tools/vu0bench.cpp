@@ -34,6 +34,28 @@ namespace
         return out;
     }
 
+    // The same call through the program on context-style registers (WotmVu0Regs: vf, acc, i and the 16-bit vi in storage of their own,
+    // as the EE context keeps them) leaves what the VU1State run left: true when every register, flag, pc, cycles and data byte agrees
+    bool regsRunMatches(WotmVu0RegsFn run, const VU1State &in, const std::vector<uint8_t> &dataIn, const VU1State &want,
+                        const std::vector<uint8_t> &wantData)
+    {
+        float vf[32][4], acc[4], i = in.i;
+        int16_t vi[16];
+        std::memcpy(vf, in.vf, sizeof vf);
+        std::memcpy(acc, in.acc, sizeof acc);
+        for (int k = 0; k < 16; ++k)
+            vi[k] = static_cast<int16_t>(in.vi[k]);
+        std::vector<uint8_t> data = dataIn;
+        WotmVu0Regs regs{vf, acc, i, vi, in.mac, in.status, in.pc, in.cycles};
+        run(regs, data.data());
+        bool viSame = true;
+        for (int k = 0; k < 16; ++k)
+            viSame = viSame && int32_t(vi[k]) == want.vi[k];
+        return std::memcmp(vf, want.vf, sizeof vf) == 0 && std::memcmp(acc, want.acc, sizeof acc) == 0 && std::memcmp(&i, &want.i, 4) == 0 &&
+               viSame && regs.mac == want.mac && regs.status == want.status && regs.pc == want.pc && regs.cycles == want.cycles &&
+               data == wantData;
+    }
+
     void printDifference(const char *what, uint32_t pc, long sample, const std::vector<uint8_t> &a, const std::vector<uint8_t> &b)
     {
         std::printf("pc=0x%x sample %ld differs from %s", pc, sample, what);
@@ -83,7 +105,7 @@ int main(int argc, char **argv)
     FILE *expect = expectPath.empty() ? nullptr : std::fopen(expectPath.c_str(), "rb");
     if ((!savePath.empty() && !save) || (!expectPath.empty() && !expect)) { std::fprintf(stderr, "can't open the results file\n"); return 2; }
     uint32_t hdr[3];
-    long n = 0, noNative = 0, offInterp = 0, offExpected = 0, missing = 0;
+    long n = 0, noNative = 0, offInterp = 0, offExpected = 0, missing = 0, regsChecked = 0, regsDiffer = 0;
     struct Count { long samples = 0, offInterp = 0, offExpected = 0; };
     std::map<uint32_t, Count> perPc;
     while (std::fread(hdr, sizeof hdr, 1, sf) == 1)
@@ -99,9 +121,16 @@ int main(int argc, char **argv)
         if (!fn) { ++noNative; continue; }
         if (repeats > 0)
             kept.push_back({hdr[0], fn, in, din});
+        const std::vector<uint8_t> dataBefore = din;   // the call's data as it found it (the run below changes din)
         VU1State s = in;
         wotmVu0NativeRun(fn, s, din.data());
         const std::vector<uint8_t> mine = resultBytes(s, din);
+        if (WotmVu0RegsFn run = wotmVu0NativeLookupRegs(code.data(), (uint32_t)code.size(), 1, hdr[0]))
+        {
+            ++regsChecked;
+            if (!regsRunMatches(run, in, dataBefore, s, din) && ++regsDiffer <= 8)
+                std::printf("pc=0x%x sample %ld: the program on context-style registers differs from the VU1State run\n", hdr[0], n);
+        }
         Count &pc = perPc[hdr[0]];
         ++pc.samples;
         if (mine != resultBytes(out, dout))
@@ -175,18 +204,19 @@ int main(int argc, char **argv)
     }
     std::printf("total: %ld samples, %ld without a native program, %ld differ from the interpreter (it rounds toward zero, like the PS2)",
                 n, noNative, offInterp);
-    bool differs = false;
+    std::printf(", %ld of %ld differ on context-style registers", regsDiffer, regsChecked);
+    bool differs = regsDiffer > 0;
     if (expect)
     {
         uint32_t extra;
         const bool longer = std::fread(&extra, 4, 1, expect) == 1;
         std::printf(", %ld differ from the expected build%s%s", offExpected, missing ? " (its file ended early)" : "",
                     longer ? " (its file has more samples)" : "");
-        differs = offExpected || missing || longer;
+        differs = differs || offExpected || missing || longer;
     }
     std::printf("\n");
-    const bool empty = n == noNative;
+    const bool empty = n == noNative || regsChecked == 0;   // a build with no context-register programs checks nothing there
     if (empty)
-        std::printf("error: no sample ran through a native program, so nothing was checked\n");
+        std::printf("error: no sample ran through a native program (or none on context-style registers), so nothing was checked\n");
     return differs || empty ? 1 : 0;
 }
