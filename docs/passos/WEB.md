@@ -47,10 +47,15 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
 - **Front panel loading:** Single player, Host online and Join are `disabled` in the HTML and `front.js` enables them in the same step that attaches
   their handlers, so no press lands on a dead button. `index.html` preloads every module `front.js` imports, directly or not
   (`<link rel="modulepreload">`; `web/page_startup.test.mjs` fails when the list and the import graph differ). The card is anchored to the top of
-  the screen, the device note and the Firefox tip sit below the actions, and the open lobbies area is there from the start with
+  the screen (on a phone held sideways, 500 px tall or less and 640 px wide or more, it drops the banner and the tagline and puts the
+  choices in two columns, Single player and the world on the left and Play online on the right, so all of them show without scrolling:
+  `node tools/browser_mp_test/front_fold.mjs`), the device note and the Firefox tip sit below the actions, and the open lobbies area is there from the start with
   "Looking for open lobbies…" and room for the two-line empty message; it stays on the page, greyed while a join is under way and with a
   message in its place when the server cannot give the list, so no control above it moves after the first paint (the controls below it move when several lobbies arrive). A button shows a pressed
-  state at once (`:active`, `touch-action: manipulation`), and Host and Join say what they are doing in the status line. Controls are 44px on
+  state at once (`:active`, `touch-action: manipulation`), and Host and Join say what they are doing in the status line. Join global world,
+  Watch, Host and Join with an empty name also mark the name box (`aria-invalid`, a red ring), bring it into view and focus it, since the
+  status line can be off-screen on a phone held sideways (`web/name_field.js`; a typed name clears the mark;
+  `node tools/browser_mp_test/name_first.mjs` checks it in WebKit, Chromium and Firefox). Controls are 44px on
   any device with a touch screen (`pointer: coarse` or `any-pointer: coarse`) and 24px otherwise; field borders are 3:1 against the panel.
 - **Front panel start:** the status line says "Loading…" (`data-pending`) until `init()` runs. A script of `front.js`'s module graph that cannot be
   fetched, has a syntax error or throws as it runs replaces it with "The page could not load…" (a head script decides from the page's module
@@ -409,8 +414,9 @@ connected pad. Everything that feeds it lives in the page (`web/pads.js`, `web/t
   vendor and product text of the browser's name is cut (`padLabel`).
 - **Several pads:** up to four pads are four slots; the game's own multiplayer screens give them to players.
 - **Touch controls (`web/touch.js`):** shown while the game runs (the front panel is hidden) on a device whose primary pointer is coarse, and on
-  any other device from its first touch. They feed a virtual pad named "Touch screen controls" that takes slot 0 while it is shown, so the
-  game sees one more gamepad. Layout (`LAYOUT`, positions in thumb units): a floating left stick anywhere on the left 46% of the screen
+  any other device from its first touch. They feed a virtual pad named "Touch screen controls (PlayStation buttons)" that takes slot 0 while it is shown, so the
+  game sees one more gamepad; the name gives the menus PlayStation button icons (the game picks the icon style by the pad's name,
+  `styleOfPad` in `native/runtime/wotm_prompts.inc`), and toasts show it without the brackets. Layout (`LAYOUT`, positions in thumb units): a floating left stick anywhere on the left 46% of the screen
   (below the top row), a look zone on the right (a drag is the right stick, which turns the camera), the four face buttons as a diamond at the
   bottom right (1.35 thumb units, grab 1.15), drawn as SVG line icons so every symbol has the same weight whatever fonts the phone has, two chord buttons (SP1 is triangle and circle, SP2 is cross and square, the
   game's specials) and one for lock-on (L1 and R1), L2 and L1 at the top left and R1 and R2 (block) at the top right, Select, a gear and Start
