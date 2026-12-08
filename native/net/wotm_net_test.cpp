@@ -6768,6 +6768,7 @@ namespace
         std::vector<uint8_t> state;
         std::chrono::milliseconds pace{5};
         std::chrono::milliseconds answerDelay{0};   // a slow upload: the state saved at the frame asked reaches the server this much later
+        std::chrono::milliseconds firstFrameDelay{0};   // a page whose first fight frame takes this long to draw (software GL)
         bool joiner = false;
         std::atomic<bool> answerAsks{true};   // false: it never answers an ask for the state (set before or while it plays)
         uint32_t ahead = 0;                   // frames it runs past its confirmed inputs, as a member with rollback does within its window
@@ -6857,6 +6858,9 @@ namespace
                         saidReady = true;
                     }
                     ++frame;
+                    if (frame == 1u && firstFrameDelay.count() > 0)
+                        for (const auto until = std::chrono::steady_clock::now() + firstFrameDelay; !stop && std::chrono::steady_clock::now() < until;)
+                            std::this_thread::sleep_for(std::chrono::milliseconds(20));
                     if (!catchingUp)
                         std::this_thread::sleep_for(pace);
                 }
@@ -10041,10 +10045,12 @@ namespace
         return (w.frame - a) * 1000.0 / ms;
     }
 
-    // a world's members that join together, each with its own client options, all started before any waits for the fight
+    // a world's members that join together, each with its own client options, all started before any waits for the fight; they play
+    // once started (`play` false: the test calls WorldMember::play)
     std::vector<std::unique_ptr<WorldMember>> startWorldMembers(const ServerConfig &cfg, const std::vector<std::string> &names,
                                                                 std::vector<std::unique_ptr<LineSocket>> &lines,
-                                                                const std::function<void(size_t, ClientConfig &)> &options = {})
+                                                                const std::function<void(size_t, ClientConfig &)> &options = {},
+                                                                bool play = true)
     {
         std::vector<std::unique_ptr<WorldMember>> out;
         for (size_t i = 0; i < names.size(); ++i)
@@ -10067,7 +10073,8 @@ namespace
         for (auto &m : out)
         {
             CHECK(m->client.waitStarted(5000));
-            m->play();
+            if (play)
+                m->play();
         }
         return out;
     }
@@ -10207,7 +10214,7 @@ namespace
         CopyStarts starts;
         ServerConfig cfg = clockConfig(starts);
         cfg.worldStartWaitMs = 600;
-        cfg.clockStartTimeoutMs = 500;
+        cfg.clockStartWaitMs = 500;
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<LineSocket>> lines;
         std::vector<std::unique_ptr<WorldMember>> ms;
@@ -10237,6 +10244,61 @@ namespace
         bia->play();
         CHECK(waitFor([&] { return ana->client.delayTarget() > startDelay; }, 15000));
         CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // a member whose first fight frame takes long to draw (a page drawing in software blocks its game on its first draw) sends its
+    // first proposal at once, then nothing until that frame is drawn. The clock waits for every member's first frame at most
+    // ServerConfig::clockStartWaitMs (3 s; 1 s here) and then starts without the late one, so the others are not held back; the late
+    // one is not taken out for its start (its grace and the time it may trail count from its own first frame) and catches up
+    TEST(clock_start_waits_a_little_for_a_late_first_frame)
+    {
+        CHECK(ServerConfig{}.clockStartWaitMs == 3000);
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        cfg.clockStartWaitMs = 1000;   // under the test member's 3 s wait for a frame (Ana waits for the clock's first frames)
+        cfg.clockGraceMs = 3000;       // counted from the clock's start, it would end long before Bia's first frame
+        cfg.clockBehindMs = 1000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, false);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        bia->firstFrameDelay = std::chrono::milliseconds(12000);
+        ana->play();
+        bia->play();
+        CHECK(waitFor([&] { return ana->frame > 60; }, 5000));
+        const double fps = framesPerSecond(*ana, 2000);
+        CHECK(fps > 24.0 && fps < 36.0);
+        CHECK(waitFor([&] { return bia->frame > 300 && bia->frame + 30 > ana->frame; }, 20000));   // drawing again, caught up
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // past its grace and the time it may trail
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // a member whose game never runs its first fight frame (it proposed the first and nothing after) does not hold the clock either,
+    // and is taken out ServerConfig::clockStartTimeoutMs after the start; the fight goes on
+    TEST(clock_member_whose_game_never_starts_the_fight_is_taken_out)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        cfg.clockStartWaitMs = 1000;
+        cfg.clockStartTimeoutMs = 4000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, false);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        bia->firstFrameDelay = std::chrono::milliseconds(60000);
+        ana->play();
+        bia->play();
+        CHECK(waitFor([&] { return ana->frame > 60; }, 5000));
+        CHECK(waitFor([&] { return bia->client.status() == MatchClient::Status::Rejected; }, 8000));
+        CHECK(bia->client.message().find("did not start the fight") != std::string::npos);
+        const uint32_t at = ana->frame;
+        CHECK(waitFor([&] { return ana->frame > at + 30; }));
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
     }
 
     // the server stalls (its own CPU) for longer than a member may trail: on waking it seals the overdue frames at once, the members

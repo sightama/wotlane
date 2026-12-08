@@ -204,7 +204,7 @@ static void playRange(In &in, uint32_t fxRamSize, std::vector<PlayedRange> &rang
     uint32_t at = 0, n = 0;
     uint8_t holds = 0;
     in(at), in(n), in(holds);
-    if (at < 0x1000 || at > fxRamSize || n > fxRamSize - at || holds > static_cast<uint8_t>(wotm::FxBytes::velocities) ||
+    if (at < 0x1000 || at > fxRamSize || n == 0 || n > fxRamSize - at || holds > static_cast<uint8_t>(wotm::FxBytes::velocities) ||   // (the capture sends none of no bytes)
         (holds != 0 && n % 16u) || (holds == 0 ? n : n / 4u) > in.left())   // (a quantized vector takes at least 4 bytes)
         return in.fail();
     PlayedRange r;
@@ -225,7 +225,7 @@ static void playRange(In &in, uint32_t fxRamSize, std::vector<PlayedRange> &rang
 // A thin spectator's copy of the particle RAM (the round trip's too): played frames write what their particles' drawing reads into it
 static uint8_t *particleRam()
 {
-    static const std::unique_ptr<uint8_t[]> ram(new uint8_t[PS2_RAM_SIZE]());
+    static const std::unique_ptr<uint8_t[]> ram(new uint8_t[wotm::Particles::kShadowBytes]());
     return ram.get();
 }
 // a count read from the bytes, refused past what they could hold (every element takes more than a byte); the elements are then read
@@ -292,6 +292,7 @@ struct Sections
 {
     enum Part { kPalettes, kItems, kSprites, kShadows, kRects, kPolys, kText, kParticles, kSound, kRest, kParts };
     size_t end[kParts] = {}, count[kParts] = {};
+    size_t rangesAt = 0, rangesEnd = 0;   // the particle RAM ranges: from their count to the end of the last one
 };
 
 // What a thin frame carries besides the snapshot: the game text the font hooks sent last, what the game has playing, and its seat's
@@ -364,9 +365,14 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     size_t particles = 0;
     if (!fx.empty())
         wotm::Particles::forEachRange(fxRam, fx, false, [&](uint32_t, uint32_t, wotm::FxBytes) { ++ranges; });
-    o(fx), o(ranges);
+    o(fx);
+    if (sections)
+        sections->rangesAt = o.size();
+    o(ranges);
     if (!fx.empty())
         wotm::Particles::forEachRange(fxRam, fx, false, [&](uint32_t at, uint32_t n, wotm::FxBytes holds) { recordRange(o, fxRam.p, at, n, holds); });
+    if (sections)
+        sections->rangesEnd = o.size();
     for (const wotm::FxSystem &f : fx)
         particles += static_cast<size_t>(std::max(f.n, 0));
     o(s.fxCam);   // the camera the particle RAM was built with, when it is not the frame's (a chase view)
@@ -423,6 +429,8 @@ static bool seatSnapshot(const wotm::Snapshot &s, int seat, wotm::Snapshot &out)
 // played frame with more is refused, so a frame that is not the copy's cannot make the drawing that much work
 constexpr size_t kMaxRects = 8192, kMaxPolys = 8192, kMaxText = 8192, kMaxAnchors = 128, kMaxPalettes = 4096;
 constexpr size_t kPaletteMatrices = 32;   // a skinned item's bones index 32 (DrawItem::pal)
+// the particle RAM ranges Particles::forEachRange gives a frame at most: 15 the drawing always reads, and up to 8 per system of fx[]
+constexpr size_t kMaxRanges = 15 + 8 * wotm::fxaddr::count;
 
 // back into a snapshot; false (and `s` not to be drawn) for bytes that are not a whole recorded frame
 // false for another build's layout (`otherLayout` then true): its records are not this build's to read
@@ -474,11 +482,11 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSo
         }
         seen[static_cast<size_t>(f.index)] = true;
     }
-    if (!count(in, n))
+    if (!count(in, n) || n > kMaxRanges)
         return false;
     std::vector<PlayedRange> ranges;
     for (uint32_t i = 0; i < n && in.ok(); ++i)
-        playRange(in, PS2_RAM_SIZE, ranges);
+        playRange(in, wotm::Particles::kShadowBytes, ranges);
     in(s.fxCam);
     in(more.sound);
     in(more.turn);
@@ -492,11 +500,11 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSo
     // shadowRam writes the views' previous matrices over their range: the copy's, which came in it. Without a shadow copy (all of them
     // still held) no particles: the drawing would read the game's RAM, stopped at the fight's first frame
     if (!s.fx.empty())
-        s.fxRam = wotm::Particles::shadowRam(wotm::Ram{fxRam, PS2_RAM_SIZE}, s.fx,
+        s.fxRam = wotm::Particles::shadowRam(wotm::Ram{fxRam, wotm::Particles::kShadowBytes}, s.fx,
                                              reinterpret_cast<const float *>(fxRam + wotm::fxaddr::viewPrevMat));
     if (!s.fxRam)
         s.fx.clear();
-    s.fxRamSize = s.fxRam ? PS2_RAM_SIZE : 0;
+    s.fxRamSize = s.fxRam ? wotm::Particles::kShadowBytes : 0;
     s.fxDust = s.fxRam != nullptr;   // the dust texture's inputs came in the ranges
     return true;
 }
@@ -614,7 +622,7 @@ static void hostileSelfTest(const wotm::Snapshot &s, const TextAndSound &more, i
     auto ramHash = [] {
         const uint8_t *r = particleRam();
         uint64_t h = 1469598103934665603ull;
-        for (size_t i = 0; i + 8 <= PS2_RAM_SIZE; i += 8)
+        for (size_t i = 0; i + 8 <= wotm::Particles::kShadowBytes; i += 8)
         {
             uint64_t v;
             std::memcpy(&v, r + i, sizeof v);
@@ -690,6 +698,26 @@ static void hostileSelfTest(const wotm::Snapshot &s, const TextAndSound &more, i
         h.anchors.resize(kMaxAnchors + 1);
         expect("more health icons than a frame holds", record(h, more, view), false);
     }
+    // the game's frame with other particle RAM ranges in place of its own: `ranges` empty ones (at, n 0) or of one raw byte
+    auto withRanges = [&](uint32_t ranges, uint32_t bytes) {
+        Out o;
+        o(ranges);
+        const uint8_t one = 0;
+        for (uint32_t i = 0; i < ranges; ++i)
+        {
+            o(0x10000u + i), o(bytes), o(static_cast<uint8_t>(wotm::FxBytes::raw));
+            if (bytes)
+                o.bytes(&one, 1);
+        }
+        const std::vector<uint8_t> mid = o.take();
+        std::vector<uint8_t> h(own.begin(), own.begin() + static_cast<ptrdiff_t>(sections.rangesAt));
+        h.insert(h.end(), mid.begin(), mid.end());
+        h.insert(h.end(), own.begin() + static_cast<ptrdiff_t>(sections.rangesEnd), own.end());
+        return h;
+    };
+    expect("no particle RAM ranges (the frame put together this way plays)", withRanges(0, 0), true);
+    expect("a particle RAM range of no bytes", withRanges(1, 0), false);
+    expect("more particle RAM ranges than a frame holds", withRanges(static_cast<uint32_t>(kMaxRanges) + 1u, 1), false);
     std::fprintf(stderr, "[thin] hostile frames: %d of %d cases right\n", right, cases);
     wotmRequestStop();
 }
