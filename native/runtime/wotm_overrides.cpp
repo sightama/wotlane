@@ -471,9 +471,11 @@ namespace
             for (int c = g_matchMonsters[i] == 13 ? 1 : 0; costumes[i] < 0; ++c)   // Goliath: costume 0 is a prototype (wotm_custom.inc)
                 if (c > 3 || !taken(i, c))
                     costumes[i] = c & 3;   // more than 4 of the same: repeats (the menu never gets there)
-        if (wotm_bigfight::active())   // the AIs whose costume entry is m_costume[12] (m_mode) take m_mode's value
+        const bool past16 = wotm_bigfight::past16Armed();
+        if (wotm_bigfight::active() && !past16)   // the AIs whose costume entry is m_costume[12] (m_mode) take m_mode's value
             for (const int ai : wotm::bigfight::takesModeCostume(g_matchPlayers, g_matchAIs))
                 costumes[g_matchPlayers + ai] = static_cast<int>(mode);
+        uint32_t aiCostumes[wotm::bigfight::Past16Costumes::kMaxAiCostumes] = {};
         for (int i = 0; i < total; ++i)
         {
             const uint32_t costume = static_cast<uint32_t>(costumes[i]);
@@ -481,12 +483,20 @@ namespace
             const uint32_t ai = static_cast<uint32_t>(i - g_matchPlayers);
             const uint32_t slot = player ? uint32_t(i) : 4u + ai, costumeSlot = player ? uint32_t(i) : 2u + ai;
             WRITE32(kShell + 0x2938 + 4 * slot, static_cast<uint32_t>(g_matchMonsters[i] << 5));   // (monster << 5) | variant
+            if (!player && ai < uint32_t(wotm::bigfight::Past16Costumes::kMaxAiCostumes))
+                aiCostumes[ai] = costume;
             if (player && i >= 2)   // players 3 and 4: m_costume[2..] belongs to the AIs (wotm_split4.inc loads them through the AI path)
                 wotm_split4::g_extraCostume[i - 2] = costume;
+            else if (past16)
+            {
+                if (costumeSlot < 12u)   // past-16 fights use Past16Costumes; never write m_mode (+0x2C10) or past it
+                    WRITE32(kShell + 0x2BE0 + 4 * costumeSlot, costume);
+            }
             else if (costumeSlot != 12)   // m_costume[12] is m_mode (written below); 13 to 16 are wotm_bigfight's borrowed words
                 WRITE32(kShell + 0x2BE0 + 4 * costumeSlot, costume);
         }
-        wotm_bigfight::keepCostumeWords(rdram);   // m_costume[13..16], lent again around a retry's InitPlayers
+        wotm_bigfight::setPast16Costumes(aiCostumes, g_matchAIs);
+        wotm_bigfight::keepCostumeWords(rdram);   // m_costume[13..16], lent again around a retry's InitPlayers (skipped in past-16 fights)
         WRITE32(kShell + 0x2A44, static_cast<uint32_t>(g_matchKillTarget));   // m_killTarget
         WRITE32(kShell + 0x2BB0, static_cast<uint32_t>(g_matchLevel));   // m_levelNum
         wotm_stagemap::setActive(g_matchMap);                            // after Shell::LoadUserintDB cleared it (wotm_stagemap.inc)
@@ -3239,10 +3249,11 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         if (const char *kt = std::getenv("WOTM_KILLTARGET"))
             g_matchKillTarget = std::clamp(std::atoi(kt), 0, 99);
         // a big fight: the AIs on m_costume[12] get m_mode's value as their costume (2 with 1 player, 3 with more); it must exist on the
-        // disc for their monster, and the disc check below sees it as asked for
+        // disc for their monster, and the disc check below sees it as asked for. Past-16 fights use Past16Costumes instead and skip this.
         const int maxCap = wotm_bigfight::maxMonsters(g_matchPlayers);
+        const bool usesPast16Costumes = wotm_bigfight::past16Requested() && wotm::bigfight::Past16Gate::needsPast16(n - 1, g_matchPlayers);
         int modeAi = -1;
-        if (p && *p == '\0' && wotm::bigfight::big(n - 1) && n - 1 <= maxCap)
+        if (p && *p == '\0' && wotm::bigfight::big(n - 1) && n - 1 <= maxCap && !usesPast16Costumes)
         {
             const int mode = g_matchPlayers > 1 ? 3 : 2;
             modeAi = wotm::bigfight::modeCostumeProblem(g_matchPlayers, std::vector<int>(v, v + n - 1), mode);

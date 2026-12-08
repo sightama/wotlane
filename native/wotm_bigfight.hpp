@@ -53,7 +53,12 @@ constexpr uint32_t kEnemyInfoCols24 = kMaxSlots24 - 1u;                         
 constexpr uint32_t kEnemyInfoRowLen24 = kEnemyInfoCols24 * kEnemyInfoStride;     // 0x450
 constexpr uint32_t kEnemyInfo24Bytes = kMaxSlots24 * kEnemyInfoRowLen24;         // 0x6780
 constexpr uint32_t kEnemyInfo24End = kEnemyInfo24 + kEnemyInfo24Bytes;           // 0x7F8F780
-constexpr uint32_t kPast16TablePageEnd = (kEnemyInfo24End + 0xFFFu) & ~0xFFFu;   // 0x7F90000
+// Widened LevelPickups::s_highlightPickup[16..23] right after EnemyInfo24 (past-16 fights only; avoids retail s_activeList at 0x2AECA0)
+constexpr uint32_t kRetailHighlights = 0x2AEC60u;
+constexpr uint32_t kExtraHighlights = kEnemyInfo24End;                           // 0x7F8F780
+constexpr uint32_t kExtraHighlightsEnd = kExtraHighlights + 4u * kExtraSlotCount; // 0x7F8F7A0
+constexpr uint32_t kPast16ActiveEnd = kExtraHighlightsEnd;                       // 0x7F8F7A0: nothing past here is written
+constexpr uint32_t kPast16TablePageEnd = (kPast16ActiveEnd + 0xFFFu) & ~0xFFFu;  // 0x7F90000
 // Lowest byte of d8_sites.py's downward-step window below the table (k = 0: kExtraSlots - kSlotStride - 0xB80)
 constexpr uint32_t kExtraWindowLo = kExtraSlots - kSlotStride - 0xB80u;          // 0x7EEE2F0
 constexpr uint32_t kSpillLimit = kExtraWindowLo & ~0xFFFu;                       // 0x7EEE000: spilled files stay under this
@@ -86,13 +91,19 @@ inline void clearExtraArrays(uint8_t *ram)
     guestmem::fill(ram, kExtraMonsters, 0, 4u * kExtraSlotCount);
     guestmem::fill(ram, kExtraInteractives, 0, 4u * kExtraSlotCount);
 }
+// Hard cap on TheGame::AddMonster when g_wotmSlotsPast16 is active: never form a slot past kMaxSlots24 (24)
+inline bool canAddMonster(uint32_t numSlots, bool past16)
+{
+    return !past16 || numSlots < kMaxSlots24;
+}
 
-// Gate for g_wotmSlotsPast16 (WOTM_PAST16=1): only valid in a 128 MB runtime with constructed extra slots, armed at match setup only
-// when the fight exceeds 16 monsters and every active per-monster table can hold the count, turned on at InitBeforeDbLoad on the game
-// thread before slot 0 forms, and cleared only after fight teardown (resetShellSoundFlags).
+// Gate for g_wotmSlotsPast16 (WOTM_PAST16=1): only valid in a 128 MB runtime with constructed extra slots, armed at match setup when
+// the fight writes past index 15 of m_slots (monsters > 16) or m_monsters (AIs > 12, via needsPast16) and every active per-monster
+// table can hold the count, turned on at InitBeforeDbLoad on the game thread before slot 0 forms, and cleared on fight teardown
+// (resetShellSoundFlags) while keeping armed so retail retries/rematches re-activate it until the next setFight.
 struct Past16Gate
 {
-    static constexpr int kCostumeAiCap = 15;   // m_costume[2..16]: 10 retail + m_mode + 4 CostumeLend words
+    static constexpr int kCostumeAiCap = int(kMaxSlots24) - 1;   // 23 AI-path entries (Past16Costumes; up to 24 monsters for 1..4 players)
     uint32_t ramSize = 0x4000000u;
     bool constructed = false;
     bool armed = false;
@@ -101,8 +112,8 @@ struct Past16Gate
     static bool hasRam(uint32_t bytes) { return bytes > guestmem::kLayoutTop && kPast16TablePageEnd <= bytes; }
 
     // Maximum monsters every active table outside TheGame can hold for `players` human game slots (1..4).
-    // Without widened EnemyInfo/m_opponents (or without WOTM_PAST16=1 / 128 MB RAM), stays at maxMonsters(players) (<= 16).
-    // With widened EnemyInfo/m_opponents, CostumeLend holds 15 AI-path entries (m_costume[2..16]): 16 with 1 player, 17 with 2..4.
+    // Without widened tables (or without WOTM_PAST16=1 / 128 MB RAM), stays at maxMonsters(players) (<= 16).
+    // With widened tables and Past16Costumes (23 AI-path entries), every player count 1..4 reaches kMaxSlots24 (24).
     static int tableCap(int players, uint32_t bytes, bool flagRequested, bool widenedTables)
     {
         const int p = players < 1 ? 1 : players > 4 ? 4 : players;
@@ -159,8 +170,8 @@ struct Past16Gate
 };
 
 // Widened EnemyInfo::s_info[24][23] in guest RAM (0x7F89000..0x7F8F780) for past-16 fights. Every guest caller of
-// EnemyInfo::getInfo receives a real guest RAM pointer inside this table; all 9 functions that compute the table's base run on it
-// while g_wotmSlotsPast16 is set.
+// EnemyInfo::getInfo receives a real guest RAM pointer inside this table for every distinct pair i != j (infoAddr returns 0 on
+// row == col or out-of-range); all 9 functions that compute the table's base run on it while g_wotmSlotsPast16 is set.
 struct EnemyInfo24
 {
     enum ClosestMode { kDist3D, kDist2D, kWithLos };
@@ -419,6 +430,142 @@ inline size_t selectNearestOpponents(const uint32_t *candidates, const float *di
     out[kMaxOpponents] = 0u;
     return kMaxOpponents;
 }
+
+// ---- Past-16 AI costumes: side table holding up to 23 AI-path entries (1 player + 23 AIs, or 4 players + 20 AIs with split4's
+// 2 extra players shifted onto the load path = 22 entries). Replaces CostumeLend in past-16 fights so guest writes never reach
+// m_mode (Shell +0x2C10), +0x2C14..+0x2C20, or SoundManager (+0x2C30).
+struct Past16Costumes
+{
+    static constexpr int kMaxAiCostumes = int(kMaxSlots24) - 1;   // 23
+    uint32_t play[kMaxAiCostumes] = {};
+    uint32_t load[kMaxAiCostumes] = {};
+    int playCount = 0;
+    int loadCount = 0;
+    bool inLoadLayout = false;
+    bool active = false;
+
+    void reset()
+    {
+        std::memset(play, 0, sizeof play);
+        std::memset(load, 0, sizeof load);
+        playCount = loadCount = 0;
+        inLoadLayout = active = false;
+    }
+
+    void setPlay(const uint32_t *ais, int count)
+    {
+        reset();
+        const int n = std::clamp(count, 0, kMaxAiCostumes);
+        for (int i = 0; i < n; ++i)
+            play[i] = load[i] = ais[i];
+        playCount = loadCount = n;
+        active = true;
+    }
+
+    // wotm_split4::toLoadLayout: players 3..4 go at the front of the AI load path, AIs shift right by `extra`
+    void enterLoadLayout(int extra, const uint32_t *extraCostumes)
+    {
+        if (!active)
+            return;
+        const int e = std::clamp(extra, 0, 2);
+        const int keep = std::clamp(playCount, 0, kMaxAiCostumes - e);
+        std::memset(load, 0, sizeof load);
+        for (int k = 0; k < e; ++k)
+            load[k] = extraCostumes[k];
+        for (int j = 0; j < keep; ++j)
+            load[e + j] = play[j];
+        loadCount = e + keep;
+        inLoadLayout = true;
+    }
+
+    void leaveLoadLayout()
+    {
+        if (!active)
+            return;
+        std::memset(load, 0, sizeof load);
+        for (int i = 0; i < playCount; ++i)
+            load[i] = play[i];
+        loadCount = playCount;
+        inLoadLayout = false;
+    }
+
+    uint32_t playAt(int ai) const { return ai >= 0 && ai < playCount ? play[ai] : 0u; }
+    uint32_t loadAt(int ai) const
+    {
+        if (!inLoadLayout)
+            return playAt(ai);
+        return ai >= 0 && ai < loadCount ? load[ai] : 0u;
+    }
+};
+
+// ---- Widened LevelPickups::s_highlightPickup[16..23] (0x7F8F780..0x7F8F7A0): retail s_highlightPickup (0x2AEC60) has 16 pointers
+// immediately followed by s_activeList (0x2AECA0) and s_inUseList (0x2AECB0). Slots 16..23 live in kExtraHighlights instead.
+struct ExtraHighlights
+{
+    static void clear(uint8_t *ram) { guestmem::fill(ram, kExtraHighlights, 0, 4u * kExtraSlotCount); }
+
+    static uint32_t get(const uint8_t *ram, uint32_t slot)
+    {
+        return slot >= kRetailSlots && slot < kMaxSlots24 ? rd32(ram, kExtraHighlights + 4u * (slot - kRetailSlots)) : 0u;
+    }
+
+    static void set(uint8_t *ram, uint32_t slot, uint32_t node)
+    {
+        if (slot >= kRetailSlots && slot < kMaxSlots24)
+            guestmem::put<uint32_t>(ram, kExtraHighlights + 4u * (slot - kRetailSlots), node);
+    }
+
+    static void clearMatching(uint8_t *ram, uint32_t node)
+    {
+        if (!node)
+            return;
+        for (uint32_t i = 0; i < kExtraSlotCount; ++i)
+        {
+            const uint32_t a = kExtraHighlights + 4u * i;
+            if (rd32(ram, a) == node)
+                guestmem::put<uint32_t>(ram, a, 0u);
+        }
+    }
+};
+
+// Temporarily routes a single monster (slot 16..23) through retail s_highlightPickup[15] for checkpoint-free leaf/state hooks whose
+// callees never read Monster::m_monsterNum or s_highlightPickup. Restores both retail slot 15 and m_monsterNum on scope exit.
+struct HighlightBorrow
+{
+    uint8_t *ram = nullptr;
+    uint32_t monster = 0;
+    uint32_t origSlot = 0;
+    uint32_t origRetail15 = 0;
+    bool writeBack = false;
+    bool active = false;
+
+    HighlightBorrow(uint8_t *r, uint32_t m, bool wb) : ram(r), monster(m & 0x1FFFFFFFu), writeBack(wb)
+    {
+        if (!ram || !monster)
+            return;
+        const uint32_t s = rd32(ram, monster + 0x28u);
+        if (s < kRetailSlots || s >= kMaxSlots24)
+            return;
+        origSlot = s;
+        origRetail15 = rd32(ram, kRetailHighlights + 15u * 4u);
+        guestmem::put<uint32_t>(ram, kRetailHighlights + 15u * 4u, ExtraHighlights::get(ram, s));
+        guestmem::put<uint32_t>(ram, monster + 0x28u, 15u);
+        active = true;
+    }
+
+    ~HighlightBorrow()
+    {
+        if (!active)
+            return;
+        if (writeBack)
+            ExtraHighlights::set(ram, origSlot, rd32(ram, kRetailHighlights + 15u * 4u));
+        guestmem::put<uint32_t>(ram, kRetailHighlights + 15u * 4u, origRetail15);
+        guestmem::put<uint32_t>(ram, monster + 0x28u, origSlot);
+    }
+
+    HighlightBorrow(const HighlightBorrow &) = delete;
+    HighlightBorrow &operator=(const HighlightBorrow &) = delete;
+};
 
 // ---- fileStatus (0x445390) has 14 slots: the stage, 12 monster files and the end mark. Every reader and writer of it is one of the 27
 // file.cpp accessors (src/common/file.cpp; nothing else in the game uses its addresses), so in a big fight they all run on this

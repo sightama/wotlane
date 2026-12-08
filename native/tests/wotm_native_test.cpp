@@ -10432,11 +10432,11 @@ TEST(bigfight_past16_gate_refuses_64mb_and_tables_that_cannot_hold_slot_17)
     // without widened EnemyInfo/m_opponents, refuses slot 17 even with flag on in 128 MB
     CHECK(bf::Past16Gate::tableCap(4, k128, true, false) == 16);
     CHECK(bf::Past16Gate::tableCap(2, k128, true, false) == 14);
-    // with widened EnemyInfo/m_opponents, CostumeLend (4 borrowed words: m_costume[13..16]) holds 15 AI-path entries
-    CHECK(bf::Past16Gate::tableCap(1, k128, true, true) == 16);
-    CHECK(bf::Past16Gate::tableCap(2, k128, true, true) == 17);
-    CHECK(bf::Past16Gate::tableCap(3, k128, true, true) == 17);
-    CHECK(bf::Past16Gate::tableCap(4, k128, true, true) == 17);
+    // with widened EnemyInfo/m_opponents and Past16Costumes, every player count 1..4 reaches the 24-slot table cap
+    CHECK(bf::Past16Gate::tableCap(1, k128, true, true) == 24);
+    CHECK(bf::Past16Gate::tableCap(2, k128, true, true) == 24);
+    CHECK(bf::Past16Gate::tableCap(3, k128, true, true) == 24);
+    CHECK(bf::Past16Gate::tableCap(4, k128, true, true) == 24);
 }
 
 TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
@@ -10471,13 +10471,19 @@ TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
     CHECK(g.armed && !g.active);
     CHECK(g.arm(15, 2, true, true));     // 2 players + 13 AIs -> m_monsters[16]: must arm
     CHECK(g.armed && !g.active);
-    // refuses >16 when flag is off, or tables are not widened, or count exceeds CostumeLend cap
+    // refuses >16 when flag is off, or tables are not widened, or count exceeds the 24-slot table cap
     CHECK(!g.arm(17, 2, false, true));
     CHECK(!g.arm(17, 2, true, false));
-    CHECK(!g.arm(18, 2, true, true));
-    CHECK(!g.arm(17, 1, true, true));
-    // valid 17-monster fight with 2 players: arms at setup, activates at InitBeforeDbLoad, clears active on teardown
-    CHECK(g.arm(17, 2, true, true));
+    CHECK(!g.arm(25, 2, true, true));
+    CHECK(!g.arm(25, 1, true, true));
+    CHECK(!g.arm(25, 4, true, true));
+    // valid 20- and 24-monster fights across 1..4 players arm at setup
+    CHECK(g.arm(20, 1, true, true) && g.armed && !g.active);
+    CHECK(g.arm(20, 4, true, true) && g.armed && !g.active);
+    CHECK(g.arm(24, 1, true, true) && g.armed && !g.active);
+    CHECK(g.arm(24, 4, true, true) && g.armed && !g.active);
+    // valid 20-monster fight with 2 players: arms at setup, activates at InitBeforeDbLoad, clears active on teardown
+    CHECK(g.arm(20, 2, true, true));
     CHECK(g.armed && !g.active);
     CHECK(g.onInitBeforeDbLoad());
     CHECK(g.active);
@@ -10508,6 +10514,10 @@ TEST(bigfight_enemyinfo24_layout_init_and_indexing)
     CHECK(bf::EnemyInfo24::infoAddr(0, 1) == bf::kEnemyInfo24);
     CHECK(bf::EnemyInfo24::infoAddr(1, 0) == bf::kEnemyInfo24 + bf::kEnemyInfoRowLen24);
     CHECK(bf::EnemyInfo24::infoAddr(23, 22) == bf::kEnemyInfo24End - 0x30u);
+    CHECK(bf::kExtraHighlights == bf::kEnemyInfo24End);
+    CHECK(bf::kExtraHighlightsEnd == bf::kExtraHighlights + 4u * bf::kExtraSlotCount);
+    CHECK(bf::kPast16ActiveEnd == bf::kExtraHighlightsEnd);
+    CHECK(bf::kPast16TablePageEnd == 0x7F90000u);
 
     std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0xCCu);
     constexpr uint32_t kInitDist = 0x501502F9u;   // 1e10f
@@ -10797,6 +10807,132 @@ TEST(padports_seats_and_ports)
     CHECK(pp::kPort == 7u && pp::kPadPort == 1u && pp::kPadSlot == 3u);   // library port = pad port + 2 x slot
     CHECK(pp::kPadData == 0x779D00u && pp::kLatch == 0x779F00u && pp::kRepeatCount == 0x779EE0u && pp::kRepeatAfter == 0x779EC0u);
     CHECK(!pp::borrows(0) && !pp::borrows(3) && pp::borrows(4) && pp::borrows(11));   // pad AI k drives seat 5 + k
+}
+
+TEST(bigfight_past16_costumes_play_and_load_layouts)
+{
+    bf::Past16Costumes c;
+    CHECK(!c.active && !c.inLoadLayout && c.playCount == 0 && c.loadCount == 0);
+    CHECK(bf::Past16Costumes::kMaxAiCostumes == 23);
+
+    // 2 players + 18 AIs = 20 monsters (no split4 load shift)
+    uint32_t ais18[18];
+    for (uint32_t i = 0; i < 18u; ++i)
+        ais18[i] = i % 4u;
+    ais18[10] = 1u;   // slot where m_mode used to collide in CostumeLend
+    c.setPlay(ais18, 18);
+    CHECK(c.active && !c.inLoadLayout && c.playCount == 18);
+    CHECK(c.playAt(10) == 1u && c.loadAt(10) == 1u);
+    CHECK(c.playAt(17) == 1u && c.loadAt(17) == 1u);
+    CHECK(c.playAt(18) == 0u && c.loadAt(18) == 0u);
+
+    // 4 players + 16 AIs = 20 monsters (split4 shifts players 3 & 4 onto the front of the AI load path)
+    uint32_t ais16[16];
+    for (uint32_t i = 0; i < 16u; ++i)
+        ais16[i] = (i + 1u) % 4u;
+    c.setPlay(ais16, 16);
+    const uint32_t extra2[2] = {3u, 2u};
+    c.enterLoadLayout(2, extra2);
+    CHECK(c.inLoadLayout && c.loadCount == 18);
+    CHECK(c.loadAt(0) == 3u && c.loadAt(1) == 2u);
+    for (int i = 0; i < 16; ++i)
+        CHECK(c.loadAt(i + 2) == ais16[i]);
+    c.leaveLoadLayout();
+    CHECK(!c.inLoadLayout);
+    for (int i = 0; i < 16; ++i)
+        CHECK(c.playAt(i) == ais16[i] && c.loadAt(i) == ais16[i]);
+
+    // 1 player + 23 AIs = 24 monsters (full table capacity)
+    uint32_t ais23[23];
+    for (uint32_t i = 0; i < 23u; ++i)
+        ais23[i] = (i * 3u) % 4u;
+    c.setPlay(ais23, 23);
+    CHECK(c.playCount == 23);
+    CHECK(c.playAt(22) == ais23[22] && c.loadAt(22) == ais23[22]);
+
+    // 4 players + 20 AIs = 24 monsters (22 load entries) + rematch re-entry
+    c.setPlay(ais23, 20);
+    c.enterLoadLayout(2, extra2);
+    CHECK(c.loadCount == 22 && c.loadAt(0) == 3u && c.loadAt(1) == 2u && c.loadAt(21) == ais23[19]);
+    c.leaveLoadLayout();
+    c.enterLoadLayout(2, extra2);
+    CHECK(c.loadCount == 22 && c.loadAt(21) == ais23[19]);
+    c.leaveLoadLayout();
+    c.reset();
+    CHECK(!c.active && !c.inLoadLayout && c.playCount == 0);
+}
+
+TEST(bigfight_extra_highlights_and_borrow_scope)
+{
+    std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0xA5u);
+    bf::ExtraHighlights::clear(ram.data());
+    CHECK(ram[bf::kExtraHighlights - 1u] == 0xA5u);
+    for (uint32_t s = 16u; s < 24u; ++s)
+        CHECK(bf::ExtraHighlights::get(ram.data(), s) == 0u);
+    CHECK(ram[bf::kExtraHighlightsEnd] == 0xA5u);
+
+    bf::ExtraHighlights::set(ram.data(), 16u, 0x00410010u);
+    bf::ExtraHighlights::set(ram.data(), 19u, 0x00410020u);
+    bf::ExtraHighlights::set(ram.data(), 23u, 0x00410010u);
+    CHECK(bf::ExtraHighlights::get(ram.data(), 16u) == 0x00410010u);
+    CHECK(bf::ExtraHighlights::get(ram.data(), 19u) == 0x00410020u);
+    CHECK(bf::ExtraHighlights::get(ram.data(), 23u) == 0x00410010u);
+    CHECK(bf::ExtraHighlights::get(ram.data(), 15u) == 0u);
+    CHECK(bf::ExtraHighlights::get(ram.data(), 24u) == 0u);
+
+    bf::ExtraHighlights::clearMatching(ram.data(), 0x00410010u);
+    CHECK(bf::ExtraHighlights::get(ram.data(), 16u) == 0u);
+    CHECK(bf::ExtraHighlights::get(ram.data(), 19u) == 0x00410020u);
+    CHECK(bf::ExtraHighlights::get(ram.data(), 23u) == 0u);
+
+    // HighlightBorrow swaps slot 19 into retail s_highlightPickup[15] without touching s_activeList (0x2AECA0)
+    constexpr uint32_t kRetailHi = bf::kRetailHighlights;
+    constexpr uint32_t kActiveList = kRetailHi + 0x40u;
+    const uint32_t m19 = bf::slotAddr(0x2B35A0u, 19u);
+    wr32v(ram, kRetailHi + 15u * 4u, 0x00405555u);
+    wr32v(ram, kActiveList + 0u, 0x11111111u);
+    wr32v(ram, kActiveList + 4u, 0x22222222u);
+    wr32v(ram, m19 + 0x28u, 19u);
+
+    {
+        bf::HighlightBorrow b(ram.data(), m19, /*writeBack=*/true);
+        CHECK(b.active);
+        CHECK(rd32v(ram, m19 + 0x28u) == 15u);
+        CHECK(rd32v(ram, kRetailHi + 15u * 4u) == 0x00410020u);
+        // Simulate computeHighlight writing a new pickup node for slot 15
+        wr32v(ram, kRetailHi + 15u * 4u, 0x00410099u);
+    }
+    CHECK(rd32v(ram, m19 + 0x28u) == 19u);
+    CHECK(rd32v(ram, kRetailHi + 15u * 4u) == 0x00405555u);
+    CHECK(bf::ExtraHighlights::get(ram.data(), 19u) == 0x00410099u);
+    CHECK(rd32v(ram, kActiveList + 0u) == 0x11111111u);
+    CHECK(rd32v(ram, kActiveList + 4u) == 0x22222222u);
+
+    // Read-only borrow does not write back
+    {
+        bf::HighlightBorrow b(ram.data(), m19, /*writeBack=*/false);
+        CHECK(b.active);
+        CHECK(rd32v(ram, kRetailHi + 15u * 4u) == 0x00410099u);
+        wr32v(ram, kRetailHi + 15u * 4u, 0xDEADBEEFu);
+    }
+    CHECK(rd32v(ram, m19 + 0x28u) == 19u);
+    CHECK(rd32v(ram, kRetailHi + 15u * 4u) == 0x00405555u);
+    CHECK(bf::ExtraHighlights::get(ram.data(), 19u) == 0x00410099u);
+}
+
+TEST(bigfight_add_monster_cap_and_past_24_tail_bounds)
+{
+    CHECK(bf::canAddMonster(0u, true));
+    CHECK(bf::canAddMonster(15u, true));
+    CHECK(bf::canAddMonster(16u, true));
+    CHECK(bf::canAddMonster(23u, true));
+    CHECK(!bf::canAddMonster(24u, true));
+    CHECK(!bf::canAddMonster(25u, true));
+    // Flag off leaves retail behavior untouched
+    CHECK(bf::canAddMonster(15u, false));
+    CHECK(bf::canAddMonster(24u, false));
+    CHECK(bf::kPast16ActiveEnd == bf::kExtraHighlightsEnd);
+    CHECK(bf::kPast16ActiveEnd < bf::kPast16TablePageEnd);
 }
 
 int main()

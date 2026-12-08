@@ -12,9 +12,11 @@ namespace wotm_bigfight
 
     bf::Fight g_fight;   // on in a fight of more than 8 monsters: the file table, the evaluator copy, the 16th row, the costumes
     bool g_on = false;   // g_fight.on, for the hooks
-    // Past-16 slots (D8 step 3): EnemyInfo [24][23] and Ai::m_opponents (15 nearest) hooks are active.
+    // Past-16 slots (D8 step 3/4): EnemyInfo [24][23], Ai::m_opponents (15 nearest), Past16Costumes (23 AI-path entries),
+    // and ExtraHighlights (slots 16..23) hooks are active.
     constexpr bool kPast16WidenedTables = true;
     bf::Past16Gate g_past16{PS2_RAM_SIZE};
+    bf::Past16Costumes g_past16Costumes;
 
     bool past16Requested()
     {
@@ -45,31 +47,55 @@ namespace wotm_bigfight
         g_on = g_fight.on;
         if (!g_past16.arm(monsters, players, past16Requested(), kPast16WidenedTables))
         {
+            g_past16Costumes.reset();
             std::fprintf(stderr, "[bigfight] ERROR: %d monsters (%d players) cannot be formed (past-16 cap %d, ram %u MB, constructed %d); refusing\n",
                          monsters, players, maxMonsters(players), PS2_RAM_SIZE >> 20, g_past16.constructed ? 1 : 0);
             return false;
         }
+        if (!g_past16.armed)
+            g_past16Costumes.reset();
         if (g_on)
             std::fprintf(stderr, "[bigfight] %d monsters (%d players): 32-file table, curve evaluators apart, the 16th EnemyInfo row in its "
                                  "side buffer%s\n", monsters, players, g_past16.armed ? ", past-16 slots armed" : "");
         return true;
     }
     bool active() { return g_on; }
+    bool past16Armed() { return g_past16.armed; }
     bool past16Active() { return g_wotmSlotsPast16; }
 
+    void setPast16Costumes(const uint32_t *ais, int count)
+    {
+        if (g_past16.armed)
+            g_past16Costumes.setPlay(ais, count);
+        else
+            g_past16Costumes.reset();
+    }
+    void past16ToLoadLayout(int extra, const uint32_t *extraCostumes)
+    {
+        if (g_past16.armed)
+            g_past16Costumes.enterLoadLayout(extra, extraCostumes);
+    }
+    void past16ToPlayLayout()
+    {
+        if (g_past16.armed)
+            g_past16Costumes.leaveLoadLayout();
+    }
+
     // the match setup writes m_costume[13..16] into the four borrowed Shell words: their own values are kept first
+    // (past-16 fights use Past16Costumes instead so Shell +0x2C14..+0x2C20 and SoundManager at +0x2C30 are never touched)
     void lendCostumeWords(uint8_t *rdram)
     {
         if (!g_on)
             return;
         g_fight.costumes.giveBack(rdram, wotm::sym::shellInfo);   // a fight whose load never reached InitPlayers
         g_fight.costumes = bf::CostumeLend{};
-        g_fight.costumes.lend(rdram, wotm::sym::shellInfo);
+        if (!g_past16.armed)
+            g_fight.costumes.lend(rdram, wotm::sym::shellInfo);
     }
     // after the match setup wrote them: the fight's costumes, lent again around every later InitPlayers (a retry or rematch calls it in place)
     void keepCostumeWords(uint8_t *rdram)
     {
-        if (g_on)
+        if (g_on && !g_past16.armed)
             g_fight.costumes.keep(rdram, wotm::sym::shellInfo);
     }
     void addFile(uint8_t *rdram, PS2Runtime *runtime, bf::Kind k, uint32_t addr, uint32_t size);
@@ -496,10 +522,210 @@ namespace wotm_bigfight
     Fn g_origInitPlayers = nullptr;
     void initPlayers(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        if (g_on)   // still lent from the match setup on the first; lent again on a retry or rematch
+        if (g_on && !g_past16.armed)   // still lent from the match setup on the first; lent again on a retry or rematch
             g_fight.costumes.lendAgain(rdram, wotm::sym::shellInfo);
         g_origInitPlayers(rdram, ctx, runtime);
-        g_fight.costumes.giveBack(rdram, wotm::sym::shellInfo);
+        if (!g_past16.armed)
+            g_fight.costumes.giveBack(rdram, wotm::sym::shellInfo);
+    }
+
+    // ---- Past-16 AI costumes (up to 23 AI-path entries): supply the real costume at all 5 AI read sites without touching
+    // Shell::m_mode (+0x2C10), +0x2C14..+0x2C20, or SoundManager (+0x2C30).
+    // LoadMonstersDB (0x1A9FBC), LoadTexture (0x1A9A04), LoadResTexture (0x1A95DC): $s3 is 0-based AI index, $a3 is costume.
+    // LoadMonstersDB sprintf (0x1AA010): $s3 is 0-based AI index, $a3 is costume.
+    // InitPlayers -> TheGame::SetAIMonster: $a1 is 0-based AI index, $t0 is costume (installed outside wotmSkins::setAI).
+    Fn g_origFormatFilename1 = nullptr, g_origSprintf = nullptr, g_origSetAIMonster = nullptr;
+
+    void formatFilename1Costume(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_past16.armed && g_past16Costumes.active && ctx->pc == wotm::fn::formatFilename1__5ShellPcPCciT2Q25Shell11_shFileType)
+        {
+            const uint32_t ra = GPR_U32(ctx, 31);
+            if (ra == 0x1A9FBCu || ra == 0x1A9A04u || ra == 0x1A95DCu)
+            {
+                const int ai = static_cast<int>(GPR_U32(ctx, 19));   // $s3
+                SET_GPR_S32(ctx, 7, static_cast<int32_t>(g_past16Costumes.loadAt(ai)));
+            }
+        }
+        g_origFormatFilename1(rdram, ctx, runtime);
+    }
+
+    void sprintfCostume(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_past16.armed && g_past16Costumes.active && ctx->pc == wotm::fn::sprintf && GPR_U32(ctx, 31) == 0x1AA010u)
+        {
+            const int ai = static_cast<int>(GPR_U32(ctx, 19));   // $s3
+            SET_GPR_S32(ctx, 7, static_cast<int32_t>(g_past16Costumes.loadAt(ai)));
+        }
+        g_origSprintf(rdram, ctx, runtime);
+    }
+
+    void setAIMonsterCostume(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_past16.armed && g_past16Costumes.active && ctx->pc == wotm::fn::SetAIMonster__7TheGameiiii)
+        {
+            const int ai = static_cast<int>(GPR_U32(ctx, 5));   // $a1
+            SET_GPR_S32(ctx, 8, static_cast<int32_t>(g_past16Costumes.playAt(ai)));
+        }
+        g_origSetAIMonster(rdram, ctx, runtime);
+    }
+
+    // ---- Hard 24-slot cap on TheGame::AddMonster: never form or write a slot past kMaxSlots24 (24) ----
+    Fn g_origAddMonster = nullptr;
+
+    void addMonsterGuarded(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_wotmSlotsPast16 && ctx->pc == wotm::fn::AddMonster__7TheGameP3_csii)
+        {
+            const uint32_t game = GPR_U32(ctx, 4) & bf::kRamMask;
+            const uint32_t n = FAST_READ32(game + 0x1203D4u);
+            if (!bf::canAddMonster(n, true))
+            {
+                std::fprintf(stderr, "[bigfight] ERROR: AddMonster called at slot %u (table cap %u); stopping\n", n, bf::kMaxSlots24);
+                runtime->requestStop();
+                ret(ctx, -1);
+                return;
+            }
+        }
+        g_origAddMonster(rdram, ctx, runtime);
+    }
+
+    // ---- Widened LevelPickups::s_highlightPickup[16..23] (kExtraHighlights at 0x7F8F780): keeps slots 16..23 off s_activeList ----
+    Fn g_origPickupsInit = nullptr, g_origPickupsPrune = nullptr, g_origPickupsKill = nullptr, g_origComputeHighlight = nullptr,
+       g_origPickUpFeasible = nullptr, g_origPickUpInto = nullptr, g_origPickUpUpdate = nullptr, g_origSeekPickUpUpdate = nullptr,
+       g_origSeekPickUpExit = nullptr;
+
+    void pickupsInit24(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_wotmSlotsPast16 && ctx->pc == wotm::fn::init__12LevelPickups)
+            bf::ExtraHighlights::clear(rdram);
+        g_origPickupsInit(rdram, ctx, runtime);
+    }
+
+    void pickupsPrune24(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_wotmSlotsPast16 && ctx->pc == wotm::fn::prunePickup__12LevelPickupsGQ2t10LinkedList1ZP6Pickup8Iterator)
+            bf::ExtraHighlights::clearMatching(rdram, GPR_U32(ctx, 4));
+        g_origPickupsPrune(rdram, ctx, runtime);
+    }
+
+    void pickupsKill24(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_wotmSlotsPast16 && ctx->pc == wotm::fn::killPickup__12LevelPickupsGQ2t10LinkedList1ZP6Pickup8Iteratori)
+        {
+            const uint32_t n = GPR_U32(ctx, 4), nm = n & bf::kRamMask;
+            const uint32_t pk = nm ? (FAST_READ32(nm) & bf::kRamMask) : 0u;
+            if (pk && FAST_READ32(pk + 0xCu) != 0u)
+                bf::ExtraHighlights::clearMatching(rdram, n);
+        }
+        g_origPickupsKill(rdram, ctx, runtime);
+    }
+
+    void computeHighlight24(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_wotmSlotsPast16 && ctx->pc == wotm::fn::computeHighlight__12LevelPickupsR7Monster)
+        {
+            const uint32_t m = GPR_U32(ctx, 4) & bf::kRamMask;
+            const uint32_t idx = m ? FAST_READ32(m + 0x28u) : 0u;
+            if (idx >= bf::kRetailSlots)
+            {
+                const uint32_t h = bf::ExtraHighlights::get(rdram, idx) & bf::kRamMask;
+                if (h)
+                {
+                    const uint32_t pk = FAST_READ32(h) & bf::kRamMask;
+                    const uint32_t cs = pk ? (FAST_READ32(pk + 0xCu) & bf::kRamMask) : 0u;
+                    if (cs)
+                    {
+                        constexpr uint32_t kOne = 0x3F800000u;
+                        wotm::guestmem::put<uint32_t>(rdram, cs + 0x70u, kOne);
+                        wotm::guestmem::put<uint32_t>(rdram, cs + 0x74u, kOne);
+                        wotm::guestmem::put<uint32_t>(rdram, cs + 0x78u, kOne);
+                    }
+                }
+                const uint32_t sp = (GPR_U32(ctx, 29) & bf::kRamMask) - 0x60u;
+                const uint32_t pA = sp + 0x20u, pB = sp + 0x30u;
+                wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::getAttachRegion__11StatePickUpR8_fvectorT1, {m + 0xDC70u, pA, pB}, sp);
+                const uint32_t next = wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::getClosestPickup__12LevelPickupsR8_fvectorT1, {pA, pB}, sp);
+                bf::ExtraHighlights::set(rdram, idx, next);
+                ctx->pc = GPR_U32(ctx, 31);
+                return;
+            }
+        }
+        g_origComputeHighlight(rdram, ctx, runtime);
+    }
+
+    template <uint32_t Entry, Fn *Orig>
+    void statePickUpBorrow(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_wotmSlotsPast16 && ctx->pc == Entry)
+        {
+            const uint32_t st = GPR_U32(ctx, 4) & bf::kRamMask;
+            const uint32_t m = st ? FAST_READ32(st + 0xCu) : 0u;
+            const bf::HighlightBorrow borrow(rdram, m, false);
+            (*Orig)(rdram, ctx, runtime);
+            return;
+        }
+        (*Orig)(rdram, ctx, runtime);
+    }
+
+    void seekPickUpUpdate24(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_wotmSlotsPast16 && ctx->pc == wotm::fn::updateAction__12AiSeekPickupR2Ai)
+        {
+            const uint32_t ai = GPR_U32(ctx, 5) & bf::kRamMask;
+            const uint32_t m = ai ? FAST_READ32(ai) : 0u;
+            const bf::HighlightBorrow borrow(rdram, m, false);
+            g_origSeekPickUpUpdate(rdram, ctx, runtime);
+            return;
+        }
+        g_origSeekPickUpUpdate(rdram, ctx, runtime);
+    }
+
+    void seekPickUpExit24(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_wotmSlotsPast16 && ctx->pc == wotm::fn::getExitRelevance__12AiSeekPickupR2Ai)
+        {
+            const uint32_t ai = GPR_U32(ctx, 5) & bf::kRamMask;
+            const uint32_t m = ai ? (FAST_READ32(ai) & bf::kRamMask) : 0u;
+            const uint32_t idx = m ? FAST_READ32(m + 0x28u) : 0u;
+            if (idx >= bf::kRetailSlots)
+            {
+                const uint32_t self = GPR_U32(ctx, 4) & bf::kRamMask;
+                const float entryRel = bf::EnemyInfo24::rdf(rdram, self + 0x34u);
+                const float keep = entryRel > 1.0f ? entryRel : 1.0f;
+                float out = keep;
+                if (static_cast<int32_t>(FAST_READ32(self + 0x68u)) <= 0)
+                {
+                    const uint32_t navMode = FAST_READ32(ai + 0x9Cu);
+                    const uint32_t pk = FAST_READ32(self + 0x60u) & bf::kRamMask;
+                    if (navMode == 2u || !pk || FAST_READ32(pk + 0xCu) == 0u || FAST_READ32(pk + 0xD8u) != 0u)
+                        out = 0.0f;
+                    else
+                    {
+                        const int32_t counter = static_cast<int32_t>(FAST_READ32(self + 0x64u));
+                        const uint32_t st = FAST_READ32(m + 0x34u) & bf::kRamMask;
+                        if (counter > 0 && (!st || FAST_READ32(st) != 5u))
+                            out = 0.0f;
+                        else if (navMode == 1u && bf::ExtraHighlights::get(rdram, idx) == 0u)
+                            out = 0.0f;
+                        else
+                        {
+                            const uint32_t game = FAST_READ32(wotm::sym::game) & bf::kRamMask;
+                            if (game && FAST_READ32(game + 0x1203D0u) == 7u)
+                            {
+                                const float losDist = bf::EnemyInfo24::rdf(rdram, 0x6F79F8u);
+                                if (bf::EnemyInfo24::closestMonster(rdram, game, m, losDist, bf::EnemyInfo24::kWithLos) == 0u)
+                                    out = 0.0f;
+                            }
+                        }
+                    }
+                }
+                ctx->f[0] = out;
+                ctx->pc = GPR_U32(ctx, 31);
+                return;
+            }
+        }
+        g_origSeekPickUpExit(rdram, ctx, runtime);
     }
 
     // ---- sceCdRead(lsn, sectors, buf, mode): every disc file the game loads goes through it. In a big fight a read onto the tables'
@@ -632,6 +858,7 @@ namespace wotm_bigfight
                 for (uint32_t i = 0; i < bf::kExtraSlotCount; ++i)
                     wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::initBeforeDbLoad__7Monster, {bf::kExtraSlots + i * bf::kSlotStride});
                 bf::clearExtraArrays(rdram);
+                bf::ExtraHighlights::clear(rdram);
             }
         }
         g_origGameInitBeforeDbLoad(rdram, ctx, runtime);
@@ -693,5 +920,34 @@ namespace wotm_bigfight
             runtime.registerFunction(wotm::fn::resetShellSoundFlags__10ShellSound, &resetShellSoundFlags);
         if ((g_origUpdateOpponentList = runtime.lookupFunction(wotm::fn::updateOpponentList__2Ai)))
             runtime.registerFunction(wotm::fn::updateOpponentList__2Ai, &aiUpdateOpponentList);
+        if ((g_origFormatFilename1 = runtime.lookupFunction(wotm::fn::formatFilename1__5ShellPcPCciT2Q25Shell11_shFileType)))
+            runtime.registerFunction(wotm::fn::formatFilename1__5ShellPcPCciT2Q25Shell11_shFileType, &formatFilename1Costume);
+        if ((g_origSprintf = runtime.lookupFunction(wotm::fn::sprintf)))
+            runtime.registerFunction(wotm::fn::sprintf, &sprintfCostume);
+        if ((g_origSetAIMonster = runtime.lookupFunction(wotm::fn::SetAIMonster__7TheGameiiii)))
+            runtime.registerFunction(wotm::fn::SetAIMonster__7TheGameiiii, &setAIMonsterCostume);
+        if ((g_origAddMonster = runtime.lookupFunction(wotm::fn::AddMonster__7TheGameP3_csii)))
+            runtime.registerFunction(wotm::fn::AddMonster__7TheGameP3_csii, &addMonsterGuarded);
+        if ((g_origPickupsInit = runtime.lookupFunction(wotm::fn::init__12LevelPickups)))
+            runtime.registerFunction(wotm::fn::init__12LevelPickups, &pickupsInit24);
+        if ((g_origPickupsPrune = runtime.lookupFunction(wotm::fn::prunePickup__12LevelPickupsGQ2t10LinkedList1ZP6Pickup8Iterator)))
+            runtime.registerFunction(wotm::fn::prunePickup__12LevelPickupsGQ2t10LinkedList1ZP6Pickup8Iterator, &pickupsPrune24);
+        if ((g_origPickupsKill = runtime.lookupFunction(wotm::fn::killPickup__12LevelPickupsGQ2t10LinkedList1ZP6Pickup8Iteratori)))
+            runtime.registerFunction(wotm::fn::killPickup__12LevelPickupsGQ2t10LinkedList1ZP6Pickup8Iteratori, &pickupsKill24);
+        if ((g_origComputeHighlight = runtime.lookupFunction(wotm::fn::computeHighlight__12LevelPickupsR7Monster)))
+            runtime.registerFunction(wotm::fn::computeHighlight__12LevelPickupsR7Monster, &computeHighlight24);
+        if ((g_origPickUpFeasible = runtime.lookupFunction(wotm::fn::transitionFeasible__11StatePickUp)))
+            runtime.registerFunction(wotm::fn::transitionFeasible__11StatePickUp,
+                                     &statePickUpBorrow<wotm::fn::transitionFeasible__11StatePickUp, &g_origPickUpFeasible>);
+        if ((g_origPickUpInto = runtime.lookupFunction(wotm::fn::transitionInto__11StatePickUp)))
+            runtime.registerFunction(wotm::fn::transitionInto__11StatePickUp,
+                                     &statePickUpBorrow<wotm::fn::transitionInto__11StatePickUp, &g_origPickUpInto>);
+        if ((g_origPickUpUpdate = runtime.lookupFunction(wotm::fn::update__11StatePickUp)))
+            runtime.registerFunction(wotm::fn::update__11StatePickUp,
+                                     &statePickUpBorrow<wotm::fn::update__11StatePickUp, &g_origPickUpUpdate>);
+        if ((g_origSeekPickUpUpdate = runtime.lookupFunction(wotm::fn::updateAction__12AiSeekPickupR2Ai)))
+            runtime.registerFunction(wotm::fn::updateAction__12AiSeekPickupR2Ai, &seekPickUpUpdate24);
+        if ((g_origSeekPickUpExit = runtime.lookupFunction(wotm::fn::getExitRelevance__12AiSeekPickupR2Ai)))
+            runtime.registerFunction(wotm::fn::getExitRelevance__12AiSeekPickupR2Ai, &seekPickUpExit24);
     }
 }
