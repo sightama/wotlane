@@ -47,7 +47,9 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
 - **Front panel loading:** Single player, Host online and Join are `disabled` in the HTML and `front.js` enables them in the same step that attaches
   their handlers, so no press lands on a dead button. `index.html` preloads every module `front.js` imports, directly or not
   (`<link rel="modulepreload">`; `web/page_startup.test.mjs` fails when the list and the import graph differ). The card is anchored to the top of
-  the screen, the device note and the Firefox tip sit below the actions, and the open lobbies area is there from the start with
+  the screen (on a phone held sideways, 500 px tall or less and 640 px wide or more, it drops the banner and the tagline and puts the
+  choices in two columns, Single player and the world on the left and Play online on the right, so all of them show without scrolling:
+  `node tools/browser_mp_test/front_fold.mjs`), the device note and the Firefox tip sit below the actions, and the open lobbies area is there from the start with
   "Looking for open lobbies…" and room for the two-line empty message; it stays on the page, greyed while a join is under way and with a
   message in its place when the server cannot give the list, so no control above it moves after the first paint (the controls below it move when several lobbies arrive). A button shows a pressed
   state at once (`:active`, `touch-action: manipulation`), and Host and Join say what they are doing in the status line. Join global world,
