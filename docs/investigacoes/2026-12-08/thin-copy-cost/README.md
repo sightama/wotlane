@@ -1,0 +1,53 @@
+# The server copy's cost with thin streams (2026-12-08)
+
+Is the copy's thin-stream work a real limit at 16 seats, or was the copy falling behind on the server clock (#425's A/B) this Mac's
+load? Measured with `tools/thin_copy_cost.sh` on the M1 Max, in an exclusive heavy-run slot, two rounds in rotating order, 90 s per run.
+Every run is `tools/headless_cost.sh`: headless, silent, unpaced, 30 Hz, AI on every seat, Tsunopolis, the copy's view
+(`WOTM_LOCALPLAYER=1`). The thin runs use `WOTM_THIN_STREAM=1` with no match, which now takes its followed seats from
+`WOTM_THIN_SEATS` (nothing is sent; the server's packing is not the copy's cost).
+
+## CPU per frame, offline
+
+Process CPU per frame (all threads), median of the 600-frame windows, mean of the two rounds; the parts from the `[thin]` lines.
+
+| Setup | 8 seats | 16 seats |
+|---|---|---|
+| the game alone (no capture) | 7.66 ms | 10.92 ms |
+| seat 1 captured and recorded | 7.91 ms (record 0.15) | 12.03 ms (record 0.21) |
+| every other seat followed too | 10.11 ms | 16.43 ms |
+| the same, area of interest 1500 | 9.50 ms | 15.99 ms |
+
+Every other seat followed (the worst case: each thin client on a different seat), 16 seats: the other 15 seats cost 4.40 ms a frame,
+of which recording 2.43 ms and collecting the 12 chase cameras' scenes 1.60 ms; at 8 seats 2.20 ms (recording 0.89, 4 chase cameras
+0.41). Seat 1's own capture costs 0.25 ms at 8 seats and 1.1 ms at 16. The area of interest saves 0.4 to 0.6 ms (smaller records; the
+cut itself is cheap).
+
+## Against the 33 ms frame
+
+A C4D core runs this code as fast as an M1 Max core, and a copy paced at 30 Hz online costs about 1.59 times its unpaced offline frame
+on a C4D core (`docs/investigacoes/2026-12-05/server-sim/README.md`, sections 9 and 10; measured at 8 monsters with no thin streams,
+so applying it here is an estimate). Its rule for a copy: busy at most about half a core, so that it catches up after a stall (a hash 5
+s late takes it out).
+
+| Fight, every seat followed | Offline | Online, estimated (x 1.59) | Share of one core at 30 Hz |
+|---|---|---|---|
+| 8 seats | 10.1 ms | 16 ms | 49% |
+| 16 seats | 16.4 ms | 26 ms | 79% |
+| 16 seats, the game alone | 10.9 ms | 17 ms | 52% |
+
+So 16 seats with every seat streamed fits one core (26 of 33 ms) but not the half-core headroom; 8 seats sits at the bar. With fewer
+thin clients the cost falls by about 0.3 ms a frame per followed seat. In #425's A/B the copy fell behind on the server clock in both
+plain wip/browser and #425 at loads of 17 to 37, and kept 30 fps in every run of both at load 11 to 12: there the limit was this Mac's
+other work. On a dedicated core the 16-seat worst case leaves about 7 ms a frame, a thin margin for catching up.
+
+## Cheapest cuts, at 16 seats with every seat followed
+
+| Cut | Saves on the game thread | What it costs |
+|---|---|---|
+| Record on a second thread (the snapshot is the copy's own once captured; its particle RAM is a shadow copy) | about 2.6 ms (all recording): 16.4 to 13.8 ms offline, about 22 ms online | a thread and a queue of one frame per seat; the frames leave one frame later; about 100 lines in `wotm_thin.inc` |
+| Chase seats every second frame (15 frames a second for their thin clients) | about 1.8 ms (half of the chase collection and of their recording) | those seats' thin clients see 15 fps (interpolation would hide some of it) |
+| Every other seat at 15 frames a second | about 2.2 ms | the same for seats 2 to 16 |
+
+The second thread keeps every client at 30 fps and takes the most off the game thread, which is what has to keep up; it brings the
+16-seat worst case near the half-core bar (22 ms of 33 online). The frame-rate cuts are a few lines each and can follow if more is
+needed. None of these is needed for 8 seats today.
