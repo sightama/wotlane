@@ -4,6 +4,7 @@
 import http.server
 import json
 import os
+import shutil
 import signal
 import socket
 import socketserver
@@ -681,6 +682,135 @@ class CopyVmTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("budget-exhausted", r.stderr)
         self.assertEqual(self.gce.state.instances[spare]["status"], "TERMINATED")
+
+    def lock_pid_reader(self, block_when):
+        """Put a stand-in cat first on PATH that logs each read of .lock/pid (one line per read) and blocks one of them until the release
+        file exists: with block_when "first", the first read, after printing the pid; with "missing", the first read of a missing pid.
+
+        Returns (env_extra, reads, blocked, release)."""
+        fake_bin = Path(self.tmp.name) / "bin"
+        fake_bin.mkdir(exist_ok=True)
+        reads = Path(self.tmp.name) / "pid_reads"
+        blocked = Path(self.tmp.name) / "pid_read_blocked"
+        release = Path(self.tmp.name) / "pid_read_release"
+        condition = '[ ! -e "$blocked" ]' if block_when == "first" else '[ ! -e "$blocked" ] && [ ! -e "$1" ]'
+        fake = fake_bin / "cat"
+        # Waits at most ~10 s for the release file, so a test that never sends it leaves no process behind
+        fake.write_text(
+            "#!/bin/sh\n"
+            f'blocked="{blocked}"\n'
+            'case "$*" in\n'
+            "    */.lock/pid)\n"
+            f'        echo read >>"{reads}"\n'
+            f"        if {condition}; then\n"
+            '            /bin/cat "$@"; rc=$?\n'
+            '            : >"$blocked"\n'
+            "            n=0\n"
+            f'            while [ ! -e "{release}" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done\n'
+            "            exit $rc\n"
+            "        fi ;;\n"
+            "esac\n"
+            'exec /bin/cat "$@"\n',
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        env_extra = {"PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}"}
+        return env_extra, reads, blocked, release
+
+    def reads_of(self, reads):
+        return len(reads.read_text(encoding="utf-8").splitlines()) if reads.exists() else 0
+
+    def wait_until(self, cond, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while not cond() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return cond()
+
+    def take_lock_as(self, pid):
+        """Stand in for another run that takes the state lock: a fresh .lock directory, with `pid` in it unless None. With None and a lock
+        there, its pid goes in place (the directory changes as a fresh one would, with no moment without a lock for copy_vm.sh to take)."""
+        lock = self.state_dir / ".lock"
+        if pid is None and lock.exists():
+            (lock / "pid").unlink(missing_ok=True)
+            return
+        if lock.exists():
+            shutil.rmtree(lock)
+        lock.mkdir(parents=True)
+        if pid is not None:
+            (lock / "pid").write_text(f"{pid}\n", encoding="utf-8")
+
+    def test_a_run_that_judged_a_lock_stale_never_removes_a_fresh_one(self):
+        # This run reads a dead holder's pid; before it acts, another run reaps that lock and takes its own. It must leave that one alone
+        self.take_lock_as(999999)
+        env_extra, reads, blocked, release = self.lock_pid_reader("first")
+        holder = subprocess.Popen(["sleep", "60"])
+        proc = subprocess.Popen(["/bin/sh", str(SCRIPT), "start"], env=self.script_env(env_extra),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.assertTrue(self.wait_until(blocked.exists), "copy_vm.sh never read the lock's pid")
+            self.take_lock_as(holder.pid)
+            release.touch()
+            seen = self.reads_of(reads)
+            self.wait_until(lambda: self.reads_of(reads) >= seen + 2 or proc.poll() is not None)   # it looked at the lock again
+            pid_file = self.state_dir / ".lock" / "pid"
+            self.assertTrue(pid_file.exists(), "the fresh lock was removed")
+            self.assertEqual(pid_file.read_text(encoding="utf-8").strip(), str(holder.pid))
+            shutil.rmtree(self.state_dir / ".lock")   # the other run is done
+            self.assertEqual(proc.wait(timeout=15), 0)
+        finally:
+            for p in (proc, holder):
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(timeout=5)
+
+    def test_a_lock_without_its_pid_yet_is_not_stale_after_waiting_on_another(self):
+        # This run waits on a live holder for a few looks; that holder is done and another run takes the lock, which has no pid for the
+        # moment between its mkdir and its pid. The looks spent on the first holder must not make the fresh lock look abandoned
+        holder = subprocess.Popen(["sleep", "60"])
+        self.take_lock_as(holder.pid)
+        env_extra, reads, blocked, release = self.lock_pid_reader("missing")
+        other = subprocess.Popen(["sleep", "60"])
+        proc = subprocess.Popen(["/bin/sh", str(SCRIPT), "start"], env=self.script_env(env_extra),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.assertTrue(self.wait_until(lambda: self.reads_of(reads) >= 3), "copy_vm.sh never waited on the holder")
+            self.take_lock_as(None)
+            self.wait_until(lambda: blocked.exists() or proc.poll() is not None or not (self.state_dir / ".lock").exists())
+            if (self.state_dir / ".lock").exists() and not (self.state_dir / ".lock" / "pid").exists():
+                (self.state_dir / ".lock" / "pid").write_text(f"{other.pid}\n", encoding="utf-8")
+            release.touch()
+            seen = self.reads_of(reads)
+            self.wait_until(lambda: self.reads_of(reads) >= seen + 1 or proc.poll() is not None)   # it looked at the lock again
+            pid_file = self.state_dir / ".lock" / "pid"
+            self.assertTrue(pid_file.exists(), "the fresh lock was removed")
+            self.assertEqual(pid_file.read_text(encoding="utf-8").strip(), str(other.pid))
+            shutil.rmtree(self.state_dir / ".lock")   # the other run is done
+            self.assertEqual(proc.wait(timeout=15), 0)
+        finally:
+            for p in (proc, holder, other):
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(timeout=5)
+
+    def test_lock_without_pid_left_by_sigkill_is_cleared(self):
+        # a run killed with SIGKILL between its mkdir and its pid leaves a lock with no pid that never changes: the next run clears it
+        self.take_lock_as(None)
+        old = time.time() - 60
+        os.utime(self.state_dir / ".lock", (old, old))
+        r = self.run_script("budget")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.state_dir / ".lock").exists())
+
+    def test_reap_lock_left_by_sigkill_does_not_block_recovery(self):
+        # a reaper killed with SIGKILL while it held the reap lock leaves it behind with its pid: the next run clears it, then the stale lock
+        self.take_lock_as(999999)
+        reap = self.state_dir / ".lock.reap"
+        reap.mkdir()
+        (reap / "pid").write_text("999998\n", encoding="utf-8")
+        r = self.run_script("budget")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.state_dir / ".lock").exists())
+        self.assertFalse(reap.exists())
 
     def test_stale_curl_cfg_removed_on_next_run(self):
         lock_dir = self.state_dir / ".lock"
