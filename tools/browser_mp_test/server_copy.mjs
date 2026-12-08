@@ -30,6 +30,7 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
                        camera), and its mouse and right stick turn the camera (WOTM_ORBITMOUSE, WOTM_RIGHTSTICK): its local camera
                        must turn ahead of the copy's, its turn math must give the copy's turn between two frames, and a press must
                        show at once
+  --thin-firefox       the thin pages in Firefox instead of --browser (a phone-sized page with touch; Firefox has no mobile mode)
   --copy-exe <program>  what the server runs as its copy (default: the runtime's wotm; tools/linux_copy.sh: the x86-64 Linux build)
   --join-after S       seconds of fight before a joiner page comes (default 30; 0: none): its state must come from the copy alone
   --run S              seconds of fight after that (default 60)    --delay F  the server's fixed input delay (default 3)
@@ -44,6 +45,7 @@ const { values: v } = parseArgs({
     'desync-at': { type: 'string' }, 'join-after': { type: 'string', default: '30' }, run: { type: 'string', default: '60' }, 'copy-exe': { type: 'string' },
     clock: { type: 'boolean', default: false }, thin: { type: 'boolean', default: false }, 'load-bots': { type: 'string', default: '0' },
     'thin-player': { type: 'boolean', default: false }, 'thin-start': { type: 'boolean', default: false },
+    'thin-firefox': { type: 'boolean', default: false },
     natives: { type: 'string', default: '0' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] },
     help: { type: 'boolean', default: false },
@@ -113,8 +115,11 @@ async function joinWorld(browser, name, monster, env = {}) {
 
 // a thin spectator: a phone-sized page (touch, mobile) that watches the world's fight with ?thin=1, so it draws the copy's frames
 // a thin player: a phone-sized page with ?thin=1 that joins the world's fight as a player (the server makes it one on the server clock)
+// (Firefox has no mobile mode: there the page is phone-sized with touch only)
+const phoneContext = (browser) => browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, deviceScaleFactor: 2,
+  ...(browser.browserType().name() === 'firefox' ? {} : { isMobile: true }) });
 async function joinThinPlayer(browser, name, monster, env = {}) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const context = await phoneContext(browser);
   await context.addInitScript(envInit, env);
   const page = await context.newPage();
   const errors = [];
@@ -128,7 +133,7 @@ async function joinThinPlayer(browser, name, monster, env = {}) {
 }
 
 async function watchThin(browser, name) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const context = await phoneContext(browser);
   await context.addInitScript(envInit, { WOTM_DUSTLOG: '1' });   // a line per rebuild of the smoke texture (its phase)
   await context.addInitScript(audioProbe);   // what the game writes to its audio output, heard or not (the browser is muted)
   const page = await context.newPage();
@@ -177,7 +182,8 @@ try {
   const thinAtStart = v['thin-player'] && v['thin-start'];
   const mouseTurns = Array.from({ length: 12 }, (_, k) => `${300 + 120 * k}:60:${k % 2 ? -12 : 12}:${k % 4 < 2 ? 3 : -3}`).join(';');
   const stickTurns = Array.from({ length: 12 }, (_, k) => `${360 + 120 * k}:60:${[255, 0, 200, 60, 240, 20][k % 6]}:${[60, 200, 128, 30, 226, 100][k % 6]}`).join(';');
-  const thinBrowser = thinAtStart ? await browserFor(v.browser) : null;
+  const thinEngine = v['thin-firefox'] ? 'firefox' : v.browser;
+  const thinBrowser = thinAtStart ? await browserFor(thinEngine) : null;
   const [startThin, ...memberPages] = await Promise.all([
     thinAtStart ? joinThinPlayer(thinBrowser, 'P1', '9', { WOTM_ORBITMOUSE: mouseTurns, WOTM_RIGHTSTICK: stickTurns }) : null,
     ...memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {}))]);
@@ -215,7 +221,7 @@ try {
 
   let thin = null;
   if (v.thin) {
-    thin = await watchThin(await browserFor(v.browser), 'T1');
+    thin = await watchThin(await browserFor(thinEngine), 'T1');
     const until = Date.now() + 240000;
     while (Date.now() < until && !/\[thin\] frame \d+: 300 frames drawn/.test(await thin.gameLog())) await sleep(2000);
     check('the thin spectator got its MATCH thin=1 and stopped its game at the fight\'s first frame',
@@ -276,7 +282,7 @@ try {
       seated = names.includes('P1') ? [null, String(names.indexOf('P1') + 1)] : null;
       check('the thin player holds a seat from the start', !!seated && Number(seated[1]) <= 4, names.join(',') || 'no fight line');
     } else {
-      thinPlayer = await joinThinPlayer(await browserFor(v.browser), 'P1', '9');
+      thinPlayer = await joinThinPlayer(await browserFor(thinEngine), 'P1', '9');
       const until = Date.now() + 120000;
       while (Date.now() < until && !/P1 takes seat \d+ over/.test(serverLog())) await sleep(2000);
       seated = /P1 takes seat (\d+) over[^\n]*/.exec(serverLog());

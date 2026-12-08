@@ -679,7 +679,8 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
   only. A frame is recorded quantized (`native/runtime/wotm_thin.inc`, `wotm_scenestream.hpp`): a world item's affine matrix as its
   3 x 3 part in half floats and its translation in sixteenths of a unit (a matrix past what those hold goes whole), sprite and shadow
-  positions in sixteenths, colors and the other floats of a draw item or a sprite as halves. What stays whole: the matrices of the
+  positions in sixteenths, colors and the other floats of a draw item or a sprite as halves (a point light's position and falloff go
+  whole when a half cannot hold them). What stays whole: the matrices of the
   lists the game places in front of the camera (sky, buttons, HUD), a draw item's fade and UV offset, and the HUD's screen positions.
   Each value comes back the same once quantized, so a frame recorded again from one played back has the same bytes. Of the enemy
   bars (`WOTM_ENEMYBARS`), only the copy's own view's go: its game builds them for each of its 4 views, and a thin spectator draws the
@@ -697,6 +698,12 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   engine steps on time, since its game has no frames. The mix is the copy's view's, like the picture. A stream that began before the
   spectator came (the stage's music) starts from its beginning. A frame whose sounds are neither a bank's sound nor a stream, a
   stream outside the groups or a value outside 16 bits is refused.
+  A thin spectator takes every frame as untrusted bytes: it plays one only whole, of this build's layout, with nothing the copy never
+  records, or refuses it. A palette has exactly the 32 matrices a skinned item's bones index; at most `kMaxPalettes`, `kMaxRects`,
+  `kMaxPolys`, `kMaxText` and `kMaxAnchors` of each list; a particle system of `fx[]` at most once; a particle RAM range inside the
+  RAM; and its particle bytes go into its copy of the RAM only once the whole frame was read. The smoke texture's step count is held
+  to `wotm::dust::kMaxLoop`. Check: `tools/thin_hostile_selftest.sh` (`WOTM_THIN_HOSTILE`: frames made hostile from a captured one
+  are refused with the particle RAM left as it was).
 - **The server** keeps the newest whole frame, while some thin spectator watches, and sends each one a frame a part at a time, every
   part once its connection took the one before (`Server::sendScenes`, as the state's parts go: a WebSocket may hold
   `LineSocket::kMaxQueued`, 256 KB, and a frame can be bigger); a frame on its way is finished, then the newest goes. A slow device gets
