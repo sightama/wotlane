@@ -227,7 +227,7 @@ static void playRange(In &in, uint32_t fxRamSize, std::vector<PlayedRange> &rang
 // A thin spectator's copy of the particle RAM (the round trip's too): played frames write what their particles' drawing reads into it
 static uint8_t *particleRam()
 {
-    static const std::unique_ptr<uint8_t[]> ram(new uint8_t[PS2_RAM_SIZE]());
+    static const std::unique_ptr<uint8_t[]> ram(new uint8_t[wotm::Particles::kShadowBytes]());
     return ram.get();
 }
 // a count read from the bytes, refused past what they could hold (every element takes more than a byte); the elements are then read
@@ -480,7 +480,7 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSo
         return false;
     std::vector<PlayedRange> ranges;
     for (uint32_t i = 0; i < n && in.ok(); ++i)
-        playRange(in, PS2_RAM_SIZE, ranges);
+        playRange(in, wotm::Particles::kShadowBytes, ranges);
     in(s.fxCam);
     in(more.sound);
     in(more.turn);
@@ -494,11 +494,11 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSo
     // shadowRam writes the views' previous matrices over their range: the copy's, which came in it. Without a shadow copy (all of them
     // still held) no particles: the drawing would read the game's RAM, stopped at the fight's first frame
     if (!s.fx.empty())
-        s.fxRam = wotm::Particles::shadowRam(wotm::Ram{fxRam, PS2_RAM_SIZE}, s.fx,
+        s.fxRam = wotm::Particles::shadowRam(wotm::Ram{fxRam, wotm::Particles::kShadowBytes}, s.fx,
                                              reinterpret_cast<const float *>(fxRam + wotm::fxaddr::viewPrevMat));
     if (!s.fxRam)
         s.fx.clear();
-    s.fxRamSize = s.fxRam ? PS2_RAM_SIZE : 0;
+    s.fxRamSize = s.fxRam ? wotm::Particles::kShadowBytes : 0;
     s.fxDust = s.fxRam != nullptr;   // the dust texture's inputs came in the ranges
     return true;
 }
@@ -616,7 +616,7 @@ static void hostileSelfTest(const wotm::Snapshot &s, const TextAndSound &more, i
     auto ramHash = [] {
         const uint8_t *r = particleRam();
         uint64_t h = 1469598103934665603ull;
-        for (size_t i = 0; i + 8 <= PS2_RAM_SIZE; i += 8)
+        for (size_t i = 0; i + 8 <= wotm::Particles::kShadowBytes; i += 8)
         {
             uint64_t v;
             std::memcpy(&v, r + i, sizeof v);

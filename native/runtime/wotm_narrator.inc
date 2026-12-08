@@ -96,8 +96,15 @@ static const char *levelName(int level)
 // Plays the first file found from the list (nullptr-terminated). Called from the EE thread.
 static void play(const char *const *names)
 {
-    if (!wotm::settings::on(wotm::settings::Announcer) || !IsAudioDeviceReady())
+    if (!wotm::settings::on(wotm::settings::Announcer))
         return;
+#if defined(WOTM_HAVE_SND)
+    if (!wotm::snd::ensureAudioDevice())   // raylib's device opens here, the first time the narrator speaks
+        return;
+#else
+    if (!IsAudioDeviceReady())
+        return;
+#endif
     std::lock_guard<std::mutex> lk(g_m);
     Sound *s = nullptr;
     for (const char *const *n = names; *n && !s; ++n)

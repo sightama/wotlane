@@ -45,6 +45,8 @@ PRESENTATION = (
     'native/wotm_framephase.hpp', 'native/wotm_windowfit.hpp', 'native/wotm_pauseview.hpp', 'native/wotm_latency.hpp',
     # the browser's sound output: the AudioWorklet and the ring the engine's mixed frames go through (the engine's state is in wotm_snd.hpp)
     'native/wotm_snd_web.hpp',
+    # raylib's audio device opened on first use: output only, no game state
+    'native/wotm_lazydevice.hpp',
     # the autosave icon: spins in a corner of the window; it only reads the save counter and the disc's ICON.ICO
     'native/wotm_saveicon.hpp',
     # the score the page's result card reads: it only reads guest RAM and publishes copies for the page

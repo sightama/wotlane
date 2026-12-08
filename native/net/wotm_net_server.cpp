@@ -1932,7 +1932,8 @@ namespace wotm_net
     }
 
     // each poll: a name that joins the world for the first time (or after kWorldNameForget away) starts active; a member or watcher
-    // that did nothing for worldIdleMs is taken out (IDLE <code> <minutes>), unless it is in a running fight
+    // that did nothing for worldIdleMs is taken out (IDLE <code> <minutes>), unless it is in the fight (playing
+    // or receiving it as a watcher, while it loads or runs): watching is presence, and only the play keeps the copy VM up
     void Server::tickWorldIdle()
     {
         if (!cfg_.world || lobbies_.empty())
@@ -1956,13 +1957,12 @@ namespace wotm_net
         }
         if (cfg_.worldIdleMs <= 0)
             return;
-        const bool running = l.match && l.match->started;
         const std::vector<int> members = l.members;
         for (int ci : members)
         {
             Conn &c = *conns_[static_cast<size_t>(ci)];
             const auto it = worldNames_.find(c.name);
-            if ((running && nameInMatch(l, c.name, c.watcher)) || it == worldNames_.end() ||
+            if (nameInMatch(l, c.name, c.watcher) || it == worldNames_.end() ||
                 now - it->second.activeAt < std::chrono::milliseconds(cfg_.worldIdleMs))
                 continue;
             const int minutes = (cfg_.worldIdleMs + 59999) / 60000;
@@ -4632,6 +4632,8 @@ namespace wotm_net
                         c.slack.assign(m->slots.size(), {});
                         c.advice.assign(m->slots.size(), {});
                         c.behindSince.assign(m->slots.size(), Clock::time_point{});
+                        c.firstRan = st.delay + std::min<uint32_t>(2u, st.delay);
+                        c.ranSince.assign(m->slots.size(), Clock::time_point{});
                         c.last.assign(m->slots.size(), PadState{});
                     }
                     m->started = true;
@@ -4804,16 +4806,24 @@ namespace wotm_net
     {
         const Clock::time_point now = Clock::now();
         Match::ClockState &c = m.clock;
+        // A member's game ran its first fight frame once it proposed the frames sampled at the end of its first two (one with a delay
+        // of 1). The first goes out before the page has drawn that frame, and a page drawing in software can take seconds on its first
+        // draw: a clock started on the first proposal alone, or a grace counted from it, takes that member out before it has drawn
+        bool all = true;
+        for (size_t i = 0; i < m.slots.size(); ++i)
+        {
+            const Slot &s = m.slots[i];
+            if (!s.peer || s.gone || s.bot || c.ranSince[i] != Clock::time_point{})
+                continue;
+            if (c.proposals[i].next() >= c.firstRan)
+                c.ranSince[i] = now;
+            else
+                all = false;
+        }
         if (!c.moving)
         {
-            bool all = true;   // every member's first proposal came
-            for (size_t i = 0; i < m.slots.size(); ++i)
-            {
-                const Slot &s = m.slots[i];
-                if (s.peer && !s.gone && !s.bot && c.proposals[i].next() <= c.sealed)
-                    all = false;
-            }
-            if (!all && now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartTimeoutMs))
+            // every member's game there, or clockStartWaitMs: one slow device holds nobody back, it catches up on the sealed frames
+            if (!all && now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartWaitMs))
                 return;
             c.moving = true;
             c.movingSince = now;
@@ -4825,16 +4835,30 @@ namespace wotm_net
         }
         for (int n = 0; n < kClockSealsPerTick && now >= clockDeadline(m, c.sealed); ++n)
             sealFrame(m);
-        if (now - c.movingSince < std::chrono::milliseconds(cfg_.clockGraceMs))
-            return;
         // A member whose inputs trail the sealed frames by more than clockBehindMs, and still do clockBehindMs later: its game fell behind
         // the clock (stopped, in the background, too slow) or it does not acknowledge what it gets. A member that catches up within that
-        // time stays: after the server's own stall every member is behind until the burst of frames reaches it
+        // time stays: after the server's own stall every member is behind until the burst of frames reaches it. Not in the first
+        // clockGraceMs after both the frames moving and the member's own first frame; a member whose game never ran its first frame is
+        // taken out clockStartTimeoutMs after the start
         const uint32_t limit = static_cast<uint32_t>(cfg_.clockBehindMs / proto::frameMs(m.step));
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
             Slot &s = m.slots[i];
             if (!s.peer || s.gone || s.bot)
+                continue;
+            if (c.ranSince[i] == Clock::time_point{})
+            {
+                if (now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartTimeoutMs))
+                    continue;
+                send(s.peer, proto::kControl,
+                     proto::encode(proto::Reject{"you were taken out of the match: your game did not start the fight in time (the others play on)"}), true);
+                log("lobby %s: %s's game did not run its first fight frame within %d ms: taken out", l.code.c_str(), s.name.c_str(),
+                    cfg_.clockStartTimeoutMs);
+                diagEvent(l, "event=dropped player=" + s.name + " reason=no_first_frame");
+                dropSlot(m, static_cast<int>(i));
+                continue;
+            }
+            if (now - std::max(c.movingSince, c.ranSince[i]) < std::chrono::milliseconds(cfg_.clockGraceMs))
                 continue;
             const uint32_t next = std::min(c.proposals[i].next(), watcherNeed(m, s));
             if (c.sealed <= next + limit)

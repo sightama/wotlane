@@ -14,6 +14,7 @@ namespace wotm::snd::web {
 constexpr u32 kRingFrames = 16384;    // 0.34 s; a power of two (the counters wrap at 2^32)
 constexpr u32 kPrebufferLocked = 1024;   // frames queued before the worklet starts playing, in an online match: a frame is 800, and every frame of head start is a frame of delay
 constexpr u32 kPrebufferFree = 2400;     // offline (50 ms: about what two ScriptProcessor buffers held; the engine's own thread keeps 100 ms queued)
+constexpr u32 kAheadFree = 4800;          // offline: what the engine's output thread keeps queued (100 ms); the worklet does not count it as excess
 constexpr u32 kHeader = 64;           // where the frames start in the ring (web/snd_worklet.js RING_HEADER)
 
 // Two counters that only go up (frames written by the game thread, frames read by the worklet), a status the page sets (0 starting, 1
@@ -49,7 +50,7 @@ static_assert(std::atomic<u32>::is_always_lock_free, "the worklet reads the coun
 // Makes the audio context and the worklet node (both asynchronous: the ring is written meanwhile, and the worklet plays from where it
 // finds it). 0 when this browser can't run the worklet on the game's memory. The page's `Module.wotmAudio` collects what the worklet
 // reports (web/diag.js reads it): buffers it made, underruns, overruns, the loudness it played, the most frames it had queued.
-EM_JS(int, wotm_snd_worklet_start, (int ring, int frames, int prebuffer), {
+EM_JS(int, wotm_snd_worklet_start, (int ring, int frames, int prebuffer, int ahead), {
     if (typeof AudioWorkletNode === 'undefined' || typeof SharedArrayBuffer === 'undefined' || !(HEAPU8.buffer instanceof SharedArrayBuffer)) return 0;
     const Context = typeof AudioContext !== 'undefined' ? AudioContext : webkitAudioContext;
     const status = (v) => Atomics.store(HEAP32, (ring + 8) >> 2, v);   // the ring's status word: the game thread reads it
@@ -64,12 +65,15 @@ EM_JS(int, wotm_snd_worklet_start, (int ring, int frames, int prebuffer), {
     gain.connect(ctx.destination);
     a.gain = gain;
     const unlock = () => { if (ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => {}); };   // suspended, or Safari's interrupted
-    ctx.onstatechange = () => { a.state = ctx.state; };
+    ctx.onstatechange = () => {
+        a.state = ctx.state;
+        if (ctx.state === 'running' && a.node) a.node.port.postMessage('resumed');   // the frame count stood still while it was suspended: the worklet cannot tell that what queued is old
+    };
     for (const type of ['pointerdown', 'keydown', 'touchend']) document.addEventListener(type, unlock, { passive: true });
     ctx.audioWorklet.addModule(new URL('snd_worklet.js', document.baseURI).href).then(() => {
         const node = new AudioWorkletNode(ctx, 'wotm-sound', {
             numberOfInputs: 0, outputChannelCount: [2],
-            processorOptions: { buffer: HEAPU8.buffer, ringPtr: ring, frames, prebuffer },
+            processorOptions: { buffer: HEAPU8.buffer, ringPtr: ring, frames, prebuffer, ahead },
         });
         node.port.onmessage = (e) => {
             const m = e.data;
@@ -91,7 +95,8 @@ inline void setGain(float g) { emscripten_async_run_in_main_runtime_thread(EM_FU
 inline Ring &ring() { static Ring r; return r; }
 
 inline bool startWorklet(Engine &e) {
-    if (!emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_IIII, wotm_snd_worklet_start, int(reinterpret_cast<size_t>(&ring())), int(kRingFrames), int(e.frameLocked() ? kPrebufferLocked : kPrebufferFree))) return false;
+    if (!emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_IIIII, wotm_snd_worklet_start, int(reinterpret_cast<size_t>(&ring())), int(kRingFrames),
+                                                      int(e.frameLocked() ? kPrebufferLocked : kPrebufferFree), int(e.frameLocked() ? 0 : kAheadFree))) return false;
     e.setSink([](const s16 *frames, size_t n) { ring().push(frames, n); }, [] { return ring().queued(); }, [] { return ring().failed(); },
               [&e] { std::fprintf(stderr, "[snd] the audio worklet did not start: raylib's audio\n"); e.startRaylibOutput(); });
     return true;

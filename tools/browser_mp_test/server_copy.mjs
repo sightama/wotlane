@@ -101,6 +101,23 @@ const copyLog = () => { try { return readFileSync(join(work, 'copy-WRLD.log'), '
 const reports = (text, name) => [...text.matchAll(new RegExp(`src=client lobby=WRLD player=${name} [^\\n]*`, 'g'))].map((m) => Number(/ frame=(\d+)/.exec(m[0])?.[1] ?? -1));
 const frameOf = (name) => Math.max(-1, ...reports(serverLog(), name));
 
+// a page's game log, read each second: a page whose match ends reloads and its log starts over, so the logs before it are kept in front
+function keptLog(page) {
+  let before = '', last = '';
+  const read = () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => null);
+  const keep = async () => {
+    const now = await read();
+    if (now !== null) {
+      if (now.length < last.length) before += last + '\n';
+      last = now;
+    }
+    return before + last;
+  };
+  const timer = setInterval(keep, 1000);
+  page.on('close', () => clearInterval(timer));
+  return keep;
+}
+
 async function joinWorld(browser, name, monster, env = {}) {
   const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
   if (Object.keys(env).length) await context.addInitScript(envInit, env);
@@ -112,7 +129,7 @@ async function joinWorld(browser, name, monster, env = {}) {
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
   await page.selectOption('#monster', monster);
   await page.click('#joinWorld');
-  return { name, page, errors, gameLog: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
+  return { name, page, errors, gameLog: keptLog(page) };
 }
 
 // a thin spectator: a phone-sized page (touch, mobile) that watches the world's fight with ?thin=1, so it draws the copy's frames
@@ -131,7 +148,7 @@ async function joinThinPlayer(browser, name, monster, env = {}) {
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
   await page.selectOption('#monster', monster);
   await page.click('#joinWorld');
-  return { name, page, errors, gameLog: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
+  return { name, page, errors, gameLog: keptLog(page) };
 }
 
 async function watchThin(browser, name) {
@@ -145,7 +162,7 @@ async function watchThin(browser, name) {
   await page.fill('#name', name);
   await page.locator('#watchWorld:not([hidden]):not([disabled])').waitFor({ timeout: 60000 });
   await page.click('#watchWorld');
-  return { name, page, errors, gameLog: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
+  return { name, page, errors, gameLog: keptLog(page) };
 }
 
 // the native member: tools/net_lobby.py joins the world and prints the game's environment, then the game runs hidden and silent
