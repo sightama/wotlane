@@ -99,9 +99,11 @@ const gpuPerRedraw = (lines) => median(lines.map((x) => x.match(/\[native\] GPU 
 // The [meshcheck] lines of a page (WOTM_MESHCHECK, the format tools/meshcheck_summary.py reads): views, and the GPU-only pixels over 8
 // levels per view (GPU against CPU minus CPU against CPU) as median and worst; null without lines
 function meshcheckSum(lines) {
-  const extra = lines.map((l) => l.match(/\[meshcheck\] view \d+: .*GPU vs CPU: worst \d+ levels, pixels over 2: \d+, over 8: (\d+) .*CPU vs CPU: worst \d+, over 2: \d+, over 8: (\d+)/))
-    .filter(Boolean).map((m) => Math.max(0, Number(m[1]) - Number(m[2])));
-  return extra.length ? { views: extra.length, median: median(extra), worst: Math.max(...extra) } : null;
+  const views = lines.map((l) => [l, l.match(/\[meshcheck\] view \d+: .*GPU vs CPU: worst \d+ levels, pixels over 2: \d+, over 8: (\d+) .*CPU vs CPU: worst \d+, over 2: \d+, over 8: (\d+)/)])
+    .filter(([, m]) => m).map(([l, m]) => ({ line: l, extra: Math.max(0, Number(m[1]) - Number(m[2])) }));
+  if (!views.length) return null;
+  const extra = views.map((v) => v.extra), worst = views.reduce((a, v) => (v.extra > a.extra ? v : a));
+  return { views: views.length, median: median(extra), worst: worst.extra, worstLine: worst.line.replace(/^[\d.]+s /, '') };
 }
 
 async function round(o, vr, port, browser) {
@@ -184,7 +186,7 @@ async function main() {
           `${res.workPerRedraw.toFixed(2)} ms/redraw${res.gpuPerRedraw > 0 ? `, GPU ${res.gpuPerRedraw.toFixed(2)} ms/redraw` : ''} | ` +
           `${res.redrawLine.replace('[native] redraw:', '').trim()}`);
         if (res.drawLine) console.log(`      ${res.drawLine.replace(/^[\d.]+s \[native\] /, '').slice(0, 400)}`);
-        if (res.meshcheck) console.log(`      meshcheck: ${res.meshcheck.views} views, GPU-only pixels over 8 levels per view: median ${res.meshcheck.median}, worst ${res.meshcheck.worst}`);
+        if (res.meshcheck) console.log(`      meshcheck: ${res.meshcheck.views} views, GPU-only pixels over 8 levels per view: median ${res.meshcheck.median}, worst ${res.meshcheck.worst}\n        worst: ${res.meshcheck.worstLine.slice(0, 300)}`);
         for (const t of res.top ?? []) console.log(`      ${(100 * t.share).toFixed(1).padStart(5)}% ${t.ms.toFixed(0).padStart(6)} ms  ${t.fn}`);
       }
   } finally {
