@@ -10333,7 +10333,9 @@ namespace
         ServerConfig cfg = clockConfig(starts);
         cfg.worldStartWaitMs = 600;
         cfg.clockStartWaitMs = 1000;   // under the test member's 3 s wait for a frame (Ana waits for the clock's first frames)
-        cfg.clockGraceMs = 3000;       // counted from the clock's start, it would end long before Bia's first frame
+        // counted from the clock's start, grace and trail would end before Bia's first frame (12 s); counted from that frame, the
+        // grace is her time to catch up 12 s of frames, which a loaded machine's member loop takes seconds over
+        cfg.clockGraceMs = 8000;
         cfg.clockBehindMs = 1000;
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<LineSocket>> lines;
@@ -10347,7 +10349,8 @@ namespace
         const double fps = framesPerSecond(*ana, 2000);
         CHECK(fps > 24.0 && fps < 36.0);
         CHECK(waitFor([&] { return bia->frame > 300 && bia->frame + 30 > ana->frame; }, 20000));   // drawing again, caught up
-        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // past its grace and the time it may trail
+        // past its grace and the time it may trail
+        std::this_thread::sleep_for(std::chrono::milliseconds(cfg.clockGraceMs + cfg.clockBehindMs));
         CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
