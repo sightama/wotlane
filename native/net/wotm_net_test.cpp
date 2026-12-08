@@ -47,7 +47,9 @@
 #include <string>
 #include <vector>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -2123,14 +2125,58 @@ namespace
         }
     };
 
-    // a port free on both TCP and UDP (an earlier test process that is still shutting down may be holding its ports)
+    // freePort claims the ports it hands out a block at a time, kPortBlock ports to a lock held until this process exits: several
+    // agents run wotm_net_test at once on one machine, every run walks the same ports, and a port two runs both found free ends up with
+    // one run's server and the other's 127.0.0.1 listener (the WebSocket and copy listeners), which takes the connections to 127.0.0.1
+    constexpr uint16_t kPortBlock = 100;
+
+#ifndef _WIN32
+    // the file whose lock claims the block of `port`
+    std::string portClaimPath(uint16_t port)
+    {
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "wotm_net_test_ports";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        return (dir / std::to_string(port / kPortBlock)).string();
+    }
+
+    // whether the block of `port` is this process's: claimed now, or before (the lock goes when the process ends, however it ends)
+    bool claimPort(uint16_t port)
+    {
+        static std::set<uint16_t> claimed;
+        if (claimed.count(port / kPortBlock))
+            return true;
+        const int fd = ::open(portClaimPath(port).c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+        if (fd < 0)
+            return false;
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0)
+        {
+            ::close(fd);
+            return false;
+        }
+        claimed.insert(port / kPortBlock);   // the descriptor stays open: it is the claim
+        return true;
+    }
+#else
+    bool claimPort(uint16_t) { return true; }
+#endif
+
+    // a port free on TCP (0.0.0.0 and 127.0.0.1) and UDP (an earlier test process that is still shutting down may be holding its
+    // ports), in a block this process claimed (another run's block is skipped whole)
     uint16_t freePort()
     {
         for (int tries = 0; tries < 200; ++tries)
         {
             const uint16_t port = g_nextPort++;
-            wotm_net::Listener tcp;
-            if (!tcp.listen(port))
+            if (!claimPort(port))
+            {
+                g_nextPort = static_cast<uint16_t>((port / kPortBlock + 1) * kPortBlock);
+                continue;
+            }
+            // with SO_REUSEADDR the 0.0.0.0 bind doesn't see a listener on 127.0.0.1 alone; one at a time, because Linux refuses
+            // 127.0.0.1 while this process still listens on 0.0.0.0
+            auto listenable = [port](const char *address) { return wotm_net::Listener().listen(port, address); };
+            if (!listenable(nullptr) || !listenable("127.0.0.1"))
                 continue;
             const wotm_net::SocketHandle udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
             sockaddr_in a{};
@@ -2152,6 +2198,42 @@ namespace
         c.port = freePort();
         c.startWaitMs = 100;
         return c;
+    }
+
+    // freePort never hands out a port someone holds on 127.0.0.1, nor one in a block another test process claimed. Not on Windows,
+    // whose SO_REUSEADDR lets a bind share a port anyone holds (no probe sees a holder there) and which has no claims
+    TEST(free_port_skips_ports_held_on_loopback_or_claimed_by_another_test_process)
+    {
+        // other runs at once may hold the next blocks: the checks start at the start of a block, so ten ports stay inside it
+        auto nextBlock = [](uint16_t port) { return static_cast<uint16_t>((port / kPortBlock + 1) * kPortBlock); };
+        uint16_t first = nextBlock(g_nextPort);
+        for (int i = 0; i < 50 && !claimPort(first); ++i)
+            first = nextBlock(first);
+        g_nextPort = first;
+        CHECK(freePort() < first + 10u);   // a free port passes its own probes (a few may be held by other programs)
+#ifndef _WIN32
+        wotm_net::Listener loopback;
+        const uint16_t held = g_nextPort;
+        CHECK(loopback.listen(held, "127.0.0.1"));
+        CHECK(freePort() != held);
+        // a block nobody holds, this process included, locked here as another process would hold it
+        uint16_t claimed = nextBlock(g_nextPort);
+        int fd = -1;
+        for (int i = 0; i < 50; ++i, claimed = nextBlock(claimed))
+        {
+            fd = ::open(portClaimPath(claimed).c_str(), O_CREAT | O_RDWR, 0644);
+            if (fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0)
+                break;
+            if (fd >= 0)
+                ::close(fd);
+            fd = -1;
+        }
+        CHECK(fd >= 0);
+        g_nextPort = claimed;
+        CHECK(freePort() >= claimed + kPortBlock);
+        if (fd >= 0)
+            ::close(fd);
+#endif
     }
 
     // the first line starting with `prefix` within `ms` in all, or "" (a lobby's PINGS every second must not keep a missing line
@@ -7688,27 +7770,37 @@ namespace
     }
 
     // a joiner still catching up plays no seat: its path doesn't count toward the lead the members are measured against, so a long round
-    // trip of its doesn't make the member look behind (held back or taken out as slow)
+    // trip of its doesn't make the member look behind (held back or taken out as slow). The joiner's delay is cut by the member's
+    // rollback window, so its path runs that many frames past its own inputs: counted, it would be the lead, the member that many
+    // frames behind it. The server's own measure of that, each window's behind_max, is exact with one member: no machine's load moves it
     TEST(world_joiner_catching_up_moves_no_members_holdback)
     {
+        const fs::path dir = tempDir("joinerholdback");
         ServerConfig cfg = worldConfig();
+        cfg.diagDir = dir.string();
+        cfg.diagEveryMs = 500;
         RunningServer rs(cfg);
         LineSocket a, b;
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
+        ana->client.setBudget(3);
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;   // gets the state and never says ready
         std::string err;
         CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
         rs.server.setTestRtt(250);
-        const size_t from = ana->waits.size();
         std::this_thread::sleep_for(std::chrono::seconds(6));
         rs.server.setTestRtt(0);
         CHECK(!ana->failed && ana->client.status() == Status::Running);
-        double waited = 0;
-        for (size_t i = from; i < ana->waits.size(); ++i)
-            waited += ana->waits[i];
-        CHECK(waited < 500.0);
+        int windows = 0, behind = 0;
+        std::istringstream diag(readDiagDir(dir));
+        for (std::string line; std::getline(diag, line);)
+            if (line.find(" player=Ana slot=") != std::string::npos && line.find(" behind_max=") != std::string::npos)
+            {
+                ++windows;
+                behind += line.find(" behind_max=0 ") == std::string::npos;
+            }
+        CHECK(windows >= 6 && behind == 0);
     }
 
     // a joiner's Window (a hostile one, or its own rollback) changes nothing for the fight's other joiners
@@ -7786,7 +7878,8 @@ namespace
 
     // the state goes to a joiner only as fast as its connection takes it, and no send waits on a peer: a browser joiner that reads nothing
     // never holds up the server, so the members' inputs keep flowing while megabytes and its own inputs wait for it (past 15 s, when its
-    // inputs alone would have filled what the system buffers)
+    // inputs alone would have filled what the system buffers). A send that waited on the joiner would hold the member's frames for all
+    // of LineSocket::kSendWait (its buffer never empties); a loaded machine's scheduling stalls them for less than half of that
     TEST(world_joiner_that_reads_nothing_never_holds_the_room)
     {
         ServerConfig cfg = worldConfig();
@@ -7813,7 +7906,8 @@ namespace
         double longest = 0;
         for (size_t i = from; i < ana->waits.size(); ++i)
             longest = std::max(longest, ana->waits[i]);
-        CHECK(longest < 250.0);
+        const double sendWaitMs = std::chrono::duration<double, std::milli>(LineSocket::kSendWait).count();
+        CHECK(longest < sendWaitMs / 2.0);
         CHECK(!ana->failed);
     }
 
@@ -9587,30 +9681,44 @@ namespace
 
     // the copy port holds a few connections (copyMaxConnections), one that has not proved itself within copyProofTimeoutMs is closed,
     // and wrong proofs are throttled: after copyProofFailures of them within copyProofWindowMs every COPYHOST is refused until the
-    // window passes, the right secret's too
+    // window passes, the right secret's too. Each limit has its own server, and a limit that must not run out while the test works is
+    // a minute: a loaded machine can take longer than a short timeout or window between two steps
     TEST(copy_port_holds_few_connections_and_throttles_wrong_proofs)
     {
         const fs::path dir = tempDir("copyhostthrottle");
+        std::string line;
+        {
+            ServerConfig cfg = hostedCopyConfig(dir);
+            cfg.copyMaxConnections = 2;
+            cfg.copyProofTimeoutMs = 60000;
+            RunningServer rs(cfg);
+            LineSocket idle1, idle2, third;
+            CHECK(idle1.connect("127.0.0.1", cfg.copyPort, 2000) && idle2.connect("127.0.0.1", cfg.copyPort, 2000));
+            CHECK(third.connect("127.0.0.1", cfg.copyPort, 2000));   // the server accepts connections in the order they came
+            CHECK(third.readLine(line, 5000) && line == "ERROR copy-host-busy");
+        }
+        {
+            ServerConfig cfg = hostedCopyConfig(dir);
+            cfg.copyProofFailures = 3;
+            cfg.copyProofWindowMs = 60000;
+            RunningServer rs(cfg);
+            for (int i = 0; i < 3; ++i)
+                CHECK(copyPortTry(cfg.copyPort, "not-the-secret-of-this-server") == "ERROR copy-host-refused");
+            CHECK(copyPortTry(cfg.copyPort, kCopySecret) == "ERROR copy-host-busy");
+        }
         ServerConfig cfg = hostedCopyConfig(dir);
-        cfg.copyMaxConnections = 2;
         cfg.copyProofTimeoutMs = 800;
         cfg.copyProofFailures = 3;
         cfg.copyProofWindowMs = 1500;
         RunningServer rs(cfg);
-        std::string line;
         {
-            LineSocket idle1, idle2, third;
-            CHECK(idle1.connect("127.0.0.1", cfg.copyPort, 2000) && idle2.connect("127.0.0.1", cfg.copyPort, 2000));
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            CHECK(third.connect("127.0.0.1", cfg.copyPort, 2000));
-            CHECK(third.readLine(line, 2000) && line == "ERROR copy-host-busy");
-            CHECK(idle1.readLine(line, 3000) && line == "ERROR copy-host-refused");   // its time to prove itself ran out
+            LineSocket idle;
+            CHECK(idle.connect("127.0.0.1", cfg.copyPort, 2000));
+            CHECK(idle.readLine(line, 10000) && line == "ERROR copy-host-refused");   // its time to prove itself ran out
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the server notices those three are closed
         for (int i = 0; i < 3; ++i)
             CHECK(copyPortTry(cfg.copyPort, "not-the-secret-of-this-server") == "ERROR copy-host-refused");
-        CHECK(copyPortTry(cfg.copyPort, kCopySecret) == "ERROR copy-host-busy");
-        std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1600));   // the window passes after the last wrong proof came back
         CHECK(copyPortTry(cfg.copyPort, kCopySecret).rfind("COPYHOST ok ", 0) == 0u);
     }
 
@@ -10474,7 +10582,9 @@ namespace
         ServerConfig cfg = clockConfig(starts);
         cfg.worldStartWaitMs = 600;
         cfg.clockStartWaitMs = 1000;   // under the test member's 3 s wait for a frame (Ana waits for the clock's first frames)
-        cfg.clockGraceMs = 3000;       // counted from the clock's start, it would end long before Bia's first frame
+        // counted from the clock's start, grace and trail would end before Bia's first frame (12 s); counted from that frame, the
+        // grace is her time to catch up 12 s of frames, which a loaded machine's member loop takes seconds over
+        cfg.clockGraceMs = 8000;
         cfg.clockBehindMs = 1000;
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<LineSocket>> lines;
@@ -10488,7 +10598,8 @@ namespace
         const double fps = framesPerSecond(*ana, 2000);
         CHECK(fps > 24.0 && fps < 36.0);
         CHECK(waitFor([&] { return bia->frame > 300 && bia->frame + 30 > ana->frame; }, 20000));   // drawing again, caught up
-        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // past its grace and the time it may trail
+        // past its grace and the time it may trail
+        std::this_thread::sleep_for(std::chrono::milliseconds(cfg.clockGraceMs + cfg.clockBehindMs));
         CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }

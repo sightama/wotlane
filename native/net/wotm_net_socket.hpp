@@ -167,6 +167,7 @@ namespace wotm_net
         // A socket the server accepted never waits to send: what the system can't take now waits in this socket and goes out as pump()
         // runs. Past kMaxQueued (a peer that reads nothing) the socket is closed. queued() is what still waits
         static constexpr size_t kMaxQueued = 256u * 1024u;
+        static constexpr std::chrono::seconds kSendWait{2};   // how long a socket that does not queue waits for room to send
         void queueSends() { queue_ = true; }
         size_t queued() const { return out_.size(); }
 
@@ -202,7 +203,7 @@ namespace wotm_net
             return sendBytes(s.data(), s.size());
         }
 
-        // sends all of `data` (waits up to 2 s for room; a socket that queues sends doesn't wait); closes the socket on failure
+        // sends all of `data` (waits up to kSendWait for room; a socket that queues sends doesn't wait); closes the socket on failure
         bool sendBytes(const void *data, size_t size)
         {
             if (!open())
@@ -211,7 +212,7 @@ namespace wotm_net
             if (queue_)
                 return queueBytes(bytes, size);
             size_t sent = 0;
-            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            const auto until = std::chrono::steady_clock::now() + kSendWait;
             while (sent < size)
             {
                 const int n = ::send(s_, bytes + sent, static_cast<int>(size - sent), kSendFlags);
