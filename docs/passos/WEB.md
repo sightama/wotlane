@@ -213,7 +213,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   while the game boots behind it, so the movie hides the loading instead of adding to it; the game never sees them, so the wasm and
   determinism are untouched, and an online match boots straight into the fight with none. The Game tab's Startup movies is
   **Skippable** (default: Esc, Space, Enter, a tap on the picture or a new gamepad button press skips the movie being shown, the next one
-  starts), **Original** (the movie plays through; keys, taps and pads do nothing) or **Off** (nothing is fetched, not even `movies.json`). The
+  starts; the touch controls and voice chat's on-screen buttons are hidden meanwhile, so a phone's tap reaches the movie), **Original** (the movie plays through; keys, taps and pads do nothing) or **Off** (nothing is fetched, not even `movies.json`). The
   choice is the page's own (`localStorage` `wotlane.movies`), not a `settings.ini` key: the game rewrites that file without keys it does not know.
   While the overlay is up its keys never reach the game (capture-phase listeners) and the page's audio contexts are held suspended, so the
   game's title music does not play under the movie (`installAudioHold`), and the game's own gamepad polling (`navigator.getGamepads`) sees no
