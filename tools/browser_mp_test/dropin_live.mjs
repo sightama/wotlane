@@ -1,6 +1,8 @@
 // ABOUTME: Drop-in on a live site: two headless, muted members join the global world (?world=1), and once their fight runs a third page
 // ABOUTME: joins it; prints when each page started the match. The takeover itself is in the server's journal (J<tag> takes seat N over).
-// Usage: node tools/browser_mp_test/dropin_live.mjs [--url https://playwotm.com/] [--join-after 25] [--run-after 40]
+// Usage: node tools/browser_mp_test/dropin_live.mjs [--url https://playwotm.com/] [--join-after 25] [--run-after 40] [--browser chrome|firefox|chromium]
+//   --browser: chrome (default, the installed one) and firefox (Playwright's) draw on the real GPU, so a joiner can catch up; chromium
+//   (Playwright's) draws with SwiftShader
 import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
 
 const arg = (name, d) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : d);

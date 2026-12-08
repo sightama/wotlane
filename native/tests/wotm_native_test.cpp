@@ -1963,8 +1963,8 @@ namespace
     // A frame no one hears (a rollback's redone frame, a drop-in catch-up, the headless copy) advances the engine without mixing its
     // samples. From the same snapshot the same script (bank sounds with envelopes, one that ends inside the unheard frames, a pause, a
     // stream without an envelope) reaches the same engine state frame by frame whether its frames are heard, unheard, unheard but mixed
-    // anyway (setMixUnheard, WOTM_SIMAB=snd's old arm), unheard then heard, or unheard, restored to an unheard frame and heard from
-    // there; an unheard frame queues nothing to hear; and heard frames after unheard ones sound exactly as in the run heard throughout.
+    // anyway (setMixUnheard, WOTM_SIMAB=snd's old arm), unheard and advanced sample by sample (setUnheardBySample, WOTM_SIMAB=sndstep's
+    // old arm), unheard then heard, or unheard, restored to an unheard frame and heard from there; an unheard frame queues nothing to hear; and heard frames after unheard ones sound exactly as in the run heard throughout.
     // The snapshot is taken in the middle of a tick's stretch (an odd render before the frame lock), so every frame's stretches are
     // partial at both ends
     TEST(sound_engine_unheard_frames_reach_the_same_state)
@@ -2001,9 +2001,10 @@ namespace
         constexpr int kFrames = 120, kSwitch = 40, kSaveAt = 20, kRestoreAt = 30;
         // frames before `heardFrom` are not heard; `mixUnheard` mixes them all the same; `restore`: at kRestoreAt the engine goes back to
         // its state after frame kSaveAt - 1 and runs from kSaveAt again (the frames run before the restore are not recorded)
-        auto run = [&](int heardFrom, bool mixUnheard, bool restore) {
+        auto run = [&](int heardFrom, bool mixUnheard, bool restore, bool bySample = false) {
             CHECK(st.load(start));
             e.setMixUnheard(mixUnheard);
+            e.setUnheardBySample(bySample);
             Run out;
             rb::Snapshot saved;
             uint32_t oneShot = 0, looping = 0, paused = 0;
@@ -2050,16 +2051,18 @@ namespace
                     out.oneShotEnded = f;
             }
             e.setMixUnheard(false);
+            e.setUnheardBySample(false);
             e.stopAll();
             return out;
         };
         const Run heard = run(0, false, false), unheard = run(kFrames, false, false), mixedUnheard = run(kFrames, true, false),
-                  late = run(kSwitch, false, false), restoredRun = run(0, false, true);
+                  late = run(kSwitch, false, false), restoredRun = run(0, false, true), bySample = run(kFrames, false, false, true);
         const auto silent = [](const std::vector<int16_t> &b) { return std::all_of(b.begin(), b.end(), [](int16_t s) { return s == 0; }); };
         int stateDiffers = 0, queued = 0, lateDiffers = 0, restoredDiffers = 0, heardSamples = 0;
         for (size_t f = 0; f < heard.states.size(); ++f)
         {
             stateDiffers += (st.compare(heard.states[f], unheard.states[f]).equal && st.compare(heard.states[f], mixedUnheard.states[f]).equal &&
+                             st.compare(heard.states[f], bySample.states[f]).equal &&
                              st.compare(heard.states[f], late.states[f]).equal && st.compare(heard.states[f], restoredRun.states[f]).equal)
                                 ? 0
                                 : 1;
@@ -2082,6 +2085,165 @@ namespace
         e.unloadBank(bank);
         e.setFrameLocked(false);
         e.setReader(nullptr);
+    }
+
+    // The envelope run many samples at once (Adsr::runMany, which jumps over the samples where only its counter moves) leaves the state
+    // and the stop that one sample at a time (Adsr::run) does: every phase's rates, exponential or linear, rising or falling, from
+    // levels around the thresholds (0x6000, the targets) and counters near the overflow, for stretches of 1 to 900 samples
+    TEST(sound_envelope_many_samples_at_once_match_one_at_a_time)
+    {
+        using wotm::snd::Adsr;
+        uint32_t rng = 12345u;
+        const auto next = [&rng]() { rng = rng * 1103515245u + 12345u; return rng >> 8; };
+        int cases = 0, differ = 0;
+        for (int c = 0; c < 20000; ++c)
+        {
+            Adsr a;
+            a.reg = next() ^ (next() << 16);
+            switch (next() % 5)
+            {
+            case 0: a.attack(); break;
+            case 1: a.attack(); a.phase = Adsr::Decay; a.update(); break;
+            case 2: a.attack(); a.phase = Adsr::Sustain; a.update(); break;
+            case 3: a.attack(); a.release(); break;
+            default: a.stop(); break;
+            }
+            const int32_t levels[] = {0, 1, 0x5fff, 0x6000, 0x6001, 0x7ffe, 0x7fff, a.target - 1, a.target, a.target + 1};
+            a.level = std::clamp<int32_t>(next() % 2 ? levels[next() % 10] : int32_t(next() % 0x8000), 0, 0x7fff);
+            a.counter = next() % 2 ? 0x800000u - 1u - next() % 64u : next() % 0x800000u;
+            const unsigned n = 1 + next() % 900;
+            Adsr one = a;
+            unsigned ranOne = n;
+            for (unsigned i = 0; i < n; ++i)
+            {
+                if (one.phase == Adsr::Stopped) { ranOne = i + 1; break; }
+                one.run();
+                if (one.phase == Adsr::Stopped) { ranOne = i + 1; break; }
+            }
+            Adsr many = a;
+            const unsigned ranMany = many.runMany(n);
+            ++cases;
+            differ += (ranMany == ranOne && std::memcmp(&one, &many, sizeof one) == 0) ? 0 : 1;
+        }
+        CHECK(cases == 20000);
+        CHECK(differ == 0);
+    }
+
+    // A voice's unheard samples in stretches (wotm::snd::advanceUnheard) leave the voice and its block history ring byte for byte where
+    // the same samples one at a time (VoiceState::run<false>) leave them: random ADPCM data (1 to 40 blocks, end, end and repeat, loop
+    // start flags, flags honored or not, a stream's samples still arriving), pitch 0 to 0xffff with the edges of the stretch arithmetic,
+    // the envelope on or off in every phase near its thresholds and counter overflow, a pitch counter out of range as a bad restore could
+    // bring, and between chunks of 1 to 2000 samples what a tick does: a pitch change, key off, key on, a pause
+    TEST(sound_voice_unheard_stretches_match_one_sample_at_a_time)
+    {
+        using namespace wotm::snd;
+        uint64_t state = 0x9E3779B97F4A7C15ull;
+        const auto next = [&state]() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            return uint32_t(state >> 16);
+        };
+        const auto pick = [&next](uint32_t n) { return next() % n; };
+        struct Voice
+        {
+            VoiceState v;
+            std::vector<BlockHistory> hist;
+            BlockHistory *ring() { return hist.empty() ? nullptr : hist.data(); }
+        };
+        const auto same = [](const Voice &a, const Voice &b) {
+            return std::memcmp(&a.v, &b.v, sizeof a.v) == 0 && a.hist.size() == b.hist.size() &&
+                   (a.hist.empty() || std::memcmp(a.hist.data(), b.hist.data(), a.hist.size() * sizeof(BlockHistory)) == 0);
+        };
+        const auto randomPitch = [&]() -> u16 {
+            static const u16 special[] = {0, 1, 2, 0x7ff, 0x800, 0x1000, 0x1001, 0x2000, 0x2fff, 0x3000, 0x3ffe, 0x3fff, 0x4000, 0xffff};
+            return pick(3) == 0 ? special[pick(sizeof special / sizeof special[0])] : u16(next());
+        };
+        const auto randomEnvelope = [&](Adsr &a) {
+            a.reg = next() ^ (next() << 16);
+            switch (pick(6))
+            {
+            case 0: a.attack(); break;
+            case 1: a.attack(); a.phase = Adsr::Decay; a.update(); break;
+            case 2: a.attack(); a.phase = Adsr::Sustain; a.update(); break;
+            case 3: a.attack(); a.release(); break;
+            case 4: a.stop(); break;
+            default: a.attack(); break;
+            }
+            if (pick(2))
+            {
+                const s32 levels[] = {0, 1, 0x5fff, 0x6000, 0x6001, 0x7ffe, 0x7fff, a.target - 1, a.target, a.target + 1};
+                a.level = std::clamp<s32>(pick(2) ? levels[pick(10)] : s32(pick(0x8000)), 0, 0x7fff);
+                a.counter = pick(2) ? 0x800000u - 1u - pick(64) : pick(0x800000);
+            }
+        };
+        long chunks = 0, differ = 0, deaths = 0;
+        std::vector<u8> data;
+        for (int c = 0; c < 30000; ++c)
+        {
+            const unsigned blocks = 1 + pick(40);
+            data.assign(blocks * 16u, 0);
+            for (unsigned b = 0; b < blocks; ++b)
+            {
+                u8 *p = data.data() + b * 16u;
+                p[0] = u8(pick(5) << 4 | pick(13));
+                const uint32_t f = pick(10);
+                p[1] = f < 6 ? 0 : f == 6 ? 4 : f == 7 ? 1 : f == 8 ? 3 : u8(pick(8));
+                for (int i = 2; i < 16; ++i)
+                    p[i] = u8(next());
+            }
+            if (pick(2))
+                data[(blocks - 1) * 16u + 1] |= pick(2) ? 1 : 3;   // an end, or an end and a repeat, on the last block
+            const u32 avail = pick(4) == 0 ? u32(pick(blocks * 16u + 1)) : ~0u;   // a stream still arriving
+            Voice a;
+            a.v.src.size = blocks * 16u;
+            a.v.src.honorFlags = pick(5) ? 1 : 0;
+            a.v.used = 1;
+            a.v.envelope = pick(4) ? 1 : 0;
+            a.v.pitch = randomPitch();
+            if (pick(2))
+                a.hist.assign(kHistoryBlocks, BlockHistory{});
+            randomEnvelope(a.v.adsr);
+            a.v.keyOn(data.data(), avail, a.ring());
+            if (pick(3) == 0)
+                randomEnvelope(a.v.adsr);   // a phase, level or counter that keyOn would not leave
+            if (pick(8) == 0)
+                a.v.counter = pick(0x10000);   // out of range: both paths must step one sample at a time
+            if (pick(20) == 0)
+                a.v.paused = 1;
+            Voice b = a;
+            const unsigned nChunks = 1 + pick(12);
+            for (unsigned k = 0; k < nChunks; ++k)
+            {
+                const unsigned n = pick(4) == 0 ? 1 + pick(8) : 1 + pick(pick(5) == 0 ? 2000 : 200);
+                const bool wasDead = a.v.dead;
+                s32 l = 0, r = 0;
+                for (unsigned i = 0; i < n && !a.v.dead && !a.v.paused; ++i)
+                    a.v.run<false>(l, r, data.data(), avail, a.ring(), 0, 0);
+                advanceUnheard(b.v, n, data.data(), avail, b.ring());
+                ++chunks;
+                deaths += (!wasDead && a.v.dead) ? 1 : 0;
+                if (!same(a, b))
+                {
+                    ++differ;
+                    break;
+                }
+                switch (pick(8))
+                {
+                case 0: a.v.pitch = b.v.pitch = randomPitch(); break;
+                case 1: a.v.keyOff(); b.v.keyOff(); break;
+                case 2:
+                    a.v.keyOn(data.data(), avail, a.ring());
+                    b.v.keyOn(data.data(), avail, b.ring());
+                    break;
+                case 3: a.v.paused = b.v.paused = u8(!a.v.paused); break;
+                default: break;
+                }
+            }
+        }
+        CHECK(chunks > 150000);
+        CHECK(deaths > 1000);   // the voices' ends and envelope stops are reached, not only long sustains
+        CHECK(differ == 0);
     }
 
     // A two-channel .VPK whose last turn is partial (every one on the disc): the left channel's last piece is padded to a whole turn on
@@ -4006,6 +4168,48 @@ TEST(dust_texture_same_bits_on_every_machine)
     for (const int c : bg) mix(uint32_t(c));
     for (const uint32_t p : px) mix(p);
     CHECK(digestIs("dust", h, 0x2eec5750c0f832dcull));
+}
+
+// A run of GPU mesh draws binds only what changes from one draw to the next: the program, vertex array and texture once, the MVP and
+// the palette when their values change (GL keeps a program's uniforms), the culling at the edges of the runs. After another GL user
+// (fresh) the bindings are made again, the uniforms are not.
+TEST(gpumesh_binder_issues_only_the_calls_that_change)
+{
+    namespace gm = wotm::gpumesh;
+    struct Gl {
+        std::vector<std::string> calls;
+        void useProgram(unsigned p) { calls.push_back("program " + std::to_string(p)); }
+        void bindVertexArray(unsigned v) { calls.push_back("vao " + std::to_string(v)); }
+        void activeTexture0() { calls.push_back("unit0"); }
+        void bindTexture(unsigned t) { calls.push_back("tex " + std::to_string(t)); }
+        void cull(bool on) { calls.push_back(on ? "cull on" : "cull off"); }
+        void mvp(const float *m) { calls.push_back("mvp " + std::to_string(int(m[0]))); }
+        void uniforms(const float *u) { calls.push_back("U " + std::to_string(int(u[0]))); }
+        void palette(const float *p) { calls.push_back("pal " + std::to_string(int(p[0]))); }
+        void draw(long first, uint32_t n) { calls.push_back("draw " + std::to_string(first) + "+" + std::to_string(n)); }
+    } gl;
+    float mvpA[16] = {1}, mvpB[16] = {2}, u1[4] = {11}, u2[4] = {12}, u3[4] = {13};
+    std::vector<float> palA(size_t(gm::kPalVec4s) * 4, 0.f), palA2 = palA, palB = palA;
+    palA[0] = palA2[0] = 7.f;
+    palB[0] = 8.f;
+    gm::Binder binder;
+    auto rec = [](unsigned tex, const float *mvp, const float *u, const std::vector<float> *pal, long off, std::vector<gm::Run> runs) {
+        gm::DrawRec r;
+        r.prog = 5; r.vao = 9; r.tex = tex; r.mvp = mvp; r.u = u; r.pal = pal ? pal->data() : nullptr; r.off = off; r.runs = std::move(runs);
+        return r;
+    };
+    using V = std::vector<std::string>;
+    binder.draw(gl, rec(3, mvpA, u1, &palA, 100, {{0, 6, true}, {6, 3, false}}), true);
+    CHECK(gl.calls == V({"program 5", "vao 9", "unit0", "tex 3", "mvp 1", "U 11", "pal 7", "cull on", "draw 100+6", "cull off", "draw 106+3"}));
+    gl.calls.clear();
+    binder.draw(gl, rec(3, mvpA, u2, &palA2, 200, {{0, 3, false}}), false);   // the same palette's values in another copy
+    CHECK(gl.calls == V({"U 12", "draw 200+3"}));
+    gl.calls.clear();
+    binder.draw(gl, rec(4, mvpB, u3, &palB, 300, {{0, 3, true}}), false);
+    CHECK(gl.calls == V({"tex 4", "mvp 2", "U 13", "pal 8", "cull on", "draw 300+3"}));
+    gl.calls.clear();
+    binder.draw(gl, rec(4, mvpB, u1, nullptr, 400, {{0, 3, true}}), true);   // after another GL user: bindings again, the culling assumed off
+    CHECK(gl.calls == V({"program 5", "vao 9", "unit0", "tex 4", "U 11", "cull on", "draw 400+3"}));
 }
 
 // The GPU mesh path keeps a slot's triangles in object space, in the order the CPU path emits them (Scene::emitVerts), with the

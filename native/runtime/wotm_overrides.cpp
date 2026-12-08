@@ -125,6 +125,7 @@ void wotmBarTex(float x0, float y0, float x1, float y1, uint64_t tex0, float u0,
 void wotmBarView(int view);   // wotm_framecapture.inc: view of the bars that follow
 void wotmSoundFrame(unsigned fields, bool output);   // wotm_snd.inc: sound advances one game frame (deterministic mode)
 void wotmSoundMixUnheard(bool on);                   // wotm_snd.inc: for WOTM_SIMAB=snd (wotm_simab.inc)
+void wotmSoundUnheardBySample(bool on);              // wotm_snd.inc: for WOTM_SIMAB=sndstep (wotm_simab.inc)
 void wotmSoundBankChurn(uint32_t frame);              // wotm_snd.inc: WOTM_SND_BANKCHURN, a sound bank loaded and unloaded in the fight (a rollback check)
 wotm::rollback::Piece wotmSoundRollbackPiece();   // wotm_snd.inc: the sound engine as a rollback snapshot piece
 bool wotmSoundStreamsLoaded();                     // wotm_snd.inc: every stream's samples are in (a drop-in state hashes them)

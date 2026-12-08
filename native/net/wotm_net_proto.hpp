@@ -164,8 +164,11 @@ namespace wotm_net::proto
     {
         uint32_t ms = 0;
     };
-    // the most frames a PC may run past its newest confirmed input (WOTM_ROLLBACK's cap)
+    // the most frames a PC may run past its newest confirmed input (WOTM_ROLLBACK's cap) in lockstep, where its window cuts the other
+    // players' delays (delayCut), and on the server clock, where it lowers its own delay only: there 6 frames bring a 150 ms round trip
+    // to no delay over offline (clock::adviseDelay)
     constexpr uint8_t kMaxWindow = 3;
+    constexpr uint8_t kMaxClockWindow = 6;
     struct Window
     {
         uint8_t frames = 0;
@@ -547,7 +550,7 @@ namespace wotm_net::proto
     inline bool decode(const std::vector<uint8_t> &b, Window &m)
     {
         Reader r(b, Type::Window);
-        m.frames = std::min(r.u8(), kMaxWindow);   // a bigger one would cut everyone else's delay to 1 frame
+        m.frames = std::min(r.u8(), kMaxClockWindow);   // lockstep takes 3 of it at most (delayCut)
         return r.done();
     }
 
@@ -812,7 +815,8 @@ namespace wotm_net::proto
 
     // Rollback (Window): a player's input applied k frames sooner reaches every other PC k frames late, and each of those PCs redoes the
     // frames it ran on a prediction. So the frames a player's delay is cut by are the smallest budget among the other players still in
-    // the match (0 when one declared none, or nobody else is there)
+    // the match (0 when one declared none, or nobody else is there), kMaxWindow at most: a bigger one would cut everyone else's delay to
+    // 1 frame
     inline uint32_t delayCut(const std::vector<uint32_t> &budgets, const std::vector<bool> &active, size_t player)
     {
         uint32_t cut = 0;
@@ -824,7 +828,7 @@ namespace wotm_net::proto
             cut = any ? std::min(cut, budgets[j]) : budgets[j];
             any = true;
         }
-        return cut;
+        return std::min(cut, static_cast<uint32_t>(kMaxWindow));
     }
     // a delay less the cut, never under 1 frame (a sample always applies at least one frame later)
     inline uint32_t cutDelay(uint32_t delay, uint32_t cut) { return delay > cut + 1u ? delay - cut : 1u; }

@@ -13,7 +13,7 @@ const stickZone = (vw, vh, mirror) => edges(zonesFor(mirror, vw, vh).stick);
 // the touch controls' rectangles on a vw x vh screen, as touch.js draws them, and the places of the TALK, MIC and VOICE buttons among them
 // (web/touch_room.js reservedRects does the same from the page)
 function controls(vw, vh, { scale = 1, mirror = false, place = {} } = {}) {
-  const u = unitFor(vh, scale);
+  const u = unitFor(vh, scale, vw);
   const drawn = layoutFor({ mirror, place }).map((item) => rectOf(fitOnScreen(item, vw, vh, u), vw, vh, u));
   const taken = [...drawn, stickZone(vw, vh, mirror)];
   const voice = voiceButtonRects({ vw, vh, u, taken, mirror, keep: voteRooms(vw, vh, taken, mirror) });

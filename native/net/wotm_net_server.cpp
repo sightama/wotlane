@@ -1001,6 +1001,8 @@ namespace wotm_net
         s.bot = false;
         s.seatedAt = Clock::now();
         s.ownFrom = t;
+        if (m.clock.on)   // it comes into a fight already running: its grace counts from here (tickClock)
+            m.clock.ranSince[static_cast<size_t>(si)] = s.seatedAt;
         if (s.thin)   // no hashes to check it with: a member at once, outside the quorum
             s.joiner = false;
         for (Slot &o : m.slots)

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROTOCOL, WIRE, WIRE_WATCH, WORLD_CODE, parseLine, parseLobby, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseVoice, parseWorld, worldRefusal, watchRefusal, LobbyClient, halfRateDevice, phoneDevice, thinSpectator, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
+import { PROTOCOL, WIRE, WIRE_WATCH, WORLD_CODE, parseLine, parseLobby, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseVoice, parseWorld, worldRefusal, watchRefusal, LobbyClient, halfRateDevice, deviceRollback, phoneDevice, thinSpectator, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
 
 const MATCH_LINE = 'MATCH lobby=QZXW players=2 stage=9 wins=2 mods=jump,turbo monsters=5,1 names=Ana,Bia ' +
   'seed=12345 step=1 you=1 token=00aa11bb22cc33dd port=7777';
@@ -307,6 +307,28 @@ test('halfRateDevice: a phone or tablet plays online at 30 Hz whatever it plays 
   // that desktop is still not a phone: it keeps its own drawing settings (settings.js lightMatchDrawing)
   assert.equal(phoneDevice({ matchMedia: none, navigator: { userAgent: desktopUa }, localStorage: { getItem: () => '1' } }), false);
   assert.equal(phoneDevice({ matchMedia: none, navigator: { userAgent: pixelUa } }), true);
+});
+
+test('deviceRollback: a phone or a computer measured slow turns rollback off; a clock member under 8 GB or of unknown memory keeps 3 frames; nothing turns it on', () => {
+  const none = () => ({ matches: false });
+  const desktopUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const pixelUa = 'Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro XL) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+  const member = { clock: '1' }, lockstep = {}, spectator = { clock: '1', watch: '1' }, thin = { clock: '1', thin: '1' };
+  const desktop = (memory) => ({ matchMedia: none, navigator: { userAgent: desktopUa, ...(memory ? { deviceMemory: memory } : {}) } });
+  assert.deepEqual(deviceRollback({ matchMedia: none, navigator: { userAgent: pixelUa } }, member), { WOTM_ROLLBACK: '0' });
+  assert.deepEqual(deviceRollback({ matchMedia: none, navigator: { userAgent: desktopUa }, localStorage: { getItem: (k) => (k === 'wotlane.slowDevice' ? '1' : null) } }, member), { WOTM_ROLLBACK: '0' });
+  // a member of a fight on the server clock, where rollback is on by default up to 6 frames: the browser says how much memory the
+  // computer has (navigator.deviceMemory, GB); under 8, or unknown (Firefox, Safari), its states (about 47 MB each, 57 at 16 monsters)
+  // are held to 3 frames
+  assert.deepEqual(deviceRollback(desktop(4), member), { WOTM_ROLLBACK: '3' });
+  assert.deepEqual(deviceRollback(desktop(undefined), member), { WOTM_ROLLBACK: '3' });
+  assert.deepEqual(deviceRollback(desktop(8), member), {});
+  // where rollback is off by default (a lockstep match, a spectator, a thin player), a value would turn it on: none is sent
+  assert.deepEqual(deviceRollback(desktop(4), lockstep), {});
+  assert.deepEqual(deviceRollback(desktop(undefined), spectator), {});
+  assert.deepEqual(deviceRollback(desktop(4), thin), {});
+  // the address's ?WOTM_ROLLBACK= (a test on a phone) is the page's own choice: it wins (web/pageenv.js)
+  assert.deepEqual(deviceRollback({ matchMedia: none, navigator: { userAgent: pixelUa }, location: { search: '?WOTM_ROLLBACK=3' } }, member), {});
 });
 
 test('LobbyClient: a refused HELLO closes the socket quietly, so the refusal stays on screen', async () => {

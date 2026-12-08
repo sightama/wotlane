@@ -183,6 +183,7 @@ namespace
         CHECK(wotm_net::clock::adviseDelay(200, 0, f) == 8u);
         CHECK(wotm_net::clock::adviseDelay(200, 2, f) == 6u);
         CHECK(wotm_net::clock::adviseDelay(60, 3, f) == 1u);
+        CHECK(wotm_net::clock::adviseDelay(150, 5, f) == 1u);   // a window of 5 brings a 150 ms member to no delay over offline
         CHECK(wotm_net::clock::adviseDelay(5000, 0, f) == 15u);
     }
 
@@ -1359,6 +1360,24 @@ namespace
         CHECK(wotm_net::affordableWindow(FrameCosts{5.8, 1.4, 1.4, 5.5}, f60, 0) == 0u);    // rollback off
     }
 
+    // Rollback's cap: WOTM_ROLLBACK asks for one (0: off; past the most: the most, kMaxClockWindow on the server clock, kMaxWindow in
+    // lockstep); unset, a seated member of a fight on the server clock gets kMaxClockWindow, which its measured costs bring down
+    // (affordableWindow), and everyone else none: a lockstep fight, a spectator or the server's copy (they predict nothing), a thin
+    // player (it runs no game)
+    TEST(rollback_is_on_by_default_for_a_member_on_the_server_clock)
+    {
+        CHECK(wotm_net::rollbackCap(nullptr, true, true) == wotm_net::proto::kMaxClockWindow);
+        CHECK(wotm_net::rollbackCap("", true, true) == wotm_net::proto::kMaxClockWindow);   // set to nothing: as unset
+        CHECK(wotm_net::rollbackCap(nullptr, false, true) == 0u);                            // lockstep
+        CHECK(wotm_net::rollbackCap(nullptr, true, false) == 0u);                            // a watcher, the copy or a thin player
+        CHECK(wotm_net::rollbackCap("0", true, true) == 0u);                                 // turned off (a phone, by its page)
+        CHECK(wotm_net::rollbackCap("2", false, true) == 2u);                                // asked for in lockstep
+        CHECK(wotm_net::rollbackCap("2", true, true) == 2u);
+        CHECK(wotm_net::rollbackCap("9", true, true) == wotm_net::proto::kMaxClockWindow);
+        CHECK(wotm_net::rollbackCap("6", false, true) == wotm_net::proto::kMaxWindow);       // lockstep's cut takes no more than 3
+        CHECK(wotm_net::rollbackCap("no", true, true) == 0u);                                // not a number: off, as before
+    }
+
     // With the measured rate of remote input changes q, a window of w frames rolls back on about min(1, w x q) of the frames: the mean
     // cost must fit 90% of the frame, and one rollback frame at the worst within 1.8 frames (the next frame's slack absorbs it)
     TEST(window_affordable_counts_how_often_inputs_change)
@@ -1639,12 +1658,13 @@ namespace
         CHECK(p::typeOf(p::encode(a)) == p::Type::Window);
     }
 
-    // a window over the most a PC may declare reads as that most: one client can't cut everyone else's delay to 1 frame
+    // a window over the most a PC may declare (on the server clock, where a window lowers only its own delay) reads as that most
     TEST(proto_window_is_capped_when_read)
     {
         p::Window b;
-        CHECK(p::decode(p::encode(p::Window{200}), b) && b.frames == p::kMaxWindow);
-        CHECK(p::decode(p::encode(p::Window{p::kMaxWindow}), b) && b.frames == p::kMaxWindow);
+        CHECK(p::decode(p::encode(p::Window{200}), b) && b.frames == p::kMaxClockWindow);
+        CHECK(p::decode(p::encode(p::Window{p::kMaxClockWindow}), b) && b.frames == p::kMaxClockWindow);
+        CHECK(p::decode(p::encode(p::Window{5}), b) && b.frames == 5u);
     }
 
     // A player's input applied k frames sooner reaches every other PC k frames late, and those PCs redo the frames: the cut is the
@@ -1657,6 +1677,7 @@ namespace
         CHECK(p::delayCut({2, 1, 3}, {true, false, true}, 0) == 3u);   // player 2 left: only player 3 absorbs it
         CHECK(p::delayCut({2}, {true}, 0) == 0u);                       // alone
         CHECK(p::delayCut({2, 2}, {true, false}, 0) == 0u);
+        CHECK(p::delayCut({0, 6, 5}, {true, true, true}, 0) == p::kMaxWindow);   // lockstep cuts by 3 at most: one PC can't cut everyone else's delay to 1
         CHECK(p::cutDelay(5, 2) == 3u);
         CHECK(p::cutDelay(2, 2) == 1u);
         CHECK(p::cutDelay(1, 3) == 1u);
@@ -6748,6 +6769,8 @@ namespace
         std::chrono::milliseconds pace{5};
         std::chrono::milliseconds answerDelay{0};   // a slow upload: the state saved at the frame asked reaches the server this much later
         std::chrono::milliseconds firstFrameDelay{0};   // a page whose first fight frame takes this long to draw (software GL)
+        std::chrono::milliseconds loadDelay{0};         // a joiner that takes this long to load before it restores the state
+        std::chrono::milliseconds takeoverDelay{0};     // and this long to draw its first frame of its own seat
         bool joiner = false;
         std::atomic<bool> answerAsks{true};   // false: it never answers an ask for the state (set before or while it plays)
         uint32_t ahead = 0;                   // frames it runs past its confirmed inputs, as a member with rollback does within its window
@@ -6786,8 +6809,14 @@ namespace
         void play()
         {
             thread = std::thread([this] {
+                auto pauseFor = [this](std::chrono::milliseconds ms) {   // (a halt ends it)
+                    for (const auto until = std::chrono::steady_clock::now() + ms; !stop && std::chrono::steady_clock::now() < until;)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                };
+                bool tookOver = false;
                 if (joiner)
                 {
+                    pauseFor(loadDelay);
                     std::vector<uint8_t> got;
                     uint32_t from = 0;
                     while (!stop && !client.snapshot(got, from))
@@ -6837,9 +6866,13 @@ namespace
                         saidReady = true;
                     }
                     ++frame;
-                    if (frame == 1u && firstFrameDelay.count() > 0)
-                        for (const auto until = std::chrono::steady_clock::now() + firstFrameDelay; !stop && std::chrono::steady_clock::now() < until;)
-                            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    if (frame == 1u)
+                        pauseFor(firstFrameDelay);
+                    if (joiner && !tookOver && client.takeoverFrame() != MatchClient::kNoFrame && frame > client.takeoverFrame())
+                    {
+                        tookOver = true;
+                        pauseFor(takeoverDelay);
+                    }
                     if (!catchingUp)
                         std::this_thread::sleep_for(pace);
                 }
@@ -6897,9 +6930,10 @@ namespace
         return c;
     }
 
-    // a late joiner through the lobby (JOIN WRLD mid-fight) that plays its seat on its own thread; `s` is its lobby connection
+    // a late joiner through the lobby (JOIN WRLD mid-fight) that plays its seat on its own thread; `s` is its lobby connection;
+    // `before` sets it up before it plays
     std::unique_ptr<WorldMember> startJoiner(const ServerConfig &cfg, LineSocket &s, const std::string &name, uint64_t hashSalt = 0,
-                                             bool sendHashes = true)
+                                             bool sendHashes = true, const std::function<void(WorldMember &)> &before = {})
     {
         CHECK(joinWorld(s, cfg.port, name, 10) == "JOINED WRLD");
         const auto match = p::keyValues(p::words(readUntil(s, "MATCH")));
@@ -6909,6 +6943,8 @@ namespace
         j->sendHashes = sendHashes;
         std::string err;
         CHECK(match.count("join") && j->client.start(joinerConfig(cfg, match), err) && j->client.waitStarted(5000));
+        if (before)
+            before(*j);
         j->play();
         return j;
     }
@@ -9690,8 +9726,9 @@ namespace
 
     // --copy-wake starts the copy VM only for play: a world seat's real input (a press, a stick moved) while no copy host is connected.
     // LIST, private lobbies, rejected joins, a join or a watch on its own and a fighter sending the neutral pad never run it (an idle tab
-    // or a script that joins now and then must not keep a VM up); presses within the cooldown are throttled, and a connected host is
-    // never woken again
+    // or a script that joins now and then must not keep a VM up); presses within the cooldown are throttled. The cooldown is longer
+    // than the test, because the server counts it from the start's launch, which the test can't see: a start that is slow to write
+    // its line must not leave the test's window reaching past the cooldown
     TEST(copy_wake_starts_on_real_input_only_and_throttles)
     {
         const fs::path dir = tempDir("copywakejoin");
@@ -9699,7 +9736,7 @@ namespace
         cfg.worldBuild = "b1";
         cfg.worldStartWaitMs = 600;
         cfg.copyWake = writeWakeScript(dir).string();
-        cfg.copyWakeCooldownMs = 800;
+        cfg.copyWakeCooldownMs = 60000;
         cfg.copyIdleSleepMs = 60000;
         RunningServer rs(cfg);
 
@@ -9740,14 +9777,35 @@ namespace
         CHECK(afterPress.size() == 1u && afterPress[0] == "start");
 
         // more presses within the cooldown do not run a second start
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
         CHECK(readLines(dir / "calls.log").size() == 1u);
+        CHECK(!ana->failed);
+    }
 
-        // once a copy host is connected, even past the cooldown, presses do not wake it
-        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
-        CHECK(waitFor([&] { return host.connected.load(); }));
-        std::this_thread::sleep_for(std::chrono::milliseconds(900));
-        CHECK(readLines(dir / "calls.log").size() == 1u);
+    // with a copy host connected, presses never wake the copy VM, however many cooldowns pass; once the host leaves, the same
+    // presses wake it
+    TEST(copy_wake_never_wakes_with_a_copy_host_connected)
+    {
+        const fs::path dir = tempDir("copywakehost");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldStartWaitMs = 300;
+        cfg.copyWake = writeWakeScript(dir).string();
+        cfg.copyWakeCooldownMs = 200;
+        cfg.copyIdleSleepMs = 60000;
+        RunningServer rs(cfg);
+        auto host = std::make_unique<RunningCopyHost>(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host->connected.load(); }));
+
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        CHECK(readLines(dir / "calls.log").empty());
+
+        host.reset();
+        CHECK(waitFor([&] { return !readLines(dir / "calls.log").empty(); }));
+        const auto afterHost = readLines(dir / "calls.log");
+        CHECK(!afterHost.empty() && afterHost[0] == "start");
         CHECK(!ana->failed);
     }
 
@@ -10361,6 +10419,33 @@ namespace
         const size_t seat = static_cast<size_t>(bia->client.localPlayer());
         CHECK(waitFor([&] { return ana->frame > t + 20; }, 10000));
         CHECK(ana->inputsOf(t - 1).at(seat).bot() && !ana->inputsOf(t + 10).at(seat).bot());
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // a joiner's grace counts from its takeover, not from its reservation: Bia loads for 4 s, then takes 3 s to draw its first frame of
+    // its own seat; a grace counted from the reservation would end before that and take her out while she is still drawing
+    TEST(clock_joiner_grace_counts_from_its_takeover)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.clockGraceMs = 5000;
+        cfg.clockBehindMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        auto bia = startJoiner(cfg, b, "Bia", 0, true, [](WorldMember &j) {
+            j.loadDelay = std::chrono::milliseconds(4000);
+            j.takeoverDelay = std::chrono::milliseconds(3000);
+        });
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        const uint32_t t = bia->client.takeoverFrame();
+        CHECK(waitFor([&] { return bia->frame > t + 150 && bia->frame + 30 > ana->frame; }, 15000));   // drawing again, caught up
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // past its grace and the time it may trail
+        CHECK(bia->client.message().find("could not keep up") == std::string::npos);
+        CHECK(bia->client.status() == MatchClient::Status::Running && ana->client.status() == MatchClient::Status::Running);
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 

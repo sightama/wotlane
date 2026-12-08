@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <utility>
 
 #include "wotm_lockstep.hpp"
+#include "wotm_net_proto.hpp"
 
 namespace wotm_net
 {
@@ -96,6 +98,19 @@ namespace wotm_net
             w = n;
         }
         return w;
+    }
+
+    // The most frames a PC may run past its newest confirmed input (0: none, lockstep), from WOTM_ROLLBACK (`env`, nullptr when unset):
+    // a number asks for that cap (0 or not a number: none; past the most, the most: proto::kMaxClockWindow on the server clock, where a
+    // window lowers only its own delay, proto::kMaxWindow in lockstep, whose delay cut takes no more). Unset, a member that runs the game
+    // in a fight on the server clock (`clock`, `seated`) gets kMaxClockWindow, which its measured costs bring down (affordableWindow).
+    // Lockstep, a spectator or the server's copy (they predict nothing) and a thin player (it runs no game) get none
+    inline uint32_t rollbackCap(const char *env, bool clock, bool seated)
+    {
+        const int most = clock ? proto::kMaxClockWindow : proto::kMaxWindow;
+        if (env && *env)
+            return static_cast<uint32_t>(std::clamp(std::atoi(env), 0, most));
+        return clock && seated ? proto::kMaxClockWindow : 0u;
     }
 
     // The window a PC declares, from what it can afford each measuring window: down at once (a PC over budget slows the match), up only

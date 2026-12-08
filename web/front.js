@@ -2,7 +2,7 @@
 // ABOUTME: Join takes one). When the owner starts, every member's game loads with the match environment (boot.js wotmStart).
 import { isSubmitEnter } from './enter_key.js';
 import { askForName, cleanName, watchName } from './name_field.js';
-import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator } from './lobby.js';
+import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
 import { bindWorldBots, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
@@ -518,7 +518,7 @@ function wireLobby(client, build, state) {
     client.onHold = (h) => hold.show(h);
     const closedBefore = client.onClose;
     client.onClose = (closed) => { hold.show(null); closedBefore?.(closed); };
-    window.wotmStart({ ...matchEnv(match, serverUrl('/match')), ...(await lightDrawing()) }, build,
+    window.wotmStart({ ...matchEnv(match, serverUrl('/match')), ...(await lightDrawing()), ...deviceRollback(window, match) }, build,
       { otherNames, world: match.lobby === WORLD_CODE, names, you, watch });
   };
 }

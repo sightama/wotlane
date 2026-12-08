@@ -47,7 +47,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
 - **Front panel loading:** Single player, Host online and Join are `disabled` in the HTML and `front.js` enables them in the same step that attaches
   their handlers, so no press lands on a dead button. `index.html` preloads every module `front.js` imports, directly or not
   (`<link rel="modulepreload">`; `web/page_startup.test.mjs` fails when the list and the import graph differ). The card is anchored to the top of
-  the screen (on a phone held sideways, 500 px tall or less and 640 px wide or more, it drops the banner and the tagline and puts the
+  the screen (on a phone held sideways, 500 px tall or less and 560 px wide or more, it drops the banner and the tagline and puts the
   choices in two columns, Single player and the world on the left and Play online on the right, so all of them show without scrolling:
   `node tools/browser_mp_test/front_fold.mjs`), the device note and the Firefox tip sit below the actions, and the open lobbies area is there from the start with
   "Looking for open lobbies…" and room for the two-line empty message; it stays on the page, greyed while a join is under way and with a
@@ -213,7 +213,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   while the game boots behind it, so the movie hides the loading instead of adding to it; the game never sees them, so the wasm and
   determinism are untouched, and an online match boots straight into the fight with none. The Game tab's Startup movies is
   **Skippable** (default: Esc, Space, Enter, a tap on the picture or a new gamepad button press skips the movie being shown, the next one
-  starts), **Original** (the movie plays through; keys, taps and pads do nothing) or **Off** (nothing is fetched, not even `movies.json`). The
+  starts; the touch controls and voice chat's on-screen buttons are hidden meanwhile, so a phone's tap reaches the movie), **Original** (the movie plays through; keys, taps and pads do nothing) or **Off** (nothing is fetched, not even `movies.json`). The
   choice is the page's own (`localStorage` `wotlane.movies`), not a `settings.ini` key: the game rewrites that file without keys it does not know.
   While the overlay is up its keys never reach the game (capture-phase listeners) and the page's audio contexts are held suspended, so the
   game's title music does not play under the movie (`installAudioHold`), and the game's own gamepad polling (`navigator.getGamepads`) sees no
@@ -419,7 +419,11 @@ connected pad. Everything that feeds it lives in the page (`web/pads.js`, `web/t
   (below the top row), a look zone on the right (a drag is the right stick, which turns the camera), the four face buttons as a diamond at the
   bottom right (1.35 thumb units, grab 1.15), drawn as SVG line icons so every symbol has the same weight whatever fonts the phone has, two chord buttons (SP1 is triangle and circle, SP2 is cross and square, the
   game's specials) and one for lock-on (L1 and R1), L2 and L1 at the top left and R1 and R2 (block) at the top right, Select, a gear and Start
-  at the top middle. Several fingers work at once; a press stays down at least 80 ms, so a tap shorter than the game's pad reads is still
+  at the top middle. A thumb unit is 11% of the screen height times the size setting (`unitFor`), at least 38 px (`UNIT_MIN`) and at most
+  what the layout has room for (the height over 6.5, the width over 13.2), and every control is at least 44 px each way (`TOUCH_MIN`,
+  `rectOf`), so on a small phone the size setting only grows them as far as they fit. The voice chat buttons (TALK, MIC, VOICE; placed by
+  `voiceButtonRects`) are at least 44 px wide and 32 px tall, 26 px in the one row at the top edge they fall back to on a cramped screen.
+  Several fingers work at once; a press stays down at least 80 ms, so a tap shorter than the game's pad reads is still
   read. A quick tap (under 220 ms, under 12 px) on either zone is also a mouse click on the game: menu lines are picked by pointer, and in a
   fight a click is the light attack. The stick moves the menu selection, Cross chooses and Triangle goes back, as on a pad.
   Vibration (`navigator.vibrate`) answers a press and the game's own rumble. The gear opens size (0.7 to 1.2), opacity, vibration, Left handed

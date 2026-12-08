@@ -85,6 +85,44 @@ Bit-exactness: native and wasm unit tests; native synctest 1 vs 1 11,400 checks 
 - **The VU0 wrapper's copies (about 3.5% at 16):** they go only if the generated programs read and write the EE context directly
   (`docs/investigacoes/2026-12-01/sim-speed/README.md`, "Next").
 
+## The second win: an unheard frame's voices advance in stretches
+
+Profile after the first win (`wip/browser` at 87e84321, the same method): the unheard sound is still 7.4% of the headless game thread
+at 8 monsters and 6.1% at 16. Of that, decoding ADPCM blocks is only 16%; the rest is the per-sample loop (`renderFrames<false>` self
+51%, `refill`'s check per sample 31%), which moves the FIFO, the pitch counter and the envelope one sample at a time.
+
+Now each voice runs a stretch at once (`wotm::snd::advanceUnheard`): while the FIFO holds 8 or more samples (a sample takes at most 4),
+the FIFO position and the pitch counter move in one step; the envelope jumps over the samples where only its counter moves
+(`Adsr::runMany`), stopping at the sample where its level, phase or the voice's end changes. Decoding, level and phase changes and
+the end still go sample by sample. The engine state is the same bytes: unit tests `sound_engine_unheard_frames_reach_the_same_state`
+(the per-sample path added as a fifth run) and `sound_envelope_many_samples_at_once_match_one_at_a_time` (20,000 random envelopes
+against `run()`), and `sound_voice_unheard_stretches_match_one_sample_at_a_time` (30,000 random voices, voice and history ring
+byte for byte against per-sample `run<false>`). An envelope jump one sample too far fails the first two; the FIFO and pitch-counter
+stretch one sample too long when the room divides by the step (`(room + step) / step`) fails only the third.
+
+Timed with `WOTM_SIMAB=sndstep` (old arm: one sample at a time), interleaved every frame in one run, game-thread CPU:
+
+| | old -> new, ms per frame | saved |
+|---|---|---|
+| headless, 8 monsters, 30 Hz | 4.472 -> 3.905 | 0.57 ms (se 0.012), 12.7% |
+| headless, 16 monsters, 30 Hz | 14.481 -> 13.787 | 0.69 ms (se 0.048), 4.8% |
+| windowed 1 vs 1, synctest 2 back, redone frames | 2.648 -> 2.565 | 0.08 ms, 3.1% |
+
+A heard frame (the windowed played frames) is unchanged, as expected: 3.064 vs 3.075 ms, difference 0.011 ms (se 0.047).
+
+Browsers (redone frames of a synctest, 2 back, 4 minutes, wall clock, the same `WOTM_SIMAB=sndstep`):
+
+| redone frame, old -> new | 1 vs 1 | 8 monsters, 30 Hz |
+|---|---|---|
+| Chrome | 3.076 -> 2.974 ms (-3.3%) | 7.154 -> 6.721 ms (-6.1%) |
+| Firefox | 5.352 -> 5.274 ms (-1.5%) | 11.167 -> 10.782 ms (-3.4%) |
+
+Bit-exactness: native unit tests; `tools/determinism_check.py` (headless 8 monsters, run B alternating old and new every frame):
+identical on all 2,779 compared frames; native synctest 1 vs 1 8,400 checks and 8 monsters 3,900, 0 mismatches;
+`tools/headless_check.sh` (headless against windowed, 8 monsters): identical on all 1,741 compared frames; browser synctests 0
+mismatches (Chrome 13,800 and 4,500 checks, Firefox 7,800 and 4,200). Still owed: the 8-player desync matrix, skipped while this Mac
+is overloaded (it was inconclusive from overload last time).
+
 ## Parked: walking fewer views as a fight-wide setting
 
 The idea: the number of views the game walks becomes a setting every peer and the server copy apply the same way (in the config

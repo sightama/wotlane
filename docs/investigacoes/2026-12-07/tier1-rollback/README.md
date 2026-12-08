@@ -67,23 +67,23 @@ send late; the delay stage is the netcode's.
 
 **Today (no rollback, what prod runs), round trips 20, 60, 150 ms** (run `clock_a`), ms:
 
-| Player | Presses | Press to screen | Sample | Delay | Stall | Sim | Present | Delays the server set |
+| Player | Presses | Press to screen | Sample | Delay | Stall | Sim | Present | Delays it ran |
 |---|---|---|---|---|---|---|---|---|
 | P1, Chrome, 20 ms | 99 | 187 | 18 | 115 | 6 | 17 | 23 | 2 to 4 (7 at the start) |
 | P2, Chrome, 60 ms | 103 | 227 | 20 | 147 | 10 | 17 | 27 | 4 to 7 |
-| P3, Firefox, 150 ms | 66 | 506 | 14 | 389 | 26 | 26 | 35 | 10 to 15 |
+| P3, Firefox, 150 ms | 66 | 506 | 14 | 389 | 26 | 26 | 35 | 4, then 11 to 15 |
 
 - The delay stage is about d frames: with the frames paced by the sealed stream, a sample taken at the end of frame G fills G + d,
   which starts d periods later. P1's windows at delay 3 measured 93 ms, at delay 4, 101 to 134.
 - **The path needs less than the server set.** `adviseDelay` alone gives P1 2 to 3 and P2 3 to 4; the slack bias added up to 2 more.
-  P3 needs 6 to 7 by its path and ran at 10 to 15: its page loaded the stage 4.9 s after the others, and the proposals it sent while
+  P3 needs 6 to 7 by its path and ran at 11 to 15: its page loaded the stage 4.9 s after the others, and the proposals it sent while
   catching up came late and raised its bias to +8 (section 8.1).
 - In prod the near player feels about 126 ms (prod's network and an idle Mac). The same stages scale: an idle Chrome presents in about
   21 ms and samples in about 9 (`docs/investigacoes/2026-12-01/online-latency/README.md` 1.3).
 
 **Today's rollback on the clock** (`WOTM_ROLLBACK=3` on every tab, run `clock_rb_a`, the same round trips), ms:
 
-| Player | Press to screen | Delay stage | Delays the server set | Window it ran | Without rollback (`clock_a`) |
+| Player | Press to screen | Delay stage | Delays it ran | Window it ran | Without rollback (`clock_a`) |
 |---|---|---|---|---|---|
 | P1, Chrome, 20 ms | 140 | 69 | 1 to 3 | 2 | 187 (delay stage 115) |
 | P2, Chrome, 60 ms | 180 | 109 | 2 to 5 | 2 | 227 (147) |
@@ -273,7 +273,7 @@ Lane's requirement (2026-12-07): every client runs seamlessly, and one laggy or 
   13 to 22 frames a second (45 to 76 ms a frame against 33.3); delays 2 to 7 and 8 by the slack; both taken out `behind_clock` at 8.9 s
   and 7.0 s behind, 15 and 17 s into the fight.
 - **Local, `measure.sh` clock_a** (Firefox at 150 ms): its page loaded the stage 146 frames (4.9 s) after the others and caught up
-  unpaced; the proposals it sent while behind came late, so the slack took its delay from 10 to 15. Once caught up its proposals had
+  unpaced; the proposals it sent while behind came late, so the slack raised its delay to 15. Once caught up its proposals had
   300 ms (9 frames) to spare for the rest of the run, and its delay came down from 15 to 12 in 40 s. Its press-to-screen was 506 ms,
   of which the delay stage was 389.
 

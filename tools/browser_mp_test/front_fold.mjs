@@ -24,6 +24,8 @@ const pw = await loadPlaywright();
 const views = [
   ['webkit', 'iPhone 15 landscape'],
   ['webkit', 'iPhone 12 Mini landscape'],
+  ['webkit', 'iPhone SE landscape'],
+  ['webkit', 'iPhone SE (3rd gen) landscape'],
   ['chromium', 'Pixel 9 Pro XL landscape'],
   ['chromium', 'Pixel 10 landscape'],
   ['firefox', { viewport: { width: 1280, height: 720 } }],
