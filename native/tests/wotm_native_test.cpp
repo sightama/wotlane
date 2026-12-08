@@ -1888,9 +1888,9 @@ namespace
     }
 
     // A .VAG stream (mono, big-endian header, ADPCM from 0x30) read through the engine's sector reader: music and voices are streams
-    std::vector<uint8_t> testStream()
+    std::vector<uint8_t> testStream(size_t sectors = 3)
     {
-        std::vector<uint8_t> f(2048 * 3, 0);
+        std::vector<uint8_t> f(2048 * sectors, 0);
         std::memcpy(f.data(), "VAGp", 4);
         const uint32_t size = uint32_t(f.size() - 0x30), rate = 24000;
         for (int i = 0; i < 4; ++i)
@@ -1905,6 +1905,84 @@ namespace
                 f[b + i] = uint8_t(0x41 + 3 * (b + i));
         }
         return f;
+    }
+
+    // Music is big: its samples are read only once the game has run frames (the stage is on screen), so the downloads of a first fight
+    // are the fight's; a voice or any small stream loads at once, and a tool that waits for the streams does not wait for frames
+    TEST(sound_engine_big_stream_loads_after_the_stage_is_on_screen)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);   // 3 MB: music
+        const std::vector<uint8_t> small = testStream();
+        std::atomic<int> sectorsRead{0};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const std::vector<uint8_t> &f = lsn == 700 ? big : small;
+            if ((lsn != 700 && lsn != 701) || sectors * 2048u > f.size())
+                return false;
+            if (sectors > 1)
+                sectorsRead += int(sectors);
+            std::memcpy(dst, f.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        const uint32_t voice = e.playStream(701, 0x400, 0, 1);
+        CHECK(voice != 0);
+        auto settle = [&](auto done) {
+            for (int i = 0; i < 400 && !done(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        };
+        settle([&] { return e.streamsLoaded(); });
+        CHECK(e.streamsLoaded());   // a small stream: no wait
+        const int voiceSectors = sectorsRead;
+        const uint32_t music = e.playStream(700, 0x400, 0, 1);
+        CHECK(music != 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(!e.streamsLoaded());
+        CHECK(sectorsRead == voiceSectors);   // nothing of the music read before the game runs frames
+        for (int f = 0; f < 5; ++f)
+        {
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);
+        }
+        CHECK(e.playing(music));   // silent, still playing: its position moves as if the samples were in
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(sectorsRead == voiceSectors);   // too few frames
+        for (int f = 0; f < 60; ++f)
+        {
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);
+        }
+        settle([&] { return e.streamsLoaded(); });
+        CHECK(e.streamsLoaded());
+        CHECK(sectorsRead > voiceSectors);
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    TEST(sound_engine_waitStreams_does_not_wait_for_frames_and_an_unlocked_engine_loads_music_at_once)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 710 || sectors * 2048u > big.size())
+                return false;
+            std::memcpy(dst, big.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        CHECK(e.playStream(710, 0x400, 0, 1) != 0);
+        e.waitStreams();   // returns although no frame has run
+        CHECK(e.streamsLoaded());
+        e.stopAll();
+        e.setFrameLocked(false);
+        CHECK(e.playStream(710, 0x400, 0, 1) != 0);   // not frame locked: nothing counts frames, so nothing waits for them
+        e.waitStreams();
+        CHECK(e.streamsLoaded());
+        e.stopAll();
+        e.setReader(nullptr);
     }
 
     // A stream's samples are shared by the snapshots (one blob), and its voice comes back pointing at them: the replay after a restore
