@@ -4758,7 +4758,8 @@ namespace wotm_net
             return;
         const Clock::time_point now = Clock::now();
         for (uint32_t f = before; f < pr.next(); ++f)
-            m.clock.slack[i].add(now, std::chrono::duration<double, std::milli>(clockDeadline(m, f) - now).count());
+            if (!clock::fromBehind(m.clock.sealed, f, m.slots[i].budget))   // one its game made behind the sealed frames says nothing of its path
+                m.clock.slack[i].add(now, std::chrono::duration<double, std::milli>(clockDeadline(m, f) - now).count());
     }
 
     void Server::sealFrame(Match &m)

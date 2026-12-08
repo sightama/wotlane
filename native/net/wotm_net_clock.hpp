@@ -94,6 +94,16 @@ namespace wotm_net::clock
     // the margin a proposal needs over the round trip: the member's frame and send loop, the server's poll
     constexpr double kMarginMs = 5.0;
     constexpr uint32_t kMaxDelayFrames = 15;
+    // the frames of lateness a member's delay may take on for what its round trip does not show (Slack, DelayAdvice)
+    constexpr uint32_t kMaxSlackFrames = 2;
+
+    // A proposal for `frame` that arrives once the frames before `sealed` are sealed, later than its member's rollback window plus
+    // kMaxSlackFrames, was made by a game behind the sealed frames (a slow stage load, a hitch, a background tab), not slowed by its
+    // path: no delay brings it in time, so it is no slack
+    inline bool fromBehind(uint32_t sealed, uint32_t frame, uint32_t window)
+    {
+        return sealed > frame + window + kMaxSlackFrames;
+    }
 
     // The delay (frames) to advise a member from its own figures only: its round trip (the level RttWindow gives) and its rollback window.
     // A member without rollback runs frame G once the sealed G came back and samples its input at G's end, a frame later, for G + delay:
@@ -107,7 +117,8 @@ namespace wotm_net::clock
 
     // A member's slack: how long before its frame's deadline each proposal arrived (negative: late), over the last kWindow. It corrects the
     // advised delay for what the round trip does not show (the member's own frame time, its send loop, jitter on its uplink): one frame
-    // more as soon as two proposals came late, and once every proposal of a full window came with more than a frame plus the margin to
+    // more once more than kLateShare of a window's frames came late (a late proposal costs that press a frame, a frame of delay costs
+    // every press, so a few late ones are let be), and once every proposal of a full window came with more than a frame plus the margin to
     // spare, as many frames less as the least of them had to spare beyond the margin (a stall's frames come back in one step), with at least a quarter of its frames' proposals in it, and the member is still sending. After a change of the
     // delay (restart()) it ignores the proposals of the next kHold, which the member made before its delay moved (it moves a frame at a
     // time, on a quiet frame: LocalSchedule), then starts the window over
@@ -116,7 +127,7 @@ namespace wotm_net::clock
     public:
         using Clock = std::chrono::steady_clock;
         static constexpr std::chrono::milliseconds kWindow{8000}, kHold{2000}, kRecent{1000};
-        static constexpr int kLateToRise = 2;
+        static constexpr double kLateShare = 0.05;
 
         void add(Clock::time_point at, double slackMs)
         {
@@ -166,7 +177,7 @@ namespace wotm_net::clock
                 late += s.ms < 0.0 ? 1 : 0;
                 least = std::min(least, s.ms);
             }
-            if (late >= kLateToRise)
+            if (late > std::lround(kLateShare * std::chrono::duration<double, std::milli>(kWindow).count() / frameMs))
                 return 1;
             if (samples_.empty())
                 return 0;
@@ -194,7 +205,8 @@ namespace wotm_net::clock
     // A member's delay on the clock: its own path (adviseDelay of the rise level of its round trip, up at once; of the fall level plus a
     // fifth of a frame, down only below that, so a round trip on a frame boundary does not move it back and forth) plus the slack's bias,
     // which is held so the sum stays between 1 and kMaxDelayFrames (a bias past a bound would wind up and keep the delay there long after
-    // the path changed). Lateness seen while the path rises is that rise, which the path's part already covers: it adds no bias
+    // the path changed) and adds kMaxSlackFrames at most (lateness past that is a game behind the sealed frames, fromBehind, which no
+    // delay helps). Lateness seen while the path rises is that rise, which the path's part already covers: it adds no bias
     class DelayAdvice
     {
     public:
@@ -208,7 +220,8 @@ namespace wotm_net::clock
             own_ = up >= own_ ? up : std::min(own_, down);
             if (before != 0 && own_ > before && slackChange > 0)   // 0: its first figures, no path it had rose
                 slackChange = 0;
-            bias_ = std::clamp(bias_ + slackChange, 1 - static_cast<int>(own_), static_cast<int>(kMaxDelayFrames) - static_cast<int>(own_));
+            bias_ = std::clamp(bias_ + slackChange, 1 - static_cast<int>(own_),
+                               std::min(static_cast<int>(kMaxSlackFrames), static_cast<int>(kMaxDelayFrames) - static_cast<int>(own_)));
             return static_cast<uint32_t>(static_cast<int>(own_) + bias_);
         }
         // with the slack's verdict now: the slack starts over when the delay moved (what the member sends next is not at the new delay

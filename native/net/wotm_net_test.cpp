@@ -186,9 +186,9 @@ namespace
         CHECK(wotm_net::clock::adviseDelay(5000, 0, f) == 15u);
     }
 
-    // the slack: one frame more as soon as two proposals came late; one less once the early ones cover a full window (the oldest at least
-    // 7 s old, the newest under a second) with more than a frame and the margin to spare. After a change (or restart()) it ignores
-    // proposals for kHold, which the member sent before its delay moved, then starts the window over
+    // the slack: one frame more once more than a twentieth of a window's frames came late; one less once the early ones cover a full
+    // window (the oldest at least 7 s old, the newest under a second) with more than a frame and the margin to spare. After a change (or
+    // restart()) it ignores proposals for kHold, which the member sent before its delay moved, then starts the window over
     TEST(clock_slack_raises_on_lateness_and_lowers_after_a_full_early_window)
     {
         using C = std::chrono::steady_clock;
@@ -196,8 +196,11 @@ namespace
         const double f = wotm_net::proto::frameMs(2);
         const C::time_point t0 = C::now();
         wotm_net::clock::Slack s;
-        s.add(t0, -3.0);
-        CHECK(s.change(t0, f) == 0);
+        for (int k = 0; k < 12; ++k)   // 12 of the 240 frames of a window at 30 Hz
+        {
+            s.add(t0 + ms(k * 8), -3.0);
+            CHECK(s.change(t0 + ms(k * 8), f) == 0);
+        }
         s.add(t0 + ms(100), -1.0);
         CHECK(s.change(t0 + ms(100), f) == 1);
         s.restart(t0 + ms(100));   // the delay moved (Server::pace)
@@ -237,8 +240,8 @@ namespace
         CHECK(s.summary(least, median, low, late, n) && least == -4.0 && late == 1 && n == 72);
         wotm_net::clock::DelayAdvice a;
         CHECK(a.update(40, 40, 0, f, 0) == 3u);
-        CHECK(a.update(40, 40, 0, f, 8) == 11u);
-        CHECK(a.update(40, 40, 0, f, -7) == 4u);
+        CHECK(a.update(40, 40, 0, f, 8) == 5u);    // the slack adds two frames at most
+        CHECK(a.update(40, 40, 0, f, -1) == 4u);
         CHECK(a.update(40, 40, 0, f, -9) == 1u);   // never under one frame
     }
 
@@ -262,8 +265,8 @@ namespace
         const double f = wotm_net::proto::frameMs(2);
         wotm_net::clock::Slack s;
         const C::time_point t = C::now();
-        s.add(t, -3.0);
-        s.add(t + std::chrono::milliseconds(33), -3.0);
+        for (int k = 0; k <= 12; ++k)
+            s.add(t + std::chrono::milliseconds(3 * k), -3.0);
         CHECK(s.change(t + std::chrono::milliseconds(40), f) == 1);
         CHECK(s.change(t + std::chrono::milliseconds(80), f) == 1);
         s.add(t + std::chrono::milliseconds(100), -3.0);
@@ -312,7 +315,8 @@ namespace
     }
 
     // the advice: the own path rises at once and falls only with a fifth of a frame to spare (a round trip that dithers on a frame
-    // boundary does not move it back and forth), and the slack's bias never takes the sum past 1 or 15, so it cannot wind up
+    // boundary does not move it back and forth), and the slack's bias stays between what the floor of 1 allows and 2 frames, so it
+    // cannot wind up
     TEST(clock_delay_advice_has_hysteresis_and_a_bounded_bias)
     {
         const double f = wotm_net::proto::frameMs(2);
@@ -332,8 +336,36 @@ namespace
         CHECK(c.update(20, 20, 0, f, 1) == 3u);
         for (int k = 0; k < 20; ++k)
             a.update(200, 200, 0, f, +1);
-        CHECK(a.update(200, 200, 0, f, 0) == 15u);
-        CHECK(a.update(20, 18, 0, f, 0) < 15u);       // the bias wound no further than the ceiling
+        CHECK(a.update(200, 200, 0, f, 0) == 10u);    // the path's 8 frames and the slack's 2
+        CHECK(a.update(20, 18, 0, f, 0) == 4u);       // the bias wound no further than its 2 frames
+    }
+
+    // a member late on a few frames (a phone's network hiccups) keeps its delay: a later press costs that press a frame, a frame of delay
+    // costs every press. Only lateness on more than a twentieth of a window's frames raises it
+    TEST(clock_slack_raises_nothing_on_a_few_late_proposals_in_a_window)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        for (int k = 0; k < 240; ++k)   // a full window at 30 Hz, its frames mostly 75 ms early and every twentieth one late
+            s.add(t0 + ms(33 * k), k % 20 == 7 ? -12.0 : 75.0);
+        CHECK(s.change(t0 + ms(33 * 239), f) == 0);
+        s.add(t0 + ms(33 * 240), -5.0);   // the 13th late one in the window
+        CHECK(s.change(t0 + ms(33 * 240), f) == 1);
+    }
+
+    // a proposal that comes more than its member's window plus two frames after its frame was sealed was made by a game behind the
+    // sealed frames (a slow stage load, a hitch, a background tab), not slowed by its path: no delay brings it in time, so it is no slack
+    TEST(clock_a_proposal_far_past_its_seal_comes_from_a_game_behind)
+    {
+        CHECK(!wotm_net::clock::fromBehind(100, 100, 0));   // on time: frame 100 is not sealed yet
+        CHECK(!wotm_net::clock::fromBehind(100, 98, 0));    // two frames late: the path's jitter
+        CHECK(wotm_net::clock::fromBehind(100, 97, 0));
+        CHECK(!wotm_net::clock::fromBehind(100, 96, 2));    // a member with rollback runs its window ahead: its lateness may be that much more
+        CHECK(wotm_net::clock::fromBehind(100, 95, 2));
+        CHECK(!wotm_net::clock::fromBehind(1, 0, 0));
     }
 
 
@@ -10001,8 +10033,10 @@ namespace
         CHECK(!ana->failed && !copy->failed);
     }
 
-    // a member whose inputs reach the server 200 ms late (its uplink held back) holds nobody back: the other keeps the server's pace
-    // and a delay of a frame, the far one's delay rises to cover its own path, and all of them hold the same sealed inputs
+    // a member whose inputs reach the server 200 ms late (its uplink held back, which its round trip does not show) holds nobody back:
+    // the other keeps the server's pace and a delay of a frame. The late one's proposals come 5 frames past their seal, which no slack
+    // is for (more than 2 frames: a game behind), so its delay stays within the slack's 2 frames and its inputs land on later frames;
+    // all of them hold the same sealed inputs
     TEST(clock_far_member_holds_nobody_back)
     {
         CopyStarts starts;
@@ -10016,7 +10050,8 @@ namespace
         CHECK(waitFor([&] { return ana->frame > 90; }, 15000));
         const double fps = framesPerSecond(*ana, 2000);
         CHECK(fps > 24.0 && fps < 36.0);
-        CHECK(waitFor([&] { return bia->client.delay() >= 6u; }, 15000));   // 200 ms at 33.3 ms a frame
+        std::this_thread::sleep_for(std::chrono::milliseconds(4000));
+        CHECK(bia->client.delayTarget() <= 4u);   // its path's 2 frames and at most the slack's 2
         CHECK(ana->client.delay() <= 2u);
         const uint32_t f = std::min(ana->frame.load(), bia->frame.load()) - 10u;
         CHECK(ana->inputsOf(f) == bia->inputsOf(f) && ana->inputsOf(f) == copy->inputsOf(f));
@@ -10024,10 +10059,39 @@ namespace
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 
+    // a member whose game stops for 2 s (a hitch: a garbage collection, a tab in the background) catches up at once when it comes back.
+    // What it proposed while catching up came late because its game was behind, not because of its path: its delay does not move
+    TEST(clock_hitch_raises_no_delay)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return bia->frame > 90; }, 15000));   // past every member's first second: the slack counts from here
+        const uint32_t before = bia->client.delayTarget();
+        bia->halt();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+        bia->stop = false;
+        bia->play();
+        uint32_t most = before;
+        for (int k = 0; k < 200; ++k)   // 4 s: the catch-up, and what the advice makes of it
+        {
+            most = std::max(most, bia->client.delayTarget());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(most == before);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
     // the delay advice waits for every member's first second of the fight, as in lockstep: on the clock every seat's frames are sealed
-    // whether its member runs or not, so a member still loading holds it back by what it proposed. Here Ana's uplink is held back 200 ms
-    // (its proposals late, so its slack raises its delay once advised) while Bia has not started (the clock starts without it); the
-    // server advises Ana another delay only once Bia played
+    // whether its member runs or not, so a member still loading holds it back by what it proposed. Here Ana's uplink is held back 100 ms
+    // (its proposals 2 frames late, so its slack raises its delay once advised) while Bia has not started (the clock starts without it);
+    // the server advises Ana another delay only once Bia played
     TEST(clock_delay_advice_waits_for_every_members_first_second)
     {
         CopyStarts starts;
@@ -10048,7 +10112,7 @@ namespace
             mm.match = p::keyValues(p::words(readUntil(*lines[i], "MATCH")));
             ClientConfig c = clientFor(cfg.port, mm);
             c.bots = p::seatList(mm.match.at("bots"), 8);
-            c.sendDelayMs = i == 0 ? 200 : 0;
+            c.sendDelayMs = i == 0 ? 100 : 0;
             ms.push_back(std::make_unique<WorldMember>());
             std::string err;
             CHECK(ms.back()->client.start(c, err));
