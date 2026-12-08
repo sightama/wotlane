@@ -96,3 +96,27 @@ test('rememberedHealth refuses numbers the server would refuse', () => {
   for (const h of [{ fps: 1001, workMs: 1, hz: 60 }, { fps: -1, workMs: 1, hz: 60 }, { fps: 30, workMs: 1, hz: 0 }, { fps: 30, workMs: 1, hz: 30.5 }, { fps: 30, workMs: 1, hz: 300 }])
     assert.equal(rememberedHealth({ getItem: () => JSON.stringify(h) }), null, JSON.stringify(h));
 });
+
+test('RateMemory: a window where the game ran no frames (loading a drop-in state, stopped after a take-out) is no reading', () => {
+  const store = new Map();
+  const m = new RateMemory({ get: (k) => store.get(k) ?? null, set: (k, v) => store.set(k, v) });
+  feed(m, { hz: 30, gfps: 0, waitMs: 0, windows: 8 });
+  m.add(win({ hz: 30, up_s: 70, wait_ms: 0 }));   // no gfps at all
+  assert.equal(store.has(SLOW_KEY), false);
+  assert.equal(store.has(HEALTH_KEY), false);
+  for (let i = 0; i < 4; ++i) m.add(win({ hz: 30, up_s: 75 + 5 * i, gfps: 30, wait_ms: 0, work_ms: 4 }));
+  assert.equal(JSON.parse(store.get(HEALTH_KEY)).fps, 30);   // only the four real windows count
+});
+
+test('RateMemory: a 30 Hz match re-measures a device remembered as slow: a game thread with room for 60 clears it', () => {
+  const store = new Map([[SLOW_KEY, '1']]);
+  const m = new RateMemory({ get: (k) => store.get(k) ?? null, set: (k, v) => store.set(k, v) });
+  for (let i = 0; i < 8; ++i)   // Lane's Mac on its own: 30 frames a second, 11 ms of work each (room for 90)
+    m.add(win({ hz: 30, up_s: 20 + 5 * (i + 1), gfps: 30, wait_ms: 300, ee_busy_ms: 11 }));
+  assert.equal(store.get(SLOW_KEY), '0');
+  const busy = new Map([[SLOW_KEY, '1']]);
+  const m2 = new RateMemory({ get: (k) => busy.get(k) ?? null, set: (k, v) => busy.set(k, v) });
+  for (let i = 0; i < 8; ++i)   // 22 ms a frame: it holds 30 but not 60
+    m2.add(win({ hz: 30, up_s: 20 + 5 * (i + 1), gfps: 30, wait_ms: 300, ee_busy_ms: 22 }));
+  assert.equal(busy.get(SLOW_KEY), '1');
+});

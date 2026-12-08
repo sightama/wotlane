@@ -3,7 +3,7 @@
 import { isSubmitEnter } from './enter_key.js';
 import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
-import { bindWorldBots, cityName, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
+import { bindWorldBots, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
 import { initSettings } from './settings_ui.js';
 import { DEFAULT_LEVEL, KEY as VOLUME_KEY, installMasterVolume } from './volume.js';
@@ -204,6 +204,21 @@ function leaveForNextCity(w) {
 window.wotmCityName = cityName;
 window.wotmWorldRotated = (next, joiner = null) => leaveForNextCity({ rotating: true, next, stage: null, joiner });
 
+// the server took this member out of a world fight for falling behind its clock, or the drop-in could not catch up: the page rejoins the
+// running fight once a minute (it reloads, and the reloaded page joins by itself as after a rotation). The status line, or null when the
+// match stopped for another reason
+window.wotmWorldFellBehind = (text) => {
+  if (!inWorld) return null;
+  const r = fellBehind(tabStorage(), text, Date.now());
+  if (r?.rejoin && !leavingForNextCity) {
+    leavingForNextCity = true;
+    storeWorldRejoin(tabStorage(), { name: myName, monster: myMonster, watch: spectating }, Date.now());
+    const reload = window.wotmReloadWhenDone ?? ((work, o) => Promise.resolve(work).then(() => location.reload()));
+    reload(new Promise((res) => setTimeout(res, 1200)), { ms: 3000 });
+  }
+  return r?.line ?? null;
+};
+
 // the reloaded page of a player the rotation moved: the same name and monster in the world again (a watcher as a watcher); the world is
 // still emptying for a moment, so a refusal is tried again a few times
 async function rejoinWorld(who) {
@@ -345,7 +360,7 @@ function showMemberStatus() {
       chip.className = `chip ${kind} ${status[kind].level}`;
     }
   }
-  $('lobbyWarnings').replaceChildren(...lobbyWarnings(names, pings, healths).map((text) => Object.assign(document.createElement('li'), { textContent: text })));
+  $('lobbyWarnings').replaceChildren(...lobbyWarnings(names, pings, healths, { world: inWorld }).map((text) => Object.assign(document.createElement('li'), { textContent: text })));
 }
 
 // Diagnostics: while a match runs, the lobby connection (which stays open) carries a DIAG report every 5 s and a last one when the match

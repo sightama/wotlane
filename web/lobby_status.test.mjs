@@ -71,3 +71,16 @@ test('a member drawing in software is red with the reason, measured or not, and 
     'Bia: this browser draws without the graphics card (hardware acceleration off) and would slow the match for everyone.',
   ]);
 });
+
+test('in the world (each member on its own delay from the server clock) a slow device or a far ping lags only that member, and says what helps', () => {
+  const warnings = lobbyWarnings(['Ana', 'Bia', 'Cy'], { Ana: 30, Bia: 288, Cy: 100 }, { Cy: { fps: 22, workMs: 14, hz: 60 } }, { world: true });
+  assert.deepEqual(warnings, [
+    'Bia: ping 288 ms is high, so Bia\'s own input will feel laggy (the others are not slowed).',
+    'Cy: this device runs 22 fps of 60, so the fight will lag for Cy (the others are not slowed). Closing other apps and tabs or picking Bots: off helps.',
+  ]);
+});
+
+test('a device with no measured rate, or a rate of 0, is never called too slow', () => {
+  assert.equal(memberStatus('Cy', {}, { Cy: { fps: 0, workMs: 0, hz: 30 } }).device.level, 'none');
+  assert.deepEqual(lobbyWarnings(['Cy'], {}, { Cy: { fps: 0, workMs: 0, hz: 30 } }), []);
+});
