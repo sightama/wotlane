@@ -3910,6 +3910,7 @@ namespace wotm_net
                                  " rtt_level_ms=" + std::to_string(s.rtt.riseLevel()) + " window=" + std::to_string(s.budget) +
                                  " slack=" + std::to_string(advice.bias()) + " clock=1");
                 s.advised = d;
+                m.clock.pace[i].restart(now);   // its lag by the new delay reads off until the member gets there
                 s.stats.addDelay(d);
                 send(s.peer, proto::kControl, proto::encode(proto::Pace{d}), true);
             }

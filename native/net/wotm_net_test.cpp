@@ -564,6 +564,34 @@ namespace
         CHECK(young.keeping(t0, 3, 0));
     }
 
+    // after its delay changed a member gets there a frame at a time (LocalSchedule, on quiet frames: many seconds in a busy fight), and
+    // until then its lag by the new delay reads off by the frames it has to go: after a drop of 6 it reads 6 lower and climbs back a frame
+    // every 1.5 s, which is no slip (its proposals still count as slack, so the late share can still raise its delay); after a rise of 3
+    // it reads 3 higher and comes back down. A slip once it got there still shows
+    TEST(clock_pace_reads_no_slip_while_a_member_gets_to_a_new_delay)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Pace drop, rise;
+        for (int t = 0; t <= 4000; t += 33)
+            drop.add(t0 + ms(t), 1), rise.add(t0 + ms(t), 1);
+        drop.restart(t0 + ms(4000));
+        rise.restart(t0 + ms(4000));
+        bool kept = true;
+        int t = 4033;
+        for (; t <= 4000 + 6 * 1500 + 4000; t += 33)   // 9 s of stepping down, then 4 s there
+        {
+            drop.add(t0 + ms(t), 1 - std::max(0, 6 - (t - 4000) / 1500));
+            rise.add(t0 + ms(t), 1 + std::max(0, 3 - (t - 4000) / 1500));
+            kept = kept && drop.keeping(t0 + ms(t), 8, 0) && rise.keeping(t0 + ms(t), 8, 0);
+        }
+        CHECK(kept);
+        for (const int end = t + 1500; t <= end; t += 33)   // now a frame of slip every half second
+            drop.add(t0 + ms(t), 1 + (t - (end - 1500)) / 500);
+        CHECK(!drop.keeping(t0 + ms(t - 33), 8, 0));
+    }
+
     // the fall goes by the window's 1st percentile of slack, not its least: one late outlier in a window of early proposals (a phone's
     // network hiccup) no longer holds a delay that a burst raised
     TEST(clock_slack_lowers_past_one_outlier_in_the_window)
@@ -10505,6 +10533,39 @@ namespace
         bia->play();
         uint32_t most = before;
         for (int k = 0; k < 400; ++k)   // 8 s: about 10 frames of slip, past the frames its delay had to spare
+        {
+            most = std::max(most, bia->client.delayTarget());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(most == before);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // the same member with a rollback window of 3 (it runs up to 3 frames past its newest sealed one): its lag passes its delay by up to
+    // its window before it reads as behind, and its proposals are late there. Only the slip (its least lag rising) says they are no
+    // slack, so its delay still does not move
+    TEST(clock_game_just_under_real_time_with_a_window_raises_no_delay)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        bia->client.setBudget(3);
+        bia->ahead = 3;   // runs past its confirmed inputs by its window, as the game does with rollback
+        CHECK(waitFor([&] { return bia->frame > 90; }, 15000));   // past every member's first second: the slack counts from here
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // the window's lower delay advised and reached
+        const uint32_t before = bia->client.delayTarget();
+        bia->halt();
+        bia->stop = false;
+        bia->pace = std::chrono::milliseconds(33);
+        bia->play();
+        uint32_t most = before;
+        for (int k = 0; k < 400; ++k)   // 8 s: about 10 frames of slip
         {
             most = std::max(most, bia->client.delayTarget());
             std::this_thread::sleep_for(std::chrono::milliseconds(20));

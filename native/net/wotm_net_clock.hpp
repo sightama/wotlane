@@ -102,7 +102,11 @@ namespace wotm_net::clock
     // proposals (Server::reach). Its proposals are slack only while it does. A game behind (its lag past its delay plus its window: a
     // slow stage load, a hitch, a background tab) or slipping behind (the least lag of its last kRecent a frame or more above the least
     // of the kRecent a kSpan before: a game just under real time) makes late proposals that no delay brings in time. A path's jitter
-    // leaves the least lag where it was, and a lag past a frame's slack shows as the game behind
+    // leaves the least lag where it was, and a lag past a frame's slack shows as the game behind. After a change of its delay the member
+    // gets there a frame at a time (LocalSchedule, on quiet frames: many seconds in a busy fight), and until then its lag by the new delay
+    // reads off by the frames it has to go: higher after a rise, coming back down; lower after a drop, climbing back as it steps down.
+    // So the history starts over (restart()), and the least lag of the kRecent before the change is the floor the slip is measured from
+    // until the lag a kSpan before is back at it
     class Pace
     {
     public:
@@ -114,6 +118,15 @@ namespace wotm_net::clock
             lags_.push_back({at, lag});
             while (at - lags_.front().first > kSpan + kRecent)
                 lags_.pop_front();
+            if (floor_ != kNone && least(at, kSpan, kSpan + kRecent) != kNone && least(at, kSpan, kSpan + kRecent) >= floor_)
+                floor_ = kNone;   // the lag a kSpan ago is back where it was before the change: the history alone measures the slip
+        }
+
+        // the member's delay changed (the server advised another)
+        void restart(Clock::time_point now)
+        {
+            floor_ = least(now, std::chrono::milliseconds(0), kRecent);
+            lags_.clear();
         }
 
         bool keeping(Clock::time_point now, uint32_t delay, uint32_t window) const
@@ -122,20 +135,25 @@ namespace wotm_net::clock
                 return true;
             if (lags_.back().second > static_cast<int>(delay + window))
                 return false;
-            const int none = std::numeric_limits<int>::max();
-            int recent = none, before = none;
-            for (const auto &[at, lag] : lags_)
-            {
-                if (now - at <= kRecent)
-                    recent = std::min(recent, lag);
-                else if (now - at >= kSpan && now - at <= kSpan + kRecent)
-                    before = std::min(before, lag);
-            }
-            return recent == none || before == none || recent - before < 1;
+            const int recent = least(now, std::chrono::milliseconds(0), kRecent), before = least(now, kSpan, kSpan + kRecent);
+            return recent == kNone || before == kNone || recent - (floor_ == kNone ? before : std::max(before, floor_)) < 1;
         }
 
     private:
+        static constexpr int kNone = std::numeric_limits<int>::max();
+
+        // the least lag added between `from` and `to` before `now` (kNone: none)
+        int least(Clock::time_point now, std::chrono::milliseconds from, std::chrono::milliseconds to) const
+        {
+            int out = kNone;
+            for (const auto &[at, lag] : lags_)
+                if (now - at >= from && now - at <= to)
+                    out = std::min(out, lag);
+            return out;
+        }
+
         std::deque<std::pair<Clock::time_point, int>> lags_;
+        int floor_ = kNone;   // the least lag before the last change of delay, while the lag a kSpan ago is under it
     };
 
     // The delay (frames) to advise a member from its own figures only: its round trip (the level RttWindow gives) and its rollback window.
