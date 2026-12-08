@@ -193,6 +193,14 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #vote.touch.strip #voteChoices button { min-height: 0; min-width: 0; height: 24px; padding: 0 8px; }
   #stage:has(#tpPanel:not([hidden])) #touchpad { z-index: 7; }   /* the touch controls' settings panel, while open, over the vote and the counter */
   #stage[inert] #vote { visibility: hidden; }
+  /* the last resort where no shape of the vote fits among the touch controls: a small Vote button (web/vote_panel.js) that opens the cities
+     over the face buttons' controls and folds them after a vote or a second tap */
+  #vote.button:not(.open) { display: none; }
+  #vote.button.open { z-index: 8; background: rgba(11, 11, 13, .94); }
+  #voteOpen { position: absolute; z-index: 8; min-height: 32px; min-width: 44px; padding: 0 6px; border-radius: 10px; font: 700 12px system-ui, sans-serif;
+    color: #fff; background: rgba(11, 11, 13, .8); border: 2px solid var(--accent); }
+  #voteOpen[aria-expanded="true"] { background: var(--accent); color: #000; }
+  #stage[inert] #voteOpen { visibility: hidden; }
   @media (pointer: coarse), (any-pointer: coarse) { #kd { top: calc(18% + 4px); } }   /* below the touch buttons' top row (touch.js ZONE.top) */
   #stage[inert] #kd { visibility: hidden; }
   /* bottom middle, over the game: who holds an online match back and what it looks like (web/hold_note.js). Small, never takes a press
@@ -423,6 +431,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   <div id="kd" hidden><button id="kdMain" type="button" aria-expanded="false" aria-controls="kdList" aria-label="Your kills and deaths. Press for the standings."></button>
     <ol id="kdList" hidden aria-label="Standings"></ol></div>
   <div id="vote" hidden role="group" aria-labelledby="voteLine"><p id="voteLine"></p><div id="voteChoices"></div></div>
+  <button id="voteOpen" type="button" hidden aria-expanded="false" aria-controls="vote">Vote</button>
   <div id="hold" hidden role="status" aria-live="polite"><div><p id="holdHead"></p><p id="holdDetail"></p></div></div>
   <button id="resultSave" type="button" hidden>Save result card</button>
   <p id="mouseHint" hidden role="status" aria-live="polite"></p>

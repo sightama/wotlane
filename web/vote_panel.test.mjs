@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { freeSpot, votePlace } from './vote_panel.js';
+import { foldedListPlace, freeSpot, votePlace } from './vote_panel.js';
 import { voiceButtonRects, voteRooms } from './voice_keys.js';
 
 const { layoutFor, fitOnScreen, rectOf, unitFor, zonesFor } = createRequire(import.meta.url)('./touch.js');
@@ -66,4 +66,35 @@ test('the slim row tries its narrowest, 200 pixels, whatever its own width: a 20
   const taken = [{ left: 0, top: 0, right: vw, bottom: 36 }, { left: 0, top: 36, right: vw - 8 - 200 - 4, bottom: vh }, { left: 0, top: 72, right: vw, bottom: vh }];
   const p = votePlace(vw, vh, taken, { left: 0, top: vh, right: 1, bottom: vh + 1 }, false, { grid: { w: 300, h: 96 }, compact: { w: 300, h: 72 }, strip: { w: 549, h } });
   assert.deepEqual([p.layout, p.left, p.top, p.width], ['strip', vw - 8 - 200, 40, 200]);
+});
+
+test('where no shape fits, the last resort is a small Vote button in the first free place on the face buttons\' side (never the middle third)', () => {
+  const vw = 568, vh = 320, buttonSize = { w: 56, h: 32 };
+  const sizes = { grid: { w: 173, h: 96 }, compact: { w: 173, h: 72 }, strip: { w: 549, h: 28 }, button: buttonSize };
+  for (const mirror of [false, true]) {
+    // the whole screen taken but a 64 x 40 hole in the face buttons' third, 100 pixels down
+    const holeLeft = mirror ? 20 : vw - 20 - 64;
+    const taken = [{ left: 0, top: 0, right: vw, bottom: 100 }, { left: 0, top: 140, right: vw, bottom: vh },
+      { left: 0, top: 100, right: holeLeft, bottom: 140 }, { left: holeLeft + 64, top: 100, right: vw, bottom: 140 }];
+    const p = votePlace(vw, vh, taken, { left: 0, top: vh, right: 1, bottom: vh + 1 }, mirror, sizes);
+    assert.equal(p.layout, 'button', JSON.stringify(p));
+    const b = { left: p.left, top: p.top, right: p.left + p.width, bottom: p.top + p.height };
+    for (const t of taken) assert.ok(!overlaps(b, t), `${JSON.stringify(b)} covers ${JSON.stringify(t)}`);
+    assert.ok(mirror ? b.right <= vw / 3 : b.left >= vw * 2 / 3, `in the face buttons' third: ${JSON.stringify(b)}`);
+    assert.deepEqual([p.width, p.height], [buttonSize.w, buttonSize.h]);
+  }
+  // no room even for the button: the narrowest row at the top edge, as before
+  const none = votePlace(vw, vh, [{ left: 0, top: 0, right: vw, bottom: vh }], { left: 0, top: vh, right: 1, bottom: vh + 1 }, false, sizes);
+  assert.equal(none.layout, 'strip');
+});
+
+test('the open list of the folded vote sits in the face buttons\' third from the top, off the stick\'s zone', () => {
+  for (const mirror of [false, true]) {
+    const vw = 568, vh = 320, stick = edges(zonesFor(mirror, vw, vh).stick);
+    const r = foldedListPlace(vw, vh, stick, mirror, { w: 173, h: 120 });
+    const b = { left: r.left, top: r.top, right: r.left + r.width, bottom: r.top + r.height };
+    assert.ok(!overlaps(b, stick), `${JSON.stringify(b)} over the stick's zone`);
+    assert.ok(mirror ? b.right <= vw / 3 : b.left >= vw * 2 / 3, `in the face buttons' third: ${JSON.stringify(b)}`);
+    assert.ok(b.top >= 0 && b.bottom <= vh);
+  }
 });
