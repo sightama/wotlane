@@ -96,7 +96,9 @@ the FIFO position and the pitch counter move in one step; the envelope jumps ove
 (`Adsr::runMany`), stopping at the sample where its level, phase or the voice's end changes. Decoding, level and phase changes and
 the end still go sample by sample. The engine state is the same bytes: unit tests `sound_engine_unheard_frames_reach_the_same_state`
 (the per-sample path added as a fifth run) and `sound_envelope_many_samples_at_once_match_one_at_a_time` (20,000 random envelopes
-against `run()`); an off-by-one in either jump fails them.
+against `run()`), and `sound_voice_unheard_stretches_match_one_sample_at_a_time` (30,000 random voices, voice and history ring
+byte for byte against per-sample `run<false>`). An envelope jump one sample too far fails the first two; the FIFO and pitch-counter
+stretch one sample too long when the room divides by the step (`(room + step) / step`) fails only the third.
 
 Timed with `WOTM_SIMAB=sndstep` (old arm: one sample at a time), interleaved every frame in one run, game-thread CPU:
 
