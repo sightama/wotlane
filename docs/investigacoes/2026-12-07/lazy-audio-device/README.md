@@ -25,3 +25,17 @@ deprecated API and a callback on the main thread every 21 ms.
 The saving is small, about 0.5 ms of every second on this Mac (0.05 %), and the deprecated API no longer shows in the console. Firefox
 headless starts every AudioContext suspended (no gesture), so its audio cannot be measured here: only that the device is not opened.
 The worklet's own dropout counts were 0 in every run of both builds, so no regression there.
+
+## After review
+
+- Safari: miniaudio resumes its AudioContext only on a `touchend` or `click` that comes after the device was made, and the device is now made
+  lazily, so a player on keyboard or pad never gives it one and the narrator would stay silent. `ensureAudioDevice` now also resumes
+  miniaudio's contexts on the first `pointerdown`, `keydown` or `touchend` after the device opens (`wotm_snd_resume_raylib_device_on_input`).
+  Checked with a keyboard-only player in Chromium and Playwright's WebKit (headless, muted): the narrator's context is `running`. Playwright's
+  WebKit does not enforce Safari's gesture rule (a context made and resumed with no gesture runs), so it cannot show the difference; that
+  needs a real Safari.
+- `Lazy::ensure` holds a mutex: a caller that arrives while another is opening waits for it instead of being told the device failed
+  (`lazy_device_waits_for_a_caller_that_is_opening_it`, red before the lock).
+- IOP sound commands: with the device closed at startup, `m_audioBackend.setAudioReady` stays false, so `playDecodedSample` plays nothing.
+  Counting calls in a browser build (a probe on `onSoundCommand` and `playDecodedSample`, removed after) over boot, the menu and a 40 s fight:
+  0 commands reached either, in Chromium and WebKit. The engine's hooks take every sound.
