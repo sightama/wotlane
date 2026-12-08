@@ -40,3 +40,14 @@ The differences are small and the runs share the Mac with other builds, so this 
 size of the effect: about one dropout per run is at the start of the match in both builds, and the long game frames are few. An earlier
 version of this change, without the trim and the awake test, showed the queue growing to 341 ms in two runs (the sound would have stayed
 late); the final version's queue never went past 55 ms.
+
+## After review
+
+- The trim counted what the offline output thread keeps queued on purpose (4800 frames) as excess, so it fired about every second offline
+  (9 overruns in 10 s, a click each). The page now tells the worklet how much the writer keeps queued (`ahead`: 4800 offline, 0 online), and
+  the trim leaves that alone. `snd_worklet.test.mjs` has an offline pump test (10 s, 0 overruns), red before. Browser, headless Chrome muted,
+  free-running (offline), the build before against the build after, 2 runs of 30 s each: 0 dropouts and 0 overruns in all four. Fixed step with
+  a 90 ms stall every 2 s: 2 dropouts before, 1 after, 0 overruns.
+- A suspended AudioContext stops `currentFrame`, so after a resume the gap test could not see that up to 341 ms queued meanwhile was stale.
+  The page posts `resumed` from `ctx.onstatechange` when the context runs again, and the worklet treats it as the asleep signal, once
+  (`a context that was suspended and resumed ...` test, red before).
