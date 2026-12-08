@@ -50,7 +50,10 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   the screen, the device note and the Firefox tip sit below the actions, and the open lobbies area is there from the start with
   "Looking for open lobbies…" and room for the two-line empty message; it stays on the page, greyed while a join is under way and with a
   message in its place when the server cannot give the list, so no control above it moves after the first paint (the controls below it move when several lobbies arrive). A button shows a pressed
-  state at once (`:active`, `touch-action: manipulation`), and Host and Join say what they are doing in the status line. Controls are 44px on
+  state at once (`:active`, `touch-action: manipulation`), and Host and Join say what they are doing in the status line. Join global world,
+  Watch, Host and Join with an empty name also mark the name box (`aria-invalid`, a red ring), bring it into view and focus it, since the
+  status line can be off-screen on a phone held sideways (`web/name_field.js`; a typed name clears the mark;
+  `node tools/browser_mp_test/name_first.mjs` checks it in WebKit, Chromium and Firefox). Controls are 44px on
   any device with a touch screen (`pointer: coarse` or `any-pointer: coarse`) and 24px otherwise; field borders are 3:1 against the panel.
 - **Front panel start:** the status line says "Loading…" (`data-pending`) until `init()` runs. A script of `front.js`'s module graph that cannot be
   fetched, has a syntax error or throws as it runs replaces it with "The page could not load…" (a head script decides from the page's module

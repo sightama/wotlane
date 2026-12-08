@@ -1,6 +1,7 @@
 // ABOUTME: The browser version's front panel: single player, or an online lobby on the game server (Host shows a 4-letter code,
 // ABOUTME: Join takes one). When the owner starts, every member's game loads with the match environment (boot.js wotmStart).
 import { isSubmitEnter } from './enter_key.js';
+import { askForName, cleanName, watchName } from './name_field.js';
 import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
 import { bindWorldBots, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
@@ -73,8 +74,6 @@ async function buildId() {
   }
 }
 
-// names travel in lobby lines: letters, digits, - and _ (the server's cleanName), up to 16
-const cleanName = (s) => s.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16);
 
 let lobby = null;
 let voiceUi = null;   // the voice chat controls of the lobby this page is in (web/voice_ui.js)
@@ -613,7 +612,7 @@ function stopWatchingLobbies() {
 async function hostOrJoin(join) {
   if (entering) return;
   const name = cleanName($('name').value);
-  if (!name) return say('Type a name first (letters, digits, - and _).');
+  if (!name) return askForName($('name'), say);
   const monster = $('monster').value;   // "<monster>" or "<monster>:<skin id>"
   remember('name', name);
   myName = name;
@@ -656,7 +655,7 @@ async function hostOrJoin(join) {
 async function joinWorld() {
   if (entering) return;
   const name = cleanName($('name').value);
-  if (!name) return say('Type a name first (letters, digits, - and _).');
+  if (!name) return askForName($('name'), say);
   const monster = $('monster').value;
   if (monster.includes(':')) return say('The world has the stock monsters only. Pick one of the ten.');
   remember('name', name);
@@ -673,7 +672,7 @@ async function joinWorld() {
 async function watchWorld() {
   if (entering) return;
   const name = cleanName($('name').value);
-  if (!name) return say('Type a name first (letters, digits, - and _).');
+  if (!name) return askForName($('name'), say);
   remember('name', name);
   myName = name;
   myMonster = $('monster').value;   // kept for Play instead and the rejoin after a rotation
@@ -905,6 +904,7 @@ function init() {
     return;
   }
   $('name').value = recall('name', '');
+  watchName($('name'));
   const note = frontNotice({ softwareGl: readSoftwareGl(window) });   // this player's own screen: the front panel carries it until they leave it
   $('deviceNote').hidden = !note;
   $('deviceNote').textContent = note;

@@ -46,6 +46,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 </script>
 <link rel="modulepreload" href="front.js">
 <link rel="modulepreload" href="enter_key.js">
+<link rel="modulepreload" href="name_field.js">
 <link rel="modulepreload" href="lobby.js">
 <link rel="modulepreload" href="hold_note.js">
 <link rel="modulepreload" href="server_path.js">
@@ -260,6 +261,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #frontMsg.problem { color: var(--fg); border: 1px solid var(--warn); border-radius: 8px; padding: 10px 12px; font-size: 15px; }
   label { color: var(--dim); font-size: 12px; display: grid; gap: 4px; }
   input, select, textarea { background: #0e0e11; color: var(--fg); border: 1px solid var(--field-line); border-radius: 8px; padding: 7px 10px; font: inherit; }
+  input[aria-invalid="true"] { border-color: var(--bad); box-shadow: 0 0 0 2px var(--bad); }
   textarea { resize: vertical; }
   #rules { display: flex; gap: 0 20px; align-items: center; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 4px 12px 8px; min-width: 0; }
   #rules legend { color: var(--dim); font-size: 12px; padding: 0 6px; }
