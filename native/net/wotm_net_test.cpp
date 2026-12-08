@@ -11373,6 +11373,51 @@ namespace
         CHECK(rot.find("next=1") != std::string::npos);
     }
 
+    // a rotation keeps the bots-off choice for the fighters who come back to the next city: the next fight seats only the humans
+    TEST(world_bots_off_survives_a_rotation_for_the_returning_fighters)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldStartWaitMs = 120;
+        cfg.worldRestartGraceMs = 1500;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        CHECK(p::keyValues(p::words(readUntil(a, "MATCH"))).at("players") == "2");
+        CHECK(linesUntil(a, "LEFT WRLD").find("WORLD WRLD rotating stage=9 next=4") != std::string::npos);
+        linesUntil(b, "LEFT WRLD");
+        // both pages come back on their own, Bia first: the world still has bots off on the next city
+        LineSocket b2, a2;
+        CHECK(joinWorld(b2, cfg.port, "Bia", 5) == "JOINED WRLD");
+        CHECK(readUntil(b2, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump bots=0");
+        CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto m = p::keyValues(p::words(readUntil(a2, "MATCH")));
+        CHECK(m.at("stage") == "4" && m.at("players") == "2" && m.at("monsters") == "5,3" && !m.count("bots"));
+    }
+
+    // with nobody of the bots-off fight back by the end of the grace, the next city goes back to bots on
+    TEST(world_bots_off_after_a_rotation_ends_when_no_fighter_comes_back)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldStartWaitMs = 120;
+        cfg.worldRestartGraceMs = 300;
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        readUntil(a, "WORLD ");
+        a.sendLine("SET bots=0");
+        CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
+        readUntil(a, "MATCH");
+        linesUntil(a, "LEFT WRLD");
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        LineSocket c;
+        CHECK(joinWorld(c, cfg.port, "Cy", 7) == "JOINED WRLD");
+        CHECK(readUntil(c, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
+    }
+
     // ---- The child process the server starts for its own copy of a world fight (wotm_child_process.hpp) ----
 
 #ifndef _WIN32

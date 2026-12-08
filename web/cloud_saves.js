@@ -137,7 +137,13 @@ async function download({ root, api, memory, me, mine, expect }) {
   return { state: 'downloaded', email: me.email, version };
 }
 
+// the question for the player after the account's saves were deleted on another device: settleDeleted takes the answer
+const deletedChoice = (me, mine) => ({ state: 'deleted', email: me.email, local: summarize(mine.entries) });
+
 async function conflict({ api, me, mine }) {
+  // the account's saves may have been deleted (Delete everywhere, on another device) since `me` was read
+  const now = await api.me();
+  if (now && !now.saves) return deletedChoice(me, mine);
   const { bytes, version } = await api.download();
   const theirs = await readBackup(bytes);
   return { state: 'conflict', email: me.email, version, local: summarize(mine.entries), server: summarize(theirs.entries) };
@@ -164,7 +170,7 @@ export async function syncSaves({ root, api, memory, uploadOnly = false }) {
       case 'upload': return await upload({ ...ctx, base: me.saves?.version ?? null });
       case 'download': return uploadOnly ? { state: 'later', email: me.email } : await download(ctx);
       case 'deleted':
-        return uploadOnly ? { state: 'later', email: me.email } : { state: 'deleted', email: me.email, local: summarize(mine.entries) };
+        return uploadOnly ? { state: 'later', email: me.email } : deletedChoice(me, mine);
       default: return uploadOnly ? { state: 'later', email: me.email } : await conflict(ctx);
     }
   } catch (e) {
@@ -198,6 +204,8 @@ export async function settleConflict({ root, api, memory, keep, conflict: seen }
     const me = await api.me();
     if (!me) return { state: 'signed-out' };
     const ctx = { root, api, memory, me, mine: await local(root) };
+    // the account's saves were deleted on another device since the player saw the conflict: that is the question now
+    if (!me.saves) return deletedChoice(me, ctx.mine);
     if (keep === 'local') return await upload({ ...ctx, base: seen.version });
     return await download({ ...ctx, expect: seen.version });
   } catch (e) {
@@ -205,12 +213,33 @@ export async function settleConflict({ root, api, memory, keep, conflict: seen }
   }
 }
 
-// This browser starts fresh (the caller deletes its saves): the account keeps its saves, and nothing syncs, either way, until
-// restoreFromAccount
-export async function startFresh({ api, memory }) {
-  const me = await api.me();
-  if (!me) throw new Error('you are signed out');
-  remember(memory, me.email, null, null, true);
+// This browser starts fresh (the caller deletes its saves) for the account of `email`: the account keeps its saves, and nothing syncs,
+// either way, until restoreFromAccount or useForAccount. Needs no connection
+export function startFresh({ memory, email }) {
+  remember(memory, email, null, null, true);
+}
+export function startedFresh(memory, email) {
+  return recall(memory, email)?.fresh === true;
+}
+
+// This browser's saves become the account's, which are kept here as an automatic backup first; sync carries on from there (the way
+// out of a fresh start that keeps this browser's progress). Returns like syncSaves
+export async function useForAccount({ root, api, memory }) {
+  try {
+    const me = await api.me();
+    if (!me) return { state: 'signed-out' };
+    const mine = await local(root);
+    if (!mine.entries.length) throw new Error('this browser has no saves to send');
+    let base = null;
+    if (me.saves) {
+      const { bytes, version } = await api.download();
+      await keepAutoBackup(root, bytes, stamp(new Date()));
+      base = version;
+    }
+    return await upload({ root, api, memory, me, mine, base });
+  } catch (e) {
+    return { state: 'error', message: e.message };
+  }
 }
 
 // The account's saves in place of this browser's, which are kept as an automatic backup first; sync carries on from there.
@@ -229,11 +258,16 @@ export async function restoreFromAccount({ root, api, memory }) {
 // Deletes the account's saves (the caller deletes this browser's), only the version this browser last synced: saves another device sent
 // since are not deleted unseen. Other signed-in browsers that synced before ask what to do with theirs ('deleted')
 export async function deleteEverywhere({ api, memory }) {
-  const me = await api.me();
+  // fetch rejects only when the service is out of reach (no connection); its answers are errors of their own
+  const reach = (call) => call.catch((e) => {
+    throw e instanceof TypeError
+      ? new Error('Delete everywhere needs a connection to your account, and it could not be reached. Nothing was deleted.') : e;
+  });
+  const me = await reach(api.me());
   if (!me) throw new Error('you are signed out');
   if (!me.saves) return;
   const seen = recall(memory, me.email)?.version;
-  if (seen !== me.saves.version || !(await api.deleteSaves(seen))) {
+  if (seen !== me.saves.version || !(await reach(api.deleteSaves(seen)))) {
     throw new Error('your account\'s saves changed on another device just now. Nothing was deleted; try again once they synced here.');
   }
   remember(memory, me.email, null, null);

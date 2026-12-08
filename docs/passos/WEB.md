@@ -244,11 +244,15 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   mid-write, so what would download or ask waits for the page in front). A game tab closed without quitting keeps its progress in this
   browser until a page of the site loads again; a download or a choice a hidden page left waits until it shows again. Signed in, Delete
   all offers "Start fresh on this device" (the account keeps its saves; this browser neither downloads nor uploads until Restore from
-  account, `fresh` in `wotlane.cloudSaves`) and "Delete everywhere" (`DELETE /api/saves` with the version this browser last synced, then
-  this browser's saves; another signed-in browser that synced before the deletion asks once, "Clear this device" (focused, its saves
+  account or Use this device's saves for my account, `fresh` in `wotlane.cloudSaves`; it needs no connection) and "Delete everywhere"
+  (`DELETE /api/saves` with the version this browser last synced, then this browser's saves; it needs a connection, and offline the
+  choice says so and deletes nothing; another signed-in browser that synced before the deletion asks once, "Clear this device" (focused, its saves
   kept as an automatic backup) or "Keep this device's saves and upload them", and sends nothing up before the answer, from the
-  `deleted` version in `/api/me`; a browser whose own saves came after it, or that never synced, uploads as usual). Restore from account shows while the
-  account has saves and brings them in, this browser's kept as an automatic backup. A service out of reach keeps the section signed in;
+  `deleted` version in `/api/me`; a browser whose own saves came after it, or that never synced, uploads as usual; a conflict answered
+  after the deletion turns into that question). Restore from account shows while the
+  account has saves and brings them in, this browser's kept as an automatic backup. Use this device's saves for my account shows while
+  this browser started fresh and, after a confirm, sends this browser's saves up in place of the account's, which are kept here as an
+  automatic backup first; sync carries on from there. A service out of reach keeps the section signed in;
   at page load it shows "Checking your account..." until the service answers. A sync that fails waits 30 s before the next
   try, twice as long after each further failure, up to 30 min (the service allows 30 uploads and deletions an hour). A status line under the text says
   "Saves synced 2 min ago", "Syncing..." or the error. No sync starts by itself while a choice waits or a game runs. With no game running in this browser and one
@@ -497,8 +501,14 @@ nothing. Cells 21 (the number of fighters the game counts K/D for, up to 16, 0 w
 fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), published once a fight runs with the `kills` modifier; without it the counter shows rounds won (the game keeps those for players 1 and 2 only) and no deaths.
 
 **Next city.** The card's countdown names the city of the coming fight. In the last part of a fight (`vote=1` on the `WORLD` line) the vote panel
-(`#vote`, under the counter, `showVote` in `web/front.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
-the player's own pick marked; a press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. The game holds the mouse in a
+(`#vote`, `showVote` in `web/front.js`, drawn by `web/vote_panel.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
+the player's own pick marked. It sits at the right edge, vertically centred, clear of the middle third of the view (a column that scrolls
+when the window is too short). While the touch controls show it is a three column grid with a short line and no key labels, placed from the
+controls' drawn rectangles (any size, left handed, moved by hand), the counter, the TALK and MIC spots and the stick's zone (`votePlace`): it
+never goes on the stick's side, since the stick starts wherever the thumb lands. The first free place, top down, in the face buttons' third;
+else the same with 32 px buttons; else one slim row (22 px buttons, scrolling sideways when narrow) in the top quarter, which may cross the
+middle. The touch settings panel, while open, is drawn over it. `node tools/page_check.mjs` checks all this on desktop and on phones 360 to
+430 px tall held sideways, at size 1.2, left handed and with buttons moved. A press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. The game holds the mouse in a
 fight, so each button also shows the key that votes for it (`voteKeys`: X, V, B, N, M, then Y, U, I, O, P, H, J, K, L, skipping any key the
 player's buttons take in `settings.ini`, the defaults until that file is read and if it can't be, and voice chat's talk key, V unless the player picked another; C walks and the digits are the debug menu) and the line says Esc frees the mouse for
 a click. A vote key is taken on `window` in the capture phase before the game's GLFW handler (`installVoteKeys`, like `movies.js`), so the game

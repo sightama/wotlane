@@ -373,7 +373,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   next=<city> joiner=<name> ...`), preserving the city's rotation timer, returning fighters' votes, and the bots-off setting. On a
   restart, bots stay locked off (`locked=1`; the joiner cannot flip bots back on) and only return to on once every member has left past
   the restart grace window (`worldRestartGraceMs`, default 20 s). The grace window also holds the restarted countdown until returning
-  fighters are back or the grace expires so a slow reload never causes a second restart. Restarts are rate-limited to at most one per
+  fighters are back or the grace expires so a slow reload never causes a second restart. A rotation to the next city keeps bots off the
+  same way: locked off, the countdown held for the fighters of the bots-off fight, and back on only when nobody of that fight is there
+  past the grace. Restarts are rate-limited to at most one per
   `worldRestartCooldownMs` (default 30 s) whatever the fighter count: joiners arriving during the cooldown wait in the lobby
   (`restart_in=<s>`) and are all seated together by the next restart. Because a bots-off fight has no drop-in state baseline, a non-thin
   watcher who reloads after a restart and arrives after the countdown ends gets `watch-unsupported` until the next fight (thin
