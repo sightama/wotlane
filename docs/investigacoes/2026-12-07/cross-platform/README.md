@@ -52,7 +52,7 @@ Game (local copy, except the live iPhone row):
 | chromium-pixel | yes | running | 14 shown, Cross presses the pad | 60 / 60 | none |
 | firefox-pixel | yes | running | 14 shown, Cross presses the pad | 74 / 74 | `uncaught exception: undefined` from `wotm.js`, 3 per run |
 | webkit-iphone | yes | running | 14 shown, Cross presses the pad | 59.2 / 59.2 | none |
-| webkit-iphone, live | yes, 5.3 s after the tap (cold) | suspended, also after a second tap (which may not have landed: item 4) | 14 shown, Cross presses the pad | 59.9, game 60 | `Failed writing data to the file system` |
+| webkit-iphone, live | yes, 5.3 s after the tap (cold) | suspended: held while the startup movies play, and taps did not skip them (item 4) | 14 shown, Cross presses the pad | 59.9, game 60 | `Failed writing data to the file system` |
 
 What works everywhere it was tried: the support check, the front panel without horizontal scrolling, Single player to the title screen
 and the menus, a fight at the display's rate, the touch overlay and its virtual pad, the Gamepad API, the world button and the Saves
@@ -70,17 +70,35 @@ tab's Sign in.
 3. **Touch buttons under 44 px on phones** (every phone player). `unitFor` (`web/touch.js`) makes a unit of 11% of the screen height,
    at least 38 px; an iPhone 15 held sideways is 343 px tall, so the unit is 38 px: L1, L2, R1, R2 are 38 px tall, SP1 and SP2 36 px,
    SEL, START and the gear 28 px. Apple and Google ask for 44 to 48 px targets. On the Pixel (396 px tall) the top middle row is 33 px.
-4. **iPhone sound may stay off** (every iPhone player, if it holds; unconfirmed). On the live site the game's AudioContexts were still
-   `suspended` 3 s after the Single player tap; on the local copy they ran, even with the wasm held back 6 s. The game resumes them on
-   `pointerdown`, `keydown` and `touchend` on the document (miniaudio also on `touchend` and `click`), so a later tap should start the
-   sound; the probe's second tap went to `#screen`, which the touch overlay covers, so Playwright may have refused it. A repro with real
-   taps on the touch controls against the live site is queued.
-5. **WebKit OPFS write error on the live iPhone run** (iPhone players, effect unknown). `Failed writing data to the file system` is
-   WebKit's own message, raised as an unhandled rejection by a page write to the private file system; it did not show on the local copy.
-   Cause not found yet.
-6. **Firefox throws `undefined`** (Firefox players; console only, nothing seen on screen). An uncaught `throw undefined` (or a
-   rejection with no reason) from `wotm.js`, 1 to 3 per run, more with touch. Cause not found yet.
+4. **On a phone a tap does not skip the startup movies** (every phone player, every Single player start). The live site plays two
+   startup movies (`intro_m`, about 20 s, and `int_main`, about 85 s). While they play, `installAudioHold` (`web/movies.js`) keeps the
+   game's AudioContexts suspended on purpose, and the movie hint says "a tap skips". On a touch screen the touch controls are already
+   up (`#touchpad`, z-index 5, later in the page than `#movie`, also 5), so the tap lands on the stick or look zone (`DIV.tp-zone`) and
+   the movie keeps playing: the phone player sits through about 107 s of movies before the game's sound starts. This is why the probe
+   saw `suspended` on the live site and `running` locally: the local data folder had no movies, so nothing was held. With the live
+   movies served locally (WebKit as an iPhone 15) the contexts stay suspended for the whole 107 s and turn `running` the moment the
+   last movie ends, with no tap needed; a tap 9 s in hit `.tp-zone` and changed nothing. Fix: the movie overlay above the touch controls.
+   What a real iPhone does when the hold ends outside a tap (WebKit headless resumes then) is for the tester checklist.
+5. **WebKit file system write error** (iPhone players, effect unknown; intermittent). `Failed writing data to the file system`
+   (WebKit's own message) came as an unhandled rejection once, in 1 of 2 live iPhone runs and 0 of 5 local WebKit runs, during the
+   front panel and Single player (between the front page's two `/api/me` replies). The game kept running at 60 fps and logged no
+   `[web] saving ... failed`. Every writer to the private file system catches its own errors: the game's saves (`web_save_put` in the
+   glue, which logs that line), `settings.js` `editSettings` (only on a change in Settings), `builtin_mods.js` (`syncMods` in `boot.js`
+   catches), `saves.js` and `creations.js` behind their callers, and the disc and wasm caches (`disc_cache.js` `store`, `wasm_cache.js`).
+   So the rejection is either WebKit reporting a second time a failed write that the code did handle (the writable stream's own
+   promise), or a path not traced here. Not reproduced on demand; next step is a run with WebKit's rejection stack on a real iPhone.
+6. **Firefox throws `undefined`** (Firefox players; console only, nothing seen on screen). `uncaught exception: undefined` from
+   `wotm.js`, 1 to 3 per run, also without touch. Wrapping every event listener, animation frame and timer on the page found none
+   throwing it, so it does not come from a main-thread callback. `wotm.js` is also the script of the game's threads (Emscripten
+   pthread workers), whose message handler rethrows what a thread throws (`catch(ex){... throw ex}`); a thread ending that way is the
+   likely source, not yet proven.
 7. **Phone front panel:** held sideways, only Name, Monster and Single player fit; Join global world and Host need a scroll. Minor.
+
+## Fixes
+
+Each in its own pull request to `wip/browser`, test first: item 1 #394 (the touch pad's name), item 2 #384 (the name box), item 3 #395
+(44 px touch targets, TALK and MIC included), item 4 the movie overlay above the touch controls, item 7 #386 (two columns on a phone
+held sideways). Items 5 and 6 are open.
 
 ## What this pass cannot see
 
