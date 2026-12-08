@@ -270,6 +270,7 @@ namespace wotm_net
             // packSeat), a part at a time as its connection takes them (scenePart: the next); sceneFrame that frame's number
             bool thin = false;
             uint8_t sceneSeat = 0, packSeat = 0xFF;
+            uint8_t wire = 0;   // the match connection's wire level as it said it (proto::WireLevel; 0: none said, below kWireWideSeats)
             std::shared_ptr<scenezip::Packer> scenePack;
             std::vector<std::vector<uint8_t>> sceneOut;
             size_t scenePart = 0;
@@ -401,8 +402,9 @@ namespace wotm_net
                                                        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
             static_assert(proto::kMaxPlayers == 16, "sceneFrame: one kNoFrame per seat");
             std::shared_ptr<const std::vector<uint8_t>> scene[proto::kMaxPlayers];
-            uint8_t sceneSeats = 0;
+            uint32_t sceneSeats = 0;
             int sceneSeatsTo = -1;
+            uint8_t sceneSeatsWire = 0;   // and the wire level that copy had said then
             std::vector<proto::Score> scores;
             // the server clock (ServerConfig::serverClock): `inputs` holds the sealed frames only, what members send waits in `proposals`
             struct ClockState

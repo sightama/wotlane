@@ -887,9 +887,10 @@ namespace wotm_net
         else
             m.watchers.push_back(std::move(s));
         const Slot &added = m.watchers[at];
-        // the seat to follow first: the first seat a player holds among those the copy draws (the page may pick another)
+        // the seat to follow first: the first seat a player holds among those the copy draws and the client knows (the page may pick another)
         size_t follow = 0;
-        for (size_t i = 0; i < m.slots.size() && i < static_cast<size_t>(proto::kSceneSeats); ++i)
+        const int known = c.wire >= proto::kWireWideSeats ? proto::kSceneSeats : proto::kSceneSeatsByte;
+        for (size_t i = 0; i < m.slots.size() && i < static_cast<size_t>(known); ++i)
             if (!m.slots[i].gone && !m.slots[i].bot)
             {
                 follow = i;
@@ -3571,7 +3572,8 @@ namespace wotm_net
     bool Server::thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight)
     {
         return c.thin && c.wire >= proto::kWireThinPlayer && cfg_.thinStream && m.clock.on && cfg_.spectateDelayMs == 0 &&
-               seat < static_cast<size_t>(proto::kSceneSeats) && (!midFight || refereeOf(m));
+               seat < static_cast<size_t>(c.wire >= proto::kWireWideSeats ? proto::kSceneSeats : proto::kSceneSeatsByte) &&
+               (!midFight || refereeOf(m));
     }
 
     void Server::dropThinPlayers(Match &m, const std::string &why)
@@ -3601,15 +3603,17 @@ namespace wotm_net
     void Server::sendScenes(Match &m)
     {
         // the copy draws every seat a thin spectator follows (and seat 0's always): told again when that changes or another copy referees
-        uint8_t seats = 0;
+        uint32_t seats = 0;
         for (const std::vector<Slot> *list : {&m.watchers, &m.slots})
             for (const Slot &w : *list)
                 if (w.thin && !w.gone)
-                    seats |= static_cast<uint8_t>(1u << w.sceneSeat);
-        if (Slot *r = refereeOf(m); r && r->peer && (seats != m.sceneSeats || m.referee != m.sceneSeatsTo))
+                    seats |= 1u << w.sceneSeat;
+        // (a copy below kWireWideSeats reads the first byte alone and refuses the rest: it is told seats 1 to 8 only)
+        if (Slot *r = refereeOf(m); r && r->peer && (seats != m.sceneSeats || m.referee != m.sceneSeatsTo || r->wire != m.sceneSeatsWire))
         {
-            send(r->peer, proto::kControl, proto::encode(proto::SceneSeats{seats}), true);
-            m.sceneSeats = seats, m.sceneSeatsTo = m.referee;
+            const uint32_t told = r->wire >= proto::kWireWideSeats ? seats : seats & ((1u << proto::kSceneSeatsByte) - 1u);
+            send(r->peer, proto::kControl, proto::encode(proto::SceneSeats{told}), true);
+            m.sceneSeats = seats, m.sceneSeatsTo = m.referee, m.sceneSeatsWire = r->wire;
         }
         for (size_t seat = 1; seat < proto::kMaxPlayers; ++seat)   // a seat nobody follows any more: its frames go
             if (!((seats >> seat) & 1u) && m.scene[seat])
@@ -4054,10 +4058,16 @@ namespace wotm_net
                 if (proto::decode(data, part) && m->sceneIn[part.seat].add(part) && m->sceneIn[part.seat].take(m->sceneFrame[part.seat], bytes))
                     m->scene[part.seat] = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
             }
+            else if (t == proto::Type::WireLevel)   // the copy's: whether it reads SceneSeats past the first byte
+            {
+                proto::WireLevel w;
+                if (proto::decode(data, w))
+                    r->wire = w.level;
+            }
             else if (t == proto::Type::SceneSeat && r->thin)   // the seat a thin spectator follows (sendScenes tells the copy)
             {
                 proto::SceneSeat s;
-                if (proto::decode(data, s))
+                if (proto::decode(data, s) && s.seat < m->slots.size())   // a seat the fight has
                     r->sceneSeat = s.seat;
             }
             return;
