@@ -252,8 +252,14 @@ simulation, the sim id or the guest state reads it, and nobody is dropped by it 
 
 ## Rollback
 
-Off by default; `WOTM_ROLLBACK=<n>` (n = 1 to 3; in the browser `?WOTM_ROLLBACK=<n>` in the page address) turns it on for one PC (`docs/superpowers/specs/2026-11-25-rollback-hybrid-design.md`
-has the design and its decisions).
+On by default for a member of a fight on the server clock ("The server clock"), with a cap of 6 frames (`proto::kMaxClockWindow`:
+enough for a 150 ms round trip with no delay over offline) that its measured costs bring down; off in lockstep, for a spectator, the
+server's copy and a thin player. The page turns it off on a phone or a computer measured slow (no room for a redone frame) and, for a
+clock member, keeps it at 3 frames on a computer whose browser says it has under 8 GB or does not say (`navigator.deviceMemory`, which
+Firefox and Safari leave out; `web/lobby.js` `deviceRollback`); it never turns rollback on where it is off.
+`WOTM_ROLLBACK=<n>` (n = 0 to 6 on the clock, 0 to 3 in lockstep; in the browser `?WOTM_ROLLBACK=<n>` in the page address, which the
+page then leaves alone) sets the cap for one PC, 0 turning it off (`wotm_prediction.hpp` `rollbackCap`;
+`docs/superpowers/specs/2026-11-25-rollback-hybrid-design.md` has the design and its decisions).
 
 - **What it changes:** a PC with rollback runs up to its **window** of frames past the newest input that arrived from the others,
   predicting each missing input as that player's newest one. A frame keeps the prediction it first ran on for all its pad reads, even when
@@ -262,8 +268,9 @@ has the design and its decisions).
   corrected frame. The other players see that PC's own inputs as today.
 - **Who gets less delay:** a player's input applied k frames sooner reaches every other PC k frames late, and those PCs redo the frames.
   So each PC tells the server its window (match message `Window`), and the server takes the smallest window among the *other* players
-  off each player's delay (`proto::delayCut`), never under 1 frame. A PC without rollback (or an older build) counts as 0: nobody's
-  delay is cut against it, and its own delay can still be cut when every other PC has a window.
+  off each player's delay (`proto::delayCut`, 3 frames at most: one PC cannot cut everyone else's delay to 1), never under 1 frame. A
+  PC without rollback (or an older build) counts as 0: nobody's delay is cut against it, and its own delay can still be cut when every
+  other PC has a window. On the server clock a window lowers its own member's delay only (`clock::adviseDelay`).
 - **The window a PC can afford:** every 300 frames (60 for the first two of a fight, so a window can start a couple of seconds
   in) it measures a played frame, a save, a restore and a redone frame on the game thread (until 10 redone frames are measured one
   counts as a played one, and a window with fewer than 3 real restores times a save plus restore of the current state), and q, the share of final frames where
@@ -281,7 +288,7 @@ has the design and its decisions).
   way goes unseen there; `WOTM_ROLLBACK_MISPREDICT` with 3 and 4 players (`rollback_3p_mispredict`, `rollback_4p_mispredict` in
   `tools/net_checks.py`) redoes them with other inputs and shows it. A state is kept only when a rollback could come back to it (the next frame runs on a prediction, or this one did
   and its inputs are not all in). It keeps cap + 2 states plus one for timing, each about 40 MB (47 MB with 8 monsters): about
-  200 MB at cap 2, 240 MB at cap 3.
+  200 MB at cap 2, 240 MB at cap 3, 420 MB at cap 6 (about 57 MB a state and 510 MB at cap 6 with 16 monsters).
 - **Pages written:** the RAM in a kept state is copied in 4 KB pages, and a save or a restore copies only the pages written since
   that state was last saved (`wotm_rollback.hpp`, `State::addPaged`). Every write into guest RAM marks its page in the runtime's
   written-page flags: the recompiled code's stores, the runtime's host writers (memcpy and the other C library stubs, file and disc
@@ -328,7 +335,12 @@ from before it), so the wire changes only by adding, and every addition is negot
   Level 7 adds thin spectators (see "Thin spectators"): `HELLO thin=1`, `MATCH thin=1` and the `ScenePart` match message; at level 8
   a thin spectator's frames come packed (`wotm_net_scenezip.hpp`); at level 9 a thin spectator follows a seat (`SceneSeat`), each
   `ScenePart` names the seat it is drawn for, and the server tells its copy the seats followed (`SceneSeats`). Only a client at 9 is
-  one. Level 10 adds thin players (see "Thin players"): `MATCH thin=1` to a member, with `join=1` a seat taken with no state.
+  one. Level 10 adds thin players (see "Thin players"): `MATCH thin=1` to a member, with `join=1` a seat taken with no state. Level 11
+  adds seats past 8 for thin clients: a thin spectator follows seats 9 to 16, a thin player holds one, and `SceneSeats` carries the
+  whole 32-seat mask after its first byte whenever such a seat is followed. The copy has no lobby greeting, so a match connection at 11
+  says its level in the `WireLevel` match message (only clients send it); a copy that says none is told the first byte alone, all it
+  reads, and keeps drawing seats 2 to 8 while it cannot draw a seat past 8. Deploy the copy's build (`--sim-exe`, the copy host) with
+  or before the server and the page: until then a client at 11 that follows a seat past 8 gets seat 1's frames.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -396,8 +408,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   `IDLE WRLD <minutes>`, and its page goes back to the choice saying why. Doing something is real input in a fight (a button, a stick
   out of its rest, the mouse; the neutral pad an idle tab sends is not), `CHAT`, `VOTE` or `MONSTER`; a name's first join starts its
   clock. The server keeps the clock by name, since a page reloads at every rotation, and forgets a name out of the world for 2
-  minutes. Nobody is taken out of a running fight: an idle fighter goes when its page comes back after the rotation, before the
-  next fight starts.
+  minutes. Nobody in the fight is taken out, while it loads or runs: neither a fighter nor a watcher receiving it (watching is
+  presence, and it costs no copy hours: only the play keeps the copy VM up). An idle fighter or watcher goes when its page comes back
+  after the rotation and waits in the lobby, before the next fight starts.
 - **Bots.** The server makes a bot seat's inputs: neutral, with the bot mark (bit 15 of the camera settings, `PadState::kBotMark`,
   which no player's input carries: the server clears it), up to the newest frame any member has sent, so nobody waits for a bot.
   Seats 1 to 4 are the game's player seats and stay as they started for the whole fight; a bot of seats 5 to 8 can be taken.
@@ -636,8 +649,12 @@ With `--server-clock` (and `--sim-exe`), a world fight whose members are all at 
 lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Design: `docs/investigacoes/2026-12-06/server-clock/README.md`.
 
 - **The server's frames.** Frame F is sealed at `t0 + (F + 1)` frame periods (33.3 ms at 30 Hz). The frames start moving once every
-  member's first input came (or `clockStartTimeoutMs`, 20 s, after the start), and from then on they are sealed in real time whatever
-  any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
+  member's game ran its first fight frame, that is once its first two proposals came (one with a start delay of 1), or
+  `clockStartWaitMs`, 3 s, after the start without the late ones: one slow device holds nobody back. The first proposal goes out before
+  the page has drawn that frame, and a page drawing in software blocks its game on the fight's first draw for seconds. A late member
+  catches up on the sealed frames once it draws, and its grace (below) counts from its own first frame; one whose game never runs its
+  first frame is taken out `clockStartTimeoutMs`, 20 s, after the start ("your game did not start the fight in time",
+  `event=dropped reason=no_first_frame`). From then on the frames are sealed in real time whatever any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
   them as before.
 - **Proposals and the seal** (`native/net/wotm_net_clock.hpp`). A member's inputs are proposals, each for its sample frame plus its
   delay. At a frame's seal each seat gets: its proposal for that frame if it came in time; the proposals that came late (for frames
@@ -647,15 +664,21 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   included.
 - **Each member's delay** covers its own path only: `clock::adviseDelay` is a frame (its sample is taken at its frame's end) plus its
   own round trip plus 5 ms in frames, less its rollback window (`Window`), between 1 and 15; the others' windows and round trips do not
-  count. It is corrected by the member's slack (how long before its frame's deadline each proposal arrived): one frame more as soon as
-  two came late (none while its round trip rises: that part covers it), and after a full 8 s where every one came with more than a
-  frame plus the margin to spare, as many frames less as the least of them had to spare beyond the margin (after a stall, the delay
-  comes back in one step). The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
+  count. It is corrected by the member's slack (how long before its frame's deadline each proposal arrived): one frame more once more
+  than a twentieth of an 8 s window's frames came late (none while its round trip rises: that part covers it), 2 frames over the path
+  at most. A proposal more than the member's window plus 2 frames past its seal is not slack: its game was behind the sealed frames
+  (a slow stage load, a hitch, a background tab), which no delay helps (`clock::fromBehind`). After a full 8 s where every one came
+  with more than a frame plus the margin to spare, as many frames less as the least of them had to spare beyond the margin (after a
+  stall, the delay comes back in one step). After a drop the slack made, nothing more is taken off until a full second of the member's
+  proposals shows it got there (it steps down a frame at a time on quiet frames: their median slack falls by the frames dropped), or
+  10 s have passed (a member whose slack rose meanwhile never shows it; a lowering made too soon is undone by the late share); a
+  frame the slack adds before then moves that target, a change of the path does not. The advice waits for every member's
+  first second, by what it proposed. `event=delay ... clock=1` in the
   diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones, by its proposals)
   and `slack_min_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack in the window: the least, the tenth
   percentile, the median, how many came late and how many there were).
 - **Nobody holds the match back.** The holdback and the `HOLD` note are off. A member whose proposals trail the sealed frames by
-  `clockBehindMs` (5 s; not in the first `clockGraceMs`, 10 s, of the frames moving) is taken out with "your device or connection could
+  `clockBehindMs` (5 s; not in the first `clockGraceMs`, 10 s, after both the frames moving and its own first frame) is taken out with "your device or connection could
   not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time. The page
   (`web/world.js` `fellBehind`) then rejoins the running fight by itself, a fresh state from the server's copy, at most once a minute per
   tab ("Your device fell behind the fight. Rejoining."), and the same after a drop-in that could not catch up; a second fall within the
@@ -668,6 +691,8 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
 - **Diagnostics:** `event=clock_start frame= ms= all=` when the frames start moving.
 - **Checks:** `wotm_net_test clock_` (the seal's rules, the delay and slack, a fight on the server's frames at 30 Hz with the copy
   running the same inputs, a member whose uplink is held 200 ms holding nobody back, the advice waiting for a member still loading, a
+  member 12 s late on its first frame holding the start back at most `clockStartWaitMs` and not taken out, one whose game never starts
+  the fight taken out, a
   stall of the server's own taking nobody out, a member who stops taken out, an older member keeping lockstep, a joiner and one taking a
   seat whose holder proposed far ahead, the own seat predicted from its proposal until sealed).
 
@@ -680,17 +705,30 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   no `join=1` even mid-fight, since it needs no state. A client below level 9, a server without `--thin-stream`, or one with
   `--spectate-delay` (the drawing is live, and the delay is there against ghosting) gives a plain spectator's `MATCH`. Deploy the
   server before the page: a page at 9 reads the seat in each `ScenePart`, which a server at 8 does not send.
-- **Following a seat:** a thin spectator's keys pick the seat it follows (1 to 8), and it says so (`SceneSeat`); the server tells its
-  copy every seat followed (`SceneSeats`). The copy draws seat 1's view always and every followed seat's besides, each `ScenePart`
+- **Following a seat:** a thin spectator's keys pick the seat it follows (1 to 8, Shift + 1 to 8 for seats 9 to 16), and it says so
+  (`SceneSeat`, a seat the fight has); the server tells its copy every seat followed (`SceneSeats`, a mask of 32: `proto::kSceneSeats`). The copy draws seat 1's view always and every followed seat's besides, each `ScenePart`
   naming its seat: seats 2 to 4 from its game views 1 to 3 (the quadrants), each with its own HUD (the hooks keep a followed seat's
   fades, health-icon quads, text and enemy bars apart, moved to the whole screen as that seat's player sees them; from the frame after
-  the seat is followed). Seats 5 to 8 have no game view: the copy draws each followed one with its own chase camera, as a player of that
-  seat sees it (a collection of the whole scene per seat, `chaseScene`/`chaseCamera` per seat, the seat's HUD block from
+  the seat is followed). Seats 5 to 16 have no game view: the copy draws each followed one with its own chase camera, as a player of that
+  seat sees it (a collection per seat culled by its chase camera's own view, `chaseScene`/`chaseCamera` per seat, the seat's HUD block from
   `emitChaseHud`, the particles turned to its camera with `Snapshot::fxCam`, which the frame carries). A spectator gets its seat's
   frames while they keep up with seat 1's (within `kSceneStale`, 15 of the copy's frames), and seat 1's otherwise: before the copy
   draws that seat, or when it stops (a frame without that view). A seat nobody follows any more has its frames dropped. Each extra
-  seat costs the copy about 0.1 to 0.2 ms a frame at 8 to 16 monsters for seats 2 to 4, and 0.25 to 0.4 ms for seats 5 to 8 (their
-  scene is not culled, so their frames are bigger too). The sound is the copy's mix, for one listener.
+  seat costs the copy about 0.1 to 0.2 ms a frame at 8 to 16 monsters for seats 2 to 4, and 0.25 to 0.4 ms for seats 5 to 16 (their
+  scene is not culled, so their frames are bigger too).
+- **Area of interest:** with `WOTM_THIN_AOI=<radius>` on the copy (`wotm_server --sim-env`), every seat's frame leaves out what lies
+  past that many world units from the seat's camera (`native/wotm_aoi.hpp`): the draw items of objects (a `_cs`: monsters, buildings,
+  vehicles), sprites, shadows, and particle systems with no particle inside. The stage itself (items of no object), the sky and the
+  screen lists always go. Off by default; a `[thin] area of interest` line every 300 frames counts what it left out.
+- **Sound for the seat:** each frame carries the copy's sounds mixed for its seat, as the game mixes them for a single player
+  (`calcDualMonoMixVolPan` with one monster): the volume by the distance from the seat's camera (its monster with `gUseEarsOnMonster`),
+  the pan by its monster's place and heading. The copy learns where each sound is from the game's own placement (it runs
+  `calcDualMonoMixVolPan` as the game has it and pairs it with the `snd_Play*` and `snd_SetSoundParams` calls after it that pass its
+  volume and pan on unchanged: `wotm_soundstream.hpp` `LastPlace`). A sound the game did not place that way (music, the HUD's, one it
+  scaled after placing) keeps the copy's mix, and a sound the copy's game never started (out of earshot of its own listeners) is not
+  heard. A full game with several players in the game's player slots mixes every sound for all of their cameras at once (the louder
+  in one ear), the same on every PC; a thin client hears its own seat's listener instead. With one player the copy checks itself: a
+  `[thin] sounds placed` line every 300 frames counts how many of seat 1's came out as the game mixed them.
 - **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; a newer frame replaces one
   not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
   only. A frame is recorded quantized (`native/runtime/wotm_thin.inc`, `wotm_scenestream.hpp`): a world item's affine matrix as its
@@ -705,7 +743,7 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   and the particles the view draws (the street crowd included): the systems and what their drawing reads of the particle RAM
   (`Particles::forEachRange`: each system's fields, its packet before its positions, positions, velocities, ages, and the shared
   tables), positions in sixteenths and velocities as halves (their w as it is), the rest as it is. A thin spectator writes them into
-  its own copy of the RAM, never the game's, and draws from a shadow copy of it as a full game does. And the copy's sounds
+  its own copy of the game's 32 MB, never the game's RAM, and draws from a shadow copy of it as a full game does. And the copy's sounds
   (`native/wotm_soundstream.hpp`): what its game has playing, kept from the game's `snd_*` calls (each sound or stream by the copy's
   handle, its bank's or the stream's disc sector, volume, pan and pitch as the engine applied them, and its pause, a group's pause
   included), the master volume per group and mono. A thin spectator stops its own game's sounds and brings its engine to the copy's
@@ -749,8 +787,8 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
 
 - **Asking for it:** the client says `thin=1` in its `HELLO` at wire level 10 and joins the world. In a fight on the server clock its
   `MATCH` says `thin=1` (`Server::thinPlayerFor`); a client below 10, a fight in lockstep, a server with a spectate delay (its frames
-  would come that late), a fight in progress whose copy is out, or a seat past the 8 a copy draws (`proto::kSceneSeats`: its game
-  views and chase cameras, a mask of 8 in `SceneSeats`) gets a member's `MATCH` and runs the game.
+  would come that late), a fight in progress whose copy is out, or a seat past 8 for a client below level 11 (`proto::kSceneSeatsByte`,
+  the first byte of `SceneSeats`) gets a member's `MATCH` and runs the game.
 - **Its seat:** its samples are proposals like any member's on the server clock. Its game stops at the fight's first frame (as a thin
   spectator's), and from then on it takes a pad sample whenever one is due (`wotmThinSample`, `MatchClient::sampleDue`): when the
   frame it fills is within its delay of the frames sealed, as for a game that runs each frame once it is sealed. Seals it sees late (a
@@ -765,10 +803,10 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
   its frames start alone (none packed against the last holder's).
 - **The fight's hashes:** with no member seated that runs the game (bots and thin players only), the copy's hash is the fight's, so a
   joiner that runs the game is checked against it.
-- **What it draws:** the frames of its own seat (it follows its seat as a thin spectator does), and the copy's sound (one listener).
+- **What it draws:** the frames of its own seat (it follows its seat as a thin spectator does), and the copy's sound mixed for it.
   Nothing of the gameplay is predicted: a press acts once the server's frame with it comes back. Two things that change no game state
   show at once (#305's design C):
-  - **Its camera:** in seats 1 to 4 (the copy's game views, whose orbit camera the stick and mouse turn; seats 5 to 8 are chase
+  - **Its camera:** in seats 1 to 4 (the copy's game views, whose orbit camera the stick and mouse turn; seats 5 to 16 are chase
     cameras, which follow the monster), each of the copy's frames of that seat carries its orbit's report (`wotm::orbitturn::Report`,
     `wotm_orbit.inc report`, kept apart from the orbit's game state, which the rollback and a drop-in's state carry): whether the stick
     and mouse turn the camera (no target locked or its aim fading, not sliding in, and the stick read this frame: when the game skips
@@ -776,11 +814,12 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
     stick and mouse it ran, its pivot, angle and elevation, and an epoch that changes when they move other than by the stick and mouse (a
     restart, a cut, another camera's, a recenter). The thin player turns the frame's camera around the pivot by
     the inputs past those frames: its seat's sealed ones as far as they came (a sample that reached the server late landed on a later
-    frame, merged, and a missing one repeated the stick), then its own samples (`native/wotm_orbitahead.hpp`: `inputsAhead`, `ahead`,
-    `turned`). The turn per input is the orbit's own (the game's right-stick curve, `inputFixAnalogValue`, the orbit's dead zone,
-    sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs). Its own mouse turns it: the window captures the cursor
-    while asked (`wotm::mouse::want`), which the thin player does on every frame of its own seat (1 to 4, the modern camera, not
-    paused), as the orbit does in a game that runs.
+    frame, merged, and a missing one repeated the stick), then its own samples as its delay schedule filled the frames (a delay rise
+    repeats the sample before, a fall carries a skipped sample's mouse into the next: `MatchClient::pushSample`'s fills;
+    `native/wotm_orbitahead.hpp`: `inputsAhead`, `ahead`, `turned`). The turn per input is the orbit's own (the game's right-stick curve,
+    `inputFixAnalogValue`, the orbit's dead zone, sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs). Its own
+    mouse turns it: the window captures the cursor while asked (`wotm::mouse::want`), which the thin player does on every frame of its
+    own seat (1 to 4, the modern camera, not paused), as the orbit does in a game that runs.
     The HUD made for the copy's camera follows
     (`wotm_photo::followThinCamera`, as photo mode moves it; edge bars it cannot place stay), and the particles are drawn for the turned
     camera (`Snapshot::fxCam`). It checks itself (`[thin] local camera:`): its turn math by the sealed inputs between two of the copy's

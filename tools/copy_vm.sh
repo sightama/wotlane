@@ -177,10 +177,15 @@ mkdir -p "$state_dir"
 ledger="$state_dir/ledger.log"
 fail_file="$state_dir/primary_failures"
 lock_dir="$state_dir/.lock"
+reap_dir="$state_dir/.lock.reap"
+look_lock="$state_dir/.lock.look.$$"        # touched at this run's look at a lock with no pid (abandoned)
+look_reap="$state_dir/.lock.reap.look.$$"
 lock_held=0
 curl_pid=
 
 cleanup() {
+    # Every caller exits right after; ignoring INT and TERM (also in the rm below) keeps a second signal from cutting it short
+    trap '' INT TERM
     if [ -n "$curl_pid" ]; then
         kill "$curl_pid" 2>/dev/null || true
         curl_pid=
@@ -189,32 +194,114 @@ cleanup() {
         lock_held=0
         rm -rf "$lock_dir"
     fi
+    rm -f "$look_lock" "$look_reap"
+}
+trap_signals_to_cleanup() {
+    trap 'cleanup; exit 130' INT
+    trap 'cleanup; exit 143' TERM
 }
 trap cleanup EXIT
-trap 'cleanup; exit 130' INT
-trap 'cleanup; exit 143' TERM
+trap_signals_to_cleanup
+
+# One try at the lock. A TERM or INT that lands during the mkdir (it can come while the shell still waits for mkdir to exit) is held
+# until lock_held records the outcome, so the trap never leaves behind a lock this run made. mkdir itself ignores them, so a signal to
+# the whole process group cannot kill it after it made the lock and before it reported success
+try_lock() {
+    pending=
+    trap 'pending=143' TERM
+    trap 'pending=130' INT
+    if (trap '' INT TERM; exec mkdir "$lock_dir") 2>/dev/null; then
+        lock_held=1
+    fi
+    trap_signals_to_cleanup
+    if [ -n "$pending" ]; then
+        cleanup
+        exit "$pending"
+    fi
+    [ "$lock_held" -eq 1 ]
+}
+
+# What a lock directory ($1) holds: pid:<holder> once its holder wrote its pid, nopid before that; empty when there is none or it could
+# not be read (a cat killed by a signal to the whole process group reads as nothing, never as nopid)
+lock_identity() {
+    if holder=$(cat "$1/pid" 2>/dev/null); then
+        if [ -n "$holder" ]; then
+            printf 'pid:%s\n' "$holder"
+        else
+            echo nopid
+        fi
+    elif [ -d "$1" ] && [ ! -e "$1/pid" ]; then
+        echo nopid
+    fi
+}
+
+# Whether the lock directory $1 was left by a run that is gone. $2: what it held at this run's previous look, $3: a file touched then.
+# A holder whose pid is not running is gone. A lock with no pid is gone when it had none at that look either and has not changed since
+# (a holder killed with SIGKILL between its mkdir and its pid): a lock taken since, or one its holder is removing, is newer than that look.
+# Leaves what it holds now in `id`
+abandoned() {
+    id=$(lock_identity "$1")
+    case $id in
+        pid:*) ! kill -0 "${id#pid:}" 2>/dev/null ;;
+        nopid) [ "$2" = nopid ] && [ -e "$3" ] && newer=$(find "$1" -prune -newer "$3" 2>/dev/null) && [ -z "$newer" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+# Removes the state lock if it still holds $1 and is still abandoned. Only a reaper removes another run's lock, one at a time under the
+# reap lock, and it looks again under it, so two runs that judged the same lock abandoned can never remove a lock a third run took
+# since. TERM and INT wait until the reap lock is gone again (its rm calls ignore them), so it is left behind only by SIGKILL or a
+# signal to the whole process group in the instant before such an rm; a waiter then clears it the same way, once abandoned. That
+# clearing has no lock above it, so two waiters clearing one left reap lock at once can still race (an OS lock such as flock would close
+# it; macOS has no flock). False when another run holds the reap lock
+reap_lock() {
+    pending=
+    trap 'pending=143' TERM
+    trap 'pending=130' INT
+    reaped=0
+    if (trap '' INT TERM; exec mkdir "$reap_dir") 2>/dev/null; then
+        reaped=1
+        printf '%s\n' "$$" >"$reap_dir/pid"
+        if [ "$(lock_identity "$lock_dir")" = "$1" ] && abandoned "$lock_dir" "$seen_lock" "$look_lock"; then
+            (trap '' INT TERM; exec rm -rf "$lock_dir")
+        fi
+        (trap '' INT TERM; exec rm -rf "$reap_dir")
+    elif abandoned "$reap_dir" "$seen_reap" "$look_reap"; then
+        (trap '' INT TERM; exec rm -rf "$reap_dir")
+        seen_reap=
+    else
+        seen_reap=$id
+        touch "$look_reap"
+    fi
+    trap_signals_to_cleanup
+    if [ -n "$pending" ]; then
+        cleanup
+        exit "$pending"
+    fi
+    [ "$reaped" -eq 1 ]
+}
 
 acquire_lock() {
     tries=0
-    while ! mkdir "$lock_dir" 2>/dev/null; do
-        # Clear stale lock (and any leftover curl.cfg after a SIGKILL) if holder PID is gone or missing
-        if [ -f "$lock_dir/pid" ]; then
-            holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
-            if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-                rm -rf "$lock_dir"
-                continue
-            fi
-        elif [ "$tries" -ge 2 ]; then
-            rm -rf "$lock_dir"
-            continue
+    seen_lock=
+    seen_reap=
+    while ! try_lock; do
+        # a lock left by a run that is gone (with any curl.cfg it left after a SIGKILL) is removed; any other is waited on
+        if abandoned "$lock_dir" "$seen_lock" "$look_lock"; then
+            reap_lock "$id" || sleep 1
+            seen_lock=
+        else
+            seen_lock=$id
+            touch "$look_lock"
+            sleep 1
         fi
         tries=$((tries + 1))
         [ "$tries" -lt 10 ] || die "state-lock-busy"
-        sleep 1
     done
+    # try_lock already set lock_held, so a signal during the setup below still removes the lock
     printf '%s\n' "$$" >"$lock_dir/pid"
     rm -f "$lock_dir/curl.cfg" "$lock_dir/curl.out"
-    lock_held=1
+    rm -f "$look_lock" "$look_reap"
 }
 
 # Pure POSIX awk calendar helpers + ledger usage computation for the UTC month of `now`

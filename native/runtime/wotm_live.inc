@@ -164,7 +164,7 @@ bool wotmHeadless()
 
 #if __has_include("wotm_native.hpp")
 #include "wotm_native.hpp"
-#include "wotm_chasecam.hpp"   // the chase camera of players 5..8 stays out of buildings
+#include "wotm_chasecam.hpp"   // the chase camera of players 5..16 stays out of buildings
 #include "wotm_msaa.hpp"   // frame MSAA (ANTI-ALIASING option)
 #include "wotm_windowfit.hpp"   // window size at start (fitWindow)
 #include "wotm_personalpause.hpp"   // network match: Start opens this player's own menu (wotm_mainmenu.inc)

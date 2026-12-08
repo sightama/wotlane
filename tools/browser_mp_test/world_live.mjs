@@ -1,6 +1,8 @@
 // ABOUTME: Live global world check: two headless, muted pages join the world on the live site (?world=1) through the front panel, the
 // ABOUTME: server starts the fight by itself, and the pages' state hashes agree on every shared frame and their K/D counters match.
-// Usage: node tools/browser_mp_test/world_live.mjs [--url https://playwotm.com/] [--frames 400] [--wait-secs 600] [--monsters 3,5]
+// Usage: node tools/browser_mp_test/world_live.mjs [--url https://playwotm.com/] [--frames 400] [--wait-secs 600] [--monsters 3,5] [--browser chromium|firefox|chrome]
+//   --browser: chromium (default) is Playwright's bundled one, which draws with SwiftShader and is a known slow device; firefox (Playwright's) and
+//   chrome (the installed one) draw on the real GPU
 import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
 
 const arg = (name, d) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : d);
@@ -16,7 +18,7 @@ const hashes = (text) => new Map([...text.matchAll(/\[net\] hash of frame (\d+):
 const tag = Math.random().toString(16).slice(2, 6);
 
 const pw = await loadPlaywright();
-const [browser] = await launchBrowsers(pw, { n: 2, unlockFrames: true });   // headless, muted
+const [browser] = await launchBrowsers(pw, { n: 2, browser: arg('--browser', 'chromium'), unlockFrames: true });   // headless, muted
 try {
   const players = [];
   const monsters = arg('--monsters', '3,5').split(',');   // the two players' monsters (the same twice: one species shared)

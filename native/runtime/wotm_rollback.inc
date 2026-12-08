@@ -313,8 +313,11 @@ namespace wotm_rollback
         if (wotm_bigfight::active() && loadEnd <= wotm::bigfight::kBase)   // a big fight's tables, one page under the reserve
             r.emplace_back(wotm::bigfight::kBase, wotm::bigfight::kTablesEnd);
         r.emplace_back(wotm::stagemap::kReserve, wotm::guestmem::kLayoutTop);   // the reserve (4 MB) and the slots above it
-        if (end > wotm::guestmem::kLayoutTop && end <= PS2_RAM_SIZE)   // files above the 64 MB layout (wotm_bigfight.hpp loadAddr)
-            r.emplace_back(wotm::guestmem::kLayoutTop, end);
+        const uint32_t spillEnd = std::min<uint32_t>(end, wotm::bigfight::spillCap(PS2_RAM_SIZE));
+        if (spillEnd > wotm::guestmem::kLayoutTop)   // files above the 64 MB layout (wotm_bigfight.hpp loadAddr)
+            r.emplace_back(wotm::guestmem::kLayoutTop, spillEnd);
+        if (wotm_bigfight::past16Active())   // past-16 extra slots, pointer arrays and widened EnemyInfo (0x7F00000..0x7F90000)
+            r.emplace_back(wotm::bigfight::kExtraSlots, wotm::bigfight::kPast16TablePageEnd);
         return r;
     }
 
@@ -845,8 +848,11 @@ namespace wotm_rollback
 
         void init()
         {
-            const char *e = std::getenv("WOTM_ROLLBACK");
-            if (!e || std::atoi(e) <= 0)
+            // a member that runs the game: not a spectator (the server's copy is one, WOTM_NETWATCH) nor a thin player
+            const char *watch = std::getenv("WOTM_NETWATCH");
+            const bool seated = !(watch && std::strcmp(watch, "1") == 0) && !wotmThin();
+            const uint32_t cap = wotm_net::rollbackCap(std::getenv("WOTM_ROLLBACK"), wotm_sync::g_netClock, seated);
+            if (cap == 0)
                 return;
             if (!wotm_sync::g_net)
             {
@@ -858,7 +864,7 @@ namespace wotm_rollback
                 std::fprintf(stderr, "[rollback] WOTM_ROLLBACK with a game mode (WOTM_MODE=%d): off, today's lockstep\n", g_matchMode);
                 return;
             }
-            g_cap = static_cast<uint32_t>(std::clamp(std::atoi(e), 1, static_cast<int>(wotm_net::proto::kMaxWindow)));
+            g_cap = cap;
             if (const char *w = std::getenv("WOTM_ROLLBACK_WINDOW"); w && *w)
                 g_fixedWindow = std::clamp(std::atoi(w), 0, static_cast<int>(g_cap));
             if (const char *m = std::getenv("WOTM_ROLLBACK_MISPREDICT"); m && std::atoi(m) > 0)
@@ -1056,7 +1062,7 @@ namespace wotm_rollback
             if (logged(f))
                 std::fprintf(stderr, "[rollback] frame %u final at frame %u%s, hashed from %s\n", f, index, redo ? " (redo)" : "",
                              f == index ? "the live RAM" : "its slot");
-            wotm_sync::stateHash(ram.data, f);
+            wotm_sync::stateHash(ram, f);
             wotm_sync::netHash(ram, f);
             wotm_sync::recordInputs(f);
             if (!(g_lockstep && f == index))   // a dialog frame (pause, round end): inputs there don't move the window

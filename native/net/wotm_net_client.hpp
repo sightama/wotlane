@@ -38,6 +38,7 @@ namespace wotm_net
         // MATCH clock=1: the server clock (docs/investigacoes/2026-12-06/server-clock). This player's own inputs are proposals sent to
         // the server, and its own seat's inputs in the timeline are the ones the server sealed, as every other seat's
         bool clock = false;
+        int wire = proto::kWire;   // this build's wire level, said on the match connection (WireLevel) from kWireWideSeats; test: lower
     };
 
     class MatchClient
@@ -80,9 +81,11 @@ namespace wotm_net
         // local input that applies on frame `frame` (sampled `delay` frames earlier)
         void pushLocal(uint32_t frame, const PadState &s);
         // the local sample taken at the start of a frame: it fills the frame(s) the delay schedule gives it (LocalSchedule). Returns
-        // the frame that carries this sample (kNoFrame: not in a running match, or the schedule skipped it)
+        // the frame that carries this sample (kNoFrame: not in a running match, or the schedule skipped it). `fills`, when given: every
+        // frame it filled and with what, in order (a delay rise puts a repeat of the sample before first; a fall's skipped sample fills
+        // none and its mouse goes with the next one's)
         static constexpr uint32_t kNoFrame = 0xFFFFFFFFu;
-        uint32_t pushSample(const PadState &s);
+        uint32_t pushSample(const PadState &s, std::vector<std::pair<uint32_t, PadState>> *fills = nullptr);
         // a client that runs no game (a thin player, docs/ONLINE.md "Thin players"): its next sample is due when the frame it fills is
         // within its delay of the frames sealed, as for a game that runs each frame once it is sealed. Seals seen late (a busy page)
         // then make a few samples due at once, whose frames are sealed already (the seal merges them), instead of every later sample
@@ -112,7 +115,7 @@ namespace wotm_net
         // for seat n). A thin spectator (MATCH thin=1): the seat it follows, and true with the newest whole frame of the copy's drawing
         // (and the seat it is drawn for), once; false when none newer came
         void sendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat = 0);
-        uint8_t sceneSeats() const;
+        uint32_t sceneSeats() const;
         void sendSceneSeat(uint8_t seat);
         bool takeScene(uint32_t &frame, std::vector<uint8_t> &bytes, uint8_t *seat = nullptr);
         // what came so far: frames of drawing opened, the bytes they took on the wire (packed), and whole frames that did not open (one
@@ -189,7 +192,7 @@ namespace wotm_net
         // by seat, the newest frame of the copy's drawing not sent yet, in parts (sent once the frames before have left:
         // Transport::drained); and the seats thin spectators follow, as the server says
         std::map<uint8_t, std::vector<std::vector<uint8_t>>> sceneQueue_;
-        uint8_t sceneSeats_ = 0;
+        uint32_t sceneSeats_ = 0;
         // the copy's drawing arriving (a thin spectator): its parts put together, every frame unpacked against the one before (so none
         // can be skipped), the newest kept for takeScene
         proto::SceneAssembly sceneIn_;

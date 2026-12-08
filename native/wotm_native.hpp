@@ -31,6 +31,7 @@
 #include "wotm_gs.hpp"
 #include "wotm_interp.hpp"   // M4, GameCamera and frame interpolation (no raylib, tested in native/tests)
 #include "wotm_bsp.hpp"   // the buildings' collision volumes read from RAM (CONTROL nodes, chase camera)
+#include "wotm_chasecam.hpp"   // what a chase camera's scene keeps (Scene::chaseView)
 #include "wotm_hudedge.hpp"   // how far the HUD moves to the edge of a wide window (drawHudAtEdges, drawQuads)
 #include "wotm_mods.hpp"   // .RTX palettes: mods/ wins over the disc (loadResources)
 #include "wotm_disc.hpp"   // disc files from the extracted root or the ISO (readDisc)
@@ -895,6 +896,9 @@ public:
     // (or with it inside) uses the transparent version, as the game does with its own cameras.
     struct NativeEye { bool on = false; float eye[3] = {}; float target[3] = {}; };
     NativeEye nativeEye;
+    // A chase camera's view (on: wotm_framecapture.inc): culling (with fovCull) keeps what it sees or what is near its monster instead
+    // of testing the game view's planes, and only the buildings near the monster become blockers
+    chasecam::View chaseView;
     mutable int ghosted = 0;   // CONTROLs that switched to the transparent version in the last collection
     // CONTROL nodes with collision volumes met by the last collection with a native camera (nativeEye.on): what segmentBlocked tests
     mutable std::vector<bsp::Blocker> blockers;
@@ -1301,7 +1305,7 @@ public:
     // particles draw (gpu false) is rasterized on the CPU.
     unsigned dustTexture(const Ram &ram, bool gpu = false) {
         constexpr uint32_t kPkt = fxaddr::dustPkt, kCtx = fxaddr::dustCtx;
-        const Ram at = dustFromShadow_ && fxRam_ ? Ram{fxRam_.get(), ram.size} : ram;   // where the inputs are (the textures: `ram`)
+        const Ram at = dustFromShadow_ && fxRam_ ? Ram{fxRam_.get(), fxRamSize_} : ram;   // where the inputs are (the textures: `ram`)
         const uint32_t pa = at.u32(fxaddr::dustParams), na = at.u32(fxaddr::dustNormals), ca = at.u32(fxaddr::dustColors);
         if (!at.ok(pa - 16, 48) || !at.ok(na, 48) || !at.ok(ca, 80) || !at.ok(kPkt + 0xB4, 128)) return dustId_[dustLast_];
         dust::Inputs in;
@@ -2252,12 +2256,14 @@ public:
         sprites = s.sprites;
         fx.systems = s.fx;
         fxRam_ = s.fxRam;
+        fxRamSize_ = s.fxRam ? s.fxRamSize : 0;
         dustFromShadow_ = s.fxDust;
         if (s.fxCam.ok && s.fxRam && s.fxRamSize) {   // particles built with another camera (chase view)
             uint8_t *dst = fxMixBuffer(s.fxRamSize);
             Particles::copyRanges(dst, Ram{s.fxRam.get(), s.fxRamSize}, fx.systems);
             aimFxRam(dst, s.vctx.view, s.fxCam, s.cam);
             fxRam_ = fxMix_;
+            fxRamSize_ = fxMixSize_;
         }
         fx.flares = s.flares;
         fx.synth.clear();   // photo mode sprites: rebuilt by it every frame
@@ -2409,6 +2415,7 @@ public:
                 Particles::blendRam(dst, Ram{B.fxRam.get(), B.fxRamSize}, fx.systems, back, f);
                 aimFxRam(dst, B.vctx.view, B.fxCam.ok ? B.fxCam : B.cam, c);
                 fxRam_ = fxMix_;
+                fxRamSize_ = fxMixSize_;
             }
         }
         // 2D attached to 3D: from B's screen to the blended camera's (B's focal from the view's worldToScreenMat; the blended FOV scales it)
@@ -3514,7 +3521,7 @@ public:
             const int16_t fxAlphaRef = sprites.empty() ? 0 : 3;
             if (!wire) setAlphaRef(fxAlphaRef);
             // particles with the RAM from the capture instant (fxRam_), not the live one the game is already rewriting; textures still come from live RAM
-            const Ram fxRam = fxRam_ ? Ram{fxRam_.get(), ram.size} : ram;
+            const Ram fxRam = fxRam_ ? Ram{fxRam_.get(), fxRamSize_} : ram;
             if (!wire) prepareDust(ram, fxRam);
             if (!wire) fx.draw(fxRam, [&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); }, eye_,
                                useShader ? &fogU_ : nullptr, float(fxAlphaRef));
@@ -4479,6 +4486,7 @@ private:
     bool eyeOk_ = false;
     float eye_[3] = {0, 0, 0};
     std::shared_ptr<const uint8_t> fxRam_;   // Snapshot::fxRam of the displayed frame (or fxMix_ during interpolation)
+    size_t fxRamSize_ = 0;                   // its size (Snapshot::fxRamSize, the game's 32 MB: the live RAM can be larger)
     std::shared_ptr<uint8_t> fxMix_;         // particle shadow copy at the blended instant (showBlend, Particles::blendRam)
     // cameras A, B and the blended one from the last showBlend (no cut), with each one's focal: blendFlares and blendAnchors; show turns it off
     int attached_ = 0;   // objects the last showBlend carried with the camera (same relative pose in A and B)
@@ -5395,12 +5403,20 @@ public:
     bool segmentBlocked(const Ram &ram, const float a[3], const float b[3]) const { return bsp::segmentBlocked(ram, blockers, a, b); }
 private:
 
+    // whether a CONTROL node can block the chase camera's eye: near its monster (or no chase view: any)
+    bool nearChaseMonster(const Ram &ram, uint32_t node, const M4 &m) const {
+        if (!chaseView.on) return true;
+        float c[3], r;
+        worldSphere(ram, node, m, c, r);
+        return !(r > 0.f) || chasecam::nearMonster(chaseView, c, r);   // no usable radius: kept, as bsp::reaches tests it
+    }
+
     uint32_t ctrlChild(const Ram &ram, uint32_t node, const M4 &m) const {
         const uint32_t c1 = ram.u32(node + 4), c2 = ram.u32(node + 8);
         if (!eyeOk_) return c1;
         const uint32_t nvol = std::min<uint32_t>(ram.u8(node + 0xC), 16), vtype = ram.u8(node + 0xE);
         if (!nvol || !ram.ok(node, 0x20 + 4 * nvol)) return c1;
-        if (nativeEye.on) blockers.push_back({m, node});
+        if (nativeEye.on && nearChaseMonster(ram, node, m)) blockers.push_back({m, node});
         float eyeL[3];
         bsp::toLocal(m, eye_, eyeL);
         bool visible = true;
@@ -5436,11 +5452,18 @@ private:
     // radius goes by the matrix's largest scale.
     bool outOfView(const Ram &ram, uint32_t node, const M4 &m) const {
         if (!fovCull) return false;
-        float c[3], s2 = 0.f;
+        float c[3], r;
+        worldSphere(ram, node, m, c, r);
+        if (chaseView.on) return !chasecam::sees(chaseView, c, r);
+        static constexpr float kNoBox[3] = {0.f, 0.f, 0.f};
+        return !Particles::inViewVolume(ram, c, kNoBox, r * cullMargin, wide);
+    }
+    // The node's bounding sphere in the world: center +0x10, radius +0x1C by the matrix's largest scale
+    static void worldSphere(const Ram &ram, uint32_t node, const M4 &m, float c[3], float &r) {
+        float s2 = 0.f;
         xform(m, ram.f32(node + 0x10), ram.f32(node + 0x14), ram.f32(node + 0x18), c);
         for (int i = 0; i < 3; ++i) s2 = std::max(s2, m.m[i][0] * m.m[i][0] + m.m[i][1] * m.m[i][1] + m.m[i][2] * m.m[i][2]);
-        static constexpr float kNoBox[3] = {0.f, 0.f, 0.f};
-        return !Particles::inViewVolume(ram, c, kNoBox, ram.f32(node + 0x1C) * std::sqrt(s2) * cullMargin, wide);
+        r = ram.f32(node + 0x1C) * std::sqrt(s2);
     }
 
     bool already(uint32_t n) {

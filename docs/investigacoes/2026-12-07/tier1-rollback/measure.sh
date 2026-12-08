@@ -9,7 +9,7 @@ usage() {
 usage: sh docs/investigacoes/2026-12-07/tier1-rollback/measure.sh [--only latency|cost|thin] [--runs <list>] [--site <dir>] [--secs <s>]
                                                                   [--out <dir>] [--one-job] [--dry-run]
   --only     run one part: latency (world fights on the server clock), cost (synctest at 8 and 16 monsters) or thin
-  --runs     comma list of the latency runs below to run (default all four)
+  --runs     comma list of the latency runs below to run (default clock_a, clock_rb_a and clock_rbmp_b; clock_b only when named)
   --site     built page (default <runtime>/web_dist); it must come from the same commit as build_dev and native/net/build
   --secs     seconds of presses in each latency run (default 90)
   --out      results folder (default <runtime>/tier1/<date_time>); each run gets its own subfolder and log
@@ -22,7 +22,7 @@ native game hidden (WOTM_BACKGROUND=2).
 Latency runs (three tabs in the world, 30 Hz, jitter 5 ms; P1 and P2 real Chrome, P3 Firefox):
   clock_a       round trips 20, 60, 150 ms, no rollback (what prod runs)
   clock_rb_a    the same with WOTM_ROLLBACK=3 (today's rollback, its window from measured costs)
-  clock_b       round trips 150, 60, 20 ms (Firefox the near one), no rollback
+  clock_b       round trips 150, 60, 20 ms (Firefox the near one), no rollback (only with --runs; the README has no numbers of it)
   clock_rbmp_b  the same with WOTM_ROLLBACK=3 and WOTM_ROLLBACK_MISPREDICT=1 (every predicted frame rolls back: the worst case)
 Cost runs: scale_measure.sh, native, Chromium and Firefox, one round of 8 monsters (WOTM_PLAYERS=8) and one of 16 (WOTM_PLAYERS=16),
 the 30 Hz step, synctest 2 frames back.
@@ -31,34 +31,53 @@ Thin runs: server_copy.mjs on the server clock, two Chrome members and a thin pl
 EOF
 }
 
+only='' runs=clock_a,clock_rb_a,clock_rbmp_b site='' secs=90 out='' dry=0 onejob=0
+# parse <arguments>: the options into the variables above, checked (a function, so the script keeps its own arguments for --one-job)
+parse() {
+    while [ $# -gt 0 ]; do
+        case $1 in --only|--runs|--site|--secs|--out) [ $# -ge 2 ] || { echo "$1 needs a value" >&2; usage >&2; exit 2; } ;; esac
+        case $1 in
+            -h|--help) usage; exit 0 ;;
+            --only) only=$2; shift 2 ;;
+            --runs) runs=$2; shift 2 ;;
+            --site) site=$2; shift 2 ;;
+            --secs) secs=$2; shift 2 ;;
+            --out) out=$2; shift 2 ;;
+            --one-job) onejob=1; shift ;;
+            --dry-run) dry=1; shift ;;
+            *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+        esac
+    done
+    case $only in
+        ''|latency|cost|thin) ;;
+        *) echo "--only: latency, cost or thin, not '$only'" >&2; exit 2 ;;
+    esac
+    for r in $(echo "$runs" | tr ',' ' '); do
+        case $r in
+            clock_a|clock_rb_a|clock_b|clock_rbmp_b) ;;
+            *) echo "--runs: clock_a, clock_rb_a, clock_b or clock_rbmp_b, not '$r'" >&2; exit 2 ;;
+        esac
+    done
+}
+parse "$@"
+
 # --one-job: this script again inside one heavy-run slot, where the runs' own heavy-run calls (here and in scale_measure.sh) become
 # `/usr/bin/env -- <command>`, which runs the command at once
-for a in "$@"; do
-    if [ "$a" = --one-job ] && [ "${HEAVY_RUN:-}" != /usr/bin/env ]; then
-        exec "${HEAVY_RUN:-$HOME/projects/agent-ops/bin/heavy-run}" -- /usr/bin/env HEAVY_RUN=/usr/bin/env sh "$0" "$@"
-    fi
-done
+if [ "$onejob" -eq 1 ] && [ "${HEAVY_RUN:-}" != /usr/bin/env ]; then
+    exec "${HEAVY_RUN:-$HOME/projects/agent-ops/bin/heavy-run}" -- /usr/bin/env HEAVY_RUN=/usr/bin/env sh "$0" "$@"
+fi
 
-only='' runs=clock_a,clock_rb_a,clock_b,clock_rbmp_b site='' secs=90 out='' dry=0
-while [ $# -gt 0 ]; do
-    case $1 in --only|--runs|--site|--secs|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
-    case $1 in
-        -h|--help) usage; exit 0 ;;
-        --only) only=$2; shift 2 ;;
-        --runs) runs=$2; shift 2 ;;
-        --site) site=$2; shift 2 ;;
-        --secs) secs=$2; shift 2 ;;
-        --out) out=$2; shift 2 ;;
-        --one-job) shift ;;
-        --dry-run) dry=1; shift ;;
-        *) usage >&2; exit 2 ;;
-    esac
-done
 rt=$REPO/runtime
 [ -n "$site" ] || site=$rt/web_dist
 [ -n "$out" ] || out=$rt/tier1/$(date +%Y%m%d_%H%M%S)
 heavy=${HEAVY_RUN:-$HOME/projects/agent-ops/bin/heavy-run}
-mkdir -p "$out"
+if [ "$dry" -eq 0 ]; then
+    [ -x "$heavy" ] || { echo "no heavy-run at $heavy (set HEAVY_RUN)" >&2; exit 2; }
+    for tool in gtimeout caffeinate node; do
+        command -v "$tool" >/dev/null 2>&1 || { echo "$tool not found (gtimeout: brew install coreutils)" >&2; exit 2; }
+    done
+    mkdir -p "$out"
+fi
 
 # latency_run <name> <rtts> [env...]: one world fight on the server clock, its summary printed and kept in <out>/<name>/
 latency_run() {

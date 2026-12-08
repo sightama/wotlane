@@ -7,7 +7,7 @@ import { parseHold } from './hold_note.js';
 
 export const PROTOCOL = 5;   // native/net/wotm_net_proto.hpp kProtocol (5: map ids as the stage, <monster>:<skin> members)
 // the additive wire level this page knows (kWire, docs/ONLINE.md "Wire versions"): the server sends it nothing newer
-export const WIRE = 10;
+export const WIRE = 11;
 export const WIRE_WATCH = 5;   // the level that added watching (WATCH; kWireWatch): a server below it has no Watch button
 export const WORLD_CODE = 'WRLD';   // kWorldCode in wotm_net_proto.hpp
 
@@ -172,6 +172,23 @@ export function halfRateDevice(win) {
   let storage;
   try { storage = win.localStorage; } catch { /* storage may be off */ }
   return rememberedSlow(storage);
+}
+
+// Rollback (docs/ONLINE.md "Rollback") is on by default for a member of a fight on the server clock, up to 6 frames, and off elsewhere.
+// A device that plays at 30 Hz because it is a phone or was measured slow (halfRateDevice) has no room for a redone frame, nor memory to
+// spare for the states: its page turns it off. A clock member whose computer says it has under 8 GB (navigator.deviceMemory), or does
+// not say (Firefox, Safari), keeps 3 frames: a frame of window holds a state of about 47 MB, 57 at 16 monsters. Nothing here turns
+// rollback on where it is off (a lockstep match, a spectator, a thin player). The address's own WOTM_ROLLBACK wins (web/pageenv.js).
+// `win`: the page's window; `match`: the MATCH line's fields
+export function deviceRollback(win, match) {
+  if (new URLSearchParams(win.location?.search ?? '').has('WOTM_ROLLBACK'))
+    return {};
+  if (halfRateDevice(win))
+    return { WOTM_ROLLBACK: '0' };
+  if (match.clock !== '1' || match.watch === '1' || match.thin === '1')
+    return {};
+  const memory = win.navigator?.deviceMemory;
+  return typeof memory === 'number' && memory >= 8 ? {} : { WOTM_ROLLBACK: '3' };
 }
 
 // a phone or tablet: the browser's own mobile flag, an Android or mobile User-Agent, or a touch screen as the primary pointer
