@@ -2,7 +2,7 @@
 // ABOUTME: options and Firefox's preferences from lib/infra.mjs. Run: node --test tools/browser_mp_test/test/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chromiumOptions, firefoxOptions, muted, MUTE_ARGS, MUTE_PREFS } from '../lib/infra.mjs';
+import { chromiumOptions, firefoxOptions, launchBrowsers, muted, MUTE_ARGS, MUTE_PREFS } from '../lib/infra.mjs';
 
 test('every Chromium-family browser starts muted', () => {
   for (const browser of ['chromium', 'chrome', 'brave'])
@@ -36,4 +36,19 @@ test('Chrome and Brave keep their own launch options next to the mute', () => {
   assert.ok(brave.executablePath);
   assert.ok(brave.args.includes('--disable-renderer-backgrounding') && brave.args.includes('--mute-audio'));
   assert.ok(!brave.args.includes('--disable-gpu-vsync'));   // only headless Chromium draws unthrottled
+});
+
+test('launchBrowsers starts Playwright Firefox, muted, for browser firefox (the real GPU without the installed Chrome)', async () => {
+  const calls = [];
+  const launcher = (kind) => ({ launch: async (opts) => { calls.push({ kind, opts }); return { kind }; } });
+  const pw = { chromium: launcher('chromium'), firefox: launcher('firefox') };
+  const list = await launchBrowsers(pw, { n: 3, browser: 'firefox', unlockFrames: true });
+  assert.deepEqual(list, [{ kind: 'firefox' }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].kind, 'firefox');
+  assert.equal(calls[0].opts.headless, true);
+  assert.equal(calls[0].opts.firefoxUserPrefs['media.volume_scale'], '0.0');
+  calls.length = 0;
+  await launchBrowsers(pw, { n: 2, isolation: 'browser' });
+  assert.deepEqual(calls.map((c) => c.kind), ['chromium', 'chromium']);
 });
