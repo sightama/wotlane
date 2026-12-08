@@ -124,8 +124,9 @@ namespace wotm_net::clock
     // time, on a quiet frame: LocalSchedule), then starts the window over. After a drop the slack made it lowers nothing more until the
     // member got there: a full second of its proposals (a quarter of its frames' at least) has a median slack within half a frame of
     // the window's before the drop less the frames dropped (a member in a busy fight may take many seconds, and until then its proposals
-    // still carry the old slack). A change the slack makes before then moves that target by as much; a change of the path or the window
-    // does not (a shorter round trip, or a larger window to run ahead in, brings its proposals in sooner by as much)
+    // still carry the old slack), for kWindow plus kHold at most (a member whose slack rose meanwhile never shows the target; a lowering
+    // made too soon is undone by the late share). A change the slack makes before then moves that target by as much; a change of the
+    // path or the window does not (a shorter round trip, or a larger window to run ahead in, brings its proposals in sooner by as much)
     class Slack
     {
     public:
@@ -149,7 +150,7 @@ namespace wotm_net::clock
             if (reaching_)
                 reachMs_ -= dropMs;
             else if (dropMs > 0.0 && summary(least, median))
-                reaching_ = true, reachMs_ = median - dropMs;
+                reaching_ = true, reachMs_ = median - dropMs, reachUntil_ = now + kWindow + kHold;
             samples_.clear();
             holdUntil_ = now + kHold;
         }
@@ -191,6 +192,8 @@ namespace wotm_net::clock
                 return 1;
             if (samples_.empty())
                 return 0;
+            if (reaching_ && now >= reachUntil_)
+                reaching_ = false;   // it never showed the target (its slack rose meanwhile): the window decides as usual
             if (reaching_)
             {
                 if (now - samples_.front().at < kRecent)
@@ -230,6 +233,7 @@ namespace wotm_net::clock
         Clock::time_point holdUntil_{};
         bool reaching_ = false;   // a drop the member has not reached yet, by its proposals' slack
         double reachMs_ = 0.0;    // the median slack its proposals have once it got there
+        Clock::time_point reachUntil_{};   // when the gate gives up waiting for that
     };
 
     // A member's delay on the clock: its own path (adviseDelay of the rise level of its round trip, up at once; of the fall level plus a

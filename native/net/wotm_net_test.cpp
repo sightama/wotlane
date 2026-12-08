@@ -224,7 +224,7 @@ namespace
 
     // a member steps its delay down a frame at a time (LocalSchedule: 8 frames apart, on frames whose buttons did not change), so after a
     // drop of several frames its proposals keep the old slack until it got there: no further drop until they show it did (their slack
-    // fell by the frames dropped), however long that takes
+    // fell by the frames dropped), for up to Slack::kWindow plus kHold
     TEST(clock_slack_waits_for_the_member_to_reach_a_drop_before_the_next)
     {
         using C = std::chrono::steady_clock;
@@ -237,13 +237,13 @@ namespace
         for (int t = 0; t <= 7000; t += 100)
             s.add(t0 + ms(t), 280.0);
         CHECK(a.update(300, 300, 0, f, s, t0 + ms(7000)) == 3u);   // 280 ms spare 8 frames: down to 3
-        for (int t = 9100; t <= 25000; t += 100)   // still at 11 in a busy fight: the old slack goes on
+        for (int t = 9100; t <= 16200; t += 100)   // still at 11 in a busy fight past a full window: the old slack goes on
         {
             s.add(t0 + ms(t), 280.0);
             CHECK(a.update(300, 300, 0, f, s, t0 + ms(t)) == 3u);
             CHECK(s.change(t0 + ms(t), f) == 0);
         }
-        for (int t = 25100; t <= 40000; t += 100)   // there at last: 280 less 8 frames, 13 ms, no frame to spare: it stays
+        for (int t = 16300; t <= 40000; t += 100)   // there at last: 280 less 8 frames, 13 ms, no frame to spare: it stays
         {
             s.add(t0 + ms(t), 280.0 - 8 * f);
             CHECK(s.change(t0 + ms(t), f) == 0);
@@ -295,19 +295,19 @@ namespace
         for (int t = 9100; t <= 10000; t += 100)
             s.add(t0 + ms(t), 280.0);
         s.restart(t0 + ms(10000), -f);   // up 1 before it got there: it must reach 280 less 7 frames
-        for (int t = 12100; t <= 25000; t += 100)   // still at 11: the old slack goes on
+        for (int t = 12100; t <= 15000; t += 100)   // still at 11: the old slack goes on
         {
             s.add(t0 + ms(t), 280.0);
             CHECK(s.change(t0 + ms(t), f) == 0);
         }
         int last = 0;
-        // there: 280 less 7 frames, 47 ms. Half its last second is there at 25.6 s, and a frame to spare comes off a full window after
+        // there: 280 less 7 frames, 47 ms. Half its last second is there at 15.6 s, and a frame to spare comes off a full window after
         // that second began
-        for (int t = 25100; t <= 34000; t += 100)
+        for (int t = 15100; t <= 24000; t += 100)
         {
             s.add(t0 + ms(t), 280.0 - 7 * f);
             last = s.change(t0 + ms(t), f);
-            if (t < 31600)
+            if (t < 21600)
                 CHECK(last == 0);
         }
         CHECK(last == -1);
@@ -323,10 +323,10 @@ namespace
         wotm_net::clock::Slack s;
         for (int t = 0; t <= 7000; t += 100)
             s.add(t0 + ms(t), 280.0);
-        s.restart(t0 + ms(7000), 8 * f);
-        s.add(t0 + ms(9100), 280.0 - 8 * f);   // a jittered one
+        s.restart(t0 + ms(7000), 7 * f);   // down 7: at 280 less 7 frames, 47 ms, it has a frame to spare
+        s.add(t0 + ms(9100), 280.0 - 7 * f);   // a jittered one
         CHECK(s.change(t0 + ms(9100), f) == 0);
-        for (int t = 9200; t <= 25000; t += 100)   // the rest still at the old slack
+        for (int t = 9200; t < 17000; t += 100)   // the rest still at the old slack, as long as the gate waits
         {
             s.add(t0 + ms(t), 280.0);
             CHECK(s.change(t0 + ms(t), f) == 0);
@@ -334,13 +334,43 @@ namespace
         wotm_net::clock::Slack q;   // nor is one proposal after a pause: the second needs a quarter of its frames' proposals
         for (int t = 0; t <= 7000; t += 100)
             q.add(t0 + ms(t), 280.0);
-        q.restart(t0 + ms(7000), 8 * f);
-        q.add(t0 + ms(9100), 280.0 - 8 * f);
+        q.restart(t0 + ms(7000), 7 * f);
+        q.add(t0 + ms(9100), 280.0 - 7 * f);
         CHECK(q.change(t0 + ms(10100), f) == 0);
-        for (int t = 10200; t <= 25000; t += 100)
+        for (int t = 10200; t < 17000; t += 100)
         {
             q.add(t0 + ms(t), 280.0);
             CHECK(q.change(t0 + ms(t), f) == 0);
+        }
+    }
+
+    // the gate waits at most Slack::kWindow plus kHold after the drop: a member whose slack rose meanwhile by half a frame or more (its
+    // round trip fell a little, its device calmed down) never shows the target, and its delay must not stay high for the rest of the
+    // fight. A wrong lowering when it was only slow to get there is undone by the late share
+    TEST(clock_slack_reach_gate_gives_up_after_a_window_and_the_hold)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), 280.0);
+        s.restart(t0 + ms(7000), 8 * f);   // down 8: it must reach 280 less 8 frames, 13 ms
+        for (int t = 9100; t <= 17000; t += 100)   // it got there, and 40 ms better: 53 ms, a frame to spare
+        {
+            s.add(t0 + ms(t), 280.0 - 8 * f + 40.0);
+            CHECK(s.change(t0 + ms(t), f) == (t < 17000 ? 0 : -1));
+        }
+        wotm_net::clock::Slack r;   // a change while it waits does not extend the wait
+        for (int t = 0; t <= 7000; t += 100)
+            r.add(t0 + ms(t), 280.0);
+        r.restart(t0 + ms(7000), 8 * f);
+        r.restart(t0 + ms(9500), -f);   // up 1: the window starts over after the hold, the gate still gives up at 17 s
+        for (int t = 11500; t <= 18500; t += 100)   // never there: the window is full at 18.5 s
+        {
+            r.add(t0 + ms(t), 280.0);
+            CHECK(r.change(t0 + ms(t), f) == (t < 18500 ? 0 : -8));
         }
     }
 
