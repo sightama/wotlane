@@ -131,9 +131,17 @@ test('the virtual pad is a standard pad with its own name and the sticks the ove
   const pad = v.snapshot(0);
   assert.equal(pad.mapping, 'standard');
   assert.equal(pad.connected, true);
-  assert.equal(pad.id, 'Touch screen controls');
+  assert.equal(pad.id, 'Touch screen controls (PlayStation buttons)');
   assert.deepEqual(pad.axes, [0.5, -0.5, 1, 0]);
   assert.equal(pad.buttons.length, 17);
+});
+
+// the game's automatic button icons follow the pad's name (native/runtime/wotm_prompts.inc styleOfPad: "playstation", "dualshock",
+// "sony"... give PlayStation's, anything else Xbox's); the touch buttons are PlayStation's, so the menus must show those
+test('the touch pad is named as a PlayStation pad for the game, and as the touch screen for the player', () => {
+  const pad = new VirtualPad().snapshot(0);
+  assert.match(pad.id.toLowerCase(), /playstation/);
+  assert.equal(padLabel(pad.id), 'Touch screen controls');
 });
 
 // a hub over a list of real pads the test edits
@@ -195,7 +203,7 @@ test('a fifth pad is ignored: the game takes four', () => {
 test('the touch pad takes slot 0 when wanted and no real pad is there, and says nothing worth a toast', () => {
   const { hub, events, state } = hubWith({ virtualWanted: true });
   const snap = hub.snapshot(0);
-  assert.equal(snap[0].id, 'Touch screen controls');
+  assert.equal(snap[0].id, 'Touch screen controls (PlayStation buttons)');
   assert.equal(events[0].kind, 'virtual');
   assert.equal(toastText(events[0]), null);
   state.virtualWanted = false;
@@ -212,7 +220,7 @@ test('a real pad pushes the touch pad out of slot 0 (it would otherwise be playe
   assert.equal(snap[1], null);
   assert.deepEqual(events.map((e) => `${e.type}:${e.kind}:${e.slot}`), ['connected:virtual:0', 'disconnected:virtual:0', 'connected:real:0']);
   raws[0] = null;
-  assert.equal(hub.snapshot(2)[0].id, 'Touch screen controls');
+  assert.equal(hub.snapshot(2)[0].id, 'Touch screen controls (PlayStation buttons)');
 });
 
 test('announce repeats every pad in its slot for a game that started listening late', () => {
@@ -285,7 +293,7 @@ test('the game hears the hub\'s connect events (slot index), not the browser\'s 
 test('the touch pad connects as pad 0 without a toast and the game hears it', () => {
   const { navigator, heard, toasts } = installed({ virtualWanted: true });
   navigator.getGamepads();
-  assert.deepEqual(heard, [['gamepadconnected', 0, 'Touch screen controls']]);
+  assert.deepEqual(heard, [['gamepadconnected', 0, 'Touch screen controls (PlayStation buttons)']]);
   assert.deepEqual(toasts, []);
 });
 

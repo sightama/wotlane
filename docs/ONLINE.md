@@ -649,10 +649,12 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   included.
 - **Each member's delay** covers its own path only: `clock::adviseDelay` is a frame (its sample is taken at its frame's end) plus its
   own round trip plus 5 ms in frames, less its rollback window (`Window`), between 1 and 15; the others' windows and round trips do not
-  count. It is corrected by the member's slack (how long before its frame's deadline each proposal arrived): one frame more as soon as
-  two came late (none while its round trip rises: that part covers it), and after a full 8 s where every one came with more than a
-  frame plus the margin to spare, as many frames less as the least of them had to spare beyond the margin (after a stall, the delay
-  comes back in one step). The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
+  count. It is corrected by the member's slack (how long before its frame's deadline each proposal arrived): one frame more once more
+  than a twentieth of an 8 s window's frames came late (none while its round trip rises: that part covers it), 2 frames over the path
+  at most. A proposal more than the member's window plus 2 frames past its seal is not slack: its game was behind the sealed frames
+  (a slow stage load, a hitch, a background tab), which no delay helps (`clock::fromBehind`). After a full 8 s where every one came
+  with more than a frame plus the margin to spare, as many frames less as the least of them had to spare beyond the margin (after a
+  stall, the delay comes back in one step). The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
   diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones, by its proposals)
   and `slack_min_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack in the window: the least, the tenth
   percentile, the median, how many came late and how many there were).
@@ -791,11 +793,12 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
     stick and mouse it ran, its pivot, angle and elevation, and an epoch that changes when they move other than by the stick and mouse (a
     restart, a cut, another camera's, a recenter). The thin player turns the frame's camera around the pivot by
     the inputs past those frames: its seat's sealed ones as far as they came (a sample that reached the server late landed on a later
-    frame, merged, and a missing one repeated the stick), then its own samples (`native/wotm_orbitahead.hpp`: `inputsAhead`, `ahead`,
-    `turned`). The turn per input is the orbit's own (the game's right-stick curve, `inputFixAnalogValue`, the orbit's dead zone,
-    sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs). Its own mouse turns it: the window captures the cursor
-    while asked (`wotm::mouse::want`), which the thin player does on every frame of its own seat (1 to 4, the modern camera, not
-    paused), as the orbit does in a game that runs.
+    frame, merged, and a missing one repeated the stick), then its own samples as its delay schedule filled the frames (a delay rise
+    repeats the sample before, a fall carries a skipped sample's mouse into the next: `MatchClient::pushSample`'s fills;
+    `native/wotm_orbitahead.hpp`: `inputsAhead`, `ahead`, `turned`). The turn per input is the orbit's own (the game's right-stick curve,
+    `inputFixAnalogValue`, the orbit's dead zone, sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs). Its own
+    mouse turns it: the window captures the cursor while asked (`wotm::mouse::want`), which the thin player does on every frame of its
+    own seat (1 to 4, the modern camera, not paused), as the orbit does in a game that runs.
     The HUD made for the copy's camera follows
     (`wotm_photo::followThinCamera`, as photo mode moves it; edge bars it cannot place stay), and the particles are drawn for the turned
     camera (`Snapshot::fxCam`). It checks itself (`[thin] local camera:`): its turn math by the sealed inputs between two of the copy's

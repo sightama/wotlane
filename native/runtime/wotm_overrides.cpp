@@ -374,9 +374,11 @@ namespace
     // Up to 12 AIs, 16 monsters with 4 players (AIs live in m_monsters[4..15]: wotm::bigfight::maxMonsters): m_monsterSel[4 + i] runs past
     // the header's [8] into pad2958 (unused; retail Endurance already writes m_monsterSel[8] with 5 AIs), m_costume[2 + i] past index 11
     // goes through the borrowed Shell words, and a fight of more than 8 monsters runs on wotm_bigfight.inc's tables.
-    constexpr int kMatchMaxMonsters = 16;   // players and AIs: the most a fight holds (wotm::bigfight::maxMonsters with 4 players)
-    int g_matchMonsters[kMatchMaxMonsters] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // player, then the AIs
-    int g_matchCostumes[kMatchMaxMonsters] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // -1: the lowest free costume
+    constexpr int kMatchMaxMonsters = 24;   // buffer cap for past-16 fights (active cap is wotm_bigfight::maxMonsters)
+    int g_matchMonsters[kMatchMaxMonsters] = {
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // player, then the AIs
+    int g_matchCostumes[kMatchMaxMonsters] = {
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // -1: the lowest free costume
     int g_matchAIs = 0, g_matchLevel = -1;
     std::string g_matchMap;   // the stage field's map id, if any: made active on each direct match (the menus' load clears it)
     // WOTM_PLAYERS=2: the first two WOTM_MATCH monsters are players 1 and 2 (m_monsterSel[1], m_costume[1], m_numPlayers 2:
@@ -429,9 +431,12 @@ namespace
             return;
         }
         const uint32_t storyLevel = READ32(kShell + 0x2BB0);   // the level the story left (adventure, WOTM_MODE=1)
-        // m_monsterSel: 4 players + up to 12 AIs (to 0x2978); in a big fight wotm_split4's load layout uses 2 more words of pad2958 (no
-        // translated function reads Shell +0x2978 or +0x297C)
-        const uint32_t sels = wotm::bigfight::big(g_matchPlayers + g_matchAIs) ? 18u : 16u;
+        // m_monsterSel: 4 players + AIs (into unused pad2958 up to m_levelNumAIs at +0x29E0, 42 words); in a big fight wotm_split4's
+        // load layout uses 2 more words for players 3 and 4
+        const uint32_t loadExtra = g_matchPlayers >= 3 ? uint32_t(g_matchPlayers - 2) : 0u;
+        const uint32_t sels = wotm::bigfight::big(g_matchPlayers + g_matchAIs)
+                                  ? std::max<uint32_t>(18u, 4u + uint32_t(g_matchAIs) + loadExtra)
+                                  : 16u;
         for (uint32_t i = 0; i < sels; ++i)
             WRITE32(kShell + 0x2938 + 4 * i, 0);
         for (uint32_t i = 0; i < 12; ++i)
@@ -443,7 +448,13 @@ namespace
         // WOTM_MODE (with 2 or more players): elimination (6, continues in m_elimination and both m_continues, starting monsters
         // marked used the way retail's select screen leaves them) or a minigame (7 dodgeball, 8 big shot, 9 crush; the stage is 25, 26 or 27)
         const uint32_t mode = g_matchMode == 1 || (g_matchPlayers > 1 && g_matchMode) ? uint32_t(g_matchMode) : g_matchPlayers > 1 ? 3u : 2u;
-        wotm_bigfight::setFight(rdram, total, g_matchPlayers);   // more than 8 monsters: the big-fight tables
+        if (!wotm_bigfight::setFight(rdram, total, g_matchPlayers))   // more than 8 monsters: the big-fight tables (refuses past-16 when unsupported)
+        {
+            runtime->requestStop();
+            SET_GPR_S32(ctx, 2, 0);
+            ctx->pc = GPR_U32(ctx, 31);
+            return;
+        }
         wotm_bigfight::lendCostumeWords(rdram);
         int costumes[kMatchMaxMonsters];
         auto taken = [&](int i, int c) {
@@ -3229,8 +3240,9 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
             g_matchKillTarget = std::clamp(std::atoi(kt), 0, 99);
         // a big fight: the AIs on m_costume[12] get m_mode's value as their costume (2 with 1 player, 3 with more); it must exist on the
         // disc for their monster, and the disc check below sees it as asked for
+        const int maxCap = wotm_bigfight::maxMonsters(g_matchPlayers);
         int modeAi = -1;
-        if (p && *p == '\0' && wotm::bigfight::big(n - 1) && n - 1 <= wotm::bigfight::maxMonsters(g_matchPlayers))
+        if (p && *p == '\0' && wotm::bigfight::big(n - 1) && n - 1 <= maxCap)
         {
             const int mode = g_matchPlayers > 1 ? 3 : 2;
             modeAi = wotm::bigfight::modeCostumeProblem(g_matchPlayers, std::vector<int>(v, v + n - 1), mode);
@@ -3252,9 +3264,9 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
             std::fprintf(stderr, "[wotm] WOTM_MATCH rejected: monster %d (list item %d) has no file on the disc (costume %s); valid: 1-5, 7-11, "
                                  "13 (costume 1; 0 only if requested), 14 and 15 (1 costume)\n", v[bad], bad + 1,
                          wotm_monsters::costumes(v[bad]) ? "repeated too often or requested without a file" : "none");
-        else if (p && *p == '\0' && n - 1 > wotm::bigfight::maxMonsters(g_matchPlayers))   // AIs live in m_monsters[4..15]: 12 of them
-            std::fprintf(stderr, "[wotm] WOTM_MATCH rejected: %d monsters with %d player(s) in the game's slots; at most %d (16 needs 4 players)\n",
-                         n - 1, g_matchPlayers, wotm::bigfight::maxMonsters(g_matchPlayers));
+        else if (p && *p == '\0' && n - 1 > maxCap)
+            std::fprintf(stderr, "[wotm] WOTM_MATCH rejected: %d monsters with %d player(s); at most %d\n",
+                         n - 1, g_matchPlayers, maxCap);
         else if (p && *p == '\0' && wotm::bigfight::big(n - 1) && g_matchMode != 0)   // the AIs on m_costume[12] take m_mode as costume: 2 or 3 only
             std::fprintf(stderr, "[wotm] WOTM_MATCH rejected: more than 8 monsters only in a free for all (no WOTM_MODE)\n");
         else if (p && *p == '\0' && n >= 1 + g_matchPlayers + g_padAIs)   // "<monster>,<stage>" = alone on the stage, no AI (like the menu's free for all with 0 AIs)
@@ -3276,7 +3288,9 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                          g_matchPlayers + g_padAIs, g_matchMonsters[0], g_matchAIs, g_padAIs, g_matchLevel);
         }
         else
-            std::fprintf(stderr, "[wotm] invalid WOTM_MATCH (\"%s\"; use <monster>[:<costume 0-3>][,<AI>[:<costume>]...up to 12; 16 monsters at most, with 4 players],<stage>)\n", e);
+            std::fprintf(stderr, "[wotm] invalid WOTM_MATCH (\"%s\"; use <monster>[:<costume 0-3>][,<AI>[:<costume>]...up to %d monsters total],<stage>)\n",
+                         e, maxCap);
+        static_assert(wotm_monsters::kFitsCap == wotm::bigfight::kMaxSlots24, "wotm_monsters::kFitsCap must match kMaxSlots24");
     }
     if (const char *e = std::getenv("WOTM_AIVSAI"); e && *e && std::strcmp(e, "0") != 0)
     {
@@ -3483,15 +3497,19 @@ bool wotmThinSample()
     if (!g_net->sampleDue())
         return false;
     g_sentFrame = wotm_net::MatchClient::kNoFrame;
+    g_sentFills.clear();
     sampleInputs(++g_index);   // its frame count (the sample's own frame is the schedule's)
     if (g_sentFrame != wotm_net::MatchClient::kNoFrame)
     {
         g_thinPressed |= static_cast<uint16_t>(g_thinHeld & ~g_sentSample.buttons);
         g_thinHeld = g_sentSample.buttons;
-        g_thinSent.emplace_back(g_sentFrame, g_sentSample);
-        while (g_thinSent.size() > kThinSentKept)
-            g_thinSent.pop_front();
     }
+    // every frame the schedule filled, as the copy will run it: at a delay step a repeat of the sample before, or none for a skipped
+    // sample, whose mouse comes with the next one
+    for (const auto &fill : g_sentFills)
+        g_thinSent.push_back(fill);
+    while (g_thinSent.size() > kThinSentKept)
+        g_thinSent.pop_front();
     return true;
 }
 // The turn of the inputs the copy runs for this thin player's seat past the frame it drew (wotm::orbitturn::inputsAhead: its seat's

@@ -82,6 +82,11 @@ test('the loading screen sits under the movie and the streaming note, and takes 
   assert.match(rule('#movie'), /z-index:\s*5/);
 });
 
+// the touch controls (touch.js #touchpad, z-index 5, later in the page) would catch a phone's tap meant to skip the movie
+test('while a movie plays the touch controls are hidden, so a tap reaches the movie', () => {
+  assert.match(css, /#stage:has\(#movie:not\(\[hidden\]\)\) #touchpad\s*\{[^}]*visibility:\s*hidden/);
+});
+
 test('the front card has a banner of the art above the title, hidden from assistive technology', () => {
   const home = body.slice(body.indexOf('<div id="home"'), body.indexOf('<div id="profile"'));
   assert.match(home, /<div class="banner" aria-hidden="true">/);

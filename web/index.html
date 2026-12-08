@@ -46,6 +46,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 </script>
 <link rel="modulepreload" href="front.js">
 <link rel="modulepreload" href="enter_key.js">
+<link rel="modulepreload" href="name_field.js">
 <link rel="modulepreload" href="lobby.js">
 <link rel="modulepreload" href="hold_note.js">
 <link rel="modulepreload" href="server_path.js">
@@ -153,6 +154,8 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
                font-size: 13px; pointer-events: none; }
   #movie { position: absolute; inset: 0; z-index: 5; background: #000; display: grid; }
   #movie video { width: 100%; height: 100%; object-fit: contain; }
+  /* the touch controls (touch.js, z-index 5 and later in the page) are hidden while a movie plays, so a tap reaches the movie and skips it */
+  #stage:has(#movie:not([hidden])) #touchpad { visibility: hidden; }
   #movieHint { position: absolute; right: 12px; bottom: 12px; margin: 0; color: var(--dim); font-size: 12px; pointer-events: none; }
   #stall { position: absolute; inset: 0; z-index: 7; display: grid; place-content: center; gap: 4px; text-align: center; background: rgba(11, 11, 13, .94); }
   #stall .row { justify-content: center; margin-top: 8px; }
@@ -260,6 +263,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #frontMsg.problem { color: var(--fg); border: 1px solid var(--warn); border-radius: 8px; padding: 10px 12px; font-size: 15px; }
   label { color: var(--dim); font-size: 12px; display: grid; gap: 4px; }
   input, select, textarea { background: #0e0e11; color: var(--fg); border: 1px solid var(--field-line); border-radius: 8px; padding: 7px 10px; font: inherit; }
+  input[aria-invalid="true"] { border-color: var(--bad); box-shadow: 0 0 0 2px var(--bad); }
   textarea { resize: vertical; }
   #rules { display: flex; gap: 0 20px; align-items: center; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 4px 12px 8px; min-width: 0; }
   #rules legend { color: var(--dim); font-size: 12px; padding: 0 6px; }
@@ -280,6 +284,16 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #choose .online h2, .listhead h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
   .online > .hint { margin: 2px 0 -4px; color: var(--dim); font-size: 12px; }
   #worldStatus { margin: -4px 0 0; color: var(--dim); font-size: 13px; text-align: center; }
+  /* a phone held sideways: no banner or tagline, and the choices in two columns (playing here on the left, Play online on the right), so
+     Single player, the world and Host all show without scrolling */
+  @media (orientation: landscape) and (max-height: 500px) and (min-width: 640px) {
+    #front { padding-top: 8px; }
+    #home { width: min(820px, 100%); padding: 12px 16px; gap: 8px; }
+    #home .banner, #home .tagline { display: none; }
+    #choose { grid-template-columns: 1fr 1fr; grid-template-rows: repeat(4, auto) 1fr; column-gap: 16px; row-gap: 8px; align-items: start; }
+    #choose > :not(.online) { grid-column: 1; }
+    #choose .online { grid-column: 2; grid-row: 1 / span 5; border-top: 0; padding-top: 0; gap: 8px; }   /* the empty last row takes its extra height */
+  }
   .joinrow { display: flex; gap: 8px; }
   .joinrow input { flex: 1; min-width: 0; width: 0; }
   .listhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }

@@ -84,7 +84,7 @@ export function padButtonLabel(button, used = new Set()) {
 }
 
 // the touch controls' own pad (web/pads.js VIRTUAL_ID): its buttons are the game's, never the talk button
-export const TOUCH_PAD_ID = 'Touch screen controls';
+export const TOUCH_PAD_ID = 'Touch screen controls (PlayStation buttons)';
 
 // whether a real controller holds `button` down (`pads`: navigator.getGamepads())
 export function padTalkHeld(pads, button) {
