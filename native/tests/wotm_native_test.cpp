@@ -10052,11 +10052,11 @@ TEST(bigfight_files_past_the_64_mb_layout_continue_above_it_in_a_larger_runtime)
     CHECK(bf::FileTable::next(r, bf::kNgp) >= nearTables);
     CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k64) == bf::FileTable::next(r, bf::kNgp));   // 64 MB: as the table says
     CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k128) == top);                                // 128 MB: above the layout
-    CHECK(bf::FileTable::add(r, bf::kNgp, top, 0x200000));
+    CHECK(bf::FileTable::add(r, bf::kNgp, top, 0x200000, k128));
     CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k128) == top + 0x200000u);
     bf::FileTable::only(r, bf::kTex, nearTables, 0x10);   // another kind near the tables: after the highest file up there
     CHECK(bf::FileTable::loadAddr(r, bf::kTex, k128) == top + 0x200000u);
-    CHECK(bf::FileTable::add(r, bf::kTex, top + 0x200000u, 0x100000));
+    CHECK(bf::FileTable::add(r, bf::kTex, top + 0x200000u, 0x100000, k128));
     CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k128) == top + 0x200000u);   // its own next is up there already
     CHECK(bf::FileTable::loadAddr(r, bf::kRes, k128) == bf::FileTable::next(r, bf::kRes));   // far below the tables: stays
 }

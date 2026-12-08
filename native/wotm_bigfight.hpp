@@ -497,21 +497,20 @@ struct FileTable
     static void deactivate(uint8_t *ram) { guestmem::put<uint32_t>(ram, kBase, 0u); }
 
     // where a file of `size` bytes at `a` ends, as fileAdd*File rounds it: up to 128, plus the kind's extra
-    static uint32_t endOf(Kind k, uint32_t a, uint32_t size)
+    static uint64_t endOf64(Kind k, uint32_t a, uint32_t size)
     {
-        uint32_t end = a + size;
+        uint64_t end = uint64_t(a) + size;
         if (end & 0x7Fu)
             end += 0x80u - (end & 0x7Fu) + kExtra[k];
         return end;
     }
+    static uint32_t endOf(Kind k, uint32_t a, uint32_t size) { return static_cast<uint32_t>(endOf64(k, a, size)); }
     // fileAdd*File: the slot gets addr and the next one its end; false (nothing written) past 32 files, when the file's rounded end
     // reaches these tables, or when a spilled file above the 64 MB layout reaches spillCap(ramSize)
-    static bool add(uint8_t *ram, Kind k, uint32_t a, uint32_t size, uint32_t ramSize = 0x8000000u)
+    static bool add(uint8_t *ram, Kind k, uint32_t a, uint32_t size, uint32_t ramSize = guestmem::kLayoutTop)
     {
         const int32_t i = count(ram, k);
-        uint64_t end64 = uint64_t(a) + size;
-        if (end64 & 0x7Fu)
-            end64 += 0x80u - (end64 & 0x7Fu) + kExtra[k];
+        const uint64_t end64 = endOf64(k, a, size);
         const uint32_t cap = spillCap(ramSize);
         if (i + 1 >= int32_t(kSlots) || (end64 > kBase && a < kTablesEnd) || (a >= guestmem::kLayoutTop && end64 > cap))
             return false;
