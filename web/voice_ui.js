@@ -50,6 +50,10 @@ export function voiceToast(state, prefs, touchFirst) {
   return `Voice on: hold ${touchFirst ? 'TALK' : talkKeyLabel(prefs.talkCode)} to talk`;
 }
 
+// the presses that let a voice turned on by itself start its audio: a mouse press or a key, and on a phone the end of a tap or its click
+// (Safari and Chrome on a phone take a touch's pointerdown as no user activation)
+export const WAKE_EVENTS = ['pointerdown', 'keydown', 'touchend', 'click'];
+
 // the event a page's voice controls send each other when a preference changes (another tab sends 'storage')
 export const VOICE_EVENT = 'wotlane-voice';
 
@@ -147,10 +151,17 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
       if (!micButton.hidden) place(micButton, places.mic);
       place(menuButton, places.menu);
       micButton.textContent = chat?.micMuted ? 'MIC off' : 'MIC';
+      // the menu opens over the controls of the face buttons' third, from its top: never over the stick's zone (it floats under the thumb)
+      const width = win.innerWidth / 3 - 16;
+      Object.assign(sheet.style, { left: touch().settings?.mirror ? '8px' : `${win.innerWidth - 8 - width}px`, top: '8px', width: `${width}px`,
+        maxHeight: `${win.innerHeight - 16}px` });
     } else {
       micButton.removeAttribute('style');
       menuButton.removeAttribute('style');
+      sheet.removeAttribute('style');
     }
+    sheet.classList.toggle('touch', onTouch);
+    hud.classList.toggle('menu', !sheet.hidden);   // the open menu is drawn over TALK and the touch controls
   };
 
   // push to talk is down while anything holds it
@@ -277,8 +288,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   on($('voiceSheetHide'), 'click', () => setHidden(true));
   // a voice turned on by itself after a reload has no click behind it: its audio starts on the player's first press
   const wake = () => { if (ctx?.state === 'suspended') ctx.resume?.().catch(() => {}); };   // closed meanwhile: nothing to wake
-  on(win, 'pointerdown', wake, true);
-  on(win, 'keydown', wake, true);
+  for (const type of WAKE_EVENTS) on(win, type, wake, true);
   const setHidden = (on) => {
     hidden = on;
     try { storage?.setItem(KEY + 'Hidden', on ? '1' : '0'); } catch { /* not kept */ }
@@ -303,7 +313,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
 
   // read by tools/browser_mp_test/voice.mjs and the diagnostics: never an address
   win.wotmVoice = {
-    state: () => ({ on: !!chat, mic, talking: !!chat?.talking, micMuted: !!chat?.micMuted, micLive: !!chat?.track?.enabled, openMic: !!chat?.openMic, peers: chat?.transport.peers() ?? [] }),
+    state: () => ({ on: !!chat, mic, audio: ctx?.state ?? null, talking: !!chat?.talking, micMuted: !!chat?.micMuted, micLive: !!chat?.track?.enabled, openMic: !!chat?.openMic, peers: chat?.transport.peers() ?? [] }),
     stats: () => chat?.transport.stats() ?? Promise.resolve([]),
     level: (name) => mixer?.level(name) ?? 0,
     heard: (name) => mixer?.heard(name) ?? 0,

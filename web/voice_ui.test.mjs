@@ -123,3 +123,10 @@ test('the game\'s stage has a voice menu: on or off, push to talk or open mic, m
   assert.match(hud, /<input type="radio" name="voiceModeHud" value="ptt"> Push to talk<\/label>/);
   assert.match(hud, /<input type="radio" name="voiceModeHud" value="open"> Open mic \(always on\)<\/label>/);
 });
+
+test('voice turned on with no tap behind it (the reload at each world city) starts its audio on the first press of any kind: a touch\'s pointerdown is no user activation on a phone, its touchend and click are', async () => {
+  const { WAKE_EVENTS } = await import('./voice_ui.js');
+  for (const type of ['pointerdown', 'keydown', 'touchend', 'click']) assert.ok(WAKE_EVENTS.includes(type), type);
+  const src = readFileSync(new URL('./voice_ui.js', import.meta.url), 'utf8');
+  assert.match(src, /for \(const type of WAKE_EVENTS\) on\(win, type, wake, true\);/);
+});

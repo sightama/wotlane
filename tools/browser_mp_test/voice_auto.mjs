@@ -37,8 +37,9 @@ const stop = () => { children.forEach((c) => c.kill()); relay.stop(); };
 process.on('exit', stop);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// a browser whose fake microphone is allowed without a prompt, or refused (`allow` false)
-async function launch(pw, allow) {
+// a browser whose fake microphone is allowed without a prompt, or refused (`allow` false). `strictAudio`: Chromium's audio waits for the
+// user's first activation, as in Chrome (the checks otherwise let audio start without one); the other engines run audio from the start here
+async function launch(pw, allow, strictAudio = false) {
   if (kind === 'firefox') {
     return launchFirefox(pw, { prefs: { 'media.navigator.streams.fake': true, 'media.peerconnection.ice.loopback': true,
       ...(allow ? { 'media.navigator.permission.disabled': true } : { 'media.navigator.permission.disabled': false, 'permissions.default.microphone': 2 }) } });
@@ -46,6 +47,7 @@ async function launch(pw, allow) {
   if (kind === 'webkit') return pw.webkit.launch({ headless: true });   // allowed per context (permissions), else refused
   const opts = chromiumOptions({ browser: 'chromium' });
   opts.args.push('--use-fake-device-for-media-stream', allow ? '--use-fake-ui-for-media-stream' : '--use-fake-ui-for-media-stream=deny');
+  if (strictAudio) opts.args = [...opts.args.filter((a) => !a.startsWith('--autoplay-policy=')), '--autoplay-policy=document-user-activation-required'];
   return pw.chromium.launch(opts);
 }
 
@@ -121,8 +123,16 @@ try {
   await shot(ana, 'fight_menu');
   await ana.check('input[name="voiceModeHud"][value="ptt"]');
   check('Push to talk from the menu', await until(async () => !(await state(ana)).openMic, 3000));
+  // what the page shows around Mute mic, for a check that fails: the page's voice state, where the button is and what a press there hits
+  const around = (page, id) => page.evaluate((which) => {
+    const el = document.getElementById(which), r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return JSON.stringify({ state: window.wotmVoice.state(), rect: [r.left, r.top, r.width, r.height].map(Math.round), hit: hit?.id || hit?.tagName,
+      hint: !document.getElementById('mouseHint').hidden, hud: getComputedStyle(document.getElementById('voiceHud')).bottom, t: Math.round(performance.now()) });
+  }, id);
+  const beforeMute = await around(ana, 'voiceMic');
   await ana.click('#voiceMic');
-  check('Mute mic next to the menu', await until(async () => (await state(ana)).micMuted, 3000));
+  check('Mute mic next to the menu', await until(async () => (await state(ana)).micMuted, 3000), `before ${beforeMute}, after ${await around(ana, 'voiceMic')}`);
   await ana.click('#voiceMic');
   await ana.click('#voiceSheetToggle');
   check('Turn voice off from the menu, remembered', await until(async () => !(await state(ana)).on, 3000) && (await declined(ana)) === '1');
@@ -189,7 +199,8 @@ try {
 
   // a phone: the toast names TALK; in the fight VOICE sits clear of the touch controls and of TALK and MIC
   if (kind !== 'firefox') {   // Playwright's Firefox has no touch screen
-    const cara = await open(allowing, 'Cara', { phone: true });
+    const phoneBrowser = kind === 'chromium' ? await launch(pw, true, true) : allowing;
+    const cara = await open(phoneBrowser, 'Cara', { phone: true });
     await joinWorld(cara);
     check('phone: the toast says hold TALK', await until(async () => (await toast(cara)) === 'Voice on: hold TALK to talk', 8000), await toast(cara));
     await cara.touchscreen.tap(20, 20);
@@ -240,6 +251,36 @@ try {
     await cara.locator('#voiceMenu').tap();
     check('phone: VOICE opens the menu', await until(() => cara.locator('#voiceSheet').isVisible(), 3000));
     await shot(cara, 'phone_menu');
+    for (const mirror of [false, true]) {
+      await cara.evaluate((m) => { const o = window.wotTouch.overlay; Object.assign(o.settings, { mirror: m }); o.apply(); }, mirror);
+      await sleep(400);
+      const m = await cara.evaluate(() => {
+        const box = (el) => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom }; };
+        // every control of the open menu is on top where it is pressed (no touch button or voice button drawn over it)
+        const covered = [...document.querySelectorAll('#voiceSheet button, #voiceSheet input')].filter((el) => {
+          const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return !(hit === el || el.contains(hit) || hit?.closest('label')?.contains(el));
+        }).map((el) => el.id || el.value);
+        return { sheet: box(document.getElementById('voiceSheet')), zone: box(window.wotTouch.overlay.zoneLeft), vw: innerWidth, vh: innerHeight, covered };
+      });
+      check(`phone${mirror ? ', left handed' : ''}: nothing is drawn over the open voice menu`, m.covered.length === 0, m.covered.join(', '));
+      const faceThird = mirror ? m.sheet.right <= m.vw / 3 + 1 : m.sheet.left >= m.vw * 2 / 3 - 1;
+      check(`phone${mirror ? ', left handed' : ''}: the voice menu opens on the face buttons' side, never over the stick's zone`,
+        !overlaps(m.sheet, m.zone) && faceThird && m.sheet.top >= 0 && m.sheet.bottom <= m.vh, JSON.stringify(m));
+      if (!mirror) await shot(cara, 'phone_menu_face_side');
+    }
+    await cara.evaluate(() => { const o = window.wotTouch.overlay; Object.assign(o.settings, { mirror: false }); o.apply(); });
+    // the world's move to its next city reloads the page, which joins again and turns voice on with no tap behind it: its audio may wait
+    // (the autoplay policy) until the player's first tap, and a tap on a phone is a touch (its pointerdown is no user activation)
+    await fight(cara, false);
+    await cara.evaluate(() => window.wotmWorldRotated('4'));
+    await cara.waitForEvent('load', { timeout: 15000 });
+    check('after the reload at the next city, voice turns on again by itself', await until(async () => (await state(cara))?.on && (await state(cara)).mic, 15000),
+      JSON.stringify(await state(cara)));
+    const waiting = (await state(cara)).audio;
+    await cara.touchscreen.tap(8, 8);
+    check(`after the reload the voice audio runs, at the latest after the first tap (it was ${waiting}; headless engines and page.evaluate count as a press)`, await until(async () => (await state(cara)).audio === 'running', 3000), JSON.stringify(await state(cara)));
+    if (phoneBrowser !== allowing) await phoneBrowser.close();
   }
   await allowing.close();
   if (refusing !== allowing) await refusing.close();
