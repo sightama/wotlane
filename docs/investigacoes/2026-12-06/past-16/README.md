@@ -241,11 +241,24 @@ Before `WOTM_PAST16=1` can form slot 17, every per-monster or per-seat table out
 | Match result and voice pos | `wotm::matchresult` (`kMaxFighters = 8`, `kMaxSeats = 16`), `wotm::voicepos` (`kSlots = 16`) | Slot `0..15` | **Step 4** (safe: both clamp reads and writes to `<= 16`) |
 | Modifiers (`GrowScope` and fast clips) | `native/net/wotm_modifiers.hpp` (`kMaxMonsters = 16`), `native/runtime/wotm_modifiers.inc` (`kMaxMonsters = 8`) | Monster index | **Step 4** (safe: both bound their loops by `kMaxMonsters`) |
 
+### Step 3c proof
+
+Measured on the final step 3 tree (`build_dev` 64 MB and `build_server` 128 MB, headless):
+
+| Check | Result |
+|---|---|
+| `wotm_native_test` | 47,415 checks, 0 failures (`EnemyInfo24`, 15-nearest `Ai::m_opponents`, `Past16Gate`, `spillCap`, paged rollback of `[0x7F00000, 0x7F90000)`, `memhash::foldRange`) |
+| `tools/guest_write_lint.py` / `tools/d8_sites.py --check` / `tools/test_d8_sites.py` | 0 lint hits; 216/216 sites; 44/44 tests OK |
+| Flag off, `build_dev` (64 MB), `tools/fight_ab.sh` vs pre-step-3 baseline | 8 monsters: identical for 1,455 frames, whole 64 MB RAM at frame 1200 identical; 16 monsters: identical for 1,967 frames, whole 64 MB RAM identical |
+| Flag off, `build_server` (128 MB), `tools/fight_ab.sh` vs pre-step-3 baseline | 8 monsters: identical for 3,665 frames; 16 monsters: identical for 4,713 frames; lower 32 MB and all 127 MB below `kExtraSlots` (`0x7F00000`) byte-for-byte identical; all 8 extra slots constructed at startup |
+| Flag on, 128 MB, 17 monsters (`WOTM_PAST16=1`, `WOTM_PLAYERS=2`, 2 players + 15 AI) | 3,815 fight frames at 64.1 frames/s median (15.94 ms CPU/frame, 203 MB RSS), no crash; frame 1200 dump confirms `m_numSlots == 17`, `slot[16]` active at `0x7F00000` (`pnum=2`, `mnum=16`), `m_slotInteractive[16] == 0x54`, `EnemyInfo24` row 16 populated (`dist(16,0) == 663.78`), and `stateHash` frame 1200 equals the folded hash over `[0x7F00000, 0x7F90000)` |
+| Synctest (`tools/synctest.sh`, 2 back, step 2, headless) | 17 monsters (`build_server`, `WOTM_PAST16=1`, `WOTM_ROLLBACK_VERIFY=1`): 2,400 checks, 0 mismatches, 0 written-page verify errors; 16 monsters flag off (`build_server`): 300 checks, 0 mismatches; 8 monsters flag off (`build_dev`): 600 checks, 0 mismatches |
+
 ### Progress
 
 | Step | Functions | Sites listed | State |
 |---|---|---|---|
 | 1. scanner and site list | 107 reach the slots (lui forms): 80 have a site, 22 read only the scalar fields, 5 only fixed entries; 100 have a site in all (20 more reach `m_monsters` through a loaded `TheGame` pointer, which the lui count misses) | 216: 109 value (S), 104 `m_monsters` (M), 3 `m_slotInteractive` (I) | done |
 | 2. recompiler seam | 100 functions carry the remaps | 216 translated (`remap sites translated: 216`) | done |
-| 3. native table, hooks | | | |
+| 3. native table, hooks | 2 constant-bound ctor/init hooks (`ps2___7TheGame`, `InitBeforeDbLoad`), 9 `EnemyInfo` hooks (`[24][23]` at `0x7F89000`), `Ai::updateOpponentList` (15 nearest), rollback range `[0x7F00000, 0x7F90000)`, folded state/net hash, spill cap at `0x7EEE000`, `WOTM_PAST16=1` gate | 216 translated; 17 slots formed and synctested at 0 mismatches | done (PRs #379, #389, PR 3) |
 | 4. 20 monsters | | | |
