@@ -1931,7 +1931,8 @@ namespace wotm_net
     }
 
     // each poll: a name that joins the world for the first time (or after kWorldNameForget away) starts active; a member or watcher
-    // that did nothing for worldIdleMs is taken out (IDLE <code> <minutes>), unless it is in a running fight
+    // that did nothing for worldIdleMs is taken out (IDLE <code> <minutes>), unless it is in the fight (playing
+    // or receiving it as a watcher, while it loads or runs): watching is presence, and only the play keeps the copy VM up
     void Server::tickWorldIdle()
     {
         if (!cfg_.world || lobbies_.empty())
@@ -1955,13 +1956,12 @@ namespace wotm_net
         }
         if (cfg_.worldIdleMs <= 0)
             return;
-        const bool running = l.match && l.match->started;
         const std::vector<int> members = l.members;
         for (int ci : members)
         {
             Conn &c = *conns_[static_cast<size_t>(ci)];
             const auto it = worldNames_.find(c.name);
-            if ((running && nameInMatch(l, c.name, c.watcher)) || it == worldNames_.end() ||
+            if (nameInMatch(l, c.name, c.watcher) || it == worldNames_.end() ||
                 now - it->second.activeAt < std::chrono::milliseconds(cfg_.worldIdleMs))
                 continue;
             const int minutes = (cfg_.worldIdleMs + 59999) / 60000;
