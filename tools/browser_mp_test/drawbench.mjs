@@ -7,16 +7,19 @@ import { REPO, freePort, loadPlaywright, launchBrowsers, firefoxOptions } from '
 import { selfTop } from './lib/cpuprofile.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
-  --browser chrome|firefox   default chrome (the installed one, headless, its GPU); firefox is Playwright's, headless
+  --browser chrome|firefox|webkit   default chrome (the installed one, headless, its GPU); firefox and webkit are Playwright's, headless
+                  (WebKit has no mute switch: the game's own WOTM_MUTE=1, always set here, keeps it silent)
   --match SPEC    direct fight (WOTM_MATCH, default 3,1,1; 8 monsters: 3,1,2,4,5,7,8,9,1)
   --step 1|2      fixed step in fields (WOTM_FIXEDSTEP, default 1 = 60 Hz; 2 = 30 Hz)
   --warmup S      seconds of fight before measuring (default 20)
   --seconds S     seconds measured per round (default 20)
   --rounds N      rounds per variant, variants alternating (default 3)
   --throttle K    Chrome only: the page's main thread K times slower (CDP Emulation.setCPUThrottlingRate; 4 = the phone profile)
-  --mobile        Chrome only: a phone held sideways (844 x 390, device pixel ratio 3, touch, isMobile: the page sees pointer: coarse)
+  --mobile        a phone held sideways: 844 x 390, device pixel ratio 3, touch, and in Chrome and WebKit isMobile (Firefox has no
+                  mobile mode); the page sees pointer: coarse
   With WOTM_DRAWSTATS=1 in a variant's environment, each round also prints the game's GPU time per redraw (its timer query, when the
-  browser exposes EXT_disjoint_timer_query_webgl2) and the last per-view draw breakdown of the window.
+  browser exposes EXT_disjoint_timer_query_webgl2) and the last per-view draw breakdown of the window. With WOTM_MESHCHECK (and
+  WOTM_MSAA=0), each round sums the [meshcheck] lines of its window (GPU meshes against the CPU path in the same redraw).
   --variant NAME:SITE[:K=V,K=V...]   a build (SITE, a web_dist folder) with extra game environment; repeatable, the A/B alternates
                   them. Default: one variant "base" on <runtime>/web_dist
   --data DIR      the disc (default <runtime>/web_data)
@@ -52,8 +55,8 @@ function args() {
       o.variants.push({ name, site: resolve(site), env });
     } else { console.error(`unknown option ${k}\n${USAGE}`); process.exit(2); }
   }
-  if (!['chrome', 'firefox'].includes(o.browser)) { console.error(USAGE); process.exit(2); }
-  if ((o.throttle !== 1 || o.profile || o.mobile) && o.browser !== 'chrome') { console.error('--throttle, --profile and --mobile need --browser chrome'); process.exit(2); }
+  if (!['chrome', 'firefox', 'webkit'].includes(o.browser)) { console.error(USAGE); process.exit(2); }
+  if ((o.throttle !== 1 || o.profile) && o.browser !== 'chrome') { console.error('--throttle and --profile need --browser chrome'); process.exit(2); }
   const rt = join(REPO, 'runtime');
   if (!o.variants.length) o.variants.push({ name: 'base', site: join(rt, 'web_dist'), env: {} });
   for (const vr of o.variants)
@@ -93,9 +96,17 @@ const redrawRate = (lines) => {
 const gpuPerRedraw = (lines) => median(lines.map((x) => x.match(/\[native\] GPU per redraw: ([\d.]+) ms \(x (\d+)\)/))
   .filter((m) => m && Number(m[2]) > 0).map((m) => Number(m[1])));
 
+// The [meshcheck] lines of a page (WOTM_MESHCHECK, the format tools/meshcheck_summary.py reads): views, and the GPU-only pixels over 8
+// levels per view (GPU against CPU minus CPU against CPU) as median and worst; null without lines
+function meshcheckSum(lines) {
+  const extra = lines.map((l) => l.match(/\[meshcheck\] view \d+: .*GPU vs CPU: worst \d+ levels, pixels over 2: \d+, over 8: (\d+) .*CPU vs CPU: worst \d+, over 2: \d+, over 8: (\d+)/))
+    .filter(Boolean).map((m) => Math.max(0, Number(m[1]) - Number(m[2])));
+  return extra.length ? { views: extra.length, median: median(extra), worst: Math.max(...extra) } : null;
+}
+
 async function round(o, vr, port, browser) {
-  const context = await browser.newContext(o.mobile ? { viewport: { width: 844, height: 390 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true }
-    : { viewport: { width: 960, height: 540 } });
+  const phone = { viewport: { width: 844, height: 390 }, deviceScaleFactor: 3, hasTouch: true, ...(o.browser === 'firefox' ? {} : { isMobile: true }) };
+  const context = await browser.newContext(o.mobile ? phone : { viewport: { width: 960, height: 540 } });
   try {
     await context.addInitScript(envInit, { WOTM_FIXEDSTEP: String(o.step), WOTM_SEED: '7', WOTM_MUTE: '1', PS2X_STATS: '1', ...o.env, ...vr.env });
     const page = await context.newPage();
@@ -141,6 +152,7 @@ async function round(o, vr, port, browser) {
       redrawLine: lines.filter((l) => l.includes('[native] redraw:')).at(-1) ?? '',
       gpuPerRedraw: gpuPerRedraw(win),
       drawLine: win.filter((l) => l.includes('[native] draw per view')).at(-1) ?? '',
+      meshcheck: meshcheckSum(lines),
       top,
     };
   } finally {
@@ -159,6 +171,7 @@ async function main() {
   }
   process.on('exit', () => { for (const s of servers.values()) s.proc.kill(); });
   const browser = o.browser === 'firefox' ? await pw.firefox.launch(firefoxOptions({}))
+    : o.browser === 'webkit' ? await pw.webkit.launch({ headless: true })
     : (await launchBrowsers(pw, { n: 1, browser: 'chrome', unlockFrames: true }))[0];
   console.log(`drawbench ${o.browser}${o.mobile ? ' mobile' : ''}${o.throttle !== 1 ? ` throttle ${o.throttle}x` : ''}: match ${o.match}, step ${o.step}, ${o.rounds} rounds x ${o.variants.map((v) => v.name).join('/')}, ${o.warmup} s warm-up, ${o.seconds} s measured`);
   const results = [];
@@ -171,6 +184,7 @@ async function main() {
           `${res.workPerRedraw.toFixed(2)} ms/redraw${res.gpuPerRedraw > 0 ? `, GPU ${res.gpuPerRedraw.toFixed(2)} ms/redraw` : ''} | ` +
           `${res.redrawLine.replace('[native] redraw:', '').trim()}`);
         if (res.drawLine) console.log(`      ${res.drawLine.replace(/^[\d.]+s \[native\] /, '').slice(0, 400)}`);
+        if (res.meshcheck) console.log(`      meshcheck: ${res.meshcheck.views} views, GPU-only pixels over 8 levels per view: median ${res.meshcheck.median}, worst ${res.meshcheck.worst}`);
         for (const t of res.top ?? []) console.log(`      ${(100 * t.share).toFixed(1).padStart(5)}% ${t.ms.toFixed(0).padStart(6)} ms  ${t.fn}`);
       }
   } finally {
