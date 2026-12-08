@@ -1991,17 +1991,32 @@ namespace
     // whose SO_REUSEADDR lets a bind share a port anyone holds (no probe sees a holder there) and which has no claims
     TEST(free_port_skips_ports_held_on_loopback_or_claimed_by_another_test_process)
     {
-        const uint16_t next = g_nextPort;
-        CHECK(freePort() < next + 10u);   // a free port passes its own probes (a few may be held by other programs)
+        // other runs at once may hold the next blocks: the checks start at the start of a block, so ten ports stay inside it
+        auto nextBlock = [](uint16_t port) { return static_cast<uint16_t>((port / kPortBlock + 1) * kPortBlock); };
+        uint16_t first = nextBlock(g_nextPort);
+        for (int i = 0; i < 50 && !claimPort(first); ++i)
+            first = nextBlock(first);
+        g_nextPort = first;
+        CHECK(freePort() < first + 10u);   // a free port passes its own probes (a few may be held by other programs)
 #ifndef _WIN32
         wotm_net::Listener loopback;
         const uint16_t held = g_nextPort;
         CHECK(loopback.listen(held, "127.0.0.1"));
         CHECK(freePort() != held);
-        g_nextPort = static_cast<uint16_t>((g_nextPort / kPortBlock + 1) * kPortBlock);   // a block this process has not claimed
-        const uint16_t claimed = g_nextPort;
-        const int fd = ::open(portClaimPath(claimed).c_str(), O_CREAT | O_RDWR, 0644);   // as the other process holds it
-        CHECK(fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0);
+        // a block nobody holds, this process included, locked here as another process would hold it
+        uint16_t claimed = nextBlock(g_nextPort);
+        int fd = -1;
+        for (int i = 0; i < 50; ++i, claimed = nextBlock(claimed))
+        {
+            fd = ::open(portClaimPath(claimed).c_str(), O_CREAT | O_RDWR, 0644);
+            if (fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0)
+                break;
+            if (fd >= 0)
+                ::close(fd);
+            fd = -1;
+        }
+        CHECK(fd >= 0);
+        g_nextPort = claimed;
         CHECK(freePort() >= claimed + kPortBlock);
         if (fd >= 0)
             ::close(fd);
