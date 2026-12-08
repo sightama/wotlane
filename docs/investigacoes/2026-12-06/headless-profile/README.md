@@ -153,8 +153,8 @@ Speed, interleaved every frame (old: the copy; new: the context's registers):
 | Firefox 1 vs 1, redone frames | 6.048 -> 6.099 | +0.8% |
 | Firefox 8 monsters, redone frames | 12.569 -> 12.770 | +1.6% |
 
-About 1% faster natively (the server copy) and about 1% slower in both browsers (wasm reaches the context's registers through
-pointers where the copy keeps a local `VU1State`), for a seam in `executeVU0Microprogram` and a second instantiation of every program.
+About 1% faster natively (the server copy) and about 1% slower in both browsers (why wasm is slower was not measured), for a seam
+in `executeVU0Microprogram` and a second instantiation of every program.
 Left out: no gain that pays for it on the devices the slow frames come from.
 
 ## Parked: walking fewer views as a fight-wide setting
