@@ -181,6 +181,8 @@ lock_held=0
 curl_pid=
 
 cleanup() {
+    # Every caller exits right after; ignoring INT and TERM (also in the rm below) keeps a second signal from cutting it short
+    trap '' INT TERM
     if [ -n "$curl_pid" ]; then
         kill "$curl_pid" 2>/dev/null || true
         curl_pid=
@@ -198,12 +200,13 @@ trap cleanup EXIT
 trap_signals_to_cleanup
 
 # One try at the lock. A TERM or INT that lands during the mkdir (it can come while the shell still waits for mkdir to exit) is held
-# until lock_held records the outcome, so the trap never leaves behind a lock this run made
+# until lock_held records the outcome, so the trap never leaves behind a lock this run made. mkdir itself ignores them, so a signal to
+# the whole process group cannot kill it after it made the lock and before it reported success
 try_lock() {
     pending=
     trap 'pending=143' TERM
     trap 'pending=130' INT
-    if mkdir "$lock_dir" 2>/dev/null; then
+    if (trap '' INT TERM; exec mkdir "$lock_dir") 2>/dev/null; then
         lock_held=1
     fi
     trap_signals_to_cleanup
