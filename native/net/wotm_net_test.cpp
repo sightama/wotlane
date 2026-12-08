@@ -39,6 +39,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <sstream>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -1959,8 +1960,10 @@ namespace
                 g_nextPort = static_cast<uint16_t>((port / kPortBlock + 1) * kPortBlock);
                 continue;
             }
-            wotm_net::Listener tcp, loopback;   // with SO_REUSEADDR the 0.0.0.0 bind doesn't see a listener on 127.0.0.1 alone
-            if (!tcp.listen(port) || !loopback.listen(port, "127.0.0.1"))
+            // with SO_REUSEADDR the 0.0.0.0 bind doesn't see a listener on 127.0.0.1 alone; one at a time, because Linux refuses
+            // 127.0.0.1 while this process still listens on 0.0.0.0
+            auto listenable = [port](const char *address) { return wotm_net::Listener().listen(port, address); };
+            if (!listenable(nullptr) || !listenable("127.0.0.1"))
                 continue;
             const wotm_net::SocketHandle udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
             sockaddr_in a{};
@@ -1987,6 +1990,8 @@ namespace
     // freePort never hands out a port someone holds on 127.0.0.1, nor one in a block another test process claimed
     TEST(free_port_skips_ports_held_on_loopback_or_claimed_by_another_test_process)
     {
+        const uint16_t next = g_nextPort;
+        CHECK(freePort() < next + 10u);   // a free port passes its own probes (a few may be held by other programs)
         wotm_net::Listener loopback;
         const uint16_t held = g_nextPort;
         CHECK(loopback.listen(held, "127.0.0.1"));
