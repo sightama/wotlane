@@ -396,8 +396,9 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   `IDLE WRLD <minutes>`, and its page goes back to the choice saying why. Doing something is real input in a fight (a button, a stick
   out of its rest, the mouse; the neutral pad an idle tab sends is not), `CHAT`, `VOTE` or `MONSTER`; a name's first join starts its
   clock. The server keeps the clock by name, since a page reloads at every rotation, and forgets a name out of the world for 2
-  minutes. Nobody is taken out of a running fight: an idle fighter goes when its page comes back after the rotation, before the
-  next fight starts.
+  minutes. Nobody in the fight is taken out, while it loads or runs: neither a fighter nor a watcher receiving it (watching is
+  presence, and it costs no copy hours: only the play keeps the copy VM up). An idle fighter or watcher goes when its page comes back
+  after the rotation and waits in the lobby, before the next fight starts.
 - **Bots.** The server makes a bot seat's inputs: neutral, with the bot mark (bit 15 of the camera settings, `PadState::kBotMark`,
   which no player's input carries: the server clears it), up to the newest frame any member has sent, so nobody waits for a bot.
   Seats 1 to 4 are the game's player seats and stay as they started for the whole fight; a bot of seats 5 to 8 can be taken.
