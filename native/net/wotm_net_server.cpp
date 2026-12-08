@@ -64,11 +64,12 @@ namespace wotm_net
             return code.size() == 4u && code.find_first_not_of(proto::kCodeLetters) == std::string::npos;
         }
 
+        constexpr int kStickRest = 0x20;   // how far a stick may sit from its center (0x80) and still be at rest
+
         // a pad state someone made: a button down, a stick out of its rest (a worn stick drifts a little), or the mouse moved. The
         // neutral pad an idle tab sends is not
         bool realInput(const PadState &s)
         {
-            constexpr int kStickRest = 0x20;
             const auto out = [](uint8_t axis) { return std::abs(static_cast<int>(axis) - 0x80) > kStickRest; };
             return s.buttons != PadState{}.buttons || out(s.lx) || out(s.ly) || out(s.rx) || out(s.ry) || s.mouseX != 0 || s.mouseY != 0;
         }
