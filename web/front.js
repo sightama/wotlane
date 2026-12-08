@@ -486,6 +486,7 @@ function wireLobby(client, build, state) {
   };
   client.onToken = ({ code, token }) => { if (code !== WORLD_CODE) storeRejoin(tabStorage(), code, token, Date.now(), { name: myName, monster: myMonster }); };
   client.onKicked = ({ seconds }) => backToChoice(`The owner removed you from the lobby. You can join it again in ${seconds} seconds.`);
+  client.onIdle = ({ minutes }) => backToChoice(`You were away for ${minutes} minutes, so you left the world. Join or watch again any time.`);
   client.onSettings = (s) => {
     // a saved map shows by its name when this browser has it (Your creations), else by its id
     const stage = [...$('lobbyStage').options].find((o) => o.value === s.stage);
