@@ -242,9 +242,11 @@ namespace
             CHECK(a.update(300, 300, 0, f, s, t0 + ms(t)) == 3u);
             CHECK(s.change(t0 + ms(t), f) == 0);
         }
-        for (int t = 25100; t <= 40000; t += 100)   // there at last: 280 less 8 frames, 13 ms
+        for (int t = 25100; t <= 40000; t += 100)   // there at last: 280 less 8 frames, 13 ms, no frame to spare: it stays
+        {
             s.add(t0 + ms(t), 280.0 - 8 * f);
-        CHECK(s.change(t0 + ms(40000), f) == 0);   // 13 ms is no frame to spare: it stays
+            CHECK(s.change(t0 + ms(t), f) == 0);
+        }
         wotm_net::clock::Slack r;   // a drop of 3 the member reached: the next full window decides as usual
         for (int t = 0; t <= 7000; t += 100)
             r.add(t0 + ms(t), 280.0);
@@ -254,6 +256,117 @@ namespace
             r.add(t0 + ms(t), 280.0 - 3 * f);
             CHECK(r.change(t0 + ms(t), f) == (t < 16100 ? 0 : -5));   // 180 ms: 5 more frames to spare, a full window after it got there
         }
+    }
+
+    // the reach rule is for drops the slack made: when the delay drops because the member's round trip fell, its proposals keep their
+    // slack (the shorter path brings them in sooner by as much), so nothing is waited for and the next full window decides as usual
+    TEST(clock_slack_path_drop_waits_for_nothing)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        wotm_net::clock::DelayAdvice a;
+        CHECK(a.update(300, 300, 0, f, 0) == 11u);
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), 20.0);
+        CHECK(a.update(40, 40, 0, f, s, t0 + ms(7000)) == 3u);   // its round trip fell to 40 ms: down to 3 by the path
+        for (int t = 9100; t <= 16100; t += 100)
+        {
+            s.add(t0 + ms(t), 80.0);
+            CHECK(s.change(t0 + ms(t), f) == (t < 16100 ? 0 : -2));   // 80 ms: 2 frames to spare, a full window after the hold
+        }
+    }
+
+    // a change of the delay while the member has not reached a drop yet moves what it must reach by as much, and keeps waiting: a rise of
+    // a frame the slack made adds a frame to it, so the old slack still holds every lowering back
+    TEST(clock_slack_change_while_reaching_keeps_waiting)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), 280.0);
+        s.restart(t0 + ms(7000), 8 * f);   // down 8: it must reach 280 less 8 frames
+        for (int t = 9100; t <= 10000; t += 100)
+            s.add(t0 + ms(t), 280.0);
+        s.restart(t0 + ms(10000), -f);   // up 1 before it got there: it must reach 280 less 7 frames
+        for (int t = 12100; t <= 25000; t += 100)   // still at 11: the old slack goes on
+        {
+            s.add(t0 + ms(t), 280.0);
+            CHECK(s.change(t0 + ms(t), f) == 0);
+        }
+        int last = 0;
+        // there: 280 less 7 frames, 47 ms. Half its last second is there at 25.6 s, and a frame to spare comes off a full window after
+        // that second began
+        for (int t = 25100; t <= 34000; t += 100)
+        {
+            s.add(t0 + ms(t), 280.0 - 7 * f);
+            last = s.change(t0 + ms(t), f);
+            if (t < 31600)
+                CHECK(last == 0);
+        }
+        CHECK(last == -1);
+    }
+
+    // one proposal at the slack a drop leads to is not the member getting there (jitter): it takes a full second of them
+    TEST(clock_slack_reach_takes_a_second_of_proposals)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), 280.0);
+        s.restart(t0 + ms(7000), 8 * f);
+        s.add(t0 + ms(9100), 280.0 - 8 * f);   // a jittered one
+        CHECK(s.change(t0 + ms(9100), f) == 0);
+        for (int t = 9200; t <= 25000; t += 100)   // the rest still at the old slack
+        {
+            s.add(t0 + ms(t), 280.0);
+            CHECK(s.change(t0 + ms(t), f) == 0);
+        }
+        wotm_net::clock::Slack q;   // nor is one proposal after a pause: the second needs a quarter of its frames' proposals
+        for (int t = 0; t <= 7000; t += 100)
+            q.add(t0 + ms(t), 280.0);
+        q.restart(t0 + ms(7000), 8 * f);
+        q.add(t0 + ms(9100), 280.0 - 8 * f);
+        CHECK(q.change(t0 + ms(10100), f) == 0);
+        for (int t = 10200; t <= 25000; t += 100)
+        {
+            q.add(t0 + ms(t), 280.0);
+            CHECK(q.change(t0 + ms(t), f) == 0);
+        }
+    }
+
+    // a frame the slack adds while the member has not reached a drop moves the target, even when its path fell in the same step (the
+    // path's change brings its proposals in sooner by as much: the slack's frame is all their slack moves by)
+    TEST(clock_slack_rise_with_a_path_drop_while_reaching_moves_the_target)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        wotm_net::clock::DelayAdvice a;
+        CHECK(a.update(300, 300, 0, f, 0) == 11u);
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), 280.0);
+        CHECK(a.update(300, 300, 0, f, s, t0 + ms(7000)) == 3u);   // down 8 by the slack: it must reach 280 less 8 frames
+        for (int t = 9100; t <= 10500; t += 100)
+            s.add(t0 + ms(t), t <= 9200 ? 280.0 : -1.0);   // late ones: the slack adds a frame
+        CHECK(a.update(200, 200, 0, f, s, t0 + ms(10500)) == 1u);   // and its round trip fell to 200 ms (8 frames) in the same step
+        int last = 0;
+        for (int t = 12600; t <= 22000; t += 100)   // it got to 280 less 7 frames: a frame to spare
+        {
+            s.add(t0 + ms(t), 280.0 - 7 * f);
+            last = s.change(t0 + ms(t), f);
+        }
+        CHECK(last == -1);
     }
 
     // after a stall the delay comes back down in one step: by as many frames as every proposal of the full window could have lost and still

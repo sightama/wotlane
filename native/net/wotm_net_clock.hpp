@@ -121,9 +121,11 @@ namespace wotm_net::clock
     // every press, so a few late ones are let be), and once every proposal of a full window came with more than a frame plus the margin to
     // spare, as many frames less as the least of them had to spare beyond the margin (a stall's frames come back in one step), with at least a quarter of its frames' proposals in it, and the member is still sending. After a change of the
     // delay (restart()) it ignores the proposals of the next kHold, which the member made before its delay moved (it moves a frame at a
-    // time, on a quiet frame: LocalSchedule), then starts the window over. After a drop it lowers nothing more until the member got there:
-    // its last second's proposals have a median slack within half a frame of the window's before the drop less the frames dropped (a
-    // member in a busy fight may take many seconds, and until then its proposals still carry the old slack)
+    // time, on a quiet frame: LocalSchedule), then starts the window over. After a drop the slack made it lowers nothing more until the
+    // member got there: a full second of its proposals (a quarter of its frames' at least) has a median slack within half a frame of
+    // the window's before the drop less the frames dropped (a member in a busy fight may take many seconds, and until then its proposals
+    // still carry the old slack). A change the slack makes before then moves that target by as much; a change of the path or the window
+    // does not (a shorter round trip, or a larger window to run ahead in, brings its proposals in sooner by as much)
     class Slack
     {
     public:
@@ -139,13 +141,15 @@ namespace wotm_net::clock
             evict(at);
         }
 
-        // the member's delay changed for another reason (its round trip, its window): what it sends next is not yet at the new delay.
-        // `dropMs`: the frames it went down, in ms (0: it went up or stayed)
+        // the member's delay changed: what it sends next is not yet at the new delay. `dropMs`: the frames the slack took off it, in ms
+        // (negative: added; 0: the change was its path's or its window's)
         void restart(Clock::time_point now, double dropMs = 0.0)
         {
             double least = 0, median = 0;
-            reaching_ = dropMs > 0.0 && summary(least, median);
-            reachMs_ = median - dropMs;
+            if (reaching_)
+                reachMs_ -= dropMs;
+            else if (dropMs > 0.0 && summary(least, median))
+                reaching_ = true, reachMs_ = median - dropMs;
             samples_.clear();
             holdUntil_ = now + kHold;
         }
@@ -189,11 +193,13 @@ namespace wotm_net::clock
                 return 0;
             if (reaching_)
             {
+                if (now - samples_.front().at < kRecent)
+                    return 0;
                 std::vector<double> recent;
                 for (const Sample &s : samples_)
                     if (now - s.at <= kRecent)
                         recent.push_back(s.ms);
-                if (recent.empty())
+                if (static_cast<double>(recent.size()) * frameMs * 4.0 < std::chrono::duration<double, std::milli>(kRecent).count())
                     return 0;
                 std::sort(recent.begin(), recent.end());
                 if (recent[recent.size() / 2] > reachMs_ + frameMs / 2.0)
@@ -255,8 +261,10 @@ namespace wotm_net::clock
             const int bias = bias_;
             const uint32_t before = static_cast<uint32_t>(static_cast<int>(own_) + bias_);
             const uint32_t d = update(riseRttMs, fallRttMs, window, frameMs, slack.change(now, frameMs));
+            // the bias's move is what the member's proposals' slack moves by once it got there (a move of the path or the window brings
+            // them in sooner or later by as much)
             if (d != before || bias_ != bias)
-                slack.restart(now, d < before ? (before - d) * frameMs : 0.0);
+                slack.restart(now, (bias - bias_) * frameMs);
             return d;
         }
         uint32_t own() const { return own_; }
