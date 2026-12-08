@@ -3353,9 +3353,9 @@ public:
     }
 
     // The view drawn with emitVerts (meshOff_) twice and then with the GPU meshes, each read back: one [meshcheck] line with the worst
-    // channel difference, the pixels over 2 and over 8 levels and the box of the latter, GPU against CPU and CPU against CPU (the
-    // check's own noise). WOTM_MESHCHECK_PNG=<dir> also writes the CPU and GPU pictures and their difference (x8). A multisample target
-    // can't be read: the check needs MSAA off.
+    // channel difference, the pixels over 2 and over 8 levels and the box of the latter, GPU against the second CPU drawing and the two
+    // CPU drawings against each other (the check's own noise). WOTM_MESHCHECK_PNG=<dir> also writes the second CPU picture, the GPU one
+    // and their difference (x8). A multisample target can't be read: the check needs MSAA off.
     void meshCheck(const Ram &ram) {
         const GlTarget t = GlTarget::current();
         int samples = 0;
@@ -3404,7 +3404,8 @@ public:
             }
             return r;
         };
-        const Cmp noise = compare(px[0], px[1], false), g = compare(px[0], px[2], true);
+        // the GPU pass against the CPU pass just before it, the same time apart as the noise's two (live RAM drifts with time)
+        const Cmp noise = compare(px[0], px[1], false), g = compare(px[1], px[2], true);
         static long n = 0;
         char box[64] = "-";
         if (g.over8) std::snprintf(box, sizeof box, "%d,%d-%d,%d", g.box[0], g.box[1], g.box[2], g.box[3]);
@@ -3412,7 +3413,7 @@ public:
                      "CPU vs CPU: worst %d, over 2: %ld, over 8: %ld\n", n, w, h, gpuVerts, g.worst, g.over2, g.over8, box, noise.worst, noise.over2, noise.over8);
         if (const char *dir = std::getenv("WOTM_MESHCHECK_PNG")) {
             const char *names[3] = {"cpu", "gpu", "diff"};
-            const std::vector<uint8_t> *imgs[3] = {&px[0], &px[2], &diff};
+            const std::vector<uint8_t> *imgs[3] = {&px[1], &px[2], &diff};
             for (int k = 0; k < 3; ++k) {
                 std::vector<uint8_t> rows(imgs[k]->size());   // GL's rows bottom to top
                 for (int y = 0; y < h; ++y)
