@@ -77,7 +77,7 @@ tab's Sign in.
    the movie keeps playing: the phone player sits through about 107 s of movies before the game's sound starts. This is why the probe
    saw `suspended` on the live site and `running` locally: the local data folder had no movies, so nothing was held. With the live
    movies served locally (WebKit as an iPhone 15) the contexts stay suspended for the whole 107 s and turn `running` the moment the
-   last movie ends, with no tap needed; a tap 9 s in hit `.tp-zone` and changed nothing. Fix: the movie overlay above the touch controls.
+   last movie ends, with no tap needed; a tap 9 s in hit `.tp-zone` and changed nothing. Fix: the touch controls hide while a movie shows.
    What a real iPhone does when the hold ends outside a tap (WebKit headless resumes then) is for the tester checklist.
 5. **WebKit file system write error** (iPhone players, effect unknown; intermittent). `Failed writing data to the file system`
    (WebKit's own message) came as an unhandled rejection once, in 1 of 2 live iPhone runs and 0 of 5 local WebKit runs, during the
@@ -97,7 +97,7 @@ tab's Sign in.
 ## Fixes
 
 Each in its own pull request to `wip/browser`, test first: item 1 #394 (the touch pad's name), item 2 #384 (the name box), item 3 #395
-(44 px touch targets, TALK and MIC included), item 4 the movie overlay above the touch controls, item 7 #386 (two columns on a phone
+(44 px touch targets, TALK and MIC included), item 4 #408 (the touch controls hide while a movie shows), item 7 #386 (two columns on a phone
 held sideways). Items 5 and 6 are open.
 
 ## What this pass cannot see
