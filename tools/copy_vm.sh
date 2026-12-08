@@ -212,9 +212,10 @@ acquire_lock() {
         [ "$tries" -lt 10 ] || die "state-lock-busy"
         sleep 1
     done
+    # Owned from the moment mkdir succeeds, so a signal during the setup below still removes the lock
+    lock_held=1
     printf '%s\n' "$$" >"$lock_dir/pid"
     rm -f "$lock_dir/curl.cfg" "$lock_dir/curl.out"
-    lock_held=1
 }
 
 # Pure POSIX awk calendar helpers + ledger usage computation for the UTC month of `now`

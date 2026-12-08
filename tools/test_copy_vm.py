@@ -32,6 +32,7 @@ class FakeGceState:
         self.get_errors = {}
         self.requests = []
         self.get_delay_s = 0.0
+        self.instance_get_received = threading.Event()  # set when an instance GET arrives, before get_delay_s
 
     def pop_error(self, table, key):
         val = table.get(key)
@@ -81,6 +82,7 @@ class FakeGceServer:
                 parts = self.path.strip("/").split("/")
                 # compute/v1/projects/<p>/zones/<z>/instances/<i>
                 if len(parts) == 8 and parts[:3] == ["compute", "v1", "projects"] and parts[4] == "zones" and parts[6] == "instances":
+                    state.instance_get_received.set()
                     if state.get_delay_s > 0:
                         time.sleep(state.get_delay_s)
                     key = (parts[3], parts[5], parts[7])
@@ -163,7 +165,7 @@ class CopyVmTest(unittest.TestCase):
         self.gce.close()
         self.tmp.cleanup()
 
-    def run_script(self, *args, env_extra=None, clear_defaults=False):
+    def script_env(self, env_extra=None, clear_defaults=False):
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
         if not clear_defaults:
             env.update({
@@ -178,9 +180,12 @@ class CopyVmTest(unittest.TestCase):
             })
         if env_extra:
             env.update(env_extra)
+        return env
+
+    def run_script(self, *args, env_extra=None, clear_defaults=False):
         return subprocess.run(
             ["/bin/sh", str(SCRIPT), *args],
-            env=env,
+            env=self.script_env(env_extra, clear_defaults),
             capture_output=True,
             text=True,
             timeout=15,
@@ -502,43 +507,34 @@ class CopyVmTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("(7200s)", r.stdout)
 
-    def test_sigterm_exits_promptly_and_cleans_lock(self):
-        self.gce.state.get_delay_s = 3.0
-        env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "COPY_VM_PROJECT": "proj1",
-            "COPY_VM_ZONE": "us-east1-b",
-            "COPY_VM_INSTANCE": "copy-vm",
-            "COPY_VM_BUDGET_HOURS": "2",
-            "COPY_VM_STATE_DIR": str(self.state_dir),
-            "COPY_VM_METADATA_URL": self.gce.metadata_url,
-            "COPY_VM_COMPUTE_URL": self.gce.compute_url,
-            "COPY_VM_CONFIG": "/nonexistent/copy-vm.conf",
-        }
+    def sigterm_start_when(self, ready, env_extra=None, after_term=None):
+        """Run `start`, send SIGTERM once ready() is true (then call after_term), check it stopped cleanly and return seconds from SIGTERM to exit."""
         proc = subprocess.Popen(
             ["/bin/sh", str(SCRIPT), "start"],
-            env=env,
+            env=self.script_env(env_extra),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
         try:
-            lock_dir = self.state_dir / ".lock"
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline and not lock_dir.exists():
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not ready() and proc.poll() is None:
                 time.sleep(0.02)
-            self.assertTrue(lock_dir.exists(), "lock directory was not acquired")
+            self.assertTrue(ready(), "copy_vm.sh never reached the point to interrupt")
+            self.assertTrue((self.state_dir / ".lock").exists(), "lock directory was not acquired")
             t_term = time.monotonic()
             proc.terminate()
+            if after_term:
+                after_term()
             rc = proc.wait(timeout=2.0)
             elapsed = time.monotonic() - t_term
             self.assertEqual(rc, 143)
-            self.assertLess(elapsed, 1.5)
-            self.assertFalse(lock_dir.exists(), "lock directory must be cleaned up on SIGTERM")
+            self.assertFalse((self.state_dir / ".lock").exists(), "lock directory must be cleaned up on SIGTERM")
             # Must NOT have continued past SIGTERM to append a ledger entry or POST /start
             self.assertFalse((self.state_dir / "ledger.log").exists())
             post_starts = [req for req in self.gce.state.requests if req[0] == "POST" and req[1].endswith("/start")]
             self.assertEqual(len(post_starts), 0)
+            return elapsed
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -547,6 +543,42 @@ class CopyVmTest(unittest.TestCase):
                 proc.stdout.close()
             if proc.stderr:
                 proc.stderr.close()
+
+    def test_sigterm_exits_promptly_and_cleans_lock(self):
+        # SIGTERM while the instance GET is in flight (held 3 s by the fake GCE) must not wait for curl
+        self.gce.state.get_delay_s = 3.0
+        elapsed = self.sigterm_start_when(self.gce.state.instance_get_received.is_set)
+        self.assertLess(elapsed, 1.5)
+
+    def test_sigterm_while_taking_the_lock_cleans_lock(self):
+        # A stand-in rm holds the script inside acquire_lock (after mkdir, at the curl.cfg/curl.out cleanup) until SIGTERM is sent
+        fake_bin = Path(self.tmp.name) / "bin"
+        fake_bin.mkdir()
+        marker = Path(self.tmp.name) / "rm_blocked"
+        release = Path(self.tmp.name) / "rm_release"
+        fake_rm = fake_bin / "rm"
+        # Waits at most ~10 s for the release file, so a test that never sends it leaves no process behind
+        fake_rm.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            '    "-f "*/.lock/curl.cfg*/.lock/curl.out)\n'
+            '        : >"$RM_BLOCKED_MARKER"\n'
+            "        n=0\n"
+            '        while [ ! -e "$RM_RELEASE_FILE" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done ;;\n'
+            "esac\n"
+            'exec /bin/rm "$@"\n',
+            encoding="utf-8",
+        )
+        fake_rm.chmod(0o755)
+        self.sigterm_start_when(
+            marker.exists,
+            env_extra={
+                "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "RM_BLOCKED_MARKER": str(marker),
+                "RM_RELEASE_FILE": str(release),
+            },
+            after_term=release.touch,
+        )
 
     def test_ledger_prunes_old_months_without_losing_current_month(self):
         self.state_dir.mkdir(parents=True, exist_ok=True)
