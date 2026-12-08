@@ -3698,6 +3698,48 @@ TEST(dust_texture_same_bits_on_every_machine)
     CHECK(digestIs("dust", h, 0x2eec5750c0f832dcull));
 }
 
+// A run of GPU mesh draws binds only what changes from one draw to the next: the program, vertex array and texture once, the MVP and
+// the palette when their values change (GL keeps a program's uniforms), the culling at the edges of the runs. After another GL user
+// (fresh) the bindings are made again, the uniforms are not.
+TEST(gpumesh_binder_issues_only_the_calls_that_change)
+{
+    namespace gm = wotm::gpumesh;
+    struct Gl {
+        std::vector<std::string> calls;
+        void useProgram(unsigned p) { calls.push_back("program " + std::to_string(p)); }
+        void bindVertexArray(unsigned v) { calls.push_back("vao " + std::to_string(v)); }
+        void activeTexture0() { calls.push_back("unit0"); }
+        void bindTexture(unsigned t) { calls.push_back("tex " + std::to_string(t)); }
+        void cull(bool on) { calls.push_back(on ? "cull on" : "cull off"); }
+        void mvp(const float *m) { calls.push_back("mvp " + std::to_string(int(m[0]))); }
+        void uniforms(const float *u) { calls.push_back("U " + std::to_string(int(u[0]))); }
+        void palette(const float *p) { calls.push_back("pal " + std::to_string(int(p[0]))); }
+        void draw(long first, uint32_t n) { calls.push_back("draw " + std::to_string(first) + "+" + std::to_string(n)); }
+    } gl;
+    float mvpA[16] = {1}, mvpB[16] = {2}, u1[4] = {11}, u2[4] = {12}, u3[4] = {13};
+    std::vector<float> palA(size_t(gm::kPalVec4s) * 4, 0.f), palA2 = palA, palB = palA;
+    palA[0] = palA2[0] = 7.f;
+    palB[0] = 8.f;
+    gm::Binder binder;
+    auto rec = [](unsigned tex, const float *mvp, const float *u, const std::vector<float> *pal, long off, std::vector<gm::Run> runs) {
+        gm::DrawRec r;
+        r.prog = 5; r.vao = 9; r.tex = tex; r.mvp = mvp; r.u = u; r.pal = pal ? pal->data() : nullptr; r.off = off; r.runs = std::move(runs);
+        return r;
+    };
+    using V = std::vector<std::string>;
+    binder.draw(gl, rec(3, mvpA, u1, &palA, 100, {{0, 6, true}, {6, 3, false}}), true);
+    CHECK(gl.calls == V({"program 5", "vao 9", "unit0", "tex 3", "mvp 1", "U 11", "pal 7", "cull on", "draw 100+6", "cull off", "draw 106+3"}));
+    gl.calls.clear();
+    binder.draw(gl, rec(3, mvpA, u2, &palA2, 200, {{0, 3, false}}), false);   // the same palette's values in another copy
+    CHECK(gl.calls == V({"U 12", "draw 200+3"}));
+    gl.calls.clear();
+    binder.draw(gl, rec(4, mvpB, u3, &palB, 300, {{0, 3, true}}), false);
+    CHECK(gl.calls == V({"tex 4", "mvp 2", "U 13", "pal 8", "cull on", "draw 300+3"}));
+    gl.calls.clear();
+    binder.draw(gl, rec(4, mvpB, u1, nullptr, 400, {{0, 3, true}}), true);   // after another GL user: bindings again, the culling assumed off
+    CHECK(gl.calls == V({"program 5", "vao 9", "unit0", "tex 4", "U 11", "cull on", "draw 400+3"}));
+}
+
 // The GPU mesh path keeps a slot's triangles in object space, in the order the CPU path emits them (Scene::emitVerts), with the
 // faces that cull and those that don't in separate runs, so the GPU culls exactly the sections the VU1 culls
 TEST(gpumesh_pack_keeps_the_slot_triangles_in_order_with_cull_runs)

@@ -3830,6 +3830,7 @@ public:
         const bool deferVerts = stream && JobPool::get().active();
         ++meshLists_;
         if (meshArena_.wantReset && stream && vs_.empty()) meshArenaReset();   // the GPU meshes' arena full: the same
+        if (vs_.empty()) nMeshRecs_ = 0;   // the queued GPU mesh draws of earlier lists have run: their records are free
         if (drawProfOn() && meshArena_.cap && meshLists_ % 300 == 0)   // WOTM_DRAWSTATS: how much of the arena a stage takes
             std::fprintf(stderr, "[native] GPU meshes: arena %zu of %zu vertices (%zu pieces), %ld resets\n", meshArena_.used, meshArena_.cap, meshGpu_.size(), meshArena_.resets);
         if (resReset_ && stream && vs_.empty()) {   // arena full: start over (orphans the buffer; draws already sent keep using the old one)
@@ -4946,8 +4947,25 @@ private:
     struct MeshGpu { const MeshData *md = nullptr; uint32_t slot = 0; bool multi = false; long off = 0; std::vector<gpumesh::Run> runs; std::shared_ptr<const MeshData> keep; };
     std::unordered_map<uint64_t, MeshGpu> meshGpu_;
     std::vector<gpumesh::MVtx> meshTmp_;
-    // What a queued GPU mesh draw needs at the flush (VtxStream::custom)
-    struct MeshRec { gpumesh::Uniforms u; std::vector<float> pal; long off = 0; std::vector<gpumesh::Run> runs; unsigned tex = 0; };
+    // What a queued GPU mesh draw needs at the flush (VtxStream::custom): its uniforms and palette, and the draw they feed. A pool,
+    // reused from one list to the next (a deque: records keep their address as it grows)
+    struct MeshRec { gpumesh::Uniforms u; std::vector<float> pal; gpumesh::DrawRec d; };
+    std::deque<MeshRec> meshRecs_;
+    size_t nMeshRecs_ = 0;   // records in use by the queue
+    gpumesh::Binder meshBinder_;   // what the GPU mesh draws have bound, across a run of them (gpumesh::Binder)
+    // The GL calls gpumesh::Binder makes, on the mesh program
+    struct MeshGl {
+        const Scene &s;
+        void useProgram(unsigned p) { glad_glUseProgram(p); }
+        void bindVertexArray(unsigned v) { glad_glBindVertexArray(v); }
+        void activeTexture0() { glad_glActiveTexture(0x84C0 /* GL_TEXTURE0 */); }
+        void bindTexture(unsigned t) { glad_glBindTexture(0x0DE1 /* GL_TEXTURE_2D */, t); }
+        void cull(bool on) { if (on) rlEnableBackfaceCulling(); else rlDisableBackfaceCulling(); }
+        void mvp(const float *m) { glad_glUniformMatrix4fv(s.meshShader_.locs[RL_SHADER_LOC_MATRIX_MVP], 1, 0, m); }
+        void uniforms(const float *u) { glad_glUniform4fv(s.meshUniLoc_, gpumesh::kVec4s, u); }
+        void palette(const float *p) { glad_glUniform4fv(s.meshPalLoc_, gpumesh::kPalVec4s, p); }
+        void draw(long first, uint32_t n) { glad_glDrawArrays(0x0004 /* GL_TRIANGLES */, int(first), int(n)); }
+    };
 
     // The program (the draw shader's fragment shader `fs`, wotm_gpumesh's vertex shader) and the arena; without them, emitVerts draws
     void loadMeshShader(const char *fs, float gsTrunc) {
@@ -5032,10 +5050,16 @@ private:
             f = meshGpu_.insert_or_assign(key, std::move(g)).first;
         }
         if (f->second.runs.empty()) return true;   // nothing of this slot in the triangles (emitVerts would emit nothing either)
-        auto rec = std::make_shared<MeshRec>();
-        rec->off = f->second.off;
-        rec->runs = f->second.runs;
-        rec->tex = tex;
+        if (nMeshRecs_ == meshRecs_.size()) meshRecs_.emplace_back();
+        const size_t recIdx = nMeshRecs_++;
+        MeshRec *rec = &meshRecs_[recIdx];   // reused: every field is set again
+        rec->u = gpumesh::Uniforms{};
+        rec->pal.clear();
+        rec->d.prog = meshShader_.id;
+        rec->d.vao = meshVao_;
+        rec->d.off = f->second.off;
+        rec->d.runs = f->second.runs;
+        rec->d.tex = tex;
         gpumesh::Uniforms &U = rec->u;
         const M4 &m = in.pm ? in.skinM : it.m;
         for (int r = 0; r < 4; ++r) U.row(r, m.m[r][0], m.m[r][1], m.m[r][2], 0.f);
@@ -5069,23 +5093,16 @@ private:
             for (size_t b = 0; b < std::min<size_t>(palN, 32); ++b)
                 std::memcpy(&rec->pal[b * 16], in.pm[b].m, 16 * sizeof(float));
         }
-        vs_.custom([this, rec](const float *mvp) {
-            glad_glUseProgram(meshShader_.id);
-            glad_glUniformMatrix4fv(meshShader_.locs[RL_SHADER_LOC_MATRIX_MVP], 1, 0, mvp);
-            glad_glUniform4fv(meshUniLoc_, gpumesh::kVec4s, &rec->u.u[0][0]);
-            if (!rec->pal.empty()) glad_glUniform4fv(meshPalLoc_, gpumesh::kPalVec4s, rec->pal.data());
-            glad_glBindVertexArray(meshVao_);
-            glad_glActiveTexture(0x84C0 /* GL_TEXTURE0 */);
-            glad_glBindTexture(0x0DE1 /* GL_TEXTURE_2D */, rec->tex);
-            bool cull = false;
-            for (const gpumesh::Run &r : rec->runs) {
-                if (r.cull != cull) { cull = r.cull; if (cull) rlEnableBackfaceCulling(); else rlDisableBackfaceCulling(); }
-                glad_glDrawArrays(0x0004 /* GL_TRIANGLES */, int(rec->off + long(r.start)), int(r.n));
-            }
-            if (cull) rlDisableBackfaceCulling();
+        rec->d.u = &rec->u.u[0][0];
+        rec->d.pal = rec->pal.empty() ? nullptr : rec->pal.data();
+        vs_.custom([this, recIdx](const float *mvp, bool fresh) {   // fits std::function's own storage: no allocation per piece
+            MeshRec &r = meshRecs_[recIdx];
+            r.d.mvp = mvp;
+            MeshGl gl{*this};
+            meshBinder_.draw(gl, r.d, fresh);
         });
-        for (const gpumesh::Run &r : rec->runs) meshVertsDrawn_ += long(r.n);
-        if (drawProfOn()) for (const gpumesh::Run &r : rec->runs) drawProf().resident += long(r.n);   // drawn without CPU vertex work
+        for (const gpumesh::Run &r : rec->d.runs) meshVertsDrawn_ += long(r.n);
+        if (drawProfOn()) for (const gpumesh::Run &r : rec->d.runs) drawProf().resident += long(r.n);   // drawn without CPU vertex work
         return true;
     }
     // Vertices of a drawList chunk (the slot's triangles and the object's sprites). Read-only: runs on the helper threads (JobPool)

@@ -619,8 +619,9 @@ public:
         ++cmds_.back().count;
     }
     // A draw of the caller's own (Scene's GPU meshes: another program and vertex array) at this point of the queue, given the MVP
-    // current now. It runs at the flush with GL_CULL_FACE off and must leave it off; the flush binds its own program and arrays again after it.
-    void custom(std::function<void(const float *mvp)> fn) {
+    // current now and `fresh`: whether anything else used GL since the previous custom draw. A run of custom draws starts with
+    // GL_CULL_FACE off and may leave it on; the flush binds its own program, arrays and culling again after it.
+    void custom(std::function<void(const float *mvp, bool fresh)> fn) {
         customs_.push_back(std::move(fn));
         cmds_.push_back({Cmd::Custom, 0, 0, int(v_.size()), 0, curMvp(), 0, nullptr, int(customs_.size()) - 1, -1});
     }
@@ -678,19 +679,24 @@ public:
         unsigned prog = 0, vao = 0;
         int mvp = -1;
         bool cullOn = false;   // drawList turns GL_CULL_FACE off; only arena ranges with cull turn it on
+        bool inCustoms = false;   // the previous command run was a custom draw
         for (const Cmd &c : cmds_) {
             if (c.kind == Cmd::State) {
                 ops_[size_t(c.op)]();
                 bound = false;
+                inCustoms = false;
                 continue;
             }
             if (c.kind == Cmd::Custom) {
-                if (cullOn) { rlDisableBackfaceCulling(); cullOn = false; }
-                customs_[size_t(c.op)](mvps_[size_t(c.mvp)].m);
+                if (!inCustoms && cullOn) { rlDisableBackfaceCulling(); cullOn = false; }
+                customs_[size_t(c.op)](mvps_[size_t(c.mvp)].m, !inCustoms);
+                cullOn = true;   // perhaps: turned off before the next draw that needs it off
                 bound = false;
+                inCustoms = true;
                 continue;
             }
             if (!c.count) continue;
+            inCustoms = false;
             const unsigned p = c.shader ? c.shader : rlGetShaderIdDefault();
             const int *locs = c.locs ? c.locs : rlGetShaderLocsDefault();
             if (!bound || p != prog) {
@@ -802,7 +808,7 @@ private:
     size_t arenaUsed_ = 0;
     std::vector<Cmd> cmds_;
     std::vector<std::function<void()>> ops_;
-    std::vector<std::function<void(const float *)>> customs_;
+    std::vector<std::function<void(const float *, bool)>> customs_;
     std::vector<Mvp> mvps_;
     long draws_ = 0;
     V cur_{};

@@ -74,6 +74,7 @@ const seats = (() => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 let thinProfile = null;   // --thin-profile's numbers (profileThin)
+const thinProfiled = Number(v['thin-profile']) > 0;
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'ok     ' : 'FAILED '} ${name}${detail ? ': ' + detail : ''}`); };
 
 const work = v.out ?? mkdtempSync(join(os.tmpdir(), 'server-copy-'));
@@ -171,7 +172,9 @@ async function profileThin(page, secs, throttle) {
 async function watchThin(browser, name) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   const thinEnv = Object.fromEntries(v['thin-env'].map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
-  await context.addInitScript(envInit, { WOTM_DUSTLOG: '1', PS2X_STATS: '1', ...thinEnv });   // a line per rebuild of the smoke texture (its phase)
+  // WOTM_DUSTLOG: a line per rebuild of the smoke texture (its phase), for the check below; it reads each GPU texture back, so a
+  // profiled page (--thin-profile) goes without it
+  await context.addInitScript(envInit, { ...(thinProfiled ? {} : { WOTM_DUSTLOG: '1' }), PS2X_STATS: '1', ...thinEnv });
   await context.addInitScript(audioProbe);   // what the game writes to its audio output, heard or not (the browser is muted)
   const page = await context.newPage();
   const errors = [];
@@ -269,7 +272,8 @@ try {
     if (Number(v['thin-profile']) > 0) await profileThin(thin.page, Number(v['thin-profile']), Number(v['thin-throttle']));
     // the smoke texture follows the copy's frames, not this page's stopped game: it is rebuilt at more than one phase
     const phases = new Set([...(await thin.gameLog()).matchAll(/\[dust\] phase ([-\d.]+)/g)].map((m) => m[1]));
-    check('its smoke texture follows the copy', phases.size >= 2, `${phases.size} phase(s) of the smoke texture drawn`);
+    if (thinProfiled) console.log('skipped (--thin-profile: no WOTM_DUSTLOG) its smoke texture follows the copy');
+    else check('its smoke texture follows the copy', phases.size >= 2, `${phases.size} phase(s) of the smoke texture drawn`);
     // the copy's sounds: the engine plays them (its log line) and the audio output carries them (3 windows of 5 s, muted)
     const heard = [];
     for (let w = 0; w < 3; w++) heard.push(await listen(thin.page, 5000));
