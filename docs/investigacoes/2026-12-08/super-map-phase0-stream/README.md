@@ -59,6 +59,7 @@ frame the game set each sound.
   25 s, kept drawing to the end) fail. The same page in the installed Chrome passes them.
 - 16 seats on the server clock (`--clock --server-arg=--players --server-arg=16`): with the bundled Chromium page the copy drew seats
   2 to 4 and the chase seats (263 chase views collected) and the page drew seat 5, but at 3 to 4 frames a second it did not reach seat
-  13 within the check's 30 s, and the copy fell behind once (load 20 to 26). With Chrome the copy once stopped after "fight intro
-  skipped", before its hash of frame 31 (load 26.6), as the tier 1 rollback worker saw on a branch without this work.
+  13 within the check's 30 s, and the copy fell behind once (load 20 to 26). With Chrome the copy stopped twice after "fight intro
+  skipped", before its hash of frame 31: the server clock started before the members drew frame 0 (a software-GL page blocks seconds
+  on its first draw), which #422 fixes; the runs without the stall passed every check, seat 13 included.
 - Screenshots: `runtime/proofs2/<run>/thin_seat*.png` (outside the repo).
