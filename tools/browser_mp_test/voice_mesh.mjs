@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import os from 'node:os';
 import { REPO, freePort, loadPlaywright } from './lib/infra.mjs';
 import { startRelay } from './lib/voice_relay.mjs';
-import { allLinked, host, join as joinLobby, launchVoiceBrowser, openVoicePage, until, voiceState } from './lib/voice_pages.mjs';
+import { allLinked, host, join as joinLobby, launchVoiceBrowser, voiceOn, openVoicePage, until, voiceState } from './lib/voice_pages.mjs';
 
 const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
 const browserKind = arg('--browser') || 'chromium', n = Number(arg('--pages') || 8);
@@ -67,7 +67,7 @@ try {
   // every page on open mic: each sends to its 7 links, 56 streams through the relay (the worst case: everyone talking at once)
   for (const p of pages) await p.check('input[name="voiceMode"][value="open"]');
   const t0 = Date.now();
-  for (const p of pages) await p.click('#voiceToggle');
+  for (const p of pages) await voiceOn(p);   // on by itself as each page joined
   const joined = await until(() => allLinked(pages, n - 1), 90000);
   check(`every page links to the ${n - 1} others through the relay (${(n * (n - 1)) / 2} links, relay to relay)`, joined,
     JSON.stringify(await Promise.all(pages.map(async (p) => (await p.evaluate(() => window.wotmVoice.stats())).map((s) => s.state[0]).join('')))));

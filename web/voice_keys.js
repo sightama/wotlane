@@ -92,19 +92,104 @@ export function padTalkHeld(pads, button) {
   return [...(pads ?? [])].some((p) => p && p.id !== TOUCH_PAD_ID && p.buttons?.[button]?.pressed);
 }
 
-// The touch talk button, placed as a web/touch.js LAYOUT item: under the left shoulder buttons, right of LOCK, clear of every control on
-// a phone held sideways; on the right for a left handed player (touch.js mirrors the rest)
-export function talkSpot(mirror) {
-  return { anchor: mirror ? 'tr' : 'tl', x: 4.1, y: 2.3, w: 1.5, h: 1.0 };
+const GAP = 4;   // pixels kept between a voice button and anything else
+// a button's size in the touch controls' unit, kept between what a thumb presses (44 by 32 pixels) and what the screen spares
+const SIZES = { talk: [1.5, 1.0], mic: [1.5, 0.9], menu: [1.5, 0.9] };
+const SMALLEST = [44, 32];   // pixels: the smallest a thumb still presses well, tried before the row
+const ROW = { w: 52, h: 26 };   // a button of the one row at the top edge, the last resort
+const clearOf = (r, taken) => !taken.some((t) => r.left < t.right + GAP && t.left < r.right + GAP && r.top < t.bottom + GAP && t.top < r.bottom + GAP);
+
+// the first place for a w x h box in `side`, by columns from its `edge` ('right' or 'left') inward, each column top down to `maxTop`,
+// clear of `taken`
+function firstFree(vh, side, edge, taken, w, h, maxTop = vh) {
+  for (let x = 0; side.left + GAP + x + w <= side.right - GAP; x += 4) {
+    const left = edge === 'right' ? side.right - GAP - x - w : side.left + GAP + x;
+    for (let top = GAP; top + h <= vh - GAP && top <= maxTop; top += 2) {
+      const r = { left, top, right: left + w, bottom: top + h };
+      if (clearOf(r, taken)) return r;
+    }
+  }
+  return null;
 }
 
-// the touch button that mutes the microphone, under the talk button
-export function micSpot(mirror) {
-  return { anchor: mirror ? 'tr' : 'tl', x: 4.1, y: 3.5, w: 1.5, h: 0.9 };
+const faceThird = (vw, mirror) => (mirror ? { left: 0, right: vw / 3 } : { left: vw * 2 / 3, right: vw });
+
+// The room the world vote's grid takes (web/vote_panel.js votePlace: a third of the width less its 8px margins, `h` tall, 96px or 72px
+// for its 32px form, 8px in from the face side's edge, the first free place from the top), so the voice buttons can leave it free: a
+// rectangle, or null where it has none
+export function voteRoom(vw, vh, taken, mirror, h = 96) {
+  const w = vw / 3 - 16, left = mirror ? 8 : vw - 8 - w;
+  for (let top = GAP; top + h <= vh - GAP; top += 2) {
+    const r = { left, top, right: left + w, bottom: top + h };
+    if (clearOf(r, taken)) return r;
+  }
+  return null;
 }
 
-// a spot's place in pixels on a screen `vw` wide with the touch controls' unit `u`: left, top, width and height
-export function spotRect(spot, vw, u) {
-  const cx = spot.anchor === 'tl' ? spot.x * u : vw - spot.x * u;
-  return { left: cx - spot.w * u / 2, top: spot.y * u - spot.h * u / 2, width: spot.w * u, height: spot.h * u };
+// The room the vote's slim row takes where no grid fits (web/vote_panel.js votePlace: at its narrowest exactly 200 pixels wide, about 30
+// tall, in the top quarter, the face side first): a rectangle, or null
+export function voteStripRoom(vw, vh, taken, mirror) {
+  const w = 200, h = 30;
+  for (let x = 0; x <= vw - 16 - w; x += 8) {
+    const left = mirror ? 8 + x : vw - 8 - w - x;
+    for (let top = GAP; top + h <= vh - GAP && top <= vh / 4; top += 2) {
+      const r = { left, top, right: left + w, bottom: top + h };
+      if (clearOf(r, taken)) return r;
+    }
+  }
+  return null;
+}
+
+// the rooms the vote may take, in the order it tries them: its grid, its 32px grid, its slim row (for voiceButtonRects' `keep`)
+export function voteRooms(vw, vh, taken, mirror) {
+  return [voteRoom(vw, vh, taken, mirror, 96), voteRoom(vw, vh, taken, mirror, 72), voteStripRoom(vw, vh, taken, mirror)].filter(Boolean);
+}
+
+// Where the touch TALK, MIC and VOICE buttons go on a screen `vw` x `vh` with the touch controls' unit `u`: rectangles in pixels, or null
+// for one with no room. Only in the face buttons' third of the screen (`mirror`: a left handed player's, on the left), from its outer edge
+// inward: never the middle third (the view) nor the stick's side (it floats under the thumb). `taken`: what they must leave clear (the
+// touch controls as drawn, the stick's zone and resting circle, the counter); `keep`: rooms to leave free where the buttons fit elsewhere,
+// tried one at a time in order (voteRoom's). One stack TALK, MIC, VOICE where it fits, else each in the first free place, then the same smaller; where the controls leave
+// no room, one row of small buttons at the top edge
+export function voiceButtonRects({ vw, vh, u, taken, mirror, keep = [] }) {
+  for (const room of keep) {
+    const kept = placeVoice(vw, vh, u, [...taken, room], mirror, false);
+    if (Object.values(kept).every(Boolean)) return kept;
+  }
+  return placeVoice(vw, vh, u, taken, mirror, true);
+}
+
+// voiceButtonRects, with the row at the top edge only when `row`
+function placeVoice(vw, vh, u, taken, mirror, row) {
+  const side = faceThird(vw, mirror), edge = mirror ? 'left' : 'right';
+  // each button's [width, height] in pixels: at the controls' unit (kept between 36 and 52 pixels), at 36, then the smallest
+  const scaled = (su) => Object.values(SIZES).map(([w, h]) => [w * su, h * su]);
+  for (const sizes of [scaled(Math.min(Math.max(u, 36), 52)), scaled(36), Object.keys(SIZES).map(() => SMALLEST)]) {
+    const w = sizes[0][0];
+    const hs = sizes.map(([, h]) => h);
+    const stack = firstFree(vh, side, edge, taken, w, hs.reduce((x, y) => x + y) + 2 * GAP);
+    if (stack) {
+      let top = stack.top;
+      return Object.fromEntries(Object.keys(SIZES).map((k, i) => {
+        const r = { left: stack.left, top, right: stack.right, bottom: top + hs[i] };
+        top = r.bottom + GAP;
+        return [k, r];
+      }));
+    }
+    const placed = {}, more = [...taken];
+    for (const [i, k] of Object.keys(SIZES).entries()) {
+      placed[k] = firstFree(vh, side, edge, more, ...sizes[i]);
+      if (placed[k]) more.push(placed[k]);
+    }
+    if (Object.values(placed).every(Boolean)) return placed;
+  }
+  const keys = Object.keys(SIZES);
+  if (!row) return Object.fromEntries(keys.map((k) => [k, null]));
+  const strip = firstFree(vh, side, edge, taken, keys.length * ROW.w + (keys.length - 1) * GAP, ROW.h, vh / 4 - ROW.h);
+  if (!strip) return Object.fromEntries(keys.map((k) => [k, null]));
+  // TALK nearest the outer edge, where the thumb rests
+  return Object.fromEntries(keys.map((k, i) => {
+    const left = edge === 'right' ? strip.right - (i + 1) * ROW.w - i * GAP : strip.left + i * (ROW.w + GAP);
+    return [k, { left, top: strip.top, right: left + ROW.w, bottom: strip.bottom }];
+  }));
 }
