@@ -3482,15 +3482,19 @@ bool wotmThinSample()
     if (!g_net->sampleDue())
         return false;
     g_sentFrame = wotm_net::MatchClient::kNoFrame;
+    g_sentFills.clear();
     sampleInputs(++g_index);   // its frame count (the sample's own frame is the schedule's)
     if (g_sentFrame != wotm_net::MatchClient::kNoFrame)
     {
         g_thinPressed |= static_cast<uint16_t>(g_thinHeld & ~g_sentSample.buttons);
         g_thinHeld = g_sentSample.buttons;
-        g_thinSent.emplace_back(g_sentFrame, g_sentSample);
-        while (g_thinSent.size() > kThinSentKept)
-            g_thinSent.pop_front();
     }
+    // every frame the schedule filled, as the copy will run it: at a delay step a repeat of the sample before, or none for a skipped
+    // sample, whose mouse comes with the next one
+    for (const auto &fill : g_sentFills)
+        g_thinSent.push_back(fill);
+    while (g_thinSent.size() > kThinSentKept)
+        g_thinSent.pop_front();
     return true;
 }
 // The turn of the inputs the copy runs for this thin player's seat past the frame it drew (wotm::orbitturn::inputsAhead: its seat's

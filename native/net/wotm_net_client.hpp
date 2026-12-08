@@ -80,9 +80,11 @@ namespace wotm_net
         // local input that applies on frame `frame` (sampled `delay` frames earlier)
         void pushLocal(uint32_t frame, const PadState &s);
         // the local sample taken at the start of a frame: it fills the frame(s) the delay schedule gives it (LocalSchedule). Returns
-        // the frame that carries this sample (kNoFrame: not in a running match, or the schedule skipped it)
+        // the frame that carries this sample (kNoFrame: not in a running match, or the schedule skipped it). `fills`, when given: every
+        // frame it filled and with what, in order (a delay rise puts a repeat of the sample before first; a fall's skipped sample fills
+        // none and its mouse goes with the next one's)
         static constexpr uint32_t kNoFrame = 0xFFFFFFFFu;
-        uint32_t pushSample(const PadState &s);
+        uint32_t pushSample(const PadState &s, std::vector<std::pair<uint32_t, PadState>> *fills = nullptr);
         // a client that runs no game (a thin player, docs/ONLINE.md "Thin players"): its next sample is due when the frame it fills is
         // within its delay of the frames sealed, as for a game that runs each frame once it is sealed. Seals seen late (a busy page)
         // then make a few samples due at once, whose frames are sealed already (the seal merges them), instead of every later sample

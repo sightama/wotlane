@@ -3115,6 +3115,61 @@ namespace
         CHECK(idle.pushSample(pressed(0x4000)) == MatchClient::kNoFrame);   // not in a match
     }
 
+    // pushSample also says every frame its sample filled and with what, through a delay rise (a repeat of the sample before, its mouse
+    // off) and a fall (a skipped sample's mouse carried into the next): what a thin player keeps of its own inputs (wotm_overrides.cpp)
+    TEST(match_sample_names_every_frame_it_fills_through_delay_steps)
+    {
+        ServerConfig cfg = testConfig();
+        cfg.paceMs = 20;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        MatchClient a, b;
+        std::string err;
+        CHECK(a.start(clientFor(cfg.port, *ms[0]), err) && b.start(clientFor(cfg.port, *ms[1]), err));
+        CHECK(a.waitStarted(5000) && b.waitStarted(5000));
+        std::map<uint32_t, PadState> filled;   // what a's samples filled, by frame
+        uint32_t i = 0, next = a.delay(), repeats = 0, skips = 0;
+        int64_t mouseIn = 0, mouseFilled = 0;
+        bool ok = true, inOrder = true, lastIsReturned = true;
+        const auto run = [&](uint32_t samples) {
+            for (const uint32_t end = i + samples; i < end && ok; ++i)
+            {
+                PadState s = pressed(0x10);   // steady buttons, so the delay can step; the mouse moves every sample
+                s.mouseX = static_cast<int16_t>(1 + i % 7);
+                mouseIn += s.mouseX;
+                std::vector<std::pair<uint32_t, PadState>> fills;
+                const uint32_t at = a.pushSample(s, &fills);
+                b.pushSample(pressed(0x20));
+                lastIsReturned = lastIsReturned && (fills.empty() ? at == MatchClient::kNoFrame : at == fills.back().first);
+                repeats += fills.size() > 1u;
+                skips += fills.empty();
+                for (const auto &[frame, state] : fills)
+                {
+                    inOrder = inOrder && frame == next++;
+                    filled[frame] = state;
+                    mouseFilled += state.mouseX;
+                }
+                ok = a.waitFrame(i, 5000) && b.waitFrame(i, 5000);
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        };
+        run(60);
+        rs.server.setTestRtt(150);   // the delay rises to 10 or more
+        run(400);
+        rs.server.setTestRtt(0);     // and comes back down
+        run(600);
+        CHECK(ok && inOrder && lastIsReturned);
+        CHECK(repeats >= 5u && skips >= 4u);
+        bool same = true;
+        unsigned compared = 0;
+        for (const auto &[frame, state] : filled)
+            if (frame < i && frame + 200u >= i)   // still kept (waitFrame lets go of the frames 256 back)
+                same = same && a.input(0, frame) == state && b.input(0, frame) == state, ++compared;
+        CHECK(same && compared >= 150u);   // each fill is what the frame holds on both PCs
+        // the mouse not yet carried is at most a fall's worth: every other movement reached a frame
+        CHECK(mouseFilled <= mouseIn && mouseIn - mouseFilled <= 7);
+    }
+
     TEST(match_delay_follows_the_ping_without_losing_a_frame)
     {
         ServerConfig cfg = testConfig();

@@ -776,11 +776,12 @@ sends its pad's samples, and draws the copy's frames of its own seat. Design: `d
     stick and mouse it ran, its pivot, angle and elevation, and an epoch that changes when they move other than by the stick and mouse (a
     restart, a cut, another camera's, a recenter). The thin player turns the frame's camera around the pivot by
     the inputs past those frames: its seat's sealed ones as far as they came (a sample that reached the server late landed on a later
-    frame, merged, and a missing one repeated the stick), then its own samples (`native/wotm_orbitahead.hpp`: `inputsAhead`, `ahead`,
-    `turned`). The turn per input is the orbit's own (the game's right-stick curve, `inputFixAnalogValue`, the orbit's dead zone,
-    sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs). Its own mouse turns it: the window captures the cursor
-    while asked (`wotm::mouse::want`), which the thin player does on every frame of its own seat (1 to 4, the modern camera, not
-    paused), as the orbit does in a game that runs.
+    frame, merged, and a missing one repeated the stick), then its own samples as its delay schedule filled the frames (a delay rise
+    repeats the sample before, a fall carries a skipped sample's mouse into the next: `MatchClient::pushSample`'s fills;
+    `native/wotm_orbitahead.hpp`: `inputsAhead`, `ahead`, `turned`). The turn per input is the orbit's own (the game's right-stick curve,
+    `inputFixAnalogValue`, the orbit's dead zone, sensitivity and limits: `native/wotm_orbitturn.hpp`, which the orbit runs). Its own
+    mouse turns it: the window captures the cursor while asked (`wotm::mouse::want`), which the thin player does on every frame of its
+    own seat (1 to 4, the modern camera, not paused), as the orbit does in a game that runs.
     The HUD made for the copy's camera follows
     (`wotm_photo::followThinCamera`, as photo mode moves it; edge bars it cannot place stay), and the particles are drawn for the turned
     camera (`Snapshot::fxCam`). It checks itself (`[thin] local camera:`): its turn math by the sealed inputs between two of the copy's
