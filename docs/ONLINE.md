@@ -252,11 +252,13 @@ simulation, the sim id or the guest state reads it, and nobody is dropped by it 
 
 ## Rollback
 
-On by default for a member of a fight on the server clock ("The server clock"), with a cap of 3 frames that its measured costs bring
-down; off in lockstep, for a spectator, the server's copy and a thin player, and on a phone or a computer measured slow, whose page
-turns it off (`web/lobby.js` `halfRateRollback`: no room for a redone frame). `WOTM_ROLLBACK=<n>` (n = 0 to 3; in the browser
-`?WOTM_ROLLBACK=<n>` in the page address, which a phone's page leaves alone) sets the cap for one PC, 0 turning it off
-(`wotm_prediction.hpp` `rollbackCap`; `docs/superpowers/specs/2026-11-25-rollback-hybrid-design.md` has the design and its decisions).
+On by default for a member of a fight on the server clock ("The server clock"), with a cap of 6 frames (`proto::kMaxClockWindow`:
+enough for a 150 ms round trip with no delay over offline) that its measured costs bring down; off in lockstep, for a spectator, the
+server's copy and a thin player. The page turns it off on a phone or a computer measured slow (no room for a redone frame) and keeps
+it at 3 frames on a computer whose browser says it has under 8 GB (`navigator.deviceMemory`; `web/lobby.js` `deviceRollback`).
+`WOTM_ROLLBACK=<n>` (n = 0 to 6 on the clock, 0 to 3 in lockstep; in the browser `?WOTM_ROLLBACK=<n>` in the page address, which the
+page then leaves alone) sets the cap for one PC, 0 turning it off (`wotm_prediction.hpp` `rollbackCap`;
+`docs/superpowers/specs/2026-11-25-rollback-hybrid-design.md` has the design and its decisions).
 
 - **What it changes:** a PC with rollback runs up to its **window** of frames past the newest input that arrived from the others,
   predicting each missing input as that player's newest one. A frame keeps the prediction it first ran on for all its pad reads, even when
@@ -265,8 +267,9 @@ turns it off (`web/lobby.js` `halfRateRollback`: no room for a redone frame). `W
   corrected frame. The other players see that PC's own inputs as today.
 - **Who gets less delay:** a player's input applied k frames sooner reaches every other PC k frames late, and those PCs redo the frames.
   So each PC tells the server its window (match message `Window`), and the server takes the smallest window among the *other* players
-  off each player's delay (`proto::delayCut`), never under 1 frame. A PC without rollback (or an older build) counts as 0: nobody's
-  delay is cut against it, and its own delay can still be cut when every other PC has a window.
+  off each player's delay (`proto::delayCut`, 3 frames at most: one PC cannot cut everyone else's delay to 1), never under 1 frame. A
+  PC without rollback (or an older build) counts as 0: nobody's delay is cut against it, and its own delay can still be cut when every
+  other PC has a window. On the server clock a window lowers its own member's delay only (`clock::adviseDelay`).
 - **The window a PC can afford:** every 300 frames (60 for the first two of a fight, so a window can start a couple of seconds
   in) it measures a played frame, a save, a restore and a redone frame on the game thread (until 10 redone frames are measured one
   counts as a played one, and a window with fewer than 3 real restores times a save plus restore of the current state), and q, the share of final frames where
@@ -284,7 +287,7 @@ turns it off (`web/lobby.js` `halfRateRollback`: no room for a redone frame). `W
   way goes unseen there; `WOTM_ROLLBACK_MISPREDICT` with 3 and 4 players (`rollback_3p_mispredict`, `rollback_4p_mispredict` in
   `tools/net_checks.py`) redoes them with other inputs and shows it. A state is kept only when a rollback could come back to it (the next frame runs on a prediction, or this one did
   and its inputs are not all in). It keeps cap + 2 states plus one for timing, each about 40 MB (47 MB with 8 monsters): about
-  200 MB at cap 2, 240 MB at cap 3.
+  200 MB at cap 2, 240 MB at cap 3, 420 MB at cap 6.
 - **Pages written:** the RAM in a kept state is copied in 4 KB pages, and a save or a restore copies only the pages written since
   that state was last saved (`wotm_rollback.hpp`, `State::addPaged`). Every write into guest RAM marks its page in the runtime's
   written-page flags: the recompiled code's stores, the runtime's host writers (memcpy and the other C library stubs, file and disc

@@ -174,13 +174,17 @@ export function halfRateDevice(win) {
   return rememberedSlow(storage);
 }
 
-// Rollback (docs/ONLINE.md "Rollback") is on by default for a member of a fight on the server clock. A device that plays at 30 Hz because
-// it is a phone or was measured slow (halfRateDevice) has no room for a redone frame, nor memory to spare for the states: its page
-// turns it off, unless the address sets WOTM_ROLLBACK itself (web/pageenv.js). `win`: the page's window
-export function halfRateRollback(win) {
+// Rollback (docs/ONLINE.md "Rollback") is on by default for a member of a fight on the server clock, up to 6 frames. A device that plays
+// at 30 Hz because it is a phone or was measured slow (halfRateDevice) has no room for a redone frame, nor memory to spare for the
+// states: its page turns it off. A computer that says it has under 8 GB (navigator.deviceMemory) keeps 3 frames: a frame of window
+// holds a state of about 47 MB. The address's own WOTM_ROLLBACK wins (web/pageenv.js). `win`: the page's window
+export function deviceRollback(win) {
   if (new URLSearchParams(win.location?.search ?? '').has('WOTM_ROLLBACK'))
     return {};
-  return halfRateDevice(win) ? { WOTM_ROLLBACK: '0' } : {};
+  if (halfRateDevice(win))
+    return { WOTM_ROLLBACK: '0' };
+  const memory = win.navigator?.deviceMemory;
+  return typeof memory === 'number' && memory < 8 ? { WOTM_ROLLBACK: '3' } : {};
 }
 
 // a phone or tablet: the browser's own mobile flag, an Android or mobile User-Agent, or a touch screen as the primary pointer

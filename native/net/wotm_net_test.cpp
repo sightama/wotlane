@@ -1359,20 +1359,22 @@ namespace
         CHECK(wotm_net::affordableWindow(FrameCosts{5.8, 1.4, 1.4, 5.5}, f60, 0) == 0u);    // rollback off
     }
 
-    // Rollback's cap: WOTM_ROLLBACK asks for one (0: off, past kMaxWindow: kMaxWindow); unset, a seated member of a fight on the server
-    // clock gets kMaxWindow, which its measured costs bring down (affordableWindow), and everyone else none: a lockstep fight, a
-    // spectator or the server's copy (they predict nothing), a thin player (it runs no game)
+    // Rollback's cap: WOTM_ROLLBACK asks for one (0: off; past the most: the most, kMaxClockWindow on the server clock, kMaxWindow in
+    // lockstep); unset, a seated member of a fight on the server clock gets kMaxClockWindow, which its measured costs bring down
+    // (affordableWindow), and everyone else none: a lockstep fight, a spectator or the server's copy (they predict nothing), a thin
+    // player (it runs no game)
     TEST(rollback_is_on_by_default_for_a_member_on_the_server_clock)
     {
-        CHECK(wotm_net::rollbackCap(nullptr, true, true) == wotm_net::proto::kMaxWindow);
-        CHECK(wotm_net::rollbackCap("", true, true) == wotm_net::proto::kMaxWindow);   // set to nothing: as unset
-        CHECK(wotm_net::rollbackCap(nullptr, false, true) == 0u);                       // lockstep
-        CHECK(wotm_net::rollbackCap(nullptr, true, false) == 0u);                       // a watcher, the copy or a thin player
-        CHECK(wotm_net::rollbackCap("0", true, true) == 0u);                            // turned off (a phone, by its page)
-        CHECK(wotm_net::rollbackCap("2", false, true) == 2u);                           // asked for in lockstep
+        CHECK(wotm_net::rollbackCap(nullptr, true, true) == wotm_net::proto::kMaxClockWindow);
+        CHECK(wotm_net::rollbackCap("", true, true) == wotm_net::proto::kMaxClockWindow);   // set to nothing: as unset
+        CHECK(wotm_net::rollbackCap(nullptr, false, true) == 0u);                            // lockstep
+        CHECK(wotm_net::rollbackCap(nullptr, true, false) == 0u);                            // a watcher, the copy or a thin player
+        CHECK(wotm_net::rollbackCap("0", true, true) == 0u);                                 // turned off (a phone, by its page)
+        CHECK(wotm_net::rollbackCap("2", false, true) == 2u);                                // asked for in lockstep
         CHECK(wotm_net::rollbackCap("2", true, true) == 2u);
-        CHECK(wotm_net::rollbackCap("9", true, true) == wotm_net::proto::kMaxWindow);
-        CHECK(wotm_net::rollbackCap("no", true, true) == 0u);                           // not a number: off, as before
+        CHECK(wotm_net::rollbackCap("9", true, true) == wotm_net::proto::kMaxClockWindow);
+        CHECK(wotm_net::rollbackCap("6", false, true) == wotm_net::proto::kMaxWindow);       // lockstep's cut takes no more than 3
+        CHECK(wotm_net::rollbackCap("no", true, true) == 0u);                                // not a number: off, as before
     }
 
     // With the measured rate of remote input changes q, a window of w frames rolls back on about min(1, w x q) of the frames: the mean
@@ -1655,12 +1657,13 @@ namespace
         CHECK(p::typeOf(p::encode(a)) == p::Type::Window);
     }
 
-    // a window over the most a PC may declare reads as that most: one client can't cut everyone else's delay to 1 frame
+    // a window over the most a PC may declare (on the server clock, where a window lowers only its own delay) reads as that most
     TEST(proto_window_is_capped_when_read)
     {
         p::Window b;
-        CHECK(p::decode(p::encode(p::Window{200}), b) && b.frames == p::kMaxWindow);
-        CHECK(p::decode(p::encode(p::Window{p::kMaxWindow}), b) && b.frames == p::kMaxWindow);
+        CHECK(p::decode(p::encode(p::Window{200}), b) && b.frames == p::kMaxClockWindow);
+        CHECK(p::decode(p::encode(p::Window{p::kMaxClockWindow}), b) && b.frames == p::kMaxClockWindow);
+        CHECK(p::decode(p::encode(p::Window{5}), b) && b.frames == 5u);
     }
 
     // A player's input applied k frames sooner reaches every other PC k frames late, and those PCs redo the frames: the cut is the
@@ -1673,6 +1676,7 @@ namespace
         CHECK(p::delayCut({2, 1, 3}, {true, false, true}, 0) == 3u);   // player 2 left: only player 3 absorbs it
         CHECK(p::delayCut({2}, {true}, 0) == 0u);                       // alone
         CHECK(p::delayCut({2, 2}, {true, false}, 0) == 0u);
+        CHECK(p::delayCut({0, 6, 5}, {true, true, true}, 0) == p::kMaxWindow);   // lockstep cuts by 3 at most: one PC can't cut everyone else's delay to 1
         CHECK(p::cutDelay(5, 2) == 3u);
         CHECK(p::cutDelay(2, 2) == 1u);
         CHECK(p::cutDelay(1, 3) == 1u);
