@@ -12,7 +12,7 @@ const { WotmSoundProcessor, RING_HEADER } = await import('./snd_worklet.js');
 const FRAMES = 1024;   // ring capacity in frames (the tests of a small ring)
 const PREBUFFER = 256;
 // A ring in a plain buffer, laid out as the game's: the counters (written, read) then the frames
-function makeRing(start = 0, { frames: FRAMES = 1024, prebuffer: PREBUFFER = 256, maxPrebuffer } = {}) {
+function makeRing(start = 0, { frames: FRAMES = 1024, prebuffer: PREBUFFER = 256, maxPrebuffer, ahead } = {}) {
   const buffer = new ArrayBuffer(RING_HEADER + FRAMES * 4);
   const ctl = new Uint32Array(buffer, 0, 2);
   const pcm = new Int16Array(buffer, RING_HEADER, FRAMES * 2);
@@ -28,7 +28,7 @@ function makeRing(start = 0, { frames: FRAMES = 1024, prebuffer: PREBUFFER = 256
     }
     Atomics.store(ctl, 0, w);
   };
-  const processor = new WotmSoundProcessor({ processorOptions: { buffer, ringPtr: 0, frames: FRAMES, prebuffer: PREBUFFER, maxPrebuffer } });
+  const processor = new WotmSoundProcessor({ processorOptions: { buffer, ringPtr: 0, frames: FRAMES, prebuffer: PREBUFFER, maxPrebuffer, ahead } });
   const quantum = () => {
     const out = [new Float32Array(128), new Float32Array(128)];
     processor.process([], [out]);
@@ -201,4 +201,30 @@ test('sound queued far beyond the head start for a whole second (the game caught
   run(3);
   assert.ok(queued() <= steady + 3 * 800, `a few seconds later the queue is back near ${steady}: ${queued()}`);
   assert.ok(r.processor.stats.overruns + r.processor.port.posted.reduce((n, m) => n + m.overruns, 0) >= 1, 'the trim is counted');
+});
+
+test('offline, where the engine keeps 100 ms queued on purpose, the steady queue is not trimmed', () => {
+  const r = makeRing(0, { frames: 16384, prebuffer: 2400, ahead: 4800 });   // as the page starts the worklet offline
+  const queued = () => (Atomics.load(r.ctl, 0) - Atomics.load(r.ctl, 1)) >>> 0;
+  for (let q = 0; q < (10 * 48000) / 128; ++q) {   // the engine's output thread: tops the queue up to 4800 whenever it is lower
+    const room = 4800 - queued();
+    if (room > 0) r.push(ramp(room));
+    r.quantum();
+  }
+  const overruns = r.processor.stats.overruns + r.processor.port.posted.reduce((n, m) => n + m.overruns, 0);
+  assert.equal(overruns, 0, 'nothing skipped in 10 s');
+});
+
+test('a context that was suspended and resumed (its frame count did not move) holds stale sound: the page says it resumed, the worklet skips to the newest', () => {
+  const r = makeRing();
+  r.quantum();
+  r.push(ramp(900));   // filled while the context was suspended: the ring is over the stale limit, and currentFrame did not jump
+  r.processor.port.onmessage({ data: 'resumed' });
+  const out = r.quantum();
+  assert.equal(r.processor.stats.overruns, 1);
+  const first = Math.round(out[0][0] * 32768);
+  assert.ok(first >= 900 - PREBUFFER * 2 - 1 && first <= 900 - PREBUFFER, `played from frame ${first}, a recent one`);
+  r.push(ramp(800, 900));
+  r.quantum();
+  assert.equal(r.processor.stats.overruns, 1, 'the signal is used once');
 });

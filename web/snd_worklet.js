@@ -23,6 +23,9 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
     this.basePrebuffer = o.prebuffer;
     this.prebuffer = o.prebuffer;
     this.maxPrebuffer = o.maxPrebuffer || Math.min(o.prebuffer * 7, o.frames / 2);   // 150 ms from the 21 ms online; the ring's half at most
+    this.ahead = o.ahead || 0;   // what the writer keeps queued on purpose (offline, the engine's output thread): not excess
+    this.resumed = false;   // the page says the context came back from a suspension: its frame count stood still, so the gap test cannot see it
+    this.port.onmessage = (e) => { if (e.data === 'resumed') this.resumed = true; };
     this.quiet = 0;
     this.windowMin = Infinity;   // the least queued in this stretch
     this.windowFrames = 0;
@@ -48,7 +51,8 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
     let read = this.read;
     let avail = (written - read) >>> 0;
     const now = typeof currentFrame === 'number' ? currentFrame : 0;
-    const asleep = this.lastFrame !== null && now - this.lastFrame > ASLEEP_FRAMES;
+    const asleep = this.resumed || (this.lastFrame !== null && now - this.lastFrame > ASLEEP_FRAMES);
+    this.resumed = false;
     this.lastFrame = now;
     if (asleep && avail > this.stale) {   // old sound that nothing played while it was not running: skip to the newest (a burst while it ran is played)
       read = (written - this.resync) >>> 0;
@@ -62,7 +66,7 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
       this.windowMin = Math.min(this.windowMin, avail);
       this.windowFrames += n;
       if (this.windowFrames >= TRIM_WINDOW) {
-        const excess = this.windowMin - this.prebuffer - TRIM_SLACK;
+        const excess = this.windowMin - Math.max(this.prebuffer, this.ahead) - TRIM_SLACK;
         if (excess > 0) {
           read = (read + excess) >>> 0;
           avail -= excess;
