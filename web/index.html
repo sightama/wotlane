@@ -78,6 +78,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <link rel="modulepreload" href="voice_mixer.js">
 <link rel="modulepreload" href="voice_space.js">
 <link rel="modulepreload" href="voice_keys.js">
+<link rel="modulepreload" href="touch_room.js">
 <style>
   :root { color-scheme: dark; --bg: #0b0b0d; --panel: #16161a; --fg: #d8d8dc; --dim: #8b8b94; --accent: #e0592a; --accent-fill: #c8461a; --accent-fill-hover: #b83f15; --field-line: #6a6a74; --target: 24px; --line: #2a2a30; --good: #3fb950; --warn: #d29922; --bad: #f85149; --bar-fill: #e0592a; --bar-track: #2e2e36; }
   @media (pointer: coarse), (any-pointer: coarse) { :root { --target: 44px; } }
@@ -583,7 +584,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <h2>Push to talk</h2>
       <div class="keyrow"><span>Keyboard</span><button id="voiceTalkKey" type="button"></button><button id="voiceTalkKeyReset" type="button">Use V</button></div>
       <div class="keyrow"><span>Controller</span><button id="voicePadButton" type="button"></button><button id="voicePadClear" type="button">None</button></div>
-      <p class="note">On a touch screen, hold TALK under the L1 button in the game. Mute your microphone with the Mic button in the game, or MIC on a touch screen.</p>
+      <p class="note">On a touch screen, hold TALK in the game, beside the stick's half of the screen. Mute your microphone with the Mic button in the game, or MIC on a touch screen.</p>
       <p id="voiceSettingsMsg" class="note" role="status"></p>
     </section>
     <p id="settingsMsg" class="note">Saved as you change them. Changes apply the next time you press Play.</p>

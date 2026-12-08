@@ -92,24 +92,47 @@ export function padTalkHeld(pads, button) {
   return [...(pads ?? [])].some((p) => p && p.id !== TOUCH_PAD_ID && p.buttons?.[button]?.pressed);
 }
 
-// The touch talk button, placed as a web/touch.js LAYOUT item: under the left shoulder buttons, right of LOCK, clear of every control on
-// a phone held sideways; on the right for a left handed player (touch.js mirrors the rest)
-export function talkSpot(mirror) {
-  return { anchor: mirror ? 'tr' : 'tl', x: 4.1, y: 2.3, w: 1.5, h: 1.0 };
+const GAP = 4;   // pixels kept between a voice button and anything else
+// a button's size in the touch controls' unit, kept between what a thumb presses (44 by 32 pixels) and what the screen spares
+const SIZES = { talk: [1.5, 1.0], mic: [1.5, 0.9], menu: [1.5, 0.9] };
+const clearOf = (r, taken) => !taken.some((t) => r.left < t.right + GAP && t.left < r.right + GAP && r.top < t.bottom + GAP && t.top < r.bottom + GAP);
+
+// the first place for a w x h box in `side`, by columns from its edge next to the stick (each column top down), clear of `taken`
+function firstFree(vh, side, nearRight, taken, w, h) {
+  for (let x = 0; side.left + GAP + x + w <= side.right - GAP; x += 4) {
+    const left = nearRight ? side.right - GAP - x - w : side.left + GAP + x;
+    for (let top = GAP; top + h <= vh - GAP; top += 2) {
+      const r = { left, top, right: left + w, bottom: top + h };
+      if (clearOf(r, taken)) return r;
+    }
+  }
+  return null;
 }
 
-// the touch button that mutes the microphone, under the talk button
-export function micSpot(mirror) {
-  return { anchor: mirror ? 'tr' : 'tl', x: 4.1, y: 3.5, w: 1.5, h: 0.9 };
-}
-
-// the touch button that opens the voice chat menu (on or off, push to talk or open mic, hide), under the mic button
-export function menuSpot(mirror) {
-  return { anchor: mirror ? 'tr' : 'tl', x: 4.1, y: 4.6, w: 1.5, h: 0.9 };
-}
-
-// a spot's place in pixels on a screen `vw` wide with the touch controls' unit `u`: left, top, width and height
-export function spotRect(spot, vw, u) {
-  const cx = spot.anchor === 'tl' ? spot.x * u : vw - spot.x * u;
-  return { left: cx - spot.w * u / 2, top: spot.y * u - spot.h * u / 2, width: spot.w * u, height: spot.h * u };
+// Where the touch TALK, MIC and VOICE buttons go on a screen `vw` x `vh` with the touch controls' unit `u`: rectangles in pixels, or null
+// for one with no room. `taken`: what they must leave clear (the touch controls as drawn, the stick's zone and resting circle, the
+// counter); `side`: the x range off the stick side (nothing goes where the stick floats under the thumb). One stack TALK, MIC, VOICE
+// where it fits, else each in the first free place; at a smaller size when the controls' own size leaves no room
+export function voiceButtonRects({ vw, vh, u, taken, side }) {
+  const nearRight = side.left <= 0 && side.right < vw;   // a left handed player: the stick is on the right of this side
+  for (const su of [Math.min(Math.max(u, 36), 52), 36]) {
+    const [w] = SIZES.talk;
+    const hs = Object.values(SIZES).map(([, h]) => h * su);
+    const stack = firstFree(vh, side, nearRight, taken, w * su, hs.reduce((x, y) => x + y) + 2 * GAP);
+    if (stack) {
+      let top = stack.top;
+      return Object.fromEntries(Object.keys(SIZES).map((k, i) => {
+        const r = { left: stack.left, top, right: stack.right, bottom: top + hs[i] };
+        top = r.bottom + GAP;
+        return [k, r];
+      }));
+    }
+    const placed = {}, more = [...taken];
+    for (const [k, [bw, bh]] of Object.entries(SIZES)) {
+      placed[k] = firstFree(vh, side, nearRight, more, bw * su, bh * su);
+      if (placed[k]) more.push(placed[k]);
+    }
+    if (Object.values(placed).every(Boolean) || su === 36) return placed;
+  }
+  return null;
 }

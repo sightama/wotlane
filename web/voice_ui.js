@@ -5,10 +5,11 @@ import { VoiceChat } from './voice_chat.js';
 import { VoiceMixer } from './voice_mixer.js';
 import { DEFAULT_SPACE, readPositions } from './voice_space.js';
 import {
-  GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, isTalkRelease, menuSpot, micSpot, padButtonLabel, padTalkHeld, parsePadButton, parseTalkCode,
-  spotRect, talkKeyLabel, talkKeyProblem, talkSpot,
+  GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, isTalkRelease, padButtonLabel, padTalkHeld, parsePadButton, parseTalkCode,
+  talkKeyLabel, talkKeyProblem,
 } from './voice_keys.js';
 import { keyNameOfCode, readBinds } from './keybinds.js';
+import { voicePlaces } from './touch_room.js';
 
 const KEY = 'wotlane.voice';
 const MAX_MUTED = 200;
@@ -44,7 +45,7 @@ export function autoVoiceStart({ hidden, declined, lobbyOff, supported, permissi
 // the toast once voice turned on by itself: how to talk (`touchFirst`: a phone, where TALK talks and MIC mutes), or that the player still
 // hears others; a player who chose open mic starts muted (start), so nothing is sent before they act
 export function voiceToast(state, prefs, touchFirst) {
-  if (!state.mic) return 'Mic blocked: you can still hear others';
+  if (!state.mic) return state.reason === 'blocked' ? 'Mic blocked: you can still hear others' : 'No microphone found: you can still hear others';
   if (prefs.openMic) return `Voice on, mic muted (open mic): press ${touchFirst ? 'MIC' : 'Mute mic'} to unmute`;
   return `Voice on: hold ${touchFirst ? 'TALK' : talkKeyLabel(prefs.talkCode)} to talk`;
 }
@@ -104,9 +105,10 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   // the touch buttons take their spots while the touch controls show (web/touch.js), in the controls' own unit
   const touch = () => win.wotTouch?.overlay;
   const talkHint = () => `hold ${touch()?.visible ? 'TALK' : talkKeyLabel(prefs.talkCode)} to talk`;
-  const place = (el, spot) => {
-    const r = spotRect(spot, win.innerWidth, touch().u);
-    Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, bottom: 'auto' });
+  // a touch button at its place (web/touch_room.js), or hidden where the screen has no room for it
+  const place = (el, r) => {
+    if (!r) return void (el.hidden = true);
+    Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.right - r.left}px`, height: `${r.bottom - r.top}px`, bottom: 'auto' });
   };
   const show = () => {
     button.textContent = chat ? 'Voice chat: on' : 'Voice chat: off';
@@ -135,12 +137,13 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     micButton.setAttribute('aria-pressed', chat?.micMuted ? 'true' : 'false');
     micButton.classList.toggle('touch', onTouch);
     menuButton.classList.toggle('touch', onTouch);
+    menuButton.hidden = false;   // until place() finds no room for it
     menuButton.textContent = onTouch ? 'VOICE' : 'Voice';
     if (onTouch) {
-      const mirror = !!touch().settings?.mirror;
-      if (!talkButton.hidden) place(talkButton, talkSpot(mirror));
-      if (!micButton.hidden) place(micButton, micSpot(mirror));
-      place(menuButton, menuSpot(mirror));
+      const places = voicePlaces(doc, touch());
+      if (!talkButton.hidden) place(talkButton, places.talk);
+      if (!micButton.hidden) place(micButton, places.mic);
+      place(menuButton, places.menu);
       micButton.textContent = chat?.micMuted ? 'MIC off' : 'MIC';
     } else {
       micButton.removeAttribute('style');
@@ -288,6 +291,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   on(win, 'keyup', (e) => { if (isTalkRelease(e, prefs.talkCode)) setHeld('key', false); }, true);   // any release of the key lets go
   on(win, 'blur', letGo);   // a release the page never saw
   on(doc, 'visibilitychange', () => { if (doc.visibilityState === 'hidden') letGo(); });
+  on(win, 'resize', show);   // the touch buttons take their places again at once
   on(win, 'storage', prefsChanged);   // the radii or a switch changed in another tab (read once, not per frame)
   on(win, VOICE_EVENT, prefsChanged);
   holdToTalk(hold, 'hold');

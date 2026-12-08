@@ -194,20 +194,46 @@ try {
     check('phone: the toast says hold TALK', await until(async () => (await toast(cara)) === 'Voice on: hold TALK to talk', 8000), await toast(cara));
     await cara.touchscreen.tap(20, 20);
     await fight(cara, true);
-    for (const [w, h] of [[740, 360], [932, 430], [640, 360]]) {
+    // TALK, MIC and VOICE: off the stick side (the stick floats where the thumb lands), clear of its zone and its resting circle, of every
+    // control, of the counter and of each other, on screen; touch sizes 1.0 to 1.4 (set on the overlay, as its Size slider does), either hand
+    const misses = [];
+    for (const [w, h] of [[568, 320], [640, 360], [740, 360], [844, 390], [932, 430]]) {
       await cara.setViewportSize({ width: w, height: h });
-      await until(() => cara.locator('#voiceMenu.touch').isVisible(), 3000);
-      await sleep(400);   // the buttons take their spots on the next quarter second
-      const r = await cara.evaluate(() => {
-        const box = (el) => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom }; };
-        return { menu: box(document.getElementById('voiceMenu')), mine: ['voiceTalk', 'voiceMic'].map((id) => box(document.getElementById(id))),
-          controls: [...document.querySelectorAll('#touchpad .tp-ctl')].filter((c) => c.checkVisibility()).map(box) };
-      });
-      const clear = r.controls.length > 5 && ![...r.controls, ...r.mine].some((c) => overlaps(r.menu, c))
-        && r.menu.left >= 0 && r.menu.top >= 0 && r.menu.right <= w && r.menu.bottom <= h;
-      check(`phone held sideways ${w}x${h}: VOICE on screen, clear of the touch controls, TALK and MIC`, clear, JSON.stringify(r.menu));
-      await shot(cara, `phone_${w}x${h}_fight`);
+      for (const scale of [1, 1.2, 1.4]) {
+        for (const mirror of [false, true]) {
+          await cara.evaluate(([sc, m]) => { const o = window.wotTouch.overlay; Object.assign(o.settings, { scale: sc, mirror: m }); o.apply(); }, [scale, mirror]);
+          // the buttons take their places on the page's next quarter second tick: waited for (a busy machine runs late), then measured
+          await until(() => cara.evaluate(() => {
+            const o = window.wotTouch.overlay, z = o.zoneLeft.getBoundingClientRect(), m = document.getElementById('voiceMenu').getBoundingClientRect();
+            return document.getElementById('voiceMenu').classList.contains('touch') && (o.settings.mirror ? m.right <= z.left : m.left >= z.right);
+          }), 3000);
+          await sleep(300);
+          const r = await cara.evaluate(() => {
+            const box = (el) => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom }; };
+            const o = window.wotTouch.overlay, vh = innerHeight, u = o.u, mirror = o.settings.mirror;
+            const cx = mirror ? innerWidth - 2.6 * u : 2.6 * u, cy = vh - 2.6 * u, rad = 1.5 * u;   // touch.js restStick, STICK_RADIUS
+            const kd = document.getElementById('kd');
+            return { mirror, mine: ['voiceTalk', 'voiceMic', 'voiceMenu'].map((id) => document.getElementById(id).checkVisibility() ? box(document.getElementById(id)) : null),
+              zone: box(o.zoneLeft), circle: { left: cx - rad, top: cy - rad, right: cx + rad, bottom: cy + rad },
+              others: [...document.querySelectorAll('#touchpad .tp-ctl')].filter((c) => c.checkVisibility()).map(box).concat(kd.hidden ? [] : [box(kd)]) };
+          });
+          const where = `${w}x${h} size ${scale}${mirror ? ' left handed' : ''}`;
+          r.mine.forEach((m, i) => {
+            const name = ['TALK', 'MIC', 'VOICE'][i];
+            if (!m) return misses.push(`${where}: ${name} not shown`);
+            const offStick = r.mirror ? m.right <= r.zone.left : m.left >= r.zone.right;
+            const over = [r.zone, r.circle, ...r.others, ...r.mine.filter((x, j) => x && j !== i)].filter((c) => overlaps(m, c));
+            if (!offStick || over.length || m.left < 0 || m.top < 0 || m.right > w || m.bottom > h) misses.push(`${where}: ${name} ${JSON.stringify(m)}`);
+          });
+          if (scale === 1 && !mirror) await shot(cara, `phone_${w}x${h}_fight`);
+          if (scale === 1.4 && mirror && w === 568) await shot(cara, 'phone_568x320_size1.4_lefthanded_fight');
+        }
+      }
     }
+    check('phone 568x320 to 932x430, sizes 1.0 to 1.4, either hand: TALK, MIC and VOICE off the stick side, clear of its zone and resting circle, the controls, the counter and each other',
+      misses.length === 0, misses.slice(0, 6).join('; '));
+    await cara.evaluate(() => { const o = window.wotTouch.overlay; Object.assign(o.settings, { scale: 1, mirror: false }); o.apply(); });
+    await cara.setViewportSize({ width: 740, height: 360 });
     await cara.locator('#voiceMenu').tap();
     check('phone: VOICE opens the menu', await until(() => cara.locator('#voiceSheet').isVisible(), 3000));
     await shot(cara, 'phone_menu');

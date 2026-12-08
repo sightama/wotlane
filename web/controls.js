@@ -101,7 +101,7 @@ const voiceRows = ({ key = 'V', pad = 'None (pick one in Settings, Voice)' } = {
   ],
   pad: [['Talk in voice chat (hold)', pad]],
   touch: [
-    ['Talk in voice chat (hold)', 'TALK button under L1'], ['Mute or unmute your microphone', 'MIC button under TALK'],
+    ['Talk in voice chat (hold)', 'TALK button beside the stick\'s half of the screen (never on it)'], ['Mute or unmute your microphone', 'MIC button under TALK'],
     ['Voice chat menu: on or off, push to talk or open mic, mute, hide', 'VOICE button under MIC'],
   ],
 });

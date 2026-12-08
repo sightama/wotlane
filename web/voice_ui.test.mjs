@@ -109,7 +109,8 @@ test('the toast after voice starts by itself says how to talk, or that the playe
   // open mic never sends on its own: voice turned on by itself starts that player muted
   assert.equal(voiceToast({ mic: true }, { openMic: true, talkCode: 'KeyV' }, false), 'Voice on, mic muted (open mic): press Mute mic to unmute');
   assert.equal(voiceToast({ mic: true }, { openMic: true, talkCode: 'KeyV' }, true), 'Voice on, mic muted (open mic): press MIC to unmute');
-  for (const reason of ['blocked', 'no mic', 'mic error']) assert.equal(voiceToast({ mic: false, reason }, { openMic: false, talkCode: 'KeyV' }, false), 'Mic blocked: you can still hear others');
+  assert.equal(voiceToast({ mic: false, reason: 'blocked' }, { openMic: false, talkCode: 'KeyV' }, false), 'Mic blocked: you can still hear others');
+  for (const reason of ['no mic', 'mic error']) assert.equal(voiceToast({ mic: false, reason }, { openMic: false, talkCode: 'KeyV' }, false), 'No microphone found: you can still hear others');
 });
 
 test('the game\'s stage has a voice menu: on or off, push to talk or open mic, mute, hide', () => {
