@@ -1,8 +1,10 @@
 // ABOUTME: Thin spectators (docs/investigacoes/2026-12-06/thin-client): the captured frame's drawing recorded as bytes and played back,
 // ABOUTME: the server's copy sending it (WOTM_THIN_STREAM), a spectator drawing it with no game (WOTM_THIN), a round-trip check (WOTM_THIN_SELFTEST).
+#include <condition_variable>
 #include <deque>
 #include <map>
 #include <mutex>
+#include <thread>
 
 #include "wotm_scenestream.hpp"
 #include "wotm_soundstream.hpp"   // what the copy's game has playing (wotm_snd.inc: wotmSoundLive, wotmSoundFollow)
@@ -724,6 +726,114 @@ static void hostileSelfTest(const wotm::Snapshot &s, const TextAndSound &more, i
     wotmRequestStop();
 }
 
+// The server copy's recording thread (WOTM_THIN_STREAM, not the round trip): the game thread hands it each seat's frame once it holds
+// nothing the game changes later (the snapshot's lists are the copy's own, its particle RAM a shadow buffer the pool reuses only once
+// nobody holds it, its palettes made fresh every frame), and the thread records and sends it in the order handed. Recording 16 seats is
+// about 2.6 ms a frame (docs/investigacoes/2026-12-08/thin-copy-cost), off the thread that must keep 30 frames a second.
+// WOTM_THIN_RECORDSYNC=1 records on the game thread as before; WOTM_THIN_CHECKTHREAD=1 records each frame on both threads and counts the
+// frames that differ ([thin] recording thread line): tools/thin_record_check.sh
+static bool recordThreaded()
+{
+    static const bool on = streaming() && !selftest() && !envOn("WOTM_THIN_RECORDSYNC");
+    return on;
+}
+struct RecordJob
+{
+    uint32_t sent = 0;   // the frame's number (the copy's own count)
+    int seat = 0, view = 0;
+    wotm::Snapshot snap;
+    TextAndSound more;
+    std::vector<uint8_t> expect;   // WOTM_THIN_CHECKTHREAD: the game thread's recording of it
+};
+class Recorder
+{
+public:
+    // what the thread recorded since the last report: seat 1's frames and the other seats', bytes and time
+    struct Stats
+    {
+        unsigned frames = 0, seatFrames = 0, checked = 0, differ = 0;
+        double ms = 0, bytes = 0, bytesMax = 0, seatMs = 0, seatBytes = 0;
+    };
+    // hands a frame's seat over; waits while the thread is more than kQueued frames behind (it never drops one: every frame goes out)
+    void push(RecordJob &&j)
+    {
+        std::unique_lock<std::mutex> lk(m_);
+        if (!started_)
+        {
+            started_ = true;
+            std::thread([this] { run(); }).detach();   // lives as long as the copy
+        }
+        room_.wait(lk, [&] { return queue_.empty() || queue_.front().sent + kQueued > j.sent; });
+        queue_.push_back(std::move(j));
+        work_.notify_one();
+    }
+    Stats take()
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        Stats s = stats_;
+        stats_ = {};
+        return s;
+    }
+
+private:
+    static constexpr uint32_t kQueued = 2;   // frames the thread may be behind (the particle RAM pool holds 6 buffers)
+    void run()
+    {
+        for (;;)
+        {
+            RecordJob j;
+            {
+                std::unique_lock<std::mutex> lk(m_);
+                work_.wait(lk, [&] { return !queue_.empty(); });
+                j = std::move(queue_.front());
+                queue_.pop_front();
+                room_.notify_all();
+            }
+            const auto t0 = std::chrono::steady_clock::now();
+            const std::vector<uint8_t> bytes = record(j.snap, j.more, j.view);
+            const double ms = msSince(t0);
+            wotmNetSendScene(j.sent, bytes, static_cast<uint8_t>(j.seat));
+            std::lock_guard<std::mutex> lk(m_);
+            if (!j.expect.empty())
+                ++stats_.checked, stats_.differ += bytes != j.expect;
+            if (j.seat == 0)
+                ++stats_.frames, stats_.ms += ms, stats_.bytes += static_cast<double>(bytes.size()),
+                    stats_.bytesMax = std::max(stats_.bytesMax, static_cast<double>(bytes.size()));
+            else
+                ++stats_.seatFrames, stats_.seatMs += ms, stats_.seatBytes += static_cast<double>(bytes.size());
+        }
+    }
+    std::mutex m_;
+    std::condition_variable work_, room_;
+    std::deque<RecordJob> queue_;
+    Stats stats_;
+    bool started_ = false;
+};
+static Recorder &recorder()
+{
+    static Recorder *r = new Recorder;   // never destroyed: its thread may still run at exit
+    return *r;
+}
+// a seat's frame for the copy's stream: to the recording thread, or recorded and sent here (WOTM_THIN_RECORDSYNC); the bytes recorded
+// here are returned (empty when the thread records them)
+static std::vector<uint8_t> streamSeat(uint32_t sent, int seat, int view, wotm::Snapshot &&snap, TextAndSound &&more)
+{
+    if (!recordThreaded())
+    {
+        std::vector<uint8_t> bytes = record(snap, more, view);
+        wotmNetSendScene(sent, bytes, static_cast<uint8_t>(seat));
+        return bytes;
+    }
+    static const bool check = envOn("WOTM_THIN_CHECKTHREAD");
+    RecordJob j;
+    j.sent = sent, j.seat = seat, j.view = view;
+    if (check)
+        j.expect = record(snap, more, view);
+    j.snap = std::move(snap), j.more = std::move(more);
+    recorder().push(std::move(j));
+    return {};
+}
+
 // Seat `seat`'s monster (TheGame::m_monsters[seat]: seats 1 to 4 the game's players, 5 to 16 its AIs)
 static uint32_t seatMonster(const wotm::Ram &ram, int seat) { return ram.u32(wotm::sym::shellGame + 0x120380u + 4u * uint32_t(seat)); }
 // The area of interest's radius (WOTM_THIN_AOI, world units; 0: none): each seat's frame is cut to it around its own camera
@@ -815,14 +925,18 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
     }
     more.turn = seatTurn(0);
     const int view = wotm_live::localView();   // once: a spectator's keys can change it meanwhile
-    std::vector<uint8_t> bytes = record(s, more, view, &sections);
-    recordMs += msSince(t0);
-    bytesSum += static_cast<double>(bytes.size());
-    bytesMax = std::max(bytesMax, static_cast<double>(bytes.size()));
     static uint32_t sent = 0;   // the frames' own count: the game's frame counter (g_frame) starts again with every round
     ++sent;
-    if (streaming())
-        wotmNetSendScene(sent, bytes, 0);
+    std::vector<uint8_t> bytes;   // seat 1's frame (the recording thread's, handed over after the other seats: they are cut from it)
+    if (!recordThreaded())
+    {
+        bytes = record(s, more, view, &sections);
+        recordMs += msSince(t0);
+        bytesSum += static_cast<double>(bytes.size());
+        bytesMax = std::max(bytesMax, static_cast<double>(bytes.size()));
+        if (streaming())
+            wotmNetSendScene(sent, bytes, 0);
+    }
     // the other seats thin spectators follow, each from its view (the round trip times them, and so does a stream with no match to send
     // to, which measures the copy's cost: WOTM_THIN_SEATS)
     static const uint32_t testSeats = [] { const char *e = std::getenv("WOTM_THIN_SEATS"); return static_cast<uint32_t>(e ? std::strtoul(e, nullptr, 0) : 0u); }();
@@ -844,6 +958,11 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
             wotm_live::viewText(seat, seatMore.text);
         seatMore.sound = wotm::soundstream::placedFor(copySound, seatListener(ram, seatSnap.cam, seat));
         seatMore.turn = seatTurn(seat);
+        if (recordThreaded())
+        {
+            streamSeat(sent, seat, seat, std::move(seatSnap), std::move(seatMore));
+            continue;
+        }
         const std::vector<uint8_t> seatBytes1 = record(seatSnap, seatMore, seat);
         seatMs += msSince(ts), seatBytes += static_cast<double>(seatBytes1.size()), ++seatFrames;
         if (streaming())
@@ -856,6 +975,8 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
                 seatPacked += static_cast<double>(out.size());
         }
     }
+    if (recordThreaded())   // headless, nobody draws the captured frame: the thread takes it whole, else a copy
+        streamSeat(sent, 0, view, wotmHeadless() ? std::move(s) : wotm::Snapshot(s), std::move(more));
     for (auto &ch : g_chase)
         ch.reset();
     g_seats = seatsWanted;   // the hooks keep these views' HUD, and the capture draws these chase views, from the next frame
@@ -903,6 +1024,14 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
     }
     if (++frames % 300u == 0u)
     {
+        if (recordThreaded())   // what the recording thread did since the last report
+        {
+            const Recorder::Stats st = recorder().take();
+            recordMs = st.ms * 300.0 / std::max(st.frames, 1u), bytesSum = st.bytes * 300.0 / std::max(st.frames, 1u), bytesMax = st.bytesMax;
+            seatMs = st.seatMs, seatBytes = st.seatBytes, seatFrames = st.seatFrames;
+            std::fprintf(stderr, "[thin] recording thread: %u frames checked, %u differ (seat 1: %u frames recorded, other seats: %u)\n",
+                         st.checked, st.differ, st.frames, st.seatFrames);
+        }
         std::fprintf(stderr, "[thin] %s: 300 frames recorded, %.1f KB a frame (largest %.1f), record %.2f ms%s",
                      streaming() ? "stream" : "round trip", bytesSum / 300.0 / 1024.0, bytesMax / 1024.0, recordMs / 300.0,
                      selftest() ? "" : "\n");
