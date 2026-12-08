@@ -402,7 +402,7 @@ namespace
         CHECK(last == -1);
     }
 
-    // after a stall the delay comes back down in one step: by as many frames as the window's 5th percentile of proposals could have lost
+    // after a stall the delay comes back down in one step: by as many frames as the window's 1st percentile of proposals could have lost
     // and still been on time with the margin (a member held at 11 frames by a 10 s hitch, its proposals now 280 ms early, drops 8 at once)
     TEST(clock_slack_lowers_by_every_frame_the_whole_window_had_to_spare)
     {
@@ -413,13 +413,13 @@ namespace
         wotm_net::clock::Slack s;
         for (int t = 0; t <= 7000; t += 100)
             s.add(t0 + ms(t), t == 3000 ? 250.0 : 280.0);
-        CHECK(s.change(t0 + ms(7000), f) == -8);   // the 5th percentile, 280 ms, spares 8 frames and the margin (the one 250 is under it)
-        double least = 0, median = 0, low = 0, p5 = 0;
+        CHECK(s.change(t0 + ms(7000), f) == -7);   // the 1st percentile (of 71 proposals: the least, 250 ms) spares 7 frames and the margin
+        double least = 0, median = 0, low = 0, p1 = 0;
         int late = -1, n = 0;
-        CHECK(s.summary(least, median, low, late, n, p5) && least == 250.0 && median == 280.0 && low == 280.0 && late == 0 && n == 71 &&
-              p5 == 280.0);
+        CHECK(s.summary(least, median, low, late, n, p1) && least == 250.0 && median == 280.0 && low == 280.0 && late == 0 && n == 71 &&
+              p1 == 250.0);
         s.add(t0 + ms(7100), -4.0);
-        CHECK(s.summary(least, median, low, late, n, p5) && least == -4.0 && late == 1 && n == 72);
+        CHECK(s.summary(least, median, low, late, n, p1) && least == -4.0 && late == 1 && n == 72);
         wotm_net::clock::DelayAdvice a;
         CHECK(a.update(40, 40, 0, f, 0) == 3u);
         CHECK(a.update(40, 40, 0, f, 8) == 5u);    // the slack adds two frames at most
@@ -564,7 +564,7 @@ namespace
         CHECK(young.keeping(t0, 3, 0));
     }
 
-    // the fall goes by the window's 5th percentile of slack, not its least: one late outlier in a window of early proposals (a phone's
+    // the fall goes by the window's 1st percentile of slack, not its least: one late outlier in a window of early proposals (a phone's
     // network hiccup) no longer holds a delay that a burst raised
     TEST(clock_slack_lowers_past_one_outlier_in_the_window)
     {
@@ -575,10 +575,40 @@ namespace
         wotm_net::clock::Slack s;
         for (int t = 0; t <= 7000; t += 33)
             s.add(t0 + ms(t), t == 3003 ? 10.0 : 280.0);
-        CHECK(s.change(t0 + ms(7000), f) == -8);   // 280 ms spares 8 frames and the margin; the 10 ms one is under the 5th percentile
-        double least = 0, median = 0, low = 0, p5 = 0;
+        CHECK(s.change(t0 + ms(7000), f) == -8);   // 280 ms spares 8 frames and the margin; the 10 ms one is under the 1st percentile (of 213)
+        double least = 0, median = 0, low = 0, p1 = 0;
         int late = 0, n = 0;
-        CHECK(s.summary(least, median, low, late, n, p5) && least == 10.0 && p5 == 280.0);
+        CHECK(s.summary(least, median, low, late, n, p1) && least == 10.0 && p1 == 280.0);
+    }
+
+    // late proposals scattered around the rise's share (one in 18 on average, 3 to 8 percent of a window, each 10 ms late) raise the delay
+    // once and then hold it: the fall leaves fewer late than the rise needs, so a window with a few less outliers takes nothing off that
+    // the next window's would put back (10 minutes of a member re-advised every 500 ms, like Server::pace)
+    TEST(clock_slack_holds_through_scattered_late_proposals)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        wotm_net::clock::DelayAdvice a;
+        const uint32_t first = a.update(60, 60, 0, f, s, t0);
+        uint32_t delay = first, changes = 0, x = 12345;
+        for (int k = 1; k <= 18000; ++k)   // 10 minutes at 30 Hz
+        {
+            const C::time_point now = t0 + ms(static_cast<int64_t>(k * f));
+            x = x * 1103515245u + 12345u;
+            const bool late = (x >> 16) % 1000u < 55u;
+            const double more = (static_cast<double>(delay) - first) * f;   // what a frame more of delay brings its proposals in sooner by
+            s.add(now, (late ? -10.0 : 25.0) + more);
+            if (k % 15 == 0)
+            {
+                const uint32_t d = a.update(60, 60, 0, f, s, now);
+                changes += d != delay ? 1u : 0u;
+                delay = d;
+            }
+        }
+        CHECK(changes >= 1 && changes <= 3);
     }
 
 
@@ -10375,7 +10405,7 @@ namespace
         CHECK(at != std::string::npos);
         const std::string line = all.substr(at, all.find('\n', at) - at);
         const auto kv = p::keyValues(p::words(line));
-        CHECK(kv.count("slack_p5_ms") && kv.count("slack_p10_ms") && kv.count("slack_med_ms") && kv.count("slack_late") && kv.count("slack_n"));
+        CHECK(kv.count("slack_p1_ms") && kv.count("slack_p10_ms") && kv.count("slack_med_ms") && kv.count("slack_late") && kv.count("slack_n"));
         CHECK(std::stoi(kv.at("slack_n")) > 0 && std::stoi(kv.at("slack_late")) >= 0);
         CHECK(!ana->failed && !copy->failed);
     }

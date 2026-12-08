@@ -87,9 +87,9 @@ class MatchTimelineTest(unittest.TestCase):
         for k, t in enumerate(times):
             real = min(11, 3 + k)
             lines.append(server(t, 'lane', 0, real, -8 + (real - 3) * 33,
-                                tail=' slack_p5_ms=%d slack_p10_ms=%d slack_late=4 slack_n=240' % (20 + (real - 3) * 33, 30 + (real - 3) * 33)))
-            lines.append(server(t, 'uplink', 1, 3, -20, tail=' slack_p5_ms=-15 slack_p10_ms=-12 slack_late=200 slack_n=240'))
-            lines.append(server(t, 'stall', 2, 3, -900, clock_lag=100, tail=' slack_p5_ms=-880 slack_p10_ms=-850 slack_late=240 slack_n=240'))
+                                tail=' slack_p1_ms=%d slack_p10_ms=%d slack_late=4 slack_n=240' % (20 + (real - 3) * 33, 30 + (real - 3) * 33)))
+            lines.append(server(t, 'uplink', 1, 3, -20, tail=' slack_p1_ms=-15 slack_p10_ms=-12 slack_late=200 slack_n=240'))
+            lines.append(server(t, 'stall', 2, 3, -900, clock_lag=100, tail=' slack_p1_ms=-880 slack_p10_ms=-850 slack_late=240 slack_n=240'))
         status, out, err = self.run_tool('--replay', self.write_log(lines))
         self.assertEqual(status, 0, err)
         cols = {l.split()[0]: l.split() for l in out.splitlines() if l.split() and l.split()[0] in ('lane', 'uplink', 'stall')}
@@ -107,7 +107,7 @@ class MatchTimelineTest(unittest.TestCase):
         status, out, err = self.run_tool('--replay', self.write_log(lines))
         self.assertEqual(status, 0, err)
         self.assertIn('no slack_late', out)
-        lines = [server('16:00', 'lane', 0, 3, 40, tail=' slack_p5_ms=30 slack_p10_ms=35 slack_late=0 slack_n=240')]
+        lines = [server('16:00', 'lane', 0, 3, 40, tail=' slack_p1_ms=30 slack_p10_ms=35 slack_late=0 slack_n=240')]
         status, out, err = self.run_tool('--replay', self.write_log(lines))
         self.assertNotIn('no slack_late', out)
 

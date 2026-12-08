@@ -2832,14 +2832,14 @@ namespace wotm_net
             if (m.clock.on && m.clock.moving && !s.bot)
             {
                 const uint32_t game = reach(m, i);
-                double least = 0, median = 0, low = 0, p5 = 0;
+                double least = 0, median = 0, low = 0, p1 = 0;
                 int late = 0, n = 0;
                 char c[160];
                 std::snprintf(c, sizeof c, " clock_lag=%d", static_cast<int>(m.clock.sealed) - static_cast<int>(game));
                 clockStats = c;
-                if (m.clock.slack[i].summary(least, median, low, late, n, p5))
+                if (m.clock.slack[i].summary(least, median, low, late, n, p1))
                 {
-                    std::snprintf(c, sizeof c, " slack_min_ms=%.0f slack_p5_ms=%.0f slack_p10_ms=%.0f slack_med_ms=%.0f slack_late=%d slack_n=%d", least, p5,
+                    std::snprintf(c, sizeof c, " slack_min_ms=%.0f slack_p1_ms=%.0f slack_p10_ms=%.0f slack_med_ms=%.0f slack_late=%d slack_n=%d", least, p1,
                                   low, median, late, n);
                     clockStats += c;
                 }

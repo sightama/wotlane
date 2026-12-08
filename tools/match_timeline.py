@@ -17,7 +17,7 @@ slack_min_ms, seen at the real delay, moves by a frame period for each frame the
 modeled delay by the frames it lacks; a decay needs 10 s since the last change (the 8 s window after the 2 s hold). Then slack410 and
 lates410: the delay with the slack of PR #410 and its follow-ups (model_slack: the path from the row's round trip level and window
 plus at most 2 frames, a rise only when more than a twentieth of a window's frames came late and the member was not behind the
-sealed frames, a fall by the window's 5th percentile), and the rows where it counted a late proposal.
+sealed frames, a fall by the window's 1st percentile), and the rows where it counted a late proposal.
 
 Get a match's file with `sh scripts/match_diag.sh <code> --raw` (private coord repo) or from the server's /var/log/wotlane.
 Exit status 1 when the log can't be read, 2 on a bad option."""
@@ -158,7 +158,7 @@ def model_slack(items):
     """The delay with the slack of wotm_net_clock.hpp after PR #410 and its follow-ups, from the rows only (the server's own rises are
     left out): the path from the row's round trip level and window, plus a bias of 2 frames at most; a rise when more than a twentieth
     of a window's frames came late at the model's delay and the member was not behind (clock_lag past its delay plus its window); a fall
-    by every frame the window's 5th percentile (else 10th) had to spare beyond the margin, HOLD_S after the last change. Returns the
+    by every frame the window's 1st percentile (else 10th) had to spare beyond the margin, HOLD_S after the last change. Returns the
     delay at each row and how many rows had a late proposal it counted"""
     bias, last, out, late = 0, None, [], 0
     for item in items:
@@ -170,7 +170,7 @@ def model_slack(items):
         last = t if last is None else last
         behind = (num(d, 'clock_lag') or 0) > real + (num(d, 'rb_budget') or 0)
         sim = None if least is None else least + (delay - real) * frame
-        tail = num(d, 'slack_p5_ms') if 'slack_p5_ms' in d else num(d, 'slack_p10_ms')
+        tail = num(d, 'slack_p1_ms') if 'slack_p1_ms' in d else num(d, 'slack_p10_ms')
         if sim is not None and sim < 0 and not behind:
             late += 1
             if (num(d, 'slack_late') or 0) > round(LATE_SHARE * WINDOW_MS / frame) and bias < MAX_SLACK_FRAMES:

@@ -151,12 +151,13 @@ namespace wotm_net::clock
     // A member's slack: how long before its frame's deadline each proposal arrived (negative: late), over the last kWindow. It corrects the
     // advised delay for what the round trip does not show (the member's own frame time, its send loop, jitter on its uplink): one frame
     // more once more than kLateShare of a window's frames came late (a late proposal costs that press a frame, a frame of delay costs
-    // every press, so a few late ones are let be), and once the window's 5th percentile of proposals came with more than a frame plus the
-    // margin to spare, as many frames less as it had to spare beyond the margin (a stall's frames come back in one step, and one outlier,
-    // a phone's network hiccup, no longer holds them), with the window full: at least a quarter of its frames' proposals in it, and the
-    // member still sending. After a change of the delay (restart()) it ignores the proposals of the next kHold, which the member made
-    // before its delay moved (it moves a frame at a
-    // time, on a quiet frame: LocalSchedule), then starts the window over. After a drop the slack made it lowers nothing more until the
+    // every press, so a few late ones are let be), and once the window's kFallShare percentile of proposals came with more than a frame
+    // plus the margin to spare, as many frames less as it had to spare beyond the margin (a stall's frames come back in one step, and an
+    // outlier or two, a phone's network hiccup, no longer hold them), with the window full: at least a quarter of its frames' proposals in
+    // it, and the member still sending. A fall leaves fewer late than a rise needs, so proposals that come late now and then, about as
+    // often as a rise needs, hold the delay instead of moving it up and down. After a change of the delay (restart()) it ignores the
+    // proposals of the next kHold, which the member made before its delay moved (it moves a frame at a time, on a quiet frame:
+    // LocalSchedule), then starts the window over. After a drop the slack made it lowers nothing more until the
     // member got there: a full second of its proposals (a quarter of its frames' at least) has a median slack within half a frame of
     // the window's before the drop less the frames dropped (a member in a busy fight may take many seconds, and until then its proposals
     // still carry the old slack), for kWindow plus kHold at most (a member whose slack rose meanwhile never shows the target; a lowering
@@ -167,7 +168,7 @@ namespace wotm_net::clock
     public:
         using Clock = std::chrono::steady_clock;
         static constexpr std::chrono::milliseconds kWindow{8000}, kHold{2000}, kRecent{1000};
-        static constexpr double kLateShare = 0.05;
+        static constexpr double kLateShare = 0.05, kFallShare = 0.01;
 
         void add(Clock::time_point at, double slackMs)
         {
@@ -193,13 +194,13 @@ namespace wotm_net::clock
         // the slack of the proposals in the window now (ms): the least and the median; false with none
         bool summary(double &least, double &median) const
         {
-            double low = 0, p5 = 0;
+            double low = 0, p1 = 0;
             int late = 0, n = 0;
-            return summary(least, median, low, late, n, p5);
+            return summary(least, median, low, late, n, p1);
         }
-        // the same, with the tenth percentile, how many came late, how many there are and the fifth percentile: the shape of the tail the
-        // delay is set by (its fall goes by the fifth: change)
-        bool summary(double &least, double &median, double &low, int &late, int &n, double &p5) const
+        // the same, with the tenth percentile, how many came late, how many there are and the kFallShare (first) percentile: the shape
+        // of the tail the delay is set by (its fall goes by the first: change)
+        bool summary(double &least, double &median, double &low, int &late, int &n, double &p1) const
         {
             if (samples_.empty())
                 return false;
@@ -207,7 +208,7 @@ namespace wotm_net::clock
             for (const Sample &s : samples_)
                 v.push_back(s.ms);
             std::sort(v.begin(), v.end());
-            least = v.front(), median = v[v.size() / 2], low = v[v.size() / 10], p5 = v[v.size() / 20];
+            least = v.front(), median = v[v.size() / 2], low = v[v.size() / 10], p1 = v[static_cast<size_t>(v.size() * kFallShare)];
             late = static_cast<int>(std::count_if(v.begin(), v.end(), [](double ms) { return ms < 0.0; }));
             n = static_cast<int>(v.size());
             return true;
@@ -217,9 +218,9 @@ namespace wotm_net::clock
         int change(Clock::time_point now, double frameMs)
         {
             evict(now);
-            double least = 0, median = 0, low = 0, p5 = 0;
+            double least = 0, median = 0, low = 0, p1 = 0;
             int late = 0, n = 0;
-            if (!summary(least, median, low, late, n, p5))
+            if (!summary(least, median, low, late, n, p1))
                 return 0;
             if (late > std::lround(kLateShare * std::chrono::duration<double, std::milli>(kWindow).count() / frameMs))
                 return 1;
@@ -246,7 +247,7 @@ namespace wotm_net::clock
             const double spanMs = std::chrono::duration<double, std::milli>(now - samples_.front().at).count();
             const bool full = now - samples_.front().at >= kWindow - kRecent && now - samples_.back().at <= kRecent &&
                               static_cast<double>(samples_.size()) * frameMs * 4.0 >= spanMs;
-            return full && p5 > frameMs + kMarginMs ? -static_cast<int>(std::floor((p5 - kMarginMs) / frameMs)) : 0;
+            return full && p1 > frameMs + kMarginMs ? -static_cast<int>(std::floor((p1 - kMarginMs) / frameMs)) : 0;
         }
 
     private:
