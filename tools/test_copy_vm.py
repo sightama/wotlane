@@ -580,6 +580,30 @@ class CopyVmTest(unittest.TestCase):
             after_term=release.touch,
         )
 
+    def test_sigterm_the_moment_the_lock_appears_never_leaves_it_behind(self):
+        # TERM sent as soon as .lock exists lands while the shell still waits for its mkdir: the lock it just made must still go
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "COPY_VM_PROJECT": "proj1",
+            "COPY_VM_ZONE": "us-east1-b",
+            "COPY_VM_INSTANCE": "copy-vm",
+            "COPY_VM_CONFIG": "/nonexistent/copy-vm.conf",
+        }
+        left = 0
+        for i in range(20):
+            state_dir = Path(self.tmp.name) / f"race{i}"
+            lock_dir = state_dir / ".lock"
+            proc = subprocess.Popen(["/bin/sh", str(SCRIPT), "budget"], env={**env, "COPY_VM_STATE_DIR": str(state_dir)},
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + 10.0
+            while not lock_dir.exists() and proc.poll() is None and time.monotonic() < deadline:
+                pass
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=10)
+            left += lock_dir.exists()
+        self.assertEqual(left, 0, f"{left} of 20 runs left the lock behind")
+
     def test_ledger_prunes_old_months_without_losing_current_month(self):
         self.state_dir.mkdir(parents=True, exist_ok=True)
         ledger = self.state_dir / "ledger.log"

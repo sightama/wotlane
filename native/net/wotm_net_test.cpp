@@ -11266,6 +11266,45 @@ namespace
         CHECK(readUntil(b2, "MATCH").rfind("MATCH", 0) == 0);
     }
 
+    // a watcher receiving a fight is present: never taken out for idling while the fight runs (watching costs no copy hours), and
+    // once the fight is over its reloaded page, idle in the lobby between fights, is taken out
+    TEST(world_watcher_receiving_a_fight_stays_and_is_taken_out_between_fights)
+    {
+        ServerConfig cfg = rotatingWorldConfig();
+        cfg.worldRotateMs = 4000;
+        cfg.worldVoteMs = 0;
+        cfg.worldIdleMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        auto wes = playWatcher(cfg, w);   // it takes the room's state and runs the fight, as a watching page does
+        CHECK(waitFor([&] { return wes->frame > 30; }));   // it receives the fight, well past worldIdleMs before the rotation
+        const std::string wesEnd = linesUntil(w, "LEFT WRLD", 8000);
+        CHECK(wesEnd.find("rotating") != std::string::npos && wesEnd.find("IDLE") == std::string::npos);
+        ana->halt();
+        wes->halt();
+        LineSocket w2;   // the reloaded page watches again and waits in the lobby
+        CHECK(watchWorld(w2, cfg.port, "Wes") == "JOINED WRLD");
+        CHECK(readUntil(w2, "IDLE") == "IDLE WRLD 1");
+    }
+
+    // a fight still loading (its match made, not started yet) is a fight: neither its fighter nor its watcher is taken out for idling
+    TEST(world_idle_fighter_and_watcher_of_a_loading_fight_stay)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldIdleMs = 600;
+        RunningServer rs(cfg);
+        LineSocket a, w;
+        CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        CHECK(readUntil(a, "MATCH").rfind("MATCH", 0) == 0);   // her game never comes: the fight stays loading
+        CHECK(readUntil(w, "MATCH").rfind("MATCH", 0) == 0);
+        CHECK(readUntil(a, "IDLE", 1500).empty());
+        CHECK(readUntil(w, "IDLE", 300).empty());
+    }
+
     // ---- Global world: bots off (docs/investigacoes/2026-12-07/world-bots-off) ----
 
     // bots-on world lines stay byte-identical: no starter=, bots=, locked=, or restart_in= on WORLD, SETTINGS, or LOBBY

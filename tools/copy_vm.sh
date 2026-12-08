@@ -190,13 +190,33 @@ cleanup() {
         rm -rf "$lock_dir"
     fi
 }
+trap_signals_to_cleanup() {
+    trap 'cleanup; exit 130' INT
+    trap 'cleanup; exit 143' TERM
+}
 trap cleanup EXIT
-trap 'cleanup; exit 130' INT
-trap 'cleanup; exit 143' TERM
+trap_signals_to_cleanup
+
+# One try at the lock. A TERM or INT that lands during the mkdir (it can come while the shell still waits for mkdir to exit) is held
+# until lock_held records the outcome, so the trap never leaves behind a lock this run made
+try_lock() {
+    pending=
+    trap 'pending=143' TERM
+    trap 'pending=130' INT
+    if mkdir "$lock_dir" 2>/dev/null; then
+        lock_held=1
+    fi
+    trap_signals_to_cleanup
+    if [ -n "$pending" ]; then
+        cleanup
+        exit "$pending"
+    fi
+    [ "$lock_held" -eq 1 ]
+}
 
 acquire_lock() {
     tries=0
-    while ! mkdir "$lock_dir" 2>/dev/null; do
+    while ! try_lock; do
         # Clear stale lock (and any leftover curl.cfg after a SIGKILL) if holder PID is gone or missing
         if [ -f "$lock_dir/pid" ]; then
             holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
@@ -212,8 +232,7 @@ acquire_lock() {
         [ "$tries" -lt 10 ] || die "state-lock-busy"
         sleep 1
     done
-    # Owned from the moment mkdir succeeds, so a signal during the setup below still removes the lock
-    lock_held=1
+    # try_lock already set lock_held, so a signal during the setup below still removes the lock
     printf '%s\n' "$$" >"$lock_dir/pid"
     rm -f "$lock_dir/curl.cfg" "$lock_dir/curl.out"
 }

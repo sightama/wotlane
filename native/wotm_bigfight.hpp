@@ -62,6 +62,13 @@ static_assert(kExtraMonsters == kExtraSlots + kExtraSlotCount * kSlotStride &&
 static_assert(kPast16TablePageEnd <= 0x8000000u && kExtraSlots >= guestmem::kLayoutTop, "inside the 128 MB above the layout");
 static_assert(kSpillLimit > guestmem::kLayoutTop && kSpillLimit <= kExtraWindowLo, "spill cap sits below the downward-step window");
 
+// Upper bound on files spilled above the 64 MB layout: under kSpillLimit (the extra table and its one-slot downward-step window)
+// in a runtime with >64 MB RAM; unchanged (ramSize) in a 64 MB runtime.
+inline constexpr uint32_t spillCap(uint32_t ramSize)
+{
+    return ramSize > guestmem::kLayoutTop ? std::min<uint32_t>(ramSize, kSpillLimit) : ramSize;
+}
+
 inline uint32_t slotAddr(uint32_t game, uint32_t i)
 {
     return i < kRetailSlots ? game + 0xB80u + i * kSlotStride : kExtraSlots + (i - kRetailSlots) * kSlotStride;
@@ -490,21 +497,24 @@ struct FileTable
     static void deactivate(uint8_t *ram) { guestmem::put<uint32_t>(ram, kBase, 0u); }
 
     // where a file of `size` bytes at `a` ends, as fileAdd*File rounds it: up to 128, plus the kind's extra
-    static uint32_t endOf(Kind k, uint32_t a, uint32_t size)
+    static uint64_t endOf64(Kind k, uint32_t a, uint32_t size)
     {
-        uint32_t end = a + size;
+        uint64_t end = uint64_t(a) + size;
         if (end & 0x7Fu)
             end += 0x80u - (end & 0x7Fu) + kExtra[k];
         return end;
     }
-    // fileAdd*File: the slot gets addr and the next one its end; false (nothing written) past 32 files, or when the file's rounded end
-    // reaches these tables (the runtime then stops; a read whose bytes would land on them is refused earlier, readReachesTables)
-    static bool add(uint8_t *ram, Kind k, uint32_t a, uint32_t size)
+    static uint32_t endOf(Kind k, uint32_t a, uint32_t size) { return static_cast<uint32_t>(endOf64(k, a, size)); }
+    // fileAdd*File: the slot gets addr and the next one its end; false (nothing written) past 32 files, when the file's rounded end
+    // reaches these tables, or when a spilled file above the 64 MB layout reaches spillCap(ramSize)
+    static bool add(uint8_t *ram, Kind k, uint32_t a, uint32_t size, uint32_t ramSize = guestmem::kLayoutTop)
     {
         const int32_t i = count(ram, k);
-        const uint32_t end = endOf(k, a, size);
-        if (i + 1 >= int32_t(kSlots) || (end > kBase && a < kTablesEnd))
+        const uint64_t end64 = endOf64(k, a, size);
+        const uint32_t cap = spillCap(ramSize);
+        if (i + 1 >= int32_t(kSlots) || (end64 > kBase && a < kTablesEnd) || (a >= guestmem::kLayoutTop && end64 > cap))
             return false;
+        const uint32_t end = static_cast<uint32_t>(end64);
         guestmem::put<uint32_t>(ram, arrayAt(k) + 4 * uint32_t(i), a);
         guestmem::put<uint32_t>(ram, arrayAt(k) + 4 * uint32_t(i + 1), end);
         guestmem::put<uint32_t>(ram, countAt(k), uint32_t(i + 1));
@@ -578,6 +588,13 @@ struct FileTable
 inline bool readPastRam(uint32_t buf, uint32_t sectors, uint32_t ramSize)
 {
     return uint64_t(buf & 0x1FFFFFFFu) + uint64_t(sectors) * 2048u > ramSize;
+}
+
+// A CD read of `sectors` 2048-byte sectors into buf would cross spillCap(ramSize): kSpillLimit in a >64 MB runtime (below the
+// extra slot table and its downward-step window), or ramSize in a 64 MB runtime.
+inline bool readPastSpillCap(uint32_t buf, uint32_t sectors, uint32_t ramSize)
+{
+    return readPastRam(buf, sectors, spillCap(ramSize));
 }
 
 // A CD read of `sectors` 2048-byte sectors into buf would write over these tables' page (sceCdRead: every disc file the game loads

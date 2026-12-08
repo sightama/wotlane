@@ -129,20 +129,26 @@ namespace wotm_bigfight
 
     void addFile(uint8_t *rdram, PS2Runtime *runtime, bf::Kind k, uint32_t addr, uint32_t size)
     {
-        // a file that ended past the end of RAM wrapped to its bottom. The read guard below and the unzip's (zipInflateCodes,
-        // wotm_overrides.cpp) stop such a load before it writes; this catches any other way a file gets registered. Stop rather than play on
-        if (uint64_t(addr & 0x1FFFFFFFu) + size > PS2_RAM_SIZE)
+        // a file that ended past the spill cap (under kExtraSlots and its downward-step window in 128 MB) or past the end of RAM
+        // must not be registered. The read guard below and the unzip's (zipInflateCodes, wotm_overrides.cpp) stop such a load earlier.
+        const uint32_t a = addr & 0x1FFFFFFFu, cap = bf::spillCap(PS2_RAM_SIZE);
+        if (uint64_t(a) + size > cap)
         {
-            std::fprintf(stderr, "[bigfight] ERROR: a file at 0x%07x (%u bytes) runs past the end of RAM (%u MB); stopping\n",
-                         addr & 0x1FFFFFFFu, size, PS2_RAM_SIZE >> 20);
+            if (cap < PS2_RAM_SIZE)
+                std::fprintf(stderr, "[bigfight] ERROR: a file at 0x%07x (%u bytes) crosses the spill cap at 0x%07x; stopping\n", a, size, cap);
+            else
+                std::fprintf(stderr, "[bigfight] ERROR: a file at 0x%07x (%u bytes) runs past the end of RAM (%u MB); stopping\n",
+                             a, size, PS2_RAM_SIZE >> 20);
             runtime->requestStop();
             return;
         }
-        if (bf::FileTable::add(rdram, k, addr, size))
+        if (bf::FileTable::add(rdram, k, addr, size, PS2_RAM_SIZE))
             return;
         // a file the table can't hold would leave the loader's next address (and the drawing) without it: stop rather than play on
         if (bf::FileTable::count(rdram, k) + 1 >= int32_t(bf::kSlots))
             std::fprintf(stderr, "[bigfight] ERROR: fileStatus: a file past the 32nd (kind %u at 0x%07x); stopping\n", unsigned(k), addr);
+        else if (addr >= wotm::guestmem::kLayoutTop)
+            std::fprintf(stderr, "[bigfight] ERROR: a file at 0x%07x (%u bytes) ends past the spill cap at 0x%07x; stopping\n", addr, size, cap);
         else   // its bytes stopped short (cdRead below lets no read onto the tables), but its rounded end, the next load address, reaches them
             std::fprintf(stderr, "[bigfight] ERROR: a file at 0x%07x (%u bytes) ends inside the big-fight tables at 0x%07x; stopping\n",
                          addr, size, bf::kBase);
@@ -505,8 +511,10 @@ namespace wotm_bigfight
     void cdRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t sectors = GPR_U32(ctx, 5), buf = GPR_U32(ctx, 6);
-        const bool tables = bf::readReachesTables(buf, sectors), past = bf::readPastRam(buf, sectors, PS2_RAM_SIZE);
-        if (!g_on || (!tables && !past))
+        const uint32_t a = buf & 0x1FFFFFFFu, cap = bf::spillCap(PS2_RAM_SIZE);
+        const bool tables = g_on && bf::readReachesTables(buf, sectors);
+        const bool past = (g_on || a >= wotm::guestmem::kLayoutTop) && bf::readPastSpillCap(buf, sectors, PS2_RAM_SIZE);
+        if (!tables && !past)
         {
             g_origCdRead(rdram, ctx, runtime);
             return;
@@ -514,9 +522,12 @@ namespace wotm_bigfight
         if (tables)
             std::fprintf(stderr, "[bigfight] ERROR: a disc read of %u sectors into 0x%07x would overwrite the big-fight tables at 0x%07x; "
                                  "stopping\n", sectors, buf & bf::kRamMask, bf::kBase);
+        else if (cap < PS2_RAM_SIZE && !bf::readPastRam(buf, sectors, PS2_RAM_SIZE))
+            std::fprintf(stderr, "[bigfight] ERROR: a disc read of %u sectors into 0x%07x crosses the spill cap at 0x%07x; stopping\n",
+                         sectors, a, cap);
         else   // the address would wrap to the bottom of RAM
             std::fprintf(stderr, "[bigfight] ERROR: a disc read of %u sectors into 0x%07x runs past the end of RAM (%u MB); stopping\n",
-                         sectors, buf & 0x1FFFFFFFu, PS2_RAM_SIZE >> 20);
+                         sectors, a, PS2_RAM_SIZE >> 20);
         runtime->requestStop();
         ret(ctx, 1);
     }
