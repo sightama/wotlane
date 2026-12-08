@@ -360,7 +360,7 @@ function showMemberStatus() {
       chip.className = `chip ${kind} ${status[kind].level}`;
     }
   }
-  $('lobbyWarnings').replaceChildren(...lobbyWarnings(names, pings, healths, { world: inWorld }).map((text) => Object.assign(document.createElement('li'), { textContent: text })));
+  $('lobbyWarnings').replaceChildren(...lobbyWarnings(names, pings, healths, { world: inWorld, canToggleBots: inWorld && !$('worldBots').hidden }).map((text) => Object.assign(document.createElement('li'), { textContent: text })));
 }
 
 // Diagnostics: while a match runs, the lobby connection (which stays open) carries a DIAG report every 5 s and a last one when the match

@@ -5,6 +5,10 @@
 // fewer than 60 frames a second slows the whole match. Its own rate is the frames it ran over the time it did not spend waiting for
 // the network: a slow device waits little and computes ~30; a fast one held back by it waits half the time and computes ~60.
 export const HOLD_SHARE = 55 / 60;   // keeping up: at least this share of the match's rate (55 of 60, 27.5 of 30)
+// A device remembered as slow goes back to 60 only clearly above the line, so one near it does not flip between 30 and 60 Hz from one
+// session to the next: 58 of its own frames a second in a 60 Hz match, or room for 75 on its game thread (13.3 ms a frame) in a 30 Hz one
+export const CLEAR_SHARE = 58 / 60;
+export const CLEAR_ROOM = 75;
 export const SLOW_KEY = 'wotlane.slowDevice';   // '1': it fell short; '0': it held 60 in its last 60 Hz match, or had room for 60 in a 30 Hz one
 export const HEALTH_KEY = 'wotlane.deviceHealth';   // JSON { fps, workMs, hz }: how this device ran its last match (shown to the lobby)
 const SKIP_SECONDS = 20;   // the match's first seconds (loading the stage, the intro) don't count
@@ -51,10 +55,13 @@ export class RateMemory {
     this.rememberHealth(hz);
     if (this.rates.length < MIN_WINDOWS) return;
     // a 30 Hz match that it kept up with says nothing about 60 by its rate, so there falling short is written, and holding 60 only when
-    // its game thread had room for 60 frames a second (a device once measured slow on a busy day is measured again)
-    const slow = median(this.rates) < hz * HOLD_SHARE;
-    const roomFor60 = this.rooms.length >= MIN_WINDOWS && median(this.rooms) >= 60 * HOLD_SHARE;
-    if (hz === 60 || slow || roomFor60) {
+    // its game thread had clear room for it (a device once measured slow on a busy day is measured again)
+    const own = median(this.rates);
+    const slow = own < hz * HOLD_SHARE;
+    let wasSlow = false;
+    try { wasSlow = this.store.get(SLOW_KEY) === '1'; } catch { /* storage may be off */ }
+    const clear = hz === 60 ? own >= 60 * CLEAR_SHARE : this.rooms.length >= MIN_WINDOWS && median(this.rooms) >= CLEAR_ROOM;
+    if (slow || (clear && wasSlow) || (hz === 60 && !wasSlow)) {
       try { this.store.set(SLOW_KEY, slow ? '1' : '0'); } catch { /* storage may be off */ }
     }
   }

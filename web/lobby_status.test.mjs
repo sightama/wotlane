@@ -76,8 +76,16 @@ test('in the world (each member on its own delay from the server clock) a slow d
   const warnings = lobbyWarnings(['Ana', 'Bia', 'Cy'], { Ana: 30, Bia: 288, Cy: 100 }, { Cy: { fps: 22, workMs: 14, hz: 60 } }, { world: true });
   assert.deepEqual(warnings, [
     'Bia: ping 288 ms is high, so Bia\'s own input will feel laggy (the others are not slowed).',
+    'Cy: this device runs 22 fps of 60, so the fight will lag for Cy (the others are not slowed). Closing other apps and tabs helps.',
+  ]);
+});
+
+test('only the player who can turn bots off (the countdown starter, who sees the toggle) is told that Bots: off helps', () => {
+  const healths = { Cy: { fps: 22, workMs: 14, hz: 60 } };
+  assert.deepEqual(lobbyWarnings(['Cy'], {}, healths, { world: true, canToggleBots: true }), [
     'Cy: this device runs 22 fps of 60, so the fight will lag for Cy (the others are not slowed). Closing other apps and tabs or picking Bots: off helps.',
   ]);
+  assert.doesNotMatch(lobbyWarnings(['Cy'], {}, healths, { world: true, canToggleBots: false })[0], /Bots/);
 });
 
 test('a device with no measured rate, or a rate of 0, is never called too slow', () => {
