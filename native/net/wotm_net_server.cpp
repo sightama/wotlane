@@ -63,6 +63,30 @@ namespace wotm_net
         {
             return code.size() == 4u && code.find_first_not_of(proto::kCodeLetters) == std::string::npos;
         }
+
+        constexpr int kStickRest = 0x20;   // how far a stick may sit from its center (0x80) and still be at rest
+
+        // a pad state someone made: a button down, a stick out of its rest (a worn stick drifts a little), or the mouse moved. The
+        // neutral pad an idle tab sends is not
+        bool realInput(const PadState &s)
+        {
+            const auto out = [](uint8_t axis) { return std::abs(static_cast<int>(axis) - 0x80) > kStickRest; };
+            return s.buttons != PadState{}.buttons || out(s.lx) || out(s.ly) || out(s.rx) || out(s.ry) || s.mouseX != 0 || s.mouseY != 0;
+        }
+
+        constexpr std::chrono::minutes kWorldNameForget{2};   // a name out of the world this long starts over when it comes back
+
+        // the value of `key=` among the words of `text` ("" if none)
+        std::string wordValue(const std::string &text, const std::string &key)
+        {
+            for (size_t at = text.find(key + "="); at != std::string::npos; at = text.find(key + "=", at + 1))
+                if (at == 0 || text[at - 1] == ' ' || text[at - 1] == '\n')
+                {
+                    const size_t from = at + key.size() + 1;
+                    return text.substr(from, text.find_first_of(" \n", from) - from);
+                }
+            return {};
+        }
     }
 
     Server::Server(ServerConfig c) : cfg_(c), archive_(c.diagDir, diagLimits(c)), rng_(std::random_device{}())
@@ -221,7 +245,7 @@ namespace wotm_net
             copyIdleArmed_ = true;
             copyIdleSince_ = Clock::now();
             copyBudgetCheckedAt_ = copyIdleSince_;
-            log("copy wake: %s (cooldown %d s, sleep after %d s empty)", cfg_.copyWake.c_str(), cfg_.copyWakeCooldownMs / 1000,
+            log("copy wake: %s (cooldown %d s, sleep %d s after the last press)", cfg_.copyWake.c_str(), cfg_.copyWakeCooldownMs / 1000,
                 cfg_.copyIdleSleepMs / 1000);
         }
     }
@@ -275,6 +299,7 @@ namespace wotm_net
         tickCopyWake();
         tickWorld();
         tickWorldRotation();
+        tickWorldIdle();
         tickLobbyPings();
         expireGhosts();
         enet_host_flush(host_);   // what those queued for ENet (the relays) goes out now, not after the next poll's wait
@@ -541,6 +566,8 @@ namespace wotm_net
             c.link->sendLine("ERROR send HELLO first");
             return;
         }
+        if ((cmd == "CHAT" || cmd == "VOTE" || cmd == "MONSTER") && c.lobby >= 0 && lobbies_[static_cast<size_t>(c.lobby)].world)
+            noteWorldActive(c.name);   // someone is at the page (worldIdleMs)
         if (cmd == "LIST")
         {
             for (size_t i = 0; i < lobbies_.size(); ++i)
@@ -747,14 +774,11 @@ namespace wotm_net
             {
                 l.worldQueuedJoiners.push_back(ci);
                 addMember(ci, li, name, pick);
-                onWorldDemand();
                 return;
             }
             restartWorldForJoin(li, name);
         }
         addMember(ci, li, name, pick);
-        if (l.world)
-            onWorldDemand();
         if (midFightDropIn)
             reserveSeat(ci, l, takeableSeat(*l.match, pick.monster));
     }
@@ -812,8 +836,6 @@ namespace wotm_net
         c.watcher = true;
         c.pick = {};
         addMember(ci, li, name, c.pick);
-        if (l.world)
-            onWorldDemand();
         if (l.match)
             addWatcher(l, *l.match, c, midFight);
     }
@@ -1890,6 +1912,64 @@ namespace wotm_net
                 rotateWorld(static_cast<int>(li));
             else if (voteOpen(l) && now - l.worldLastLine >= std::chrono::seconds(1))
                 sendWorld(static_cast<int>(li));
+        }
+    }
+
+    // a world name did something: it is not idle
+    void Server::noteWorldActive(const std::string &name)
+    {
+        worldNames_[name].activeAt = Clock::now();
+    }
+
+    // input a world seat sent: real input is play (the name is active, and the copy VM is wanted)
+    void Server::notePlay(const Match &m, const Slot &s, const std::vector<PadState> &states)
+    {
+        if (!lobbies_[static_cast<size_t>(m.lobby)].world || std::none_of(states.begin(), states.end(), realInput))
+            return;
+        noteWorldActive(s.name);
+        worldPlayedAt_ = Clock::now();
+    }
+
+    // each poll: a name that joins the world for the first time (or after kWorldNameForget away) starts active; a member or watcher
+    // that did nothing for worldIdleMs is taken out (IDLE <code> <minutes>), unless it is in a running fight
+    void Server::tickWorldIdle()
+    {
+        if (!cfg_.world || lobbies_.empty())
+            return;
+        const Clock::time_point now = Clock::now();
+        Lobby &l = lobbies_.front();
+        for (int ci : l.members)
+            worldNames_.try_emplace(conns_[static_cast<size_t>(ci)]->name, WorldName{now, {}});
+        for (auto it = worldNames_.begin(); it != worldNames_.end();)
+        {
+            if (memberNamed(l, it->first) >= 0 || nameInMatch(l, it->first, false) || nameInMatch(l, it->first, true))
+                it->second.goneSince = {};
+            else if (it->second.goneSince == Clock::time_point{})
+                it->second.goneSince = now;
+            else if (now - it->second.goneSince >= kWorldNameForget)
+            {
+                it = worldNames_.erase(it);
+                continue;
+            }
+            ++it;
+        }
+        if (cfg_.worldIdleMs <= 0)
+            return;
+        const bool running = l.match && l.match->started;
+        const std::vector<int> members = l.members;
+        for (int ci : members)
+        {
+            Conn &c = *conns_[static_cast<size_t>(ci)];
+            const auto it = worldNames_.find(c.name);
+            if ((running && nameInMatch(l, c.name, c.watcher)) || it == worldNames_.end() ||
+                now - it->second.activeAt < std::chrono::milliseconds(cfg_.worldIdleMs))
+                continue;
+            const int minutes = (cfg_.worldIdleMs + 59999) / 60000;
+            log("lobby %s: %s did nothing for %d min and is taken out", l.code.c_str(), c.name.c_str(), minutes);
+            diagEvent(l, "event=world_idle player=" + c.name + (c.watcher ? " watcher=1" : ""));
+            worldNames_.erase(it);
+            c.link->sendLine("IDLE " + l.code + " " + std::to_string(minutes));
+            leaveLobby(ci);
         }
     }
 
@@ -3066,7 +3146,7 @@ namespace wotm_net
             {
                 copyMayBeRunning_ = true;
                 copyBudgetCheckedAt_ = now;
-                if (worldEmpty() && !copyIdleArmed_)
+                if (!copyWanted(now) && !copyIdleArmed_)
                 {
                     copyIdleArmed_ = true;
                     copyIdleSince_ = now;
@@ -3258,12 +3338,11 @@ namespace wotm_net
         }
     }
 
-    bool Server::worldEmpty() const
+    // the copy VM is wanted while someone plays in the world: a world seat's real input within the last copyIdleSleepMs. A member or a
+    // watcher that only sits there (an idle tab, a script that joins now and then) never keeps it up
+    bool Server::copyWanted(Clock::time_point now) const
     {
-        if (!cfg_.world || lobbies_.empty())
-            return true;
-        const Lobby &l = lobbies_.front();
-        return !l.open || (l.members.empty() && l.ghosts.empty() && !l.match);
+        return cfg_.world && worldPlayedAt_ != Clock::time_point{} && now - worldPlayedAt_ < std::chrono::milliseconds(cfg_.copyIdleSleepMs);
     }
 
     void Server::copyWakeDiag(const std::string &text)
@@ -3275,17 +3354,36 @@ namespace wotm_net
         diagLine(file, "src=server lobby=" + l.code + " " + text);
     }
 
-    void Server::onWorldDemand()
+    // enforce's report of the month's use, as copy_vm.sh prints it ("ok month=<YYYY-MM> used=<h>h (<s>s) budget=<h>h ..."): the first
+    // report in a month at or past 50% of the budget, and the first at or past 80%, each raise a budget alert once. The log line's
+    // "copy budget alert:" is what a log-based alert in Cloud Logging matches (docs/ONLINE.md)
+    void Server::checkCopyBudget(const std::string &out)
     {
-        if (cfg_.copyWake.empty() || !cfg_.world)
+        const std::string month = wordValue(out, "month"), used = wordValue(out, "used"), budget = wordValue(out, "budget");
+        if (month.empty() || month.size() > 7u || month.find_first_not_of("0123456789-") != std::string::npos || used.size() < 2u ||
+            used.back() != 'h' || budget.size() < 2u || budget.back() != 'h')
             return;
-        copyIdleArmed_ = false;
-        if (copyHost_ >= 0 || copyWakeProc_)
+        const std::string usedHours = used.substr(0, used.size() - 1);
+        char *end = nullptr;
+        const double usedH = std::strtod(usedHours.c_str(), &end);
+        const int budgetH = std::atoi(budget.c_str());
+        if (end == usedHours.c_str() || *end != '\0' || budgetH <= 0 || usedHours.find_first_not_of("0123456789.") != std::string::npos)
             return;
-        const Clock::time_point now = Clock::now();
-        const int waitMs = copyBudgetExhausted_ ? cfg_.copyBudgetBackoffMs : cfg_.copyWakeCooldownMs;
-        if (!copyWakeEver_ || now - copyWakeLastAt_ >= std::chrono::milliseconds(waitMs))
-            launchCopyWake("start");
+        if (month != copyBudgetAlertMonth_)
+        {
+            copyBudgetAlertMonth_ = month;
+            copyBudgetAlerted_ = 0;
+        }
+        for (const int pct : {50, 80})
+        {
+            if (usedH * 100.0 < budgetH * static_cast<double>(pct) || copyBudgetAlerted_ >= pct)
+                continue;
+            copyBudgetAlerted_ = pct;
+            log("copy budget alert: %d%% of the copy VM's monthly hours used (%sh of %dh, month %s)", pct, usedHours.c_str(), budgetH,
+                month.c_str());
+            copyWakeDiag("event=copy_budget_alert pct=" + std::to_string(pct) + " month=" + month + " used_h=" + usedHours +
+                         " budget_h=" + std::to_string(budgetH));
+        }
     }
 
     void Server::launchCopyWake(const std::string &action)
@@ -3382,7 +3480,10 @@ namespace wotm_net
             else if (st == 0)
             {
                 if (action == "enforce")
+                {
                     copyBudgetExhausted_ = false;
+                    checkCopyBudget(out);
+                }
                 else
                 {
                     log("copy wake: %s %s ok", cfg_.copyWake.c_str(), action.c_str());
@@ -3396,7 +3497,7 @@ namespace wotm_net
                     else
                     {
                         copyMayBeRunning_ = false;
-                        if (copyHost_ >= 0 && worldEmpty())
+                        if (copyHost_ >= 0 && !copyWanted(now))
                         {
                             copyIdleArmed_ = true;
                             copyIdleSince_ = now;
@@ -3445,8 +3546,7 @@ namespace wotm_net
             launchCopyWake("enforce");
             return;
         }
-        const bool empty = worldEmpty();
-        if (!empty)
+        if (copyWanted(now))
         {
             copyIdleArmed_ = false;
             const int waitMs = copyBudgetExhausted_ ? cfg_.copyBudgetBackoffMs : cfg_.copyWakeCooldownMs;
@@ -3457,8 +3557,9 @@ namespace wotm_net
         {
             if (!copyIdleArmed_ && (copyHost_ >= 0 || copyMayBeRunning_))
             {
+                // the play just stopped: the sleep counts from its last real input (nobody has played since this server started: from now)
                 copyIdleArmed_ = true;
-                copyIdleSince_ = now;
+                copyIdleSince_ = worldPlayedAt_ == Clock::time_point{} ? now : worldPlayedAt_;
             }
             if (copyIdleArmed_ && now - copyIdleSince_ >= std::chrono::milliseconds(cfg_.copyIdleSleepMs))
                 launchCopyWake("stop");
@@ -3983,6 +4084,7 @@ namespace wotm_net
             }
             s.lastInput = arrived;
             ++s.window.packets;
+            notePlay(*m, s, in.own.states);
             for (size_t q = 0; q < in.acks.size() && q < s.need.size(); ++q)
                 s.need[q] = std::max(s.need[q], in.acks[q]);
             if (m->clock.on)   // a proposal: it waits for its frame's seal
