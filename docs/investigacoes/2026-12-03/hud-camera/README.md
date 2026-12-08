@@ -89,3 +89,22 @@ join, leave, refresh) on both builds.
 - The pull-in distances (`kChaseMargin` 25, `kChaseMinDist` 150 in `wotm_live.inc`) were checked on one stage and one fight.
 - The chase view ran in headless Chromium and Firefox for the cost A/B (the `[chase]` lines come from player 5's tab), but its
   picture was not compared with the native one.
+
+## Cost of the building queries (chase camera, players 5 to 8)
+
+The `[chase]` line reports the time the building queries take per game frame (141 buildings on the test stage).
+
+| build | average per frame | worst frame |
+| --- | --- | --- |
+| native, no sphere cull | 50 to 450 us | 19 to 52 ms |
+| Chromium (headless, wasm), with the cull | 12 to 62 us | 1.5 ms |
+| Firefox (headless, wasm, player 5), with the cull | 15 to 53 us | 0.3 ms |
+
+The cull skips a building whose bounding sphere (node +0x10 center, +0x1C radius) the segment cannot reach. It was checked against the
+full test on a real fight: 0 differing answers in over 60000 calls (two seeds). `segmentBlocked`, the NaN guard, the cull and the
+matrices are unit tested on a stage built in memory (`bsp_segment_queries_find_buildings_on_a_stage_in_memory`).
+
+The browser runs are `run.mjs --players 5 --checks match --ai`, once in Chromium and once with player 5 in Firefox, on a loaded machine: in
+both, the "health" row failed because the server took player 5 out for not keeping up (12 and 22 of 30 frames a second), which
+is the machine's load, not these queries. The native numbers without the cull come from a separate run, so the comparison is across builds,
+not an interleaved A/B in one browser.
