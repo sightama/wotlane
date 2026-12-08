@@ -3651,6 +3651,24 @@ TEST(detmath_same_bits_on_every_machine)
 // packet's table of 4 sub-images x 4 mirrorings): the sprite list stays within the microprogram's 199, the alpha comes only from
 // half of pass 1's G (at most 127), and the texture's bits are the same on every machine (the SSE4.1 raster and the scalar one agree).
 // The GPU path (WOTM_GPUDUST) is checked against this raster in the game, with WOTM_DUSTCHECK.
+// the sprite loop runs the packet's count of steps (the game's: 70 normals x 4 cells) at most kMaxLoop: a thin frame's particle bytes
+// are not the game's, and a huge count where no sprite ever shows (here every alpha below 1) ends as fast as the game's
+TEST(dust_sprites_bound_the_packets_count)
+{
+    namespace dust = wotm::dust;
+    dust::Inputs in{};
+    in.P[7] = -1000.f;   // every sprite's depth, and so its alpha, below 1: none is emitted, the count alone ends the loop
+    in.nloop = 50000000u;
+    in.seed = 12345u;
+    std::vector<dust::Sprite> spr;
+    int bg[3] = {};
+    const auto t0 = std::chrono::steady_clock::now();
+    dust::sprites(in, spr, bg);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(spr.empty() && ms < 200.0);
+    CHECK(dust::kMaxLoop >= 280u);
+}
+
 TEST(dust_texture_same_bits_on_every_machine)
 {
     namespace dust = wotm::dust;
@@ -9808,6 +9826,42 @@ TEST(scenestream_matrix_goes_quantized_only_when_it_fits)
     ss::In in(bytes);
     ss::matrix(in, back);
     CHECK(!in.ok());
+}
+
+// values that fit go as halves after a flag byte; past a half's range (a point light's falloff or far position) they all go whole, never
+// as infinity; a scalar the same way
+TEST(scenestream_half_or_whole_keeps_what_a_half_cannot_hold)
+{
+    namespace ss = wotm::scenestream;
+    auto there = [](float (&v)[3], float (&back)[3]) {
+        ss::Out out;
+        ss::halfOr(out, v);
+        const std::vector<uint8_t> bytes = out.take();
+        ss::In in(bytes);
+        ss::halfOr(in, back);
+        return in.done() ? bytes.size() : size_t{0};
+    };
+    float near[3] = {1.5f, -20.25f, 0.125f}, back[3] = {};
+    CHECK(there(near, back) == 7u && back[0] == 1.5f && back[1] == -20.25f && back[2] == 0.125f);
+    float far[3] = {70000.f, -1e6f, 0.3f};
+    CHECK(there(far, back) == 13u && back[0] == 70000.f && back[1] == -1e6f && back[2] == 0.3f);
+    float fall = 2e5f, fallBack = 0.f;
+    ss::Out out;
+    ss::halfOr(out, fall);
+    const std::vector<uint8_t> bytes = out.take();
+    ss::In in(bytes);
+    ss::halfOr(in, fallBack);
+    CHECK(in.done() && fallBack == 2e5f);
+    std::vector<uint8_t> bad = bytes;
+    bad[0] = 2;
+    ss::In badIn(bad);
+    ss::halfOr(badIn, fallBack);
+    CHECK(!badIn.ok());
+    // a frame is recorded from a const snapshot (DrawItem's point lights)
+    const float constFar[3] = {70000.f, 1.f, 2.f}, constFall = 2e5f;
+    ss::Out constOut;
+    ss::halfOr(constOut, constFar), ss::halfOr(constOut, constFall);
+    CHECK(constOut.take().size() == 13u + 5u);
 }
 
 // raw bytes (a thin frame's particle RAM ranges) go as they are, and a read past the end fails without touching the destination

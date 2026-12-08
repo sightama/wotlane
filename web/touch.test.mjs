@@ -9,8 +9,9 @@ const { LAYOUT, SCALE_RANGE, TOUCH_MIN, unitFor, rectOf, clampSettings, loadSett
 const { STD } = require('./pads.js');
 
 const buttons = LAYOUT.filter((b) => b.press.length > 0);
-// landscape phones as the browser shows them (Pixel 9 Pro XL first; iPhone 15 734x343, iPhone 12 mini 712x325, Pixel 10 756x308), a desktop window
-const SCREENS = [[998, 448], [915, 412], [800, 360], [640, 360], [667, 375], [734, 343], [712, 325], [756, 308], [1280, 720]];
+// landscape phones as the browser shows them (Pixel 9 Pro XL first; iPhone 15 734x343, iPhone 12 mini 712x325, Pixel 10 756x308,
+// iPhone SE 568x320), a desktop window
+const SCREENS = [[998, 448], [915, 412], [800, 360], [640, 360], [667, 375], [734, 343], [712, 325], [756, 308], [568, 320], [1280, 720]];
 
 // round controls are circles (a thumb hits the circle, not its bounding box); the rest are rectangles
 function touching(a, b) {

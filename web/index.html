@@ -46,10 +46,12 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 </script>
 <link rel="modulepreload" href="front.js">
 <link rel="modulepreload" href="enter_key.js">
+<link rel="modulepreload" href="name_field.js">
 <link rel="modulepreload" href="lobby.js">
 <link rel="modulepreload" href="hold_note.js">
 <link rel="modulepreload" href="server_path.js">
 <link rel="modulepreload" href="world.js">
+<link rel="modulepreload" href="vote_panel.js">
 <link rel="modulepreload" href="rate.js">
 <link rel="modulepreload" href="creations_ui.js">
 <link rel="modulepreload" href="creations.js">
@@ -78,6 +80,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
 <link rel="modulepreload" href="voice_mixer.js">
 <link rel="modulepreload" href="voice_space.js">
 <link rel="modulepreload" href="voice_keys.js">
+<link rel="modulepreload" href="touch_room.js">
 <style>
   :root { color-scheme: dark; --bg: #0b0b0d; --panel: #16161a; --fg: #d8d8dc; --dim: #8b8b94; --accent: #e0592a; --accent-fill: #c8461a; --accent-fill-hover: #b83f15; --field-line: #6a6a74; --target: 24px; --line: #2a2a30; --good: #3fb950; --warn: #d29922; --bad: #f85149; --bar-fill: #e0592a; --bar-track: #2e2e36; }
   @media (pointer: coarse), (any-pointer: coarse) { :root { --target: 44px; } }
@@ -166,15 +169,39 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #kdList { margin: 0; padding: 6px 12px; list-style: none; background: rgba(11, 11, 13, .8); border-radius: 10px; font-size: clamp(14px, 3.6vw, 18px); color: #fff; pointer-events: none; }
   #kdList li { display: flex; gap: 12px; justify-content: space-between; white-space: nowrap; }
   #kdList li.you { color: var(--accent); font-weight: 700; }
-  #vote { padding: 6px 10px; background: rgba(11, 11, 13, .8); border-radius: 10px; color: #fff; text-align: center; pointer-events: none; }
-  #voteLine { margin: 0 0 4px; font-size: clamp(13px, 3.4vw, 16px); }
-  #voteChoices { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; }
+  /* right edge, vertically centred, over the game: the vote on the next city (web/vote_panel.js), clear of the middle third of the view and
+     of the versus HUD's health bars at the top. On the touch controls vote_panel.js places it where it covers none of them: a three column
+     grid in the face buttons' third (never the stick's side), else with shorter buttons (compact), else one slim row at the top (strip);
+     pointer-events only on the buttons; on desktop a column that scrolls when the window is too short */
+  #vote { position: absolute; z-index: 6; right: 8px; top: 50%; translate: 0 -50%; width: min(240px, calc(33vw - 16px)); max-height: calc(100% - 16px); overflow-y: auto; display: grid; gap: 4px;
+          padding: 6px 8px; background: rgba(11, 11, 13, .8); border-radius: 10px; color: #fff; pointer-events: none; }
+  #voteLine { margin: 0; font-size: clamp(13px, 3.4vw, 15px); }
+  #voteChoices { display: grid; gap: 4px; }
   #voteChoices button { pointer-events: auto; min-height: var(--target); min-width: var(--target); padding: 2px 10px; border-radius: 16px; background: rgba(11, 11, 13, .72);
-    color: #fff; border: 1px solid rgba(255, 255, 255, .4); font-size: clamp(13px, 3.4vw, 16px); }
+    color: #fff; border: 1px solid rgba(255, 255, 255, .4); font-size: clamp(13px, 3.4vw, 16px); text-align: left; }
   #voteChoices button[data-key]::before { content: attr(data-key); display: inline-block; min-width: 1.4em; margin-right: 6px; padding: 0 4px; border-radius: 4px;
     background: rgba(255, 255, 255, .22); font-family: ui-monospace, monospace; font-weight: bold; }   /* the key that votes, outside the button's text */
   #voteChoices button.leading { border-color: #fff; }
   #voteChoices button.mine { background: var(--accent); color: #000; border-color: var(--accent); }
+  #vote.touch { right: auto; translate: none; width: calc(33vw - 16px); grid-template-columns: repeat(3, 1fr); padding: 2px; }
+  #vote.touch.strip { width: max-content; grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: max-content; overflow-x: auto; overflow-y: hidden; }
+  #vote.touch #voteChoices { display: contents; }
+  #vote.touch #voteLine { align-self: center; padding: 0 4px; font-size: 12px; line-height: 1.2; }
+  #vote.touch #voteChoices button { padding: 2px 4px; font-size: 12px; line-height: 1.15; text-align: center; }
+  #vote.touch #voteChoices button::before { content: none; }   /* a tap votes: no key to show */
+  #vote.touch.compact #voteChoices button { min-height: 32px; }
+  #vote.touch.strip #voteLine, #vote.touch.strip #voteChoices button { font-size: 11px; white-space: nowrap; }   /* slim: fits between the top row and the stick */
+  #vote.touch.strip #voteChoices button { min-height: 0; min-width: 0; height: 24px; padding: 0 8px; }
+  #stage:has(#tpPanel:not([hidden])) #touchpad { z-index: 7; }   /* the touch controls' settings panel, while open, over the vote and the counter */
+  #stage[inert] #vote { visibility: hidden; }
+  /* the last resort where no shape of the vote fits among the touch controls: a small Vote button (web/vote_panel.js) that opens the cities
+     over the face buttons' controls and folds them after a vote or a second tap */
+  #vote.button:not(.open) { display: none; }
+  #vote.button.open { z-index: 8; background: rgba(11, 11, 13, .94); }
+  #voteOpen { position: absolute; z-index: 8; min-height: 32px; min-width: 44px; padding: 0 6px; border-radius: 10px; font: 700 12px system-ui, sans-serif;
+    color: #fff; background: rgba(11, 11, 13, .8); border: 2px solid var(--accent); }
+  #voteOpen[aria-expanded="true"] { background: var(--accent); color: #000; }
+  #stage[inert] #voteOpen { visibility: hidden; }
   @media (pointer: coarse), (any-pointer: coarse) { #kd { top: calc(18% + 4px); } }   /* below the touch buttons' top row (touch.js ZONE.top) */
   #stage[inert] #kd { visibility: hidden; }
   /* bottom middle, over the game: who holds an online match back and what it looks like (web/hold_note.js). Small, never takes a press
@@ -234,6 +261,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #frontMsg.problem { color: var(--fg); border: 1px solid var(--warn); border-radius: 8px; padding: 10px 12px; font-size: 15px; }
   label { color: var(--dim); font-size: 12px; display: grid; gap: 4px; }
   input, select, textarea { background: #0e0e11; color: var(--fg); border: 1px solid var(--field-line); border-radius: 8px; padding: 7px 10px; font: inherit; }
+  input[aria-invalid="true"] { border-color: var(--bad); box-shadow: 0 0 0 2px var(--bad); }
   textarea { resize: vertical; }
   #rules { display: flex; gap: 0 20px; align-items: center; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 4px 12px 8px; min-width: 0; }
   #rules legend { color: var(--dim); font-size: 12px; padding: 0 6px; }
@@ -254,6 +282,16 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #choose .online h2, .listhead h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
   .online > .hint { margin: 2px 0 -4px; color: var(--dim); font-size: 12px; }
   #worldStatus { margin: -4px 0 0; color: var(--dim); font-size: 13px; text-align: center; }
+  /* a phone held sideways: no banner or tagline, and the choices in two columns (playing here on the left, Play online on the right), so
+     Single player, the world and Host all show without scrolling */
+  @media (orientation: landscape) and (max-height: 500px) and (min-width: 640px) {
+    #front { padding-top: 8px; }
+    #home { width: min(820px, 100%); padding: 12px 16px; gap: 8px; }
+    #home .banner, #home .tagline { display: none; }
+    #choose { grid-template-columns: 1fr 1fr; grid-template-rows: repeat(4, auto) 1fr; column-gap: 16px; row-gap: 8px; align-items: start; }
+    #choose > :not(.online) { grid-column: 1; }
+    #choose .online { grid-column: 2; grid-row: 1 / span 5; border-top: 0; padding-top: 0; gap: 8px; }   /* the empty last row takes its extra height */
+  }
   .joinrow { display: flex; gap: 8px; }
   .joinrow input { flex: 1; min-width: 0; width: 0; }
   .listhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -284,17 +322,25 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #chatLog:empty { display: none; }
   #members li[data-speaking] .who { color: var(--good); }
   #members li[data-speaking] .who::after { content: " (speaking)"; }
-  #voiceBadge { position: absolute; left: 8px; bottom: 8px; margin: 0; padding: 2px 8px; border-radius: 10px; font-size: 12px; color: #b4b4bc;
-    background: rgba(0, 0, 0, 0.5); pointer-events: none; }
+  /* voice chat in the fight: the Voice menu and Mute mic over the badge at the bottom left (above the mouse hint while it shows); on a
+     touch screen VOICE, MIC and TALK take spots clear of the touch controls (web/voice_keys.js) */
+  #voiceHud { position: absolute; z-index: 6; left: 8px; bottom: 8px; display: grid; gap: 4px; justify-items: start; max-width: calc(100% - 16px); pointer-events: none; }
+  #mouseHint:not([hidden]) ~ #voiceHud { bottom: 48px; }
+  #voiceHud .row { gap: 4px; }
+  #voiceMenu, #voiceMic, #voiceSheet { pointer-events: auto; }
+  #voiceBadge { margin: 0; padding: 2px 8px; border-radius: 10px; font-size: 12px; color: #b4b4bc; background: rgba(0, 0, 0, 0.5); }
   #voiceBadge.talking { color: #fff; background: rgba(40, 140, 70, 0.8); }
-  #stage:fullscreen #voiceBadge, #stage[inert] #voiceBadge { display: none; }
-  /* the mic button sits over the badge; on a touch screen it and TALK take spots clear of the touch controls (web/voice_keys.js) */
-  #voiceMic { position: absolute; z-index: 6; left: 8px; bottom: 34px; min-height: var(--target); padding: 2px 10px; border-radius: 10px; font-size: 12px; }
+  #stage:fullscreen #voiceBadge, #stage[inert] #voiceHud { display: none; }
+  #voiceMenu, #voiceMic { min-height: var(--target); padding: 2px 10px; border-radius: 10px; font-size: 12px; background: rgba(0, 0, 0, 0.6); }
+  #voiceMenu.touch, #voiceMic.touch { position: fixed; z-index: 6; min-height: 0; padding: 0; }   /* sized by their spots */
   #voiceMic[aria-pressed="true"] { color: #fff; background: rgba(160, 40, 40, 0.85); }
-  #voiceTalk { position: absolute; z-index: 6; border-radius: 10px; font: 700 14px system-ui, sans-serif; color: #fff; background: rgba(30, 30, 36, .75);
+  #voiceSheet { display: grid; gap: 6px; justify-items: start; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: rgba(11, 11, 13, .92); max-width: min(340px, 100%); }
+  #voiceSheet.touch { position: fixed; z-index: 8; max-width: none; overflow-y: auto; align-content: start; }
+  #voiceHud.menu { z-index: 8; }
+  #voiceTalk { position: absolute; z-index: 6; padding: 0; border-radius: 10px; font: 700 14px system-ui, sans-serif; color: #fff; background: rgba(30, 30, 36, .75);
     border: 2px solid rgba(255, 255, 255, .7); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-  #stage[inert] #voiceMic, #stage[inert] #voiceTalk { display: none; }
-  @media (orientation: portrait) and (pointer: coarse) { #voiceTalk, #voiceMic.touch { display: none; } }
+  #stage[inert] #voiceTalk { display: none; }
+  @media (orientation: portrait) and (pointer: coarse) { #voiceTalk, #voiceMic.touch, #voiceMenu.touch { display: none; } }
   #lobbyList[inert] { opacity: .5; }
   #lobbies { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; min-height: 1.4em; }
   #lobbies li { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
@@ -397,13 +443,24 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
     <div id="stall" hidden><p id="stallText"></p><p id="stallNote">The match is paused until they are back.</p>
       <div class="row"><button id="keepWaiting" class="main">Keep waiting</button><button id="leaveMatch">Leave the match</button></div></div></div>
   <div id="kd" hidden><button id="kdMain" type="button" aria-expanded="false" aria-controls="kdList" aria-label="Your kills and deaths. Press for the standings."></button>
-    <ol id="kdList" hidden aria-label="Standings"></ol>
-    <div id="vote" hidden role="group" aria-labelledby="voteLine"><p id="voteLine"></p><div id="voteChoices"></div></div></div>
+    <ol id="kdList" hidden aria-label="Standings"></ol></div>
+  <div id="vote" hidden role="group" aria-labelledby="voteLine"><p id="voteLine"></p><div id="voteChoices"></div></div>
+  <button id="voteOpen" type="button" hidden aria-expanded="false" aria-controls="vote">Vote</button>
   <div id="hold" hidden role="status" aria-live="polite"><div><p id="holdHead"></p><p id="holdDetail"></p></div></div>
   <button id="resultSave" type="button" hidden>Save result card</button>
   <p id="mouseHint" hidden role="status" aria-live="polite"></p>
-  <p id="voiceBadge" hidden role="status"></p>
-  <button id="voiceMic" type="button" hidden aria-pressed="false">Mute mic</button>
+  <div id="voiceHud" hidden>
+    <div id="voiceSheet" hidden role="group" aria-label="Voice chat">
+      <button id="voiceSheetToggle" type="button">Turn voice on</button>
+      <fieldset class="voiceMode"><legend>How you talk</legend>
+        <label><input type="radio" name="voiceModeHud" value="ptt"> Push to talk</label>
+        <label><input type="radio" name="voiceModeHud" value="open"> Open mic (always on)</label></fieldset>
+      <button id="voiceSheetHide" type="button">Hide voice chat</button>
+      <button id="voiceSheetClose" type="button">Close</button>
+    </div>
+    <div class="row"><button id="voiceMenu" type="button" aria-expanded="false" aria-controls="voiceSheet">Voice</button><button id="voiceMic" type="button" hidden aria-pressed="false">Mute mic</button></div>
+    <p id="voiceBadge" hidden role="status"></p>
+  </div>
   <button id="voiceTalk" type="button" hidden aria-label="Hold to talk in voice chat">TALK</button>
   <div id="bar"><span id="status">Choose how to play</span><label id="volumeBar" title="Master volume"><span class="vis">Volume</span>
       <input id="volume" type="range" min="0" max="100" step="5" value="100" aria-label="Master volume"></label><button id="fullscreen" title="Fullscreen">Fullscreen</button>
@@ -466,7 +523,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
           <fieldset class="voiceMode"><legend>How you talk</legend>
             <label><input type="radio" name="voiceMode" value="ptt"> Push to talk</label>
             <label><input type="radio" name="voiceMode" value="open"> Open mic (always on)</label></fieldset>
-          <p id="voiceNote" class="hint" role="status">Talk to the players in this lobby; louder the closer their monster is in the fight. Nothing is recorded.</p>
+          <p id="voiceNote" class="hint" role="status">Voice chat turns on as you join and asks for your microphone. Talk to the players here; louder the closer their monster is in the fight. Nothing is recorded.</p>
         </div>
         <button id="voiceShow" type="button" hidden>Show voice chat</button>
       </div>
@@ -477,7 +534,8 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <ul id="chatLog" aria-live="polite"></ul>
       <div class="joinrow"><input id="chatText" maxlength="200" placeholder="Say something" aria-label="Chat message" autocomplete="off"><button id="chatSend">Send</button></div>
     </div>
-    <section id="help" hidden aria-labelledby="helpHeading">
+    <div class="row"><button id="openSettings">Settings</button><button id="openReport" hidden>Send report</button></div>
+    <section id="help" aria-labelledby="helpHeading">
       <h2 id="helpHeading">Controls</h2>
       <details id="helpFold">
         <summary>Controls <span class="hint">Keyboard and mouse, controller and touch</span></summary>
@@ -491,7 +549,6 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
         <div id="helpPanel-touch" role="tabpanel" aria-labelledby="help-touch" tabindex="0" hidden><table></table><ul></ul></div>
       </details>
     </section>
-    <div class="row"><button id="openSettings">Settings</button><button id="openReport" hidden>Send report</button></div>
     <p id="deviceNote" hidden role="note"></p>
     <p id="cloudNote" hidden role="note">This browser and your account both have new progress: choose which to keep in Settings, Saves.</p>
     <p id="firefoxTip" hidden role="note"><span id="firefoxTipText"></span> <button id="firefoxTipOk" type="button">Got it</button></p>
@@ -521,7 +578,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
         <h2>Account</h2>
         <p id="accountText"></p>
         <p id="accountMsg" class="note" role="status"></p>
-        <div class="row"><button id="signIn">Sign in</button><button id="restoreFromAccount" hidden>Restore from account</button><button id="signOut" hidden>Sign out</button>
+        <div class="row"><button id="signIn">Sign in</button><button id="restoreFromAccount" hidden>Restore from account</button><button id="useForAccount" hidden>Use this device's saves for my account</button><button id="signOut" hidden>Sign out</button>
           <button id="signOutEverywhere" hidden>Sign out on every device</button><button id="deleteAccount" hidden>Delete my account and saves</button></div>
         <div id="accountConflict" class="confirm" role="alertdialog" aria-labelledby="accountConflictText" hidden>
           <p id="accountConflictText"></p>
@@ -568,7 +625,7 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
       <h2>Push to talk</h2>
       <div class="keyrow"><span>Keyboard</span><button id="voiceTalkKey" type="button"></button><button id="voiceTalkKeyReset" type="button">Use V</button></div>
       <div class="keyrow"><span>Controller</span><button id="voicePadButton" type="button"></button><button id="voicePadClear" type="button">None</button></div>
-      <p class="note">On a touch screen, hold TALK under the L1 button in the game. Mute your microphone with the Mic button in the game, or MIC on a touch screen.</p>
+      <p class="note">On a touch screen, hold TALK in the game, on the face buttons' side of the screen. Mute your microphone with the Mic button in the game, or MIC on a touch screen.</p>
       <p id="voiceSettingsMsg" class="note" role="status"></p>
     </section>
     <p id="settingsMsg" class="note">Saved as you change them. Changes apply the next time you press Play.</p>

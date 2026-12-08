@@ -1,8 +1,10 @@
-// ABOUTME: The Saves tab's Account section: sign in (the accounts service's /api/signin page), saves that sync with the account by themselves
-// ABOUTME: (web/auto_sync.js), the choice when both sides have new progress, Restore from account, sign out, and delete my account.
+// ABOUTME: The Saves tab's Account section: sign in, saves that sync with the account by themselves (web/auto_sync.js), the player's choices
+// ABOUTME: (conflict, deleted elsewhere), Restore from account, Use this device's saves for my account, sign out, and delete my account.
 import {
-  accountsApi, syncSaves, settleConflict, settleDeleted, forgetAccount, startFresh, restoreFromAccount, deleteEverywhere,
+  accountsApi, syncSaves, settleConflict, settleDeleted, forgetAccount, startFresh, startedFresh, useForAccount, restoreFromAccount,
+  deleteEverywhere,
 } from './cloud_saves.js';
+import { readSaves, summarize } from './saves.js';
 import { gameRunningElsewhere } from './gamelock.js';
 import { autoSync, syncedText } from './auto_sync.js';
 
@@ -40,6 +42,7 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
     $('signIn').hidden = Boolean(me) || checking;
     for (const id of ['signOut', 'signOutEverywhere', 'deleteAccount']) $(id).hidden = !me;
     $('restoreFromAccount').hidden = !me?.saves;
+    $('useForAccount').hidden = !me || !startedFresh(memory, me.email);
   }
 
   function ask(conflict) {
@@ -87,7 +90,8 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
       else auto.request();   // the page showed again while this sync ran
       say(status());
     } else if (result.state === 'fresh') {
-      say('This browser started fresh. Your account keeps its saves: Restore from account brings them here.');
+      say('This browser started fresh. Your account keeps its saves: Restore from account brings them here, or Use this device\'s ' +
+        'saves for my account sends this browser\'s up in their place.');
     } else if (result.state !== 'signed-out') {
       synced = Date.now();
       downloaded = result.state === 'downloaded';
@@ -187,6 +191,20 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
       await report((await gameRunningElsewhere(navigator.locks)) ? BUSY : await restoreFromAccount({ root: await root(), api, memory }));
     },
   }));
+  $('useForAccount').addEventListener('click', async () => {
+    const here = summarize((await readSaves(await root())).entries);
+    if (!here.files) return say('This browser has no saves to send yet: play first, then send them.');
+    confirm({
+      text: `Send this browser's saves (${brief(here)}) to your account in place of its saves? Your account's saves are kept in this ` +
+        'browser as an automatic backup first, and sync carries on from here.',
+      ok: 'Use this device\'s saves',
+      // the Saves tab holds `wotlane-saves` while this runs
+      run: async () => {
+        say('Syncing...');
+        await report((await gameRunningElsewhere(navigator.locks)) ? BUSY : await useForAccount({ root: await root(), api, memory }));
+      },
+    });
+  });
   $('deleteAccount').addEventListener('click', () => confirm({
     text: `Delete your account (${email}) and every save kept on the server? This browser's saves stay here. Server backups that still ` +
       'hold them are gone within 14 days.',
@@ -215,7 +233,8 @@ export function initAccount({ confirm, refreshSaves, api = accountsApi(), memory
   return {
     savesChanged: () => auto.request(),
     state: () => (email ? 'in' : unreached ? 'checking' : 'out'),
-    startFresh: () => startFresh({ api, memory }),
+    // the account already known here: no connection needed
+    startFresh: () => startFresh({ memory, email }),
     deleteEverywhere: () => deleteEverywhere({ api, memory }),
   };
 }

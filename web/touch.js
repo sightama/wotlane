@@ -15,7 +15,7 @@ const LAYOUT = [
   { id: 'square', label: '□', does: Actions.SQUARE, press: [Pads.STD.SQUARE], anchor: 'br', x: 4.55, y: 2.95, w: 1.35, h: 1.35, cls: 'square', icon: 'square' },
   { id: 'triangle', label: '△', does: Actions.TRIANGLE, press: [Pads.STD.TRIANGLE], anchor: 'br', x: 3.3, y: 4.2, w: 1.35, h: 1.35, cls: 'triangle', icon: 'triangle' },
   { id: 'circle', label: '○', does: Actions.CIRCLE, press: [Pads.STD.CIRCLE], anchor: 'br', x: 2.05, y: 2.95, w: 1.15, h: 1.15, cls: 'circle', icon: 'circle' },
-  { id: 'special1', label: 'SP1', does: Actions.TRIANGLE_CIRCLE, together: '△ and ○', press: [Pads.STD.TRIANGLE, Pads.STD.CIRCLE], anchor: 'br', x: 0.85, y: 4.7, w: 0.95, h: 0.95, cls: 'chord' },
+  { id: 'special1', label: 'SP1', does: Actions.TRIANGLE_CIRCLE, together: '△ and ○', press: [Pads.STD.TRIANGLE, Pads.STD.CIRCLE], anchor: 'br', x: 0.85, y: 4.55, w: 0.95, h: 0.95, cls: 'chord' },
   { id: 'special2', label: 'SP2', does: Actions.CROSS_SQUARE, together: '✕ and □', press: [Pads.STD.CROSS, Pads.STD.SQUARE], anchor: 'br', x: 0.85, y: 1.2, w: 0.95, h: 0.95, cls: 'chord' },
   { id: 'l2', label: 'L2', does: Actions.L2, press: [Pads.STD.L2], anchor: 'tl', x: 1.3, y: 0.75, w: 1.9, h: 1.0, cls: 'shoulder' },
   { id: 'l1', label: 'L1', does: Actions.STRAFE_LEFT, press: [Pads.STD.L1], anchor: 'tl', x: 3.4, y: 0.75, w: 1.9, h: 1.0, cls: 'shoulder' },
@@ -47,11 +47,14 @@ const isTap = ({ ms, distance }) => ms <= TAP.ms && distance <= TAP.distance;
 // the smallest touch target each way, in CSS pixels (Apple's 44 pt; Google asks for 48 dp)
 const TOUCH_MIN = 44;
 
-// a thumb's width in pixels on a screen `vh` tall and `vw` wide: never under the smallest touch target (the Size setting shrinks it down
-// to there), and never more than LAYOUT has room for (6.5 units from the top row to the top of the right column, 13.2 across the top row)
+// the smallest thumb unit: below it the controls, each at least TOUCH_MIN, would crowd each other
+const UNIT_MIN = 38;
+
+// a thumb's width in pixels on a screen `vh` tall and `vw` wide: never under UNIT_MIN (the Size setting shrinks it down to there), and
+// never more than LAYOUT has room for (6.5 units from the top row to the top of the right column, 13.2 across the top row)
 const unitFor = (vh, scale, vw = Infinity) => {
-  const wanted = Math.min(76, Math.max(TOUCH_MIN, 0.11 * vh)) * scale;
-  return Math.max(TOUCH_MIN, Math.min(wanted, vh / 6.5, vw / 13.2));
+  const wanted = Math.min(76, Math.max(UNIT_MIN, 0.11 * vh)) * scale;
+  return Math.max(UNIT_MIN, Math.min(wanted, vh / 6.5, vw / 13.2));
 };
 
 // a control's rectangle in pixels: its size in units, but never under TOUCH_MIN each way, and a control grown that way stays on screen

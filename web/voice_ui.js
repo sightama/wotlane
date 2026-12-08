@@ -5,10 +5,11 @@ import { VoiceChat } from './voice_chat.js';
 import { VoiceMixer } from './voice_mixer.js';
 import { DEFAULT_SPACE, readPositions } from './voice_space.js';
 import {
-  GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, isTalkRelease, micSpot, padButtonLabel, padTalkHeld, parsePadButton, parseTalkCode,
-  spotRect, talkKeyLabel, talkKeyProblem, talkSpot,
+  GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, isTalkRelease, padButtonLabel, padTalkHeld, parsePadButton, parseTalkCode,
+  talkKeyLabel, talkKeyProblem,
 } from './voice_keys.js';
 import { keyNameOfCode, readBinds } from './keybinds.js';
+import { voicePlaces } from './touch_room.js';
 
 const KEY = 'wotlane.voice';
 const MAX_MUTED = 200;
@@ -19,7 +20,8 @@ function read(storage, key) {
   try { return storage?.getItem(KEY + key) ?? null; } catch { return null; }
 }
 
-// this browser's voice preferences: open mic (else push to talk), voice chat hidden (safe mode: a family browser), the push-to-talk key
+// this browser's voice preferences: open mic (else push to talk), voice chat hidden (safe mode: a family browser), declined (the player
+// refused the microphone or turned voice off: joining does not turn it on by itself), the push-to-talk key
 // (a KeyboardEvent.code) and controller button (a standard button number, or null), proximity on or off, and the radii (game units) when
 // both are numbers with near inside far
 export function voicePrefs(storage) {
@@ -28,15 +30,34 @@ export function voicePrefs(storage) {
   const near = Number(read(storage, 'Near') ?? space.near), far = Number(read(storage, 'Far') ?? space.far);
   if (near > 0 && far > near && Number.isFinite(far)) Object.assign(space, { near, far });
   return {
-    openMic: read(storage, 'OpenMic') === '1', hidden: read(storage, 'Hidden') === '1',
+    openMic: read(storage, 'OpenMic') === '1', hidden: read(storage, 'Hidden') === '1', declined: read(storage, 'Declined') === '1',
     talkCode: parseTalkCode(read(storage, 'TalkKey')), padButton: parsePadButton(read(storage, 'PadButton')), space,
   };
 }
 
+// whether joining a lobby or the world turns voice on by itself and asks for the microphone: not in safe mode (`hidden`), not after the
+// player refused or turned voice off (`declined`), not where the lobby has voice off or the browser has no voice, and not when the browser's
+// microphone permission is 'denied' (it would refuse without asking)
+export function autoVoiceStart({ hidden, declined, lobbyOff, supported, permission }) {
+  return !hidden && !declined && !lobbyOff && supported && permission !== 'denied';
+}
+
+// the toast once voice turned on by itself: how to talk (`touchFirst`: a phone, where TALK talks and MIC mutes), or that the player still
+// hears others; a player who chose open mic starts muted (start), so nothing is sent before they act
+export function voiceToast(state, prefs, touchFirst) {
+  if (!state.mic) return state.reason === 'blocked' ? 'Mic blocked: you can still hear others' : 'No microphone found: you can still hear others';
+  if (prefs.openMic) return `Voice on, mic muted (open mic): press ${touchFirst ? 'MIC' : 'Mute mic'} to unmute`;
+  return `Voice on: hold ${touchFirst ? 'TALK' : talkKeyLabel(prefs.talkCode)} to talk`;
+}
+
+// the presses that let a voice turned on by itself start its audio: a mouse press or a key, and on a phone the end of a tap or its click
+// (Safari and Chrome on a phone take a touch's pointerdown as no user activation)
+export const WAKE_EVENTS = ['pointerdown', 'keydown', 'touchend', 'click'];
+
 // the event a page's voice controls send each other when a preference changes (another tab sends 'storage')
 export const VOICE_EVENT = 'wotlane-voice';
 
-// keeps a voice preference (`name`: OpenMic, TalkKey, PadButton) in this browser and tells this page's other voice controls
+// keeps a voice preference (`name`: OpenMic, TalkKey, PadButton, Declined) in this browser and tells this page's other voice controls
 export function saveVoicePref(storage, win, name, value) {
   try { storage?.setItem(KEY + name, value); } catch { /* not kept */ }
   win.dispatchEvent(new win.CustomEvent(VOICE_EVENT));
@@ -69,7 +90,8 @@ const REASONS = { blocked: 'The microphone is blocked in this browser: you can l
 export function mountVoice({ doc, win, client, me, storage, onMembers = () => {} }) {
   const $ = (id) => doc.getElementById(id);
   const button = $('voiceToggle'), note = $('voiceNote'), badge = $('voiceBadge'), hold = $('voiceHold'), talkButton = $('voiceTalk'), micButton = $('voiceMic');
-  const modeBoxes = [...doc.querySelectorAll('input[name="voiceMode"]')];
+  const hud = $('voiceHud'), sheet = $('voiceSheet'), menuButton = $('voiceMenu'), sheetToggle = $('voiceSheetToggle');
+  const modeBoxes = [...doc.querySelectorAll('input[name="voiceMode"], input[name="voiceModeHud"]')];
   let prefs = voicePrefs(storage);
   const muted = loadMuted(storage);
   // every listener this mount adds goes with destroy(): a page that leaves and joins again mounts afresh, and must not run two sessions
@@ -80,27 +102,38 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   let hidden = prefs.hidden;   // safe mode: this browser hides voice chat until the player shows it again
   const intro = note.textContent;
   let match = null;   // the match's seats, kept for a voice turned on during it
+  let gone = false;   // destroyed: the lobby was left
   const held = new Set();   // what holds push to talk down: 'key', 'pad', the lobby's hold button, the touch TALK button
   $('voicePanel').hidden = !win.RTCPeerConnection;
 
   // the touch buttons take their spots while the touch controls show (web/touch.js), in the controls' own unit
   const touch = () => win.wotTouch?.overlay;
   const talkHint = () => `hold ${touch()?.visible ? 'TALK' : talkKeyLabel(prefs.talkCode)} to talk`;
-  const place = (el, spot) => {
-    const r = spotRect(spot, win.innerWidth, win.innerHeight, touch().u);
-    Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, bottom: 'auto' });
+  // a touch button at its place (web/touch_room.js), or hidden where the screen has no room for it
+  const place = (el, r) => {
+    if (!r) return void (el.hidden = true);
+    const w = r.right - r.left;   // the label fits the width: VOICE, the longest, is about 4.4 letters of its font size wide
+    Object.assign(el.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${w}px`, height: `${r.bottom - r.top}px`, bottom: 'auto',
+      fontSize: `${Math.min(14, Math.max(9, (w - 8) / 4.4))}px` });
   };
+  // a label written only when it changes: a new text node under a press that is going on makes Safari drop its click (show() runs four times
+  // a second, and on every press)
+  const label = (el, text) => { if (el.textContent !== text) el.textContent = text; };
   const show = () => {
-    button.textContent = chat ? 'Voice chat: on' : 'Voice chat: off';
+    label(button, chat ? 'Voice chat: on' : 'Voice chat: off');
     button.setAttribute('aria-pressed', chat ? 'true' : 'false');
-    button.disabled = unsupported || lobbyOff;
+    button.disabled = sheetToggle.disabled = unsupported || lobbyOff;
+    label(sheetToggle, chat ? 'Turn voice off' : 'Turn voice on');
+    hud.hidden = gone || hidden || !win.RTCPeerConnection;
+    if (hud.hidden) sheet.hidden = true;
+    menuButton.setAttribute('aria-expanded', String(!sheet.hidden));
     $('voiceControls').hidden = hidden;
     $('voiceShow').hidden = !hidden;
     for (const box of modeBoxes) box.checked = box.value === (prefs.openMic ? 'open' : 'ptt');
     const talking = !!(mic && !chat?.micMuted && (chat?.talking || chat?.openMic));
     const talk = !mic ? 'listening only' : chat?.micMuted ? 'mic muted' : chat?.openMic ? 'open mic' : chat?.talking ? 'talking' : talkHint();
     badge.hidden = !chat;
-    badge.textContent = `Voice: ${talk}`;
+    label(badge, `Voice: ${talk}`);
     badge.classList.toggle('talking', talking);
     const pushToTalk = !!(chat && mic && !chat.openMic);
     hold.hidden = !pushToTalk;
@@ -109,15 +142,33 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     talkButton.hidden = !(pushToTalk && onTouch);
     talkButton.classList.toggle('talking', pushToTalk && chat.talking && !chat.micMuted);
     micButton.hidden = !(chat && mic);
-    micButton.textContent = chat?.micMuted ? 'Unmute mic' : 'Mute mic';
+    const micText = chat?.micMuted ? 'Unmute mic' : 'Mute mic';
     micButton.setAttribute('aria-pressed', chat?.micMuted ? 'true' : 'false');
     micButton.classList.toggle('touch', onTouch);
+    menuButton.classList.toggle('touch', onTouch);
+    menuButton.hidden = false;   // until place() finds no room for it
+    label(menuButton, onTouch ? 'VOICE' : 'Voice');
     if (onTouch) {
-      const mirror = !!touch().settings?.mirror;
-      if (!talkButton.hidden) place(talkButton, talkSpot(mirror));
-      if (!micButton.hidden) place(micButton, micSpot(mirror));
-      micButton.textContent = chat?.micMuted ? 'MIC off' : 'MIC';
-    } else micButton.removeAttribute('style');
+      const places = voicePlaces(doc, touch());
+      if (!talkButton.hidden) place(talkButton, places.talk);
+      if (!micButton.hidden) place(micButton, places.mic);
+      place(menuButton, places.menu);
+      label(micButton, chat?.micMuted ? 'MIC off' : 'MIC');
+      // the menu opens over the controls of the face buttons' third, never over the stick's zone (it floats under the thumb), above or
+      // below VOICE, where there is more room, so VOICE stays free to fold it (the menu scrolls when it is taller than that room)
+      const width = win.innerWidth / 3 - 16, vh = win.innerHeight, voice = places.menu ?? { top: vh, bottom: vh };
+      const above = voice.top - 4 - 8, below = vh - 8 - (voice.bottom + 4);
+      Object.assign(sheet.style, { left: touch().settings?.mirror ? '8px' : `${win.innerWidth - 8 - width}px`, width: `${width}px`,
+        ...(above >= below ? { top: 'auto', bottom: `${vh - voice.top + 4}px`, maxHeight: `${above}px` }
+          : { top: `${voice.bottom + 4}px`, bottom: 'auto', maxHeight: `${below}px` }) });
+    } else {
+      label(micButton, micText);
+      micButton.removeAttribute('style');
+      menuButton.removeAttribute('style');
+      sheet.removeAttribute('style');
+    }
+    sheet.classList.toggle('touch', onTouch);
+    hud.classList.toggle('menu', !sheet.hidden);   // the open menu is drawn over TALK and the touch controls
   };
 
   // push to talk is down while anything holds it
@@ -154,9 +205,10 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     }
   };
 
-  async function start() {
+  // `auto`: voice turned on by itself on joining; a toast says how to talk or that the microphone was refused
+  async function start({ auto = false } = {}) {
     ctx = new win.AudioContext({ latencyHint: 'interactive' });
-    ctx.resume?.();   // inside the click: the autoplay policy lets it run
+    ctx.resume?.().catch(() => {});   // inside the click: the autoplay policy lets it run (voice turned off at once closes it first)
     mixer = new VoiceMixer(ctx, {
       attach: (stream) => {
         const el = doc.createElement('audio');
@@ -177,12 +229,15 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     for (const name of muted) chat.muted.add(name);
     if (match) chat.setMatch(match);
     chat.setOpenMic(prefs.openMic);
+    if (auto && prefs.openMic) chat.setMicMuted(true);   // never sending before the player acts: open mic turned on by itself starts muted
     client.onVoice = (v) => chat?.voice(v);
     show();
     const session = chat;
     const state = await session.start();
     if (chat !== session) return;   // turned off (or the lobby left) while the browser asked about the microphone
     mic = state.mic;
+    if (state.reason === 'blocked') saveVoicePref(storage, win, 'Declined', '1');   // not asked again on the next join
+    if (auto) win.wotTouch?.overlay?.toast(voiceToast(state, prefs, !win.matchMedia?.('(any-pointer: fine)').matches));
     note.textContent = state.mic ? noteFor() : REASONS[state.reason];
     show();
     onMembers();
@@ -229,7 +284,22 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
     }
     note.textContent = win.friendlyError?.(text) ?? text;
   };
-  on(button, 'click', () => (chat ? stop() : start()));
+  // the player turns voice on or off: off is remembered (joining no longer turns it on), on forgets that
+  const toggleByPlayer = () => {
+    saveVoicePref(storage, win, 'Declined', chat ? '1' : '0');
+    return chat ? stop() : start();
+  };
+  on(button, 'click', toggleByPlayer);
+  on(sheetToggle, 'click', toggleByPlayer);
+  const fold = () => { sheet.hidden = true; show(); };
+  on(menuButton, 'click', () => { sheet.hidden = !sheet.hidden; show(); });
+  on($('voiceSheetClose'), 'click', fold);
+  // a press anywhere but the menu and VOICE folds the open menu (the press still does what it does there)
+  on(doc, 'pointerdown', (e) => { if (!sheet.hidden && !sheet.contains(e.target) && !menuButton.contains(e.target)) fold(); }, true);
+  on($('voiceSheetHide'), 'click', () => setHidden(true));
+  // a voice turned on by itself after a reload has no click behind it: its audio starts on the player's first press
+  const wake = () => { if (ctx?.state === 'suspended') ctx.resume?.().catch(() => {}); };   // closed meanwhile: nothing to wake
+  for (const type of WAKE_EVENTS) on(win, type, wake, true);
   const setHidden = (on) => {
     hidden = on;
     try { storage?.setItem(KEY + 'Hidden', on ? '1' : '0'); } catch { /* not kept */ }
@@ -244,6 +314,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
   on(win, 'keyup', (e) => { if (isTalkRelease(e, prefs.talkCode)) setHeld('key', false); }, true);   // any release of the key lets go
   on(win, 'blur', letGo);   // a release the page never saw
   on(doc, 'visibilitychange', () => { if (doc.visibilityState === 'hidden') letGo(); });
+  on(win, 'resize', show);   // the touch buttons take their places again at once
   on(win, 'storage', prefsChanged);   // the radii or a switch changed in another tab (read once, not per frame)
   on(win, VOICE_EVENT, prefsChanged);
   holdToTalk(hold, 'hold');
@@ -253,7 +324,7 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
 
   // read by tools/browser_mp_test/voice.mjs and the diagnostics: never an address
   win.wotmVoice = {
-    state: () => ({ on: !!chat, mic, talking: !!chat?.talking, micMuted: !!chat?.micMuted, micLive: !!chat?.track?.enabled, openMic: !!chat?.openMic, peers: chat?.transport.peers() ?? [] }),
+    state: () => ({ on: !!chat, mic, audio: ctx?.state ?? null, talking: !!chat?.talking, micMuted: !!chat?.micMuted, micLive: !!chat?.track?.enabled, openMic: !!chat?.openMic, peers: chat?.transport.peers() ?? [] }),
     stats: () => chat?.transport.stats() ?? Promise.resolve([]),
     level: (name) => mixer?.level(name) ?? 0,
     heard: (name) => mixer?.heard(name) ?? 0,
@@ -278,8 +349,16 @@ export function mountVoice({ doc, win, client, me, storage, onMembers = () => {}
       });
       return [b];
     },
+    // voice on by itself, as the player joins, unless autoVoiceStart says no (the browser's microphone permission read first)
+    async autoStart() {
+      const permission = await win.navigator.permissions?.query({ name: 'microphone' }).then((p) => p.state).catch(() => 'prompt') ?? 'prompt';
+      const p = voicePrefs(storage);
+      if (gone || chat || !autoVoiceStart({ hidden, declined: p.declined, lobbyOff, supported: !!win.RTCPeerConnection && !unsupported, permission })) return;
+      await start({ auto: true });
+    },
     // voice off and the page's listeners gone (the lobby was left)
     destroy() {
+      gone = true;
       stop();
       mounted.abort();
       client.onVoice = null;
