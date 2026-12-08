@@ -6,7 +6,7 @@
 
 namespace wotm::fightbook
 {
-inline constexpr int kMaxSlots = 16;
+inline constexpr int kMaxSlots = 24;
 
 class Book
 {

@@ -33,7 +33,7 @@ namespace wotm_modifiers
     constexpr uint32_t kAnimStart = wotm::fn::animationStart__FG11_animHandleb, kAnimStartReverse = wotm::fn::animationStartReverse__FG11_animHandleb,
                        kAnimTransition = wotm::fn::animationTransitionInto__FR11_animHandlefii,
                        kAnimSetSpeed = wotm::fn::animationSetSpeed__FG11_animHandlef, kBlendSetSpeed = wotm::fn::setSpeed__9AnimBlendf;
-    constexpr uint32_t kMaxMonsters = 8u, kMonsterAnims = 0x1CF0u, kNumMonsterAnims = 0x12Cu, kHandleSize = 0x10u;   // TheGame::m_monsters[8], Monster::m_anims
+    constexpr uint32_t kMonsterAnims = 0x1CF0u, kNumMonsterAnims = 0x12Cu, kHandleSize = 0x10u;   // Monster::m_anims
     // _animControlNode (include/hieri_types.h): the clip's clock and whether it runs
     constexpr uint32_t kClipStartField = 0x14u, kClipStartTime = 0x18u, kClipDeltaTime = 0x1Cu, kClipActive = 0x28u;
     PS2Runtime::RecompiledFunction g_origInitAfterDbLoad = nullptr, g_origUserintMain = nullptr, g_origFootMotion = nullptr,
@@ -118,11 +118,15 @@ namespace wotm_modifiers
     bool monsterInstance(uint8_t *rdram, uint32_t ci)
     {
         const uint32_t game = FAST_READ32(wotm::sym::game) & 0x1FFFFFFFu;
-        if (!ci || !ramOk(game + kGameMonsters, 4u * kMaxMonsters))
+        const uint32_t n = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+        if (!ci || !ramOk(game + kGameMonsters, 4u * wotm::bigfight::kRetailSlots))
             return false;
-        for (uint32_t i = 0; i < kMaxMonsters; ++i)
+        for (uint32_t i = 0; i < n; ++i)
         {
-            const uint32_t mon = FAST_READ32(game + kGameMonsters + 4u * i) & 0x1FFFFFFFu;
+            const uint32_t entry = wotm::bigfight::monsterEntryAddr(game, i);
+            if (!ramOk(entry, 4u))
+                continue;
+            const uint32_t mon = FAST_READ32(entry) & 0x1FFFFFFFu;
             if (!mon || !ramOk(mon + kMonsterAnims, kNumMonsterAnims * kHandleSize))
                 continue;
             for (uint32_t a = 0; a < kNumMonsterAnims; ++a)

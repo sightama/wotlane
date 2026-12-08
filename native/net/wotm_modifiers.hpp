@@ -71,7 +71,7 @@ inline bool bodyInRam(uint32_t ramSize, uint32_t m) { return m >= 0x1000u && m <
 class BodyScope
 {
 public:
-    static constexpr int kMaxMonsters = 16;
+    static constexpr int kMaxMonsters = 24;
     // Scales the monsters at addrs[0..n) (guest addresses) by milli[i]/1000 unless `depth` says a scope is open already (then this one does nothing).
     // A factor of 1000 and an address that is no monster are left alone. The addresses are copied: the caller's table may change meanwhile.
     BodyScope(uint8_t *ram, uint32_t ramSize, int &depth, const uint32_t *addrs, const int *milli, int n) : ram_(ram), depth_(depth)

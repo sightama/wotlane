@@ -78,6 +78,23 @@ inline uint32_t slotAddr(uint32_t game, uint32_t i)
 {
     return i < kRetailSlots ? game + 0xB80u + i * kSlotStride : kExtraSlots + (i - kRetailSlots) * kSlotStride;
 }
+// Maps a Monster guest pointer `m` to its slot index (0..numSlots-1), or -1 if it is not one of TheGame's slots
+inline int slotOfAddr(uint32_t game, uint32_t m, uint32_t numSlots, bool past16)
+{
+    m &= 0x1FFFFFFFu;
+    const uint32_t cap = std::min<uint32_t>(numSlots, past16 ? kMaxSlots24 : kRetailSlots);
+    const uint32_t retailN = std::min<uint32_t>(cap, kRetailSlots);
+    const uint32_t retailBase = game + 0xB80u;
+    if (m >= retailBase && m < retailBase + retailN * kSlotStride && (m - retailBase) % kSlotStride == 0u)
+        return static_cast<int>((m - retailBase) / kSlotStride);
+    if (past16 && cap > kRetailSlots)
+    {
+        const uint32_t extraN = cap - kRetailSlots;
+        if (m >= kExtraSlots && m < kExtraSlots + extraN * kSlotStride && (m - kExtraSlots) % kSlotStride == 0u)
+            return static_cast<int>(kRetailSlots + (m - kExtraSlots) / kSlotStride);
+    }
+    return -1;
+}
 inline uint32_t monsterEntryAddr(uint32_t game, uint32_t i)
 {
     return i < kRetailSlots ? game + 0x120380u + 4u * i : kExtraMonsters + 4u * (i - kRetailSlots);
