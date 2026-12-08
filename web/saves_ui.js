@@ -161,7 +161,7 @@ export function initSaves() {
       return confirm({
         text: `${text} Start fresh: this device starts over and your account keeps its saves as a backup (Restore from account brings ` +
           'them back). Delete everywhere: this device\'s saves and your account\'s go; other signed-in devices ask whether to clear ' +
-          `theirs too or send them up. ${backedUp}`,
+          `theirs too or send them up.${navigator.onLine ? '' : ' You are offline: Delete everywhere needs a connection.'} ${backedUp}`,
         ok: 'Start fresh on this device (your account keeps a backup)',
         run: deleteHere(() => account.startFresh()),
         alt: { ok: 'Delete everywhere (this device and your account)', run: deleteHere(() => account.deleteEverywhere()) },

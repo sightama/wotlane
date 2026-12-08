@@ -6,7 +6,9 @@ const HelpRows = typeof module !== 'undefined' && module.exports
   ? { ...require('./controls.js'), touchRows: require('./touch.js').touchRows }
   : { controlRows: globalThis.controlRows, padRows: globalThis.padRows, touchRows: globalThis.wotTouchRows, voiceRows: globalThis.voiceRows };
 
-const VOICE_NOTE = 'The voice chat rows are the defaults: change them, or pick push to talk or open mic, in Settings, Voice.';
+const VOICE_NOTE = 'Voice chat turns on as you join a lobby or the world and asks for your microphone (you can say no and still hear others). '
+  + 'In a fight, the Voice button at the bottom left (VOICE on a phone) turns it on or off, picks push to talk or open mic, and hides it. '
+  + 'The voice chat rows are the defaults: change them in Settings, Voice.';
 
 // one tab per way to play: its column headings, its rows (the game's, then voice chat's) and what the table cannot show
 function helpTabs() {
@@ -54,7 +56,7 @@ function fillHelpTable(document, table, tab) {
 }
 
 // fills the section's tables and notes, wires the tabs (arrow keys move between them, Home and End go to the first and last) and opens the
-// first one; the section shows once it is filled, open on a wide screen
+// first one; the section opens on a wide screen
 function mountControlsHelp(document, matchMedia) {
   const tabs = helpTabs();
   const $ = (id) => document.getElementById(id);
@@ -81,7 +83,6 @@ function mountControlsHelp(document, matchMedia) {
   });
   show(firstHelpTab(matchMedia));
   $('helpFold').open = openAtStart(matchMedia);
-  $('help').hidden = false;
 }
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { helpTabs, firstHelpTab, openAtStart, mountControlsHelp };

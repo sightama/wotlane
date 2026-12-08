@@ -14,6 +14,9 @@
 namespace wotm::dust {
 
 constexpr int kSide = 64;   // the texture: CT32 64x64, four 32x32 cells
+// the most steps of the sprite loop: the game's packets ask 70 normals x 4 cells; a count read from bytes that are not the game's (a
+// thin frame's particle bytes) is held to this
+constexpr uint32_t kMaxLoop = 1024;
 
 // What the packet and the game's tables give one regeneration (Scene::dustTexture reads them from RAM)
 struct Inputs {
@@ -65,7 +68,7 @@ inline void sprites(const Inputs &in, std::vector<Sprite> &spr, int bg[3]) {
     const float fwd[3] = {ctx[0][3], ctx[1][3], ctx[2][3]};
     static const float kCenter[4][2] = {{2032, 2032}, {2064, 2032}, {2032, 2064}, {2064, 2064}};   // cells on the GS screen (2016 = texel 0)
     float r21[3] = {h[0] - 1.5f, h[1] - 1.5f, h[2] - 1.5f};
-    int left = int(in.nloop), vi5 = 29;
+    int left = int(std::min(in.nloop, kMaxLoop)), vi5 = 29;
     bool full = false;
     while (left > 0 && !full) {
         float t = P[3] + h[3];

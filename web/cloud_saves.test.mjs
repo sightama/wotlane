@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { Dir } from './fakefs.mjs';
 import { readSaves, listAutoBackups, clearSaves } from './saves.js';
 import {
-  savesHash, plan, accountsApi, syncSaves, settleConflict, settleDeleted, forgetAccount, startFresh, restoreFromAccount, deleteEverywhere,
+  savesHash, plan, accountsApi, syncSaves, settleConflict, settleDeleted, forgetAccount, startFresh, startedFresh, useForAccount,
+  restoreFromAccount, deleteEverywhere,
 } from './cloud_saves.js';
 import { Store } from '../accounts/store.mjs';
 import { createAccountsServer } from '../accounts/server.mjs';
@@ -112,7 +113,10 @@ test('start fresh: nothing comes down or goes up until Restore from account brin
   await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem });
   await syncSaves({ root: phone, api: phoneApi, memory: phoneMem });
   await clearSaves(phone);
-  await startFresh({ api: phoneApi, memory: phoneMem });
+  assert.equal(startedFresh(phoneMem, 'ana@example.com'), false);
+  startFresh({ memory: phoneMem, email: 'ana@example.com' });
+  assert.equal(startedFresh(phoneMem, 'ana@example.com'), true);
+  assert.equal(startedFresh(phoneMem, 'bia@example.com'), false);
   assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'fresh');
   assert.equal(await tokensOf(phone), null, 'an empty browser that started fresh downloaded');
   await put(laptop, 'save.json', save(200));
@@ -127,6 +131,54 @@ test('start fresh: nothing comes down or goes up until Restore from account brin
   assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'in-sync');
   await put(phone, 'save.json', save(250));
   assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'uploaded', 'sync did not carry on after the restore');
+});
+
+test('start fresh needs no connection: it only marks this browser', async () => {
+  const memory = memoryStore();
+  startFresh({ memory, email: 'ana@example.com' });
+  assert.equal(startedFresh(memory, 'ana@example.com'), true);
+});
+
+test('started fresh, this device\'s saves can become the account\'s; the account\'s are kept here as an automatic backup', async (t) => {
+  const open = await service(t);
+  const laptop = await browser(100);
+  const phone = await browser();
+  const [laptopApi, phoneApi] = [await open('ana@example.com'), await open('ana@example.com')];
+  const [laptopMem, phoneMem] = [memoryStore(), memoryStore()];
+  await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem });
+  await syncSaves({ root: phone, api: phoneApi, memory: phoneMem });
+  await clearSaves(phone);
+  startFresh({ memory: phoneMem, email: 'ana@example.com' });
+  await put(phone, 'save.json', save(50));
+  const backups = (await listAutoBackups(phone)).length;
+  assert.equal((await useForAccount({ root: phone, api: phoneApi, memory: phoneMem })).state, 'uploaded');
+  assert.equal(await tokensOf(phone), 50);
+  assert.equal((await listAutoBackups(phone)).length, backups + 1, 'the account\'s saves were not kept as an automatic backup');
+  assert.equal(startedFresh(phoneMem, 'ana@example.com'), false);
+  assert.equal((await syncSaves({ root: phone, api: phoneApi, memory: phoneMem })).state, 'in-sync');
+  assert.equal((await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem })).state, 'downloaded');
+  assert.equal(await tokensOf(laptop), 50);
+});
+
+test('using this device\'s saves for the account works when the account has none, and refuses an empty device', async (t) => {
+  const open = await service(t);
+  const api = await open('ana@example.com');
+  const memory = memoryStore();
+  const empty = await browser();
+  startFresh({ memory, email: 'ana@example.com' });
+  const r = await useForAccount({ root: empty, api, memory });
+  assert.equal(r.state, 'error');
+  assert.match(r.message, /no saves/);
+  assert.equal(startedFresh(memory, 'ana@example.com'), true, 'a refused upload ended the fresh start');
+  const root = await browser(70);
+  assert.equal((await useForAccount({ root, api, memory })).state, 'uploaded');
+  assert.equal((await api.me()).saves.version, 1);
+});
+
+test('delete everywhere without a connection says it needs one and deletes nothing', async () => {
+  const offline = accountsApi(async () => { throw new TypeError('Failed to fetch'); });
+  const memory = memoryStore();
+  await assert.rejects(deleteEverywhere({ api: offline, memory }), /needs a connection.*Nothing was deleted/);
 });
 
 test('delete everywhere: the account\'s saves go, only from the version this browser saw', async (t) => {
@@ -315,6 +367,32 @@ test('a choice made on a conflict the account has moved past since asks again wi
     assert.equal(again.server.tokens, 350, keep);
     assert.equal(await tokensOf(laptop), 200, keep);
   }
+});
+
+test('a conflict answered after another device deleted everywhere asks the deleted question instead', async (t) => {
+  for (const keep of ['local', 'server']) {
+    const { laptop, laptopMem, laptopApi, phoneApi, phoneMem, conflict } = await conflicted(t);
+    await deleteEverywhere({ api: phoneApi, memory: phoneMem });
+    const r = await settleConflict({ root: laptop, api: laptopApi, memory: laptopMem, keep, conflict });
+    assert.equal(r.state, 'deleted', `${keep}: ${r.message}`);
+    assert.equal(r.local.tokens, 200, keep);
+    assert.equal(await tokensOf(laptop), 200, keep);
+    assert.equal((await laptopApi.me()).saves, null, `${keep}: something went up before the answer`);
+  }
+});
+
+test('an upload that loses a race to a deletion on another device asks the deleted question', async (t) => {
+  const open = await service(t);
+  const laptop = await browser(100), phone = await browser();
+  const laptopMem = memoryStore(), phoneMem = memoryStore();
+  const laptopApi = await open('ana@example.com'), phoneApi = await open('ana@example.com');
+  await syncSaves({ root: laptop, api: laptopApi, memory: laptopMem });
+  await syncSaves({ root: phone, api: phoneApi, memory: phoneMem });
+  await put(laptop, 'save.json', save(150));
+  const racing = { ...laptopApi, upload: async (...a) => { await deleteEverywhere({ api: phoneApi, memory: phoneMem }); return laptopApi.upload(...a); } };
+  const r = await syncSaves({ root: laptop, api: racing, memory: laptopMem });
+  assert.equal(r.state, 'deleted', r.message);
+  assert.equal(r.local.tokens, 150);
 });
 
 test("keeping this browser's saves after they were deleted elsewhere uploads nothing", async (t) => {

@@ -56,7 +56,8 @@ namespace
         std::printf("usage: wotm_server [--port 7777] [--lobbies 16] [--players 8] [--delay <frames>] [--announce <host>[:7778] [--name <name>]]\n"
                     "                   [--ws-port <port> [--ws-bind 127.0.0.1]] [--diag-dir <folder> [--diag-days 7] [--diag-max-mb 64]]\n"
                     "                   [--world [--world-mods <list>] [--world-build <simulation id>] [--world-wait <seconds>]\n"
-                    "                    [--world-rotate <seconds>] [--world-vote <seconds>] [--world-stages <list>] [--world-monsters <8-16>]]\n"
+                    "                    [--world-rotate <seconds>] [--world-vote <seconds>] [--world-stages <list>] [--world-monsters <8-16>]\n"
+                    "                    [--world-idle <minutes>]]\n"
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
                     "                    [--server-clock] [--thin-stream]]\n"
@@ -89,6 +90,8 @@ namespace
                     "                   --world-build, a build with the big-fight tables\n"
                     "  --world-stages   the cities in rotation order, stock stage numbers (default 1,2,4,7,9,11: Midtown Park, Gamblers Gulch,\n"
                     "                   Metro City, Baytown, Tsunopolis, Capitol); the first fight is on Tsunopolis (9)\n"
+                    "  --world-idle     minutes a world player or watcher may do nothing (no press in a fight, no chat, vote or monster\n"
+                    "                   change) before it is taken out, never during a running fight (default 30; 0: never)\n"
                     "  --spectators     watchers a lobby takes at most (WATCH; default 8, at most 223); 0 refuses every watcher\n"
                     "  --spectate-delay seconds the watchers see the fight late (default 0, at most 7), against stream sniping\n"
                     "  --sim-exe   the server's own copy of every world fight: this game executable, started headless per fight as a\n"
@@ -106,10 +109,12 @@ namespace
                     "              --server-clock and --thin-stream apply to the fights that have one\n"
                     "  --copy-listen  with --copy-secret-file: the copy hosts' own TCP port, on this internal address only (never the public\n"
                     "              lobby port; let the firewall take it from the copy VM alone)\n"
-                    "  --copy-wake    with --world and --copy-secret-file: script run detached as `<script> start` on JOIN/WATCH WRLD while no\n"
-                    "              copy host is connected (at most once a minute) and `<script> stop` after --copy-wake-idle minutes (default 15)\n"
-                    "              with nobody in the world (see tools/copy_vm.sh)\n"
-                    "  --copy-wake-idle  with --copy-wake: minutes with an empty world before running `<script> stop` (default 15, at least 1)\n"
+                    "  --copy-wake    with --world and --copy-secret-file: script run detached as `<script> start` when a world player\n"
+                    "              presses something while no copy host is connected (at most once a minute; a join or a watch alone never\n"
+                    "              wakes it), `<script> stop` --copy-wake-idle minutes (default 15) after the last press, whoever is still in\n"
+                    "              the world, and `<script> enforce` every 5 min, whose report of the month's hours raises a \"copy budget\n"
+                    "              alert:\" log line at 50%% and at 80%% of the budget (see tools/copy_vm.sh)\n"
+                    "  --copy-wake-idle  with --copy-wake: minutes after the last press before running `<script> stop` (default 15, at least 1)\n"
                     "  --turn-secret-file  turn voice chat on: the coturn relay's shared secret (static-auth-secret), read from this file\n"
                     "  --turn-urls      the relay's turn: URLs the pages get, comma-separated (e.g. turn:ws.playwotm.com:3478?transport=udp,\n"
                     "                   turn:ws.playwotm.com:3478?transport=tcp)\n"
@@ -188,6 +193,8 @@ int main(int argc, char **argv)
             cfg.worldVoteMs = std::max(0, std::atoi(argv[++i])) * 1000;
         else if (a == "--world-stages" && hasValue)
             cfg.worldStages = argv[++i];
+        else if (a == "--world-idle" && hasValue)
+            cfg.worldIdleMs = std::max(0, std::atoi(argv[++i])) * 60000;
         else if (a == "--world-monsters" && hasValue)
             cfg.worldMonsters = wotm_net::Server::worldMonstersFor(std::atoi(argv[++i]));
         else if (a == "--spectators" && hasValue)

@@ -9,7 +9,9 @@ const STD = {
 };
 const STD_BUTTONS = 17;
 const MAX_PADS = 4;   // raylib's MAX_GAMEPADS, and the game's players
-const VIRTUAL_ID = 'Touch screen controls';
+// the touch pad's name: the game picks its button icons by a pad's name (native/runtime/wotm_prompts.inc styleOfPad), and these are
+// PlayStation's buttons; toasts and labels drop the part in brackets (padLabel)
+const VIRTUAL_ID = 'Touch screen controls (PlayStation buttons)';
 
 const press = (pressed, value = pressed ? 1 : 0) => ({ pressed, value, touched: pressed });
 const quiet = () => Array.from({ length: STD_BUTTONS }, () => press(false));
