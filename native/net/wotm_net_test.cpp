@@ -6734,6 +6734,8 @@ namespace
         std::chrono::milliseconds pace{5};
         std::chrono::milliseconds answerDelay{0};   // a slow upload: the state saved at the frame asked reaches the server this much later
         std::chrono::milliseconds firstFrameDelay{0};   // a page whose first fight frame takes this long to draw (software GL)
+        std::chrono::milliseconds loadDelay{0};         // a joiner that takes this long to load before it restores the state
+        std::chrono::milliseconds takeoverDelay{0};     // and this long to draw its first frame of its own seat
         bool joiner = false;
         std::atomic<bool> answerAsks{true};   // false: it never answers an ask for the state (set before or while it plays)
         uint32_t ahead = 0;                   // frames it runs past its confirmed inputs, as a member with rollback does within its window
@@ -6772,8 +6774,14 @@ namespace
         void play()
         {
             thread = std::thread([this] {
+                auto pauseFor = [this](std::chrono::milliseconds ms) {   // (a halt ends it)
+                    for (const auto until = std::chrono::steady_clock::now() + ms; !stop && std::chrono::steady_clock::now() < until;)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                };
+                bool tookOver = false;
                 if (joiner)
                 {
+                    pauseFor(loadDelay);
                     std::vector<uint8_t> got;
                     uint32_t from = 0;
                     while (!stop && !client.snapshot(got, from))
@@ -6823,9 +6831,13 @@ namespace
                         saidReady = true;
                     }
                     ++frame;
-                    if (frame == 1u && firstFrameDelay.count() > 0)
-                        for (const auto until = std::chrono::steady_clock::now() + firstFrameDelay; !stop && std::chrono::steady_clock::now() < until;)
-                            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    if (frame == 1u)
+                        pauseFor(firstFrameDelay);
+                    if (joiner && !tookOver && client.takeoverFrame() != MatchClient::kNoFrame && frame > client.takeoverFrame())
+                    {
+                        tookOver = true;
+                        pauseFor(takeoverDelay);
+                    }
                     if (!catchingUp)
                         std::this_thread::sleep_for(pace);
                 }
@@ -6883,9 +6895,10 @@ namespace
         return c;
     }
 
-    // a late joiner through the lobby (JOIN WRLD mid-fight) that plays its seat on its own thread; `s` is its lobby connection
+    // a late joiner through the lobby (JOIN WRLD mid-fight) that plays its seat on its own thread; `s` is its lobby connection;
+    // `before` sets it up before it plays
     std::unique_ptr<WorldMember> startJoiner(const ServerConfig &cfg, LineSocket &s, const std::string &name, uint64_t hashSalt = 0,
-                                             bool sendHashes = true)
+                                             bool sendHashes = true, const std::function<void(WorldMember &)> &before = {})
     {
         CHECK(joinWorld(s, cfg.port, name, 10) == "JOINED WRLD");
         const auto match = p::keyValues(p::words(readUntil(s, "MATCH")));
@@ -6895,6 +6908,8 @@ namespace
         j->sendHashes = sendHashes;
         std::string err;
         CHECK(match.count("join") && j->client.start(joinerConfig(cfg, match), err) && j->client.waitStarted(5000));
+        if (before)
+            before(*j);
         j->play();
         return j;
     }
@@ -10346,6 +10361,33 @@ namespace
         const size_t seat = static_cast<size_t>(bia->client.localPlayer());
         CHECK(waitFor([&] { return ana->frame > t + 20; }, 10000));
         CHECK(ana->inputsOf(t - 1).at(seat).bot() && !ana->inputsOf(t + 10).at(seat).bot());
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // a joiner's grace counts from its takeover, not from its reservation: Bia loads for 4 s, then takes 3 s to draw its first frame of
+    // its own seat; a grace counted from the reservation would end before that and take her out while she is still drawing
+    TEST(clock_joiner_grace_counts_from_its_takeover)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.clockGraceMs = 5000;
+        cfg.clockBehindMs = 1000;
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        auto bia = startJoiner(cfg, b, "Bia", 0, true, [](WorldMember &j) {
+            j.loadDelay = std::chrono::milliseconds(4000);
+            j.takeoverDelay = std::chrono::milliseconds(3000);
+        });
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        const uint32_t t = bia->client.takeoverFrame();
+        CHECK(waitFor([&] { return bia->frame > t + 150 && bia->frame + 30 > ana->frame; }, 15000));   // drawing again, caught up
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // past its grace and the time it may trail
+        CHECK(bia->client.message().find("could not keep up") == std::string::npos);
+        CHECK(bia->client.status() == MatchClient::Status::Running && ana->client.status() == MatchClient::Status::Running);
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 
