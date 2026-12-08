@@ -688,7 +688,7 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   naming its seat: seats 2 to 4 from its game views 1 to 3 (the quadrants), each with its own HUD (the hooks keep a followed seat's
   fades, health-icon quads, text and enemy bars apart, moved to the whole screen as that seat's player sees them; from the frame after
   the seat is followed). Seats 5 to 8 have no game view: the copy draws each followed one with its own chase camera, as a player of that
-  seat sees it (a collection of the whole scene per seat, `chaseScene`/`chaseCamera` per seat, the seat's HUD block from
+  seat sees it (a collection per seat culled by its chase camera's own view, `chaseScene`/`chaseCamera` per seat, the seat's HUD block from
   `emitChaseHud`, the particles turned to its camera with `Snapshot::fxCam`, which the frame carries). A spectator gets its seat's
   frames while they keep up with seat 1's (within `kSceneStale`, 15 of the copy's frames), and seat 1's otherwise: before the copy
   draws that seat, or when it stops (a frame without that view). A seat nobody follows any more has its frames dropped. Each extra
@@ -708,7 +708,7 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   and the particles the view draws (the street crowd included): the systems and what their drawing reads of the particle RAM
   (`Particles::forEachRange`: each system's fields, its packet before its positions, positions, velocities, ages, and the shared
   tables), positions in sixteenths and velocities as halves (their w as it is), the rest as it is. A thin spectator writes them into
-  its own copy of the RAM, never the game's, and draws from a shadow copy of it as a full game does. And the copy's sounds
+  its own copy of the game's 32 MB, never the game's RAM, and draws from a shadow copy of it as a full game does. And the copy's sounds
   (`native/wotm_soundstream.hpp`): what its game has playing, kept from the game's `snd_*` calls (each sound or stream by the copy's
   handle, its bank's or the stream's disc sector, volume, pan and pitch as the engine applied them, and its pause, a group's pause
   included), the master volume per group and mono. A thin spectator stops its own game's sounds and brings its engine to the copy's
