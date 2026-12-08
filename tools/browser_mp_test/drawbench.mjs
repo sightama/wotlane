@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { REPO, freePort, loadPlaywright, launchBrowsers, firefoxOptions } from './lib/infra.mjs';
 import { selfTop } from './lib/cpuprofile.mjs';
+import { glCallsInit, glCallsRead, glCallsDiff } from './lib/glcalls.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
   --browser chrome|firefox|webkit   default chrome (the installed one, headless, its GPU); firefox and webkit are Playwright's, headless
@@ -24,6 +25,8 @@ const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
                   them. Default: one variant "base" on <runtime>/web_dist
   --data DIR      the disc (default <runtime>/web_data)
   --env K=V       game environment for every variant (repeatable)
+  --gl-calls      count the page's synchronous WebGL queries (getParameter, readPixels, getError...) per redraw, with the time in them,
+                  the parameters asked and a sample of their callers (lib/glcalls.mjs; the wrapper adds a little time of its own)
   --profile       Chrome only: a CPU profile of the page's main thread over each measured window, top functions by self time
                   (a page built with wasm names, --profiling-funcs, shows the game's functions)
   --json FILE     the results as JSON too
@@ -31,7 +34,7 @@ Each round is a fresh page: page load, warm-up, then the measured window. Prints
 Timing runs belong under heavy-run --exclusive, in pieces of 15 minutes or less.`;
 
 function args() {
-  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false };
+  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false, glCalls: false };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -46,6 +49,7 @@ function args() {
     else if (k === '--data') o.data = v();
     else if (k === '--json') o.json = resolve(v());
     else if (k === '--profile') o.profile = true;
+    else if (k === '--gl-calls') o.glCalls = true;
     else if (k === '--mobile') o.mobile = true;
     else if (k === '--env') { const [n, ...rest] = v().split('='); o.env[n] = rest.join('='); }
     else if (k === '--variant') {
@@ -111,7 +115,10 @@ async function round(o, vr, port, browser) {
   const context = await browser.newContext(o.mobile ? phone : { viewport: { width: 960, height: 540 } });
   try {
     await context.addInitScript(envInit, { WOTM_FIXEDSTEP: String(o.step), WOTM_SEED: '7', WOTM_MUTE: '1', PS2X_STATS: '1', ...o.env, ...vr.env });
+    if (o.glCalls) await context.addInitScript(glCallsInit, 50);
     const page = await context.newPage();
+    const glWarnings = [];   // the browser's WebGL warnings (an invalid operation, a bad binding): console lines naming WebGL or GL_
+    page.on('console', (m) => { if (/WebGL|GL_INVALID|GL ERROR/i.test(m.text())) glWarnings.push(m.text()); });
     for (let t = 0; t < 60; t++) {   // the page server takes a moment
       try { await page.goto(`http://127.0.0.1:${port}/?WOTM_MATCH=${o.match}&WOTM_AIVSAI=1`); break; } catch { await sleep(500); }
     }
@@ -137,8 +144,10 @@ async function round(o, vr, port, browser) {
     };
     if (o.profile) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.start'); }
     const a = await read();
+    const glA = o.glCalls ? await glCallsRead(page) : null;
     await sleep(o.seconds * 1000);
     const b = await read();
+    const glB = o.glCalls ? await glCallsRead(page) : null;
     const top = o.profile ? selfTop((await cdp.send('Profiler.stop')).profile) : null;
     const lines = await log();
     const secs = (b.t - a.t) / 1000, frames = b.frames - a.frames, work = b.workMs - a.workMs;
@@ -155,6 +164,8 @@ async function round(o, vr, port, browser) {
       gpuPerRedraw: gpuPerRedraw(win),
       drawLine: win.filter((l) => l.includes('[native] draw per view')).at(-1) ?? '',
       meshcheck: meshcheckSum(lines),
+      gl: o.glCalls ? glCallsDiff(glA, glB, rate * secs) : null,
+      glWarnings,
       top,
     };
   } finally {
@@ -186,6 +197,12 @@ async function main() {
           `${res.workPerRedraw.toFixed(2)} ms/redraw${res.gpuPerRedraw > 0 ? `, GPU ${res.gpuPerRedraw.toFixed(2)} ms/redraw` : ''} | ` +
           `${res.redrawLine.replace('[native] redraw:', '').trim()}`);
         if (res.drawLine) console.log(`      ${res.drawLine.replace(/^[\d.]+s \[native\] /, '').slice(0, 400)}`);
+        if (res.glWarnings.length) console.log(`      WebGL warnings: ${res.glWarnings.length}, the first: ${res.glWarnings[0].slice(0, 200)}`);
+        if (res.gl) {
+          console.log(`      GL queries per redraw: ${res.gl.calls.map((c) => `${c.method} ${c.perRedraw.toFixed(1)} (${(1000 * c.msPerRedraw).toFixed(0)} us)`).join(', ') || 'none'}`);
+          if (res.gl.pnames.length) console.log(`        getParameter of: ${res.gl.pnames.slice(0, 8).map(([p, n]) => `${p} ${n.toFixed(1)}`).join(', ')}`);
+          for (const [k, n] of res.gl.callers) console.log(`        ${String(n).padStart(5)} sampled  ${k.slice(0, 200)}`);
+        }
         if (res.meshcheck) console.log(`      meshcheck: ${res.meshcheck.views} views, GPU-only pixels over 8 levels per view: median ${res.meshcheck.median}, worst ${res.meshcheck.worst}\n        worst: ${res.meshcheck.worstLine.slice(0, 300)}`);
         for (const t of res.top ?? []) console.log(`      ${(100 * t.share).toFixed(1).padStart(5)}% ${t.ms.toFixed(0).padStart(6)} ms  ${t.fn}`);
       }
