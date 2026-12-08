@@ -344,7 +344,7 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     mark(Sections::kShadows, s.shadows.size());
     // the fades, and the enemy bars of the copy's own view: its game builds bars for each of its views, and a thin spectator draws
     // one (in a frame of a shared view, as the present picks them)
-    // (a chase seat's HUD block, bars 4 to 7, only in that seat's own frame)
+    // (a chase seat's HUD block, bars 4 to 15, only in that seat's own frame)
     auto drawn = [&](const wotm::ScreenRect &r) {
         return r.barView < 0 || r.barView == view || (r.barView < 4 && (view < 0 || !s.vctx.shared()));
     };
@@ -696,6 +696,8 @@ static void hostileSelfTest(const wotm::Snapshot &s, const TextAndSound &more, i
     wotmRequestStop();
 }
 
+// Seat `seat`'s monster (TheGame::m_monsters[seat]: seats 1 to 4 the game's players, 5 to 16 its AIs)
+static uint32_t seatMonster(const wotm::Ram &ram, int seat) { return ram.u32(wotm::sym::shellGame + 0x120380u + 4u * uint32_t(seat)); }
 // The area of interest's radius (WOTM_THIN_AOI, world units; 0: none): each seat's frame is cut to it around its own camera
 static float aoiRadius()
 {
@@ -703,32 +705,33 @@ static float aoiRadius()
     return r;
 }
 // `f` cut to the area around its camera: a particle system stays while any of its particles is inside (their positions in the frame's
-// particle RAM)
-static wotm::aoi::Dropped cutToArea(wotm::Snapshot &f)
+// particle RAM); seat `seat`'s own monster always stays
+static wotm::aoi::Dropped cutToArea(wotm::Snapshot &f, const wotm::Ram &ram, int seat)
 {
     if (!f.cam.ok)
         return {};
-    const uint8_t *ram = f.fxRam.get();
+    const uint8_t *fxRam = f.fxRam.get();
     const size_t size = f.fxRamSize;
     return wotm::aoi::cut(f, wotm::aoi::around(f.cam.pos, aoiRadius()), [&](const wotm::FxSystem &sys, const wotm::aoi::Area &a) {
-        if (!ram || uint64_t(sys.base) + wotm::fxoff::pos + 4u > size)
+        if (!fxRam || uint64_t(sys.base) + wotm::fxoff::pos + 4u > size)
             return true;
         uint32_t at = 0;
-        std::memcpy(&at, ram + sys.base + wotm::fxoff::pos, sizeof at);
-        return wotm::aoi::anyParticleInside(a, ram, size, at, sys.n);
-    });
+        std::memcpy(&at, fxRam + sys.base + wotm::fxoff::pos, sizeof at);
+        return wotm::aoi::anyParticleInside(a, fxRam, size, at, sys.n);
+    }, ram.u32(seatMonster(ram, seat) + 0xC));   // Monster::m_cs
 }
 
 // Seat `seat`'s listener as the game has one with a single player (calcDualMonoMixVolPan): the ears are its frame's camera, or its
 // monster with gUseEarsOnMonster, and the pan goes by its monster's place and heading (TheGame::m_monsters[seat]: _cs::trans and rot.z)
 static wotm::soundstream::Listener seatListener(const wotm::Ram &ram, const wotm::GameCamera &cam, int seat)
 {
-    wotm::soundstream::Listener l;
+    wotm::soundstream::Listener l;   // not ok (the copy's mix) without a camera or a monster
     std::copy(std::begin(cam.pos), std::end(cam.pos), l.ears);
-    const uint32_t m = ram.u32(wotm::sym::shellGame + 0x120380u + 4u * uint32_t(seat));
+    const uint32_t m = seatMonster(ram, seat);
     const uint32_t cs = ram.ok(m, 0x10) ? ram.u32(m + 0xC) : 0u;   // Monster::m_cs
-    if (!ram.ok(cs, 0x70))
+    if (!cam.ok || !ram.ok(cs, 0x70))
         return l;
+    l.ok = true;
     for (int i = 0; i < 3; ++i)
         l.at[i] = ram.f32(cs + 0x10 + 4u * uint32_t(i));
     l.heading = ram.f32(cs + 0x68);
@@ -757,7 +760,7 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
     };
     Sections sections;
     const auto t0 = std::chrono::steady_clock::now();
-    addCut(cutToArea(s));
+    addCut(cutToArea(s, ram, 0));
     TextAndSound more;
     wotm_live::liveText(more.text);
     const wotm::soundstream::State &copySound = wotmSoundLive();   // as the copy's game mixes it
@@ -804,7 +807,7 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
         if (!(((seatsWanted & g_seats) >> seat) & 1u) || !seatSnapshot(s, seat, seatSnap))
             continue;
         const auto ts = std::chrono::steady_clock::now();
-        addCut(cutToArea(seatSnap));
+        addCut(cutToArea(seatSnap, ram, seat));
         TextAndSound seatMore;
         if (seat >= 4 && !s.vctx.shared())   // a chase seat in a whole view: the frame's text (seats 5 to 16 have none of their own)
             seatMore.text = more.text;
@@ -893,10 +896,15 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
             }
             std::fprintf(stderr, "[thin] where a frame's bytes go, raw/packed KB (things): %s\n", line.c_str());
         }
-        if (seatFrames)   // the other seats followed, each drawn from its view; a chase view's collection on top
-            std::fprintf(stderr, "[thin] other seats: %u frames drawn, %.2f ms and %.1f KB each (%.1f packed); %u chase views collected, %.2f ms each\n",
-                         seatFrames, seatMs / seatFrames, seatBytes / seatFrames / 1024.0, seatPacked / seatFrames / 1024.0, g_chaseFrames,
+        if (seatFrames)   // the other seats followed, each drawn from its view (packed only in the round trip); a chase view's collection on top
+        {
+            char packedText[32] = "";
+            if (selftest())
+                std::snprintf(packedText, sizeof packedText, " (%.1f packed)", seatPacked / seatFrames / 1024.0);
+            std::fprintf(stderr, "[thin] other seats: %u frames drawn, %.2f ms and %.1f KB each%s; %u chase views collected, %.2f ms each\n",
+                         seatFrames, seatMs / seatFrames, seatBytes / seatFrames / 1024.0, packedText, g_chaseFrames,
                          g_chaseFrames ? g_chaseMs / g_chaseFrames : 0.0);
+        }
         if (aoiRadius() > 0.f)   // every seat's frames together
             std::fprintf(stderr, "[thin] area of interest %.0f: left out %zu draw items, %zu sprites, %zu shadows and %zu particle systems\n",
                          aoiRadius(), cutSum.items, cutSum.sprites, cutSum.shadows, cutSum.fx);

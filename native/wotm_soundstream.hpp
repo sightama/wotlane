@@ -30,15 +30,16 @@ namespace wotm::soundstream
 
     // The copy pairs the game's sound calls with the placement computed just before them: calcDualMonoMixVolPan returns a volume and pan,
     // and the snd_Play* or snd_SetSoundParams calls after it that pass both on unchanged play the placed sound (one placement can serve
-    // several: a stomp plays two). A volume of 0 is out of earshot and places nothing; a new frame forgets the placement
+    // several: a stomp plays two). The first call that does not pass it on ends it (a HUD chime later in the frame at full volume in the
+    // middle is no monster's), as does a new frame. A volume of 0 is out of earshot and places nothing
     class LastPlace
     {
     public:
         void computed(const Place &p, int32_t vol, int32_t pan) { p_ = p, vol_ = vol, pan_ = pan, on_ = vol > 0; }
-        bool match(int32_t vol, int32_t pan, Place &out) const
+        bool take(int32_t vol, int32_t pan, Place &out)
         {
             if (!on_ || vol != vol_ || pan != pan_)
-                return false;
+                return on_ = false;
             out = p_;
             out.on = true;
             return true;
@@ -158,10 +159,10 @@ namespace wotm::soundstream
         }
         // a call set sound `h`'s volume or pan: placed when it passes on the placement computed before it (`last`), else not placed (a
         // volume the game scaled after placing it: a fade, which only the copy's mix keeps)
-        void placeBy(uint32_t h, int32_t vol, int32_t pan, const LastPlace &last)
+        void placeBy(uint32_t h, int32_t vol, int32_t pan, LastPlace &last)
         {
             Place p;
-            last.match(vol, pan, p);
+            last.take(vol, pan, p);
             place(h, p);
         }
         // drops what is no longer playing (`playing(handle)`: a sound that ended by itself)
@@ -193,13 +194,18 @@ namespace wotm::soundstream
     // ears (the camera's position, or the monster's with gUseEarsOnMonster), the pan by its monster's position and heading (_cs::rot.z)
     struct Listener
     {
+        bool ok = false;   // the seat has a camera and a monster: else its frame keeps the copy's mix
         float ears[3] = {}, at[3] = {};
         float heading = 0.f;
     };
+    inline bool finite3(const float v[3]) { return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]); }
     // calculateRangedVolume: full (0x400) within nearDist, none past farDist, linear between, by mathfManhatDist (largest + 11/32 middle
     // + 1/4 smallest component of b - a), in the game's float steps
+    // (the game divides by zero with near equal to far, and a position that is no number has no distance: none, or full within near)
     inline int32_t rangedVolume(const float a[3], const float b[3], int nearDist, int farDist)
     {
+        if (!finite3(a) || !finite3(b))
+            return 0;
         float hi = std::fabs(b[0] - a[0]), mid = std::fabs(b[1] - a[1]), lo = std::fabs(b[2] - a[2]);
         if (hi < mid)
             std::swap(hi, mid);
@@ -210,15 +216,18 @@ namespace wotm::soundstream
         const float d = hi + mid * 0.34375f + lo * 0.25f;
         if (d < static_cast<float>(nearDist))
             return 0x400;
-        if (static_cast<float>(farDist) < d)
+        if (static_cast<float>(farDist) < d || farDist <= nearDist)
             return 0;
         return static_cast<int32_t>((static_cast<float>(farDist) - d) / static_cast<float>(farDist - nearDist) * 1024.0f);
     }
     // calculatePanAngle: the sound at `src` heard from `listener` facing `heading` (radians), in degrees clockwise from straight ahead
-    // (the game gives 360 for straight ahead and 0 for a sound on the listener)
+    // (the game gives 360 for straight ahead and 0 for a sound on the listener). A heading of several turns counts its last one (the game's
+    // stays within one); a heading or position that is no number gives the middle
     inline int32_t panAngle(float heading, const float listener[3], const float src[3])
     {
-        float h = heading * 57.29578f;
+        if (!std::isfinite(heading) || !finite3(listener) || !finite3(src))
+            return 0;
+        float h = std::fmod(heading * 57.29578f, 360.0f);
         if (h < 0.0f)
             h += 360.0f;
         const float dx = src[0] - listener[0], dy = src[1] - listener[1];
@@ -241,15 +250,18 @@ namespace wotm::soundstream
     constexpr float kOnListener = 32.f;
     // What the copy has playing as `l` hears it: every placed sound's volume and pan mixed again for that listener; the others (music,
     // the HUD's, a sound the game scaled after placing it) as the copy plays them
+    // (a listener that is not `ok` hears the copy's mix; the values stay in range: volume 0 to 0x400, pan 0 to 360)
     inline State placedFor(const State &s, const Listener &l)
     {
         State out = s;
+        if (!l.ok)
+            return out;
         for (Live &v : out.live)
             if (v.place.on)
             {
                 const float dx = v.place.pos[0] - l.at[0], dy = v.place.pos[1] - l.at[1];
-                v.vol = rangedVolume(l.ears, v.place.pos, v.place.minDist, v.place.maxDist);
-                v.pan = dx * dx + dy * dy < kOnListener * kOnListener ? 0 : panAngle(l.heading, l.at, v.place.pos);
+                v.vol = std::clamp<int32_t>(rangedVolume(l.ears, v.place.pos, v.place.minDist, v.place.maxDist), 0, 0x400);
+                v.pan = dx * dx + dy * dy < kOnListener * kOnListener ? 0 : std::clamp<int32_t>(panAngle(l.heading, l.at, v.place.pos), 0, 360);
             }
         return out;
     }

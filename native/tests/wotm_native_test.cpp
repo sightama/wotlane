@@ -3006,6 +3006,7 @@ namespace
         t.place(5, p);
         t.place(8, p);   // no such sound: nothing
         ss::Listener l;   // at the origin, looking along +y
+        l.ok = true;
         ss::State s = ss::placedFor(t.state(), l);
         CHECK(s.live.size() == 3u && s.live[0].vol == 512 && s.live[0].pan == 90);
         CHECK(s.live[1].vol == 0x300 && s.live[1].pan == 0 && s.live[2].vol == 0x200);
@@ -3044,10 +3045,13 @@ namespace
         struct Sprite
         {
             float pos[3] = {};
+            float size = 0.f;
         };
         struct Shadow
         {
             float origin[3] = {};
+            float extent = 0.f;
+            uint32_t shadowCs = 0;
             std::vector<Item> casters;
         };
         struct System
@@ -3137,6 +3141,31 @@ namespace
         CHECK(!aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1000, 0));
         CHECK(aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1FF8, 4));   // positions past the RAM: kept, nothing to judge by
         CHECK(aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1000, -1) == false);
+        CHECK(aoi::anyParticleInside(a, ram.data(), ram.size(), 0, 2));   // no positions (a null pointer): kept, nothing to judge by
+    }
+
+    // The seat's own monster always stays in its frame (a throw can put it past the radius from its chase camera); sprites and shadows
+    // count by their size; a camera that is no number makes no area
+    TEST(aoi_keeps_the_seats_own_monster_and_counts_extents)
+    {
+        namespace aoi = wotm::aoi;
+        aoi_test::Frame f;
+        f.items = {aoi_test::item(3000, 0, 0, 0x100, 1), aoi_test::item(3000, 0, 0, 0x200, 2)};
+        f.sprites.resize(2);
+        f.sprites[0].pos[0] = 1100, f.sprites[0].size = 300;   // its edge at 950: inside
+        f.sprites[1].pos[0] = 1300, f.sprites[1].size = 300;
+        f.shadows.resize(3);
+        f.shadows[0].origin[0] = 1200, f.shadows[0].extent = 250;
+        f.shadows[1].origin[0] = 1300, f.shadows[1].extent = 250;
+        f.shadows[2].origin[0] = 4000, f.shadows[2].shadowCs = 0x100;   // the seat's monster's shadow
+        const float cam[3] = {0, 0, 0};
+        auto none = [](const aoi_test::System &, const aoi::Area &) { return true; };
+        aoi::cut(f, aoi::around(cam, 1000.f), none, 0x100u);
+        CHECK(f.items.size() == 1u && f.items[0].tag == 1);
+        CHECK(f.sprites.size() == 1u && f.sprites[0].pos[0] == 1100.f);
+        CHECK(f.shadows.size() == 2u && f.shadows[0].origin[0] == 1200.f && f.shadows[1].shadowCs == 0x100u);
+        const float nan3[3] = {NAN, 0, 0};
+        CHECK(!aoi::around(nan3, 1000.f).on);
     }
 
     // The copy pairs a sound call with the placement the game computed just before it (calcDualMonoMixVolPan, then snd_Play* or
@@ -3147,16 +3176,16 @@ namespace
         ss::Place p, got;
         p.on = true, p.pos[1] = 50, p.minDist = 700, p.maxDist = 1500;
         ss::LastPlace last;
-        CHECK(!last.match(0x400, 90, got));
+        CHECK(!last.take(0x400, 90, got));
         last.computed(p, 0x300, 90);
-        CHECK(last.match(0x300, 90, got) && got.pos[1] == 50 && got.maxDist == 1500);
-        CHECK(last.match(0x300, 90, got));   // a second sound from the same placement
-        CHECK(!last.match(0x300, 0, got) && !last.match(0x2FF, 90, got));   // another pan or volume: not this placement's
+        CHECK(last.take(0x300, 90, got) && got.pos[1] == 50 && got.maxDist == 1500);
+        CHECK(last.take(0x300, 90, got));   // a second sound from the same placement
+        CHECK(!last.take(0x300, 0, got) && !last.take(0x2FF, 90, got));   // another pan or volume: not this placement's
         last.computed(p, 0, 0);   // out of earshot: volume 0 tells nothing about where a call's sound is
-        CHECK(!last.match(0, 0, got));
+        CHECK(!last.take(0, 0, got));
         last.computed(p, 0x300, 90);
         last.newFrame();
-        CHECK(!last.match(0x300, 90, got));
+        CHECK(!last.take(0x300, 90, got));
     }
 
     // A call that sets a sound's volume or pan places it when it passes on the placement computed before it, and unplaces it otherwise:
@@ -3176,9 +3205,54 @@ namespace
         t.placeBy(5, 0x200, 90, last);   // faded: three quarters of what was placed
         CHECK(!t.state().live[0].place.on);
         ss::Listener l;
+        l.ok = true;
         CHECK(ss::placedFor(t.state(), l).live[0].vol == 0x200);   // the copy's value
-        t.placeBy(5, 0x300, 90, last);   // placed again by the next call that passes the placement on
+        t.placeBy(5, 0x300, 90, last);   // the call off the placement also ended it: only a new placement places again
+        CHECK(!t.state().live[0].place.on);
+        last.computed(p, 0x300, 90);
+        t.placeBy(5, 0x300, 90, last);
         CHECK(t.state().live[0].place.on);
+    }
+
+    // A placement serves only the calls right after it: the first call that does not pass it on ends it, so a sound the game plays later
+    // in the frame with the same values (a HUD chime at full volume, in the middle) is not taken for the monster's
+    TEST(soundstream_a_placement_ends_at_the_first_call_off_it)
+    {
+        namespace ss = wotm::soundstream;
+        ss::Place p, got;
+        p.on = true, p.pos[0] = 600, p.minDist = 200, p.maxDist = 1000;
+        ss::LastPlace last;
+        last.computed(p, 0x400, 0);   // a monster's own sound, at its camera: full, in the middle
+        CHECK(last.take(0x400, 0, got) && last.take(0x400, 0, got));   // its stomp plays two sounds
+        CHECK(!last.take(0x300, 45, got));   // another sound
+        CHECK(!last.take(0x400, 0, got));   // a HUD chime later: no placement
+    }
+
+    // Placing again never sends a value a thin client refuses: near equal to far, positions or a heading that are no number, a heading of
+    // several turns; and a listener that is no listener (no camera, no monster) keeps the copy's mix
+    TEST(soundstream_placing_again_stays_in_range)
+    {
+        namespace ss = wotm::soundstream;
+        const float o[3] = {0, 0, 0}, at500[3] = {500, 0, 0}, nan3[3] = {NAN, 0, 0};
+        CHECK(ss::rangedVolume(o, at500, 500, 500) == 0);
+        CHECK(ss::rangedVolume(o, at500, 600, 600) == 0x400);
+        CHECK(ss::rangedVolume(o, nan3, 200, 1000) == 0);
+        CHECK(ss::panAngle(4.f * 3.14159265f + 1.5707964f, o, at500) == 0);   // two turns and a quarter: the sound on the right is ahead
+        CHECK(ss::panAngle(-4.f * 3.14159265f, o, at500) == 90);
+        CHECK(ss::panAngle(NAN, o, at500) == 0 && ss::panAngle(0.f, o, nan3) == 0);
+        ss::Tracker t;
+        t.play(5, 700, 3, 0x300, 90, 0, 0);
+        ss::Place p;
+        p.on = true, p.pos[0] = NAN, p.minDist = 200, p.maxDist = 1000;
+        t.place(5, p);
+        ss::Listener l;
+        l.ok = true;
+        ss::State s = ss::placedFor(t.state(), l);
+        CHECK(s.live[0].vol >= 0 && s.live[0].vol <= 0x400 && s.live[0].pan >= 0 && s.live[0].pan <= 360);
+        p.pos[0] = 600;
+        t.place(5, p);
+        l.ok = false;   // no camera or no monster for the seat
+        CHECK(ss::placedFor(t.state(), l).live[0].vol == 0x300 && ss::placedFor(t.state(), l).live[0].pan == 90);
     }
 
     // what the copy has playing goes in a thin frame and comes back the same; a sound that is neither a bank's sound nor a stream, a

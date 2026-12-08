@@ -126,6 +126,8 @@ namespace wotm_net
             }
             watching_ = cfg_.watch;
             local_ = watching_ ? -1 : w.player;
+            if (cfg_.wire >= proto::kWireWideSeats)   // (an older server ignores it)
+                controlQueue_.push_back(proto::encode(proto::WireLevel{static_cast<uint8_t>(cfg_.wire)}));
             players_ = w.players;
             setStatus(Status::Waiting, watching_ ? "waiting for the fight" : "waiting for the other players");
             break;

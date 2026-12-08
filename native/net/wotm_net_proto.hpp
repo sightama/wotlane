@@ -32,7 +32,8 @@ namespace wotm_net::proto
     // frame names the seat it is drawn for, and the server tells its copy every seat followed (SceneSeats); only a client at 9 is one;
     // 10: a thin player, a member that runs no game, holds a seat in a world fight on the server clock (MATCH thin=1 to a member, and
     // with join=1 no state: the seat is its own from its takeover once it says it is ready); 11: thin clients follow seats past 8 (SceneSeats
-    // carries the whole mask after its first byte when a seat past 8 is followed), and a thin player holds a seat past 8
+    // carries the whole mask after its first byte when a seat past 8 is followed, to a copy that said 11 in WireLevel), and a thin player
+    // holds a seat past 8
     constexpr int kWire = 11;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
@@ -92,6 +93,8 @@ namespace wotm_net::proto
         SceneSeat,    // a thin spectator -> server: the seat it follows, whose frames it gets
         SceneSeats,   // server -> its copy: every seat thin spectators follow (a mask), so the copy draws a frame for each
         ThinStart,    // server -> a thin player joining a fight in progress (it takes no state): the inputs it gets start at this frame
+        WireLevel,    // client -> server: the match connection's wire level, from kWireWideSeats (one that says none is below it: the server's
+                      // copy has no lobby greeting). Only clients send it, so it needs no wire level
     };
 
     struct Join
@@ -204,6 +207,10 @@ namespace wotm_net::proto
     struct ThinStart
     {
         uint32_t frame = 0;
+    };
+    struct WireLevel
+    {
+        uint8_t level = 0;
     };
     struct Ready
     {
@@ -638,6 +645,18 @@ namespace wotm_net::proto
     {
         Reader r(b, Type::ThinStart);
         m.frame = r.u32();
+        return r.done();
+    }
+    inline std::vector<uint8_t> encode(const WireLevel &m)
+    {
+        Writer w(Type::WireLevel);
+        w.u8(m.level);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, WireLevel &m)
+    {
+        Reader r(b, Type::WireLevel);
+        m.level = r.u8();
         return r.done();
     }
     inline std::vector<uint8_t> encode(const SceneSeats &m)

@@ -1746,6 +1746,16 @@ namespace
         CHECK(p::encode(p::SceneSeats{0x85}).size() == 2u);
         CHECK(p::decode(p::encode(p::SceneSeats{0x80001085u}), m) && m.seats == 0x80001085u);
         CHECK(p::kSceneSeats == 32);
+        // hostile bytes: the whole mask must follow the byte whole, agree with it and end the message
+        const auto t = static_cast<uint8_t>(p::Type::SceneSeats);
+        CHECK(p::decode(std::vector<uint8_t>{t, 0x85}, m) && m.seats == 0x85u);
+        CHECK(!p::decode(std::vector<uint8_t>{t}, m));
+        CHECK(!p::decode(std::vector<uint8_t>{t, 0x85, 0x85, 0x10}, m));   // a mask cut short
+        CHECK(!p::decode(std::vector<uint8_t>{t, 0x85, 0x84, 0x10, 0, 0}, m));   // its first byte not the byte before it
+        CHECK(!p::decode(std::vector<uint8_t>{t, 0x85, 0x85, 0x10, 0, 0, 7}, m));   // more after it
+        // a match connection says its wire level (a copy that says none is below kWireWideSeats)
+        p::WireLevel w;
+        CHECK(p::decode(p::encode(p::WireLevel{static_cast<uint8_t>(p::kWire)}), w) && w.level == p::kWire);
     }
 
     // a frame of drawing like the copy's, `n` bytes: mostly what the frame before had (not compressible alone), a little moved
@@ -8629,7 +8639,7 @@ namespace
     // the server's copy as the test plays it: a spectator from the fight's first frame, with the address, token and bot seats the server
     // gave it; it answers the server's asks with its own state (bytes apart from the members') and hashes like a member
     std::unique_ptr<WorldMember> playCopy(const std::map<std::string, std::string> &env, uint64_t hashSalt = 0, const std::string &config = "cfg",
-                                          std::chrono::milliseconds pace = std::chrono::milliseconds(5))
+                                          std::chrono::milliseconds pace = std::chrono::milliseconds(5), int wire = p::kWire)
     {
         auto c = std::make_unique<WorldMember>();
         c->pace = pace;
@@ -8644,6 +8654,7 @@ namespace
         cc.name = env.count("WOTM_NETNAME") ? env.at("WOTM_NETNAME") : "x";
         cc.bots = p::seatList(env.count("WOTM_NETBOTS") ? env.at("WOTM_NETBOTS") : "", 8);
         cc.watch = true;
+        cc.wire = wire;
         c->hashSalt = hashSalt;
         c->state.assign(50000, 0x5A);
         std::string err;
@@ -10731,10 +10742,41 @@ namespace
         CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x1000u; }, 5000));
         CHECK(shows(12));
         wes.sendSceneSeat(16);   // no such seat in a 16-seat fight: it keeps seat 12
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(copy->client.sceneSeats() == 0x1000u && shows(12));
         wes.sendSceneSeat(3);
         CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x8u; }, 5000));
         CHECK(shows(3));
         CHECK(wes.sceneStats().refused == 0u && !ana->failed && !copy->failed);
+    }
+
+    // a copy below kWireWideSeats (it says no wire level) reads SceneSeats' first byte only: told the seats of the first 8 alone, it keeps
+    // drawing the seats 2 to 8 thin clients follow while one follows a seat past 8, which it cannot draw
+    TEST(thin_copy_below_wire_eleven_is_told_the_first_eight_seats)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinConfig(starts);
+        cfg.maxPlayers = 16, cfg.worldBuild = "b1";
+        RunningServer rs(cfg);
+        LineSocket a, w1, w2;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait(), 0, "cfg", std::chrono::milliseconds(5), p::kWireWideSeats - 1);
+        SeatSceneSender sender(*copy);
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        MatchClient wes, xia;
+        std::string err;
+        for (auto [w, c, name] : {std::tuple{&w1, &wes, "Wes"}, std::tuple{&w2, &xia, "Xia"}})
+        {
+            const auto match = watchThin(cfg, *w, name);
+            ClientConfig cc = joinerConfig(cfg, match);
+            cc.watch = true;
+            CHECK(c->start(cc, err) && c->waitStarted(5000));
+        }
+        wes.sendSceneSeat(2), xia.sendSceneSeat(12);
+        CHECK(waitFor([&] { return copy->client.sceneSeats() == 0x4u; }, 5000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(copy->client.sceneSeats() == 0x4u && !ana->failed && !copy->failed);
     }
 
     // a thin player (docs/ONLINE.md "Thin players"): a member that runs no game. It takes a pad sample whenever one is due

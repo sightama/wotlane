@@ -330,7 +330,10 @@ from before it), so the wire changes only by adding, and every addition is negot
   `ScenePart` names the seat it is drawn for, and the server tells its copy the seats followed (`SceneSeats`). Only a client at 9 is
   one. Level 10 adds thin players (see "Thin players"): `MATCH thin=1` to a member, with `join=1` a seat taken with no state. Level 11
   adds seats past 8 for thin clients: a thin spectator follows seats 9 to 16, a thin player holds one, and `SceneSeats` carries the
-  whole 32-seat mask after its first byte whenever such a seat is followed (the first byte alone, all a copy below 11 reads, otherwise).
+  whole 32-seat mask after its first byte whenever such a seat is followed. The copy has no lobby greeting, so a match connection at 11
+  says its level in the `WireLevel` match message (only clients send it); a copy that says none is told the first byte alone, all it
+  reads, and keeps drawing seats 2 to 8 while it cannot draw a seat past 8. Deploy the copy's build (`--sim-exe`, the copy host) with
+  or before the server and the page: until then a client at 11 that follows a seat past 8 gets seat 1's frames.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.

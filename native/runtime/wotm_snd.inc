@@ -315,14 +315,16 @@ void stopAllStreams(uint8_t *, R5900Context *, PS2Runtime *)
 void mixVolPan(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
     const uint32_t pos = arg(ctx, 0) & PS2_RAM_MASK, volAt = arg(ctx, 3) & PS2_RAM_MASK, panAt = arg(ctx, 4) & PS2_RAM_MASK;
+    const bool inRam = pos <= PS2_RAM_SIZE - 12u && volAt <= PS2_RAM_SIZE - 4u && panAt <= PS2_RAM_SIZE - 4u;
     wotm::soundstream::Place p;
     p.minDist = sarg(ctx, 1), p.maxDist = sarg(ctx, 2);
+    if (inRam)
+        std::memcpy(p.pos, rdram + pos, sizeof p.pos);   // where the sound is as the game is asked
     g_origMixVolPan(rdram, ctx, rt);
     int32_t vol = 0, pan = 0;
-    std::memcpy(p.pos, rdram + pos, sizeof p.pos);
-    std::memcpy(&vol, rdram + volAt, sizeof vol);
-    std::memcpy(&pan, rdram + panAt, sizeof pan);
-    g_lastPlace.computed(p, vol, pan);
+    if (inRam)
+        std::memcpy(&vol, rdram + volAt, sizeof vol), std::memcpy(&pan, rdram + panAt, sizeof pan);
+    g_lastPlace.computed(p, vol, pan);   // (outside RAM: volume 0, no placement)
 }
 // Streaming init: doesn't set the lib's gStreamingInited, so snd_StreamSafeCd* keep going straight to sceCdRead
 void initVagStreaming(uint8_t *, R5900Context *ctx, PS2Runtime *) { setReturnS32(ctx, 1); }

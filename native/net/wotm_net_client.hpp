@@ -38,6 +38,7 @@ namespace wotm_net
         // MATCH clock=1: the server clock (docs/investigacoes/2026-12-06/server-clock). This player's own inputs are proposals sent to
         // the server, and its own seat's inputs in the timeline are the ones the server sealed, as every other seat's
         bool clock = false;
+        int wire = proto::kWire;   // this build's wire level, said on the match connection (WireLevel) from kWireWideSeats; test: lower
     };
 
     class MatchClient
