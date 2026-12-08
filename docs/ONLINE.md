@@ -392,6 +392,12 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   being fought; voting again moves the vote; `ERROR no vote is open`, `ERROR that city is not a choice`). The city with most votes is next;
   a tie goes to the first tied city after the current one in the list's order, and no votes to the list's next. A member who leaves takes their
   vote back. The tally is `native/net/wotm_world_stages.hpp` `Vote`.
+- **Idle.** A member or watcher whose name did nothing for `--world-idle` minutes (default 30; 0: never) is taken out with
+  `IDLE WRLD <minutes>`, and its page goes back to the choice saying why. Doing something is real input in a fight (a button, a stick
+  out of its rest, the mouse; the neutral pad an idle tab sends is not), `CHAT`, `VOTE` or `MONSTER`; a name's first join starts its
+  clock. The server keeps the clock by name, since a page reloads at every rotation, and forgets a name out of the world for 2
+  minutes. Nobody is taken out of a running fight: an idle fighter goes when its page comes back after the rotation, before the
+  next fight starts.
 - **Bots.** The server makes a bot seat's inputs: neutral, with the bot mark (bit 15 of the camera settings, `PadState::kBotMark`,
   which no player's input carries: the server clears it), up to the newest frame any member has sent, so nobody waits for a bot.
   Seats 1 to 4 are the game's player seats and stay as they started for the whole fight; a bot of seats 5 to 8 can be taken.
@@ -593,25 +599,35 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
 - **The copy VM's watchdog.** With `--copy-host-idle <minutes>` the host runs `--copy-host-idle-command` once (a poweroff) when it has
   run no copy and been asked for none for that long, whatever the server did; once more after its next copy.
 - **Starting and stopping the copy VM on demand.** With `--world --copy-secret-file <file> --copy-listen <internal IP>[:7779]
-  --copy-wake <script> [--copy-wake-idle <minutes>]`, `wotm_server` runs `<script> start` detached on an accepted `JOIN WRLD` or
-  `WATCH WRLD` while no copy host is connected (at most once a minute, retrying while the world stays wanted and backing off to hourly
-  after `budget-exhausted`; passive commands and private lobbies never wake it), runs `<script> enforce` every 5 min while a copy host
-  is connected or the VM may be running to stop the VM once the monthly hours cap is reached (independent of `wotm_server`,
-  `wotm-copy-budget.timer` in `docs/investigacoes/2026-12-07/on-demand-copy/` runs `copy_vm.sh enforce` every 10 min on the small VM),
-  and runs `<script> stop` after `--copy-wake-idle` minutes
-  (default 15) with nobody in the world (and once after server startup if nobody joins; any join or watch cancels the timer). A hung
+  --copy-wake <script> [--copy-wake-idle <minutes>]`, `wotm_server` runs `<script> start` detached when a world seat sends real input
+  (a button, a stick out of its rest, the mouse) while no copy host is connected (at most once a minute, retrying while the world stays
+  wanted and backing off to hourly after `budget-exhausted`). The world is wanted for `--copy-wake-idle` minutes (default 15) after its
+  last real input: a join, a watch, a fighter on the neutral pad (an idle tab), passive commands and private lobbies never wake the VM
+  or keep it up, so a tab left open or a script that joins now and then cannot spend the month's hours. It runs `<script> enforce` every
+  5 min while a copy host is connected or the VM may be running to stop the VM once the monthly hours cap is reached (independent of
+  `wotm_server`, `wotm-copy-budget.timer` in `docs/investigacoes/2026-12-07/on-demand-copy/` runs `copy_vm.sh enforce` every 10 min on
+  the small VM), and runs `<script> stop` `--copy-wake-idle` minutes after the last real input, whoever is still in the world (and once
+  after server startup if nobody plays). A hung
   script is killed non-blockingly after 45 s (`why=timeout`), a failing script logs `event=copy_wake_failed why=<reason>` (or
   `copy_sleep_failed`, `copy_budget_exhausted`, `copy_enforce_failed`), and the world plays on without a copy until a host connects.
   `tools/copy_vm.sh start|stop|status|budget|enforce` calls the GCE Compute Engine REST API with a token from the VM metadata server,
   tracks monthly running hours in a pruned local ledger (`COPY_VM_BUDGET_HOURS`, default 75), reconciles out-of-band runs and watchdog
   poweroffs from `lastStartTimestamp`/`lastStopTimestamp`, and optionally falls back to a spare VM (`COPY_VM_FALLBACK`) after repeated
   primary failures.
+- **Budget alerts.** Each `enforce` that reports the month's use (`ok month=<YYYY-MM> used=<h>h (<s>s) budget=<h>h ...`, as
+  `copy_vm.sh enforce` prints it) is checked against 50% and 80% of the budget: the first report in a month at or past each logs once
+  `copy budget alert: <pct>% of the copy VM's monthly hours used (<used>h of <budget>h, month <YYYY-MM>)` to the server's journal
+  (`journalctl -u wotlane-server`) and writes `event=copy_budget_alert pct= month= used_h= budget_h=`. A server restart may log a
+  month's alert again. To be told in Google Cloud, the deploy owner makes a log-based alert policy (Monitoring, Alerting, or Logs
+  Explorer, Create alert) on the server VM's logs with the query `"copy budget alert:"` (a plain text search), which needs the
+  journal shipped to Cloud Logging (the Ops Agent with a journald receiver).
 - **Diagnostics:** `event=copy_view rtt_ms= hash_wait_avg_ms= hash_wait_max_ms= frames=` every diagnostics period while a copy is
   in a fight (local or not): its round trip, and how long the frames every member had hashed waited for its hash; `sim_abandoned`,
   `copy_wake`, `copy_wake_ok`, `copy_wake_failed`, `copy_sleep`, `copy_sleep_ok`, `copy_sleep_failed`, `copy_budget_exhausted`,
-  `copy_enforce_failed`.
+  `copy_enforce_failed`, `copy_budget_alert`, `world_idle` (a member or watcher taken out for doing nothing).
 - **Checks:** `wotm_net_test copy_host`, `copy_port`, `copy_wake` (a real copy host with a script in the game's place, hand-made ones,
-  and the waker's cooldown, sleep timer, failure logging and cold start) and `wotm_net_test servers_copy_view`; `python3 -m unittest
+  and the waker's real-input rule, cooldown, sleep timer, failure logging, cold start and budget alerts), `wotm_net_test world_idle`
+  and `wotm_net_test servers_copy_view`; `python3 -m unittest
   tools/test_copy_vm.py` (`tools/copy_vm.sh` and `wotm_server --copy-wake` against a local HTTP GCE server). End to end:
   `sh tools/copy_selftest.sh --copy-host` (native, the copy host on loopback).
 ## The server clock
