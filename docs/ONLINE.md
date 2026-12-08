@@ -669,7 +669,9 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   at most. Proposals count as slack only while the member's game keeps the sealed frames' pace (`clock::Pace`): not while its
   `clock_lag` is past its delay plus its window (a slow stage load, a hitch, a background tab), nor while it slips behind (the least
   `clock_lag` of the last half second a frame or more above the least of the half second 3 s before: a game just under real time). No
-  delay helps either. After a full 8 s whose 1st percentile of proposals came with more than a frame plus the margin to spare, as many
+  delay helps either. After its delay changes, the member gets there a frame at a time (many seconds in a busy fight), and its
+  `clock_lag` by the new delay reads off by the frames it has to go, so the slip starts over and is measured from the lag before the
+  change until the lag 3 s back is there again. After a full 8 s whose 1st percentile of proposals came with more than a frame plus the margin to spare, as many
   frames less as it had to spare beyond the margin (after a stall, the delay comes back in one step; an outlier or two do not hold
   it). The fall's percentile sits well under the rise's twentieth (about three times a window's sampling spread on that share), so
   proposals that come late about as often as a rise needs hold the delay instead of moving it up and down.
