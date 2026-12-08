@@ -37,11 +37,12 @@ namespace wotm::memhash
         bool compact = false;
     };
 
-    // Upper block j (guest 0x2000000 + j * 128 KB): the FNV fold of the hashes of its parts in use, in address order; 0 when none of it is
-    // in use (the RAM there holds nothing of the game's: leftovers of an earlier load must not count)
-    inline uint64_t upperBlock(const Ram &ram, uint32_t j)
+    // FNV fold of the hashes of the parts of [from, to) present in ram.ranges, in address order; 0 when none of [from, to) is in use
+    // (or when ram has no ranges). Produces the same hash whether ram is live memory or a kept state's compact paged bytes.
+    inline uint64_t rangeHash(const Ram &ram, uint32_t from, uint32_t to)
     {
-        const uint32_t from = kLower + j * kBlockSize, to = from + kBlockSize;
+        if (!ram.ranges || from >= to)
+            return 0u;
         uint64_t h = 0;
         bool any = false;
         size_t at = 0;   // offset of the range in compact bytes
@@ -57,5 +58,21 @@ namespace wotm::memhash
             at += b - a;
         }
         return any ? h : 0u;
+    }
+
+    // Folds [from, to) into a total state hash only when that range is in use; returns `total` unchanged otherwise.
+    inline uint64_t foldRange(uint64_t total, const Ram &ram, uint32_t from, uint32_t to)
+    {
+        if (const uint64_t extra = rangeHash(ram, from, to))
+            return (total ^ extra) * 0x100000001b3ull;
+        return total;
+    }
+
+    // Upper block j (guest 0x2000000 + j * 128 KB): the FNV fold of the hashes of its parts in use, in address order; 0 when none of it is
+    // in use (the RAM there holds nothing of the game's: leftovers of an earlier load must not count)
+    inline uint64_t upperBlock(const Ram &ram, uint32_t j)
+    {
+        const uint32_t from = kLower + j * kBlockSize;
+        return rangeHash(ram, from, from + kBlockSize);
     }
 }

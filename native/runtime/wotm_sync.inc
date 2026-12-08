@@ -798,6 +798,7 @@ namespace wotm_sync
         g_netUpperWhole = g_netUpperWhole && ram.ranges;
         if (k != kNetHashFrames - 1u || index + 1u - kNetHashFrames < g_netHashFrom)   // a window from before a drop-in's restore holds stale blocks
             return;
+        g_netHash = wotm::memhash::foldRange(g_netHash, ram, wotm::bigfight::kExtraSlots, wotm::bigfight::kPast16TablePageEnd);
         NetWindow &w = g_netWindows[(index / kNetHashFrames) & 1u];
         w.frame = index;
         w.blocks.assign(g_netBlocks.begin(), g_netBlocks.begin() + (g_netUpperWhole ? g_netBlocks.size() : kBlocks));
@@ -999,20 +1000,20 @@ namespace wotm_sync
         sampleInputs(0);
     }
 
-    // WOTM_STATEHASH and WOTM_STATEDUMP: the state of frame `index` (the game's 32 MB at `ram`: the live RAM, or a rollback's kept state
-    // once the frame is final). The dump writes `dumpBytes` of it: the live RAM's whole runtime RAM (64 or 128 MB, past what the hash
-    // covers), a kept state's 32 MB
-    void stateHash(const uint8_t *ram, uint32_t index, size_t dumpBytes = kGuestRam)
+    // WOTM_STATEHASH and WOTM_STATEDUMP: the state of frame `index` (the game's 32 MB at `ram.data`, plus any past-16 native table
+    // range present in `ram.ranges`: the live RAM, or a rollback's kept state once the frame is final). The dump writes `dumpBytes` of it:
+    // the live RAM's whole runtime RAM (64 or 128 MB, past what the hash covers), a kept state's 32 MB
+    void stateHash(const wotm::memhash::Ram &ram, uint32_t index, size_t dumpBytes = kGuestRam)
     {
         callTraceFrameDone(index);
         if (!g_ring.empty() && g_levelLoaded)
-            ringKeep(ram, index);
+            ringKeep(ram.data, index);
         if (std::find(g_dumpAt.begin(), g_dumpAt.end(), index) != g_dumpAt.end())
         {
             const std::string name = "state_" + std::to_string(index) + ".bin";
             if (FILE *f = std::fopen(name.c_str(), "wb"))
             {
-                std::fwrite(ram, 1, dumpBytes, f);
+                std::fwrite(ram.data, 1, dumpBytes, f);
                 std::fclose(f);
                 std::fprintf(stderr, "[sync] RAM of frame %u in %s\n", index, name.c_str());
             }
@@ -1021,10 +1022,11 @@ namespace wotm_sync
             return;
         FrameHash fh;
         fh.index = index;
-        fh.gFrame = Ps2FastRead32(ram, wotm::sym::g_frame);
+        fh.gFrame = Ps2FastRead32(ram.data, wotm::sym::g_frame);
         for (uint32_t b = 0; b < kBlocks; ++b)
-            fh.blocks[b] = hashBytes(ram + b * kBlockSize, kBlockSize);
+            fh.blocks[b] = hashBytes(ram.data + b * kBlockSize, kBlockSize);
         fh.total = hashBytes(reinterpret_cast<const uint8_t *>(fh.blocks), sizeof fh.blocks);
+        fh.total = wotm::memhash::foldRange(fh.total, ram, wotm::bigfight::kExtraSlots, wotm::bigfight::kPast16TablePageEnd);
         std::fwrite(&fh, sizeof fh, 1, g_hashFile);
         if ((index & 63u) == 0u)
             std::fflush(g_hashFile);
@@ -1122,7 +1124,12 @@ namespace wotm_sync
             std::fprintf(stderr, "[sync] WOTM_DESYNC_AT: this PC's state made to differ at frame %u\n", index);
         }
         if (!(g_net && wotm_rollback::on() && g_levelLoaded && g_fixedStep))   // a rollback writes final frames only (wotm_rollback.inc netFrame)
-            stateHash(rdram, index, size_t(wotm::guestmem::kRamMask) + 1u);
+        {
+            wotm::memhash::Ranges ranges;
+            if (g_hashFile)
+                ranges = wotm_rollback::ramRanges();
+            stateHash({rdram, g_hashFile ? &ranges : nullptr, false}, index, size_t(wotm::guestmem::kRamMask) + 1u);
+        }
         headlessProgress(index);
         if (g_net && g_levelLoaded && g_fixedStep)
         {
