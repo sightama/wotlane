@@ -5,18 +5,41 @@ import { voteLine } from './world.js';
 
 const GAP = 4;   // pixels kept between the panel and a control
 const EDGE = 8;   // pixels kept between the panel and a side of the screen
+const MIN_STRIP = 200;   // the narrowest the one row shape gets (its buttons scroll sideways)
 let drawnVote = '';   // what the panel's buttons show now: they are rebuilt only when it changes, so a press and the focus are not lost each second
 
-// The first place for a w x h box, at one of the lefts `xs` (tried in order, each from the top of the screen down), that keeps GAP from
-// every rectangle in `taken` and stays on the screen: { left, top }, or null when there is none
-export function freeSpot(vw, vh, taken, w, h, xs) {
+// The first place for a w x h box, at one of the lefts `xs` (tried in order, each from the top of the screen down to `maxTop`), that keeps
+// GAP from every rectangle in `taken` and stays on the screen: { left, top }, or null when there is none
+export function freeSpot(vw, vh, taken, w, h, xs, maxTop = vh) {
   for (const left of xs) {
-    for (let top = GAP; top + h <= vh - GAP; top += 2) {
+    for (let top = GAP; top + h <= vh - GAP && top <= maxTop; top += 2) {
       const r = { left, top, right: left + w, bottom: top + h };
       if (!taken.some((t) => r.left < t.right + GAP && t.left < r.right + GAP && r.top < t.bottom + GAP && t.top < r.bottom + GAP)) return { left, top };
     }
   }
   return null;
+}
+
+// Where the vote goes on the touch controls, never on the stick's side (the stick starts wherever the thumb lands in `stick`, its zone):
+// the three column grid in the face buttons' third of the screen; else the same with 32px buttons; else one slim row at the top edge (the
+// top quarter, anywhere across, the face buttons' side first), as wide as it fits from its content's width down. `sizes` are the shapes' measured { w, h } (grid,
+// compact, strip). With no free place at all, the narrowest row at the top on the face buttons' side. Returns { layout, left, top, width, height }
+export function votePlace(vw, vh, taken, stick, mirror, sizes) {
+  const blocked = [...taken, stick];
+  const faceLeft = (w) => (mirror ? EDGE : vw - EDGE - w);
+  for (const layout of ['grid', 'compact']) {
+    const { w, h } = sizes[layout];
+    const spot = freeSpot(vw, vh, blocked, w, h, [faceLeft(w)]);
+    if (spot) return { layout, ...spot, width: w, height: h };
+  }
+  const h = sizes.strip.h;
+  for (let w = Math.min(sizes.strip.w, vw - 2 * EDGE); w >= MIN_STRIP; w -= 20) {
+    const lefts = [];
+    for (let x = 0; x <= vw - 2 * EDGE - w; x += 8) lefts.push(mirror ? EDGE + x : vw - EDGE - w - x);
+    const spot = freeSpot(vw, vh, blocked, w, h, lefts, vh / 4);
+    if (spot) return { layout: 'strip', ...spot, width: w, height: h };
+  }
+  return { layout: 'strip', left: faceLeft(MIN_STRIP), top: GAP, width: MIN_STRIP, height: h };
 }
 
 // What the vote must leave uncovered: the touch controls as drawn (any size, moved by hand), the counter, and the spots of the touch TALK
@@ -30,26 +53,25 @@ function takenRects(doc, overlay) {
   return [...shown, ...voice];
 }
 
-// On the touch controls: a three column grid in a side third of the screen, the face buttons' side first; if it fits nowhere, the same
-// with shorter buttons; then one row centred (it may cross the middle); and, with no free place at all, that row at the top edge
+// Measures the panel in each shape (index.html: grid, compact, strip), places it with votePlace and keeps the chosen shape
 function placeAmongControls(doc, panel, overlay) {
   const vw = doc.defaultView.innerWidth, vh = doc.defaultView.innerHeight;
-  const taken = takenRects(doc, overlay);
   const third = vw / 3 - 2 * EDGE;
-  const sides = overlay.settings?.mirror ? [EDGE, vw - EDGE - third] : [vw - EDGE - third, EDGE];
-  const put = (left, top) => Object.assign(panel.style, { left: `${left}px`, top: `${top}px` });
-  for (const layout of ['grid', 'compact']) {
+  const shape = (layout, width) => {
     panel.classList.toggle('compact', layout === 'compact');
-    panel.classList.remove('strip');
-    panel.style.width = `${third}px`;
-    const spot = freeSpot(vw, vh, taken, third, panel.offsetHeight, sides);
-    if (spot) return put(spot.left, spot.top);
+    panel.classList.toggle('strip', layout === 'strip');
+    panel.style.width = width === null ? '' : `${width}px`;
+  };
+  const sizes = {};
+  for (const layout of ['grid', 'compact']) {
+    shape(layout, third);
+    sizes[layout] = { w: third, h: panel.offsetHeight };
   }
-  panel.classList.add('strip');
-  panel.style.width = '';
-  const w = panel.offsetWidth, h = panel.offsetHeight;
-  const spot = freeSpot(vw, vh, taken, w, h, [(vw - w) / 2, EDGE, vw - EDGE - w]);
-  put(spot?.left ?? (vw - w) / 2, spot?.top ?? GAP);
+  shape('strip', null);
+  sizes.strip = { w: panel.offsetWidth, h: panel.offsetHeight };
+  const p = votePlace(vw, vh, takenRects(doc, overlay), overlay.zoneLeft.getBoundingClientRect(), !!overlay.settings?.mirror, sizes);
+  shape(p.layout, p.width);
+  Object.assign(panel.style, { left: `${p.left}px`, top: `${p.top}px` });
 }
 
 // Shows `view` (null hides the panel); a press on a city calls onPick(choice, event). While the touch controls show (web/touch.js) the

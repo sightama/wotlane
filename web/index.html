@@ -169,8 +169,9 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #kdList li.you { color: var(--accent); font-weight: 700; }
   /* right edge, vertically centred, over the game: the vote on the next city (web/vote_panel.js), clear of the middle third of the view and
      of the versus HUD's health bars at the top. On the touch controls vote_panel.js places it where it covers none of them: a three column
-     grid in a side third, else with shorter buttons (compact), else one row (strip); pointer-events only on the buttons */
-  #vote { position: absolute; z-index: 6; right: 8px; top: 50%; translate: 0 -50%; width: min(240px, calc(33vw - 16px)); display: grid; gap: 4px;
+     grid in the face buttons' third (never the stick's side), else with shorter buttons (compact), else one slim row at the top (strip);
+     pointer-events only on the buttons; on desktop a column that scrolls when the window is too short */
+  #vote { position: absolute; z-index: 6; right: 8px; top: 50%; translate: 0 -50%; width: min(240px, calc(33vw - 16px)); max-height: calc(100% - 16px); overflow-y: auto; display: grid; gap: 4px;
           padding: 6px 8px; background: rgba(11, 11, 13, .8); border-radius: 10px; color: #fff; pointer-events: none; }
   #voteLine { margin: 0; font-size: clamp(13px, 3.4vw, 15px); }
   #voteChoices { display: grid; gap: 4px; }
@@ -181,12 +182,15 @@ setTimeout(() => { const m = pending(); if (m && !m.classList.contains('problem'
   #voteChoices button.leading { border-color: #fff; }
   #voteChoices button.mine { background: var(--accent); color: #000; border-color: var(--accent); }
   #vote.touch { right: auto; translate: none; width: calc(33vw - 16px); grid-template-columns: repeat(3, 1fr); padding: 2px; }
-  #vote.touch.strip { width: max-content; max-width: calc(100vw - 16px); grid-template-columns: none; grid-auto-flow: column; }
+  #vote.touch.strip { width: max-content; grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: max-content; overflow-x: auto; overflow-y: hidden; }
   #vote.touch #voteChoices { display: contents; }
   #vote.touch #voteLine { align-self: center; padding: 0 4px; font-size: 12px; line-height: 1.2; }
   #vote.touch #voteChoices button { padding: 2px 4px; font-size: 12px; line-height: 1.15; text-align: center; }
   #vote.touch #voteChoices button::before { content: none; }   /* a tap votes: no key to show */
-  #vote.touch.compact #voteChoices button, #vote.touch.strip #voteChoices button { min-height: 32px; }
+  #vote.touch.compact #voteChoices button { min-height: 32px; }
+  #vote.touch.strip #voteLine, #vote.touch.strip #voteChoices button { font-size: 11px; white-space: nowrap; }   /* slim: fits between the top row and the stick */
+  #vote.touch.strip #voteChoices button { min-height: 0; min-width: 0; height: 22px; padding: 0 8px; }
+  #stage:has(#tpPanel:not([hidden])) #touchpad { z-index: 7; }   /* the touch controls' settings panel, while open, over the vote and the counter */
   #stage[inert] #vote { visibility: hidden; }
   @media (pointer: coarse), (any-pointer: coarse) { #kd { top: calc(18% + 4px); } }   /* below the touch buttons' top row (touch.js ZONE.top) */
   #stage[inert] #kd { visibility: hidden; }

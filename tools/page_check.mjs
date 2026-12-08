@@ -508,18 +508,26 @@ for (const [w, h] of [[844, 390], [568, 320]]) {
   await shot(page, `touchpanel-${w}x${h}`);
   await ctx.close();
 }
-// ---- the world fight's vote on the next city (web/vote_panel.js): at a side of the screen, never over the middle third of the view, the
-// touch controls (web/touch.js LAYOUT, at any size, left handed or moved by hand: `touch` is what the touch panel keeps), the touch TALK
-// and MIC buttons (web/voice_keys.js) or the kills and deaths counter
+// ---- the world fight's vote on the next city (web/vote_panel.js): at a side of the screen, never over the middle third of the view (but
+// for the slim row at the top edge, the last resort), the touch controls (web/touch.js LAYOUT, at any size, left handed or moved by hand:
+// `touch` is what the touch panel keeps, whose largest size is 1.2), the stick's zone (the stick starts where the thumb lands), the touch
+// TALK and MIC buttons (web/voice_keys.js) or the kills and deaths counter. `shape` is the one the view must take, when it matters
 const phone = { isMobile: true, hasTouch: true };
-for (const [view, viewport, opts, min, touch] of [['desktop', { width: 1280, height: 800 }, {}, 24, null], ['phone 740x360', { width: 740, height: 360 }, phone, 44, null],
+const MOVED_TRIANGLE = { triangle: { x: 2.5, y: 6.7 } };
+const BOTH_SIDES = { triangle: { x: 2.5, y: 6.7 }, square: { x: 14, y: 3 }, circle: { x: 17, y: 5.5 } };
+for (const [view, viewport, opts, min, touch, shape] of [['desktop', { width: 1280, height: 800 }, {}, 24, null], ['short desktop 1280x200 (the column scrolls)', { width: 1280, height: 200 }, {}, 24, null],
+  ['phone 740x360', { width: 740, height: 360 }, phone, 44, null],
   ['phone 844x390', { width: 844, height: 390 }, phone, 44, null], ['phone 932x430', { width: 932, height: 430 }, phone, 44, null],
   ['left handed phone 844x390', { width: 844, height: 390 }, phone, 44, { mirror: true }],
+  ['phone 640x360', { width: 640, height: 360 }, phone, 44, null], ['left handed phone 640x360', { width: 640, height: 360 }, phone, 44, { mirror: true }],
+  ['size 1.2 phone 640x360', { width: 640, height: 360 }, phone, 44, { scale: 1.2 }, 'strip'],
+  ['size 1.2 left handed phone 640x360', { width: 640, height: 360 }, phone, 44, { scale: 1.2, mirror: true }, 'strip'],
   ['size 1.2 phone 740x360', { width: 740, height: 360 }, phone, 44, { scale: 1.2 }],
   ['size 1.2 left handed phone 740x360', { width: 740, height: 360 }, phone, 44, { scale: 1.2, mirror: true }],
-  ['triangle moved under R2 phone 844x390', { width: 844, height: 390 }, phone, 44, { place: { triangle: { x: 2.5, y: 6.7 } } }],
-  ['buttons moved into both sides phone 844x390', { width: 844, height: 390 }, phone, 44, { place: { triangle: { x: 2.5, y: 6.7 }, square: { x: 14, y: 3 }, circle: { x: 17, y: 5.5 } } }],
-  ['face buttons moved left phone 844x390', { width: 844, height: 390 }, phone, 44, { place: { triangle: { x: 2.5, y: 6.7 }, square: { x: 14, y: 3 }, circle: { x: 17, y: 5.5 }, cross: { x: 15, y: 1.5 } } }]]) {
+  ['triangle moved under R2 phone 844x390', { width: 844, height: 390 }, phone, 44, { place: MOVED_TRIANGLE }],
+  ['left handed, triangle moved phone 844x390', { width: 844, height: 390 }, phone, 44, { mirror: true, place: MOVED_TRIANGLE }],
+  ['buttons moved into both sides phone 844x390', { width: 844, height: 390 }, phone, 44, { place: BOTH_SIDES }],
+  ['face buttons moved left phone 844x390', { width: 844, height: 390 }, phone, 44, { place: { ...BOTH_SIDES, cross: { x: 15, y: 1.5 } } }]]) {
   const { ctx, page } = await openPage(viewport, opts, { refuseFullscreen: true });
   if (touch) {
     await page.evaluate((t) => localStorage.setItem('wotlane.touch', JSON.stringify(t)), touch);
@@ -548,6 +556,7 @@ for (const [view, viewport, opts, min, touch] of [['desktop', { width: 1280, hei
       shape: document.getElementById('vote').className || 'column',
       buttons: [...document.querySelectorAll('#voteChoices button')].map((b) => box(b.getBoundingClientRect())),
       kd: box(document.getElementById('kdMain').getBoundingClientRect()),
+      stick: overlay?.visible ? box(overlay.zoneLeft.getBoundingClientRect()) : null,
       touch,
     };
   }).catch((e) => ({ error: String(e.message).split('\n')[0] }));   // an older page (--site) without vote_panel.js fails the checks
@@ -561,7 +570,14 @@ for (const [view, viewport, opts, min, touch] of [['desktop', { width: 1280, hei
     expect(v.left >= 0 && v.top >= 0 && v.right <= viewport.width && v.bottom <= viewport.height, `vote spans ${span(v)}`);
     return `vote spans ${span(v)} (${boxes.shape})`;
   });
-  await check(`[vote, ${view}] the vote stays out of the middle third of the view`, async () => {
+  if (shape) await check(`[vote, ${view}] the vote takes its ${shape} shape`, async () => {
+    drawn();
+    expect(boxes.shape.split(' ').includes(shape), `its shape is ${boxes.shape}`);
+  });
+  if (/strip/.test(boxes.shape ?? '')) await check(`[vote, ${view}] the slim row is at the top edge`, async () => {
+    expect(boxes.vote.top <= viewport.height / 4, `vote spans ${span(boxes.vote)}`);
+  });
+  else await check(`[vote, ${view}] the vote stays out of the middle third of the view`, async () => {
     drawn();
     const middle = { left: viewport.width / 3, right: viewport.width * 2 / 3, top: 0, bottom: viewport.height };
     expect(!overlaps(boxes.vote, middle), `vote spans ${span(boxes.vote)}, the middle third ${Math.round(middle.left)} to ${Math.round(middle.right)}`);
@@ -572,10 +588,15 @@ for (const [view, viewport, opts, min, touch] of [['desktop', { width: 1280, hei
     expect(!hit.length, `vote spans ${span(boxes.vote)} and covers ${hit.join(', ')}`);
     if (opts.hasTouch) expect(boxes.touch.length >= 14, `only ${boxes.touch.length} touch controls measured`);
   });
-  // where no full size grid fits between the controls, vote_panel.js shortens the buttons (compact) or puts them in one row (strip), 32px tall
-  await check(`[vote, ${view}] each city button is at least ${min}px tall (32px when shortened to fit) and a ${opts.hasTouch ? 'tap' : 'click'} on it votes`, async () => {
+  if (opts.hasTouch) await check(`[vote, ${view}] the vote stays off the stick's zone`, async () => {
     drawn();
-    const least = /compact|strip/.test(boxes.shape) ? 32 : min;
+    expect(!overlaps(boxes.vote, boxes.stick), `vote spans ${span(boxes.vote)}, the stick's zone ${span(boxes.stick)}`);
+  });
+  // where no full size grid fits between the controls, vote_panel.js shortens the buttons to 32px (compact) or puts them in one slim row
+  // of 22px (strip)
+  await check(`[vote, ${view}] each city button is at least ${min}px tall (less when shortened to fit) and a ${opts.hasTouch ? 'tap' : 'click'} on it votes`, async () => {
+    drawn();
+    const least = { compact: 32, strip: 22 }[['compact', 'strip'].find((s) => boxes.shape.split(' ').includes(s))] ?? min;
     const small = boxes.buttons.filter((b) => b.bottom - b.top < least - 0.5);
     expect(!small.length, `${small.length} buttons under ${least}px`);
     const first = page.locator('#voteChoices button').first();
@@ -584,6 +605,23 @@ for (const [view, viewport, opts, min, touch] of [['desktop', { width: 1280, hei
     expect(picks.length === 1 && picks[0] === '1', `picks ${JSON.stringify(picks)}`);
   });
   await shot(page, `vote-${view.replaceAll(' ', '-')}`);
+  // the touch controls' settings panel (gear), opened during the vote, is drawn over it
+  if (opts.hasTouch && !touch) await check(`[vote, ${view}] the touch settings panel opens over the vote`, async () => {
+    drawn();
+    await page.locator('#touchpad [data-id=gear]').tap();
+    await page.waitForSelector('#tpPanel:not([hidden])');
+    const r = await page.evaluate(() => {   // at a city button where it meets the panel (the rest of the vote lets presses through)
+      const t = document.getElementById('tpPanel').getBoundingClientRect();
+      for (const b of document.querySelectorAll('#voteChoices button')) {
+        const v = b.getBoundingClientRect();
+        const left = Math.max(v.left, t.left), right = Math.min(v.right, t.right), top = Math.max(v.top, t.top), bottom = Math.min(v.bottom, t.bottom);
+        if (left < right && top < bottom) return document.getElementById('tpPanel').contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2)) ? 'over' : 'under';
+      }
+      return 'apart';
+    });
+    expect(r !== 'under', 'the vote is drawn over the settings panel');
+    return r === 'apart' ? 'they do not meet here' : 'drawn over the vote';
+  });
   await ctx.close();
 }
 
