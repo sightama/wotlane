@@ -52,3 +52,8 @@ test('launchBrowsers starts Playwright Firefox, muted, for browser firefox (the 
   await launchBrowsers(pw, { n: 2, isolation: 'browser' });
   assert.deepEqual(calls.map((c) => c.kind), ['chromium', 'chromium']);
 });
+
+test('launchBrowsers refuses a browser name it does not know instead of falling back to SwiftShader Chromium', async () => {
+  const pw = { chromium: { launch: async () => ({}) }, firefox: { launch: async () => ({}) } };
+  await assert.rejects(launchBrowsers(pw, { n: 1, browser: 'firfox' }), /unknown browser firfox/);
+});
