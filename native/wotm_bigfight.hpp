@@ -6,6 +6,7 @@
 #include "net/wotm_monsters.hpp"   // costumes on the disc per monster (modeCostumeProblem)
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -45,12 +46,20 @@ constexpr uint32_t kExtraSlotCount = 8u;
 constexpr uint32_t kMaxSlots24 = kRetailSlots + kExtraSlotCount;
 constexpr uint32_t kExtraTableEnd = kExtraInteractives + 4u * kExtraSlotCount;   // 0x7F88CC0
 constexpr uint32_t kExtraTablePageEnd = (kExtraTableEnd + 0xFFFu) & ~0xFFFu;     // 0x7F89000
+// Widened EnemyInfo::s_info[24][23] (0x30 bytes each) right after kExtraTablePageEnd in 128 MB RAM (past-16 fights only)
+constexpr uint32_t kEnemyInfo24 = kExtraTablePageEnd;                            // 0x7F89000
+constexpr uint32_t kEnemyInfoStride = 0x30u;
+constexpr uint32_t kEnemyInfoCols24 = kMaxSlots24 - 1u;                          // 23
+constexpr uint32_t kEnemyInfoRowLen24 = kEnemyInfoCols24 * kEnemyInfoStride;     // 0x450
+constexpr uint32_t kEnemyInfo24Bytes = kMaxSlots24 * kEnemyInfoRowLen24;         // 0x6780
+constexpr uint32_t kEnemyInfo24End = kEnemyInfo24 + kEnemyInfo24Bytes;           // 0x7F8F780
+constexpr uint32_t kPast16TablePageEnd = (kEnemyInfo24End + 0xFFFu) & ~0xFFFu;   // 0x7F90000
 // Lowest byte of d8_sites.py's downward-step window below the table (k = 0: kExtraSlots - kSlotStride - 0xB80)
 constexpr uint32_t kExtraWindowLo = kExtraSlots - kSlotStride - 0xB80u;          // 0x7EEE2F0
 constexpr uint32_t kSpillLimit = kExtraWindowLo & ~0xFFFu;                       // 0x7EEE000: spilled files stay under this
 static_assert(kExtraMonsters == kExtraSlots + kExtraSlotCount * kSlotStride &&
               kExtraInteractives == kExtraMonsters + 4u * kExtraSlotCount, "the table is packed");
-static_assert(kExtraTablePageEnd <= 0x8000000u && kExtraSlots >= guestmem::kLayoutTop, "inside the 128 MB above the layout");
+static_assert(kPast16TablePageEnd <= 0x8000000u && kExtraSlots >= guestmem::kLayoutTop, "inside the 128 MB above the layout");
 static_assert(kSpillLimit > guestmem::kLayoutTop && kSpillLimit <= kExtraWindowLo, "spill cap sits below the downward-step window");
 
 inline uint32_t slotAddr(uint32_t game, uint32_t i)
@@ -82,7 +91,7 @@ struct Past16Gate
     bool armed = false;
     bool active = false;
 
-    static bool hasRam(uint32_t bytes) { return bytes > guestmem::kLayoutTop && kExtraTablePageEnd <= bytes; }
+    static bool hasRam(uint32_t bytes) { return bytes > guestmem::kLayoutTop && kPast16TablePageEnd <= bytes; }
 
     // Maximum monsters every active table outside TheGame can hold for `players` human game slots (1..4).
     // Without widened EnemyInfo/m_opponents (or without WOTM_PAST16=1 / 128 MB RAM), stays at maxMonsters(players) (<= 16).
@@ -141,6 +150,268 @@ struct Past16Gate
         return active;
     }
 };
+
+// Widened EnemyInfo::s_info[24][23] in guest RAM (0x7F89000..0x7F8F780) for past-16 fights. Every guest caller of
+// EnemyInfo::getInfo receives a real guest RAM pointer inside this table; all 9 functions that compute the table's base run on it
+// while g_wotmSlotsPast16 is set.
+struct EnemyInfo24
+{
+    enum ClosestMode { kDist3D, kDist2D, kWithLos };
+
+    static float rdf(const uint8_t *ram, uint32_t a)
+    {
+        float v;
+        std::memcpy(&v, ram + a, 4);
+        return v;
+    }
+    static void wrf(uint8_t *ram, uint32_t a, float v) { guestmem::put<float>(ram, a, v); }
+
+    // Returns 0 on out-of-range or self-index (row == col); every EnemyInfo user guards m != self before lookup.
+    static uint32_t infoAddr(uint32_t row, uint32_t col)
+    {
+        if (row >= kMaxSlots24 || col >= kMaxSlots24 || row == col)
+            return 0u;
+        return kEnemyInfo24 + row * kEnemyInfoRowLen24 + kEnemyInfoStride * (col > row ? col - 1u : col);
+    }
+
+    // Mirrors retail EnemyInfo::init (0x1311B0) and also sets +0x10 (dist2D) to initDistBits so 2D queries before the first
+    // update never treat unpopulated entries as distance 0.
+    static void initTable(uint8_t *ram, uint32_t initDistBits)
+    {
+        guestmem::fill(ram, kEnemyInfo24, 0, kEnemyInfo24Bytes);
+        for (uint32_t row = 0; row < kMaxSlots24; ++row)
+            for (uint32_t col = 0; col < kEnemyInfoCols24; ++col)
+            {
+                const uint32_t p = kEnemyInfo24 + row * kEnemyInfoRowLen24 + col * kEnemyInfoStride;
+                guestmem::put<uint32_t>(ram, p + 0x00u, initDistBits);
+                guestmem::put<uint32_t>(ram, p + 0x04u, initDistBits);
+                guestmem::put<uint32_t>(ram, p + 0x08u, initDistBits);
+                guestmem::put<uint32_t>(ram, p + 0x0Cu, initDistBits);
+                guestmem::put<uint32_t>(ram, p + 0x10u, initDistBits);
+                guestmem::put<uint32_t>(ram, p + 0x14u, 0x3F800000u);   // 1.0f
+                guestmem::put<uint32_t>(ram, p + 0x18u, 0x3F800000u);
+                guestmem::put<uint32_t>(ram, p + 0x1Cu, 0x3F800000u);
+                guestmem::put<uint32_t>(ram, p + 0x20u, 0u);            // los
+            }
+    }
+
+    // Updates delta, dist, dist2D, dot, dot2D, and facingDot for unordered pair (slotA, slotB)
+    static void updatePairMath(uint8_t *ram, uint32_t slotA, uint32_t slotB, uint32_t mA, uint32_t mB)
+    {
+        const uint32_t infoAB = infoAddr(slotA, slotB), infoBA = infoAddr(slotB, slotA);
+        if (!infoAB || !infoBA)
+            return;
+        const float dx = rdf(ram, mB + 0x3E30u) - rdf(ram, mA + 0x3E30u);
+        const float dy = rdf(ram, mB + 0x3E34u) - rdf(ram, mA + 0x3E34u);
+        const float dz = rdf(ram, mB + 0x3E38u) - rdf(ram, mA + 0x3E38u);
+        wrf(ram, infoAB + 0x00u, dx);
+        wrf(ram, infoAB + 0x04u, dy);
+        wrf(ram, infoAB + 0x08u, dz);
+        wrf(ram, infoBA + 0x00u, -dx);
+        wrf(ram, infoBA + 0x04u, -dy);
+        wrf(ram, infoBA + 0x08u, -dz);
+
+        const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const float dist2D = std::sqrt(dx * dx + dy * dy);
+        wrf(ram, infoAB + 0x0Cu, dist);
+        wrf(ram, infoBA + 0x0Cu, dist);
+        wrf(ram, infoAB + 0x10u, dist2D);
+        wrf(ram, infoBA + 0x10u, dist2D);
+
+        const uint32_t csA = rd32(ram, mA + 0xCu) & kRamMask;
+        const uint32_t csB = rd32(ram, mB + 0xCu) & kRamMask;
+        const float fax = rdf(ram, csA + 0x30u), fay = rdf(ram, csA + 0x34u), faz = rdf(ram, csA + 0x38u);
+        const float fbx = rdf(ram, csB + 0x30u), fby = rdf(ram, csB + 0x34u), fbz = rdf(ram, csB + 0x38u);
+        const float facing = fax * fbx + fay * fby + faz * fbz;
+        wrf(ram, infoAB + 0x1Cu, facing);
+        wrf(ram, infoBA + 0x1Cu, facing);
+
+        // Guard zero-length denominators to 0 instead of INF/NaN (only possible if two monsters share exact coordinates)
+        const float invDist = dist > 0.f ? 1.f / dist : 0.f;
+        wrf(ram, infoAB + 0x14u, (fax * dx + fay * dy + faz * dz) * invDist);
+        wrf(ram, infoBA + 0x14u, (fbx * (-dx) + fby * (-dy) + fbz * (-dz)) * invDist);
+
+        const float invDist2D = dist2D > 0.f ? 1.f / dist2D : 0.f;
+        const float lenA2 = std::sqrt(fax * fax + fay * fay);
+        const float invA2 = lenA2 > 0.f ? 1.f / lenA2 : 0.f;
+        wrf(ram, infoAB + 0x18u, (fax * invA2 * dx + fay * invA2 * dy) * invDist2D);
+        const float lenB2 = std::sqrt(fbx * fbx + fby * fby);
+        const float invB2 = lenB2 > 0.f ? 1.f / lenB2 : 0.f;
+        wrf(ram, infoBA + 0x18u, (fbx * invB2 * (-dx) + fby * invB2 * (-dy)) * invDist2D);
+    }
+
+    static void advanceLosPair(uint32_t numSlots, uint32_t &losI, uint32_t &losJ)
+    {
+        ++losJ;
+        if (losJ >= numSlots)
+        {
+            ++losI;
+            if (losI + 1u < numSlots)
+                losJ = losI + 1u;
+            else
+                losI = 0u, losJ = 1u;
+        }
+    }
+
+    static uint32_t closestMonster(const uint8_t *ram, uint32_t game, uint32_t self, float maxDist, ClosestMode mode)
+    {
+        const uint32_t n = std::min<uint32_t>(rd32(ram, game + 0x1203D4u), kMaxSlots24);
+        const uint32_t selfNum = rd32(ram, self + 0x28u);
+        const uint32_t target = rd32(ram, self + 0x68B4u);
+        uint32_t best = 0u;
+        for (uint32_t j = 0; j < n; ++j)
+        {
+            const uint32_t m = slotAddr(game, j);
+            if (rd32(ram, m + 0x18u) == 0u || m == self || m == target)
+                continue;
+            const uint32_t e = infoAddr(selfNum, j);
+            if (!e)
+                continue;
+            if (mode == kWithLos && rd32(ram, e + 0x20u) == 0u)
+                continue;
+            const float d = rdf(ram, e + (mode == kDist2D ? 0x10u : 0x0Cu));
+            if (d < maxDist)
+            {
+                maxDist = d;
+                best = m;
+            }
+        }
+        return best;
+    }
+
+    static uint32_t closestToOrientation(const uint8_t *ram, uint32_t game, uint32_t self, float cosAngle, float maxDist)
+    {
+        const uint32_t n = std::min<uint32_t>(rd32(ram, game + 0x1203D4u), kMaxSlots24);
+        const uint32_t selfNum = rd32(ram, self + 0x28u);
+        const uint32_t target = rd32(ram, self + 0x68B4u);
+        uint32_t best = 0u;
+        for (uint32_t j = 0; j < n; ++j)
+        {
+            const uint32_t m = slotAddr(game, j);
+            if (rd32(ram, m + 0x18u) == 0u || m == self || m == target)
+                continue;
+            const uint32_t e = infoAddr(selfNum, j);
+            if (!e)
+                continue;
+            const float dot = rdf(ram, e + 0x14u);
+            if (cosAngle < dot)
+            {
+                const float d = rdf(ram, e + 0x0Cu);
+                if (d < maxDist)
+                {
+                    cosAngle = dot;
+                    maxDist = d;
+                    best = m;
+                }
+            }
+        }
+        return best;
+    }
+
+    static uint32_t closestToPunchSearch(const uint8_t *ram, uint32_t game, uint32_t self, float cosHalfAngle, float maxDist, float reach,
+                                         bool skipAi, bool unifiedView)
+    {
+        const uint32_t n = std::min<uint32_t>(rd32(ram, game + 0x1203D4u), kMaxSlots24);
+        const uint32_t selfNum = rd32(ram, self + 0x28u);
+        const uint32_t target = rd32(ram, self + 0x68B4u);
+        const uint32_t pin = rd32(ram, self + 0x6C04u);
+        auto eligible = [&](uint32_t m) {
+            const uint32_t pnum = rd32(ram, m + 0x18u);
+            return pnum != 0u && m != self && ram[m + 0xE8u] == 0u && ram[m + 0xEFu] == 0u && m != target && !(skipAi && pnum == 2u);
+        };
+        uint32_t best = 0u;
+        for (uint32_t j = 0; j < n; ++j)
+        {
+            const uint32_t m = slotAddr(game, j);
+            if (!eligible(m))
+                continue;
+            const uint32_t e = infoAddr(selfNum, j);
+            if (!e)
+                continue;
+            if (cosHalfAngle < rdf(ram, e + 0x14u) && rd32(ram, e + 0x20u) != 0u)
+            {
+                const float d = rdf(ram, e + 0x0Cu);
+                if (d < reach)
+                {
+                    reach = d;
+                    best = m;
+                }
+            }
+        }
+        if (best == 0u && unifiedView)
+            for (uint32_t j = 0; j < n; ++j)
+            {
+                const uint32_t m = slotAddr(game, j);
+                if (!eligible(m))
+                    continue;
+                const uint32_t e = infoAddr(selfNum, j);
+                if (!e)
+                    continue;
+                const float d = rdf(ram, e + 0x0Cu);
+                if (d < maxDist)
+                {
+                    maxDist = d;
+                    best = m;
+                }
+            }
+        if (pin != 0u && best != pin)
+            return 0u;
+        return best;
+    }
+
+    static uint32_t lookAtTargetSearch(const uint8_t *ram, uint32_t game, uint32_t self, float cosAngle, float bestDist)
+    {
+        const uint32_t n = std::min<uint32_t>(rd32(ram, game + 0x1203D4u), kMaxSlots24);
+        const uint32_t selfNum = rd32(ram, self + 0x28u);
+        const uint32_t target = rd32(ram, self + 0x68B4u);
+        uint32_t best = 0u;
+        for (uint32_t j = 0; j < n; ++j)
+        {
+            const uint32_t m = slotAddr(game, j);
+            if (rd32(ram, m + 0x18u) == 0u || m == self || m == target || (rd16(ram, m + 0x4u) & 6u) != 6u)
+                continue;
+            const uint32_t e = infoAddr(selfNum, j);
+            if (!e)
+                continue;
+            const float dot = rdf(ram, e + 0x14u);
+            if (cosAngle < dot && rd32(ram, e + 0x20u) != 0u)
+            {
+                const float d = rdf(ram, e + 0x0Cu);
+                if (d < bestDist)
+                {
+                    cosAngle = dot;
+                    bestDist = d;
+                    best = m;
+                }
+            }
+        }
+        return best;
+    }
+};
+
+// Ai::m_opponents holds 16 pointers null-terminated (followed at +0x44 by Ai::pad): keep at most the 15 nearest opponents.
+constexpr size_t kMaxOpponents = 15u;
+
+inline size_t selectNearestOpponents(const uint32_t *candidates, const float *distSq, size_t count, uint32_t out[16])
+{
+    if (count <= kMaxOpponents)
+    {
+        for (size_t i = 0; i < count; ++i)
+            out[i] = candidates[i];
+        out[count] = 0u;
+        return count;
+    }
+    size_t idx[kMaxSlots24];
+    const size_t n = std::min<size_t>(count, kMaxSlots24);
+    for (size_t i = 0; i < n; ++i)
+        idx[i] = i;
+    std::stable_sort(idx, idx + n, [&](size_t a, size_t b) { return distSq[a] < distSq[b]; });
+    std::sort(idx, idx + kMaxOpponents);   // keep the 15 nearest in retail slot order
+    for (size_t i = 0; i < kMaxOpponents; ++i)
+        out[i] = candidates[idx[i]];
+    out[kMaxOpponents] = 0u;
+    return kMaxOpponents;
+}
 
 // ---- fileStatus (0x445390) has 14 slots: the stage, 12 monster files and the end mark. Every reader and writer of it is one of the 27
 // file.cpp accessors (src/common/file.cpp; nothing else in the game uses its addresses), so in a big fight they all run on this
