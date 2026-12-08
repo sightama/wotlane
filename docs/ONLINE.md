@@ -637,8 +637,12 @@ With `--server-clock` (and `--sim-exe`), a world fight whose members are all at 
 lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Design: `docs/investigacoes/2026-12-06/server-clock/README.md`.
 
 - **The server's frames.** Frame F is sealed at `t0 + (F + 1)` frame periods (33.3 ms at 30 Hz). The frames start moving once every
-  member's first input came (or `clockStartTimeoutMs`, 20 s, after the start), and from then on they are sealed in real time whatever
-  any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
+  member's game ran its first fight frame, that is once its first two proposals came (one with a start delay of 1), or
+  `clockStartWaitMs`, 3 s, after the start without the late ones: one slow device holds nobody back. The first proposal goes out before
+  the page has drawn that frame, and a page drawing in software blocks its game on the fight's first draw for seconds. A late member
+  catches up on the sealed frames once it draws, and its grace (below) counts from its own first frame; one whose game never runs its
+  first frame is taken out `clockStartTimeoutMs`, 20 s, after the start ("your game did not start the fight in time",
+  `event=dropped reason=no_first_frame`). From then on the frames are sealed in real time whatever any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
   them as before.
 - **Proposals and the seal** (`native/net/wotm_net_clock.hpp`). A member's inputs are proposals, each for its sample frame plus its
   delay. At a frame's seal each seat gets: its proposal for that frame if it came in time; the proposals that came late (for frames
@@ -658,7 +662,7 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   and `slack_min_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack in the window: the least, the tenth
   percentile, the median, how many came late and how many there were).
 - **Nobody holds the match back.** The holdback and the `HOLD` note are off. A member whose proposals trail the sealed frames by
-  `clockBehindMs` (5 s; not in the first `clockGraceMs`, 10 s, of the frames moving) is taken out with "your device or connection could
+  `clockBehindMs` (5 s; not in the first `clockGraceMs`, 10 s, after both the frames moving and its own first frame) is taken out with "your device or connection could
   not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time. The page
   (`web/world.js` `fellBehind`) then rejoins the running fight by itself, a fresh state from the server's copy, at most once a minute per
   tab ("Your device fell behind the fight. Rejoining."), and the same after a drop-in that could not catch up; a second fall within the
@@ -671,6 +675,8 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
 - **Diagnostics:** `event=clock_start frame= ms= all=` when the frames start moving.
 - **Checks:** `wotm_net_test clock_` (the seal's rules, the delay and slack, a fight on the server's frames at 30 Hz with the copy
   running the same inputs, a member whose uplink is held 200 ms holding nobody back, the advice waiting for a member still loading, a
+  member 12 s late on its first frame holding the start back at most `clockStartWaitMs` and not taken out, one whose game never starts
+  the fight taken out, a
   stall of the server's own taking nobody out, a member who stops taken out, an older member keeping lockstep, a joiner and one taking a
   seat whose holder proposed far ahead, the own seat predicted from its proposal until sealed).
 
