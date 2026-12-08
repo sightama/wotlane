@@ -823,9 +823,10 @@ static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
     ++sent;
     if (streaming())
         wotmNetSendScene(sent, bytes, 0);
-    // the other seats thin spectators follow, each from its view (the round trip times them: WOTM_THIN_SEATS)
+    // the other seats thin spectators follow, each from its view (the round trip times them, and so does a stream with no match to send
+    // to, which measures the copy's cost: WOTM_THIN_SEATS)
     static const uint32_t testSeats = [] { const char *e = std::getenv("WOTM_THIN_SEATS"); return static_cast<uint32_t>(e ? std::strtoul(e, nullptr, 0) : 0u); }();
-    const uint32_t seatsWanted = streaming() ? wotmNetSceneSeats() : testSeats;
+    const uint32_t seatsWanted = streaming() && wotmNetRunning() ? wotmNetSceneSeats() : testSeats;
     static double seatMs = 0, seatBytes = 0, seatPacked = 0;
     static unsigned seatFrames = 0;
     for (int seat = 1; seat < 4 + wotm::chasecam::kSeats; ++seat)
