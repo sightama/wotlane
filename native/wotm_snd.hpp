@@ -1792,8 +1792,19 @@ inline bool Engine::startOutput() {
     return startRaylibOutput();
 }
 #ifdef __EMSCRIPTEN__
+// miniaudio (raylib's audio) resumes its AudioContext only on a click or touchend that comes after the device was made, and the device is
+// made lazily, so a keyboard or pad player never gives it one (Safari then keeps it suspended): the first key, pointer or touch resumes it too
+EM_JS(void, wotm_snd_resume_raylib_device_on_input, (), {
+    const resume = () => {
+        const m = window.miniaudio;
+        if (m) for (const d of m.devices) if (d && d.webaudio && d.state === m.device_state.started && d.webaudio.state !== 'running' && d.webaudio.state !== 'closed') d.webaudio.resume().catch(() => {});
+    };
+    if (!Module.wotmRaylibResume) for (const type of ['pointerdown', 'keydown', 'touchend']) document.addEventListener(type, () => Module.wotmRaylibResume(), { passive: true });
+    Module.wotmRaylibResume = resume;
+    resume();
+});
 // raylib's audio is opened on the page's main thread (the game runs on a worker, which has no AudioContext)
-inline void openRaylibDeviceOnMainThread() { InitAudioDevice(); }
+inline void openRaylibDeviceOnMainThread() { InitAudioDevice(); wotm_snd_resume_raylib_device_on_input(); }
 #endif
 // raylib's audio device, opened the first time something needs it: the narrator's MP3s, or the engine's output when the browser has no
 // worklet. In the browser it is not opened at startup (the PS2Recomp seam leaves it) because a ScriptProcessorNode that nothing plays still

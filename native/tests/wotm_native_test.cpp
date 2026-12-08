@@ -8310,6 +8310,20 @@ TEST(watchdog_pace_window_rate_and_counting)
         CHECK(!broken.ensure() && !broken.ensure() && opens == 2);   // one try, not one per call
     }
 
+    TEST(lazy_device_waits_for_a_caller_that_is_opening_it)
+    {
+        std::atomic<bool> deviceUp{false};
+        std::atomic<int> opens{0};
+        wotm::lazydevice::Lazy lazy([&] { ++opens; std::this_thread::sleep_for(std::chrono::milliseconds(80)); deviceUp = true; return true; }, [&] { return deviceUp.load(); });
+        bool first = false, second = false;
+        std::thread a([&] { first = lazy.ensure(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));   // a is inside open
+        std::thread b([&] { second = lazy.ensure(); });
+        a.join();
+        b.join();
+        CHECK(first && second && opens == 1);   // b waited for the open that was running, and got the device
+    }
+
 // Input latency (wotm_latency.hpp): one press followed through sample, frame start, capture and present, split into its stages
 TEST(latency_press_is_split_into_its_stages)
 {
