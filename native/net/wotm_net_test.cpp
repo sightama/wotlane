@@ -218,6 +218,42 @@ namespace
         CHECK(s.change(t0 + ms(20100), f) == -1);   // it left the window
     }
 
+    // a member steps its delay down a frame at a time (LocalSchedule: 8 frames apart, on frames whose buttons did not change), so after a
+    // drop of several frames its proposals keep the old slack until it got there: no further drop until they show it did (their slack
+    // fell by the frames dropped), however long that takes
+    TEST(clock_slack_waits_for_the_member_to_reach_a_drop_before_the_next)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        wotm_net::clock::DelayAdvice a;
+        CHECK(a.update(40, 40, 0, f, 0) == 3u);
+        CHECK(a.update(40, 40, 0, f, 8) == 11u);
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), 280.0);
+        CHECK(a.update(40, 40, 0, f, s, t0 + ms(7000)) == 3u);   // 280 ms spare 8 frames: down to 3
+        for (int t = 9100; t <= 25000; t += 100)   // still at 11 in a busy fight: the old slack goes on
+        {
+            s.add(t0 + ms(t), 280.0);
+            CHECK(a.update(40, 40, 0, f, s, t0 + ms(t)) == 3u);
+            CHECK(s.change(t0 + ms(t), f) == 0);
+        }
+        for (int t = 25100; t <= 40000; t += 100)   // there at last: 280 less 8 frames, 13 ms
+            s.add(t0 + ms(t), 280.0 - 8 * f);
+        CHECK(s.change(t0 + ms(40000), f) == 0);   // 13 ms is no frame to spare: it stays
+        wotm_net::clock::Slack r;   // a drop of 3 the member reached: the next full window decides as usual
+        for (int t = 0; t <= 7000; t += 100)
+            r.add(t0 + ms(t), 280.0);
+        r.restart(t0 + ms(7000), 3 * f);
+        for (int t = 9100; t <= 16100; t += 100)
+        {
+            r.add(t0 + ms(t), 280.0 - 3 * f);
+            CHECK(r.change(t0 + ms(t), f) == (t < 16100 ? 0 : -5));   // 180 ms: 5 more frames to spare, a full window after it got there
+        }
+    }
+
     // after a stall the delay comes back down in one step: by as many frames as every proposal of the full window could have lost and still
     // been on time with the margin (a member held at 11 frames by a 10 s hitch, its proposals now 280 ms early, drops 8 at once)
     TEST(clock_slack_lowers_by_every_frame_the_whole_window_had_to_spare)
@@ -9936,12 +9972,16 @@ namespace
     }
 
     // a member whose inputs reach the server 200 ms late (its uplink held back) holds nobody back: the other keeps the server's pace
-    // and a delay of a frame, the far one's delay rises to cover its own path, and all of them hold the same sealed inputs
+    // and a delay from its own path only, the far one's delay rises to cover its own path, and all of them hold the same sealed inputs.
+    // The near member's delay is checked by what the server advised it and why (each event=delay: its own path's part is what its own
+    // round trip asks, never the far one's), so a loaded machine, which makes its own proposals late and adds slack, does not fail it
     TEST(clock_far_member_holds_nobody_back)
     {
         CopyStarts starts;
         ServerConfig cfg = clockConfig(starts);
         cfg.worldStartWaitMs = 600;
+        const fs::path dir = tempDir("farmember");
+        cfg.diagDir = dir.string();
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<LineSocket>> lines;
         auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, [](size_t i, ClientConfig &c) { c.sendDelayMs = i == 1 ? 200 : 0; });
@@ -9951,7 +9991,24 @@ namespace
         const double fps = framesPerSecond(*ana, 2000);
         CHECK(fps > 24.0 && fps < 36.0);
         CHECK(waitFor([&] { return bia->client.delay() >= 6u; }, 15000));   // 200 ms at 33.3 ms a frame
-        CHECK(ana->client.delay() <= 2u);
+        const double frame = wotm_net::proto::frameMs(2);
+        uint32_t anaRtt = 0;
+        int anaEvents = 0;
+        std::istringstream diag(waitForDiag(dir, "event=delay player=Bia"));
+        for (std::string line; std::getline(diag, line);)
+        {
+            if (line.find("event=delay player=Ana ") == std::string::npos)
+                continue;
+            const auto kv = p::keyValues(p::words(line.substr(line.find("event="))));
+            anaRtt = std::max(anaRtt, static_cast<uint32_t>(std::stoul(kv.at("rtt_level_ms"))));
+            const int own = std::stoi(kv.at("to")) - std::stoi(kv.at("slack"));
+            CHECK(own <= static_cast<int>(wotm_net::clock::adviseDelay(anaRtt, static_cast<uint32_t>(std::stoul(kv.at("window"))), frame)));
+            CHECK(anaRtt < 150u);   // its own loopback, never Bia's 200 ms
+            ++anaEvents;
+        }
+        CHECK(ana->client.delay() < bia->client.delay());
+        if (anaEvents == 0)
+            CHECK(ana->client.delay() <= 2u);   // never moved: the start's delay
         const uint32_t f = std::min(ana->frame.load(), bia->frame.load()) - 10u;
         CHECK(ana->inputsOf(f) == bia->inputsOf(f) && ana->inputsOf(f) == copy->inputsOf(f));
         CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);

@@ -110,7 +110,9 @@ namespace wotm_net::clock
     // more as soon as two proposals came late, and once every proposal of a full window came with more than a frame plus the margin to
     // spare, as many frames less as the least of them had to spare beyond the margin (a stall's frames come back in one step), with at least a quarter of its frames' proposals in it, and the member is still sending. After a change of the
     // delay (restart()) it ignores the proposals of the next kHold, which the member made before its delay moved (it moves a frame at a
-    // time, on a quiet frame: LocalSchedule), then starts the window over
+    // time, on a quiet frame: LocalSchedule), then starts the window over. After a drop it lowers nothing more until the member got there:
+    // its last second's proposals have a median slack within half a frame of the window's before the drop less the frames dropped (a
+    // member in a busy fight may take many seconds, and until then its proposals still carry the old slack)
     class Slack
     {
     public:
@@ -126,9 +128,13 @@ namespace wotm_net::clock
             evict(at);
         }
 
-        // the member's delay changed for another reason (its round trip, its window): what it sends next is not yet at the new delay
-        void restart(Clock::time_point now)
+        // the member's delay changed for another reason (its round trip, its window): what it sends next is not yet at the new delay.
+        // `dropMs`: the frames it went down, in ms (0: it went up or stayed)
+        void restart(Clock::time_point now, double dropMs = 0.0)
         {
+            double least = 0, median = 0;
+            reaching_ = dropMs > 0.0 && summary(least, median);
+            reachMs_ = median - dropMs;
             samples_.clear();
             holdUntil_ = now + kHold;
         }
@@ -170,6 +176,22 @@ namespace wotm_net::clock
                 return 1;
             if (samples_.empty())
                 return 0;
+            if (reaching_)
+            {
+                std::vector<double> recent;
+                for (const Sample &s : samples_)
+                    if (now - s.at <= kRecent)
+                        recent.push_back(s.ms);
+                if (recent.empty())
+                    return 0;
+                std::sort(recent.begin(), recent.end());
+                if (recent[recent.size() / 2] > reachMs_ + frameMs / 2.0)
+                    return 0;
+                reaching_ = false;   // it got there: the window starts with its last second
+                while (now - samples_.front().at > kRecent)
+                    samples_.pop_front();
+                return 0;
+            }
             const double spanMs = std::chrono::duration<double, std::milli>(now - samples_.front().at).count();
             const bool full = now - samples_.front().at >= kWindow - kRecent && now - samples_.back().at <= kRecent &&
                               static_cast<double>(samples_.size()) * frameMs * 4.0 >= spanMs;
@@ -189,6 +211,8 @@ namespace wotm_net::clock
         };
         std::deque<Sample> samples_;
         Clock::time_point holdUntil_{};
+        bool reaching_ = false;   // a drop the member has not reached yet, by its proposals' slack
+        double reachMs_ = 0.0;    // the median slack its proposals have once it got there
     };
 
     // A member's delay on the clock: its own path (adviseDelay of the rise level of its round trip, up at once; of the fall level plus a
@@ -219,7 +243,7 @@ namespace wotm_net::clock
             const uint32_t before = static_cast<uint32_t>(static_cast<int>(own_) + bias_);
             const uint32_t d = update(riseRttMs, fallRttMs, window, frameMs, slack.change(now, frameMs));
             if (d != before || bias_ != bias)
-                slack.restart(now);
+                slack.restart(now, d < before ? (before - d) * frameMs : 0.0);
             return d;
         }
         uint32_t own() const { return own_; }

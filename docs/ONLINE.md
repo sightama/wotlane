@@ -634,7 +634,8 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   count. It is corrected by the member's slack (how long before its frame's deadline each proposal arrived): one frame more as soon as
   two came late (none while its round trip rises: that part covers it), and after a full 8 s where every one came with more than a
   frame plus the margin to spare, as many frames less as the least of them had to spare beyond the margin (after a stall, the delay
-  comes back in one step). The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
+  comes back in one step). After a drop nothing more is taken off until the member's proposals show it got there (it steps down a frame
+  at a time on quiet frames: their median slack falls by the frames dropped). The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
   diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones, by its proposals)
   and `slack_min_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack in the window: the least, the tenth
   percentile, the median, how many came late and how many there were).
