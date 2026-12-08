@@ -31,6 +31,7 @@
 #include "wotm_gs.hpp"
 #include "wotm_interp.hpp"   // M4, GameCamera and frame interpolation (no raylib, tested in native/tests)
 #include "wotm_bsp.hpp"   // the buildings' collision volumes read from RAM (CONTROL nodes, chase camera)
+#include "wotm_chasecam.hpp"   // what a chase camera's scene keeps (Scene::chaseView)
 #include "wotm_hudedge.hpp"   // how far the HUD moves to the edge of a wide window (drawHudAtEdges, drawQuads)
 #include "wotm_mods.hpp"   // .RTX palettes: mods/ wins over the disc (loadResources)
 #include "wotm_disc.hpp"   // disc files from the extracted root or the ISO (readDisc)
@@ -894,6 +895,9 @@ public:
     // (or with it inside) uses the transparent version, as the game does with its own cameras.
     struct NativeEye { bool on = false; float eye[3] = {}; float target[3] = {}; };
     NativeEye nativeEye;
+    // A chase camera's view (on: wotm_framecapture.inc): culling (with fovCull) keeps what it sees or what is near its monster instead
+    // of testing the game view's planes, and only the buildings near the monster become blockers
+    chasecam::View chaseView;
     mutable int ghosted = 0;   // CONTROLs that switched to the transparent version in the last collection
     // CONTROL nodes with collision volumes met by the last collection with a native camera (nativeEye.on): what segmentBlocked tests
     mutable std::vector<bsp::Blocker> blockers;
@@ -5303,12 +5307,20 @@ public:
     bool segmentBlocked(const Ram &ram, const float a[3], const float b[3]) const { return bsp::segmentBlocked(ram, blockers, a, b); }
 private:
 
+    // whether a CONTROL node can block the chase camera's eye: near its monster (or no chase view: any)
+    bool nearChaseMonster(const Ram &ram, uint32_t node, const M4 &m) const {
+        if (!chaseView.on) return true;
+        float c[3], r;
+        worldSphere(ram, node, m, c, r);
+        return !(r > 0.f) || chasecam::nearMonster(chaseView, c, r);   // no usable radius: kept, as bsp::reaches tests it
+    }
+
     uint32_t ctrlChild(const Ram &ram, uint32_t node, const M4 &m) const {
         const uint32_t c1 = ram.u32(node + 4), c2 = ram.u32(node + 8);
         if (!eyeOk_) return c1;
         const uint32_t nvol = std::min<uint32_t>(ram.u8(node + 0xC), 16), vtype = ram.u8(node + 0xE);
         if (!nvol || !ram.ok(node, 0x20 + 4 * nvol)) return c1;
-        if (nativeEye.on) blockers.push_back({m, node});
+        if (nativeEye.on && nearChaseMonster(ram, node, m)) blockers.push_back({m, node});
         float eyeL[3];
         bsp::toLocal(m, eye_, eyeL);
         bool visible = true;
@@ -5344,11 +5356,18 @@ private:
     // radius goes by the matrix's largest scale.
     bool outOfView(const Ram &ram, uint32_t node, const M4 &m) const {
         if (!fovCull) return false;
-        float c[3], s2 = 0.f;
+        float c[3], r;
+        worldSphere(ram, node, m, c, r);
+        if (chaseView.on) return !chasecam::sees(chaseView, c, r);
+        static constexpr float kNoBox[3] = {0.f, 0.f, 0.f};
+        return !Particles::inViewVolume(ram, c, kNoBox, r * cullMargin, wide);
+    }
+    // The node's bounding sphere in the world: center +0x10, radius +0x1C by the matrix's largest scale
+    static void worldSphere(const Ram &ram, uint32_t node, const M4 &m, float c[3], float &r) {
+        float s2 = 0.f;
         xform(m, ram.f32(node + 0x10), ram.f32(node + 0x14), ram.f32(node + 0x18), c);
         for (int i = 0; i < 3; ++i) s2 = std::max(s2, m.m[i][0] * m.m[i][0] + m.m[i][1] * m.m[i][1] + m.m[i][2] * m.m[i][2]);
-        static constexpr float kNoBox[3] = {0.f, 0.f, 0.f};
-        return !Particles::inViewVolume(ram, c, kNoBox, ram.f32(node + 0x1C) * std::sqrt(s2) * cullMargin, wide);
+        r = ram.f32(node + 0x1C) * std::sqrt(s2);
     }
 
     bool already(uint32_t n) {
