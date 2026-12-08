@@ -4693,11 +4693,15 @@ namespace wotm_net
         Match::ClockState &c = m.clock;
         if (!c.moving)
         {
-            bool all = true;   // every member's first proposal came
+            // every member's game ran its first fight frame: it proposed the frames sampled at the end of its first two (one with a
+            // delay of 1). The first goes out before the page has drawn that frame, and a page drawing in software can take seconds on
+            // its first draw: a clock started on the first proposal alone takes that member out before it has drawn anything
+            const uint32_t ran = c.sealed + std::min<uint32_t>(2u, c.sealed);
+            bool all = true;
             for (size_t i = 0; i < m.slots.size(); ++i)
             {
                 const Slot &s = m.slots[i];
-                if (s.peer && !s.gone && !s.bot && c.proposals[i].next() <= c.sealed)
+                if (s.peer && !s.gone && !s.bot && c.proposals[i].next() < ran)
                     all = false;
             }
             if (!all && now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartTimeoutMs))

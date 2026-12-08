@@ -620,8 +620,10 @@ With `--server-clock` (and `--sim-exe`), a world fight whose members are all at 
 lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Design: `docs/investigacoes/2026-12-06/server-clock/README.md`.
 
 - **The server's frames.** Frame F is sealed at `t0 + (F + 1)` frame periods (33.3 ms at 30 Hz). The frames start moving once every
-  member's first input came (or `clockStartTimeoutMs`, 20 s, after the start), and from then on they are sealed in real time whatever
-  any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
+  member's game ran its first fight frame, that is once its first two proposals came (one with a start delay of 1), or
+  `clockStartTimeoutMs`, 20 s, after the start. The first proposal goes out before the page has drawn that frame, and a page drawing
+  in software blocks its game on the fight's first draw for seconds; a clock started on it would take that member out before it drew
+  anything. From then on the frames are sealed in real time whatever any member does. `Match::inputs` holds sealed frames only; the copy, the watchers, drop-in, the hash check and the summaries read
   them as before.
 - **Proposals and the seal** (`native/net/wotm_net_clock.hpp`). A member's inputs are proposals, each for its sample frame plus its
   delay. At a frame's seal each seat gets: its proposal for that frame if it came in time; the proposals that came late (for frames

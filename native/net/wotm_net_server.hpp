@@ -156,7 +156,8 @@ namespace wotm_net
         int thinSpectators = 2;   // at most this many thin spectators per fight (each costs the server a frame of drawing a frame)
         // the server clock (docs/investigacoes/2026-12-06/server-clock): world fights with the server's copy run on the server's frames,
         // sealed at their deadlines with the inputs that came (wotm_net_clock.hpp); nobody waits for anybody. Members below
-        // proto::kWireClock get today's lockstep. clockStartTimeoutMs: the frames start moving once every member's first input came, or
+        // proto::kWireClock get today's lockstep. clockStartTimeoutMs: the frames start moving once every member's game ran its first
+        // fight frame (Server::tickClock), or
         // this long after the start; clockBehindMs: a member whose inputs trail the sealed frames by this much is taken out, not in the
         // first clockGraceMs of the frames moving
         bool serverClock = false;
@@ -770,7 +771,8 @@ namespace wotm_net
         // ---- the server clock (docs/investigacoes/2026-12-06/server-clock) ----
         // a frame's deadline, the moment it is sealed
         Clock::time_point clockDeadline(const Match &m, uint32_t frame) const;
-        // the frames start once every member's first proposal came (or ServerConfig::clockStartTimeoutMs after the start); then every
+        // the frames start once every member's game ran its first fight frame (its first two proposals came; or
+        // ServerConfig::clockStartTimeoutMs after the start); then every
         // frame past its deadline is sealed, and a member whose proposals trail the sealed frames by clockBehindMs is taken out
         void tickClock(Match &m, const Lobby &l);
         void sealFrame(Match &m);
