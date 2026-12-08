@@ -7634,7 +7634,8 @@ namespace
 
     // the state goes to a joiner only as fast as its connection takes it, and no send waits on a peer: a browser joiner that reads nothing
     // never holds up the server, so the members' inputs keep flowing while megabytes and its own inputs wait for it (past 15 s, when its
-    // inputs alone would have filled what the system buffers)
+    // inputs alone would have filled what the system buffers). A send that waited on the joiner would hold the member's frames for all
+    // of LineSocket::kSendWait (its buffer never empties); a loaded machine's scheduling stalls them for less than half of that
     TEST(world_joiner_that_reads_nothing_never_holds_the_room)
     {
         ServerConfig cfg = worldConfig();
@@ -7661,7 +7662,8 @@ namespace
         double longest = 0;
         for (size_t i = from; i < ana->waits.size(); ++i)
             longest = std::max(longest, ana->waits[i]);
-        CHECK(longest < 250.0);
+        const double sendWaitMs = std::chrono::duration<double, std::milli>(LineSocket::kSendWait).count();
+        CHECK(longest < sendWaitMs / 2.0);
         CHECK(!ana->failed);
     }
 
