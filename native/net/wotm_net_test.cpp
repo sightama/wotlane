@@ -1618,6 +1618,26 @@ namespace
         CHECK(wotm_net::capThatFits(3, 20) == 3u);
     }
 
+    // the window answers a frame's cost at once, not only every 300 frames: once the last kFrames frames (played and redone on the game
+    // thread) average over the budget, a jump in how often the others' inputs change (someone starts moving the mouse) drops it a frame
+    // within a second instead of over-running the frame for up to 10 s
+    TEST(window_overrun_is_seen_within_a_second)
+    {
+        const double f30 = 1000.0 / 30.0;
+        wotm_net::OverrunWatch w;
+        for (uint32_t k = 0; k < 100; ++k)
+            CHECK(!w.add(20.0, f30));   // within 90% of the frame
+        bool seen = false;
+        uint32_t at = 0;
+        for (uint32_t k = 0; k < wotm_net::OverrunWatch::kFrames && !seen; ++k)
+            seen = w.add(45.0, f30), at = k;
+        CHECK(seen && at < wotm_net::OverrunWatch::kFrames);   // a played frame and two redone ones of 15 ms: seen within kFrames
+        CHECK(!w.add(45.0, f30));   // seen once: it starts over, so the next drop waits for another kFrames
+        wotm_net::OverrunWatch spike;
+        for (uint32_t k = 0; k < 100; ++k)
+            CHECK(!spike.add(k % 30 == 0 ? 60.0 : 20.0, f30));   // one long frame now and then is the next frame's slack
+    }
+
     // a device that affords 1, 1 and 0 by turns (Firefox on a busy Mac) keeps 0 instead of stepping its delay up and down every 30 s
     TEST(window_chooser_holds_a_window_that_flaps)
     {

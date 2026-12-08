@@ -630,6 +630,7 @@ namespace wotm_rollback
         bool logged(uint32_t frame) { return frame >= g_logFrom && frame <= g_logTo; }
         uint32_t g_window = 0;        // the frames it runs past its newest confirmed input now (declared to the server)
         wotm_net::WindowChooser g_chooser;
+        wotm_net::OverrunWatch g_overrun;   // the present frames' whole cost between measuring windows
         wotm_net::PredictedInputs g_predicted;
         std::vector<uint32_t> g_slotFrame;   // the frame whose state each slot holds (kNone: none)
         uint32_t g_hashed = kNone;           // the newest frame that went into the desync hash
@@ -651,10 +652,14 @@ namespace wotm_rollback
         double g_allRedoMs = 0.0, g_allSaveMs = 0.0;
         clk::time_point g_frameBegin, g_redoStart;
         uint32_t g_redoFrom = 0;     // the first frame the running redo runs again
-        bool g_frameValid = false;   // g_frameBegin marks a present frame's start with no rollback since
+        bool g_frameValid = false;   // g_frameBegin marks the present frame's start
+        bool g_rolledBack = false;   // the present frame rolled back: its cost is no played frame's
+        double g_frameSaveMs = 0.0;  // the state kept at the present frame's start (part of the frame's cost)
 
         bool on() { return g_cap > 0 && wotm_sync::g_net; }
         uint32_t slot(uint32_t frame) { return frame % static_cast<uint32_t>(g_slotFrame.size()); }
+        // a frame's length (ms): its fields at 60 Hz
+        double frameMs() { return 1000.0 / 60.0 * wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods); }
 
         double median(std::vector<double> &v)
         {
@@ -686,12 +691,16 @@ namespace wotm_rollback
         void declare(uint32_t window)
         {
             if (window != g_window)
+            {
                 std::fprintf(stderr, "[rollback] window %u -> %u frame(s) at frame %u\n", g_window, window, wotm_sync::g_index);
+                g_overrun.clear();   // the frames it watched ran with the other window
+            }
             g_window = window;
             wotm_sync::g_net->setBudget(window);
         }
 
-        void save(uint32_t frame)
+        // the state of `frame` into its slot; returns what it took (ms)
+        double save(uint32_t frame)
         {
             const auto t0 = clk::now();
             g_state.save(g_slots[slot(frame)], frame);
@@ -704,6 +713,7 @@ namespace wotm_rollback
                 g_redoSaveMs += g_saves.back();
             ++g_allSaves;
             g_allSaveMs += g_saves.back();
+            return g_saves.back();
         }
 
         // the state after `frame`'s boundary comes back; false (and the match stops) when it isn't kept
@@ -764,7 +774,7 @@ namespace wotm_rollback
             g_redo = true;
             g_presentFrame = present;
             g_redoFrom = wrong;
-            g_frameValid = false;
+            g_rolledBack = true;
             ++g_rollbacks;
             ++g_allRollbacks;
             return true;
@@ -830,7 +840,7 @@ namespace wotm_rollback
                 g_saves.push_back(ms(t0, t1));
                 g_restores.push_back(ms(t1, clk::now()));
             }
-            const double frameMs = 1000.0 / 60.0 * wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods);
+            const double frameMs = hybrid::frameMs();
             wotm_net::FrameCosts c;
             c.played = median(g_played);
             c.save = median(g_saves);
@@ -919,6 +929,7 @@ namespace wotm_rollback
             g_skipSamples = 0;
             g_measured = 0;
             startWindow();
+            g_overrun.clear();
             g_frameValid = false;
         }
     }
@@ -1060,8 +1071,9 @@ namespace wotm_rollback
         wotm_net::MatchClient &net = *wotm_sync::g_net;
         // a rollback may come back to this state: the next frame runs on a prediction, or this one did and isn't final yet (in a redo too:
         // a redone frame whose inputs have all arrived is final at once)
+        double savedMs = 0.0;
         if (!g_lockstep && g_state.size() != 0 && (net.firstMissing() <= index + 1u || g_predicted.oldest() <= index))
-            save(index);
+            savedMs = save(index);
         // final: every input up to it arrived (frame 0 is always complete: the first frames are neutral) and no prediction is left unchecked
         const uint32_t first = net.firstMissing(), oldest = g_predicted.oldest();
         const uint32_t finalUpTo = std::min({first == 0u ? 0u : first - 1u, oldest == 0u ? 0u : oldest - 1u, index});
@@ -1107,13 +1119,28 @@ namespace wotm_rollback
         g_lockstep = false;
         g_frameBegin = clk::now();
         g_frameValid = true;
+        g_rolledBack = false;
+        g_frameSaveMs = savedMs;
     }
 
-    // after the pacing wait of a present rtMain frame (boundary): its played cost, without the wait
+    // after the pacing wait of a present rtMain frame (boundary): its played cost, without the wait. Its whole cost (the state kept at its
+    // start, and a rollback's restore and redone frames) goes to the over-run watch: frames that keep running long bring the window down a
+    // frame at once (WOTM_ROLLBACK_WINDOW fixes it)
     void played()
     {
-        if (!hybrid::on() || !hybrid::g_frameValid || hybrid::g_lockstep || g_redo)
+        using namespace hybrid;
+        if (!on() || !g_frameValid || g_lockstep || g_redo)
             return;
-        hybrid::g_played.push_back(ms(hybrid::g_frameBegin, clk::now()) - g_paceWaitMs);
+        const double cost = ms(g_frameBegin, clk::now()) - g_paceWaitMs;
+        if (!g_rolledBack)
+            g_played.push_back(cost);
+        if (g_fixedWindow >= 0 || g_window == 0u)
+            return;
+        if (g_overrun.add(g_frameSaveMs + cost, frameMs()))
+        {
+            std::fprintf(stderr, "[rollback] the last %u frames ran over %.0f%% of the frame on average at frame %u: the window comes down\n",
+                         wotm_net::OverrunWatch::kFrames, 100.0 * wotm_net::kWindowBudgetShare, wotm_sync::g_index);
+            declare(g_chooser.update(g_window - 1u));
+        }
     }
 }

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <map>
 #include <utility>
 #include <vector>
@@ -168,5 +169,38 @@ namespace wotm_net
         uint32_t run_ = 0;      // windows in a row with room
         uint32_t least_ = 0;    // the least of them could afford
         uint32_t needed_ = kRise;
+    };
+
+    // Each frame's cost on the game thread (ms: the frame played and any frames it redid), between the measuring windows: true once the
+    // last kFrames average over kWindowBudgetShare of the frame, so a window that inputs changing more often than measured made too deep
+    // comes down within a second instead of at the next measuring window. One long frame doesn't trip it; after a trip it starts over
+    class OverrunWatch
+    {
+    public:
+        static constexpr uint32_t kFrames = 30;
+
+        bool add(double ms, double frameMs)
+        {
+            costs_.push_back(ms);
+            sum_ += ms;
+            if (costs_.size() > kFrames)
+            {
+                sum_ -= costs_.front();
+                costs_.pop_front();
+            }
+            if (costs_.size() < kFrames || sum_ / kFrames <= kWindowBudgetShare * frameMs)
+                return false;
+            clear();
+            return true;
+        }
+        void clear()
+        {
+            costs_.clear();
+            sum_ = 0;
+        }
+
+    private:
+        std::deque<double> costs_;
+        double sum_ = 0;
     };
 }
