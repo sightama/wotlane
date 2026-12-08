@@ -669,7 +669,11 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   at most. A proposal more than the member's window plus 2 frames past its seal is not slack: its game was behind the sealed frames
   (a slow stage load, a hitch, a background tab), which no delay helps (`clock::fromBehind`). After a full 8 s where every one came
   with more than a frame plus the margin to spare, as many frames less as the least of them had to spare beyond the margin (after a
-  stall, the delay comes back in one step). The advice waits for every member's first second, by what it proposed. `event=delay ... clock=1` in the
+  stall, the delay comes back in one step). After a drop the slack made, nothing more is taken off until a full second of the member's
+  proposals shows it got there (it steps down a frame at a time on quiet frames: their median slack falls by the frames dropped), or
+  10 s have passed (a member whose slack rose meanwhile never shows it; a lowering made too soon is undone by the late share); a
+  frame the slack adds before then moves that target, a change of the path does not. The advice waits for every member's
+  first second, by what it proposed. `event=delay ... clock=1` in the
   diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones, by its proposals)
   and `slack_min_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack in the window: the least, the tenth
   percentile, the median, how many came late and how many there were).

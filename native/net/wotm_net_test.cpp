@@ -39,6 +39,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <sstream>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -220,6 +221,184 @@ namespace
                 CHECK(s.change(t0 + ms(t), f) == 0);   // the window covered, the 20 ms one still in it
         }
         CHECK(s.change(t0 + ms(20100), f) == -1);   // it left the window
+    }
+
+    // a member steps its delay down a frame at a time (LocalSchedule: 8 frames apart, on frames whose buttons did not change), so after a
+    // drop of several frames its proposals keep the old slack until it got there: no further drop until they show it did (their slack
+    // fell by the frames dropped), for up to Slack::kWindow plus kHold
+    TEST(clock_slack_waits_for_the_member_to_reach_a_drop_before_the_next)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        wotm_net::clock::DelayAdvice a;
+        CHECK(a.update(300, 300, 0, f, 0) == 11u);   // a 300 ms round trip
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), 280.0);
+        CHECK(a.update(300, 300, 0, f, s, t0 + ms(7000)) == 3u);   // 280 ms spare 8 frames: down to 3
+        for (int t = 9100; t <= 16200; t += 100)   // still at 11 in a busy fight past a full window: the old slack goes on
+        {
+            s.add(t0 + ms(t), 280.0);
+            CHECK(a.update(300, 300, 0, f, s, t0 + ms(t)) == 3u);
+            CHECK(s.change(t0 + ms(t), f) == 0);
+        }
+        for (int t = 16300; t <= 40000; t += 100)   // there at last: 280 less 8 frames, 13 ms, no frame to spare: it stays
+        {
+            s.add(t0 + ms(t), 280.0 - 8 * f);
+            CHECK(s.change(t0 + ms(t), f) == 0);
+        }
+        wotm_net::clock::Slack r;   // a drop of 3 the member reached: the next full window decides as usual
+        for (int t = 0; t <= 7000; t += 100)
+            r.add(t0 + ms(t), 280.0);
+        r.restart(t0 + ms(7000), 3 * f);
+        for (int t = 9100; t <= 16100; t += 100)
+        {
+            r.add(t0 + ms(t), 280.0 - 3 * f);
+            CHECK(r.change(t0 + ms(t), f) == (t < 16100 ? 0 : -5));   // 180 ms: 5 more frames to spare, a full window after it got there
+        }
+    }
+
+    // the reach rule is for drops the slack made: when the delay drops because the member's round trip fell, its proposals keep their
+    // slack (the shorter path brings them in sooner by as much), so nothing is waited for and the next full window decides as usual
+    TEST(clock_slack_path_drop_waits_for_nothing)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        wotm_net::clock::DelayAdvice a;
+        CHECK(a.update(300, 300, 0, f, 0) == 11u);
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), 20.0);
+        CHECK(a.update(40, 40, 0, f, s, t0 + ms(7000)) == 3u);   // its round trip fell to 40 ms: down to 3 by the path
+        for (int t = 9100; t <= 16100; t += 100)
+        {
+            s.add(t0 + ms(t), 80.0);
+            CHECK(s.change(t0 + ms(t), f) == (t < 16100 ? 0 : -2));   // 80 ms: 2 frames to spare, a full window after the hold
+        }
+    }
+
+    // a change of the delay while the member has not reached a drop yet moves what it must reach by as much, and keeps waiting: a rise of
+    // a frame the slack made adds a frame to it, so the old slack still holds every lowering back
+    TEST(clock_slack_change_while_reaching_keeps_waiting)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), 280.0);
+        s.restart(t0 + ms(7000), 8 * f);   // down 8: it must reach 280 less 8 frames
+        for (int t = 9100; t <= 10000; t += 100)
+            s.add(t0 + ms(t), 280.0);
+        s.restart(t0 + ms(10000), -f);   // up 1 before it got there: it must reach 280 less 7 frames
+        for (int t = 12100; t <= 15000; t += 100)   // still at 11: the old slack goes on
+        {
+            s.add(t0 + ms(t), 280.0);
+            CHECK(s.change(t0 + ms(t), f) == 0);
+        }
+        int last = 0;
+        // there: 280 less 7 frames, 47 ms. Half its last second is there at 15.6 s, and a frame to spare comes off a full window after
+        // that second began
+        for (int t = 15100; t <= 24000; t += 100)
+        {
+            s.add(t0 + ms(t), 280.0 - 7 * f);
+            last = s.change(t0 + ms(t), f);
+            if (t < 21600)
+                CHECK(last == 0);
+        }
+        CHECK(last == -1);
+    }
+
+    // one proposal at the slack a drop leads to is not the member getting there (jitter): it takes a full second of them
+    TEST(clock_slack_reach_takes_a_second_of_proposals)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), 280.0);
+        s.restart(t0 + ms(7000), 7 * f);   // down 7: at 280 less 7 frames, 47 ms, it has a frame to spare
+        s.add(t0 + ms(9100), 280.0 - 7 * f);   // a jittered one
+        CHECK(s.change(t0 + ms(9100), f) == 0);
+        for (int t = 9200; t < 17000; t += 100)   // the rest still at the old slack, as long as the gate waits
+        {
+            s.add(t0 + ms(t), 280.0);
+            CHECK(s.change(t0 + ms(t), f) == 0);
+        }
+        wotm_net::clock::Slack q;   // nor is one proposal after a pause: the second needs a quarter of its frames' proposals
+        for (int t = 0; t <= 7000; t += 100)
+            q.add(t0 + ms(t), 280.0);
+        q.restart(t0 + ms(7000), 7 * f);
+        q.add(t0 + ms(9100), 280.0 - 7 * f);
+        CHECK(q.change(t0 + ms(10100), f) == 0);
+        for (int t = 10200; t < 17000; t += 100)
+        {
+            q.add(t0 + ms(t), 280.0);
+            CHECK(q.change(t0 + ms(t), f) == 0);
+        }
+    }
+
+    // the gate waits at most Slack::kWindow plus kHold after the drop: a member whose slack rose meanwhile by half a frame or more (its
+    // round trip fell a little, its device calmed down) never shows the target, and its delay must not stay high for the rest of the
+    // fight. A wrong lowering when it was only slow to get there is undone by the late share
+    TEST(clock_slack_reach_gate_gives_up_after_a_window_and_the_hold)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), 280.0);
+        s.restart(t0 + ms(7000), 8 * f);   // down 8: it must reach 280 less 8 frames, 13 ms
+        for (int t = 9100; t <= 17000; t += 100)   // it got there, and 40 ms better: 53 ms, a frame to spare
+        {
+            s.add(t0 + ms(t), 280.0 - 8 * f + 40.0);
+            CHECK(s.change(t0 + ms(t), f) == (t < 17000 ? 0 : -1));
+        }
+        wotm_net::clock::Slack r;   // a change while it waits does not extend the wait
+        for (int t = 0; t <= 7000; t += 100)
+            r.add(t0 + ms(t), 280.0);
+        r.restart(t0 + ms(7000), 8 * f);
+        r.restart(t0 + ms(9500), -f);   // up 1: the window starts over after the hold, the gate still gives up at 17 s
+        for (int t = 11500; t <= 18500; t += 100)   // never there: the window is full at 18.5 s
+        {
+            r.add(t0 + ms(t), 280.0);
+            CHECK(r.change(t0 + ms(t), f) == (t < 18500 ? 0 : -8));
+        }
+    }
+
+    // a frame the slack adds while the member has not reached a drop moves the target, even when its path fell in the same step (the
+    // path's change brings its proposals in sooner by as much: the slack's frame is all their slack moves by)
+    TEST(clock_slack_rise_with_a_path_drop_while_reaching_moves_the_target)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        wotm_net::clock::DelayAdvice a;
+        CHECK(a.update(300, 300, 0, f, 0) == 11u);
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), 280.0);
+        CHECK(a.update(300, 300, 0, f, s, t0 + ms(7000)) == 3u);   // down 8 by the slack: it must reach 280 less 8 frames
+        for (int t = 9100; t <= 10500; t += 100)
+            s.add(t0 + ms(t), t <= 9200 ? 280.0 : -1.0);   // late ones: the slack adds a frame
+        CHECK(a.update(200, 200, 0, f, s, t0 + ms(10500)) == 1u);   // and its round trip fell to 200 ms (8 frames) in the same step
+        int last = 0;
+        for (int t = 12600; t <= 22000; t += 100)   // it got to 280 less 7 frames: a frame to spare
+        {
+            s.add(t0 + ms(t), 280.0 - 7 * f);
+            last = s.change(t0 + ms(t), f);
+        }
+        CHECK(last == -1);
     }
 
     // after a stall the delay comes back down in one step: by as many frames as every proposal of the full window could have lost and still
@@ -10169,14 +10348,18 @@ namespace
     }
 
     // a member whose inputs reach the server 200 ms late (its uplink held back, which its round trip does not show) holds nobody back:
-    // the other keeps the server's pace and a delay of a frame. The late one's proposals come 5 frames past their seal, which no slack
-    // is for (more than 2 frames: a game behind), so its delay stays within the slack's 2 frames and its inputs land on later frames;
-    // all of them hold the same sealed inputs
+    // the other keeps the server's pace and a delay from its own path only. The late one's proposals come 5 frames past their seal, which
+    // no slack is for (more than 2 frames: a game behind), so its delay stays within the slack's 2 frames and its inputs land on later
+    // frames; all of them hold the same sealed inputs. The near member's delay is checked by what the server advised it and why (each
+    // event=delay: its own path's part is what its own round trip asks, never the far one's), so a loaded machine, which makes its own
+    // proposals late and adds slack, does not fail it
     TEST(clock_far_member_holds_nobody_back)
     {
         CopyStarts starts;
         ServerConfig cfg = clockConfig(starts);
         cfg.worldStartWaitMs = 600;
+        const fs::path dir = tempDir("farmember");
+        cfg.diagDir = dir.string();
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<LineSocket>> lines;
         auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines, [](size_t i, ClientConfig &c) { c.sendDelayMs = i == 1 ? 200 : 0; });
@@ -10187,7 +10370,23 @@ namespace
         CHECK(fps > 24.0 && fps < 36.0);
         std::this_thread::sleep_for(std::chrono::milliseconds(4000));
         CHECK(bia->client.delayTarget() <= 4u);   // its path's 2 frames and at most the slack's 2
-        CHECK(ana->client.delay() <= 2u);
+        const double frame = wotm_net::proto::frameMs(2);
+        uint32_t anaRtt = 0;
+        int anaEvents = 0;
+        std::istringstream diag(readDiagDir(dir));
+        for (std::string line; std::getline(diag, line);)
+        {
+            if (line.find("event=delay player=Ana ") == std::string::npos || line.find(" clock=1") == std::string::npos)
+                continue;
+            const auto kv = p::keyValues(p::words(line.substr(line.find("event="))));
+            anaRtt = std::max(anaRtt, static_cast<uint32_t>(std::stoul(kv.at("rtt_level_ms"))));
+            const int own = std::stoi(kv.at("to")) - std::stoi(kv.at("slack"));
+            CHECK(own <= static_cast<int>(wotm_net::clock::adviseDelay(anaRtt, static_cast<uint32_t>(std::stoul(kv.at("window"))), frame)));
+            CHECK(anaRtt < 150u);   // its own loopback, never Bia's 200 ms
+            ++anaEvents;
+        }
+        if (anaEvents == 0)
+            CHECK(ana->client.delay() <= 2u);   // never moved: the start's delay
         const uint32_t f = std::min(ana->frame.load(), bia->frame.load()) - 10u;
         CHECK(ana->inputsOf(f) == bia->inputsOf(f) && ana->inputsOf(f) == copy->inputsOf(f));
         CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
