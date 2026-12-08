@@ -9675,8 +9675,9 @@ namespace
 
     // --copy-wake starts the copy VM only for play: a world seat's real input (a press, a stick moved) while no copy host is connected.
     // LIST, private lobbies, rejected joins, a join or a watch on its own and a fighter sending the neutral pad never run it (an idle tab
-    // or a script that joins now and then must not keep a VM up); presses within the cooldown are throttled, and a connected host is
-    // never woken again
+    // or a script that joins now and then must not keep a VM up); presses within the cooldown are throttled. The cooldown is longer
+    // than the test, because the server counts it from the start's launch, which the test can't see: a start that is slow to write
+    // its line must not leave the test's window reaching past the cooldown
     TEST(copy_wake_starts_on_real_input_only_and_throttles)
     {
         const fs::path dir = tempDir("copywakejoin");
@@ -9684,7 +9685,7 @@ namespace
         cfg.worldBuild = "b1";
         cfg.worldStartWaitMs = 600;
         cfg.copyWake = writeWakeScript(dir).string();
-        cfg.copyWakeCooldownMs = 800;
+        cfg.copyWakeCooldownMs = 60000;
         cfg.copyIdleSleepMs = 60000;
         RunningServer rs(cfg);
 
@@ -9725,14 +9726,35 @@ namespace
         CHECK(afterPress.size() == 1u && afterPress[0] == "start");
 
         // more presses within the cooldown do not run a second start
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
         CHECK(readLines(dir / "calls.log").size() == 1u);
+        CHECK(!ana->failed);
+    }
 
-        // once a copy host is connected, even past the cooldown, presses do not wake it
-        RunningCopyHost host(copyHostConfig(cfg, dir, kHostedCopyScript));
-        CHECK(waitFor([&] { return host.connected.load(); }));
-        std::this_thread::sleep_for(std::chrono::milliseconds(900));
-        CHECK(readLines(dir / "calls.log").size() == 1u);
+    // with a copy host connected, presses never wake the copy VM, however many cooldowns pass; once the host leaves, the same
+    // presses wake it
+    TEST(copy_wake_never_wakes_with_a_copy_host_connected)
+    {
+        const fs::path dir = tempDir("copywakehost");
+        ServerConfig cfg = hostedCopyConfig(dir);
+        cfg.worldStartWaitMs = 300;
+        cfg.copyWake = writeWakeScript(dir).string();
+        cfg.copyWakeCooldownMs = 200;
+        cfg.copyIdleSleepMs = 60000;
+        RunningServer rs(cfg);
+        auto host = std::make_unique<RunningCopyHost>(copyHostConfig(cfg, dir, kHostedCopyScript));
+        CHECK(waitFor([&] { return host->connected.load(); }));
+
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        CHECK(readLines(dir / "calls.log").empty());
+
+        host.reset();
+        CHECK(waitFor([&] { return !readLines(dir / "calls.log").empty(); }));
+        const auto afterHost = readLines(dir / "calls.log");
+        CHECK(!afterHost.empty() && afterHost[0] == "start");
         CHECK(!ana->failed);
     }
 
