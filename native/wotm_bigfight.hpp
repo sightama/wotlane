@@ -97,10 +97,20 @@ struct Past16Gate
         return std::min<int>(p + maxAis, int(kMaxSlots24));
     }
 
-    // Validate an upcoming fight at match setup. Returns false if the fight asks for > 16 slots that cannot be formed safely.
+    // True when the fight writes past index 15 of either m_slots[0..15] (monsters > 16) or m_monsters[0..15] (AIs live at
+    // m_monsters[4 + i], so more than 12 AIs write m_monsters[16+] even when total monsters <= 16).
+    static bool needsPast16(int monsters, int players)
+    {
+        const int p = players < 1 ? 1 : players > 4 ? 4 : players;
+        const int ais = monsters - p;
+        return monsters > int(kRetailSlots) || (4 + ais) > int(kRetailSlots);
+    }
+
+    // Validate an upcoming fight at match setup. Returns false if the fight writes past index 15 of m_slots or m_monsters
+    // and the extra table cannot be used safely.
     bool arm(int monsters, int players, bool flagRequested, bool widenedTables)
     {
-        if (monsters <= int(kRetailSlots))
+        if (!needsPast16(monsters, players))
         {
             armed = false;
             return true;
@@ -122,11 +132,12 @@ struct Past16Gate
         return active;
     }
 
-    // Game thread, after fight teardown (ShellSound::resetShellSoundFlags)
+    // Game thread, after fight teardown (ShellSound::resetShellSoundFlags): clears active (g_wotmSlotsPast16) while keeping
+    // armed so the retail restart/rematch path (finishedMultPlayBattleLevel -> ps2_main -> InitBeforeDbLoad without setFight)
+    // re-activates it; the next setFight decides armed again.
     bool onTeardown()
     {
         active = false;
-        armed = false;
         return active;
     }
 };

@@ -10219,28 +10219,46 @@ TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
     CHECK(!g.onInitBeforeDbLoad());
 
     g.constructed = true;
-    // fights <= 16 never arm g_wotmSlotsPast16
+    static_assert(wotm_monsters::kFitsCap == bf::kMaxSlots24, "WOTM_MATCH parser cap matches past-16 native slot table");
+    // fights whose slots and m_monsters[4 + ai] indices stay within 0..15 never arm g_wotmSlotsPast16
     CHECK(g.arm(8, 2, true, true));
     CHECK(!g.armed && !g.onInitBeforeDbLoad());
-    CHECK(g.arm(16, 4, true, true));
+    CHECK(g.arm(13, 1, true, true));   // 1 player + 12 AIs -> m_monsters[4..15]
     CHECK(!g.armed && !g.onInitBeforeDbLoad());
+    CHECK(g.arm(16, 4, true, true));   // 4 players + 12 AIs -> m_monsters[0..15]
+    CHECK(!g.armed && !g.onInitBeforeDbLoad());
+    // fights with >12 AIs write m_monsters[16+] even when total monsters <= 16: must arm (or refuse without flag/widened tables)
+    CHECK(!g.arm(16, 2, false, true));   // 2 players + 14 AIs: refused without flag
+    CHECK(!g.arm(14, 1, false, true));   // 1 player + 13 AIs: refused without flag
+    CHECK(!g.arm(16, 2, true, false));   // refused before tables widened
+    CHECK(g.arm(16, 2, true, true));     // 2 players + 14 AIs -> m_monsters[16..17]: must arm
+    CHECK(g.armed && !g.active);
+    CHECK(g.arm(14, 1, true, true));     // 1 player + 13 AIs -> m_monsters[16]: must arm
+    CHECK(g.armed && !g.active);
+    CHECK(g.arm(15, 2, true, true));     // 2 players + 13 AIs -> m_monsters[16]: must arm
+    CHECK(g.armed && !g.active);
     // refuses >16 when flag is off, or tables are not widened, or count exceeds CostumeLend cap
     CHECK(!g.arm(17, 2, false, true));
     CHECK(!g.arm(17, 2, true, false));
     CHECK(!g.arm(18, 2, true, true));
     CHECK(!g.arm(17, 1, true, true));
-    // valid 17-monster fight with 2 players: arms at setup, activates at InitBeforeDbLoad, clears only on teardown
+    // valid 17-monster fight with 2 players: arms at setup, activates at InitBeforeDbLoad, clears active on teardown
     CHECK(g.arm(17, 2, true, true));
     CHECK(g.armed && !g.active);
     CHECK(g.onInitBeforeDbLoad());
     CHECK(g.active);
-    // retry (InitBeforeDbLoad again while still armed): stays active
+    // teardown clears active (g_wotmSlotsPast16) while keeping armed for the retail restart/rematch path
+    // (finishedMultPlayBattleLevel row 1 sets m_inMenus=1 -> ps2_main reruns InitBeforeDbLoad without userintMain/setFight)
+    CHECK(!g.onTeardown());
+    CHECK(!g.active && g.armed);
+    // rematch: InitBeforeDbLoad after teardown re-activates the flag
     CHECK(g.onInitBeforeDbLoad());
     CHECK(g.active);
-    // teardown clears both active and armed
     CHECK(!g.onTeardown());
-    CHECK(!g.active && !g.armed);
-    CHECK(!g.onInitBeforeDbLoad());
+    CHECK(!g.active && g.armed);
+    // next setFight with a normal fight disarms cleanly
+    CHECK(g.arm(8, 4, true, true));
+    CHECK(!g.armed && !g.onInitBeforeDbLoad());
 }
 
 // ---- seats 9 to 16: their pad read through the input library's port 7, borrowed around loadPadInputs (wotm_padports.hpp) ----

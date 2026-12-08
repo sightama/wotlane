@@ -3287,7 +3287,9 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                          g_matchPlayers + g_padAIs, g_matchMonsters[0], g_matchAIs, g_padAIs, g_matchLevel);
         }
         else
-            std::fprintf(stderr, "[wotm] invalid WOTM_MATCH (\"%s\"; use <monster>[:<costume 0-3>][,<AI>[:<costume>]...up to 12; 16 monsters at most, with 4 players],<stage>)\n", e);
+            std::fprintf(stderr, "[wotm] invalid WOTM_MATCH (\"%s\"; use <monster>[:<costume 0-3>][,<AI>[:<costume>]...up to %d monsters total],<stage>)\n",
+                         e, maxCap);
+        static_assert(wotm_monsters::kFitsCap == wotm::bigfight::kMaxSlots24, "wotm_monsters::kFitsCap must match kMaxSlots24");
     }
     if (const char *e = std::getenv("WOTM_AIVSAI"); e && *e && std::strcmp(e, "0") != 0)
     {

@@ -312,8 +312,14 @@ namespace wotm_bigfight
         const uint32_t ra = GPR_U32(ctx, 31);
         const bool entry = ctx->pc == wotm::fn::x__7TheGame;
         g_origTheGameCtor(rdram, ctx, runtime);
-        if (!entry || ctx->pc != ra || !bf::Past16Gate::hasRam(PS2_RAM_SIZE) || g_past16.constructed)
+        if (!entry || !past16Requested() || g_past16.constructed)
             return;
+        if (ctx->pc != ra)
+        {
+            std::fprintf(stderr, "[bigfight] ERROR: TheGame ctor left at pc 0x%06x, not return 0x%06x; kExtraSlots not constructed\n",
+                         ctx->pc, ra);
+            return;
+        }
         if (!runtime->lookupFunction(wotm::fn::x__7Monster))
         {
             std::fprintf(stderr, "[bigfight] ERROR: ps2___7Monster missing; cannot construct kExtraSlots\n");
@@ -334,16 +340,19 @@ namespace wotm_bigfight
 
     void gameInitBeforeDbLoad(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        const uint32_t ra = GPR_U32(ctx, 31);
-        const bool entry = ctx->pc == wotm::fn::InitBeforeDbLoad__7TheGame;
-        if (entry)
+        if (ctx->pc == wotm::fn::InitBeforeDbLoad__7TheGame)
+        {
             g_wotmSlotsPast16 = g_past16.onInitBeforeDbLoad();
+            // Run on entry: TheGame::InitBeforeDbLoad has an indirect switch jump (jr $a0 at 0x136a70), so dispatchGuestBranch
+            // unwinds to the outer loop and never returns to a post-call tail here. Monster::initBeforeDbLoad touches only *this.
+            if (g_wotmSlotsPast16)
+            {
+                for (uint32_t i = 0; i < bf::kExtraSlotCount; ++i)
+                    wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::initBeforeDbLoad__7Monster, {bf::kExtraSlots + i * bf::kSlotStride});
+                bf::clearExtraArrays(rdram);
+            }
+        }
         g_origGameInitBeforeDbLoad(rdram, ctx, runtime);
-        if (!entry || ctx->pc != ra || !g_wotmSlotsPast16)
-            return;
-        for (uint32_t i = 0; i < bf::kExtraSlotCount; ++i)
-            wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::initBeforeDbLoad__7Monster, {bf::kExtraSlots + i * bf::kSlotStride});
-        bf::clearExtraArrays(rdram);
     }
 
     void resetShellSoundFlags(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -351,8 +360,11 @@ namespace wotm_bigfight
         const uint32_t ra = GPR_U32(ctx, 31);
         const bool entry = ctx->pc == wotm::fn::resetShellSoundFlags__10ShellSound;
         g_origResetShellSoundFlags(rdram, ctx, runtime);
-        if (entry && ctx->pc == ra)
-            g_wotmSlotsPast16 = g_past16.onTeardown();
+        if (!entry)
+            return;
+        if (ctx->pc != ra)
+            std::fprintf(stderr, "[bigfight] ERROR: resetShellSoundFlags left at pc 0x%06x, not return 0x%06x\n", ctx->pc, ra);
+        g_wotmSlotsPast16 = g_past16.onTeardown();
     }
 
     // After the 64 MB loader, the mods' sceCdRead and every other hook on these functions: these wrap theirs
