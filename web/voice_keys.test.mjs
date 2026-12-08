@@ -161,7 +161,7 @@ test('the touch TALK, MIC and VOICE buttons stay in the face buttons\' third (ne
   for (const [vw, vh] of [[568, 320], [640, 360], [667, 375], [740, 360], [780, 360], [844, 390], [915, 412], [932, 430]]) {
     for (const scale of [1, 1.2, 1.4]) {
       for (const mirror of [false, true]) {
-        const u = unitFor(vh, scale);
+        const u = unitFor(vh, scale, vw);
         const where = `${vw}x${vh} size ${scale}${mirror ? ' left handed' : ''}`;
         const taken = reserved(vw, vh, u, mirror);
         const placed = voiceButtonRects({ vw, vh, u, taken, mirror });
@@ -188,7 +188,7 @@ test('the slim row\'s room is as wide as the vote makes it at its narrowest (web
 
 test('the voice buttons keep the vote\'s room free where they fit elsewhere, and take it only where nothing else is free', () => {
   for (const [vw, vh] of [[740, 360], [844, 390], [932, 430]]) {
-    const u = unitFor(vh, 1), taken = reserved(vw, vh, u, false), room = voteRoom(vw, vh, taken, false);
+    const u = unitFor(vh, 1, vw), taken = reserved(vw, vh, u, false), room = voteRoom(vw, vh, taken, false);
     assert.ok(room && room.left >= vw * 2 / 3, `${vw}x${vh}: the vote's room in the face buttons' third`);
     const placed = voiceButtonRects({ vw, vh, u, taken, mirror: false, keep: [room] });
     for (const r of Object.values(placed)) assert.ok(r && !overlaps(r, room), `${vw}x${vh}: ${JSON.stringify(r)} in the vote's room ${JSON.stringify(room)}`);
@@ -196,20 +196,20 @@ test('the voice buttons keep the vote\'s room free where they fit elsewhere, and
   // where the voice buttons fit beside no full grid, they keep the room of its 32px form (72px tall), else of its slim row at the top
   for (const [vw, vh, scale] of [[640, 360, 1], [640, 360, 1.2], [568, 320, 1], [568, 320, 1.2]]) {
     for (const mirror of [false, true]) {
-      const t = reserved(vw, vh, unitFor(vh, scale), mirror);
+      const t = reserved(vw, vh, unitFor(vh, scale, vw), mirror);
       const rooms = voteRooms(vw, vh, t, mirror);
-      const placed = voiceButtonRects({ vw, vh, u: unitFor(vh, scale), taken: t, mirror, keep: rooms });
+      const placed = voiceButtonRects({ vw, vh, u: unitFor(vh, scale, vw), taken: t, mirror, keep: rooms });
       assert.ok(rooms.some((room) => Object.values(placed).every((r) => r && !overlaps(r, room))),
         `${vw}x${vh} size ${scale}${mirror ? ' left handed' : ''}: a vote room left free ${JSON.stringify(placed)}`);
     }
   }
-  const vw = 568, vh = 320, u = unitFor(vh, 1.4), taken = reserved(vw, vh, u, false);
+  const vw = 568, vh = 320, u = unitFor(vh, 1.4, vw), taken = reserved(vw, vh, u, false);
   const everything = { left: vw * 2 / 3, top: 0, right: vw, bottom: vh };
   assert.ok(Object.values(voiceButtonRects({ vw, vh, u, taken, mirror: false, keep: [everything] })).every(Boolean), 'no room kept when none is left');
 });
 
 test('the voice buttons start at the face buttons\' edge and go where there is room: a control moved onto their place pushes them elsewhere; no room leaves them unplaced', () => {
-  const vw = 740, vh = 360, u = unitFor(vh, 1);
+  const vw = 740, vh = 360, u = unitFor(vh, 1, vw);
   const taken = reserved(vw, vh, u, false);
   const first = voiceButtonRects({ vw, vh, u, taken, mirror: false });
   const mirrored = voiceButtonRects({ vw, vh, u, taken: reserved(vw, vh, u, true), mirror: true });
