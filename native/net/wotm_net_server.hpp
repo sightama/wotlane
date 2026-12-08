@@ -422,15 +422,15 @@ namespace wotm_net
                 uint32_t firstRan = 0;
                 std::vector<Clock::time_point> ranSince;
 
-                // a seat's next holder starts with nothing of the previous one's: no proposals (so no ack of them), slack or delay; it
-                // comes into a fight already running, so its grace counts from now
+                // a seat's next holder starts with nothing of the previous one's: no proposals (so no ack of them), slack or delay; the
+                // seat stays the bot's until its takeover, which starts its grace (Server::onReady)
                 void resetSeat(size_t i)
                 {
                     proposals[i] = clock::Proposals{};
                     slack[i] = clock::Slack{};
                     advice[i] = clock::DelayAdvice{};
                     behindSince[i] = {};
-                    ranSince[i] = Clock::now();
+                    ranSince[i] = {};
                 }
             } clock;
         };
