@@ -167,10 +167,13 @@ export function chromiumOptions({ browser = 'chromium', headed = false, unlockFr
 
 // Browsers: one shared by all players (separate contexts, so separate storage) or one per player (`isolation: 'browser'`).
 export async function launchBrowsers(pw, { n, browser = 'chromium', headed = false, isolation = 'context', unlockFrames = false }) {
-  const opts = chromiumOptions({ browser, headed, unlockFrames });
+  // firefox: Playwright's own Firefox, which draws on the real GPU headless (the bundled Chromium draws with SwiftShader)
+  if (!['chromium', 'chrome', 'brave', 'firefox'].includes(browser)) throw new Error(`unknown browser ${browser} (chromium, chrome, brave or firefox)`);
+  const launch = browser === 'firefox' ? () => pw.firefox.launch(firefoxOptions({ headed }))
+    : () => pw.chromium.launch(chromiumOptions({ browser, headed, unlockFrames }));
   const count = isolation === 'browser' ? n : 1;
   const list = [];
-  for (let i = 0; i < count; i++) list.push(await pw.chromium.launch(opts));
+  for (let i = 0; i < count; i++) list.push(await launch());
   return list;
 }
 
