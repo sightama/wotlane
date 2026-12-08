@@ -149,21 +149,35 @@ async function waitFor(page, fn, ms) {
   return -1;
 }
 
-// the touch overlay: shown, how many buttons, any outside the screen or covering another, and whether a touch on Cross presses the pad
+// the touch overlay: shown, how many buttons, any outside the screen or covering another, any under the smallest touch target, and
+// whether a touch on Cross presses the pad. The face buttons and the chords are round, so two of them (or one and a rectangle) cover
+// each other only where their circles do (web/touch.test.mjs touching)
 async function touchFacts(page) {
-  const facts = await page.evaluate(() => {
+  const facts = await page.evaluate((min) => {
+    const ROUND = ['cross', 'square', 'triangle', 'circle', 'chord'];
     const pad = document.getElementById('touchpad');
     const btns = [...document.querySelectorAll('#touchpad .tp-ctl')].filter((b) => b.offsetParent !== null);
-    const boxes = btns.map((b) => ({ id: b.dataset.id, r: b.getBoundingClientRect() }));
+    const boxes = btns.map((b) => ({ id: b.dataset.id, r: b.getBoundingClientRect(), round: ROUND.some((c) => b.classList.contains(c)) }));
+    const centre = (r) => [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
+    const touching = (a, b) => {
+      if (a.round && b.round) {
+        const [ax, ay] = centre(a.r), [bx, by] = centre(b.r);
+        return Math.hypot(ax - bx, ay - by) < a.r.width / 2 + b.r.width / 2 - 1;
+      }
+      if (!a.round && !b.round) return a.r.left < b.r.right - 1 && b.r.left < a.r.right - 1 && a.r.top < b.r.bottom - 1 && b.r.top < a.r.bottom - 1;
+      const [c, r] = a.round ? [a.r, b.r] : [b.r, a.r];
+      const [cx, cy] = centre(c);
+      const nx = Math.min(r.right, Math.max(r.left, cx)), ny = Math.min(r.bottom, Math.max(r.top, cy));
+      return Math.hypot(cx - nx, cy - ny) < c.width / 2 - 1;
+    };
     const out = boxes.filter(({ r }) => r.left < 0 || r.top < 0 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5).map((b) => b.id);
     const overlaps = [];
     for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
-      const a = boxes[i].r, b = boxes[j].r;
-      if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) overlaps.push(`${boxes[i].id}/${boxes[j].id}`);
+      if (touching(boxes[i], boxes[j])) overlaps.push(`${boxes[i].id}/${boxes[j].id}`);
     }
-    const small = boxes.filter(({ r }) => Math.min(r.width, r.height) < TOUCH_MIN - 0.5).map((b) => b.id);
+    const small = boxes.filter(({ r }) => Math.min(r.width, r.height) < min - 0.5).map((b) => b.id);
     return { on: pad?.classList.contains('on') ?? false, buttons: btns.length, out, overlaps, small };
-  });
+  }, TOUCH_MIN);
   const cross = page.locator('#touchpad .tp-ctl[data-id=cross]');
   const box = (await cross.count()) ? await cross.boundingBox() : null;
   facts.crossPresses = false;

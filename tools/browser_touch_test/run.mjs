@@ -133,7 +133,7 @@ const check = (rows, name, ok, detail = '') => rows.push([name, !!ok, ok ? '' : 
 const near = (a, b, tol = 0.15) => Math.abs(a - b) <= tol;
 
 const scenarios = {
-  // the front panel on a phone: playable (not refused), touch rows listed; an iPhone gets a plain reason
+  // the front panel on a phone: playable (not refused), touch rows listed; an iPhone too (web/support.js lets iOS through on JSPI, iOS 27)
   async front_phone({ browser, url, rows }) {
     let p = await Phone.open(browser, { url });
     await p.page.waitForFunction(() => document.getElementById('monster')?.options.length > 0);
@@ -146,9 +146,9 @@ const scenarios = {
     check(rows, 'no page errors', p.errors.length === 0, p.errors.join('; '));
     await p.close();
     p = await Phone.open(browser, { url, userAgent: IPHONE });
-    await p.page.waitForFunction(() => document.getElementById('frontMsg').textContent !== '');
-    check(rows, 'an iPhone is told why not', /iPhone/.test(await p.page.textContent('#frontMsg')), await p.page.textContent('#frontMsg'));
-    check(rows, 'and the play buttons are off', await p.page.isDisabled('#single'));
+    await p.page.waitForFunction(() => document.getElementById('monster')?.options.length > 0);
+    check(rows, 'Single player is enabled on an iPhone', !(await p.page.isDisabled('#single')));
+    check(rows, 'and it is not refused', await p.page.evaluate(() => window.wotmSupportProblem?.() === null), await p.page.textContent('#frontMsg'));
     await p.close();
   },
 
