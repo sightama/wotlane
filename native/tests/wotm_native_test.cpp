@@ -1926,6 +1926,8 @@ namespace
             const std::vector<uint8_t> &f = lsn == 700 ? big : small;
             if ((lsn != 700 && lsn != 701) || sectors * 2048u > f.size())
                 return false;
+            if (lsn == 700 && sectors == 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));   // a download: the header read of music that is not cached
             if (sectors > 1)
                 sectorsRead += int(sectors);
             std::memcpy(dst, f.data(), sectors * 2048u);
@@ -1996,6 +1998,88 @@ namespace
     }
 #endif
 
+    // Music whose first read comes at once (the page's cache has it) is not held back
+    TEST(sound_engine_music_that_reads_at_once_is_not_held_back)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 730 || sectors * 2048u > big.size())
+                return false;
+            std::memcpy(dst, big.data(), sectors * 2048u);
+            return true;
+        });
+        for (bool locked : {true, false})
+        {
+            e.setFrameLocked(locked);
+            e.setMusicLoadDelay(30, 2500);
+            CHECK(e.playStream(730, 0x400, 0, 1) != 0);
+            for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            CHECK(e.streamsLoaded());   // no frame ran and 2.5 s did not pass
+            e.stopAll();
+        }
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // Music whose samples come late starts from silence over a short fade, not with a click: output gain only, outside the sound state
+    TEST(sound_engine_late_music_fades_in)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 740 || sectors * 2048u > big.size())
+                return false;
+            if (sectors == 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            std::memcpy(dst, big.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(30, 2500);
+        CHECK(e.playStream(740, 0x400, 0, 1) != 0);
+        std::vector<int16_t> left;
+        auto frame = [&] {
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);
+            for (int i = 0; i < 800; ++i)
+                left.push_back(buf[size_t(2 * i)]);
+        };
+        for (int f = 0; f < 5; ++f)
+            frame();
+        CHECK(std::all_of(left.begin(), left.end(), [](int16_t s) { return s == 0; }));   // silent while the samples are not in
+        for (int f = 0; f < 40; ++f)
+            frame();
+        for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            frame();
+        }
+        CHECK(e.streamsLoaded());
+        for (int f = 0; f < 8; ++f)
+            frame();
+        size_t first = 0;
+        while (first < left.size() && left[first] == 0)
+            ++first;
+        CHECK(first + 4000 < left.size());
+        auto peak = [&](size_t from, size_t n) {
+            int p = 0;
+            for (size_t i = from; i < from + n && i < left.size(); ++i)
+                p = std::max(p, std::abs(int(left[i])));
+            return p;
+        };
+        const int start = peak(first, 48), later = peak(first + 3000, 800);
+        CHECK(later > 200);
+        CHECK(start * 4 < later);   // the first millisecond is a fraction of what the track reaches
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
     TEST(sound_engine_waitStreams_does_not_wait_for_frames_and_an_unlocked_engine_loads_music_after_a_delay)
     {
         auto &e = wotm::snd::Engine::get();
@@ -2003,6 +2087,8 @@ namespace
         e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
             if ((lsn != 710 && lsn != 711) || sectors * 2048u > big.size())
                 return false;
+            if (sectors == 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
             std::memcpy(dst, big.data(), sectors * 2048u);
             return true;
         });

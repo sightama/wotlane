@@ -525,7 +525,10 @@ public:
         Reader rd;
         { std::lock_guard<std::mutex> g(m_); rd = reader_; }
         std::vector<u8> head(2048);
+        const auto readStart = std::chrono::steady_clock::now();
         if (!rd || !rd(lsn, 1, head.data())) return log("[snd] stream at LSN %u: read failed\n", lsn), 0u;
+        // a header that came at once is in the page's cache (or on a disk): the rest of the stream is too, and nothing is gained by waiting
+        const bool readAtOnce = std::chrono::steady_clock::now() - readStart < std::chrono::milliseconds(kAtOnceMs);
         StreamHeader hd;
         if (!parseStreamHeader(head.data(), hd)) return log("[snd] LSN %u is not .VPK/.VAG\n", lsn), 0u;
         std::lock_guard<std::mutex> g(m_);
@@ -536,7 +539,7 @@ public:
             load = std::make_shared<StreamLoad>();
             load->lsn = lsn; load->start = hd.start; load->perCh = hd.perCh; load->inter = hd.inter; load->nch = hd.nch;
             load->read = rd;
-            if (size_t(hd.perCh) * hd.nch >= kMusicBytes) {
+            if (!readAtOnce && size_t(hd.perCh) * hd.nch >= kMusicBytes) {
                 if (frameLocked_) { if (musicLoadFrames_) load->startFrame = frames_ + musicLoadFrames_; }
                 else if (musicLoadDelayMs_) load->notBefore = std::chrono::steady_clock::now() + std::chrono::milliseconds(musicLoadDelayMs_);
             }
@@ -765,8 +768,10 @@ private:
     static constexpr size_t kStreamLoads = 4;
     // Music (a stream of 2 MB or more) on the page build is read once the stage is on screen: its downloads would otherwise be in the line
     // with the stage's own. Frame locked (online) that is kMusicLoadFrames game frames after it starts; not frame locked (single player, no
-    // frame is counted) a delay from its start that the stage's last loads fit in. A desktop build reads at once, as does a voice or a short stream
+    // frame is counted) a delay from its start that the stage's last loads fit in. A desktop build reads at once, as does a voice, a short stream or music whose first read came at once (cached)
     static constexpr size_t kMusicBytes = 2u << 20;
+    static constexpr int kAtOnceMs = 100;   // a stream's first read faster than this was not a download
+    static constexpr u32 kFadeSamples = 2400;   // 50 ms: the fade-in of music whose samples came late
     static constexpr u32 kMusicLoadFrames = 30;
 
     Engine() { st_.master.fill(0x400); }
@@ -953,8 +958,16 @@ private:
     template <bool kHeard>
     void renderFrames(s16 *out, unsigned frames) {
         std::lock_guard<std::mutex> g(m_);
-        for (int j = 0; j < voiceHigh_; ++j)   // how far each stream's samples are in, read once per call
-            if (st_.voices[size_t(j)].used) avail_[size_t(j)] = availOf(st_.voices[size_t(j)]);
+        for (int j = 0; j < voiceHigh_; ++j) {   // how far each stream's samples are in, read once per call
+            const VoiceState &v = st_.voices[size_t(j)];
+            if (!v.used) { noSamples_[size_t(j)] = false; fadeLeft_[size_t(j)] = 0; continue; }
+            avail_[size_t(j)] = availOf(v);
+            if (v.srcKind == 2) {
+                const bool silent = !v.src.ended && v.src.pos + 16 > avail_[size_t(j)];
+                if (noSamples_[size_t(j)] && !silent) fadeLeft_[size_t(j)] = u16(kFadeSamples);
+                noSamples_[size_t(j)] = silent;
+            }
+        }
         if constexpr (!kHeard) {
             s32 l = 0, r = 0;
             for (unsigned i = 0; i < frames;) {
@@ -978,10 +991,17 @@ private:
             st_.tickPhase = (st_.tickPhase + 1) % kTickSamples;
             s32 l = 0, r = 0;
             for (int j = 0; j < voiceHigh_; ++j)
-                if (st_.voices[size_t(j)].used)
+                if (st_.voices[size_t(j)].used) {
+                    s32 vl = volL_[size_t(j)], vr = volR_[size_t(j)];
+                    if (const u16 left = fadeLeft_[size_t(j)]) {   // the first samples of late music rise from silence
+                        const s32 gain = s32(kFadeSamples - left);
+                        vl = s32(int64_t(vl) * gain / kFadeSamples);
+                        vr = s32(int64_t(vr) * gain / kFadeSamples);
+                        fadeLeft_[size_t(j)] = u16(left - 1);
+                    }
                     st_.voices[size_t(j)].run<kHeard>(l, r, voiceData_[size_t(j)], avail_[size_t(j)],
-                                                      hist_[size_t(j)].empty() ? nullptr : hist_[size_t(j)].data(),
-                                                      volL_[size_t(j)], volR_[size_t(j)]);
+                                                      hist_[size_t(j)].empty() ? nullptr : hist_[size_t(j)].data(), vl, vr);
+                }
             if constexpr (kHeard) {
                 out[2 * i] = s16(std::clamp(l, -32768, 32767));
                 out[2 * i + 1] = s16(std::clamp(r, -32768, 32767));
@@ -1419,6 +1439,8 @@ private:
     std::vector<Retired> retired_;
     std::array<rollback::Blob, 2 * kMaxSounds> streamData_{};   // the samples of stream sound s's channel c at 2 * s + c (a snapshot shares them)
     std::array<const u8 *, kMaxVoices> voiceData_{};            // where each used voice's samples are (found again after a restore)
+    std::array<u16, kMaxVoices> fadeLeft_{};                    // a stream whose samples came late: output samples of fade-in still to run (not state: only what is heard)
+    std::array<bool, kMaxVoices> noSamples_{};                  // a stream voice that has run past its samples' mark, silent: its first block to come fades in
     std::array<u32, kMaxVoices> avail_{};                       // how many bytes of each voice's samples are in (render reads it once per call)
     std::array<std::vector<BlockHistory>, kMaxVoices> hist_{};  // a stream voice's ring of block histories (empty for the other voices)
     std::vector<std::shared_ptr<StreamLoad>> loads_;            // the streams loaded or loading, newest first (under m_)
