@@ -2623,9 +2623,9 @@ namespace
         const uint8_t followed = wotmThinSeats();
         constexpr float kScale = 3.f, kLeft = 18.f, kTop = 10.f, kHalfW = 30.f * kScale, kHalfH = 3.6f * kScale;
         const float box[4] = {kLeft + kHalfW - 1.f, kTop + kHalfH - 1.f, kLeft + kHalfW + 1.f, kTop + kHalfH + 1.f};
-        for (int seat = 5; seat <= 4 + g_padAIs && seat <= 8; ++seat)
+        for (int seat = 5; seat <= 4 + g_padAIs; ++seat)
         {
-            if (seat != local && !((followed >> (seat - 1)) & 1u))
+            if (seat != local && (seat > 8 || !((followed >> (seat - 1)) & 1u)))   // (thin spectators follow seats up to 8)
                 continue;
             if (const uint32_t m = FAST_READ32(kGame + 0x120380 + 4 * (seat - 1)))
             {
@@ -3534,6 +3534,11 @@ uint16_t wotmThinPresses()
     return pressed;
 }
 bool wotmOrbitReport(int view, int &slot, wotm::orbitturn::Report &r) { return orbit::report(view, slot, r); }
+void wotmRequestStop()
+{
+    if (wotm_sync::g_runtime)
+        wotm_sync::g_runtime->requestStop();
+}
 void wotmNetSendSceneSeat(uint8_t seat)
 {
     if (wotm_sync::g_net)

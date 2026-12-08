@@ -47,10 +47,15 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
 - **Front panel loading:** Single player, Host online and Join are `disabled` in the HTML and `front.js` enables them in the same step that attaches
   their handlers, so no press lands on a dead button. `index.html` preloads every module `front.js` imports, directly or not
   (`<link rel="modulepreload">`; `web/page_startup.test.mjs` fails when the list and the import graph differ). The card is anchored to the top of
-  the screen, the device note and the Firefox tip sit below the actions, and the open lobbies area is there from the start with
+  the screen (on a phone held sideways, 500 px tall or less and 640 px wide or more, it drops the banner and the tagline and puts the
+  choices in two columns, Single player and the world on the left and Play online on the right, so all of them show without scrolling:
+  `node tools/browser_mp_test/front_fold.mjs`), the device note and the Firefox tip sit below the actions, and the open lobbies area is there from the start with
   "Looking for open lobbies…" and room for the two-line empty message; it stays on the page, greyed while a join is under way and with a
   message in its place when the server cannot give the list, so no control above it moves after the first paint (the controls below it move when several lobbies arrive). A button shows a pressed
-  state at once (`:active`, `touch-action: manipulation`), and Host and Join say what they are doing in the status line. Controls are 44px on
+  state at once (`:active`, `touch-action: manipulation`), and Host and Join say what they are doing in the status line. Join global world,
+  Watch, Host and Join with an empty name also mark the name box (`aria-invalid`, a red ring), bring it into view and focus it, since the
+  status line can be off-screen on a phone held sideways (`web/name_field.js`; a typed name clears the mark;
+  `node tools/browser_mp_test/name_first.mjs` checks it in WebKit, Chromium and Firefox). Controls are 44px on
   any device with a touch screen (`pointer: coarse` or `any-pointer: coarse`) and 24px otherwise; field borders are 3:1 against the panel.
 - **Front panel start:** the status line says "Loading…" (`data-pending`) until `init()` runs. A script of `front.js`'s module graph that cannot be
   fetched, has a syntax error or throws as it runs replaces it with "The page could not load…" (a head script decides from the page's module
@@ -242,9 +247,19 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   (`web/auto_sync.js`): at page load (which covers the return from sign-in and the end of a game, which reloads the page), 2 s after a
   restore or delete on the Saves tab, and when the page is hidden or closed (best effort, upload only: a hidden page may be killed
   mid-write, so what would download or ask waits for the page in front). A game tab closed without quitting keeps its progress in this
-  browser until a page of the site loads again. Signed in, Delete all says the account's saves come back at the next sync (this browser
-  holding no saves always downloads). A service out of reach keeps the section signed in. A sync that fails waits 30 s before the next
-  try, twice as long after each further failure, up to 30 min (the service allows 30 uploads an hour). A status line under the text says
+  browser until a page of the site loads again; a download or a choice a hidden page left waits until it shows again. Signed in, Delete
+  all offers "Start fresh on this device" (the account keeps its saves; this browser neither downloads nor uploads until Restore from
+  account or Use this device's saves for my account, `fresh` in `wotlane.cloudSaves`; it needs no connection) and "Delete everywhere"
+  (`DELETE /api/saves` with the version this browser last synced, then this browser's saves; it needs a connection, and offline the
+  choice says so and deletes nothing; another signed-in browser that synced before the deletion asks once, "Clear this device" (focused, its saves
+  kept as an automatic backup) or "Keep this device's saves and upload them", and sends nothing up before the answer, from the
+  `deleted` version in `/api/me`; a browser whose own saves came after it, or that never synced, uploads as usual; a conflict answered
+  after the deletion turns into that question). Restore from account shows while the
+  account has saves and brings them in, this browser's kept as an automatic backup. Use this device's saves for my account shows while
+  this browser started fresh and, after a confirm, sends this browser's saves up in place of the account's, which are kept here as an
+  automatic backup first; sync carries on from there. A service out of reach keeps the section signed in;
+  at page load it shows "Checking your account..." until the service answers. A sync that fails waits 30 s before the next
+  try, twice as long after each further failure, up to 30 min (the service allows 30 uploads and deletions an hour). A status line under the text says
   "Saves synced 2 min ago", "Syncing..." or the error. No sync starts by itself while a choice waits or a game runs. With no game running in this browser and one
   sync at a time across its tabs (Web Lock `wotlane-saves`, which a game started meanwhile waits for before it reads its saves, `web/boot.js`), it compares this browser's saves (a SHA-256 of every file's name and bytes),
   the account's (version and hash) and what the two last agreed on (`localStorage` `wotlane.cloudSaves`, per email): only this browser
@@ -254,7 +269,8 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   a choice waits. A browser's saves never give way to no saves. `cloud_saves.test.mjs` runs the sync between fake file systems and the
   real service; `node tools/browser_mp_test/account_saves.mjs [--browser chromium|chrome|firefox]` signs two muted browser profiles in
   with the dev identity (`tools/serve_web.py --api` sends `/api/*` to the service and leaves `/api/signin` out of isolation, as the
-  site's Caddy does) and carries saves across by the automatic sync, settles a conflict, signs out everywhere and deletes the account;
+  site's Caddy does) and carries saves across by the automatic sync, settles a conflict, signs out everywhere, deletes the account, and
+  takes Delete all's two choices and Restore from account;
   `--keep-shots <dir>` keeps screenshots, the Account section at phone and desktop width among them. `auto_sync.test.mjs` covers the
   quiet moment, one sync at a time and the waits after failures.
 - **Accounts service (optional sign-in that keeps saves):** `accounts/wotlane_accounts.mjs` (Node 18 or later, no packages) on
@@ -272,12 +288,13 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   its last renewal, and ends 90 days after its sign-in whatever happens; an account keeps at most 10 (a sign-in ends the oldest, and the
   session the browser sent). Each account has a random `gen` that its sessions carry: deleting the account, or signing out everywhere,
   ends every session for good, also when the same Google account signs up again. Routes: `GET /api/config` (the client id; 404 when
-  sign-in is off), `GET /api/me` (email and the saves' version, size, hash, upload time), `GET /api/saves` (the zip, `ETag` its version),
+  sign-in is off), `GET /api/me` (email, the saves' version, size, hash and upload time, and `deleted`: the version the saves were deleted at while none came since), `GET /api/saves` (the zip, `ETag` its version),
   `PUT /api/saves` (a zip of at most 512 KB with `X-Saves-Hash` and `If-Match: "<version>"` or `If-None-Match: *`; 412 with the server's
-  version when another upload came first), `POST /api/auth/logout`, `POST /api/auth/logout-everywhere` (every session of the account; the
+  version when another upload came first), `DELETE /api/saves` (`If-Match: "<version>"`: the newest and previous zips go and `saves.json`
+  becomes `{version, deleted: true}`, so versions keep counting and a browser that saw an older one gets 412), `POST /api/auth/logout`, `POST /api/auth/logout-everywhere` (every session of the account; the
   saves stay), `DELETE /api/me` (delete my data: account, saves and every session).
   Every request that changes something sends `X-Wotlane: 1`. Limits: 10 sign-ins a minute per address, 20 new accounts a day per address,
-  30 uploads an hour per account (an IPv6 /64 counts as one address; each limit remembers at most 20000 keys), one upload body per account
+  30 uploads and deletions of the saves an hour per account (an IPv6 /64 counts as one address; each limit remembers at most 20000 keys), one upload body per account
   and 16 in all read at once (429, 503 with `Retry-After`), 30 s for a whole request (408), 2 GB of saves in all (then 507; the total is
   counted from disk once and kept up to date). Storage (`accounts/store.mjs`): one folder per account named by a hash
   of Google's `sub` (`account.json` with the email, `gen` and the account's session files; `saves-<version>.zip` for the newest and previous versions, written before `saves.json`
@@ -297,11 +314,11 @@ simulation id from `version.json` (`sim`) in `WOTM_BUILDID`.
 
 **Open lobbies:** on the Host/Join choice the panel keeps one connection that asks `LIST` every 5 s (not while the tab is hidden, and not once the player is in a lobby or has pressed Single player) and lists each lobby as "<owner>: n/8 (<names>), waiting | in a match | full[, needs a password]" with a Join button (`lobbyRow` in `web/lobby.js`). Join is off for a lobby that is in a match, full or locked (the page can't send a password). The server's `LOBBY` line carries no map, so the list doesn't show one. A server that is out of reach hides the list.
 
-**Keyboard and mouse in the game:** a browser takes Esc to leave fullscreen and the pointer lock, and a page cannot prevent it, so the pause (which has the options) opens on Tab and Enter (`kDefaultKb`, `docs/passos/RUNTIME.md`) and Esc only closes it. While the game runs `web/gameinput.js` stops the browser moving focus on Tab (Ctrl, Alt and Cmd with Tab are left to the browser and the system). On a computer the mouse cursor over the game hides after 2 s without movement and shows on the next move; a touch screen is left alone. A settings file from the previous key layout (3) keeps the player's own keys; only Start and next target, when still on the old defaults, move to the new ones (`migrateKb`, `KB_LAYOUT` 4).
+**Keyboard and mouse in the game:** a browser takes Esc to leave fullscreen and the pointer lock, and a page cannot prevent it, so the pause (which has the options) opens on Tab and Enter (`kDefaultKb`, `docs/passos/RUNTIME.md`) and Esc only closes it. While the game runs `web/gameinput.js` stops the browser moving focus on Tab (Ctrl, Alt and Cmd with Tab are left to the browser and the system). On a computer the mouse cursor over the game hides after 2 s without movement and shows on the next move; a touch screen is left alone. A settings file from an earlier key layout (3 or 4) keeps the keys the player changed; a button still on its old default takes the current one, unless a key the player gave to another button has it, and then keeps the old keys nobody else holds (`migrateKb`, `KB_LAYOUT` 5).
 
 **Pings:** while a lobby waits, the server pings each member's `/lobby` WebSocket every second and sends the lobby a `PINGS <code> <name:ms,...>` line with the round trips (`-` for a native member on TCP, which the server can't measure). Each member row shows the ping as a chip: green under 80 ms, yellow under 150, red from 150 (`web/lobby_status.js`). A member with a red ping gets a warning under the list ("so everyone's input will feel laggy"). `PINGS` is an extra line: a client that doesn't know it skips it, so the protocol number stays 5.
 
-**Device health:** a second chip says how the member's browser ran its last online match, so a device that can't keep up shows before the match starts. `web/rate.js` (`RateMemory`, fed every diag window) keeps the median of the last minute of the device's own frames a second (`ownRate`: frames over the time not spent waiting for the network), its ms of work per frame and the match's Hz in localStorage (`wotlane.deviceHealth`), once a match has run 20 s past its loading seconds. On joining a lobby the page sends `HEALTH <own fps> <work ms> <hz>` (numbers in range, else an ERROR), with ` sw` at the end when its browser draws WebGL in software (`gl_sw`), or `HEALTH sw` alone before it has run a match; once a second the server sends the lobby `HEALTH <code> <name:fps:work_ms:hz[:sw],...>` for the members that sent one (`-` for numbers not measured yet). A member drawing in software is red for everyone with "software graphics (hardware acceleration off)" and a warning, whatever the numbers say. The page judges the numbers against the match's rate (`deviceLevel`): green from 92% of it, red under 75%, and work per frame over 72% of the frame time is yellow, over 95% red (a 30 Hz phone is judged against 30). A red device gets a warning for everyone; a member who has never played online shows "device not measured yet". The numbers come from the member's own page, so they are a hint, not a check. `HEALTH` is an extra line for older clients to skip; a server from before `sw` refuses those forms with an ERROR that the page ignores.
+**Device health:** a second chip says how the member's browser ran its last online match, so a device that can't keep up shows before the match starts. `web/rate.js` (`RateMemory`, fed every diag window) keeps the median of the last minute of the device's own frames a second (`ownRate`: frames over the time not spent waiting for the network), its ms of work per frame and the match's Hz in localStorage (`wotlane.deviceHealth`), once a match has run 20 s past its loading seconds; a window in which the game ran no frames (loading a drop-in state, stopped) is no reading, and a rate of 0 is never shown as too slow. On joining a lobby the page sends `HEALTH <own fps> <work ms> <hz>` (numbers in range, else an ERROR), with ` sw` at the end when its browser draws WebGL in software (`gl_sw`), or `HEALTH sw` alone before it has run a match; once a second the server sends the lobby `HEALTH <code> <name:fps:work_ms:hz[:sw],...>` for the members that sent one (`-` for numbers not measured yet). A member drawing in software is red for everyone with "software graphics (hardware acceleration off)" and a warning, whatever the numbers say. The page judges the numbers against the match's rate (`deviceLevel`): green from 92% of it, red under 75%, and work per frame over 72% of the frame time is yellow, over 95% red (a 30 Hz phone is judged against 30). A red device gets a warning for everyone, which in the world (each member on its own delay from the server's clock) says the fight lags for that member only and that closing other apps and tabs or (for the player who sees the Bots toggle) picking Bots: off helps; a member who has never played online shows "device not measured yet". The numbers come from the member's own page, so they are a hint, not a check. `HEALTH` is an extra line for older clients to skip; a server from before `sw` refuses those forms with an ERROR that the page ignores.
 
 **Brave and software drawing:** Brave is supported: with the graphics card it draws the game like Chrome (same frame rate and main-thread profile, Shields at their defaults, microsecond timers), and the page treats it like any other browser. A browser drawing WebGL in software (graphics acceleration off, or the GPU blocked) blocks its main thread in GL calls, and an online match slows to it for everyone. Whether the caveat probe catches Windows' WARP renderer in Chrome, Edge and Brave, Linux's llvmpipe or Safari is untested. Brave masks the renderer string (the diag's `gpu=Brave`), so the diag's `gl_sw` asks for a context that fails on a major performance caveat instead. `web/device_notice.js` puts a note on that player's own front panel (`#deviceNote`): "This browser is drawing the game without your graphics card ..." with how to turn acceleration on (Brave and Chrome: Settings, System, "Use graphics acceleration when available"; Edge: the same under System and performance; Firefox: Settings, General, Performance, "Use hardware acceleration when available"; then restart the browser); the lobby shows it to the others through `HEALTH ... sw` (device health above).
 
@@ -397,8 +414,9 @@ connected pad. Everything that feeds it lives in the page (`web/pads.js`, `web/t
   vendor and product text of the browser's name is cut (`padLabel`).
 - **Several pads:** up to four pads are four slots; the game's own multiplayer screens give them to players.
 - **Touch controls (`web/touch.js`):** shown while the game runs (the front panel is hidden) on a device whose primary pointer is coarse, and on
-  any other device from its first touch. They feed a virtual pad named "Touch screen controls" that takes slot 0 while it is shown, so the
-  game sees one more gamepad. Layout (`LAYOUT`, positions in thumb units): a floating left stick anywhere on the left 46% of the screen
+  any other device from its first touch. They feed a virtual pad named "Touch screen controls (PlayStation buttons)" that takes slot 0 while it is shown, so the
+  game sees one more gamepad; the name gives the menus PlayStation button icons (the game picks the icon style by the pad's name,
+  `styleOfPad` in `native/runtime/wotm_prompts.inc`), and toasts show it without the brackets. Layout (`LAYOUT`, positions in thumb units): a floating left stick anywhere on the left 46% of the screen
   (below the top row), a look zone on the right (a drag is the right stick, which turns the camera), the four face buttons as a diamond at the
   bottom right (1.35 thumb units, grab 1.15), drawn as SVG line icons so every symbol has the same weight whatever fonts the phone has, two chord buttons (SP1 is triangle and circle, SP2 is cross and square, the
   game's specials) and one for lock-on (L1 and R1), L2 and L1 at the top left and R1 and R2 (block) at the top right, Select, a gear and Start
@@ -489,10 +507,16 @@ nothing. Cells 21 (the number of fighters the game counts K/D for, up to 16, 0 w
 fight book's counters (`docs/passos/NATIVO.md`, "The global world's rules"), published once a fight runs with the `kills` modifier; without it the counter shows rounds won (the game keeps those for players 1 and 2 only) and no deaths.
 
 **Next city.** The card's countdown names the city of the coming fight. In the last part of a fight (`vote=1` on the `WORLD` line) the vote panel
-(`#vote`, under the counter, `showVote` in `web/front.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
-the player's own pick marked; a press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. The game holds the mouse in a
+(`#vote`, `showVote` in `web/front.js`, drawn by `web/vote_panel.js`) lists the other cities with their votes (`voteView`, `voteLine` in `web/world.js`),
+the player's own pick marked. It sits at the right edge, vertically centred, clear of the middle third of the view (a column that scrolls
+when the window is too short). While the touch controls show it is a three column grid with a short line and no key labels, placed from the
+controls' drawn rectangles (any size, left handed, moved by hand), the counter, the TALK and MIC spots and the stick's zone (`votePlace`): it
+never goes on the stick's side, since the stick starts wherever the thumb lands. The first free place, top down, in the face buttons' third;
+else the same with 32 px buttons; else one slim row (22 px buttons, scrolling sideways when narrow) in the top quarter, which may cross the
+middle. The touch settings panel, while open, is drawn over it. `node tools/page_check.mjs` checks all this on desktop and on phones 360 to
+430 px tall held sideways, at size 1.2, left handed and with buttons moved. A press sends `VOTE` (`LobbyClient.vote`) and the keyboard goes back to the game. The game holds the mouse in a
 fight, so each button also shows the key that votes for it (`voteKeys`: X, V, B, N, M, then Y, U, I, O, P, H, J, K, L, skipping any key the
-player's buttons take in `settings.ini`, the defaults until that file is read and if it can't be, and V, voice chat's talk key; the digits are the specials and the debug menu, Z and C strafe) and the line says Esc frees the mouse for
+player's buttons take in `settings.ini`, the defaults until that file is read and if it can't be, and voice chat's talk key, V unless the player picked another; C walks and the digits are the debug menu) and the line says Esc frees the mouse for
 a click. A vote key is taken on `window` in the capture phase before the game's GLFW handler (`installVoteKeys`, like `movies.js`), so the game
 never sees it as input, and a key typed into a text field (the name box, a chat line) stays that field's; a gamepad has no vote button. When the fight ends the server's
 `WORLD ... rotating` line, or the match connection's refusal (`world-rotating next=<city>`, read by `boot.js` through `wotmRotationNext` in `web/log_status.js`, which also shows "Fight over: moving to <city>" in the status line and the stall panel instead of the raw refusal), makes the page keep its name and monster for a minute (`storeWorldRejoin`) and reload, once (`wotmWorldRotated`); the reloaded page joins the

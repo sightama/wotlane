@@ -91,7 +91,8 @@ function loadingTips(controls, label) {
   const tips = [];
   const control = (bind, make) => { const k = keys(bind); if (k) tips.push(make(k)); };
   control('BLOCK', (k) => `Hold ${k} to block. Blocking is the best answer to a heavy hitter.`);
-  control('LOCK', (k) => `Press ${k} to lock on to an enemy, then strafe around them.`);
+  const strafe = [keys('STICK_LEFT'), keys('STICK_RIGHT')];
+  control('LOCK', (k) => `Hold ${k} to lock on to an enemy${strafe.every(Boolean) ? `, then strafe around them with ${strafe.join(' and ')}` : ''}.`);
   control('CIRCLE', (k) => `Press ${k} to grab. A grab gets through a block.`);
   control('SELECT', (k) => `Press ${k} to taunt. It does nothing but it feels great.`);
   tips.push(

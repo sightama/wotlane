@@ -9,8 +9,12 @@ const require = createRequire(import.meta.url);
 const { PLAYERS, playersLine } = require('./players.js');
 const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
 
-test('a lobby holds 8 players and the world fight 8 (the server\'s maxPlayers and the world prod runs)', () => {
-  assert.deepEqual(PLAYERS, { lobby: 8, world: 8 });
+// the server's cap on a lobby's seats (native/net/wotm_net_server.hpp Server::kMaxLobbyPlayers)
+const lobbyCap = Number(readFileSync(new URL('../native/net/wotm_net_server.hpp', import.meta.url), 'utf8').match(/kMaxLobbyPlayers = (\d+);/)[1]);
+
+test('a lobby holds as many players as the server seats in one; the world count is a positive number up to 16 seats', () => {
+  assert.equal(PLAYERS.lobby, lobbyCap);
+  assert.ok(Number.isInteger(PLAYERS.world) && PLAYERS.world >= 1 && PLAYERS.world <= 16, String(PLAYERS.world));
 });
 
 test('the line names one count when both are the same, and each when they differ', () => {
@@ -33,7 +37,8 @@ test('every description in the head and the tagline say the current counts', () 
     assert.ok(text, `no ${name}`);
     assert.ok(text.includes(line), `${name} should include "${line}": ${text}`);
   }
-  assert.doesNotMatch(html.split(line).join(''), /\d+ players/i, 'no other player count on the page');
+  assert.ok(html.match(places.description)[1].length <= 155, 'the description fits a search snippet (about 155 characters)');
+  assert.doesNotMatch(html.split(line).join(''), /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|sixteen) (players|fighters|monsters)\b/i, 'no other player count on the page');
 });
 
 test('the page loads the counts before the loading tips', () => {
