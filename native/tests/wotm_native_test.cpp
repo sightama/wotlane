@@ -10385,6 +10385,112 @@ TEST(bigfight_opponents_cap_keeps_15_nearest_and_never_overflows_pad)
         CHECK(out[i] == 0x1008u + static_cast<uint32_t>(i));
 }
 
+TEST(bigfight_spill_cap_protects_extra_table_and_downward_step_window)
+{
+    constexpr uint32_t k64M = 64u * 1024u * 1024u, k128M = 128u * 1024u * 1024u;
+    CHECK(bf::spillCap(k64M) == k64M);
+    CHECK(bf::spillCap(k128M) == bf::kSpillLimit);
+    CHECK((bf::kSpillLimit & 0xFFFu) == 0u);
+    CHECK(bf::kSpillLimit <= bf::kExtraWindowLo && bf::kExtraWindowLo < bf::kExtraSlots);
+
+    // 1 sector (2048 bytes) ending right at kSpillLimit fits; 2 sectors crosses into the downward-step window and is refused
+    CHECK(!bf::readPastSpillCap(bf::kSpillLimit - 2048u, 1u, k128M));
+    CHECK(bf::readPastSpillCap(bf::kSpillLimit - 2048u, 2u, k128M));
+    CHECK(bf::readPastSpillCap(bf::kSpillLimit, 1u, k128M));
+    CHECK(bf::readPastSpillCap(bf::kExtraSlots, 1u, k128M));
+    CHECK(!bf::readPastSpillCap(k64M - 2048u, 1u, k64M));
+    CHECK(bf::readPastSpillCap(k64M - 2048u, 2u, k64M));
+
+    // FileTable::add enforces kSpillLimit on spilled files (rounded end included) in 128 MB RAM
+    std::vector<uint8_t> ram(k64M, 0u);
+    bf::FileTable::activate(ram.data());
+    CHECK(bf::FileTable::add(ram.data(), bf::kTex, bf::kSpillLimit - 0x80u, 0x80u, k128M));    // exact aligned end at kSpillLimit fits
+    CHECK(!bf::FileTable::add(ram.data(), bf::kTex, bf::kSpillLimit - 0x80u, 0x81u, k128M));   // 1 byte over crosses kSpillLimit
+    CHECK(!bf::FileTable::add(ram.data(), bf::kTex, bf::kSpillLimit - 0x40u, 0x10u, k128M));   // rounded + kExtra crosses kSpillLimit
+    CHECK(!bf::FileTable::add(ram.data(), bf::kNgp, bf::kExtraSlots, 0x100u, k128M));
+}
+
+TEST(bigfight_past16_rollback_saves_and_restores_extra_slots_and_enemyinfo24)
+{
+    namespace rb = wotm::rollback;
+    std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0u);
+    std::vector<uint8_t> flags(bf::kPast16TablePageEnd >> 12, 0u);
+    auto mark = [&](uint32_t addr, uint32_t n) {
+        for (uint32_t p = addr >> 12; p <= (addr + n - 1u) >> 12; ++p)
+            flags[p] = 1u;
+    };
+    const uint32_t aSlot23 = bf::kExtraSlots + 7u * bf::kSlotStride + 0x28u;
+    const uint32_t aMon23 = bf::kExtraMonsters + 7u * 4u;
+    const uint32_t aInt23 = bf::kExtraInteractives + 7u * 4u;
+    const uint32_t aInfo = bf::EnemyInfo24::infoAddr(23u, 22u) + 0x0Cu;
+
+    wr32v(ram, aSlot23, 23u); mark(aSlot23, 4u);
+    wr32v(ram, aMon23, 0x7F77AF0u); mark(aMon23, 4u);
+    wr32v(ram, aInt23, 0x1234u); mark(aInt23, 4u);
+    wr32v(ram, aInfo, 0x42C80000u); mark(aInfo, 4u);
+
+    rb::State state;
+    state.addPaged("RAM", ram.data(), flags.data(), [] {
+        return rb::Ranges{{0u, 0x1000u}, {bf::kExtraSlots, bf::kPast16TablePageEnd}};
+    }, 0u);
+    rb::Snapshot snapA, snapB;
+    state.save(snapA, 10u);
+    CHECK(state.verify(snapA) == rb::State::kVerified);
+
+    wr32v(ram, aSlot23, 99u); mark(aSlot23, 4u);
+    wr32v(ram, aMon23, 0xDEADBEEFu); mark(aMon23, 4u);
+    wr32v(ram, aInt23, 0x5678u); mark(aInt23, 4u);
+    wr32v(ram, aInfo, 0x43480000u); mark(aInfo, 4u);
+    state.save(snapB, 11u);
+    CHECK(state.verify(snapB) == rb::State::kVerified);
+    const rb::State::Diff diff = state.compare(snapA, snapB);
+    CHECK(!diff.equal);
+    CHECK(rb::State::pagedAddress(snapA, diff.offset) == aSlot23);
+
+    CHECK(state.load(snapA));
+    CHECK(rd32v(ram, aSlot23) == 23u);
+    CHECK(rd32v(ram, aMon23) == 0x7F77AF0u);
+    CHECK(rd32v(ram, aInt23) == 0x1234u);
+    CHECK(rd32v(ram, aInfo) == 0x42C80000u);
+}
+
+TEST(memhash_fold_range_covers_past16_table_only_when_present_in_ranges)
+{
+    namespace mh = wotm::memhash;
+    std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0u);
+    const uint32_t aSlot16 = bf::kExtraSlots + 0x10u;
+    const uint32_t aInfo23 = bf::EnemyInfo24::infoAddr(23u, 0u) + 0x0Cu;
+    wr32v(ram, aSlot16, 0x11223344u);
+    wr32v(ram, aInfo23, 0x55667788u);
+
+    const mh::Ranges offRanges{{0u, 0x1000u}};
+    const mh::Ranges onRanges{{0u, 0x1000u}, {bf::kExtraSlots, bf::kPast16TablePageEnd}};
+    const uint64_t baseTotal = 0x123456789ABCDEF0ull;
+
+    // Flag off: past-16 range absent -> rangeHash is 0 and total is untouched
+    const mh::Ram liveOff{ram.data(), &offRanges, false};
+    CHECK(mh::rangeHash(liveOff, bf::kExtraSlots, bf::kPast16TablePageEnd) == 0u);
+    CHECK(mh::foldRange(baseTotal, liveOff, bf::kExtraSlots, bf::kPast16TablePageEnd) == baseTotal);
+
+    // Flag on: live RAM and compact paged bytes produce the exact same folded hash
+    std::vector<uint8_t> compact;
+    for (const auto &[a, b] : onRanges)
+        compact.insert(compact.end(), ram.begin() + a, ram.begin() + b);
+    const mh::Ram liveOn{ram.data(), &onRanges, false};
+    const mh::Ram compactOn{compact.data(), &onRanges, true};
+    const uint64_t hLive = mh::foldRange(baseTotal, liveOn, bf::kExtraSlots, bf::kPast16TablePageEnd);
+    const uint64_t hCompact = mh::foldRange(baseTotal, compactOn, bf::kExtraSlots, bf::kPast16TablePageEnd);
+    CHECK(hLive != baseTotal);
+    CHECK(hLive == hCompact);
+
+    // Flipping a byte in EnemyInfo24 or kExtraSlots changes the folded hash
+    ram[aInfo23] ^= 1u;
+    CHECK(mh::foldRange(baseTotal, liveOn, bf::kExtraSlots, bf::kPast16TablePageEnd) != hLive);
+    ram[aInfo23] ^= 1u;
+    ram[aSlot16] ^= 1u;
+    CHECK(mh::foldRange(baseTotal, liveOn, bf::kExtraSlots, bf::kPast16TablePageEnd) != hLive);
+}
+
 // ---- seats 9 to 16: their pad read through the input library's port 7, borrowed around loadPadInputs (wotm_padports.hpp) ----
 
 namespace pp = wotm::padports;

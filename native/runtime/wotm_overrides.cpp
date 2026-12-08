@@ -2902,7 +2902,7 @@ namespace
     // into a big fight's tables. The stages' RTX and TEX come through here, not through sceCdRead and its guard (wotm_bigfight.inc)
     void zipGuard(wotm::zip::State &st)
     {
-        st.ramEnd = PS2_RAM_SIZE;
+        st.ramEnd = wotm::bigfight::spillCap(PS2_RAM_SIZE);
         if (wotm_bigfight::active())
             st.keepLo = wotm::bigfight::kBase, st.keepHi = wotm::bigfight::kTablesEnd;
     }
@@ -2912,8 +2912,9 @@ namespace
     {
         const uint32_t a = st.outBuf & 0x1FFFFFFFu, end = a + wotm::zip::kWindow;
         const bool past = end > st.ramEnd;
+        const char *what = !past ? "the big-fight tables at" : (st.ramEnd < PS2_RAM_SIZE ? "the spill cap at" : "past the end of RAM at");
         std::fprintf(stderr, "[zip] ERROR: an unzipped file's output window 0x%07x-0x%07x reaches %s 0x%07x; stopping before it is written\n", a,
-                     end, past ? "past the end of RAM at" : "the big-fight tables at", past ? st.ramEnd : st.keepLo);
+                     end, what, past ? st.ramEnd : st.keepLo);
         runtime->requestStop();
     }
 
