@@ -218,6 +218,30 @@ namespace
         CHECK(s.change(t0 + ms(20100), f) == -1);   // it left the window
     }
 
+    // after a stall the delay comes back down in one step: by as many frames as every proposal of the full window could have lost and still
+    // been on time with the margin (a member held at 11 frames by a 10 s hitch, its proposals now 280 ms early, drops 8 at once)
+    TEST(clock_slack_lowers_by_every_frame_the_whole_window_had_to_spare)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        for (int t = 0; t <= 7000; t += 100)
+            s.add(t0 + ms(t), t == 3000 ? 250.0 : 280.0);
+        CHECK(s.change(t0 + ms(7000), f) == -7);   // the least, 250 ms, spares 7 frames and the margin
+        double least = 0, median = 0, low = 0;
+        int late = -1, n = 0;
+        CHECK(s.summary(least, median, low, late, n) && least == 250.0 && median == 280.0 && low == 280.0 && late == 0 && n == 71);
+        s.add(t0 + ms(7100), -4.0);
+        CHECK(s.summary(least, median, low, late, n) && least == -4.0 && late == 1 && n == 72);
+        wotm_net::clock::DelayAdvice a;
+        CHECK(a.update(40, 40, 0, f, 0) == 3u);
+        CHECK(a.update(40, 40, 0, f, 8) == 11u);
+        CHECK(a.update(40, 40, 0, f, -7) == 4u);
+        CHECK(a.update(40, 40, 0, f, -9) == 1u);   // never under one frame
+    }
+
     // two early proposals at the ends of a long silence are no full window: it takes a quarter of its frames to lower the delay
     TEST(clock_slack_lowers_nothing_on_a_sparse_window)
     {
@@ -9883,6 +9907,31 @@ namespace
             repeats += ana->inputsOf(f).at(static_cast<size_t>(me)) == ana->inputsOf(f - 1).at(static_cast<size_t>(me)) ? 1 : 0;
         CHECK(repeats <= 1);
         CHECK(copy->inputsOf(from) == ana->inputsOf(from) && copy->inputsOf(from + 29) == ana->inputsOf(from + 29));
+        CHECK(!ana->failed && !copy->failed);
+    }
+
+    // the server's view of a member on the clock gives the shape of its proposals' slack over the last 8 s: the least, the tenth
+    // percentile, the median, how many came late and how many there were (the late tail is what raises its delay)
+    TEST(clock_diag_line_gives_the_slacks_tail)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        const fs::path dir = tempDir("slacktail");
+        cfg.diagDir = dir.string();
+        cfg.diagEveryMs = 300;
+        RunningServer rs(cfg);
+        LineSocket a;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
+        const std::string all = waitForDiag(dir, "slack_late=");
+        const size_t at = all.find("slack_min_ms=");
+        CHECK(at != std::string::npos);
+        const std::string line = all.substr(at, all.find('\n', at) - at);
+        const auto kv = p::keyValues(p::words(line));
+        CHECK(kv.count("slack_p10_ms") && kv.count("slack_med_ms") && kv.count("slack_late") && kv.count("slack_n"));
+        CHECK(std::stoi(kv.at("slack_n")) > 0 && std::stoi(kv.at("slack_late")) >= 0);
         CHECK(!ana->failed && !copy->failed);
     }
 
