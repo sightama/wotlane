@@ -1959,8 +1959,8 @@ namespace
     // A frame no one hears (a rollback's redone frame, a drop-in catch-up, the headless copy) advances the engine without mixing its
     // samples. From the same snapshot the same script (bank sounds with envelopes, one that ends inside the unheard frames, a pause, a
     // stream without an envelope) reaches the same engine state frame by frame whether its frames are heard, unheard, unheard but mixed
-    // anyway (setMixUnheard, WOTM_SIMAB=snd's old arm), unheard then heard, or unheard, restored to an unheard frame and heard from
-    // there; an unheard frame queues nothing to hear; and heard frames after unheard ones sound exactly as in the run heard throughout.
+    // anyway (setMixUnheard, WOTM_SIMAB=snd's old arm), unheard and advanced sample by sample (setUnheardBySample, WOTM_SIMAB=sndstep's
+    // old arm), unheard then heard, or unheard, restored to an unheard frame and heard from there; an unheard frame queues nothing to hear; and heard frames after unheard ones sound exactly as in the run heard throughout.
     // The snapshot is taken in the middle of a tick's stretch (an odd render before the frame lock), so every frame's stretches are
     // partial at both ends
     TEST(sound_engine_unheard_frames_reach_the_same_state)
@@ -1997,9 +1997,10 @@ namespace
         constexpr int kFrames = 120, kSwitch = 40, kSaveAt = 20, kRestoreAt = 30;
         // frames before `heardFrom` are not heard; `mixUnheard` mixes them all the same; `restore`: at kRestoreAt the engine goes back to
         // its state after frame kSaveAt - 1 and runs from kSaveAt again (the frames run before the restore are not recorded)
-        auto run = [&](int heardFrom, bool mixUnheard, bool restore) {
+        auto run = [&](int heardFrom, bool mixUnheard, bool restore, bool bySample = false) {
             CHECK(st.load(start));
             e.setMixUnheard(mixUnheard);
+            e.setUnheardBySample(bySample);
             Run out;
             rb::Snapshot saved;
             uint32_t oneShot = 0, looping = 0, paused = 0;
@@ -2046,16 +2047,18 @@ namespace
                     out.oneShotEnded = f;
             }
             e.setMixUnheard(false);
+            e.setUnheardBySample(false);
             e.stopAll();
             return out;
         };
         const Run heard = run(0, false, false), unheard = run(kFrames, false, false), mixedUnheard = run(kFrames, true, false),
-                  late = run(kSwitch, false, false), restoredRun = run(0, false, true);
+                  late = run(kSwitch, false, false), restoredRun = run(0, false, true), bySample = run(kFrames, false, false, true);
         const auto silent = [](const std::vector<int16_t> &b) { return std::all_of(b.begin(), b.end(), [](int16_t s) { return s == 0; }); };
         int stateDiffers = 0, queued = 0, lateDiffers = 0, restoredDiffers = 0, heardSamples = 0;
         for (size_t f = 0; f < heard.states.size(); ++f)
         {
             stateDiffers += (st.compare(heard.states[f], unheard.states[f]).equal && st.compare(heard.states[f], mixedUnheard.states[f]).equal &&
+                             st.compare(heard.states[f], bySample.states[f]).equal &&
                              st.compare(heard.states[f], late.states[f]).equal && st.compare(heard.states[f], restoredRun.states[f]).equal)
                                 ? 0
                                 : 1;
@@ -2078,6 +2081,48 @@ namespace
         e.unloadBank(bank);
         e.setFrameLocked(false);
         e.setReader(nullptr);
+    }
+
+    // The envelope run many samples at once (Adsr::runMany, which jumps over the samples where only its counter moves) leaves the state
+    // and the stop that one sample at a time (Adsr::run) does: every phase's rates, exponential or linear, rising or falling, from
+    // levels around the thresholds (0x6000, the targets) and counters near the overflow, for stretches of 1 to 900 samples
+    TEST(sound_envelope_many_samples_at_once_match_one_at_a_time)
+    {
+        using wotm::snd::Adsr;
+        uint32_t rng = 12345u;
+        const auto next = [&rng]() { rng = rng * 1103515245u + 12345u; return rng >> 8; };
+        int cases = 0, differ = 0;
+        for (int c = 0; c < 20000; ++c)
+        {
+            Adsr a;
+            a.reg = next() ^ (next() << 16);
+            switch (next() % 5)
+            {
+            case 0: a.attack(); break;
+            case 1: a.attack(); a.phase = Adsr::Decay; a.update(); break;
+            case 2: a.attack(); a.phase = Adsr::Sustain; a.update(); break;
+            case 3: a.attack(); a.release(); break;
+            default: a.stop(); break;
+            }
+            const int32_t levels[] = {0, 1, 0x5fff, 0x6000, 0x6001, 0x7ffe, 0x7fff, a.target - 1, a.target, a.target + 1};
+            a.level = std::clamp<int32_t>(next() % 2 ? levels[next() % 10] : int32_t(next() % 0x8000), 0, 0x7fff);
+            a.counter = next() % 2 ? 0x800000u - 1u - next() % 64u : next() % 0x800000u;
+            const unsigned n = 1 + next() % 900;
+            Adsr one = a;
+            unsigned ranOne = n;
+            for (unsigned i = 0; i < n; ++i)
+            {
+                if (one.phase == Adsr::Stopped) { ranOne = i + 1; break; }
+                one.run();
+                if (one.phase == Adsr::Stopped) { ranOne = i + 1; break; }
+            }
+            Adsr many = a;
+            const unsigned ranMany = many.runMany(n);
+            ++cases;
+            differ += (ranMany == ranOne && std::memcmp(&one, &many, sizeof one) == 0) ? 0 : 1;
+        }
+        CHECK(cases == 20000);
+        CHECK(differ == 0);
     }
 
     // A two-channel .VPK whose last turn is partial (every one on the disc): the left channel's last piece is padded to a whole turn on

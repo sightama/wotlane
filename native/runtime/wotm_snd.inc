@@ -469,6 +469,11 @@ void wotmSoundMixUnheard(bool on)
 {
     wotm::snd::Engine::get().setMixUnheard(on);
 }
+// WOTM_SIMAB=sndstep: an unheard frame's voices advance one sample at a time (true) or in stretches (false, the default)
+void wotmSoundUnheardBySample(bool on)
+{
+    wotm::snd::Engine::get().setUnheardBySample(on);
+}
 // WOTM_SND_BANKCHURN=<frame>: a check for rollback across sound bank changes. At that fight frame the engine loads one more copy of the
 // bank the game loaded last, and 3 frames later unloads it. The game never holds its handle, so the fight plays on unchanged, but a
 // state kept before the frame and restored after it must bring the banks back as they were (the redone frames run the same calls again)
@@ -525,6 +530,7 @@ void wotmSndInstall(PS2Runtime &)
 }
 void wotmSoundFrame(unsigned, bool) {}
 void wotmSoundMixUnheard(bool) {}
+void wotmSoundUnheardBySample(bool) {}
 void wotmSoundBankChurn(uint32_t) {}
 #if __has_include("wotm_rollback.hpp")
 #include "wotm_rollback.hpp"

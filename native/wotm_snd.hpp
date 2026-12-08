@@ -214,15 +214,18 @@ struct Adsr {
     u8 exp = 0, decrease = 0;
 
     u32 bits(int lo, int n) const { return (reg >> lo) & ((1u << n) - 1); }
-    void stepEnv() {
+    // what the counter gains per sample at the current level (at least 2)
+    u32 counterStep() const {
         u32 cStep = 0x800000;
         const s32 sh = shift - 11;
         if (sh > 0) cStep >>= sh;
+        if (exp && !decrease && level > 0x6000) cStep >>= 2;
+        return cStep;
+    }
+    void stepEnv() {
+        const u32 cStep = counterStep();
         s16 st = s16(step << std::max(0, 11 - shift));
-        if (exp) {
-            if (!decrease && level > 0x6000) cStep >>= 2;
-            if (decrease) st = s16((st * level) >> 15);
-        }
+        if (exp && decrease) st = s16((st * level) >> 15);
         counter += cStep;
         if (counter >= 0x800000) {
             counter = 0;
@@ -250,6 +253,28 @@ struct Adsr {
             phase = phase == Attack ? Decay : phase == Decay ? Sustain : Stopped;
             update();
         }
+    }
+    // `n` samples of run() at once, the same state after them: the samples where the counter can't reach its overflow (so neither the
+    // level nor, the phase's condition being false at that level, the phase changes) go in one addition. Returns how many samples ran
+    // up to the one after which the envelope is Stopped (n if it isn't): the voice dies after that sample
+    unsigned runMany(unsigned n) {
+        for (unsigned i = 0; i < n;) {
+            if (phase == Stopped) return i + 1;   // that sample's run() does nothing, and the voice dies after it
+            if (counter < 0x800000u && (phase == Sustain || !((!decrease && level >= target) || (decrease && level <= target)))) {
+                const u32 c = counterStep();
+                const u32 quiet = (0x800000u - counter - 1u) / c;   // samples before the one whose addition reaches the overflow
+                if (quiet > 0) {
+                    const u32 k = std::min<u32>(quiet, n - i);
+                    counter += k * c;
+                    i += k;
+                    continue;
+                }
+            }
+            run();
+            ++i;
+            if (phase == Stopped) return i;
+        }
+        return n;
     }
     void attack() { phase = Attack; level = 0; counter = 0; update(); }
     void release() { if (phase != Stopped) { phase = Release; counter = 0; update(); } }
@@ -377,6 +402,41 @@ struct VoiceState {
         }
     }
 };
+
+// A voice's samples no one hears, `n` of them at once (the engine's unheard frames between two ticks): the same state as n calls of
+// run<false>. Between the samples that decode a block or may end the voice (fewer than 8 samples left in the FIFO), the FIFO position
+// and the pitch counter move in one step: with 8 or more samples in, a sample takes at most 4 (pitch < 0x4000) and none is clamped.
+// The envelope jumps the same way (Adsr::runMany) and cuts the stretch at the sample it stops after.
+inline void advanceUnheard(VoiceState &v, unsigned n, const u8 *data, u32 avail, BlockHistory *hist) {
+    const u32 step = std::min<u32>(v.pitch, 0x3fff);
+    s32 l = 0, r = 0;
+    for (unsigned k = 0; k < n && !v.dead && !v.paused;) {
+        if (v.count < 8 || v.counter > 0xfff) {   // this sample may decode a block or end the voice: one sample as run<false> does it
+            v.run<false>(l, r, data, avail, hist, 0, 0);
+            ++k;
+            continue;
+        }
+        // samples j = 0, 1, ... start with count - ((counter + j * step) >> 12) samples in; the stretch is the ones with 8 or more
+        unsigned m = n - k;
+        if (step > 0) {
+            const u32 room = (u32(v.count - 7) << 12) - v.counter;   // the stretch ends at the first j with j * step >= room
+            m = unsigned(std::min<u32>(m, (room + step - 1) / step));
+        }
+        if (v.envelope) {
+            const unsigned ran = v.adsr.runMany(m);
+            if (ran < m || v.adsr.phase == Adsr::Stopped) {
+                m = ran;
+                v.dead = 1;
+            }
+        }
+        const u32 total = v.counter + u32(m) * step;
+        const s32 taken = s32(total >> 12);
+        v.counter = total & 0xfff;
+        v.head = (v.head + taken) & 63;
+        v.count -= taken;
+        k += m;
+    }
+}
 
 struct Lfo {
     enum Type { Off, Sine, Square, Triangle, Saw, Rand };
@@ -635,6 +695,9 @@ public:
     // Mix a frame no one hears all the same (true) or only advance its state (false, the default). The same state either way; the
     // switch is for timing one against the other (WOTM_SIMAB=snd). Game thread only
     void setMixUnheard(bool on) { mixUnheard_ = on; }
+    // Advance an unheard frame's voices one sample at a time (true) or in stretches (false, the default; advanceUnheard). The same
+    // state either way; the switch is for timing one against the other (WOTM_SIMAB=sndstep). Game thread only
+    void setUnheardBySample(bool on) { unheardBySample_ = on; }
     // One game frame with `fields` fields: mixes 800 frames per field (48000 / 60) on the game thread and queues them for the audio thread
     // (at most ~0.25 s queued: if the device stops, the oldest is dropped). `queue` false: the state advances, nothing is heard (a frame
     // run again by a rollback was heard the first time)
@@ -948,8 +1011,11 @@ private:
                     VoiceState &v = st_.voices[size_t(j)];
                     if (!v.used) continue;
                     BlockHistory *hist = hist_[size_t(j)].empty() ? nullptr : hist_[size_t(j)].data();
-                    for (unsigned k = 0; k < n && !v.dead && !v.paused; ++k)
-                        v.run<false>(l, r, voiceData_[size_t(j)], avail_[size_t(j)], hist, 0, 0);
+                    if (unheardBySample_)
+                        for (unsigned k = 0; k < n && !v.dead && !v.paused; ++k)
+                            v.run<false>(l, r, voiceData_[size_t(j)], avail_[size_t(j)], hist, 0, 0);
+                    else
+                        wotm::snd::advanceUnheard(v, n, voiceData_[size_t(j)], avail_[size_t(j)], hist);
                 }
                 st_.tickPhase = int((unsigned(st_.tickPhase) + n) % unsigned(kTickSamples));
                 i += n;
@@ -1419,6 +1485,7 @@ private:
     s16 scratch_ = 0;
     std::atomic<bool> frameLocked_{false};
     bool mixUnheard_ = false;   // setMixUnheard (game thread only)
+    bool unheardBySample_ = false;   // setUnheardBySample (game thread only)
     std::mutex ringM_;
     std::deque<std::array<s16, 2>> ring_;   // frame-locked sound: mixed on the game thread, drained by the audio thread
     std::function<void(const s16 *, size_t)> sink_;   // setSink (game thread only)
