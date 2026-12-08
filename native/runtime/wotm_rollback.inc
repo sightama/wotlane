@@ -1124,8 +1124,8 @@ namespace wotm_rollback
     }
 
     // after the pacing wait of a present rtMain frame (boundary): its played cost, without the wait. Its whole cost (the state kept at its
-    // start, and a rollback's restore and redone frames) goes to the over-run watch: frames that keep running long bring the window down a
-    // frame at once (WOTM_ROLLBACK_WINDOW fixes it)
+    // start, and a rollback's restore and redone frames) goes to the over-run watch: frames that keep running past their length bring the
+    // window down a frame at once (WOTM_ROLLBACK_WINDOW fixes it)
     void played()
     {
         using namespace hybrid;
@@ -1138,8 +1138,8 @@ namespace wotm_rollback
             return;
         if (g_overrun.add(g_frameSaveMs + cost, frameMs()))
         {
-            std::fprintf(stderr, "[rollback] the last %u frames ran over %.0f%% of the frame on average at frame %u: the window comes down\n",
-                         wotm_net::OverrunWatch::kFrames, 100.0 * wotm_net::kWindowBudgetShare, wotm_sync::g_index);
+            std::fprintf(stderr, "[rollback] the last %u frames ran past the frame on average at frame %u: the window comes down\n",
+                         wotm_net::OverrunWatch::kFrames, wotm_sync::g_index);
             declare(g_chooser.update(g_window - 1u));
         }
     }

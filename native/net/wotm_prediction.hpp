@@ -172,9 +172,10 @@ namespace wotm_net
     };
 
     // Each frame's cost on the game thread (ms: the frame played and any frames it redid), between the measuring windows: true once the
-    // last kFrames average over kWindowBudgetShare of the frame, so a window that inputs changing more often than measured made too deep
-    // comes down within a second instead of at the next measuring window. One long frame doesn't trip it: each counts kWindowWorstShare
-    // frames at most (a stall, such as a garbage collection, is no rollback's cost); after a trip it starts over
+    // last kFrames average over the frame, where the game falls behind the match's pace, so a window that inputs changing more often than
+    // measured made too deep comes down within a second instead of at the next measuring window. Frames between kWindowBudgetShare and the
+    // whole frame still keep the pace: the next measuring window lowers that window. One long frame doesn't trip it: each counts
+    // kWindowWorstShare frames at most (a stall, such as a garbage collection, is no rollback's cost); after a trip it starts over
     class OverrunWatch
     {
     public:
@@ -190,7 +191,7 @@ namespace wotm_net
                 sum_ -= costs_.front();
                 costs_.pop_front();
             }
-            if (costs_.size() < kFrames || sum_ / kFrames <= kWindowBudgetShare * frameMs)
+            if (costs_.size() < kFrames || sum_ / kFrames <= frameMs)
                 return false;
             clear();
             return true;

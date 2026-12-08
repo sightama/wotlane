@@ -1619,14 +1619,14 @@ namespace
     }
 
     // the window answers a frame's cost at once, not only every 300 frames: once the last kFrames frames (played and redone on the game
-    // thread) average over the budget, a jump in how often the others' inputs change (someone starts moving the mouse) drops it a frame
+    // thread) average over the frame, a jump in how often the others' inputs change (someone starts moving the mouse) drops it a frame
     // within a second instead of over-running the frame for up to 10 s
     TEST(window_overrun_is_seen_within_a_second)
     {
         const double f30 = 1000.0 / 30.0;
         wotm_net::OverrunWatch w;
         for (uint32_t k = 0; k < 100; ++k)
-            CHECK(!w.add(20.0, f30));   // within 90% of the frame
+            CHECK(!w.add(31.5, f30));   // past the window's 90% budget but within the frame: the game keeps its pace
         bool seen = false;
         uint32_t at = 0;
         for (uint32_t k = 0; k < wotm_net::OverrunWatch::kFrames && !seen; ++k)
