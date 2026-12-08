@@ -178,7 +178,8 @@ to the console) and starts once that many players are in; `--code <code> --name 
   this browser measured unable to hold 60 in its last 60 Hz match (`web/rate.js`: its own game frames per second, not counting the
   time it waited for the network, median of 5 s windows after the first 20 s, under 55 of 60 or 27.5 of 30; its first slow match still
   runs at its old rate; a window in which the game ran no frames, loading or stopped, is no reading). A 30 Hz match measures it again:
-  when its game thread had room for 55 frames a second (1000 / `ee_busy_ms`, the same median), it asks for 60 again. Such a computer also draws light in its matches, like a phone (60 Hz, 75% scale). A match
+  when its game thread had room for 75 frames a second (1000 / `ee_busy_ms`, the same median), it asks for 60 again, and a 60 Hz match
+  clears it from 58 of 60 (above the 55 it fell under, so a device near the line does not flip from session to session). Such a computer also draws light in its matches, like a phone (60 Hz, 75% scale). A match
   with such a member runs in the game's 30 Hz mode (`proto::matchStep`): half the frames for the same game time. Offline the game
   measures real time and lowers its own update rate, so a phone keeps normal speed there either way.
 - **A player who holds the match back is taken out:** in lockstep everyone runs at the slowest member's pace, so the server
@@ -640,7 +641,7 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time. The page
   (`web/world.js` `fellBehind`) then rejoins the running fight by itself, a fresh state from the server's copy, at most once a minute per
   tab ("Your device fell behind the fight. Rejoining."), and the same after a drop-in that could not catch up; a second fall within the
-  minute says to close other apps and tabs or pick Bots: off.
+  minute says to close other apps and tabs (the first to join an empty world can turn Bots off).
 - **The member's game** (`MatchClient` with `ClientConfig::clock`): its own samples are proposals sent to the server, its own seat's
   inputs in the timeline are the sealed ones, and `prediction(player, frame)` predicts its own seat by what it proposed for that frame.
   The sealed frames pace the game (`wotm_sync::clockBehind`): the vsync pacing wait is skipped while the next frame is already sealed,

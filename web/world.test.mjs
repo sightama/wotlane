@@ -313,7 +313,7 @@ test('a fight that took this member out for falling behind rejoins it once a min
   const dropin = "this device can't catch up with the fight (it falls further behind); try again later";
   assert.deepEqual(fellBehind(storage, server, 1000), { rejoin: true, line: 'Your device fell behind the fight. Rejoining.' });
   assert.deepEqual(fellBehind(storage, dropin, 30000), { rejoin: false,
-    line: 'Your device fell behind the fight again. Close other apps and tabs, or pick Bots: off, then join again.' });
+    line: 'Your device fell behind the fight again. Close other apps and tabs, then join again (the first to join an empty world can turn Bots off).' });
   assert.equal(fellBehind(storage, server, 62000).rejoin, true);   // a minute later it may try again
   assert.equal(fellBehind(storage, 'rejected by the server: world-rotating next=4 the world moves to the next city', 200000), null);
   assert.equal(fellBehind(undefined, server, 1000).rejoin, true);   // no storage: it still rejoins (the cap is per tab)

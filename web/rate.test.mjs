@@ -116,7 +116,23 @@ test('RateMemory: a 30 Hz match re-measures a device remembered as slow: a game 
   assert.equal(store.get(SLOW_KEY), '0');
   const busy = new Map([[SLOW_KEY, '1']]);
   const m2 = new RateMemory({ get: (k) => busy.get(k) ?? null, set: (k, v) => busy.set(k, v) });
-  for (let i = 0; i < 8; ++i)   // 22 ms a frame: it holds 30 but not 60
+  for (let i = 0; i < 8; ++i)   // 16 ms a frame: room for 62, barely 60: not clear enough to go back (it would flip every session)
+    m2.add(win({ hz: 30, up_s: 20 + 5 * (i + 1), gfps: 30, wait_ms: 300, ee_busy_ms: 16 }));
+  assert.equal(busy.get(SLOW_KEY), '1');
+  for (let i = 8; i < 16; ++i)   // 22 ms a frame: it holds 30 but not 60
     m2.add(win({ hz: 30, up_s: 20 + 5 * (i + 1), gfps: 30, wait_ms: 300, ee_busy_ms: 22 }));
   assert.equal(busy.get(SLOW_KEY), '1');
+});
+
+test('RateMemory: a device just around the line does not flip between 30 and 60 Hz: it goes back to 60 only clearly above it', () => {
+  const run = (stored, gfps) => {
+    const store = new Map(stored ? [[SLOW_KEY, stored]] : []);
+    const m = new RateMemory({ get: (k) => store.get(k) ?? null, set: (k, v) => store.set(k, v) });
+    feed(m, { gfps, waitMs: 0, windows: 8 });
+    return store.get(SLOW_KEY);
+  };
+  assert.equal(run('1', 56), '1');   // over 55, the line it fell under, but not clearly: it stays at 30 Hz
+  assert.equal(run('1', 59), '0');   // clearly holding 60
+  assert.equal(run('0', 56), '0');   // a device that holds 60 stays there
+  assert.equal(run('0', 50), '1');
 });

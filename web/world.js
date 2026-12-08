@@ -163,7 +163,7 @@ export function fellBehind(storage, text, now) {
   let last = NaN;
   try { last = Number(storage?.getItem(BEHIND_KEY)); } catch { /* storage refused */ }
   if (Number.isFinite(last) && last > 0 && now - last < BEHIND_RETRY_MS)
-    return { rejoin: false, line: 'Your device fell behind the fight again. Close other apps and tabs, or pick Bots: off, then join again.' };
+    return { rejoin: false, line: 'Your device fell behind the fight again. Close other apps and tabs, then join again (the first to join an empty world can turn Bots off).' };
   try { storage?.setItem(BEHIND_KEY, String(now)); } catch { /* storage refused: no cap, a minute's rejoins at most */ }
   return { rejoin: true, line: 'Your device fell behind the fight. Rejoining.' };
 }
