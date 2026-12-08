@@ -6,6 +6,8 @@
 export const RING_HEADER = 64;
 const REPORT_FRAMES = 12000;   // a report to the page about every 250 ms of sound
 const ASLEEP_FRAMES = 24000;   // the audio thread did not run for this long (0.5 s): what queued meanwhile is old
+const TRIM_WINDOW = 48000;   // a stretch of this many frames in which the queue never came down near the head start is trimmed back to it
+const TRIM_SLACK = 1600;   // two game frames over the head start are not excess
 const QUIET_FRAMES = 5 * 48000;   // this long without running dry and the head start goes down a step
 
 export class WotmSoundProcessor extends AudioWorkletProcessor {
@@ -22,6 +24,8 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
     this.prebuffer = o.prebuffer;
     this.maxPrebuffer = o.maxPrebuffer || Math.min(o.prebuffer * 7, o.frames / 2);   // 150 ms from the 21 ms online; the ring's half at most
     this.quiet = 0;
+    this.windowMin = Infinity;   // the least queued in this stretch
+    this.windowFrames = 0;
     this.lastFrame = null;   // the audio thread's frame count at the last process: a long gap means it was not running (a hidden tab, a suspended context)
     this.stale = (o.frames * 3) / 4;   // more than this queued: nothing was reading it (a hidden tab); the game thread never writes over unread frames
     this.read = Atomics.load(this.ctl, 1);
@@ -52,6 +56,25 @@ export class WotmSoundProcessor extends AudioWorkletProcessor {
       ++s.overruns;
     }
     s.maxQueued = Math.max(s.maxQueued, avail);
+    // The game catching up after a long frame leaves the queue longer than the head start for good (the sound stays that much behind the
+    // picture): when the queue stayed over the head start by more than a couple of frames for a whole second, the excess is skipped.
+    if (this.playing) {
+      this.windowMin = Math.min(this.windowMin, avail);
+      this.windowFrames += n;
+      if (this.windowFrames >= TRIM_WINDOW) {
+        const excess = this.windowMin - this.prebuffer - TRIM_SLACK;
+        if (excess > 0) {
+          read = (read + excess) >>> 0;
+          avail -= excess;
+          ++s.overruns;
+        }
+        this.windowMin = Infinity;
+        this.windowFrames = 0;
+      }
+    } else {
+      this.windowMin = Infinity;
+      this.windowFrames = 0;
+    }
     if (!this.playing && avail >= this.prebuffer) this.playing = true;
     let take = 0;
     if (this.playing) {

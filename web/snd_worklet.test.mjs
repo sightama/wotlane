@@ -181,3 +181,24 @@ test('after a quiet stretch the head start goes back down to the one it began wi
   stalledRun(r, { seconds: 60, stallEverySec: 1000, stallMs: 0 });   // no stalls at all
   assert.equal(r.processor.prebuffer, 1024);
 });
+
+test('sound queued far beyond the head start for a whole second (the game caught up after a long frame) is trimmed back, so the sound is not late for good', () => {
+  const r = makeRing(0, ONLINE);
+  const queued = () => (Atomics.load(r.ctl, 0) - Atomics.load(r.ctl, 1)) >>> 0;
+  let owed = 800;
+  const run = (seconds, burstAtSec = -1) => {
+    for (let q = 0; q < (seconds * 48000) / 128; ++q) {
+      owed += 128;
+      if (q === Math.round(((burstAtSec * 48000) / 128))) owed += 4800;   // a long frame's worth, all at once
+      while (owed >= 800) { r.push(ramp(800)); owed -= 800; }
+      r.quantum();
+    }
+  };
+  run(2);
+  const steady = queued();
+  run(0.2, 0);   // the burst
+  assert.ok(queued() > steady + 3000, `the burst is queued: ${steady} then ${queued()}`);
+  run(3);
+  assert.ok(queued() <= steady + 3 * 800, `a few seconds later the queue is back near ${steady}: ${queued()}`);
+  assert.ok(r.processor.stats.overruns + r.processor.port.posted.reduce((n, m) => n + m.overruns, 0) >= 1, 'the trim is counted');
+});
