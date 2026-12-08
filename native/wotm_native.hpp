@@ -1802,6 +1802,9 @@ public:
         }
         const float light[12] = {b.origin[0], b.origin[1], b.origin[2], b.extent, R[0], R[1], R[2], 0.f, U[0], U[1], U[2], 0.f};
         std::memcpy(j.light, light, sizeof light);
+        static bool told = false;   // once: the silhouettes take this path
+        if (!told) std::fprintf(stderr, "[native] GPU meshes: shadow silhouettes covered from the mesh arena (%zu casters in the first)\n", j.casters.size());
+        told = true;
         return true;
     }
     // A silhouette's coverage from the mesh arena (gpumesh::silhouetteVertexShader), into the tile GpuSilhouette::render set up; a
@@ -5020,7 +5023,11 @@ private:
     void loadSilhouetteShader() {
         silShader_ = LoadShaderFromMemory(wotm_glsl::forTarget(gpumesh::silhouetteVertexShader(), WOTM_GLSL_ES).c_str(),
                                           wotm_glsl::forTarget(gpumesh::silhouetteFragmentShader(), WOTM_GLSL_ES).c_str());
-        if (silShader_.id == 0 || silShader_.id == rlGetShaderIdDefault()) { silShader_ = Shader{}; return; }
+        if (silShader_.id == 0 || silShader_.id == rlGetShaderIdDefault()) {
+            std::fprintf(stderr, "[native] GPU meshes: the silhouette shader did not build; silhouettes keep the CPU corners\n");
+            silShader_ = Shader{};
+            return;
+        }
         auto loc = [this](const char *first, const char *bare) { const int l = GetShaderLocation(silShader_, first); return l >= 0 ? l : GetShaderLocation(silShader_, bare); };
         silMLoc_ = loc("M[0]", "M");
         silPalLoc_ = loc("Pal[0]", "Pal");
