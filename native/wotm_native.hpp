@@ -189,6 +189,7 @@ struct UploadHdr {
 #include "wotm_silhouette.hpp"   // shadow silhouettes on the GPU (WOTM_GPUSIL)
 #include "wotm_dust_gpu.hpp"   // the composite dust texture's math (wotm_dust.hpp), and on the GPU (WOTM_GPUDUST)
 #include "wotm_gpumesh.hpp"   // skinning, transforms and vertex lighting on the GPU (WOTM_GPUMESH)
+#include "wotm_shadowkey.hpp"   // the shadow silhouettes' cache key
 
 namespace wotm {
 
@@ -1729,26 +1730,18 @@ public:
     // one view to another (same game frame, same numbers to the eye); the silhouette has ~2 units per texel, so that doesn't
     // change it. Split-screen views 1 to 3 end up sharing the texture; view 0 (before TheGame::Update) falls back to its own when there is movement.
     static uint64_t shadowKey(const ShadowBlocker &b, const float R[3], const float U[3]) {
-        uint64_t h = 1469598103934665603ull;
-        auto mixI = [&](int64_t v) {
-            for (int i = 0; i < 8; ++i) h = (h ^ uint8_t(v >> (8 * i))) * 1099511628211ull;
-        };
-        auto q = [](float f, float s) { return std::isfinite(f) ? int64_t(std::llround(double(f) * s)) : INT64_MIN; };
-        auto mixM = [&](const M4 &m) {
-            for (int r = 0; r < 4; ++r)
-                for (int c = 0; c < 4; ++c) mixI(q(m.m[r][c], r == 3 ? 4.f : 1024.f));
-        };
-        mixI(b.index);
-        for (int c = 0; c < 3; ++c) mixI(q(b.origin[c], 4.f));
-        mixI(q(b.extent, 4.f));
-        for (int c = 0; c < 3; ++c) mixI(q(R[c], 1024.f)), mixI(q(U[c], 1024.f));
+        shadowkey::Hash h;   // the casters' 33 matrices each are most of a silhouette's CPU work when it is redone: cheap rounding and mixing
+        h.mix(b.index);
+        for (int c = 0; c < 3; ++c) h.q(b.origin[c], 4.f);
+        h.q(b.extent, 4.f);
+        for (int c = 0; c < 3; ++c) h.q(R[c], 1024.f), h.q(U[c], 1024.f);
         for (const DrawItem &it : b.casters) {
-            mixI(it.node);
-            mixM(it.m);
-            if (it.pal) for (const M4 &m : *it.pal) mixM(m);
-            else mixI(it.animPkt);   // no copy (viewer): reads RAM, no cache across views
+            h.mix(it.node);
+            h.matrix(it.m.m);
+            if (it.pal) for (const M4 &m : *it.pal) h.matrix(m.m);
+            else h.mix(it.animPkt);   // no copy (viewer): reads RAM, no cache across views
         }
-        return h;
+        return h.value();
     }
 
     // Stored silhouette (Scene::shadowCache_)
