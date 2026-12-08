@@ -46,7 +46,9 @@
 #include <string>
 #include <vector>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -1909,14 +1911,56 @@ namespace
         }
     };
 
-    // a port free on both TCP and UDP (an earlier test process that is still shutting down may be holding its ports)
+    // freePort claims the ports it hands out a block at a time, kPortBlock ports to a lock held until this process exits: several
+    // agents run wotm_net_test at once on one machine, every run walks the same ports, and a port two runs both found free ends up with
+    // one run's server and the other's 127.0.0.1 listener (the WebSocket and copy listeners), which takes the connections to 127.0.0.1
+    constexpr uint16_t kPortBlock = 100;
+
+#ifndef _WIN32
+    // the file whose lock claims the block of `port`
+    std::string portClaimPath(uint16_t port)
+    {
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "wotm_net_test_ports";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        return (dir / std::to_string(port / kPortBlock)).string();
+    }
+
+    // whether the block of `port` is this process's: claimed now, or before (the lock goes when the process ends, however it ends)
+    bool claimPort(uint16_t port)
+    {
+        static std::set<uint16_t> claimed;
+        if (claimed.count(port / kPortBlock))
+            return true;
+        const int fd = ::open(portClaimPath(port).c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+        if (fd < 0)
+            return false;
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0)
+        {
+            ::close(fd);
+            return false;
+        }
+        claimed.insert(port / kPortBlock);   // the descriptor stays open: it is the claim
+        return true;
+    }
+#else
+    bool claimPort(uint16_t) { return true; }
+#endif
+
+    // a port free on TCP (0.0.0.0 and 127.0.0.1) and UDP (an earlier test process that is still shutting down may be holding its
+    // ports), in a block this process claimed (another run's block is skipped whole)
     uint16_t freePort()
     {
         for (int tries = 0; tries < 200; ++tries)
         {
             const uint16_t port = g_nextPort++;
-            wotm_net::Listener tcp;
-            if (!tcp.listen(port))
+            if (!claimPort(port))
+            {
+                g_nextPort = static_cast<uint16_t>((port / kPortBlock + 1) * kPortBlock);
+                continue;
+            }
+            wotm_net::Listener tcp, loopback;   // with SO_REUSEADDR the 0.0.0.0 bind doesn't see a listener on 127.0.0.1 alone
+            if (!tcp.listen(port) || !loopback.listen(port, "127.0.0.1"))
                 continue;
             const wotm_net::SocketHandle udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
             sockaddr_in a{};
@@ -1938,6 +1982,24 @@ namespace
         c.port = freePort();
         c.startWaitMs = 100;
         return c;
+    }
+
+    // freePort never hands out a port someone holds on 127.0.0.1, nor one in a block another test process claimed
+    TEST(free_port_skips_ports_held_on_loopback_or_claimed_by_another_test_process)
+    {
+        wotm_net::Listener loopback;
+        const uint16_t held = g_nextPort;
+        CHECK(loopback.listen(held, "127.0.0.1"));
+        CHECK(freePort() != held);
+#ifndef _WIN32
+        g_nextPort = static_cast<uint16_t>((g_nextPort / kPortBlock + 1) * kPortBlock);   // a block this process has not claimed
+        const uint16_t claimed = g_nextPort;
+        const int fd = ::open(portClaimPath(claimed).c_str(), O_CREAT | O_RDWR, 0644);   // as the other process holds it
+        CHECK(fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0);
+        CHECK(freePort() >= claimed + kPortBlock);
+        if (fd >= 0)
+            ::close(fd);
+#endif
     }
 
     // the first line starting with `prefix` within `ms` in all, or "" (a lobby's PINGS every second must not keep a missing line
