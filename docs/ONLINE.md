@@ -252,8 +252,11 @@ simulation, the sim id or the guest state reads it, and nobody is dropped by it 
 
 ## Rollback
 
-Off by default; `WOTM_ROLLBACK=<n>` (n = 1 to 3; in the browser `?WOTM_ROLLBACK=<n>` in the page address) turns it on for one PC (`docs/superpowers/specs/2026-11-25-rollback-hybrid-design.md`
-has the design and its decisions).
+On by default for a member of a fight on the server clock ("The server clock"), with a cap of 3 frames that its measured costs bring
+down; off in lockstep, for a spectator, the server's copy and a thin player, and on a phone or a computer measured slow, whose page
+turns it off (`web/lobby.js` `halfRateRollback`: no room for a redone frame). `WOTM_ROLLBACK=<n>` (n = 0 to 3; in the browser
+`?WOTM_ROLLBACK=<n>` in the page address, which a phone's page leaves alone) sets the cap for one PC, 0 turning it off
+(`wotm_prediction.hpp` `rollbackCap`; `docs/superpowers/specs/2026-11-25-rollback-hybrid-design.md` has the design and its decisions).
 
 - **What it changes:** a PC with rollback runs up to its **window** of frames past the newest input that arrived from the others,
   predicting each missing input as that player's newest one. A frame keeps the prediction it first ran on for all its pad reads, even when

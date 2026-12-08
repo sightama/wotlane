@@ -848,8 +848,11 @@ namespace wotm_rollback
 
         void init()
         {
-            const char *e = std::getenv("WOTM_ROLLBACK");
-            if (!e || std::atoi(e) <= 0)
+            // a member that runs the game: not a spectator (the server's copy is one, WOTM_NETWATCH) nor a thin player
+            const char *watch = std::getenv("WOTM_NETWATCH");
+            const bool seated = !(watch && std::strcmp(watch, "1") == 0) && !wotmThin();
+            const uint32_t cap = wotm_net::rollbackCap(std::getenv("WOTM_ROLLBACK"), wotm_sync::g_netClock, seated);
+            if (cap == 0)
                 return;
             if (!wotm_sync::g_net)
             {
@@ -861,7 +864,7 @@ namespace wotm_rollback
                 std::fprintf(stderr, "[rollback] WOTM_ROLLBACK with a game mode (WOTM_MODE=%d): off, today's lockstep\n", g_matchMode);
                 return;
             }
-            g_cap = static_cast<uint32_t>(std::clamp(std::atoi(e), 1, static_cast<int>(wotm_net::proto::kMaxWindow)));
+            g_cap = cap;
             if (const char *w = std::getenv("WOTM_ROLLBACK_WINDOW"); w && *w)
                 g_fixedWindow = std::clamp(std::atoi(w), 0, static_cast<int>(g_cap));
             if (const char *m = std::getenv("WOTM_ROLLBACK_MISPREDICT"); m && std::atoi(m) > 0)
