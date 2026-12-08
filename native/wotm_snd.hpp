@@ -21,6 +21,7 @@
 #include <deque>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <condition_variable>
 #include <cstring>
 #include <functional>
@@ -1782,6 +1783,7 @@ inline void Engine::loadState(rollback::Reader &r) {
 // Output via raylib: only when raylib has already been included (sndplay.cpp records to a file without it)
 #ifdef RAYLIB_H
 #include "wotm_snd_web.hpp"
+#include "wotm_lazydevice.hpp"
 namespace wotm::snd {
 inline bool Engine::startOutput() {
 #ifdef __EMSCRIPTEN__
@@ -1789,8 +1791,41 @@ inline bool Engine::startOutput() {
 #endif
     return startRaylibOutput();
 }
+#ifdef __EMSCRIPTEN__
+// miniaudio (raylib's audio) resumes its AudioContext only on a click or touchend that comes after the device was made, and the device is
+// made lazily, so a keyboard or pad player never gives it one (Safari then keeps it suspended): the first key, pointer or touch resumes it too
+EM_JS(void, wotm_snd_resume_raylib_device_on_input, (), {
+    const resume = () => {
+        const m = window.miniaudio;
+        if (m) for (const d of m.devices) if (d && d.webaudio && d.state === m.device_state.started && d.webaudio.state !== 'running' && d.webaudio.state !== 'closed') d.webaudio.resume().catch(() => {});
+    };
+    if (!Module.wotmRaylibResume) for (const type of ['pointerdown', 'keydown', 'touchend']) document.addEventListener(type, () => Module.wotmRaylibResume(), { passive: true });
+    Module.wotmRaylibResume = resume;
+    resume();
+});
+// raylib's audio is opened on the page's main thread (the game runs on a worker, which has no AudioContext)
+inline void openRaylibDeviceOnMainThread() { InitAudioDevice(); wotm_snd_resume_raylib_device_on_input(); }
+#endif
+// raylib's audio device, opened the first time something needs it: the narrator's MP3s, or the engine's output when the browser has no
+// worklet. In the browser it is not opened at startup (the PS2Recomp seam leaves it) because a ScriptProcessorNode that nothing plays still
+// costs the main thread a callback every 21 ms.
+inline bool ensureAudioDevice() {
+    static lazydevice::Lazy device(
+        [] {
+#ifdef __EMSCRIPTEN__
+            emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_V, openRaylibDeviceOnMainThread);
+#else
+            InitAudioDevice();
+#endif
+            if (const char *m = std::getenv("WOTM_MUTE"); m && m[0] == '1' && IsAudioDeviceReady())   // test runs make no sound
+                SetMasterVolume(0.0f);
+            return IsAudioDeviceReady();
+        },
+        [] { return IsAudioDeviceReady(); });
+    return device.ensure();
+}
 inline bool Engine::startRaylibOutput() {
-    if (!IsAudioDeviceReady()) return false;
+    if (!ensureAudioDevice()) return false;
     static AudioStream stream{};
     SetAudioStreamBufferSizeDefault(1024);   // ~21 ms
     stream = LoadAudioStream(kRate, 16, 2);
