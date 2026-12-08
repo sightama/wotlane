@@ -114,8 +114,10 @@ export function withVote(w, from, to) {
   return { ...w, tally: w.tally.map((t) => ({ ...t, votes: t.votes + (t.stage === to ? 1 : 0) - (t.stage === from ? 1 : 0) })) };
 }
 
-// The line over the buttons: the game holds the mouse during the fight, so it says the keys vote and that Esc gives the mouse back
-export function voteLine(view) {
+// The line over the buttons: the game holds the mouse during the fight, so it says the keys vote and that Esc gives the mouse back. On the
+// touch controls (`touch`) a tap votes and the panel is small, so it says only the time left
+export function voteLine(view, { touch = false } = {}) {
+  if (touch) return `Next city in ${view.endsIn} s`;
   const top = Math.max(0, ...view.choices.map((c) => c.votes));
   const how = 'Press a city\'s key to vote (Esc frees the mouse).';
   return top > 0 ? `Next city in ${view.endsIn} s: ${view.nextName} leads. ${how}` : `Next city in ${view.endsIn} s. ${how} With no votes it is ${view.nextName}.`;

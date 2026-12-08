@@ -152,6 +152,11 @@ test('the vote line says the time left and which city leads', () => {
   assert.equal(voteLine(voteView({ ...w, tally: [{ stage: '4', votes: 2 }] }, null)), 'Next city in 40 s: Metro City leads. Press a city\'s key to vote (Esc frees the mouse).');
 });
 
+test('on the touch controls the vote line is short: the time left only, since a tap votes and the leader has its own border', () => {
+  const w = { fighting: true, vote: true, stage: '9', endsIn: 40, next: '4', tally: [{ stage: '4', votes: 2 }] };
+  assert.equal(voteLine(voteView(w, null), { touch: true }), 'Next city in 40 s');
+});
+
 test('a page sent away by a rotation rejoins the world once, for a minute, with the same name and monster', () => {
   const kept = new Map();
   const storage = { setItem: (k, v) => kept.set(k, v), getItem: (k) => kept.get(k) ?? null, removeItem: (k) => kept.delete(k) };

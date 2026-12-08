@@ -19,6 +19,7 @@ import { lobbyBuildUrl, siteRoot } from './builds.js';
 import { mountHold } from './hold_note.js';
 import { clearRejoin, isInMatchError, isRejoinTokenError, leavingPage, peekRejoin, retryRejoin, storeRejoin } from './rematch.js';
 import { mountVoice, mountVoiceSettings, talkVoteKeys } from './voice_ui.js';
+import { drawVotePanel } from './vote_panel.js';
 
 const MONSTERS = [[1, 'Congar'], [2, 'Robo-47'], [3, 'Togera'], [4, 'Ultra V'], [5, 'Preytor'], [7, 'Kineticlops'], [8, 'Magmo'],
   [9, 'Raptros'], [10, 'Agamo'], [11, 'Zorgulon']];
@@ -140,7 +141,6 @@ function showWorldCard() {
 // never gets the press, so it is no input and no desync), and the line says that Esc frees the mouse for a click
 let myVote = null;
 let newestWorld = null;   // the newest WORLD line: a press shows its vote on this, not on the line the buttons were built from
-let drawnVote = '';   // what the panel's buttons show now: they are rebuilt only when it changes, so a press and the focus are not lost each second
 let shownVote = null;   // the view the panel shows (the keys listen to it)
 let voteUsedKeys = null;   // the keys the player's buttons take (settings.ini, read once; the defaults until then and if the read fails) and voice chat's talk key: the vote keys avoid them
 let voteKeysRead = null;
@@ -180,34 +180,12 @@ function installVoteKeys() {
 installVoteKeys();
 
 function drawVote(view, client) {
-  $('vote').hidden = !view;
   shownVote = view;
-  if (!view) {
-    myVote = null;   // the next fight's vote starts empty
-    drawnVote = '';
-    return;
-  }
-  $('voteLine').textContent = voteLine(view);
-  const key = JSON.stringify(view.choices);
-  if (key === drawnVote) return;
-  drawnVote = key;
-  $('voteChoices').replaceChildren(...view.choices.map((c) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = `${c.name} ${c.votes}`;
-    b.className = (c.mine ? 'mine ' : '') + (c.leading ? 'leading' : '');
-    b.setAttribute('aria-pressed', String(c.mine));
-    if (c.key) {
-      b.dataset.key = c.key;   // drawn before the name (index.html), outside the text
-      b.setAttribute('aria-keyshortcuts', c.key);
-      b.title = `Press ${c.key}`;
-    }
-    b.addEventListener('click', (e) => {
-      castVote(c, client);
-      if (e.detail > 0) document.getElementById('canvas')?.focus();
-    });
-    return b;
-  }));
+  if (!view) myVote = null;   // the next fight's vote starts empty
+  drawVotePanel(document, view, (c, e) => {
+    castVote(c, client);
+    if (e.detail > 0) document.getElementById('canvas')?.focus();
+  });
 }
 
 // the fight is over and the world moves to the next city: this page keeps who it is and reloads, and the reloaded page joins the world
