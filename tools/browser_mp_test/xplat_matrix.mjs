@@ -4,22 +4,27 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
-import { REPO, freePort, loadPlaywright } from './lib/infra.mjs';
+import { createRequire } from 'node:module';
+import { REPO, freePort, loadPlaywright, muted } from './lib/infra.mjs';
+
+const { TOUCH_MIN } = createRequire(import.meta.url)(join(REPO, 'web/touch.js'));   // the smallest touch target the page draws
 
 const COMBOS = ['chromium-desktop', 'firefox-desktop', 'webkit-desktop', 'chromium-pixel', 'firefox-pixel', 'webkit-iphone'];
-const USAGE = `usage: node tools/browser_mp_test/xplat_matrix.mjs [--site DIR --data DIR | --url URL] [--only a,b] [--no-game] [--world] [--secs N] [--out DIR]
+const USAGE = `usage: node tools/browser_mp_test/xplat_matrix.mjs [--site DIR --data DIR | --url URL] [--only a,b] [--no-game] [--world | --world-play] [--angle NAME] [--secs N] [--out DIR]
   --site, --data  a built page and the folder with game.iso and SCUS_971.97 (served by tools/serve_web.py)
   --url           a live site instead (keep it to one or two short runs: no load tests against the live site)
   --only          combos to run (default all): ${COMBOS.join(', ')}
   --no-game       only the front panel (no Single player, no fight)
-  --world         also press Join global world and wait for the match (live site only; leaves after it starts)
+  --world         also press Watch the world's fight and wait for the picture (live site only: a watcher, no seat; leaves after it starts)
+  --world-play    press Join global world instead: joins the LIVE world as a real player named xplatNNN, seen by everyone in it
+  --angle NAME    Chromium's ANGLE backend (--use-angle=NAME, e.g. metal on a Mac, d3d11 on Windows); default: the browser's own
   --secs          how long the fight's frame rate is measured (default 20)
   --out           where results.md, results.json and screenshots go (default a new folder under the OS temp dir)
 Each combo runs in its own new persistent profile (WebKit refuses OPFS in throwaway contexts). Sound is muted: Chromium --mute-audio,
 Firefox media.volume_scale 0.0, and the page's master volume at 0 everywhere (WebKit has no mute switch). Run it under heavy-run.`;
 
 function args() {
-  const o = { site: '', data: '', url: '', only: COMBOS, game: true, world: false, secs: 20, out: '' };
+  const o = { site: '', data: '', url: '', only: COMBOS, game: true, world: '', angle: '', secs: 20, out: '' };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -29,7 +34,9 @@ function args() {
     else if (k === '--url') o.url = v();
     else if (k === '--only') o.only = v().split(',');
     else if (k === '--no-game') o.game = false;
-    else if (k === '--world') o.world = true;
+    else if (k === '--world') o.world = 'watch';
+    else if (k === '--world-play') o.world = 'play';
+    else if (k === '--angle') o.angle = v();
     else if (k === '--secs') o.secs = Number(v());
     else if (k === '--out') o.out = v();
     else { console.error(USAGE); process.exit(2); }
@@ -45,12 +52,12 @@ const FIREFOX_ANDROID_UA = 'Mozilla/5.0 (Android 15; Mobile; rv:146.0) Gecko/146
 
 // the launch and context options of a combo; Firefox takes no isMobile, so its phone is a touch screen of the Pixel's size with
 // Firefox for Android's user agent
-function comboOptions(pw, combo) {
+function comboOptions(pw, combo, angle) {
   const [engine, device] = combo.split('-');
-  const launch = { headless: true };
   // Chromium's new headless mode (channel 'chromium') draws with the graphics card; the default headless shell draws in software
-  if (engine === 'chromium') Object.assign(launch, { channel: 'chromium', args: ['--mute-audio', '--ignore-gpu-blocklist', '--use-angle=metal'] });
-  if (engine === 'firefox') launch.firefoxUserPrefs = { 'media.volume_scale': '0.0' };
+  const launch = muted(engine, engine === 'chromium'
+    ? { headless: true, channel: 'chromium', args: ['--ignore-gpu-blocklist', ...(angle ? [`--use-angle=${angle}`] : [])] }
+    : { headless: true });
   let ctx = { viewport: { width: 1280, height: 720 } };
   if (device === 'pixel') {
     const d = pw.devices['Pixel 9 Pro XL landscape'];
@@ -154,7 +161,7 @@ async function touchFacts(page) {
       const a = boxes[i].r, b = boxes[j].r;
       if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) overlaps.push(`${boxes[i].id}/${boxes[j].id}`);
     }
-    const small = boxes.filter(({ r }) => Math.min(r.width, r.height) < 40).map((b) => b.id);
+    const small = boxes.filter(({ r }) => Math.min(r.width, r.height) < TOUCH_MIN - 0.5).map((b) => b.id);
     return { on: pad?.classList.contains('on') ?? false, buttons: btns.length, out, overlaps, small };
   });
   const cross = page.locator('#touchpad .tp-ctl[data-id=cross]');
@@ -173,7 +180,7 @@ async function touchFacts(page) {
 }
 
 async function runCombo(pw, o, base, combo) {
-  const { engine, launch, ctx, touch } = comboOptions(pw, combo);
+  const { engine, launch, ctx, touch } = comboOptions(pw, combo, o.angle);
   const r = { combo, errors: [] };
   const profile = mkdtempSync(join(tmpdir(), 'xplat_profile_'));
   const shot = (page, name) => page.screenshot({ path: join(o.out, `${combo}-${name}.png`) }).catch(() => {});
@@ -198,10 +205,11 @@ async function runCombo(pw, o, base, combo) {
     await shot(page, 'front');
     r.settings = await settingsTabs(page).catch((e) => ({ error: e.message }));
 
-    if (o.world && r.front.joinWorld) {
+    const worldButton = o.world === 'play' ? '#joinWorld' : '#watchWorld';
+    if (o.world && await page.locator(worldButton).isVisible()) {
       const w0 = Date.now();
       await page.locator('#name').fill(`xplat${Math.floor(Math.random() * 1000)}`);
-      await page.locator('#joinWorld').click();
+      await page.locator(worldButton).click();
       const started = await waitFor(page, () => (window.wotmFrames?.frames ?? 0) > 0, 180000);
       r.worldMs = started < 0 ? -1 : Date.now() - w0;
       r.worldStatus = await page.evaluate(() => document.getElementById('status')?.textContent ?? '');
