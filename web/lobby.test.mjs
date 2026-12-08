@@ -65,6 +65,9 @@ test('matchEnv puts a fight on the server clock (clock=1) into the game, and say
   assert.equal(matchEnv(parseLine(line).fields, 'wss://example.org/match').WOTM_NETCLOCK, '1');
   assert.equal('WOTM_NETCLOCK' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match'), false);
   assert.ok(WIRE >= 6);   // the server clock is wire level 6 (proto::kWireClock): the page knows it
+  // how many frames rollback may wait to correct a wrong stick or mouse (rbk, the server's --rollback-defer)
+  assert.equal(matchEnv(parseLine(line.replace(' clock=1', ' clock=1 rbk=3')).fields, 'wss://example.org/match').WOTM_ROLLBACK_DEFER, '3');
+  assert.equal('WOTM_ROLLBACK_DEFER' in matchEnv(parseLine(line).fields, 'wss://example.org/match'), false);
 });
 
 test('a thin spectator (?thin=1) says so in its HELLO, and its MATCH thin=1 puts the game in thin mode (WOTM_THIN)', () => {
