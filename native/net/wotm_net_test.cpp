@@ -1580,13 +1580,77 @@ namespace
         wotm_net::WindowChooser c;
         CHECK(c.window() == 0u);
         CHECK(c.update(2) == 0u);
-        CHECK(c.update(2) == 2u);
-        CHECK(c.update(1) == 1u);   // at once
+        CHECK(c.update(2) == 2u);   // two in a row with room
+        CHECK(c.update(1) == 1u);   // down at once
         CHECK(c.update(2) == 1u);
         CHECK(c.update(1) == 1u);   // the run with room starts over
         CHECK(c.update(2) == 1u);
-        CHECK(c.update(3) == 2u);   // two in a row with room: to the smaller of the two
+        CHECK(c.update(3) == 1u);   // two in a row, but after a drop it takes four
+        CHECK(c.update(3) == 1u);
+        CHECK(c.update(2) == 2u);   // four in a row with room: to the smallest of them
+        CHECK(c.update(3) == 2u);
+        CHECK(c.update(3) == 3u);   // after a rise, two again
         CHECK(c.update(0) == 0u);
+    }
+
+    // the states a device can hold: it asks the allocator for them one by one and gives each back, so a device short of memory runs with a
+    // smaller cap, or none, instead of failing at its first save into the last slot (a failed wasm allocation aborts the game)
+    TEST(rollback_cap_follows_the_states_a_device_can_hold)
+    {
+        int given = 0, back = 0, room = 5;
+        auto alloc = [&](size_t) -> void * {
+            if (room == 0)
+                return nullptr;
+            --room;
+            ++given;
+            return std::malloc(1);
+        };
+        auto release = [&](void *p) {
+            ++back;
+            std::free(p);
+        };
+        CHECK(wotm_net::blocksThatFit(9, size_t(64) << 20, alloc, release) == 5u);
+        CHECK(given == 5 && back == 5);   // every block given back
+        room = 20;
+        CHECK(wotm_net::blocksThatFit(9, size_t(64) << 20, alloc, release) == 9u);
+        CHECK(wotm_net::capThatFits(6, 9) == 6u);   // the ring's cap + 2 states and the timing one
+        CHECK(wotm_net::capThatFits(6, 6) == 3u);
+        CHECK(wotm_net::capThatFits(6, 4) == 1u);
+        CHECK(wotm_net::capThatFits(6, 3) == 0u);   // no room for a window: rollback off
+        CHECK(wotm_net::capThatFits(3, 20) == 3u);
+    }
+
+    // the window answers a frame's cost at once, not only every 300 frames: once the last kFrames frames (played and redone on the game
+    // thread) average over the frame, a jump in how often the others' inputs change (someone starts moving the mouse) drops it a frame
+    // within a second instead of over-running the frame for up to 10 s
+    TEST(window_overrun_is_seen_within_a_second)
+    {
+        const double f30 = 1000.0 / 30.0;
+        wotm_net::OverrunWatch w;
+        for (uint32_t k = 0; k < 100; ++k)
+            CHECK(!w.add(31.5, f30));   // past the window's 90% budget but within the frame: the game keeps its pace
+        bool seen = false;
+        uint32_t at = 0;
+        for (uint32_t k = 0; k < wotm_net::OverrunWatch::kFrames && !seen; ++k)
+            seen = w.add(45.0, f30), at = k;
+        CHECK(seen && at < wotm_net::OverrunWatch::kFrames);   // a played frame and two redone ones of 15 ms: seen within kFrames
+        CHECK(!w.add(45.0, f30));   // seen once: it starts over, so the next drop waits for another kFrames
+        wotm_net::OverrunWatch spike;
+        for (uint32_t k = 0; k < 100; ++k)
+            CHECK(!spike.add(k % 30 == 0 ? 60.0 : 20.0, f30));   // one long frame now and then is the next frame's slack
+        wotm_net::OverrunWatch hitch;
+        for (uint32_t k = 0; k < 100; ++k)
+            CHECK(!hitch.add(k == 50 ? 200.0 : 25.0, f30));   // one stall (a garbage collection) among frames near the budget
+    }
+
+    // a device that affords 1, 1 and 0 by turns (Firefox on a busy Mac) keeps 0 instead of stepping its delay up and down every 30 s
+    TEST(window_chooser_holds_a_window_that_flaps)
+    {
+        wotm_net::WindowChooser c;
+        CHECK(c.update(1) == 0u);
+        CHECK(c.update(1) == 1u);
+        for (uint32_t k = 0; k < 12; ++k)
+            CHECK(c.update(k % 3u == 0u ? 0u : 1u) == 0u);
     }
 
     // ---- protocol ----

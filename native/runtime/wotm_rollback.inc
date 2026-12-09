@@ -621,6 +621,8 @@ namespace wotm_rollback
     namespace hybrid
     {
         constexpr uint32_t kNone = wotm_net::PredictedInputs::kNone;
+        // a state: the guest RAM in use (57 MB measured at 16 monsters) and the host pieces (scratchpad, context, sound: under 1 MB)
+        constexpr size_t kStateBytes = size_t(64) << 20, kStatePieceBytes = size_t(1) << 20;
         uint32_t g_cap = 0;           // WOTM_ROLLBACK: the most frames this PC may run past its newest confirmed input (0: lockstep)
         int g_fixedWindow = -1;       // WOTM_ROLLBACK_WINDOW
         bool g_mispredict = false;    // WOTM_ROLLBACK_MISPREDICT
@@ -628,6 +630,7 @@ namespace wotm_rollback
         bool logged(uint32_t frame) { return frame >= g_logFrom && frame <= g_logTo; }
         uint32_t g_window = 0;        // the frames it runs past its newest confirmed input now (declared to the server)
         wotm_net::WindowChooser g_chooser;
+        wotm_net::OverrunWatch g_overrun;   // the present frames' whole cost between measuring windows
         wotm_net::PredictedInputs g_predicted;
         std::vector<uint32_t> g_slotFrame;   // the frame whose state each slot holds (kNone: none)
         uint32_t g_hashed = kNone;           // the newest frame that went into the desync hash
@@ -649,10 +652,14 @@ namespace wotm_rollback
         double g_allRedoMs = 0.0, g_allSaveMs = 0.0;
         clk::time_point g_frameBegin, g_redoStart;
         uint32_t g_redoFrom = 0;     // the first frame the running redo runs again
-        bool g_frameValid = false;   // g_frameBegin marks a present frame's start with no rollback since
+        bool g_frameValid = false;   // g_frameBegin marks the present frame's start
+        bool g_rolledBack = false;   // the present frame rolled back: its cost is no played frame's
+        double g_frameSaveMs = 0.0;  // the state kept at the present frame's start (part of the frame's cost)
 
         bool on() { return g_cap > 0 && wotm_sync::g_net; }
         uint32_t slot(uint32_t frame) { return frame % static_cast<uint32_t>(g_slotFrame.size()); }
+        // a frame's length (ms): its fields at 60 Hz
+        double frameMs() { return 1000.0 / 60.0 * wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods); }
 
         double median(std::vector<double> &v)
         {
@@ -684,12 +691,16 @@ namespace wotm_rollback
         void declare(uint32_t window)
         {
             if (window != g_window)
+            {
                 std::fprintf(stderr, "[rollback] window %u -> %u frame(s) at frame %u\n", g_window, window, wotm_sync::g_index);
+                g_overrun.clear();   // the frames it watched ran with the other window
+            }
             g_window = window;
             wotm_sync::g_net->setBudget(window);
         }
 
-        void save(uint32_t frame)
+        // the state of `frame` into its slot; returns what it took (ms)
+        double save(uint32_t frame)
         {
             const auto t0 = clk::now();
             g_state.save(g_slots[slot(frame)], frame);
@@ -702,6 +713,7 @@ namespace wotm_rollback
                 g_redoSaveMs += g_saves.back();
             ++g_allSaves;
             g_allSaveMs += g_saves.back();
+            return g_saves.back();
         }
 
         // the state after `frame`'s boundary comes back; false (and the match stops) when it isn't kept
@@ -762,7 +774,7 @@ namespace wotm_rollback
             g_redo = true;
             g_presentFrame = present;
             g_redoFrom = wrong;
-            g_frameValid = false;
+            g_rolledBack = true;
             ++g_rollbacks;
             ++g_allRollbacks;
             return true;
@@ -828,7 +840,7 @@ namespace wotm_rollback
                 g_saves.push_back(ms(t0, t1));
                 g_restores.push_back(ms(t1, clk::now()));
             }
-            const double frameMs = 1000.0 / 60.0 * wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods);
+            const double frameMs = hybrid::frameMs();
             wotm_net::FrameCosts c;
             c.played = median(g_played);
             c.save = median(g_saves);
@@ -861,7 +873,7 @@ namespace wotm_rollback
             }
             if (g_matchMode && g_matchPlayers >= 3)   // wotm_modes4.inc keeps the modes' counters (hits, continues, wins, scores) in host state no snapshot holds
             {
-                std::fprintf(stderr, "[rollback] WOTM_ROLLBACK with a game mode (WOTM_MODE=%d): off, today's lockstep\n", g_matchMode);
+                std::fprintf(stderr, "[rollback] off with a game mode (WOTM_MODE=%d): today's lockstep\n", g_matchMode);
                 return;
             }
             g_cap = cap;
@@ -878,8 +890,29 @@ namespace wotm_rollback
                 g_logFrom = static_cast<uint32_t>(std::strtoul(l, &end, 10));
                 g_logTo = *end == ',' ? static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 10)) : g_logFrom;
             }
+            // the states it keeps (the cap + 2 slots and the timing one), each the guest RAM in use and the host pieces: a device short of
+            // memory gets a smaller cap, or none, and each state's room is taken now, so no save allocates mid-fight (a failed wasm
+            // allocation aborts the game; with memory growth a failed malloc returns null, which the count sees)
+            const uint32_t states = wotm_net::blocksThatFit(g_cap + 3u, kStateBytes, [](size_t n) { return std::malloc(n); },
+                                                            [](void *p) { std::free(p); });
+            if (const uint32_t fits = wotm_net::capThatFits(g_cap, states); fits < g_cap)
+            {
+                std::fprintf(stderr, "[rollback] room for %u state(s) of %zu MB: cap %u -> %u%s\n", states, kStateBytes >> 20, g_cap, fits,
+                             fits ? "" : ", off");
+                g_cap = fits;
+                if (g_cap == 0)
+                    return;
+                g_fixedWindow = std::min(g_fixedWindow, static_cast<int>(g_cap));
+            }
             g_slots.resize(g_cap + 2u);
             g_slotFrame.assign(g_cap + 2u, kNone);
+            g_live.paged.reserve(kStateBytes);
+            g_live.bytes.reserve(kStatePieceBytes);
+            for (rb::Snapshot &s : g_slots)
+            {
+                s.paged.reserve(kStateBytes);
+                s.bytes.reserve(kStatePieceBytes);
+            }
             std::fprintf(stderr, "[rollback] on: up to %u frame(s) past the newest confirmed input%s\n", g_cap,
                          g_fixedWindow >= 0 ? (", fixed at " + std::to_string(g_fixedWindow)).c_str() : "");
         }
@@ -896,6 +929,7 @@ namespace wotm_rollback
             g_skipSamples = 0;
             g_measured = 0;
             startWindow();
+            g_overrun.clear();
             g_frameValid = false;
         }
     }
@@ -1037,8 +1071,9 @@ namespace wotm_rollback
         wotm_net::MatchClient &net = *wotm_sync::g_net;
         // a rollback may come back to this state: the next frame runs on a prediction, or this one did and isn't final yet (in a redo too:
         // a redone frame whose inputs have all arrived is final at once)
+        double savedMs = 0.0;
         if (!g_lockstep && g_state.size() != 0 && (net.firstMissing() <= index + 1u || g_predicted.oldest() <= index))
-            save(index);
+            savedMs = save(index);
         // final: every input up to it arrived (frame 0 is always complete: the first frames are neutral) and no prediction is left unchecked
         const uint32_t first = net.firstMissing(), oldest = g_predicted.oldest();
         const uint32_t finalUpTo = std::min({first == 0u ? 0u : first - 1u, oldest == 0u ? 0u : oldest - 1u, index});
@@ -1084,13 +1119,28 @@ namespace wotm_rollback
         g_lockstep = false;
         g_frameBegin = clk::now();
         g_frameValid = true;
+        g_rolledBack = false;
+        g_frameSaveMs = savedMs;
     }
 
-    // after the pacing wait of a present rtMain frame (boundary): its played cost, without the wait
+    // after the pacing wait of a present rtMain frame (boundary): its played cost, without the wait. Its whole cost (the state kept at its
+    // start, and a rollback's restore and redone frames) goes to the over-run watch: frames that keep running past their length bring the
+    // window down a frame at once (WOTM_ROLLBACK_WINDOW fixes it)
     void played()
     {
-        if (!hybrid::on() || !hybrid::g_frameValid || hybrid::g_lockstep || g_redo)
+        using namespace hybrid;
+        if (!hybrid::on() || !g_frameValid || g_lockstep || g_redo)
             return;
-        hybrid::g_played.push_back(ms(hybrid::g_frameBegin, clk::now()) - g_paceWaitMs);
+        const double cost = ms(g_frameBegin, clk::now()) - g_paceWaitMs;
+        if (!g_rolledBack)
+            g_played.push_back(cost);
+        if (g_fixedWindow >= 0 || g_window == 0u)
+            return;
+        if (g_overrun.add(g_frameSaveMs + cost, frameMs()))
+        {
+            std::fprintf(stderr, "[rollback] the last %u frames ran past the frame on average at frame %u: the window comes down\n",
+                         wotm_net::OverrunWatch::kFrames, wotm_sync::g_index);
+            declare(g_chooser.update(g_window - 1u));
+        }
     }
 }
