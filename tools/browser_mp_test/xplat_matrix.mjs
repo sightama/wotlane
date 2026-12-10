@@ -245,7 +245,16 @@ async function runCombo(pw, o, base, combo) {
     if (touch) await canvas.tap({ position: { x: 300, y: 200 } }).catch(() => {}); else await canvas.click({ position: { x: 300, y: 200 } }).catch(() => {});
     await sleep(1500);
     r.audioAfterTap = await page.evaluate(() => (window.xpAudio ?? []).map((c) => c.state));
-    if (touch) r.touch = await touchFacts(page);
+    if (touch) {
+      // the touch controls hide while a startup movie plays (web/index.html): skip the movies with a tap first, as a player would
+      const movieUp = () => page.evaluate(() => !document.getElementById('movie')?.hidden);
+      for (let i = 0; i < 6 && await movieUp(); i++) {
+        const { width, height } = page.viewportSize();
+        await page.touchscreen.tap(width / 2, height / 2);
+        await sleep(1000);
+      }
+      r.touch = { ...await touchFacts(page), movieUp: await movieUp() };
+    }
     await sleep(10000);
     await shot(page, 'single');
 
