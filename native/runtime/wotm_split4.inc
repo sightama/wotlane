@@ -434,8 +434,8 @@ namespace wotm_split4
             FAST_WRITE32(sel(4 + j), FAST_READ32(sel(4 + j + extra)));
             if (!past16)
                 setCostume(rdram, 2 + j, FAST_READ32(costume(2 + j + extra)));
-            else if (2 + j < 12 && 2 + j + extra < 12)
-                setCostume(rdram, 2 + j, FAST_READ32(costume(2 + j + extra)));
+            else if (2 + j < 12)   // the load layout left entries 12 and up unwritten: the play value comes from the side table
+                setCostume(rdram, 2 + j, wotm_bigfight::past16PlayCostume(j));
         }
         for (int k = 0; k < extra; ++k)
         {
