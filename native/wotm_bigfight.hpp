@@ -120,7 +120,7 @@ inline bool canAddMonster(uint32_t numSlots, bool past16)
 // (resetShellSoundFlags) while keeping armed so retail retries/rematches re-activate it until the next setFight.
 struct Past16Gate
 {
-    static constexpr int kCostumeAiCap = int(kMaxSlots24) - 1;   // 23 AI-path entries (Past16Costumes; up to 24 monsters for 1..4 players)
+    static constexpr int kCostumeAiCap = int(kMaxSlots24) - 1;   // 23 AI-path entries (Past16Costumes)
     uint32_t ramSize = 0x4000000u;
     bool constructed = false;
     bool armed = false;
@@ -130,14 +130,16 @@ struct Past16Gate
 
     // Maximum monsters every active table outside TheGame can hold for `players` human game slots (1..4).
     // Without widened tables (or without WOTM_PAST16=1 / 128 MB RAM), stays at maxMonsters(players) (<= 16).
-    // With widened tables and Past16Costumes (23 AI-path entries), every player count 1..4 reaches kMaxSlots24 (24).
+    // With widened tables, AIs live at m_monsters[4 + ai] and the remapped entries end at m_monsters[23], so at most kMaxPast16Ais
+    // (20) AIs: players + 20 (21 to 24). Past16Costumes' 23 AI-path entries hold that count with split4's load-path extra players.
+    static constexpr int kMaxPast16Ais = int(kMaxSlots24) - 4;
     static int tableCap(int players, uint32_t bytes, bool flagRequested, bool widenedTables)
     {
         const int p = players < 1 ? 1 : players > 4 ? 4 : players;
         if (!flagRequested || !hasRam(bytes) || !widenedTables)
             return maxMonsters(p);
         const int loadExtra = p >= 3 ? p - 2 : 0;
-        const int maxAis = kCostumeAiCap - loadExtra;
+        const int maxAis = std::min(kCostumeAiCap - loadExtra, kMaxPast16Ais);
         return std::min<int>(p + maxAis, int(kMaxSlots24));
     }
 
@@ -448,8 +450,8 @@ inline size_t selectNearestOpponents(const uint32_t *candidates, const float *di
     return kMaxOpponents;
 }
 
-// ---- Past-16 AI costumes: side table holding up to 23 AI-path entries (1 player + 23 AIs, or 4 players + 20 AIs with split4's
-// 2 extra players shifted onto the load path = 22 entries). Replaces CostumeLend in past-16 fights so guest writes never reach
+// ---- Past-16 AI costumes: side table holding up to 23 AI-path entries (the gate's 20 AIs, plus split4's 2 extra players shifted
+// onto the load path with 4 players = 22 entries). Replaces CostumeLend in past-16 fights so guest writes never reach
 // m_mode (Shell +0x2C10), +0x2C14..+0x2C20, or SoundManager (+0x2C30).
 struct Past16Costumes
 {
