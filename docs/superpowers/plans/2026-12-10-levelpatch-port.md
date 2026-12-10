@@ -64,7 +64,17 @@ key; "light" is a per-prop setting in `prop.json` (stage sun or baked vertex col
 
 ## Stage metadata for the big map
 
-The level patch exposes, after a load, a read-only struct the big-map gate (`native/wotm_bigmap.hpp`, `WOTM_BIGMAP`) reads: the
-stage id, whether a patch applied, the collision grid rectangle (`grid`, or the disc's), and optional view settings. Upstream's
-format has no far-clip or fog key; the proposal is a top-level `"view": {"farClip": n, "fog": [near, far]}` that `lvl.py` and the
-editor ignore, offered to Yan upstream so the format stays one. Field names are settled with the Phase 1 worker before PR 4.
+The big-map gate (`native/wotm_bigmap.hpp`, `WOTM_BIGMAP`) must be decided before `Shell::LoadLevelFiles`, since the tables it
+moves are written during the load. So `native/wotm_levelpatch.hpp` declares a lookup it calls at match setup (`userintMainDirect`,
+game thread): `const StageInfo *wotm::levelpatch::infoFor(const char *stage)`, `nullptr` for a stage with no patch, with
+`struct StageInfo { bool bigMap; float farClip, fogMin, fogMax, fogMaxVal; }` (world units, the values `fogSetFogParms` takes; 0
+keeps the stage's value). It reads the patch from the registry snapshot and never touches guest RAM. The keys are new and top-level:
+`"bigMap": true` and `"view": {"farClip": n, "fog": [min, max], "fogMaxVal": n}`. `lvl.py` and the editor ignore them; they are offered
+to Yan upstream so the format stays one.
+
+## Arena and big fights
+
+At 16 monsters the loads end near `0x3200000`; 20 and 24 monsters (D8 step 4) load higher on 64 MB. PR 2 measures where loads end at
+20 and 24 monsters. If they reach the arena, the patch is refused past that monster count in v1, and the refusal log says so. The
+128 MB server copy spills its files to `0x4000000` and up, so its loads never reach the arena. The arena joins the rollback snapshot's
+ranges (`upperRamRanges` in `wotm_rollback.inc`) and the upper-RAM hash.
