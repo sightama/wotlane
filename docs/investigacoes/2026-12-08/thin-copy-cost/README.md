@@ -13,7 +13,7 @@ Process CPU per frame (all threads), median of the 600-frame windows, mean of th
 | Setup | 8 seats | 16 seats |
 |---|---|---|
 | the game alone (no capture) | 7.66 ms | 10.92 ms |
-| seat 1 captured and recorded | 7.91 ms (record 0.15) | 12.03 ms (record 0.21) |
+| seat 1 captured and recorded | 7.91 ms (record 0.21) | 12.03 ms (record 0.20) |
 | every other seat followed too | 10.11 ms | 16.43 ms |
 | the same, area of interest 1500 | 9.50 ms | 15.99 ms |
 
@@ -51,3 +51,29 @@ other work. On a dedicated core the 16-seat worst case leaves about 7 ms a frame
 The second thread keeps every client at 30 fps and takes the most off the game thread, which is what has to keep up; it brings the
 16-seat worst case near the half-core bar (22 ms of 33 online). The frame-rate cuts are a few lines each and can follow if more is
 needed. None of these is needed for 8 seats today.
+
+## The recording on a second thread (built)
+
+The copy now records its thin streams on a second thread (`wotm_thin.inc`, `Recorder`): the game thread hands each seat's frame over
+once it holds nothing the game changes later, and the thread records and sends them in order, at most 2 frames behind.
+`tools/thin_record_check.sh` (16 seats, every seat followed, 60 s): 28757 seat frames recorded on the thread, none different from the
+game thread's recording of the same frame (`WOTM_THIN_CHECKTHREAD`), and the state hashes of a threaded run and one recorded on the game
+thread (`WOTM_THIN_RECORDSYNC=1`) identical over 1811 frames.
+
+Before (`WOTM_THIN_RECORDSYNC=1`) and after, `tools/thin_copy_cost.sh` in an exclusive slot, alternating, two rounds each (8 seats: one
+round before). Process CPU counts the recording thread too, so the measure here is the game thread's: the copy runs unpaced, as fast as
+its game thread allows, and its frame time is 1000 / frames a second.
+
+| Every seat followed | Before: frames/s, game thread a frame | After | Saved on the game thread |
+|---|---|---|---|
+| 8 seats | 108.9, 9.18 ms | 113.8, 8.79 ms | 0.4 ms |
+| 8 seats, area of interest 1500 | 107.9, 9.27 ms | 112.9, 8.86 ms | 0.4 ms |
+| 16 seats | 58.1, 17.23 ms | 73.6, 13.59 ms | 3.6 ms |
+| 16 seats, area of interest 1500 | 61.0, 16.39 ms | 69.8, 14.34 ms | 2.1 ms |
+
+The game alone (no capture) varied between rounds by 5% (83.7 to 92.9 frames/s at 16 seats), so the differences are good to about half a
+millisecond. Process CPU per frame stays where it was (16.4 to 17.2 ms at 16 seats): the work moved, it did not shrink. At 16 seats with
+every seat followed the game thread goes from about 27 ms a frame online to about 22 ms (x 1.59), 65% of a core; the recording thread adds
+about 2.6 ms a frame on another core (or the other thread of the same core on a 2-vCPU shape, which is slower: section 9 of the
+server-sim README measured two copies on one core's two threads at 1.45 to 1.57 times each).
+

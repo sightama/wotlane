@@ -729,7 +729,8 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   heard. A full game with several players in the game's player slots mixes every sound for all of their cameras at once (the louder
   in one ear), the same on every PC; a thin client hears its own seat's listener instead. With one player the copy checks itself: a
   `[thin] sounds placed` line every 300 frames counts how many of seat 1's came out as the game mixed them.
-- **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; a newer frame replaces one
+- **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; recorded and sent on a thread of its own, at most 2 frames
+  behind its game, so the game thread only hands each seat's frame over; a newer frame replaces one
   not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
   only. A frame is recorded quantized (`native/runtime/wotm_thin.inc`, `wotm_scenestream.hpp`): a world item's affine matrix as its
   3 x 3 part in half floats and its translation in sixteenths of a unit (a matrix past what those hold goes whole), sprite and shadow
