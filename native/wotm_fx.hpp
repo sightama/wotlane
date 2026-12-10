@@ -619,8 +619,9 @@ public:
         ++cmds_.back().count;
     }
     // A draw of the caller's own (Scene's GPU meshes: another program and vertex array) at this point of the queue, given the MVP
-    // current now. It runs at the flush with GL_CULL_FACE off and must leave it off; the flush binds its own program and arrays again after it.
-    void custom(std::function<void(const float *mvp)> fn) {
+    // current now and `fresh`: whether anything else used GL since the previous custom draw. A run of custom draws starts with
+    // GL_CULL_FACE off and may leave it on; the flush binds its own program, arrays and culling again after it.
+    void custom(std::function<void(const float *mvp, bool fresh)> fn) {
         customs_.push_back(std::move(fn));
         cmds_.push_back({Cmd::Custom, 0, 0, int(v_.size()), 0, curMvp(), 0, nullptr, int(customs_.size()) - 1, -1});
     }
@@ -678,19 +679,24 @@ public:
         unsigned prog = 0, vao = 0;
         int mvp = -1;
         bool cullOn = false;   // drawList turns GL_CULL_FACE off; only arena ranges with cull turn it on
+        bool inCustoms = false;   // the previous command run was a custom draw
         for (const Cmd &c : cmds_) {
             if (c.kind == Cmd::State) {
                 ops_[size_t(c.op)]();
                 bound = false;
+                inCustoms = false;
                 continue;
             }
             if (c.kind == Cmd::Custom) {
-                if (cullOn) { rlDisableBackfaceCulling(); cullOn = false; }
-                customs_[size_t(c.op)](mvps_[size_t(c.mvp)].m);
+                if (!inCustoms && cullOn) { rlDisableBackfaceCulling(); cullOn = false; }
+                customs_[size_t(c.op)](mvps_[size_t(c.mvp)].m, !inCustoms);
+                cullOn = true;   // perhaps: turned off before the next draw that needs it off
                 bound = false;
+                inCustoms = true;
                 continue;
             }
             if (!c.count) continue;
+            inCustoms = false;
             const unsigned p = c.shader ? c.shader : rlGetShaderIdDefault();
             const int *locs = c.locs ? c.locs : rlGetShaderLocsDefault();
             if (!bound || p != prog) {
@@ -802,7 +808,7 @@ private:
     size_t arenaUsed_ = 0;
     std::vector<Cmd> cmds_;
     std::vector<std::function<void()>> ops_;
-    std::vector<std::function<void(const float *)>> customs_;
+    std::vector<std::function<void(const float *, bool)>> customs_;
     std::vector<Mvp> mvps_;
     long draws_ = 0;
     V cur_{};
@@ -1358,16 +1364,23 @@ public:
     }
     partgpu::ParticleGpu partGpu;
 
+    // The shadow copy's size: the game's own 32 MB (PS2_GUEST_RAM_SIZE) of the runtime's RAM (64 MB, 128 on the server's copy). What
+    // particles draw from lives there: fx[] and the tables in the ELF's data, and what systems point to (their own fx[] slot, the stage's
+    // trail colors below its load ceiling); monster and texture files are loaded above it and particles never point into them
+    static constexpr uint32_t kShadowBytes = 32u << 20;
+    static size_t shadowBytes(const Ram &ram) { return std::min<size_t>(ram.size, kShadowBytes); }
+
     // Shadow copy of what draw reads from RAM (docs/investigacoes/2026-10-17/09_magmo_impacto.md). The snapshot only stores each system's
     // count; positions, ages and packet headers used to be read from live RAM during presentation, and if the next frame's particleMove
     // had already killed particles, pos[n] was the packet terminator (0, 0, 0, huge w): a giant quad at the map origin.
-    // Called only on the EE thread (wotmCaptureFrame), with freshly collected systems. Returns a RAM-sized buffer with the
+    // Called only on the EE thread (wotmCaptureFrame), with freshly collected systems. Returns a buffer of shadowBytes(ram) with the
     // ranges copied (the rest holds garbage from earlier uses, which draw never reads); nullptr = off (WOTM_FXLIVE=1).
     // prevMats (split screen): float[4][16], each view's matrix (0 to 3) on the previous frame, written to fxaddr::viewPrevMat
     // (prevViewMat); without it the range stays zeroed and the packet's is used
-    static std::shared_ptr<const uint8_t> shadowRam(const Ram &ram, const std::vector<FxSystem> &systems, const float *prevMats = nullptr) {
+    static std::shared_ptr<const uint8_t> shadowRam(const Ram &full, const std::vector<FxSystem> &systems, const float *prevMats = nullptr) {
         static const bool live = std::getenv("WOTM_FXLIVE") != nullptr;   // diagnostic: reads live RAM, the old way
-        if (live || !ram.p || systems.empty()) return nullptr;
+        if (live || !full.p || systems.empty()) return nullptr;
+        const Ram ram{full.p, shadowBytes(full)};
         // pool: a free buffer = only the pool holds it (the published snapshot, the presentation's and Scene's hold the others)
         static std::vector<std::shared_ptr<uint8_t>> pool;
         std::shared_ptr<uint8_t> buf;
@@ -1413,7 +1426,10 @@ public:
         auto outside = [&](uint32_t a, uint32_t n) { return a < lo || uint64_t(a) + n > hi; };
         for (const FxSystem &s : systems) {
             const uint32_t b = s.base, n = uint32_t(std::max(s.n, 0)) + 1;
-            copy(fxaddr::colors + 4 * ram.u32(b + fxoff::colorIndex), 4 * std::min<uint32_t>(ram.u32(b + fxoff::numColors), 256));
+            // the color table from vis.colorIndex; a pedestrian's colorIndex is its RGBA color and an arc's its CLUT pointer (electric.cpp:
+            // drawn from the colors before pos), never an index, and the table at such an "index" is far past the game's RAM
+            if (s.type != FX_PEDS && s.type != FX_ARC && s.type != FX_ARC2)
+                copy(fxaddr::colors + 4 * ram.u32(b + fxoff::colorIndex), 4 * std::min<uint32_t>(ram.u32(b + fxoff::numColors), 256));
             // info.useThisColor (bit 0x200: dust trail, frag) points outside fx[] (the stage's trailColoring, 0x5B4F60 on VEGAS);
             // without the copy the stripe read garbage/zeros live (black color, alpha 0) and the trail vanished, although the replay (whole RAM) drew it
             if (ram.u32(b + fxoff::infoAttribs) & 0x200) copy(ram.u32(b + fxoff::useThisColor), 16);
@@ -1425,7 +1441,7 @@ public:
                 copy(pos, 16 * n, joined(s.type) ? FxBytes::raw : FxBytes::positions);
                 copy(vel, 16 * n, FxBytes::velocities);
                 copy(age, 4 * n);
-                if (pm) copy(pm, 64);
+                if (pm >= 16) copy(pm - 16, 80);   // the previous view matrix and the wind before it (prevViewMat)
                 continue;
             }
             if (outside(pos - 0x400, 0x400 + 16 * n)) copy(pos - 0x400, 0x400 + 16 * n);
@@ -1484,8 +1500,10 @@ public:
                 std::memcpy(v, dst + vel + 16 * uint32_t(i), 12);
                 stepOffset(o, v, fields, d);
                 if (!std::isfinite(d[0] + d[1] + d[2]) || d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 400.f * 400.f) continue;
-                float *p = reinterpret_cast<float *>(dst + pos + 16 * uint32_t(i));
+                float p[3];   // (a position at any byte: a thin frame's RAM is not the game's)
+                std::memcpy(p, dst + pos + 16 * uint32_t(i), sizeof p);
                 for (int k = 0; k < 3; ++k) p[k] -= back * d[k];
+                std::memcpy(dst + pos + 16 * uint32_t(i), p, sizeof p);
             }
         }
     }

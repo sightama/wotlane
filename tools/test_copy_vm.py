@@ -4,6 +4,8 @@
 import http.server
 import json
 import os
+import shutil
+import signal
 import socket
 import socketserver
 import subprocess
@@ -32,6 +34,7 @@ class FakeGceState:
         self.get_errors = {}
         self.requests = []
         self.get_delay_s = 0.0
+        self.instance_get_received = threading.Event()  # set when an instance GET arrives, before get_delay_s
 
     def pop_error(self, table, key):
         val = table.get(key)
@@ -81,6 +84,7 @@ class FakeGceServer:
                 parts = self.path.strip("/").split("/")
                 # compute/v1/projects/<p>/zones/<z>/instances/<i>
                 if len(parts) == 8 and parts[:3] == ["compute", "v1", "projects"] and parts[4] == "zones" and parts[6] == "instances":
+                    state.instance_get_received.set()
                     if state.get_delay_s > 0:
                         time.sleep(state.get_delay_s)
                     key = (parts[3], parts[5], parts[7])
@@ -163,7 +167,7 @@ class CopyVmTest(unittest.TestCase):
         self.gce.close()
         self.tmp.cleanup()
 
-    def run_script(self, *args, env_extra=None, clear_defaults=False):
+    def script_env(self, env_extra=None, clear_defaults=False):
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
         if not clear_defaults:
             env.update({
@@ -178,9 +182,12 @@ class CopyVmTest(unittest.TestCase):
             })
         if env_extra:
             env.update(env_extra)
+        return env
+
+    def run_script(self, *args, env_extra=None, clear_defaults=False):
         return subprocess.run(
             ["/bin/sh", str(SCRIPT), *args],
-            env=env,
+            env=self.script_env(env_extra, clear_defaults),
             capture_output=True,
             text=True,
             timeout=15,
@@ -502,43 +509,40 @@ class CopyVmTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("(7200s)", r.stdout)
 
-    def test_sigterm_exits_promptly_and_cleans_lock(self):
-        self.gce.state.get_delay_s = 3.0
-        env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "COPY_VM_PROJECT": "proj1",
-            "COPY_VM_ZONE": "us-east1-b",
-            "COPY_VM_INSTANCE": "copy-vm",
-            "COPY_VM_BUDGET_HOURS": "2",
-            "COPY_VM_STATE_DIR": str(self.state_dir),
-            "COPY_VM_METADATA_URL": self.gce.metadata_url,
-            "COPY_VM_COMPUTE_URL": self.gce.compute_url,
-            "COPY_VM_CONFIG": "/nonexistent/copy-vm.conf",
-        }
+    def sigterm_start_when(self, ready, env_extra=None, after_term=None, to_group=False):
+        """Run `start`, send SIGTERM (to its whole process group if to_group) once ready() is true, then call after_term(proc).
+
+        Checks it stopped cleanly and returns seconds from SIGTERM to exit."""
         proc = subprocess.Popen(
             ["/bin/sh", str(SCRIPT), "start"],
-            env=env,
+            env=self.script_env(env_extra),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            start_new_session=True,
         )
         try:
-            lock_dir = self.state_dir / ".lock"
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline and not lock_dir.exists():
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not ready() and proc.poll() is None:
                 time.sleep(0.02)
-            self.assertTrue(lock_dir.exists(), "lock directory was not acquired")
+            self.assertTrue(ready(), "copy_vm.sh never reached the point to interrupt")
+            self.assertTrue((self.state_dir / ".lock").exists(), "lock directory was not acquired")
             t_term = time.monotonic()
-            proc.terminate()
+            if to_group:
+                os.killpg(proc.pid, signal.SIGTERM)
+            else:
+                proc.terminate()
+            if after_term:
+                after_term(proc)
             rc = proc.wait(timeout=2.0)
             elapsed = time.monotonic() - t_term
             self.assertEqual(rc, 143)
-            self.assertLess(elapsed, 1.5)
-            self.assertFalse(lock_dir.exists(), "lock directory must be cleaned up on SIGTERM")
+            self.assertFalse((self.state_dir / ".lock").exists(), "lock directory must be cleaned up on SIGTERM")
             # Must NOT have continued past SIGTERM to append a ledger entry or POST /start
             self.assertFalse((self.state_dir / "ledger.log").exists())
             post_starts = [req for req in self.gce.state.requests if req[0] == "POST" and req[1].endswith("/start")]
             self.assertEqual(len(post_starts), 0)
+            return elapsed
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -547,6 +551,92 @@ class CopyVmTest(unittest.TestCase):
                 proc.stdout.close()
             if proc.stderr:
                 proc.stderr.close()
+
+    def stand_in(self, tool, args_pattern, real_first):
+        """Put a stand-in `tool` first on PATH. For arguments matching the sh case pattern args_pattern it runs the real tool
+        (before blocking if real_first, after otherwise), creates a marker file and blocks until the release file exists.
+
+        Returns (env_extra, marker, release)."""
+        fake_bin = Path(self.tmp.name) / "bin"
+        fake_bin.mkdir(exist_ok=True)
+        marker = Path(self.tmp.name) / f"{tool}_blocked"
+        release = Path(self.tmp.name) / f"{tool}_release"
+        real = f"/bin/{tool}"
+        run_real = f'    {real} "$@" || exit\n' if real_first else ""
+        fake = fake_bin / tool
+        # Waits at most ~10 s for the release file, so a test that never sends it leaves no process behind
+        fake.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            f"    {args_pattern})\n"
+            f"    {run_real}"
+            f'        : >"{marker}"\n'
+            "        n=0\n"
+            f'        while [ ! -e "{release}" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done\n'
+            f"        {'exit 0' if real_first else ':'} ;;\n"
+            "esac\n"
+            f'exec {real} "$@"\n',
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        env_extra = {"PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}"}
+        return env_extra, marker, release
+
+    def test_sigterm_exits_promptly_and_cleans_lock(self):
+        # SIGTERM while the instance GET is in flight (held 3 s by the fake GCE) must not wait for curl
+        self.gce.state.get_delay_s = 3.0
+        elapsed = self.sigterm_start_when(self.gce.state.instance_get_received.is_set)
+        self.assertLess(elapsed, 1.5)
+
+    def test_sigterm_while_taking_the_lock_cleans_lock(self):
+        # A stand-in rm holds the script inside acquire_lock (after mkdir, at the curl.cfg/curl.out cleanup) until SIGTERM is sent
+        env_extra, marker, release = self.stand_in("rm", '"-f "*/.lock/curl.cfg*/.lock/curl.out', real_first=False)
+        self.sigterm_start_when(marker.exists, env_extra=env_extra, after_term=lambda proc: release.touch())
+
+    def test_group_sigterm_as_mkdir_takes_the_lock_cleans_lock(self):
+        # A SIGTERM to the whole process group (Ctrl-C, systemd stop) after mkdir made the lock but before it exited must not
+        # kill mkdir into reporting failure: the run would not know the lock is its own
+        env_extra, marker, release = self.stand_in("mkdir", "*/.lock", real_first=True)
+        self.sigterm_start_when(marker.exists, env_extra=env_extra, after_term=lambda proc: release.touch(), to_group=True)
+
+    def test_group_sigterm_during_cleanup_still_removes_lock(self):
+        # A second process-group SIGTERM while cleanup's rm -rf of the lock runs must not cut the cleanup short
+        self.gce.state.get_delay_s = 3.0
+        env_extra, marker, release = self.stand_in("rm", '"-rf "*/.lock', real_first=False)
+
+        def second_sigterm(proc):
+            deadline = time.monotonic() + 10.0
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(marker.exists(), "cleanup never reached rm -rf of the lock")
+            os.killpg(proc.pid, signal.SIGTERM)
+            release.touch()
+
+        self.sigterm_start_when(self.gce.state.instance_get_received.is_set, env_extra=env_extra, after_term=second_sigterm)
+
+    def test_sigterm_the_moment_the_lock_appears_never_leaves_it_behind(self):
+        # TERM sent as soon as .lock exists lands while the shell still waits for its mkdir: the lock it just made must still go
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "COPY_VM_PROJECT": "proj1",
+            "COPY_VM_ZONE": "us-east1-b",
+            "COPY_VM_INSTANCE": "copy-vm",
+            "COPY_VM_CONFIG": "/nonexistent/copy-vm.conf",
+        }
+        left = 0
+        for i in range(20):
+            state_dir = Path(self.tmp.name) / f"race{i}"
+            lock_dir = state_dir / ".lock"
+            proc = subprocess.Popen(["/bin/sh", str(SCRIPT), "budget"], env={**env, "COPY_VM_STATE_DIR": str(state_dir)},
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + 10.0
+            while not lock_dir.exists() and proc.poll() is None and time.monotonic() < deadline:
+                pass
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=10)
+            left += lock_dir.exists()
+        self.assertEqual(left, 0, f"{left} of 20 runs left the lock behind")
 
     def test_ledger_prunes_old_months_without_losing_current_month(self):
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -592,6 +682,135 @@ class CopyVmTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("budget-exhausted", r.stderr)
         self.assertEqual(self.gce.state.instances[spare]["status"], "TERMINATED")
+
+    def lock_pid_reader(self, block_when):
+        """Put a stand-in cat first on PATH that logs each read of .lock/pid (one line per read) and blocks one of them until the release
+        file exists: with block_when "first", the first read, after printing the pid; with "missing", the first read of a missing pid.
+
+        Returns (env_extra, reads, blocked, release)."""
+        fake_bin = Path(self.tmp.name) / "bin"
+        fake_bin.mkdir(exist_ok=True)
+        reads = Path(self.tmp.name) / "pid_reads"
+        blocked = Path(self.tmp.name) / "pid_read_blocked"
+        release = Path(self.tmp.name) / "pid_read_release"
+        condition = '[ ! -e "$blocked" ]' if block_when == "first" else '[ ! -e "$blocked" ] && [ ! -e "$1" ]'
+        fake = fake_bin / "cat"
+        # Waits at most ~10 s for the release file, so a test that never sends it leaves no process behind
+        fake.write_text(
+            "#!/bin/sh\n"
+            f'blocked="{blocked}"\n'
+            'case "$*" in\n'
+            "    */.lock/pid)\n"
+            f'        echo read >>"{reads}"\n'
+            f"        if {condition}; then\n"
+            '            /bin/cat "$@"; rc=$?\n'
+            '            : >"$blocked"\n'
+            "            n=0\n"
+            f'            while [ ! -e "{release}" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done\n'
+            "            exit $rc\n"
+            "        fi ;;\n"
+            "esac\n"
+            'exec /bin/cat "$@"\n',
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        env_extra = {"PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}"}
+        return env_extra, reads, blocked, release
+
+    def reads_of(self, reads):
+        return len(reads.read_text(encoding="utf-8").splitlines()) if reads.exists() else 0
+
+    def wait_until(self, cond, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while not cond() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return cond()
+
+    def take_lock_as(self, pid):
+        """Stand in for another run that takes the state lock: a fresh .lock directory, with `pid` in it unless None. With None and a lock
+        there, its pid goes in place (the directory changes as a fresh one would, with no moment without a lock for copy_vm.sh to take)."""
+        lock = self.state_dir / ".lock"
+        if pid is None and lock.exists():
+            (lock / "pid").unlink(missing_ok=True)
+            return
+        if lock.exists():
+            shutil.rmtree(lock)
+        lock.mkdir(parents=True)
+        if pid is not None:
+            (lock / "pid").write_text(f"{pid}\n", encoding="utf-8")
+
+    def test_a_run_that_judged_a_lock_stale_never_removes_a_fresh_one(self):
+        # This run reads a dead holder's pid; before it acts, another run reaps that lock and takes its own. It must leave that one alone
+        self.take_lock_as(999999)
+        env_extra, reads, blocked, release = self.lock_pid_reader("first")
+        holder = subprocess.Popen(["sleep", "60"])
+        proc = subprocess.Popen(["/bin/sh", str(SCRIPT), "start"], env=self.script_env(env_extra),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.assertTrue(self.wait_until(blocked.exists), "copy_vm.sh never read the lock's pid")
+            self.take_lock_as(holder.pid)
+            release.touch()
+            seen = self.reads_of(reads)
+            self.wait_until(lambda: self.reads_of(reads) >= seen + 2 or proc.poll() is not None)   # it looked at the lock again
+            pid_file = self.state_dir / ".lock" / "pid"
+            self.assertTrue(pid_file.exists(), "the fresh lock was removed")
+            self.assertEqual(pid_file.read_text(encoding="utf-8").strip(), str(holder.pid))
+            shutil.rmtree(self.state_dir / ".lock")   # the other run is done
+            self.assertEqual(proc.wait(timeout=15), 0)
+        finally:
+            for p in (proc, holder):
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(timeout=5)
+
+    def test_a_lock_without_its_pid_yet_is_not_stale_after_waiting_on_another(self):
+        # This run waits on a live holder for a few looks; that holder is done and another run takes the lock, which has no pid for the
+        # moment between its mkdir and its pid. The looks spent on the first holder must not make the fresh lock look abandoned
+        holder = subprocess.Popen(["sleep", "60"])
+        self.take_lock_as(holder.pid)
+        env_extra, reads, blocked, release = self.lock_pid_reader("missing")
+        other = subprocess.Popen(["sleep", "60"])
+        proc = subprocess.Popen(["/bin/sh", str(SCRIPT), "start"], env=self.script_env(env_extra),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.assertTrue(self.wait_until(lambda: self.reads_of(reads) >= 3), "copy_vm.sh never waited on the holder")
+            self.take_lock_as(None)
+            self.wait_until(lambda: blocked.exists() or proc.poll() is not None or not (self.state_dir / ".lock").exists())
+            if (self.state_dir / ".lock").exists() and not (self.state_dir / ".lock" / "pid").exists():
+                (self.state_dir / ".lock" / "pid").write_text(f"{other.pid}\n", encoding="utf-8")
+            release.touch()
+            seen = self.reads_of(reads)
+            self.wait_until(lambda: self.reads_of(reads) >= seen + 1 or proc.poll() is not None)   # it looked at the lock again
+            pid_file = self.state_dir / ".lock" / "pid"
+            self.assertTrue(pid_file.exists(), "the fresh lock was removed")
+            self.assertEqual(pid_file.read_text(encoding="utf-8").strip(), str(other.pid))
+            shutil.rmtree(self.state_dir / ".lock")   # the other run is done
+            self.assertEqual(proc.wait(timeout=15), 0)
+        finally:
+            for p in (proc, holder, other):
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(timeout=5)
+
+    def test_lock_without_pid_left_by_sigkill_is_cleared(self):
+        # a run killed with SIGKILL between its mkdir and its pid leaves a lock with no pid that never changes: the next run clears it
+        self.take_lock_as(None)
+        old = time.time() - 60
+        os.utime(self.state_dir / ".lock", (old, old))
+        r = self.run_script("budget")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.state_dir / ".lock").exists())
+
+    def test_reap_lock_left_by_sigkill_does_not_block_recovery(self):
+        # a reaper killed with SIGKILL while it held the reap lock leaves it behind with its pid: the next run clears it, then the stale lock
+        self.take_lock_as(999999)
+        reap = self.state_dir / ".lock.reap"
+        reap.mkdir()
+        (reap / "pid").write_text("999998\n", encoding="utf-8")
+        r = self.run_script("budget")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.state_dir / ".lock").exists())
+        self.assertFalse(reap.exists())
 
     def test_stale_curl_cfg_removed_on_next_run(self):
         lock_dir = self.state_dir / ".lock"
@@ -653,7 +872,10 @@ class WotmServerCopyWakeIntegrationTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("--copy-wake-idle", r.stderr)
 
-    def test_server_wakes_copy_vm_on_join_world_and_not_on_list(self):
+    def test_server_never_wakes_copy_vm_on_join_and_stops_it_with_an_idle_member_in(self):
+        # A VM left running (out of band) with an idle member in the world: the join wakes nothing, and the real copy_vm.sh stop
+        # reaches GCE after --copy-wake-idle 1 minute anyway. Only real input in a fight wakes the VM (wotm_net_test copy_wake).
+        self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"] = "RUNNING"
         port = _free_port()
         copy_port = _free_port()
         env = {
@@ -672,11 +894,12 @@ class WotmServerCopyWakeIntegrationTest(unittest.TestCase):
                 str(SERVER),
                 "--port", str(port),
                 "--world",
-                "--world-wait", "30",
+                "--world-wait", "300",
                 "--diag-dir", str(self.diag_dir),
                 "--copy-secret-file", str(self.secret_file),
                 "--copy-listen", f"127.0.0.1:{copy_port}",
                 "--copy-wake", str(SCRIPT),
+                "--copy-wake-idle", "1",
             ],
             env=env,
             stdout=subprocess.PIPE,
@@ -707,24 +930,24 @@ class WotmServerCopyWakeIntegrationTest(unittest.TestCase):
                     if line == "END":
                         break
                 self.assertTrue(any(l.startswith("LOBBY WRLD") for l in list_lines), list_lines)
-                time.sleep(0.3)
-                # Passive LIST must not touch GCE
-                self.assertEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "TERMINATED")
-                self.assertEqual(len(self.gce.state.requests), 0)
-
-                # JOIN WRLD triggers real copy_vm.sh start -> curl -> GCE POST /start
+                # Passive LIST and a JOIN WRLD that never plays must not touch GCE
                 f.write(b"JOIN WRLD Ana 3\n")
                 joined = f.readline().decode()
                 self.assertEqual(joined.strip(), "JOINED WRLD")
-
-                deadline = time.monotonic() + 5.0
-                while time.monotonic() < deadline:
-                    if self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"] == "RUNNING":
-                        break
-                    time.sleep(0.05)
+                time.sleep(1.0)
                 self.assertEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "RUNNING")
-                post_starts = [req for req in self.gce.state.requests if req[0] == "POST" and req[1].endswith("/start")]
-                self.assertEqual(len(post_starts), 1)
+                self.assertEqual(len(self.gce.state.requests), 0)
+
+                # Ana stays in the world, idle: a minute after startup the real copy_vm.sh stop reaches GCE (POST /stop)
+                deadline = time.monotonic() + 80.0
+                while time.monotonic() < deadline:
+                    if self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"] == "TERMINATED":
+                        break
+                    time.sleep(0.25)
+                self.assertEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "TERMINATED")
+                posts = [req[1] for req in self.gce.state.requests if req[0] == "POST"]
+                self.assertTrue(any(p.endswith("/stop") for p in posts), posts)
+                self.assertFalse(any(p.endswith("/start") for p in posts), posts)
         finally:
             proc.terminate()
             try:

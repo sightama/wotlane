@@ -5,15 +5,15 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import {
-  DEFAULT_TALK_CODE, GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, isTalkRelease, padButtonLabel, talkKeyClash, micSpot, padTalkHeld, parsePadButton, parseTalkCode, spotRect,
-  talkKeyLabel, talkKeyProblem, talkSpot,
+  DEFAULT_TALK_CODE, GAME_PAD_BUTTONS, PAD_BUTTON_NAMES, TOUCH_PAD_ID, gameKeys, isTalkKey, isTalkRelease, padButtonLabel, talkKeyClash, voiceButtonRects, voteRoom, voteRooms, voteStripRoom, padTalkHeld, parsePadButton, parseTalkCode,
+  talkKeyLabel, talkKeyProblem,
 } from './voice_keys.js';
 import { readBinds } from './keybinds.js';
 
 const require = createRequire(import.meta.url);
 const { CONTROLS, keyLabel } = require('./controls.js');
 globalThis.keyLabel = keyLabel;   // the page loads controls.js as a script: its words are a global there
-const { LAYOUT, SCALE_RANGE, layoutFor, rectOf, unitFor } = require('./touch.js');
+const { LAYOUT, layoutFor, rectOf, unitFor, zonesFor } = require('./touch.js');
 const { STD, VIRTUAL_ID } = require('./pads.js');
 
 const defaults = gameKeys(CONTROLS, readBinds('', CONTROLS));
@@ -147,35 +147,81 @@ test('the controller talk button is held while any real controller holds it; the
 
 const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
-test('the touch talk and mic buttons cover no touch control or each other and stay on screen: phones 360 to 430 tall in landscape, every size, either hand', () => {
-  for (const vh of [360, 375, 390, 412, 430]) {
-    for (const vw of [640, 667, 740, 780, 844, 915, 932]) {
-      for (const scale of [SCALE_RANGE.min, 1, SCALE_RANGE.max]) {
-        for (const mirror of [false, true]) {
-          const u = unitFor(vh, scale);
-          const where = `${vw}x${vh} scale ${scale}${mirror ? ' mirrored' : ''}`;
-          const spots = [talkSpot(mirror), micSpot(mirror)].map((s) => rectOf(s, vw, vh, u));
-          assert.ok(!overlaps(spots[0], spots[1]), `${where}: talk and mic`);
-          for (const spot of spots) {
-            assert.ok(spot.left >= 0 && spot.top >= 0 && spot.right <= vw && spot.bottom <= vh, where);
-            for (const item of layoutFor({ mirror, place: {} })) assert.ok(!overlaps(spot, rectOf(item, vw, vh, u)), `${where}: ${item.id}`);
-            if (scale >= 1) assert.ok(spot.right - spot.left >= 44 && spot.bottom - spot.top >= 32, `${where}: big enough to press`);
-          }
+// the rectangles the voice buttons must leave free on a phone held sideways, from touch.js itself: every control, the stick's zone (the
+// stick floats where the thumb lands) and its resting circle (centred 2.6 units in from its corner, STICK_RADIUS 1.5 units)
+function reserved(vw, vh, u, mirror) {
+  const controls = layoutFor({ mirror, place: {} }).map((i) => rectOf(i, vw, vh, u));
+  const z = zonesFor(mirror, vw, vh).stick;
+  const cx = mirror ? vw - 2.6 * u : 2.6 * u, cy = vh - 2.6 * u, r = 1.5 * u;
+  return [...controls, { left: z.left, top: z.top, right: z.left + z.width, bottom: z.top + z.height },
+    { left: cx - r, top: cy - r, right: cx + r, bottom: cy + r }];
+}
+
+test('the touch TALK, MIC and VOICE buttons stay in the face buttons\' third (never the middle third or the stick side), clear of every control and each other, on screen: 568x320 to 932x430, sizes 1.0 to 1.4, either hand', () => {
+  for (const [vw, vh] of [[568, 320], [640, 360], [667, 375], [740, 360], [780, 360], [844, 390], [915, 412], [932, 430]]) {
+    for (const scale of [1, 1.2, 1.4]) {
+      for (const mirror of [false, true]) {
+        const u = unitFor(vh, scale, vw);
+        const where = `${vw}x${vh} size ${scale}${mirror ? ' left handed' : ''}`;
+        const taken = reserved(vw, vh, u, mirror);
+        const placed = voiceButtonRects({ vw, vh, u, taken, mirror });
+        const rects = ['talk', 'mic', 'menu'].map((k) => placed[k]);
+        const row = rects.every((r) => r && r.bottom <= vh / 4);   // the cramped fallback: one row at the top edge
+        for (const [i, r] of rects.entries()) {
+          assert.ok(r, `${where}: button ${i} placed`);
+          assert.ok(r.left >= 0 && r.top >= 0 && r.right <= vw && r.bottom <= vh, `${where}: button ${i} on screen`);
+          assert.ok(mirror ? r.right <= vw / 3 : r.left >= vw * 2 / 3, `${where}: button ${i} in the face buttons' third: ${JSON.stringify(r)}`);
+          for (const t of taken) assert.ok(!overlaps(r, t), `${where}: button ${i} over ${JSON.stringify(t)}`);
+          assert.ok(r.right - r.left >= 44 && r.bottom - r.top >= (row ? 24 : 32), `${where}: button ${i} big enough to press`);
         }
+        for (const [p, q] of [[0, 1], [0, 2], [1, 2]]) assert.ok(!overlaps(rects[p], rects[q]), `${where}: buttons ${p} and ${q}`);
       }
     }
   }
   assert.ok(LAYOUT.length > 10);
 });
 
-test('spotRect places a spot in pixels exactly as the touch controls place theirs (touch.js rectOf)', () => {
-  for (const mirror of [false, true]) {
-    for (const spot of [talkSpot(mirror), micSpot(mirror)]) {
-      const r = rectOf(spot, 800, 380, 41.8);
-      const want = { left: r.left, top: r.top, width: r.right - r.left, height: r.bottom - r.top };
-      for (const [k, v] of Object.entries(spotRect(spot, 800, 41.8))) assert.ok(Math.abs(v - want[k]) < 1e-9, k);
+test('the slim row\'s room is as wide as the vote makes it at its narrowest (web/vote_panel.js MIN_STRIP)', () => {
+  const room = voteStripRoom(932, 430, [], false);
+  assert.equal(room.right - room.left, Number(/const MIN_STRIP = (\d+)/.exec(readFileSync(new URL('./vote_panel.js', import.meta.url), 'utf8'))[1]));
+});
+
+test('the voice buttons keep the vote\'s room free where they fit elsewhere, and take it only where nothing else is free', () => {
+  for (const [vw, vh] of [[740, 360], [844, 390], [932, 430]]) {
+    const u = unitFor(vh, 1, vw), taken = reserved(vw, vh, u, false), room = voteRoom(vw, vh, taken, false);
+    assert.ok(room && room.left >= vw * 2 / 3, `${vw}x${vh}: the vote's room in the face buttons' third`);
+    const placed = voiceButtonRects({ vw, vh, u, taken, mirror: false, keep: [room] });
+    for (const r of Object.values(placed)) assert.ok(r && !overlaps(r, room), `${vw}x${vh}: ${JSON.stringify(r)} in the vote's room ${JSON.stringify(room)}`);
+  }
+  // where the voice buttons fit beside no full grid, they keep the room of its 32px form (72px tall), else of its slim row at the top
+  for (const [vw, vh, scale] of [[640, 360, 1], [640, 360, 1.2], [568, 320, 1], [568, 320, 1.2]]) {
+    for (const mirror of [false, true]) {
+      const t = reserved(vw, vh, unitFor(vh, scale, vw), mirror);
+      const rooms = voteRooms(vw, vh, t, mirror);
+      const placed = voiceButtonRects({ vw, vh, u: unitFor(vh, scale, vw), taken: t, mirror, keep: rooms });
+      assert.ok(rooms.some((room) => Object.values(placed).every((r) => r && !overlaps(r, room))),
+        `${vw}x${vh} size ${scale}${mirror ? ' left handed' : ''}: a vote room left free ${JSON.stringify(placed)}`);
     }
   }
+  const vw = 568, vh = 320, u = unitFor(vh, 1.4, vw), taken = reserved(vw, vh, u, false);
+  const everything = { left: vw * 2 / 3, top: 0, right: vw, bottom: vh };
+  assert.ok(Object.values(voiceButtonRects({ vw, vh, u, taken, mirror: false, keep: [everything] })).every(Boolean), 'no room kept when none is left');
+});
+
+test('the voice buttons start at the face buttons\' edge and go where there is room: a control moved onto their place pushes them elsewhere; no room leaves them unplaced', () => {
+  const vw = 740, vh = 360, u = unitFor(vh, 1, vw);
+  const taken = reserved(vw, vh, u, false);
+  const first = voiceButtonRects({ vw, vh, u, taken, mirror: false });
+  const mirrored = voiceButtonRects({ vw, vh, u, taken: reserved(vw, vh, u, true), mirror: true });
+  // the first column from the outer edge with room: one step nearer that edge has none; a left handed player's is the mirror image
+  const nearer = { ...first.talk, left: first.talk.left + 4, right: first.talk.right + 4, bottom: first.menu.bottom };
+  const stackFits = (r) => r.right <= vw && !taken.some((t) => overlaps({ left: r.left - 4, top: r.top - 4, right: r.right + 4, bottom: r.bottom + 4 }, t));
+  assert.ok(first.talk.left >= vw * 2 / 3 && !stackFits(nearer), `right handed, from the right edge inward: ${JSON.stringify(first)}`);
+  assert.ok(Math.abs(mirrored.talk.left - (vw - first.talk.right)) < 1, `left handed, the mirror image: ${JSON.stringify(mirrored)}`);
+  const moved = voiceButtonRects({ vw, vh, u, taken: [...taken, first.talk], mirror: false });
+  assert.ok(moved.talk && !overlaps(moved.talk, first.talk));
+  const full = voiceButtonRects({ vw, vh, u, taken: [{ left: 0, top: 0, right: vw, bottom: vh }], mirror: false });
+  assert.deepEqual(full, { talk: null, mic: null, menu: null });
 });
 
 const codeOf = (name) => Object.entries({ SPACE: 'Space', LSHIFT: 'ShiftLeft', LCTRL: 'ControlLeft', LALT: 'AltLeft', TAB: 'Tab', ENTER: 'Enter',

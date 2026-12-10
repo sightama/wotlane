@@ -31,15 +31,19 @@ namespace wotm_net::proto
     // frames come packed with zstd against the frame before (wotm_net_scenezip.hpp); 9: a thin spectator follows a seat (SceneSeat), each
     // frame names the seat it is drawn for, and the server tells its copy every seat followed (SceneSeats); only a client at 9 is one;
     // 10: a thin player, a member that runs no game, holds a seat in a world fight on the server clock (MATCH thin=1 to a member, and
-    // with join=1 no state: the seat is its own from its takeover once it says it is ready)
-    constexpr int kWire = 10;
+    // with join=1 no state: the seat is its own from its takeover once it says it is ready); 11: thin clients follow seats past 8 (SceneSeats
+    // carries the whole mask after its first byte when a seat past 8 is followed, to a copy that said 11 in WireLevel), and a thin player
+    // holds a seat past 8
+    constexpr int kWire = 11;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
     constexpr int kWireClock = 6;
     constexpr int kWireThin = 9;
     constexpr int kWireThinPlayer = 10;
+    constexpr int kWireWideSeats = 11;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
-    constexpr int kSceneSeats = 8;    // the seats a server's copy draws for thin clients (its game views and chase cameras): a mask of 8
+    constexpr int kSceneSeats = 32;   // the seats a server's copy draws for thin clients (its game views and chase cameras): a mask of 32
+    constexpr int kSceneSeatsByte = 8;   // the seats in SceneSeats' first byte, all a client or copy below kWireWideSeats knows
     constexpr int kMaxPlayers = 16;   // 4 in the game's player slots and up to 12 in AI slots driven by the network (wotm_multi.inc); past 8 the world only
     constexpr uint16_t kDefaultPort = 7777;
     constexpr uint16_t kDefaultMasterPort = 7778;   // the master server (list of public servers, wotm_net_master.hpp)
@@ -89,6 +93,8 @@ namespace wotm_net::proto
         SceneSeat,    // a thin spectator -> server: the seat it follows, whose frames it gets
         SceneSeats,   // server -> its copy: every seat thin spectators follow (a mask), so the copy draws a frame for each
         ThinStart,    // server -> a thin player joining a fight in progress (it takes no state): the inputs it gets start at this frame
+        WireLevel,    // client -> server: the match connection's wire level, from kWireWideSeats (one that says none is below it: the server's
+                      // copy has no lobby greeting). Only clients send it, so it needs no wire level
     };
 
     struct Join
@@ -158,8 +164,11 @@ namespace wotm_net::proto
     {
         uint32_t ms = 0;
     };
-    // the most frames a PC may run past its newest confirmed input (WOTM_ROLLBACK's cap)
+    // the most frames a PC may run past its newest confirmed input (WOTM_ROLLBACK's cap) in lockstep, where its window cuts the other
+    // players' delays (delayCut), and on the server clock, where it lowers its own delay only: there 6 frames bring a 150 ms round trip
+    // to no delay over offline (clock::adviseDelay)
     constexpr uint8_t kMaxWindow = 3;
+    constexpr uint8_t kMaxClockWindow = 6;
     struct Window
     {
         uint8_t frames = 0;
@@ -196,11 +205,15 @@ namespace wotm_net::proto
     };
     struct SceneSeats
     {
-        uint8_t seats = 0;   // bit n: seat n is followed
+        uint32_t seats = 0;   // bit n: seat n is followed
     };
     struct ThinStart
     {
         uint32_t frame = 0;
+    };
+    struct WireLevel
+    {
+        uint8_t level = 0;
     };
     struct Ready
     {
@@ -537,7 +550,7 @@ namespace wotm_net::proto
     inline bool decode(const std::vector<uint8_t> &b, Window &m)
     {
         Reader r(b, Type::Window);
-        m.frames = std::min(r.u8(), kMaxWindow);   // a bigger one would cut everyone else's delay to 1 frame
+        m.frames = std::min(r.u8(), kMaxClockWindow);   // lockstep takes 3 of it at most (delayCut)
         return r.done();
     }
 
@@ -623,7 +636,7 @@ namespace wotm_net::proto
     {
         Reader r(b, Type::SceneSeat);
         m.seat = r.u8();
-        return r.done() && m.seat < kSceneSeats;
+        return r.done() && m.seat < kSceneSeats && m.seat < kMaxPlayers;
     }
     inline std::vector<uint8_t> encode(const ThinStart &m)
     {
@@ -637,17 +650,37 @@ namespace wotm_net::proto
         m.frame = r.u32();
         return r.done();
     }
+    inline std::vector<uint8_t> encode(const WireLevel &m)
+    {
+        Writer w(Type::WireLevel);
+        w.u8(m.level);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, WireLevel &m)
+    {
+        Reader r(b, Type::WireLevel);
+        m.level = r.u8();
+        return r.done();
+    }
     inline std::vector<uint8_t> encode(const SceneSeats &m)
     {
         Writer w(Type::SceneSeats);
-        w.u8(m.seats);
+        w.u8(static_cast<uint8_t>(m.seats));
+        if (m.seats >> kSceneSeatsByte)   // a seat past 8 (kWireWideSeats): the whole mask follows
+            w.u32(m.seats);
         return w.take();
     }
     inline bool decode(const std::vector<uint8_t> &b, SceneSeats &m)
     {
         Reader r(b, Type::SceneSeats);
         m.seats = r.u8();
-        return r.done();
+        if (r.done())
+            return true;
+        const uint32_t whole = r.u32();
+        if (!r.done() || static_cast<uint8_t>(whole) != m.seats)
+            return false;
+        m.seats = whole;
+        return true;
     }
 
     // a frame of the copy's drawing in the parts it travels in
@@ -782,7 +815,8 @@ namespace wotm_net::proto
 
     // Rollback (Window): a player's input applied k frames sooner reaches every other PC k frames late, and each of those PCs redoes the
     // frames it ran on a prediction. So the frames a player's delay is cut by are the smallest budget among the other players still in
-    // the match (0 when one declared none, or nobody else is there)
+    // the match (0 when one declared none, or nobody else is there), kMaxWindow at most: a bigger one would cut everyone else's delay to
+    // 1 frame
     inline uint32_t delayCut(const std::vector<uint32_t> &budgets, const std::vector<bool> &active, size_t player)
     {
         uint32_t cut = 0;
@@ -794,7 +828,7 @@ namespace wotm_net::proto
             cut = any ? std::min(cut, budgets[j]) : budgets[j];
             any = true;
         }
-        return cut;
+        return std::min(cut, static_cast<uint32_t>(kMaxWindow));
     }
     // a delay less the cut, never under 1 frame (a sample always applies at least one frame later)
     inline uint32_t cutDelay(uint32_t delay, uint32_t cut) { return delay > cut + 1u ? delay - cut : 1u; }
@@ -868,6 +902,8 @@ namespace wotm_net::proto
     //         END | CREATED <code> | JOINED <code> | LEFT <code> | SETTINGS <code> stage=<stage> wins=<wins> mods=<list> | CHAT <code> <name> <text> |
     //         MEMBERS <code> <owner> <name:monster,...> |
     //         KICKED <code> <seconds> (this member was removed; the seconds are the ban) |
+    //         IDLE <code> <minutes> (this world member or watcher did nothing for that long and was taken out; a client that doesn't
+    //         know it ignores it) |
     //         HEALTH <code> <name:fps:work_ms:hz[:sw],...> (every second with PINGS, for the members that sent one; "-" for numbers not
     //         measured yet) |
     //         HOLD <code> <slot|-> [connection|device] (to a client at level 3, in a match: the seat the others keep waiting on and what it

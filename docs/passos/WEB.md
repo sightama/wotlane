@@ -47,10 +47,15 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
 - **Front panel loading:** Single player, Host online and Join are `disabled` in the HTML and `front.js` enables them in the same step that attaches
   their handlers, so no press lands on a dead button. `index.html` preloads every module `front.js` imports, directly or not
   (`<link rel="modulepreload">`; `web/page_startup.test.mjs` fails when the list and the import graph differ). The card is anchored to the top of
-  the screen, the device note and the Firefox tip sit below the actions, and the open lobbies area is there from the start with
+  the screen (on a phone held sideways, 500 px tall or less and 560 px wide or more, it drops the banner and the tagline and puts the
+  choices in two columns, Single player and the world on the left and Play online on the right, so all of them show without scrolling:
+  `node tools/browser_mp_test/front_fold.mjs`), the device note and the Firefox tip sit below the actions, and the open lobbies area is there from the start with
   "Looking for open lobbies…" and room for the two-line empty message; it stays on the page, greyed while a join is under way and with a
   message in its place when the server cannot give the list, so no control above it moves after the first paint (the controls below it move when several lobbies arrive). A button shows a pressed
-  state at once (`:active`, `touch-action: manipulation`), and Host and Join say what they are doing in the status line. Controls are 44px on
+  state at once (`:active`, `touch-action: manipulation`), and Host and Join say what they are doing in the status line. Join global world,
+  Watch, Host and Join with an empty name also mark the name box (`aria-invalid`, a red ring), bring it into view and focus it, since the
+  status line can be off-screen on a phone held sideways (`web/name_field.js`; a typed name clears the mark;
+  `node tools/browser_mp_test/name_first.mjs` checks it in WebKit, Chromium and Firefox). Controls are 44px on
   any device with a touch screen (`pointer: coarse` or `any-pointer: coarse`) and 24px otherwise; field borders are 3:1 against the panel.
 - **Front panel start:** the status line says "Loading…" (`data-pending`) until `init()` runs. A script of `front.js`'s module graph that cannot be
   fetched, has a syntax error or throws as it runs replaces it with "The page could not load…" (a head script decides from the page's module
@@ -208,7 +213,7 @@ For online play start `wotm_server --ws-port <port>`; a page opened from `localh
   while the game boots behind it, so the movie hides the loading instead of adding to it; the game never sees them, so the wasm and
   determinism are untouched, and an online match boots straight into the fight with none. The Game tab's Startup movies is
   **Skippable** (default: Esc, Space, Enter, a tap on the picture or a new gamepad button press skips the movie being shown, the next one
-  starts), **Original** (the movie plays through; keys, taps and pads do nothing) or **Off** (nothing is fetched, not even `movies.json`). The
+  starts; the touch controls and voice chat's on-screen buttons are hidden meanwhile, so a phone's tap reaches the movie), **Original** (the movie plays through; keys, taps and pads do nothing) or **Off** (nothing is fetched, not even `movies.json`). The
   choice is the page's own (`localStorage` `wotlane.movies`), not a `settings.ini` key: the game rewrites that file without keys it does not know.
   While the overlay is up its keys never reach the game (capture-phase listeners) and the page's audio contexts are held suspended, so the
   game's title music does not play under the movie (`installAudioHold`), and the game's own gamepad polling (`navigator.getGamepads`) sees no
@@ -390,7 +395,6 @@ second with the synctest's present frame at about 5 ms, as in Chrome. What only 
 - **Firefox:** the game takes more CPU per frame than in Chrome (it keeps 60 frames per second). The save folder in memory is also synced
   when the tab is hidden and on `pagehide`, and the game's own quit waits for the writes; a tab closed right after a save can lose it.
 - **Movies:** the game side skips every movie (no FFmpeg in the browser build, `PS2X_SKIP_MOVIES`); the page plays the two boot movies itself (Startup movies). The endings, the act intros, the credits and the menu's big-screen loop are skipped.
-- **Audio:** the sound engine mixes on the game thread and writes into a ring in the wasm memory (`native/wotm_snd_web.hpp`); an AudioWorklet (`web/snd_worklet.js`) plays it on the audio thread, so the main thread never has to make a buffer in time. raylib's own audio device is still opened (the narrator and any other raylib sound use it), and in the browser that is a ScriptProcessorNode (deprecated; Chrome says so in the console) that has nothing to mix while the worklet plays. A browser whose AudioContext does not run at 48 kHz, or without AudioWorklet or SharedArrayBuffer, or where the worklet fails to start, plays the engine through raylib's stream instead. The AudioContext and the worklet node are made on the page's main thread (the game runs on a worker). The worklet needs the game thread to stay ahead of it (a 50 ms head start before it plays, 0.34 s ring, the offline game thread keeps 100 ms queued): a stall longer than that is an underrun, the same crackle a late ScriptProcessor callback made.
 - **Loading counter:** two game tabs of the same site on one computer count each other's chunks.
 
 
@@ -409,12 +413,17 @@ connected pad. Everything that feeds it lives in the page (`web/pads.js`, `web/t
   vendor and product text of the browser's name is cut (`padLabel`).
 - **Several pads:** up to four pads are four slots; the game's own multiplayer screens give them to players.
 - **Touch controls (`web/touch.js`):** shown while the game runs (the front panel is hidden) on a device whose primary pointer is coarse, and on
-  any other device from its first touch. They feed a virtual pad named "Touch screen controls" that takes slot 0 while it is shown, so the
-  game sees one more gamepad. Layout (`LAYOUT`, positions in thumb units): a floating left stick anywhere on the left 46% of the screen
+  any other device from its first touch. They feed a virtual pad named "Touch screen controls (PlayStation buttons)" that takes slot 0 while it is shown, so the
+  game sees one more gamepad; the name gives the menus PlayStation button icons (the game picks the icon style by the pad's name,
+  `styleOfPad` in `native/runtime/wotm_prompts.inc`), and toasts show it without the brackets. Layout (`LAYOUT`, positions in thumb units): a floating left stick anywhere on the left 46% of the screen
   (below the top row), a look zone on the right (a drag is the right stick, which turns the camera), the four face buttons as a diamond at the
   bottom right (1.35 thumb units, grab 1.15), drawn as SVG line icons so every symbol has the same weight whatever fonts the phone has, two chord buttons (SP1 is triangle and circle, SP2 is cross and square, the
   game's specials) and one for lock-on (L1 and R1), L2 and L1 at the top left and R1 and R2 (block) at the top right, Select, a gear and Start
-  at the top middle. Several fingers work at once; a press stays down at least 80 ms, so a tap shorter than the game's pad reads is still
+  at the top middle. A thumb unit is 11% of the screen height times the size setting (`unitFor`), at least 38 px (`UNIT_MIN`) and at most
+  what the layout has room for (the height over 6.5, the width over 13.2), and every control is at least 44 px each way (`TOUCH_MIN`,
+  `rectOf`), so on a small phone the size setting only grows them as far as they fit. The voice chat buttons (TALK, MIC, VOICE; placed by
+  `voiceButtonRects`) are at least 44 px wide and 32 px tall, 26 px in the one row at the top edge they fall back to on a cramped screen.
+  Several fingers work at once; a press stays down at least 80 ms, so a tap shorter than the game's pad reads is still
   read. A quick tap (under 220 ms, under 12 px) on either zone is also a mouse click on the game: menu lines are picked by pointer, and in a
   fight a click is the light attack. The stick moves the menu selection, Cross chooses and Triangle goes back, as on a pad.
   Vibration (`navigator.vibrate`) answers a press and the game's own rumble. The gear opens size (0.7 to 1.2), opacity, vibration, Left handed

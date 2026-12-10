@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import os from 'node:os';
 import { REPO, freePort, loadPlaywright } from './lib/infra.mjs';
-import { allLinked, host, join as joinLobby, launchVoiceBrowser, openVoicePage, until, voiceState as state } from './lib/voice_pages.mjs';
+import { allLinked, host, join as joinLobby, voiceOn, launchVoiceBrowser, openVoicePage, until, voiceState as state } from './lib/voice_pages.mjs';
 import { startRelay } from './lib/voice_relay.mjs';
 
 const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
@@ -41,10 +41,9 @@ try {
   const bia = await open('Bia');
   await joinLobby(bia, code);
   check('both pages sit in the private lobby with the Voice button', await ana.locator('#voiceToggle').isVisible() && await bia.locator('#voiceToggle').isVisible());
-  check('voice is off until the player turns it on (nothing asked of the microphone, no link)', !(await state(ana)).on && !(await state(bia)).on);
-
-  for (const p of [ana, bia]) await p.click('#voiceToggle');
-  check('both turn voice on and link through the relay', await until(() => linked([ana, bia])));
+  check('voice turns on by itself as each page joins, one microphone request each', await voiceOn(ana) && await voiceOn(bia)
+    && (await Promise.all([ana, bia].map((p) => p.evaluate(() => window.micAsks)))).every((n) => n === 1));
+  check('both link through the relay', await until(() => linked([ana, bia])));
 
   // the owner turns voice off for the lobby: every member drops out of voice and cannot turn it on again
   await ana.uncheck('#lobbyVoice');

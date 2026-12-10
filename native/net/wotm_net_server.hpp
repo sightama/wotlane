@@ -95,6 +95,9 @@ namespace wotm_net
         int worldRestartCooldownMs = 30000;
         // grace window after a bots-off restart: holds bots-off if the joiner leaves and waits for slow-reloading fighters before starting
         int worldRestartGraceMs = 20000;
+        // a world member or watcher whose name did nothing for this long (no real input in a fight, no chat, vote or monster change since
+        // it first joined) is taken out with IDLE while it is not in a running fight; 0: never
+        int worldIdleMs = 30 * 60000;
         // monsters in a world fight (Server::worldMonstersFor: 8 to 16, capped by worldFightMonsters): past the seats, the game's own AIs,
         // nobody's seat. More than 8 needs the clients' big-fight tables (native/wotm_bigfight.hpp) and a pinned worldBuild; 16 puts 4
         // players and 12 AIs in the game
@@ -137,9 +140,11 @@ namespace wotm_net
         int copyMaxConnections = 4, copyProofTimeoutMs = 5000, copyProofFailures = 5, copyProofWindowMs = 60000;
         int copyHostPingMs = copyhost::kPingMs, copyHostSilenceMs = copyhost::kSilenceMs, copyKillWaitMs = 10000;
         // on-demand copy VM waker (docs/investigacoes/2026-12-07/on-demand-copy): an executable script called detached as
-        // `<script> start` on JOIN/WATCH WRLD while no copy host is connected (at most once per copyWakeCooldownMs, backed off to
-        // copyBudgetBackoffMs after budget-exhausted), `<script> stop` after copyIdleSleepMs with nobody in the world, and
-        // `<script> enforce` every copyBudgetCheckMs while a copy host is connected (stops the VM once monthly budget is reached). "": off
+        // `<script> start` when a world seat sends real input (a press, a stick moved) while no copy host is connected (at most once per
+        // copyWakeCooldownMs, backed off to copyBudgetBackoffMs after budget-exhausted); a join, a watch or a fighter on the neutral pad
+        // never wakes it. `<script> stop` copyIdleSleepMs after the last real input, whoever is still in the world, and
+        // `<script> enforce` every copyBudgetCheckMs while a copy host is connected (stops the VM once monthly budget is reached; the
+        // month's use it reports raises a budget alert at 50% and at 80%). "": off
         std::string copyWake;
         std::vector<std::string> copyWakeEnv;   // extra "NAME=value" for the wake script (tests)
         int copyWakeCooldownMs = 60000, copyIdleSleepMs = 15 * 60000, copyWakeTimeoutMs = 45000;
@@ -156,11 +161,13 @@ namespace wotm_net
         int thinSpectators = 2;   // at most this many thin spectators per fight (each costs the server a frame of drawing a frame)
         // the server clock (docs/investigacoes/2026-12-06/server-clock): world fights with the server's copy run on the server's frames,
         // sealed at their deadlines with the inputs that came (wotm_net_clock.hpp); nobody waits for anybody. Members below
-        // proto::kWireClock get today's lockstep. clockStartTimeoutMs: the frames start moving once every member's first input came, or
-        // this long after the start; clockBehindMs: a member whose inputs trail the sealed frames by this much is taken out, not in the
-        // first clockGraceMs of the frames moving
+        // proto::kWireClock get today's lockstep. clockStartWaitMs: the frames start moving once every member's game ran its first
+        // fight frame (Server::tickClock), or this long after the start without the late ones (one slow device holds nobody back);
+        // clockStartTimeoutMs: a member whose game has not run its first fight frame this long after the start is taken out;
+        // clockBehindMs: a member whose inputs trail the sealed frames by this much is taken out, not in the first clockGraceMs after
+        // both the frames moving and its own first frame
         bool serverClock = false;
-        int clockStartTimeoutMs = 20000, clockBehindMs = 5000, clockGraceMs = 10000;
+        int clockStartWaitMs = 3000, clockStartTimeoutMs = 20000, clockBehindMs = 5000, clockGraceMs = 10000;
     };
 
     class Server
@@ -263,6 +270,7 @@ namespace wotm_net
             // packSeat), a part at a time as its connection takes them (scenePart: the next); sceneFrame that frame's number
             bool thin = false;
             uint8_t sceneSeat = 0, packSeat = 0xFF;
+            uint8_t wire = 0;   // the match connection's wire level as it said it (proto::WireLevel; 0: none said, below kWireWideSeats)
             std::shared_ptr<scenezip::Packer> scenePack;
             std::vector<std::vector<uint8_t>> sceneOut;
             size_t scenePart = 0;
@@ -394,8 +402,9 @@ namespace wotm_net
                                                        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
             static_assert(proto::kMaxPlayers == 16, "sceneFrame: one kNoFrame per seat");
             std::shared_ptr<const std::vector<uint8_t>> scene[proto::kMaxPlayers];
-            uint8_t sceneSeats = 0;
+            uint32_t sceneSeats = 0;
             int sceneSeatsTo = -1;
+            uint8_t sceneSeatsWire = 0;   // and the wire level that copy had said then
             std::vector<proto::Score> scores;
             // the server clock (ServerConfig::serverClock): `inputs` holds the sealed frames only, what members send waits in `proposals`
             struct ClockState
@@ -410,14 +419,20 @@ namespace wotm_net
                 std::vector<clock::DelayAdvice> advice;    // per seat: its delay from its own path and its slack
                 // per seat: since when its inputs (proposed or acknowledged) trail the sealed frames by more than clockBehindMs ({}: not)
                 std::vector<Clock::time_point> behindSince;
+                // a member's game ran its first fight frame once its proposals reach `firstRan` (Server::tickClock); per seat, since
+                // when ({}: not yet)
+                uint32_t firstRan = 0;
+                std::vector<Clock::time_point> ranSince;
 
-                // a seat's next holder starts with nothing of the previous one's: no proposals (so no ack of them), slack or delay
+                // a seat's next holder starts with nothing of the previous one's: no proposals (so no ack of them), slack or delay; the
+                // seat stays the bot's until its takeover, which starts its grace (Server::onReady)
                 void resetSeat(size_t i)
                 {
                     proposals[i] = clock::Proposals{};
                     slack[i] = clock::Slack{};
                     advice[i] = clock::DelayAdvice{};
                     behindSince[i] = {};
+                    ranSince[i] = {};
                 }
             } clock;
         };
@@ -529,6 +544,18 @@ namespace wotm_net
         std::vector<std::string> worldList_;   // cfg_.worldStages, parsed in start()
         void tickWorld();
         void tickWorldRotation();
+        // the world's names and when each last did something (real input in a fight, a chat, vote or monster change; its first join
+        // counts once): kept by name, since a page reloads (a new connection) at every rotation, and forgotten once out of the world for
+        // kWorldNameForget. worldIdleMs takes out the ones idle that are not in a running fight
+        struct WorldName
+        {
+            Clock::time_point activeAt{}, goneSince{};
+        };
+        std::map<std::string, WorldName> worldNames_;
+        Clock::time_point worldPlayedAt_{};   // the last real input from a world seat: the copy VM is wanted copyIdleSleepMs after it
+        void noteWorldActive(const std::string &name);
+        void notePlay(const Match &m, const Slot &s, const std::vector<PadState> &states);
+        void tickWorldIdle();
         void rotateWorld(int lobby);
         void restartWorldForJoin(int lobby, const std::string &joinerName);
         long long restartCooldownLeftMs(const Lobby &l, Clock::time_point now) const;
@@ -714,9 +741,11 @@ namespace wotm_net
         bool copyMayBeRunning_ = false;           // true after server start, copy host connect, or start ok; cleared after stop ok
         bool copyIdleArmed_ = false;
         Clock::time_point copyIdleSince_{};
-        bool worldEmpty() const;
-        void onWorldDemand();
+        std::string copyBudgetAlertMonth_;        // the month the budget alerts below are for ("YYYY-MM", from enforce's output)
+        int copyBudgetAlerted_ = 0;               // the highest alert raised in it: 0, 50 or 80 (percent of the monthly hours)
+        bool copyWanted(Clock::time_point now) const;
         void launchCopyWake(const std::string &action);
+        void checkCopyBudget(const std::string &out);
         void tickCopyWake();
         void copyWakeDiag(const std::string &text);
         // DIAG <key=value>...: a page's report, journaled and filed under its player and lobby (never answered, never relayed)
@@ -770,8 +799,10 @@ namespace wotm_net
         // ---- the server clock (docs/investigacoes/2026-12-06/server-clock) ----
         // a frame's deadline, the moment it is sealed
         Clock::time_point clockDeadline(const Match &m, uint32_t frame) const;
-        // the frames start once every member's first proposal came (or ServerConfig::clockStartTimeoutMs after the start); then every
-        // frame past its deadline is sealed, and a member whose proposals trail the sealed frames by clockBehindMs is taken out
+        // the frames start once every member's game ran its first fight frame (its first two proposals came; or
+        // ServerConfig::clockStartWaitMs after the start, without the late ones); then every frame past its deadline is sealed, a
+        // member whose proposals trail the sealed frames by clockBehindMs is taken out (counted from its own first frame), and one
+        // whose game never ran its first frame is taken out clockStartTimeoutMs after the start
         void tickClock(Match &m, const Lobby &l);
         void sealFrame(Match &m);
         // a member's proposals (Input.own): kept for their frame's seal, each one's slack measured

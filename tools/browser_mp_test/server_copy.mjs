@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util';
 import { freePort, launchBrowsers, launchFirefox, loadPlaywright, REPO } from './lib/infra.mjs';
 import { audioProbe, listen } from './lib/audio.mjs';
 import { envInit } from './lib/player.mjs';
+import { selfTop } from './lib/cpuprofile.mjs';
 
 const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built web_dist> --data <folder with game.iso and SCUS_971.97>
                        --runtime <runtime folder of the same build> [options]
@@ -22,7 +23,9 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
                        build's id. Load only: they send no state hashes, so while they hold seats the room's hashes never complete and
                        nothing is checked (no desync check, no joiner check); for state proofs use --natives
   --thin               a thin spectator (wotm_server --thin-stream; docs/ONLINE.md "Thin spectators"): a phone-sized page (--browser)
-                       that watches with ?thin=1 and draws the copy's frames with no game; its rate, bytes and a screenshot
+                       that watches with ?thin=1 and draws the copy's frames with no game; its rate, bytes and a screenshot per seat
+                       it follows (1, 2, 5, and 13 in a world of more than 8 seats), and the copy's sounds placed for the seat; with
+                       --server-arg=--sim-env --server-arg=WOTM_THIN_AOI=<radius> the copy's area of interest too
   --thin-player        a thin player (with --clock and --thin; docs/ONLINE.md "Thin players"): a phone-sized page with ?thin=1 that
                        joins the fight in progress as a player: it takes a seat with no state, its samples go to the server as
                        proposals and it draws its own seat's frames
@@ -30,6 +33,11 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
                        camera), and its mouse and right stick turn the camera (WOTM_ORBITMOUSE, WOTM_RIGHTSTICK): its local camera
                        must turn ahead of the copy's, its turn math must give the copy's turn between two frames, and a press must
                        show at once
+  --thin-profile S     with --thin and a Chrome-family --browser: once the thin page draws, its main thread is slowed (--thin-throttle,
+                       default 4: the phone profile) and measured for S seconds: work per presented frame, frames drawn a second, the
+                       game's GPU time per redraw (with --thin-env WOTM_DRAWSTATS=1) and a CPU profile by self time
+  --thin-env K=V       more game environment for the thin page (repeatable; e.g. WOTM_DRAWSTATS=1, or a drawing switch for an A/B)
+  --thin-firefox       the thin pages in Firefox instead of --browser (a phone-sized page with touch; Firefox has no mobile mode)
   --copy-exe <program>  what the server runs as its copy (default: the runtime's wotm; tools/linux_copy.sh: the x86-64 Linux build)
   --join-after S       seconds of fight before a joiner page comes (default 30; 0: none): its state must come from the copy alone
   --run S              seconds of fight after that (default 60)    --delay F  the server's fixed input delay (default 3)
@@ -44,6 +52,9 @@ const { values: v } = parseArgs({
     'desync-at': { type: 'string' }, 'join-after': { type: 'string', default: '30' }, run: { type: 'string', default: '60' }, 'copy-exe': { type: 'string' },
     clock: { type: 'boolean', default: false }, thin: { type: 'boolean', default: false }, 'load-bots': { type: 'string', default: '0' },
     'thin-player': { type: 'boolean', default: false }, 'thin-start': { type: 'boolean', default: false },
+    'thin-profile': { type: 'string', default: '0' }, 'thin-throttle': { type: 'string', default: '4' },
+    'thin-env': { type: 'string', multiple: true, default: [] },
+    'thin-firefox': { type: 'boolean', default: false },
     natives: { type: 'string', default: '0' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] },
     help: { type: 'boolean', default: false },
@@ -52,6 +63,10 @@ const { values: v } = parseArgs({
 if (v.help || !v.site || !v.data || !v.runtime) {
   console.log(USAGE);
   process.exit(v.help ? 0 : 2);
+}
+if (Number(v['thin-profile']) > 0 && (v['thin-firefox'] || !v.thin)) {   // the profile and the throttle go through Chrome's DevTools protocol
+  console.error('--thin-profile needs --thin with a Chrome-family thin page (not --thin-firefox)');
+  process.exit(2);
 }
 // the server runs its copy in the ELF's folder and this script runs the native member there: every path is made absolute
 for (const k of ['site', 'data', 'runtime', 'copy-exe']) if (v[k]) v[k] = resolve(v[k]);
@@ -66,6 +81,8 @@ const seats = (() => {
 })();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
+let thinProfile = null;   // --thin-profile's numbers (profileThin)
+const thinProfiled = Number(v['thin-profile']) > 0;
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'ok     ' : 'FAILED '} ${name}${detail ? ': ' + detail : ''}`); };
 
 const work = v.out ?? mkdtempSync(join(os.tmpdir(), 'server-copy-'));
@@ -97,6 +114,23 @@ const copyLog = () => { try { return readFileSync(join(work, 'copy-WRLD.log'), '
 const reports = (text, name) => [...text.matchAll(new RegExp(`src=client lobby=WRLD player=${name} [^\\n]*`, 'g'))].map((m) => Number(/ frame=(\d+)/.exec(m[0])?.[1] ?? -1));
 const frameOf = (name) => Math.max(-1, ...reports(serverLog(), name));
 
+// a page's game log, read each second: a page whose match ends reloads and its log starts over, so the logs before it are kept in front
+function keptLog(page) {
+  let before = '', last = '';
+  const read = () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => null);
+  const keep = async () => {
+    const now = await read();
+    if (now !== null) {
+      if (now.length < last.length) before += last + '\n';
+      last = now;
+    }
+    return before + last;
+  };
+  const timer = setInterval(keep, 1000);
+  page.on('close', () => clearInterval(timer));
+  return keep;
+}
+
 async function joinWorld(browser, name, monster, env = {}) {
   const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
   if (Object.keys(env).length) await context.addInitScript(envInit, env);
@@ -108,13 +142,16 @@ async function joinWorld(browser, name, monster, env = {}) {
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
   await page.selectOption('#monster', monster);
   await page.click('#joinWorld');
-  return { name, page, errors, gameLog: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
+  return { name, page, errors, gameLog: keptLog(page) };
 }
 
 // a thin spectator: a phone-sized page (touch, mobile) that watches the world's fight with ?thin=1, so it draws the copy's frames
 // a thin player: a phone-sized page with ?thin=1 that joins the world's fight as a player (the server makes it one on the server clock)
+// (Firefox has no mobile mode: there the page is phone-sized with touch only)
+const phoneContext = (browser) => browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, deviceScaleFactor: 2,
+  ...(browser.browserType().name() === 'firefox' ? {} : { isMobile: true }) });
 async function joinThinPlayer(browser, name, monster, env = {}) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const context = await phoneContext(browser);
   await context.addInitScript(envInit, env);
   const page = await context.newPage();
   const errors = [];
@@ -124,12 +161,48 @@ async function joinThinPlayer(browser, name, monster, env = {}) {
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
   await page.selectOption('#monster', monster);
   await page.click('#joinWorld');
-  return { name, page, errors, gameLog: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
+  return { name, page, errors, gameLog: keptLog(page) };
+}
+
+// --thin-profile: the thin page's main thread, slowed by `throttle`, over `secs` seconds after 10 of warm-up; the numbers go to the
+// output and to results.json (thinProfile)
+async function profileThin(page, secs, throttle) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: throttle });
+  await sleep(10000);
+  const read = () => page.evaluate(() => ({ t: performance.now(), frames: window.wotmFrames?.frames ?? 0, workMs: window.wotmFrames?.workMs ?? 0,
+    lines: (window.wotmLog || []).length }));
+  await cdp.send('Profiler.enable');
+  await cdp.send('Profiler.start');
+  const a = await read();
+  await sleep(secs * 1000);
+  const b = await read();
+  const top = selfTop((await cdp.send('Profiler.stop')).profile, 15);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  const win = (await page.evaluate(() => window.wotmLog || [])).slice(a.lines, b.lines);
+  const s = (b.t - a.t) / 1000, frames = b.frames - a.frames;
+  // the copy's frames drawn: "[thin] frame <n>: 300 frames drawn" lines, by their timestamps
+  const pts = win.map((l) => l.match(/^([\d.]+)s \[thin\] frame (\d+): 300 frames drawn/)).filter(Boolean).map((m) => [Number(m[1]), Number(m[2])]);
+  const drawn = pts.length >= 2 ? (pts.at(-1)[1] - pts[0][1]) / (pts.at(-1)[0] - pts[0][0]) : NaN;
+  const gpu = win.map((l) => l.match(/\[native\] GPU per redraw: ([\d.]+) ms \(x (\d+)\)/)).filter((m) => m && Number(m[2]) > 0).map((m) => Number(m[1]));
+  const r = {
+    throttle, seconds: s, fps: frames / s, workPerFrame: (b.workMs - a.workMs) / Math.max(1, frames), drawnPerSec: drawn,
+    gpuPerRedraw: gpu.length ? gpu.sort((x, y) => x - y)[Math.floor(gpu.length / 2)] : null,
+    drawLine: win.filter((l) => l.includes('[native] draw per view')).at(-1) ?? '', top,
+  };
+  thinProfile = r;
+  console.log(`thin page, ${throttle}x throttle, ${s.toFixed(0)} s: ${r.fps.toFixed(1)} fps presented, work ${r.workPerFrame.toFixed(2)} ms/frame, ` +
+    `${Number.isFinite(drawn) ? drawn.toFixed(1) : '?'} copy frames drawn/s${r.gpuPerRedraw ? `, GPU ${r.gpuPerRedraw.toFixed(2)} ms/redraw` : ''}`);
+  if (r.drawLine) console.log(`  ${r.drawLine.replace(/^[\d.]+s \[native\] /, '').slice(0, 400)}`);
+  for (const t of top) console.log(`  ${(100 * t.share).toFixed(1).padStart(5)}% ${t.ms.toFixed(0).padStart(6)} ms  ${t.fn}`);
 }
 
 async function watchThin(browser, name) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
-  await context.addInitScript(envInit, { WOTM_DUSTLOG: '1' });   // a line per rebuild of the smoke texture (its phase)
+  const context = await phoneContext(browser);
+  const thinEnv = Object.fromEntries(v['thin-env'].map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
+  // WOTM_DUSTLOG: a line per rebuild of the smoke texture (its phase), for the check below; it reads each GPU texture back, so a
+  // profiled page (--thin-profile) goes without it
+  await context.addInitScript(envInit, { ...(thinProfiled ? {} : { WOTM_DUSTLOG: '1' }), PS2X_STATS: '1', ...thinEnv });
   await context.addInitScript(audioProbe);   // what the game writes to its audio output, heard or not (the browser is muted)
   const page = await context.newPage();
   const errors = [];
@@ -138,7 +211,7 @@ async function watchThin(browser, name) {
   await page.fill('#name', name);
   await page.locator('#watchWorld:not([hidden]):not([disabled])').waitFor({ timeout: 60000 });
   await page.click('#watchWorld');
-  return { name, page, errors, gameLog: () => page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '') };
+  return { name, page, errors, gameLog: keptLog(page) };
 }
 
 // the native member: tools/net_lobby.py joins the world and prints the game's environment, then the game runs hidden and silent
@@ -177,7 +250,8 @@ try {
   const thinAtStart = v['thin-player'] && v['thin-start'];
   const mouseTurns = Array.from({ length: 12 }, (_, k) => `${300 + 120 * k}:60:${k % 2 ? -12 : 12}:${k % 4 < 2 ? 3 : -3}`).join(';');
   const stickTurns = Array.from({ length: 12 }, (_, k) => `${360 + 120 * k}:60:${[255, 0, 200, 60, 240, 20][k % 6]}:${[60, 200, 128, 30, 226, 100][k % 6]}`).join(';');
-  const thinBrowser = thinAtStart ? await browserFor(v.browser) : null;
+  const thinEngine = v['thin-firefox'] ? 'firefox' : v.browser;
+  const thinBrowser = thinAtStart ? await browserFor(thinEngine) : null;
   const [startThin, ...memberPages] = await Promise.all([
     thinAtStart ? joinThinPlayer(thinBrowser, 'P1', '9', { WOTM_ORBITMOUSE: mouseTurns, WOTM_RIGHTSTICK: stickTurns }) : null,
     ...memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {}))]);
@@ -204,9 +278,12 @@ try {
   const fight = Date.now() + 600000;
   const fightLine = new RegExp(`lobby WRLD: match with ${seats} player\\(s\\)`);
   while (Date.now() < fight && !fightLine.test(serverLog())) await sleep(1000);
+  const copyLine = /the server's copy of the fight starts \(pid \d+\)/;   // logged just after the match line: waited for too
+  const copyBy = Date.now() + 30000;
+  while (Date.now() < copyBy && fightLine.test(serverLog()) && !copyLine.test(serverLog())) await sleep(500);
   let text = serverLog();
   check('the world fight started', fightLine.test(text), new RegExp(`match with ${seats} player\\(s\\) \\([^)]*\\)`).exec(text)?.[0] ?? '');
-  check('the server started its copy of the fight', /the server's copy of the fight starts \(pid \d+\)/.test(text));
+  check('the server started its copy of the fight', copyLine.test(text));
   const started = Date.now();
   while (Date.now() < started + 600000 && players.filter((p) => !p.native).some((p) => frameOf(p.name) < 1)) await sleep(1000);
   check('the copy reached the fight from its first frame', /\(server\) reached the match \(watching\)/.test(serverLog()) &&
@@ -215,7 +292,7 @@ try {
 
   let thin = null;
   if (v.thin) {
-    thin = await watchThin(await browserFor(v.browser), 'T1');
+    thin = await watchThin(await browserFor(thinEngine), 'T1');
     const until = Date.now() + 240000;
     while (Date.now() < until && !/\[thin\] frame \d+: 300 frames drawn/.test(await thin.gameLog())) await sleep(2000);
     check('the thin spectator got its MATCH thin=1 and stopped its game at the fight\'s first frame',
@@ -224,9 +301,11 @@ try {
       /\[thin\] frame [^\n]*/.exec(await thin.gameLog())?.[0] ?? '');
     check('the copy records and sends its frames', /\[thin\] stream: 300 frames recorded/.test(copyLog()),
       /\[thin\] stream:[^\n]*/.exec(copyLog())?.[0] ?? '');
+    if (Number(v['thin-profile']) > 0) await profileThin(thin.page, Number(v['thin-profile']), Number(v['thin-throttle']));
     // the smoke texture follows the copy's frames, not this page's stopped game: it is rebuilt at more than one phase
     const phases = new Set([...(await thin.gameLog()).matchAll(/\[dust\] phase ([-\d.]+)/g)].map((m) => m[1]));
-    check('its smoke texture follows the copy', phases.size >= 2, `${phases.size} phase(s) of the smoke texture drawn`);
+    if (thinProfiled) console.log('skipped (--thin-profile: no WOTM_DUSTLOG) its smoke texture follows the copy');
+    else check('its smoke texture follows the copy', phases.size >= 2, `${phases.size} phase(s) of the smoke texture drawn`);
     // the copy's sounds: the engine plays them (its log line) and the audio output carries them (3 windows of 5 s, muted)
     const heard = [];
     for (let w = 0; w < 3; w++) heard.push(await listen(thin.page, 5000));
@@ -264,6 +343,28 @@ try {
     const drawsSeat5 = async () => /seat 5's view/.test(await thin.gameLog());
     while (Date.now() < seatUntil && !(await drawsSeat5())) await sleep(1000);
     check('it draws seat 5\'s frames', await drawsSeat5(), [...(await thin.gameLog()).matchAll(/\[thin\] frame [^\n]*/g)].pop()?.[0] ?? 'none');
+    // past 8 seats: Shift + 5 follows seat 13, a chase camera the copy draws from the mask's bytes past the first (wire level 11)
+    if (seats > 8) {
+      await thin.page.keyboard.down('Shift');
+      await thin.page.keyboard.down('Digit5');
+      await sleep(200);
+      await thin.page.keyboard.up('Digit5');
+      await thin.page.keyboard.up('Shift');
+      const seat13Until = Date.now() + 30000;
+      const drawsSeat13 = async () => /seat 13's view/.test(await thin.gameLog());
+      while (Date.now() < seat13Until && !(await drawsSeat13())) await sleep(1000);
+      await thin.page.screenshot({ path: join(work, 'thin_seat13.png') }).catch(() => {});
+      check('it draws seat 13\'s frames', await drawsSeat13(), [...(await thin.gameLog()).matchAll(/\[thin\] frame [^\n]*/g)].pop()?.[0] ?? 'none');
+    }
+    // the copy mixes its sounds again for each seat's listener (the game's single-player mix)
+    const placedUntil = Date.now() + 15000;
+    const placedLine = () => [...copyLog().matchAll(/\[thin\] sounds placed for their seat: (\d+)[^\n]*/g)].pop();
+    while (Date.now() < placedUntil && !placedLine()) await sleep(1000);
+    check('the copy places its sounds for each seat', Number(placedLine()?.[1] ?? 0) > 0, placedLine()?.[0] ?? 'no sound placed');
+    if (v['server-arg'].some((a) => a.startsWith('WOTM_THIN_AOI='))) {
+      const aoi = [...copyLog().matchAll(/\[thin\] area of interest [^\n]*/g)].pop()?.[0];
+      check('the copy cuts each seat\'s frame to its area of interest', !!aoi, aoi ?? 'no area of interest line');
+    }
   }
 
   // a thin player joins the fight in progress: a bot's seat with no state, its own seat's frames, its samples as proposals
@@ -276,7 +377,7 @@ try {
       seated = names.includes('P1') ? [null, String(names.indexOf('P1') + 1)] : null;
       check('the thin player holds a seat from the start', !!seated && Number(seated[1]) <= 4, names.join(',') || 'no fight line');
     } else {
-      thinPlayer = await joinThinPlayer(await browserFor(v.browser), 'P1', '9');
+      thinPlayer = await joinThinPlayer(await browserFor(thinEngine), 'P1', '9');
       const until = Date.now() + 120000;
       while (Date.now() < until && !/P1 takes seat \d+ over/.test(serverLog())) await sleep(2000);
       seated = /P1 takes seat (\d+) over[^\n]*/.exec(serverLog());
@@ -442,7 +543,7 @@ try {
     desyncAt: desyncAt ?? null, joinAfter, decided: decided ? Number(decided[1]) : 0, headless,
     ...(thin ? { thin: thinStats, copyStream } : {}) };
   console.log(JSON.stringify(summary));
-  writeFileSync(join(work, 'results.json'), JSON.stringify({ summary, checks: results }, null, 2));
+  writeFileSync(join(work, 'results.json'), JSON.stringify({ summary, checks: results, thinProfile }, null, 2));
 } catch (e) {
   check('the run', false, e.message);
 } finally {

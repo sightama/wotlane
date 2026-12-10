@@ -63,6 +63,30 @@ namespace wotm_net
         {
             return code.size() == 4u && code.find_first_not_of(proto::kCodeLetters) == std::string::npos;
         }
+
+        constexpr int kStickRest = 0x20;   // how far a stick may sit from its center (0x80) and still be at rest
+
+        // a pad state someone made: a button down, a stick out of its rest (a worn stick drifts a little), or the mouse moved. The
+        // neutral pad an idle tab sends is not
+        bool realInput(const PadState &s)
+        {
+            const auto out = [](uint8_t axis) { return std::abs(static_cast<int>(axis) - 0x80) > kStickRest; };
+            return s.buttons != PadState{}.buttons || out(s.lx) || out(s.ly) || out(s.rx) || out(s.ry) || s.mouseX != 0 || s.mouseY != 0;
+        }
+
+        constexpr std::chrono::minutes kWorldNameForget{2};   // a name out of the world this long starts over when it comes back
+
+        // the value of `key=` among the words of `text` ("" if none)
+        std::string wordValue(const std::string &text, const std::string &key)
+        {
+            for (size_t at = text.find(key + "="); at != std::string::npos; at = text.find(key + "=", at + 1))
+                if (at == 0 || text[at - 1] == ' ' || text[at - 1] == '\n')
+                {
+                    const size_t from = at + key.size() + 1;
+                    return text.substr(from, text.find_first_of(" \n", from) - from);
+                }
+            return {};
+        }
     }
 
     Server::Server(ServerConfig c) : cfg_(c), archive_(c.diagDir, diagLimits(c)), rng_(std::random_device{}())
@@ -221,7 +245,7 @@ namespace wotm_net
             copyIdleArmed_ = true;
             copyIdleSince_ = Clock::now();
             copyBudgetCheckedAt_ = copyIdleSince_;
-            log("copy wake: %s (cooldown %d s, sleep after %d s empty)", cfg_.copyWake.c_str(), cfg_.copyWakeCooldownMs / 1000,
+            log("copy wake: %s (cooldown %d s, sleep %d s after the last press)", cfg_.copyWake.c_str(), cfg_.copyWakeCooldownMs / 1000,
                 cfg_.copyIdleSleepMs / 1000);
         }
     }
@@ -275,6 +299,7 @@ namespace wotm_net
         tickCopyWake();
         tickWorld();
         tickWorldRotation();
+        tickWorldIdle();
         tickLobbyPings();
         expireGhosts();
         enet_host_flush(host_);   // what those queued for ENet (the relays) goes out now, not after the next poll's wait
@@ -541,6 +566,8 @@ namespace wotm_net
             c.link->sendLine("ERROR send HELLO first");
             return;
         }
+        if ((cmd == "CHAT" || cmd == "VOTE" || cmd == "MONSTER") && c.lobby >= 0 && lobbies_[static_cast<size_t>(c.lobby)].world)
+            noteWorldActive(c.name);   // someone is at the page (worldIdleMs)
         if (cmd == "LIST")
         {
             for (size_t i = 0; i < lobbies_.size(); ++i)
@@ -747,14 +774,11 @@ namespace wotm_net
             {
                 l.worldQueuedJoiners.push_back(ci);
                 addMember(ci, li, name, pick);
-                onWorldDemand();
                 return;
             }
             restartWorldForJoin(li, name);
         }
         addMember(ci, li, name, pick);
-        if (l.world)
-            onWorldDemand();
         if (midFightDropIn)
             reserveSeat(ci, l, takeableSeat(*l.match, pick.monster));
     }
@@ -812,8 +836,6 @@ namespace wotm_net
         c.watcher = true;
         c.pick = {};
         addMember(ci, li, name, c.pick);
-        if (l.world)
-            onWorldDemand();
         if (l.match)
             addWatcher(l, *l.match, c, midFight);
     }
@@ -865,9 +887,10 @@ namespace wotm_net
         else
             m.watchers.push_back(std::move(s));
         const Slot &added = m.watchers[at];
-        // the seat to follow first: the first seat a player holds among those the copy draws (the page may pick another)
+        // the seat to follow first: the first seat a player holds among those the copy draws and the client knows (the page may pick another)
         size_t follow = 0;
-        for (size_t i = 0; i < m.slots.size() && i < static_cast<size_t>(proto::kSceneSeats); ++i)
+        const int known = c.wire >= proto::kWireWideSeats ? proto::kSceneSeats : proto::kSceneSeatsByte;
+        for (size_t i = 0; i < m.slots.size() && i < static_cast<size_t>(known); ++i)
             if (!m.slots[i].gone && !m.slots[i].bot)
             {
                 follow = i;
@@ -978,6 +1001,8 @@ namespace wotm_net
         s.bot = false;
         s.seatedAt = Clock::now();
         s.ownFrom = t;
+        if (m.clock.on)   // it comes into a fight already running: its grace counts from here (tickClock)
+            m.clock.ranSince[static_cast<size_t>(si)] = s.seatedAt;
         if (s.thin)   // no hashes to check it with: a member at once, outside the quorum
             s.joiner = false;
         for (Slot &o : m.slots)
@@ -1890,6 +1915,64 @@ namespace wotm_net
                 rotateWorld(static_cast<int>(li));
             else if (voteOpen(l) && now - l.worldLastLine >= std::chrono::seconds(1))
                 sendWorld(static_cast<int>(li));
+        }
+    }
+
+    // a world name did something: it is not idle
+    void Server::noteWorldActive(const std::string &name)
+    {
+        worldNames_[name].activeAt = Clock::now();
+    }
+
+    // input a world seat sent: real input is play (the name is active, and the copy VM is wanted)
+    void Server::notePlay(const Match &m, const Slot &s, const std::vector<PadState> &states)
+    {
+        if (!lobbies_[static_cast<size_t>(m.lobby)].world || std::none_of(states.begin(), states.end(), realInput))
+            return;
+        noteWorldActive(s.name);
+        worldPlayedAt_ = Clock::now();
+    }
+
+    // each poll: a name that joins the world for the first time (or after kWorldNameForget away) starts active; a member or watcher
+    // that did nothing for worldIdleMs is taken out (IDLE <code> <minutes>), unless it is in the fight (playing
+    // or receiving it as a watcher, while it loads or runs): watching is presence, and only the play keeps the copy VM up
+    void Server::tickWorldIdle()
+    {
+        if (!cfg_.world || lobbies_.empty())
+            return;
+        const Clock::time_point now = Clock::now();
+        Lobby &l = lobbies_.front();
+        for (int ci : l.members)
+            worldNames_.try_emplace(conns_[static_cast<size_t>(ci)]->name, WorldName{now, {}});
+        for (auto it = worldNames_.begin(); it != worldNames_.end();)
+        {
+            if (memberNamed(l, it->first) >= 0 || nameInMatch(l, it->first, false) || nameInMatch(l, it->first, true))
+                it->second.goneSince = {};
+            else if (it->second.goneSince == Clock::time_point{})
+                it->second.goneSince = now;
+            else if (now - it->second.goneSince >= kWorldNameForget)
+            {
+                it = worldNames_.erase(it);
+                continue;
+            }
+            ++it;
+        }
+        if (cfg_.worldIdleMs <= 0)
+            return;
+        const std::vector<int> members = l.members;
+        for (int ci : members)
+        {
+            Conn &c = *conns_[static_cast<size_t>(ci)];
+            const auto it = worldNames_.find(c.name);
+            if (nameInMatch(l, c.name, c.watcher) || it == worldNames_.end() ||
+                now - it->second.activeAt < std::chrono::milliseconds(cfg_.worldIdleMs))
+                continue;
+            const int minutes = (cfg_.worldIdleMs + 59999) / 60000;
+            log("lobby %s: %s did nothing for %d min and is taken out", l.code.c_str(), c.name.c_str(), minutes);
+            diagEvent(l, "event=world_idle player=" + c.name + (c.watcher ? " watcher=1" : ""));
+            worldNames_.erase(it);
+            c.link->sendLine("IDLE " + l.code + " " + std::to_string(minutes));
+            leaveLobby(ci);
         }
     }
 
@@ -3066,7 +3149,7 @@ namespace wotm_net
             {
                 copyMayBeRunning_ = true;
                 copyBudgetCheckedAt_ = now;
-                if (worldEmpty() && !copyIdleArmed_)
+                if (!copyWanted(now) && !copyIdleArmed_)
                 {
                     copyIdleArmed_ = true;
                     copyIdleSince_ = now;
@@ -3258,12 +3341,11 @@ namespace wotm_net
         }
     }
 
-    bool Server::worldEmpty() const
+    // the copy VM is wanted while someone plays in the world: a world seat's real input within the last copyIdleSleepMs. A member or a
+    // watcher that only sits there (an idle tab, a script that joins now and then) never keeps it up
+    bool Server::copyWanted(Clock::time_point now) const
     {
-        if (!cfg_.world || lobbies_.empty())
-            return true;
-        const Lobby &l = lobbies_.front();
-        return !l.open || (l.members.empty() && l.ghosts.empty() && !l.match);
+        return cfg_.world && worldPlayedAt_ != Clock::time_point{} && now - worldPlayedAt_ < std::chrono::milliseconds(cfg_.copyIdleSleepMs);
     }
 
     void Server::copyWakeDiag(const std::string &text)
@@ -3275,17 +3357,36 @@ namespace wotm_net
         diagLine(file, "src=server lobby=" + l.code + " " + text);
     }
 
-    void Server::onWorldDemand()
+    // enforce's report of the month's use, as copy_vm.sh prints it ("ok month=<YYYY-MM> used=<h>h (<s>s) budget=<h>h ..."): the first
+    // report in a month at or past 50% of the budget, and the first at or past 80%, each raise a budget alert once. The log line's
+    // "copy budget alert:" is what a log-based alert in Cloud Logging matches (docs/ONLINE.md)
+    void Server::checkCopyBudget(const std::string &out)
     {
-        if (cfg_.copyWake.empty() || !cfg_.world)
+        const std::string month = wordValue(out, "month"), used = wordValue(out, "used"), budget = wordValue(out, "budget");
+        if (month.empty() || month.size() > 7u || month.find_first_not_of("0123456789-") != std::string::npos || used.size() < 2u ||
+            used.back() != 'h' || budget.size() < 2u || budget.back() != 'h')
             return;
-        copyIdleArmed_ = false;
-        if (copyHost_ >= 0 || copyWakeProc_)
+        const std::string usedHours = used.substr(0, used.size() - 1);
+        char *end = nullptr;
+        const double usedH = std::strtod(usedHours.c_str(), &end);
+        const int budgetH = std::atoi(budget.c_str());
+        if (end == usedHours.c_str() || *end != '\0' || budgetH <= 0 || usedHours.find_first_not_of("0123456789.") != std::string::npos)
             return;
-        const Clock::time_point now = Clock::now();
-        const int waitMs = copyBudgetExhausted_ ? cfg_.copyBudgetBackoffMs : cfg_.copyWakeCooldownMs;
-        if (!copyWakeEver_ || now - copyWakeLastAt_ >= std::chrono::milliseconds(waitMs))
-            launchCopyWake("start");
+        if (month != copyBudgetAlertMonth_)
+        {
+            copyBudgetAlertMonth_ = month;
+            copyBudgetAlerted_ = 0;
+        }
+        for (const int pct : {50, 80})
+        {
+            if (usedH * 100.0 < budgetH * static_cast<double>(pct) || copyBudgetAlerted_ >= pct)
+                continue;
+            copyBudgetAlerted_ = pct;
+            log("copy budget alert: %d%% of the copy VM's monthly hours used (%sh of %dh, month %s)", pct, usedHours.c_str(), budgetH,
+                month.c_str());
+            copyWakeDiag("event=copy_budget_alert pct=" + std::to_string(pct) + " month=" + month + " used_h=" + usedHours +
+                         " budget_h=" + std::to_string(budgetH));
+        }
     }
 
     void Server::launchCopyWake(const std::string &action)
@@ -3382,7 +3483,10 @@ namespace wotm_net
             else if (st == 0)
             {
                 if (action == "enforce")
+                {
                     copyBudgetExhausted_ = false;
+                    checkCopyBudget(out);
+                }
                 else
                 {
                     log("copy wake: %s %s ok", cfg_.copyWake.c_str(), action.c_str());
@@ -3396,7 +3500,7 @@ namespace wotm_net
                     else
                     {
                         copyMayBeRunning_ = false;
-                        if (copyHost_ >= 0 && worldEmpty())
+                        if (copyHost_ >= 0 && !copyWanted(now))
                         {
                             copyIdleArmed_ = true;
                             copyIdleSince_ = now;
@@ -3445,8 +3549,7 @@ namespace wotm_net
             launchCopyWake("enforce");
             return;
         }
-        const bool empty = worldEmpty();
-        if (!empty)
+        if (copyWanted(now))
         {
             copyIdleArmed_ = false;
             const int waitMs = copyBudgetExhausted_ ? cfg_.copyBudgetBackoffMs : cfg_.copyWakeCooldownMs;
@@ -3457,8 +3560,9 @@ namespace wotm_net
         {
             if (!copyIdleArmed_ && (copyHost_ >= 0 || copyMayBeRunning_))
             {
+                // the play just stopped: the sleep counts from its last real input (nobody has played since this server started: from now)
                 copyIdleArmed_ = true;
-                copyIdleSince_ = now;
+                copyIdleSince_ = worldPlayedAt_ == Clock::time_point{} ? now : worldPlayedAt_;
             }
             if (copyIdleArmed_ && now - copyIdleSince_ >= std::chrono::milliseconds(cfg_.copyIdleSleepMs))
                 launchCopyWake("stop");
@@ -3468,7 +3572,8 @@ namespace wotm_net
     bool Server::thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight)
     {
         return c.thin && c.wire >= proto::kWireThinPlayer && cfg_.thinStream && m.clock.on && cfg_.spectateDelayMs == 0 &&
-               seat < static_cast<size_t>(proto::kSceneSeats) && (!midFight || refereeOf(m));
+               seat < static_cast<size_t>(c.wire >= proto::kWireWideSeats ? proto::kSceneSeats : proto::kSceneSeatsByte) &&
+               (!midFight || refereeOf(m));
     }
 
     void Server::dropThinPlayers(Match &m, const std::string &why)
@@ -3498,15 +3603,17 @@ namespace wotm_net
     void Server::sendScenes(Match &m)
     {
         // the copy draws every seat a thin spectator follows (and seat 0's always): told again when that changes or another copy referees
-        uint8_t seats = 0;
+        uint32_t seats = 0;
         for (const std::vector<Slot> *list : {&m.watchers, &m.slots})
             for (const Slot &w : *list)
                 if (w.thin && !w.gone)
-                    seats |= static_cast<uint8_t>(1u << w.sceneSeat);
-        if (Slot *r = refereeOf(m); r && r->peer && (seats != m.sceneSeats || m.referee != m.sceneSeatsTo))
+                    seats |= 1u << w.sceneSeat;
+        // (a copy below kWireWideSeats reads the first byte alone and refuses the rest: it is told seats 1 to 8 only)
+        if (Slot *r = refereeOf(m); r && r->peer && (seats != m.sceneSeats || m.referee != m.sceneSeatsTo || r->wire != m.sceneSeatsWire))
         {
-            send(r->peer, proto::kControl, proto::encode(proto::SceneSeats{seats}), true);
-            m.sceneSeats = seats, m.sceneSeatsTo = m.referee;
+            const uint32_t told = r->wire >= proto::kWireWideSeats ? seats : seats & ((1u << proto::kSceneSeatsByte) - 1u);
+            send(r->peer, proto::kControl, proto::encode(proto::SceneSeats{told}), true);
+            m.sceneSeats = seats, m.sceneSeatsTo = m.referee, m.sceneSeatsWire = r->wire;
         }
         for (size_t seat = 1; seat < proto::kMaxPlayers; ++seat)   // a seat nobody follows any more: its frames go
             if (!((seats >> seat) & 1u) && m.scene[seat])
@@ -3951,10 +4058,16 @@ namespace wotm_net
                 if (proto::decode(data, part) && m->sceneIn[part.seat].add(part) && m->sceneIn[part.seat].take(m->sceneFrame[part.seat], bytes))
                     m->scene[part.seat] = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
             }
+            else if (t == proto::Type::WireLevel)   // the copy's: whether it reads SceneSeats past the first byte
+            {
+                proto::WireLevel w;
+                if (proto::decode(data, w))
+                    r->wire = w.level;
+            }
             else if (t == proto::Type::SceneSeat && r->thin)   // the seat a thin spectator follows (sendScenes tells the copy)
             {
                 proto::SceneSeat s;
-                if (proto::decode(data, s))
+                if (proto::decode(data, s) && s.seat < m->slots.size())   // a seat the fight has
                     r->sceneSeat = s.seat;
             }
             return;
@@ -3983,6 +4096,7 @@ namespace wotm_net
             }
             s.lastInput = arrived;
             ++s.window.packets;
+            notePlay(*m, s, in.own.states);
             for (size_t q = 0; q < in.acks.size() && q < s.need.size(); ++q)
                 s.need[q] = std::max(s.need[q], in.acks[q]);
             if (m->clock.on)   // a proposal: it waits for its frame's seal
@@ -4520,6 +4634,8 @@ namespace wotm_net
                         c.slack.assign(m->slots.size(), {});
                         c.advice.assign(m->slots.size(), {});
                         c.behindSince.assign(m->slots.size(), Clock::time_point{});
+                        c.firstRan = st.delay + std::min<uint32_t>(2u, st.delay);
+                        c.ranSince.assign(m->slots.size(), Clock::time_point{});
                         c.last.assign(m->slots.size(), PadState{});
                     }
                     m->started = true;
@@ -4656,7 +4772,8 @@ namespace wotm_net
             return;
         const Clock::time_point now = Clock::now();
         for (uint32_t f = before; f < pr.next(); ++f)
-            m.clock.slack[i].add(now, std::chrono::duration<double, std::milli>(clockDeadline(m, f) - now).count());
+            if (!clock::fromBehind(m.clock.sealed, f, m.slots[i].budget))   // one its game made behind the sealed frames says nothing of its path
+                m.clock.slack[i].add(now, std::chrono::duration<double, std::milli>(clockDeadline(m, f) - now).count());
     }
 
     void Server::sealFrame(Match &m)
@@ -4691,16 +4808,24 @@ namespace wotm_net
     {
         const Clock::time_point now = Clock::now();
         Match::ClockState &c = m.clock;
+        // A member's game ran its first fight frame once it proposed the frames sampled at the end of its first two (one with a delay
+        // of 1). The first goes out before the page has drawn that frame, and a page drawing in software can take seconds on its first
+        // draw: a clock started on the first proposal alone, or a grace counted from it, takes that member out before it has drawn
+        bool all = true;
+        for (size_t i = 0; i < m.slots.size(); ++i)
+        {
+            const Slot &s = m.slots[i];
+            if (!s.peer || s.gone || s.bot || c.ranSince[i] != Clock::time_point{})
+                continue;
+            if (c.proposals[i].next() >= c.firstRan)
+                c.ranSince[i] = now;
+            else
+                all = false;
+        }
         if (!c.moving)
         {
-            bool all = true;   // every member's first proposal came
-            for (size_t i = 0; i < m.slots.size(); ++i)
-            {
-                const Slot &s = m.slots[i];
-                if (s.peer && !s.gone && !s.bot && c.proposals[i].next() <= c.sealed)
-                    all = false;
-            }
-            if (!all && now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartTimeoutMs))
+            // every member's game there, or clockStartWaitMs: one slow device holds nobody back, it catches up on the sealed frames
+            if (!all && now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartWaitMs))
                 return;
             c.moving = true;
             c.movingSince = now;
@@ -4712,16 +4837,30 @@ namespace wotm_net
         }
         for (int n = 0; n < kClockSealsPerTick && now >= clockDeadline(m, c.sealed); ++n)
             sealFrame(m);
-        if (now - c.movingSince < std::chrono::milliseconds(cfg_.clockGraceMs))
-            return;
         // A member whose inputs trail the sealed frames by more than clockBehindMs, and still do clockBehindMs later: its game fell behind
         // the clock (stopped, in the background, too slow) or it does not acknowledge what it gets. A member that catches up within that
-        // time stays: after the server's own stall every member is behind until the burst of frames reaches it
+        // time stays: after the server's own stall every member is behind until the burst of frames reaches it. Not in the first
+        // clockGraceMs after both the frames moving and the member's own first frame; a member whose game never ran its first frame is
+        // taken out clockStartTimeoutMs after the start
         const uint32_t limit = static_cast<uint32_t>(cfg_.clockBehindMs / proto::frameMs(m.step));
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
             Slot &s = m.slots[i];
             if (!s.peer || s.gone || s.bot)
+                continue;
+            if (c.ranSince[i] == Clock::time_point{})
+            {
+                if (now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartTimeoutMs))
+                    continue;
+                send(s.peer, proto::kControl,
+                     proto::encode(proto::Reject{"you were taken out of the match: your game did not start the fight in time (the others play on)"}), true);
+                log("lobby %s: %s's game did not run its first fight frame within %d ms: taken out", l.code.c_str(), s.name.c_str(),
+                    cfg_.clockStartTimeoutMs);
+                diagEvent(l, "event=dropped player=" + s.name + " reason=no_first_frame");
+                dropSlot(m, static_cast<int>(i));
+                continue;
+            }
+            if (now - std::max(c.movingSince, c.ranSince[i]) < std::chrono::milliseconds(cfg_.clockGraceMs))
                 continue;
             const uint32_t next = std::min(c.proposals[i].next(), watcherNeed(m, s));
             if (c.sealed <= next + limit)

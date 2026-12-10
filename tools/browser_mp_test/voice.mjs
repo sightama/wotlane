@@ -18,6 +18,7 @@ import os from 'node:os';
 import { REPO, chromiumOptions, freePort, launchFirefox, loadPlaywright } from './lib/infra.mjs';
 import { startRelay } from './lib/voice_relay.mjs';
 import { TRACE, mark } from './lib/voice_trace.mjs';
+import { voiceOn } from './lib/voice_pages.mjs';
 import { CELLS, distance } from '../../web/voice_space.js';
 import { parseLine } from '../../web/lobby.js';
 
@@ -197,8 +198,9 @@ try {
   }
   const [ana, bia] = players;
   await pageLayout(ana.page);
-  // live, a page may have dropped into the fight already, which hides the panel holding the button: clicked through the DOM
-  for (const p of players) await p.page.evaluate(() => document.getElementById('voiceToggle').click());
+  // voice turns on by itself as a page joins; live, an older site's page is turned on with its button, clicked through the DOM (a page
+  // that dropped into the fight already has the panel hidden)
+  for (const p of players) await voiceOn(p.page);
   // each page's link to the other (live, the world can hold more players with voice on: their links are checked as relay only too)
   const linked = async () => (await Promise.all([linkTo(ana.page, B), linkTo(bia.page, A)])).every((s) => s.state === 'connected');
   for (let i = 0; i < 60 && !(await linked()); i++) await sleep(250);

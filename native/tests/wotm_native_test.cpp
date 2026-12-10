@@ -27,6 +27,7 @@
 #include "wotm_orbitahead.hpp"
 #include "wotm_bsp.hpp"
 #include "wotm_pace.hpp"
+#include "wotm_lazydevice.hpp"
 #include "wotm_pad_clock.hpp"
 #include "wotm_keylatch.hpp"
 #include "wotm_latency.hpp"
@@ -47,12 +48,14 @@
 #include "wotm_mouse.hpp"
 #include "wotm_scenestream.hpp"
 #include "wotm_soundstream.hpp"
+#include "wotm_aoi.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
 #include "net/wotm_inputfile.hpp"
 #include "net/wotm_confighash.hpp"
 #include "wotm_dust.hpp"
 #include "wotm_gpumesh.hpp"
+#include "wotm_shadowkey.hpp"
 #include "wotm_flare_gpu.hpp"
 #include "wotm_part_gpu.hpp"
 
@@ -2203,8 +2206,8 @@ namespace
     // A frame no one hears (a rollback's redone frame, a drop-in catch-up, the headless copy) advances the engine without mixing its
     // samples. From the same snapshot the same script (bank sounds with envelopes, one that ends inside the unheard frames, a pause, a
     // stream without an envelope) reaches the same engine state frame by frame whether its frames are heard, unheard, unheard but mixed
-    // anyway (setMixUnheard, WOTM_SIMAB=snd's old arm), unheard then heard, or unheard, restored to an unheard frame and heard from
-    // there; an unheard frame queues nothing to hear; and heard frames after unheard ones sound exactly as in the run heard throughout.
+    // anyway (setMixUnheard, WOTM_SIMAB=snd's old arm), unheard and advanced sample by sample (setUnheardBySample, WOTM_SIMAB=sndstep's
+    // old arm), unheard then heard, or unheard, restored to an unheard frame and heard from there; an unheard frame queues nothing to hear; and heard frames after unheard ones sound exactly as in the run heard throughout.
     // The snapshot is taken in the middle of a tick's stretch (an odd render before the frame lock), so every frame's stretches are
     // partial at both ends
     TEST(sound_engine_unheard_frames_reach_the_same_state)
@@ -2241,9 +2244,10 @@ namespace
         constexpr int kFrames = 120, kSwitch = 40, kSaveAt = 20, kRestoreAt = 30;
         // frames before `heardFrom` are not heard; `mixUnheard` mixes them all the same; `restore`: at kRestoreAt the engine goes back to
         // its state after frame kSaveAt - 1 and runs from kSaveAt again (the frames run before the restore are not recorded)
-        auto run = [&](int heardFrom, bool mixUnheard, bool restore) {
+        auto run = [&](int heardFrom, bool mixUnheard, bool restore, bool bySample = false) {
             CHECK(st.load(start));
             e.setMixUnheard(mixUnheard);
+            e.setUnheardBySample(bySample);
             Run out;
             rb::Snapshot saved;
             uint32_t oneShot = 0, looping = 0, paused = 0;
@@ -2290,16 +2294,18 @@ namespace
                     out.oneShotEnded = f;
             }
             e.setMixUnheard(false);
+            e.setUnheardBySample(false);
             e.stopAll();
             return out;
         };
         const Run heard = run(0, false, false), unheard = run(kFrames, false, false), mixedUnheard = run(kFrames, true, false),
-                  late = run(kSwitch, false, false), restoredRun = run(0, false, true);
+                  late = run(kSwitch, false, false), restoredRun = run(0, false, true), bySample = run(kFrames, false, false, true);
         const auto silent = [](const std::vector<int16_t> &b) { return std::all_of(b.begin(), b.end(), [](int16_t s) { return s == 0; }); };
         int stateDiffers = 0, queued = 0, lateDiffers = 0, restoredDiffers = 0, heardSamples = 0;
         for (size_t f = 0; f < heard.states.size(); ++f)
         {
             stateDiffers += (st.compare(heard.states[f], unheard.states[f]).equal && st.compare(heard.states[f], mixedUnheard.states[f]).equal &&
+                             st.compare(heard.states[f], bySample.states[f]).equal &&
                              st.compare(heard.states[f], late.states[f]).equal && st.compare(heard.states[f], restoredRun.states[f]).equal)
                                 ? 0
                                 : 1;
@@ -2322,6 +2328,165 @@ namespace
         e.unloadBank(bank);
         e.setFrameLocked(false);
         e.setReader(nullptr);
+    }
+
+    // The envelope run many samples at once (Adsr::runMany, which jumps over the samples where only its counter moves) leaves the state
+    // and the stop that one sample at a time (Adsr::run) does: every phase's rates, exponential or linear, rising or falling, from
+    // levels around the thresholds (0x6000, the targets) and counters near the overflow, for stretches of 1 to 900 samples
+    TEST(sound_envelope_many_samples_at_once_match_one_at_a_time)
+    {
+        using wotm::snd::Adsr;
+        uint32_t rng = 12345u;
+        const auto next = [&rng]() { rng = rng * 1103515245u + 12345u; return rng >> 8; };
+        int cases = 0, differ = 0;
+        for (int c = 0; c < 20000; ++c)
+        {
+            Adsr a;
+            a.reg = next() ^ (next() << 16);
+            switch (next() % 5)
+            {
+            case 0: a.attack(); break;
+            case 1: a.attack(); a.phase = Adsr::Decay; a.update(); break;
+            case 2: a.attack(); a.phase = Adsr::Sustain; a.update(); break;
+            case 3: a.attack(); a.release(); break;
+            default: a.stop(); break;
+            }
+            const int32_t levels[] = {0, 1, 0x5fff, 0x6000, 0x6001, 0x7ffe, 0x7fff, a.target - 1, a.target, a.target + 1};
+            a.level = std::clamp<int32_t>(next() % 2 ? levels[next() % 10] : int32_t(next() % 0x8000), 0, 0x7fff);
+            a.counter = next() % 2 ? 0x800000u - 1u - next() % 64u : next() % 0x800000u;
+            const unsigned n = 1 + next() % 900;
+            Adsr one = a;
+            unsigned ranOne = n;
+            for (unsigned i = 0; i < n; ++i)
+            {
+                if (one.phase == Adsr::Stopped) { ranOne = i + 1; break; }
+                one.run();
+                if (one.phase == Adsr::Stopped) { ranOne = i + 1; break; }
+            }
+            Adsr many = a;
+            const unsigned ranMany = many.runMany(n);
+            ++cases;
+            differ += (ranMany == ranOne && std::memcmp(&one, &many, sizeof one) == 0) ? 0 : 1;
+        }
+        CHECK(cases == 20000);
+        CHECK(differ == 0);
+    }
+
+    // A voice's unheard samples in stretches (wotm::snd::advanceUnheard) leave the voice and its block history ring byte for byte where
+    // the same samples one at a time (VoiceState::run<false>) leave them: random ADPCM data (1 to 40 blocks, end, end and repeat, loop
+    // start flags, flags honored or not, a stream's samples still arriving), pitch 0 to 0xffff with the edges of the stretch arithmetic,
+    // the envelope on or off in every phase near its thresholds and counter overflow, a pitch counter out of range as a bad restore could
+    // bring, and between chunks of 1 to 2000 samples what a tick does: a pitch change, key off, key on, a pause
+    TEST(sound_voice_unheard_stretches_match_one_sample_at_a_time)
+    {
+        using namespace wotm::snd;
+        uint64_t state = 0x9E3779B97F4A7C15ull;
+        const auto next = [&state]() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            return uint32_t(state >> 16);
+        };
+        const auto pick = [&next](uint32_t n) { return next() % n; };
+        struct Voice
+        {
+            VoiceState v;
+            std::vector<BlockHistory> hist;
+            BlockHistory *ring() { return hist.empty() ? nullptr : hist.data(); }
+        };
+        const auto same = [](const Voice &a, const Voice &b) {
+            return std::memcmp(&a.v, &b.v, sizeof a.v) == 0 && a.hist.size() == b.hist.size() &&
+                   (a.hist.empty() || std::memcmp(a.hist.data(), b.hist.data(), a.hist.size() * sizeof(BlockHistory)) == 0);
+        };
+        const auto randomPitch = [&]() -> u16 {
+            static const u16 special[] = {0, 1, 2, 0x7ff, 0x800, 0x1000, 0x1001, 0x2000, 0x2fff, 0x3000, 0x3ffe, 0x3fff, 0x4000, 0xffff};
+            return pick(3) == 0 ? special[pick(sizeof special / sizeof special[0])] : u16(next());
+        };
+        const auto randomEnvelope = [&](Adsr &a) {
+            a.reg = next() ^ (next() << 16);
+            switch (pick(6))
+            {
+            case 0: a.attack(); break;
+            case 1: a.attack(); a.phase = Adsr::Decay; a.update(); break;
+            case 2: a.attack(); a.phase = Adsr::Sustain; a.update(); break;
+            case 3: a.attack(); a.release(); break;
+            case 4: a.stop(); break;
+            default: a.attack(); break;
+            }
+            if (pick(2))
+            {
+                const s32 levels[] = {0, 1, 0x5fff, 0x6000, 0x6001, 0x7ffe, 0x7fff, a.target - 1, a.target, a.target + 1};
+                a.level = std::clamp<s32>(pick(2) ? levels[pick(10)] : s32(pick(0x8000)), 0, 0x7fff);
+                a.counter = pick(2) ? 0x800000u - 1u - pick(64) : pick(0x800000);
+            }
+        };
+        long chunks = 0, differ = 0, deaths = 0;
+        std::vector<u8> data;
+        for (int c = 0; c < 30000; ++c)
+        {
+            const unsigned blocks = 1 + pick(40);
+            data.assign(blocks * 16u, 0);
+            for (unsigned b = 0; b < blocks; ++b)
+            {
+                u8 *p = data.data() + b * 16u;
+                p[0] = u8(pick(5) << 4 | pick(13));
+                const uint32_t f = pick(10);
+                p[1] = f < 6 ? 0 : f == 6 ? 4 : f == 7 ? 1 : f == 8 ? 3 : u8(pick(8));
+                for (int i = 2; i < 16; ++i)
+                    p[i] = u8(next());
+            }
+            if (pick(2))
+                data[(blocks - 1) * 16u + 1] |= pick(2) ? 1 : 3;   // an end, or an end and a repeat, on the last block
+            const u32 avail = pick(4) == 0 ? u32(pick(blocks * 16u + 1)) : ~0u;   // a stream still arriving
+            Voice a;
+            a.v.src.size = blocks * 16u;
+            a.v.src.honorFlags = pick(5) ? 1 : 0;
+            a.v.used = 1;
+            a.v.envelope = pick(4) ? 1 : 0;
+            a.v.pitch = randomPitch();
+            if (pick(2))
+                a.hist.assign(kHistoryBlocks, BlockHistory{});
+            randomEnvelope(a.v.adsr);
+            a.v.keyOn(data.data(), avail, a.ring());
+            if (pick(3) == 0)
+                randomEnvelope(a.v.adsr);   // a phase, level or counter that keyOn would not leave
+            if (pick(8) == 0)
+                a.v.counter = pick(0x10000);   // out of range: both paths must step one sample at a time
+            if (pick(20) == 0)
+                a.v.paused = 1;
+            Voice b = a;
+            const unsigned nChunks = 1 + pick(12);
+            for (unsigned k = 0; k < nChunks; ++k)
+            {
+                const unsigned n = pick(4) == 0 ? 1 + pick(8) : 1 + pick(pick(5) == 0 ? 2000 : 200);
+                const bool wasDead = a.v.dead;
+                s32 l = 0, r = 0;
+                for (unsigned i = 0; i < n && !a.v.dead && !a.v.paused; ++i)
+                    a.v.run<false>(l, r, data.data(), avail, a.ring(), 0, 0);
+                advanceUnheard(b.v, n, data.data(), avail, b.ring());
+                ++chunks;
+                deaths += (!wasDead && a.v.dead) ? 1 : 0;
+                if (!same(a, b))
+                {
+                    ++differ;
+                    break;
+                }
+                switch (pick(8))
+                {
+                case 0: a.v.pitch = b.v.pitch = randomPitch(); break;
+                case 1: a.v.keyOff(); b.v.keyOff(); break;
+                case 2:
+                    a.v.keyOn(data.data(), avail, a.ring());
+                    b.v.keyOn(data.data(), avail, b.ring());
+                    break;
+                case 3: a.v.paused = b.v.paused = u8(!a.v.paused); break;
+                default: break;
+                }
+            }
+        }
+        CHECK(chunks > 150000);
+        CHECK(deaths > 1000);   // the voices' ends and envelope stops are reached, not only long sustains
+        CHECK(differ == 0);
     }
 
     // A two-channel .VPK whose last turn is partial (every one on the disc): the left channel's last piece is padded to a whole turn on
@@ -3208,6 +3373,294 @@ namespace
         CHECK((e.calls == std::vector<std::string>{"load 800", "play 0x10320 1 1024 0 0 0", "stream 9000 1024 0 1"}) && f.playing() == 3u);
     }
 
+    // A sound heard by one listener, as the game mixes it with a single player (calcDualMonoMixVolPan): the volume falls off linearly
+    // between the near and far distance (calculateRangedVolume, by mathfManhatDist: largest + 11/32 middle + 1/4 smallest component), and
+    // the pan is the angle from the monster's heading, clockwise in degrees (calculatePanAngle: ahead is 360, right 90, behind 180, left 270)
+    TEST(soundstream_places_a_sound_as_the_game_does_for_one_listener)
+    {
+        namespace ss = wotm::soundstream;
+        const float o[3] = {0, 0, 0};
+        auto at = [](float x, float y, float z) { return std::array<float, 3>{x, y, z}; };
+        CHECK(ss::rangedVolume(o, at(100, 0, 0).data(), 200, 1000) == 0x400);
+        CHECK(ss::rangedVolume(o, at(1200, 0, 0).data(), 200, 1000) == 0);
+        CHECK(ss::rangedVolume(o, at(600, 0, 0).data(), 200, 1000) == 512);
+        CHECK(ss::rangedVolume(o, at(300, -400, 0).data(), 200, 1000) == 636);   // 400 + 300 * 11/32 = 503.125
+        CHECK(ss::rangedVolume(o, at(0, 0, -800).data(), 200, 1000) == 256);
+        CHECK(ss::panAngle(0.f, o, o) == 0);
+        CHECK(ss::panAngle(0.f, o, at(0, 100, 0).data()) == 360);
+        CHECK(ss::panAngle(0.f, o, at(100, 0, 0).data()) == 90);
+        CHECK(ss::panAngle(0.f, o, at(0, -100, 0).data()) == 180);
+        CHECK(ss::panAngle(0.f, o, at(-100, 0, 0).data()) == 270);
+        CHECK(ss::panAngle(0.f, o, at(100, 100, 0).data()) == 45);
+        CHECK(ss::panAngle(1.5707964f, o, at(100, 0, 0).data()) == 0);     // turned right: the sound on the right is ahead
+        CHECK(ss::panAngle(-1.5707964f, o, at(100, 0, 0).data()) == 180);  // turned left: behind
+        CHECK(ss::panAngle(0.f, at(1000, 1000, 0).data(), at(1100, 1000, 0).data()) == 90);   // from where the monster stands
+    }
+
+    // Each placed sound of the copy is mixed again for one seat's listener: the volume by the distance from its ears, the pan by its
+    // monster's heading. A sound the game did not place (music, the HUD's) keeps the copy's values; the placement is the copy's own and
+    // never goes in a frame
+    TEST(soundstream_mixes_placed_sounds_for_a_seat)
+    {
+        namespace ss = wotm::soundstream;
+        ss::Tracker t;
+        t.play(5, 700, 3, 0x400, 999, 0, 0);
+        t.play(6, 700, 4, 0x300, 0, 0, 0);
+        t.stream(7, 9000, 0x200, 0, 1);
+        ss::Place p;
+        p.on = true, p.pos[0] = 600, p.minDist = 200, p.maxDist = 1000;
+        t.place(5, p);
+        t.place(8, p);   // no such sound: nothing
+        ss::Listener l;   // at the origin, looking along +y
+        l.ok = true;
+        ss::State s = ss::placedFor(t.state(), l);
+        CHECK(s.live.size() == 3u && s.live[0].vol == 512 && s.live[0].pan == 90);
+        CHECK(s.live[1].vol == 0x300 && s.live[1].pan == 0 && s.live[2].vol == 0x200);
+        l.ears[0] = 600, l.at[0] = 600, l.at[1] = -100;   // ears on the sound, the monster in front of it
+        s = ss::placedFor(t.state(), l);
+        CHECK(s.live[0].vol == 0x400 && s.live[0].pan == 360);
+        // a sound at the listener's monster (its own: a roar, a step) is in the middle, as the game has it (it places the sound where the
+        // monster is, and the frame then moves the monster a few units before its listener is read)
+        l.at[0] = 600 + ss::kOnListener - 1, l.at[1] = 1;
+        CHECK(ss::placedFor(t.state(), l).live[0].pan == 0);
+        l.at[0] = 600 + ss::kOnListener + 1, l.at[1] = 0;   // just past it, on its left
+        CHECK(ss::placedFor(t.state(), l).live[0].pan == 270);
+        wotm::scenestream::Out with, without;
+        with(t.state());
+        ss::Tracker plain;
+        plain.play(5, 700, 3, 0x400, 999, 0, 0), plain.play(6, 700, 4, 0x300, 0, 0, 0), plain.stream(7, 9000, 0x200, 0, 1);
+        without(plain.state());
+        CHECK(with.take() == without.take());
+        t.play(5, 700, 3, 0x400, 999, 0, 0);   // the handle started again: not placed until the game places it
+        CHECK(ss::placedFor(t.state(), l).live.back().vol == 0x400);
+    }
+
+    // ---- a thin frame's area of interest (wotm_aoi.hpp): what lies past a radius around the seat's camera stays out of its frame
+    namespace aoi_test
+    {
+        struct M4
+        {
+            float m[4][4];
+        };
+        struct Item
+        {
+            M4 m{};
+            uint32_t cs = 0;
+            int tag = 0;
+        };
+        struct Sprite
+        {
+            float pos[3] = {};
+            float size = 0.f;
+        };
+        struct Shadow
+        {
+            float origin[3] = {};
+            float extent = 0.f;
+            uint32_t shadowCs = 0;
+            std::vector<Item> casters;
+        };
+        struct System
+        {
+            uint32_t base = 0;
+            int n = 0;
+        };
+        struct Frame
+        {
+            std::vector<Item> items, sky, hud;
+            std::vector<Sprite> sprites;
+            std::vector<Shadow> shadows;
+            std::vector<System> fx;
+        };
+        inline Item item(float x, float y, float z, uint32_t cs, int tag)
+        {
+            Item i;
+            i.m.m[3][0] = x, i.m.m[3][1] = y, i.m.m[3][2] = z, i.m.m[3][3] = 1.f, i.cs = cs, i.tag = tag;
+            return i;
+        }
+    }
+
+    // The area is a sphere around the camera; WOTM_THIN_AOI gives its radius in world units (none, 0 or junk: no area, everything goes)
+    TEST(aoi_area_is_a_sphere_around_the_camera)
+    {
+        namespace aoi = wotm::aoi;
+        const float cam[3] = {1000, 0, 50};
+        const aoi::Area a = aoi::around(cam, 1500.f);
+        const float in[3] = {2000, 1000, 50}, out[3] = {2500, 0, 60}, nan[3] = {NAN, 0, 0};
+        CHECK(a.on && a.contains(cam) && a.contains(in) && !a.contains(out));
+        CHECK(a.contains(nan));   // a position that is no number says nothing: kept
+        CHECK(!aoi::around(cam, 0.f).on && aoi::around(cam, 0.f).contains(out));
+        CHECK(aoi::radiusFrom(nullptr) == 0.f && aoi::radiusFrom("") == 0.f && aoi::radiusFrom("abc") == 0.f && aoi::radiusFrom("-5") == 0.f);
+        CHECK(aoi::radiusFrom("1500") == 1500.f && aoi::radiusFrom("2500.5") == 2500.5f);
+    }
+
+    // A frame cut to its area: the world's moving things (draw items of an object, _cs), sprites, shadows (their casters with them) and
+    // particle systems with no particle inside go; the stage itself (items of no object), the sky and the HUD always stay
+    TEST(aoi_cuts_a_frame_to_its_area)
+    {
+        namespace aoi = wotm::aoi;
+        aoi_test::Frame f;
+        f.items = {aoi_test::item(0, 0, 0, 0x100, 1), aoi_test::item(3000, 0, 0, 0x200, 2), aoi_test::item(5000, 0, 0, 0, 3),
+                   aoi_test::item(0, 900, 0, 0x300, 4)};
+        f.sky = {aoi_test::item(9000, 0, 0, 0x400, 5)};
+        f.hud = {aoi_test::item(9000, 0, 0, 0x500, 6)};
+        f.sprites.resize(3);
+        f.sprites[1].pos[0] = 2000;
+        f.sprites[2].pos[2] = -900;
+        f.shadows.resize(2);
+        f.shadows[0].origin[1] = 4000, f.shadows[0].casters = {aoi_test::item(0, 0, 0, 0x100, 7)};
+        f.fx = {{0x10, 3}, {0x20, 2}, {0x30, 0}};
+        const float cam[3] = {0, 0, 0};
+        // particle positions by system: 0x10 has one inside, 0x20 none, 0x30 no particles at all
+        auto inside = [](const aoi_test::System &s, const aoi::Area &a) {
+            const float far[3] = {4000, 0, 0}, near[3] = {100, 0, 0};
+            return s.base == 0x10 ? a.contains(far) || a.contains(near) : s.base == 0x20 ? a.contains(far) : false;
+        };
+        const aoi::Dropped d = aoi::cut(f, aoi::around(cam, 1000.f), inside);
+        std::vector<int> tags;
+        for (const aoi_test::Item &i : f.items)
+            tags.push_back(i.tag);
+        CHECK((tags == std::vector<int>{1, 3, 4}) && f.sky.size() == 1u && f.hud.size() == 1u);
+        CHECK(f.sprites.size() == 2u && f.sprites[1].pos[2] == -900.f);
+        CHECK(f.shadows.size() == 1u && f.shadows[0].origin[1] == 0.f);
+        CHECK(f.fx.size() == 1u && f.fx[0].base == 0x10);
+        CHECK(d.items == 1u && d.sprites == 1u && d.shadows == 1u && d.fx == 2u);
+        aoi_test::Frame g = f;
+        const aoi::Dropped none = aoi::cut(g, aoi::around(cam, 0.f), inside);   // no area: nothing goes
+        CHECK(g.items.size() == 3u && g.fx.size() == 1u && none.items + none.sprites + none.shadows + none.fx == 0u);
+    }
+
+    // A particle system is inside when any of its particles is: positions are read from the particle RAM, 16 bytes each (x, y, z, w)
+    TEST(aoi_reads_particle_positions_from_the_particle_ram)
+    {
+        namespace aoi = wotm::aoi;
+        std::vector<uint8_t> ram(0x2000);
+        auto put = [&](uint32_t at, float x, float y, float z) {
+            const float v[4] = {x, y, z, 1.f};
+            std::memcpy(ram.data() + at, v, sizeof v);
+        };
+        put(0x1000, 5000, 0, 0), put(0x1010, 5000, 10, 0), put(0x1020, 10, 10, 0);
+        const float cam[3] = {0, 0, 0};
+        const aoi::Area a = aoi::around(cam, 1000.f);
+        CHECK(aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1000, 3));
+        CHECK(!aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1000, 2));
+        CHECK(!aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1000, 0));
+        CHECK(aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1FF8, 4));   // positions past the RAM: kept, nothing to judge by
+        CHECK(aoi::anyParticleInside(a, ram.data(), ram.size(), 0x1000, -1) == false);
+        CHECK(aoi::anyParticleInside(a, ram.data(), ram.size(), 0, 2));   // no positions (a null pointer): kept, nothing to judge by
+    }
+
+    // The seat's own monster always stays in its frame (a throw can put it past the radius from its chase camera); sprites and shadows
+    // count by their size; a camera that is no number makes no area
+    TEST(aoi_keeps_the_seats_own_monster_and_counts_extents)
+    {
+        namespace aoi = wotm::aoi;
+        aoi_test::Frame f;
+        f.items = {aoi_test::item(3000, 0, 0, 0x100, 1), aoi_test::item(3000, 0, 0, 0x200, 2)};
+        f.sprites.resize(2);
+        f.sprites[0].pos[0] = 1100, f.sprites[0].size = 300;   // its edge at 950: inside
+        f.sprites[1].pos[0] = 1300, f.sprites[1].size = 300;
+        f.shadows.resize(3);
+        f.shadows[0].origin[0] = 1200, f.shadows[0].extent = 250;
+        f.shadows[1].origin[0] = 1300, f.shadows[1].extent = 250;
+        f.shadows[2].origin[0] = 4000, f.shadows[2].shadowCs = 0x100;   // the seat's monster's shadow
+        const float cam[3] = {0, 0, 0};
+        auto none = [](const aoi_test::System &, const aoi::Area &) { return true; };
+        aoi::cut(f, aoi::around(cam, 1000.f), none, 0x100u);
+        CHECK(f.items.size() == 1u && f.items[0].tag == 1);
+        CHECK(f.sprites.size() == 1u && f.sprites[0].pos[0] == 1100.f);
+        CHECK(f.shadows.size() == 2u && f.shadows[0].origin[0] == 1200.f && f.shadows[1].shadowCs == 0x100u);
+        const float nan3[3] = {NAN, 0, 0};
+        CHECK(!aoi::around(nan3, 1000.f).on);
+    }
+
+    // The copy pairs a sound call with the placement the game computed just before it (calcDualMonoMixVolPan, then snd_Play* or
+    // snd_SetSoundParams with the volume and pan it returned): one placement serves every call that passes it on as it is, within the frame
+    TEST(soundstream_pairs_calls_with_the_placement_before_them)
+    {
+        namespace ss = wotm::soundstream;
+        ss::Place p, got;
+        p.on = true, p.pos[1] = 50, p.minDist = 700, p.maxDist = 1500;
+        ss::LastPlace last;
+        CHECK(!last.take(0x400, 90, got));
+        last.computed(p, 0x300, 90);
+        CHECK(last.take(0x300, 90, got) && got.pos[1] == 50 && got.maxDist == 1500);
+        CHECK(last.take(0x300, 90, got));   // a second sound from the same placement
+        CHECK(!last.take(0x300, 0, got) && !last.take(0x2FF, 90, got));   // another pan or volume: not this placement's
+        last.computed(p, 0, 0);   // out of earshot: volume 0 tells nothing about where a call's sound is
+        CHECK(!last.take(0, 0, got));
+        last.computed(p, 0x300, 90);
+        last.newFrame();
+        CHECK(!last.take(0x300, 90, got));
+    }
+
+    // A call that sets a sound's volume or pan places it when it passes on the placement computed before it, and unplaces it otherwise:
+    // the game fades a placed sound by setting a scaled volume each frame, which only the copy's own mix keeps
+    TEST(soundstream_a_call_off_the_placement_unplaces_the_sound)
+    {
+        namespace ss = wotm::soundstream;
+        ss::Place p;
+        p.on = true, p.pos[0] = 600, p.minDist = 200, p.maxDist = 1000;
+        ss::LastPlace last;
+        ss::Tracker t;
+        t.play(5, 700, 3, 0x300, 90, 0, 0);
+        last.computed(p, 0x300, 90);
+        t.placeBy(5, 0x300, 90, last);
+        CHECK(t.state().live[0].place.on && t.state().live[0].place.pos[0] == 600.f);
+        t.volPan(5, 0x200, 90);
+        t.placeBy(5, 0x200, 90, last);   // faded: three quarters of what was placed
+        CHECK(!t.state().live[0].place.on);
+        ss::Listener l;
+        l.ok = true;
+        CHECK(ss::placedFor(t.state(), l).live[0].vol == 0x200);   // the copy's value
+        t.placeBy(5, 0x300, 90, last);   // the call off the placement also ended it: only a new placement places again
+        CHECK(!t.state().live[0].place.on);
+        last.computed(p, 0x300, 90);
+        t.placeBy(5, 0x300, 90, last);
+        CHECK(t.state().live[0].place.on);
+    }
+
+    // A placement serves only the calls right after it: the first call that does not pass it on ends it, so a sound the game plays later
+    // in the frame with the same values (a HUD chime at full volume, in the middle) is not taken for the monster's
+    TEST(soundstream_a_placement_ends_at_the_first_call_off_it)
+    {
+        namespace ss = wotm::soundstream;
+        ss::Place p, got;
+        p.on = true, p.pos[0] = 600, p.minDist = 200, p.maxDist = 1000;
+        ss::LastPlace last;
+        last.computed(p, 0x400, 0);   // a monster's own sound, at its camera: full, in the middle
+        CHECK(last.take(0x400, 0, got) && last.take(0x400, 0, got));   // its stomp plays two sounds
+        CHECK(!last.take(0x300, 45, got));   // another sound
+        CHECK(!last.take(0x400, 0, got));   // a HUD chime later: no placement
+    }
+
+    // Placing again never sends a value a thin client refuses: near equal to far, positions or a heading that are no number, a heading of
+    // several turns; and a listener that is no listener (no camera, no monster) keeps the copy's mix
+    TEST(soundstream_placing_again_stays_in_range)
+    {
+        namespace ss = wotm::soundstream;
+        const float o[3] = {0, 0, 0}, at500[3] = {500, 0, 0}, nan3[3] = {NAN, 0, 0};
+        CHECK(ss::rangedVolume(o, at500, 500, 500) == 0);
+        CHECK(ss::rangedVolume(o, at500, 600, 600) == 0x400);
+        CHECK(ss::rangedVolume(o, nan3, 200, 1000) == 0);
+        CHECK(ss::panAngle(4.f * 3.14159265f + 1.5707964f, o, at500) == 0);   // two turns and a quarter: the sound on the right is ahead
+        CHECK(ss::panAngle(-4.f * 3.14159265f, o, at500) == 90);
+        CHECK(ss::panAngle(NAN, o, at500) == 0 && ss::panAngle(0.f, o, nan3) == 0);
+        ss::Tracker t;
+        t.play(5, 700, 3, 0x300, 90, 0, 0);
+        ss::Place p;
+        p.on = true, p.pos[0] = NAN, p.minDist = 200, p.maxDist = 1000;
+        t.place(5, p);
+        ss::Listener l;
+        l.ok = true;
+        ss::State s = ss::placedFor(t.state(), l);
+        CHECK(s.live[0].vol >= 0 && s.live[0].vol <= 0x400 && s.live[0].pan >= 0 && s.live[0].pan <= 360);
+        p.pos[0] = 600;
+        t.place(5, p);
+        l.ok = false;   // no camera or no monster for the seat
+        CHECK(ss::placedFor(t.state(), l).live[0].vol == 0x300 && ss::placedFor(t.state(), l).live[0].pan == 90);
+    }
+
     // what the copy has playing goes in a thin frame and comes back the same; a sound that is neither a bank's sound nor a stream, a
     // stream outside the groups, or a value out of range is no state
     TEST(soundstream_state_comes_back_the_same)
@@ -3893,6 +4346,24 @@ TEST(detmath_same_bits_on_every_machine)
 // packet's table of 4 sub-images x 4 mirrorings): the sprite list stays within the microprogram's 199, the alpha comes only from
 // half of pass 1's G (at most 127), and the texture's bits are the same on every machine (the SSE4.1 raster and the scalar one agree).
 // The GPU path (WOTM_GPUDUST) is checked against this raster in the game, with WOTM_DUSTCHECK.
+// the sprite loop runs the packet's count of steps (the game's: 70 normals x 4 cells) at most kMaxLoop: a thin frame's particle bytes
+// are not the game's, and a huge count where no sprite ever shows (here every alpha below 1) ends as fast as the game's
+TEST(dust_sprites_bound_the_packets_count)
+{
+    namespace dust = wotm::dust;
+    dust::Inputs in{};
+    in.P[7] = -1000.f;   // every sprite's depth, and so its alpha, below 1: none is emitted, the count alone ends the loop
+    in.nloop = 50000000u;
+    in.seed = 12345u;
+    std::vector<dust::Sprite> spr;
+    int bg[3] = {};
+    const auto t0 = std::chrono::steady_clock::now();
+    dust::sprites(in, spr, bg);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(spr.empty() && ms < 200.0);
+    CHECK(dust::kMaxLoop >= 280u);
+}
+
 TEST(dust_texture_same_bits_on_every_machine)
 {
     namespace dust = wotm::dust;
@@ -3940,6 +4411,79 @@ TEST(dust_texture_same_bits_on_every_machine)
     for (const int c : bg) mix(uint32_t(c));
     for (const uint32_t p : px) mix(p);
     CHECK(digestIs("dust", h, 0x2eec5750c0f832dcull));
+}
+
+// A run of GPU mesh draws binds only what changes from one draw to the next: the program, vertex array and texture once, the MVP and
+// the palette when their values change (GL keeps a program's uniforms), the culling at the edges of the runs. After another GL user
+// (fresh) the bindings are made again, the uniforms are not.
+TEST(gpumesh_binder_issues_only_the_calls_that_change)
+{
+    namespace gm = wotm::gpumesh;
+    struct Gl {
+        std::vector<std::string> calls;
+        void useProgram(unsigned p) { calls.push_back("program " + std::to_string(p)); }
+        void bindVertexArray(unsigned v) { calls.push_back("vao " + std::to_string(v)); }
+        void activeTexture0() { calls.push_back("unit0"); }
+        void bindTexture(unsigned t) { calls.push_back("tex " + std::to_string(t)); }
+        void cull(bool on) { calls.push_back(on ? "cull on" : "cull off"); }
+        void mvp(const float *m) { calls.push_back("mvp " + std::to_string(int(m[0]))); }
+        void uniforms(const float *u) { calls.push_back("U " + std::to_string(int(u[0]))); }
+        void palette(const float *p) { calls.push_back("pal " + std::to_string(int(p[0]))); }
+        void draw(long first, uint32_t n) { calls.push_back("draw " + std::to_string(first) + "+" + std::to_string(n)); }
+    } gl;
+    float mvpA[16] = {1}, mvpB[16] = {2}, u1[4] = {11}, u2[4] = {12}, u3[4] = {13};
+    std::vector<float> palA(size_t(gm::kPalVec4s) * 4, 0.f), palA2 = palA, palB = palA;
+    palA[0] = palA2[0] = 7.f;
+    palB[0] = 8.f;
+    gm::Binder binder;
+    auto rec = [](unsigned tex, const float *mvp, const float *u, const std::vector<float> *pal, long off, std::vector<gm::Run> runs) {
+        gm::DrawRec r;
+        r.prog = 5; r.vao = 9; r.tex = tex; r.mvp = mvp; r.u = u; r.pal = pal ? pal->data() : nullptr; r.off = off; r.runs = std::move(runs);
+        return r;
+    };
+    using V = std::vector<std::string>;
+    binder.draw(gl, rec(3, mvpA, u1, &palA, 100, {{0, 6, true}, {6, 3, false}}), true);
+    CHECK(gl.calls == V({"program 5", "vao 9", "unit0", "tex 3", "mvp 1", "U 11", "pal 7", "cull on", "draw 100+6", "cull off", "draw 106+3"}));
+    gl.calls.clear();
+    binder.draw(gl, rec(3, mvpA, u2, &palA2, 200, {{0, 3, false}}), false);   // the same palette's values in another copy
+    CHECK(gl.calls == V({"U 12", "draw 200+3"}));
+    gl.calls.clear();
+    binder.draw(gl, rec(4, mvpB, u3, &palB, 300, {{0, 3, true}}), false);
+    CHECK(gl.calls == V({"tex 4", "mvp 2", "U 13", "pal 8", "cull on", "draw 300+3"}));
+    gl.calls.clear();
+    binder.draw(gl, rec(4, mvpB, u1, nullptr, 400, {{0, 3, true}}), true);   // after another GL user: bindings again, the culling assumed off
+    CHECK(gl.calls == V({"program 5", "vao 9", "unit0", "tex 4", "U 11", "cull on", "draw 400+3"}));
+}
+
+// The shadow silhouette's key quantizes what goes into it (positions in 1/4 unit, rotations in 1/1024): the last bits that change from
+// one view's walk to the next leave it alone, a move the silhouette can show changes it (Scene::shadowKey)
+TEST(shadow_key_ignores_last_bits_and_sees_real_moves)
+{
+    namespace sk = wotm::shadowkey;
+    float m[4][4] = {{0.6f, 0.8f, 0.f, 0.f}, {-0.8f, 0.6f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {1234.3f, -567.5f, 89.f, 1.f}};
+    auto keyOf = [](const float (&mm)[4][4]) { sk::Hash h; h.matrix(mm); return h.value(); };
+    const uint64_t k = keyOf(m);
+    float lastBits[4][4];
+    std::memcpy(lastBits, m, sizeof m);
+    lastBits[0][0] = std::nextafter(lastBits[0][0], 1.f);
+    lastBits[3][0] = std::nextafter(lastBits[3][0], 2000.f);
+    CHECK(keyOf(lastBits) == k);
+    float moved[4][4];
+    std::memcpy(moved, m, sizeof m);
+    moved[3][1] += 0.5f;   // half a unit: two quarters
+    CHECK(keyOf(moved) != k);
+    float turned[4][4];
+    std::memcpy(turned, m, sizeof m);
+    turned[1][0] += 3.f / 1024.f;
+    CHECK(keyOf(turned) != k);
+    float broken[4][4];
+    std::memcpy(broken, m, sizeof m);
+    broken[2][2] = std::nanf("");
+    CHECK(keyOf(broken) != k && keyOf(broken) == keyOf(broken));   // a NaN keys alike every time, apart from any number
+    sk::Hash a, b;   // the order of the values counts
+    a.mix(1); a.mix(2);
+    b.mix(2); b.mix(1);
+    CHECK(a.value() != b.value());
 }
 
 // The GPU mesh path keeps a slot's triangles in object space, in the order the CPU path emits them (Scene::emitVerts), with the
@@ -8438,6 +8982,36 @@ TEST(chase_camera_stops_in_front_of_a_building)
     CHECK(!pocket(target, far));
 }
 
+// What a chase camera's scene collects: a sphere in the camera's view (planes through the eye, the vertical angle from fovy, the
+// horizontal from the widest screen it may be drawn on) or reaching the sphere around the monster where its eye looks for buildings
+TEST(chase_view_keeps_what_the_camera_sees_and_what_is_near_the_monster)
+{
+    namespace cc = wotm::chasecam;
+    // the eye 400 behind the monster on -y, looking along +y, up +z, fovy 60 (half angle 30: tan 0.577); widest screen 2:1
+    const float eye[3] = {0.f, -400.f, 0.f}, fwd[3] = {0.f, 1.f, 0.f}, up[3] = {0.f, 0.f, 1.f}, monster[3] = {0.f, 0.f, 0.f};
+    const cc::View v = cc::view(eye, fwd, up, 60.f, 2.f, monster, 500.f);
+    const float ahead[3] = {0.f, 1000.f, 0.f};
+    CHECK(cc::sees(v, ahead, 1.f));
+    // far behind the eye and far from the monster: out
+    const float behind[3] = {0.f, -2000.f, 0.f};
+    CHECK(!cc::sees(v, behind, 10.f));
+    CHECK(!cc::nearMonster(v, behind, 10.f));
+    // behind the eye but near the monster's sphere: kept (a building the eye may back into)
+    const float backing[3] = {0.f, -700.f, 0.f};
+    CHECK(cc::sees(v, backing, 250.f) && cc::nearMonster(v, backing, 250.f));
+    CHECK(!cc::sees(v, backing, 150.f));
+    // 1000 ahead of the eye: the top edge at z = 577, the side edges at x = 1155 (2:1)
+    const float above[3] = {0.f, 600.f, 700.f}, side[3] = {1100.f, 600.f, 0.f}, past[3] = {1300.f, 600.f, 0.f};
+    CHECK(!cc::sees(v, above, 50.f));
+    CHECK(cc::sees(v, above, 150.f));   // its sphere reaches over the edge
+    CHECK(cc::sees(v, side, 1.f));
+    CHECK(!cc::sees(v, past, 1.f));
+    // far ahead and out of the monster's sphere: seen but not near
+    CHECK(!cc::nearMonster(v, ahead, 1.f));
+    // off: everything is seen (the scene collects the whole stage)
+    CHECK(cc::sees(cc::View{}, behind, 0.f));
+}
+
 // The building collision queries the chase camera uses (wotm_bsp.hpp), on a small stage built in a byte array: a CONTROL node whose
 // volume is the plane y = 100 (solid for y >= 100), as in the game's layout (plane at +0x10..+0x1C, leaves at +0xC and +0xE)
 namespace
@@ -8537,6 +9111,35 @@ TEST(watchdog_pace_window_rate_and_counting)
     CHECK(pc::measure(1000, 1120, 2.0, false, 1.0, false).counted);
     CHECK(!pc::measure(1000, 1120, 2.0, false, 0.02, true).counted);   // a deliberate pause
 }
+
+    // raylib's audio device opens when something first needs it, once; a device that failed to open is not tried again
+    TEST(lazy_device_opens_on_first_use_once)
+    {
+        bool deviceUp = false, canOpen = true;
+        int opens = 0;
+        wotm::lazydevice::Lazy lazy([&] { ++opens; deviceUp = canOpen; return deviceUp; }, [&] { return deviceUp; });
+        CHECK(opens == 0 && !lazy.opened());   // nothing asked yet: nothing opened
+        CHECK(lazy.ensure() && opens == 1 && lazy.opened());
+        CHECK(lazy.ensure() && opens == 1);    // already up
+        deviceUp = false;
+        canOpen = false;
+        wotm::lazydevice::Lazy broken([&] { ++opens; return false; }, [&] { return deviceUp; });
+        CHECK(!broken.ensure() && !broken.ensure() && opens == 2);   // one try, not one per call
+    }
+
+    TEST(lazy_device_waits_for_a_caller_that_is_opening_it)
+    {
+        std::atomic<bool> deviceUp{false};
+        std::atomic<int> opens{0};
+        wotm::lazydevice::Lazy lazy([&] { ++opens; std::this_thread::sleep_for(std::chrono::milliseconds(80)); deviceUp = true; return true; }, [&] { return deviceUp.load(); });
+        bool first = false, second = false;
+        std::thread a([&] { first = lazy.ensure(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));   // a is inside open
+        std::thread b([&] { second = lazy.ensure(); });
+        a.join();
+        b.join();
+        CHECK(first && second && opens == 1);   // b waited for the open that was running, and got the device
+    }
 
 // Input latency (wotm_latency.hpp): one press followed through sample, frame start, capture and present, split into its stages
 TEST(latency_press_is_split_into_its_stages)
@@ -10052,6 +10655,42 @@ TEST(scenestream_matrix_goes_quantized_only_when_it_fits)
     CHECK(!in.ok());
 }
 
+// values that fit go as halves after a flag byte; past a half's range (a point light's falloff or far position) they all go whole, never
+// as infinity; a scalar the same way
+TEST(scenestream_half_or_whole_keeps_what_a_half_cannot_hold)
+{
+    namespace ss = wotm::scenestream;
+    auto there = [](float (&v)[3], float (&back)[3]) {
+        ss::Out out;
+        ss::halfOr(out, v);
+        const std::vector<uint8_t> bytes = out.take();
+        ss::In in(bytes);
+        ss::halfOr(in, back);
+        return in.done() ? bytes.size() : size_t{0};
+    };
+    float near[3] = {1.5f, -20.25f, 0.125f}, back[3] = {};
+    CHECK(there(near, back) == 7u && back[0] == 1.5f && back[1] == -20.25f && back[2] == 0.125f);
+    float far[3] = {70000.f, -1e6f, 0.3f};
+    CHECK(there(far, back) == 13u && back[0] == 70000.f && back[1] == -1e6f && back[2] == 0.3f);
+    float fall = 2e5f, fallBack = 0.f;
+    ss::Out out;
+    ss::halfOr(out, fall);
+    const std::vector<uint8_t> bytes = out.take();
+    ss::In in(bytes);
+    ss::halfOr(in, fallBack);
+    CHECK(in.done() && fallBack == 2e5f);
+    std::vector<uint8_t> bad = bytes;
+    bad[0] = 2;
+    ss::In badIn(bad);
+    ss::halfOr(badIn, fallBack);
+    CHECK(!badIn.ok());
+    // a frame is recorded from a const snapshot (DrawItem's point lights)
+    const float constFar[3] = {70000.f, 1.f, 2.f}, constFall = 2e5f;
+    ss::Out constOut;
+    ss::halfOr(constOut, constFar), ss::halfOr(constOut, constFall);
+    CHECK(constOut.take().size() == 13u + 5u);
+}
+
 // raw bytes (a thin frame's particle RAM ranges) go as they are, and a read past the end fails without touching the destination
 TEST(scenestream_records_raw_bytes_and_refuses_them_past_the_end)
 {
@@ -10414,11 +11053,11 @@ TEST(bigfight_files_past_the_64_mb_layout_continue_above_it_in_a_larger_runtime)
     CHECK(bf::FileTable::next(r, bf::kNgp) >= nearTables);
     CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k64) == bf::FileTable::next(r, bf::kNgp));   // 64 MB: as the table says
     CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k128) == top);                                // 128 MB: above the layout
-    CHECK(bf::FileTable::add(r, bf::kNgp, top, 0x200000));
+    CHECK(bf::FileTable::add(r, bf::kNgp, top, 0x200000, k128));
     CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k128) == top + 0x200000u);
     bf::FileTable::only(r, bf::kTex, nearTables, 0x10);   // another kind near the tables: after the highest file up there
     CHECK(bf::FileTable::loadAddr(r, bf::kTex, k128) == top + 0x200000u);
-    CHECK(bf::FileTable::add(r, bf::kTex, top + 0x200000u, 0x100000));
+    CHECK(bf::FileTable::add(r, bf::kTex, top + 0x200000u, 0x100000, k128));
     CHECK(bf::FileTable::loadAddr(r, bf::kNgp, k128) == top + 0x200000u);   // its own next is up there already
     CHECK(bf::FileTable::loadAddr(r, bf::kRes, k128) == bf::FileTable::next(r, bf::kRes));   // far below the tables: stays
 }
@@ -10510,6 +11149,347 @@ TEST(bigfight_limits)
     CHECK(bf::maxMonsters(4) == 16);
     CHECK(bf::big(8) == false);
     CHECK(bf::big(9) == true);
+}
+
+TEST(bigfight_past16_table_layout_and_address_helpers)
+{
+    constexpr uint32_t kGame = 0x2B35A0u;
+    CHECK(bf::kRetailSlots == 16u);
+    CHECK(bf::kExtraSlotCount == 8u);
+    CHECK(bf::kMaxSlots24 == 24u);
+    CHECK(bf::kExtraTableEnd == bf::kExtraInteractives + 0x20u);
+    CHECK(bf::kExtraTablePageEnd == 0x7F89000u);
+    CHECK(bf::kExtraWindowLo == bf::kExtraSlots - bf::kSlotStride - 0xB80u);
+    CHECK(bf::kSpillLimit == (bf::kExtraWindowLo & ~0xFFFu));
+    CHECK(bf::slotAddr(kGame, 0) == kGame + 0xB80u);
+    CHECK(bf::slotAddr(kGame, 15) == kGame + 0xB80u + 15u * bf::kSlotStride);
+    CHECK(bf::slotAddr(kGame, 16) == bf::kExtraSlots);
+    CHECK(bf::slotAddr(kGame, 23) == bf::kExtraSlots + 7u * bf::kSlotStride);
+    CHECK(bf::monsterEntryAddr(kGame, 0) == kGame + 0x120380u);
+    CHECK(bf::monsterEntryAddr(kGame, 15) == kGame + 0x1203BCu);
+    CHECK(bf::monsterEntryAddr(kGame, 16) == bf::kExtraMonsters);
+    CHECK(bf::monsterEntryAddr(kGame, 23) == bf::kExtraMonsters + 28u);
+    CHECK(bf::interactiveEntryAddr(kGame, 0) == kGame + 0x1203FCu);
+    CHECK(bf::interactiveEntryAddr(kGame, 15) == kGame + 0x120438u);
+    CHECK(bf::interactiveEntryAddr(kGame, 16) == bf::kExtraInteractives);
+    CHECK(bf::interactiveEntryAddr(kGame, 23) == bf::kExtraInteractives + 28u);
+
+    std::vector<uint8_t> ram(bf::kExtraTablePageEnd, 0xA5u);
+    bf::clearExtraArrays(ram.data());
+    CHECK(ram[bf::kExtraMonsters - 1u] == 0xA5u);
+    for (uint32_t i = 0; i < 0x20u; ++i)
+    {
+        CHECK(ram[bf::kExtraMonsters + i] == 0u);
+        CHECK(ram[bf::kExtraInteractives + i] == 0u);
+    }
+    CHECK(ram[bf::kExtraTableEnd] == 0xA5u);
+}
+
+TEST(bigfight_past16_gate_refuses_64mb_and_tables_that_cannot_hold_slot_17)
+{
+    constexpr uint32_t k64 = 0x4000000u, k128 = 0x8000000u;
+    CHECK(!bf::Past16Gate::hasRam(k64));
+    CHECK(bf::Past16Gate::hasRam(k128));
+    // 64 MB runtime always refuses past 16
+    CHECK(bf::Past16Gate::tableCap(4, k64, true, true) == 16);
+    CHECK(bf::Past16Gate::tableCap(2, k64, true, true) == 14);
+    // flag off never exceeds retail bigfight cap
+    CHECK(bf::Past16Gate::tableCap(4, k128, false, true) == 16);
+    CHECK(bf::Past16Gate::tableCap(2, k128, false, true) == 14);
+    // without widened EnemyInfo/m_opponents, refuses slot 17 even with flag on in 128 MB
+    CHECK(bf::Past16Gate::tableCap(4, k128, true, false) == 16);
+    CHECK(bf::Past16Gate::tableCap(2, k128, true, false) == 14);
+    // with widened EnemyInfo/m_opponents, CostumeLend (4 borrowed words: m_costume[13..16]) holds 15 AI-path entries
+    CHECK(bf::Past16Gate::tableCap(1, k128, true, true) == 16);
+    CHECK(bf::Past16Gate::tableCap(2, k128, true, true) == 17);
+    CHECK(bf::Past16Gate::tableCap(3, k128, true, true) == 17);
+    CHECK(bf::Past16Gate::tableCap(4, k128, true, true) == 17);
+}
+
+TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
+{
+    constexpr uint32_t k64 = 0x4000000u, k128 = 0x8000000u;
+    // 64 MB refuses
+    bf::Past16Gate g64{k64};
+    CHECK(!g64.arm(17, 2, true, true));
+    CHECK(!g64.armed && !g64.onInitBeforeDbLoad());
+
+    // 128 MB before startup constructor refuses
+    bf::Past16Gate g{k128};
+    CHECK(!g.arm(17, 2, true, true));
+    CHECK(!g.onInitBeforeDbLoad());
+
+    g.constructed = true;
+    static_assert(wotm_monsters::kFitsCap == bf::kMaxSlots24, "WOTM_MATCH parser cap matches past-16 native slot table");
+    // fights whose slots and m_monsters[4 + ai] indices stay within 0..15 never arm g_wotmSlotsPast16
+    CHECK(g.arm(8, 2, true, true));
+    CHECK(!g.armed && !g.onInitBeforeDbLoad());
+    CHECK(g.arm(13, 1, true, true));   // 1 player + 12 AIs -> m_monsters[4..15]
+    CHECK(!g.armed && !g.onInitBeforeDbLoad());
+    CHECK(g.arm(16, 4, true, true));   // 4 players + 12 AIs -> m_monsters[0..15]
+    CHECK(!g.armed && !g.onInitBeforeDbLoad());
+    // fights with >12 AIs write m_monsters[16+] even when total monsters <= 16: must arm (or refuse without flag/widened tables)
+    CHECK(!g.arm(16, 2, false, true));   // 2 players + 14 AIs: refused without flag
+    CHECK(!g.arm(14, 1, false, true));   // 1 player + 13 AIs: refused without flag
+    CHECK(!g.arm(16, 2, true, false));   // refused before tables widened
+    CHECK(g.arm(16, 2, true, true));     // 2 players + 14 AIs -> m_monsters[16..17]: must arm
+    CHECK(g.armed && !g.active);
+    CHECK(g.arm(14, 1, true, true));     // 1 player + 13 AIs -> m_monsters[16]: must arm
+    CHECK(g.armed && !g.active);
+    CHECK(g.arm(15, 2, true, true));     // 2 players + 13 AIs -> m_monsters[16]: must arm
+    CHECK(g.armed && !g.active);
+    // refuses >16 when flag is off, or tables are not widened, or count exceeds CostumeLend cap
+    CHECK(!g.arm(17, 2, false, true));
+    CHECK(!g.arm(17, 2, true, false));
+    CHECK(!g.arm(18, 2, true, true));
+    CHECK(!g.arm(17, 1, true, true));
+    // valid 17-monster fight with 2 players: arms at setup, activates at InitBeforeDbLoad, clears active on teardown
+    CHECK(g.arm(17, 2, true, true));
+    CHECK(g.armed && !g.active);
+    CHECK(g.onInitBeforeDbLoad());
+    CHECK(g.active);
+    // teardown clears active (g_wotmSlotsPast16) while keeping armed for the retail restart/rematch path
+    // (finishedMultPlayBattleLevel row 1 sets m_inMenus=1 -> ps2_main reruns InitBeforeDbLoad without userintMain/setFight)
+    CHECK(!g.onTeardown());
+    CHECK(!g.active && g.armed);
+    // rematch: InitBeforeDbLoad after teardown re-activates the flag
+    CHECK(g.onInitBeforeDbLoad());
+    CHECK(g.active);
+    CHECK(!g.onTeardown());
+    CHECK(!g.active && g.armed);
+    // next setFight with a normal fight disarms cleanly
+    CHECK(g.arm(8, 4, true, true));
+    CHECK(!g.armed && !g.onInitBeforeDbLoad());
+}
+
+TEST(bigfight_enemyinfo24_layout_init_and_indexing)
+{
+    CHECK(bf::kEnemyInfo24 == 0x7F89000u);
+    CHECK(bf::kEnemyInfoRowLen24 == 23u * 0x30u);
+    CHECK(bf::kEnemyInfo24Bytes == 24u * 23u * 0x30u);
+    CHECK(bf::kEnemyInfo24End == bf::kEnemyInfo24 + bf::kEnemyInfo24Bytes);
+    CHECK(bf::kPast16TablePageEnd == 0x7F90000u);
+    CHECK(bf::EnemyInfo24::infoAddr(0, 0) == 0u);
+    CHECK(bf::EnemyInfo24::infoAddr(24, 0) == 0u);
+    CHECK(bf::EnemyInfo24::infoAddr(0, 24) == 0u);
+    CHECK(bf::EnemyInfo24::infoAddr(0, 1) == bf::kEnemyInfo24);
+    CHECK(bf::EnemyInfo24::infoAddr(1, 0) == bf::kEnemyInfo24 + bf::kEnemyInfoRowLen24);
+    CHECK(bf::EnemyInfo24::infoAddr(23, 22) == bf::kEnemyInfo24End - 0x30u);
+
+    std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0xCCu);
+    constexpr uint32_t kInitDist = 0x501502F9u;   // 1e10f
+    bf::EnemyInfo24::initTable(ram.data(), kInitDist);
+    for (uint32_t i = 0; i < 24u; ++i)
+        for (uint32_t j = 0; j < 24u; ++j)
+            if (i != j)
+            {
+                const uint32_t p = bf::EnemyInfo24::infoAddr(i, j);
+                CHECK(rd32v(ram, p + 0x00u) == kInitDist);
+                CHECK(rd32v(ram, p + 0x0Cu) == kInitDist);
+                CHECK(rd32v(ram, p + 0x14u) == 0x3F800000u);
+                CHECK(rd32v(ram, p + 0x18u) == 0x3F800000u);
+                CHECK(rd32v(ram, p + 0x1Cu) == 0x3F800000u);
+                CHECK(rd32v(ram, p + 0x20u) == 0u);
+            }
+}
+
+TEST(bigfight_enemyinfo24_pair_math_and_los_round_robin)
+{
+    std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0u);
+    constexpr uint32_t kGame = 0x2B35A0u;
+    const uint32_t m0 = bf::slotAddr(kGame, 0), m19 = bf::slotAddr(kGame, 19);
+    const uint32_t cs0 = 0x500000u, cs19 = 0x500100u;
+    auto wrf = [&](uint32_t a, float v) { uint32_t b; std::memcpy(&b, &v, 4); wr32v(ram, a, b); };
+    auto rdf = [&](uint32_t a) { uint32_t b = rd32v(ram, a); float v; std::memcpy(&v, &b, 4); return v; };
+
+    wr32v(ram, m0 + 0xCu, cs0);
+    wr32v(ram, m19 + 0xCu, cs19);
+    // pos0 = (0, 0, 0), pos19 = (3, 4, 12) -> dist2D = 5, dist = 13
+    wrf(m0 + 0x3E30u, 0.f); wrf(m0 + 0x3E34u, 0.f); wrf(m0 + 0x3E38u, 0.f);
+    wrf(m19 + 0x3E30u, 3.f); wrf(m19 + 0x3E34u, 4.f); wrf(m19 + 0x3E38u, 12.f);
+    // fwd0 = (1, 0, 0), fwd19 = (0, 1, 0)
+    wrf(cs0 + 0x30u, 1.f); wrf(cs0 + 0x34u, 0.f); wrf(cs0 + 0x38u, 0.f);
+    wrf(cs19 + 0x30u, 0.f); wrf(cs19 + 0x34u, 1.f); wrf(cs19 + 0x38u, 0.f);
+
+    bf::EnemyInfo24::updatePairMath(ram.data(), 0, 19, m0, m19);
+    const uint32_t p019 = bf::EnemyInfo24::infoAddr(0, 19), p190 = bf::EnemyInfo24::infoAddr(19, 0);
+    CHECK(std::fabs(rdf(p019 + 0x00u) - 3.f) < 1e-5f);
+    CHECK(std::fabs(rdf(p190 + 0x00u) + 3.f) < 1e-5f);
+    CHECK(std::fabs(rdf(p019 + 0x0Cu) - 13.f) < 1e-5f);
+    CHECK(std::fabs(rdf(p190 + 0x0Cu) - 13.f) < 1e-5f);
+    CHECK(std::fabs(rdf(p019 + 0x10u) - 5.f) < 1e-5f);
+    CHECK(std::fabs(rdf(p019 + 0x14u) - (3.f / 13.f)) < 1e-5f);
+    CHECK(std::fabs(rdf(p190 + 0x14u) - (-4.f / 13.f)) < 1e-5f);
+    CHECK(std::fabs(rdf(p019 + 0x18u) - (3.f / 5.f)) < 1e-5f);
+    CHECK(std::fabs(rdf(p190 + 0x18u) - (-4.f / 5.f)) < 1e-5f);
+    CHECK(std::fabs(rdf(p019 + 0x1Cu) - 0.f) < 1e-5f);
+
+    // round-robin LOS pair visits all 190 unordered pairs for 20 slots and wraps back to (0, 1)
+    uint32_t li = 0, lj = 1, count = 0;
+    do
+    {
+        CHECK(li < lj && lj < 20u);
+        ++count;
+        bf::EnemyInfo24::advanceLosPair(20u, li, lj);
+    } while (!(li == 0u && lj == 1u) && count < 500u);
+    CHECK(count == 190u);
+}
+
+TEST(bigfight_enemyinfo24_closest_monster_queries_reach_slots_past_16)
+{
+    std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0u);
+    constexpr uint32_t kGame = 0x2B35A0u;
+    auto wrf = [&](uint32_t a, float v) { uint32_t b; std::memcpy(&b, &v, 4); wr32v(ram, a, b); };
+    wr32v(ram, kGame + 0x1203D4u, 20u);   // m_numSlots = 20
+    bf::EnemyInfo24::initTable(ram.data(), 0x501502F9u);
+    for (uint32_t s = 0; s < 20u; ++s)
+    {
+        const uint32_t m = bf::slotAddr(kGame, s);
+        wr32v(ram, m + 0x18u, s == 0 ? 1u : 2u);   // m_playerNum
+        wr32v(ram, m + 0x28u, s);                   // m_monsterNum
+        ram[m + 0x4u] = 6u;                         // m_flags bits 1 and 2 set
+    }
+    const uint32_t self = bf::slotAddr(kGame, 0);
+    // slot 18: dist 20, dist2D 18, dot 0.9, los 1
+    const uint32_t p18 = bf::EnemyInfo24::infoAddr(0, 18);
+    wrf(p18 + 0x0Cu, 20.f); wrf(p18 + 0x10u, 18.f); wrf(p18 + 0x14u, 0.9f); wr32v(ram, p18 + 0x20u, 1u);
+    // slot 19: dist 10, dist2D 9, dot 0.8, los 0 (closer, no LOS)
+    const uint32_t p19 = bf::EnemyInfo24::infoAddr(0, 19);
+    wrf(p19 + 0x0Cu, 10.f); wrf(p19 + 0x10u, 9.f); wrf(p19 + 0x14u, 0.8f); wr32v(ram, p19 + 0x20u, 0u);
+
+    CHECK(bf::EnemyInfo24::closestMonster(ram.data(), kGame, self, 100.f, bf::EnemyInfo24::kDist3D) == bf::slotAddr(kGame, 19));
+    CHECK(bf::EnemyInfo24::closestMonster(ram.data(), kGame, self, 100.f, bf::EnemyInfo24::kDist2D) == bf::slotAddr(kGame, 19));
+    CHECK(bf::EnemyInfo24::closestMonster(ram.data(), kGame, self, 100.f, bf::EnemyInfo24::kWithLos) == bf::slotAddr(kGame, 18));
+    CHECK(bf::EnemyInfo24::closestToOrientation(ram.data(), kGame, self, 0.5f, 100.f) == bf::slotAddr(kGame, 18));
+    CHECK(bf::EnemyInfo24::closestToPunchSearch(ram.data(), kGame, self, 0.5f, 100.f, 50.f, false, false) == bf::slotAddr(kGame, 18));
+    CHECK(bf::EnemyInfo24::lookAtTargetSearch(ram.data(), kGame, self, 0.2588f, 1000.f) == bf::slotAddr(kGame, 18));
+}
+
+TEST(bigfight_opponents_cap_keeps_15_nearest_and_never_overflows_pad)
+{
+    uint32_t cand[23], out[16];
+    float distSq[23];
+    for (uint32_t i = 0; i < 23u; ++i)
+    {
+        cand[i] = 0x1000u + i;
+        distSq[i] = float(23u - i) * 10.f;   // later entries are closer
+    }
+    const size_t n10 = bf::selectNearestOpponents(cand, distSq, 10u, out);
+    CHECK(n10 == 10u);
+    CHECK(out[0] == 0x1000u && out[9] == 0x1009u && out[10] == 0u);
+
+    const size_t n23 = bf::selectNearestOpponents(cand, distSq, 23u, out);
+    CHECK(n23 == bf::kMaxOpponents);
+    CHECK(out[15] == 0u);   // null terminator at [15], never reaches Ai::pad at +0x44
+    // the 15 closest are indices 8..22 (distSq 150 down to 10), kept in original slot order like retail
+    for (size_t i = 0; i < 15u; ++i)
+        CHECK(out[i] == 0x1008u + static_cast<uint32_t>(i));
+}
+
+TEST(bigfight_spill_cap_protects_extra_table_and_downward_step_window)
+{
+    constexpr uint32_t k64M = 64u * 1024u * 1024u, k128M = 128u * 1024u * 1024u;
+    CHECK(bf::spillCap(k64M) == k64M);
+    CHECK(bf::spillCap(k128M) == bf::kSpillLimit);
+    CHECK((bf::kSpillLimit & 0xFFFu) == 0u);
+    CHECK(bf::kSpillLimit <= bf::kExtraWindowLo && bf::kExtraWindowLo < bf::kExtraSlots);
+
+    // 1 sector (2048 bytes) ending right at kSpillLimit fits; 2 sectors crosses into the downward-step window and is refused
+    CHECK(!bf::readPastSpillCap(bf::kSpillLimit - 2048u, 1u, k128M));
+    CHECK(bf::readPastSpillCap(bf::kSpillLimit - 2048u, 2u, k128M));
+    CHECK(bf::readPastSpillCap(bf::kSpillLimit, 1u, k128M));
+    CHECK(bf::readPastSpillCap(bf::kExtraSlots, 1u, k128M));
+    CHECK(!bf::readPastSpillCap(k64M - 2048u, 1u, k64M));
+    CHECK(bf::readPastSpillCap(k64M - 2048u, 2u, k64M));
+
+    // FileTable::add enforces kSpillLimit on spilled files (rounded end included) in 128 MB RAM
+    std::vector<uint8_t> ram(k64M, 0u);
+    bf::FileTable::activate(ram.data());
+    CHECK(bf::FileTable::add(ram.data(), bf::kTex, bf::kSpillLimit - 0x80u, 0x80u, k128M));    // exact aligned end at kSpillLimit fits
+    CHECK(!bf::FileTable::add(ram.data(), bf::kTex, bf::kSpillLimit - 0x80u, 0x81u, k128M));   // 1 byte over crosses kSpillLimit
+    CHECK(!bf::FileTable::add(ram.data(), bf::kTex, bf::kSpillLimit - 0x40u, 0x10u, k128M));   // rounded + kExtra crosses kSpillLimit
+    CHECK(!bf::FileTable::add(ram.data(), bf::kNgp, bf::kExtraSlots, 0x100u, k128M));
+}
+
+TEST(bigfight_past16_rollback_saves_and_restores_extra_slots_and_enemyinfo24)
+{
+    namespace rb = wotm::rollback;
+    std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0u);
+    std::vector<uint8_t> flags(bf::kPast16TablePageEnd >> 12, 0u);
+    auto mark = [&](uint32_t addr, uint32_t n) {
+        for (uint32_t p = addr >> 12; p <= (addr + n - 1u) >> 12; ++p)
+            flags[p] = 1u;
+    };
+    const uint32_t aSlot23 = bf::kExtraSlots + 7u * bf::kSlotStride + 0x28u;
+    const uint32_t aMon23 = bf::kExtraMonsters + 7u * 4u;
+    const uint32_t aInt23 = bf::kExtraInteractives + 7u * 4u;
+    const uint32_t aInfo = bf::EnemyInfo24::infoAddr(23u, 22u) + 0x0Cu;
+
+    wr32v(ram, aSlot23, 23u); mark(aSlot23, 4u);
+    wr32v(ram, aMon23, 0x7F77AF0u); mark(aMon23, 4u);
+    wr32v(ram, aInt23, 0x1234u); mark(aInt23, 4u);
+    wr32v(ram, aInfo, 0x42C80000u); mark(aInfo, 4u);
+
+    rb::State state;
+    state.addPaged("RAM", ram.data(), flags.data(), [] {
+        return rb::Ranges{{0u, 0x1000u}, {bf::kExtraSlots, bf::kPast16TablePageEnd}};
+    }, 0u);
+    rb::Snapshot snapA, snapB;
+    state.save(snapA, 10u);
+    CHECK(state.verify(snapA) == rb::State::kVerified);
+
+    wr32v(ram, aSlot23, 99u); mark(aSlot23, 4u);
+    wr32v(ram, aMon23, 0xDEADBEEFu); mark(aMon23, 4u);
+    wr32v(ram, aInt23, 0x5678u); mark(aInt23, 4u);
+    wr32v(ram, aInfo, 0x43480000u); mark(aInfo, 4u);
+    state.save(snapB, 11u);
+    CHECK(state.verify(snapB) == rb::State::kVerified);
+    const rb::State::Diff diff = state.compare(snapA, snapB);
+    CHECK(!diff.equal);
+    CHECK(rb::State::pagedAddress(snapA, diff.offset) == aSlot23);
+
+    CHECK(state.load(snapA));
+    CHECK(rd32v(ram, aSlot23) == 23u);
+    CHECK(rd32v(ram, aMon23) == 0x7F77AF0u);
+    CHECK(rd32v(ram, aInt23) == 0x1234u);
+    CHECK(rd32v(ram, aInfo) == 0x42C80000u);
+}
+
+TEST(memhash_fold_range_covers_past16_table_only_when_present_in_ranges)
+{
+    namespace mh = wotm::memhash;
+    std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0u);
+    const uint32_t aSlot16 = bf::kExtraSlots + 0x10u;
+    const uint32_t aInfo23 = bf::EnemyInfo24::infoAddr(23u, 0u) + 0x0Cu;
+    wr32v(ram, aSlot16, 0x11223344u);
+    wr32v(ram, aInfo23, 0x55667788u);
+
+    const mh::Ranges offRanges{{0u, 0x1000u}};
+    const mh::Ranges onRanges{{0u, 0x1000u}, {bf::kExtraSlots, bf::kPast16TablePageEnd}};
+    const uint64_t baseTotal = 0x123456789ABCDEF0ull;
+
+    // Flag off: past-16 range absent -> rangeHash is 0 and total is untouched
+    const mh::Ram liveOff{ram.data(), &offRanges, false};
+    CHECK(mh::rangeHash(liveOff, bf::kExtraSlots, bf::kPast16TablePageEnd) == 0u);
+    CHECK(mh::foldRange(baseTotal, liveOff, bf::kExtraSlots, bf::kPast16TablePageEnd) == baseTotal);
+
+    // Flag on: live RAM and compact paged bytes produce the exact same folded hash
+    std::vector<uint8_t> compact;
+    for (const auto &[a, b] : onRanges)
+        compact.insert(compact.end(), ram.begin() + a, ram.begin() + b);
+    const mh::Ram liveOn{ram.data(), &onRanges, false};
+    const mh::Ram compactOn{compact.data(), &onRanges, true};
+    const uint64_t hLive = mh::foldRange(baseTotal, liveOn, bf::kExtraSlots, bf::kPast16TablePageEnd);
+    const uint64_t hCompact = mh::foldRange(baseTotal, compactOn, bf::kExtraSlots, bf::kPast16TablePageEnd);
+    CHECK(hLive != baseTotal);
+    CHECK(hLive == hCompact);
+
+    // Flipping a byte in EnemyInfo24 or kExtraSlots changes the folded hash
+    ram[aInfo23] ^= 1u;
+    CHECK(mh::foldRange(baseTotal, liveOn, bf::kExtraSlots, bf::kPast16TablePageEnd) != hLive);
+    ram[aInfo23] ^= 1u;
+    ram[aSlot16] ^= 1u;
+    CHECK(mh::foldRange(baseTotal, liveOn, bf::kExtraSlots, bf::kPast16TablePageEnd) != hLive);
 }
 
 // ---- seats 9 to 16: their pad read through the input library's port 7, borrowed around loadPadInputs (wotm_padports.hpp) ----

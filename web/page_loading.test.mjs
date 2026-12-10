@@ -82,6 +82,15 @@ test('the loading screen sits under the movie and the streaming note, and takes 
   assert.match(rule('#movie'), /z-index:\s*5/);
 });
 
+// the touch controls (touch.js #touchpad) and voice chat's on-screen buttons sit at z-index 5 and 6 over the game; while a startup movie
+// plays they would cover it and catch a phone's tap meant to skip it, so one rule hides them all while #movie shows
+test('while a movie plays the touch controls and the voice buttons are hidden, so a tap reaches the movie', () => {
+  const rule = /:root:has\(#movie:not\(\[hidden\]\)\) :is\(([^)]*)\)\s*\{[^}]*visibility:\s*hidden/.exec(css);
+  assert.ok(rule, 'one rule hides them while #movie shows');
+  const hidden = rule[1].split(',').map((s) => s.trim());
+  for (const id of ['#touchpad', '#voiceHud', '#voiceTalk', '#voiceMenu.touch', '#voiceMic.touch']) assert.ok(hidden.includes(id), `${id} is hidden`);
+});
+
 test('the front card has a banner of the art above the title, hidden from assistive technology', () => {
   const home = body.slice(body.indexOf('<div id="home"'), body.indexOf('<div id="profile"'));
   assert.match(home, /<div class="banner" aria-hidden="true">/);

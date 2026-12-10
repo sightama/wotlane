@@ -31,6 +31,7 @@
 #include "wotm_gs.hpp"
 #include "wotm_interp.hpp"   // M4, GameCamera and frame interpolation (no raylib, tested in native/tests)
 #include "wotm_bsp.hpp"   // the buildings' collision volumes read from RAM (CONTROL nodes, chase camera)
+#include "wotm_chasecam.hpp"   // what a chase camera's scene keeps (Scene::chaseView)
 #include "wotm_hudedge.hpp"   // how far the HUD moves to the edge of a wide window (drawHudAtEdges, drawQuads)
 #include "wotm_mods.hpp"   // .RTX palettes: mods/ wins over the disc (loadResources)
 #include "wotm_disc.hpp"   // disc files from the extracted root or the ISO (readDisc)
@@ -189,6 +190,7 @@ struct UploadHdr {
 #include "wotm_silhouette.hpp"   // shadow silhouettes on the GPU (WOTM_GPUSIL)
 #include "wotm_dust_gpu.hpp"   // the composite dust texture's math (wotm_dust.hpp), and on the GPU (WOTM_GPUDUST)
 #include "wotm_gpumesh.hpp"   // skinning, transforms and vertex lighting on the GPU (WOTM_GPUMESH)
+#include "wotm_shadowkey.hpp"   // the shadow silhouettes' cache key
 
 namespace wotm {
 
@@ -512,7 +514,7 @@ struct DrawItem {
     uint32_t node;   // HierObject
     uint32_t animPkt = 0;   // CHAR_INSTANCE::animPktPtr (matrix palette of skinned objects)
     int lodIdx = 0;         // index of the chosen LOD (diagnostics; the palette chain is animPktPtr[packetPtrIdx], Scene::palette)
-    std::shared_ptr<std::vector<M4>> pal;   // copy of the palette's 31 matrices (filled by takeSnapshot; empty = read from RAM)
+    std::shared_ptr<std::vector<M4>> pal;   // copy of the palette's 32 matrices (filled by takeSnapshot; empty = read from RAM)
     uint8_t blend = kGsAlphaNormal;   // low byte of ALPHA_1 of the nearest node with a ctx (GROUP, TRANSLATE...; Scene::CtxScope, gsBlend)
     float fade = 1.f;       // LOD cross-fade (hierLod): multiplies alpha; < 1 goes to the translucent pass
     float uvOff[2] = {0, 0};   // UV offset (qword 4 of the VU1 header, added to the normalized UV): Scene::objectUvOffset
@@ -894,6 +896,9 @@ public:
     // (or with it inside) uses the transparent version, as the game does with its own cameras.
     struct NativeEye { bool on = false; float eye[3] = {}; float target[3] = {}; };
     NativeEye nativeEye;
+    // A chase camera's view (on: wotm_framecapture.inc): culling (with fovCull) keeps what it sees or what is near its monster instead
+    // of testing the game view's planes, and only the buildings near the monster become blockers
+    chasecam::View chaseView;
     mutable int ghosted = 0;   // CONTROLs that switched to the transparent version in the last collection
     // CONTROL nodes with collision volumes met by the last collection with a native camera (nativeEye.on): what segmentBlocked tests
     mutable std::vector<bsp::Blocker> blockers;
@@ -1300,7 +1305,7 @@ public:
     // particles draw (gpu false) is rasterized on the CPU.
     unsigned dustTexture(const Ram &ram, bool gpu = false) {
         constexpr uint32_t kPkt = fxaddr::dustPkt, kCtx = fxaddr::dustCtx;
-        const Ram at = dustFromShadow_ && fxRam_ ? Ram{fxRam_.get(), ram.size} : ram;   // where the inputs are (the textures: `ram`)
+        const Ram at = dustFromShadow_ && fxRam_ ? Ram{fxRam_.get(), fxRamSize_} : ram;   // where the inputs are (the textures: `ram`)
         const uint32_t pa = at.u32(fxaddr::dustParams), na = at.u32(fxaddr::dustNormals), ca = at.u32(fxaddr::dustColors);
         if (!at.ok(pa - 16, 48) || !at.ok(na, 48) || !at.ok(ca, 80) || !at.ok(kPkt + 0xB4, 128)) return dustId_[dustLast_];
         dust::Inputs in;
@@ -1542,9 +1547,12 @@ public:
             ProfScope ps(DrawProf::ShadowTex);
             rlDrawRenderBatchActive();
             if (!silJobs_.empty())   // every silhouette reused: nothing to draw
-                gpuSil_.render(silJobs_.size(), kShadowRes, [&](size_t i) {
-                    return std::pair<const RenderTexture2D &, const std::vector<float> &>(shadowCache_[silJobs_[i].entry].rt, silJobs_[i].xy);
-                });
+                gpuSil_.render(silJobs_.size(), kShadowRes, [&](size_t i) -> const RenderTexture2D & { return shadowCache_[silJobs_[i].entry].rt; },
+                               [&](size_t i) {
+                                   const SilJob &j = silJobs_[i];
+                                   if (j.fromArena) coverCasters(j);
+                                   else GpuSilhouette::coverCorners(j.xy);
+                               });
             static const bool silCheck = std::getenv("WOTM_SILCHECK") != nullptr;
             if (silCheck)   // diagnostics: each GPU silhouette against the CPU one from the same corners (texels off by more than 2 levels)
                 for (const SilJob &j : silJobs_) {
@@ -1729,26 +1737,18 @@ public:
     // one view to another (same game frame, same numbers to the eye); the silhouette has ~2 units per texel, so that doesn't
     // change it. Split-screen views 1 to 3 end up sharing the texture; view 0 (before TheGame::Update) falls back to its own when there is movement.
     static uint64_t shadowKey(const ShadowBlocker &b, const float R[3], const float U[3]) {
-        uint64_t h = 1469598103934665603ull;
-        auto mixI = [&](int64_t v) {
-            for (int i = 0; i < 8; ++i) h = (h ^ uint8_t(v >> (8 * i))) * 1099511628211ull;
-        };
-        auto q = [](float f, float s) { return std::isfinite(f) ? int64_t(std::llround(double(f) * s)) : INT64_MIN; };
-        auto mixM = [&](const M4 &m) {
-            for (int r = 0; r < 4; ++r)
-                for (int c = 0; c < 4; ++c) mixI(q(m.m[r][c], r == 3 ? 4.f : 1024.f));
-        };
-        mixI(b.index);
-        for (int c = 0; c < 3; ++c) mixI(q(b.origin[c], 4.f));
-        mixI(q(b.extent, 4.f));
-        for (int c = 0; c < 3; ++c) mixI(q(R[c], 1024.f)), mixI(q(U[c], 1024.f));
+        shadowkey::Hash h;   // the casters' 33 matrices each are most of a silhouette's CPU work when it is redone: cheap rounding and mixing
+        h.mix(b.index);
+        for (int c = 0; c < 3; ++c) h.q(b.origin[c], 4.f);
+        h.q(b.extent, 4.f);
+        for (int c = 0; c < 3; ++c) h.q(R[c], 1024.f), h.q(U[c], 1024.f);
         for (const DrawItem &it : b.casters) {
-            mixI(it.node);
-            mixM(it.m);
-            if (it.pal) for (const M4 &m : *it.pal) mixM(m);
-            else mixI(it.animPkt);   // no copy (viewer): reads RAM, no cache across views
+            h.mix(it.node);
+            h.matrix(it.m.m);
+            if (it.pal) for (const M4 &m : *it.pal) h.matrix(m.m);
+            else h.mix(it.animPkt);   // no copy (viewer): reads RAM, no cache across views
         }
-        return h;
+        return h.value();
     }
 
     // Stored silhouette (Scene::shadowCache_)
@@ -1777,6 +1777,54 @@ public:
                 if (std::fabs(e.pos[3 * i + c] - it.m.m[3][c]) > kShadowTol) return false;
         }
         return true;
+    }
+
+    // a caster of a silhouette drawn on the GPU from the mesh arena: its range (every slot), its matrix and palette (null: not skinned)
+    struct SilCaster { long off = 0; uint32_t n = 0; float m[16] = {}; const std::vector<M4> *pal = nullptr; };
+    // a silhouette shadowTexture queued for drawShadows to draw: its triangles in texels (xy), or its casters from the mesh arena and the
+    // light frame (origin and extent, R, U) when the GPU meshes are on
+    struct SilJob { size_t entry, slot; std::vector<float> xy; std::vector<SilCaster> casters; float light[12] = {}; bool fromArena = false; };
+    // With the GPU meshes on: the blocker's casters as ranges of the mesh arena (every slot) with their matrices and palettes, and the
+    // light frame, for coverCasters to skin and place on the GPU instead of shadowCorners on the CPU. False (the CPU corners) when a
+    // skinned caster has no palette copy (the viewer) or a mesh does not fit the arena.
+    bool silFromArena(const Ram &ram, const ShadowBlocker &b, const float R[3], const float U[3], SilJob &j) {
+        if (silShader_.id == 0 || meshOff_) return false;
+        j.casters.clear();
+        for (const DrawItem &it : b.casters) {
+            const MeshData *md = mesh(ram, it.node);
+            if (!md || !md->valid) continue;   // forEachTriPos skips these too
+            if (md->skinned && !(it.pal && it.pal->size() >= 32)) return false;
+            const MeshGpu *g = meshEntry(md, kSlotAll, false, lastMesh_);
+            if (!g) return false;
+            SilCaster c;
+            c.off = g->off;
+            for (const gpumesh::Run &r : g->runs) c.n += r.n;
+            std::memcpy(c.m, it.m.m, sizeof c.m);
+            c.m[3] = md->skinned ? 1.f : 0.f;   // M[0].w: skinned (row 0's w is not part of the affine transform)
+            c.pal = md->skinned ? it.pal.get() : nullptr;
+            if (c.n) j.casters.push_back(c);
+        }
+        const float light[12] = {b.origin[0], b.origin[1], b.origin[2], b.extent, R[0], R[1], R[2], 0.f, U[0], U[1], U[2], 0.f};
+        std::memcpy(j.light, light, sizeof light);
+        static bool told = false;   // once: the silhouettes take this path
+        if (!told) std::fprintf(stderr, "[native] GPU meshes: shadow silhouettes covered from the mesh arena (%zu casters in the first)\n", j.casters.size());
+        told = true;
+        return true;
+    }
+    // A silhouette's coverage from the mesh arena (gpumesh::silhouetteVertexShader), into the tile GpuSilhouette::render set up; a
+    // palette shared by the casters (one monster's) is loaded once
+    void coverCasters(const SilJob &j) {
+        rlDrawRenderBatchActive();
+        glad_glUseProgram(silShader_.id);
+        glad_glUniform4fv(silLightLoc_, 3, j.light);
+        glad_glBindVertexArray(meshVao_);
+        const std::vector<M4> *loaded = nullptr;
+        for (const SilCaster &c : j.casters) {
+            glad_glUniform4fv(silMLoc_, 4, c.m);
+            if (c.pal && c.pal != loaded) { glad_glUniform4fv(silPalLoc_, gpumesh::kPalVec4s, &(*c.pal)[0].m[0][0]); loaded = c.pal; }
+            glad_glDrawArrays(0x0004 /* GL_TRIANGLES */, int(c.off), int(c.n));
+        }
+        glad_glBindVertexArray(0);
     }
 
     // The blocker's casting triangles in silhouette texels (x, y per corner, 6 floats a triangle; y = texture row), degenerate ones out
@@ -1891,14 +1939,18 @@ public:
             }
             std::fprintf(stderr, "\n");
         }
-        std::vector<float> xy = shadowCorners(ram, b, R, U);
         if (gpuSilOn_) {   // drawn by drawShadows with the other blockers' (GpuSilhouette::render)
             ShadowCacheEntry &e = shadowEntry(cacheable, key, b, R);
             if (!e.rt.id) e.rt = OffscreenPass::target(N);
             if (!e.rt.id) return 0;
-            silJobs_.push_back({size_t(&e - shadowCache_.data()), slot, std::move(xy)});
+            SilJob j{size_t(&e - shadowCache_.data()), slot, {}, {}, {}, false};
+            j.fromArena = silFromArena(ram, b, R, U, j);
+            static const bool silCheck = std::getenv("WOTM_SILCHECK") != nullptr;   // compares with the CPU raster of the corners
+            if (!j.fromArena || silCheck) j.xy = shadowCorners(ram, b, R, U);
+            silJobs_.push_back(std::move(j));
             return e.rt.texture.id;
         }
+        std::vector<float> xy = shadowCorners(ram, b, R, U);
         std::vector<uint32_t> &px = shadowPx_;
         rasterSilhouette(xy, px);
         if (slogTex) {   // diagnostics: silhouette in shadow_<slot>.png (white = shadow) in the current directory
@@ -2204,12 +2256,14 @@ public:
         sprites = s.sprites;
         fx.systems = s.fx;
         fxRam_ = s.fxRam;
+        fxRamSize_ = s.fxRam ? s.fxRamSize : 0;
         dustFromShadow_ = s.fxDust;
         if (s.fxCam.ok && s.fxRam && s.fxRamSize) {   // particles built with another camera (chase view)
             uint8_t *dst = fxMixBuffer(s.fxRamSize);
             Particles::copyRanges(dst, Ram{s.fxRam.get(), s.fxRamSize}, fx.systems);
             aimFxRam(dst, s.vctx.view, s.fxCam, s.cam);
             fxRam_ = fxMix_;
+            fxRamSize_ = fxMixSize_;
         }
         fx.flares = s.flares;
         fx.synth.clear();   // photo mode sprites: rebuilt by it every frame
@@ -2361,6 +2415,7 @@ public:
                 Particles::blendRam(dst, Ram{B.fxRam.get(), B.fxRamSize}, fx.systems, back, f);
                 aimFxRam(dst, B.vctx.view, B.fxCam.ok ? B.fxCam : B.cam, c);
                 fxRam_ = fxMix_;
+                fxRamSize_ = fxMixSize_;
             }
         }
         // 2D attached to 3D: from B's screen to the blended camera's (B's focal from the view's worldToScreenMat; the blended FOV scales it)
@@ -3353,9 +3408,9 @@ public:
     }
 
     // The view drawn with emitVerts (meshOff_) twice and then with the GPU meshes, each read back: one [meshcheck] line with the worst
-    // channel difference, the pixels over 2 and over 8 levels and the box of the latter, GPU against CPU and CPU against CPU (the
-    // check's own noise). WOTM_MESHCHECK_PNG=<dir> also writes the CPU and GPU pictures and their difference (x8). A multisample target
-    // can't be read: the check needs MSAA off.
+    // channel difference, the pixels over 2 and over 8 levels and the box of the latter, GPU against the second CPU drawing and the two
+    // CPU drawings against each other (the check's own noise). WOTM_MESHCHECK_PNG=<dir> also writes the second CPU picture, the GPU one
+    // and their difference (x8). A multisample target can't be read: the check needs MSAA off.
     void meshCheck(const Ram &ram) {
         const GlTarget t = GlTarget::current();
         int samples = 0;
@@ -3404,7 +3459,8 @@ public:
             }
             return r;
         };
-        const Cmp noise = compare(px[0], px[1], false), g = compare(px[0], px[2], true);
+        // the GPU pass against the CPU pass just before it, the same time apart as the noise's two (live RAM drifts with time)
+        const Cmp noise = compare(px[0], px[1], false), g = compare(px[1], px[2], true);
         static long n = 0;
         char box[64] = "-";
         if (g.over8) std::snprintf(box, sizeof box, "%d,%d-%d,%d", g.box[0], g.box[1], g.box[2], g.box[3]);
@@ -3412,7 +3468,7 @@ public:
                      "CPU vs CPU: worst %d, over 2: %ld, over 8: %ld\n", n, w, h, gpuVerts, g.worst, g.over2, g.over8, box, noise.worst, noise.over2, noise.over8);
         if (const char *dir = std::getenv("WOTM_MESHCHECK_PNG")) {
             const char *names[3] = {"cpu", "gpu", "diff"};
-            const std::vector<uint8_t> *imgs[3] = {&px[0], &px[2], &diff};
+            const std::vector<uint8_t> *imgs[3] = {&px[1], &px[2], &diff};
             for (int k = 0; k < 3; ++k) {
                 std::vector<uint8_t> rows(imgs[k]->size());   // GL's rows bottom to top
                 for (int y = 0; y < h; ++y)
@@ -3465,7 +3521,7 @@ public:
             const int16_t fxAlphaRef = sprites.empty() ? 0 : 3;
             if (!wire) setAlphaRef(fxAlphaRef);
             // particles with the RAM from the capture instant (fxRam_), not the live one the game is already rewriting; textures still come from live RAM
-            const Ram fxRam = fxRam_ ? Ram{fxRam_.get(), ram.size} : ram;
+            const Ram fxRam = fxRam_ ? Ram{fxRam_.get(), fxRamSize_} : ram;
             if (!wire) prepareDust(ram, fxRam);
             if (!wire) fx.draw(fxRam, [&](uint32_t id, uint64_t t0) { return particleTexture(ram, id, t0); }, eye_,
                                useShader ? &fogU_ : nullptr, float(fxAlphaRef));
@@ -3830,6 +3886,7 @@ public:
         const bool deferVerts = stream && JobPool::get().active();
         ++meshLists_;
         if (meshArena_.wantReset && stream && vs_.empty()) meshArenaReset();   // the GPU meshes' arena full: the same
+        if (vs_.empty()) nMeshRecs_ = 0;   // the queued GPU mesh draws of earlier lists have run: their records are free
         if (drawProfOn() && meshArena_.cap && meshLists_ % 300 == 0)   // WOTM_DRAWSTATS: how much of the arena a stage takes
             std::fprintf(stderr, "[native] GPU meshes: arena %zu of %zu vertices (%zu pieces), %ld resets\n", meshArena_.used, meshArena_.cap, meshGpu_.size(), meshArena_.resets);
         if (resReset_ && stream && vs_.empty()) {   // arena full: start over (orphans the buffer; draws already sent keep using the old one)
@@ -4027,7 +4084,7 @@ public:
             std::vector<M4> pmTmp;   // palette read from RAM (item without a copy: viewer, or WOTM_PALBLOCK)
             const M4 *pm = nullptr;
             if (md->skinned && !noSkin) {
-                if (!palOverride && it.pal && it.pal->size() >= 31) pm = it.pal->data();
+                if (!palOverride && it.pal && it.pal->size() >= 32) pm = it.pal->data();   // bone codes index 32
                 else if (pal) { for (uint32_t kk = 0; kk < 32; ++kk) pmTmp.push_back(readM4(ram, pal + 0x10 + 0x40 * kk)); pm = pmTmp.data(); }
             }
             M4 skinM = it.m;
@@ -4417,7 +4474,6 @@ private:
     GpuSilhouette gpuSil_;
     bool gpuSilOn_ = false;   // this drawShadows makes its silhouettes on the GPU
     bool shaderOn_ = false;   // draw() turned the GS shader on (beginShader)
-    struct SilJob { size_t entry, slot; std::vector<float> xy; };   // a silhouette shadowTexture queued for drawShadows to draw
     std::vector<SilJob> silJobs_;
     static constexpr float kShadowTol = 1.5f;   // world units (the silhouette has ~2 per texel)
     std::vector<ShadowCacheEntry> shadowCache_;   // shadow silhouettes by the entries' key (shadowKey), least recently used goes out
@@ -4430,6 +4486,7 @@ private:
     bool eyeOk_ = false;
     float eye_[3] = {0, 0, 0};
     std::shared_ptr<const uint8_t> fxRam_;   // Snapshot::fxRam of the displayed frame (or fxMix_ during interpolation)
+    size_t fxRamSize_ = 0;                   // its size (Snapshot::fxRamSize, the game's 32 MB: the live RAM can be larger)
     std::shared_ptr<uint8_t> fxMix_;         // particle shadow copy at the blended instant (showBlend, Particles::blendRam)
     // cameras A, B and the blended one from the last showBlend (no cut), with each one's focal: blendFlares and blendAnchors; show turns it off
     int attached_ = 0;   // objects the last showBlend carried with the camera (same relative pose in A and B)
@@ -4946,10 +5003,49 @@ private:
     struct MeshGpu { const MeshData *md = nullptr; uint32_t slot = 0; bool multi = false; long off = 0; std::vector<gpumesh::Run> runs; std::shared_ptr<const MeshData> keep; };
     std::unordered_map<uint64_t, MeshGpu> meshGpu_;
     std::vector<gpumesh::MVtx> meshTmp_;
-    // What a queued GPU mesh draw needs at the flush (VtxStream::custom)
-    struct MeshRec { gpumesh::Uniforms u; std::vector<float> pal; long off = 0; std::vector<gpumesh::Run> runs; unsigned tex = 0; };
+    // What a queued GPU mesh draw needs at the flush (VtxStream::custom): its uniforms and palette, and the draw they feed. A pool,
+    // reused from one list to the next (a deque: records keep their address as it grows)
+    struct MeshRec { gpumesh::Uniforms u; std::vector<float> pal; gpumesh::DrawRec d; };
+    std::deque<MeshRec> meshRecs_;
+    size_t nMeshRecs_ = 0;   // records in use by the queue
+    gpumesh::Binder meshBinder_;   // what the GPU mesh draws have bound, across a run of them (gpumesh::Binder)
+    // The GL calls gpumesh::Binder makes, on the mesh program
+    struct MeshGl {
+        const Scene &s;
+        void useProgram(unsigned p) { glad_glUseProgram(p); }
+        void bindVertexArray(unsigned v) { glad_glBindVertexArray(v); }
+        void activeTexture0() { glad_glActiveTexture(0x84C0 /* GL_TEXTURE0 */); }
+        void bindTexture(unsigned t) { glad_glBindTexture(0x0DE1 /* GL_TEXTURE_2D */, t); }
+        void cull(bool on) { if (on) rlEnableBackfaceCulling(); else rlDisableBackfaceCulling(); }
+        void mvp(const float *m) { glad_glUniformMatrix4fv(s.meshShader_.locs[RL_SHADER_LOC_MATRIX_MVP], 1, 0, m); }
+        void uniforms(const float *u) { glad_glUniform4fv(s.meshUniLoc_, gpumesh::kVec4s, u); }
+        void palette(const float *p) { glad_glUniform4fv(s.meshPalLoc_, gpumesh::kPalVec4s, p); }
+        void draw(long first, uint32_t n) { glad_glDrawArrays(0x0004 /* GL_TRIANGLES */, int(first), int(n)); }
+    };
 
     // The program (the draw shader's fragment shader `fs`, wotm_gpumesh's vertex shader) and the arena; without them, emitVerts draws
+    // The shadow silhouettes' coverage from the mesh arena (silFromArena, coverCasters); without it, or without a location for one of its
+    // uniforms, the silhouettes keep the CPU corners
+    Shader silShader_{};
+    int silMLoc_ = -1, silPalLoc_ = -1, silLightLoc_ = -1;
+    void loadSilhouetteShader() {
+        silShader_ = LoadShaderFromMemory(wotm_glsl::forTarget(gpumesh::silhouetteVertexShader(), WOTM_GLSL_ES).c_str(),
+                                          wotm_glsl::forTarget(gpumesh::silhouetteFragmentShader(), WOTM_GLSL_ES).c_str());
+        if (silShader_.id == 0 || silShader_.id == rlGetShaderIdDefault()) {
+            std::fprintf(stderr, "[native] GPU meshes: the silhouette shader did not build; silhouettes keep the CPU corners\n");
+            silShader_ = Shader{};
+            return;
+        }
+        auto loc = [this](const char *first, const char *bare) { const int l = GetShaderLocation(silShader_, first); return l >= 0 ? l : GetShaderLocation(silShader_, bare); };
+        silMLoc_ = loc("M[0]", "M");
+        silPalLoc_ = loc("Pal[0]", "Pal");
+        silLightLoc_ = loc("Light[0]", "Light");
+        if (silMLoc_ < 0 || silPalLoc_ < 0 || silLightLoc_ < 0) {
+            std::fprintf(stderr, "[native] GPU meshes: no location for the silhouette shader's M, Pal or Light; silhouettes keep the CPU corners\n");
+            UnloadShader(silShader_);
+            silShader_ = Shader{};
+        }
+    }
     void loadMeshShader(const char *fs, float gsTrunc) {
         meshShader_ = LoadShaderFromMemory(wotm_glsl::forTarget(gpumesh::vertexShader(), WOTM_GLSL_ES).c_str(), wotm_glsl::forTarget(fs, WOTM_GLSL_ES).c_str());
         if (meshShader_.id == 0 || meshShader_.id == rlGetShaderIdDefault() || !vs_.ok()) {
@@ -4979,6 +5075,7 @@ private:
         if (meshAlphaRefLoc_ >= 0) SetShaderValue(meshShader_, meshAlphaRefLoc_, &aref, SHADER_UNIFORM_FLOAT);
         const int tex0 = GetShaderLocation(meshShader_, "texture0");
         if (tex0 >= 0) SetShaderValue(meshShader_, tex0, &unit, SHADER_UNIFORM_INT);
+        loadSilhouetteShader();
         rlEnableShader(alphaShader_.id);
         glad_glGenVertexArrays(1, &meshVao_);
         glad_glGenBuffers(1, &meshVbo_);
@@ -5010,19 +5107,19 @@ private:
     }
     // Queues the chunk as a GPU mesh draw (true), or leaves it to emitVerts (false: no program, arena full). pal: the palette's matrices
     // (in.pm) that exist; tex: the texture the chunk's batch binds; envV: the list's environment map camera.
-    bool meshDraw(const EmitIn &in, const std::shared_ptr<const MeshData> &keep, size_t palN, unsigned tex, const EnvView &envV) {
-        if (meshShader_.id == 0 || meshOff_) return false;
-        const DrawItem &it = *in.it;
-        const MeshData *md = in.md;
+    // A mesh's triangles of `slot` (all of them unless `multi`; kSlotAll: every slot) in the arena, packed in the first time: null when
+    // they don't fit (the CPU path until the arena starts over)
+    static constexpr uint32_t kSlotAll = 32;
+    const MeshGpu *meshEntry(const MeshData *md, uint32_t slot, bool multi, const std::shared_ptr<const MeshData> &keep) {
         // mesh, slot and multi mixed with odd multipliers (a shift of the pointer alone collides, and a collision repacks both pieces)
-        const uint64_t key = uint64_t(reinterpret_cast<uintptr_t>(md)) * 0x9E3779B97F4A7C15ull ^ (uint64_t(in.slot) * 2 + uint64_t(in.multi)) * 0xC2B2AE3D27D4EB4Full;
+        const uint64_t key = uint64_t(reinterpret_cast<uintptr_t>(md)) * 0x9E3779B97F4A7C15ull ^ (uint64_t(slot) * 2 + uint64_t(multi)) * 0xC2B2AE3D27D4EB4Full;
         auto f = meshGpu_.find(key);
-        if (f == meshGpu_.end() || f->second.md != md || f->second.slot != in.slot || f->second.multi != in.multi) {
+        if (f == meshGpu_.end() || f->second.md != md || f->second.slot != slot || f->second.multi != multi) {
             MeshGpu g;
-            gpumesh::pack(md->tris, in.slot, in.multi, meshTmp_, g.runs);
+            gpumesh::pack(md->tris, slot, multi, meshTmp_, g.runs);
             g.off = meshArena_.alloc(meshTmp_.size(), meshLists_);
-            if (g.off < 0) return false;   // does not fit: the CPU path, until the arena starts over
-            g.md = md; g.slot = in.slot; g.multi = in.multi; g.keep = keep;
+            if (g.off < 0) return nullptr;
+            g.md = md; g.slot = slot; g.multi = multi; g.keep = keep;
             if (!meshTmp_.empty()) {
                 glad_glBindBuffer(0x8892, meshVbo_);
                 glad_glBufferSubData(0x8892, ptrdiff_t(size_t(g.off) * sizeof(gpumesh::MVtx)), ptrdiff_t(meshTmp_.size() * sizeof(gpumesh::MVtx)), meshTmp_.data());
@@ -5031,11 +5128,25 @@ private:
             if (drawProfOn()) drawProf().resUp += long(meshTmp_.size());
             f = meshGpu_.insert_or_assign(key, std::move(g)).first;
         }
-        if (f->second.runs.empty()) return true;   // nothing of this slot in the triangles (emitVerts would emit nothing either)
-        auto rec = std::make_shared<MeshRec>();
-        rec->off = f->second.off;
-        rec->runs = f->second.runs;
-        rec->tex = tex;
+        return &f->second;
+    }
+    bool meshDraw(const EmitIn &in, const std::shared_ptr<const MeshData> &keep, size_t palN, unsigned tex, const EnvView &envV) {
+        if (meshShader_.id == 0 || meshOff_) return false;
+        const DrawItem &it = *in.it;
+        const MeshData *md = in.md;
+        const MeshGpu *entry = meshEntry(md, in.slot, in.multi, keep);
+        if (!entry) return false;   // does not fit: the CPU path, until the arena starts over
+        if (entry->runs.empty()) return true;   // nothing of this slot in the triangles (emitVerts would emit nothing either)
+        if (nMeshRecs_ == meshRecs_.size()) meshRecs_.emplace_back();
+        const size_t recIdx = nMeshRecs_++;
+        MeshRec *rec = &meshRecs_[recIdx];   // reused: every field is set again
+        rec->u = gpumesh::Uniforms{};
+        rec->pal.clear();
+        rec->d.prog = meshShader_.id;
+        rec->d.vao = meshVao_;
+        rec->d.off = entry->off;
+        rec->d.runs = entry->runs;
+        rec->d.tex = tex;
         gpumesh::Uniforms &U = rec->u;
         const M4 &m = in.pm ? in.skinM : it.m;
         for (int r = 0; r < 4; ++r) U.row(r, m.m[r][0], m.m[r][1], m.m[r][2], 0.f);
@@ -5069,23 +5180,16 @@ private:
             for (size_t b = 0; b < std::min<size_t>(palN, 32); ++b)
                 std::memcpy(&rec->pal[b * 16], in.pm[b].m, 16 * sizeof(float));
         }
-        vs_.custom([this, rec](const float *mvp) {
-            glad_glUseProgram(meshShader_.id);
-            glad_glUniformMatrix4fv(meshShader_.locs[RL_SHADER_LOC_MATRIX_MVP], 1, 0, mvp);
-            glad_glUniform4fv(meshUniLoc_, gpumesh::kVec4s, &rec->u.u[0][0]);
-            if (!rec->pal.empty()) glad_glUniform4fv(meshPalLoc_, gpumesh::kPalVec4s, rec->pal.data());
-            glad_glBindVertexArray(meshVao_);
-            glad_glActiveTexture(0x84C0 /* GL_TEXTURE0 */);
-            glad_glBindTexture(0x0DE1 /* GL_TEXTURE_2D */, rec->tex);
-            bool cull = false;
-            for (const gpumesh::Run &r : rec->runs) {
-                if (r.cull != cull) { cull = r.cull; if (cull) rlEnableBackfaceCulling(); else rlDisableBackfaceCulling(); }
-                glad_glDrawArrays(0x0004 /* GL_TRIANGLES */, int(rec->off + long(r.start)), int(r.n));
-            }
-            if (cull) rlDisableBackfaceCulling();
+        rec->d.u = &rec->u.u[0][0];
+        rec->d.pal = rec->pal.empty() ? nullptr : rec->pal.data();
+        vs_.custom([this, recIdx](const float *mvp, bool fresh) {   // fits std::function's own storage: no allocation per piece
+            MeshRec &r = meshRecs_[recIdx];
+            r.d.mvp = mvp;
+            MeshGl gl{*this};
+            meshBinder_.draw(gl, r.d, fresh);
         });
-        for (const gpumesh::Run &r : rec->runs) meshVertsDrawn_ += long(r.n);
-        if (drawProfOn()) for (const gpumesh::Run &r : rec->runs) drawProf().resident += long(r.n);   // drawn without CPU vertex work
+        for (const gpumesh::Run &r : rec->d.runs) meshVertsDrawn_ += long(r.n);
+        if (drawProfOn()) for (const gpumesh::Run &r : rec->d.runs) drawProf().resident += long(r.n);   // drawn without CPU vertex work
         return true;
     }
     // Vertices of a drawList chunk (the slot's triangles and the object's sprites). Read-only: runs on the helper threads (JobPool)
@@ -5299,12 +5403,20 @@ public:
     bool segmentBlocked(const Ram &ram, const float a[3], const float b[3]) const { return bsp::segmentBlocked(ram, blockers, a, b); }
 private:
 
+    // whether a CONTROL node can block the chase camera's eye: near its monster (or no chase view: any)
+    bool nearChaseMonster(const Ram &ram, uint32_t node, const M4 &m) const {
+        if (!chaseView.on) return true;
+        float c[3], r;
+        worldSphere(ram, node, m, c, r);
+        return !(r > 0.f) || chasecam::nearMonster(chaseView, c, r);   // no usable radius: kept, as bsp::reaches tests it
+    }
+
     uint32_t ctrlChild(const Ram &ram, uint32_t node, const M4 &m) const {
         const uint32_t c1 = ram.u32(node + 4), c2 = ram.u32(node + 8);
         if (!eyeOk_) return c1;
         const uint32_t nvol = std::min<uint32_t>(ram.u8(node + 0xC), 16), vtype = ram.u8(node + 0xE);
         if (!nvol || !ram.ok(node, 0x20 + 4 * nvol)) return c1;
-        if (nativeEye.on) blockers.push_back({m, node});
+        if (nativeEye.on && nearChaseMonster(ram, node, m)) blockers.push_back({m, node});
         float eyeL[3];
         bsp::toLocal(m, eye_, eyeL);
         bool visible = true;
@@ -5340,11 +5452,18 @@ private:
     // radius goes by the matrix's largest scale.
     bool outOfView(const Ram &ram, uint32_t node, const M4 &m) const {
         if (!fovCull) return false;
-        float c[3], s2 = 0.f;
+        float c[3], r;
+        worldSphere(ram, node, m, c, r);
+        if (chaseView.on) return !chasecam::sees(chaseView, c, r);
+        static constexpr float kNoBox[3] = {0.f, 0.f, 0.f};
+        return !Particles::inViewVolume(ram, c, kNoBox, r * cullMargin, wide);
+    }
+    // The node's bounding sphere in the world: center +0x10, radius +0x1C by the matrix's largest scale
+    static void worldSphere(const Ram &ram, uint32_t node, const M4 &m, float c[3], float &r) {
+        float s2 = 0.f;
         xform(m, ram.f32(node + 0x10), ram.f32(node + 0x14), ram.f32(node + 0x18), c);
         for (int i = 0; i < 3; ++i) s2 = std::max(s2, m.m[i][0] * m.m[i][0] + m.m[i][1] * m.m[i][1] + m.m[i][2] * m.m[i][2]);
-        static constexpr float kNoBox[3] = {0.f, 0.f, 0.f};
-        return !Particles::inViewVolume(ram, c, kNoBox, ram.f32(node + 0x1C) * std::sqrt(s2) * cullMargin, wide);
+        r = ram.f32(node + 0x1C) * std::sqrt(s2);
     }
 
     bool already(uint32_t n) {

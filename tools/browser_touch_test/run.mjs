@@ -156,7 +156,7 @@ const scenarios = {
   async multitouch({ browser, url, rows }) {
     const p = await Phone.open(browser, { url, query: FIGHT, env: { PS2X_PADLOG: '1' } });
     await p.waitForFight();
-    check(rows, 'the controls are up and the game sees a pad named for the touch screen', (await p.overlayVisible()) && (await p.pad(0))?.id === 'Touch screen controls', JSON.stringify(await p.pad(0)));
+    check(rows, 'the controls are up and the game sees a pad named for the touch screen', (await p.overlayVisible()) && (await p.pad(0))?.id === 'Touch screen controls (PlayStation buttons)', JSON.stringify(await p.pad(0)));
     const logIndex = await p.logCount();
     await p.touch('touchStart', [{ id: 1, x: 150, y: 330 }]);
     for (let i = 1; i <= 6; i++) { await p.touch('touchMove', [{ id: 1, x: 150 + i * 14, y: 330 }]); await sleep(40); }
@@ -342,7 +342,7 @@ const scenarios = {
     check(rows, 'unplugging a pad shows a toast', /Controller disconnected: USB Gamepad/.test(await p.toastText()), await p.toastText());
     await p.page.evaluate(() => __unplug(0));
     await sleep(1500);
-    check(rows, 'with no pad left the touch controls return', (await p.overlayVisible()) && (await p.pad(0))?.id === 'Touch screen controls', JSON.stringify(await p.pad(0)));
+    check(rows, 'with no pad left the touch controls return', (await p.overlayVisible()) && (await p.pad(0))?.id === 'Touch screen controls (PlayStation buttons)', JSON.stringify(await p.pad(0)));
     check(rows, 'no page errors', p.errors.length === 0, p.errors.join('; '));
     void from2;
     await p.close();

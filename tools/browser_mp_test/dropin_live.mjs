@@ -1,6 +1,8 @@
 // ABOUTME: Drop-in on a live site: two headless, muted members join the global world (?world=1), and once their fight runs a third page
-// ABOUTME: joins it; prints when each page started the match. The takeover itself is in the server's journal (J<tag> takes seat N over).
-// Usage: node tools/browser_mp_test/dropin_live.mjs [--url https://playwotm.com/] [--join-after 25] [--run-after 40]
+// ABOUTME: joins it; passes only when the joiner restored a donor's state and its log says it took its seat over, with no desync.
+// Usage: node tools/browser_mp_test/dropin_live.mjs [--url https://playwotm.com/] [--join-after 25] [--run-after 40] [--browser chrome|firefox|chromium]
+//   --browser: chrome (default, the installed one) and firefox (Playwright's) draw on the real GPU, so a joiner can catch up; chromium
+//   (Playwright's) draws with SwiftShader
 import { launchBrowsers, loadPlaywright } from './lib/infra.mjs';
 
 const arg = (name, d) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : d);
@@ -37,12 +39,20 @@ try {
   while (Date.now() < until && !/\[net\] start/.test(text = await logOf(joiner))) await sleep(1000);
   const joined = /\[net\] start/.test(text);
   console.log(joined ? `J${tag} started the match: ${(/\[net\] start[^\n]*/.exec(text) || [''])[0]}` : `J${tag} never started the match`);
+  // the joiner restores a donor's state, catches up, and the server hands it the bot's seat: its log says so with the frame
+  const seated = /\[dropin\] seat \d+ is this player's from frame \d+[^\n]*/;
+  const seatBy = Date.now() + 120000;
+  while (joined && Date.now() < seatBy && !seated.test(text = await logOf(joiner))) await sleep(1000);
+  const restored = /\[dropin\] restored the state of frame \d+[^\n]*/.exec(text)?.[0];
+  const seat = seated.exec(text)?.[0];
+  console.log(restored ? `J${tag} ${restored}` : `J${tag} never restored a state`);
+  console.log(seat ? `J${tag} took its seat over: ${seat}` : `J${tag} never took its seat over`);
   await sleep(runAfter * 1000);
   const texts = await Promise.all(pages.map((p) => logOf(p.page)));
   const desync = texts.some((t) => /state differs|desync/i.test(t));
   console.log(desync ? 'a page reported a desync' : 'no page reported a desync');
-  ok = joined && !desync;
-  console.log(`names: M1-${tag} M2-${tag} J${tag} (look for "J${tag} takes seat" in the server's journal)`);
+  ok = joined && !!restored && !!seat && !desync;
+  console.log(`names: M1-${tag} M2-${tag} J${tag} (the server's journal shows the same takeover as "J${tag} takes seat N over")`);
 } finally {
   await browser.close().catch(() => {});
 }

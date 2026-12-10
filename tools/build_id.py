@@ -34,7 +34,7 @@ PRESENTATION = (
     'native/wotm_native.hpp', 'native/wotm_fx.hpp', 'native/wotm_gs.hpp', 'native/wotm_glsl.hpp', 'native/wotm_interp.hpp',
     'native/wotm_msaa.hpp', 'native/wotm_preview.hpp', 'native/wotm_flame.hpp', 'native/wotm_texmods.hpp', 'native/wotm_glad_web.cpp',
     'native/wotm_silhouette.hpp', 'native/wotm_gpupass.hpp', 'native/wotm_dust.hpp', 'native/wotm_dust_gpu.hpp',
-    'native/wotm_flare_gpu.hpp', 'native/wotm_part_gpu.hpp', 'native/wotm_chasecam.hpp', 'native/wotm_bsp.hpp', 'native/wotm_gpumesh.hpp',
+    'native/wotm_flare_gpu.hpp', 'native/wotm_part_gpu.hpp', 'native/wotm_chasecam.hpp', 'native/wotm_bsp.hpp', 'native/wotm_gpumesh.hpp', 'native/wotm_shadowkey.hpp',
     'native/wotm_fileview.hpp',
     # a thin player's local camera: the copy's orbit report and the drawn camera turned ahead of it (the turn per input is the orbit's own,
     # wotm_orbitturn.hpp)
@@ -45,6 +45,8 @@ PRESENTATION = (
     'native/wotm_framephase.hpp', 'native/wotm_windowfit.hpp', 'native/wotm_pauseview.hpp', 'native/wotm_latency.hpp',
     # the browser's sound output: the AudioWorklet and the ring the engine's mixed frames go through (the engine's state is in wotm_snd.hpp)
     'native/wotm_snd_web.hpp',
+    # raylib's audio device opened on first use: output only, no game state
+    'native/wotm_lazydevice.hpp',
     # the autosave icon: spins in a corner of the window; it only reads the save counter and the disc's ICON.ICO
     'native/wotm_saveicon.hpp',
     # the score the page's result card reads: it only reads guest RAM and publishes copies for the page
@@ -54,6 +56,8 @@ PRESENTATION = (
     # the bytes of a recorded frame of drawing for thin spectators (its reader and writer only; wotm_thin.inc, which stops a thin
     # spectator's game, is in SIMULATION)
     'native/wotm_scenestream.hpp',
+    # a thin frame's area of interest: what of the copy's drawing stays out of a seat's frame (wotm_thin.inc cuts with it)
+    'native/wotm_aoi.hpp',
     # drawn screens: the menu font, the legend and prompts (not the map editor's view, which hands the pad to the free camera, nor the
     # training view, which resets the training state it shares with the hooks)
     'native/runtime/wotm_menufont.inc', 'native/runtime/wotm_legend.inc', 'native/runtime/wotm_prompts.inc',

@@ -36,6 +36,16 @@ template <class F> inline void track(F f)
     if (g_track)
         f(g_live);
 }
+// and where the game placed each sound it plays: calcDualMonoMixVolPan's arguments, paired with the calls after it that pass on the volume
+// and pan it computed (wotm_soundstream.hpp LastPlace), so a thin spectator hears it mixed for its own seat's listener
+static wotm::soundstream::LastPlace g_lastPlace;
+static PS2Runtime::RecompiledFunction g_origMixVolPan = nullptr;
+// a call that plays or sets sound `h` with this volume and pan: placed when it passes on what the game computed just before, else not
+inline void placeIfComputed(uint32_t h, int32_t vol, int32_t pan)
+{
+    if (g_track && h)
+        g_live.placeBy(h, vol, pan, g_lastPlace);
+}
 
 inline uint32_t arg(R5900Context *ctx, int i) { return getRegU32(ctx, 4 + i); }   // a0..a3, t0..t3 (EABI: 8 in registers)
 inline int32_t sarg(R5900Context *ctx, int i) { return static_cast<int32_t>(getRegU32(ctx, 4 + i)); }
@@ -123,11 +133,12 @@ void startSoundSystem(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
     const bool ok = Engine::get().startOutput();
     if (Engine::get().hasSink() && !Engine::get().frameLocked())   // the browser's worklet, not locked to the game frame: a thread keeps it fed
-        Engine::get().startOutputThread(4800);   // 100 ms ahead
+        Engine::get().startOutputThread(wotm::snd::web::kAheadFree);   // 100 ms ahead
     std::fprintf(stderr, "[snd] snd_StartSoundSystem: native sound %s\n", ok ? "on (48 kHz)" : "has NO audio output (did InitAudioDevice fail?)");
     if (const char *m = std::getenv("WOTM_MUTE"); m && m[0] == '1')   // raylib's master volume: sound and movies
     {
-        SetMasterVolume(0.0f);
+        if (IsAudioDeviceReady())   // not in the browser, where the worklet's gain below is the mute and raylib's device is not open
+            SetMasterVolume(0.0f);
 #ifdef __EMSCRIPTEN__
         wotm::snd::web::setGain(0.0f);   // the worklet output is not raylib's
 #endif
@@ -194,6 +205,7 @@ inline uint32_t playFromArgs(R5900Context *ctx)
     SND_LOG("Play bank %#x sound %d vol %#x pan %d pm %d pb %d -> %u\n", arg(ctx, 0), sarg(ctx, 1), sarg(ctx, 2), sarg(ctx, 3),
             sarg(ctx, 4), sarg(ctx, 5), h);
     track([&](auto &t) { t.play(h, Engine::get().bankLsn(arg(ctx, 0)), sarg(ctx, 1), sarg(ctx, 2), sarg(ctx, 3), sarg(ctx, 4), sarg(ctx, 5)); });
+    placeIfComputed(h, sarg(ctx, 2), sarg(ctx, 3));
     return h;
 }
 void playSound(uint8_t *, R5900Context *ctx, PS2Runtime *) { setReturnU32(ctx, playFromArgs(ctx)); }
@@ -248,6 +260,7 @@ void setVolPan(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
     Engine::get().setVolPan(arg(ctx, 0), sarg(ctx, 1), sarg(ctx, 2));
     track([&](auto &t) { t.volPan(arg(ctx, 0), sarg(ctx, 1), sarg(ctx, 2)); });
+    placeIfComputed(arg(ctx, 0), sarg(ctx, 1), sarg(ctx, 2));
 }
 void setPitchBend(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
@@ -264,6 +277,8 @@ void setParams(uint8_t *, R5900Context *ctx, PS2Runtime *)
 {
     Engine::get().setParams(arg(ctx, 0), arg(ctx, 1), sarg(ctx, 2), sarg(ctx, 3), sarg(ctx, 4), sarg(ctx, 5));
     track([&](auto &t) { t.params(arg(ctx, 0), arg(ctx, 1), sarg(ctx, 2), sarg(ctx, 3), sarg(ctx, 4), sarg(ctx, 5)); });
+    if (arg(ctx, 1) & 5u)   // the volume or the pan (a call with one of them only is no placement's)
+        placeIfComputed(arg(ctx, 0), (arg(ctx, 1) & 1u) ? sarg(ctx, 2) : -1, (arg(ctx, 1) & 4u) ? sarg(ctx, 3) : -1);
 }
 void setParamsCB(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
 {
@@ -295,6 +310,22 @@ void stopAllStreams(uint8_t *, R5900Context *, PS2Runtime *)
     SND_LOG("StopAllStreams\n");
     Engine::get().stopAllStreams();
     track([&](auto &t) { t.stopAllStreams(); });
+}
+// calcDualMonoMixVolPan(pos, minDist, maxDist, &vol, &pan, mute): the game's own, unchanged; then the placement it computed, kept for
+// the calls after it (g_lastPlace). Only while sounds are tracked (the copy, the round trip)
+void mixVolPan(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+{
+    const uint32_t pos = arg(ctx, 0) & PS2_RAM_MASK, volAt = arg(ctx, 3) & PS2_RAM_MASK, panAt = arg(ctx, 4) & PS2_RAM_MASK;
+    const bool inRam = pos <= PS2_RAM_SIZE - 12u && volAt <= PS2_RAM_SIZE - 4u && panAt <= PS2_RAM_SIZE - 4u;
+    wotm::soundstream::Place p;
+    p.minDist = sarg(ctx, 1), p.maxDist = sarg(ctx, 2);
+    if (inRam)
+        std::memcpy(p.pos, rdram + pos, sizeof p.pos);   // where the sound is as the game is asked
+    g_origMixVolPan(rdram, ctx, rt);
+    int32_t vol = 0, pan = 0;
+    if (inRam)
+        std::memcpy(&vol, rdram + volAt, sizeof vol), std::memcpy(&pan, rdram + panAt, sizeof pan);
+    g_lastPlace.computed(p, vol, pan);   // (outside RAM: volume 0, no placement)
 }
 // Streaming init: doesn't set the lib's gStreamingInited, so snd_StreamSafeCd* keep going straight to sceCdRead
 void initVagStreaming(uint8_t *, R5900Context *ctx, PS2Runtime *) { setReturnS32(ctx, 1); }
@@ -448,6 +479,8 @@ void wotmSndInstall(PS2Runtime &runtime)
     };
     for (const H &h : hooks)
         runtime.registerFunction(h.addr, h.fn);
+    if (g_track && (g_origMixVolPan = runtime.lookupFunction(wotm::fn::calcDualMonoMixVolPan__FP8_fvectoriiRiT3Pi)))
+        runtime.registerFunction(wotm::fn::calcDualMonoMixVolPan__FP8_fvectoriiRiT3Pi, &mixVolPan);
     g_origLoadModule = runtime.lookupFunction(wotm::fn::sceSifLoadModule);   // sceSifLoadModule (runtime stub)
     if (g_origLoadModule)
         runtime.registerFunction(wotm::fn::sceSifLoadModule, hostLeaf<loadModule>);
@@ -469,6 +502,11 @@ void wotmSoundMixUnheard(bool on)
 {
     wotm::snd::Engine::get().setMixUnheard(on);
 }
+// WOTM_SIMAB=sndstep: an unheard frame's voices advance one sample at a time (true) or in stretches (false, the default)
+void wotmSoundUnheardBySample(bool on)
+{
+    wotm::snd::Engine::get().setUnheardBySample(on);
+}
 // WOTM_SND_BANKCHURN=<frame>: a check for rollback across sound bank changes. At that fight frame the engine loads one more copy of the
 // bank the game loaded last, and 3 frames later unloads it. The game never holds its handle, so the fight plays on unchanged, but a
 // state kept before the frame and restored after it must bring the banks back as they were (the redone frames run the same calls again)
@@ -489,9 +527,11 @@ wotm::rollback::Piece wotmSoundRollbackPiece() { return wotm::snd::Engine::get()
 bool wotmSoundStreamsLoaded() { return wotm::snd::Engine::get().streamsLoaded(); }
 // The present (wotm_present.inc): a stage was drawn for the first time, so the music started with it may load
 void wotmSoundStageOnScreen() { wotm::snd::Engine::get().stageOnScreen(); }
-// Thin spectators (wotm_thin.inc): what the game has playing now, for the frame the copy sends (what ended since is taken out)
+// Thin spectators (wotm_thin.inc): what the game has playing now, for the frame the copy sends (what ended since is taken out). The
+// frame ends here: a placement computed in it serves no later call
 const wotm::soundstream::State &wotmSoundLive()
 {
+    wotm_snd_hooks::g_lastPlace.newFrame();
     wotm_snd_hooks::g_live.prune([](uint32_t h) { return wotm::snd::Engine::get().playing(h); });
     return wotm_snd_hooks::g_live.state();
 }
@@ -527,6 +567,7 @@ void wotmSndInstall(PS2Runtime &)
 }
 void wotmSoundFrame(unsigned, bool) {}
 void wotmSoundMixUnheard(bool) {}
+void wotmSoundUnheardBySample(bool) {}
 void wotmSoundBankChurn(uint32_t) {}
 #if __has_include("wotm_rollback.hpp")
 #include "wotm_rollback.hpp"

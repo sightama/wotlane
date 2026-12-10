@@ -1,17 +1,19 @@
 // ABOUTME: Thin spectators (docs/investigacoes/2026-12-06/thin-client): the captured frame's drawing recorded as bytes and played back,
 // ABOUTME: the server's copy sending it (WOTM_THIN_STREAM), a spectator drawing it with no game (WOTM_THIN), a round-trip check (WOTM_THIN_SELFTEST).
 #include <deque>
+#include <map>
 #include <mutex>
 
 #include "wotm_scenestream.hpp"
 #include "wotm_soundstream.hpp"   // what the copy's game has playing (wotm_snd.inc: wotmSoundLive, wotmSoundFollow)
 #include "wotm_net_scenezip.hpp"   // the round trip measures the frames packed as the server packs them for a thin spectator
+#include "wotm_aoi.hpp"   // each seat's frame cut to its area of interest (WOTM_THIN_AOI)
 #include "wotm_orbitahead.hpp"   // a thin player's local camera: the copy's orbit report, and the turn of its samples
 #include "wotm_mouse.hpp"   // and the mouse that turns it (the window captures the cursor while asked)
 
 // the match connection (wotm_overrides.cpp, wotm_sync::g_net): the copy's drawing out, a thin spectator's in
 void wotmNetSendScene(uint32_t frame, const std::vector<uint8_t> &bytes, uint8_t seat);   // a frame drawn for that seat's view
-uint8_t wotmNetSceneSeats();             // the copy: the seats thin spectators follow (bit n: seat n), as the server says
+uint32_t wotmNetSceneSeats();            // the copy: the seats thin spectators follow (bit n: seat n), as the server says
 bool wotmThinSample();                   // wotm_overrides.cpp: a thin player's pad sample for the next sealed frame, when due
 // the copy: camera `view`'s orbit this frame and the player it follows (wotm_orbit.inc report); false when the orbit is off
 bool wotmOrbitReport(int view, int &slot, wotm::orbitturn::Report &r);
@@ -31,6 +33,7 @@ bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes, uint8_t &sea
 bool wotmNetRunning();
 uint64_t wotmNetSceneWireBytes();      // a thin spectator's frames of drawing as they came, packed (MatchClient::sceneStats)
 uint64_t wotmNetSceneUnopened();       // and whole frames that did not open
+void wotmRequestStop();                // wotm_overrides.cpp: the game stops (as the window's close button does)
 namespace wotm_live   // wotm_framecapture.inc: the game text the font hooks sent last, and a thin spectator's in its place
 {
 static bool liveText(std::vector<wotm::TextQuad> &out);
@@ -44,6 +47,7 @@ namespace wotm
 // added to one of these structs must be added here, or a thin spectator draws without it (the sizes below stop the build until then)
 template <class S, class T> using IfIs = std::enable_if_t<std::is_same_v<std::remove_const_t<S>, T>>;
 using scenestream::half;
+using scenestream::halfOr;
 using scenestream::sixteenths;
 
 // an affine matrix in halves and sixteenths, any other whole (scenestream::matrix)
@@ -72,8 +76,9 @@ template <class A, class S> IfIs<S, ScreenRect> io(A &a, S &s)
 }
 // every field but the matrix and the palette (recordItems: the matrix quantized or whole by list, the palette once per frame in a table,
 // since several items share one block). The object-space lights go only with an item that has its own (ownLight), and the point lights
-// only up to ptN: the drawing reads no others, and the reader reads them after the field that says so. The fade stays whole (just under
-// 1 is the translucent pass), and so does the UV offset (an animation channel's value, not wrapped: a half loses its phase)
+// only up to ptN: the drawing reads no others, and the reader reads them after the field that says so; their position and falloff go
+// whole when a half cannot hold them (halfOr). The fade stays whole (just under 1 is the translucent pass), and so does the UV offset (an
+// animation channel's value, not wrapped: a half loses its phase)
 template <class A, class S> IfIs<S, DrawItem> io(A &a, S &s)
 {
     a(s.node), a(s.animPkt), a(s.lodIdx), a(s.blend), a(s.fade), a(s.uvOff), half(a, s.color), half(a, s.spec), a(s.ownLight);
@@ -84,7 +89,7 @@ template <class A, class S> IfIs<S, DrawItem> io(A &a, S &s)
         if (s.ptN > 3)   // the game has three (Scene::objectPointLights)
             a.fail();
     for (int i = 0; i < std::min<int>(s.ptN, 3); ++i)
-        half(a, s.ptRel[i]), half(a, s.ptCol[i]), half(a, s.ptFall[i]);
+        halfOr(a, s.ptRel[i]), half(a, s.ptCol[i]), halfOr(a, s.ptFall[i]);
     a(s.palBlk);
 }
 template <class A, class S> IfIs<S, FxSystem> io(A &a, S &s) { a(s.base), a(s.index), a(s.type), a(s.n), a(s.key); }
@@ -135,11 +140,11 @@ namespace wotm_thin
 // Seats thin spectators follow (bit n: seat n), as the copy draws them: the server says which (wotmNetSceneSeats), or WOTM_THIN_SEATS in
 // the round trip. Seat 0 is the copy's own view, always drawn; seats 1 to 3 are its game views 1 to 3, whose HUD the capture keeps apart
 // for them (seatHud: wotm_framecapture.inc; only in a game with a local view, as the copy is)
-static uint8_t g_seats = 0;
+static uint32_t g_seats = 0;
 inline bool seatHud(int view) { return view >= 1 && view < 4 && ((g_seats >> view) & 1u) && wotm_live::localView() >= 0; }
-// Seats 5 to 8 (k 0 to 3) have no game view: a followed one's frame is the chase camera's, which the capture draws for it into g_chase
-inline bool chaseWanted(int k) { return k >= 0 && k < 4 && ((g_seats >> (4 + k)) & 1u); }
-static std::shared_ptr<wotm::Snapshot> g_chase[4];
+// Seats 5 to 16 (k 0 to 11) have no game view: a followed one's frame is the chase camera's, which the capture draws for it into g_chase
+inline bool chaseWanted(int k) { return k >= 0 && k < wotm::chasecam::kSeats && ((g_seats >> (4 + k)) & 1u); }
+static std::shared_ptr<wotm::Snapshot> g_chase[wotm::chasecam::kSeats];
 static double g_chaseMs = 0;   // the capture's time drawing them (the round trip's report), and how many
 static unsigned g_chaseFrames = 0;
 using wotm::scenestream::In;
@@ -190,29 +195,39 @@ static void recordRange(Out &o, const uint8_t *fxRam, uint32_t at, uint32_t n, w
         holds == wotm::FxBytes::positions ? wotm::particlePos(o, v) : wotm::particleVel(o, v);
     }
 }
-static void playRange(In &in, uint8_t *fxRam, uint32_t fxRamSize)
+// a range read back, its bytes as they go into the particle RAM (played: applied only once the whole frame was read)
+struct PlayedRange
+{
+    uint32_t at = 0;
+    std::vector<uint8_t> bytes;
+};
+static void playRange(In &in, uint32_t fxRamSize, std::vector<PlayedRange> &ranges)
 {
     uint32_t at = 0, n = 0;
     uint8_t holds = 0;
     in(at), in(n), in(holds);
-    if (at < 0x1000 || at > fxRamSize || n > fxRamSize - at || holds > static_cast<uint8_t>(wotm::FxBytes::velocities) ||
-        (holds != 0 && n % 16u))
+    if (at < 0x1000 || at > fxRamSize || n == 0 || n > fxRamSize - at || holds > static_cast<uint8_t>(wotm::FxBytes::velocities) ||   // (the capture sends none of no bytes)
+        (holds != 0 && n % 16u) || (holds == 0 ? n : n / 4u) > in.left())   // (a quantized vector takes at least 4 bytes)
         return in.fail();
+    PlayedRange r;
+    r.at = at;
+    r.bytes.resize(n);
     if (holds == 0)
-        return in.bytes(fxRam + at, n);
-    for (uint32_t i = 0; i < n && in.ok(); i += 16u)
+        in.bytes(r.bytes.data(), n);
+    for (uint32_t i = 0; holds != 0 && i < n && in.ok(); i += 16u)
     {
         float v[4];
         holds == static_cast<uint8_t>(wotm::FxBytes::positions) ? wotm::particlePos(in, v) : wotm::particleVel(in, v);
-        if (in.ok())
-            std::memcpy(fxRam + at + i, v, sizeof v);
+        std::memcpy(r.bytes.data() + i, v, sizeof v);
     }
+    if (in.ok())
+        ranges.push_back(std::move(r));
 }
 
 // A thin spectator's copy of the particle RAM (the round trip's too): played frames write what their particles' drawing reads into it
 static uint8_t *particleRam()
 {
-    static const std::unique_ptr<uint8_t[]> ram(new uint8_t[PS2_RAM_SIZE]());
+    static const std::unique_ptr<uint8_t[]> ram(new uint8_t[wotm::Particles::kShadowBytes]());
     return ram.get();
 }
 // a count read from the bytes, refused past what they could hold (every element takes more than a byte); the elements are then read
@@ -279,6 +294,7 @@ struct Sections
 {
     enum Part { kPalettes, kItems, kSprites, kShadows, kRects, kPolys, kText, kParticles, kSound, kRest, kParts };
     size_t end[kParts] = {}, count[kParts] = {};
+    size_t rangesAt = 0, rangesEnd = 0;   // the particle RAM ranges: from their count to the end of the last one
 };
 
 // What a thin frame carries besides the snapshot: the game text the font hooks sent last, what the game has playing, and its seat's
@@ -329,7 +345,7 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     mark(Sections::kShadows, s.shadows.size());
     // the fades, and the enemy bars of the copy's own view: its game builds bars for each of its views, and a thin spectator draws
     // one (in a frame of a shared view, as the present picks them)
-    // (a chase seat's HUD block, bars 4 to 7, only in that seat's own frame)
+    // (a chase seat's HUD block, bars 4 to 15, only in that seat's own frame)
     auto drawn = [&](const wotm::ScreenRect &r) {
         return r.barView < 0 || r.barView == view || (r.barView < 4 && (view < 0 || !s.vctx.shared()));
     };
@@ -351,9 +367,14 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     size_t particles = 0;
     if (!fx.empty())
         wotm::Particles::forEachRange(fxRam, fx, false, [&](uint32_t, uint32_t, wotm::FxBytes) { ++ranges; });
-    o(fx), o(ranges);
+    o(fx);
+    if (sections)
+        sections->rangesAt = o.size();
+    o(ranges);
     if (!fx.empty())
         wotm::Particles::forEachRange(fxRam, fx, false, [&](uint32_t at, uint32_t n, wotm::FxBytes holds) { recordRange(o, fxRam.p, at, n, holds); });
+    if (sections)
+        sections->rangesEnd = o.size();
     for (const wotm::FxSystem &f : fx)
         particles += static_cast<size_t>(std::max(f.n, 0));
     o(s.fxCam);   // the camera the particle RAM was built with, when it is not the frame's (a chase view)
@@ -367,7 +388,7 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     return o.take();
 }
 
-// Seat `seat`'s frame: 1 to 3, the copy's game view of that number, with its HUD (the capture keeps it for a followed seat); 4 to 7, the
+// Seat `seat`'s frame: 1 to 3, the copy's game view of that number, with its HUD (the capture keeps it for a followed seat); 4 to 15, the
 // chase camera's scene (g_chase, moved out when nothing else holds it), with its particles turned to it (fxCam) and, in a frame whose
 // view is whole (a grapple, the victory pose), the frame-wide fades, as a player of that seat sees them. And the frame's enemy bars of
 // that seat, its anchors and particle RAM
@@ -380,7 +401,7 @@ static bool seatSnapshot(const wotm::Snapshot &s, int seat, wotm::Snapshot &out)
             return false;
         out = *view;
     }
-    else if (seat >= 4 && seat <= 7)
+    else if (seat >= 4 && seat < 4 + wotm::chasecam::kSeats)
     {
         std::shared_ptr<wotm::Snapshot> &chase = g_chase[seat - 4];
         if (!chase)
@@ -399,11 +420,19 @@ static bool seatSnapshot(const wotm::Snapshot &s, int seat, wotm::Snapshot &out)
     for (const wotm::ScreenRect &r : s.screenRects)
         if (r.barView == seat)
             out.screenRects.push_back(r);
-    out.anchors = s.anchors;
+    if (seat <= 3)   // a game view's bars over the enemies follow their health icons (a chase view has none)
+        out.anchors = s.anchors;
     out.fxRam = s.fxRam, out.fxRamSize = s.fxRamSize;
     out.fields = s.fields, out.paused = s.paused, out.hostT = s.hostT;
     return true;
 }
+
+// What a recorded frame never holds more of (the capture keeps to kMaxPendingBars and kMaxPendingAnchors, wotm_framecapture.inc): a
+// played frame with more is refused, so a frame that is not the copy's cannot make the drawing that much work
+constexpr size_t kMaxRects = 8192, kMaxPolys = 8192, kMaxText = 8192, kMaxAnchors = 128, kMaxPalettes = 4096;
+constexpr size_t kPaletteMatrices = 32;   // a skinned item's bones index 32 (DrawItem::pal)
+// the particle RAM ranges Particles::forEachRange gives a frame at most: 15 the drawing always reads, and up to 8 per system of fx[]
+constexpr size_t kMaxRanges = 15 + 8 * wotm::fxaddr::count;
 
 // back into a snapshot; false (and `s` not to be drawn) for bytes that are not a whole recorded frame
 // false for another build's layout (`otherLayout` then true): its records are not this build's to read
@@ -415,13 +444,15 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSo
     in(magic), in(shape);
     if (otherLayout)
         *otherLayout = in.ok() && magic == kMagic && shape != layout();
-    if (magic != kMagic || shape != layout() || !count(in, n))
+    if (magic != kMagic || shape != layout() || !count(in, n) || n > kMaxPalettes)
         return false;
     std::vector<std::shared_ptr<Palette>> pals;
     for (uint32_t i = 0; i < n && in.ok(); ++i)
     {
         auto p = std::make_shared<Palette>();
         in(*p);
+        if (p->size() != kPaletteMatrices)   // every bone a skinned item's codes index
+            in.fail();
         pals.push_back(std::move(p));
     }
     playItems(in, s.items, pals, kWorld);
@@ -438,31 +469,44 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSo
         s.shadows.push_back(std::move(b));
     }
     in(s.screenRects), in(s.screenPolys), in(more.text);
+    if (s.screenRects.size() > kMaxRects || s.screenPolys.size() > kMaxPolys || more.text.size() > kMaxText)
+        in.fail();
     // the particle RAM ranges go into this spectator's own copy of the RAM (never the game's), and its drawing reads a shadow copy of it
     in(s.fx);
-    for (const wotm::FxSystem &f : s.fx)   // a system of fx[], with no more particles than the capture keeps
-        if (f.index >= wotm::fxaddr::count || f.base != wotm::fxaddr::fx + f.index * wotm::fxaddr::stride || f.n < 0 || f.n > 1024)
+    std::vector<bool> seen(wotm::fxaddr::count);
+    for (const wotm::FxSystem &f : s.fx)   // a system of fx[] once, with no more particles than the capture keeps
+    {
+        if (f.index < 0 || f.index >= static_cast<int>(wotm::fxaddr::count) || seen[static_cast<size_t>(f.index)] ||
+            f.base != wotm::fxaddr::fx + f.index * wotm::fxaddr::stride || f.n < 0 || f.n > 1024)
+        {
             in.fail();
-    if (!count(in, n))
+            break;
+        }
+        seen[static_cast<size_t>(f.index)] = true;
+    }
+    if (!count(in, n) || n > kMaxRanges)
         return false;
-    uint8_t *fxRam = particleRam();
+    std::vector<PlayedRange> ranges;
     for (uint32_t i = 0; i < n && in.ok(); ++i)
-        playRange(in, fxRam, PS2_RAM_SIZE);
+        playRange(in, wotm::Particles::kShadowBytes, ranges);
     in(s.fxCam);
     in(more.sound);
     in(more.turn);
     in(s.anchors), in(s.lights), in(s.fog), in(s.cam), in(s.vctx);
     in(s.g), in(s.fields), in(s.culled), in(s.valid), in(s.paused);
-    if (!in.done())
+    if (s.anchors.size() > kMaxAnchors || !in.done())
         return false;
+    uint8_t *fxRam = particleRam();   // the whole frame read: its particle bytes go in
+    for (const PlayedRange &r : ranges)
+        std::memcpy(fxRam + r.at, r.bytes.data(), r.bytes.size());
     // shadowRam writes the views' previous matrices over their range: the copy's, which came in it. Without a shadow copy (all of them
     // still held) no particles: the drawing would read the game's RAM, stopped at the fight's first frame
     if (!s.fx.empty())
-        s.fxRam = wotm::Particles::shadowRam(wotm::Ram{fxRam, PS2_RAM_SIZE}, s.fx,
+        s.fxRam = wotm::Particles::shadowRam(wotm::Ram{fxRam, wotm::Particles::kShadowBytes}, s.fx,
                                              reinterpret_cast<const float *>(fxRam + wotm::fxaddr::viewPrevMat));
     if (!s.fxRam)
         s.fx.clear();
-    s.fxRamSize = s.fxRam ? PS2_RAM_SIZE : 0;
+    s.fxRamSize = s.fxRam ? wotm::Particles::kShadowBytes : 0;
     s.fxDust = s.fxRam != nullptr;   // the dust texture's inputs came in the ranges
     return true;
 }
@@ -571,19 +615,204 @@ static void drawEcho(const Rectangle &frame, int r)
     }
 }
 
-// A captured frame on its way to the present (wotmCollectFrame): the copy sends it; the round-trip check swaps it for what came back
-static void captured(wotm::Snapshot &s)
+// WOTM_THIN_HOSTILE=1 with the round trip (tools/thin_hostile_selftest.sh): once, frames made hostile from this one, each with one
+// thing the copy never records, must be refused with the particle RAM a thin spectator keeps left as it was, and this one must play.
+// One line per case, then the game stops
+static void hostileSelfTest(const wotm::Snapshot &s, const TextAndSound &more, int view)
+{
+    int right = 0, cases = 0;
+    auto ramHash = [] {
+        const uint8_t *r = particleRam();
+        uint64_t h = 1469598103934665603ull;
+        for (size_t i = 0; i + 8 <= wotm::Particles::kShadowBytes; i += 8)
+        {
+            uint64_t v;
+            std::memcpy(&v, r + i, sizeof v);
+            h = (h ^ v) * 1099511628211ull;
+        }
+        return h;
+    };
+    auto expect = [&](const char *name, const std::vector<uint8_t> &bytes, bool plays) {
+        const uint64_t before = ramHash();
+        wotm::Snapshot back;
+        TextAndSound backMore;
+        const bool played = play(bytes, back, backMore);
+        const bool kept = played || ramHash() == before;
+        const bool ok = played == plays && kept;
+        right += ok ? 1 : 0, ++cases;
+        std::fprintf(stderr, "[thin] hostile frame: %s: %s%s%s\n", name, played ? "played" : "refused", kept ? "" : ", the particle RAM changed",
+                     ok ? "" : (plays ? ": FAILED, expected played" : ": FAILED, expected refused with the particle RAM as it was"));
+    };
+    Sections sections;
+    const std::vector<uint8_t> own = record(s, more, view, &sections);
+    // cut short after its particles first: the particle RAM still holds the frame before's, which these would change
+    expect("cut short after its particles", std::vector<uint8_t>(own.begin(), own.begin() + static_cast<ptrdiff_t>(sections.end[Sections::kParticles])),
+           false);
+    expect("the game's frame", own, true);
+    {
+        wotm::Snapshot h = s;
+        bool any = false;
+        for (wotm::DrawItem &d : h.items)
+            if (d.pal && !any)
+            {
+                auto p = std::make_shared<Palette>(*d.pal);
+                p->resize(31);
+                d.pal = p, any = true;
+            }
+        if (any)
+            expect("a palette of 31 matrices (bones index 32)", record(h, more, view), false);
+    }
+    if (!s.fx.empty())
+    {
+        wotm::Snapshot h = s;
+        h.fx.push_back(h.fx.front());
+        expect("a particle system twice", record(h, more, view), false);
+    }
+    {
+        wotm::Snapshot h = s;
+        h.fx.clear();
+        for (uint32_t i = 0; i <= wotm::fxaddr::count; ++i)
+        {
+            wotm::FxSystem f{};
+            f.index = static_cast<int>(i % wotm::fxaddr::count);
+            f.base = wotm::fxaddr::fx + static_cast<uint32_t>(f.index) * wotm::fxaddr::stride;
+            h.fx.push_back(f);
+        }
+        expect("more particle systems than fx[] has", record(h, more, view), false);
+    }
+    {
+        wotm::Snapshot h = s;
+        h.screenRects.resize(kMaxRects + 1);
+        expect("more bars and fades than a frame holds", record(h, more, -1), false);
+    }
+    {
+        wotm::Snapshot h = s;
+        h.screenPolys.resize(kMaxPolys + 1);
+        expect("more HUD polygons than a frame holds", record(h, more, view), false);
+    }
+    {
+        TextAndSound m = more;
+        m.text.resize(kMaxText + 1);
+        expect("more text than a frame holds", record(s, m, view), false);
+    }
+    {
+        wotm::Snapshot h = s;
+        h.anchors.resize(kMaxAnchors + 1);
+        expect("more health icons than a frame holds", record(h, more, view), false);
+    }
+    // the game's frame with other particle RAM ranges in place of its own: `ranges` empty ones (at, n 0) or of one raw byte
+    auto withRanges = [&](uint32_t ranges, uint32_t bytes) {
+        Out o;
+        o(ranges);
+        const uint8_t one = 0;
+        for (uint32_t i = 0; i < ranges; ++i)
+        {
+            o(0x10000u + i), o(bytes), o(static_cast<uint8_t>(wotm::FxBytes::raw));
+            if (bytes)
+                o.bytes(&one, 1);
+        }
+        const std::vector<uint8_t> mid = o.take();
+        std::vector<uint8_t> h(own.begin(), own.begin() + static_cast<ptrdiff_t>(sections.rangesAt));
+        h.insert(h.end(), mid.begin(), mid.end());
+        h.insert(h.end(), own.begin() + static_cast<ptrdiff_t>(sections.rangesEnd), own.end());
+        return h;
+    };
+    expect("no particle RAM ranges (the frame put together this way plays)", withRanges(0, 0), true);
+    expect("a particle RAM range of no bytes", withRanges(1, 0), false);
+    expect("more particle RAM ranges than a frame holds", withRanges(static_cast<uint32_t>(kMaxRanges) + 1u, 1), false);
+    std::fprintf(stderr, "[thin] hostile frames: %d of %d cases right\n", right, cases);
+    wotmRequestStop();
+}
+
+// Seat `seat`'s monster (TheGame::m_monsters[seat]: seats 1 to 4 the game's players, 5 to 16 its AIs)
+static uint32_t seatMonster(const wotm::Ram &ram, int seat) { return ram.u32(wotm::sym::shellGame + 0x120380u + 4u * uint32_t(seat)); }
+// The area of interest's radius (WOTM_THIN_AOI, world units; 0: none): each seat's frame is cut to it around its own camera
+static float aoiRadius()
+{
+    static const float r = wotm::aoi::radiusFrom(std::getenv("WOTM_THIN_AOI"));
+    return r;
+}
+// `f` cut to the area around its camera: a particle system stays while any of its particles is inside (their positions in the frame's
+// particle RAM); seat `seat`'s own monster always stays
+static wotm::aoi::Dropped cutToArea(wotm::Snapshot &f, const wotm::Ram &ram, int seat)
+{
+    if (!f.cam.ok)
+        return {};
+    const uint8_t *fxRam = f.fxRam.get();
+    const size_t size = f.fxRamSize;
+    return wotm::aoi::cut(f, wotm::aoi::around(f.cam.pos, aoiRadius()), [&](const wotm::FxSystem &sys, const wotm::aoi::Area &a) {
+        if (!fxRam || uint64_t(sys.base) + wotm::fxoff::pos + 4u > size)
+            return true;
+        uint32_t at = 0;
+        std::memcpy(&at, fxRam + sys.base + wotm::fxoff::pos, sizeof at);
+        return wotm::aoi::anyParticleInside(a, fxRam, size, at, sys.n);
+    }, ram.u32(seatMonster(ram, seat) + 0xC));   // Monster::m_cs
+}
+
+// Seat `seat`'s listener as the game has one with a single player (calcDualMonoMixVolPan): the ears are its frame's camera, or its
+// monster with gUseEarsOnMonster, and the pan goes by its monster's place and heading (TheGame::m_monsters[seat]: _cs::trans and rot.z)
+static wotm::soundstream::Listener seatListener(const wotm::Ram &ram, const wotm::GameCamera &cam, int seat)
+{
+    wotm::soundstream::Listener l;   // not ok (the copy's mix) without a camera or a monster
+    std::copy(std::begin(cam.pos), std::end(cam.pos), l.ears);
+    const uint32_t m = seatMonster(ram, seat);
+    const uint32_t cs = ram.ok(m, 0x10) ? ram.u32(m + 0xC) : 0u;   // Monster::m_cs
+    if (!cam.ok || !ram.ok(cs, 0x70))
+        return l;
+    l.ok = true;
+    for (int i = 0; i < 3; ++i)
+        l.at[i] = ram.f32(cs + 0x10 + 4u * uint32_t(i));
+    l.heading = ram.f32(cs + 0x68);
+    if (ram.u32(wotm::sym::gUseEarsOnMonster))
+        std::copy(std::begin(l.at), std::end(l.at), l.ears);
+    return l;
+}
+
+// A captured frame on its way to the present (wotmCollectFrame): the copy sends it; the round-trip check swaps it for what came back.
+// Every seat's frame is cut to its area of interest (the copy is headless: the cut frame is drawn by nobody but the round trip) and
+// carries the copy's sounds mixed for that seat's listener
+static void captured(wotm::Snapshot &s, const wotm::Ram &ram)
 {
     if (!recording())
         return;
     static unsigned frames = 0, bad = 0;
     static double bytesSum = 0, bytesMax = 0, recordMs = 0, playMs = 0, packedSum = 0, packMs = 0;
     static double partRaw[Sections::kParts] = {}, partPacked[Sections::kParts] = {}, partCount[Sections::kParts] = {};
+    static wotm::aoi::Dropped cutSum;   // what the area of interest left out of the frames since the last report
+    // the sounds placed for seat 0, checked against the game's own mix where that is a single listener's (one player in its slots)
+    static unsigned placed = 0, oneListener = 0, sameAsGame = 0;
+    static double volOff = 0, panOff = 0, volOffMax = 0, panOffMax = 0;   // and how far the others are from the game's
+    static std::map<uint32_t, std::pair<int32_t, int32_t>> gameMix;   // each placed sound's volume and pan as the game last set them
+    auto addCut = [](const wotm::aoi::Dropped &d) {
+        cutSum.items += d.items, cutSum.sprites += d.sprites, cutSum.shadows += d.shadows, cutSum.fx += d.fx;
+    };
     Sections sections;
     const auto t0 = std::chrono::steady_clock::now();
+    addCut(cutToArea(s, ram, 0));
     TextAndSound more;
     wotm_live::liveText(more.text);
-    more.sound = wotmSoundLive();
+    const wotm::soundstream::State &copySound = wotmSoundLive();   // as the copy's game mixes it
+    more.sound = wotm::soundstream::placedFor(copySound, seatListener(ram, s.cam, 0));
+    {
+        const bool single = ram.u32(wotm::sym::shellGame + 0x1203D8u) == 1u;   // TheGame::m_numMonsters
+        for (size_t i = 0; i < copySound.live.size(); ++i)
+            if (copySound.live[i].place.on)
+            {
+                ++placed;
+                const wotm::soundstream::Live &game = copySound.live[i], &mine = more.sound.live[i];
+                // checked in the frame the game set it (a sound keeps the mix it started with while its listener moves on)
+                const auto was = gameMix.find(game.handle);
+                const bool set = was == gameMix.end() || was->second != std::make_pair(game.vol, game.pan);
+                gameMix[game.handle] = {game.vol, game.pan};
+                if (!single || !set)
+                    continue;
+                ++oneListener;
+                const int pan = std::abs(game.pan - mine.pan) % 360;   // the game's atan2f against the host's: a degree apart at most
+                sameAsGame += std::abs(game.vol - mine.vol) <= 1 && std::min(pan, 360 - pan) <= 1;
+                volOff += std::abs(game.vol - mine.vol), volOffMax = std::max<double>(volOffMax, std::abs(game.vol - mine.vol));
+                panOff += std::min(pan, 360 - pan), panOffMax = std::max<double>(panOffMax, std::min(pan, 360 - pan));
+            }
+    }
     more.turn = seatTurn(0);
     const int view = wotm_live::localView();   // once: a spectator's keys can change it meanwhile
     std::vector<uint8_t> bytes = record(s, more, view, &sections);
@@ -594,33 +823,48 @@ static void captured(wotm::Snapshot &s)
     ++sent;
     if (streaming())
         wotmNetSendScene(sent, bytes, 0);
-    // the other seats thin spectators follow, each from its view (the round trip times them: WOTM_THIN_SEATS)
-    static const uint8_t testSeats = [] { const char *e = std::getenv("WOTM_THIN_SEATS"); return static_cast<uint8_t>(e ? std::strtoul(e, nullptr, 0) : 0u); }();
-    const uint8_t seatsWanted = streaming() ? wotmNetSceneSeats() : testSeats;
-    static double seatMs = 0, seatBytes = 0;
+    // the other seats thin spectators follow, each from its view (the round trip times them, and so does a stream with no match to send
+    // to, which measures the copy's cost: WOTM_THIN_SEATS)
+    static const uint32_t testSeats = [] { const char *e = std::getenv("WOTM_THIN_SEATS"); return static_cast<uint32_t>(e ? std::strtoul(e, nullptr, 0) : 0u); }();
+    const uint32_t seatsWanted = streaming() && wotmNetRunning() ? wotmNetSceneSeats() : testSeats;
+    static double seatMs = 0, seatBytes = 0, seatPacked = 0;
     static unsigned seatFrames = 0;
-    for (int seat = 1; seat < 8; ++seat)
+    for (int seat = 1; seat < 4 + wotm::chasecam::kSeats; ++seat)
     {
         wotm::Snapshot seatSnap;
         // a seat followed since the frame before: its HUD is kept from now (g_seats), so its first frame is the next one
         if (!(((seatsWanted & g_seats) >> seat) & 1u) || !seatSnapshot(s, seat, seatSnap))
             continue;
         const auto ts = std::chrono::steady_clock::now();
+        addCut(cutToArea(seatSnap, ram, seat));
         TextAndSound seatMore;
-        if (seat >= 4 && !s.vctx.shared())   // a chase seat in a whole view: the frame's text (seats 5 to 8 have none of their own)
+        if (seat >= 4 && !s.vctx.shared())   // a chase seat in a whole view: the frame's text (seats 5 to 16 have none of their own)
             seatMore.text = more.text;
         else
             wotm_live::viewText(seat, seatMore.text);
-        seatMore.sound = more.sound;   // the copy's mix, one listener
+        seatMore.sound = wotm::soundstream::placedFor(copySound, seatListener(ram, seatSnap.cam, seat));
         seatMore.turn = seatTurn(seat);
         const std::vector<uint8_t> seatBytes1 = record(seatSnap, seatMore, seat);
         seatMs += msSince(ts), seatBytes += static_cast<double>(seatBytes1.size()), ++seatFrames;
         if (streaming())
             wotmNetSendScene(sent, seatBytes1, static_cast<uint8_t>(seat));
+        if (selftest())   // packed as the server packs it for a client following that seat, against that seat's frame before
+        {
+            static wotm_net::scenezip::Packer seatPackers[4 + wotm::chasecam::kSeats];
+            std::vector<uint8_t> out;
+            if (seatPackers[seat].pack(sent, seatBytes1, out))
+                seatPacked += static_cast<double>(out.size());
+        }
     }
     for (auto &ch : g_chase)
         ch.reset();
     g_seats = seatsWanted;   // the hooks keep these views' HUD, and the capture draws these chase views, from the next frame
+    static bool hostileDone = false;
+    if (selftest() && !hostileDone && frames >= 120u && !s.fx.empty() && envOn("WOTM_THIN_HOSTILE"))
+    {
+        hostileDone = true;
+        hostileSelfTest(s, more, view);
+    }
     if (selftest())
     {
         const auto t1 = std::chrono::steady_clock::now();
@@ -681,11 +925,30 @@ static void captured(wotm::Snapshot &s)
             }
             std::fprintf(stderr, "[thin] where a frame's bytes go, raw/packed KB (things): %s\n", line.c_str());
         }
-        if (seatFrames)   // the other seats followed, each drawn from its view; a chase view's collection on top
-            std::fprintf(stderr, "[thin] other seats: %u frames drawn, %.2f ms and %.1f KB each; %u chase views collected, %.2f ms each\n",
-                         seatFrames, seatMs / seatFrames, seatBytes / seatFrames / 1024.0, g_chaseFrames,
+        if (seatFrames)   // the other seats followed, each drawn from its view (packed only in the round trip); a chase view's collection on top
+        {
+            char packedText[32] = "";
+            if (selftest())
+                std::snprintf(packedText, sizeof packedText, " (%.1f packed)", seatPacked / seatFrames / 1024.0);
+            std::fprintf(stderr, "[thin] other seats: %u frames drawn, %.2f ms and %.1f KB each%s; %u chase views collected, %.2f ms each\n",
+                         seatFrames, seatMs / seatFrames, seatBytes / seatFrames / 1024.0, packedText, g_chaseFrames,
                          g_chaseFrames ? g_chaseMs / g_chaseFrames : 0.0);
-        seatMs = seatBytes = 0, seatFrames = 0;
+        }
+        if (aoiRadius() > 0.f)   // every seat's frames together
+            std::fprintf(stderr, "[thin] area of interest %.0f: left out %zu draw items, %zu sprites, %zu shadows and %zu particle systems\n",
+                         aoiRadius(), cutSum.items, cutSum.sprites, cutSum.shadows, cutSum.fx);
+        if (placed)   // seat 0's: with one player the game's mix is a single listener's, and placing it again must give the same
+            std::fprintf(stderr, "[thin] sounds placed for their seat: %u, %u set by the game with one player, %u of those as the game mixed them; "
+                                 "off by %.1f of 1024 in volume (at most %.0f) and %.1f degrees of pan (at most %.0f) on average\n",
+                         placed, oneListener, sameAsGame, oneListener ? volOff / oneListener : 0.0, volOffMax,
+                         oneListener ? panOff / oneListener : 0.0, panOffMax);
+        cutSum = {};
+        placed = oneListener = sameAsGame = 0;
+        volOff = panOff = volOffMax = panOffMax = 0;
+        for (auto it = gameMix.begin(); it != gameMix.end();)   // sounds that ended
+            it = std::any_of(copySound.live.begin(), copySound.live.end(), [&](const auto &l) { return l.handle == it->first; }) ? std::next(it)
+                                                                                                                              : gameMix.erase(it);
+        seatMs = seatBytes = seatPacked = 0, seatFrames = 0;
         g_chaseMs = 0, g_chaseFrames = 0;
         bytesSum = bytesMax = recordMs = playMs = packedSum = packMs = 0;
         bad = 0;
@@ -695,8 +958,8 @@ static void captured(wotm::Snapshot &s)
 
 // WOTM_THIN=1 (MATCH thin=1): this game only draws the server copy's frames. It loads the fight's level as a spectator does, then at
 // the fight's first frame boundary (wotm_overrides.cpp) stops its game here and publishes each frame that arrives, until the match ends
-// the seats a thin spectator follows on this copy (wotm_overrides.cpp: the chase HUD of seats 5 to 8)
-uint8_t wotmThinSeats() { return wotm_thin::g_seats; }
+// the seats a thin spectator follows on this copy (wotm_overrides.cpp: the chase HUD of seats 5 to 16)
+uint32_t wotmThinSeats() { return wotm_thin::g_seats; }
 
 bool wotmThin()
 {
@@ -744,8 +1007,8 @@ void wotmThinWatch(uint8_t *rdram)
     uint8_t drawnSeat = 0;   // and the seat of the newest frame drawn (seat 1's while the copy has not drawn that one)
     while (wotmNetRunning())
     {
-        // a spectator's keys (wotm_live::watchKeys): 1-8 a seat, 0 all (a thin player's frames are its own seat's)
-        if (const int follow = std::clamp(wotm_live::localView(), 0, 7); follow != seat && !wotmThinPlaying())
+        // a spectator's keys (wotm_live::watchKeys): 1-8 a seat, Shift + 1-8 seats 9 to 16, 0 all (a thin player's frames are its own seat's)
+        if (const int follow = std::clamp(wotm_live::localView(), 0, 4 + wotm::chasecam::kSeats - 1); follow != seat && !wotmThinPlaying())
             wotmNetSendSceneSeat(static_cast<uint8_t>(seat = follow));
         while (wotmThinSample())   // a thin player: its samples, one per frame the server seals (docs/ONLINE.md "Thin players")
         {
