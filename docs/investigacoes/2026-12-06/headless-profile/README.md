@@ -123,6 +123,40 @@ identical on all 2,779 compared frames; native synctest 1 vs 1 8,400 checks and 
 mismatches (Chrome 13,800 and 4,500 checks, Firefox 7,800 and 4,200). Still owed: the 8-player desync matrix, skipped while this Mac
 is overloaded (it was inconclusive from overload last time).
 
+## Tried and left out: VU0 programs on the context's registers
+
+Profile after the second win (`wip/browser` at 87e84321, the same method): the VU0 wrapper (`copyVu0RegistersToState`, the copy back
+in `executeVU0Microprogram`, the lookup) was 2.2% of the headless game thread at 8 monsters and 4.3% at 16. The walk itself showed no
+bit-exact candidate: its own recompiled code gained nothing with host registers (`docs/investigacoes/2026-12-01/sim-speed/`), and the
+VU1 packets and shadows it writes are game state. A timing-only bound for skipping the VU0 flag work was invalid: wrong flags change
+what the culling program decides, so the arm with no flags did different (more) work and came out 0.4 to 0.5 ms slower.
+
+What was built (branch `sightama/vu0-direct-ctx`, not merged): `tools/vu0native.py` emits each program as a template over its state,
+and `executeVU0Microprogram` runs it on the EE context's own VU0 registers (`WotmVu0Regs`: vf, acc, i and the 16-bit vi in place,
+mac, status and pc in and out, r normalized and broadcast, clip2, tpc and the VPU stop bits written back as the copy back does) instead
+of copying them into a `VU1State` and back. `WOTM_SIMAB=regs` alternates the two every frame.
+
+Same bits: `tools/vu0bench.sh --samples` (840 recorded calls on context-style registers against the `VU1State` run, native and wasm),
+0 differ; `tools/determinism_check.py` (headless 8 monsters, run B alternating), identical on all 2,761 frames; native synctests with
+`WOTM_SIMAB=regs` 3,300 and 3,300 checks, browser synctests (Chrome 12,600 and 4,500, Firefox 7,200 and 3,600), 0 mismatches;
+`WOTM_VU0AB` 11 million calls, 0 mismatches.
+
+Speed, interleaved every frame (old: the copy; new: the context's registers):
+
+| | old -> new, ms per frame | |
+|---|---|---|
+| native headless, 8 monsters, 30 Hz | 5.319 -> 5.265 | -1.0% (se 0.021 ms) |
+| native headless, 16 monsters, 30 Hz | 13.134 -> 13.002 | -1.0% (se 0.040 ms) |
+| native windowed 1 vs 1, redone frames | 2.626 -> 2.598 | -1.1% |
+| Chrome 1 vs 1, redone frames | 3.514 -> 3.549 | +1.0% |
+| Chrome 8 monsters, redone frames | 7.477 -> 7.558 | +1.1% |
+| Firefox 1 vs 1, redone frames | 6.048 -> 6.099 | +0.8% |
+| Firefox 8 monsters, redone frames | 12.569 -> 12.770 | +1.6% |
+
+About 1% faster natively (the server copy) and about 1% slower in both browsers (why wasm is slower was not measured), for a seam
+in `executeVU0Microprogram` and a second instantiation of every program.
+Left out: no gain that pays for it on the devices the slow frames come from.
+
 ## Parked: walking fewer views as a fight-wide setting
 
 The idea: the number of views the game walks becomes a setting every peer and the server copy apply the same way (in the config
