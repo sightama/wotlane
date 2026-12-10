@@ -59,6 +59,8 @@ export function matchEnv(match, matchUrl) {
     ...(match.watch === '1' ? { WOTM_NETWATCH: '1' } : {}),
     // a fight on the server clock (docs/ONLINE.md "The server clock"): the game proposes its inputs and takes its own seat's from the server
     ...(match.clock === '1' ? { WOTM_NETCLOCK: '1' } : {}),
+    // how many frames rollback may wait to correct a wrong stick or mouse (docs/ONLINE.md "Rollback"; the server's --rollback-defer)
+    ...(match.rbk !== undefined ? { WOTM_ROLLBACK_DEFER: match.rbk } : {}),
     // a thin spectator (docs/ONLINE.md "Thin spectators"): the game loads the fight's level, then only draws the server's frames
     ...(match.thin === '1' ? { WOTM_THIN: '1' } : {}),
   };

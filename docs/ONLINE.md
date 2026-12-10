@@ -280,6 +280,12 @@ page then leaves alone) sets the cap for one PC, 0 turning it off (`wotm_predict
   the next frame's slack absorbs (`wotm_prediction.hpp` `affordableWindow`). A player moving the mouse on every frame gives q near 1:
   a rollback at every frame. The window drops at once and rises
   only after two measuring windows with room.
+- **A wrong stick may wait:** on the server clock the server tells its members (`MATCH rbk`, `wotm_server --rollback-defer <k>`, 1
+  to 3, default 1) how many frames a correction may wait when a prediction was wrong only in the sticks, the mouse or the camera
+  settings: the other monster drifts that much longer, then one rollback covers what several would have done (`wotm_prediction.hpp`
+  `correctNow`). A wrong button, and anything at a dialog, is corrected at once. Those frames stay unconfirmed (and out of the hash)
+  until corrected, the PC keeps k - 1 more states, and the window it affords counts both: the share of frames where another player's
+  buttons changed rolls back at once, the frames wrong only in the sticks once in k frames and k - 1 frames deeper.
 - **State:** the snapshot is the synctest's (`docs/investigacoes/2026-11-18/rollback-synctest/README.md`): guest RAM in use,
   scratchpad, CPU context, VU0, the host state the game reads back (fixed-step clock, orbit camera, modifiers, intro skip, test cheats,
   and with 3 or 4 players the split screen's: the HUDs' animation states, the strip HUD bar's position, the cinematic view) and the
