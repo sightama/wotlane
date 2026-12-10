@@ -1891,9 +1891,9 @@ namespace
     }
 
     // A .VAG stream (mono, big-endian header, ADPCM from 0x30) read through the engine's sector reader: music and voices are streams
-    std::vector<uint8_t> testStream()
+    std::vector<uint8_t> testStream(size_t sectors = 3)
     {
-        std::vector<uint8_t> f(2048 * 3, 0);
+        std::vector<uint8_t> f(2048 * sectors, 0);
         std::memcpy(f.data(), "VAGp", 4);
         const uint32_t size = uint32_t(f.size() - 0x30), rate = 24000;
         for (int i = 0; i < 4; ++i)
@@ -1908,6 +1908,248 @@ namespace
                 f[b + i] = uint8_t(0x41 + 3 * (b + i));
         }
         return f;
+    }
+
+    // What the page build waits for and a desktop build does not: its streams are downloads, a desktop's are files on disk
+#ifdef __EMSCRIPTEN__
+    constexpr uint32_t kDefaultMusicFrames = 30, kDefaultMusicMs = 20000;
+#else
+    constexpr uint32_t kDefaultMusicFrames = 0, kDefaultMusicMs = 0;
+#endif
+
+    // Music is big: its samples are read only once the game has run frames (the stage is on screen), so the downloads of a first fight
+    // are the fight's; a voice or any small stream loads at once, and a tool that waits for the streams does not wait for frames
+    TEST(sound_engine_big_stream_loads_after_the_stage_is_on_screen)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);   // 3 MB: music
+        const std::vector<uint8_t> small = testStream();
+        std::atomic<int> sectorsRead{0};
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            const std::vector<uint8_t> &f = lsn == 700 ? big : small;
+            if ((lsn != 700 && lsn != 701) || sectors * 2048u > f.size())
+                return false;
+            if (lsn == 700 && sectors == 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));   // a download: the header read of music that is not cached
+            if (sectors > 1)
+                sectorsRead += int(sectors);
+            std::memcpy(dst, f.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(30, 2500);
+        const uint32_t voice = e.playStream(701, 0x400, 0, 1);
+        CHECK(voice != 0);
+        auto settle = [&](auto done) {
+            for (int i = 0; i < 400 && !done(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        };
+        settle([&] { return e.streamsLoaded(); });
+        CHECK(e.streamsLoaded());   // a small stream: no wait
+        const int voiceSectors = sectorsRead;
+        const uint32_t music = e.playStream(700, 0x400, 0, 1);
+        CHECK(music != 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(!e.streamsLoaded());
+        CHECK(sectorsRead == voiceSectors);   // nothing of the music read before the game runs frames
+        for (int f = 0; f < 5; ++f)
+        {
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);
+        }
+        CHECK(e.playing(music));   // silent, still playing: its position moves as if the samples were in
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(sectorsRead == voiceSectors);   // too few frames
+        for (int f = 0; f < 60; ++f)
+        {
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);
+        }
+        settle([&] { return e.streamsLoaded(); });
+        CHECK(e.streamsLoaded());
+        CHECK(sectorsRead > voiceSectors);
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+#ifndef __EMSCRIPTEN__
+    TEST(sound_engine_music_loads_at_once_on_a_desktop_build)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 720 || sectors * 2048u > big.size())
+                return false;
+            std::memcpy(dst, big.data(), sectors * 2048u);
+            return true;
+        });
+        for (bool locked : {false, true})   // single player and online: no frame runs, no delay passes
+        {
+            e.setFrameLocked(locked);
+            CHECK(e.playStream(720, 0x400, 0, 1) != 0);
+            for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            CHECK(e.streamsLoaded());
+            e.stopAll();
+        }
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+#endif
+
+    // Music whose first read comes at once (the page's cache has it) is not held back
+    TEST(sound_engine_music_that_reads_at_once_is_not_held_back)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 730 || sectors * 2048u > big.size())
+                return false;
+            std::memcpy(dst, big.data(), sectors * 2048u);
+            return true;
+        });
+        for (bool locked : {true, false})
+        {
+            e.setFrameLocked(locked);
+            e.setMusicLoadDelay(30, 2500);
+            CHECK(e.playStream(730, 0x400, 0, 1) != 0);
+            for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            CHECK(e.streamsLoaded());   // no frame ran and 2.5 s did not pass
+            e.stopAll();
+        }
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    // Single player counts no frames: the music's gate is the page's stage on screen (the native layer says so), with a time as the cap
+    TEST(sound_engine_music_loads_when_the_stage_is_on_screen)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if ((lsn != 750 && lsn != 751) || sectors * 2048u > big.size())
+                return false;
+            if (sectors == 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            std::memcpy(dst, big.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(false);
+        e.setMusicLoadDelay(30, 5000);
+        CHECK(e.playStream(750, 0x400, 0, 1) != 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(!e.streamsLoaded());   // the stage is not on screen yet
+        e.stageOnScreen();
+        for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(e.streamsLoaded());   // long before the 5 s cap
+        // a stage that was on screen before this music started is not this music's stage: it waits for its own
+        CHECK(e.playStream(751, 0x400, 0, 1) != 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(!e.streamsLoaded());
+        e.stageOnScreen();
+        for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(e.streamsLoaded());
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.stopAll();
+        e.setReader(nullptr);
+    }
+
+    // Music whose samples come late starts from silence over a short fade, not with a click: output gain only, outside the sound state
+    TEST(sound_engine_late_music_fades_in)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if (lsn != 740 || sectors * 2048u > big.size())
+                return false;
+            if (sectors == 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            std::memcpy(dst, big.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(30, 2500);
+        CHECK(e.playStream(740, 0x400, 0, 1) != 0);
+        std::vector<int16_t> left;
+        auto frame = [&] {
+            e.advanceFrame(1);
+            std::vector<int16_t> buf(2 * 800);
+            e.mix(buf.data(), 800);
+            for (int i = 0; i < 800; ++i)
+                left.push_back(buf[size_t(2 * i)]);
+        };
+        for (int f = 0; f < 5; ++f)
+            frame();
+        CHECK(std::all_of(left.begin(), left.end(), [](int16_t s) { return s == 0; }));   // silent while the samples are not in
+        for (int f = 0; f < 40; ++f)
+            frame();
+        for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            frame();
+        }
+        CHECK(e.streamsLoaded());
+        for (int f = 0; f < 8; ++f)
+            frame();
+        size_t first = 0;
+        while (first < left.size() && left[first] == 0)
+            ++first;
+        CHECK(first + 4000 < left.size());
+        auto peak = [&](size_t from, size_t n) {
+            int p = 0;
+            for (size_t i = from; i < from + n && i < left.size(); ++i)
+                p = std::max(p, std::abs(int(left[i])));
+            return p;
+        };
+        const int start = peak(first, 48), later = peak(first + 3000, 800);
+        CHECK(later > 200);
+        CHECK(start * 4 < later);   // the first millisecond is a fraction of what the track reaches
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.stopAll();
+        e.setFrameLocked(false);
+        e.setReader(nullptr);
+    }
+
+    TEST(sound_engine_waitStreams_does_not_wait_for_frames_and_an_unlocked_engine_loads_music_after_a_delay)
+    {
+        auto &e = wotm::snd::Engine::get();
+        const std::vector<uint8_t> big = testStream(1500);
+        e.setReader([&](uint32_t lsn, uint32_t sectors, uint8_t *dst) {
+            if ((lsn != 710 && lsn != 711) || sectors * 2048u > big.size())
+                return false;
+            if (sectors == 1)
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            std::memcpy(dst, big.data(), sectors * 2048u);
+            return true;
+        });
+        e.setFrameLocked(true);
+        e.setMusicLoadDelay(30, 2500);
+        CHECK(e.playStream(710, 0x400, 0, 1) != 0);
+        e.waitStreams();   // returns although no frame has run
+        CHECK(e.streamsLoaded());
+        e.stopAll();
+        e.setFrameLocked(false);
+        // not frame locked (single player: no frames are counted): the music loads after a delay from its start (another stream: a finished load is shared)
+        e.setMusicLoadDelay(30, 400);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(e.playStream(711, 0x400, 0, 1) != 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(!e.streamsLoaded());
+        for (int i = 0; i < 400 && !e.streamsLoaded(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(e.streamsLoaded());
+        CHECK(std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(400));
+        e.setMusicLoadDelay(kDefaultMusicFrames, kDefaultMusicMs);
+        e.stopAll();
+        e.setReader(nullptr);
     }
 
     // A stream's samples are shared by the snapshots (one blob), and its voice comes back pointing at them: the replay after a restore
