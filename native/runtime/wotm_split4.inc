@@ -378,11 +378,12 @@ namespace wotm_split4
             // player = one of m_monsters[0..3] (SetPlayerMonster already stored it); m_playerNum is no use: with WOTM_AIVSAI the player
             // also has 2
             const uint32_t slot = GPR_U32(ctx, 6);
-            const uint32_t m = kSlots + kSlotStride * slot;
+            const uint32_t maxSlots = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : 16u;
+            const uint32_t m = slot < maxSlots ? wotm::bigfight::slotAddr(kGame, slot) : 0u;
             bool player = false;
             for (uint32_t i = 0; i < 4; ++i)
                 player = player || FAST_READ32(kMonsters + 4u * i) == m;
-            if (slot < 16u && !player)
+            if (slot < maxSlots && !player)
             {
                 FAST_WRITE32(m + kCameraView, 3u);
                 ctx->pc = GPR_U32(ctx, 31);
@@ -394,21 +395,29 @@ namespace wotm_split4
 
     // Players 3 and 4 onto the AI path (load) and back (InitPlayers). The AIs shift by extra positions; m_costume[2 + j] goes up to
     // index 11 (0x2C0C, before m_mode): at most 10 between extra players and AIs, 14 in a big fight (wotm_bigfight.inc: entry 12 is
-    // m_mode and never written, 13 to 16 are borrowed Shell words).
+    // m_mode and never written, 13 to 16 are borrowed Shell words), or 22 in a past-16 fight (wotm_bigfight::g_past16Costumes holds
+    // all AI-path costumes and guest m_costume is never written at or past index 12).
     void toLoadLayout(uint8_t *rdram)
     {
         const int n = static_cast<int32_t>(FAST_READ32(kNumPlayers)), extra = n - 2;
-        int ais = std::clamp(static_cast<int32_t>(FAST_READ32(kNumAIs)), 0, (wotm_bigfight::active() ? 14 : 10) - extra);
+        const bool past16 = wotm_bigfight::past16Armed();
+        const int aiPathCap = past16 ? int(wotm::bigfight::kMaxSlots24) - 2 : (wotm_bigfight::active() ? 14 : 10);
+        int ais = std::clamp(static_cast<int32_t>(FAST_READ32(kNumAIs)), 0, aiPathCap - extra);
         for (int j = ais - 1; j >= 0; --j)
         {
             FAST_WRITE32(sel(4 + j + extra), FAST_READ32(sel(4 + j)));
-            setCostume(rdram, 2 + j + extra, FAST_READ32(costume(2 + j)));
+            if (!past16)
+                setCostume(rdram, 2 + j + extra, FAST_READ32(costume(2 + j)));
+            else if (2 + j + extra < 12)
+                setCostume(rdram, 2 + j + extra, FAST_READ32(costume(2 + j)));
         }
         for (int k = 0; k < extra; ++k)
         {
             FAST_WRITE32(sel(4 + k), FAST_READ32(sel(2 + k)));
             setCostume(rdram, 2 + k, g_extraCostume[k]);
         }
+        if (past16)
+            wotm_bigfight::past16ToLoadLayout(extra, g_extraCostume);
         FAST_WRITE32(kNumPlayers, 2u);
         FAST_WRITE32(kNumAIs, uint32_t(ais + extra));
         g_loadExtra = extra;
@@ -417,18 +426,25 @@ namespace wotm_split4
     void toPlayLayout(uint8_t *rdram)
     {
         const int extra = g_loadExtra, ais = std::max(0, static_cast<int32_t>(FAST_READ32(kNumAIs)) - extra);
+        const bool past16 = wotm_bigfight::past16Armed();
         for (int k = 0; k < extra; ++k)
             FAST_WRITE32(sel(2 + k), FAST_READ32(sel(4 + k)));
         for (int j = 0; j < ais; ++j)
         {
             FAST_WRITE32(sel(4 + j), FAST_READ32(sel(4 + j + extra)));
-            setCostume(rdram, 2 + j, FAST_READ32(costume(2 + j + extra)));
+            if (!past16)
+                setCostume(rdram, 2 + j, FAST_READ32(costume(2 + j + extra)));
+            else if (2 + j < 12 && 2 + j + extra < 12)
+                setCostume(rdram, 2 + j, FAST_READ32(costume(2 + j + extra)));
         }
         for (int k = 0; k < extra; ++k)
         {
             FAST_WRITE32(sel(4 + ais + k), 0u);
-            setCostume(rdram, 2 + ais + k, 0u);
+            if (!past16 || 2 + ais + k < 12)
+                setCostume(rdram, 2 + ais + k, 0u);
         }
+        if (past16)
+            wotm_bigfight::past16ToPlayLayout();
         FAST_WRITE32(kNumPlayers, uint32_t(2 + extra));
         FAST_WRITE32(kNumAIs, uint32_t(ais));
         g_loadExtra = 0;
