@@ -1281,6 +1281,7 @@ namespace
     }
 
 #include "wotm_simab.inc"   // WOTM_SIMAB: the two VU0 arithmetic paths timed against each other
+#include "wotm_animprof.inc"   // WOTM_ANIMPROF: the game's animation, particle and debris code timed per frame
 
     void waitMinRateByVblanks(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -3460,6 +3461,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
     wotmLmsInstall(runtime);      // after the arcade: its end-of-fight hooks are outside the arcade's
     wotmTrigCheckInstall(runtime);
     wotm_rollback::installRedoSkips(runtime);
+    wotm_animprof::install(runtime);   // last: its timers wrap every other hook on the functions it times
     if (g_minRate > 0)
         std::fprintf(stderr, "[wotm] updateRate >= %d (dt <= 1/%d) for the whole game (WOTM_RATEMIN)\n", g_minRate, g_minRate);
     else

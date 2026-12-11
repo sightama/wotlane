@@ -26,12 +26,13 @@ const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
   --env K=V       game environment for every variant (repeatable)
   --profile       Chrome only: a CPU profile of the page's main thread over each measured window, top functions by self time
                   (a page built with wasm names, --profiling-funcs, shows the game's functions)
+  --show REGEX    print the last game log line of each round's window that matches (e.g. animprof, with --env WOTM_ANIMPROF=1)
   --json FILE     the results as JSON too
 Each round is a fresh page: page load, warm-up, then the measured window. Prints one line per round and a median per variant.
 Timing runs belong under heavy-run --exclusive, in pieces of 15 minutes or less.`;
 
 function args() {
-  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false };
+  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false, show: '' };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -45,6 +46,7 @@ function args() {
     else if (k === '--throttle') o.throttle = Number(v());
     else if (k === '--data') o.data = v();
     else if (k === '--json') o.json = resolve(v());
+    else if (k === '--show') o.show = v();
     else if (k === '--profile') o.profile = true;
     else if (k === '--mobile') o.mobile = true;
     else if (k === '--env') { const [n, ...rest] = v().split('='); o.env[n] = rest.join('='); }
@@ -154,6 +156,7 @@ async function round(o, vr, port, browser) {
       redrawLine: lines.filter((l) => l.includes('[native] redraw:')).at(-1) ?? '',
       gpuPerRedraw: gpuPerRedraw(win),
       drawLine: win.filter((l) => l.includes('[native] draw per view')).at(-1) ?? '',
+      shown: o.show ? win.filter((l) => new RegExp(o.show).test(l)).at(-1) ?? `no line matching ${o.show}` : '',
       meshcheck: meshcheckSum(lines),
       top,
     };
@@ -185,6 +188,7 @@ async function main() {
         console.log(`  ${res.variant.padEnd(12)} ${res.fps.toFixed(1)} fps, work ${res.workPerFrame.toFixed(2)} ms/frame, ${res.redrawsPerSec.toFixed(1)} redraws/s, ` +
           `${res.workPerRedraw.toFixed(2)} ms/redraw${res.gpuPerRedraw > 0 ? `, GPU ${res.gpuPerRedraw.toFixed(2)} ms/redraw` : ''} | ` +
           `${res.redrawLine.replace('[native] redraw:', '').trim()}`);
+        if (res.shown) console.log(`      ${res.shown.slice(0, 600)}`);
         if (res.drawLine) console.log(`      ${res.drawLine.replace(/^[\d.]+s \[native\] /, '').slice(0, 400)}`);
         if (res.meshcheck) console.log(`      meshcheck: ${res.meshcheck.views} views, GPU-only pixels over 8 levels per view: median ${res.meshcheck.median}, worst ${res.meshcheck.worst}\n        worst: ${res.meshcheck.worstLine.slice(0, 300)}`);
         for (const t of res.top ?? []) console.log(`      ${(100 * t.share).toFixed(1).padStart(5)}% ${t.ms.toFixed(0).padStart(6)} ms  ${t.fn}`);
