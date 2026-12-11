@@ -106,7 +106,7 @@ SIMULATION = (
     'native/net/wotm_net_transport_enet.cpp', 'native/net/wotm_net_transport_web.cpp', 'native/net/wotm_net_transport_ws.cpp',
     'native/net/wotm_net_ws.hpp', 'native/net/wotm_net_wslink.hpp', 'native/net/wotm_prediction.hpp', 'native/net/wotm_net_scenezip.hpp',
     'native/third_party/zstd',   # the compressor the thin spectators' frames come packed with, linked into wotm_net
-    'native/runtime/wotm_ai.inc', 'native/runtime/wotm_arcade.inc', 'native/runtime/wotm_bigfight.inc', 'native/runtime/wotm_coop.inc',
+    'native/runtime/wotm_ai.inc', 'native/runtime/wotm_animprof.inc', 'native/runtime/wotm_arcade.inc', 'native/runtime/wotm_bigfight.inc', 'native/runtime/wotm_coop.inc',
     'native/runtime/wotm_creator.inc', 'native/runtime/wotm_custom.inc', 'native/runtime/wotm_dropin.inc', 'native/runtime/wotm_foto.inc', 'native/runtime/wotm_freecam.inc',
     'native/runtime/wotm_gamescreens.inc', 'native/runtime/wotm_guestcall.h', 'native/runtime/wotm_levelsel.inc',
     'native/runtime/wotm_live.inc', 'native/runtime/wotm_lms.inc', 'native/runtime/wotm_mainmenu.inc', 'native/runtime/wotm_mapedit.inc',
