@@ -38,13 +38,24 @@ public:
         return ok_ = cover_.id != 0 && pass1_.id != 0;
     }
 
-    // Draws `count` silhouettes: job(i) gives the i-th one's target and its triangles in texels (x, y per corner, 6 floats a triangle;
-    // y = texture row), covering what they touch except the 1-texel border, then the two box passes. Up to kTiles^2 at a time share
-    // the coverage atlas and the first pass's; only the second pass draws into each target. The caller has flushed the batch and saved
-    // the view's target (GlTarget) before making any render texture, and puts it back after, with its own shader (this leaves raylib's
-    // default one on).
-    template <class Job>
-    void render(size_t count, int n, Job job) {
+    // Coverage of one silhouette from its triangles in texels (x, y per corner, 6 floats a triangle; y = texture row), into the tile
+    // render's cover callback has set up (viewport, scissor and an n x n orthographic projection)
+    static void coverCorners(const std::vector<float> &xy) {
+        rlBegin(RL_TRIANGLES);
+        rlColor4ub(0, 0, 0, 255);
+        for (size_t k = 0; k + 6 <= xy.size(); k += 6)
+            for (int c = 0; c < 3; ++c) rlVertex2f(xy[k + 2 * c], xy[k + 2 * c + 1]);
+        rlEnd();
+        rlDrawRenderBatchActive();
+    }
+
+    // Draws `count` silhouettes: target(i) gives the i-th one's render target, and cover(i) draws its coverage (what its triangles
+    // touch) into the tile set up for it (coverCorners, or the caller's own drawing within the same viewport), except the 1-texel border,
+    // then the two box passes. Up to kTiles^2 at a time share the coverage atlas and the first pass's; only the second pass draws into
+    // each target. The caller has flushed the batch and saved the view's target (GlTarget) before making any render texture, and puts it
+    // back after, with its own shader (this leaves raylib's default one on).
+    template <class Target, class Cover>
+    void render(size_t count, int n, Target target, Cover cover) {
         const OffscreenPass pass;
         const float side = float(n), atlas = float(kTiles * n), none[2] = {0.f, 0.f};
         SetShaderValue(blur_, sideLoc_, &side, SHADER_UNIFORM_FLOAT);
@@ -61,16 +72,10 @@ public:
             rlSetMatrixProjection(MatrixOrtho(0, n, 0, n, -1, 1));
             rlEnableScissorTest();
             for (size_t i = first; i < last; ++i) {
-                const std::vector<float> &xy = job(i).second;
                 const int ox = int((i - first) % kTiles) * n, oy = int((i - first) / kTiles) * n;
                 rlViewport(ox, oy, n, n);
                 rlScissor(ox + 1, oy + 1, n - 2, n - 2);
-                rlBegin(RL_TRIANGLES);
-                rlColor4ub(0, 0, 0, 255);
-                for (size_t k = 0; k + 6 <= xy.size(); k += 6)
-                    for (int c = 0; c < 3; ++c) rlVertex2f(xy[k + 2 * c], xy[k + 2 * c + 1]);
-                rlEnd();
-                rlDrawRenderBatchActive();
+                cover(i);
             }
             rlDisableScissorTest();
 
@@ -84,7 +89,7 @@ public:
             // second pass: each silhouette's tile into its own target
             for (size_t i = first; i < last; ++i) {
                 const float from[2] = {float(int((i - first) % kTiles) * n), float(int((i - first) / kTiles) * n)};
-                into(job(i).first, n);
+                into(target(i), n);
                 SetShaderValue(blur_, fromLoc_, from, SHADER_UNIFORM_VEC2);
                 BeginShaderMode(blur_);
                 OffscreenPass::quad(pass1_.texture.id, side);

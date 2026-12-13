@@ -47,7 +47,9 @@
 #include <string>
 #include <vector>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -189,8 +191,9 @@ namespace
     }
 
     // the slack: one frame more once more than a twentieth of a window's frames came late; one less once the early ones cover a full
-    // window (the oldest at least 7 s old, the newest under a second) with more than a frame and the margin to spare. After a change (or
-    // restart()) it ignores proposals for kHold, which the member sent before its delay moved, then starts the window over
+    // window (the oldest at least 7 s old, the newest under a second) whose 5th percentile has more than a frame and the margin to spare.
+    // After a change (or restart()) it ignores proposals for kHold, which the member sent before its delay moved, then starts the window
+    // over
     TEST(clock_slack_raises_on_lateness_and_lowers_after_a_full_early_window)
     {
         using C = std::chrono::steady_clock;
@@ -214,13 +217,13 @@ namespace
             s.add(t0 + ms(t), 60.0);
             CHECK(s.change(t0 + ms(t), f) == (t < 9100 ? 0 : -1));   // 7 s of early proposals since the hold ended
         }
-        for (int t = 11100; t <= 20100; t += 100)   // a frame's slack (20 ms at 12 s) is not enough to come down again
+        for (int t = 11100; t <= 21000; t += 100)   // a frame's slack (20 ms) on over a twentieth of the window is not enough to come down
         {
-            s.add(t0 + ms(t), t == 12000 ? 20.0 : 60.0);
+            s.add(t0 + ms(t), t < 13000 ? 20.0 : 60.0);
             if (t == 18100 || t == 20000)
-                CHECK(s.change(t0 + ms(t), f) == 0);   // the window covered, the 20 ms one still in it
+                CHECK(s.change(t0 + ms(t), f) == 0);   // the window covered, the 20 ms ones still in it
         }
-        CHECK(s.change(t0 + ms(20100), f) == -1);   // it left the window
+        CHECK(s.change(t0 + ms(21000), f) == -1);   // they left the window
     }
 
     // a member steps its delay down a frame at a time (LocalSchedule: 8 frames apart, on frames whose buttons did not change), so after a
@@ -401,8 +404,8 @@ namespace
         CHECK(last == -1);
     }
 
-    // after a stall the delay comes back down in one step: by as many frames as every proposal of the full window could have lost and still
-    // been on time with the margin (a member held at 11 frames by a 10 s hitch, its proposals now 280 ms early, drops 8 at once)
+    // after a stall the delay comes back down in one step: by as many frames as the window's 1st percentile of proposals could have lost
+    // and still been on time with the margin (a member held at 11 frames by a 10 s hitch, its proposals now 280 ms early, drops 8 at once)
     TEST(clock_slack_lowers_by_every_frame_the_whole_window_had_to_spare)
     {
         using C = std::chrono::steady_clock;
@@ -412,12 +415,13 @@ namespace
         wotm_net::clock::Slack s;
         for (int t = 0; t <= 7000; t += 100)
             s.add(t0 + ms(t), t == 3000 ? 250.0 : 280.0);
-        CHECK(s.change(t0 + ms(7000), f) == -7);   // the least, 250 ms, spares 7 frames and the margin
-        double least = 0, median = 0, low = 0;
+        CHECK(s.change(t0 + ms(7000), f) == -7);   // the 1st percentile (of 71 proposals: the least, 250 ms) spares 7 frames and the margin
+        double least = 0, median = 0, low = 0, p1 = 0;
         int late = -1, n = 0;
-        CHECK(s.summary(least, median, low, late, n) && least == 250.0 && median == 280.0 && low == 280.0 && late == 0 && n == 71);
+        CHECK(s.summary(least, median, low, late, n, p1) && least == 250.0 && median == 280.0 && low == 280.0 && late == 0 && n == 71 &&
+              p1 == 250.0);
         s.add(t0 + ms(7100), -4.0);
-        CHECK(s.summary(least, median, low, late, n) && least == -4.0 && late == 1 && n == 72);
+        CHECK(s.summary(least, median, low, late, n, p1) && least == -4.0 && late == 1 && n == 72);
         wotm_net::clock::DelayAdvice a;
         CHECK(a.update(40, 40, 0, f, 0) == 3u);
         CHECK(a.update(40, 40, 0, f, 8) == 5u);    // the slack adds two frames at most
@@ -529,23 +533,112 @@ namespace
         const double f = wotm_net::proto::frameMs(2);
         const C::time_point t0 = C::now();
         wotm_net::clock::Slack s;
-        for (int k = 0; k < 240; ++k)   // a full window at 30 Hz, its frames mostly 75 ms early and every twentieth one late
-            s.add(t0 + ms(33 * k), k % 20 == 7 ? -12.0 : 75.0);
+        for (int k = 0; k < 240; ++k)   // a full window at 30 Hz, its frames mostly 30 ms early (no frame to spare) and every twentieth one late
+            s.add(t0 + ms(33 * k), k % 20 == 7 ? -12.0 : 30.0);
         CHECK(s.change(t0 + ms(33 * 239), f) == 0);
         s.add(t0 + ms(33 * 240), -5.0);   // the 13th late one in the window
         CHECK(s.change(t0 + ms(33 * 240), f) == 1);
     }
 
-    // a proposal that comes more than its member's window plus two frames after its frame was sealed was made by a game behind the
-    // sealed frames (a slow stage load, a hitch, a background tab), not slowed by its path: no delay brings it in time, so it is no slack
-    TEST(clock_a_proposal_far_past_its_seal_comes_from_a_game_behind)
+    // a member's game keeps the sealed frames' pace while its clock lag (the frames it trails them, by its proposals) stays within its
+    // delay plus its window and is not growing: a game behind (a slow stage load, a hitch, a background tab) or slipping behind (just
+    // under real time) makes late proposals that no delay brings in time, so they are no slack
+    TEST(clock_pace_keeps_a_steady_game_and_not_one_behind_or_slipping)
     {
-        CHECK(!wotm_net::clock::fromBehind(100, 100, 0));   // on time: frame 100 is not sealed yet
-        CHECK(!wotm_net::clock::fromBehind(100, 98, 0));    // two frames late: the path's jitter
-        CHECK(wotm_net::clock::fromBehind(100, 97, 0));
-        CHECK(!wotm_net::clock::fromBehind(100, 96, 2));    // a member with rollback runs its window ahead: its lateness may be that much more
-        CHECK(wotm_net::clock::fromBehind(100, 95, 2));
-        CHECK(!wotm_net::clock::fromBehind(1, 0, 0));
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Pace steady, jitter, slipping, behind, young;
+        for (int t = 0; t <= 3500; t += 33)
+        {
+            steady.add(t0 + ms(t), 2);
+            jitter.add(t0 + ms(t), (t / 33) % 4 == 3 ? 4 : 1);   // a late one now and then (the path), its lag back at once
+            slipping.add(t0 + ms(t), 1 + t / 1200);              // a frame more every 1.2 s: a game at 97% of real time
+        }
+        CHECK(steady.keeping(t0 + ms(3500), 3, 0));
+        CHECK(jitter.keeping(t0 + ms(3500), 4, 0));
+        CHECK(!slipping.keeping(t0 + ms(3500), 6, 0));
+        CHECK(!steady.keeping(t0 + ms(3500), 1, 0));    // a lag of 2 past a delay of 1: behind
+        CHECK(steady.keeping(t0 + ms(3500), 1, 1));     // a window of 1 lets it run a frame further
+        behind.add(t0, 146);                            // a page that loaded the stage 4.9 s late
+        CHECK(!behind.keeping(t0, 4, 0));
+        young.add(t0, 3);                               // one figure: nothing to compare with, and within its delay
+        CHECK(young.keeping(t0, 3, 0));
+    }
+
+    // after its delay changed a member gets there a frame at a time (LocalSchedule, on quiet frames: many seconds in a busy fight), and
+    // until then its lag by the new delay reads off by the frames it has to go: after a drop of 6 it reads 6 lower and climbs back a frame
+    // every 1.5 s, which is no slip (its proposals still count as slack, so the late share can still raise its delay); after a rise of 3
+    // it reads 3 higher and comes back down. A slip once it got there still shows
+    TEST(clock_pace_reads_no_slip_while_a_member_gets_to_a_new_delay)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Pace drop, rise;
+        for (int t = 0; t <= 4000; t += 33)
+            drop.add(t0 + ms(t), 1), rise.add(t0 + ms(t), 1);
+        drop.restart(t0 + ms(4000));
+        rise.restart(t0 + ms(4000));
+        bool kept = true;
+        int t = 4033;
+        for (; t <= 4000 + 6 * 1500 + 4000; t += 33)   // 9 s of stepping down, then 4 s there
+        {
+            drop.add(t0 + ms(t), 1 - std::max(0, 6 - (t - 4000) / 1500));
+            rise.add(t0 + ms(t), 1 + std::max(0, 3 - (t - 4000) / 1500));
+            kept = kept && drop.keeping(t0 + ms(t), 8, 0) && rise.keeping(t0 + ms(t), 8, 0);
+        }
+        CHECK(kept);
+        for (const int end = t + 1500; t <= end; t += 33)   // now a frame of slip every half second
+            drop.add(t0 + ms(t), 1 + (t - (end - 1500)) / 500);
+        CHECK(!drop.keeping(t0 + ms(t - 33), 8, 0));
+    }
+
+    // the fall goes by the window's 1st percentile of slack, not its least: one late outlier in a window of early proposals (a phone's
+    // network hiccup) no longer holds a delay that a burst raised
+    TEST(clock_slack_lowers_past_one_outlier_in_the_window)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        for (int t = 0; t <= 7000; t += 33)
+            s.add(t0 + ms(t), t == 3003 ? 10.0 : 280.0);
+        CHECK(s.change(t0 + ms(7000), f) == -8);   // 280 ms spares 8 frames and the margin; the 10 ms one is under the 1st percentile (of 213)
+        double least = 0, median = 0, low = 0, p1 = 0;
+        int late = 0, n = 0;
+        CHECK(s.summary(least, median, low, late, n, p1) && least == 10.0 && p1 == 280.0);
+    }
+
+    // late proposals scattered around the rise's share (one in 18 on average, 3 to 8 percent of a window, each 10 ms late) raise the delay
+    // once and then hold it: the fall leaves fewer late than the rise needs, so a window with a few less outliers takes nothing off that
+    // the next window's would put back (10 minutes of a member re-advised every 500 ms, like Server::pace)
+    TEST(clock_slack_holds_through_scattered_late_proposals)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        wotm_net::clock::DelayAdvice a;
+        const uint32_t first = a.update(60, 60, 0, f, s, t0);
+        uint32_t delay = first, changes = 0, x = 12345;
+        for (int k = 1; k <= 18000; ++k)   // 10 minutes at 30 Hz
+        {
+            const C::time_point now = t0 + ms(static_cast<int64_t>(k * f));
+            x = x * 1103515245u + 12345u;
+            const bool late = (x >> 16) % 1000u < 55u;
+            const double more = (static_cast<double>(delay) - first) * f;   // what a frame more of delay brings its proposals in sooner by
+            s.add(now, (late ? -10.0 : 25.0) + more);
+            if (k % 15 == 0)
+            {
+                const uint32_t d = a.update(60, 60, 0, f, s, now);
+                changes += d != delay ? 1u : 0u;
+                delay = d;
+            }
+        }
+        CHECK(changes >= 1 && changes <= 3);
     }
 
 
@@ -1578,13 +1671,77 @@ namespace
         wotm_net::WindowChooser c;
         CHECK(c.window() == 0u);
         CHECK(c.update(2) == 0u);
-        CHECK(c.update(2) == 2u);
-        CHECK(c.update(1) == 1u);   // at once
+        CHECK(c.update(2) == 2u);   // two in a row with room
+        CHECK(c.update(1) == 1u);   // down at once
         CHECK(c.update(2) == 1u);
         CHECK(c.update(1) == 1u);   // the run with room starts over
         CHECK(c.update(2) == 1u);
-        CHECK(c.update(3) == 2u);   // two in a row with room: to the smaller of the two
+        CHECK(c.update(3) == 1u);   // two in a row, but after a drop it takes four
+        CHECK(c.update(3) == 1u);
+        CHECK(c.update(2) == 2u);   // four in a row with room: to the smallest of them
+        CHECK(c.update(3) == 2u);
+        CHECK(c.update(3) == 3u);   // after a rise, two again
         CHECK(c.update(0) == 0u);
+    }
+
+    // the states a device can hold: it asks the allocator for them one by one and gives each back, so a device short of memory runs with a
+    // smaller cap, or none, instead of failing at its first save into the last slot (a failed wasm allocation aborts the game)
+    TEST(rollback_cap_follows_the_states_a_device_can_hold)
+    {
+        int given = 0, back = 0, room = 5;
+        auto alloc = [&](size_t) -> void * {
+            if (room == 0)
+                return nullptr;
+            --room;
+            ++given;
+            return std::malloc(1);
+        };
+        auto release = [&](void *p) {
+            ++back;
+            std::free(p);
+        };
+        CHECK(wotm_net::blocksThatFit(9, size_t(64) << 20, alloc, release) == 5u);
+        CHECK(given == 5 && back == 5);   // every block given back
+        room = 20;
+        CHECK(wotm_net::blocksThatFit(9, size_t(64) << 20, alloc, release) == 9u);
+        CHECK(wotm_net::capThatFits(6, 9) == 6u);   // the ring's cap + 2 states and the timing one
+        CHECK(wotm_net::capThatFits(6, 6) == 3u);
+        CHECK(wotm_net::capThatFits(6, 4) == 1u);
+        CHECK(wotm_net::capThatFits(6, 3) == 0u);   // no room for a window: rollback off
+        CHECK(wotm_net::capThatFits(3, 20) == 3u);
+    }
+
+    // the window answers a frame's cost at once, not only every 300 frames: once the last kFrames frames (played and redone on the game
+    // thread) average over the frame, a jump in how often the others' inputs change (someone starts moving the mouse) drops it a frame
+    // within a second instead of over-running the frame for up to 10 s
+    TEST(window_overrun_is_seen_within_a_second)
+    {
+        const double f30 = 1000.0 / 30.0;
+        wotm_net::OverrunWatch w;
+        for (uint32_t k = 0; k < 100; ++k)
+            CHECK(!w.add(31.5, f30));   // past the window's 90% budget but within the frame: the game keeps its pace
+        bool seen = false;
+        uint32_t at = 0;
+        for (uint32_t k = 0; k < wotm_net::OverrunWatch::kFrames && !seen; ++k)
+            seen = w.add(45.0, f30), at = k;
+        CHECK(seen && at < wotm_net::OverrunWatch::kFrames);   // a played frame and two redone ones of 15 ms: seen within kFrames
+        CHECK(!w.add(45.0, f30));   // seen once: it starts over, so the next drop waits for another kFrames
+        wotm_net::OverrunWatch spike;
+        for (uint32_t k = 0; k < 100; ++k)
+            CHECK(!spike.add(k % 30 == 0 ? 60.0 : 20.0, f30));   // one long frame now and then is the next frame's slack
+        wotm_net::OverrunWatch hitch;
+        for (uint32_t k = 0; k < 100; ++k)
+            CHECK(!hitch.add(k == 50 ? 200.0 : 25.0, f30));   // one stall (a garbage collection) among frames near the budget
+    }
+
+    // a device that affords 1, 1 and 0 by turns (Firefox on a busy Mac) keeps 0 instead of stepping its delay up and down every 30 s
+    TEST(window_chooser_holds_a_window_that_flaps)
+    {
+        wotm_net::WindowChooser c;
+        CHECK(c.update(1) == 0u);
+        CHECK(c.update(1) == 1u);
+        for (uint32_t k = 0; k < 12; ++k)
+            CHECK(c.update(k % 3u == 0u ? 0u : 1u) == 0u);
     }
 
     // ---- protocol ----
@@ -2123,14 +2280,58 @@ namespace
         }
     };
 
-    // a port free on both TCP and UDP (an earlier test process that is still shutting down may be holding its ports)
+    // freePort claims the ports it hands out a block at a time, kPortBlock ports to a lock held until this process exits: several
+    // agents run wotm_net_test at once on one machine, every run walks the same ports, and a port two runs both found free ends up with
+    // one run's server and the other's 127.0.0.1 listener (the WebSocket and copy listeners), which takes the connections to 127.0.0.1
+    constexpr uint16_t kPortBlock = 100;
+
+#ifndef _WIN32
+    // the file whose lock claims the block of `port`
+    std::string portClaimPath(uint16_t port)
+    {
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "wotm_net_test_ports";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        return (dir / std::to_string(port / kPortBlock)).string();
+    }
+
+    // whether the block of `port` is this process's: claimed now, or before (the lock goes when the process ends, however it ends)
+    bool claimPort(uint16_t port)
+    {
+        static std::set<uint16_t> claimed;
+        if (claimed.count(port / kPortBlock))
+            return true;
+        const int fd = ::open(portClaimPath(port).c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+        if (fd < 0)
+            return false;
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0)
+        {
+            ::close(fd);
+            return false;
+        }
+        claimed.insert(port / kPortBlock);   // the descriptor stays open: it is the claim
+        return true;
+    }
+#else
+    bool claimPort(uint16_t) { return true; }
+#endif
+
+    // a port free on TCP (0.0.0.0 and 127.0.0.1) and UDP (an earlier test process that is still shutting down may be holding its
+    // ports), in a block this process claimed (another run's block is skipped whole)
     uint16_t freePort()
     {
         for (int tries = 0; tries < 200; ++tries)
         {
             const uint16_t port = g_nextPort++;
-            wotm_net::Listener tcp;
-            if (!tcp.listen(port))
+            if (!claimPort(port))
+            {
+                g_nextPort = static_cast<uint16_t>((port / kPortBlock + 1) * kPortBlock);
+                continue;
+            }
+            // with SO_REUSEADDR the 0.0.0.0 bind doesn't see a listener on 127.0.0.1 alone; one at a time, because Linux refuses
+            // 127.0.0.1 while this process still listens on 0.0.0.0
+            auto listenable = [port](const char *address) { return wotm_net::Listener().listen(port, address); };
+            if (!listenable(nullptr) || !listenable("127.0.0.1"))
                 continue;
             const wotm_net::SocketHandle udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
             sockaddr_in a{};
@@ -2152,6 +2353,42 @@ namespace
         c.port = freePort();
         c.startWaitMs = 100;
         return c;
+    }
+
+    // freePort never hands out a port someone holds on 127.0.0.1, nor one in a block another test process claimed. Not on Windows,
+    // whose SO_REUSEADDR lets a bind share a port anyone holds (no probe sees a holder there) and which has no claims
+    TEST(free_port_skips_ports_held_on_loopback_or_claimed_by_another_test_process)
+    {
+        // other runs at once may hold the next blocks: the checks start at the start of a block, so ten ports stay inside it
+        auto nextBlock = [](uint16_t port) { return static_cast<uint16_t>((port / kPortBlock + 1) * kPortBlock); };
+        uint16_t first = nextBlock(g_nextPort);
+        for (int i = 0; i < 50 && !claimPort(first); ++i)
+            first = nextBlock(first);
+        g_nextPort = first;
+        CHECK(freePort() < first + 10u);   // a free port passes its own probes (a few may be held by other programs)
+#ifndef _WIN32
+        wotm_net::Listener loopback;
+        const uint16_t held = g_nextPort;
+        CHECK(loopback.listen(held, "127.0.0.1"));
+        CHECK(freePort() != held);
+        // a block nobody holds, this process included, locked here as another process would hold it
+        uint16_t claimed = nextBlock(g_nextPort);
+        int fd = -1;
+        for (int i = 0; i < 50; ++i, claimed = nextBlock(claimed))
+        {
+            fd = ::open(portClaimPath(claimed).c_str(), O_CREAT | O_RDWR, 0644);
+            if (fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0)
+                break;
+            if (fd >= 0)
+                ::close(fd);
+            fd = -1;
+        }
+        CHECK(fd >= 0);
+        g_nextPort = claimed;
+        CHECK(freePort() >= claimed + kPortBlock);
+        if (fd >= 0)
+            ::close(fd);
+#endif
     }
 
     // the first line starting with `prefix` within `ms` in all, or "" (a lobby's PINGS every second must not keep a missing line
@@ -7688,27 +7925,37 @@ namespace
     }
 
     // a joiner still catching up plays no seat: its path doesn't count toward the lead the members are measured against, so a long round
-    // trip of its doesn't make the member look behind (held back or taken out as slow)
+    // trip of its doesn't make the member look behind (held back or taken out as slow). The joiner's delay is cut by the member's
+    // rollback window, so its path runs that many frames past its own inputs: counted, it would be the lead, the member that many
+    // frames behind it. The server's own measure of that, each window's behind_max, is exact with one member: no machine's load moves it
     TEST(world_joiner_catching_up_moves_no_members_holdback)
     {
+        const fs::path dir = tempDir("joinerholdback");
         ServerConfig cfg = worldConfig();
+        cfg.diagDir = dir.string();
+        cfg.diagEveryMs = 500;
         RunningServer rs(cfg);
         LineSocket a, b;
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
+        ana->client.setBudget(3);
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;   // gets the state and never says ready
         std::string err;
         CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
         rs.server.setTestRtt(250);
-        const size_t from = ana->waits.size();
         std::this_thread::sleep_for(std::chrono::seconds(6));
         rs.server.setTestRtt(0);
         CHECK(!ana->failed && ana->client.status() == Status::Running);
-        double waited = 0;
-        for (size_t i = from; i < ana->waits.size(); ++i)
-            waited += ana->waits[i];
-        CHECK(waited < 500.0);
+        int windows = 0, behind = 0;
+        std::istringstream diag(readDiagDir(dir));
+        for (std::string line; std::getline(diag, line);)
+            if (line.find(" player=Ana slot=") != std::string::npos && line.find(" behind_max=") != std::string::npos)
+            {
+                ++windows;
+                behind += line.find(" behind_max=0 ") == std::string::npos;
+            }
+        CHECK(windows >= 6 && behind == 0);
     }
 
     // a joiner's Window (a hostile one, or its own rollback) changes nothing for the fight's other joiners
@@ -7786,7 +8033,8 @@ namespace
 
     // the state goes to a joiner only as fast as its connection takes it, and no send waits on a peer: a browser joiner that reads nothing
     // never holds up the server, so the members' inputs keep flowing while megabytes and its own inputs wait for it (past 15 s, when its
-    // inputs alone would have filled what the system buffers)
+    // inputs alone would have filled what the system buffers). A send that waited on the joiner would hold the member's frames for all
+    // of LineSocket::kSendWait (its buffer never empties); a loaded machine's scheduling stalls them for less than half of that
     TEST(world_joiner_that_reads_nothing_never_holds_the_room)
     {
         ServerConfig cfg = worldConfig();
@@ -7813,7 +8061,8 @@ namespace
         double longest = 0;
         for (size_t i = from; i < ana->waits.size(); ++i)
             longest = std::max(longest, ana->waits[i]);
-        CHECK(longest < 250.0);
+        const double sendWaitMs = std::chrono::duration<double, std::milli>(LineSocket::kSendWait).count();
+        CHECK(longest < sendWaitMs / 2.0);
         CHECK(!ana->failed);
     }
 
@@ -9587,30 +9836,44 @@ namespace
 
     // the copy port holds a few connections (copyMaxConnections), one that has not proved itself within copyProofTimeoutMs is closed,
     // and wrong proofs are throttled: after copyProofFailures of them within copyProofWindowMs every COPYHOST is refused until the
-    // window passes, the right secret's too
+    // window passes, the right secret's too. Each limit has its own server, and a limit that must not run out while the test works is
+    // a minute: a loaded machine can take longer than a short timeout or window between two steps
     TEST(copy_port_holds_few_connections_and_throttles_wrong_proofs)
     {
         const fs::path dir = tempDir("copyhostthrottle");
+        std::string line;
+        {
+            ServerConfig cfg = hostedCopyConfig(dir);
+            cfg.copyMaxConnections = 2;
+            cfg.copyProofTimeoutMs = 60000;
+            RunningServer rs(cfg);
+            LineSocket idle1, idle2, third;
+            CHECK(idle1.connect("127.0.0.1", cfg.copyPort, 2000) && idle2.connect("127.0.0.1", cfg.copyPort, 2000));
+            CHECK(third.connect("127.0.0.1", cfg.copyPort, 2000));   // the server accepts connections in the order they came
+            CHECK(third.readLine(line, 5000) && line == "ERROR copy-host-busy");
+        }
+        {
+            ServerConfig cfg = hostedCopyConfig(dir);
+            cfg.copyProofFailures = 3;
+            cfg.copyProofWindowMs = 60000;
+            RunningServer rs(cfg);
+            for (int i = 0; i < 3; ++i)
+                CHECK(copyPortTry(cfg.copyPort, "not-the-secret-of-this-server") == "ERROR copy-host-refused");
+            CHECK(copyPortTry(cfg.copyPort, kCopySecret) == "ERROR copy-host-busy");
+        }
         ServerConfig cfg = hostedCopyConfig(dir);
-        cfg.copyMaxConnections = 2;
         cfg.copyProofTimeoutMs = 800;
         cfg.copyProofFailures = 3;
         cfg.copyProofWindowMs = 1500;
         RunningServer rs(cfg);
-        std::string line;
         {
-            LineSocket idle1, idle2, third;
-            CHECK(idle1.connect("127.0.0.1", cfg.copyPort, 2000) && idle2.connect("127.0.0.1", cfg.copyPort, 2000));
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            CHECK(third.connect("127.0.0.1", cfg.copyPort, 2000));
-            CHECK(third.readLine(line, 2000) && line == "ERROR copy-host-busy");
-            CHECK(idle1.readLine(line, 3000) && line == "ERROR copy-host-refused");   // its time to prove itself ran out
+            LineSocket idle;
+            CHECK(idle.connect("127.0.0.1", cfg.copyPort, 2000));
+            CHECK(idle.readLine(line, 10000) && line == "ERROR copy-host-refused");   // its time to prove itself ran out
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the server notices those three are closed
         for (int i = 0; i < 3; ++i)
             CHECK(copyPortTry(cfg.copyPort, "not-the-secret-of-this-server") == "ERROR copy-host-refused");
-        CHECK(copyPortTry(cfg.copyPort, kCopySecret) == "ERROR copy-host-busy");
-        std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1600));   // the window passes after the last wrong proof came back
         CHECK(copyPortTry(cfg.copyPort, kCopySecret).rfind("COPYHOST ok ", 0) == 0u);
     }
 
@@ -10342,7 +10605,7 @@ namespace
         CHECK(at != std::string::npos);
         const std::string line = all.substr(at, all.find('\n', at) - at);
         const auto kv = p::keyValues(p::words(line));
-        CHECK(kv.count("slack_p10_ms") && kv.count("slack_med_ms") && kv.count("slack_late") && kv.count("slack_n"));
+        CHECK(kv.count("slack_p1_ms") && kv.count("slack_p10_ms") && kv.count("slack_med_ms") && kv.count("slack_late") && kv.count("slack_n"));
         CHECK(std::stoi(kv.at("slack_n")) > 0 && std::stoi(kv.at("slack_late")) >= 0);
         CHECK(!ana->failed && !copy->failed);
     }
@@ -10422,6 +10685,68 @@ namespace
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
 
+    // a member whose game runs just under real time (33 ms of sleep a frame, plus its loop, against a 33.3 ms frame) slips behind the
+    // sealed frames by a frame every second or so: its proposals come later and later, which no delay helps, so its delay does not move
+    TEST(clock_game_just_under_real_time_raises_no_delay)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return bia->frame > 90; }, 15000));   // past every member's first second: the slack counts from here
+        const uint32_t before = bia->client.delayTarget();
+        bia->halt();
+        bia->stop = false;
+        bia->pace = std::chrono::milliseconds(33);
+        bia->play();
+        uint32_t most = before;
+        for (int k = 0; k < 400; ++k)   // 8 s: about 10 frames of slip, past the frames its delay had to spare
+        {
+            most = std::max(most, bia->client.delayTarget());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(most == before);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // the same member with a rollback window of 3 (it runs up to 3 frames past its newest sealed one): its lag passes its delay by up to
+    // its window before it reads as behind, and its proposals are late there. Only the slip (its least lag rising) says they are no
+    // slack, so its delay still does not move
+    TEST(clock_game_just_under_real_time_with_a_window_raises_no_delay)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        bia->client.setBudget(3);
+        bia->ahead = 3;   // runs past its confirmed inputs by its window, as the game does with rollback
+        CHECK(waitFor([&] { return bia->frame > 90; }, 15000));   // past every member's first second: the slack counts from here
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // the window's lower delay advised and reached
+        const uint32_t before = bia->client.delayTarget();
+        bia->halt();
+        bia->stop = false;
+        bia->pace = std::chrono::milliseconds(33);
+        bia->play();
+        uint32_t most = before;
+        for (int k = 0; k < 400; ++k)   // 8 s: about 10 frames of slip
+        {
+            most = std::max(most, bia->client.delayTarget());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(most == before);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
     // the delay advice waits for every member's first second of the fight, as in lockstep: on the clock every seat's frames are sealed
     // whether its member runs or not, so a member still loading holds it back by what it proposed. Here Ana's uplink is held back 100 ms
     // (its proposals 2 frames late, so its slack raises its delay once advised) while Bia has not started (the clock starts without it);
@@ -10474,7 +10799,9 @@ namespace
         ServerConfig cfg = clockConfig(starts);
         cfg.worldStartWaitMs = 600;
         cfg.clockStartWaitMs = 1000;   // under the test member's 3 s wait for a frame (Ana waits for the clock's first frames)
-        cfg.clockGraceMs = 3000;       // counted from the clock's start, it would end long before Bia's first frame
+        // counted from the clock's start, grace and trail would end before Bia's first frame (12 s); counted from that frame, the
+        // grace is her time to catch up 12 s of frames, which a loaded machine's member loop takes seconds over
+        cfg.clockGraceMs = 8000;
         cfg.clockBehindMs = 1000;
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<LineSocket>> lines;
@@ -10488,7 +10815,8 @@ namespace
         const double fps = framesPerSecond(*ana, 2000);
         CHECK(fps > 24.0 && fps < 36.0);
         CHECK(waitFor([&] { return bia->frame > 300 && bia->frame + 30 > ana->frame; }, 20000));   // drawing again, caught up
-        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // past its grace and the time it may trail
+        // past its grace and the time it may trail
+        std::this_thread::sleep_for(std::chrono::milliseconds(cfg.clockGraceMs + cfg.clockBehindMs));
         CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
         CHECK(!ana->failed && !bia->failed && !copy->failed);
     }
