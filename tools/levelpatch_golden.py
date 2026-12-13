@@ -138,9 +138,8 @@ def main(argv):
             if l_log != n_log:
                 only_l = [x for x in l_log if x not in n_log]
                 only_n = [x for x in n_log if x not in l_log]
-                problems.append("log differs:%s%s" % ("".join("\n      lvl.py only: " + x for x in only_l),
-                                                       "".join("\n      native only: " + x for x in only_n)) or
-                                "log differs in order")
+                diff = "".join("\n      lvl.py only: " + x for x in only_l) + "".join("\n      native only: " + x for x in only_n)
+                problems.append("log differs:" + diff if diff else "log differs in order or in repeated lines")
             bad += bool(problems)
             print("%-9s %-11s %s (%s; arena %d bytes)" % (name, pname, "DIFFERS" if problems else "same", l_stats or "nothing changed",
                                                          len(l_arena)))

@@ -1929,7 +1929,11 @@ class LevelPatch:
             return max(0, min(k - 1, int(math.floor((mx - o) / g.cell))) - max(0, int(math.floor((mn - o) / g.cell))) + 1)
         listed = sum(span(p.min[0], p.max[0], fx, cols) * span(p.min[1], p.max[1], fy, rows)
                      for p in (Path(img, pa) for pa in self.cells))
-        old_nodes = len(self.free) + sum(len(c) for c in g.cells_of.values())
+        old_nodes = len(self.free)               # the old lists' nodes as linked (a path listed twice in a cell has two)
+        for i in range(g.cols * g.rows):
+            ln, guard = img.u32(g.addr + 0x20 + 4 * i) & MASK, 0
+            while ln and img.ok(ln, 8) and guard < 100000:
+                old_nodes, ln, guard = old_nodes + 1, img.u32(ln) & MASK, guard + 1
         need = 0x20 + 8 * cols * rows + 31 + 8 * max(0, listed - old_nodes)
         if need > self.arena_free():
             raise PatchError("\"grid\" of %d x %d cells needs %d bytes, the arena has %d" % (cols, rows, need, self.arena_free()))

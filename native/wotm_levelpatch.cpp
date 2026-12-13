@@ -125,6 +125,13 @@ void sphereUnion(V3 &c1, double &r1, const V3 &c2, double r2)
     r1 = r;
 }
 struct Box { V3 mn, mx; };
+// floor(x) as an int, clamped to +-1e9 first (NaN gives 0): a cast of an out-of-range double is undefined and differs between
+// x86-64, arm64 and wasm, so a huge or broken coordinate must never reach one
+int floorInt(double x)
+{
+    const double f = std::floor(x);
+    return f != f ? 0 : int(std::clamp(f, -1e9, 1e9));
+}
 // The box's XY diagonal
 double diag(const Box &b)
 {
@@ -328,7 +335,7 @@ struct Stage
         if (!grid) return false;
         cols = s16(grid + 4), rows = s16(grid + 6);
         cell = f32(grid + 8), minX = f32(grid + 0xC), minY = f32(grid + 0x10), maxX = f32(grid + 0x14), maxY = f32(grid + 0x18);
-        if (cols <= 0 || rows <= 0 || cols * rows > 65536 || cell <= 0.0) return false;
+        if (cols <= 0 || rows <= 0 || cols * rows > 65536 || !(cell > 0.0 && std::isfinite(cell))) return false;
         // end of the image: the grid closes the collision block (FORMATS.md, "Stage collision") and only the ANIM_MGR root comes after it
         hi = grid + 0x20 + 4 * uint32_t(cols * rows);
         for (uint32_t r : roots) hi = std::max(hi, r + 0x400);
@@ -527,8 +534,8 @@ struct Stage
     }
     std::set<int> cellsFor(const Box &b) const
     {
-        const int c0 = std::max(0, int(std::floor((b.mn.v[0] - minX) / cell))), c1 = std::min(cols - 1, int(std::floor((b.mx.v[0] - minX) / cell)));
-        const int r0 = std::max(0, int(std::floor((b.mn.v[1] - minY) / cell))), r1 = std::min(rows - 1, int(std::floor((b.mx.v[1] - minY) / cell)));
+        const int c0 = std::max(0, floorInt((b.mn.v[0] - minX) / cell)), c1 = std::min(cols - 1, floorInt((b.mx.v[0] - minX) / cell));
+        const int r0 = std::max(0, floorInt((b.mn.v[1] - minY) / cell)), r1 = std::min(rows - 1, floorInt((b.mx.v[1] - minY) / cell));
         std::set<int> out;
         for (int r = r0; r <= r1; ++r)
             for (int c = c0; c <= c1; ++c) out.insert(r * cols + c);
@@ -940,7 +947,7 @@ struct Stage
         {
             const Path p = path(pa);
             leaves.insert(p.nodes.back());
-            const int n = int(std::floor((diag(p.box) * std::max(k, 1.0) + 2.0) / cell)) + 2;
+            const int n = std::max(0, floorInt((diag(p.box) * std::max(k, 1.0) + 2.0) / cell)) + 2;
             cost += 8 * int64_t(std::min(n, cols)) * std::min(n, rows);
         }
         for (uint32_t lf : leaves) cost += leafCloneCost(lf);
@@ -1457,7 +1464,7 @@ struct Stage
     // The most an entry can take, checked before writing (a refused entry leaves nothing): cells by the box's diagonal
     int64_t cellsBound(const Path &p) const
     {
-        const int n = int(std::floor((diag(p.box) + 2.0) / cell)) + 2;
+        const int n = std::max(0, floorInt((diag(p.box) + 2.0) / cell)) + 2;
         return int64_t(std::min(n, cols)) * std::min(n, rows);
     }
     int64_t actsBound(uint32_t d) const
@@ -1583,6 +1590,7 @@ struct Stage
                 const Path q = path(pa);
                 const uint32_t np = alloc(0x24 + 4 * uint32_t(q.len));
                 copyBytes(np, pa, 0x24);
+                w32(np + 0x1C, uint32_t(q.len));   // the clamped length: the game walks no further than the nodes written
                 w32(np + 0x18, 0);
                 for (size_t k = 0; k < q.nodes.size(); ++k)
                 {
@@ -1608,13 +1616,14 @@ struct Stage
         {
             if (!v->arr[i].isInt()) return false;
             out.v[i] = v->arr[i].asNum();
+            if (!std::isfinite(out.v[i])) return false;
         }
         return true;
     }
     static double headingOf(const json::Value &e)
     {
         const json::Value *h = e.get("heading");
-        return h && h->isInt() ? h->asNum() : std::nan("");
+        return h && h->isInt() && std::isfinite(h->asNum()) ? h->asNum() : std::nan("");
     }
     // "grid": {"min": [x, y], "max": [x, y]}: a bigger collision grid, in the arena (lvl.py LevelPatch.apply_grid, same arithmetic and
     // order): cells of the same size, columns = floor(width / cell) + 1, each path listed again in its box's cells, the image's root
@@ -1641,7 +1650,7 @@ struct Stage
         {
             const Box b = path(kv.first).box;
             const auto span = [&](double mn, double mx, double o, int k) {
-                return std::max<int64_t>(0, std::min(k - 1, int(std::floor((mx - o) / cell))) - std::max(0, int(std::floor((mn - o) / cell))) + 1);
+                return std::max<int64_t>(0, std::min(k - 1, floorInt((mx - o) / cell)) - std::max(0, floorInt((mn - o) / cell)) + 1);
             };
             listed += span(b.mn.v[0], b.mx.v[0], fx, nc) * span(b.mn.v[1], b.mx.v[1], fy, nr);
         }
@@ -1651,8 +1660,9 @@ struct Stage
             uint32_t ln = u32(grid + 0x20 + 4 * i) & kMask;
             for (int guard = 0; ln && ok(ln, 8) && guard < 100000; ++guard) ++oldNodes, ln = u32(ln) & kMask;
         }
-        const uint32_t need = 0x20 + 8 * uint32_t(nc * nr) + 31 + 8 * uint32_t(std::max<int64_t>(0, listed - oldNodes));
-        if (need > arenaFree()) throw PatchError(fmt("\"grid\" of %d x %d cells needs %u bytes, the arena has %u", nc, nr, need, arenaFree()));
+        const int64_t need = 0x20 + 8 * int64_t(nc) * nr + 31 + 8 * std::max<int64_t>(0, listed - oldNodes);
+        if (need > int64_t(arenaFree()))
+            throw PatchError(fmt("\"grid\" of %d x %d cells needs %lld bytes, the arena has %u", nc, nr, (long long)need, arenaFree()));
         const uint32_t old = grid;
         const int oc = cols, orow = rows;
         std::vector<uint32_t> nodes;   // the old lists' nodes, cell by cell, head first
@@ -1806,7 +1816,11 @@ struct Stage
             {
                 const json::Value *hv = e.get("handle");
                 uint32_t h = 0;
-                if (hv && hv->type == json::Value::Str) h = uint32_t(std::strtoul(hv->s.c_str(), nullptr, 0));
+                if (hv && hv->type == json::Value::Str)   // strtoull: unsigned long is 32 bits on Windows and wasm, 64 on the Mac
+                {
+                    const unsigned long long v = std::strtoull(hv->s.c_str(), nullptr, 0);
+                    h = v > 0xFFFFFFFFull ? 0 : uint32_t(v);
+                }
                 else if (hv && hv->isInt()) h = uint32_t(hv->asInt());
                 const json::Value *delV = e.get("delete");
                 if (delV && delV->asBool() && inTree.count(h))
@@ -1927,6 +1941,9 @@ constexpr size_t kNetNodes = 255;
 struct NetLink { uint16_t node; uint8_t width, drop; };
 struct NetNode { std::array<uint8_t, 0x30> raw; V3 pos; uint8_t type; std::vector<NetLink> links; };
 
+constexpr uint32_t kNetBytes = 0x10 + 0x30 * 256;   // the most readNet reads and writeNet writes
+bool netFits(uint32_t net) { return net && (net & kRamMask) <= kRamMask + 1 - kNetBytes; }
+
 std::vector<NetNode> readNet(const uint8_t *rdram, uint32_t net)
 {
     net &= kRamMask;
@@ -1995,7 +2012,7 @@ std::vector<std::string> cutNets(uint8_t *rdram, const Nets &nets, const std::ve
         drop(nodes[i], k), drop(nodes[k], i);
     };
 
-    std::vector<NetNode> car = nets.fodder ? readNet(rdram, nets.fodder) : std::vector<NetNode>{};
+    std::vector<NetNode> car = netFits(nets.fodder) ? readNet(rdram, nets.fodder) : std::vector<NetNode>{};
     std::vector<std::pair<size_t, size_t>> cut;
     for (size_t i = 0; i < car.size(); ++i)
     {
@@ -2011,7 +2028,7 @@ std::vector<std::string> cutNets(uint8_t *rdram, const Nets &nets, const std::ve
     }
     if (!cut.empty()) writeNet(rdram, nets.fodder, car);
 
-    std::vector<NetNode> ped = nets.ped ? readNet(rdram, nets.ped) : std::vector<NetNode>{};
+    std::vector<NetNode> ped = netFits(nets.ped) ? readNet(rdram, nets.ped) : std::vector<NetNode>{};
     bool pedChanged = false;
     const size_t pedCount = ped.size();   // the new pairs are born outside every footprint
     for (size_t i = 0; i < pedCount; ++i)

@@ -6361,6 +6361,30 @@ TEST(levelpatch_cuts_vehicle_links)
     CHECK(p.ram[net + 0x10 + 0x11] == 0 && p.ram[net + 0x40 + 0x11] == 0 && p.ram[net + 0x70 + 0x11] == 1);
 }
 
+// Values that would reach an undefined cast or a platform-sized integer are refused the same way on every machine: a handle string
+// past 32 bits, a position that is not finite, a far position that only moves the box off the grid, a net at the end of RAM
+TEST(levelpatch_refuses_out_of_range_input)
+{
+    Stage s;
+    PatchRam p(s.im);
+    const std::vector<uint8_t> before = p.ram;
+    char big[32];
+    std::snprintf(big, sizeof big, "0x1%08X", s.tC);   // its low 32 bits are tC
+    lp::Result r = p.run(std::string("{\"objects\": [{\"handle\": \"") + big + "\", \"from\": [700, 700, 0], \"pos\": [300, 500, 0]},"
+                         "{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [1e400, 500, 0]}]}");
+    CHECK(r.stats.at("skipped") == 2 && p.ram == before);
+    r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [1e15, -1e15, 0]}]}");
+    CHECK(r.stats.at("moved") == 1 && p.rf(s.tC + 0x10) == 1e15f);
+    Img after = s.im;
+    p.into(after);
+    CHECK(after.cellsOf(s.g, s.pC).empty());   // past the grid: in no cell, on every machine (and in lvl.py)
+    lp::Options opt;
+    opt.nets.fodder = (64u << 20) - 0x40;   // a net whose nodes would run past the end of RAM: not read
+    p.ram[opt.nets.fodder] = 255;
+    r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tA) + "\", \"from\": [100, 100, 0], \"pos\": [120, 100, 0]}]}", opt);
+    CHECK(r.stats.at("moved") == 1);
+}
+
 // What the patch writes reaches guest RAM in network matches: a fixed patch on a fixed stage, image and arena hashed, must give
 // the same bits on every compiler and CPU (moves, turns, deep copies, hp, grid)
 TEST(levelpatch_same_bits_on_every_machine)
