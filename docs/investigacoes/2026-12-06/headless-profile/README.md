@@ -139,11 +139,12 @@ of copying them into a `VU1State` and back. `WOTM_SIMAB=regs` alternates the two
 Same bits: `tools/vu0bench.sh --samples` (840 recorded calls on context-style registers against the `VU1State` run, native and wasm),
 0 differ; `tools/determinism_check.py` (headless 8 monsters, run B alternating), identical on all 2,761 frames; native synctests with
 `WOTM_SIMAB=regs` 3,300 and 3,300 checks, browser synctests (Chrome 12,600 and 4,500, Firefox 7,200 and 3,600), 0 mismatches;
-`WOTM_VU0AB` 11 million calls, 0 mismatches.
+`WOTM_VU0AB` (which runs the `VU1State` copy path) 11 million calls, 0 mismatches: the templated programs still match
+`vu0exact`.
 
 Speed, interleaved every frame (old: the copy; new: the context's registers):
 
-| | old -> new, ms per frame | |
+| | old -> new, ms per frame | change |
 |---|---|---|
 | native headless, 8 monsters, 30 Hz | 5.319 -> 5.265 | -1.0% (se 0.021 ms) |
 | native headless, 16 monsters, 30 Hz | 13.134 -> 13.002 | -1.0% (se 0.040 ms) |
