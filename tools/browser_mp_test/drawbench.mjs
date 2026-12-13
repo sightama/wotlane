@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { REPO, freePort, loadPlaywright, launchBrowsers, firefoxOptions } from './lib/infra.mjs';
 import { selfTop } from './lib/cpuprofile.mjs';
 import { glCallsInit, glCallsRead, glCallsDiff } from './lib/glcalls.mjs';
+import { sleepWatch, sleptNote } from './lib/sleepclock.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
   --browser chrome|firefox|webkit   default chrome (the installed one, headless, its GPU); firefox and webkit are Playwright's, headless
@@ -123,9 +124,9 @@ async function round(o, vr, port, browser) {
       try { await page.goto(`http://127.0.0.1:${port}/?WOTM_MATCH=${o.match}&WOTM_AIVSAI=1`); break; } catch { await sleep(500); }
     }
     const log = () => page.evaluate(() => window.wotmLog || []);
-    const t0 = Date.now();
+    const t0 = Date.now(), sleepW = sleepWatch();
     while (!(await log()).some((l) => /\[native\] frame \d+ redraws=/.test(l))) {
-      if (Date.now() - t0 > 180000) throw new Error('no fight after 180 s; the log ends:\n' + (await log()).slice(-10).join('\n'));
+      if (Date.now() - t0 > 180000) throw new Error(`no fight after 180 s${sleptNote(sleepW)}; the log ends:\n` + (await log()).slice(-10).join('\n'));
       await sleep(1000);
     }
     const renderer = await page.evaluate(() => {

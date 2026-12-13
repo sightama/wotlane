@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { REPO, freePort, loadPlaywright, launchBrowsers } from './lib/infra.mjs';
+import { sleepWatch } from './lib/sleepclock.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/bootstall.mjs --site <web_dist> [options]
   --site DIR      the built page        --data DIR   the disc (default <runtime>/web_data)
@@ -56,10 +57,32 @@ function envInit(env) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// The call stack of the page's main thread and of each of its workers, from a DevTools pause: [{name, frames}], frames empty when the
+// thread ran nothing within 3 s (idle, waiting on its event loop: a pause only takes effect when code runs)
+async function threadStacks(context, page) {
+  const one = async (name, session) => {
+    try {
+      await session.send('Debugger.enable');
+      const paused = new Promise((res) => { session.once('Debugger.paused', (e) => res(e)); setTimeout(() => res(null), 3000); });
+      await session.send('Debugger.pause');
+      const e = await paused;
+      const frames = e ? e.callFrames.slice(0, 15).map((f) => `${f.functionName || '(anonymous)'} ${f.url.split('/').pop()}:${f.location.lineNumber + 1}`) : [];
+      if (e) await session.send('Debugger.resume').catch(() => {});
+      await session.send('Debugger.disable').catch(() => {});
+      return { name, frames };
+    } catch (err) {
+      return { name, frames: [`(no stack: ${String(err).slice(0, 120)})`] };
+    }
+  };
+  const out = [await one('main thread', await context.newCDPSession(page))];
+  for (const [i, w] of page.workers().entries()) out.push(await one(`worker ${i} ${w.url().split('/').pop()}`, await context.newCDPSession(w)));
+  return out;
+}
+
 async function boot(o, n, port, browser) {
   const context = await browser.newContext(o.mobile ? { viewport: { width: 844, height: 390 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true }
     : { viewport: { width: 960, height: 540 } });
-  const t0 = Date.now();
+  const t0 = Date.now(), sleepW = sleepWatch();
   const pending = new Map();   // request -> {url, range, at}
   const done = [];             // {url, ms, status, bytes}
   try {
@@ -89,10 +112,15 @@ async function boot(o, n, port, browser) {
     const steps = lines.map((l) => l.match(/^([\d.]+)s \[boot\]\s+([\d.]+) s\s+(.*)$/)).filter(Boolean).map((m) => ({ at: Number(m[1]), step: m[3] }));
     let slowest = { gap: 0, step: '' };
     for (let i = 1; i < steps.length; i++) if (steps[i].at - steps[i - 1].at > slowest.gap) slowest = { gap: steps[i].at - steps[i - 1].at, step: steps[i - 1].step };
-    const r = { n, fight, stalled: !Number.isFinite(fight), slowest, requests: done.length, pendingAtEnd: pending.size };
+    // a boot during which the machine slept says nothing about the page: not counted as a stall
+    const slept = sleepW.slept() > 5000 ? Math.round(sleepW.slept() / 1000) : 0;
+    const r = { n, fight, slept, stalled: !Number.isFinite(fight) && !slept, slowest, requests: done.length, pendingAtEnd: pending.size };
     if (r.stalled) {
+      const stacks = await threadStacks(context, page);
       const state = await page.evaluate(() => ({ visibility: document.visibilityState, frames: window.wotmFrames ?? null, status: document.getElementById('status')?.textContent ?? '' })).catch((e) => ({ error: String(e) }));
       const dump = [`boot ${n}: no fight frame after ${o.stall} s`, `page state: ${JSON.stringify(state)}`,
+        'where each thread is (paused through the DevTools protocol; "idle" = nothing ran within 3 s, waiting on its event loop):',
+        ...stacks.flatMap((s) => [`  ${s.name}: ${s.frames.length ? '' : 'idle'}`, ...s.frames.map((f) => `    ${f}`)]),
         `requests still unanswered (${pending.size}):`, ...[...pending.values()].map((p) => `  ${p.at.toFixed(2)}s ${p.url} ${p.range}`),
         'the last 20 requests answered:', ...done.slice(-20).map((d) => `  ${d.at.toFixed(2)}s +${d.ms} ms ${d.status} ${d.url} ${d.range}`),
         'the page log:', ...lines];
@@ -119,7 +147,8 @@ async function main() {
     for (let n = 1; n <= o.boots; n++) {
       const r = await boot(o, n, port, browser);
       results.push(r);
-      console.log(r.stalled ? `boot ${n}: STALL (${r.requests} requests answered, ${r.pendingAtEnd} pending: ${r.pending.join(' ')}) last: ${r.lastLine.slice(0, 160)}`
+      console.log(r.slept && !Number.isFinite(r.fight) ? `boot ${n}: no fight, but the machine slept ${r.slept} s meanwhile: not counted`
+        : r.stalled ? `boot ${n}: STALL (${r.requests} requests answered, ${r.pendingAtEnd} pending: ${r.pending.join(' ')}) last: ${r.lastLine.slice(0, 160)}`
         : `boot ${n}: fight at ${r.fight.toFixed(1)} s, slowest step ${r.slowest.gap.toFixed(1)} s after "${r.slowest.step.slice(0, 80)}"`);
     }
   } finally {
@@ -127,7 +156,8 @@ async function main() {
     web.kill();
   }
   const stalls = results.filter((r) => r.stalled).length;
-  console.log(`${stalls} stall(s) in ${results.length} boots; dumps in ${o.out}`);
+  const slept = results.filter((r) => r.slept && !Number.isFinite(r.fight)).length;
+  console.log(`${stalls} stall(s) in ${results.length} boots${slept ? ` (${slept} more without a fight while the machine slept, not counted)` : ''}; dumps in ${o.out}`);
   writeFileSync(join(o.out, 'results.json'), JSON.stringify({ options: o, results }, null, 2));
 }
 
