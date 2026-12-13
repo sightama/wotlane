@@ -302,7 +302,7 @@ namespace wotm_rollback
     }
 
     // The RAM above 32 MB in use: the stage's and monsters' files from 0x2000000 to the end of the load (wotmCheckLoadEnd), the map
-    // creator's reserve and the top-of-RAM slots the port's hooks write (texts, view definitions: the last 4 KB of the 64 MB layout),
+    // creator's reserve, a level patch's arena and the top-of-RAM slots the port's hooks write (texts, view definitions: the last 4 KB of the 64 MB layout),
     // and in a runtime with more RAM (the server's copy) the files that went above that layout
     rb::Ranges upperRamRanges()
     {
@@ -310,6 +310,9 @@ namespace wotm_rollback
         const uint32_t end = (g_lastLoadEnd + 0xFFFu) & ~0xFFFu, loadEnd = std::min<uint32_t>(end, wotm::stagemap::kReserve);
         if (loadEnd > kHighBase)
             r.emplace_back(kHighBase, loadEnd);
+        // a level patch's arena, as far as this load's patch wrote (wotm_levelpatch.inc refuses a patch when the load reaches kArena)
+        if (const uint32_t top = (wotm_levelpatch::arenaTop() + 0xFFFu) & ~0xFFFu; top > wotm::levelpatch::kArena)
+            r.emplace_back(wotm::levelpatch::kArena, top);
         if (wotm_bigfight::active() && loadEnd <= wotm::bigfight::kBase)   // a big fight's tables, one page under the reserve
             r.emplace_back(wotm::bigfight::kBase, wotm::bigfight::kTablesEnd);
         r.emplace_back(wotm::stagemap::kReserve, wotm::guestmem::kLayoutTop);   // the reserve (4 MB) and the slots above it
