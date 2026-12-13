@@ -6,7 +6,7 @@ project(wotm_native_tests CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_executable(wotm_native_test wotm_native_test.cpp ../wotm_detmath.cpp ../wotm_json.cpp ../wotm_stagemap.cpp)
+add_executable(wotm_native_test wotm_native_test.cpp ../wotm_detmath.cpp ../wotm_json.cpp ../wotm_stagemap.cpp ../wotm_levelpatch.cpp)
 target_include_directories(wotm_native_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}")
 # keyboard_layout4_cases.txt, which web/keybinds.test.mjs reads too, compiled in as a string: the wasm build under node has no repo files
 set(kb_cases "${CMAKE_CURRENT_SOURCE_DIR}/keyboard_layout4_cases.txt")
