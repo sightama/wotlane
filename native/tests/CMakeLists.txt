@@ -48,9 +48,10 @@ foreach(t IN LISTS test_targets)
         target_include_directories(${t} PRIVATE "${sse2neon_SOURCE_DIR}")
         target_compile_definitions(${t} PRIVATE USE_SSE2NEON SSE2NEON_PRECISE_MINMAX=1)
     elseif(EMSCRIPTEN)
-        # threads as the game build has them (the sound engine's output thread); the pool is made before main, so a thread starts at once
-        target_compile_options(${t} PRIVATE -msimd128 -msse4.1 -pthread)
-        target_link_options(${t} PRIVATE -pthread -sPTHREAD_POOL_SIZE=2 -sALLOW_MEMORY_GROWTH=1)   # the zip tests hold a 64 MB guest RAM, as the runtime does
+        # threads as the game build has them (the sound engine's output thread); the pool is made before main, so a thread starts at once.
+        # C++ exceptions as the game build has them (tools/build_web.sh): the level patch refuses an entry by throwing
+        target_compile_options(${t} PRIVATE -msimd128 -msse4.1 -pthread -fwasm-exceptions)
+        target_link_options(${t} PRIVATE -pthread -fwasm-exceptions -sPTHREAD_POOL_SIZE=2 -sALLOW_MEMORY_GROWTH=1)   # the zip tests hold a 64 MB guest RAM, as the runtime does
     endif()
 endforeach()
 if(NOT EMSCRIPTEN AND NOT target_arch MATCHES "arm64|aarch64|ARM64")
