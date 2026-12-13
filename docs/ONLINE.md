@@ -279,7 +279,13 @@ page then leaves alone) sets the cap for one PC, 0 turning it off (`wotm_predict
   redone frames) within 90% of a frame, and one rollback frame (played + save + restore + w redone frames) within 1.8 frames, which
   the next frame's slack absorbs (`wotm_prediction.hpp` `affordableWindow`). A player moving the mouse on every frame gives q near 1:
   a rollback at every frame. The window drops at once and rises
-  only after two measuring windows with room.
+  only after two measuring windows with room, after a drop only after four (`WindowChooser`: a device that affords 1, 1 and 0 by
+  turns keeps 0 instead of stepping its delay up and down). Between measuring windows each present frame's whole cost (the frame, the
+  state kept at its start, a rollback's restore and redone frames, each counting 1.8 frames at most, so one stall doesn't count as
+  rollbacks) is watched: when the last 30 average past the frame (inputs started changing more often than measured, so the window rolls
+  back more than it can afford and the game falls behind the match's pace), the window comes down a frame at once (`OverrunWatch`),
+  instead of the game running slow until the next measuring window. Frames between 90% of a frame and the whole frame keep the pace;
+  the next measuring window lowers that window.
 - **State:** the snapshot is the synctest's (`docs/investigacoes/2026-11-18/rollback-synctest/README.md`): guest RAM in use,
   scratchpad, CPU context, VU0, the host state the game reads back (fixed-step clock, orbit camera, modifiers, intro skip, test cheats,
   and with 3 or 4 players the split screen's: the HUDs' animation states, the strip HUD bar's position, the cinematic view) and the
@@ -288,7 +294,9 @@ page then leaves alone) sets the cap for one PC, 0 turning it off (`wotm_predict
   way goes unseen there; `WOTM_ROLLBACK_MISPREDICT` with 3 and 4 players (`rollback_3p_mispredict`, `rollback_4p_mispredict` in
   `tools/net_checks.py`) redoes them with other inputs and shows it. A state is kept only when a rollback could come back to it (the next frame runs on a prediction, or this one did
   and its inputs are not all in). It keeps cap + 2 states plus one for timing, each about 40 MB (47 MB with 8 monsters): about
-  200 MB at cap 2, 240 MB at cap 3, 420 MB at cap 6 (about 57 MB a state and 510 MB at cap 6 with 16 monsters).
+  200 MB at cap 2, 240 MB at cap 3, 420 MB at cap 6 (about 57 MB a state and 510 MB at cap 6 with 16 monsters). At the start it asks
+  the allocator for those states at 64 MB each and keeps their room: a device short of memory runs with a smaller cap, or without
+  rollback (`[rollback] room for N state(s)`), instead of failing mid-fight at a save (`wotm_prediction.hpp` `blocksThatFit`).
 - **Pages written:** the RAM in a kept state is copied in 4 KB pages, and a save or a restore copies only the pages written since
   that state was last saved (`wotm_rollback.hpp`, `State::addPaged`). Every write into guest RAM marks its page in the runtime's
   written-page flags: the recompiled code's stores, the runtime's host writers (memcpy and the other C library stubs, file and disc
