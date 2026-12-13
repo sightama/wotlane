@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { loadavg } from 'node:os';
-import { REPO, freePort, loadPlaywright, launchBrowsers } from './lib/infra.mjs';
+import { REPO, freePort, loadPlaywright, launchBrowsers, firefoxOptions } from './lib/infra.mjs';
 import { sleepWatch } from './lib/sleepclock.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/bootstall.mjs --site <web_dist> [options]
@@ -12,7 +12,8 @@ const USAGE = `usage: node tools/browser_mp_test/bootstall.mjs --site <web_dist>
   --boots N       boots (default 20), each a fresh page in the same browser
   --stall S       a boot without a fight frame after S seconds is a stall (default 60)
   --match SPEC    direct fight (default 3,1,1)    --step 1|2   fixed step (default 1)
-  --mobile        a phone held sideways (844 x 390, DPR 3, touch, isMobile)
+  --browser B     chrome (default), firefox or webkit; the threads' stacks in a stall dump need chrome (DevTools protocol)
+  --mobile        a phone held sideways (844 x 390, DPR 3, touch, and in Chrome and WebKit isMobile)
   --throttle K    the page's main thread K times slower (CDP; the game thread is not slowed)
   --env K=V       game environment (repeatable)
   --out DIR       results.json and one stall_<n>.txt per stall (default <runtime>/bootstall)
@@ -21,7 +22,7 @@ it stopped. A boot during which the machine slept is reported apart, not as a st
 Run it under heavy-run (it starts one browser).`;
 
 function args() {
-  const o = { site: '', data: '', boots: 20, stall: 60, match: '3,1,1', step: 1, mobile: false, throttle: 1, env: {}, out: '' };
+  const o = { browser: 'chrome', site: '', data: '', boots: 20, stall: 60, match: '3,1,1', step: 1, mobile: false, throttle: 1, env: {}, out: '' };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -32,6 +33,7 @@ function args() {
     else if (k === '--stall') o.stall = Number(v());
     else if (k === '--match') o.match = v();
     else if (k === '--step') o.step = Number(v());
+    else if (k === '--browser') o.browser = v();
     else if (k === '--mobile') o.mobile = true;
     else if (k === '--throttle') o.throttle = Number(v());
     else if (k === '--out') o.out = resolve(v());
@@ -59,30 +61,71 @@ function envInit(env) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// A DevTools channel to one thread: send(method, params), and paused() for the next Debugger.paused event's params (null after 3 s)
+function pageChannel(session) {
+  return {
+    name: 'main thread',
+    send: (method, params) => session.send(method, params),
+    paused: () => new Promise((res) => { session.once('Debugger.paused', res); setTimeout(() => res(null), 3000); }),
+  };
+}
+
+// The channels to the page's workers. Playwright opens DevTools sessions on pages and frames only, so the page's session attaches to
+// each worker and wraps its messages in Target.sendMessageToTarget. A worker that answers nothing within 3 s is blocked outside
+// JavaScript's reach (in Atomics.wait, say), and its send rejects
+async function workerChannels(session) {
+  const attached = [], waiting = new Map();
+  let id = 0;
+  session.on('Target.attachedToTarget', (e) => { if (e.targetInfo.type === 'worker') attached.push(e); });
+  session.on('Target.receivedMessageFromTarget', (e) => {
+    const m = JSON.parse(e.message);
+    const key = m.id ?? `${e.sessionId} ${m.method}`;
+    waiting.get(key)?.(m.id ? m : m.params);
+    waiting.delete(key);
+  });
+  await session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false });
+  await sleep(500);
+  return attached.map((a, i) => ({
+    name: `worker ${i} ${a.targetInfo.url.split('/').pop()}`,
+    send: (method, params = {}) => new Promise((res, rej) => {
+      const n = ++id;
+      waiting.set(n, (m) => (m.error ? rej(new Error(m.error.message)) : res(m.result)));
+      setTimeout(() => { if (waiting.delete(n)) rej(new Error(`${method}: no answer in 3 s`)); }, 3000);
+      session.send('Target.sendMessageToTarget', { sessionId: a.sessionId, message: JSON.stringify({ id: n, method, params }) }).catch(rej);
+    }),
+    paused: () => new Promise((res) => {
+      const key = `${a.sessionId} Debugger.paused`;
+      waiting.set(key, res);
+      setTimeout(() => { if (waiting.delete(key)) res(null); }, 3000);
+    }),
+  }));
+}
+
 // The call stack of the page's main thread and of each of its workers, from a DevTools pause: [{name, frames}], frames empty when the
 // thread ran nothing within 3 s (idle, waiting on its event loop: a pause only takes effect when code runs)
 async function threadStacks(context, page) {
-  const one = async (name, session) => {
+  const one = async (ch) => {
     try {
-      await session.send('Debugger.enable');
-      const paused = new Promise((res) => { session.once('Debugger.paused', (e) => res(e)); setTimeout(() => res(null), 3000); });
-      await session.send('Debugger.pause');
+      await ch.send('Debugger.enable');
+      const paused = ch.paused();
+      await ch.send('Debugger.pause');
       const e = await paused;
       const frames = e ? e.callFrames.slice(0, 15).map((f) => `${f.functionName || '(anonymous)'} ${f.url.split('/').pop()}:${f.location.lineNumber + 1}`) : [];
-      if (e) await session.send('Debugger.resume').catch(() => {});
-      await session.send('Debugger.disable').catch(() => {});
-      return { name, frames };
+      if (e) await ch.send('Debugger.resume').catch(() => {});
+      await ch.send('Debugger.disable').catch(() => {});
+      return { name: ch.name, frames };
     } catch (err) {
-      return { name, frames: [`(no stack: ${String(err).slice(0, 120)})`] };
+      return { name: ch.name, frames: [`(no stack: ${String(err).slice(0, 120)})`] };
     }
   };
-  const out = [await one('main thread', await context.newCDPSession(page))];
-  for (const [i, w] of page.workers().entries()) out.push(await one(`worker ${i} ${w.url().split('/').pop()}`, await context.newCDPSession(w)));
+  const session = await context.newCDPSession(page);
+  const out = [await one(pageChannel(session))];
+  for (const ch of await workerChannels(session)) out.push(await one(ch));
   return out;
 }
 
 async function boot(o, n, port, browser) {
-  const context = await browser.newContext(o.mobile ? { viewport: { width: 844, height: 390 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true }
+  const context = await browser.newContext(o.mobile ? { viewport: { width: 844, height: 390 }, deviceScaleFactor: 3, hasTouch: true, ...(o.browser === 'firefox' ? {} : { isMobile: true }) }
     : { viewport: { width: 960, height: 540 } });
   const t0 = Date.now(), sleepW = sleepWatch();
   const pending = new Map();   // request -> {url, range, at}
@@ -99,7 +142,7 @@ async function boot(o, n, port, browser) {
     };
     page.on('requestfinished', (r) => finish(r, 'ok'));
     page.on('requestfailed', (r) => finish(r, `failed: ${r.failure()?.errorText ?? '?'}`));
-    if (o.throttle !== 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: o.throttle });
+    if (o.throttle !== 1 && o.browser === 'chrome') await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: o.throttle });
     await page.goto(`http://127.0.0.1:${port}/?WOTM_MATCH=${o.match}&WOTM_AIVSAI=1`);
     const log = () => page.evaluate(() => window.wotmLog || []).catch(() => []);
     let lines = [];
@@ -120,9 +163,13 @@ async function boot(o, n, port, browser) {
     const load = Number(loadavg()[0].toFixed(1));
     const r = { n, fight, slept, load, stalled: !Number.isFinite(fight) && !slept, slowest, requests: done.length, pendingAtEnd: pending.size };
     if (r.stalled) {
-      const stacks = await threadStacks(context, page);
-      const state = await page.evaluate(() => ({ visibility: document.visibilityState, frames: window.wotmFrames ?? null, status: document.getElementById('status')?.textContent ?? '' })).catch((e) => ({ error: String(e) }));
-      const dump = [`boot ${n}: no fight frame after ${o.stall} s`, `page state: ${JSON.stringify(state)}`,
+      // the page's state twice, 2 s apart (between them the stacks): whether the render loop still presents frames
+      const pageState = () => page.evaluate(() => ({ visibility: document.visibilityState, frames: window.wotmFrames ?? null, status: document.getElementById('status')?.textContent ?? '' })).catch((e) => ({ error: String(e) }));
+      const state = await pageState();
+      const stacks = o.browser === 'chrome' ? await threadStacks(context, page) : [];
+      await sleep(2000);
+      const later = await pageState();
+      const dump = [`boot ${n}: no fight frame after ${o.stall} s`, `page state: ${JSON.stringify(state)}`, `and 2 s after the stacks: ${JSON.stringify(later)}`,
         'where each thread is (paused through the DevTools protocol; "idle" = nothing ran within 3 s, waiting on its event loop):',
         ...stacks.flatMap((s) => [`  ${s.name}: ${s.frames.length ? '' : 'idle'}`, ...s.frames.map((f) => `    ${f}`)]),
         `requests still unanswered (${pending.size}):`, ...[...pending.values()].map((p) => `  ${p.at.toFixed(2)}s ${p.url} ${p.range}`),
@@ -145,7 +192,9 @@ async function main() {
   const web = spawn('python3', [join(REPO, 'tools/serve_web.py'), '--port', String(port), '--site', o.site, '--data', o.data], { stdio: 'ignore' });
   process.on('exit', () => web.kill());
   const pw = await loadPlaywright();
-  const [browser] = await launchBrowsers(pw, { n: 1, browser: 'chrome', unlockFrames: true });
+  const browser = o.browser === 'firefox' ? await pw.firefox.launch(firefoxOptions({}))
+    : o.browser === 'webkit' ? await pw.webkit.launch({ headless: true })
+    : (await launchBrowsers(pw, { n: 1, browser: 'chrome', unlockFrames: true }))[0];
   const results = [];
   try {
     for (let n = 1; n <= o.boots; n++) {
