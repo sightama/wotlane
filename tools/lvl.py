@@ -717,7 +717,8 @@ def ped_net_segments(net):
     return out
 
 
-ARENA_SIZE = 0x800000           # the hook's arena for new nodes (wotm_mods_hooks::kLevelArenaSize)
+ARENA_SIZE = 0x800000           # the hook's arena for new nodes (native/wotm_levelpatch.hpp kArenaSize)
+ARENA = 0x33FE000               # where the game puts it (wotm_levelpatch.hpp kArena: 8 MB under the big-fight page)
 ANIM_OPS = (25, 17, 35, 38)     # CHAR_INSTANCE, ANIM_XFORM, SKEL_BONE, ANIM_SCALE: the animated parts
 ANIM_STATE_OPS = (17, 38)       # ANIM_XFORM, ANIM_SCALE: keep per-instance state (visible, rotation, dirty bits) of their CHAR_INSTANCE
 ID2_MAX = 0x7FF                 # ActAnim::ids.anim and _hierhead::id2 have 11 bits
@@ -865,17 +866,20 @@ class LevelPatch:
     native/runtime/wotm_levelpatch.inc applies it at the entry of dbInitDb: each entry names an object by its handle (the
     TRANSLATE/ROTATE `lvl.py objects` prints) and its position on the disc ("from"), and moves, turns, deletes or copies it.
     Then the collision paths through it get their box and cell lists redone, and the GROUPs above it get their spheres grown.
-    New nodes go to an arena; here it is appended to the image."""
+    New nodes go to an arena; here it is appended to the image, or with arena_at (ARENA) placed where the game puts it, so the
+    result is the game's byte for byte (tools/levelpatch_golden.py)."""
 
     FROM_TOL = 0.5
 
-    def __init__(self, st, shallow=False):
+    def __init__(self, st, shallow=False, arena_at=None):
         self.st, self.img = st, st.img
         self.img.d = bytearray(self.img.d)
         # the arena starts 0x80-aligned, like the hook's (a prop's packets are 0x80-aligned): the same allocations take the
         # same bytes on both sides
-        self.img.d.extend(bytes((-st.end) % 0x80))
-        self.arena = st.end + (-st.end) % 0x80
+        if arena_at is None:
+            arena_at = st.end + (-st.end) % 0x80
+        self.img.d.extend(bytes(arena_at - st.end))
+        self.arena = arena_at
         self.cells = {a: set(c) for a, c in st.grid.cells_of.items()}
         self.free = []
         self.log = []
@@ -1917,7 +1921,16 @@ class LevelPatch:
         cols, rows = int((hi[0] - lo[0]) / g.cell) + 1, int((hi[1] - lo[1]) / g.cell) + 1
         if cols * rows > self.GRID_MAX_CELLS:
             raise PatchError("\"grid\" of %d x %d cells: at most %d cells" % (cols, rows, self.GRID_MAX_CELLS))
-        need = 0x20 + 8 * cols * rows + 31      # the cells, and the lists of moving objects (csListArr: one pointer a cell)
+        # the cells, the lists of moving objects (csListArr: one pointer a cell), and the list nodes the paths take past the old
+        # lists' nodes, so a grid that would fill the arena halfway is refused before anything is written
+        fx, fy = struct.unpack("<ff", struct.pack("<ff", lo[0], lo[1]))     # the corner as the new grid stores it
+
+        def span(mn, mx, o, k):
+            return max(0, min(k - 1, int(math.floor((mx - o) / g.cell))) - max(0, int(math.floor((mn - o) / g.cell))) + 1)
+        listed = sum(span(p.min[0], p.max[0], fx, cols) * span(p.min[1], p.max[1], fy, rows)
+                     for p in (Path(img, pa) for pa in self.cells))
+        old_nodes = len(self.free) + sum(len(c) for c in g.cells_of.values())
+        need = 0x20 + 8 * cols * rows + 31 + 8 * max(0, listed - old_nodes)
         if need > self.arena_free():
             raise PatchError("\"grid\" of %d x %d cells needs %d bytes, the arena has %d" % (cols, rows, need, self.arena_free()))
         old = g.addr

@@ -428,8 +428,8 @@ struct Stage
         Path p;
         p.addr = a;
         for (int i = 0; i < 3; ++i) p.box.mn.v[i] = f32(a + 4 * i), p.box.mx.v[i] = f32(a + 0xC + 4 * i);
-        p.len = int32_t(u32(a + 0x1C));
-        for (int k = 0; k < std::clamp(p.len, 0, 256); ++k) p.nodes.push_back(u32(a + 0x24 + 4 * k) & kMask);
+        p.len = std::clamp(int32_t(u32(a + 0x1C)), 0, 256);   // the length every use reads, so a copy never allocates past its nodes
+        for (int k = 0; k < p.len; ++k) p.nodes.push_back(u32(a + 0x24 + 4 * k) & kMask);
         return p;
     }
     std::vector<uint32_t> pathsThrough(uint32_t n) const
@@ -1041,6 +1041,7 @@ struct Stage
 
     // ------------------------------------------------------------------ deep copy (MODS.md, "Under the hood"; lvl.py, same names)
     uint32_t arenaFree() const { return kArenaEnd - arenaTop; }
+    int stat(const std::string &k) const { const auto it = stats.find(k); return it == stats.end() ? 0 : it->second; }
     // Bytes the copy clones of node n; 0 = an op of unknown size (or with more children than childSlots walks)
     uint32_t nodeSize(uint32_t n) const
     {
@@ -1632,7 +1633,25 @@ struct Stage
         const double wc = std::floor((hi2[0] - lo[0]) / cell) + 1, wr = std::floor((hi2[1] - lo[1]) / cell) + 1;
         if (wc * wr > 65536.0) throw PatchError(fmt("\"grid\" of %.0f x %.0f cells: at most 65536 cells", wc, wr));
         const int nc = int(wc), nr = int(wr);
-        const uint32_t need = 0x20 + 8 * uint32_t(nc * nr) + 31;    // the cells and the moving-object lists (csListArr: one pointer per cell)
+        // the cells and the moving-object lists (csListArr: one pointer per cell), and the list nodes the paths take past the old
+        // lists' nodes, so a grid that would fill the arena halfway is refused before anything is written
+        const double fx = float(lo[0]), fy = float(lo[1]);   // the corner as the new grid stores it, which cellsFor then reads
+        int64_t listed = 0;
+        for (const auto &kv : cells)
+        {
+            const Box b = path(kv.first).box;
+            const auto span = [&](double mn, double mx, double o, int k) {
+                return std::max<int64_t>(0, std::min(k - 1, int(std::floor((mx - o) / cell))) - std::max(0, int(std::floor((mn - o) / cell))) + 1);
+            };
+            listed += span(b.mn.v[0], b.mx.v[0], fx, nc) * span(b.mn.v[1], b.mx.v[1], fy, nr);
+        }
+        int64_t oldNodes = int64_t(freeNodes.size());
+        for (int i = 0; i < cols * rows; ++i)
+        {
+            uint32_t ln = u32(grid + 0x20 + 4 * i) & kMask;
+            for (int guard = 0; ln && ok(ln, 8) && guard < 100000; ++guard) ++oldNodes, ln = u32(ln) & kMask;
+        }
+        const uint32_t need = 0x20 + 8 * uint32_t(nc * nr) + 31 + 8 * uint32_t(std::max<int64_t>(0, listed - oldNodes));
         if (need > arenaFree()) throw PatchError(fmt("\"grid\" of %d x %d cells needs %u bytes, the arena has %u", nc, nr, need, arenaFree()));
         const uint32_t old = grid;
         const int oc = cols, orow = rows;
@@ -1656,7 +1675,7 @@ struct Stage
         grid = nu, cols = nc, rows = nr;
         cell = f32(grid + 8), minX = f32(grid + 0xC), minY = f32(grid + 0x10), maxX = f32(grid + 0x14), maxY = f32(grid + 0x18);
         freeNodes.insert(freeNodes.begin(), nodes.rbegin(), nodes.rend());
-        const int before = stats["new list nodes"];
+        const int before = stat("new list nodes");
         for (auto &kv : cells)
         {
             const std::set<int> cs = cellsFor(path(kv.first).box);
@@ -1665,7 +1684,7 @@ struct Stage
         }
         stats["grid cells"] = nc * nr;
         log.push_back(fmt("grid: %d x %d cells (was %d x %d), x [%.0f, %.0f] y [%.0f, %.0f]; %zu paths listed again, %d new list nodes", nc, nr, oc, orow,
-                          lo[0], maxX, lo[1], maxY, cells.size(), stats["new list nodes"] - before));
+                          lo[0], maxX, lo[1], maxY, cells.size(), stat("new list nodes") - before));
     }
     // "walls": "off": the invisible boundary walls stop colliding (lvl.py LevelPatch.apply_walls, same rule and order): the grid's POLY_COLL
     // paths flat in x or y (a box under 10 thick), at least 600 tall and 1500 long; the leaf is left with no objects (numObjs 0,
