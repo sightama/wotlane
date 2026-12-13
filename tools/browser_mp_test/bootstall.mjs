@@ -3,6 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { loadavg } from 'node:os';
 import { REPO, freePort, loadPlaywright, launchBrowsers } from './lib/infra.mjs';
 import { sleepWatch } from './lib/sleepclock.mjs';
 
@@ -15,7 +16,8 @@ const USAGE = `usage: node tools/browser_mp_test/bootstall.mjs --site <web_dist>
   --throttle K    the page's main thread K times slower (CDP; the game thread is not slowed)
   --env K=V       game environment (repeatable)
   --out DIR       results.json and one stall_<n>.txt per stall (default <runtime>/bootstall)
-Prints a line per boot (seconds to the first fight frame, the slowest [boot] step) and, per stall, where it stopped.
+Prints a line per boot (seconds to the first fight frame, the machine's load average, the slowest [boot] step) and, per stall, where
+it stopped. A boot during which the machine slept is reported apart, not as a stall.
 Run it under heavy-run (it starts one browser).`;
 
 function args() {
@@ -114,7 +116,9 @@ async function boot(o, n, port, browser) {
     for (let i = 1; i < steps.length; i++) if (steps[i].at - steps[i - 1].at > slowest.gap) slowest = { gap: steps[i].at - steps[i - 1].at, step: steps[i - 1].step };
     // a boot during which the machine slept says nothing about the page: not counted as a stall
     const slept = sleepW.slept() > 5000 ? Math.round(sleepW.slept() / 1000) : 0;
-    const r = { n, fight, slept, stalled: !Number.isFinite(fight) && !slept, slowest, requests: done.length, pendingAtEnd: pending.size };
+    // the machine's 1-minute load average at the end of the boot: the stalls reported came under heavy load
+    const load = Number(loadavg()[0].toFixed(1));
+    const r = { n, fight, slept, load, stalled: !Number.isFinite(fight) && !slept, slowest, requests: done.length, pendingAtEnd: pending.size };
     if (r.stalled) {
       const stacks = await threadStacks(context, page);
       const state = await page.evaluate(() => ({ visibility: document.visibilityState, frames: window.wotmFrames ?? null, status: document.getElementById('status')?.textContent ?? '' })).catch((e) => ({ error: String(e) }));
@@ -148,8 +152,8 @@ async function main() {
       const r = await boot(o, n, port, browser);
       results.push(r);
       console.log(r.slept && !Number.isFinite(r.fight) ? `boot ${n}: no fight, but the machine slept ${r.slept} s meanwhile: not counted`
-        : r.stalled ? `boot ${n}: STALL (${r.requests} requests answered, ${r.pendingAtEnd} pending: ${r.pending.join(' ')}) last: ${r.lastLine.slice(0, 160)}`
-        : `boot ${n}: fight at ${r.fight.toFixed(1)} s, slowest step ${r.slowest.gap.toFixed(1)} s after "${r.slowest.step.slice(0, 80)}"`);
+        : r.stalled ? `boot ${n}: STALL at load ${r.load} (${r.requests} requests answered, ${r.pendingAtEnd} pending: ${r.pending.join(' ')}) last: ${r.lastLine.slice(0, 160)}`
+        : `boot ${n}: fight at ${r.fight.toFixed(1)} s, load ${r.load}, slowest step ${r.slowest.gap.toFixed(1)} s after "${r.slowest.step.slice(0, 80)}"`);
     }
   } finally {
     await browser.close().catch(() => {});
