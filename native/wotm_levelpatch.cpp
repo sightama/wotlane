@@ -2136,4 +2136,55 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
         guestmem::fill(ram, r.arenaTop, 0, page - r.arenaTop);
     return r;
 }
+
+bool stageInfo(const json::Value &patch, StageInfo &out, std::vector<std::string> &why)
+{
+    out = StageInfo{};
+    const json::Value *big = patch.get("bigMap"), *view = patch.get("view");
+    if (!big && !view)
+        return false;
+    if (big)
+    {
+        if (big->type == json::Value::Bool)
+            out.bigMap = big->b;
+        else
+            why.push_back("\"bigMap\" is true or false");
+    }
+    if (!view)
+        return true;
+    if (view->type != json::Value::Obj)
+    {
+        why.push_back("\"view\" is an object: {\"farClip\": n, \"fog\": [min, max], \"fogMaxVal\": n}");
+        return true;
+    }
+    const auto number = [](const json::Value *v, double &d) { return v && v->isNum() && std::isfinite(d = v->asNum()); };
+    double d = 0;
+    if (const json::Value *v = view->get("farClip"))
+    {
+        // checked as the float the gate gets (1e-50 is over 0 as a double, 0 as a float)
+        if (const float f = number(v, d) && d > -1e9 && d < 1e9 ? float(d) : 0.f; f > 0.f)
+            out.farClip = f;
+        else
+            why.push_back("\"farClip\" is a distance over 0");
+    }
+    if (const json::Value *v = view->get("fog"))
+    {
+        double lo = 0, hi = 0;
+        const bool pair = v->type == json::Value::Arr && v->arr.size() == 2 && number(&v->arr[0], lo) && number(&v->arr[1], hi) &&
+                          lo > -1e9 && lo < 1e9 && hi > -1e9 && hi < 1e9;
+        const float flo = pair ? float(lo) + 0.f : 0.f, fhi = pair ? float(hi) : 0.f;   // + 0: -0 becomes 0
+        if (pair && flo >= 0.f && flo < fhi)
+            out.fogMin = flo, out.fogMax = fhi;
+        else
+            why.push_back("\"fog\" is [min, max], distances with min under max");
+    }
+    if (const json::Value *v = view->get("fogMaxVal"))
+    {
+        if (number(v, d) && d >= 1 && d <= 255 && d == std::floor(d))   // 0 is "the stage's own"
+            out.fogMaxVal = float(d);
+        else
+            why.push_back("\"fogMaxVal\" is a whole number from 1 to 255");
+    }
+    return true;
+}
 }
