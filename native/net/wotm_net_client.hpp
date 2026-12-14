@@ -35,6 +35,7 @@ namespace wotm_net
         bool watch = false;
         int dropInputPercent = 0;   // test: discards this percentage of the input packets sent
         int sendDelayMs = 0;        // test: holds each input packet back this long before sending it (a far member's uplink)
+        bool stallOnRepair = false; // test: once told Repair, it reads its connection no more (a client that never takes the state in)
         // MATCH clock=1: the server clock (docs/investigacoes/2026-12-06/server-clock). This player's own inputs are proposals sent to
         // the server, and its own seat's inputs in the timeline are the ones the server sealed, as every other seat's
         bool clock = false;
@@ -157,6 +158,11 @@ namespace wotm_net
         uint32_t demotedAt() const;
         // true when its last demotion is for the rest of the fight (demoted again within 30 s): the server takes no Promote
         bool demotedForGood() const;
+        // A member whose HELLO said repair=1: the frame its state last differed from the copy's on (proto::Repair), kNoFrame if never.
+        // The copy's state then arrives as a joiner's (snapshot()), for its game to load and run on from
+        uint32_t repairAt() const;
+        // its game loaded that state, of `frame` (snapshot()), and runs on from it: the server checks its hashes from there
+        void repaired(uint32_t frame);
 
     private:
         using Clock = std::chrono::steady_clock;
@@ -218,6 +224,7 @@ namespace wotm_net
         uint32_t takeover_ = kNoFrame;
         uint32_t demoted_ = kNoFrame;   // the frame its seat last went to the stream from (proto::Demote)
         bool demotedForGood_ = false;
+        uint32_t repair_ = kNoFrame;   // the frame of the last Repair (its state differed from the copy's)
         uint32_t budget_ = 0;
         std::vector<bool> away_;                        // per player, from the server's Away messages
         bool dirty_ = false;

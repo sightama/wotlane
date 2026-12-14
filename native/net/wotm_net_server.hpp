@@ -114,6 +114,11 @@ namespace wotm_net
         // 8 is 4 players behind one address with their renewals; times coturn's user-quota (28) it stays under half its total-quota (500)
         int voiceMintsPerAddress = 8;
         int snapshotTimeoutMs = 15000;          // a donor that hasn't sent the whole state in this time is replaced by another member
+        // a member being repaired (Server::repair) is taken out unless its game says it loaded the copy's state (Repaired) within this
+        // long of the server having the whole state to send it, and its hashes from there match the room's (checkJoiner) within this long
+        // of that: none of its hashes are checked until it says so, so a client that never takes the state in, never says so or sends no
+        // hash after must not hold the check off
+        int repairLoadMs = 20000;
         int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
         // spectators (docs/ONLINE.md "Watching a fight"): at most this many watchers per lobby; a watcher's inputs are relayed only once
         // they are spectateDelayMs old (0: as they arrive); a watcher whose acks fall watchBehindMs of frames behind the newest input
@@ -213,6 +218,7 @@ namespace wotm_net
             bool promote = false;
             // HELLO demote=1 (proto::kWireStreamFirst): its game, behind the clock, switches to the copy's stream of its seat (Demote)
             bool demote = false;
+            bool repair = false;     // HELLO repair=1: its game can load the copy's state mid-fight (a repair after a desync, Server::repair)
             std::string token;       // its current REJOIN token (TOKEN line), "" without rejoin
             bool watcher = false;    // WATCH: a member of its lobby that only watches (no seat, no vote, no species)
             bool copyHost = false;   // proved ServerConfig::copySecret (Server::copyHost_): only copy lines, never a member
@@ -301,6 +307,14 @@ namespace wotm_net
             // stays on the stream for the rest of the fight (promote stays false)
             bool streamable = false;
             Clock::time_point demotedAt{};
+            // its client can take the copy's state mid-fight (Conn::repair): a desync against the copy repairs it (Server::repair),
+            // once per kRepairMs (repairedAt), and `repairing` until its hashes match the room's again (checkJoiner). Until its game says
+            // it loaded the copy's state (Repaired) none of its hashes are checked (checkFrom kNoFrame): its game sends its diverged state's
+            // meanwhile; then those of frames from the state's (repairFrame, the frame of the state sent to it) are. One still repairing at
+            // `loadBy` (ServerConfig::repairLoadMs after the server had the whole state to send it, then after its Repaired) is taken out
+            bool repairable = false, repairing = false;
+            Clock::time_point repairedAt{}, loadBy{};
+            uint32_t checkFrom = 0, repairFrame = 0;
             // its state hashes for frames before this go to the joiner's check (checkJoiner), not the room's (kNoFrame: all of them)
             uint32_t hashFrom = 0;
             std::map<uint32_t, uint64_t> joinerHashes;   // a joiner's hashes waiting for the room's
@@ -635,6 +649,9 @@ namespace wotm_net
         // kHashAheadMax past; once): its seat
         // runs the game from there, a joiner whose state is checked (checkJoiner) before its hashes join the quorum
         void onPromote(Match &m, int si, uint32_t frame);
+        // a member being repaired says its game loaded the state it got (`frame`: that state's): its hashes from there are checked as a
+        // joiner's (checkJoiner)
+        void onRepaired(Match &m, int si, uint32_t frame);
         // seat `si` behind the clock: demoted to the stream if it can be (Slot::streamable, the copy up and drawing that seat), and
         // true; false: it is taken out as before
         bool demote(Match &m, size_t si, double behindS);
@@ -649,7 +666,8 @@ namespace wotm_net
         // of a frame can still be on its way when its hash is), and each such frame would hold an entry in the judging (kNoFrame too)
         static constexpr uint32_t kHashAheadMax = 3600;
         void checkJoiner(Match &m, int si);
-        // a joiner not seated within dropInLimitMs, or left with no seated player to catch up with, is refused (the seat is the bot's)
+        // a joiner not seated within dropInLimitMs, or left with no seated player to catch up with, is refused (the seat is the bot's); a
+        // member being repaired that did not say it loaded the state by Slot::loadBy is taken out
         void tickJoiners(Match &m);
         // ---- spectators (docs/ONLINE.md "Watching a fight") ----
         // WATCH <code> <name> [password]: a member with the watcher role; a fight in progress sends its MATCH line with watch=1 (and
@@ -846,6 +864,10 @@ namespace wotm_net
         void checkHashes(Match &m);
         // a member whose state differs from the majority's on `frame` (quorum): told so, then out of the match as if they left
         void takeOutOnDesync(Match &m, int slot, uint32_t frame, const std::string &blocks);
+        // that member repaired instead, when it can be (Slot::repairable, the copy up, no repair within kRepairMs, not being repaired): told so (Repair),
+        // given the copy's state as a joiner, and checked as one (checkJoiner) until its hashes match the room's again; false: taken out
+        bool repair(Match &m, int slot, uint32_t frame, const std::string &blocks);
+        static constexpr int kRepairMs = 60000;
         void send(PeerRef peer, uint8_t channel, const std::vector<uint8_t> &data, bool reliable);
         // whether the peer's connection took everything sent to it so far: a WebSocket has nothing queued, an ENet peer no reliable data
         // waiting for its window (the state's parts go to a joiner only as fast as its connection takes them)

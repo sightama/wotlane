@@ -102,6 +102,11 @@ namespace wotm_net::proto
         Demote,       // server -> a member at kWireStreamFirst that said demote=1, whose game fell behind the clock: from this frame its seat
                       // is a thin player's (it samples on a thin player's schedule and draws the copy's stream of its seat) until a Promote,
                       // or for the rest of the fight (`stays`: no Promote is taken)
+        Repair,       // server -> a member that said repair=1 in its HELLO: its state differed from the copy's on `frame` (`detail`: the
+                      // blocks); the copy's state follows (SnapshotPart, as a joiner's) for it to load, and its hashes are checked as a
+                      // joiner's until they match again. Only such a client gets it, so it needs no wire level
+        Repaired,     // a member being repaired -> server: its game loaded the copy's state of `frame` (Repair) and runs on from it; its hashes
+                      // from that frame are checked as a joiner's. Only such a client sends it, so it needs no wire level
     };
 
     struct Join
@@ -152,6 +157,15 @@ namespace wotm_net::proto
     {
         uint32_t frame = 0;
         std::string detail;
+    };
+    struct Repair
+    {
+        uint32_t frame = 0;
+        std::string detail;
+    };
+    struct Repaired
+    {
+        uint32_t frame = 0;
     };
     struct Drop
     {
@@ -502,6 +516,30 @@ namespace wotm_net::proto
     {
         Reader r(b, Type::Desync);
         m.frame = r.u32(), m.detail = r.str();
+        return r.done();
+    }
+    inline std::vector<uint8_t> encode(const Repair &m)
+    {
+        Writer w(Type::Repair);
+        w.u32(m.frame), w.str(m.detail);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, Repair &m)
+    {
+        Reader r(b, Type::Repair);
+        m.frame = r.u32(), m.detail = r.str();
+        return r.done();
+    }
+    inline std::vector<uint8_t> encode(const Repaired &m)
+    {
+        Writer w(Type::Repaired);
+        w.u32(m.frame);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, Repaired &m)
+    {
+        Reader r(b, Type::Repaired);
+        m.frame = r.u32();
         return r.done();
     }
 
