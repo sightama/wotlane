@@ -122,6 +122,7 @@ namespace wotm_net
         // minimum interval between Promote{kNoFrame} fresh-state requests from a demoted seat (~25 s; client pauses 30 s between retries)
         int promoteStateCooldownMs = 25000;
         int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
+        int wsCloseGraceMs = 2000;              // how long a refused/closing WebSocket drains peer bytes before hard close (avoids TCP RST on Windows)
         // spectators (docs/ONLINE.md "Watching a fight"): at most this many watchers per lobby; a watcher's inputs are relayed only once
         // they are spectateDelayMs old (0: as they arrive); a watcher whose acks fall watchBehindMs of frames behind the newest input
         // is dropped, so it never pins the input history; the last agreed state is kept stateCacheMs for the next watcher
@@ -259,6 +260,13 @@ namespace wotm_net
             void *data = nullptr;   // the match's (lobby, slot), as ENet's peer->data
             Clock::time_point lastPing{};
         };
+        // a refused/closing WebSocket draining incoming bytes until peer EOF or deadline (avoids TCP RST on Windows)
+        struct ClosingWs
+        {
+            std::unique_ptr<WsLink> link;
+            Clock::time_point deadline{};
+        };
+        static constexpr size_t kMaxClosingWs = 256;
 
         // a match connection: ENet (native) or WebSocket (browser)
         struct PeerRef
@@ -829,6 +837,7 @@ namespace wotm_net
         void serviceEnet(int ms);
         // WebSocket: accepts, answers handshakes, and hands each connection to the lobby (/lobby) or the match (/match)
         void serviceWebSockets();
+        void retireWs(std::unique_ptr<WsLink> link, Clock::time_point now);
         void onReceive(PeerRef peer, const std::vector<uint8_t> &data);
         void onDisconnect(PeerRef peer);
         void refuse(PeerRef peer, const std::string &why);   // sends Reject{why} and closes the connection
@@ -895,6 +904,7 @@ namespace wotm_net
         std::vector<std::unique_ptr<Conn>> conns_;
         std::vector<std::unique_ptr<WsLink>> wsPending_;   // accepted, handshake not done yet
         std::vector<std::unique_ptr<WsPeer>> wsPeers_;     // browsers on /match
+        std::vector<ClosingWs> wsClosing_;                 // refused/closing WebSockets draining until EOF or deadline
         std::vector<Lobby> lobbies_;
         diag::Archive archive_;
         Clock::time_point lastPrune_{};

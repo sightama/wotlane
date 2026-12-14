@@ -5842,6 +5842,157 @@ namespace
         CHECK(b.status() == Status::Waiting);
     }
 
+    // Issue #437: WsLink::closeGracefully sends WS Close and TCP FIN (shutdownWrite), draining any in-flight peer data (such as a Pong)
+    // until peer EOF instead of calling closesocket() with unread bytes (which sends TCP RST on Windows and discards the unread Reject).
+    TEST(ws_close_gracefully_drains_peer_bytes_without_reset_and_delivers_reject)
+    {
+        wotm_net::Listener listener;
+        const uint16_t port = freePort();
+        CHECK(listener.listen(port, "127.0.0.1"));
+        wotm_net::WsLink client;
+        std::unique_ptr<wotm_net::WsLink> server;
+        std::thread acceptThread([&] {
+            for (int i = 0; i < 200 && !server; ++i)
+            {
+                wotm_net::LineSocket s;
+                if (listener.accept(s))
+                {
+                    server = std::make_unique<wotm_net::WsLink>(std::move(s));
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            for (int i = 0; i < 200 && server && !server->ready(); ++i)
+            {
+                server->pump();
+                server->waitReadable(10);
+            }
+        });
+        std::string err;
+        CHECK(client.connect("ws://127.0.0.1:" + std::to_string(port) + "/match", 2000, err));
+        acceptThread.join();
+        CHECK(server && server->ready());
+
+        // Server sends Reject and initiates graceful half-close while client writes extra data before reading
+        const std::vector<uint8_t> rejectPkt{p::kControl, 0xAA, 0xBB, 0xCC};
+        CHECK(server->sendPacket(rejectPkt));
+        server->closeGracefully();
+        CHECK(server->closing() && server->open());
+
+        // Client sends in-flight bytes (simulating a Pong arriving after server's last read); server drains them without RST
+        CHECK(client.sendPacket({p::kControl, 0x11, 0x22}));
+        CHECK(client.sendPacket({p::kControl, 0x33, 0x44}));
+        for (int i = 0; i < 10; ++i)
+        {
+            CHECK(server->pump());
+            std::vector<uint8_t> ignored;
+            CHECK(!server->nextPacket(ignored));   // packets received after closeGracefully are drained and ignored
+            server->waitReadable(5);
+        }
+        // Now client reads: must receive rejectPkt cleanly and then Close (no RST)
+        std::vector<std::vector<uint8_t>> got;
+        bool alive = true;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (alive && std::chrono::steady_clock::now() < until)
+        {
+            alive = client.pump();
+            std::vector<uint8_t> pkt;
+            while (client.nextPacket(pkt))
+                got.push_back(pkt);
+            if (alive)
+                client.waitReadable(10);
+        }
+        CHECK(got.size() == 1u && got[0] == rejectPkt);
+        CHECK(!alive && !client.open());
+        // Once client closed, server sees clean EOF and closes its socket
+        const auto closeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (server->open() && std::chrono::steady_clock::now() < closeUntil)
+        {
+            if (!server->pump())
+                break;
+            server->waitReadable(10);
+        }
+        CHECK(!server->open());
+    }
+
+    // Issue #437: Server::refuse gracefully drains a refused WebSocket peer without TCP RST when the client has in-flight bytes
+    // (such as a Pong), detaches the match slot immediately, and evicts a non-closing peer after wsCloseGraceMs.
+    TEST(ws_refuse_drains_in_flight_pong_without_reset_and_frees_slot_immediately)
+    {
+        ServerConfig cfg = wsTestConfig();
+        cfg.wsCloseGraceMs = 200;
+        RunningServer rs(cfg);
+        auto ms = formMatch(cfg.port, {"Ana", "Bia"}, {3, 1});
+        auto joinPacket = [&](const std::string &token) {
+            p::Join j;
+            j.token = token, j.buildId = "b1", j.configHash = "cfg", j.name = "x";
+            std::vector<uint8_t> packet{p::kControl};
+            const std::vector<uint8_t> body = p::encode(j);
+            packet.insert(packet.end(), body.begin(), body.end());
+            return packet;
+        };
+
+        // 1. Refused peer sends in-flight bytes right after the duplicate Join and waits 60 ms before reading: must still receive Welcome + Reject
+        {
+            wotm_net::WsLink w;
+            std::string err;
+            CHECK(w.connect(wsUrl(cfg, "/match"), 2000, err));
+            CHECK(w.sendPacket(joinPacket(ms[0]->match["token"])));
+            CHECK(w.sendPacket(joinPacket(ms[1]->match["token"])));
+            // Let server process Refuse and send Reject + Close + SHUT_WR while client sends extra bytes before reading
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            CHECK(w.sendPacket({p::kControl, 0x55}));
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            // Without graceful half-close, sending into a closed socket triggers TCP RST (next send fails or recv gets ECONNRESET)
+            CHECK(w.sendPacket({p::kControl, 0x66}));
+
+            std::vector<p::Type> got;
+            bool alive = true;
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (alive && got.size() < 2 && std::chrono::steady_clock::now() < until)
+            {
+                alive = w.pump();
+                std::vector<uint8_t> packet;
+                while (w.nextPacket(packet))
+                    if (packet.size() > 1)
+                        got.push_back(p::typeOf(std::vector<uint8_t>(packet.begin() + 1, packet.end())));
+                if (alive)
+                    w.waitReadable(10);
+            }
+            CHECK(got.size() == 2u && got[0] == p::Type::Welcome && got[1] == p::Type::Reject);
+            w.close();
+        }
+
+        // 2. Hostile refused peer that never closes its socket is still evicted after wsCloseGraceMs, while Bia's slot works immediately
+        {
+            wotm_net::WsLink stale;
+            std::string err;
+            CHECK(stale.connect(wsUrl(cfg, "/match"), 2000, err));
+            CHECK(stale.sendPacket(joinPacket("bad-token-that-is-refused")));
+            // Wait past wsCloseGraceMs (200 ms) without reading on stale, then verify server closed it
+            std::this_thread::sleep_for(std::chrono::milliseconds(350));
+            bool alive = true;
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (alive && std::chrono::steady_clock::now() < until)
+            {
+                alive = stale.pump();
+                if (alive)
+                    stale.waitReadable(10);
+            }
+            CHECK(!alive);
+        }
+
+        // Bia's slot stayed free for her real client
+        MatchClient b;
+        std::string err;
+        ClientConfig cb = clientFor(cfg.port, *ms[1]);
+        CHECK(b.start(cb, err));
+        const auto joined = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (b.status() == Status::Connecting && std::chrono::steady_clock::now() < joined)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(b.status() == Status::Waiting);
+    }
+
     TEST(ws_match_client_is_lost_when_the_server_stops)
     {
         ServerConfig cfg = wsTestConfig();
