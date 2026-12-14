@@ -10996,9 +10996,9 @@ namespace
             c.clockGraceMs = 0;
             return c;
         }
-        DemoteFight()
+        explicit DemoteFight(const std::string &anaHello = "")   // Ana's HELLO extras
         {
-            members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "demote=1"});
+            members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {anaHello, "demote=1"});
             ana = members[0].get(), bia = members[1].get();
             copy = playCopy(starts.wait());
             CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
@@ -11047,8 +11047,8 @@ namespace
         CHECK(!f.ana->failed && !f.copy->failed && f.ana->client.status() == MatchClient::Status::Running);
     }
 
-    // a demoted member is out of the hash quorum: the room's frames are judged without it (its hashes are a thin seat's, dropped), so
-    // the copy still takes out another member whose state differs
+    // a demoted member is out of the hash quorum: the room's frames are judged without it (its hashes are a thin seat's, dropped). With
+    // Ana the only member voting, a hash of hers that differs from the copy's leaves no member holding the copy's: the copy is the one out
     TEST(clock_member_demoted_holds_no_judging_back)
     {
         DemoteFight f;
@@ -11056,8 +11056,8 @@ namespace
         CHECK(waitFor([&] { return f.bia->client.demotedAt() != MatchClient::kNoFrame; }, 6000));
         StreamSampling sampling(f.bia->client);
         f.ana->wrongAt = f.ahead();
-        CHECK(waitFor([&] { return f.ana->client.status() == MatchClient::Status::Desynced; }, 10000));
-        CHECK(f.bia->client.status() == MatchClient::Status::Running && !f.copy->failed);
+        CHECK(waitFor([&] { return f.copy->client.status() == MatchClient::Status::Desynced; }, 10000));   // judged: no frame waits for Bia
+        CHECK(f.ana->client.status() == MatchClient::Status::Running);   // (Bia goes with the copy: a thin seat has no stream left)
     }
 
     // a demoted member that cannot keep even a thin player's schedule (it sends nothing) is taken out as before
@@ -11077,6 +11077,15 @@ namespace
         f.ana->halt();
         CHECK(waitFor([&] { return f.ana->client.status() == MatchClient::Status::Rejected; }, 6000));
         CHECK(f.ana->client.demotedAt() == MatchClient::kNoFrame && f.bia->client.status() == MatchClient::Status::Running);
+    }
+
+    // joining on the stream first (promote=1) is not demotion: a client that says only that is taken out when it falls behind
+    TEST(clock_member_that_only_starts_on_the_stream_is_taken_out)
+    {
+        DemoteFight f("promote=1");
+        f.ana->halt();
+        CHECK(waitFor([&] { return f.ana->client.status() == MatchClient::Status::Rejected; }, 6000));
+        CHECK(f.ana->client.demotedAt() == MatchClient::kNoFrame);
     }
 
     // a member demoted again within 30 s of its last demotion stays on the stream for the rest of the fight (no flapping between its game
