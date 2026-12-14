@@ -21,6 +21,8 @@ environment variables override the file):
   COPY_VM_STATE_DIR       directory for the monthly usage ledger (default /var/lib/wotlane/copy-vm)
   COPY_VM_FALLBACK        optional spare VM (<instance> or <zone>/<instance>) tried after failures
   COPY_VM_FALLBACK_AFTER  consecutive primary start failures before trying fallback (default 2)
+  COPY_VM_SINCE           optional UTC time (YYYY-MM-DDTHH:MM:SSZ) the VM became the copy VM: running time before it never counts
+                          (a VM adopted while already running: GCE reports its last start, from before the adoption)
   COPY_VM_CURL_TIMEOUT    max seconds per HTTP request (default 8)
   COPY_VM_METADATA_URL    metadata token endpoint (default GCE metadata server)
   COPY_VM_COMPUTE_URL     Compute Engine API base URL (default https://compute.googleapis.com/compute/v1)
@@ -81,6 +83,7 @@ env_compute_url=${COPY_VM_COMPUTE_URL+set}
 env_fallback=${COPY_VM_FALLBACK+set}
 env_fallback_after=${COPY_VM_FALLBACK_AFTER+set}
 env_curl_timeout=${COPY_VM_CURL_TIMEOUT+set}
+env_since=${COPY_VM_SINCE+set}
 
 config_file=${cli_config:-${COPY_VM_CONFIG:-/etc/wotlane/copy-vm.conf}}
 if [ -n "$cli_config" ] && [ ! -r "$cli_config" ]; then
@@ -116,6 +119,7 @@ if [ -r "$config_file" ]; then
             COPY_VM_FALLBACK)       [ -n "$env_fallback" ]       || COPY_VM_FALLBACK=$val ;;
             COPY_VM_FALLBACK_AFTER) [ -n "$env_fallback_after" ] || COPY_VM_FALLBACK_AFTER=$val ;;
             COPY_VM_CURL_TIMEOUT)   [ -n "$env_curl_timeout" ]   || COPY_VM_CURL_TIMEOUT=$val ;;
+            COPY_VM_SINCE)          [ -n "$env_since" ]         || COPY_VM_SINCE=$val ;;
         esac
     done <"$config_file"
 fi
@@ -129,6 +133,7 @@ metadata_url=${COPY_VM_METADATA_URL:-http://metadata.google.internal/computeMeta
 compute_url=${COPY_VM_COMPUTE_URL:-https://compute.googleapis.com/compute/v1}
 fallback=${COPY_VM_FALLBACK:-}
 fallback_after=${COPY_VM_FALLBACK_AFTER:-2}
+since=${COPY_VM_SINCE:-}
 curl_timeout=${COPY_VM_CURL_TIMEOUT:-8}
 now=${COPY_VM_NOW:-$(date -u +%s)}
 
@@ -147,6 +152,10 @@ valid_gce_name "$project"  || die_usage "invalid COPY_VM_PROJECT: $project"
 valid_gce_name "$zone"     || die_usage "invalid COPY_VM_ZONE: $zone"
 valid_gce_name "$instance" || die_usage "invalid COPY_VM_INSTANCE: $instance"
 valid_uint "$budget_hours" || die_usage "invalid COPY_VM_BUDGET_HOURS: $budget_hours"
+# a plain UTC time, in range: the month and clock fields are checked here because parse_rfc3339 checks only the shape
+if [ -n "$since" ] && ! printf '%s\n' "$since" | awk -F'[-T:Z]' '/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/ && $2 >= 1 && $2 <= 12 && $3 >= 1 && $3 <= 31 && $4 < 24 && $5 < 60 && $6 < 60 { ok = 1 } END { exit(ok ? 0 : 1) }'; then
+    die_usage "invalid COPY_VM_SINCE (a UTC time like 2026-12-14T02:44:26Z): $since"
+fi
 valid_uint "$fallback_after" && [ "$fallback_after" -ge 1 ] || die_usage "invalid COPY_VM_FALLBACK_AFTER: $fallback_after"
 valid_uint "$curl_timeout" && [ "$curl_timeout" -ge 1 ] || die_usage "invalid COPY_VM_CURL_TIMEOUT: $curl_timeout"
 valid_uint "$now" || die_usage "invalid COPY_VM_NOW: $now"
@@ -306,7 +315,7 @@ acquire_lock() {
 
 # Pure POSIX awk calendar helpers + ledger usage computation for the UTC month of `now`
 month_stats() {
-    awk -v now="$now" -v ledger_path="$ledger" '
+    awk -v now="$now" -v ledger_path="$ledger" -v since="$since_epoch" '
     function floor_div(a, b) {
         return (a >= 0) ? int(a / b) : -int((-a + b - 1) / b)
     }
@@ -340,6 +349,8 @@ month_stats() {
         days = floor_div(now, 86400)
         civil_ym(days)
         month_start = days_from_civil(ym_y, ym_m, 1) * 86400
+        # COPY_VM_SINCE: nothing before the VM became the copy VM counts, however its sessions were recorded
+        if (since + 0 > month_start) month_start = since + 0
         ym_str = sprintf("%04d-%02d", ym_y, ym_m)
         total = 0
         while ((getline line < ledger_path) > 0) {
@@ -775,6 +786,8 @@ try_stop_vm() {
 
 acquire_lock
 
+since_epoch=0
+[ -z "$since" ] || since_epoch=$(parse_rfc3339 "$since")
 case $cmd in
     budget)
         stats=$(month_stats)
