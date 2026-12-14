@@ -26,7 +26,7 @@ const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
   --env K=V       game environment for every variant (repeatable)
   --profile       Chrome only: a CPU profile of the page's main thread over each measured window, top functions by self time
                   (a page built with wasm names, --profiling-funcs, shows the game's functions)
-  --show REGEX    print the last game log line of each round's window that matches (e.g. animprof, with --env WOTM_ANIMPROF=1)
+  --show REGEX    print every game log line of each round's window that matches (e.g. animprof, with --env WOTM_ANIMPROF=1)
   --json FILE     the results as JSON too
 Each round is a fresh page: page load, warm-up, then the measured window. Prints one line per round and a median per variant.
 Timing runs belong under heavy-run --exclusive, in pieces of 15 minutes or less.`;
@@ -156,7 +156,7 @@ async function round(o, vr, port, browser) {
       redrawLine: lines.filter((l) => l.includes('[native] redraw:')).at(-1) ?? '',
       gpuPerRedraw: gpuPerRedraw(win),
       drawLine: win.filter((l) => l.includes('[native] draw per view')).at(-1) ?? '',
-      shown: o.show ? win.filter((l) => new RegExp(o.show).test(l)).at(-1) ?? `no line matching ${o.show}` : '',
+      shown: o.show ? (() => { const re = new RegExp(o.show); const m = win.filter((l) => re.test(l)); return m.length ? m.join('\n') : `no line matching ${o.show}`; })() : '',
       meshcheck: meshcheckSum(lines),
       top,
     };
@@ -188,7 +188,7 @@ async function main() {
         console.log(`  ${res.variant.padEnd(12)} ${res.fps.toFixed(1)} fps, work ${res.workPerFrame.toFixed(2)} ms/frame, ${res.redrawsPerSec.toFixed(1)} redraws/s, ` +
           `${res.workPerRedraw.toFixed(2)} ms/redraw${res.gpuPerRedraw > 0 ? `, GPU ${res.gpuPerRedraw.toFixed(2)} ms/redraw` : ''} | ` +
           `${res.redrawLine.replace('[native] redraw:', '').trim()}`);
-        if (res.shown) console.log(`      ${res.shown.slice(0, 600)}`);
+        if (res.shown) for (const l of res.shown.split('\n')) console.log(`      ${l.slice(0, 600)}`);
         if (res.drawLine) console.log(`      ${res.drawLine.replace(/^[\d.]+s \[native\] /, '').slice(0, 400)}`);
         if (res.meshcheck) console.log(`      meshcheck: ${res.meshcheck.views} views, GPU-only pixels over 8 levels per view: median ${res.meshcheck.median}, worst ${res.meshcheck.worst}\n        worst: ${res.meshcheck.worstLine.slice(0, 300)}`);
         for (const t of res.top ?? []) console.log(`      ${(100 * t.share).toFixed(1).padStart(5)}% ${t.ms.toFixed(0).padStart(6)} ms  ${t.fn}`);
