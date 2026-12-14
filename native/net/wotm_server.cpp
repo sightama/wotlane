@@ -60,7 +60,7 @@ namespace
                     "                    [--world-idle <minutes>]]\n"
                     "                   [--spectators 8] [--spectate-delay <seconds>]\n"
                     "                   [--sim-exe <wotm> --sim-elf <SCUS_971.97> --sim-iso <iso> [--sim-log <folder>] [--sim-env NAME=value]...\n"
-                    "                    [--server-clock [--rollback-defer <1-3>]] [--thin-stream]]\n"
+                    "                    [--server-clock [--rollback-defer <1-3>]] [--thin-stream] [--test-drop-promote]]\n"
                     "                   [--copy-secret-file <file> --copy-listen <internal IP>[:7779] [--copy-wake <script> [--copy-wake-idle <minutes>]]]\n"
                     "                   [--turn-secret-file <file> --turn-urls <list> [--turn-ttl <seconds>] [--voice-mints-per-address <n>]]\n"
                     "       wotm_server --master [--port 7778]\n"

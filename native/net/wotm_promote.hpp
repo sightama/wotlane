@@ -301,6 +301,23 @@ namespace wotm_net
             return Action::None;
         }
 
+        // Runtime step shared by wotm_dropin.inc and unit tests: checks for a stream frame on `client`, resends Promote on Resend,
+        // and returns Exhausted when the caller must fall back to stayThin.
+        template <class Client>
+        Action step(Client &client, uint32_t frame, double nowMs)
+        {
+            if (!active_)
+                return Action::None;
+            std::vector<uint8_t> scene;
+            uint32_t sf = 0;
+            uint8_t ss = 0;
+            const bool saw = client.takeScene(sf, scene, &ss);
+            const Action act = poll(saw, nowMs);
+            if (act == Action::Resend)
+                client.promote(frame);
+            return act;
+        }
+
     private:
         bool active_ = false;
         double lastSentMs_ = 0.0;

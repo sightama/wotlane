@@ -155,6 +155,8 @@ namespace wotm_net
         // state and catches up hidden: its game holds the sealed frames, so from `frame` its seat is a member that runs the game (its
         // hashes are checked from there)
         void promote(uint32_t frame);
+        // Demoted member retrying promotion after a pause on the stream: asks the server for a fresh copy state (Promote{kNoFrame}).
+        void requestPromoteState();
         // Switches thin input discarding on/off after start (a stream-first joiner keeps inputs for catch-up, then turns discarding on
         // if its device falls back to staying on the stream)
         void setThin(bool thin);
@@ -168,6 +170,10 @@ namespace wotm_net
         uint32_t repairAt() const;
         // its game loaded that state, of `frame` (snapshot()), and runs on from it: the server checks its hashes from there
         void repaired(uint32_t frame);
+        // Clears pending repair / promote-state input retention when cancelled (e.g. demotion or stayThin).
+        void cancelRepair();
+        // True when every player's sealed inputs from `frame` onward are still in the timeline (not discarded by waitFrame).
+        bool inputsKeptFrom(uint32_t frame) const;
 
     private:
         using Clock = std::chrono::steady_clock;
@@ -232,6 +238,7 @@ namespace wotm_net
         bool demotedForGood_ = false;
         uint32_t repair_ = kNoFrame;   // the frame of the last Repair (its state differed from the copy's)
         bool repairPending_ = false;   // true between Repair and repaired(): keeps sealed inputs from being discarded before catch-up
+        bool promoteStatePending_ = false;   // true between requestPromoteState() and restored(): accepts fresh copy state on demote retry
         uint32_t budget_ = 0;
         std::vector<bool> away_;                        // per player, from the server's Away messages
         bool dirty_ = false;

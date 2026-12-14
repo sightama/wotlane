@@ -235,7 +235,7 @@ namespace wotm_net
         case proto::Type::SnapshotPart:
         {
             proto::SnapshotPart p;
-            if (!(cfg_.lateJoin || cfg_.watch || repair_ != kNoFrame) || snapshotDone_ || !proto::decode(data, p))
+            if (!(cfg_.lateJoin || cfg_.watch || repair_ != kNoFrame || promoteStatePending_) || snapshotDone_ || !proto::decode(data, p))
                 break;
             if (p.offset == 0 || p.frame != snapshotFrame_)   // a new transfer (another donor): start over
             {
@@ -535,7 +535,7 @@ namespace wotm_net
         std::unique_lock<std::mutex> lk(mu_);
         cv_.wait_for(lk, std::chrono::milliseconds(ms), [&] { return status_ != Status::Running || inputs_.ready(frame); });
         const bool ok = status_ == Status::Running && inputs_.ready(frame);
-        if (ok && frame > 256u && !repairPending_)
+        if (ok && frame > 256u && !repairPending_ && !promoteStatePending_)
             inputs_.discardBefore(frame - 256u);
         return ok;
     }
@@ -747,6 +747,7 @@ namespace wotm_net
     void MatchClient::restored(uint32_t frame)
     {
         std::lock_guard<std::mutex> lk(mu_);
+        promoteStatePending_ = false;
         inputs_.startAt(frame);
         cv_.notify_all();
     }
@@ -777,6 +778,16 @@ namespace wotm_net
         controlQueue_.push_back(proto::encode(proto::Promote{frame}));
     }
 
+    void MatchClient::requestPromoteState()
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        snapshot_.clear();
+        snapshotFrame_ = kNoFrame, snapshotTotal_ = 0;
+        snapshotDone_ = false;
+        promoteStatePending_ = true;
+        controlQueue_.push_back(proto::encode(proto::Promote{kNoFrame}));
+    }
+
     void MatchClient::setThin(bool thin)
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -794,6 +805,19 @@ namespace wotm_net
         std::lock_guard<std::mutex> lk(mu_);
         repairPending_ = false;
         controlQueue_.push_back(proto::encode(proto::Repaired{frame}));
+    }
+
+    void MatchClient::cancelRepair()
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        repairPending_ = false;
+        promoteStatePending_ = false;
+    }
+
+    bool MatchClient::inputsKeptFrom(uint32_t frame) const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return frame >= inputs_.keptFrom();
     }
 
     uint32_t MatchClient::takeoverFrame() const

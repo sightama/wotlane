@@ -433,7 +433,9 @@ desyncs are rare today (the matrices pass) and the take-out is safe.
   sides (`proto::decode`, `kMaxWindow`). The clamp moves to the lockstep use (`delayCut`), and on the clock the server takes up to the
   new cap. An older server clamps a new member's window to 3 (it advises a higher delay than needed, nothing breaks); an older member
   never sends more than 3. Demotion and promotion (step 6) and the repair (step 7) add messages: wire level 11; a member below it keeps
-  today's take-out.
+  today's take-out. On a demotion retry, a newer client sends `Promote{kNoFrame}` (`requestPromoteState`) to ask the copy for a fresh
+  state without a wire bump; against an older server that ignores `kNoFrame`, the client waits out `StateWaitWatch` (25 s with no
+  progress) on the stream before staying thin, so deploy the server before or with the page when enabling `WOTM_STREAMFIRST`.
 - **The delay policy** (step 2) is in `wotm_net_clock.hpp` and the server, both `SERVER_ONLY`: a server deploy, no player reload.
 
 ## 11. Size (est)

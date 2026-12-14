@@ -164,6 +164,15 @@ namespace wotm_net
             }
         }
 
+        // earliest frame for which every player still has its sealed inputs (none discarded by discardBefore)
+        uint32_t keptFrom() const
+        {
+            uint32_t b = 0;
+            for (const Player &p : players_)
+                b = std::max(b, p.base);
+            return b;
+        }
+
     private:
         struct Player
         {

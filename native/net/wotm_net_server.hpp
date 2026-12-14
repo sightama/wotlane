@@ -119,6 +119,8 @@ namespace wotm_net
         // of that: none of its hashes are checked until it says so, so a client that never takes the state in, never says so or sends no
         // hash after must not hold the check off
         int repairLoadMs = 20000;
+        // minimum interval between Promote{kNoFrame} fresh-state requests from a demoted seat (~25 s; client pauses 30 s between retries)
+        int promoteStateCooldownMs = 25000;
         int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
         // spectators (docs/ONLINE.md "Watching a fight"): at most this many watchers per lobby; a watcher's inputs are relayed only once
         // they are spectateDelayMs old (0: as they arrive); a watcher whose acks fall watchBehindMs of frames behind the newest input
@@ -309,6 +311,8 @@ namespace wotm_net
             // stays on the stream for the rest of the fight (promote stays false)
             bool streamable = false;
             Clock::time_point demotedAt{};
+            Clock::time_point promoteStateAt{};   // last accepted Promote{kNoFrame} fresh-state request for this demotion
+            unsigned promoteStateRetries = 0;     // Promote{kNoFrame} count for this demotion (capped at kMaxPromoteStateRetries)
             // its client can take the copy's state mid-fight (Conn::repair): a desync against the copy repairs it (Server::repair),
             // once per kRepairMs (repairedAt), and `repairing` until its hashes match the room's again (checkJoiner). Until its game says
             // it loaded the copy's state (Repaired) none of its hashes are checked (checkFrom kNoFrame): its game sends its diverged state's
@@ -870,6 +874,8 @@ namespace wotm_net
         // given the copy's state as a joiner, and checked as one (checkJoiner) until its hashes match the room's again; false: taken out
         bool repair(Match &m, int slot, uint32_t frame, const std::string &blocks);
         static constexpr int kRepairMs = 60000;
+        static constexpr unsigned kMaxPromoteStateRetries = 10u;   // matches DemoteRetryWatch::kMaxRetries
+        static constexpr uint32_t kRepairMaxTransferAge = 180u;   // active transfer older than this (well below client's 256-frame discard window) is not shared by a repair
         void send(PeerRef peer, uint8_t channel, const std::vector<uint8_t> &data, bool reliable);
         // whether the peer's connection took everything sent to it so far: a WebSocket has nothing queued, an ENet peer no reliable data
         // waiting for its window (the state's parts go to a joiner only as fast as its connection takes them)

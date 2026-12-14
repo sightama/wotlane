@@ -958,7 +958,8 @@ namespace wotm_net
         s.joined = false;
         s.thin = s.promote = s.streamable = s.repairable = s.repairing = false;
         s.promotedFrom = 0;
-        s.demotedAt = s.repairedAt = s.loadBy = {};
+        s.demotedAt = s.promoteStateAt = s.repairedAt = s.loadBy = {};
+        s.promoteStateRetries = 0;
         s.checkFrom = s.repairFrame = 0;
         s.scenePack.reset(), s.packSeat = 0xFF, s.sceneOut.clear(), s.scenePart = 0, s.sceneFrame = kNoFrame;   // its next holder's frames start alone
         s.ownFrom = s.stateSent = s.hashFrom = s.lastHash = 0;
@@ -1030,6 +1031,27 @@ namespace wotm_net
         if (cfg_.dropPromote)
             return;
         Slot &s = m.slots[static_cast<size_t>(si)];
+        if (frame == kNoFrame)
+        {
+            // Demoted seat retrying promotion after a pause on the stream: ask the copy for a fresh state instead of resuming 30 s+ behind.
+            // Only demoted seats (demotedAt set) may ask, at most once per promoteStateCooldownMs (~25 s) and kMaxPromoteStateRetries times
+            // per demotion; shares any active incomplete transfer so a retry never restarts other waiters' downloads.
+            const Clock::time_point now = Clock::now();
+            if (!s.promote || !s.thin || s.bot || s.gone || !refereeOf(m) || s.demotedAt == Clock::time_point{} || !s.hasState ||
+                s.promoteStateRetries >= kMaxPromoteStateRetries ||
+                (s.promoteStateAt != Clock::time_point{} && now - s.promoteStateAt < std::chrono::milliseconds(cfg_.promoteStateCooldownMs)))
+                return;
+            s.promoteStateAt = now;
+            ++s.promoteStateRetries;
+            s.hasState = false;
+            s.stateSent = 0;
+            const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+            log("lobby %s: %s asks for the copy's fresh state to retry promotion (%u/%u)", l.code.c_str(), s.name.c_str(),
+                s.promoteStateRetries, kMaxPromoteStateRetries);
+            if (!(m.transfer.active && !m.transfer.complete && !m.transfer.unwanted))
+                beginTransfer(m);
+            return;
+        }
         const uint32_t sealedEnd = m.inputs.firstMissing();
         // one promotion, of a seat that has the state, at a frame near the sealed ones
         if (!s.promote || !s.thin || !s.hasState || s.bot || s.gone || (frame >= sealedEnd && frame - sealedEnd > kHashAheadMax) ||
@@ -1070,7 +1092,7 @@ namespace wotm_net
     {
         Slot &s = m.slots[si];
         auto &c = m.clock;
-        if (!s.streamable || s.thin || !cfg_.thinStream || !m.clock.on || cfg_.spectateDelayMs > 0 || !refereeOf(m) || si >= proto::kSceneSeats)
+        if (!s.streamable || s.thin || s.repairing || !cfg_.thinStream || !m.clock.on || cfg_.spectateDelayMs > 0 || !refereeOf(m) || si >= proto::kSceneSeats)
             return false;
         const Clock::time_point now = Clock::now();
         const bool again = s.demotedAt != Clock::time_point{} && now - s.demotedAt < std::chrono::milliseconds(kRedemoteMs);
@@ -1085,6 +1107,8 @@ namespace wotm_net
         s.scenePack.reset(), s.packSeat = 0xFF, s.sceneOut.clear(), s.scenePart = 0, s.sceneFrame = kNoFrame;   // its stream starts alone
         s.sceneSeat = static_cast<uint8_t>(si);
         s.demotedAt = now;
+        s.promoteStateAt = {};
+        s.promoteStateRetries = 0;
         c.ranSince[si] = now;
         send(s.peer, proto::kControl, proto::encode(proto::Demote{c.sealed, static_cast<uint8_t>(again ? 1 : 0)}), true);
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
@@ -4983,6 +5007,11 @@ namespace wotm_net
             Slot &s = m.slots[i];
             if (!s.peer || s.gone || s.bot)
                 continue;
+            if (s.repairing)   // bounded by s.loadBy (repairLoadMs): neither demoted nor kicked by behind_clock mid-repair
+            {
+                c.behindSince[i] = {};
+                continue;
+            }
             if (c.ranSince[i] == Clock::time_point{})
             {
                 if (now - m.startedAt < std::chrono::milliseconds(cfg_.clockStartTimeoutMs))
@@ -5282,7 +5311,8 @@ namespace wotm_net
         log("lobby %s: DESYNC frame %u: %s's state differs from the copy's: repaired with the copy's state%s%s", l.code.c_str(), frame,
             s.name.c_str(), blocks.empty() ? "" : "; blocks ", blocks.c_str());
         diagEvent(l, "event=repair player=" + s.name + " frame=" + std::to_string(frame) + " blocks=" + blocks);
-        if (!(m.transfer.active && !m.transfer.complete && !m.transfer.unwanted))
+        const bool transferTooOld = m.transfer.active && m.inputs.firstMissing() > m.transfer.asked + kRepairMaxTransferAge;
+        if (!(m.transfer.active && !m.transfer.complete && !m.transfer.unwanted) || transferTooOld)
             beginTransfer(m);
         return true;
     }
