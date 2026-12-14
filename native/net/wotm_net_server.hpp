@@ -168,6 +168,9 @@ namespace wotm_net
         // both the frames moving and its own first frame
         bool serverClock = false;
         int clockStartWaitMs = 3000, clockStartTimeoutMs = 20000, clockBehindMs = 5000, clockGraceMs = 10000;
+        // a fight on the server clock tells its members (MATCH rbk) how many frames their rollback may wait to correct a prediction wrong
+        // only in the sticks, the mouse or the camera settings (wotm_prediction.hpp correctNow): 1 to 3, 1 not at all
+        int rollbackDefer = 1;
     };
 
     class Server
@@ -416,6 +419,7 @@ namespace wotm_net
                 std::vector<clock::Proposals> proposals;   // per seat
                 std::vector<PadState> last;                // per seat: its newest sealed input (the history may already be trimmed)
                 std::vector<clock::Slack> slack;           // per seat: how early its proposals come
+                std::vector<clock::Pace> pace;             // per seat: whether its game keeps the sealed frames' pace (its slack counts only then)
                 std::vector<clock::DelayAdvice> advice;    // per seat: its delay from its own path and its slack
                 // per seat: since when its inputs (proposed or acknowledged) trail the sealed frames by more than clockBehindMs ({}: not)
                 std::vector<Clock::time_point> behindSince;
@@ -430,6 +434,7 @@ namespace wotm_net
                 {
                     proposals[i] = clock::Proposals{};
                     slack[i] = clock::Slack{};
+                    pace[i] = clock::Pace{};
                     advice[i] = clock::DelayAdvice{};
                     behindSince[i] = {};
                     ranSince[i] = {};

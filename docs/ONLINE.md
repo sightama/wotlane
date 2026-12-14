@@ -279,7 +279,19 @@ page then leaves alone) sets the cap for one PC, 0 turning it off (`wotm_predict
   redone frames) within 90% of a frame, and one rollback frame (played + save + restore + w redone frames) within 1.8 frames, which
   the next frame's slack absorbs (`wotm_prediction.hpp` `affordableWindow`). A player moving the mouse on every frame gives q near 1:
   a rollback at every frame. The window drops at once and rises
-  only after two measuring windows with room.
+  only after two measuring windows with room, after a drop only after four (`WindowChooser`: a device that affords 1, 1 and 0 by
+  turns keeps 0 instead of stepping its delay up and down). Between measuring windows each present frame's whole cost (the frame, the
+  state kept at its start, a rollback's restore and redone frames, each counting 1.8 frames at most, so one stall doesn't count as
+  rollbacks) is watched: when the last 30 average past the frame (inputs started changing more often than measured, so the window rolls
+  back more than it can afford and the game falls behind the match's pace), the window comes down a frame at once (`OverrunWatch`),
+  instead of the game running slow until the next measuring window. Frames between 90% of a frame and the whole frame keep the pace;
+  the next measuring window lowers that window.
+- **A wrong stick may wait:** on the server clock the server tells its members (`MATCH rbk`, `wotm_server --rollback-defer <k>`, 1
+  to 3, default 1) how many frames a correction may wait when a prediction was wrong only in the sticks, the mouse or the camera
+  settings: the other monster drifts that much longer, then one rollback covers what several would have done (`wotm_prediction.hpp`
+  `correctNow`). A wrong button, and anything at a dialog, is corrected at once. Those frames stay unconfirmed (and out of the hash)
+  until corrected, the PC keeps k - 1 more states, and the window it affords counts both: the share of frames where another player's
+  buttons changed rolls back at once, the frames wrong only in the sticks once in k frames and k - 1 frames deeper.
 - **State:** the snapshot is the synctest's (`docs/investigacoes/2026-11-18/rollback-synctest/README.md`): guest RAM in use,
   scratchpad, CPU context, VU0, the host state the game reads back (fixed-step clock, orbit camera, modifiers, intro skip, test cheats,
   and with 3 or 4 players the split screen's: the HUDs' animation states, the strip HUD bar's position, the cinematic view) and the
@@ -287,8 +299,11 @@ page then leaves alone) sets the cap for one PC, 0 turning it off (`wotm_predict
   counters in host state no piece holds, so rollback stays off in them with 3 or 4 players (today's lockstep). The synctest redoes frames with the same inputs, so host state left out of the snapshot that the redo rewrites the same
   way goes unseen there; `WOTM_ROLLBACK_MISPREDICT` with 3 and 4 players (`rollback_3p_mispredict`, `rollback_4p_mispredict` in
   `tools/net_checks.py`) redoes them with other inputs and shows it. A state is kept only when a rollback could come back to it (the next frame runs on a prediction, or this one did
-  and its inputs are not all in). It keeps cap + 2 states plus one for timing, each about 40 MB (47 MB with 8 monsters): about
-  200 MB at cap 2, 240 MB at cap 3, 420 MB at cap 6 (about 57 MB a state and 510 MB at cap 6 with 16 monsters).
+  and its inputs are not all in). It keeps cap + 1 + k states (k: the frames a wrong stick may wait, 1 by default) plus one for
+  timing, each about 40 MB (47 MB with 8 monsters): about 200 MB at cap 2, 240 MB at cap 3, 420 MB at cap 6 (about 57 MB a state and
+  510 MB at cap 6 with 16 monsters), one or two states more at k 2 or 3. At the start it asks
+  the allocator for those states at 64 MB each and keeps their room: a device short of memory runs with a smaller cap, or without
+  rollback (`[rollback] room for N state(s)`), instead of failing mid-fight at a save (`wotm_prediction.hpp` `blocksThatFit`).
 - **Pages written:** the RAM in a kept state is copied in 4 KB pages, and a save or a restore copies only the pages written since
   that state was last saved (`wotm_rollback.hpp`, `State::addPaged`). Every write into guest RAM marks its page in the runtime's
   written-page flags: the recompiled code's stores, the runtime's host writers (memcpy and the other C library stubs, file and disc
@@ -666,17 +681,22 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   own round trip plus 5 ms in frames, less its rollback window (`Window`), between 1 and 15; the others' windows and round trips do not
   count. It is corrected by the member's slack (how long before its frame's deadline each proposal arrived): one frame more once more
   than a twentieth of an 8 s window's frames came late (none while its round trip rises: that part covers it), 2 frames over the path
-  at most. A proposal more than the member's window plus 2 frames past its seal is not slack: its game was behind the sealed frames
-  (a slow stage load, a hitch, a background tab), which no delay helps (`clock::fromBehind`). After a full 8 s where every one came
-  with more than a frame plus the margin to spare, as many frames less as the least of them had to spare beyond the margin (after a
-  stall, the delay comes back in one step). After a drop the slack made, nothing more is taken off until a full second of the member's
-  proposals shows it got there (it steps down a frame at a time on quiet frames: their median slack falls by the frames dropped), or
-  10 s have passed (a member whose slack rose meanwhile never shows it; a lowering made too soon is undone by the late share); a
-  frame the slack adds before then moves that target, a change of the path does not. The advice waits for every member's
-  first second, by what it proposed. `event=delay ... clock=1` in the
-  diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones, by its proposals)
-  and `slack_min_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack in the window: the least, the tenth
-  percentile, the median, how many came late and how many there were).
+  at most. Proposals count as slack only while the member's game keeps the sealed frames' pace (`clock::Pace`): not while its
+  `clock_lag` is past its delay plus its window (a slow stage load, a hitch, a background tab), nor while it slips behind (the least
+  `clock_lag` of the last half second a frame or more above the least of the half second 3 s before: a game just under real time). No
+  delay helps either. After its delay changes, the member gets there a frame at a time (many seconds in a busy fight), and its
+  `clock_lag` by the new delay reads off by the frames it has to go, so the slip starts over and is measured from the lag before the
+  change until the lag 3 s back is there again. After a full 8 s whose 1st percentile of proposals came with more than a frame plus the margin to spare, as many
+  frames less as it had to spare beyond the margin (after a stall, the delay comes back in one step; an outlier or two do not hold
+  it). The fall's percentile sits well under the rise's twentieth (about three times a window's sampling spread on that share), so
+  proposals that come late about as often as a rise needs hold the delay instead of moving it up and down.
+  After a drop the slack made, nothing more is taken off until a full second of the member's proposals shows it got there (it steps
+  down a frame at a time on quiet frames: their median slack falls by the frames dropped), or 10 s have passed (a member whose slack
+  rose meanwhile never shows it; a lowering made too soon is undone by the late share); a frame the slack adds before then moves that
+  target, a change of the path does not. The advice waits for every member's first second, by what it proposed. `event=delay ...
+  clock=1` in the diagnostics; the periodic diagnostics line of a member adds `clock_lag` (the frames its game trails the sealed ones,
+  by its proposals) and `slack_min_ms`, `slack_p1_ms`, `slack_p10_ms`, `slack_med_ms`, `slack_late`, `slack_n` (its proposals' slack
+  in the window: the least, the first and tenth percentiles, the median, how many came late and how many there were).
 - **Nobody holds the match back.** The holdback and the `HOLD` note are off. A member whose proposals trail the sealed frames by
   `clockBehindMs` (5 s; not in the first `clockGraceMs`, 10 s, after both the frames moving and its own first frame) is taken out with "your device or connection could
   not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time. The page

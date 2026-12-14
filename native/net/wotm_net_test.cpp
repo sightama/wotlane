@@ -191,8 +191,9 @@ namespace
     }
 
     // the slack: one frame more once more than a twentieth of a window's frames came late; one less once the early ones cover a full
-    // window (the oldest at least 7 s old, the newest under a second) with more than a frame and the margin to spare. After a change (or
-    // restart()) it ignores proposals for kHold, which the member sent before its delay moved, then starts the window over
+    // window (the oldest at least 7 s old, the newest under a second) whose 5th percentile has more than a frame and the margin to spare.
+    // After a change (or restart()) it ignores proposals for kHold, which the member sent before its delay moved, then starts the window
+    // over
     TEST(clock_slack_raises_on_lateness_and_lowers_after_a_full_early_window)
     {
         using C = std::chrono::steady_clock;
@@ -216,13 +217,13 @@ namespace
             s.add(t0 + ms(t), 60.0);
             CHECK(s.change(t0 + ms(t), f) == (t < 9100 ? 0 : -1));   // 7 s of early proposals since the hold ended
         }
-        for (int t = 11100; t <= 20100; t += 100)   // a frame's slack (20 ms at 12 s) is not enough to come down again
+        for (int t = 11100; t <= 21000; t += 100)   // a frame's slack (20 ms) on over a twentieth of the window is not enough to come down
         {
-            s.add(t0 + ms(t), t == 12000 ? 20.0 : 60.0);
+            s.add(t0 + ms(t), t < 13000 ? 20.0 : 60.0);
             if (t == 18100 || t == 20000)
-                CHECK(s.change(t0 + ms(t), f) == 0);   // the window covered, the 20 ms one still in it
+                CHECK(s.change(t0 + ms(t), f) == 0);   // the window covered, the 20 ms ones still in it
         }
-        CHECK(s.change(t0 + ms(20100), f) == -1);   // it left the window
+        CHECK(s.change(t0 + ms(21000), f) == -1);   // they left the window
     }
 
     // a member steps its delay down a frame at a time (LocalSchedule: 8 frames apart, on frames whose buttons did not change), so after a
@@ -403,8 +404,8 @@ namespace
         CHECK(last == -1);
     }
 
-    // after a stall the delay comes back down in one step: by as many frames as every proposal of the full window could have lost and still
-    // been on time with the margin (a member held at 11 frames by a 10 s hitch, its proposals now 280 ms early, drops 8 at once)
+    // after a stall the delay comes back down in one step: by as many frames as the window's 1st percentile of proposals could have lost
+    // and still been on time with the margin (a member held at 11 frames by a 10 s hitch, its proposals now 280 ms early, drops 8 at once)
     TEST(clock_slack_lowers_by_every_frame_the_whole_window_had_to_spare)
     {
         using C = std::chrono::steady_clock;
@@ -414,12 +415,13 @@ namespace
         wotm_net::clock::Slack s;
         for (int t = 0; t <= 7000; t += 100)
             s.add(t0 + ms(t), t == 3000 ? 250.0 : 280.0);
-        CHECK(s.change(t0 + ms(7000), f) == -7);   // the least, 250 ms, spares 7 frames and the margin
-        double least = 0, median = 0, low = 0;
+        CHECK(s.change(t0 + ms(7000), f) == -7);   // the 1st percentile (of 71 proposals: the least, 250 ms) spares 7 frames and the margin
+        double least = 0, median = 0, low = 0, p1 = 0;
         int late = -1, n = 0;
-        CHECK(s.summary(least, median, low, late, n) && least == 250.0 && median == 280.0 && low == 280.0 && late == 0 && n == 71);
+        CHECK(s.summary(least, median, low, late, n, p1) && least == 250.0 && median == 280.0 && low == 280.0 && late == 0 && n == 71 &&
+              p1 == 250.0);
         s.add(t0 + ms(7100), -4.0);
-        CHECK(s.summary(least, median, low, late, n) && least == -4.0 && late == 1 && n == 72);
+        CHECK(s.summary(least, median, low, late, n, p1) && least == -4.0 && late == 1 && n == 72);
         wotm_net::clock::DelayAdvice a;
         CHECK(a.update(40, 40, 0, f, 0) == 3u);
         CHECK(a.update(40, 40, 0, f, 8) == 5u);    // the slack adds two frames at most
@@ -531,23 +533,112 @@ namespace
         const double f = wotm_net::proto::frameMs(2);
         const C::time_point t0 = C::now();
         wotm_net::clock::Slack s;
-        for (int k = 0; k < 240; ++k)   // a full window at 30 Hz, its frames mostly 75 ms early and every twentieth one late
-            s.add(t0 + ms(33 * k), k % 20 == 7 ? -12.0 : 75.0);
+        for (int k = 0; k < 240; ++k)   // a full window at 30 Hz, its frames mostly 30 ms early (no frame to spare) and every twentieth one late
+            s.add(t0 + ms(33 * k), k % 20 == 7 ? -12.0 : 30.0);
         CHECK(s.change(t0 + ms(33 * 239), f) == 0);
         s.add(t0 + ms(33 * 240), -5.0);   // the 13th late one in the window
         CHECK(s.change(t0 + ms(33 * 240), f) == 1);
     }
 
-    // a proposal that comes more than its member's window plus two frames after its frame was sealed was made by a game behind the
-    // sealed frames (a slow stage load, a hitch, a background tab), not slowed by its path: no delay brings it in time, so it is no slack
-    TEST(clock_a_proposal_far_past_its_seal_comes_from_a_game_behind)
+    // a member's game keeps the sealed frames' pace while its clock lag (the frames it trails them, by its proposals) stays within its
+    // delay plus its window and is not growing: a game behind (a slow stage load, a hitch, a background tab) or slipping behind (just
+    // under real time) makes late proposals that no delay brings in time, so they are no slack
+    TEST(clock_pace_keeps_a_steady_game_and_not_one_behind_or_slipping)
     {
-        CHECK(!wotm_net::clock::fromBehind(100, 100, 0));   // on time: frame 100 is not sealed yet
-        CHECK(!wotm_net::clock::fromBehind(100, 98, 0));    // two frames late: the path's jitter
-        CHECK(wotm_net::clock::fromBehind(100, 97, 0));
-        CHECK(!wotm_net::clock::fromBehind(100, 96, 2));    // a member with rollback runs its window ahead: its lateness may be that much more
-        CHECK(wotm_net::clock::fromBehind(100, 95, 2));
-        CHECK(!wotm_net::clock::fromBehind(1, 0, 0));
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Pace steady, jitter, slipping, behind, young;
+        for (int t = 0; t <= 3500; t += 33)
+        {
+            steady.add(t0 + ms(t), 2);
+            jitter.add(t0 + ms(t), (t / 33) % 4 == 3 ? 4 : 1);   // a late one now and then (the path), its lag back at once
+            slipping.add(t0 + ms(t), 1 + t / 1200);              // a frame more every 1.2 s: a game at 97% of real time
+        }
+        CHECK(steady.keeping(t0 + ms(3500), 3, 0));
+        CHECK(jitter.keeping(t0 + ms(3500), 4, 0));
+        CHECK(!slipping.keeping(t0 + ms(3500), 6, 0));
+        CHECK(!steady.keeping(t0 + ms(3500), 1, 0));    // a lag of 2 past a delay of 1: behind
+        CHECK(steady.keeping(t0 + ms(3500), 1, 1));     // a window of 1 lets it run a frame further
+        behind.add(t0, 146);                            // a page that loaded the stage 4.9 s late
+        CHECK(!behind.keeping(t0, 4, 0));
+        young.add(t0, 3);                               // one figure: nothing to compare with, and within its delay
+        CHECK(young.keeping(t0, 3, 0));
+    }
+
+    // after its delay changed a member gets there a frame at a time (LocalSchedule, on quiet frames: many seconds in a busy fight), and
+    // until then its lag by the new delay reads off by the frames it has to go: after a drop of 6 it reads 6 lower and climbs back a frame
+    // every 1.5 s, which is no slip (its proposals still count as slack, so the late share can still raise its delay); after a rise of 3
+    // it reads 3 higher and comes back down. A slip once it got there still shows
+    TEST(clock_pace_reads_no_slip_while_a_member_gets_to_a_new_delay)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Pace drop, rise;
+        for (int t = 0; t <= 4000; t += 33)
+            drop.add(t0 + ms(t), 1), rise.add(t0 + ms(t), 1);
+        drop.restart(t0 + ms(4000));
+        rise.restart(t0 + ms(4000));
+        bool kept = true;
+        int t = 4033;
+        for (; t <= 4000 + 6 * 1500 + 4000; t += 33)   // 9 s of stepping down, then 4 s there
+        {
+            drop.add(t0 + ms(t), 1 - std::max(0, 6 - (t - 4000) / 1500));
+            rise.add(t0 + ms(t), 1 + std::max(0, 3 - (t - 4000) / 1500));
+            kept = kept && drop.keeping(t0 + ms(t), 8, 0) && rise.keeping(t0 + ms(t), 8, 0);
+        }
+        CHECK(kept);
+        for (const int end = t + 1500; t <= end; t += 33)   // now a frame of slip every half second
+            drop.add(t0 + ms(t), 1 + (t - (end - 1500)) / 500);
+        CHECK(!drop.keeping(t0 + ms(t - 33), 8, 0));
+    }
+
+    // the fall goes by the window's 1st percentile of slack, not its least: one late outlier in a window of early proposals (a phone's
+    // network hiccup) no longer holds a delay that a burst raised
+    TEST(clock_slack_lowers_past_one_outlier_in_the_window)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        for (int t = 0; t <= 7000; t += 33)
+            s.add(t0 + ms(t), t == 3003 ? 10.0 : 280.0);
+        CHECK(s.change(t0 + ms(7000), f) == -8);   // 280 ms spares 8 frames and the margin; the 10 ms one is under the 1st percentile (of 213)
+        double least = 0, median = 0, low = 0, p1 = 0;
+        int late = 0, n = 0;
+        CHECK(s.summary(least, median, low, late, n, p1) && least == 10.0 && p1 == 280.0);
+    }
+
+    // late proposals scattered around the rise's share (one in 18 on average, 3 to 8 percent of a window, each 10 ms late) raise the delay
+    // once and then hold it: the fall leaves fewer late than the rise needs, so a window with a few less outliers takes nothing off that
+    // the next window's would put back (10 minutes of a member re-advised every 500 ms, like Server::pace)
+    TEST(clock_slack_holds_through_scattered_late_proposals)
+    {
+        using C = std::chrono::steady_clock;
+        using ms = std::chrono::milliseconds;
+        const double f = wotm_net::proto::frameMs(2);
+        const C::time_point t0 = C::now();
+        wotm_net::clock::Slack s;
+        wotm_net::clock::DelayAdvice a;
+        const uint32_t first = a.update(60, 60, 0, f, s, t0);
+        uint32_t delay = first, changes = 0, x = 12345;
+        for (int k = 1; k <= 18000; ++k)   // 10 minutes at 30 Hz
+        {
+            const C::time_point now = t0 + ms(static_cast<int64_t>(k * f));
+            x = x * 1103515245u + 12345u;
+            const bool late = (x >> 16) % 1000u < 55u;
+            const double more = (static_cast<double>(delay) - first) * f;   // what a frame more of delay brings its proposals in sooner by
+            s.add(now, (late ? -10.0 : 25.0) + more);
+            if (k % 15 == 0)
+            {
+                const uint32_t d = a.update(60, 60, 0, f, s, now);
+                changes += d != delay ? 1u : 0u;
+                delay = d;
+            }
+        }
+        CHECK(changes >= 1 && changes <= 3);
     }
 
 
@@ -1513,6 +1604,43 @@ namespace
         CHECK(!p.used(5, 0, s) && !p.used(6, 1, s));
     }
 
+    // check() names the first wrong frame and whether a wrong prediction differs in its buttons (a press or a release), and keeps the
+    // wrong ones (a correction of the sticks and the mouse may wait): the frame stays unconfirmed until dropFrom, at the rollback
+    TEST(predictions_check_tells_buttons_from_sticks_and_keeps_the_wrong_ones)
+    {
+        PredictedInputs p;
+        Arrived a;
+        PadState stick = pressed(4);
+        for (uint32_t f = 11; f < 15; ++f)
+            p.predicted(f, 1, pressed(4));
+        a.in[{1, 11}] = pressed(4);   // right: dropped
+        stick.lx = 200;
+        a.in[{1, 12}] = stick;        // wrong in the stick only
+        PredictedInputs::Wrong w = p.check(a);
+        CHECK(w.frame == 12u && !w.buttons);
+        CHECK(p.oldest() == 12u);     // kept: frame 12 is not confirmed until it is redone
+        a.in[{1, 13}] = pressed(5);   // a wrong button later
+        w = p.check(a);
+        CHECK(w.frame == 12u && w.buttons);
+        p.dropFrom(w.frame);          // the rollback redoes 12 on: their predictions are recorded anew
+        CHECK(p.oldest() == PredictedInputs::kNone);
+        CHECK(p.check(a).frame == PredictedInputs::kNone);
+    }
+
+    // a wrong prediction is corrected at the next boundary when it differs in a button, at a lockstep point (a dialog) or with no wait
+    // (defer 1); one wrong only in the sticks, the mouse or the camera settings waits until `defer` frames have run since it was seen
+    TEST(predictions_a_wrong_stick_waits_its_frames_and_a_wrong_button_does_not)
+    {
+        using W = PredictedInputs::Wrong;
+        const uint32_t none = PredictedInputs::kNone;
+        CHECK(!wotm_net::correctNow(W{10, false}, 12, none, 3, false));   // seen now: waits
+        CHECK(!wotm_net::correctNow(W{10, false}, 13, 12, 3, false));
+        CHECK(wotm_net::correctNow(W{10, false}, 14, 12, 3, false));      // 3 frames since: now
+        CHECK(wotm_net::correctNow(W{10, true}, 12, none, 3, false));     // a button: at once
+        CHECK(wotm_net::correctNow(W{10, false}, 12, none, 1, false));    // no wait asked
+        CHECK(wotm_net::correctNow(W{10, false}, 12, none, 3, true));     // a lockstep point
+    }
+
     // the frames a rollback goes back over are recorded anew: clear() forgets everything (a barrier: stage load)
     TEST(predictions_clear_forgets_them)
     {
@@ -1573,6 +1701,23 @@ namespace
         CHECK(wotm_net::affordableWindow(FrameCosts{5.8, 1.4, 1.4, 5.5, 0.1}, f60, 0) == 0u);   // rollback off
     }
 
+    // With corrections of the sticks and the mouse waiting `defer` frames (WOTM_ROLLBACK_DEFER), those roll back a frame in `defer` but
+    // go back defer - 1 frames further; a changed button still rolls back at once. The share of frames where a button changed (`buttons`,
+    // 1 until measured: as many as any change) keeps a window that buttons alone overload from being chosen
+    TEST(window_affordable_counts_corrections_that_wait)
+    {
+        using wotm_net::FrameCosts;
+        const double f30 = 1000.0 / 30.0;
+        const FrameCosts quiet{7.5, 0.3, 0.3, 7.5, 0.5, 0.05};   // Chrome on a quiet M1 Max, 8 monsters: sticks and mice on half the frames
+        CHECK(wotm_net::affordableWindow(quiet, f30, 6) == 2u);       // corrected at once: 23.1 at 2, 30.6 at 3
+        CHECK(wotm_net::affordableWindow(quiet, f30, 6, 1) == 2u);
+        CHECK(wotm_net::affordableWindow(quiet, f30, 6, 3) == 4u);    // waiting 3: 26.0 at 4, 30.5 at 5
+        const FrameCosts buttons{7.5, 0.3, 0.3, 7.5, 0.5, 0.5};   // every change a button: waiting saves nothing
+        CHECK(wotm_net::affordableWindow(buttons, f30, 6, 3) == 2u);
+        FrameCosts unmeasured{7.5, 0.3, 0.3, 7.5};                // nothing measured yet: every change counts as a button
+        CHECK(wotm_net::affordableWindow(unmeasured, f30, 6, 3) == wotm_net::affordableWindow(unmeasured, f30, 6, 1));
+    }
+
     // The window a PC declares follows what it can afford: down at once (an over-budget PC slows the match), up only after two windows in
     // a row with room (a single quiet window doesn't move it)
     TEST(window_chooser_drops_at_once_and_rises_after_two_windows)
@@ -1580,13 +1725,83 @@ namespace
         wotm_net::WindowChooser c;
         CHECK(c.window() == 0u);
         CHECK(c.update(2) == 0u);
-        CHECK(c.update(2) == 2u);
-        CHECK(c.update(1) == 1u);   // at once
+        CHECK(c.update(2) == 2u);   // two in a row with room
+        CHECK(c.update(1) == 1u);   // down at once
         CHECK(c.update(2) == 1u);
         CHECK(c.update(1) == 1u);   // the run with room starts over
         CHECK(c.update(2) == 1u);
-        CHECK(c.update(3) == 2u);   // two in a row with room: to the smaller of the two
+        CHECK(c.update(3) == 1u);   // two in a row, but after a drop it takes four
+        CHECK(c.update(3) == 1u);
+        CHECK(c.update(2) == 2u);   // four in a row with room: to the smallest of them
+        CHECK(c.update(3) == 2u);
+        CHECK(c.update(3) == 3u);   // after a rise, two again
         CHECK(c.update(0) == 0u);
+    }
+
+    // the states a device can hold: it asks the allocator for them one by one and gives each back, so a device short of memory runs with a
+    // smaller cap, or none, instead of failing at its first save into the last slot (a failed wasm allocation aborts the game)
+    TEST(rollback_cap_follows_the_states_a_device_can_hold)
+    {
+        int given = 0, back = 0, room = 5;
+        auto alloc = [&](size_t) -> void * {
+            if (room == 0)
+                return nullptr;
+            --room;
+            ++given;
+            return std::malloc(1);
+        };
+        auto release = [&](void *p) {
+            ++back;
+            std::free(p);
+        };
+        CHECK(wotm_net::blocksThatFit(9, size_t(64) << 20, alloc, release) == 5u);
+        CHECK(given == 5 && back == 5);   // every block given back
+        room = 20;
+        CHECK(wotm_net::blocksThatFit(9, size_t(64) << 20, alloc, release) == 9u);
+        CHECK(wotm_net::capThatFits(6, 9) == 6u);   // the ring's cap + 2 states and the timing one
+        CHECK(wotm_net::capThatFits(6, 6) == 3u);
+        CHECK(wotm_net::capThatFits(6, 4) == 1u);
+        CHECK(wotm_net::capThatFits(6, 3) == 0u);   // no room for a window: rollback off
+        CHECK(wotm_net::capThatFits(3, 20) == 3u);
+        // a wrong stick waiting k frames (WOTM_ROLLBACK_DEFER) goes back k - 1 frames further: the ring holds cap + 1 + k states
+        CHECK(wotm_net::capThatFits(6, 11, 3) == 6u);
+        CHECK(wotm_net::capThatFits(6, 9, 3) == 4u);
+        CHECK(wotm_net::capThatFits(6, 6, 3) == 1u);
+        CHECK(wotm_net::capThatFits(6, 5, 3) == 0u);
+        CHECK(wotm_net::capThatFits(6, 9, 1) == wotm_net::capThatFits(6, 9));
+    }
+
+    // the window answers a frame's cost at once, not only every 300 frames: once the last kFrames frames (played and redone on the game
+    // thread) average over the frame, a jump in how often the others' inputs change (someone starts moving the mouse) drops it a frame
+    // within a second instead of over-running the frame for up to 10 s
+    TEST(window_overrun_is_seen_within_a_second)
+    {
+        const double f30 = 1000.0 / 30.0;
+        wotm_net::OverrunWatch w;
+        for (uint32_t k = 0; k < 100; ++k)
+            CHECK(!w.add(31.5, f30));   // past the window's 90% budget but within the frame: the game keeps its pace
+        bool seen = false;
+        uint32_t at = 0;
+        for (uint32_t k = 0; k < wotm_net::OverrunWatch::kFrames && !seen; ++k)
+            seen = w.add(45.0, f30), at = k;
+        CHECK(seen && at < wotm_net::OverrunWatch::kFrames);   // a played frame and two redone ones of 15 ms: seen within kFrames
+        CHECK(!w.add(45.0, f30));   // seen once: it starts over, so the next drop waits for another kFrames
+        wotm_net::OverrunWatch spike;
+        for (uint32_t k = 0; k < 100; ++k)
+            CHECK(!spike.add(k % 30 == 0 ? 60.0 : 20.0, f30));   // one long frame now and then is the next frame's slack
+        wotm_net::OverrunWatch hitch;
+        for (uint32_t k = 0; k < 100; ++k)
+            CHECK(!hitch.add(k == 50 ? 200.0 : 25.0, f30));   // one stall (a garbage collection) among frames near the budget
+    }
+
+    // a device that affords 1, 1 and 0 by turns (Firefox on a busy Mac) keeps 0 instead of stepping its delay up and down every 30 s
+    TEST(window_chooser_holds_a_window_that_flaps)
+    {
+        wotm_net::WindowChooser c;
+        CHECK(c.update(1) == 0u);
+        CHECK(c.update(1) == 1u);
+        for (uint32_t k = 0; k < 12; ++k)
+            CHECK(c.update(k % 3u == 0u ? 0u : 1u) == 0u);
     }
 
     // ---- protocol ----
@@ -10416,6 +10631,7 @@ namespace
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
         CHECK(fight.count("clock") && fight.at("clock") == "1");
+        CHECK(fight.count("rbk") && fight.at("rbk") == std::to_string(cfg.rollbackDefer));   // how long a wrong stick may wait (rollback)
         auto copy = playCopy(starts.wait());
         CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
         const double fps = framesPerSecond(*ana, 2000);
@@ -10450,7 +10666,7 @@ namespace
         CHECK(at != std::string::npos);
         const std::string line = all.substr(at, all.find('\n', at) - at);
         const auto kv = p::keyValues(p::words(line));
-        CHECK(kv.count("slack_p10_ms") && kv.count("slack_med_ms") && kv.count("slack_late") && kv.count("slack_n"));
+        CHECK(kv.count("slack_p1_ms") && kv.count("slack_p10_ms") && kv.count("slack_med_ms") && kv.count("slack_late") && kv.count("slack_n"));
         CHECK(std::stoi(kv.at("slack_n")) > 0 && std::stoi(kv.at("slack_late")) >= 0);
         CHECK(!ana->failed && !copy->failed);
     }
@@ -10521,6 +10737,68 @@ namespace
         bia->play();
         uint32_t most = before;
         for (int k = 0; k < 200; ++k)   // 4 s: the catch-up, and what the advice makes of it
+        {
+            most = std::max(most, bia->client.delayTarget());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(most == before);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // a member whose game runs just under real time (33 ms of sleep a frame, plus its loop, against a 33.3 ms frame) slips behind the
+    // sealed frames by a frame every second or so: its proposals come later and later, which no delay helps, so its delay does not move
+    TEST(clock_game_just_under_real_time_raises_no_delay)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return bia->frame > 90; }, 15000));   // past every member's first second: the slack counts from here
+        const uint32_t before = bia->client.delayTarget();
+        bia->halt();
+        bia->stop = false;
+        bia->pace = std::chrono::milliseconds(33);
+        bia->play();
+        uint32_t most = before;
+        for (int k = 0; k < 400; ++k)   // 8 s: about 10 frames of slip, past the frames its delay had to spare
+        {
+            most = std::max(most, bia->client.delayTarget());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(most == before);
+        CHECK(ana->client.status() == MatchClient::Status::Running && bia->client.status() == MatchClient::Status::Running);
+        CHECK(!ana->failed && !bia->failed && !copy->failed);
+    }
+
+    // the same member with a rollback window of 3 (it runs up to 3 frames past its newest sealed one): its lag passes its delay by up to
+    // its window before it reads as behind, and its proposals are late there. Only the slip (its least lag rising) says they are no
+    // slack, so its delay still does not move
+    TEST(clock_game_just_under_real_time_with_a_window_raises_no_delay)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = clockConfig(starts);
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        WorldMember *ana = ms[0].get(), *bia = ms[1].get();
+        auto copy = playCopy(starts.wait());
+        bia->client.setBudget(3);
+        bia->ahead = 3;   // runs past its confirmed inputs by its window, as the game does with rollback
+        CHECK(waitFor([&] { return bia->frame > 90; }, 15000));   // past every member's first second: the slack counts from here
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // the window's lower delay advised and reached
+        const uint32_t before = bia->client.delayTarget();
+        bia->halt();
+        bia->stop = false;
+        bia->pace = std::chrono::milliseconds(33);
+        bia->play();
+        uint32_t most = before;
+        for (int k = 0; k < 400; ++k)   // 8 s: about 10 frames of slip
         {
             most = std::max(most, bia->client.delayTarget());
             std::this_thread::sleep_for(std::chrono::milliseconds(20));

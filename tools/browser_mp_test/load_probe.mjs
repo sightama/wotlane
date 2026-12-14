@@ -28,6 +28,7 @@ const HELP = `Usage: node tools/browser_mp_test/load_probe.mjs [options]
   --settle S       with --fights: how long the first (title) visit stays on the title after it is ready, the whole-game prefetch running (default 30)
   --fights LIST    ';'-separated WOTM_MATCH specs (e.g. '3,1,1;7,9,8'): a title visit that settles, then each fight in a copy of that profile,
                    timed to the first fight frame: the wait of a player who reads the menus first (replaces --visits)
+  --after S        stay S seconds after a fight is ready before the visit ends, so the log holds the music's own lines (default 0)
   --log-dir <dir>  write each visit's page log (the game's [boot] lines with their times) to <dir>/<label>.log
   --timeout S      give up on a visit after S seconds (default 240)
   --out <dir>      where the site and the profiles are made (default <repo>/runtime/load_probe)
@@ -53,6 +54,7 @@ const logDir = opt('log-dir', '');
 if (logDir) mkdirSync(logDir, { recursive: true });
 const fights = opt('fights', '') ? opt('fights', '').split(';') : [];
 const settleSecs = Number(opt('settle', '30'));
+const afterSecs = Number(opt('after', '0'));
 const visits = opt('visits', 'cold,warm,deploy').split(',');
 const later = opt('later', '');
 const out = opt('out', join(REPO, 'runtime/load_probe'));
@@ -125,6 +127,7 @@ async function visit(label, path, { k = kind, dir = profile, settle = 0 } = {}) 
     }
     await new Promise((r) => setTimeout(r, 100));
   }
+  if (!settle && afterSecs && k === 'fight' && marks.ready !== undefined) settle = afterSecs;
   if (settle && marks.ready !== undefined) await new Promise((r) => setTimeout(r, settle * 1000));
   if (logDir) writeFileSync(join(logDir, `${label.replace(/[^a-z0-9,+-]+/gi, '_')}.log`), (await page.evaluate(() => (window.wotmLog || []).join('\n')).catch(() => '')) + '\n');
   const disc = await page.evaluate(() => window.__disc).catch(() => ({ game: 0, background: 0 }));
@@ -140,7 +143,7 @@ async function menuFlow() {
     const copy = mkdtempSync(join(tmpdir(), 'wotm-load-copy-'));
     rmSync(copy, { recursive: true, force: true });
     execFileSync('cp', ['-c', '-R', profile, copy]);
-    try { await visit(`fight ${spec}`, fightUrl(dist, spec), { k: 'fight', dir: copy }); }
+    try { await visit(`fight ${spec}`, fightUrl(dist, spec), { k: 'fight', dir: copy, settle: afterSecs }); }
     finally { rmSync(copy, { recursive: true, force: true }); }
   }
 }
