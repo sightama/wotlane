@@ -686,19 +686,24 @@ namespace wotm_sync
         if (g_net->waitFrame(frame, 0))
             return;
         const auto t0 = std::chrono::steady_clock::now();
-        wotm_netstatus::g_waiting = true;
+        const bool hiddenThin = wotmStreamFirstHidden();
+        if (!hiddenThin)
+            wotm_netstatus::g_waiting = true;
         bool shown = false;
-        // every 10 ms the pad is polled: a tap shorter than the wait still reaches the next sample (g_taps); the polls keep the menu
-        // mode the wait began in and leave the wheel to the frame's own reads (wotmPadWaitPoll), until the wait ends however it ends
+        // every 10 ms (2 ms while stream-first draws the copy's stream) the pad is polled: a tap shorter than the wait still reaches the
+        // next sample (g_taps); the polls keep the menu mode the wait began in and leave the wheel to the frame's own reads
+        // (wotmPadWaitPoll), until the wait ends however it ends
         wotmPadWaitPoll(true);
         struct EndPolls { ~EndPolls() { wotmPadWaitPoll(false); } } endPolls;
-        while (!g_net->waitFrame(frame, 10) && !stopRequested())
+        while (!g_net->waitFrame(frame, hiddenThin ? 2 : 10) && !stopRequested())
         {
+            if (hiddenThin)
+                wotmThinStep();
             g_taps.poll(sampleLocal(0).buttons, tapClockMs());
             netAwayUpdate();
             if (g_net->status() != wotm_net::MatchClient::Status::Running)
                 return netFail(g_net->message());
-            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(250))
+            if (!hiddenThin && std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(250))
             {
                 const std::string text = g_net->waitingText(frame);
                 wotm_netstatus::setMessage(text);
@@ -715,7 +720,8 @@ namespace wotm_sync
             wotmWebNetStall(0, "");
 #endif
         }
-        wotm_netstatus::g_waiting = false;
+        if (!hiddenThin)
+            wotm_netstatus::g_waiting = false;
         const auto waited = std::chrono::steady_clock::now() - t0;
         g_runtime->eeScheduler().shiftHostDeadlines(waited);
         ++g_netStalls;
@@ -797,7 +803,7 @@ namespace wotm_sync
                 g_netBlocks[kBlocks + b] = wotm::memhash::upperBlock(ram, b);
         }
         g_netUpperWhole = g_netUpperWhole && ram.ranges;
-        if (k != kNetHashFrames - 1u || index + 1u - kNetHashFrames < g_netHashFrom)   // a window from before a drop-in's restore holds stale blocks
+        if (k != kNetHashFrames - 1u || index + 1u - kNetHashFrames < g_netHashFrom || wotmStreamFirstHidden())   // stale window, or stream-first before promotion
             return;
         g_netHash = wotm::memhash::foldRange(g_netHash, ram, wotm::bigfight::kExtraSlots, wotm::bigfight::kPast16TablePageEnd);
         NetWindow &w = g_netWindows[(index / kNetHashFrames) & 1u];
@@ -887,7 +893,7 @@ namespace wotm_sync
         // a world fight (MATCH bots=): the seats the AI holds from the start, and whether this PC joins it in progress (wotm_dropin.inc)
         c.bots = wotm_net::proto::seatList(std::getenv("WOTM_NETBOTS") ? std::getenv("WOTM_NETBOTS") : "", kControllers);
         c.lateJoin = std::getenv("WOTM_NETJOIN") && std::strcmp(std::getenv("WOTM_NETJOIN"), "1") == 0;
-        c.thin = wotmThin();
+        c.thin = wotmThin() && !wotmStreamFirst();
         c.watch = std::getenv("WOTM_NETWATCH") && std::strcmp(std::getenv("WOTM_NETWATCH"), "1") == 0;   // a spectator (MATCH watch=1)
         c.clock = g_netClock = std::getenv("WOTM_NETCLOCK") && std::strcmp(std::getenv("WOTM_NETCLOCK"), "1") == 0;   // MATCH clock=1
         g_net = std::make_unique<wotm_net::MatchClient>();
@@ -1100,10 +1106,10 @@ namespace wotm_sync
             // in a turbo fight that is 1 vsync for 2 fields, so sound keeps its normal speed instead of overfilling the output
             wotmSoundBankChurn(g_index);
             wotmSoundFrame(static_cast<unsigned>(wotm::modifiers::vsyncsPerFrame(g_fixedStep, g_mods)),
-                           !redo && !wotm_dropin::catchingUp() && !wotmHeadless());
+                           !redo && !wotm_dropin::catchingUp() && !wotmStreamFirstHidden() && !wotmHeadless());
             if (!redo && !(g_net && wotm_rollback::on()))   // a rollback records final frames only (wotm_rollback.inc netFrame)
                 recordInputs(g_index);
-            if (!redo)
+            if (!redo && !wotmStreamFirstHidden())
                 sampleInputs(g_index + 1u);
         }
         const uint32_t index = g_index++;

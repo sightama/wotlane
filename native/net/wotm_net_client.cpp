@@ -768,6 +768,12 @@ namespace wotm_net
         controlQueue_.push_back(proto::encode(proto::Promote{frame}));
     }
 
+    void MatchClient::setThin(bool thin)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        cfg_.thin = thin;
+    }
+
     uint32_t MatchClient::repairAt() const
     {
         std::lock_guard<std::mutex> lk(mu_);
