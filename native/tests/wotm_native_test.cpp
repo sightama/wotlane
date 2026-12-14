@@ -32,6 +32,7 @@
 #include "wotm_keylatch.hpp"
 #include "wotm_latency.hpp"
 #include "wotm_framephase.hpp"
+#include "wotm_present_speedup.hpp"
 #include "wotm_trig_goldens.hpp"
 #include "net/wotm_modifiers.hpp"
 #include "wotm_bigfight.hpp"
@@ -12596,6 +12597,101 @@ TEST(fightbook_and_body_scope_widen_to_24_slots)
         std::memcpy(&restored, &bits, 4);
         CHECK(std::fabs(restored - float(10 + i)) < 1e-4f);
     }
+}
+
+TEST(present_speedup_starts_after_last_stream_frame_and_skips_one_in_five)
+{
+    wotm::speedup::Queue<uint32_t> q;
+    for (uint32_t g = 593u; g <= 600u; ++g)
+        q.buffer(g, g);
+    CHECK(q.buffered() == 8u);
+    CHECK(q.start(true, 595u));
+    CHECK(q.active());
+    CHECK(q.stats().initialLag == 5u && q.stats().firstG == 596u && q.stats().liveG == 600u);
+
+    std::vector<uint32_t> shown;
+    bool done = false;
+    for (uint32_t g = 601u; g <= 625u; ++g)
+    {
+        uint32_t out = 0u;
+        CHECK(q.pushAndTake(g, g, out, &done));
+        shown.push_back(out);
+        CHECK(done == (g == 625u));
+    }
+    const std::vector<uint32_t> expect = {
+        596u, 597u, 598u, 599u, 601u,   // skipped 600
+        602u, 603u, 604u, 605u, 607u,   // skipped 606
+        608u, 609u, 610u, 611u, 613u,   // skipped 612
+        614u, 615u, 616u, 617u, 619u,   // skipped 618
+        620u, 621u, 622u, 623u, 625u,   // skipped 624, landed on live 625
+    };
+    CHECK(shown == expect);
+    CHECK(!q.active() && q.buffered() == 0u);
+    CHECK(q.stats().presented == 25u && q.stats().skipped == 5u);
+    uint32_t extra = 0u;
+    CHECK(!q.pushAndTake(626u, 626u, extra, &done));
+}
+
+TEST(present_speedup_handles_step_two_g_frame)
+{
+    wotm::speedup::Queue<uint32_t> q;
+    for (uint32_t g = 590u; g <= 600u; g += 2u)
+        q.buffer(g, g);
+    CHECK(q.start(true, 594u));
+    CHECK(q.stats().initialLag == 3u && q.stats().firstG == 596u && q.stats().liveG == 600u);
+    bool done = false;
+    uint32_t last = 0u;
+    for (uint32_t i = 0u; i < 15u; ++i)
+    {
+        const uint32_t g = 602u + 2u * i;
+        CHECK(q.pushAndTake(g, g, last, &done));
+        CHECK(done == (i == 14u));
+    }
+    CHECK(!q.active() && last == 630u && q.stats().presented == 15u && q.stats().skipped == 3u);
+}
+
+TEST(present_speedup_no_op_when_stream_at_live_or_missing_or_gap_too_large)
+{
+    wotm::speedup::Queue<uint32_t> q;
+    q.buffer(100u, 100u);
+    q.buffer(101u, 101u);
+    CHECK(!q.start(false, 99u) && !q.active() && q.buffered() == 0u);
+
+    q.buffer(100u, 100u);
+    q.buffer(101u, 101u);
+    CHECK(!q.start(true, 101u) && !q.active() && q.buffered() == 0u);
+
+    q.buffer(100u, 100u);
+    q.buffer(101u, 101u);
+    CHECK(!q.start(true, 105u) && !q.active() && q.buffered() == 0u);
+
+    q.buffer(500u, 500u);
+    CHECK(!q.start(true, 100u) && !q.active() && q.buffered() == 0u);   // gap 400 > kMaxFrameGap
+}
+
+TEST(present_speedup_bounds_buffer_deduplicates_and_handles_round_reset)
+{
+    wotm::speedup::Queue<uint32_t> q;
+    for (uint32_t g = 1u; g <= 80u; ++g)
+        q.buffer(g, g);
+    CHECK(q.buffered() == wotm::speedup::Queue<uint32_t>::kMaxBuffered);
+    q.buffer(80u, 999u);   // duplicate g replaces instead of growing
+    CHECK(q.buffered() == wotm::speedup::Queue<uint32_t>::kMaxBuffered);
+    CHECK(q.start(true, 79u));
+    CHECK(q.stats().initialLag == 1u);
+    uint32_t out = 0u;
+    bool done = false;
+    CHECK(q.pushAndTake(81u, 81u, out, &done) && out == 999u && !done);
+    // round reset mid-speed-up (g drops to 1): flushes stale frames and presents new round's live frame immediately
+    CHECK(q.pushAndTake(1u, 1234u, out, &done) && out == 1234u && done && !q.active());
+
+    // round reset during Holding clears previous round frames
+    q.buffer(400u, 400u);
+    q.buffer(401u, 401u);
+    q.buffer(2u, 2u);
+    q.buffer(3u, 3u);
+    CHECK(q.buffered() == 2u);
+    CHECK(q.start(true, 1u) && q.stats().initialLag == 2u && q.stats().firstG == 2u);
 }
 
 int main()

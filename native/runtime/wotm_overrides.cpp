@@ -313,6 +313,7 @@ namespace
     namespace wotm_dropin   // wotm_dropin.inc (after wotm_rollback.inc, whose snapshot it sends)
     {
         bool catchingUp();                                   // a late joiner running the frames since the state it restored: unpaced, not drawn, silent
+        bool holding();                                      // a stream-first joiner holding at the sealed frames for 2 s before promoting
         void started(uint32_t delay);                        // netStart: the fight's starting delay (its neutral frames)
         void boundary(uint8_t *rdram, R5900Context *ctx);    // rtMain's frame boundary, right after wotm_rollback::boundary
         void init();
@@ -1327,7 +1328,7 @@ namespace
             if (!redo)
                 emitChaseHud(rdram);
             wotm_split4::trainingHudLate(rdram, ctx, runtime);   // training mode: the dummy's HUD if HUD 0's update was paused
-            if (!redo && !wotm_dropin::catchingUp() && !wotmStreamFirstHidden())
+            if (!redo && !wotm_dropin::catchingUp() && (!wotmStreamFirstHidden() || wotm_dropin::holding()))
                 wotmCaptureFrame(rdram);
             else if (!redo && wotmStreamFirstHidden())
                 wotmCaptureDrop();

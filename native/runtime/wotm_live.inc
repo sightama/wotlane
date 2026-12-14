@@ -173,6 +173,7 @@ bool wotmHeadless()
 #include "wotm_cheats.h"   // debug menu (F1)
 #include "wotm_netstatus.h"   // network match: on-screen message, debug keys off
 #include "wotm_latency.hpp"   // network match: input latency probes (a capture and the present that takes it)
+#include "wotm_present_speedup.hpp"   // presentation-only 20% speed-up after stream-first promotion (wotm_framecapture.inc)
 #ifdef __EMSCRIPTEN__
 #include "wotm_framephase.hpp"   // the capture aims just before the display's next frame (the vblank grid's slew)
 #include "wotm_web.h"
@@ -267,6 +268,8 @@ static void watchKeys()
     if (IsKeyPressed(KEY_TAB) && seats > 0)
         setLocalView((localView() + 1) % seats);
 }
+static void startSpeedup(bool haveStreamG, uint32_t lastG);   // wotm_framecapture.inc: 20% presentation speed-up after promotion
+static void clearSpeedup();
 } // namespace wotm_live
 
 #include "wotm_thin.inc"           // thin spectators: the captured frame recorded and played back (before the capture, which calls it)

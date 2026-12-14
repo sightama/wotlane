@@ -1178,6 +1178,7 @@ struct Watcher
     double fieldsDue = 0;
     int seat = -1;
     uint8_t drawnSeat = 0;
+    uint32_t lastG = 0;   // guest g_frame of the last stream frame published (speed-up anchor at promotion)
 
     void start(bool stopSound)
     {
@@ -1286,6 +1287,7 @@ struct Watcher
         playMs += msSince(t0);
         bytes += static_cast<double>(b.size());
         s.hostT = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();   // as wotm_live::hostNow
+        lastG = s.g;
         {
             wotm_live::Capture &c = wotm_live::capture();
             std::lock_guard<std::mutex> lk(c.m);
@@ -1366,6 +1368,7 @@ bool wotmThinStep()
 unsigned wotmThinEnd()
 {
     wotm_thin::g_streamStarted.store(false, std::memory_order_release);
+    wotm_live::startSpeedup(wotm_thin::g_streamWatcher.shown > 0u, wotm_thin::g_streamWatcher.lastG);
     wotm_thin::g_promoted.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lk(wotm_thin::g_echoM);
@@ -1385,6 +1388,7 @@ unsigned wotmThinEnd()
 
 void wotmThinStay(uint8_t *rdram)
 {
+    wotm_live::clearSpeedup();
     if (!wotmNetRunning())
         return;
     if (!wotm_thin::g_streamStarted.load(std::memory_order_acquire))

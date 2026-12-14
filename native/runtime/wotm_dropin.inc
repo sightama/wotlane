@@ -79,6 +79,7 @@ namespace wotm_dropin
     bool g_selfTest = false;                 // WOTM_DROPIN_SELFTEST (selfTest, below)
 
     bool catchingUp() { return g_phase == Phase::CatchingUp; }
+    bool holding() { return g_phase == Phase::Holding; }
 
     void init()
     {

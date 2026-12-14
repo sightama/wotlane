@@ -90,6 +90,42 @@ static void setLiveText(std::vector<wotm::TextQuad> text)
     g_textSent = std::move(text);
     g_textHooked.store(true, std::memory_order_relaxed);
 }
+// Presentation-only 20% speed-up after stream-first promotion (wotm_present_speedup.hpp, EE thread only): buffers game frames + text
+// while Holding, then drains from the frame after the last stream frame drawn by skipping 1 presented frame in 5 until caught up
+struct SpeedupFrame
+{
+    wotm::Snapshot snap;
+    std::vector<wotm::TextQuad> text;
+};
+static wotm::speedup::Queue<SpeedupFrame> g_speedup;
+static std::vector<wotm::TextQuad> g_heldText;
+static void startSpeedup(bool haveStreamG, uint32_t lastG)
+{
+    if (g_speedup.start(haveStreamG, lastG))
+    {
+        const auto &st = g_speedup.stats();
+        std::fprintf(stderr, "[thin] stream-first: presentation speed-up starting from g_frame %u (%zu frame(s) behind live g_frame %u, after stream g_frame %u)\n",
+                     st.firstG, st.initialLag, st.liveG, lastG);
+    }
+    else if (haveStreamG)
+        std::fprintf(stderr, "[thin] stream-first: presentation already at live frame (stream g_frame %u), direct switch\n", lastG);
+}
+static void clearSpeedup()
+{
+    g_speedup.clear();
+    g_heldText.clear();
+}
+static void publishFontText(std::vector<wotm::TextQuad> &q)
+{
+    if (wotmThinActive() || g_speedup.active())
+    {
+        g_heldText = std::move(q);
+        return;
+    }
+    std::lock_guard<std::mutex> lk(g_textM);
+    g_textSent.swap(q);
+    g_textHooked.store(true, std::memory_order_relaxed);
+}
 // Stage load (Shell::LoadLevelFiles until rtMain is entered): on the PS2 the screen holds on the last frame of the LOAD card (the
 // load bar is drawn straight into the frame, without hier) and Shell::FadeScreen without a redraw only darkens it. Native can't redraw
 // the card in the meantime: RAM already has the new level, and loadResources swaps the textures for its own (the card came out with some
@@ -289,8 +325,6 @@ void wotmFontDma(const uint8_t *rdram)
     std::vector<wotm::TextQuad> q;
     if (!rdram || !wotm_live::g_font.sent(wotm::Ram{rdram, PS2_RAM_SIZE}, q))
         return;
-    if (wotmStreamFirstHidden())   // stream-first joiner: the copy's stream owns g_textSent until promotion
-        return;
     auto &text = wotm_live::g_viewText;   // latest text of each view (split screen)
     static unsigned sentSince0 = 0;               // bits: views that sent text since view 0's last
     const wotm::Ram ram{rdram, PS2_RAM_SIZE};
@@ -308,9 +342,7 @@ void wotmFontDma(const uint8_t *rdram)
         }
         text[view] = std::move(q);
         q = local < 4 ? text[local] : std::vector<wotm::TextQuad>{};
-        std::lock_guard<std::mutex> lk(wotm_live::g_textM);
-        wotm_live::g_textSent.swap(q);
-        wotm_live::g_textHooked.store(true, std::memory_order_relaxed);
+        wotm_live::publishFontText(q);
         return;
     }
     // Quadrants (3 and 4 players): the Hud lays out text as in a 224-line view, starting at the quadrant's top (the font adds the
@@ -365,9 +397,7 @@ void wotmFontDma(const uint8_t *rdram)
         for (auto &t : text)
             t.clear();
     }
-    std::lock_guard<std::mutex> lk(wotm_live::g_textM);
-    wotm_live::g_textSent.swap(q);
-    wotm_live::g_textHooked.store(true, std::memory_order_relaxed);
+    wotm_live::publishFontText(q);
 }
 void wotmScreenPoly(const uint8_t *rdram, int src, int x, int y, uint32_t pd)
 {
@@ -935,6 +965,31 @@ static void wotmCollectFrame(const uint8_t *rdram)
         sn.chase->hostT = sn.hostT;
     }
     wotm_thin::captured(sn, ram);   // thin spectators: the copy sends it, the round-trip check draws what came back (wotm_thin.inc)
+    if (wotmThinActive())
+    {
+        wotm_live::g_speedup.buffer(sn.g, {std::move(sn), wotm_live::g_heldText});
+        return;
+    }
+    if (wotm_live::g_speedup.active())
+    {
+        wotm_live::SpeedupFrame out;
+        bool finished = false;
+        if (wotm_live::g_speedup.pushAndTake(sn.g, {std::move(sn), wotm_live::g_heldText}, out, &finished))
+        {
+            wotm_live::setLiveText(std::move(out.text));
+            out.snap.hostT = wotm_live::hostNow();
+            if (finished)
+            {
+                const auto &st = wotm_live::g_speedup.stats();
+                std::fprintf(stderr, "[thin] stream-first: presentation speed-up done (%zu frame(s) gained in %u presented, %u skipped)\n",
+                             st.initialLag, st.presented, st.skipped);
+                wotm_live::g_heldText.clear();
+            }
+            std::lock_guard<std::mutex> lk(c.m);
+            c.publish(std::move(out.snap));
+            return;
+        }
+    }
     std::lock_guard<std::mutex> lk(c.m);
     c.publish(std::move(sn));
 }
