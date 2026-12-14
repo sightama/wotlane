@@ -6517,6 +6517,15 @@ namespace
         return c;
     }
 
+    // a world's first MATCH line, as key=value pairs: the world starts worldStartWaitMs after its first member joined, so the wait is
+    // that plus a line read's 5 s (a machine under load sends it late), and a MATCH that never came fails a check
+    std::map<std::string, std::string> worldMatch(wotm_net::LineLink &s, const ServerConfig &cfg)
+    {
+        const std::string line = readUntil(s, "MATCH", cfg.worldStartWaitMs + 5000);
+        CHECK(!line.empty());
+        return p::keyValues(p::words(line));
+    }
+
     constexpr int kWorldPicks[8] = {1, 2, 3, 4, 5, 7, 8, 9};   // eight of the ten playable species
 
     // a MATCH line's comma list ("3,1,7")
@@ -7370,7 +7379,7 @@ namespace
     std::unique_ptr<WorldMember> playWorldMember(const ServerConfig &cfg, LineSocket &a, std::map<std::string, std::string> &fight,
                                                  std::chrono::milliseconds answerDelay = {}, size_t stateBytes = 100000, bool idle = false)
     {
-        fight = p::keyValues(p::words(readUntil(a, "MATCH")));
+        fight = worldMatch(a, cfg);
         Member ana;
         ana.match = fight;
         ClientConfig c = clientFor(cfg.port, ana);
@@ -7667,7 +7676,7 @@ namespace
         for (size_t i = 0; i < states.size(); ++i)
         {
             Member m;
-            m.match = p::keyValues(p::words(readUntil(*r->lobby[i], "MATCH")));
+            m.match = worldMatch(*r->lobby[i], cfg);
             ClientConfig c = clientFor(cfg.port, m);
             c.bots = p::seatList(m.match.at("bots"), 8);
             r->members.push_back(std::make_unique<WorldMember>());
@@ -7680,6 +7689,19 @@ namespace
         for (auto &m : r->members)
             m->play();
         return r;
+    }
+
+    // a room whose MATCH comes later than one line read waits (5 s: a world start wait of 1.5 s on a machine at load 127) still starts:
+    // the harness waits for MATCH as long as the world takes to start, plus that margin
+    TEST(world_room_starts_when_its_match_comes_late)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 6000;
+        RunningServer rs(cfg);
+        const std::vector<uint8_t> state(1000, 0x37);
+        auto room = startWorldRoom(cfg, {state, state});
+        CHECK(room->members.size() == 2u &&
+              waitFor([&] { return room->members[0]->frame > 30u && room->members[1]->frame > 30u; }));
     }
 
     // with two members, both are asked for the state at the same frame and the joiner gets it only when their bytes agree
@@ -10601,7 +10623,7 @@ namespace
         for (size_t i = 0; i < names.size(); ++i)
         {
             Member mm;
-            mm.match = p::keyValues(p::words(readUntil(*lines[i], "MATCH")));
+            mm.match = worldMatch(*lines[i], cfg);
             ClientConfig c = clientFor(cfg.port, mm);
             c.bots = p::seatList(mm.match.count("bots") ? mm.match.at("bots") : "", 8);
             if (options)
@@ -10829,7 +10851,7 @@ namespace
         for (size_t i = 0; i < 2; ++i)
         {
             Member mm;
-            mm.match = p::keyValues(p::words(readUntil(*lines[i], "MATCH")));
+            mm.match = worldMatch(*lines[i], cfg);
             ClientConfig c = clientFor(cfg.port, mm);
             c.bots = p::seatList(mm.match.at("bots"), 8);
             c.sendDelayMs = i == 0 ? 100 : 0;
