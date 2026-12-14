@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
+#include <iterator>
 #include <map>
 #include <utility>
 #include <vector>
@@ -38,9 +39,27 @@ namespace wotm_net
         }
 
         // `arrived(player, frame, state)`: true with the real input when it has arrived. Drops the right predictions and returns the
-        // first frame with a wrong one (kNone: none)
+        // first frame with a wrong one (kNone: none), whose predictions and every later one are dropped too (the rollback redoes them)
         template <class Arrived> uint32_t firstWrong(const Arrived &arrived)
         {
+            const Wrong w = check(arrived);
+            if (w.frame != kNone)
+                dropFrom(w.frame);
+            return w.frame;
+        }
+
+        // The first frame with a wrong prediction among the inputs that arrived (frame kNone: none), and whether a wrong one differs in
+        // its buttons (a press or a release: what a player sees as an action). The right ones before the first wrong one are dropped; the
+        // wrong ones stay until the rollback that corrects them drops them (dropFrom), so a correction of the sticks and the mouse may
+        // wait (correctNow) and the frames stay unconfirmed until then
+        struct Wrong
+        {
+            uint32_t frame = kNone;
+            bool buttons = false;
+        };
+        template <class Arrived> Wrong check(const Arrived &arrived)
+        {
+            Wrong w;
             for (auto it = used_.begin(); it != used_.end();)
             {
                 PadState real;
@@ -49,16 +68,21 @@ namespace wotm_net
                     ++it;
                     continue;
                 }
-                if (real != it->second)
+                if (real == it->second)
                 {
-                    const uint32_t wrong = it->first.first;
-                    used_.erase(used_.lower_bound({wrong, -1}), used_.end());
-                    return wrong;
+                    it = w.frame == kNone ? used_.erase(it) : std::next(it);
+                    continue;
                 }
-                it = used_.erase(it);
+                if (w.frame == kNone)
+                    w.frame = it->first.first;
+                w.buttons = w.buttons || real.buttons != it->second.buttons;
+                ++it;
             }
-            return kNone;
+            return w;
         }
+
+        // a rollback redoes the frames from `frame` on: their predictions go (the redo records them anew)
+        void dropFrom(uint32_t frame) { used_.erase(used_.lower_bound({frame, -1}), used_.end()); }
 
         // the oldest frame that ran on a prediction not yet checked (kNone: none)
         uint32_t oldest() const { return used_.empty() ? kNone : used_.begin()->first.first; }
@@ -72,11 +96,11 @@ namespace wotm_net
     };
 
     // A frame's costs on the game thread (ms): the frame as played (without its pacing wait), a snapshot saved and restored, and a
-    // frame redone by a rollback; and `changes`, the share of frames where some other player's input differs from its previous frame
-    // (1 until measured: a rollback at every frame)
+    // frame redone by a rollback; `changes`, the share of frames where some other player's input differs from its previous frame (1
+    // until measured: a rollback at every frame), and `buttons`, the share where its buttons did (1 until measured: every change a button)
     struct FrameCosts
     {
-        double played = 0, save = 0, restore = 0, redo = 0, changes = 1;
+        double played = 0, save = 0, restore = 0, redo = 0, changes = 1, buttons = 1;
     };
 
     // The share of the frame a PC may fill on average: a rollback frame that runs long is absorbed by the next one's slack, but frames
@@ -87,19 +111,40 @@ namespace wotm_net
     // The most frames w (up to `cap`) a PC can afford to run past its newest confirmed input. A prediction (the newest input repeated)
     // goes wrong when an input changes, so with w frames predicted about min(1, w x changes) of the frames roll back: played + save +
     // that share of (restore + w redone frames) must fit kWindowBudgetShare of the frame, and one rollback frame (played + save + restore
-    // + w redone frames) kWindowWorstShare. A remote player moving a stick or the mouse changes nearly every frame: a rollback at each
-    inline uint32_t affordableWindow(const FrameCosts &c, double frameMs, uint32_t cap)
+    // + w redone frames) kWindowWorstShare. A remote player moving a stick or the mouse changes nearly every frame: a rollback at each.
+    // With the corrections of sticks and mice waiting `defer` frames (correctNow), a changed button still rolls back at once (min(1, w x
+    // buttons) of the frames, w frames deep), and the frames wrong only in the sticks roll back once in `defer`, defer - 1 frames deeper
+    inline uint32_t affordableWindow(const FrameCosts &c, double frameMs, uint32_t cap, uint32_t defer = 1)
     {
         uint32_t w = 0;
+        const double buttons = std::clamp(c.buttons, 0.0, std::max(0.0, c.changes)), sticks = std::max(0.0, c.changes) - buttons;
+        const bool waits = defer > 1u && sticks > 0.0;
         for (uint32_t n = 1; n <= cap; ++n)
         {
-            const double rollback = c.restore + n * c.redo, base = c.played + c.save;
-            const double share = std::min(1.0, n * std::max(0.0, c.changes));
-            if (base + share * rollback > kWindowBudgetShare * frameMs || base + rollback > kWindowWorstShare * frameMs)
+            const double base = c.played + c.save, rollback = c.restore + n * c.redo;
+            double mean = base + std::min(1.0, n * std::max(0.0, c.changes)) * rollback, worst = base + rollback;
+            if (waits)
+            {
+                const double atOnce = std::min(1.0, n * buttons), deep = rollback + (defer - 1u) * c.redo;
+                mean = base + atOnce * rollback + std::min(1.0 - atOnce, n * sticks) / defer * deep;
+                worst = base + deep;
+            }
+            if (mean > kWindowBudgetShare * frameMs || worst > kWindowWorstShare * frameMs)
                 break;
             w = n;
         }
         return w;
+    }
+
+    // Whether the wrong predictions `w` are corrected at this boundary (frame `present`) or may wait (WOTM_ROLLBACK_DEFER, the server's
+    // MATCH rbk): a wrong button at once, as everything at a lockstep point (a dialog) or with no wait asked (`defer` 1); wrong only in the
+    // sticks, the mouse or the camera settings, once `defer` frames have run since it was first seen (`since`, PredictedInputs::kNone:
+    // seen now). A remote monster then drifts a little longer before it snaps back, and one correction covers what several would have
+    inline bool correctNow(const PredictedInputs::Wrong &w, uint32_t present, uint32_t since, uint32_t defer, bool lockstep)
+    {
+        if (lockstep || w.buttons || defer <= 1u)
+            return true;
+        return since != PredictedInputs::kNone && present + 1u >= since + defer;
     }
 
     // The most frames a PC may run past its newest confirmed input (0: none, lockstep), from WOTM_ROLLBACK (`env`, nullptr when unset):
@@ -133,8 +178,13 @@ namespace wotm_net
         return static_cast<uint32_t>(got.size());
     }
 
-    // The cap a device can hold `states` states for: the ring's cap + 2 and the one the window's timing uses (0: no room for a window)
-    inline uint32_t capThatFits(uint32_t cap, uint32_t states) { return states >= 4u ? std::min(cap, states - 3u) : 0u; }
+    // The cap a device can hold `states` states for: the ring's cap + 1 + `defer` (a correction that waits `defer` frames goes back
+    // defer - 1 frames further, WOTM_ROLLBACK_DEFER) and the one the window's timing uses (0: no room for a window)
+    inline uint32_t capThatFits(uint32_t cap, uint32_t states, uint32_t defer = 1)
+    {
+        const uint32_t kept = 2u + defer;   // the states beyond the cap
+        return states > kept ? std::min(cap, states - kept) : 0u;
+    }
 
     // The window a PC declares, from what it can afford each measuring window: down at once (a PC over budget slows the match), up only
     // after kRise windows in a row with room, to the least of them (one quiet window doesn't move it), and after a drop only after
