@@ -6373,8 +6373,11 @@ TEST(levelpatch_refuses_out_of_range_input)
     lp::Result r = p.run(std::string("{\"objects\": [{\"handle\": \"") + big + "\", \"from\": [700, 700, 0], \"pos\": [300, 500, 0]},"
                          "{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [1e400, 500, 0]}]}");
     CHECK(r.stats.at("skipped") == 2 && p.ram == before);
-    r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [1e15, -1e15, 0]}]}");
-    CHECK(r.stats.at("moved") == 1 && p.rf(s.tC + 0x10) == 1e15f);
+    r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [1e39, 500, 0]},"
+              "{\"handle\": \"" + hex7(s.tA) + "\", \"from\": [100, 100, 0], \"hp\": 5, \"copies\": [{\"pos\": [300, 300, 0]}], \"pos\": [1e300, 0, 0]}]}");
+    CHECK(r.stats.at("skipped") == 2 && p.ram == before);   // past float range: refused, and the copy and hp of a bad entry write nothing
+    r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [1e8, -1e8, 0]}]}");
+    CHECK(r.stats.at("moved") == 1 && p.rf(s.tC + 0x10) == 1e8f);
     Img after = s.im;
     p.into(after);
     CHECK(after.cellsOf(s.g, s.pC).empty());   // past the grid: in no cell, on every machine (and in lvl.py)

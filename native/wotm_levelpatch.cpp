@@ -1609,6 +1609,7 @@ struct Stage
         if (left) stats["emitters left shared"] += left * int(places.size());
     }
 
+    static constexpr double kCoordMax = 1e9;   // the largest coordinate a patch may give (stock stages span a few thousand units)
     static bool num3(const json::Value *v, V3 &out)
     {
         if (!v || v->type != json::Value::Arr || v->arr.size() != 3) return false;
@@ -1616,7 +1617,8 @@ struct Stage
         {
             if (!v->arr[i].isInt()) return false;
             out.v[i] = v->arr[i].asNum();
-            if (!std::isfinite(out.v[i])) return false;
+            // finite and far inside float range: a coordinate past it would become inf in guest RAM and NaN in the boxes and spheres
+            if (!std::isfinite(out.v[i]) || std::fabs(out.v[i]) > kCoordMax) return false;
         }
         return true;
     }
@@ -1852,6 +1854,8 @@ struct Stage
                 const json::Value *del = e.get("delete");
                 const bool deleting = del && del->asBool();
                 const bool moving = !deleting && (e.get("pos") || e.get("heading"));
+                V3 to = pos;   // checked here, before the copies and the extras write anything
+                if (moving && e.get("pos") && !num3(e.get("pos"), to)) throw PatchError("\"pos\" is not [x, y, z]");
                 int64_t extra = moving ? moveCost(h, !std::isnan(headingOf(e))) : 0;
                 const Extras mine = deleting ? Extras{} : extrasOf(e, h, "entry");   // "hp" and "traffic": checked before anything is written
                 leafCache.clear();
@@ -1884,8 +1888,6 @@ struct Stage
                     setExtras(h, mine);
                     if (moving)
                     {
-                        V3 to = pos;
-                        if (e.get("pos") && !num3(e.get("pos"), to)) throw PatchError("\"pos\" is not [x, y, z]");
                         h = move(h, to, headingOf(e));
                     }
                     if (!std::isnan(sc)) setScale(h, sc);
