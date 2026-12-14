@@ -30,28 +30,35 @@ void searchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
     const char *p = reinterpret_cast<const char *>(rdram + (pAddr & PS2_RAM_MASK));
     const std::string rel = Registry::keyFromGame(std::string(p, strnlen(p, 256)));
     const std::string target = Registry::get().aliasOf(rel);
-    const wotm::mods::File *m = Registry::get().find(target);
+    const bool stage = Registry::get().discAlias(rel);   // custom stage: base file, always from disc
+    const wotm::mods::File *m = Registry::get().served(rel);
     if (target != rel)
     {
-        // Mod costume without this file in the skin folder: looks up the base costume's ("LIZARD4" -> "LIZARD1"), swapping the name
-        // in the game's own string during the call (the base name is never longer: the base costume number has one digit)
+        // Mod costume without this file in the skin folder: looks up the base costume's ("LIZARD4" -> "LIZARD1"); custom stage:
+        // looks up the base stage's ("MYCITY.NGP" -> "CENTRAL.NGP"), swapping the name in the game's own string during the call.
         const uint32_t sAddr = pAddr & PS2_RAM_MASK;
         const char *s = reinterpret_cast<const char *>(rdram + sAddr);
         const size_t len = strnlen(s, 256);
-        const std::string saved(s, len + 1);
+        const std::string orig(s, len + 1);
         const std::string from = rel.substr(rel.find_last_of('/') + 1), to = target.substr(target.find_last_of('/') + 1);
-        std::string up(saved);
+        std::string up(orig);
         for (char &c : up) c = char(std::toupper(static_cast<unsigned char>(c)));
-        if (const size_t at = up.find(from); at != std::string::npos && to.size() <= from.size())
+        std::string saved = orig;
+        const size_t toStem = std::min(to.find('.'), to.size());
+        if (const size_t at = up.find(from); at != std::string::npos && (to.size() <= from.size() || (stage && toStem <= 8)))
         {
-            std::string repl = saved.substr(0, at) + to + saved.substr(at + from.size());
-            wotm::guestmem::copy(rdram, sAddr, repl.c_str(), repl.size() + 1);
+            const std::string repl = orig.substr(0, at) + to + orig.substr(at + from.size());
+            if (repl.size() > len && sAddr + repl.size() + 1 <= PS2_RAM_SIZE)
+                saved.assign(s, repl.size() + 1);
+            if (sAddr + repl.size() + 1 <= PS2_RAM_SIZE)
+                wotm::guestmem::copy(rdram, sAddr, repl.c_str(), repl.size() + 1);
         }
         g_origSearch(rdram, ctx, rt);
         wotm::guestmem::copy(rdram, sAddr, saved.data(), saved.size());
         static std::set<std::string> logged;
         if (logged.insert(rel).second)
-            std::fprintf(stderr, "[mods] %s = %s (skin: base costume's file)%s\n", rel.c_str(), target.c_str(), getRegU32(ctx, 2) ? "" : " NOT FOUND");
+            std::fprintf(stderr, "[mods] %s = %s (%s)%s\n", rel.c_str(), target.c_str(),
+                         stage ? "custom stage: base stage file" : "skin: base costume's file", getRegU32(ctx, 2) ? "" : " NOT FOUND");
     }
     else
         g_origSearch(rdram, ctx, rt);
@@ -59,8 +66,10 @@ void searchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         return;
     const bool onDisc = getRegU32(ctx, 2) != 0;
     const uint32_t discSize = onDisc ? rd32(rdram, fAddr + 4) : 0;
+    const uint32_t cap = wotm::mods::fixedCap(m->rel);
+    const uint64_t served = cap && m->size > cap ? cap : m->size;   // fixed-size format: serve only what fits the game's buffer
     wr32(rdram, fAddr + 0, m->lsn);
-    wr32(rdram, fAddr + 4, uint32_t(m->size));
+    wr32(rdram, fAddr + 4, uint32_t(served));
     if (!onDisc)   // new file: the sceCdlFILE name comes from the mod (the original found nothing to copy)
     {
         std::string base = m->rel.substr(m->rel.find_last_of('/') + 1);
@@ -78,8 +87,12 @@ void searchFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
         else
             std::fprintf(stderr, "[mods] %s <- %s (%llu bytes; disc %u)%s\n", m->rel.c_str(), m->mod.c_str(), (unsigned long long)m->size,
                          discSize, m->size <= discSize ? ""
+                                   : served < m->size ? ""
                                    : m->rel.rfind("MON/", 0) == 0 ? " (larger than the disc's: check the spare RAM in the level-load log)"
                                                                    : " WARNING: larger than the disc's, may overwrite what the game loads after it");
+        if (served < m->size)
+            std::fprintf(stderr, "[mods] %s: WARNING: fixed-size format, game reads only the first %u bytes (mod has %llu)\n",
+                         m->rel.c_str(), cap, (unsigned long long)m->size);
     }
 }
 

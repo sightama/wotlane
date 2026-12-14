@@ -20,8 +20,11 @@
 // WOTM_LEVELPATCH_SHALLOW=1: shallow copies (diagnostic). WOTM_LEVELPATCH_DUMP=<path>: after a patch, the image to <path> and the
 // arena to <path>.arena.
 #include "wotm_levelpatch.hpp"
+#include <atomic>
 #include <fstream>
 #include <mutex>
+
+extern std::atomic<bool> g_wotmLevelReloadKey;   // wotm_levelreload.inc: F10 reload key, cleared at stage load
 
 namespace wotm_levelpatch
 {
@@ -31,6 +34,9 @@ int g_verbose = -1;            // WOTM_LEVELPATCH, read once
 bool g_shallow = false;
 uint32_t g_arenaTop = lp::kArena;
 std::string g_lastPatched;     // the stage whose last load had a patch: "no patch" is logged for it (or for every stage with =2)
+std::string g_lastStage;       // stage name of the last load (wotm_levelreload.inc)
+std::atomic<unsigned> g_loads{0}, g_applied{0};   // stage loads and applied patches (mesh cache key + reload staleness)
+std::string stageName() { return g_lastStage; }
 struct PropPng { std::string host, mod, rel; };
 std::mutex g_propTexMu;
 std::map<uint32_t, PropPng> g_propTex;   // own textures of the current load's props (wotmPropTexture, read on the window thread)
@@ -133,6 +139,9 @@ void dump(const uint8_t *rdram, uint32_t imageSize)
 // `imageSize` the inflated image's size (for the dump). True when a patch was applied (the map creator then stays out).
 bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32_t imageSize)
 {
+    g_loads.fetch_add(1);
+    g_wotmLevelReloadKey.store(false);
+    g_lastStage = stage;
     readEnv();
     g_arenaTop = lp::kArena;
     clearPropTex();
@@ -240,9 +249,13 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
     dump(rdram, imageSize);
     wotm::levelpatch::StageInfo info;   // the big map's settings, logged from the JSON read here (the gate's own read is infoFor's)
     readInfo(stage, mod, v, info);
+    g_applied.fetch_add(1);
     return true;
 }
 } // namespace wotm_levelpatch
+
+// Count of applied level patches: mixed into wotm_window.inc levelSignature() so F10 reload invalidates cached GPU meshes
+unsigned wotmLevelPatchLoads() { return wotm_levelpatch::g_applied.load(); }
 
 // wotm_levelpatch.hpp's infoFor: the big map's settings of a stage's patch, at match setup (before the stage loads)
 const wotm::levelpatch::StageInfo *wotm::levelpatch::infoFor(const char *stage)

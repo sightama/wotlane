@@ -43,6 +43,8 @@
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
 #include "wotm_levelpatch.hpp"
+#include "wotm_levelreload.hpp"
+#include "runtime/wotm_stages.h"
 #include "wotm_zip.hpp"
 #include "wotm_memhash.hpp"
 #include "wotm_guestmem.hpp"
@@ -5027,6 +5029,124 @@ TEST(mods_scan_stages)
     fs::remove_all(root);
 }
 
+// Strict schema dispatch in mods/<mod>/stages/<id>/stage.json: legacy map-creator maps (baseHash/edits), upstream custom stages
+// (id/name/base/narrator/random -> slots 18..23, disc aliases, PTS/RST overrides, PNGs), and refusal of mixed or unknown schemas
+TEST(mods_scan_stages_schema_dispatch)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_stage_dispatch";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    // 1. Legacy map-creator map
+    put(root / "A" / "stages" / "legmap" / "stage.json", kStageJson);
+    // 2. Upstream custom stage with own .SPT, .MRS, texture PNG and photo.png, plus a base-stage mod override that discAlias must ignore
+    put(root / "A" / "LVL" / "CENTRAL.NGP", "modded-central");
+    put(root / "A" / "stages" / "mycity" / "stage.json",
+        R"({"id": "mycity", "name": "MY CITY", "base": "CENTRAL", "narrator": "midtown", "random": false})");
+    put(root / "A" / "stages" / "mycity" / "MYCITY.SPT", "spt-data");
+    put(root / "A" / "stages" / "mycity" / "MYCITY.MRS", "mrs-data");
+    put(root / "A" / "stages" / "mycity" / "mycity_t0001.png", "png");
+    put(root / "A" / "stages" / "mycity" / "photo.png", "photo");
+    // 3. Mixed schema (both legacy baseHash/edits and upstream id/random): refused
+    put(root / "A" / "stages" / "mixed" / "stage.json",
+        R"({"id": "mixed", "name": "MIX", "base": "CENTRAL", "baseHash": "0123456789abcdef", "edits": [], "random": true})");
+    // 4. Unknown key in custom-stage-like file: refused
+    put(root / "A" / "stages" / "unkkey" / "stage.json",
+        R"({"id": "unkkey", "base": "CENTRAL", "bogus": 42})");
+    // 5. Empty / unknown object with neither legacy keys nor base: refused
+    put(root / "A" / "stages" / "empty" / "stage.json", R"({"name": "ONLY NAME"})");
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    err.take();
+    auto logged = [&](const std::string &a, const std::string &b) {
+        for (const std::string &l : reg.stageLog())
+            if (l.find(a) != std::string::npos && l.find(b) != std::string::npos) return true;
+        return false;
+    };
+    CHECK(reg.stages().size() == 1 && reg.stages()[0].map.id == "legmap");
+    CHECK(reg.customStages().size() == 1);
+    if (reg.customStages().size() == 1)
+    {
+        const wotm::mods::CustomStage &cs = reg.customStages()[0];
+        CHECK(cs.id == "mycity" && cs.name == "MY CITY" && cs.base && cs.base->level == 1 && cs.slot == 18);
+        CHECK(cs.narrator == "midtown" && !cs.random && cs.photo.filename() == "photo.png");
+        CHECK(reg.customStageBySlot(18) == &cs && reg.customStageById("MYCITY") == &cs);
+    }
+    // discAlias: LVL/MYCITY.NGP aliases LVL/CENTRAL.NGP from disc only (served() returns nullptr even though mod A overrides LVL/CENTRAL.NGP)
+    CHECK(reg.aliasOf("LVL/MYCITY.NGP") == "LVL/CENTRAL.NGP" && reg.discAlias("LVL/MYCITY.NGP") && reg.served("LVL/MYCITY.NGP") == nullptr);
+    CHECK(reg.served("LVL/CENTRAL.NGP") != nullptr);
+    // own PTS/MYCITY.SPT and RST/MYCITY.MRS are served from m_files with LSNs assigned
+    const wotm::mods::File *spt = reg.served("PTS/MYCITY.SPT"), *mrs = reg.served("RST/MYCITY.MRS");
+    CHECK(spt && spt->lsn >= wotm::mods::Registry::kFirstLsn && mrs && mrs->lsn >= wotm::mods::Registry::kFirstLsn);
+    CHECK(reg.aliasOf("PTS/MYCITY.PUP") == "PTS/CENTRAL.PUP" && reg.discAlias("PTS/MYCITY.PUP"));
+    // photo.png is not in stagePngs; mycity_t0001.png is
+    const std::vector<wotm::mods::SkinPng> sp = reg.stagePngs();
+    CHECK(sp.size() == 1 && sp[0].stem == "MYCITY" && sp[0].host.filename() == "mycity_t0001.png");
+    // strict refusals logged with file name and reason
+    CHECK(logged("A/stages/mixed ignored", "mixes legacy map keys"));
+    CHECK(logged("A/stages/unkkey ignored", "unknown key \"bogus\""));
+    CHECK(logged("A/stages/empty ignored", "neither legacy map keys"));
+    fs::remove_all(root);
+}
+
+// Custom stage validation: reserved ids, invalid base, duplicate mod override, 6-slot cap (18..23), fixedCap, and wotm_stages::activate/restore
+TEST(mods_custom_stages_rules_and_activate)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_custom_rules";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    put(root / "A" / "stages" / "central" / "stage.json", R"({"base": "CENTRAL"})");   // reserved stock stage name
+    put(root / "A" / "stages" / "lizard1" / "stage.json", R"({"base": "CENTRAL"})");   // reserved monster file name
+    put(root / "A" / "stages" / "badbase" / "stage.json", R"({"base": "TOKYO"})");     // scripted stage not in kStageBases
+    put(root / "A" / "stages" / "dup" / "stage.json", R"({"name": "OLD", "base": "CENTRAL"})");
+    put(root / "B" / "stages" / "dup" / "stage.json", R"({"name": "NEW", "base": "VEGAS"})");
+    for (int i = 1; i <= 6; ++i)   // plus "dup" = 7 total -> 7th exceeds 6-slot cap (18..23)
+        put(root / "C" / "stages" / ("s" + std::to_string(i)) / "stage.json", R"({"base": "METRO"})");
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    err.take();
+    auto logged = [&](const std::string &a, const std::string &b) {
+        for (const std::string &l : reg.stageLog())
+            if (l.find(a) != std::string::npos && l.find(b) != std::string::npos) return true;
+        return false;
+    };
+    CHECK(reg.customStages().size() == 6);
+    CHECK(logged("A/stages/central ignored", "stock stage file name"));
+    CHECK(logged("A/stages/lizard1 ignored", "monster file name"));
+    CHECK(logged("A/stages/badbase ignored", "\"base\" must be"));
+    CHECK(logged("custom stage dup: B beats A", ""));
+    CHECK(logged("room for 6 custom stages at most", ""));
+    const wotm::mods::CustomStage *dup = reg.customStageById("dup");
+    CHECK(dup && dup->name == "NEW" && dup->base->level == 2 && dup->slot == 18 && dup->random);
+    // fixedCap: PTS 0x4000, RST / .AIC 0xC000, others 0
+    CHECK(wotm::mods::fixedCap("PTS/MYCITY.SPT") == 0x4000u);
+    CHECK(wotm::mods::fixedCap("RST/MYCITY.MRS") == 0xC000u);
+    CHECK(wotm::mods::fixedCap("LVL/CENTRAL.AIC") == 0xC000u);
+    CHECK(wotm::mods::fixedCap("LVL/CENTRAL.NGP") == 0u);
+    // wotm_stages::activate & restore swap GameLevelNames[base] and m_levelNum and restore byte-for-byte
+    std::vector<uint8_t> ram(32u << 20);
+    const uint32_t nameOff = (wotm_stages::kNames + 10u * 2u) & 0x1FFFFFFu;
+    std::memcpy(ram.data() + nameOff, "vegas\0\0\0\0\0", 10);
+    const uint32_t slot = 18;
+    std::memcpy(ram.data() + (wotm_stages::kLevelNum & 0x1FFFFFFu), &slot, 4);
+    wotm_stages::g_saved[2] = false;
+    CHECK(wotm_stages::activate(ram.data(), dup) == dup);
+    CHECK(wotm_stages::levelNum(ram.data()) == 2u && std::strcmp(reinterpret_cast<const char *>(ram.data() + nameOff), "dup") == 0);
+    CHECK(wotm_stages::g_active == dup);
+    wotm_stages::restore(ram.data());
+    CHECK(std::strcmp(reinterpret_cast<const char *>(ram.data() + nameOff), "vegas") == 0 && wotm_stages::g_active == nullptr);
+    fs::remove_all(root);
+}
+
 // The network match's mod digest covers stage.json: a changed byte changes it
 TEST(mods_digest_includes_stages)
 {
@@ -7190,7 +7310,6 @@ TEST(levelpatch_props_malformed_chains)
     {
         PropStage ps;
         PatchRam p(ps.s.im);
-        const std::vector<uint8_t> before = p.ram;
         MiniProp m;
         m.alloc(0x10, 16);
         m.obj = m.addObject(0, true);
@@ -7206,7 +7325,6 @@ TEST(levelpatch_props_malformed_chains)
         const lp::Result r = p.run("{\"props\": [{\"model\": \"HUGE\", \"pos\": [300, 300, 0]}]}", ps.opt(pm));
         CHECK(r.stats.at("skipped") == 1 && !r.stats.count("props") && r.arenaTop == lp::kArena);
         CHECK(lpLogHas(r, "more than 1024 collision leaves"));
-        (void)before;
     }
 }
 
@@ -7247,7 +7365,7 @@ TEST(levelpatch_texid_scans)
         CHECK((stageIds == std::vector<uint32_t>{5, 7, 9, 12}));
         CHECK(lp::maxLoadedTexId(ram.data()) == 210);
     }
-    // 2. 32-slot bigfight FileTable (slot 15 past retail's 14-slot cap)
+    // 2. 32-slot bigfight FileTable: slot 15 (past retail's 14-slot cap) holds the highest texId so maxLoadedTexId proves it was scanned
     {
         std::vector<uint8_t> ram(64u << 20);
         auto w32 = [&](uint32_t a, uint32_t v) { std::memcpy(&ram[a], &v, 4); };
@@ -7258,16 +7376,16 @@ TEST(levelpatch_texid_scans)
         for (uint32_t i = 0; i < 16; ++i)
         {
             w32(texArr + 4 * i, cur);
-            cur = writeTexFile(ram, cur, {uint16_t(10 + i * 20)}, 990);
+            cur = writeTexFile(ram, cur, {uint16_t(i == 15 ? 410 : 10 + i * 15)}, 990);
         }
         w32(texArr + 4 * 16, cur);
         w32(wotm::bigfight::FileTable::countAt(wotm::bigfight::Kind::kTex), 16);
-        const uint32_t r0 = 0x180000, r1 = writeTexFile(ram, r0, {340}, 995);
+        const uint32_t r0 = 0x180000, r1 = writeTexFile(ram, r0, {250}, 995);
         w32(resArr, r0), w32(resArr + 4, r1);
         w32(wotm::bigfight::FileTable::countAt(wotm::bigfight::Kind::kRes), 1);
         const std::vector<uint32_t> stageIds = lp::loadedTexIds(ram.data());
         CHECK((stageIds == std::vector<uint32_t>{9, 10}));
-        CHECK(lp::maxLoadedTexId(ram.data()) == 340);
+        CHECK(lp::maxLoadedTexId(ram.data()) == 410);
     }
 }
 
@@ -13411,6 +13529,45 @@ TEST(present_speedup_compact_fx_round_trip_and_pool_safety)
     std::fill(dst.begin(), dst.end(), 0u);
     outFx.unpack(dst.data(), dst.size());
     CHECK(dst[128u] == 46u && outFx.hasPrevMats);
+}
+
+TEST(levelreload_parse_and_offline_gate)
+{
+    namespace lr = wotm::levelreload;
+    // Offline gate: only allowed when not online, not thin, not headless, and map editor is not enabled
+    CHECK(lr::reloadAllowed(false, false, false, false));
+    CHECK(!lr::reloadAllowed(true, false, false, false));
+    CHECK(!lr::reloadAllowed(false, true, false, false));
+    CHECK(!lr::reloadAllowed(false, false, true, false));
+    CHECK(!lr::reloadAllowed(false, false, false, true));
+
+    // WOTM_SPAWN parsing: 4 or 5 comma-separated finite numbers
+    lr::Spawn sp;
+    CHECK(lr::parseSpawnEnv("100,-200,30.5,90", sp));
+    CHECK(sp.on && sp.x == 100.f && sp.y == -200.f && sp.z == 30.5f && sp.heading == 90.f && sp.ring == 0.f);
+    CHECK(lr::parseSpawnEnv("10,20,30,45,500", sp));
+    CHECK(sp.on && sp.ring == 500.f);
+    CHECK(lr::parseSpawnEnv("10,20,30,45,-50", sp));
+    CHECK(sp.on && sp.ring == 0.f);
+    CHECK(!lr::parseSpawnEnv(nullptr, sp) && !sp.on);
+    CHECK(!lr::parseSpawnEnv("", sp));
+    CHECK(!lr::parseSpawnEnv("1,2,3", sp));
+    CHECK(!lr::parseSpawnEnv("1,2,3,4,5,6", sp));
+    CHECK(!lr::parseSpawnEnv("1,nan,3,4", sp));
+    CHECK(!lr::parseSpawnEnv("1,2,inf,4", sp));
+    CHECK(!lr::parseSpawnEnv("1,2x,3,4", sp));
+
+    // WOTM_LEVELRELOAD file contents: "<STAGE> <counter> [x y z heading [ring]]"
+    std::string stage;
+    CHECK(lr::parseReloadFile("  central 7\n", stage, sp));
+    CHECK(stage == "CENTRAL" && !sp.on);
+    CHECK(lr::parseReloadFile("mycity 12 100 -50 20 180 600\n", stage, sp));
+    CHECK(stage == "MYCITY" && sp.on && sp.x == 100.f && sp.y == -50.f && sp.z == 20.f && sp.heading == 180.f && sp.ring == 600.f);
+    CHECK(lr::parseReloadFile("airport 3 10 20 30 40\n", stage, sp));
+    CHECK(stage == "AIRPORT" && sp.on && sp.ring == 0.f);
+    CHECK(lr::parseReloadFile("airport 4 nan 20 30 40\n", stage, sp));
+    CHECK(stage == "AIRPORT" && !sp.on);
+    CHECK(!lr::parseReloadFile("   \n\t ", stage, sp));
 }
 
 int main()

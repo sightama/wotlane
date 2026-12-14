@@ -293,8 +293,9 @@ void wotmCaptureFrame(const uint8_t *rdram)
     wotmCollectFrame(rdram);
 }
 
+#include "wotm_stages.h"       // custom stages: slot 18..23 -> base stage on confirm (wotm_levelsel / wotm_padsel)
 #include "wotm_narrator.inc"   // name of the monster picked on the select screen (before wotm_padsel.inc, which calls it)
-namespace wotm_levelsel { bool resolveRandom(uint8_t *rdram); bool resolveMap(uint8_t *rdram); void dropMap(); }   // wotm_levelsel.inc: RANDOM and saved maps on the stage select (padsel calls them)
+namespace wotm_levelsel { bool resolveRandom(uint8_t *rdram); bool resolveMap(uint8_t *rdram); void dropMap(uint8_t *rdram); }   // wotm_levelsel.inc: RANDOM, custom stages and saved maps on the stage select (padsel calls them)
 // 2-player side choice on the menu's big screen (menu hooks + drawing; wotmPadSelInstall, called from wotm_overrides.cpp)
 #include "wotm_padsel.inc"
 #include "wotm_levelsel.inc"   // stage select with the hidden stages and RANDOM (after wotm_padsel.inc: big-screen plane)
@@ -369,6 +370,23 @@ static wotm_legend::Icon wotmPublishConfirmLabel()
         wotm::mouse::g_confirmLabel = lbl;
     }
     return ok;
+}
+
+#include "wotm_levelreload.hpp"
+
+extern std::atomic<bool> g_wotmLevelReloadKey;   // wotm_levelreload.inc: F10 reload request (offline only)
+
+static void wotmLevelReloadKeys()
+{
+    if (!IsKeyPressed(KEY_F10) || wotmPhotoActive())
+        return;
+    bool mapEditEnabled = false;
+    {
+        std::lock_guard<std::mutex> lk(g_wotmMapEdit.m);
+        mapEditEnabled = g_wotmMapEdit.enabled;
+    }
+    if (wotm::levelreload::reloadAllowed(wotm_netstatus::g_active, wotmThin() || wotmThinActive(), wotmHeadless(), mapEditEnabled))
+        g_wotmLevelReloadKey.store(true);
 }
 
 #include "wotm_present.inc"   // the present (wotmDrawNative) and the lens flare capture

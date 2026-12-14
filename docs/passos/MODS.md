@@ -350,8 +350,28 @@ handle, the `TRANSLATE`/`ROTATE` that `python tools/lvl.py objects <STAGE>` prin
   sets the draw distance and the fog in world units (the fog's start and end, and its top value, 1 to 255); a field left out keeps the
   stage's own. They are read when the fight is set up, before the stage loads (`wotm::levelpatch::infoFor`), and a value out of
   range is left out with a `[levels]` line.
-- Not loaded yet in this fork: upstream's custom stage registry (`stages/<id>/stage.json` with `PTS/<ID>.*` spawns and nets) and the
-  offline F10 reload.
+- **Custom stages (`mods/<mod>/stages/<id>/stage.json`):** adds a new stage on the select screen (up to 6 slots, 18..23) built on a
+  stock base stage (`native/wotm_mods.hpp`, `native/runtime/wotm_stages.h`, `native/runtime/wotm_levelsel.inc`):
+  ```json
+  { "id": "MYCITY", "name": "MY CITY", "base": "CENTRAL", "narrator": "CENTRAL", "random": true }
+  ```
+  - `id`: 1 to 8 of `A-Z`, `0-9`, `_`, `-` (defaults to the folder name in uppercase; must not collide with a stock stage name).
+  - `name`: select-screen name (1 to 17 of `A-Z`, `0-9`, space, `-`; defaults to `id`).
+  - `base` (required): any stock stage file name (`CENTRAL`, `MIDTOWN`, `VEGAS`, ...).
+  - `narrator`: optional stock stage name whose announcer line plays on select (`""` for silence; defaults to `base`).
+  - `random`: optional boolean (`false` by default) to include the custom stage in Random stage picks.
+  - **Files and patching:** files under `LVL/<ID>.*`, `PTS/<ID>.*` and `RST/<ID>.MRS` alias to `base` on the disc unless the stage
+    folder supplies `<ID>.SPT`, `<ID>.PUP`, `<ID>.AIP`, `<ID>.PED`, `<ID>.FOD`, `<ID>.MRS` or `photo.png` / `<texId>.png` overrides.
+    `mods/<mod>/levels/<ID>.json` patches the custom stage (with props resolved against `base` as well). `WOTM_MATCH` accepts
+    `@<id>` or `<id>` (e.g. `WOTM_MATCH=3,1,@mycity`).
+  - **Strict schema dispatch:** `mods/<mod>/stages/<id>/stage.json` is shared with legacy map-creator maps below and dispatched
+    strictly by schema: legacy maps carry `baseHash` and `edits`, upstream custom stages carry `base` and only upstream keys (`id`,
+    `name`, `base`, `narrator`, `random`), and any mixed or unknown keys are refused with a `[stages]` log line naming the folder.
+- **Offline reload (F10 and `WOTM_LEVELRELOAD`):** while editing a patch offline (`native/runtime/wotm_levelreload.inc`), pressing
+  `F10` (when `WOTM_MAPEDIT` is off) or updating the file named by `WOTM_LEVELRELOAD` (`"<STAGE> <counter> [x y z heading [ring]]"`)
+  restarts the current fight, rereads `levels/<STAGE>.json` and invalidates the cached GPU meshes. `WOTM_SPAWN=x,y,z,heading[,ring]`
+  places player 1 (and optionally rings the other monsters around) at those coordinates on each load. Reload and spawn overrides are
+  strictly offline only: disabled in online matches, thin spectators/players and headless runs.
 
 Check before playing: `python tools/lvl.py patch CENTRAL mods/<mod>/levels/CENTRAL.json` applies the patch to the disc's image, prints
 what changed and checks the collision of the result. The game applies the same patch with the same bytes (`native/wotm_levelpatch.cpp`;
@@ -366,6 +386,12 @@ In the game (`native/runtime/wotm_levelpatch.inc`): the patch is read at every l
 - `WOTM_LEVELPATCH=0` turns patches off, `=2` logs more; `WOTM_LEVELPATCH_DUMP` writes the image and the arena (`NATIVO.md`).
 
 ## Stages (maps)
+
+> **Deprecated:** legacy `baseHash`/`edits` `stage.json` maps remain supported for existing mods (dispatched strictly by schema in
+> `mods/<mod>/stages/<id>/stage.json`), but receive no new features. New stages should use `levels/<STAGE>.json` and upstream custom
+> stages above. Convert an existing legacy map with:
+> `python3 tools/stagemap_to_levelpatch.py <stage.json or stages/<id>> --out-mod <mod dir>` (pass `--stock` to patch the base stage
+> directly instead of emitting a custom stage).
 
 A map is a stock stage with some of its pieces moved, turned, removed or copied. It is a folder in `mods/<mod>/stages/<id>/`
 and holds no disc data: only the list of edits, applied to the disc's stage when it loads (`native/wotm_stagemap.hpp`,

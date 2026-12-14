@@ -1,5 +1,7 @@
 // ABOUTME: The window and the present setup: crash report, the present's state, frame size and aspect, present rate,
 // ABOUTME: monitor and fullscreen; included by wotm_live.inc (presentation: changing it keeps the simulation id).
+unsigned wotmLevelPatchLoads();   // wotm_levelpatch.inc: bumps on every applied level patch (F10 reload mesh cache bust)
+
 namespace wotm_live
 {
 inline const char *g_stage = "idle";   // native layer step in progress (to locate the crash)
@@ -92,7 +94,7 @@ inline uint32_t levelSignature(const wotm::Ram &ram)
     const uint32_t n = std::min<uint32_t>(ram.u32(0xA00000), 255u);
     for (uint32_t k = 0; k <= n; ++k)
         h = (h ^ ram.u32(0xA00000 + 4 * k)) * 16777619u;
-    return h;
+    return (h ^ ::wotmLevelPatchLoads()) * 16777619u;
 }
 
 } // namespace wotm_live

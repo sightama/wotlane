@@ -2188,7 +2188,7 @@ static void changeScreenHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runt
         }
         else if ((from == 3 || from == 6) && to == 8 && dir > 0 && wotm_arcade::g_armed.load())
         {   // the 1-player arcade's selection goes straight to the load (the stage is the first fight's)
-            wotm_levelsel::dropMap();   // a map left active by a previous match is dropped
+            wotm_levelsel::dropMap(rdram);   // a map or custom stage left active by a previous match is dropped
             ctx->r[5] = _mm_set_epi64x(0, 0x63);
             ctx->r[7] = _mm_set_epi64x(0, 0);
         }
@@ -2207,12 +2207,19 @@ static void changeScreenHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runt
         }
         else if (from == 8 && to == 99)   // stage select confirmed (the game has already written m_levelNum)
         {
-            // RANDOM: the rolled stage, never a map; then a map slot: its base stage, the map active (any other stage clears it).
-            // Neither is announced by the narrator (wotm_levelsel.inc)
+            // RANDOM: the rolled stage (may draw a custom stage with random=true, never a legacy map); then a custom stage or
+            // legacy map slot activates its base stage.
             const bool random = wotm_levelsel::resolveRandom(rdram);
+            const int chosen = int(rd32(rdram, kShell + 0x2BB0));
+            const wotm::mods::CustomStage *cs = chosen >= wotm::mods::kFirstStageSlot ? wotm::mods::Registry::get().customStageBySlot(chosen) : nullptr;
             const bool map = wotm_levelsel::resolveMap(rdram);
-            if (!random && !map)
-                wotm_narrator::announceLevel(int(rd32(rdram, kShell + 0x2BB0)));
+            if (!random)
+            {
+                if (cs)
+                    wotm_narrator::announceCustomLevel(cs->narrator);
+                else if (!map)
+                    wotm_narrator::announceLevel(int(rd32(rdram, kShell + 0x2BB0)));
+            }
             extraCpus(rdram);
         }
         else if (from == 20 && to == 1)   // Start on the title screen
