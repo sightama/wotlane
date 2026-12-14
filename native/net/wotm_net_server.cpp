@@ -552,6 +552,7 @@ namespace wotm_net
             c.rejoin = proto::keyValues(w)["rejoin"] == "1";                // [rejoin=1]: TOKEN on join, a ghost when it drops
             c.wire = proto::wireOf(proto::keyValues(w));                    // [wire=<n>]: what this client knows
             c.thin = proto::keyValues(w)["thin"] == "1";                     // [thin=1]: the device only draws (thin spectator)
+            c.promote = proto::keyValues(w)["promote"] == "1";               // [promote=1]: runs the game, may join a fight on the stream
             // [country=<XX>] [path=direct|proxied|fallback]: a page on the direct hostname has no Cloudflare header, so it says its own country
             // (Cloudflare's cdn-cgi/trace) and which path it took; the header wins over the claim
             if (c.country.empty())
@@ -932,6 +933,7 @@ namespace wotm_net
         s.endedAt = s.seatedAt = {};
         s.halfRate = c.halfRate;
         s.thin = thinPlayerFor(m, c, static_cast<size_t>(seat), true), s.sceneSeat = static_cast<uint8_t>(seat);   // a thin player takes the seat with no state
+        s.promote = s.thin && !c.thin;   // a stream-first joiner: thin until its game holds the sealed frames (onPromote)
         s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
         if (s.away)
             setAway(m, seat, false);
@@ -939,7 +941,7 @@ namespace wotm_net
             m.clock.resetSeat(static_cast<size_t>(seat));
         proto::parsePick(m.monsters[static_cast<size_t>(seat)], c.pick);
         sendMembers(c.lobby);
-        c.link->sendLine(matchLine(l, m, static_cast<size_t>(seat), s.token) + " join=1" + (s.thin ? " thin=1" : ""));
+        c.link->sendLine(matchLine(l, m, static_cast<size_t>(seat), s.token) + " join=1" + (s.thin ? " thin=1" : "") + (s.promote ? " promote=1" : ""));
         log("lobby %s: %s joins the fight in seat %d (a bot's, monster %s)", l.code.c_str(), c.name.c_str(), seat + 1,
             m.monsters[static_cast<size_t>(seat)].c_str());
         diagEvent(l, "event=drop_in_reserved player=" + c.name + " seat=" + std::to_string(seat));
@@ -950,7 +952,8 @@ namespace wotm_net
         const size_t k = static_cast<size_t>(&s - m.slots.data());
         s.joiner = false;
         s.joined = false;
-        s.thin = false;
+        s.thin = s.promote = false;
+        s.promotedFrom = 0;
         s.scenePack.reset(), s.packSeat = 0xFF, s.sceneOut.clear(), s.scenePart = 0, s.sceneFrame = kNoFrame;   // its next holder's frames start alone
         s.ownFrom = s.stateSent = s.hashFrom = s.lastHash = 0;
         s.hasState = false;
@@ -1016,6 +1019,34 @@ namespace wotm_net
                          " ms=" + std::to_string(ms));
     }
 
+    void Server::onPromote(Match &m, int si, uint32_t frame)
+    {
+        Slot &s = m.slots[static_cast<size_t>(si)];
+        const uint32_t sealedEnd = m.inputs.firstMissing();
+        // one promotion, of a seat that has the state, at a frame near the sealed ones
+        if (!s.promote || !s.thin || !s.hasState || s.bot || s.gone || (frame >= sealedEnd && frame - sealedEnd > kHashAheadMax) ||
+            frame + kReadyCheckedLag < sealedEnd)
+            return;
+        // it runs the game from here, but its state is checked as any joiner's before its hashes count: until kJoinerChecks of them past
+        // its takeover match the room's (checkJoiner) it is a joiner, outside the quorum, and one that differs refuses it
+        const uint32_t from = std::max(frame, sealedEnd);
+        s.thin = s.promote = false;
+        s.promotedFrom = from;
+        s.scenePack.reset(), s.packSeat = 0xFF, s.sceneOut.clear(), s.scenePart = 0, s.sceneFrame = kNoFrame;   // no more of the stream
+        s.joiner = true;
+        s.hashFrom = kNoFrame;
+        s.hashesMatched = 0;
+        s.checked = false;
+        s.matchedThrough = 0;
+        s.joinerHashes.clear();
+        const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+        const long ms = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - s.reservedAt).count());
+        log("lobby %s: %s in seat %d runs the game from frame %u (%ld ms after joining on the stream)", l.code.c_str(), s.name.c_str(), si + 1,
+            from, ms);
+        diagEvent(l, "event=promoted player=" + s.name + " seat=" + std::to_string(si) + " frame=" + std::to_string(from) +
+                         " ms=" + std::to_string(ms));
+    }
+
     void Server::checkJoiner(Match &m, int si)
     {
         Slot &s = m.slots[static_cast<size_t>(si)];
@@ -1039,7 +1070,8 @@ namespace wotm_net
             }
             if (!s.checked || it->first > s.matchedThrough)   // the same frame again is no new check
             {
-                if (it->first >= s.ownFrom)   // the checks that make it a member: after its takeover (kNoFrame before it)
+                if (it->first >= std::max(s.ownFrom, s.promotedFrom))   // the checks that make it a member: after its takeover (kNoFrame before
+                                                                        // it), and a promoted one's after its promotion
                     ++s.hashesMatched;
                 s.matchedThrough = it->first;
                 s.checked = true;
@@ -1114,10 +1146,19 @@ namespace wotm_net
         sendStartAndDrops(m, s);
         if (s.thin)   // no state: its inputs from the frame being sealed, which it is told (its timeline starts there)
         {
-            const uint32_t from = m.inputs.firstMissing();
+            // a stream-first joiner's game takes the state all the same: one on its way already may be of an earlier frame, so its
+            // inputs start there (a new one is asked past the frame being sealed: beginTransfer leaves its start)
+            const bool shares = s.promote && m.transfer.active && !m.transfer.complete && !m.transfer.unwanted;
+            const uint32_t from = shares ? std::min(m.inputs.firstMissing(), m.transfer.asked) : m.inputs.firstMissing();
             s.need.assign(m.slots.size(), from);
             s.sent = s.need;
             send(s.peer, proto::kControl, proto::encode(proto::ThinStart{from}), true);
+            if (!s.promote)
+                return;
+            if (shares)
+                s.stateSent = 0;
+            else
+                beginTransfer(m);
             return;
         }
         if (m.transfer.active && !m.transfer.complete && !m.transfer.unwanted)
@@ -1194,7 +1235,7 @@ namespace wotm_net
     {
         std::vector<Slot *> out;
         for (Slot &s : m.slots)
-            if (s.joiner && s.peer && !s.gone && !s.hasState && !s.thin)   // a thin player needs none
+            if ((s.joiner || s.promote) && s.peer && !s.gone && !s.hasState && (!s.thin || s.promote))   // a thin player needs none
                 out.push_back(&s);
         for (Slot &w : m.watchers)
             if (w.joiner && w.peer && !w.gone && !w.hasState)
@@ -1406,8 +1447,11 @@ namespace wotm_net
         t.reachedAt = {};
         for (Slot *s : waiting)
         {
-            s->need.assign(m.slots.size(), t.asked);
-            s->sent = s->need;
+            if (!s->promote)   // a stream-first joiner's inputs already run from before the frame asked (attachJoiner)
+            {
+                s->need.assign(m.slots.size(), t.asked);
+                s->sent = s->need;
+            }
             s->stateSent = 0;
         }
         std::string names;
@@ -3572,7 +3616,9 @@ namespace wotm_net
 
     bool Server::thinPlayerFor(Match &m, const Conn &c, size_t seat, bool midFight)
     {
-        return c.thin && c.wire >= proto::kWireThinPlayer && cfg_.thinStream && m.clock.on && cfg_.spectateDelayMs == 0 &&
+        // a device that only draws, or one that runs the game and joins a fight in progress on the stream first
+        const bool streamFirst = midFight && c.promote && c.wire >= proto::kWireStreamFirst;
+        return (c.thin || streamFirst) && c.wire >= proto::kWireThinPlayer && cfg_.thinStream && m.clock.on && cfg_.spectateDelayMs == 0 &&
                seat < static_cast<size_t>(c.wire >= proto::kWireWideSeats ? proto::kSceneSeats : proto::kSceneSeatsByte) &&
                (!midFight || refereeOf(m));
     }
@@ -4158,6 +4204,13 @@ namespace wotm_net
             proto::Ready r;
             if (m && m->started && proto::decode(data, r))
                 onReady(*m, si, r.frame);
+            break;
+        }
+        case proto::Type::Promote:
+        {
+            proto::Promote r;
+            if (m && m->started && proto::decode(data, r))
+                onPromote(*m, si, r.frame);
             break;
         }
         case proto::Type::Window:

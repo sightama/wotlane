@@ -12007,6 +12007,197 @@ namespace
         CHECK(!match.count("thin"));
     }
 
+    // Stream-first joins (docs/investigacoes/2026-12-07/tier1-rollback/README.md section 8.3). A joiner that runs the game and can start
+    // on the stream (HELLO promote=1 at proto::kWireStreamFirst) takes its seat at once as a thin player (MATCH join=1 thin=1 promote=1)
+    // and is given the fight's state by the copy all the same, for its game to catch up hidden while it draws the copy's frames
+    TEST(stream_first_joiner_is_seated_at_once_and_gets_the_state)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        CHECK(match.count("thin") && match.at("thin") == "1" && match.count("join") && match.count("promote") && match.at("promote") == "1");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        const uint32_t start = tia.client.firstMissing();   // its ThinStart
+        tia.play(start);
+        CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));   // seated at once, as a thin player
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 10000));   // and the copy gives it the state
+        PadState s;
+        CHECK(waitFor([&] { return tia.client.arrived(0, start + 1u, s) && tia.client.arrived(0, from, s); }, 5000));   // its inputs, unbroken
+        CHECK(copy->answered >= 1 && !state.empty() && tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
+    // being sealed when it came: its inputs then start at the state's frame, so its game can run from there
+    TEST(stream_first_joiner_sharing_a_transfer_gets_inputs_from_the_states_frame)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, b, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->answerDelay = std::chrono::milliseconds(5000);   // a slow upload: the transfer stays open
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");   // its transfer asks for the state about 2 s ahead (kClockLeadMs)
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // past that frame
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) && tia.client.waitStarted(5000));
+        tia.play(tia.client.firstMissing());
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 15000));
+        PadState s;   // Ana's input at the state's frame, as the copy ran it (what its game will run from)
+        CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
+        const std::vector<PadState> ran = copy->inputsOf(from);   // (it waits up to 3 s for the copy to run that frame)
+        CHECK(!ran.empty() && tia.client.input(0, from) == ran.at(0));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // a client below proto::kWireStreamFirst that says promote=1 joins as a member that takes the state before its seat, as before
+    TEST(stream_first_joiner_needs_its_wire_level)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 60; }, 15000));
+        hello(t, cfg.port, "b1", "wire=" + std::to_string(p::kWireStreamFirst - 1) + " promote=1");
+        t.sendLine("JOIN WRLD Tia 2");
+        CHECK(readUntil(t, "") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        CHECK(match.count("join") && !match.count("thin") && !match.count("promote"));
+    }
+
+
+    // a fight on the server clock with Ana in it and its copy running, and Tia joined on the stream first with the fight's state (her
+    // game, catching up hidden, would send its hashes from here)
+    struct StreamFirstJoin
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs{cfg};
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        std::unique_ptr<WorldMember> ana, copy;
+        ThinPlayer tia;
+        uint32_t seat = 0, takeover = MatchClient::kNoFrame;
+        StreamFirstJoin()
+        {
+            ana = startWorldFight(cfg, a, fight);
+            copy = playCopy(starts.wait());
+            CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+            CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+            std::string err;
+            CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) && tia.client.waitStarted(5000));
+            tia.play(tia.client.firstMissing());
+            std::vector<uint8_t> state;
+            uint32_t from = 0;
+            CHECK(waitFor([&] { return tia.client.snapshot(state, from) && tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 10000));
+            seat = static_cast<uint32_t>(tia.client.localPlayer()), takeover = tia.client.takeoverFrame();
+        }
+        // the first frame Tia's hashes check at, a few hash frames past the copy's (the room has not judged it yet)
+        uint32_t ahead() const { return (static_cast<uint32_t>(copy->frame) / WorldMember::kHashEvery + 4u) * WorldMember::kHashEvery; }
+    };
+
+    // once its game holds the sealed frames, the stream-first joiner says so (MatchClient::promote) and runs the game in its seat (no
+    // leave, no takeover); until its hashes have matched the room's (kJoinerChecks after its takeover), as any joiner's, it is checked,
+    // not counted: a state that differs is refused
+    TEST(stream_first_joiner_promoted_is_checked_like_a_joiner)
+    {
+        StreamFirstJoin j;
+        const uint32_t at = j.ahead();
+        j.tia.client.promote(at);
+        j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);   // a state that differs from the room's
+        CHECK(waitFor([&] { return j.tia.client.status() == MatchClient::Status::Rejected; }, 10000));
+        CHECK(j.tia.client.message().find("differs") != std::string::npos && !j.ana->failed && !j.copy->failed);
+    }
+
+    // a promoted joiner whose hashes matched the room's is a member like the others: its hashes join the quorum, so one the copy and Ana
+    // disagree with takes it out as any member's would (a thin seat's are ignored)
+    TEST(stream_first_joiner_checked_votes_as_a_member)
+    {
+        StreamFirstJoin j;
+        const uint32_t at = j.ahead();
+        j.tia.client.promote(at);
+        const uint32_t checks = at + 4u * WorldMember::kHashEvery;
+        for (uint32_t f = at; f < checks; f += WorldMember::kHashEvery)   // the room's own: checked, then a member
+            j.tia.client.sendHash(f, j.copy->hashOf(f));
+        CHECK(waitFor([&] { return j.copy->frame > checks + WorldMember::kHashEvery; }, 10000));   // the room judged them
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        const uint32_t wrong = j.ahead();
+        for (uint32_t f = checks; f < wrong; f += WorldMember::kHashEvery)   // a member's every hash, then one that differs
+            j.tia.client.sendHash(f, j.copy->hashOf(f));
+        j.tia.client.sendHash(wrong, j.copy->hashOf(wrong) + 1u);
+        CHECK(waitFor([&] { return j.tia.client.status() == MatchClient::Status::Desynced; }, 15000));   // outvoted
+        CHECK(j.tia.client.localPlayer() == static_cast<int>(j.seat) && j.takeover != MatchClient::kNoFrame && !j.ana->failed && !j.copy->failed);
+    }
+
+    // a promotion that names a frame well behind the frames sealed (more than Server::kReadyCheckedLag) is ignored too: the seat stays
+    // a thin player's
+    TEST(stream_first_joiner_stale_promote_is_ignored)
+    {
+        StreamFirstJoin j;
+        j.tia.client.promote(static_cast<uint32_t>(j.copy->frame) - 200u);
+        const uint32_t at = j.ahead();
+        j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);
+        CHECK(waitFor([&] { return j.copy->frame > at + 2u * WorldMember::kHashEvery; }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(j.tia.client.status() == MatchClient::Status::Running && !j.ana->failed && !j.copy->failed);
+    }
+
+    // only hashes of frames at or past its promotion check a promoted joiner: the room's hashes of frames before it (which a client
+    // could have kept) do not make it a member, so a differing one after still refuses it as a joiner rather than counting as a vote
+    TEST(stream_first_joiner_is_checked_from_its_promotion_on)
+    {
+        StreamFirstJoin j;
+        CHECK(waitFor([&] { return j.copy->frame > j.takeover + 4u * WorldMember::kHashEvery; }, 10000));   // hash frames after its takeover
+        const uint32_t now = static_cast<uint32_t>(j.copy->frame);
+        const uint32_t old = (j.takeover / WorldMember::kHashEvery + 1u) * WorldMember::kHashEvery;   // after its takeover
+        CHECK(old + 2u * WorldMember::kHashEvery < now);
+        const uint32_t at = j.ahead();
+        j.tia.client.promote(at);
+        for (uint32_t f = old; f < now; f += WorldMember::kHashEvery)   // before its promotion: no check
+            j.tia.client.sendHash(f, j.copy->hashOf(f));
+        j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);
+        CHECK(waitFor([&] { return j.tia.client.status() == MatchClient::Status::Rejected; }, 10000));
+        CHECK(!j.ana->failed && !j.copy->failed);
+    }
+
+    // a promotion that names a frame far past the frames sealed (Server::kHashAheadMax) is ignored: the seat stays a thin player's, still
+    // to be promoted, and a promotion at the sealed frames then checks it as any
+    TEST(stream_first_joiner_promote_far_ahead_is_ignored)
+    {
+        StreamFirstJoin j;
+        j.tia.client.promote(static_cast<uint32_t>(j.copy->frame) + 4000u);
+        const uint32_t ignored = j.ahead();
+        j.tia.client.sendHash(ignored, j.copy->hashOf(ignored) + 1u);   // still a thin seat's: counts for nothing
+        CHECK(waitFor([&] { return j.copy->frame > ignored + 2u * WorldMember::kHashEvery; }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(j.tia.client.status() == MatchClient::Status::Running);
+        const uint32_t at = j.ahead();
+        j.tia.client.promote(at);
+        j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);
+        CHECK(waitFor([&] { return j.tia.client.status() == MatchClient::Status::Rejected; }, 10000));
+        CHECK(!j.ana->failed && !j.copy->failed);
+    }
+
     // a thin spectator in a browser (WebSocket) gets frames far bigger than what the server may queue for a WebSocket (256 KB) whole: the
     // parts go one by one as its connection takes them (Server::sendScenes, as the state's parts do). On loopback the system's socket
     // buffers take even a whole burst, so this shows the big frames arrive, not the slow link a burst would close
