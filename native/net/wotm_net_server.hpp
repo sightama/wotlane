@@ -209,6 +209,8 @@ namespace wotm_net
             bool rejoin = false;     // HELLO rejoin=1: a page that reloads after a match; it gets a TOKEN and becomes a ghost when it drops
             int wire = 0;            // HELLO wire=<n>: the additive wire level it knows (proto::kWire); nothing newer goes to it
             bool thin = false;       // HELLO thin=1: the device only draws (ServerConfig::thinStream); as a spectator it gets the copy's drawing
+            // HELLO promote=1 (proto::kWireStreamFirst): a device that runs the game and, joining a fight in progress, starts on the stream
+            bool promote = false;
             std::string token;       // its current REJOIN token (TOKEN line), "" without rejoin
             bool watcher = false;    // WATCH: a member of its lobby that only watches (no seat, no vote, no species)
             bool copyHost = false;   // proved ServerConfig::copySecret (Server::copyHost_): only copy lines, never a member
@@ -288,6 +290,9 @@ namespace wotm_net
             uint32_t ownFrom = 0;            // the frame its own seat's inputs become its own (frames before it are sent to it: a joiner's)
             uint32_t stateSent = 0;          // a joiner: bytes of the room's state sent to it (Match::Transfer)
             bool hasState = false;           // a joiner: the whole state was sent to it
+            // a stream-first joiner (Conn::promote): seated as a thin player, its game takes the state all the same and catches up
+            // hidden; its Promote makes the seat a member that runs the game (thin and promote false, its hashes counted from there)
+            bool promote = false;
             // its state hashes for frames before this go to the joiner's check (checkJoiner), not the room's (kNoFrame: all of them)
             uint32_t hashFrom = 0;
             std::map<uint32_t, uint64_t> joinerHashes;   // a joiner's hashes waiting for the room's
@@ -618,6 +623,9 @@ namespace wotm_net
         // with rollback sends inputs past it by its window) it is seated (Takeover); further behind the room would wait for it, so it is
         // not yet (it says ready again)
         void onReady(Match &m, int si, uint32_t frame);
+        // a stream-first joiner seated thin says its game holds the sealed frames: from `frame` (not before the frames sealed) its seat
+        // is a member that runs the game, its hashes in the quorum
+        void onPromote(Match &m, int si, uint32_t frame);
         static constexpr uint32_t kReadyLag = 12;
         // and the server seats it only on what it checked itself: its newest hash that matched the room's is this close to that frame
         static constexpr uint32_t kReadyCheckedLag = 64;

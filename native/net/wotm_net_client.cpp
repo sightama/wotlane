@@ -359,6 +359,10 @@ namespace wotm_net
                 }
             }
         }
+        // a promotion goes before the hashes it makes count (a thin seat's are dropped: one sent first would be lost to the room)
+        for (const std::vector<uint8_t> &c : controls)
+            if (proto::typeOf(c) == proto::Type::Promote)
+                net_->send(proto::kControl, c, true);
         for (const proto::Hash &h : hashes)
         {
             net_->send(proto::kControl, proto::encode(h), true);
@@ -368,7 +372,8 @@ namespace wotm_net
         for (const proto::Window &w : windows)
             net_->send(proto::kControl, proto::encode(w), true);
         for (const std::vector<uint8_t> &c : controls)
-            net_->send(proto::kControl, c, true);
+            if (proto::typeOf(c) != proto::Type::Promote)
+                net_->send(proto::kControl, c, true);
         for (const std::vector<uint8_t> &c : scene)
             net_->send(proto::kControl, c, true);
         if (!packet.empty() && !(cfg_.dropInputPercent > 0 && static_cast<int>(rng_() % 100u) < cfg_.dropInputPercent))
@@ -718,6 +723,12 @@ namespace wotm_net
         if (watching_)   // a spectator takes no seat: nothing to be ready for
             return;
         controlQueue_.push_back(proto::encode(proto::Ready{frame}));
+    }
+
+    void MatchClient::promote(uint32_t frame)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        controlQueue_.push_back(proto::encode(proto::Promote{frame}));
     }
 
     uint32_t MatchClient::takeoverFrame() const

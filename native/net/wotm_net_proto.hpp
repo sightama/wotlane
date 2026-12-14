@@ -33,14 +33,16 @@ namespace wotm_net::proto
     // 10: a thin player, a member that runs no game, holds a seat in a world fight on the server clock (MATCH thin=1 to a member, and
     // with join=1 no state: the seat is its own from its takeover once it says it is ready); 11: thin clients follow seats past 8 (SceneSeats
     // carries the whole mask after its first byte when a seat past 8 is followed, to a copy that said 11 in WireLevel), and a thin player
-    // holds a seat past 8
-    constexpr int kWire = 11;
+    // holds a seat past 8; 12: a joiner that runs the game starts on the stream (HELLO promote=1, MATCH join=1 thin=1 promote=1): seated
+    // at once as a thin player, given the state all the same, and a member that runs the game from the frame it names (Promote)
+    constexpr int kWire = 12;
     constexpr int kWireDropIn = 4;
     constexpr int kWireWatch = 5;
     constexpr int kWireClock = 6;
     constexpr int kWireThin = 9;
     constexpr int kWireThinPlayer = 10;
     constexpr int kWireWideSeats = 11;
+    constexpr int kWireStreamFirst = 12;
     constexpr const char *kWorldCode = "WRLD";   // the code of the global world's lobby
     constexpr int kSceneSeats = 32;   // the seats a server's copy draws for thin clients (its game views and chase cameras): a mask of 32
     constexpr int kSceneSeatsByte = 8;   // the seats in SceneSeats' first byte, all a client or copy below kWireWideSeats knows
@@ -95,6 +97,8 @@ namespace wotm_net::proto
         ThinStart,    // server -> a thin player joining a fight in progress (it takes no state): the inputs it gets start at this frame
         WireLevel,    // client -> server: the match connection's wire level, from kWireWideSeats (one that says none is below it: the server's
                       // copy has no lobby greeting). Only clients send it, so it needs no wire level
+        Promote,      // a stream-first joiner -> server (kWireStreamFirst): its game holds the sealed frames; from this frame its seat is a
+                      // member that runs the game (its hashes checked) instead of a thin player
     };
 
     struct Join
@@ -208,6 +212,10 @@ namespace wotm_net::proto
         uint32_t seats = 0;   // bit n: seat n is followed
     };
     struct ThinStart
+    {
+        uint32_t frame = 0;
+    };
+    struct Promote
     {
         uint32_t frame = 0;
     };
@@ -647,6 +655,18 @@ namespace wotm_net::proto
     inline bool decode(const std::vector<uint8_t> &b, ThinStart &m)
     {
         Reader r(b, Type::ThinStart);
+        m.frame = r.u32();
+        return r.done();
+    }
+    inline std::vector<uint8_t> encode(const Promote &m)
+    {
+        Writer w(Type::Promote);
+        w.u32(m.frame);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, Promote &m)
+    {
+        Reader r(b, Type::Promote);
         m.frame = r.u32();
         return r.done();
     }
