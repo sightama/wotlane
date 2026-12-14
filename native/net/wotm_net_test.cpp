@@ -12767,12 +12767,14 @@ namespace
 
     TEST(demote_catchup_gate_gives_up_fast_when_gap_does_not_shrink)
     {
+        static_assert(wotm_net::DemoteCatchUpGate::kGiveUpMs <= 3000.0);
         wotm_net::DemoteCatchUpGate g;
         g.reset(1000.0, 200u);
-        // Persistently slow device: gap never shrinks below initial 200 -> gives up right after kGiveUpMs (2.5 s, not 15 s)
-        CHECK(!g.stalled(2000.0, 215u));
-        CHECK(!g.stalled(1000.0 + wotm_net::DemoteCatchUpGate::kGiveUpMs, 240u));
-        CHECK(g.stalled(1000.0 + wotm_net::DemoteCatchUpGate::kGiveUpMs + 1.0, 241u));
+        // Persistently slow device: gap never shrinks below initial 200 -> gives up by 3 s absolute (not 15 s)
+        CHECK(!g.stalled(1000.0 + 2000.0, 215u));
+        CHECK(!g.stalled(1000.0 + 2500.0, 240u));
+        CHECK(g.stalled(1000.0 + 2501.0, 241u));
+        CHECK(g.stalled(1000.0 + 3000.0, 241u));
 
         // Transient hitch: gap grows for 1 s, then shrinks below initial 200 -> resets stall clock and keeps catching up
         g.reset(0.0, 200u);
@@ -12801,8 +12803,9 @@ namespace
         CHECK(r.retries() == 0u && r.canRetry(false));
     }
 
-    // With cfg.dropPromote (test-only), the server ignores Promote and keeps streaming scenes so PromoteRetry exhausts and falls back
-    TEST(stream_first_drop_promote_keeps_streaming_until_retry_exhausted)
+    // With cfg.dropPromote (test-only), the server ignores Promote and keeps streaming scenes; exercises the shared runtime
+    // PromoteRetry::step path with real wall-clock elapsed time until Exhausted falls back to thin mode.
+    TEST(stream_first_drop_promote_runtime_step_exhausts_and_stays_thin)
     {
         CopyStarts starts;
         ServerConfig cfg = thinPlayerConfig(starts);
@@ -12839,38 +12842,68 @@ namespace
         CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
         tia.play(tia.client.firstMissing());
         CHECK(waitFor([&] { return tia.client.sceneStats().frames >= 2u; }, 5000));
-        const uint32_t at = static_cast<uint32_t>(copy->frame);
-        tia.client.promote(at);
+        const auto t0 = std::chrono::steady_clock::now();
+        tia.client.promote(static_cast<uint32_t>(copy->frame));
         wotm_net::PromoteRetry retry;
         retry.arm(0.0);
-        double simMs = 0.0;
         unsigned resends = 0;
         bool exhausted = false;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        const auto deadline = t0 + std::chrono::seconds(12);
         while (!exhausted && std::chrono::steady_clock::now() < deadline)
         {
-            std::vector<uint8_t> bytes;
-            uint32_t sf = 0;
-            uint8_t ss = 0;
-            if (tia.client.takeScene(sf, bytes, &ss))
+            const double elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            const auto act = retry.step(tia.client, static_cast<uint32_t>(copy->frame), elapsedMs);
+            if (act == wotm_net::PromoteRetry::Action::Resend)
+                ++resends;
+            else if (act == wotm_net::PromoteRetry::Action::Exhausted)
             {
-                simMs += 1600.0;
-                const auto act = retry.poll(true, simMs);
-                if (act == wotm_net::PromoteRetry::Action::Resend)
-                {
-                    ++resends;
-                    tia.client.promote(static_cast<uint32_t>(copy->frame));
-                }
-                else if (act == wotm_net::PromoteRetry::Action::Exhausted)
-                    exhausted = true;
+                tia.client.setThin(true);
+                exhausted = true;
             }
             else
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
+        const uint32_t scenesAtExhaust = tia.client.sceneStats().frames;
+        CHECK(waitFor([&] { return tia.client.sceneStats().frames > scenesAtExhaust; }, 3000));
         stopScenes = true;
         sceneSender.join();
-        CHECK(resends == wotm_net::PromoteRetry::kMaxRetries && exhausted);
+        CHECK(resends == wotm_net::PromoteRetry::kMaxRetries && exhausted && !retry.active());
         CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // Demoted member retrying promotion after a pause asks the copy for a fresh state (requestPromoteState / Promote{kNoFrame})
+    // instead of resuming 30 s+ behind, restores it near live, and promotes back cleanly.
+    TEST(demoted_member_promote_retry_requests_fresh_state_from_copy)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.clockBehindMs = 800;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "demote=1"});
+        WorldMember *ana = members[0].get(), *bia = members[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
+
+        // Stall Bia's hashes/proposals so the server demotes her instead of taking her out
+        bia->pace = std::chrono::milliseconds(120);
+        CHECK(waitFor([&] { return bia->client.demotedAt() != MatchClient::kNoFrame; }, 15000));
+        CHECK(!bia->client.demotedForGood());
+
+        // Let the fight advance well past Bia's paused frame, then request a fresh state from the copy
+        const uint32_t beforeAsk = static_cast<uint32_t>(copy->frame);
+        CHECK(waitFor([&] { return copy->frame > beforeAsk + 60u; }, 10000));
+        const uint32_t askedAfter = static_cast<uint32_t>(copy->frame);
+        bia->pace = std::chrono::milliseconds(5);
+        bia->client.requestPromoteState();
+        std::vector<uint8_t> got;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return bia->client.snapshot(got, from); }, 15000));
+        CHECK(from >= askedAfter && got == copy->state);
+        bia->client.restored(from);
+        bia->client.promote(static_cast<uint32_t>(copy->frame));
+        CHECK(waitFor([&] { return copy->frame > from + 90u; }, 10000));
+        CHECK(bia->client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
     }
 
     TEST(promote_watch_turbo_uses_server_seal_period)
@@ -13819,6 +13852,66 @@ namespace
         f.bia->client.repaired(snapFrame);
         CHECK(waitFor([&] { return f.copy->frame > target + 90u; }, 10000));
         CHECK(f.bia->client.status() == MatchClient::Status::Running);
+    }
+
+    // InputTimeline::keptFrom tracks discarded frames, and a repair arriving while an existing transfer is > 256 frames old
+    // must trigger a fresh transfer so the member does not run catch-up on discarded neutral inputs and get taken out.
+    TEST(repair_sharing_stale_transfer_starts_fresh_transfer_and_succeeds)
+    {
+        wotm_net::InputTimeline tl(2, 2);
+        for (uint32_t f = 2; f < 400; ++f)
+        {
+            tl.set(0, f, pressed(1));
+            tl.set(1, f, pressed(2));
+        }
+        CHECK(tl.keptFrom() == 0u);
+        tl.discardBefore(300u);
+        CHECK(tl.keptFrom() == 300u);
+
+        RepairFight f([](ServerConfig &c) {
+            c.snapshotTimeoutMs = 30000;
+            c.repairLoadMs = 15000;
+        });
+        // Pause copy donor answers and join a slow joiner so an active transfer sits open past 256 frames
+        f.copy->answerAsks = false;
+        LineSocket jline;
+        CHECK(joinWorld(jline, f.cfg.port, "Cy", 4) == "JOINED WRLD");
+        const auto jmatch = p::keyValues(p::words(readUntil(jline, "MATCH")));
+        auto cy = std::make_unique<WorldMember>();
+        cy->joiner = true;
+        std::string err;
+        CHECK(cy->client.start(joinerConfig(f.cfg, jmatch), err) && cy->client.waitStarted(5000));
+        CHECK(waitFor([&] { return f.copy->client.snapshotAsked() != MatchClient::kNoFrame; }, 10000));
+        const uint32_t oldAsked = f.copy->client.snapshotAsked();
+
+        // Advance > 270 frames so Bia's waitFrame discards inputs before oldAsked
+        CHECK(waitFor([&] { return f.bia->frame > oldAsked + 270u && f.copy->frame > oldAsked + 270u; }, 20000));
+        CHECK(!f.bia->client.inputsKeptFrom(oldAsked));
+
+        // Now Bia desyncs and copy answers fresh asks: server must start a fresh transfer instead of reusing oldAsked
+        f.copy->answerAsks = true;
+        const uint32_t snapFrame = f.stateForBia();
+        CHECK(snapFrame > oldAsked + 180u);
+        CHECK(f.bia->client.inputsKeptFrom(snapFrame));
+        f.bia->wrongFrom = MatchClient::kNoFrame;
+        f.bia->client.restored(snapFrame);
+        f.bia->client.repaired(snapFrame);
+        CHECK(waitFor([&] { return f.copy->frame > snapFrame + 90u; }, 10000));
+        CHECK(f.bia->client.status() == MatchClient::Status::Running && !f.ana->failed && !f.copy->failed);
+    }
+
+    // cancelRepair clears repairPending_ (on demotion or stayThin) so waitFrame resumes discarding old inputs instead of leaking forever
+    TEST(repair_client_cancel_repair_resumes_input_discard)
+    {
+        RepairFight f([](ServerConfig &c) { c.repairLoadMs = 20000; });
+        const uint32_t snapFrame = f.stateForBia();
+        const uint32_t target1 = snapFrame + 280u;
+        CHECK(waitFor([&] { return f.bia->frame >= target1; }, 15000));
+        CHECK(f.bia->client.inputsKeptFrom(snapFrame));
+        f.bia->client.cancelRepair();
+        const uint32_t target2 = target1 + 16u;
+        CHECK(waitFor([&] { return f.bia->frame >= target2; }, 10000));
+        CHECK(!f.bia->client.inputsKeptFrom(snapFrame));
     }
 }
 

@@ -989,6 +989,7 @@ namespace wotm_rollback
         hybrid::g_deferSince = hybrid::kNone;
         std::fill(hybrid::g_slotFrame.begin(), hybrid::g_slotFrame.end(), hybrid::kNone);
         g_redo = hybrid::g_resume = false;
+        hybrid::g_skipSamples = 0;
         hybrid::g_hashed = frame ? frame - 1u : hybrid::kNone;
         hybrid::g_frameValid = false;
     }

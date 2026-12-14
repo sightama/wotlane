@@ -870,6 +870,7 @@ namespace wotm_net
         // given the copy's state as a joiner, and checked as one (checkJoiner) until its hashes match the room's again; false: taken out
         bool repair(Match &m, int slot, uint32_t frame, const std::string &blocks);
         static constexpr int kRepairMs = 60000;
+        static constexpr uint32_t kRepairMaxTransferAge = 180u;   // active transfer older than this (well below client's 256-frame discard window) is not shared by a repair or promote retry
         void send(PeerRef peer, uint8_t channel, const std::vector<uint8_t> &data, bool reliable);
         // whether the peer's connection took everything sent to it so far: a WebSocket has nothing queued, an ENet peer no reliable data
         // waiting for its window (the state's parts go to a joiner only as fast as its connection takes them)

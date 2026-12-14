@@ -279,14 +279,31 @@ namespace wotm_dropin
         g_repairBase.clear();
         g_promoteRetry.disarm();
         g_phase = Phase::Off;
+        wotm_sync::g_net->cancelRepair();
         wotm_sync::g_net->setThin(true);
         wotmThinStay(rdram);
     }
 
+    // packs the fight's first frame with zstd so a repair-capable or demote-capable member can decode the copy's delta mid-fight
+    // without keeping 49 MB raw
+    void packRepairBase(const rb::Snapshot &s)
+    {
+        if (!(g_repairCapable || wotmDemoteCapable()) || !g_repairBase.empty())
+            return;
+        const auto t0 = clk::now();
+        if (g_repairBase.pack(s))
+            std::fprintf(stderr, "[dropin] repair base kept: %.1f KB from %.1f KB (%.1f ms)\n",
+                         g_repairBase.compressedBytes() / 1024.0, g_repairBase.rawBytes() / 1024.0, ms(t0, clk::now()));
+        else
+            std::fprintf(stderr, "[dropin] repair base failed to pack; repair disabled\n");
+    }
+
     // a demoted member whose device is slower than real time pauses its game on the full-rate stream for 30 s and retries catch-up
-    // (section 8.2), unless stays=1 (demotedForGood) or retries are exhausted, in which case it stays on the stream permanently
+    // (section 8.2), asking the copy for a fresh state instead of resuming 30 s+ behind, unless stays=1 (demotedForGood) or retries
+    // are exhausted, in which case it stays on the stream permanently
     void pauseDemoteOrStay(uint8_t *rdram, uint32_t frame, uint32_t gap, const std::string &why)
     {
+        using Status = wotm_net::MatchClient::Status;
         if (!g_demoted || !g_demoteRetry.canRetry(wotm_sync::g_net->demotedForGood()))
             return stayThin(rdram, why);
         g_demoteRetry.recordRetry();
@@ -297,6 +314,55 @@ namespace wotm_dropin
             return;
         if (wotm_sync::g_net->demotedForGood())
             return stayThin(rdram, "demoted again within 30 s");
+        if (!g_repairBase.empty())
+        {
+            const auto t0 = clk::now();
+            wotm_sync::g_net->requestPromoteState();
+            std::vector<uint8_t> bytes;
+            uint32_t stateFrame = 0;
+            bool got = false;
+            wotm_net::StateWaitWatch waitWatch;
+            waitWatch.reset(0.0, wotm_sync::g_net->snapshotBytesReceived());
+            while (!(got = got || wotm_sync::g_net->snapshot(bytes, stateFrame)) || !wotmSoundStreamsLoaded())
+            {
+                if (wotm_sync::stopRequested())
+                    return;
+                if (wotm_sync::g_net->status() != Status::Running)
+                    return wotm_sync::netFail(wotm_sync::g_net->message());
+                if (wotm_sync::g_net->demotedForGood())
+                    return stayThin(rdram, "demoted again within 30 s");
+                if (!got && waitWatch.timedOut(ms(t0, clk::now()), wotm_sync::g_net->snapshotBytesReceived()))
+                    return stayThin(rdram, "fresh copy state for demotion retry did not arrive in time");
+                if (!wotmThinStep())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            const auto t1 = clk::now();
+            rb::Snapshot firstFrame;
+            if (!g_repairBase.unpack(firstFrame))
+                return stayThin(rdram, "first-frame base for demotion retry could not be unpacked");
+            rb::Snapshot s;
+            std::string err;
+            if (!wotm::dropin::decode(wotm_rollback::g_state, firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, err) ||
+                s.frame != stateFrame)
+                return stayThin(rdram, "fresh copy state for demotion retry can't be read (" + err + ")");
+            const uint32_t pc = wotm_rollback::g_ctx->pc;
+            if (!wotm_rollback::g_state.load(s))
+            {
+                wotm_rollback::g_state.load(firstFrame);
+                return stayThin(rdram, "fresh copy state for demotion retry can't be restored on this PC");
+            }
+            if (const std::string bad = outOfRange(pc); !bad.empty())
+            {
+                wotm_rollback::g_state.load(firstFrame);
+                return stayThin(rdram, "fresh copy state for demotion retry has values this game can't use (" + bad + ")");
+            }
+            wotm_sync::g_net->restored(s.frame);
+            wotm_rollback::droppedIn(s.frame);
+            wotm_sync::g_netHashFrom = (s.frame / wotm_sync::kNetHashFrames + 1u) * wotm_sync::kNetHashFrames;
+            frame = s.frame;
+            std::fprintf(stderr, "[dropin] demotion: restored fresh copy state of frame %u (%zu bytes, waited %.0f ms, restore %.1f ms)\n",
+                         s.frame, bytes.size(), ms(t0, t1), ms(t1, clk::now()));
+        }
         const auto now = clk::now();
         const uint32_t newest = wotm_sync::g_net->firstMissing();
         const uint32_t newGap = newest > frame ? newest - frame : 0u;
@@ -311,25 +377,14 @@ namespace wotm_dropin
         wotmThinStep();
     }
 
-    // packs the fight's first frame with zstd so a repair-capable member can decode the copy's delta mid-fight without keeping 49 MB raw
-    void packRepairBase(const rb::Snapshot &s)
-    {
-        if (!g_repairCapable || !g_repairBase.empty())
-            return;
-        const auto t0 = clk::now();
-        if (g_repairBase.pack(s))
-            std::fprintf(stderr, "[dropin] repair base kept: %.1f KB from %.1f KB (%.1f ms)\n",
-                         g_repairBase.compressedBytes() / 1024.0, g_repairBase.rawBytes() / 1024.0, ms(t0, clk::now()));
-        else
-            std::fprintf(stderr, "[dropin] repair base failed to pack; repair disabled\n");
-    }
-
     // a repaired member loads the copy's state at a frame boundary, drops kept rollback states and predictions, and runs unpaced to its present
     void restoreRepairState(uint8_t *rdram, const std::vector<uint8_t> &bytes, uint32_t stateFrame)
     {
         (void)rdram;
         if (g_repairBase.empty())
             return giveUp("this PC has no first-frame base to apply the copy's repair state; join again");
+        if (!wotm_sync::g_net->inputsKeptFrom(stateFrame))
+            return giveUp("the copy's repair state is older than this PC's kept inputs; join again");
         const auto t0 = clk::now();
         rb::Snapshot firstFrame;
         if (!g_repairBase.unpack(firstFrame))
@@ -343,16 +398,14 @@ namespace wotm_dropin
             return giveUp("the copy's repair state frame did not match; join again");
         const auto t2 = clk::now();
         const uint32_t pc = wotm_rollback::g_ctx->pc;
-        rb::Snapshot before;
-        wotm_rollback::g_state.save(before, wotm_sync::g_index);
         if (!wotm_rollback::g_state.load(s))
         {
-            wotm_rollback::g_state.load(before);
+            wotm_rollback::g_state.load(firstFrame);
             return giveUp("the copy's repair state can't be restored on this PC; join again");
         }
         if (const std::string bad = outOfRange(pc); !bad.empty())
         {
-            wotm_rollback::g_state.load(before);
+            wotm_rollback::g_state.load(firstFrame);
             return giveUp("the copy's repair state has values this game can't use (" + bad + "); join again");
         }
         g_restoredAt = clk::now();
@@ -659,6 +712,7 @@ namespace wotm_dropin
                 g_promoteRetry.disarm();
                 g_repairing = false;
                 g_repairWatch.cancel();
+                wotm_sync::g_net->cancelRepair();
                 g_demoted = true;
                 g_restoredAt = now;
                 g_restoredFrame = frame;
@@ -718,17 +772,10 @@ namespace wotm_dropin
         }
         if (g_promoteRetry.active())
         {
-            std::vector<uint8_t> scene;
-            uint32_t sf = 0;
-            uint8_t ss = 0;
-            const bool saw = wotm_sync::g_net->takeScene(sf, scene, &ss);
-            const auto act = g_promoteRetry.poll(saw, ms(g_firstFrameAt, clk::now()));
+            const auto act = g_promoteRetry.step(*wotm_sync::g_net, frame, ms(g_firstFrameAt, clk::now()));
             if (act == wotm_net::PromoteRetry::Action::Resend)
-            {
                 std::fprintf(stderr, "[dropin] stream-first: stream still arriving after promote; resending promote at frame %u (retry %u)\n",
                              frame, g_promoteRetry.retries());
-                wotm_sync::g_net->promote(frame);
-            }
             else if (act == wotm_net::PromoteRetry::Action::Exhausted)
             {
                 std::fprintf(stderr, "[dropin] stream-first: server still sending stream after %u promote retries; falling back to stream\n",

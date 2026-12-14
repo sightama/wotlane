@@ -1030,6 +1030,20 @@ namespace wotm_net
         if (cfg_.dropPromote)
             return;
         Slot &s = m.slots[static_cast<size_t>(si)];
+        if (frame == kNoFrame)
+        {
+            // Demoted seat retrying promotion after a pause on the stream: ask the copy for a fresh state instead of resuming 30 s+ behind
+            if (!s.promote || !s.thin || s.bot || s.gone || !refereeOf(m))
+                return;
+            s.hasState = false;
+            s.stateSent = 0;
+            const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+            log("lobby %s: %s asks for the copy's fresh state to retry promotion", l.code.c_str(), s.name.c_str());
+            const bool transferTooOld = m.transfer.active && m.inputs.firstMissing() > m.transfer.asked + kRepairMaxTransferAge;
+            if (!(m.transfer.active && !m.transfer.complete && !m.transfer.unwanted) || transferTooOld)
+                beginTransfer(m);
+            return;
+        }
         const uint32_t sealedEnd = m.inputs.firstMissing();
         // one promotion, of a seat that has the state, at a frame near the sealed ones
         if (!s.promote || !s.thin || !s.hasState || s.bot || s.gone || (frame >= sealedEnd && frame - sealedEnd > kHashAheadMax) ||
@@ -1070,7 +1084,7 @@ namespace wotm_net
     {
         Slot &s = m.slots[si];
         auto &c = m.clock;
-        if (!s.streamable || s.thin || !cfg_.thinStream || !m.clock.on || cfg_.spectateDelayMs > 0 || !refereeOf(m) || si >= proto::kSceneSeats)
+        if (!s.streamable || s.thin || s.repairing || !cfg_.thinStream || !m.clock.on || cfg_.spectateDelayMs > 0 || !refereeOf(m) || si >= proto::kSceneSeats)
             return false;
         const Clock::time_point now = Clock::now();
         const bool again = s.demotedAt != Clock::time_point{} && now - s.demotedAt < std::chrono::milliseconds(kRedemoteMs);
@@ -5282,7 +5296,8 @@ namespace wotm_net
         log("lobby %s: DESYNC frame %u: %s's state differs from the copy's: repaired with the copy's state%s%s", l.code.c_str(), frame,
             s.name.c_str(), blocks.empty() ? "" : "; blocks ", blocks.c_str());
         diagEvent(l, "event=repair player=" + s.name + " frame=" + std::to_string(frame) + " blocks=" + blocks);
-        if (!(m.transfer.active && !m.transfer.complete && !m.transfer.unwanted))
+        const bool transferTooOld = m.transfer.active && m.inputs.firstMissing() > m.transfer.asked + kRepairMaxTransferAge;
+        if (!(m.transfer.active && !m.transfer.complete && !m.transfer.unwanted) || transferTooOld)
             beginTransfer(m);
         return true;
     }
