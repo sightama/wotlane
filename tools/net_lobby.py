@@ -174,6 +174,8 @@ def match_env(match, host):
         env['WOTM_NETWATCH'] = '1'
     if match.get('clock') == '1':   # a fight on the server clock (docs/ONLINE.md "The server clock")
         env['WOTM_NETCLOCK'] = '1'
+    if 'rbk' in match:   # how many frames rollback may wait to correct a wrong stick or mouse (docs/ONLINE.md "Rollback")
+        env['WOTM_ROLLBACK_DEFER'] = match['rbk']
     return env
 
 

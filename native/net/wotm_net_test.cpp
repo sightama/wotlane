@@ -1604,6 +1604,43 @@ namespace
         CHECK(!p.used(5, 0, s) && !p.used(6, 1, s));
     }
 
+    // check() names the first wrong frame and whether a wrong prediction differs in its buttons (a press or a release), and keeps the
+    // wrong ones (a correction of the sticks and the mouse may wait): the frame stays unconfirmed until dropFrom, at the rollback
+    TEST(predictions_check_tells_buttons_from_sticks_and_keeps_the_wrong_ones)
+    {
+        PredictedInputs p;
+        Arrived a;
+        PadState stick = pressed(4);
+        for (uint32_t f = 11; f < 15; ++f)
+            p.predicted(f, 1, pressed(4));
+        a.in[{1, 11}] = pressed(4);   // right: dropped
+        stick.lx = 200;
+        a.in[{1, 12}] = stick;        // wrong in the stick only
+        PredictedInputs::Wrong w = p.check(a);
+        CHECK(w.frame == 12u && !w.buttons);
+        CHECK(p.oldest() == 12u);     // kept: frame 12 is not confirmed until it is redone
+        a.in[{1, 13}] = pressed(5);   // a wrong button later
+        w = p.check(a);
+        CHECK(w.frame == 12u && w.buttons);
+        p.dropFrom(w.frame);          // the rollback redoes 12 on: their predictions are recorded anew
+        CHECK(p.oldest() == PredictedInputs::kNone);
+        CHECK(p.check(a).frame == PredictedInputs::kNone);
+    }
+
+    // a wrong prediction is corrected at the next boundary when it differs in a button, at a lockstep point (a dialog) or with no wait
+    // (defer 1); one wrong only in the sticks, the mouse or the camera settings waits until `defer` frames have run since it was seen
+    TEST(predictions_a_wrong_stick_waits_its_frames_and_a_wrong_button_does_not)
+    {
+        using W = PredictedInputs::Wrong;
+        const uint32_t none = PredictedInputs::kNone;
+        CHECK(!wotm_net::correctNow(W{10, false}, 12, none, 3, false));   // seen now: waits
+        CHECK(!wotm_net::correctNow(W{10, false}, 13, 12, 3, false));
+        CHECK(wotm_net::correctNow(W{10, false}, 14, 12, 3, false));      // 3 frames since: now
+        CHECK(wotm_net::correctNow(W{10, true}, 12, none, 3, false));     // a button: at once
+        CHECK(wotm_net::correctNow(W{10, false}, 12, none, 1, false));    // no wait asked
+        CHECK(wotm_net::correctNow(W{10, false}, 12, none, 3, true));     // a lockstep point
+    }
+
     // the frames a rollback goes back over are recorded anew: clear() forgets everything (a barrier: stage load)
     TEST(predictions_clear_forgets_them)
     {
@@ -1664,6 +1701,23 @@ namespace
         CHECK(wotm_net::affordableWindow(FrameCosts{5.8, 1.4, 1.4, 5.5, 0.1}, f60, 0) == 0u);   // rollback off
     }
 
+    // With corrections of the sticks and the mouse waiting `defer` frames (WOTM_ROLLBACK_DEFER), those roll back a frame in `defer` but
+    // go back defer - 1 frames further; a changed button still rolls back at once. The share of frames where a button changed (`buttons`,
+    // 1 until measured: as many as any change) keeps a window that buttons alone overload from being chosen
+    TEST(window_affordable_counts_corrections_that_wait)
+    {
+        using wotm_net::FrameCosts;
+        const double f30 = 1000.0 / 30.0;
+        const FrameCosts quiet{7.5, 0.3, 0.3, 7.5, 0.5, 0.05};   // Chrome on a quiet M1 Max, 8 monsters: sticks and mice on half the frames
+        CHECK(wotm_net::affordableWindow(quiet, f30, 6) == 2u);       // corrected at once: 23.1 at 2, 30.6 at 3
+        CHECK(wotm_net::affordableWindow(quiet, f30, 6, 1) == 2u);
+        CHECK(wotm_net::affordableWindow(quiet, f30, 6, 3) == 4u);    // waiting 3: 26.0 at 4, 30.5 at 5
+        const FrameCosts buttons{7.5, 0.3, 0.3, 7.5, 0.5, 0.5};   // every change a button: waiting saves nothing
+        CHECK(wotm_net::affordableWindow(buttons, f30, 6, 3) == 2u);
+        FrameCosts unmeasured{7.5, 0.3, 0.3, 7.5};                // nothing measured yet: every change counts as a button
+        CHECK(wotm_net::affordableWindow(unmeasured, f30, 6, 3) == wotm_net::affordableWindow(unmeasured, f30, 6, 1));
+    }
+
     // The window a PC declares follows what it can afford: down at once (an over-budget PC slows the match), up only after two windows in
     // a row with room (a single quiet window doesn't move it)
     TEST(window_chooser_drops_at_once_and_rises_after_two_windows)
@@ -1709,6 +1763,12 @@ namespace
         CHECK(wotm_net::capThatFits(6, 4) == 1u);
         CHECK(wotm_net::capThatFits(6, 3) == 0u);   // no room for a window: rollback off
         CHECK(wotm_net::capThatFits(3, 20) == 3u);
+        // a wrong stick waiting k frames (WOTM_ROLLBACK_DEFER) goes back k - 1 frames further: the ring holds cap + 1 + k states
+        CHECK(wotm_net::capThatFits(6, 11, 3) == 6u);
+        CHECK(wotm_net::capThatFits(6, 9, 3) == 4u);
+        CHECK(wotm_net::capThatFits(6, 6, 3) == 1u);
+        CHECK(wotm_net::capThatFits(6, 5, 3) == 0u);
+        CHECK(wotm_net::capThatFits(6, 9, 1) == wotm_net::capThatFits(6, 9));
     }
 
     // the window answers a frame's cost at once, not only every 300 frames: once the last kFrames frames (played and redone on the game
@@ -10571,6 +10631,7 @@ namespace
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
         CHECK(fight.count("clock") && fight.at("clock") == "1");
+        CHECK(fight.count("rbk") && fight.at("rbk") == std::to_string(cfg.rollbackDefer));   // how long a wrong stick may wait (rollback)
         auto copy = playCopy(starts.wait());
         CHECK(waitFor([&] { return ana->frame > 60; }, 10000));
         const double fps = framesPerSecond(*ana, 2000);

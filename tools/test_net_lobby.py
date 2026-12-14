@@ -46,7 +46,10 @@ class MatchEnvTest(unittest.TestCase):
         match['clock'] = '1'   # a fight on the server clock: the game proposes its inputs and takes its own seat's from the server
         self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_NETCLOCK'], '1')
         self.assertGreaterEqual(net_lobby.WIRE, 6)   # wire level 6 added the server clock (proto::kWireClock)
-        del match['clock']
+        self.assertNotIn('WOTM_ROLLBACK_DEFER', net_lobby.match_env(match, '127.0.0.1'))
+        match['rbk'] = '3'   # how many frames rollback may wait to correct a wrong stick or mouse (the server's --rollback-defer)
+        self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_ROLLBACK_DEFER'], '3')
+        del match['clock'], match['rbk']
         self.assertNotIn('WOTM_NETCLOCK', net_lobby.match_env(match, '127.0.0.1'))
         del match['bots'], match['join']
         env = net_lobby.match_env(match, '127.0.0.1')
