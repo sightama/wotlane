@@ -293,6 +293,7 @@ namespace wotm_net
             // a stream-first joiner (Conn::promote): seated as a thin player, its game takes the state all the same and catches up
             // hidden; its Promote makes the seat one that runs the game, a joiner again until its hashes match the room's (checkJoiner)
             bool promote = false;
+            uint32_t promotedFrom = 0;   // the frame it promoted at: only its hashes from there check it (checkJoiner)
             // its state hashes for frames before this go to the joiner's check (checkJoiner), not the room's (kNoFrame: all of them)
             uint32_t hashFrom = 0;
             std::map<uint32_t, uint64_t> joinerHashes;   // a joiner's hashes waiting for the room's
@@ -623,7 +624,8 @@ namespace wotm_net
         // with rollback sends inputs past it by its window) it is seated (Takeover); further behind the room would wait for it, so it is
         // not yet (it says ready again)
         void onReady(Match &m, int si, uint32_t frame);
-        // a stream-first joiner seated thin says its game holds the sealed frames (`frame`, within kHashAheadMax of them; once): its seat
+        // a stream-first joiner seated thin says its game holds the sealed frames (`frame`, from kReadyCheckedLag behind them to
+        // kHashAheadMax past; once): its seat
         // runs the game from there, a joiner whose state is checked (checkJoiner) before its hashes join the quorum
         void onPromote(Match &m, int si, uint32_t frame);
         static constexpr uint32_t kReadyLag = 12;

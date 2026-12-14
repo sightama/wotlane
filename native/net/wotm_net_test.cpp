@@ -11947,12 +11947,45 @@ namespace
         ThinPlayer tia;
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
-        tia.play(tia.client.firstMissing());
+        const uint32_t start = tia.client.firstMissing();   // its ThinStart
+        tia.play(start);
         CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));   // seated at once, as a thin player
         std::vector<uint8_t> state;
         uint32_t from = 0;
         CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 10000));   // and the copy gives it the state
+        PadState s;
+        CHECK(waitFor([&] { return tia.client.arrived(0, start + 1u, s) && tia.client.arrived(0, from, s); }, 5000));   // its inputs, unbroken
         CHECK(copy->answered >= 1 && !state.empty() && tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
+    // being sealed when it came: its inputs then start at the state's frame, so its game can run from there
+    TEST(stream_first_joiner_sharing_a_transfer_gets_inputs_from_the_states_frame)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, b, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->answerDelay = std::chrono::milliseconds(5000);   // a slow upload: the transfer stays open
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");   // its transfer asks for the state about 2 s ahead (kClockLeadMs)
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // past that frame
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) && tia.client.waitStarted(5000));
+        tia.play(tia.client.firstMissing());
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 15000));
+        PadState s;   // Ana's input at the state's frame, as the copy ran it (what its game will run from)
+        CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
+        const std::vector<PadState> ran = copy->inputsOf(from);   // (it waits up to 3 s for the copy to run that frame)
+        CHECK(!ran.empty() && tia.client.input(0, from) == ran.at(0));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
     }
 
     // a client below proto::kWireStreamFirst that says promote=1 joins as a member that takes the state before its seat, as before
@@ -12037,13 +12070,48 @@ namespace
         CHECK(j.tia.client.localPlayer() == static_cast<int>(j.seat) && j.takeover != MatchClient::kNoFrame && !j.ana->failed && !j.copy->failed);
     }
 
+    // a promotion that names a frame well behind the frames sealed (more than Server::kReadyCheckedLag) is ignored too: the seat stays
+    // a thin player's
+    TEST(stream_first_joiner_stale_promote_is_ignored)
+    {
+        StreamFirstJoin j;
+        j.tia.client.promote(static_cast<uint32_t>(j.copy->frame) - 200u);
+        const uint32_t at = j.ahead();
+        j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);
+        CHECK(waitFor([&] { return j.copy->frame > at + 2u * WorldMember::kHashEvery; }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(j.tia.client.status() == MatchClient::Status::Running && !j.ana->failed && !j.copy->failed);
+    }
+
+    // only hashes of frames at or past its promotion check a promoted joiner: the room's hashes of frames before it (which a client
+    // could have kept) do not make it a member, so a differing one after still refuses it as a joiner rather than counting as a vote
+    TEST(stream_first_joiner_is_checked_from_its_promotion_on)
+    {
+        StreamFirstJoin j;
+        CHECK(waitFor([&] { return j.copy->frame > j.takeover + 4u * WorldMember::kHashEvery; }, 10000));   // hash frames after its takeover
+        const uint32_t now = static_cast<uint32_t>(j.copy->frame);
+        const uint32_t old = (j.takeover / WorldMember::kHashEvery + 1u) * WorldMember::kHashEvery;   // after its takeover
+        CHECK(old + 2u * WorldMember::kHashEvery < now);
+        const uint32_t at = j.ahead();
+        j.tia.client.promote(at);
+        for (uint32_t f = old; f < now; f += WorldMember::kHashEvery)   // before its promotion: no check
+            j.tia.client.sendHash(f, j.copy->hashOf(f));
+        j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);
+        CHECK(waitFor([&] { return j.tia.client.status() == MatchClient::Status::Rejected; }, 10000));
+        CHECK(!j.ana->failed && !j.copy->failed);
+    }
+
     // a promotion that names a frame far past the frames sealed (Server::kHashAheadMax) is ignored: the seat stays a thin player's, still
     // to be promoted, and a promotion at the sealed frames then checks it as any
     TEST(stream_first_joiner_promote_far_ahead_is_ignored)
     {
         StreamFirstJoin j;
         j.tia.client.promote(static_cast<uint32_t>(j.copy->frame) + 4000u);
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const uint32_t ignored = j.ahead();
+        j.tia.client.sendHash(ignored, j.copy->hashOf(ignored) + 1u);   // still a thin seat's: counts for nothing
+        CHECK(waitFor([&] { return j.copy->frame > ignored + 2u * WorldMember::kHashEvery; }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(j.tia.client.status() == MatchClient::Status::Running);
         const uint32_t at = j.ahead();
         j.tia.client.promote(at);
         j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);

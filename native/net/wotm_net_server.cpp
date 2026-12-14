@@ -953,6 +953,7 @@ namespace wotm_net
         s.joiner = false;
         s.joined = false;
         s.thin = s.promote = false;
+        s.promotedFrom = 0;
         s.scenePack.reset(), s.packSeat = 0xFF, s.sceneOut.clear(), s.scenePart = 0, s.sceneFrame = kNoFrame;   // its next holder's frames start alone
         s.ownFrom = s.stateSent = s.hashFrom = s.lastHash = 0;
         s.hasState = false;
@@ -1023,12 +1024,15 @@ namespace wotm_net
         Slot &s = m.slots[static_cast<size_t>(si)];
         const uint32_t sealedEnd = m.inputs.firstMissing();
         // one promotion, of a seat that has the state, at a frame near the sealed ones
-        if (!s.promote || !s.thin || !s.hasState || s.bot || s.gone || (frame >= sealedEnd && frame - sealedEnd > kHashAheadMax))
+        if (!s.promote || !s.thin || !s.hasState || s.bot || s.gone || (frame >= sealedEnd && frame - sealedEnd > kHashAheadMax) ||
+            frame + kReadyCheckedLag < sealedEnd)
             return;
         // it runs the game from here, but its state is checked as any joiner's before its hashes count: until kJoinerChecks of them past
         // its takeover match the room's (checkJoiner) it is a joiner, outside the quorum, and one that differs refuses it
         const uint32_t from = std::max(frame, sealedEnd);
         s.thin = s.promote = false;
+        s.promotedFrom = from;
+        s.scenePack.reset(), s.packSeat = 0xFF, s.sceneOut.clear(), s.scenePart = 0, s.sceneFrame = kNoFrame;   // no more of the stream
         s.joiner = true;
         s.hashFrom = kNoFrame;
         s.hashesMatched = 0;
@@ -1066,7 +1070,8 @@ namespace wotm_net
             }
             if (!s.checked || it->first > s.matchedThrough)   // the same frame again is no new check
             {
-                if (it->first >= s.ownFrom)   // the checks that make it a member: after its takeover (kNoFrame before it)
+                if (it->first >= std::max(s.ownFrom, s.promotedFrom))   // the checks that make it a member: after its takeover (kNoFrame before
+                                                                        // it), and a promoted one's after its promotion
                     ++s.hashesMatched;
                 s.matchedThrough = it->first;
                 s.checked = true;
@@ -1141,14 +1146,16 @@ namespace wotm_net
         sendStartAndDrops(m, s);
         if (s.thin)   // no state: its inputs from the frame being sealed, which it is told (its timeline starts there)
         {
-            const uint32_t from = m.inputs.firstMissing();
+            // a stream-first joiner's game takes the state all the same: one on its way already may be of an earlier frame, so its
+            // inputs start there (a new one is asked past the frame being sealed: beginTransfer leaves its start)
+            const bool shares = s.promote && m.transfer.active && !m.transfer.complete && !m.transfer.unwanted;
+            const uint32_t from = shares ? std::min(m.inputs.firstMissing(), m.transfer.asked) : m.inputs.firstMissing();
             s.need.assign(m.slots.size(), from);
             s.sent = s.need;
             send(s.peer, proto::kControl, proto::encode(proto::ThinStart{from}), true);
             if (!s.promote)
                 return;
-            // a stream-first joiner's game takes the state all the same (its inputs from the frame being sealed cover the state's frame)
-            if (m.transfer.active && !m.transfer.complete && !m.transfer.unwanted)
+            if (shares)
                 s.stateSent = 0;
             else
                 beginTransfer(m);
@@ -1440,8 +1447,11 @@ namespace wotm_net
         t.reachedAt = {};
         for (Slot *s : waiting)
         {
-            s->need.assign(m.slots.size(), t.asked);
-            s->sent = s->need;
+            if (!s->promote)   // a stream-first joiner's inputs already run from before the frame asked (attachJoiner)
+            {
+                s->need.assign(m.slots.size(), t.asked);
+                s->sent = s->need;
+            }
             s->stateSent = 0;
         }
         std::string names;
