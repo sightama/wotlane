@@ -1,0 +1,50 @@
+// ABOUTME: Level patches (mods/<mod>/levels/<STAGE>.json, MODS.md "Level patches"), pure part: applies a parsed patch to the stage
+// ABOUTME: image in guest RAM (move, turn, delete, copy, hp, scale, traffic, grid, walls, clear, net cuts), as tools/lvl.py patch does.
+#pragma once
+#include "wotm_json.hpp"
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+// Defined in wotm_levelpatch.cpp, compiled on its own with strict float rules like wotm_stagemap.cpp: what it computes is written to
+// guest RAM, so every build and every machine must get the same bits. Link wotm_levelpatch.cpp, wotm_json.cpp and wotm_detmath.cpp.
+namespace wotm::levelpatch
+{
+constexpr uint32_t kBase = 0xA00000u;          // the stage image (file zero), as linked and relocated at dbInitDb entry
+constexpr uint32_t kNgpCeiling = 0x1F10000u;   // end of the region of the stage's NGP and the menu
+// The arena for new nodes: 4 MB right under the big-fight tables' page (wotm_bigfight.hpp kBase = 0x3BFE000), at the same address in
+// every build (64 MB games and the 128 MB server copy), so every peer writes the same pointers. 4 MB, not upstream's 8, so a 16-monster
+// fight's files (CENTRAL: up to 0x3460100) end under it; the 128 MB copy puts a file that would start past 0x37FE000 above the 64 MB
+// layout (wotm_bigfight.hpp kSpillMargin), so its load reaches the arena exactly when the games' does. The runtime refuses a patch when the
+// stage's loads reach it.
+constexpr uint32_t kArenaSize = 0x400000u, kArena = 0x3BFE000u - kArenaSize, kArenaEnd = kArena + kArenaSize;
+
+// The traffic and pedestrian path nets (PathNet::fodder and ::ped) in guest RAM, which the patch cuts around each moved, turned or
+// copied collision box; 0 = no net
+struct Nets { uint32_t fodder = 0, ped = 0; };
+struct Options
+{
+    bool shallow = false;   // WOTM_LEVELPATCH_SHALLOW: a copy shares all but the handle and the top state pair (diagnostic)
+    Nets nets;
+};
+
+struct Result
+{
+    bool loaded = false;                    // the image at kBase has a collision grid; false: nothing was applied
+    std::map<std::string, int> stats;       // the counts lvl.py patch prints ("moved 2, copies 1, ...")
+    std::vector<std::string> log;           // a line per skipped entry or part, the grid/walls/clear lines, the net cuts
+    std::vector<std::string> pathLines;     // a line per collision path redone (WOTM_LEVELPATCH=2)
+    std::string before, after;              // the collision check of the whole grid before and after the patch
+    std::vector<uint32_t> wraps;            // the GROUPs the copies made: child 0 is the original, the others its copies
+    std::vector<uint32_t> hpNodes;          // the DESTRUCTIBLEs "hp" set
+    uint32_t arenaTop = kArena;             // the arena's first free byte
+};
+
+// Applies `patch` (a parsed levels/<STAGE>.json) to the stage image at kBase in `ram` (the runtime's guest RAM, or a buffer of the
+// 64 MB layout in the tests). Allocations start at kArena; every byte from kArena to the end of arenaTop's 4 KB page is written
+// (zero where no node is), so what an earlier load left there never shows; the bytes past that page are left as they were. Never
+// throws: a refused part is a log line.
+Result apply(uint8_t *ram, const json::Value &patch, const Options &opt = {});
+}

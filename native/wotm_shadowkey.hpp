@@ -6,10 +6,15 @@
 
 namespace wotm::shadowkey {
 
-// f * scale to the nearest integer (one float instruction, f32.nearest in wasm); every NaN and infinity to one value apart from numbers
+// f * scale to the nearest integer, halves up, in any floating-point rounding mode: from 2^23 on every float is an integer already, and
+// below it x + 0.5 is exact in double, so neither the addition nor floor or the conversion rounds (f64 ops in wasm, where llround is a
+// library call; the key's scales are powers of two, so f * scale is exact too); every NaN and infinity to one value apart from
+// numbers
 inline int64_t quant(float f, float scale) {
     const float x = f * scale;
-    return std::isfinite(x) && std::fabs(x) < 9.0e18f ? int64_t(std::nearbyint(x)) : INT64_MIN;
+    if (!std::isfinite(x) || !(std::fabs(x) < 9.0e18f))
+        return INT64_MIN;
+    return std::fabs(x) >= 8388608.0f ? int64_t(x) : int64_t(std::floor(double(x) + 0.5));
 }
 
 class Hash {

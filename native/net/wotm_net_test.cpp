@@ -40,6 +40,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -6517,6 +6518,39 @@ namespace
         return c;
     }
 
+    // When a world's MATCH lines are due at the latest, counted from its first member's join (`joined`): the world starts
+    // worldStartWaitMs after it (at most a minute counted: a test that sets more expects the room to fill first), and a machine under
+    // load sends the line late, so a line read's 5 s more. One time for every member of a room, so each waits only until then
+    using Due = std::chrono::steady_clock::time_point;
+    Due worldMatchDue(const ServerConfig &cfg, Due joined = std::chrono::steady_clock::now())
+    {
+        return joined + std::chrono::milliseconds(std::clamp<int64_t>(cfg.worldStartWaitMs, 0, 60000) + 5000);
+    }
+
+    // a world's MATCH line, as key=value pairs, read until `due`; none by then throws (the test stops there, its reason named, instead of
+    // going on with an empty line)
+    std::map<std::string, std::string> worldMatch(wotm_net::LineLink &s, Due due)
+    {
+        const int64_t left = std::chrono::duration_cast<std::chrono::milliseconds>(due - std::chrono::steady_clock::now()).count();
+        const int ms = static_cast<int>(std::clamp<int64_t>(left, 1, 65000));
+        const std::string line = readUntil(s, "MATCH ", ms);
+        if (line.empty())
+            throw std::runtime_error("no MATCH line within " + std::to_string(ms) + " ms");
+        return p::keyValues(p::words(line));
+    }
+    // the same for a fight that is made at once (a room that filled, or one already running): a line read's 5 s
+    std::map<std::string, std::string> worldMatch(wotm_net::LineLink &s)
+    {
+        return worldMatch(s, std::chrono::steady_clock::now() + std::chrono::milliseconds(5000));
+    }
+
+    // a MATCH field, "" when the line has none (a fight with no bots has no bots=)
+    std::string matchField(const std::map<std::string, std::string> &match, const std::string &key)
+    {
+        const auto it = match.find(key);
+        return it == match.end() ? std::string() : it->second;
+    }
+
     constexpr int kWorldPicks[8] = {1, 2, 3, 4, 5, 7, 8, 9};   // eight of the ten playable species
 
     // a MATCH line's comma list ("3,1,7")
@@ -6673,13 +6707,13 @@ namespace
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(a, "MATCH"))).at("stage") == "9");
+        CHECK(worldMatch(a).at("stage") == "9");
         const std::string ended = linesUntil(a, "LEFT WRLD");
         CHECK(ended.find("WORLD WRLD rotating stage=9 next=4") != std::string::npos);   // told before it is taken out
         LineSocket b;   // the world waits again, with the next city as its stage
         CHECK(joinWorld(b, cfg.port, "Ana", 3) == "JOINED WRLD");
         CHECK(readUntil(b, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump");
-        CHECK(p::keyValues(p::words(readUntil(b, "MATCH"))).at("stage") == "4");
+        CHECK(worldMatch(b).at("stage") == "4");
     }
 
     TEST(world_vote_opens_late_in_the_fight_and_the_winner_is_the_next_city)
@@ -6757,7 +6791,7 @@ namespace
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         CHECK(readUntil(a, "WORLD ").rfind("WORLD WRLD waiting seats=1/8 stage=9 start_in=", 0) == 0u);
-        const std::map<std::string, std::string> m = p::keyValues(p::words(readUntil(a, "MATCH")));
+        const std::map<std::string, std::string> m = worldMatch(a);
         CHECK(m.count("lobby") && m.at("lobby") == "WRLD");
         CHECK(m.at("players") == "8" && m.at("stage") == "9" && m.at("wins") == "0" && m.at("mods") == "jump");
     }
@@ -6778,7 +6812,7 @@ namespace
             }
             std::vector<std::map<std::string, std::string>> out;
             for (auto &s : ms)
-                out.push_back(p::keyValues(p::words(readUntil(*s, "MATCH"))));
+                out.push_back(worldMatch(*s));
             return out;
         };
         const auto one = seating(1);
@@ -6811,7 +6845,7 @@ namespace
         RunningServer rs(cfg);
         LineSocket s;
         CHECK(joinWorld(s, cfg.port, "P0", kWorldPicks[0]) == "JOINED WRLD");
-        const auto m = p::keyValues(p::words(readUntil(s, "MATCH")));
+        const auto m = worldMatch(s);
         CHECK(m.at("players") == "8" && m.at("you") == "0");
         CHECK(m.at("bots") == "1,2,3,4,5,6,7");   // the seats; the unseated monsters are no seat at all
         CHECK(splitList(m.at("names")).size() == 8u);
@@ -6839,7 +6873,7 @@ namespace
         hello(a, cfg.port, "b1", "wire=3");
         a.sendLine("JOIN WRLD Ana 3");
         CHECK(readUntil(a, "JOINED") == "JOINED WRLD");
-        const auto m = p::keyValues(p::words(readUntil(a, "MATCH")));
+        const auto m = worldMatch(a);
         CHECK(m.at("players") == "1" && splitList(m.at("monsters")).size() == 1u);
     }
 
@@ -6915,7 +6949,7 @@ namespace
         RunningServer rs(cfg);
         LineSocket s;
         CHECK(joinWorld(s, cfg.port, "P0", kWorldPicks[0]) == "JOINED WRLD");
-        const auto m = p::keyValues(p::words(readUntil(s, "MATCH")));
+        const auto m = worldMatch(s);
         CHECK(m.at("players") == "16" && m.at("you") == "0");
         CHECK(m.at("bots") == "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15");
         CHECK(splitList(m.at("names")).size() == 16u);
@@ -6943,7 +6977,7 @@ namespace
         }
         for (auto &s : ms)   // sixteen take every seat: the fight starts without waiting for the countdown
         {
-            const auto m = p::keyValues(p::words(readUntil(*s, "MATCH")));
+            const auto m = worldMatch(*s);
             CHECK(m.at("players") == "16" && m.at("bots").empty());
         }
         LineSocket late;
@@ -6955,6 +6989,7 @@ namespace
         ServerConfig cfg = sixteenSeatWorld();
         cfg.worldStartWaitMs = 1500;
         RunningServer rs(cfg);
+        const Due due = worldMatchDue(cfg);
         std::vector<std::unique_ptr<LineSocket>> ms;
         for (int i = 0; i < 9; ++i)
         {
@@ -6964,7 +6999,7 @@ namespace
         std::set<std::string> yous;
         for (auto &s : ms)
         {
-            const auto m = p::keyValues(p::words(readUntil(*s, "MATCH")));
+            const auto m = worldMatch(*s, due);
             CHECK(m.at("players") == "16");
             CHECK(m.at("bots") == "9,10,11,12,13,14,15");
             yous.insert(m.at("you"));
@@ -6998,7 +7033,7 @@ namespace
         RunningServer rs(cfg);
         LineSocket s;
         CHECK(joinWorld(s, cfg.port, "P0", kWorldPicks[0]) == "JOINED WRLD");
-        const auto m = p::keyValues(p::words(readUntil(s, "MATCH")));
+        const auto m = worldMatch(s);
         CHECK(m.at("players") == "4");
         CHECK(splitList(m.at("monsters")).size() == 4u);
     }
@@ -7012,7 +7047,7 @@ namespace
         RunningServer rs(cfg);
         LineSocket s;
         CHECK(joinWorld(s, cfg.port, "P0", kWorldPicks[0]) == "JOINED WRLD");
-        const auto m = p::keyValues(p::words(readUntil(s, "MATCH")));
+        const auto m = worldMatch(s);
         CHECK(m.at("players") == "2");
         CHECK(splitList(m.at("monsters")).size() == 14u);
     }
@@ -7047,7 +7082,7 @@ namespace
         {
             // no bot seat, yet a world fight with drop-in all the same: an empty bots= turns it on in every game (a seat of 5 to 8 that
             // is left goes to a bot, and a member can send its state)
-            const auto mm = p::keyValues(p::words(readUntil(*s, "MATCH")));
+            const auto mm = worldMatch(*s);
             CHECK(mm.at("players") == "8" && mm.count("bots") == 1u && mm.at("bots").empty());
         }
     }
@@ -7082,7 +7117,7 @@ namespace
         RunningServer rs(cfg);
         Member ana;
         CHECK(joinWorld(ana.socket, cfg.port, "Ana", 3) == "JOINED WRLD");
-        ana.match = p::keyValues(p::words(readUntil(ana.socket, "MATCH")));
+        ana.match = worldMatch(ana.socket);
         ClientConfig c = clientFor(cfg.port, ana);
         c.bots = p::seatList(ana.match.at("bots"), 8);
         MatchClient a;
@@ -7110,11 +7145,12 @@ namespace
         ServerConfig cfg = worldConfig();
         cfg.worldStartWaitMs = 1500;
         RunningServer rs(cfg);
+        const Due due = worldMatchDue(cfg);
         Member ana, bia;
         CHECK(joinWorld(ana.socket, cfg.port, "Ana", 3) == "JOINED WRLD");
         CHECK(joinWorld(bia.socket, cfg.port, "Bia", 1) == "JOINED WRLD");
-        ana.match = p::keyValues(p::words(readUntil(ana.socket, "MATCH")));
-        bia.match = p::keyValues(p::words(readUntil(bia.socket, "MATCH")));
+        ana.match = worldMatch(ana.socket, due);
+        bia.match = worldMatch(bia.socket, due);
         ClientConfig ca = clientFor(cfg.port, ana), cb = clientFor(cfg.port, bia);
         ca.bots = cb.bots = p::seatList(ana.match.at("bots"), 8);
         MatchClient a, b;
@@ -7139,23 +7175,23 @@ namespace
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
-        const auto fight = p::keyValues(p::words(readUntil(a, "MATCH")));
+        const auto fight = worldMatch(a);
         const std::vector<std::string> species = splitList(fight.at("monsters"));
         CHECK(species.size() == 8u);
         LineSocket b, c, d, e, f;
         CHECK(joinWorld(b, cfg.port, "Bia", std::atoi(species[6].c_str())) == "JOINED WRLD");
-        const auto mb = p::keyValues(p::words(readUntil(b, "MATCH")));
+        const auto mb = worldMatch(b);
         CHECK(mb.count("join") && mb.at("join") == "1" && mb.at("you") == "6");
         CHECK(mb.at("seed") == fight.at("seed") && mb.at("monsters") == fight.at("monsters") && mb.at("bots") == fight.at("bots"));
         CHECK(mb.at("stage") == "9" && mb.at("step") == fight.at("step") && mb.at("players") == "8");
         CHECK(!mb.at("token").empty() && mb.at("token") != fight.at("token"));
         CHECK(splitList(mb.at("names"))[6] == "Bia");
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(worldMatch(c).at("you") == "4");
         CHECK(joinWorld(d, cfg.port, "Duda", 10) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(d, "MATCH"))).at("you") == "5");
+        CHECK(worldMatch(d).at("you") == "5");
         CHECK(joinWorld(e, cfg.port, "Edu", 10) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(e, "MATCH"))).at("you") == "7");
+        CHECK(worldMatch(e).at("you") == "7");
         CHECK(joinWorld(f, cfg.port, "Fabi", 10).rfind("ERROR world-busy", 0) == 0u);
     }
 
@@ -7171,7 +7207,7 @@ namespace
         hello(a, cfg.port, "b1", "wire=3");
         a.sendLine("JOIN WRLD Ana 3");
         CHECK(readUntil(a, "JOINED") == "JOINED WRLD");
-        const auto old = p::keyValues(p::words(readUntil(a, "MATCH")));
+        const auto old = worldMatch(a);
         CHECK(old.at("players") == "1" && old.count("bots") == 0u);
         CHECK(joinWorld(b, cfg.port, "Bia", 10).rfind("ERROR world-busy", 0) == 0u);
 
@@ -7179,7 +7215,7 @@ namespace
         RunningServer rs2(cfg2);
         LineSocket c, d;
         CHECK(joinWorld(c, cfg2.port, "Caio", 3) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("players") == "8");
+        CHECK(worldMatch(c).at("players") == "8");
         hello(d, cfg2.port, "b1", "wire=3");
         d.sendLine("JOIN WRLD Duda 10");
         CHECK(readUntil(d, "").rfind("ERROR world-busy", 0) == 0u);
@@ -7192,6 +7228,7 @@ namespace
         ServerConfig cfg = worldConfig();
         cfg.worldStartWaitMs = 1500;
         RunningServer rs(cfg);
+        const Due due = worldMatchDue(cfg);
         std::vector<std::unique_ptr<LineSocket>> lobby;
         for (int i = 0; i < 5; ++i)
         {
@@ -7203,7 +7240,7 @@ namespace
         for (int i = 0; i < 5; ++i)
         {
             Member m;
-            m.match = p::keyValues(p::words(readUntil(*lobby[static_cast<size_t>(i)], "MATCH")));
+            m.match = worldMatch(*lobby[static_cast<size_t>(i)], due);
             CHECK(m.match.at("players") == "5" && m.match.count("bots") == 0u);
             CHECK(c[i].start(clientFor(cfg.port, m), err));
         }
@@ -7224,11 +7261,11 @@ namespace
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         CHECK(readUntil(a, "MATCH").size() > 0u);
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(b, "MATCH"))).at("you") == "4");
+        CHECK(worldMatch(b).at("you") == "4");
         b.sendLine("LEAVE");
         CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
-        const auto mc = p::keyValues(p::words(readUntil(c, "MATCH")));
+        const auto mc = worldMatch(c);
         CHECK(mc.at("you") == "4" && splitList(mc.at("names"))[4] == "Caio");
     }
 
@@ -7370,11 +7407,11 @@ namespace
     std::unique_ptr<WorldMember> playWorldMember(const ServerConfig &cfg, LineSocket &a, std::map<std::string, std::string> &fight,
                                                  std::chrono::milliseconds answerDelay = {}, size_t stateBytes = 100000, bool idle = false)
     {
-        fight = p::keyValues(p::words(readUntil(a, "MATCH")));
+        fight = worldMatch(a, worldMatchDue(cfg));
         Member ana;
         ana.match = fight;
         ClientConfig c = clientFor(cfg.port, ana);
-        c.bots = p::seatList(fight.at("bots"), 8);
+        c.bots = p::seatList(matchField(fight, "bots"), 8);
         auto m = std::make_unique<WorldMember>();
         m->state.resize(stateBytes);
         for (size_t i = 0; i < m->state.size(); ++i)
@@ -7401,8 +7438,8 @@ namespace
         Member j;
         j.match = match;
         ClientConfig c = clientFor(cfg.port, j);
-        c.bots = p::seatList(match.at("bots"), 8);
-        c.lateJoin = match.count("join") && match.at("join") == "1";
+        c.bots = p::seatList(matchField(match, "bots"), 8);
+        c.lateJoin = matchField(match, "join") == "1";
         return c;
     }
 
@@ -7412,7 +7449,7 @@ namespace
                                              bool sendHashes = true, const std::function<void(WorldMember &)> &before = {})
     {
         CHECK(joinWorld(s, cfg.port, name, 10) == "JOINED WRLD");
-        const auto match = p::keyValues(p::words(readUntil(s, "MATCH")));
+        const auto match = worldMatch(s, worldMatchDue(cfg));
         auto j = std::make_unique<WorldMember>();
         j->joiner = true;
         j->hashSalt = hashSalt;
@@ -7460,7 +7497,7 @@ namespace
         auto ana = startWorldFight(cfg, a, fight);
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
-        const auto mb = p::keyValues(p::words(readUntil(b, "MATCH")));
+        const auto mb = worldMatch(b);
         MatchClient j;
         std::string err;
         CHECK(j.start(joinerConfig(cfg, mb), err) && j.waitStarted(5000));
@@ -7606,12 +7643,13 @@ namespace
         cfg.worldStartWaitMs = 1500;
         cfg.snapshotTimeoutMs = 500;
         RunningServer rs(cfg);
+        const Due due = worldMatchDue(cfg);
         LineSocket a, c, b;
         Member ana, caio;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         CHECK(joinWorld(c, cfg.port, "Caio", 1, "b1", "hz=30") == "JOINED WRLD");
-        ana.match = p::keyValues(p::words(readUntil(a, "MATCH")));
-        caio.match = p::keyValues(p::words(readUntil(c, "MATCH")));
+        ana.match = worldMatch(a, due);
+        caio.match = worldMatch(c, due);
         WorldMember am, cm;
         am.answerAsks = false;   // asked with the other, never answers: the transfer starts over without it
         cm.state.assign(5000, 0x42);
@@ -7658,6 +7696,7 @@ namespace
         static const char *const kNames[] = {"Ana", "Bia", "Caio", "Duda"};
         auto r = std::make_unique<WorldRoom>();
         std::vector<std::map<std::string, std::string>> matches;
+        const Due due = worldMatchDue(cfg);
         for (size_t i = 0; i < states.size(); ++i)
         {
             r->lobby.push_back(std::make_unique<LineSocket>());
@@ -7667,9 +7706,9 @@ namespace
         for (size_t i = 0; i < states.size(); ++i)
         {
             Member m;
-            m.match = p::keyValues(p::words(readUntil(*r->lobby[i], "MATCH")));
+            m.match = worldMatch(*r->lobby[i], due);
             ClientConfig c = clientFor(cfg.port, m);
-            c.bots = p::seatList(m.match.at("bots"), 8);
+            c.bots = p::seatList(matchField(m.match, "bots"), 8);
             r->members.push_back(std::make_unique<WorldMember>());
             r->members.back()->state = states[i];
             std::string err;
@@ -7680,6 +7719,40 @@ namespace
         for (auto &m : r->members)
             m->play();
         return r;
+    }
+
+    // a room whose MATCH comes later than one line read waits (5 s: a world start wait of 1.5 s on a machine at load 127) still starts:
+    // the harness waits for MATCH as long as the world takes to start, plus that margin
+    TEST(world_room_starts_when_its_match_comes_late)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 6000;
+        RunningServer rs(cfg);
+        const std::vector<uint8_t> state(1000, 0x37);
+        auto room = startWorldRoom(cfg, {state, state});
+        CHECK(room->members.size() == 2u &&
+              waitFor([&] { return room->members[0]->frame > 30u && room->members[1]->frame > 30u; }));
+    }
+
+    // a MATCH that never comes by its due time stops the test with that reason (worldMatch throws), instead of an empty line read on
+    TEST(world_match_that_never_comes_is_named)
+    {
+        ServerConfig cfg = worldConfig();
+        cfg.worldStartWaitMs = 600000;   // the room waits to fill: no MATCH for a long while
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
+        const auto started = std::chrono::steady_clock::now();
+        std::string why;
+        try
+        {
+            worldMatch(a, started + std::chrono::milliseconds(200));
+        }
+        catch (const std::runtime_error &e)
+        {
+            why = e.what();
+        }
+        CHECK(why.rfind("no MATCH line within", 0) == 0 && std::chrono::steady_clock::now() - started < std::chrono::seconds(2));
     }
 
     // with two members, both are asked for the state at the same frame and the joiner gets it only when their bytes agree
@@ -7774,11 +7847,11 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;   // gets the state and never says ready
         std::string err;
-        CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
+        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && slow.waitStarted(5000));
         CHECK(waitFor([&] { return slow.status() == Status::Rejected; }));
         CHECK(slow.message().find("catch up") != std::string::npos);
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(worldMatch(c).at("you") == "4");
         CHECK(!ana->failed);
     }
 
@@ -7797,7 +7870,7 @@ namespace
         CHECK(intruder.start(none, err));
         CHECK(waitFor([&] { return intruder.status() == Status::Rejected; }));
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(worldMatch(c).at("you") == "4");
         CHECK(!ana->failed);
     }
 
@@ -7813,7 +7886,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient first;
         std::string err;
-        CHECK(first.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && first.waitStarted(5000));
+        CHECK(first.start(joinerConfig(cfg, worldMatch(b)), err) && first.waitStarted(5000));
         CHECK(waitFor([&] { return ana->snapshotFrame.load() != MatchClient::kNoFrame; }));
         const uint32_t asked = ana->snapshotFrame.load();
         first.stop();
@@ -7841,7 +7914,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient j;
         std::string err;
-        CHECK(j.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && j.waitStarted(5000));
+        CHECK(j.start(joinerConfig(cfg, worldMatch(b)), err) && j.waitStarted(5000));
         std::vector<uint8_t> state;
         uint32_t from = 0;
         CHECK(waitFor([&] { return j.snapshot(state, from); }));
@@ -7869,7 +7942,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient j;
         std::string err;
-        CHECK(j.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && j.waitStarted(5000));
+        CHECK(j.start(joinerConfig(cfg, worldMatch(b)), err) && j.waitStarted(5000));
         std::vector<uint8_t> state;
         uint32_t from = 0;
         CHECK(waitFor([&] { return j.snapshot(state, from); }));
@@ -8002,7 +8075,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;   // gets the state and never says ready
         std::string err;
-        CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
+        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && slow.waitStarted(5000));
         rs.server.setTestRtt(250);
         std::this_thread::sleep_for(std::chrono::seconds(6));
         rs.server.setTestRtt(0);
@@ -8029,7 +8102,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient hostile;
         std::string err;
-        CHECK(hostile.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && hostile.waitStarted(5000));
+        CHECK(hostile.start(joinerConfig(cfg, worldMatch(b)), err) && hostile.waitStarted(5000));
         hostile.setBudget(2);
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(hostile.status() == Status::Running);
@@ -8070,7 +8143,7 @@ namespace
         for (int i = 0; i < 8; ++i)
         {
             Member m;
-            m.match = p::keyValues(p::words(readUntil(*lobby[static_cast<size_t>(i)], "MATCH")));
+            m.match = worldMatch(*lobby[static_cast<size_t>(i)]);
             ClientConfig c = clientFor(cfg.port, m);
             c.bots = p::seatList(m.match.at("bots"), 8);
             ms.push_back(std::make_unique<WorldMember>());
@@ -8104,7 +8177,7 @@ namespace
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight, {}, 12u << 20);
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
-        const auto mb = p::keyValues(p::words(readUntil(b, "MATCH")));
+        const auto mb = worldMatch(b);
         wotm_net::WsLink w;   // connects and joins, then never reads
         std::string err;
         CHECK(w.connect(wsUrl(cfg, "/match"), 2000, err));
@@ -8138,11 +8211,11 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;
         std::string err;
-        CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
+        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && slow.waitStarted(5000));
         slow.stop();
         CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(worldMatch(c).at("you") == "4");
         CHECK(!ana->failed);
     }
 
@@ -8158,12 +8231,12 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;   // connected, never says ready
         std::string err;
-        CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
+        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && slow.waitStarted(5000));
         b.sendLine("LEAVE");
         CHECK(readUntil(b, "LEFT WRLD").size() > 0u);
         CHECK(waitFor([&] { return slow.status() == Status::Rejected; }));
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).at("you") == "4");
+        CHECK(worldMatch(c).at("you") == "4");
         CHECK(!ana->failed);
     }
 
@@ -8178,7 +8251,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient slow;
         std::string err;
-        CHECK(slow.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && slow.waitStarted(5000));
+        CHECK(slow.start(joinerConfig(cfg, worldMatch(b)), err) && slow.waitStarted(5000));
         std::vector<uint8_t> got;
         uint32_t frame = 0;
         CHECK(waitSnapshot(slow, got, frame));
@@ -8214,7 +8287,7 @@ namespace
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
         MatchClient caio;   // gets the state and never says ready: refused before its takeover
         std::string err;
-        CHECK(caio.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(c, "MATCH")))), err) && caio.waitStarted(5000));
+        CHECK(caio.start(joinerConfig(cfg, worldMatch(c)), err) && caio.waitStarted(5000));
         CHECK(waitFor([&] { return caio.status() == Status::Rejected; }));
         ana->halt();
         ana->client.stop();
@@ -8240,9 +8313,9 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
         MatchClient catching;   // connected, never says ready
         std::string err;
-        CHECK(catching.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && catching.waitStarted(5000));
+        CHECK(catching.start(joinerConfig(cfg, worldMatch(b)), err) && catching.waitStarted(5000));
         CHECK(joinWorld(c, cfg.port, "Caio", 10) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(c, "MATCH"))).count("join") == 1u);   // reserved, never connects
+        CHECK(worldMatch(c).count("join") == 1u);   // reserved, never connects
         CHECK(waitFor([&] { return catching.status() == Status::Rejected; }, 8000));
         CHECK(catching.message().find("world-rotating") != std::string::npos);
         CHECK(readUntil(b, "LEFT WRLD").size() > 0u && readUntil(c, "LEFT WRLD").size() > 0u);
@@ -8254,7 +8327,7 @@ namespace
         }));
         LineSocket d;
         CHECK(joinWorld(d, cfg.port, "Duda", 3) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(d, "MATCH"))).at("stage") == "4");
+        CHECK(worldMatch(d).at("stage") == "4");
     }
 
     TEST(world_takes_up_to_four_of_a_species_and_stock_monsters_only)
@@ -8290,8 +8363,8 @@ namespace
         LineSocket p1, p2;
         CHECK(joinWorld(p1, fight.port, "Ana", 5) == "JOINED WRLD");
         CHECK(joinWorld(p2, fight.port, "Bia", 5) == "JOINED WRLD");
-        auto m1 = p::keyValues(p::words(readUntil(p1, "MATCH")));
-        auto m2 = p::keyValues(p::words(readUntil(p2, "MATCH")));
+        auto m1 = worldMatch(p1);
+        auto m2 = worldMatch(p2);
         // the two humans' species, then the six bots' (the lowest stock species nobody holds)
         CHECK(m1["monsters"].rfind("5,5,", 0) == 0u && splitList(m1["monsters"]).size() == 8u);
         CHECK(m2["monsters"] == m1["monsters"]);
@@ -8320,7 +8393,7 @@ namespace
         RunningServer rs(cfg);
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1") == "JOINED WRLD");
-        auto m = p::keyValues(p::words(readUntil(a, "MATCH")));
+        auto m = worldMatch(a);
         {
             Member fake;
             fake.match = m;
@@ -8457,6 +8530,7 @@ namespace
         ServerConfig cfg = worldConfig();
         cfg.worldStartWaitMs = 100;
         RunningServer rs(cfg);
+        const Due due = worldMatchDue(cfg);
         cfg.worldStartWaitMs = 1500;
         const std::string config = "0123456789abcdef:fedcba9876543210";
         const std::string path = (std::filesystem::temp_directory_path() / ("wotm_load_config_" + std::to_string(cfg.port))).string();
@@ -8473,7 +8547,7 @@ namespace
         wotm_net::load::Result r;
         std::thread bots([&] { r = wotm_net::load::run(o); });
         Member mm;
-        mm.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        mm.match = worldMatch(a, due);
         MatchClient ana;
         std::string err;
         ClientConfig c = clientFor(cfg.port, mm, config);
@@ -8573,8 +8647,8 @@ namespace
         CHECK(joinWorld(a, cfg.port, "Ana", 1) == "JOINED WRLD");
         CHECK(joinWorld(b, cfg.port, "Bia", 2) == "JOINED WRLD");
         Member ma, mb;
-        ma.match = p::keyValues(p::words(readUntil(a, "MATCH")));
-        mb.match = p::keyValues(p::words(readUntil(b, "MATCH")));
+        ma.match = worldMatch(a);
+        mb.match = worldMatch(b);
         MatchClient ca, cb;
         std::string err;
         CHECK(ca.start(clientFor(cfg.port, ma), err) && cb.start(clientFor(cfg.port, mb), err));
@@ -8618,7 +8692,7 @@ namespace
     // went wrong
     std::unique_ptr<WorldMember> playWatcher(const ServerConfig &cfg, LineSocket &s, uint64_t hashSalt = 0)
     {
-        const auto match = p::keyValues(p::words(readUntil(s, "MATCH")));
+        const auto match = worldMatch(s, worldMatchDue(cfg));
         CHECK(match.count("watch") && match.at("watch") == "1");
         auto w = std::make_unique<WorldMember>();
         w->joiner = match.count("join") && match.at("join") == "1";
@@ -8642,6 +8716,7 @@ namespace
         CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");   // a watcher alone starts no countdown
         CHECK(readUntil(w, "MEMBERS") == "MEMBERS WRLD - - watching=Wes");
         CHECK(readUntil(w, "WORLD").find("waiting seats=0/8") != std::string::npos);
+        const Due due = worldMatchDue(cfg);
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         CHECK(readUntil(a, "MEMBERS") == "MEMBERS WRLD - Ana:3 watching=Wes");
         CHECK(readUntil(w, "MEMBERS WRLD - Ana:3 watching=Wes").size() > 0u);
@@ -8655,7 +8730,7 @@ namespace
         CHECK(readUntil(w, "ERROR").find("watcher") != std::string::npos);
         w.sendLine("VOTE 4");
         CHECK(readUntil(w, "ERROR").size() > 0u);
-        const auto ma = p::keyValues(p::words(readUntil(a, "MATCH"))), mw = p::keyValues(p::words(readUntil(w, "MATCH")));
+        const auto ma = worldMatch(a, due), mw = worldMatch(w, due);
         CHECK(ma.count("watch") == 0u && ma.at("you") == "0");
         CHECK(mw.count("watch") && mw.at("watch") == "1" && mw.count("join") == 0u && mw.at("you") == "0" && mw.at("players") == "8");
         CHECK(mw.at("token") != ma.at("token") && mw.at("seed") == ma.at("seed") && mw.at("bots") == "1,2,3,4,5,6,7");
@@ -8797,10 +8872,10 @@ namespace
         CHECK(readUntil(guest, "JOINED") == "JOINED " + code);
         host.sendLine("START");
         Member mh, mg;
-        mh.match = p::keyValues(p::words(readUntil(host, "MATCH")));
-        mg.match = p::keyValues(p::words(readUntil(guest, "MATCH")));
+        mh.match = worldMatch(host);
+        mg.match = worldMatch(guest);
         CHECK(mh.match.count("watch") == 0u && mg.match.count("watch") == 0u);
-        const auto mw = p::keyValues(p::words(readUntil(w3, "MATCH")));   // the watcher in the lobby gets the match from its start
+        const auto mw = worldMatch(w3);   // the watcher in the lobby gets the match from its start
         CHECK(mw.count("watch") && mw.at("watch") == "1" && mw.count("join") == 0u);
         MatchClient ch, cg;
         std::string err;
@@ -8855,7 +8930,7 @@ namespace
         std::vector<std::unique_ptr<WorldMember>> all;
         for (LineSocket *s : {&a, &b, &w})
         {
-            const auto match = p::keyValues(p::words(readUntil(*s, "MATCH")));
+            const auto match = worldMatch(*s);
             all.push_back(std::make_unique<WorldMember>());
             ClientConfig c = joinerConfig(cfg, match);
             c.watch = match.count("watch") != 0u;
@@ -8902,12 +8977,13 @@ namespace
         }
         LineSocket a;
         std::map<std::string, std::string> fight;
+        const Due due = worldMatchDue(cfg);
         auto ana = startWorldFight(cfg, a, fight);
         // every watcher's client starts before any waits for the fight (33 at once: one by one would leave the last too far behind)
         std::vector<std::unique_ptr<WorldMember>> watchers;
         for (auto &l : lines)
         {
-            const auto match = p::keyValues(p::words(readUntil(*l, "MATCH")));
+            const auto match = worldMatch(*l, due);
             watchers.push_back(std::make_unique<WorldMember>());
             ClientConfig c = joinerConfig(cfg, match);
             c.watch = true;
@@ -9110,9 +9186,9 @@ namespace
         CHECK(readUntil(w, "") == "JOINED " + code);
         host.sendLine("START");
         Member mh, mg, mw;
-        mh.match = p::keyValues(p::words(readUntil(host, "MATCH")));
-        mg.match = p::keyValues(p::words(readUntil(guest, "MATCH")));
-        mw.match = p::keyValues(p::words(readUntil(w, "MATCH")));
+        mh.match = worldMatch(host);
+        mg.match = worldMatch(guest);
+        mw.match = worldMatch(w);
         ClientConfig player = clientFor(cfg.port, mw);   // the watcher's token, on a client that expects a seat
         ClientConfig watcher = clientFor(cfg.port, mg);   // Gil's seat, on a client that expects none
         watcher.watch = true;
@@ -9271,7 +9347,7 @@ namespace
         for (LineSocket *s : {&a, &b})
         {
             Member mm;
-            mm.match = p::keyValues(p::words(readUntil(*s, "MATCH")));
+            mm.match = worldMatch(*s);
             ClientConfig c = clientFor(cfg.port, mm);
             c.bots = p::seatList(mm.match.count("bots") ? mm.match.at("bots") : "", 8);
             ms.push_back(std::make_unique<WorldMember>());
@@ -10557,7 +10633,7 @@ namespace
         std::map<std::string, std::string> fight;
         auto ana = startWorldFight(cfg, a, fight);
         CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
-        const auto match = p::keyValues(p::words(readUntil(w, "MATCH")));
+        const auto match = worldMatch(w);
         std::this_thread::sleep_for(std::chrono::milliseconds(1800));
         MatchClient wes;
         ClientConfig c = joinerConfig(cfg, match);
@@ -10593,6 +10669,7 @@ namespace
                                                                 bool play = true)
     {
         std::vector<std::unique_ptr<WorldMember>> out;
+        const Due due = worldMatchDue(cfg);
         for (size_t i = 0; i < names.size(); ++i)
         {
             lines.push_back(std::make_unique<LineSocket>());
@@ -10601,9 +10678,9 @@ namespace
         for (size_t i = 0; i < names.size(); ++i)
         {
             Member mm;
-            mm.match = p::keyValues(p::words(readUntil(*lines[i], "MATCH")));
+            mm.match = worldMatch(*lines[i], due);
             ClientConfig c = clientFor(cfg.port, mm);
-            c.bots = p::seatList(mm.match.count("bots") ? mm.match.at("bots") : "", 8);
+            c.bots = p::seatList(matchField(mm.match, "bots"), 8);
             if (options)
                 options(i, c);
             out.push_back(std::make_unique<WorldMember>());
@@ -10821,6 +10898,7 @@ namespace
         RunningServer rs(cfg);
         std::vector<std::unique_ptr<LineSocket>> lines;
         std::vector<std::unique_ptr<WorldMember>> ms;
+        const Due due = worldMatchDue(cfg);
         for (const char *name : {"Ana", "Bia"})
         {
             lines.push_back(std::make_unique<LineSocket>());
@@ -10829,9 +10907,9 @@ namespace
         for (size_t i = 0; i < 2; ++i)
         {
             Member mm;
-            mm.match = p::keyValues(p::words(readUntil(*lines[i], "MATCH")));
+            mm.match = worldMatch(*lines[i], due);
             ClientConfig c = clientFor(cfg.port, mm);
-            c.bots = p::seatList(mm.match.at("bots"), 8);
+            c.bots = p::seatList(matchField(mm.match, "bots"), 8);
             c.sendDelayMs = i == 0 ? 100 : 0;
             ms.push_back(std::make_unique<WorldMember>());
             std::string err;
@@ -10937,7 +11015,7 @@ namespace
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         Member mm;
-        mm.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        mm.match = worldMatch(a);
         ClientConfig c = clientFor(cfg.port, mm);
         c.bots = p::seatList(mm.match.at("bots"), 8);
         c.sendDelayMs = 300;
@@ -11074,9 +11152,9 @@ namespace
         LineSocket a, b;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         Member mm;
-        mm.match = p::keyValues(p::words(readUntil(a, "MATCH")));   // the fight is made; Ana's game has not reached it
+        mm.match = worldMatch(a);   // the fight is made; Ana's game has not reached it
         CHECK(joinWorld(b, cfg.port, "Bia", 10) == "JOINED WRLD");
-        const auto biaMatch = p::keyValues(p::words(readUntil(b, "MATCH")));
+        const auto biaMatch = worldMatch(b);
         CHECK(biaMatch.count("join") && biaMatch.at("join") == "1");
         ClientConfig c = clientFor(cfg.port, mm);
         c.bots = p::seatList(mm.match.at("bots"), 8);
@@ -11149,7 +11227,7 @@ namespace
         LineSocket a;
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         Member mm;
-        mm.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        mm.match = worldMatch(a);
         ClientConfig c = clientFor(cfg.port, mm);
         c.bots = p::seatList(mm.match.at("bots"), 8);
         c.sendDelayMs = 300;
@@ -11226,7 +11304,7 @@ namespace
         hello(s, cfg.port, "b1", "wire=" + std::to_string(wire) + " thin=1");
         s.sendLine("WATCH WRLD " + name);
         CHECK(readUntil(s, "") == "JOINED WRLD");
-        return p::keyValues(p::words(readUntil(s, "MATCH")));
+        return worldMatch(s, worldMatchDue(cfg));
     }
 
     // with --thin-stream a spectator that asked to only draw gets the newest frame of the copy's drawing, whole, and no inputs; the copy
@@ -11579,8 +11657,8 @@ namespace
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
         Member am, tm;   // both clients connect before either waits for the start (it waits for every member)
-        am.match = p::keyValues(p::words(readUntil(a, "MATCH")));
-        tm.match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        am.match = worldMatch(a);
+        tm.match = worldMatch(t);
         CHECK(!am.match.count("thin") && am.match.count("clock") && am.match.at("clock") == "1");
         CHECK(tm.match.count("thin") && tm.match.at("thin") == "1" && !tm.match.count("join"));
         auto ana = std::make_unique<WorldMember>();
@@ -11626,7 +11704,7 @@ namespace
         auto copy = playCopy(starts.wait());
         CHECK(waitFor([&] { return ana->frame > 300; }, 15000));   // far enough in that the fight's first frames are not live
         CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
-        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        const auto match = worldMatch(t);
         CHECK(match.count("thin") && match.at("thin") == "1" && match.count("join") && match.at("join") == "1");
         ThinPlayer tia;
         std::string err;
@@ -11655,7 +11733,7 @@ namespace
         auto copy = playCopy(starts.wait());
         CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
         CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
-        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        const auto match = worldMatch(t);
         ThinPlayer tia;
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
@@ -11680,7 +11758,7 @@ namespace
         auto copy = playCopy(starts.wait());
         CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
         CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
-        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        const auto match = worldMatch(t);
         ThinPlayer tia;
         std::string err;
         CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
@@ -11719,7 +11797,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 10, "b1", "thin=1") == "JOINED WRLD");
         ThinPlayer bia;
         std::string err;
-        CHECK(bia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(b, "MATCH")))), err) && bia.client.waitStarted(5000));
+        CHECK(bia.client.start(joinerConfig(cfg, worldMatch(b)), err) && bia.client.waitStarted(5000));
         const int seat = bia.client.localPlayer();
         bia.play(bia.client.firstMissing());
         CHECK(waitFor([&] { return bia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
@@ -11737,7 +11815,7 @@ namespace
         const uint32_t left = static_cast<uint32_t>(ana->frame);
         CHECK(waitFor([&] { return ana->frame > left + 60; }, 10000));
         CHECK(joinWorld(t, cfg.port, "Tia", 10, "b1", "thin=1") == "JOINED WRLD");   // Bia's monster: her seat
-        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        const auto match = worldMatch(t);
         ThinPlayer tia;
         CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
         CHECK(tia.client.localPlayer() == seat);
@@ -11761,7 +11839,7 @@ namespace
         LineSocket t, b;
         CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
         Member tm;
-        tm.match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        tm.match = worldMatch(t);
         CHECK(tm.match.count("thin"));
         ThinPlayer tia;
         ClientConfig tc = clientFor(cfg.port, tm);
@@ -11788,7 +11866,7 @@ namespace
         LineSocket t;
         CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
         Member tm;
-        tm.match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        tm.match = worldMatch(t);
         ThinPlayer tia;
         ClientConfig tc = clientFor(cfg.port, tm);
         tc.bots = p::seatList(tm.match.at("bots"), 8);
@@ -11835,8 +11913,8 @@ namespace
         CHECK(joinWorld(a, cfg.port, "Ana", 3) == "JOINED WRLD");
         CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
         Member am, tm;
-        am.match = p::keyValues(p::words(readUntil(a, "MATCH")));
-        tm.match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        am.match = worldMatch(a);
+        tm.match = worldMatch(t);
         CHECK(tm.match.count("thin"));
         auto ana = std::make_unique<WorldMember>();
         ClientConfig ac = clientFor(cfg.port, am), tc = clientFor(cfg.port, tm);
@@ -11861,7 +11939,7 @@ namespace
         LineSocket t, u, b;
         CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "thin=1") == "JOINED WRLD");
         Member tm;
-        tm.match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        tm.match = worldMatch(t);
         ThinPlayer tia;
         ClientConfig tc = clientFor(cfg.port, tm);
         tc.bots = p::seatList(tm.match.at("bots"), 8);
@@ -11872,7 +11950,7 @@ namespace
         copy->answerAsks = false;
         CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
         CHECK(joinWorld(u, cfg.port, "Uma", 9, "b1", "thin=1") == "JOINED WRLD");
-        const auto umaMatch = p::keyValues(p::words(readUntil(u, "MATCH")));
+        const auto umaMatch = worldMatch(u);
         CHECK(umaMatch.count("thin") && umaMatch.count("join"));
         MatchClient uma;   // connected, not ready yet: a joiner with no state
         CHECK(uma.start(joinerConfig(cfg, umaMatch), err) && uma.waitStarted(5000));
@@ -11893,6 +11971,7 @@ namespace
             cfg.maxPlayers = 16, cfg.worldBuild = "b1";   // (sixteenSeatWorld's)
             cfg.worldStartWaitMs = 4000;
             RunningServer rs(cfg);
+            const Due due = worldMatchDue(cfg);
             std::vector<std::unique_ptr<LineSocket>> socks;
             for (int i = 0; i < p::kSceneSeatsByte + 1; ++i)
             {
@@ -11904,7 +11983,7 @@ namespace
             int thin = 0, member = 0;
             for (auto &sk : socks)
             {
-                const auto match = p::keyValues(p::words(readUntil(*sk, "MATCH")));
+                const auto match = worldMatch(*sk, due);
                 (match.count("thin") ? thin : member) += 1;
             }
             if (wire < p::kWireWideSeats)
@@ -11924,8 +12003,199 @@ namespace
         hello(t, cfg.port, "b1", "wire=" + std::to_string(p::kWireThinPlayer - 1) + " thin=1");
         t.sendLine("JOIN WRLD Tia 2");
         CHECK(readUntil(t, "") == "JOINED WRLD");
-        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        const auto match = worldMatch(t);
         CHECK(!match.count("thin"));
+    }
+
+    // Stream-first joins (docs/investigacoes/2026-12-07/tier1-rollback/README.md section 8.3). A joiner that runs the game and can start
+    // on the stream (HELLO promote=1 at proto::kWireStreamFirst) takes its seat at once as a thin player (MATCH join=1 thin=1 promote=1)
+    // and is given the fight's state by the copy all the same, for its game to catch up hidden while it draws the copy's frames
+    TEST(stream_first_joiner_is_seated_at_once_and_gets_the_state)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        CHECK(match.count("thin") && match.at("thin") == "1" && match.count("join") && match.count("promote") && match.at("promote") == "1");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        const uint32_t start = tia.client.firstMissing();   // its ThinStart
+        tia.play(start);
+        CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));   // seated at once, as a thin player
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 10000));   // and the copy gives it the state
+        PadState s;
+        CHECK(waitFor([&] { return tia.client.arrived(0, start + 1u, s) && tia.client.arrived(0, from, s); }, 5000));   // its inputs, unbroken
+        CHECK(copy->answered >= 1 && !state.empty() && tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
+    // being sealed when it came: its inputs then start at the state's frame, so its game can run from there
+    TEST(stream_first_joiner_sharing_a_transfer_gets_inputs_from_the_states_frame)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, b, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->answerDelay = std::chrono::milliseconds(5000);   // a slow upload: the transfer stays open
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        auto bia = startJoiner(cfg, b, "Bia");   // its transfer asks for the state about 2 s ahead (kClockLeadMs)
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // past that frame
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) && tia.client.waitStarted(5000));
+        tia.play(tia.client.firstMissing());
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(state, from); }, 15000));
+        PadState s;   // Ana's input at the state's frame, as the copy ran it (what its game will run from)
+        CHECK(waitFor([&] { return tia.client.arrived(0, from, s); }, 5000));
+        const std::vector<PadState> ran = copy->inputsOf(from);   // (it waits up to 3 s for the copy to run that frame)
+        CHECK(!ran.empty() && tia.client.input(0, from) == ran.at(0));
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
+    // a client below proto::kWireStreamFirst that says promote=1 joins as a member that takes the state before its seat, as before
+    TEST(stream_first_joiner_needs_its_wire_level)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 60; }, 15000));
+        hello(t, cfg.port, "b1", "wire=" + std::to_string(p::kWireStreamFirst - 1) + " promote=1");
+        t.sendLine("JOIN WRLD Tia 2");
+        CHECK(readUntil(t, "") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        CHECK(match.count("join") && !match.count("thin") && !match.count("promote"));
+    }
+
+
+    // a fight on the server clock with Ana in it and its copy running, and Tia joined on the stream first with the fight's state (her
+    // game, catching up hidden, would send its hashes from here)
+    struct StreamFirstJoin
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs{cfg};
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        std::unique_ptr<WorldMember> ana, copy;
+        ThinPlayer tia;
+        uint32_t seat = 0, takeover = MatchClient::kNoFrame;
+        StreamFirstJoin()
+        {
+            ana = startWorldFight(cfg, a, fight);
+            copy = playCopy(starts.wait());
+            CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+            CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+            std::string err;
+            CHECK(tia.client.start(joinerConfig(cfg, p::keyValues(p::words(readUntil(t, "MATCH")))), err) && tia.client.waitStarted(5000));
+            tia.play(tia.client.firstMissing());
+            std::vector<uint8_t> state;
+            uint32_t from = 0;
+            CHECK(waitFor([&] { return tia.client.snapshot(state, from) && tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 10000));
+            seat = static_cast<uint32_t>(tia.client.localPlayer()), takeover = tia.client.takeoverFrame();
+        }
+        // the first frame Tia's hashes check at, a few hash frames past the copy's (the room has not judged it yet)
+        uint32_t ahead() const { return (static_cast<uint32_t>(copy->frame) / WorldMember::kHashEvery + 4u) * WorldMember::kHashEvery; }
+    };
+
+    // once its game holds the sealed frames, the stream-first joiner says so (MatchClient::promote) and runs the game in its seat (no
+    // leave, no takeover); until its hashes have matched the room's (kJoinerChecks after its takeover), as any joiner's, it is checked,
+    // not counted: a state that differs is refused
+    TEST(stream_first_joiner_promoted_is_checked_like_a_joiner)
+    {
+        StreamFirstJoin j;
+        const uint32_t at = j.ahead();
+        j.tia.client.promote(at);
+        j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);   // a state that differs from the room's
+        CHECK(waitFor([&] { return j.tia.client.status() == MatchClient::Status::Rejected; }, 10000));
+        CHECK(j.tia.client.message().find("differs") != std::string::npos && !j.ana->failed && !j.copy->failed);
+    }
+
+    // a promoted joiner whose hashes matched the room's is a member like the others: its hashes join the quorum, so one the copy and Ana
+    // disagree with takes it out as any member's would (a thin seat's are ignored)
+    TEST(stream_first_joiner_checked_votes_as_a_member)
+    {
+        StreamFirstJoin j;
+        const uint32_t at = j.ahead();
+        j.tia.client.promote(at);
+        const uint32_t checks = at + 4u * WorldMember::kHashEvery;
+        for (uint32_t f = at; f < checks; f += WorldMember::kHashEvery)   // the room's own: checked, then a member
+            j.tia.client.sendHash(f, j.copy->hashOf(f));
+        CHECK(waitFor([&] { return j.copy->frame > checks + WorldMember::kHashEvery; }, 10000));   // the room judged them
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        const uint32_t wrong = j.ahead();
+        for (uint32_t f = checks; f < wrong; f += WorldMember::kHashEvery)   // a member's every hash, then one that differs
+            j.tia.client.sendHash(f, j.copy->hashOf(f));
+        j.tia.client.sendHash(wrong, j.copy->hashOf(wrong) + 1u);
+        CHECK(waitFor([&] { return j.tia.client.status() == MatchClient::Status::Desynced; }, 15000));   // outvoted
+        CHECK(j.tia.client.localPlayer() == static_cast<int>(j.seat) && j.takeover != MatchClient::kNoFrame && !j.ana->failed && !j.copy->failed);
+    }
+
+    // a promotion that names a frame well behind the frames sealed (more than Server::kReadyCheckedLag) is ignored too: the seat stays
+    // a thin player's
+    TEST(stream_first_joiner_stale_promote_is_ignored)
+    {
+        StreamFirstJoin j;
+        j.tia.client.promote(static_cast<uint32_t>(j.copy->frame) - 200u);
+        const uint32_t at = j.ahead();
+        j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);
+        CHECK(waitFor([&] { return j.copy->frame > at + 2u * WorldMember::kHashEvery; }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(j.tia.client.status() == MatchClient::Status::Running && !j.ana->failed && !j.copy->failed);
+    }
+
+    // only hashes of frames at or past its promotion check a promoted joiner: the room's hashes of frames before it (which a client
+    // could have kept) do not make it a member, so a differing one after still refuses it as a joiner rather than counting as a vote
+    TEST(stream_first_joiner_is_checked_from_its_promotion_on)
+    {
+        StreamFirstJoin j;
+        CHECK(waitFor([&] { return j.copy->frame > j.takeover + 4u * WorldMember::kHashEvery; }, 10000));   // hash frames after its takeover
+        const uint32_t now = static_cast<uint32_t>(j.copy->frame);
+        const uint32_t old = (j.takeover / WorldMember::kHashEvery + 1u) * WorldMember::kHashEvery;   // after its takeover
+        CHECK(old + 2u * WorldMember::kHashEvery < now);
+        const uint32_t at = j.ahead();
+        j.tia.client.promote(at);
+        for (uint32_t f = old; f < now; f += WorldMember::kHashEvery)   // before its promotion: no check
+            j.tia.client.sendHash(f, j.copy->hashOf(f));
+        j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);
+        CHECK(waitFor([&] { return j.tia.client.status() == MatchClient::Status::Rejected; }, 10000));
+        CHECK(!j.ana->failed && !j.copy->failed);
+    }
+
+    // a promotion that names a frame far past the frames sealed (Server::kHashAheadMax) is ignored: the seat stays a thin player's, still
+    // to be promoted, and a promotion at the sealed frames then checks it as any
+    TEST(stream_first_joiner_promote_far_ahead_is_ignored)
+    {
+        StreamFirstJoin j;
+        j.tia.client.promote(static_cast<uint32_t>(j.copy->frame) + 4000u);
+        const uint32_t ignored = j.ahead();
+        j.tia.client.sendHash(ignored, j.copy->hashOf(ignored) + 1u);   // still a thin seat's: counts for nothing
+        CHECK(waitFor([&] { return j.copy->frame > ignored + 2u * WorldMember::kHashEvery; }, 10000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(j.tia.client.status() == MatchClient::Status::Running);
+        const uint32_t at = j.ahead();
+        j.tia.client.promote(at);
+        j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);
+        CHECK(waitFor([&] { return j.tia.client.status() == MatchClient::Status::Rejected; }, 10000));
+        CHECK(!j.ana->failed && !j.copy->failed);
     }
 
     // a thin spectator in a browser (WebSocket) gets frames far bigger than what the server may queue for a WebSocket (256 KB) whole: the
@@ -12028,7 +12298,7 @@ namespace
         a.sendLine("JOIN WRLD Ana 3");
         CHECK(readUntil(a, "") == "JOINED WRLD");
         Member mm;
-        mm.match = p::keyValues(p::words(readUntil(a, "MATCH")));
+        mm.match = worldMatch(a);
         ClientConfig c = clientFor(cfg.port, mm);
         c.bots = p::seatList(mm.match.count("bots") ? mm.match.at("bots") : "", 8);
         WorldMember ana;
@@ -12199,8 +12469,8 @@ namespace
         a.sendLine("SET bots=0");
         CHECK(readUntil(a, "SETTINGS") == "SETTINGS WRLD stage=9 wins=0 mods=jump bots=0");
 
-        const auto ma = p::keyValues(p::words(readUntil(a, "MATCH")));
-        const auto mb = p::keyValues(p::words(readUntil(b, "MATCH")));
+        const auto ma = worldMatch(a);
+        const auto mb = worldMatch(b);
         CHECK(ma.at("players") == "2" && mb.at("players") == "2");
         CHECK(ma.at("monsters") == "3,5" && ma.at("step") == "1" && !ma.count("bots"));
         CHECK(waitFor([&] {
@@ -12237,7 +12507,7 @@ namespace
         readUntil(a, "WORLD ");
         a.sendLine("SET bots=0");
         CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
-        const auto m = p::keyValues(p::words(readUntil(a, "MATCH")));
+        const auto m = worldMatch(a);
         CHECK(m.at("players") == "1" && m.at("monsters") == "3" && m.at("step") == "1" && m.at("clock") == "1" && !m.count("bots"));
         CHECK(waitFor([&] {
             std::lock_guard<std::mutex> lk(envMu);
@@ -12296,9 +12566,9 @@ namespace
         CHECK(watchWorld(w, cfg.port, "Wes") == "JOINED WRLD");
         a.sendLine("SET bots=0");
         CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
-        const auto m1 = p::keyValues(p::words(readUntil(a, "MATCH")));
+        const auto m1 = worldMatch(a);
         CHECK(m1.at("players") == "1" && m1.at("stage") == "9" && m1.at("step") == "1" && !m1.count("bots"));
-        CHECK(p::keyValues(p::words(readUntil(w, "MATCH"))).at("watch") == "1");
+        CHECK(worldMatch(w).at("watch") == "1");
 
         // LIST marks the running bots-off fight with bots=0 so the front panel can warn joiners
         LineSocket lister;
@@ -12340,8 +12610,8 @@ namespace
         // Ana rejoins during the countdown and both start a 2-human bots-off fight on the same stage
         LineSocket a2;
         CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
-        const auto m2b = p::keyValues(p::words(readUntil(b, "MATCH")));
-        const auto m2a = p::keyValues(p::words(readUntil(a2, "MATCH")));
+        const auto m2b = worldMatch(b);
+        const auto m2a = worldMatch(a2);
         CHECK(m2b.at("players") == "2" && m2a.at("players") == "2" && m2b.at("stage") == "9" && m2b.at("step") == "1" && !m2b.count("bots"));
     }
 
@@ -12374,7 +12644,7 @@ namespace
         CHECK(readUntil(a2, "SETTINGS").find("bots=0") != std::string::npos);
         const std::string wa = readUntil(a2, "WORLD ");
         CHECK(wa.find("bots=0") != std::string::npos && wa.find("locked=1") != std::string::npos);
-        const auto m2 = p::keyValues(p::words(readUntil(a2, "MATCH")));
+        const auto m2 = worldMatch(a2);
         CHECK(m2.at("players") == "1" && !m2.count("bots"));
 
         // another restart where the joiner leaves AND nobody returns until after grace expires: bots return to on
@@ -12426,8 +12696,8 @@ namespace
         LineSocket a2;
         CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
         // as soon as Ana returns, both start together (players=2) with zero second restart
-        const auto mg = p::keyValues(p::words(readUntil(g, "MATCH")));
-        const auto ma = p::keyValues(p::words(readUntil(a2, "MATCH")));
+        const auto mg = worldMatch(g);
+        const auto ma = worldMatch(a2);
         CHECK(mg.at("players") == "2" && ma.at("players") == "2" && !mg.count("bots"));
     }
 
@@ -12453,8 +12723,8 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
         LineSocket a2;
         CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
-        const auto mb1 = p::keyValues(p::words(readUntil(b, "MATCH")));
-        const auto ma1 = p::keyValues(p::words(readUntil(a2, "MATCH")));
+        const auto mb1 = worldMatch(b);
+        const auto ma1 = worldMatch(a2);
         Member anaM, biaM;
         anaM.match = ma1, biaM.match = mb1;
         MatchClient mcA, mcB;
@@ -12485,9 +12755,9 @@ namespace
         // Ana rejoins and all 3 are seated together
         LineSocket a3;
         CHECK(joinWorld(a3, cfg.port, "Ana", 3) == "JOINED WRLD");
-        const auto m3c = p::keyValues(p::words(readUntil(c, "MATCH")));
-        const auto m3d = p::keyValues(p::words(readUntil(d, "MATCH")));
-        const auto m3a = p::keyValues(p::words(readUntil(a3, "MATCH")));
+        const auto m3c = worldMatch(c);
+        const auto m3d = worldMatch(d);
+        const auto m3a = worldMatch(a3);
         CHECK(m3c.at("players") == "3" && m3d.at("players") == "3" && m3a.at("players") == "3" && !m3c.count("bots"));
     }
 
@@ -12517,8 +12787,8 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
         LineSocket a2;
         CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
-        CHECK(p::keyValues(p::words(readUntil(a2, "MATCH"))).at("stage") == "9");
-        CHECK(p::keyValues(p::words(readUntil(b, "MATCH"))).at("stage") == "9");
+        CHECK(worldMatch(a2).at("stage") == "9");
+        CHECK(worldMatch(b).at("stage") == "9");
 
         // rotation fires on the preserved deadline with Ana's preserved vote winning (next=1, not 4)
         const std::string rot = linesUntil(a2, "WORLD WRLD rotating stage=9 next=1", 2000);
@@ -12538,7 +12808,7 @@ namespace
         CHECK(joinWorld(b, cfg.port, "Bia", 5) == "JOINED WRLD");
         a.sendLine("SET bots=0");
         CHECK(readUntil(a, "SETTINGS").find("bots=0") != std::string::npos);
-        CHECK(p::keyValues(p::words(readUntil(a, "MATCH"))).at("players") == "2");
+        CHECK(worldMatch(a).at("players") == "2");
         CHECK(linesUntil(a, "LEFT WRLD").find("WORLD WRLD rotating stage=9 next=4") != std::string::npos);
         linesUntil(b, "LEFT WRLD");
         // both pages come back on their own, Bia first: the world still has bots off on the next city
@@ -12546,7 +12816,7 @@ namespace
         CHECK(joinWorld(b2, cfg.port, "Bia", 5) == "JOINED WRLD");
         CHECK(readUntil(b2, "SETTINGS") == "SETTINGS WRLD stage=4 wins=0 mods=jump bots=0");
         CHECK(joinWorld(a2, cfg.port, "Ana", 3) == "JOINED WRLD");
-        const auto m = p::keyValues(p::words(readUntil(a2, "MATCH")));
+        const auto m = worldMatch(a2);
         CHECK(m.at("stage") == "4" && m.at("players") == "2" && m.at("monsters") == "5,3" && !m.count("bots"));
     }
 

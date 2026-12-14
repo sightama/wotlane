@@ -189,6 +189,8 @@ WotmFreeCamPose g_wotmFreeCamPose;
 // The game's sine and cosine against retail, bit for bit (WOTM_TRIGCHECK): what a Windows vs Mac match needs
 #include "wotm_trigcheck.inc"
 #include "wotm_mapedit_live.h"   // map editor state shared with the window (wotm_mapedit_view.inc)
+// Level patches: mods/<mod>/levels/<STAGE>.json applied to the stage image at its dbInitDb (called from wotm_stagemap.inc)
+#include "wotm_levelpatch.inc"
 // Map creator: stage image hash at LoadLevelDB, the active map's edits at dbInitDb (WOTM_MATCH's map id, WOTM_STAGE_DUMP)
 #include "wotm_stagemap.inc"
 // Map editor: a session over the stock stage on screen, its live preview and its save (WOTM_MAPEDIT)
@@ -474,9 +476,11 @@ namespace
             for (int c = g_matchMonsters[i] == 13 ? 1 : 0; costumes[i] < 0; ++c)   // Goliath: costume 0 is a prototype (wotm_custom.inc)
                 if (c > 3 || !taken(i, c))
                     costumes[i] = c & 3;   // more than 4 of the same: repeats (the menu never gets there)
-        if (wotm_bigfight::active())   // the AIs whose costume entry is m_costume[12] (m_mode) take m_mode's value
+        const bool past16 = wotm_bigfight::past16Armed();
+        if (wotm_bigfight::active() && !past16)   // the AIs whose costume entry is m_costume[12] (m_mode) take m_mode's value
             for (const int ai : wotm::bigfight::takesModeCostume(g_matchPlayers, g_matchAIs))
                 costumes[g_matchPlayers + ai] = static_cast<int>(mode);
+        uint32_t aiCostumes[wotm::bigfight::Past16Costumes::kMaxAiCostumes] = {};
         for (int i = 0; i < total; ++i)
         {
             const uint32_t costume = static_cast<uint32_t>(costumes[i]);
@@ -484,12 +488,20 @@ namespace
             const uint32_t ai = static_cast<uint32_t>(i - g_matchPlayers);
             const uint32_t slot = player ? uint32_t(i) : 4u + ai, costumeSlot = player ? uint32_t(i) : 2u + ai;
             WRITE32(kShell + 0x2938 + 4 * slot, static_cast<uint32_t>(g_matchMonsters[i] << 5));   // (monster << 5) | variant
+            if (!player && ai < uint32_t(wotm::bigfight::Past16Costumes::kMaxAiCostumes))
+                aiCostumes[ai] = costume;
             if (player && i >= 2)   // players 3 and 4: m_costume[2..] belongs to the AIs (wotm_split4.inc loads them through the AI path)
                 wotm_split4::g_extraCostume[i - 2] = costume;
+            else if (past16)
+            {
+                if (costumeSlot < 12u)   // past-16 fights use Past16Costumes; never write m_mode (+0x2C10) or past it
+                    WRITE32(kShell + 0x2BE0 + 4 * costumeSlot, costume);
+            }
             else if (costumeSlot != 12)   // m_costume[12] is m_mode (written below); 13 to 16 are wotm_bigfight's borrowed words
                 WRITE32(kShell + 0x2BE0 + 4 * costumeSlot, costume);
         }
-        wotm_bigfight::keepCostumeWords(rdram);   // m_costume[13..16], lent again around a retry's InitPlayers
+        wotm_bigfight::setPast16Costumes(aiCostumes, g_matchAIs);
+        wotm_bigfight::keepCostumeWords(rdram);   // m_costume[13..16], lent again around a retry's InitPlayers (skipped in past-16 fights)
         WRITE32(kShell + 0x2A44, static_cast<uint32_t>(g_matchKillTarget));   // m_killTarget
         WRITE32(kShell + 0x2BB0, static_cast<uint32_t>(g_matchLevel));   // m_levelNum
         wotm_stagemap::setActive(g_matchMap);                            // after Shell::LoadUserintDB cleared it (wotm_stagemap.inc)
@@ -608,11 +620,12 @@ namespace
         if (ctx->pc == kEvaluateGameStatus)
         {
             std::fprintf(stderr, "[match] round %u ended (rtMain returned %d):", ++g_rounds, static_cast<int32_t>(GPR_U32(ctx, 5)));
-            for (uint32_t slot = 0; slot < 16u; ++slot)   // m_monsters[0..] (players) and [4..] (AIs)
+            const uint32_t maxSlots = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+            for (uint32_t slot = 0; slot < maxSlots; ++slot)   // m_monsters[0..] (players) and [4..] (AIs)
             {
                 if (slot < 4u && slot >= static_cast<uint32_t>(std::max(g_matchPlayers, 1)))
                     continue;
-                const uint32_t m = READ32(kGame + 0x120380 + 4 * slot);
+                const uint32_t m = READ32(wotm::bigfight::monsterEntryAddr(kGame, slot));
                 if (!m)
                     continue;
                 const uint32_t hw = READ32(m + 0x44C);   // m_health
@@ -859,6 +872,9 @@ namespace
         *ctx = saved;
     }
 
+    // AIs (m_monsters[4 + i]) the cheats walk: 12, or 20 in a past-16 fight (m_monsters[16..23] on wotm::bigfight's table)
+    int32_t maxCheatAIs() { return wotm_bigfight::past16Active() ? wotm::bigfight::Past16Gate::kMaxPast16Ais : 12; }
+
     // Brings living player i (m_monsters[i], 0..3) down with a takeDamage the size of their health; the source is the first living AI (or
     // themselves). Returns 1 if it brought them down.
     int killPlayer(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int i)
@@ -872,8 +888,8 @@ namespace
             return 0;
         uint32_t src = p;
         const int32_t ais = static_cast<int32_t>(READ32(kGame + 0x1203E0));   // m_numAIs
-        for (int32_t k = 0; k < ais && k < 12 && src == p; ++k)
-            if (const uint32_t ai = READ32(kGame + 0x120390 + 4 * k) & 0x1FFFFFFFu; ai && !READ8(ai + 0xE8))
+        for (int32_t k = 0; k < ais && k < maxCheatAIs() && src == p; ++k)
+            if (const uint32_t ai = READ32(wotm::bigfight::monsterEntryAddr(kGame, 4u + uint32_t(k))) & 0x1FFFFFFFu; ai && !READ8(ai + 0xE8))
                 src = ai;
         if (g_origTakeDamage)
             callTakeDamage(rdram, ctx, runtime, p, hp + 1000.f, src);
@@ -1035,9 +1051,9 @@ namespace
                         by = pm;
                         break;
                     }
-                for (int32_t i = 0; i < ais && i < 12; ++i)   // m_monsters has 16 slots: up to 12 AIs (wotm::bigfight::maxMonsters)
+                for (int32_t i = 0; i < ais && i < maxCheatAIs(); ++i)   // m_monsters[4 + i]: 12 AIs, 20 in a past-16 fight
                 {
-                    const uint32_t ai = READ32(kGame + 0x120390 + 4 * i);   // m_monsters[4 + i]
+                    const uint32_t ai = READ32(wotm::bigfight::monsterEntryAddr(kGame, 4u + uint32_t(i)));   // m_monsters[4 + i]
                     if (ai && !READ8(ai + 0xE8))                           // m_dead
                     {
                         callTakeDamage(rdram, ctx, runtime, ai, 100000.0f, by);
@@ -1587,6 +1603,9 @@ namespace
                          end > PS2_RAM_SIZE ? " -- PAST THE END OF RAM, expect corruption" : "");
             return;
         }
+        if (wotm_levelpatch::arenaTop() > wotm::levelpatch::kArena && end > wotm::levelpatch::kArena)   // checked at dbInitDb; files loaded after it
+            std::fprintf(stderr, "[levels] stage load: files end at 0x%07X, inside the level patch arena (0x%07X): expect corruption\n", end,
+                         wotm::levelpatch::kArena);
         if (end > kHighBase)
         {   // upper area: only the stage's NGP stays below (fileStatus.ngpAddr[0] to the end of the file, kept in the load log). The
             // ceiling is the map creator's reserve (wotm_stagemap.inc, 4 MB under the top-of-RAM slots), not the end of RAM; without a
@@ -1979,9 +1998,8 @@ namespace
     constexpr uint32_t kInterpretInputs = wotm::fn::interpretInputs__8PadFlagsR7GamePad;
     constexpr uint32_t kPadFlagsLockA = 0x1658u, kPadFlagsLockB = 0x165Eu, kPadFlagsHoldTweak = 0x16C4u, kPadFlagsConfig = 0x16ECu,
                        kPadFlagsOwner = 0x1810u, kPadFlagsScreenRel = 0x16E4u;
-    // m_monsters (TheGame +0x120380): 4 player slots and the AIs from [4] on; with fights of up to 8, AI 7 is at [10], and
-    // TheGame has room for 16. Walking only 8 left AIs 5 to 7 out of lock-on.
-    constexpr uint32_t kMonsterSlots = 16u;
+    // m_monsters (TheGame +0x120380, plus kExtraMonsters in past-16 fights): 4 player slots and the AIs from [4] on.
+    constexpr uint32_t kMonsterSlots = wotm::bigfight::kMaxSlots24;
     // m_playerNum (+0x18) 0 = slot allocated but out of the fight: in Endurance the queued AIs sit in m_monsters from the start,
     // idle and "alive", and only the one that came in has m_playerNum; the game's getClosestMonster skips the 0 ones (lock-on used to lock onto them).
     constexpr uint32_t kMonsterCs = 0xCu, kMonsterPlayerNum = 0x18u, kMonsterPinTarget = 0x6C04u, kMonsterDead = 0xE8u,
@@ -2031,8 +2049,9 @@ namespace
         const uint32_t target = FAST_READ32(owner + kMonsterPinTarget);
         if (!target)
             return false;
-        for (uint32_t i = 0; i < kMonsterSlots; ++i)
-            if (FAST_READ32(kGame + 0x120380 + 4 * i) == target)
+        const uint32_t slots = wotm_bigfight::past16Active() ? kMonsterSlots : wotm::bigfight::kRetailSlots;
+        for (uint32_t i = 0; i < slots; ++i)
+            if (FAST_READ32(wotm::bigfight::monsterEntryAddr(kGame, i)) == target)
                 return ramOk(target, kMonsterDead + 1u) &&
                        (static_cast<int8_t>(rdram[target + kMonsterDead]) != 0 || FAST_READ32(target + kMonsterPlayerNum) == 0u);
         return false;   // building, boss part, etc.
@@ -2089,9 +2108,10 @@ namespace
             return;
         uint32_t best = 0;
         float bestD = 0.f;
-        for (uint32_t i = 0; i < kMonsterSlots; ++i)
+        const uint32_t slots = wotm_bigfight::past16Active() ? kMonsterSlots : wotm::bigfight::kRetailSlots;
+        for (uint32_t i = 0; i < slots; ++i)
         {
-            const uint32_t m = FAST_READ32(kGame + 0x120380 + 4 * i);   // m_monsters[i]
+            const uint32_t m = FAST_READ32(wotm::bigfight::monsterEntryAddr(kGame, i));   // m_monsters[i]
             if (!lockCandidate(rdram, m, owner, tp))
                 continue;
             const float d = (tp[0] - me[0]) * (tp[0] - me[0]) + (tp[1] - me[1]) * (tp[1] - me[1]) + (tp[2] - me[2]) * (tp[2] - me[2]);            if (!best || d < bestD)
@@ -2134,9 +2154,10 @@ namespace
         const float curA = targetPos(rdram, cur, tp) ? wotm::lockon::screenAngle(me, tp, right, fwd) : 0.f;
         wotm::lockon::Candidate cands[kMonsterSlots];
         size_t n = 0;
-        for (uint32_t i = 0; i < kMonsterSlots; ++i)
+        const uint32_t slots = wotm_bigfight::past16Active() ? kMonsterSlots : wotm::bigfight::kRetailSlots;
+        for (uint32_t i = 0; i < slots; ++i)
         {
-            const uint32_t m = FAST_READ32(kGame + 0x120380 + 4 * i);   // m_monsters[i]
+            const uint32_t m = FAST_READ32(wotm::bigfight::monsterEntryAddr(kGame, i));   // m_monsters[i]
             if (m != cur && lockCandidate(rdram, m, owner, cands[n].pos))
                 cands[n++].id = m;
         }
@@ -2771,14 +2792,15 @@ namespace
         bool havePos = false;
         float pos[3] = {};
         uint32_t seen = 0;   // updates since the monster entered the stage
-    } g_damageTrack[16];
+    } g_damageTrack[wotm::bigfight::kMaxSlots24];
     std::atomic<int64_t> g_damageUpdateMs{0};   // clock (steady_clock) of the last Monster::update: stopped = game paused
 
-    // One of TheGame's m_monsters (room for 16)
+    // One of TheGame's m_monsters (16 entries, 24 in a past-16 fight)
     bool isMonsterSlot(uint8_t *rdram, uint32_t m)
     {
-        for (uint32_t i = 0; i < 16; ++i)
-            if (m && (FAST_READ32(kGame + 0x120380 + 4 * i) & 0x1FFFFFFFu) == m)
+        const uint32_t n = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+        for (uint32_t i = 0; i < n; ++i)
+            if (m && (FAST_READ32(wotm::bigfight::monsterEntryAddr(kGame, i)) & 0x1FFFFFFFu) == m)
                 return true;
         return false;
     }
@@ -3242,10 +3264,11 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         if (const char *kt = std::getenv("WOTM_KILLTARGET"))
             g_matchKillTarget = std::clamp(std::atoi(kt), 0, 99);
         // a big fight: the AIs on m_costume[12] get m_mode's value as their costume (2 with 1 player, 3 with more); it must exist on the
-        // disc for their monster, and the disc check below sees it as asked for
+        // disc for their monster, and the disc check below sees it as asked for. Past-16 fights use Past16Costumes instead and skip this.
         const int maxCap = wotm_bigfight::maxMonsters(g_matchPlayers);
+        const bool usesPast16Costumes = wotm_bigfight::past16Requested() && wotm::bigfight::Past16Gate::needsPast16(n - 1, g_matchPlayers);
         int modeAi = -1;
-        if (p && *p == '\0' && wotm::bigfight::big(n - 1) && n - 1 <= maxCap)
+        if (p && *p == '\0' && wotm::bigfight::big(n - 1) && n - 1 <= maxCap && !usesPast16Costumes)
         {
             const int mode = g_matchPlayers > 1 ? 3 : 2;
             modeAi = wotm::bigfight::modeCostumeProblem(g_matchPlayers, std::vector<int>(v, v + n - 1), mode);

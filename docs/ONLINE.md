@@ -355,7 +355,13 @@ from before it), so the wire changes only by adding, and every addition is negot
   whole 32-seat mask after its first byte whenever such a seat is followed. The copy has no lobby greeting, so a match connection at 11
   says its level in the `WireLevel` match message (only clients send it); a copy that says none is told the first byte alone, all it
   reads, and keeps drawing seats 2 to 8 while it cannot draw a seat past 8. Deploy the copy's build (`--sim-exe`, the copy host) with
-  or before the server and the page: until then a client at 11 that follows a seat past 8 gets seat 1's frames.
+  or before the server and the page: until then a client at 11 that follows a seat past 8 gets seat 1's frames. Level 12 adds joins on
+  the stream first (`docs/investigacoes/2026-12-07/tier1-rollback/README.md` section 8.3): a client that runs the game and says
+  `promote=1` in its `HELLO` joins a fight in progress on the server clock as `MATCH join=1 thin=1 promote=1`, seated at once as a thin
+  player and given the fight's state by the copy all the same; its `Promote` match message (sent before any hash of the same tick,
+  once, from 64 frames behind the frames sealed to `kHashAheadMax` past them) makes the seat one that runs the game, checked as any
+  joiner's (its hashes from its promotion on must match the room's, `kJoinerChecks` of them) before its hashes join the quorum. Its
+  inputs start at the state's frame when the state it shares with another joiner was saved before the frame being sealed.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -641,7 +647,8 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   `tools/copy_vm.sh start|stop|status|budget|enforce` calls the GCE Compute Engine REST API with a token from the VM metadata server,
   tracks monthly running hours in a pruned local ledger (`COPY_VM_BUDGET_HOURS`, default 75), reconciles out-of-band runs and watchdog
   poweroffs from `lastStartTimestamp`/`lastStopTimestamp`, and optionally falls back to a spare VM (`COPY_VM_FALLBACK`) after repeated
-  primary failures.
+  primary failures. A VM adopted while it was already running (its `lastStartTimestamp` predates the adoption) needs
+  `COPY_VM_SINCE=<UTC time>`: running time before it never counts.
 - **Budget alerts.** Each `enforce` that reports the month's use (`ok month=<YYYY-MM> used=<h>h (<s>s) budget=<h>h ...`, as
   `copy_vm.sh enforce` prints it) is checked against 50% and 80% of the budget: the first report in a month at or past each logs once
   `copy budget alert: <pct>% of the copy VM's monthly hours used (<used>h of <budget>h, month <YYYY-MM>)` to the server's journal

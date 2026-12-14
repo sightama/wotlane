@@ -148,6 +148,10 @@ namespace wotm_net
         void restored(uint32_t frame);
         void ready(uint32_t frame);
         uint32_t takeoverFrame() const;
+        // A stream-first joiner (MATCH promote=1, proto::kWireStreamFirst), seated at once as a thin player while its game takes the
+        // state and catches up hidden: its game holds the sealed frames, so from `frame` its seat is a member that runs the game (its
+        // hashes are checked from there)
+        void promote(uint32_t frame);
 
     private:
         using Clock = std::chrono::steady_clock;
