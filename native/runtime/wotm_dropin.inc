@@ -76,6 +76,8 @@ namespace wotm_dropin
     wotm_net::PromoteWatch g_promoteWatch;
     wotm_net::PromoteRetry g_promoteRetry;
     wotm_net::DemoteWatch g_demoteWatch;
+    wotm_net::DemoteCatchUpGate g_demoteCatchUp;
+    wotm_net::DemoteRetryWatch g_demoteRetry;
     wotm_net::RepairWatch g_repairWatch;
     wotm_net::CompressedSnapshot g_repairBase;   // zstd-packed first frame for mid-fight repair (WOTM_REPAIR=1)
     uint32_t g_restoredFrame = 0;
@@ -281,6 +283,34 @@ namespace wotm_dropin
         wotmThinStay(rdram);
     }
 
+    // a demoted member whose device is slower than real time pauses its game on the full-rate stream for 30 s and retries catch-up
+    // (section 8.2), unless stays=1 (demotedForGood) or retries are exhausted, in which case it stays on the stream permanently
+    void pauseDemoteOrStay(uint8_t *rdram, uint32_t frame, uint32_t gap, const std::string &why)
+    {
+        if (!g_demoted || !g_demoteRetry.canRetry(wotm_sync::g_net->demotedForGood()))
+            return stayThin(rdram, why);
+        g_demoteRetry.recordRetry();
+        std::fprintf(stderr, "[dropin] demotion: %s (gap %u); pausing game for %.0f s on full-rate stream (retry %u/%u)\n",
+                     why.c_str(), gap, wotm_net::DemoteRetryWatch::kRetryWaitMs / 1000.0, g_demoteRetry.retries(),
+                     wotm_net::DemoteRetryWatch::kMaxRetries);
+        if (!wotmThinWaitFor(rdram, wotm_net::DemoteRetryWatch::kRetryWaitMs) || wotm_sync::stopRequested())
+            return;
+        if (wotm_sync::g_net->demotedForGood())
+            return stayThin(rdram, "demoted again within 30 s");
+        const auto now = clk::now();
+        const uint32_t newest = wotm_sync::g_net->firstMissing();
+        const uint32_t newGap = newest > frame ? newest - frame : 0u;
+        g_restoredAt = now;
+        g_restoredFrame = frame;
+        g_gapMark = {now, 0xFFFFFFFFu};
+        g_demoteCatchUp.reset(ms(g_firstFrameAt, now), newGap);
+        g_phase = Phase::CatchingUp;
+        wotmThinPhase(1);
+        std::fprintf(stderr, "[dropin] demotion: retrying catch-up after %.0f s on stream (frame %u, gap %u)\n",
+                     wotm_net::DemoteRetryWatch::kRetryWaitMs / 1000.0, frame, newGap);
+        wotmThinStep();
+    }
+
     // packs the fight's first frame with zstd so a repair-capable member can decode the copy's delta mid-fight without keeping 49 MB raw
     void packRepairBase(const rb::Snapshot &s)
     {
@@ -460,6 +490,12 @@ namespace wotm_dropin
                 return;
             }
             const auto now = clk::now();
+            if (g_demoted)
+            {
+                if (g_demoteCatchUp.stalled(ms(g_firstFrameAt, now), gap))
+                    pauseDemoteOrStay(rdram, frame, gap, "device slower than real time");
+                return;
+            }
             if (gap < g_gapMark.gap)
                 g_gapMark = {now, gap};
             else if (ms(g_gapMark.at, now) > kGiveUpSec * 1000.0)
@@ -517,7 +553,10 @@ namespace wotm_dropin
         }
         wotmThinStep();
         if (wotm_net::PromoteWatch::holdTimedOut(ms(g_holdingAt, now)))
-            stayThin(rdram, !seated ? "the seat takeover never arrived" : "this device can't hold the fight's pace");
+        {
+            const uint32_t gap = sealed > frame ? sealed - frame : 0u;
+            pauseDemoteOrStay(rdram, frame, gap, !seated ? "the seat takeover never arrived" : "this device can't hold the fight's pace");
+        }
     }
 
     // the server's copy: every seat's kills and deaths from the fight book (wotm_world.inc), sent whenever they change; the server hears
@@ -615,6 +654,8 @@ namespace wotm_dropin
             if (ev == wotm_net::DemoteWatch::Event::CatchUp)
             {
                 const auto now = clk::now();
+                const uint32_t newest = wotm_sync::g_net->firstMissing();
+                const uint32_t gap = newest > frame ? newest - frame : 0u;
                 g_promoteRetry.disarm();
                 g_repairing = false;
                 g_repairWatch.cancel();
@@ -622,6 +663,8 @@ namespace wotm_dropin
                 g_restoredAt = now;
                 g_restoredFrame = frame;
                 g_gapMark = {now, 0xFFFFFFFFu};
+                g_demoteCatchUp.reset(ms(g_firstFrameAt, now), gap);
+                g_demoteRetry.reset();
                 g_phase = Phase::CatchingUp;
                 wotmThinBegin();
                 wotmThinPhase(1);

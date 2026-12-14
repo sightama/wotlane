@@ -100,6 +100,7 @@ void wotmThinPhase(int phase); // wotm_thin.inc: stream-first phase tag for draw
 void wotmThinBegin();         // wotm_thin.inc: starts non-blocking stream playback for a stream-first joiner
 bool wotmThinStep();          // wotm_thin.inc: one non-blocking step of stream playback and thin input sampling
 unsigned wotmThinEnd();       // wotm_thin.inc: stops stream playback on promotion (never calls wotmThinFinish)
+bool wotmThinWaitFor(uint8_t *rdram, double maxMs);   // wotm_thin.inc: plays full-rate stream for maxMs then restores sound+g_frame to retry
 void wotmThinStay(uint8_t *rdram);   // wotm_thin.inc: stream-first fallback when the device cannot catch up or hold pace
 void wotmThinFinish();   // wotm_thin.inc: the copy's recording thread sends what it holds and ends (the match stops)
 uint32_t wotmThinSeats();   // wotm_thin.inc: the seats thin spectators follow on the server's copy (bit n: seat n + 1)

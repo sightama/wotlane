@@ -19,8 +19,12 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
   --natives N          N such native members (N1..NN; with --native, at least 1): real games for the seats past the browsers' (16 humans)
   --native-stream-first  native member N1 sends promote=1 demote=1 (--stream-first) and runs with WOTM_STREAMFIRST=1
   --native-env K=V     more game environment for native member N1 (repeatable; e.g. WOTM_FRAMESPIN=50@350-470)
+  --member-stream-first  browser member M1 opens with ?WOTM_STREAMFIRST=1 (sends promote=1 demote=1)
+  --member-env K=V     more game environment for browser member M1 (repeatable; e.g. WOTM_FRAMESPIN=90@350-480)
   --expect-demote      with --clock --native-stream-first: checks that N1 was demoted instead of taken out, promoted back, and did not flap
   --expect-demote-stay with --clock --native-stream-first: checks that N1 was demoted twice within 30 s and stayed on the stream without flapping
+  --expect-demote-slow with --clock --native-stream-first: checks that persistently slow N1 paused its hidden game fast and streamed at >= 20 fps
+  --expect-member-demote with --clock --member-stream-first: checks that browser member M1 was demoted, promoted back, and did not flap
   --desync-at F        the last browser member's state is made to differ at fight frame F (WOTM_DESYNC_AT): the copy must take it out
   --repair             browser members open with ?WOTM_REPAIR=1 (sends repair=1 in HELLO): with --desync-at F, expects repair and play-on
   --clock              the server clock (wotm_server --server-clock): the fight runs on the server's frames
@@ -66,8 +70,12 @@ const { values: v } = parseArgs({
     'stream-first': { type: 'boolean', default: false },
     'native-stream-first': { type: 'boolean', default: false },
     'native-env': { type: 'string', multiple: true, default: [] },
+    'member-stream-first': { type: 'boolean', default: false },
+    'member-env': { type: 'string', multiple: true, default: [] },
     'expect-demote': { type: 'boolean', default: false },
     'expect-demote-stay': { type: 'boolean', default: false },
+    'expect-demote-slow': { type: 'boolean', default: false },
+    'expect-member-demote': { type: 'boolean', default: false },
     repair: { type: 'boolean', default: false },
     natives: { type: 'string', default: '0' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] },
@@ -109,7 +117,7 @@ const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
 const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', '--diag-dir', join(work, 'diag'),
   ...(v.clock ? ['--server-clock'] : []),
-  ...(v.thin || v['stream-first'] || v['native-stream-first'] ? ['--thin-stream'] : []),
+  ...(v.thin || v['stream-first'] || v['native-stream-first'] || v['member-stream-first'] ? ['--thin-stream'] : []),
   // the copy checks the right-stick bytes the game makes against wotm_orbitturn's (a thin player from the start turns by those)
   ...(v['thin-player'] && v['thin-start'] ? ['--sim-env', 'WOTM_ORBITLOG=1'] : []),
   ...(Number(v.delay) > 0 && !v.clock ? ['--delay', v.delay] : []), '--sim-exe', v['copy-exe'] ?? exe, '--sim-elf', elf, '--sim-iso', iso, '--sim-log', work,
@@ -267,10 +275,12 @@ try {
   const stickTurns = Array.from({ length: 12 }, (_, k) => `${360 + 120 * k}:60:${[255, 0, 200, 60, 240, 20][k % 6]}:${[60, 200, 128, 30, 226, 100][k % 6]}`).join(';');
   const thinEngine = v['thin-firefox'] ? 'firefox' : v.browser;
   const thinBrowser = thinAtStart ? await browserFor(thinEngine) : null;
+  const memberExtraEnv = Object.fromEntries(v['member-env'].map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
   const [startThin, ...memberPages] = await Promise.all([
     thinAtStart ? joinThinPlayer(thinBrowser, 'P1', '9', { WOTM_ORBITMOUSE: mouseTurns, WOTM_RIGHTSTICK: stickTurns }) : null,
-    ...memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {},
-      v.repair ? '&WOTM_REPAIR=1' : ''))]);
+    ...memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i],
+      { ...(i === 0 ? memberExtraEnv : {}), ...(desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {}) },
+      (i === 0 && v['member-stream-first'] ? '&WOTM_STREAMFIRST=1' : '') + (v.repair ? '&WOTM_REPAIR=1' : '')))]);
   players.push(...memberPages);
   // network players beside the real games: they hold the seats after the members' until the fight's end. They join before the native
   // member (net_lobby.py returns only once the fight formed) and send the fight's game configuration, which the first member's game
@@ -580,7 +590,7 @@ try {
       `${swLine || 'no switch'} | ${sDone || (direct ? 'direct' : 'no done')}`);
     if (streamFirstTiming) Object.assign(streamFirstTiming, { speedupStart: sStart, speedupDone: sDone });
   }
-  if (v['expect-demote'] || v['expect-demote-stay']) {
+  if (v['expect-demote'] || v['expect-demote-stay'] || v['expect-demote-slow']) {
     const n1 = players.find((p) => p.name === 'N1');
     const n1Log = n1 ? await n1.gameLog() : '';
     const demEvents = [...diag.matchAll(/event=demoted player=N1[^\n]*/g)].map((m) => m[0]);
@@ -601,6 +611,28 @@ try {
         /\[dropin\] stream-first: demoted again within 30 s; staying on the stream/.test(n1Log),
         `${demEvents.join(' | ')} | ${promEvents.length} promote`);
     }
+    if (v['expect-demote-slow']) {
+      const pauseLine = /\[dropin\] demotion: device slower than real time[^\n]*/.exec(n1Log)?.[0] ?? '';
+      const streamWin = /\[thin\] frame \d+: 300 frames drawn in ([\d.]+) s \(([\d.]+) a second\)[^\n]*/.exec(n1Log);
+      const waitDone = /\[thin\] stream-first: paused stream window finished \(\d+ frame\(s\) drawn in [\d.]+ s, ([\d.]+) frames\/s, null_fx=0\)/.exec(n1Log);
+      const rate = streamWin ? Number(streamWin[2]) : (waitDone ? Number(waitDone[1]) : 0);
+      check('persistently slow N1 paused hidden game fast and drew full-rate stream (>= 20 fps)',
+        !!pauseLine && rate >= 20.0 && promEvents.length === 0,
+        `${pauseLine || 'no pause'} | rate=${rate.toFixed(1)} fps | ${streamWin?.[0] ?? waitDone?.[0] ?? 'no stream rate'}`);
+    }
+  }
+  if (v['expect-member-demote']) {
+    const m1 = players.find((p) => p.name === 'M1');
+    const m1Log = m1 ? await m1.gameLog() : '';
+    const demEvents = [...diag.matchAll(/event=demoted player=M1[^\n]*/g)].map((m) => m[0]);
+    const promEvents = [...diag.matchAll(/event=promoted player=M1[^\n]*/g)].map((m) => m[0]);
+    const droppedBehind = /event=dropped player=M1[^\n]*reason=behind_clock/.test(diag);
+    check('browser M1 was demoted instead of taken out', demEvents.length >= 1 && !droppedBehind && !/\[net\] stopped/.test(m1Log),
+      `${demEvents.length} demote(s): ${demEvents.join(' | ')}`);
+    check('browser M1 promoted back after recovering with zero null_fx and no flapping',
+      demEvents.length === 1 && promEvents.length === 1 && /\[dropin\] demotion: promoted back at frame \d+/.test(m1Log) &&
+      /\[thin\] stream-first: switching to the game[^\n]*null_fx=0\)/.test(m1Log),
+      `${demEvents.length} demote, ${promEvents.length} promote | ${/\[dropin\] demotion: promoted back[^\n]*/.exec(m1Log)?.[0] ?? 'none'}`);
   }
   check('the copy reported kills and deaths', /event=score frame=\d+ kills=/.test(diag), /event=score[^\n]*/.exec(diag)?.[0] ?? '');
   const headless = [...copyLog().matchAll(/\[headless\] fight frame (\d+): ([\d.]+) frames\/s, ([\d.]+) ms of process CPU per frame/g)]

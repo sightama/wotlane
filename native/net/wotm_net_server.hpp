@@ -176,6 +176,8 @@ namespace wotm_net
         // a fight on the server clock tells its members (MATCH rbk) how many frames their rollback may wait to correct a prediction wrong
         // only in the sticks, the mouse or the camera settings (wotm_prediction.hpp correctNow): 1 to 3, 1 not at all
         int rollbackDefer = 1;
+        // tests only (--test-drop-promote): ignore Promote so stream-first clients exercise the PromoteRetry -> stayThin fallback
+        bool dropPromote = false;
     };
 
     class Server

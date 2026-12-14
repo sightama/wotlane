@@ -76,6 +76,53 @@ namespace wotm_net
         uint32_t lastFrame_ = kNoFrame;
     };
 
+    // Fast stall detector for a demoted member catching up hidden: if the gap to the sealed frames does not shrink below its
+    // best value within kGiveUpMs (2.5 s, vs 15 s for a joiner), the device is slower than real time and stops the hidden game so
+    // the stream can run at full rate instead of being throttled by slow catch-up frames.
+    class DemoteCatchUpGate
+    {
+    public:
+        static constexpr double kGiveUpMs = 2500.0;
+
+        void reset(double nowMs, uint32_t initialGap)
+        {
+            bestAtMs_ = nowMs;
+            bestGap_ = initialGap;
+        }
+
+        bool stalled(double nowMs, uint32_t gap)
+        {
+            if (gap < bestGap_)
+            {
+                bestGap_ = gap;
+                bestAtMs_ = nowMs;
+                return false;
+            }
+            return nowMs - bestAtMs_ > kGiveUpMs;
+        }
+
+    private:
+        double bestAtMs_ = 0.0;
+        uint32_t bestGap_ = 0xFFFFFFFFu;
+    };
+
+    // Tracks 30 s stream-wait retries after a demoted game paused because the device was slower than real time (section 8.2):
+    // never retries when stays=1 (demotedForGood), and caps retries so retained inputs stay bounded.
+    class DemoteRetryWatch
+    {
+    public:
+        static constexpr double kRetryWaitMs = 30000.0;
+        static constexpr unsigned kMaxRetries = 10u;
+
+        void reset() { retries_ = 0u; }
+        unsigned retries() const { return retries_; }
+        bool canRetry(bool forGood) const { return !forGood && retries_ < kMaxRetries; }
+        void recordRetry() { ++retries_; }
+
+    private:
+        unsigned retries_ = 0u;
+    };
+
     // Parses WOTM_FRAMESPIN: either a constant "<ms>" (applied on every fight frame) or comma-separated frame windows
     // "<ms>@<from>-<to>[,...]" (applied on fight frames from..to inclusive, for testing temporary stalls and demotion recovery).
     class FrameSpinSchedule
