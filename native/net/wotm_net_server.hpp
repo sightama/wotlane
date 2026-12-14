@@ -211,6 +211,8 @@ namespace wotm_net
             bool thin = false;       // HELLO thin=1: the device only draws (ServerConfig::thinStream); as a spectator it gets the copy's drawing
             // HELLO promote=1 (proto::kWireStreamFirst): a device that runs the game and, joining a fight in progress, starts on the stream
             bool promote = false;
+            // HELLO demote=1 (proto::kWireStreamFirst): its game, behind the clock, switches to the copy's stream of its seat (Demote)
+            bool demote = false;
             std::string token;       // its current REJOIN token (TOKEN line), "" without rejoin
             bool watcher = false;    // WATCH: a member of its lobby that only watches (no seat, no vote, no species)
             bool copyHost = false;   // proved ServerConfig::copySecret (Server::copyHost_): only copy lines, never a member
@@ -294,6 +296,11 @@ namespace wotm_net
             // hidden; its Promote makes the seat one that runs the game, a joiner again until its hashes match the room's (checkJoiner)
             bool promote = false;
             uint32_t promotedFrom = 0;   // the frame it promoted at: only its hashes from there check it (checkJoiner)
+            // its client can play on the stream (HELLO demote=1 at proto::kWireStreamFirst): behind the clock it is demoted (to a thin
+            // player's seat, still promotable) instead of taken out; demoted again within kRedemoteMs of the last time (demotedAt) it
+            // stays on the stream for the rest of the fight (promote stays false)
+            bool streamable = false;
+            Clock::time_point demotedAt{};
             // its state hashes for frames before this go to the joiner's check (checkJoiner), not the room's (kNoFrame: all of them)
             uint32_t hashFrom = 0;
             std::map<uint32_t, uint64_t> joinerHashes;   // a joiner's hashes waiting for the room's
@@ -628,6 +635,10 @@ namespace wotm_net
         // kHashAheadMax past; once): its seat
         // runs the game from there, a joiner whose state is checked (checkJoiner) before its hashes join the quorum
         void onPromote(Match &m, int si, uint32_t frame);
+        // seat `si` behind the clock: demoted to the stream if it can be (Slot::streamable, the copy up and drawing that seat), and
+        // true; false: it is taken out as before
+        bool demote(Match &m, size_t si, double behindS);
+        static constexpr int kRedemoteMs = 30000;
         static constexpr uint32_t kReadyLag = 12;
         // and the server seats it only on what it checked itself: its newest hash that matched the room's is this close to that frame
         static constexpr uint32_t kReadyCheckedLag = 64;

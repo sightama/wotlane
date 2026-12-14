@@ -256,6 +256,13 @@ namespace wotm_net
             }
             break;
         }
+        case proto::Type::Demote:   // its game fell behind the clock: its seat is a thin player's from this frame until a Promote
+        {
+            proto::Demote d;
+            if (proto::decode(data, d))
+                demoted_ = d.frame, demotedForGood_ = d.stays != 0;
+            break;
+        }
         case proto::Type::SceneSeats:
         {
             proto::SceneSeats s;
@@ -723,6 +730,18 @@ namespace wotm_net
         if (watching_)   // a spectator takes no seat: nothing to be ready for
             return;
         controlQueue_.push_back(proto::encode(proto::Ready{frame}));
+    }
+
+    uint32_t MatchClient::demotedAt() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return demoted_;
+    }
+
+    bool MatchClient::demotedForGood() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return demotedForGood_;
     }
 
     void MatchClient::promote(uint32_t frame)

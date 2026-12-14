@@ -99,6 +99,9 @@ namespace wotm_net::proto
                       // copy has no lobby greeting). Only clients send it, so it needs no wire level
         Promote,      // a stream-first joiner -> server (kWireStreamFirst): its game holds the sealed frames; from this frame its seat is a
                       // member that runs the game (its hashes checked) instead of a thin player
+        Demote,       // server -> a member at kWireStreamFirst that said demote=1, whose game fell behind the clock: from this frame its seat
+                      // is a thin player's (it samples on a thin player's schedule and draws the copy's stream of its seat) until a Promote,
+                      // or for the rest of the fight (`stays`: no Promote is taken)
     };
 
     struct Join
@@ -218,6 +221,11 @@ namespace wotm_net::proto
     struct Promote
     {
         uint32_t frame = 0;
+    };
+    struct Demote
+    {
+        uint32_t frame = 0;
+        uint8_t stays = 0;
     };
     struct WireLevel
     {
@@ -668,6 +676,18 @@ namespace wotm_net::proto
     {
         Reader r(b, Type::Promote);
         m.frame = r.u32();
+        return r.done();
+    }
+    inline std::vector<uint8_t> encode(const Demote &m)
+    {
+        Writer w(Type::Demote);
+        w.u32(m.frame), w.u8(m.stays);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, Demote &m)
+    {
+        Reader r(b, Type::Demote);
+        m.frame = r.u32(), m.stays = r.u8();
         return r.done();
     }
     inline std::vector<uint8_t> encode(const WireLevel &m)
