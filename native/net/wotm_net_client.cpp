@@ -260,7 +260,7 @@ namespace wotm_net
         {
             proto::Demote d;
             if (proto::decode(data, d))
-                demoted_ = d.frame;
+                demoted_ = d.frame, demotedForGood_ = d.stays != 0;
             break;
         }
         case proto::Type::SceneSeats:
@@ -736,6 +736,12 @@ namespace wotm_net
     {
         std::lock_guard<std::mutex> lk(mu_);
         return demoted_;
+    }
+
+    bool MatchClient::demotedForGood() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return demotedForGood_;
     }
 
     void MatchClient::promote(uint32_t frame)

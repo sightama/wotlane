@@ -7254,6 +7254,7 @@ namespace
         std::atomic<bool> sendHashes{true};   // false: none after its takeover (the test sends them)
         std::atomic<bool> idle{false};        // true: it sends the neutral pad, as a tab nobody plays in does
         uint64_t hashSalt = 0;
+        std::atomic<uint32_t> wrongAt{MatchClient::kNoFrame};   // its hash of this frame differs: its state went wrong there once
         std::atomic<uint32_t> frame{0};
         std::atomic<bool> stop{false}, failed{false}, saidReady{false};
         std::atomic<int> answered{0};   // asks it sent its state for
@@ -7265,7 +7266,7 @@ namespace
         std::thread answer;
 
         static constexpr uint32_t kHashEvery = 16, kReadyWithin = 6;
-        uint64_t hashOf(uint32_t f) const { return (f + 1ull) * 0x9E3779B97F4A7C15ull + hashSalt; }
+        uint64_t hashOf(uint32_t f) const { return (f + 1ull) * 0x9E3779B97F4A7C15ull + hashSalt + (f == wrongAt ? 1u : 0u); }
 
         // waits up to 3 s for the member to have run the frame (empty if it never does)
         std::vector<PadState> inputsOf(uint32_t f)
@@ -10976,7 +10977,7 @@ namespace
     }
 
     // Demotion (docs/investigacoes/2026-12-07/tier1-rollback/README.md section 8.2): a fight on the server clock with its copy and thin
-    // streams, where Bia's client can play on the stream (promote=1, proto::kWireStreamFirst) and Ana's cannot
+    // streams, where Bia's client can play on the stream (demote=1, proto::kWireStreamFirst) and Ana's cannot
     struct DemoteFight
     {
         CopyStarts starts;
@@ -10997,14 +10998,17 @@ namespace
         }
         DemoteFight()
         {
-            members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "promote=1"});
+            members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "demote=1"});
             ana = members[0].get(), bia = members[1].get();
             copy = playCopy(starts.wait());
             CHECK(waitFor([&] { return ana->frame > 60 && bia->frame > 60; }, 10000));
         }
+        // a hash frame a few past the copy's: the room has not judged it yet
+        uint32_t ahead() const { return (static_cast<uint32_t>(copy->frame) / WorldMember::kHashEvery + 4u) * WorldMember::kHashEvery; }
     };
 
-    // a member's pad sampled on a thin player's schedule (MatchClient::sampleDue), as its page does while it draws the stream
+    // a member's pad (kStreamPad) sampled on a thin player's schedule (MatchClient::sampleDue), as its page does while it draws the stream
+    const PadState kStreamPad = pressed(0x0040);
     struct StreamSampling
     {
         MatchClient &client;
@@ -11015,7 +11019,7 @@ namespace
             thread = std::thread([this] {
                 while (!stop)
                     if (client.sampleDue())
-                        client.pushSample(PadState{});
+                        client.pushSample(kStreamPad);
                     else
                         std::this_thread::sleep_for(std::chrono::milliseconds(2));
             });
@@ -11038,8 +11042,41 @@ namespace
         const uint32_t at = f.copy->frame;
         CHECK(waitFor([&] { return f.copy->frame > at + 90; }, 10000));   // 3 s on the stream
         const size_t seat = static_cast<size_t>(f.bia->client.localPlayer());
-        CHECK(f.bia->client.status() == MatchClient::Status::Running && !f.copy->inputsOf(at + 60).at(seat).bot());
+        CHECK(f.bia->client.status() == MatchClient::Status::Running && f.copy->inputsOf(at + 60).at(seat) == kStreamPad);   // her samples
+        CHECK(!f.bia->client.demotedForGood() && (f.copy->client.sceneSeats() & (1u << seat)) != 0u);   // the copy draws her seat
         CHECK(!f.ana->failed && !f.copy->failed && f.ana->client.status() == MatchClient::Status::Running);
+    }
+
+    // a demoted member is out of the hash quorum: the room's frames are judged without it (its hashes are a thin seat's, dropped), so
+    // the copy still takes out another member whose state differs
+    TEST(clock_member_demoted_holds_no_judging_back)
+    {
+        DemoteFight f;
+        f.bia->halt();
+        CHECK(waitFor([&] { return f.bia->client.demotedAt() != MatchClient::kNoFrame; }, 6000));
+        StreamSampling sampling(f.bia->client);
+        f.ana->wrongAt = f.ahead();
+        CHECK(waitFor([&] { return f.ana->client.status() == MatchClient::Status::Desynced; }, 10000));
+        CHECK(f.bia->client.status() == MatchClient::Status::Running && !f.copy->failed);
+    }
+
+    // a demoted member that cannot keep even a thin player's schedule (it sends nothing) is taken out as before
+    TEST(clock_member_demoted_that_stops_sampling_is_taken_out)
+    {
+        DemoteFight f;
+        f.bia->halt();
+        CHECK(waitFor([&] { return f.bia->client.demotedAt() != MatchClient::kNoFrame; }, 6000));
+        CHECK(waitFor([&] { return f.bia->client.status() == MatchClient::Status::Rejected; }, 8000));
+        CHECK(f.bia->client.message().find("could not keep up") != std::string::npos && f.ana->client.status() == MatchClient::Status::Running);
+    }
+
+    // in the same fight, a member whose client cannot play on the stream (no demote=1) is taken out as before, not demoted
+    TEST(clock_member_that_cannot_be_demoted_is_taken_out)
+    {
+        DemoteFight f;
+        f.ana->halt();
+        CHECK(waitFor([&] { return f.ana->client.status() == MatchClient::Status::Rejected; }, 6000));
+        CHECK(f.ana->client.demotedAt() == MatchClient::kNoFrame && f.bia->client.status() == MatchClient::Status::Running);
     }
 
     // a member demoted again within 30 s of its last demotion stays on the stream for the rest of the fight (no flapping between its game
@@ -11053,10 +11090,13 @@ namespace
         f.bia->stop = false;
         f.bia->play();   // its game back: it catches up and is promoted
         CHECK(waitFor([&] { return f.bia->frame + 10u > f.copy->frame; }, 10000));
-        f.bia->client.promote(static_cast<uint32_t>(f.copy->frame));
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        const uint32_t promoted = static_cast<uint32_t>(f.copy->frame);
+        f.bia->client.promote(promoted);
+        CHECK(waitFor([&] { return f.copy->frame > promoted + 4u * WorldMember::kHashEvery; }, 10000));   // its hashes checked: a member
+        CHECK(!f.bia->client.demotedForGood());
         f.bia->halt();
         CHECK(waitFor([&] { return f.bia->client.demotedAt() != first; }, 6000));   // behind again, within 30 s
+        CHECK(f.bia->client.demotedForGood());   // told so: no promotion is taken
         StreamSampling sampling(f.bia->client);
         const uint32_t at = (static_cast<uint32_t>(f.copy->frame) / WorldMember::kHashEvery + 4u) * WorldMember::kHashEvery;
         f.bia->client.promote(at);

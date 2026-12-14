@@ -155,6 +155,8 @@ namespace wotm_net
         // the frame the server last moved this member's seat to the stream from (proto::Demote: its game fell behind the clock), kNoFrame
         // if never: it samples on a thin player's schedule (sampleDue) and draws the copy's stream of its seat until it promotes again
         uint32_t demotedAt() const;
+        // true when its last demotion is for the rest of the fight (demoted again within 30 s): the server takes no Promote
+        bool demotedForGood() const;
 
     private:
         using Clock = std::chrono::steady_clock;
@@ -215,6 +217,7 @@ namespace wotm_net
         bool snapshotDone_ = false;
         uint32_t takeover_ = kNoFrame;
         uint32_t demoted_ = kNoFrame;   // the frame its seat last went to the stream from (proto::Demote)
+        bool demotedForGood_ = false;
         uint32_t budget_ = 0;
         std::vector<bool> away_;                        // per player, from the server's Away messages
         bool dirty_ = false;
