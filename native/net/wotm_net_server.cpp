@@ -1649,7 +1649,7 @@ namespace wotm_net
         {
             // as fast as the receiver's connection takes it (no send waits on a peer: what the system can't take now waits in its link)
             if (s->repairing && s->loadBy == Clock::time_point{})   // the state is whole: it has repairLoadMs to take and load it (onRepaired)
-                s->loadBy = Clock::now() + std::chrono::milliseconds(cfg_.repairLoadMs);
+                s->repairFrame = t.frame, s->loadBy = Clock::now() + std::chrono::milliseconds(cfg_.repairLoadMs);
             while ((s->stateSent < t.bytes.size() || (t.complete && !s->hasState)) && caughtUp(s->peer))
             {
                 proto::SnapshotPart p;
@@ -1659,8 +1659,6 @@ namespace wotm_net
                 send(s->peer, proto::kControl, proto::encode(p), true);
                 s->stateSent = static_cast<uint32_t>(end);
                 s->hasState = t.complete && s->stateSent == t.total;
-                if (s->hasState && s->repairing)   // the state its Repaired must name
-                    s->repairFrame = t.frame;
             }
             left = left || !s->hasState;
         }

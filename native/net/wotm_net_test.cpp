@@ -12142,6 +12142,7 @@ namespace
         f.copy->state.assign(256u << 10, 0x5A);
         f.bia->wrongFrom = f.ahead();
         CHECK(waitFor([&] { return readDiagDir(dir).find("event=desync_out player=Bia") != std::string::npos; }, 9000));
+        CHECK(readDiagDir(dir).find("event=desync_out player=Bia frame=0\n") == std::string::npos);   // the frame of the state it never took
         CHECK(readDiagDir(dir).find("event=repair player=Bia") != std::string::npos && !f.ana->failed && !f.copy->failed);
     }
 

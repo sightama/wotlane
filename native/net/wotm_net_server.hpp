@@ -310,7 +310,7 @@ namespace wotm_net
             // its client can take the copy's state mid-fight (Conn::repair): a desync against the copy repairs it (Server::repair),
             // once per kRepairMs (repairedAt), and `repairing` until its hashes match the room's again (checkJoiner). Until its game says
             // it loaded the copy's state (Repaired) none of its hashes are checked (checkFrom kNoFrame): its game sends its diverged state's
-            // meanwhile; then those of frames from the state's (repairFrame, the frame of the state it got) are. One still repairing at
+            // meanwhile; then those of frames from the state's (repairFrame, the frame of the state sent to it) are. One still repairing at
             // `loadBy` (ServerConfig::repairLoadMs after the server had the whole state to send it, then after its Repaired) is taken out
             bool repairable = false, repairing = false;
             Clock::time_point repairedAt{}, loadBy{};
