@@ -146,6 +146,8 @@ namespace wotm_net
         // up to about the room's frame; takeoverFrame() is the frame its seat becomes its own (kNoFrame until the server says), and
         // from it on pushSample fills its seat
         bool snapshot(std::vector<uint8_t> &state, uint32_t &frame) const;
+        // total snapshot bytes received across transfers (monotonic: lets callers detect download progress vs stall)
+        uint64_t snapshotBytesReceived() const;
         void restored(uint32_t frame);
         void ready(uint32_t frame);
         uint32_t takeoverFrame() const;
@@ -222,6 +224,7 @@ namespace wotm_net
         SceneStats sceneStats_;
         uint32_t snapshotAsked_ = kNoFrame;
         uint32_t snapshotFrame_ = kNoFrame, snapshotTotal_ = 0;   // the state arriving (late joiner)
+        uint64_t snapshotRecvBytes_ = 0;
         std::vector<uint8_t> snapshot_;
         bool snapshotDone_ = false;
         uint32_t takeover_ = kNoFrame;

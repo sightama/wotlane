@@ -4,20 +4,142 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
+#include <vector>
 
 namespace wotm_net
 {
-    // Visibility and ownership predicates for thin and stream-first clients:
-    // - thinActive: true while drawing the copy's stream for any thin client (plain thin spectator/player, or stream-first before promotion).
-    // - streamFirstHidden: true only for a stream-first joiner whose stream has started and has not yet promoted (flag off -> always false).
+    // Visibility and ownership predicates for thin, stream-first, and demoted clients:
+    // - thinActive: true while drawing the copy's stream (plain thin client, stream-first joiner before promotion, or demoted member).
+    // - streamFirstHidden: true only while a running game is catching up hidden behind the copy's stream (flag off -> always false).
     struct ThinMode
     {
-        static constexpr bool thinActive(bool thin, bool promoted) { return thin && !promoted; }
-        static constexpr bool streamFirstHidden(bool streamFirst, bool streamStarted, bool promoted)
+        static constexpr bool thinActive(bool thin, bool streamStarted, bool promoted)
         {
-            return streamFirst && streamStarted && !promoted;
+            return (thin || streamStarted) && !promoted;
         }
+        static constexpr bool streamFirstHidden(bool enabled, bool streamStarted, bool promoted)
+        {
+            return enabled && streamStarted && !promoted;
+        }
+    };
+
+    // Tracks progress while waiting for a room state transfer: resets its idle clock whenever snapshot bytes advance,
+    // timing out only after kStallMs without progress (or kHardMaxMs total to bound an infinitely trickling transfer).
+    class StateWaitWatch
+    {
+    public:
+        static constexpr double kStallMs = 25000.0;
+        static constexpr double kHardMaxMs = 120000.0;
+
+        void reset(double nowMs, uint64_t bytes = 0u)
+        {
+            startedMs_ = lastProgressMs_ = nowMs;
+            lastBytes_ = bytes;
+        }
+
+        bool timedOut(double nowMs, uint64_t bytes)
+        {
+            if (bytes > lastBytes_)
+            {
+                lastBytes_ = bytes;
+                lastProgressMs_ = nowMs;
+            }
+            return (nowMs - lastProgressMs_ > kStallMs) || (nowMs - startedMs_ > kHardMaxMs);
+        }
+
+    private:
+        double startedMs_ = 0.0;
+        double lastProgressMs_ = 0.0;
+        uint64_t lastBytes_ = 0u;
+    };
+
+    // Tracks server Demote{frame, stays} events for a clock member: fires once per new demotion frame.
+    class DemoteWatch
+    {
+    public:
+        enum class Event { None, CatchUp, StayThin };
+        static constexpr uint32_t kNoFrame = 0xFFFFFFFFu;
+
+        void reset() { lastFrame_ = kNoFrame; }
+
+        Event poll(uint32_t demotedFrame, bool forGood)
+        {
+            if (demotedFrame == kNoFrame || demotedFrame == lastFrame_)
+                return Event::None;
+            lastFrame_ = demotedFrame;
+            return forGood ? Event::StayThin : Event::CatchUp;
+        }
+
+    private:
+        uint32_t lastFrame_ = kNoFrame;
+    };
+
+    // Parses WOTM_FRAMESPIN: either a constant "<ms>" (applied on every fight frame) or comma-separated frame windows
+    // "<ms>@<from>-<to>[,...]" (applied on fight frames from..to inclusive, for testing temporary stalls and demotion recovery).
+    class FrameSpinSchedule
+    {
+    public:
+        struct Window
+        {
+            double ms = 0.0;
+            uint32_t from = 0u;
+            uint32_t to = 0xFFFFFFFFu;
+        };
+
+        static FrameSpinSchedule parse(const char *spec)
+        {
+            FrameSpinSchedule out;
+            if (!spec || !*spec)
+                return out;
+            const char *p = spec;
+            while (*p)
+            {
+                while (*p == ' ' || *p == ',')
+                    ++p;
+                if (!*p)
+                    break;
+                char *end = nullptr;
+                const double ms = std::strtod(p, &end);
+                if (end == p)
+                    break;
+                Window w;
+                w.ms = ms > 0.0 ? ms : 0.0;
+                p = end;
+                if (*p == '@')
+                {
+                    ++p;
+                    char *e1 = nullptr;
+                    const unsigned long f = std::strtoul(p, &e1, 10);
+                    if (e1 == p || *e1 != '-')
+                        break;
+                    char *e2 = nullptr;
+                    const unsigned long t = std::strtoul(e1 + 1, &e2, 10);
+                    if (e2 == e1 + 1)
+                        break;
+                    w.from = static_cast<uint32_t>(f);
+                    w.to = static_cast<uint32_t>(t);
+                    p = e2;
+                }
+                if (w.ms > 0.0 && w.from <= w.to)
+                    out.windows_.push_back(w);
+                while (*p && *p != ',')
+                    ++p;
+            }
+            return out;
+        }
+
+        double msFor(uint32_t frame) const
+        {
+            for (const Window &w : windows_)
+                if (frame >= w.from && frame <= w.to)
+                    return w.ms;
+            return 0.0;
+        }
+
+    private:
+        std::vector<Window> windows_;
     };
 
     // Tracks a stream-first joiner's game boundaries (frame, sealed, rollback window, wall time) and returns true once the game

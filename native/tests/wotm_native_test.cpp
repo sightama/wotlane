@@ -12695,6 +12695,7 @@ TEST(present_speedup_holds_last_stream_frame_when_game_is_behind_stream)
 TEST(present_speedup_bounds_buffer_deduplicates_and_handles_round_reset)
 {
     using Step = wotm::speedup::Queue<uint32_t>::Step;
+    static_assert(wotm::speedup::Queue<uint32_t>::kMaxBuffered == 16u);
     wotm::speedup::Queue<uint32_t> q;
     for (uint32_t g = 1u; g <= 80u; ++g)
         q.buffer(g, g);
@@ -12752,7 +12753,7 @@ TEST(present_speedup_compact_fx_round_trip_and_pool_safety)
         c.setPrevMats(mats);
         q.buffer(g, std::move(c));
     }
-    CHECK(q.buffered() == 48u);
+    CHECK(q.buffered() == wotm::speedup::Queue<wotm::speedup::CompactFx>::kMaxBuffered);
     CHECK(q.start(true, 45u) && q.stats().initialLag == 3u);
     wotm::speedup::CompactFx outFx;
     bool done = false;

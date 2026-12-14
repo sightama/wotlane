@@ -39,6 +39,7 @@ namespace wotm_dropin
     Phase g_phase = Phase::Off;
     bool g_joiner = false;
     bool g_streamFirst = false;   // MATCH join=1 thin=1 promote=1 (WOTM_STREAMFIRST=1): draws copy stream while catching up, then promotes
+    bool g_demoted = false;       // currently catching up hidden after a server Demote (re-promotes unless demotedForGood)
     bool g_watcher = false;
     bool g_referee = false;   // the server's own copy of the fight (WOTM_NETSIM=1): a spectator that donates and reports the score
     constexpr uint32_t kWatchBehind = 90;   // a spectator this many frames behind the newest input catches up unpaced again
@@ -71,6 +72,7 @@ namespace wotm_dropin
     clk::time_point g_holdingAt;
     wotm_net::PromoteWatch g_promoteWatch;
     wotm_net::PromoteRetry g_promoteRetry;
+    wotm_net::DemoteWatch g_demoteWatch;
     uint32_t g_restoredFrame = 0;
     constexpr uint32_t kReadyWithin = 6;     // a joiner this close to the newest frame its inputs allow says ready
     constexpr uint32_t kReadyAgain = 15;     // a joiner not seated yet says ready again every this many frames
@@ -80,6 +82,7 @@ namespace wotm_dropin
 
     bool catchingUp() { return g_phase == Phase::CatchingUp; }
     bool holding() { return g_phase == Phase::Holding; }
+    bool streamingHidden() { return g_streamFirst || g_demoted; }
 
     void init()
     {
@@ -255,11 +258,13 @@ namespace wotm_dropin
         wotm_sync::netFail(why);
     }
 
-    // a stream-first joiner whose game can't restore, catch up or hold pace keeps its seat and plays on from the copy's stream
+    // a stream-first joiner or demoted member whose game can't restore, catch up or hold pace keeps its seat and plays on from the copy's stream
     void stayThin(uint8_t *rdram, const std::string &why)
     {
         std::fprintf(stderr, "[dropin] stream-first: %s; staying on the stream\n", why.c_str());
         g_firstFrame = rb::Snapshot{};
+        g_demoted = false;
+        g_promoteRetry.disarm();
         g_phase = Phase::Off;
         wotm_sync::g_net->setThin(true);
         wotmThinStay(rdram);
@@ -280,6 +285,8 @@ namespace wotm_dropin
         // the state's streams match this PC's own by the hash of all their samples: its downloads finish first (polled: in the browser
         // this is the main thread, which must not block on the sound engine's loader)
         bool got = false;   // the state, copied once
+        wotm_net::StateWaitWatch waitWatch;
+        waitWatch.reset(0.0, wotm_sync::g_net->snapshotBytesReceived());
         while (!(got = got || wotm_sync::g_net->snapshot(bytes, frame)) || !wotmSoundStreamsLoaded())
         {
             if (wotm_sync::stopRequested())
@@ -288,8 +295,8 @@ namespace wotm_dropin
                 return wotm_sync::netFail(wotm_sync::g_net->message());
             if (g_streamFirst)
             {
-                if (!got && wotm_net::PromoteWatch::waitTimedOut(ms(t0, clk::now())))
-                    return stayThin(rdram, "the fight's state did not arrive in time");
+                if (!got && waitWatch.timedOut(ms(t0, clk::now()), wotm_sync::g_net->snapshotBytesReceived()))
+                    return stayThin(rdram, "the fight's state stalled or did not arrive in time");
                 if (!wotmThinStep())
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
@@ -344,7 +351,7 @@ namespace wotm_dropin
     void catchUp(uint8_t *rdram, uint32_t frame)
     {
         const uint32_t newest = wotm_sync::g_net->firstMissing(), gap = newest > frame ? newest - frame : 0u;
-        if (g_streamFirst)
+        if (streamingHidden())
         {
             wotmThinStep();
             if (gap <= wotm_net::PromoteWatch::kMaxBehind)
@@ -357,8 +364,8 @@ namespace wotm_dropin
                 g_holdingAt = now;
                 g_promoteWatch.reset();
                 g_promoteWatch.update(frame, newest, wotm_rollback::window(), ms(g_firstFrameAt, now), frameMs);
-                std::fprintf(stderr, "[dropin] stream-first: caught up at frame %u (%u frames in %.1f s, %.2f frames a second), holding before promotion\n",
-                             frame, frame - g_restoredFrame, secs, secs > 0 ? (frame - g_restoredFrame) / secs : 0.0);
+                std::fprintf(stderr, "[dropin] %s: caught up at frame %u (%u frames in %.1f s, %.2f frames a second), holding before promotion\n",
+                             g_demoted ? "demotion" : "stream-first", frame, frame - g_restoredFrame, secs, secs > 0 ? (frame - g_restoredFrame) / secs : 0.0);
                 return;
             }
             const auto now = clk::now();
@@ -394,28 +401,32 @@ namespace wotm_dropin
             giveUp("this device can't catch up with the fight (it falls further behind); try again later");
     }
 
-    // a stream-first joiner holding at the sealed frames: promotes once it has held pace (>= 95% of frame rate) for 2 s continuously
+    // a stream-first joiner or demoted member holding at the sealed frames: promotes once it has held pace (>= 95% of frame rate) for 2 s continuously
     void holdForPromote(uint8_t *rdram, uint32_t frame)
     {
         const auto now = clk::now();
         const double frameMs = wotm_net::PromoteWatch::clockFrameMs(wotm_sync::g_fixedStep);
         const uint32_t sealed = wotm_sync::g_net->firstMissing();
-        if (g_promoteWatch.update(frame, sealed, wotm_rollback::window(), ms(g_firstFrameAt, now), frameMs) &&
-            wotm_sync::g_net->takeoverFrame() != wotm_net::MatchClient::kNoFrame)
+        const bool seated = !g_joiner || wotm_sync::g_net->takeoverFrame() != wotm_net::MatchClient::kNoFrame;
+        if (g_promoteWatch.update(frame, sealed, wotm_rollback::window(), ms(g_firstFrameAt, now), frameMs) && seated)
         {
             wotm_sync::g_net->promote(frame);
             g_promoteRetry.arm(ms(g_firstFrameAt, now));
             const unsigned drawn = wotmThinEnd();
+            const bool wasDemoted = g_demoted;
+            g_demoted = false;
             g_phase = Phase::Playing;
-            std::fprintf(stderr, "[dropin] stream-first: promoted at frame %u (%.0f ms after first frame, %.0f ms after restore, %u stream frame(s) drawn)\n",
-                         frame, ms(g_firstFrameAt, now), ms(g_restoredAt, now), drawn);
+            if (wasDemoted)
+                std::fprintf(stderr, "[dropin] demotion: promoted back at frame %u (%.0f ms after demotion, %u stream frame(s) drawn)\n",
+                             frame, ms(g_restoredAt, now), drawn);
+            else
+                std::fprintf(stderr, "[dropin] stream-first: promoted at frame %u (%.0f ms after first frame, %.0f ms after restore, %u stream frame(s) drawn)\n",
+                             frame, ms(g_firstFrameAt, now), ms(g_restoredAt, now), drawn);
             return;
         }
         wotmThinStep();
         if (wotm_net::PromoteWatch::holdTimedOut(ms(g_holdingAt, now)))
-            stayThin(rdram, wotm_sync::g_net->takeoverFrame() == wotm_net::MatchClient::kNoFrame
-                                ? "the seat takeover never arrived"
-                                : "this device can't hold the fight's pace");
+            stayThin(rdram, !seated ? "the seat takeover never arrived" : "this device can't hold the fight's pace");
     }
 
     // the server's copy: every seat's kills and deaths from the fight book (wotm_world.inc), sent whenever they change; the server hears
@@ -498,6 +509,32 @@ namespace wotm_dropin
         }
         if (g_phase == Phase::Waiting)
             return restoreRoomState(rdram);
+        if (wotmDemoteCapable())
+        {
+            const uint32_t demAt = wotm_sync::g_net->demotedAt();
+            const auto ev = g_demoteWatch.poll(demAt, wotm_sync::g_net->demotedForGood());
+            if (ev == wotm_net::DemoteWatch::Event::StayThin)
+            {
+                std::fprintf(stderr, "[dropin] demotion: server demoted seat at frame %u for good (local frame %u)\n", demAt, frame);
+                return stayThin(rdram, "demoted again within 30 s");
+            }
+            if (ev == wotm_net::DemoteWatch::Event::CatchUp)
+            {
+                const auto now = clk::now();
+                g_promoteRetry.disarm();
+                g_demoted = true;
+                g_restoredAt = now;
+                g_restoredFrame = frame;
+                g_gapMark = {now, 0xFFFFFFFFu};
+                g_phase = Phase::CatchingUp;
+                wotmThinBegin();
+                wotmThinPhase(1);
+                std::fprintf(stderr, "[dropin] demotion: server demoted seat at frame %u (local frame %u, %u behind); drawing stream while catching up hidden\n",
+                             demAt, frame, demAt > frame ? demAt - frame : 0u);
+                wotmThinStep();
+                return;
+            }
+        }
         if (g_phase == Phase::CatchingUp)
             return catchUp(rdram, frame);
         if (g_phase == Phase::Holding)
@@ -554,8 +591,11 @@ namespace wotm_dropin
                 wotm_sync::g_net->promote(frame);
             }
             else if (act == wotm_net::PromoteRetry::Action::Exhausted)
-                std::fprintf(stderr, "[dropin] stream-first: server still sending stream after %u promote retries; stopping retries\n",
+            {
+                std::fprintf(stderr, "[dropin] stream-first: server still sending stream after %u promote retries; falling back to stream\n",
                              g_promoteRetry.retries());
+                return stayThin(rdram, "the server kept this seat on the stream after promote retries");
+            }
         }
         answerAsk(frame, false);
     }

@@ -39,7 +39,7 @@ export function parseMembers(parsed) {
 }
 
 // the game's environment for a MATCH line's fields; `matchUrl` is the match WebSocket (wss://<host>/match)
-export function matchEnv(match, matchUrl) {
+export function matchEnv(match, matchUrl, { demote = false } = {}) {
   const you = Number(match.you);
   return {
     WOTM_NET: matchUrl,
@@ -63,8 +63,9 @@ export function matchEnv(match, matchUrl) {
     ...(match.rbk !== undefined ? { WOTM_ROLLBACK_DEFER: match.rbk } : {}),
     // a thin spectator (docs/ONLINE.md "Thin spectators"): the game loads the fight's level, then only draws the server's frames
     ...(match.thin === '1' ? { WOTM_THIN: '1' } : {}),
-    // a stream-first joiner (MATCH join=1 thin=1 promote=1): draws the copy's stream while its game catches up hidden, then switches
-    ...(match.promote === '1' ? { WOTM_STREAMFIRST: '1' } : {}),
+    // a stream-first joiner (MATCH join=1 thin=1 promote=1) or a clock member that asked for demote=1: draws the copy's stream
+    // while catching up hidden, then promotes (and demotes back if it falls behind the server clock)
+    ...(match.promote === '1' || (demote && match.clock === '1' && match.thin !== '1' && match.watch !== '1') ? { WOTM_STREAMFIRST: '1' } : {}),
   };
 }
 
@@ -253,7 +254,7 @@ export class LobbyClient {
     this.ready = this.expect(['WELCOME']);
     this.ready.catch(() => this.close());   // a refused HELLO leaves nothing to keep open
     // rejoin=1: a token after the join, so the page that reloads after a match can come back to the same lobby (REJOIN, quick rematch)
-    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}${thin ? ' thin=1' : ''}${promote && !thin ? ' promote=1' : ''}`);
+    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}${thin ? ' thin=1' : ''}${promote && !thin ? ' promote=1 demote=1' : ''}`);
   }
 
   expect(replies) {

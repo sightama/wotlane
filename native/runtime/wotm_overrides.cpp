@@ -91,7 +91,8 @@ extern uint32_t g_wotmFreeSpinPc;
 extern void (*g_wotmCallTrace)(const R5900Context *ctx, uint32_t targetPc);   // ps2_runtime.cpp (dispatchGuestBranch), WOTM_CALLTRACE
 bool wotmHeadless();   // wotm_live.inc: WOTM_HEADLESS=1, no window or audio device: fight frames unpaced, sound with no output
 bool wotmThin();         // wotm_thin.inc: WOTM_THIN=1, a thin spectator: it draws the server copy's frames with no game of its own
-bool wotmStreamFirst();  // wotm_thin.inc: WOTM_THIN=1 WOTM_NETJOIN=1 WOTM_STREAMFIRST=1: draws stream while catching up, then promotes
+bool wotmStreamFirst();       // wotm_thin.inc: WOTM_THIN=1 WOTM_NETJOIN=1 WOTM_STREAMFIRST=1: draws stream while catching up, then promotes
+bool wotmDemoteCapable();     // wotm_thin.inc: WOTM_STREAMFIRST=1 clock member: demotes to the copy's stream on proto::Demote
 bool wotmThinActive();        // wotm_thin.inc: true while drawing the copy's stream (false after a stream-first joiner promotes)
 bool wotmStreamFirstHidden(); // wotm_thin.inc: true only for a stream-first joiner whose game is catching up hidden
 void wotmThinPhase(int phase); // wotm_thin.inc: stream-first phase tag for drawn frame breakdown (0 wait, 1 catchup, 2 hold)
@@ -260,9 +261,9 @@ namespace
     constexpr uint32_t kTimer1Handler = wotm::fn::timer1Handler__FPUi;
     constexpr uint32_t kFightLoop = wotm::fn::rtMain__Fb, kFightLoopSize = 0x848u;   // rtMain, the fight's frame loop
     bool g_paceAtBoundary = false;   // fixed-step frames wait at their boundary (waitMinRateByVblanks is registered, no HW emulation)
-    // WOTM_FRAMESPIN=<ms>: the game thread burns this long at the end of every fight frame (a slow device on demand, to compare pacing;
-    // time only, nothing the game computes changes)
-    const double g_frameSpinMs = [] { const char *e = std::getenv("WOTM_FRAMESPIN"); return e ? std::max(0.0, std::atof(e)) : 0.0; }();
+    // WOTM_FRAMESPIN=<ms> or <ms>@<from>-<to>[,...]: the game thread burns this long at the end of fight frames (a slow device on demand,
+    // to compare pacing or test demotion; time only, nothing the game computes changes)
+    const wotm_net::FrameSpinSchedule g_frameSpin = wotm_net::FrameSpinSchedule::parse(std::getenv("WOTM_FRAMESPIN"));
     constexpr uint32_t kFieldsForAverage = 0x6F8DE4u;   // D_006F8DE4: fields since timerSetFrameStart (timerGetAverageFrameTime)
     constexpr int32_t kTicsPerField = 9619;
     constexpr uint32_t kT1Count = 0x10000800u;   // T1_COUNT: timer1Handler reads it and resets it
@@ -350,8 +351,8 @@ namespace
     {
         if (ctx->pc == kTimer1Handler)
         {
-            if (g_frameSpinMs > 0.0 && GPR_U32(ctx, 31) - kFightLoop < kFightLoopSize)
-                for (const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double, std::milli>(g_frameSpinMs);
+            if (const double spinMs = g_frameSpin.msFor(wotm_sync::g_index); spinMs > 0.0 && GPR_U32(ctx, 31) - kFightLoop < kFightLoopSize)
+                for (const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double, std::milli>(spinMs);
                      std::chrono::steady_clock::now() < until;)
                 {
                 }
@@ -3541,7 +3542,7 @@ bool wotmThinSample()
         return false;
     g_sentFrame = wotm_net::MatchClient::kNoFrame;
     g_sentFills.clear();
-    sampleInputs(wotmStreamFirst() ? ++g_thinSampleIndex : ++g_index);   // its frame count (the sample's own frame is the schedule's)
+    sampleInputs(wotmStreamFirstHidden() ? ++g_thinSampleIndex : ++g_index);   // its frame count (the sample's own frame is the schedule's)
     if (g_sentFrame != wotm_net::MatchClient::kNoFrame)
     {
         g_thinPressed |= static_cast<uint16_t>(g_thinHeld & ~g_sentSample.buttons);

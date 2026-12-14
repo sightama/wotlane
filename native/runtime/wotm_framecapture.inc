@@ -106,20 +106,18 @@ static std::vector<wotm::TextQuad> g_heldText;
 static std::atomic<bool> g_speedupActive{false};
 static unsigned g_nullFxPresent = 0u;
 
-// Materializes a queued frame's compact particle ranges into a single EE-thread scratch buffer and claims one Particles::shadowRam
-// pool buffer right before publishing (never holding pool slots inside the 48-frame buffer).
+// Materializes a queued frame's compact particle ranges directly into a claimed Particles::shadowRam pool buffer right before
+// publishing (no extra 32 MB scratch buffer, and never holding pool slots inside the buffered queue).
 static void materializeSpeedupFx(SpeedupFrame &f)
 {
     const std::vector<wotm::FxSystem> &systems = f.multiFx ? f.fxAll : f.snap.fx;
     if (systems.empty())
         return;
-    static std::vector<uint8_t> scratch;
-    if (scratch.size() != wotm::Particles::kShadowBytes)
-        scratch.assign(wotm::Particles::kShadowBytes, 0u);
-    f.fxCopy.unpack(scratch.data(), scratch.size());
-    f.snap.fxRam = wotm::Particles::shadowRam(wotm::Ram{scratch.data(), scratch.size()}, systems,
-                                              f.fxCopy.hasPrevMats ? f.fxCopy.prevMats : nullptr);
-    f.snap.fxRamSize = f.snap.fxRam ? scratch.size() : 0u;
+    f.snap.fxRam = wotm::Particles::shadowRamFill(
+        wotm::Particles::kShadowBytes,
+        [&](uint8_t *dst, size_t sz) { f.fxCopy.unpack(dst, sz); },
+        f.fxCopy.hasPrevMats ? f.fxCopy.prevMats : nullptr);
+    f.snap.fxRamSize = f.snap.fxRam ? wotm::Particles::kShadowBytes : 0u;
     if (!f.snap.fxRam)
     {
         ++g_nullFxPresent;

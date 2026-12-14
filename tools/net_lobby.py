@@ -46,7 +46,7 @@ class Lobby:
         self.sock.settimeout(timeout)
         self.buf = b''
         self.code = ''
-        extra = (' thin=1' if thin else '') + (' promote=1' if promote and not thin else '')
+        extra = (' thin=1' if thin else '') + (' promote=1 demote=1' if promote and not thin else '')
         self.send(f'HELLO {PROTOCOL} {build} wire={WIRE}{extra}')
         self.lobbies = int(self.expect('WELCOME').split()[1])
 
@@ -152,7 +152,7 @@ class Lobby:
         return dict(kv.split('=', 1) for kv in self.expect_waiting('MATCH').split()[1:] if '=' in kv)
 
 
-def match_env(match, host):
+def match_env(match, host, demote=False):
     """wotm.exe environment variables for a MATCH line."""
     players = int(match['players'])
     env = {
@@ -180,7 +180,7 @@ def match_env(match, host):
         env['WOTM_ROLLBACK_DEFER'] = match['rbk']
     if match.get('thin') == '1':   # a thin spectator or thin player (docs/ONLINE.md "Thin spectators", "Thin players")
         env['WOTM_THIN'] = '1'
-    if match.get('promote') == '1':   # a stream-first joiner: draws the copy's stream while catching up hidden, then switches
+    if match.get('promote') == '1' or (demote and match.get('clock') == '1' and match.get('thin') != '1' and match.get('watch') != '1'):
         env['WOTM_STREAMFIRST'] = '1'
     return env
 
@@ -333,7 +333,7 @@ def main():
                 m.watch(a.code, a.name, a.password)
             else:
                 m.join(a.code, a.name, a.monster, a.password)
-            for k, v in match_env(m.wait_match(), host).items():
+            for k, v in match_env(m.wait_match(), host, demote=promote).items():
                 print(f'{k}={v}')
             if a.stay:
                 sys.stdout.flush()
