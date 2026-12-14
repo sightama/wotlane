@@ -2,7 +2,7 @@
 // ABOUTME: Join takes one). When the owner starts, every member's game loads with the match environment (boot.js wotmStart).
 import { isSubmitEnter } from './enter_key.js';
 import { askForName, cleanName, watchName } from './name_field.js';
-import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst } from './lobby.js';
+import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst, repairCapable } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
 import { bindWorldBots, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
@@ -463,7 +463,7 @@ function openLobbyClient(build, options = {}, setup = () => {}) {
 
 async function connect(build) {
   const state = { welcomed: false };   // a connection lost before the welcome is the caller's to retry or report
-  const client = await openLobbyClient(build, { halfRate: halfRateDevice(window), thin: thinSpectator(location.search), promote: streamFirst(location.search) }, (c) => wireLobby(c, build, state));
+  const client = await openLobbyClient(build, { halfRate: halfRateDevice(window), thin: thinSpectator(location.search), promote: streamFirst(location.search), repair: repairCapable(location.search) }, (c) => wireLobby(c, build, state));
   state.welcomed = true;
   return client;
 }
@@ -518,7 +518,7 @@ function wireLobby(client, build, state) {
     client.onHold = (h) => hold.show(h);
     const closedBefore = client.onClose;
     client.onClose = (closed) => { hold.show(null); closedBefore?.(closed); };
-    window.wotmStart({ ...matchEnv(match, serverUrl('/match'), { demote: streamFirst(location.search) }), ...(await lightDrawing()), ...deviceRollback(window, match) }, build,
+    window.wotmStart({ ...matchEnv(match, serverUrl('/match'), { demote: streamFirst(location.search), repair: repairCapable(location.search) }), ...(await lightDrawing()), ...deviceRollback(window, match) }, build,
       { otherNames, world: match.lobby === WORLD_CODE, names, you, watch });
   };
 }

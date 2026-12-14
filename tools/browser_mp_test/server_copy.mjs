@@ -22,6 +22,7 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
   --expect-demote      with --clock --native-stream-first: checks that N1 was demoted instead of taken out, promoted back, and did not flap
   --expect-demote-stay with --clock --native-stream-first: checks that N1 was demoted twice within 30 s and stayed on the stream without flapping
   --desync-at F        the last browser member's state is made to differ at fight frame F (WOTM_DESYNC_AT): the copy must take it out
+  --repair             browser members open with ?WOTM_REPAIR=1 (sends repair=1 in HELLO): with --desync-at F, expects repair and play-on
   --clock              the server clock (wotm_server --server-clock): the fight runs on the server's frames
   --load-bots N        N network players from wotm_net_load (varied buttons every frame, no game) join after the members, with this
                        build's id. Load only: they send no state hashes, so while they hold seats the room's hashes never complete and
@@ -67,6 +68,7 @@ const { values: v } = parseArgs({
     'native-env': { type: 'string', multiple: true, default: [] },
     'expect-demote': { type: 'boolean', default: false },
     'expect-demote-stay': { type: 'boolean', default: false },
+    repair: { type: 'boolean', default: false },
     natives: { type: 'string', default: '0' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] },
     help: { type: 'boolean', default: false },
@@ -267,7 +269,8 @@ try {
   const thinBrowser = thinAtStart ? await browserFor(thinEngine) : null;
   const [startThin, ...memberPages] = await Promise.all([
     thinAtStart ? joinThinPlayer(thinBrowser, 'P1', '9', { WOTM_ORBITMOUSE: mouseTurns, WOTM_RIGHTSTICK: stickTurns }) : null,
-    ...memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {}))]);
+    ...memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i], desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {},
+      v.repair ? '&WOTM_REPAIR=1' : ''))]);
   players.push(...memberPages);
   // network players beside the real games: they hold the seats after the members' until the fight's end. They join before the native
   // member (net_lobby.py returns only once the fight formed) and send the fight's game configuration, which the first member's game
@@ -534,10 +537,34 @@ try {
   check('the copy stayed in the fight', !/copy of the fight is out/.test(text) && !/event=sim_desync/.test(diag),
     text.split('\n').filter((l) => /copy of the fight is out/.test(l)).join(' | '));
   if (desyncAt) {
-    check(`M${members} (made to desync at frame ${desyncAt}) was taken out and the rest played on`,
-      new RegExp(`DESYNC frame \\d+: M${members}'s state differs from the others': taken out`).test(text) &&
-      text.split('\n').filter((l) => /DESYNC/.test(l)).every((l) => new RegExp(`M${members}'s state differs`).test(l)),
-      text.split('\n').filter((l) => /DESYNC/.test(l)).slice(0, 2).join(' | '));
+    if (v.repair) {
+      const mLog = await memberPages[members - 1].gameLog();
+      const restored = /\[dropin\] repair: restored the copy's state of frame \d+[^\n]*/.exec(mLog)?.[0] ?? '';
+      const caught = /\[dropin\] repair: caught up at frame \d+[^\n]*reported repaired\(\d+\)/.exec(mLog)?.[0] ?? '';
+      const hasSecond = desyncAt.includes(',');
+      check(`M${members} (made to desync at ${desyncAt}) was repaired by the copy and matched the fight again`,
+        new RegExp(`DESYNC frame \\d+: M${members}'s state differs from the copy's: repaired with the copy's state`).test(text) &&
+        new RegExp(`event=repair player=M${members} `).test(diag) &&
+        new RegExp(`M${members}'s game loaded the copy's state of frame \\d+`).test(text) &&
+        new RegExp(`M${members}'s state matches the fight's: a member like the others`).test(text) &&
+        !!restored && !!caught,
+        `${restored || 'no restore'} | ${caught || 'no catchup'}`);
+      if (hasSecond) {
+        check(`M${members}'s second desync within 60 s took it out`,
+          new RegExp(`DESYNC frame \\d+: M${members}'s state differs from the others': taken out`).test(text),
+          text.split('\n').filter((l) => /DESYNC/.test(l)).slice(0, 3).join(' | '));
+      } else {
+        check(`M${members} was not taken out and played on after repair`,
+          !new RegExp(`DESYNC frame \\d+: M${members}'s state differs from the others': taken out`).test(text) &&
+          !/\[net\] stopped/.test(mLog),
+          text.split('\n').filter((l) => /DESYNC/.test(l)).slice(0, 2).join(' | '));
+      }
+    } else {
+      check(`M${members} (made to desync at frame ${desyncAt}) was taken out and the rest played on`,
+        new RegExp(`DESYNC frame \\d+: M${members}'s state differs from the others': taken out`).test(text) &&
+        text.split('\n').filter((l) => /DESYNC/.test(l)).every((l) => new RegExp(`M${members}'s state differs`).test(l)),
+        text.split('\n').filter((l) => /DESYNC/.test(l)).slice(0, 2).join(' | '));
+    }
   } else
     check('the server saw no desync', !/DESYNC/.test(text), text.split('\n').filter((l) => /DESYNC/.test(l)).slice(0, 2).join(' | '));
   if (v['stream-first'] && joiner) {

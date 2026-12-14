@@ -33,6 +33,8 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
                 state restore, promotion, and frame-by-frame hash agreement with the copy
   --stay-thin   with --stream-first: expects Cy to fall back to staying on the stream (e.g. with --joiner-env WOTM_FRAMESPIN=50)
                 instead of promoting
+  --repair      members send repair=1 in HELLO (WOTM_REPAIR=1): with --desync-at <f>, Bia is repaired from the copy's state and plays on;
+                with --desync-at <f1>,<f2>, the first desync is repaired and the second within 60 s takes Bia out
   --world-mods  modifiers passed to wotm_server --world-mods (e.g. glass,grow,kills,turbo)
   --member-env  one more variable for every member's and the joiner's game (repeatable), e.g. WOTM_ROLLBACK=2; NAME=value with no
                 spaces or wildcards in it
@@ -48,7 +50,7 @@ Exit status 0 when every check passes.
 EOF
 }
 
-members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= stay_thin= world_mods= member_env= joiner_env= out=
+members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= stay_thin= repair= world_mods= member_env= joiner_env= out=
 while [ $# -gt 0 ]; do
     case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--joiner-env|--world-mods|--thin-exit|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
@@ -67,6 +69,7 @@ while [ $# -gt 0 ]; do
         --thin-sync) thin=1 thin_sync=1; shift ;;
         --stream-first) clock=1 thin=1 stream_first=1; shift ;;
         --stay-thin) clock=1 thin=1 stream_first=1 stay_thin=1; shift ;;
+        --repair) repair=1; shift ;;
         --world-mods) world_mods=$2; shift 2 ;;
         --member-env)
             case $2 in   # the last pattern: no "=" in it
@@ -170,8 +173,8 @@ yes_if() { if has "$@"; then echo 0; else echo 1; fi; }   # <regex> <file>...: 0
 no_if() { if has "$@"; then echo 1; else echo 0; fi; }    # <regex> <file>...: 0 when absent
 
 echo "== members join the world"
-lobby Ana 3
-[ "$members" -eq 2 ] && lobby Bia 2
+lobby Ana 3 ${repair:+--repair}
+[ "$members" -eq 2 ] && lobby Bia 2 ${repair:+--repair}
 lobby_wait Ana
 [ "$members" -eq 2 ] && lobby_wait Bia
 # shellcheck disable=SC2086
@@ -190,9 +193,9 @@ if [ "$join_after" -gt 0 ]; then
     sleep "$join_after"
     echo "== Cy joins the fight in progress"
     if [ -n "$stream_first" ]; then
-        lobby Cy 4 --stream-first
+        lobby Cy 4 --stream-first ${repair:+--repair}
     else
-        lobby Cy 4
+        lobby Cy 4 ${repair:+--repair}
     fi
     lobby_wait Cy
     has '^WOTM_NETJOIN=1' "$out/Cy.env" || fail "Cy's MATCH line has no join=1"
@@ -243,8 +246,26 @@ if [ "$join_after" -gt 0 ]; then
     fi
 fi
 if [ -n "$desync_at" ]; then
-    check "Bia (made to desync at $desync_at) was taken out" "$(yes_if "DESYNC frame .*: Bia's state differs from the others': taken out" "$out/server.log")"
-    check "Bia's game was told" "$(yes_if '^\[net\] stopped.*taken out' "$out/Bia.err.log")"
+    if [ -n "$repair" ]; then
+        check "Bia (made to desync at $desync_at) was repaired with the copy's state" "$(yes_if "DESYNC frame .*: Bia's state differs from the copy's: repaired with the copy's state" "$out/server.log")"
+        check "diag recorded Bia's repair" "$(yes_if 'event=repair player=Bia ' "$out"/diag/*)"
+        check "Bia restored the copy's repair state" "$(yes_if '^\[dropin\] repair: restored the copy'\''s state of frame [0-9]+' "$out/Bia.err.log")"
+        check "Bia caught up and reported repaired" "$(yes_if '^\[dropin\] repair: caught up at frame [0-9]+.*reported repaired\([0-9]+\)' "$out/Bia.err.log")"
+        check "the server accepted Bia's repaired state" "$(yes_if "Bia's game loaded the copy's state of frame [0-9]+" "$out/server.log")"
+        check "Bia's state matched the fight's again" "$(yes_if "Bia's state matches the fight's: a member like the others" "$out/server.log")"
+        case $desync_at in
+            *,*)
+                check "Bia's second desync within 60 s took it out" "$(yes_if "DESYNC frame .*: Bia's state differs from the others': taken out" "$out/server.log")"
+                check "Bia's game was told" "$(yes_if '^\[net\] stopped.*taken out' "$out/Bia.err.log")" ;;
+            *)
+                check "Bia was not taken out" "$(no_if "DESYNC frame .*: Bia's state differs from the others': taken out" "$out/server.log")"
+                check "Bia's fight went on after repair" "$(no_if '^\[net\] stopped' "$out/Bia.err.log")" ;;
+        esac
+        grep -E '^\[dropin\] repair' "$out/Bia.err.log" || true
+    else
+        check "Bia (made to desync at $desync_at) was taken out" "$(yes_if "DESYNC frame .*: Bia's state differs from the others': taken out" "$out/server.log")"
+        check "Bia's game was told" "$(yes_if '^\[net\] stopped.*taken out' "$out/Bia.err.log")"
+    fi
     check "nobody else was taken out" "$(no_if "DESYNC frame .*: (Ana|Cy)'s state" "$out/server.log")"
 fi
 echo "== state hashes, frame by frame"
@@ -254,9 +275,22 @@ for who in ana bia cy; do
     [ -f "$out/$who.hash" ] && [ -f "$out/copy.hash" ] || continue
     after=-1   # matched by frame: a joiner's own first frames are compared from the state it restored on
     [ "$who" = cy ] && after=$(sed -n 's/^\[dropin\] restored the state of frame \([0-9]*\).*/\1/p' "$out/Cy.err.log" | head -n 1)
+    [ "$who" = bia ] && [ -n "$repair" ] && [ -n "$desync_at" ] && after=$(sed -n "s/^\[dropin\] repair: restored the copy's state of frame \([0-9]*\).*/\1/p" "$out/Bia.err.log" | head -n 1)
     diff=$(python3 "$REPO/tools/statediff.py" "$out/$who.hash" "$out/copy.hash" --by-frame "${after:--1}" || true)
     echo "$diff"
     if [ "$who" = bia ] && [ -n "$desync_at" ]; then   # Bia differs on purpose, from the frame it was told to
+        if [ -n "$repair" ]; then
+            case $desync_at in
+                *,*)
+                    second_at=${desync_at#*,}
+                    case $diff in *"first difference at frame index $second_at "*) d=0 ;; *) d=1 ;; esac
+                    check "bia and the copy: identical after repair (frame $after) up to second desync at $second_at" $d ;;
+                *)
+                    case $diff in "identical for 0 frames"*) d=1 ;; identical*) d=0 ;; *) d=1 ;; esac
+                    check "bia and the copy: the same state on every frame after repair (frame $after)" $d ;;
+            esac
+            continue
+        fi
         case $diff in *"first difference at frame index $desync_at "*) d=0 ;; *) d=1 ;; esac
         check "bia and the copy: the same state up to frame $desync_at, where Bia was made to differ" $d
         continue

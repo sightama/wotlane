@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROTOCOL, WIRE, WIRE_WATCH, WORLD_CODE, parseLine, parseLobby, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseVoice, parseWorld, worldRefusal, watchRefusal, LobbyClient, halfRateDevice, deviceRollback, phoneDevice, thinSpectator, streamFirst, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
+import { PROTOCOL, WIRE, WIRE_WATCH, WORLD_CODE, parseLine, parseLobby, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseVoice, parseWorld, worldRefusal, watchRefusal, LobbyClient, halfRateDevice, deviceRollback, phoneDevice, thinSpectator, streamFirst, repairCapable, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
 
 const MATCH_LINE = 'MATCH lobby=QZXW players=2 stage=9 wins=2 mods=jump,turbo monsters=5,1 names=Ana,Bia ' +
   'seed=12345 step=1 you=1 token=00aa11bb22cc33dd port=7777';
@@ -116,6 +116,35 @@ test('a stream-first joiner (?WOTM_STREAMFIRST=1) says promote=1 demote=1 in its
   const plainThin = clockMember + ' join=1 thin=1';
   assert.equal('WOTM_STREAMFIRST' in matchEnv(parseLine(plainThin).fields, 'wss://example.org/match', { demote: true }), false);
   assert.ok(WIRE >= 12);   // stream-first joins and demotion are wire level 12 (proto::kWireStreamFirst)
+});
+
+test('a repair-capable member (?WOTM_REPAIR=1) says repair=1 in its HELLO, and matchEnv sets WOTM_REPAIR=1 for non-thin non-watch members only', () => {
+  assert.equal(repairCapable('?WOTM_REPAIR=1'), true);
+  assert.equal(repairCapable('?WOTM_REPAIR=0'), false);
+  assert.equal(repairCapable(''), false);
+  const ws = new FakeSocket();
+  new LobbyClient(ws, 'wl-1', { repair: true });
+  ws.open();
+  assert.equal(ws.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} repair=1`);
+  const bothWs = new FakeSocket();
+  new LobbyClient(bothWs, 'wl-1', { promote: true, repair: true });
+  bothWs.open();
+  assert.equal(bothWs.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} promote=1 demote=1 repair=1`);
+  // a plain thin client never asks for repair=1
+  const thinWs = new FakeSocket();
+  new LobbyClient(thinWs, 'wl-1', { thin: true, repair: true });
+  thinWs.open();
+  assert.equal(thinWs.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} thin=1`);
+  const clockMember = 'MATCH lobby=WRLD players=8 stage=9 wins=0 mods= monsters=3,1,2,4,5,7,8,9 names=Ana,CPU2,CPU3,CPU4,Bia,CPU6,CPU7,CPU8 '
+    + 'seed=5 step=2 bots=1,2,3,5,6,7 clock=1 you=0 token=t port=7777';
+  assert.equal(matchEnv(parseLine(clockMember).fields, 'wss://example.org/match', { repair: true }).WOTM_REPAIR, '1');
+  assert.equal('WOTM_REPAIR' in matchEnv(parseLine(clockMember).fields, 'wss://example.org/match'), false);
+  const plainThin = clockMember + ' join=1 thin=1';
+  assert.equal('WOTM_REPAIR' in matchEnv(parseLine(plainThin).fields, 'wss://example.org/match', { repair: true }), false);
+  const watchLine = clockMember + ' watch=1';
+  assert.equal('WOTM_REPAIR' in matchEnv(parseLine(watchLine).fields, 'wss://example.org/match', { repair: true }), false);
+  const sfJoin = clockMember + ' join=1 thin=1 promote=1';
+  assert.equal(matchEnv(parseLine(sfJoin).fields, 'wss://example.org/match', { repair: true }).WOTM_REPAIR, '1');
 });
 
 test('LobbyClient.watch sends WATCH and resolves with the code; the server\'s wire level is read from WELCOME', async () => {

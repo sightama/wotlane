@@ -54,6 +54,7 @@
 #include "wotm_memhash.hpp"          // the desync check's block hashes (wotm_sync.inc netHash)
 #include "wotm_dropin.hpp"           // the state a late joiner gets, as what changed since the fight's first frame (wotm_dropin.inc)
 #include "wotm_promote.hpp"          // stream-first join promotion gate (wotm_dropin.inc)
+#include "wotm_repair.hpp"           // mid-fight desync repair watch and compressed first frame (wotm_dropin.inc)
 #include "wotm_seats.hpp"            // a world fight's seats 5 to 16 between the AI and a player (wotm_multi.inc)
 #include "wotm_padports.hpp"         // seats 9 to 16 borrow the input library's port 7 (wotm_multi.inc)
 #include "wotm_chasecam.hpp"         // seats 5 to 16 in the chase view (emitChaseHud)
@@ -315,6 +316,7 @@ namespace
     {
         bool catchingUp();                                   // a late joiner running the frames since the state it restored: unpaced, not drawn, silent
         bool holding();                                      // a stream-first joiner holding at the sealed frames for 2 s before promoting
+        bool repairing();                                    // a repaired member catching up unpaced from the copy's state to its present
         void started(uint32_t delay);                        // netStart: the fight's starting delay (its neutral frames)
         void boundary(uint8_t *rdram, R5900Context *ctx);    // rtMain's frame boundary, right after wotm_rollback::boundary
         void init();

@@ -39,7 +39,7 @@ export function parseMembers(parsed) {
 }
 
 // the game's environment for a MATCH line's fields; `matchUrl` is the match WebSocket (wss://<host>/match)
-export function matchEnv(match, matchUrl, { demote = false } = {}) {
+export function matchEnv(match, matchUrl, { demote = false, repair = false } = {}) {
   const you = Number(match.you);
   return {
     WOTM_NET: matchUrl,
@@ -66,6 +66,8 @@ export function matchEnv(match, matchUrl, { demote = false } = {}) {
     // a stream-first joiner (MATCH join=1 thin=1 promote=1) or a clock member that asked for demote=1: draws the copy's stream
     // while catching up hidden, then promotes (and demotes back if it falls behind the server clock)
     ...(match.promote === '1' || (demote && match.clock === '1' && match.thin !== '1' && match.watch !== '1') ? { WOTM_STREAMFIRST: '1' } : {}),
+    // mid-fight repair from the server copy's state on a desync (tier 1 step 7, ?WOTM_REPAIR=1): never for plain thin or spectators
+    ...(repair && match.watch !== '1' && (match.thin !== '1' || match.promote === '1') ? { WOTM_REPAIR: '1' } : {}),
   };
 }
 
@@ -215,6 +217,12 @@ export function streamFirst(search) {
   return new URLSearchParams(search).get('WOTM_STREAMFIRST') === '1';
 }
 
+// The page was opened with mid-fight desync repair enabled (?WOTM_REPAIR=1): on a desync against the server's copy, the member loads
+// the copy's state at a frame boundary and plays on instead of being taken out (tier 1 step 7)
+export function repairCapable(search) {
+  return new URLSearchParams(search).get('WOTM_REPAIR') === '1';
+}
+
 // One lobby connection. Requests wait for their reply (or the ERROR that refuses them), in order; MEMBERS, SETTINGS and MATCH can
 // arrive at any time and go to onMembers, onSettings and onMatch. `socket` is a WebSocket (or anything with send, close and the
 // on* handlers). `halfRate`: this device's matches run at 30 Hz (halfRateDevice). `thin`: as a spectator it only draws the server's
@@ -225,7 +233,7 @@ export const LOST_CONNECTION = 'lost the connection to the game server';
 export const CLOSED_BY_PAGE = 'the page closed the connection';
 
 export class LobbyClient {
-  constructor(socket, build, { halfRate = false, path = '', country = '', thin = false, promote = false } = {}) {
+  constructor(socket, build, { halfRate = false, path = '', country = '', thin = false, promote = false, repair = false } = {}) {
     this.socket = socket;
     this.settings = {};
     this.code = '';
@@ -254,7 +262,7 @@ export class LobbyClient {
     this.ready = this.expect(['WELCOME']);
     this.ready.catch(() => this.close());   // a refused HELLO leaves nothing to keep open
     // rejoin=1: a token after the join, so the page that reloads after a match can come back to the same lobby (REJOIN, quick rematch)
-    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}${thin ? ' thin=1' : ''}${promote && !thin ? ' promote=1 demote=1' : ''}`);
+    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}${thin ? ' thin=1' : ''}${promote && !thin ? ' promote=1 demote=1' : ''}${repair && !thin ? ' repair=1' : ''}`);
   }
 
   expect(replies) {

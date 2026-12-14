@@ -761,6 +761,8 @@ namespace wotm_rollback
             for (uint32_t next; (next = wotm_sync::g_net->firstMissing()) <= frame && !wotm_sync::stopRequested() &&
                                 wotm_sync::g_net->status() == Status::Running;)
                 wotm_sync::netWaitFrame(next);
+            if (wotm_sync::g_net->status() != Status::Running && !wotm_sync::stopRequested())
+                wotm_sync::netFail(wotm_sync::g_net->message());
         }
 
         // the first frame that ran on a wrong prediction, among the inputs that arrived (kNone: none); the right ones are dropped

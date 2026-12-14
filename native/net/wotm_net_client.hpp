@@ -231,6 +231,7 @@ namespace wotm_net
         uint32_t demoted_ = kNoFrame;   // the frame its seat last went to the stream from (proto::Demote)
         bool demotedForGood_ = false;
         uint32_t repair_ = kNoFrame;   // the frame of the last Repair (its state differed from the copy's)
+        bool repairPending_ = false;   // true between Repair and repaired(): keeps sealed inputs from being discarded before catch-up
         uint32_t budget_ = 0;
         std::vector<bool> away_;                        // per player, from the server's Away messages
         bool dirty_ = false;
