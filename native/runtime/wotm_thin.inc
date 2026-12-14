@@ -1127,7 +1127,13 @@ uint32_t wotmThinSeats() { return wotm_thin::g_seats; }
 
 // the copy's match stops (wotm_sync.inc netFail, before the process ends without its statics): the frames handed to the recording
 // thread are sent, and the thread ends
-void wotmThinFinish() { wotm_thin::recorder().finish(); }
+// the recording thread ends after sending what it holds; a copy that records on its game thread (WOTM_THIN_RECORDSYNC, or no thin
+// stream) has none to make or finish
+void wotmThinFinish()
+{
+    if (wotm_thin::recordThreaded())
+        wotm_thin::recorder().finish();
+}
 
 bool wotmThin()
 {
