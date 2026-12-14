@@ -63,6 +63,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cfenv>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -4568,6 +4569,25 @@ TEST(shadow_key_ignores_last_bits_and_sees_real_moves)
     CHECK(a.value() != b.value());
 }
 
+// The key's rounding doesn't follow the floating-point rounding mode: a mode something else on the thread changed keys
+// the same values alike
+TEST(shadow_key_rounds_alike_in_every_rounding_mode)
+{
+    namespace sk = wotm::shadowkey;
+    // halves round up; the largest float under a half, and floats past 2^23 (all integers, odd ones included), stay exact
+    volatile float in[] = {2.3f, -2.3f, 2.7f, -2.7f, 0.2f, -0.2f, 0.5f, -0.5f, 1.5f, -1.5f, 0.49999997f, 8388608.0f, 8388609.0f,
+                           -8388609.0f, 16777215.0f};   // volatile: no rounding folded at compile time
+    const int64_t want[] = {2, -2, 3, -3, 0, 0, 1, 0, 2, -1, 0, 8388608, 8388609, -8388609, 16777215};
+    const int saved = std::fegetround();
+    for (const int mode : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO})
+    {
+        std::fesetround(mode);
+        for (size_t i = 0; i < std::size(want); ++i)
+            CHECK(sk::quant(in[i], 1.f) == want[i]);
+    }
+    std::fesetround(saved);
+}
+
 // The GPU mesh path keeps a slot's triangles in object space, in the order the CPU path emits them (Scene::emitVerts), with the
 // faces that cull and those that don't in separate runs, so the GPU culls exactly the sections the VU1 culls
 TEST(gpumesh_pack_keeps_the_slot_triangles_in_order_with_cull_runs)
@@ -4639,6 +4659,20 @@ TEST(gpumesh_vertex_shader_translates_to_es)
     CHECK(es.rfind("#version 300 es\nprecision highp float;\n", 0) == 0);
     CHECK(es.find("#version 330") == std::string::npos);
     CHECK(es.find("uniform vec4 U[29]; uniform vec4 Pal[128];") != std::string::npos);
+}
+
+// The mesh and the silhouette vertex shaders skin with the one palette-skinning snippet, so a vertex lands in the same place in both
+TEST(gpumesh_both_vertex_shaders_skin_with_the_shared_snippet)
+{
+    namespace gm = wotm::gpumesh;
+    for (const std::string src : {std::string(gm::vertexShader()), std::string(gm::silhouetteVertexShader())})
+    {
+        CHECK(src.find(WOTM_GPUMESH_SKIN) != std::string::npos);
+        CHECK(src.find("vec3 bxf(") == src.rfind("vec3 bxf("));   // declared once
+        CHECK(src.find("skin() : mPos") != std::string::npos);   // and called
+        const std::string es = wotm_glsl::forTarget(src.c_str(), true);   // the page's WebGL2 form
+        CHECK(es.rfind("#version 300 es\n", 0) == 0 && es.find(WOTM_GPUMESH_SKIN) != std::string::npos);
+    }
 }
 
 // The translated game's VU0 macro ops use raw SSE intrinsics (PS2Recomp's vu_translation_helpers.cpp): VMINI/VMAX as _mm_min_ps
