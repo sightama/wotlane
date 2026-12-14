@@ -35,6 +35,7 @@ namespace wotm_net
         bool watch = false;
         int dropInputPercent = 0;   // test: discards this percentage of the input packets sent
         int sendDelayMs = 0;        // test: holds each input packet back this long before sending it (a far member's uplink)
+        bool stallOnRepair = false; // test: once told Repair, it reads its connection no more (a client that never takes the state in)
         // MATCH clock=1: the server clock (docs/investigacoes/2026-12-06/server-clock). This player's own inputs are proposals sent to
         // the server, and its own seat's inputs in the timeline are the ones the server sealed, as every other seat's
         bool clock = false;

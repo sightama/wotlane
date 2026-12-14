@@ -1056,12 +1056,11 @@ namespace wotm_net
     void Server::onRepaired(Match &m, int si, uint32_t frame)
     {
         Slot &s = m.slots[static_cast<size_t>(si)];
-        // only the state it was sent counts: a later frame would leave its hashes unchecked until then
-        if (!s.repairing || !s.hasState || s.gone || frame != s.repairFrame)
+        // only the state it was sent counts, once: a later frame would leave its hashes unchecked until then
+        if (!s.repairing || !s.hasState || s.gone || s.checkFrom != kNoFrame || frame != s.repairFrame)
             return;
-        s.repairing = false;
-        s.loadBy = {};
         s.checkFrom = frame;
+        s.loadBy = Clock::now() + std::chrono::milliseconds(cfg_.repairLoadMs);   // its hashes from there must match the room's by then
         log("lobby %s: %s's game loaded the copy's state of frame %u", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), s.name.c_str(), frame);
     }
 
@@ -1129,6 +1128,7 @@ namespace wotm_net
         if (s.hashesMatched >= kJoinerChecks && !s.bot)
         {
             s.joiner = false;
+            s.repairing = false, s.loadBy = {};   // a repaired one: back in step
             s.hashFrom = s.lastHash + 1u;
             log("lobby %s: %s's state matches the fight's: a member like the others", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(),
                 s.name.c_str());
@@ -1146,6 +1146,7 @@ namespace wotm_net
                 if (s.joiner && !s.bot && !s.gone)
                 {
                     s.joiner = false;
+                    s.repairing = false, s.loadBy = {};
                     s.hashFrom = s.lastHash + 1u;
                     log("lobby %s: %s is the fight's only player left: a member", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), s.name.c_str());
                 }
@@ -1154,8 +1155,8 @@ namespace wotm_net
             Slot &s = m.slots[i];
             if (s.repairing && !s.gone && s.loadBy != Clock::time_point{} && now > s.loadBy)
             {
-                log("lobby %s: %s's game did not load the copy's state within %d ms", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(),
-                    s.name.c_str(), cfg_.repairLoadMs);
+                log("lobby %s: %s's game did not load the copy's state, or match the room's after, within %d ms",
+                    lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), s.name.c_str(), cfg_.repairLoadMs);
                 takeOutOnDesync(m, static_cast<int>(i), s.repairFrame, "");   // not repaired twice: out
                 continue;
             }
@@ -1509,6 +1510,7 @@ namespace wotm_net
                 s->need.assign(m.slots.size(), t.asked);
                 s->sent = s->need;
             }
+            s->loadBy = {};   // a member being repaired: its deadline runs from when this state is whole
             s->stateSent = 0;
         }
         std::string names;
@@ -1646,6 +1648,8 @@ namespace wotm_net
         for (Slot *s : waiting)
         {
             // as fast as the receiver's connection takes it (no send waits on a peer: what the system can't take now waits in its link)
+            if (s->repairing && s->loadBy == Clock::time_point{})   // the state is whole: it has repairLoadMs to take and load it (onRepaired)
+                s->loadBy = Clock::now() + std::chrono::milliseconds(cfg_.repairLoadMs);
             while ((s->stateSent < t.bytes.size() || (t.complete && !s->hasState)) && caughtUp(s->peer))
             {
                 proto::SnapshotPart p;
@@ -1655,8 +1659,8 @@ namespace wotm_net
                 send(s->peer, proto::kControl, proto::encode(p), true);
                 s->stateSent = static_cast<uint32_t>(end);
                 s->hasState = t.complete && s->stateSent == t.total;
-                if (s->hasState && s->repairing)   // its game loads it and says so (onRepaired), by repairLoadMs from now
-                    s->repairFrame = t.frame, s->loadBy = Clock::now() + std::chrono::milliseconds(cfg_.repairLoadMs);
+                if (s->hasState && s->repairing)   // the state its Repaired must name
+                    s->repairFrame = t.frame;
             }
             left = left || !s->hasState;
         }

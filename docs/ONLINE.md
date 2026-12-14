@@ -585,9 +585,10 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   Its game keeps sending its diverged state's hashes until it loads the copy's, so none of them is checked until it says it did
   (`Repaired{frame}`, the state's frame; one naming another frame is not taken); from then on it is checked as a joiner (`kJoinerChecks`
   of its hashes from the state's frame must match the room's) before its hashes vote again. One that has not said so within
-  `repairLoadMs` (20 s) of getting the whole state is taken out as above, so a client can't dodge the check by never saying it. A
-  second desync within a minute of a repair takes it out as above: a member that keeps diverging has a bug to fix. Only a client that
-  says `repair=1` gets `Repair` (and sends `Repaired`), so it needs no wire level.
+  `repairLoadMs` (20 s) of the server having the whole state to send it is taken out as above, as is one whose hashes from there have
+  not matched within as long again: a client can't dodge the check by never taking the state in, never saying it loaded it, or sending
+  no hash after. A second desync within a minute of a repair takes it out as above: a member that keeps diverging has a bug to fix.
+  Only a client that says `repair=1` gets `Repair` (and sends `Repaired`), so it needs no wire level.
 - **Kills and deaths.** The copy sends every seat's kills and deaths from the fight book whenever they change (`Score`, a match message
   only clients send); the server hears it from the copy only. Each change is an `event=score frame= kills= deaths=` line, and each
   player's line of the match summary carries the `kills=` and `deaths=` of the frames that player held the seat: from the first frame

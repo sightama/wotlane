@@ -75,6 +75,11 @@ namespace wotm_net
         const std::string where = isWebSocketAddress(cfg_.host) ? cfg_.host : cfg_.host + ":" + std::to_string(cfg_.port);
         while (!stop_)
         {
+            if (cfg_.stallOnRepair && repairAt() != kNoFrame)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
             TransportEvent ev;
             int wait = 1;
             while (net_->poll(ev, wait))

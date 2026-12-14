@@ -114,8 +114,10 @@ namespace wotm_net
         // 8 is 4 players behind one address with their renewals; times coturn's user-quota (28) it stays under half its total-quota (500)
         int voiceMintsPerAddress = 8;
         int snapshotTimeoutMs = 15000;          // a donor that hasn't sent the whole state in this time is replaced by another member
-        // a member being repaired (Server::repair) that has not said its game loaded the copy's state (Repaired) this long after the
-        // whole state reached it is taken out: none of its hashes are checked until it says so
+        // a member being repaired (Server::repair) is taken out unless its game says it loaded the copy's state (Repaired) within this
+        // long of the server having the whole state to send it, and its hashes from there match the room's (checkJoiner) within this long
+        // of that: none of its hashes are checked until it says so, so a client that never takes the state in, never says so or sends no
+        // hash after must not hold the check off
         int repairLoadMs = 20000;
         int dropInLimitMs = 120000;             // a joiner whose seat is not its own this long after it joined is refused
         // spectators (docs/ONLINE.md "Watching a fight"): at most this many watchers per lobby; a watcher's inputs are relayed only once
@@ -306,10 +308,10 @@ namespace wotm_net
             bool streamable = false;
             Clock::time_point demotedAt{};
             // its client can take the copy's state mid-fight (Conn::repair): a desync against the copy repairs it (Server::repair),
-            // once per kRepairMs (repairedAt). Until its game says it loaded the copy's state (Repaired; `repairing` until then) none of its
-            // hashes are checked (checkFrom kNoFrame): its game sends its diverged state's meanwhile; then those of frames from the
-            // state's (repairFrame, the frame of the state it got) are. One that has not said so by `loadBy` (ServerConfig::repairLoadMs
-            // after the whole state reached it) is taken out
+            // once per kRepairMs (repairedAt), and `repairing` until its hashes match the room's again (checkJoiner). Until its game says
+            // it loaded the copy's state (Repaired) none of its hashes are checked (checkFrom kNoFrame): its game sends its diverged state's
+            // meanwhile; then those of frames from the state's (repairFrame, the frame of the state it got) are. One still repairing at
+            // `loadBy` (ServerConfig::repairLoadMs after the server had the whole state to send it, then after its Repaired) is taken out
             bool repairable = false, repairing = false;
             Clock::time_point repairedAt{}, loadBy{};
             uint32_t checkFrom = 0, repairFrame = 0;

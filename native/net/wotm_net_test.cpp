@@ -7289,6 +7289,7 @@ namespace
         uint32_t ahead = 0;                   // frames it runs past its confirmed inputs, as a member with rollback does within its window
         std::atomic<uint32_t> askSeenAt{MatchClient::kNoFrame};   // its frame when it first saw the server's ask
         std::atomic<bool> sendHashes{true};   // false: none after its takeover (the test sends them)
+        std::atomic<bool> noHashes{false};    // true: none at all, as a client dodging the check would
         std::atomic<bool> idle{false};        // true: it sends the neutral pad, as a tab nobody plays in does
         uint64_t hashSalt = 0;
         std::atomic<uint32_t> wrongAt{MatchClient::kNoFrame};   // its hash of this frame differs: its state went wrong there once
@@ -7372,7 +7373,7 @@ namespace
                         for (int k = 0; k < client.players(); ++k)
                             v.push_back(client.input(k, frame));
                     }
-                    if ((sendHashes || client.takeoverFrame() == MatchClient::kNoFrame) && frame % kHashEvery == 0)
+                    if (!noHashes && (sendHashes || client.takeoverFrame() == MatchClient::kNoFrame) && frame % kHashEvery == 0)
                         client.sendHash(frame, hashOf(frame));
                     const bool catchingUp = joiner && client.firstMissing() > frame + kReadyWithin;
                     if (joiner && !catchingUp && client.takeoverFrame() == MatchClient::kNoFrame && (!saidReady || frame % 15 == 0))
@@ -12035,18 +12036,21 @@ namespace
         std::vector<std::unique_ptr<WorldMember>> members;
         WorldMember *ana = nullptr, *bia = nullptr;
         std::unique_ptr<WorldMember> copy;
-        static ServerConfig repairConfig(CopyStarts &s, int snapshotTimeoutMs)
+        static ServerConfig repairConfig(CopyStarts &s, const std::function<void(ServerConfig &)> &tune)
         {
             ServerConfig c = copyConfig(s);
             c.worldStartWaitMs = 600;
             c.repairLoadMs = 4000;
-            c.snapshotTimeoutMs = snapshotTimeoutMs;
+            if (tune)
+                tune(c);
             return c;
         }
-        // `snapshotTimeoutMs`: how long a donor may take to send the state before another is asked
-        explicit RepairFight(int snapshotTimeoutMs = ServerConfig{}.snapshotTimeoutMs) : cfg(repairConfig(starts, snapshotTimeoutMs))
+        // `tune`: the test's own server settings; `biaClient`: Bia's client settings
+        explicit RepairFight(const std::function<void(ServerConfig &)> &tune = {}, const std::function<void(ClientConfig &)> &biaClient = {})
+            : cfg(repairConfig(starts, tune))
         {
-            members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "repair=1"});
+            members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, [&](size_t i, ClientConfig &c) { if (i == 1 && biaClient) biaClient(c); }, true,
+                                        {"", "repair=1"});
             ana = members[0].get(), bia = members[1].get();
             copy = playCopy(starts.wait());
             CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
@@ -12054,15 +12058,20 @@ namespace
         // a hash frame a few past the copy's: the room has not judged it yet
         uint32_t ahead() const { return (static_cast<uint32_t>(copy->frame) / WorldMember::kHashEvery + 4u) * WorldMember::kHashEvery; }
         // Bia's state goes wrong from a frame the room has not judged, and stays wrong (every hash of hers from there differs) until she
-        // loads the copy's: she hears Repair and gets the state, keeps running on her diverged one for `onFor` (its hashes past the
-        // state's frame too), then loads it (Repaired) and returns the frame of the state
-        uint32_t repairBia(std::chrono::milliseconds onFor = std::chrono::milliseconds(1000))
+        // loads the copy's: she hears Repair and gets the state, whose frame this returns
+        uint32_t stateForBia()
         {
             bia->wrongFrom = ahead();
             CHECK(waitFor([&] { return bia->client.repairAt() != MatchClient::kNoFrame; }, 10000));
             std::vector<uint8_t> state;
             uint32_t from = 0;
             CHECK(waitFor([&] { return bia->client.snapshot(state, from); }, 20000));
+            return from;
+        }
+        // and she keeps running on her diverged state for `onFor` (its hashes past the state's frame too), then loads it (Repaired)
+        uint32_t repairBia(std::chrono::milliseconds onFor = std::chrono::milliseconds(1000))
+        {
+            const uint32_t from = stateForBia();
             std::this_thread::sleep_for(onFor);
             bia->wrongFrom = MatchClient::kNoFrame;
             bia->client.repaired(from);
@@ -12120,16 +12129,41 @@ namespace
         CHECK(!f.ana->failed && !f.copy->failed);
     }
 
+    // a repaired member whose client takes the state in no further (it reads its connection no more, so the state never all reaches it)
+    // is taken out by the load deadline all the same: the deadline runs from when the server has the whole state to send, so a client
+    // can't hold it off. On the server clock (a lockstep fight would freeze on its missing inputs), with a state larger than what a
+    // connection takes unacknowledged and the clock's take-out of a member that stops proposing far later, so only the deadline can
+    // take it out (before its connection times out)
+    TEST(copy_takes_out_a_repaired_member_that_takes_the_state_in_no_further)
+    {
+        const fs::path dir = tempDir("repairstall");
+        RepairFight f([&](ServerConfig &c) { c.diagDir = dir.string(), c.serverClock = true, c.repairLoadMs = 1500, c.clockBehindMs = 60000; },
+                      [](ClientConfig &c) { c.stallOnRepair = true; });
+        f.copy->state.assign(256u << 10, 0x5A);
+        f.bia->wrongFrom = f.ahead();
+        CHECK(waitFor([&] { return readDiagDir(dir).find("event=desync_out player=Bia") != std::string::npos; }, 9000));
+        CHECK(readDiagDir(dir).find("event=repair player=Bia") != std::string::npos && !f.ana->failed && !f.copy->failed);
+    }
+
+    // a repaired member that says it loaded the state but sends no hash after is taken out once ServerConfig::repairLoadMs has passed:
+    // its hashes must match the room's (checkJoiner) before it is a member again, so it can't play on unchecked
+    TEST(copy_takes_out_a_repaired_member_that_sends_no_hash_after_loading)
+    {
+        RepairFight f;
+        const uint32_t from = f.stateForBia();
+        f.bia->noHashes = true;
+        f.bia->wrongFrom = MatchClient::kNoFrame;
+        f.bia->client.repaired(from);
+        CHECK(waitFor([&] { return f.bia->client.status() == MatchClient::Status::Desynced; }, 15000));
+        CHECK(!f.ana->failed && !f.copy->failed);
+    }
+
     // a Repaired that names a frame other than the state's is not taken: a later one would leave the member's hashes unchecked until
     // that frame, so it is taken out once ServerConfig::repairLoadMs has passed, as one that never says it loaded the state
     TEST(copy_repair_takes_no_load_of_another_frame)
     {
         RepairFight f;
-        f.bia->wrongFrom = f.ahead();
-        CHECK(waitFor([&] { return f.bia->client.repairAt() != MatchClient::kNoFrame; }, 10000));
-        std::vector<uint8_t> state;
-        uint32_t from = 0;
-        CHECK(waitFor([&] { return f.bia->client.snapshot(state, from); }, 20000));
+        const uint32_t from = f.stateForBia();
         f.bia->client.repaired(from + 1800u);   // its game still on its diverged state
         CHECK(waitFor([&] { return f.bia->client.status() == MatchClient::Status::Desynced; }, 15000));
         CHECK(!f.ana->failed && !f.copy->failed);
@@ -12139,7 +12173,7 @@ namespace
     // repaired keeps the inputs it runs on (it is no joiner whose inputs start at the state's frame), gets the state and plays on
     TEST(copy_repair_keeps_the_members_inputs_when_the_transfer_starts_over)
     {
-        RepairFight f(2000);
+        RepairFight f([](ServerConfig &c) { c.snapshotTimeoutMs = 2000; });
         f.copy->answerAsks = false;
         const uint32_t from = f.repairBia(std::chrono::milliseconds(0));
         CHECK(f.ana->answered >= 1);   // the state came from Ana
