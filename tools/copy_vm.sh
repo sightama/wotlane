@@ -152,10 +152,19 @@ valid_gce_name "$project"  || die_usage "invalid COPY_VM_PROJECT: $project"
 valid_gce_name "$zone"     || die_usage "invalid COPY_VM_ZONE: $zone"
 valid_gce_name "$instance" || die_usage "invalid COPY_VM_INSTANCE: $instance"
 valid_uint "$budget_hours" || die_usage "invalid COPY_VM_BUDGET_HOURS: $budget_hours"
-# a plain UTC time, in range: the month and clock fields are checked here because parse_rfc3339 checks only the shape
-if [ -n "$since" ] && ! printf '%s\n' "$since" | awk -F'[-T:Z]' '/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/ && $2 >= 1 && $2 <= 12 && $3 >= 1 && $3 <= 31 && $4 < 24 && $5 < 60 && $6 < 60 { ok = 1 } END { exit(ok ? 0 : 1) }'; then
-    die_usage "invalid COPY_VM_SINCE (a UTC time like 2026-12-14T02:44:26Z): $since"
-fi
+# a plain UTC time on one line, every field in range and the day in its month (leap years too): checked here because
+# parse_rfc3339 checks only the shape and would roll 2026-04-31 over to May 1st
+valid_since() {
+    printf '%s\n' "$1" | awk -F'[-T:Z]' '
+        NR == 1 && /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/ {
+            y = $1 + 0; m = $2 + 0; d = $3 + 0
+            leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+            maxd = (m == 2) ? (leap ? 29 : 28) : (m == 4 || m == 6 || m == 9 || m == 11) ? 30 : 31
+            ok = m >= 1 && m <= 12 && d >= 1 && d <= maxd && $4 + 0 < 24 && $5 + 0 < 60 && $6 + 0 < 60
+        }
+        END { exit(NR == 1 && ok ? 0 : 1) }'
+}
+[ -z "$since" ] || valid_since "$since" || die_usage "invalid COPY_VM_SINCE (a UTC time like 2026-12-14T02:44:26Z): $since"
 valid_uint "$fallback_after" && [ "$fallback_after" -ge 1 ] || die_usage "invalid COPY_VM_FALLBACK_AFTER: $fallback_after"
 valid_uint "$curl_timeout" && [ "$curl_timeout" -ge 1 ] || die_usage "invalid COPY_VM_CURL_TIMEOUT: $curl_timeout"
 valid_uint "$now" || die_usage "invalid COPY_VM_NOW: $now"
