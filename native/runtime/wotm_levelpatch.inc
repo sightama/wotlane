@@ -159,6 +159,7 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
             std::fprintf(stderr, "[levels]   %s\n", l.c_str());
     std::fprintf(stderr, "[levels]   before: %s\n[levels]   after: %s\n", r.before.c_str(), r.after.c_str());
     dump(rdram, imageSize);
+    wotm::levelpatch::infoFor(stage.c_str());   // logs the big map's settings when the patch has "bigMap" or "view" (the gate reads them at match setup)
     return true;
 }
 } // namespace wotm_levelpatch
