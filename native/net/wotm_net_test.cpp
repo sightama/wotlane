@@ -12906,6 +12906,130 @@ namespace
         CHECK(bia->client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
     }
 
+    // Promote{kNoFrame} must be refused for never-demoted stream-first joiners, rate-limited per demoted seat (~25 s),
+    // and capped at kMaxPromoteStateRetries (10) per demotion.
+    TEST(promote_state_request_refuses_never_demoted_joiner_flood_and_cap)
+    {
+        // Part A + B: never-demoted stream-first joiner is ignored, and a demoted member's second request within the 25 s cooldown is ignored
+        {
+            CopyStarts starts;
+            ServerConfig cfg = thinPlayerConfig(starts);
+            cfg.clockGraceMs = 0;
+            cfg.clockBehindMs = 800;
+            RunningServer rs(cfg);
+            std::vector<std::unique_ptr<LineSocket>> lines;
+            auto members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "demote=1"});
+            WorldMember *ana = members[0].get(), *bia = members[1].get();
+            auto copy = playCopy(starts.wait());
+            CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
+
+            // Never-demoted stream-first joiner gets initial state (answered == 1), then floods requestPromoteState(): must be ignored
+            LineSocket t;
+            CHECK(joinWorld(t, cfg.port, "Tia", 4, "b1", "promote=1") == "JOINED WRLD");
+            const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+            ThinPlayer tia;
+            std::string err;
+            CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+            tia.play(tia.client.firstMissing());
+            std::vector<uint8_t> got;
+            uint32_t from = 0;
+            CHECK(waitFor([&] { return tia.client.snapshot(got, from); }, 15000));
+            const int afterJoin = copy->answered.load();
+            tia.client.requestPromoteState();
+            tia.client.requestPromoteState();
+            std::this_thread::sleep_for(std::chrono::milliseconds(600));
+            CHECK(copy->answered.load() == afterJoin);
+            CHECK(!tia.client.snapshot(got, from));
+
+            // Demote Bia, let her ask once (accepted -> answered + 1), then immediately ask again within 25 s cooldown (must be ignored)
+            bia->pace = std::chrono::milliseconds(120);
+            CHECK(waitFor([&] { return bia->client.demotedAt() != MatchClient::kNoFrame; }, 15000));
+            bia->pace = std::chrono::milliseconds(5);
+            bia->client.requestPromoteState();
+            CHECK(waitFor([&] { return bia->client.snapshot(got, from); }, 15000));
+            const int afterFirst = copy->answered.load();
+            CHECK(afterFirst == afterJoin + 1);
+            bia->client.requestPromoteState();
+            std::this_thread::sleep_for(std::chrono::milliseconds(600));
+            CHECK(copy->answered.load() == afterFirst);
+            CHECK(!bia->client.snapshot(got, from));
+            CHECK(!ana->failed && !copy->failed);
+        }
+
+        // Part C: capped at kMaxPromoteStateRetries (10) per demotion
+        {
+            CopyStarts starts;
+            ServerConfig cfg = thinPlayerConfig(starts);
+            cfg.clockGraceMs = 0;
+            cfg.clockBehindMs = 800;
+            cfg.promoteStateCooldownMs = 10;
+            RunningServer rs(cfg);
+            std::vector<std::unique_ptr<LineSocket>> lines;
+            auto members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "demote=1"});
+            WorldMember *ana = members[0].get(), *bia = members[1].get();
+            auto copy = playCopy(starts.wait());
+            CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
+
+            bia->pace = std::chrono::milliseconds(120);
+            CHECK(waitFor([&] { return bia->client.demotedAt() != MatchClient::kNoFrame; }, 15000));
+            bia->pace = std::chrono::milliseconds(5);
+            for (unsigned i = 0; i < wotm_net::DemoteRetryWatch::kMaxRetries; ++i)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                bia->client.requestPromoteState();
+                std::vector<uint8_t> got;
+                uint32_t from = 0;
+                CHECK(waitFor([&] { return bia->client.snapshot(got, from); }, 10000));
+            }
+            const int atCap = copy->answered.load();
+            CHECK(atCap == static_cast<int>(wotm_net::DemoteRetryWatch::kMaxRetries));
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            bia->client.requestPromoteState();
+            std::this_thread::sleep_for(std::chrono::milliseconds(600));
+            std::vector<uint8_t> got;
+            uint32_t from = 0;
+            CHECK(copy->answered.load() == atCap && !bia->client.snapshot(got, from));
+            CHECK(!ana->failed && !copy->failed);
+        }
+    }
+
+    // A member currently being repaired must not be demoted if its proposals fall behind the server clock during the repair.
+    TEST(repairing_seat_is_not_demoted_when_falling_behind_clock)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.clockGraceMs = 0;
+        cfg.clockBehindMs = 800;
+        cfg.repairLoadMs = 15000;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "demote=1 repair=1"});
+        WorldMember *ana = members[0].get(), *bia = members[1].get();
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
+
+        // Trigger repair on Bia, then slow Bia well past clockBehindMs while still repairing: must NOT be demoted or kicked
+        const uint32_t badFrom = (static_cast<uint32_t>(copy->frame) / WorldMember::kHashEvery + 3u) * WorldMember::kHashEvery;
+        bia->wrongFrom = badFrom;
+        CHECK(waitFor([&] { return bia->client.repairAt() != MatchClient::kNoFrame; }, 10000));
+        std::vector<uint8_t> got;
+        uint32_t snapFrame = 0;
+        CHECK(waitFor([&] { return bia->client.snapshot(got, snapFrame); }, 15000));
+        bia->pace = std::chrono::milliseconds(150);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        CHECK(bia->client.demotedAt() == MatchClient::kNoFrame && bia->client.status() == MatchClient::Status::Running);
+        // Resume and complete repair cleanly, then confirm demotion works normally again once repair ends
+        bia->pace = std::chrono::milliseconds(5);
+        bia->wrongFrom = MatchClient::kNoFrame;
+        bia->client.restored(snapFrame);
+        bia->client.repaired(snapFrame);
+        CHECK(waitFor([&] { return copy->frame > snapFrame + 90u; }, 10000));
+        CHECK(bia->client.status() == MatchClient::Status::Running && bia->client.demotedAt() == MatchClient::kNoFrame);
+        bia->pace = std::chrono::milliseconds(150);
+        CHECK(waitFor([&] { return bia->client.demotedAt() != MatchClient::kNoFrame; }, 10000));
+        CHECK(!ana->failed && !copy->failed);
+    }
+
     TEST(promote_watch_turbo_uses_server_seal_period)
     {
         // A Turbo world with step=2 still seals at proto::frameMs(2) = 33.333 ms (30 Hz), not Turbo's 16.667 ms vsync period

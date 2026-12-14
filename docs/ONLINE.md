@@ -361,7 +361,13 @@ from before it), so the wire changes only by adding, and every addition is negot
   player and given the fight's state by the copy all the same; its `Promote` match message (sent before any hash of the same tick,
   once, from 64 frames behind the frames sealed to `kHashAheadMax` past them) makes the seat one that runs the game, checked as any
   joiner's (its hashes from its promotion on must match the room's, `kJoinerChecks` of them) before its hashes join the quorum. Its
-  inputs start at the state's frame when the state it shares with another joiner was saved before the frame being sealed.
+  inputs start at the state's frame when the state it shares with another joiner was saved before the frame being sealed. A demoted
+  seat retrying promotion after a pause on the stream may send `Promote{kNoFrame}` (`0xFFFFFFFF`, `MatchClient::requestPromoteState`) to
+  ask the copy for a fresh state instead of resuming 30 s+ behind: accepted only from seats with `demotedAt` set (never from a
+  never-demoted stream-first joiner), at most once per `promoteStateCooldownMs` (25 s) and `kMaxPromoteStateRetries` (10) times per
+  demotion, and it shares any active incomplete transfer rather than restarting other waiters' downloads. An older server ignores
+  `Promote{kNoFrame}` (its frame looks past the seal), so a newer client against an older server waits out `StateWaitWatch` (25 s) and
+  stays on the stream.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -724,7 +730,10 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   streams is demoted instead (`Server::demote`, `event=demoted`): the server sends it `Demote{frame, stays}` and its seat becomes a
   thin player's from there (no leave, no bot, no score change; it samples on a thin player's schedule; it leaves the hash quorum, so no
   frame waits for its hashes), still promotable once its game is back at the sealed frames (`Promote`, checked as a joiner's). Demoted
-  again within 30 s of the last time, it stays on the stream for the rest of the fight (`stays`: a `Promote` is ignored). Like any thin
+  again within 30 s of the last time, it stays on the stream for the rest of the fight (`stays`: a `Promote` is ignored). A demoted
+  seat that pauses its hidden game for 30 s on the stream may ask the copy for a fresh state with `Promote{kNoFrame}` (at most once per
+  25 s and 10 times per demotion; never accepted from never-demoted joiners). A seat currently being repaired (`s.repairing`) is neither
+  demoted nor taken out by `behind_clock`; its `repairLoadMs` deadline governs it. Like any thin
   seat, it goes out with the copy. A demoted member that cannot keep even a thin player's schedule is taken out as above.
 - **The member's game** (`MatchClient` with `ClientConfig::clock`): its own samples are proposals sent to the server, its own seat's
   inputs in the timeline are the sealed ones, and `prediction(player, frame)` predicts its own seat by what it proposed for that frame.
