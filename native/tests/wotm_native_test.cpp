@@ -62,6 +62,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cfenv>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -4484,6 +4485,23 @@ TEST(shadow_key_ignores_last_bits_and_sees_real_moves)
     a.mix(1); a.mix(2);
     b.mix(2); b.mix(1);
     CHECK(a.value() != b.value());
+}
+
+// The key's rounding doesn't follow the floating-point rounding mode: a mode something else on the thread changed keys
+// the same values alike
+TEST(shadow_key_rounds_alike_in_every_rounding_mode)
+{
+    namespace sk = wotm::shadowkey;
+    volatile float in[] = {2.3f, -2.3f, 2.7f, -2.7f, 0.2f, -0.2f};   // volatile: no rounding folded at compile time
+    const int64_t want[] = {2, -2, 3, -3, 0, 0};
+    const int saved = std::fegetround();
+    for (const int mode : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO})
+    {
+        std::fesetround(mode);
+        for (size_t i = 0; i < std::size(want); ++i)
+            CHECK(sk::quant(in[i], 1.f) == want[i]);
+    }
+    std::fesetround(saved);
 }
 
 // The GPU mesh path keeps a slot's triangles in object space, in the order the CPU path emits them (Scene::emitVerts), with the
