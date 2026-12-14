@@ -41,6 +41,7 @@
 #include "wotm_tint.hpp"
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
+#include "wotm_levelpatch.hpp"
 #include "wotm_zip.hpp"
 #include "wotm_memhash.hpp"
 #include "wotm_guestmem.hpp"
@@ -4342,6 +4343,87 @@ TEST(detmath_same_bits_on_every_machine)
     CHECK(digestIs("detmath", h, 0xa6c8104174bda8ccull));
 }
 
+// The double versions (the level patch turns stage objects with them, and the result reaches guest RAM): within 1 ulp of the
+// system libm, the special cases of fdlibm, and the same bits on every machine
+namespace
+{
+    uint64_t bitsOfD(double d)
+    {
+        uint64_t u;
+        std::memcpy(&u, &d, 8);
+        return u;
+    }
+    uint64_t ulpsD(double a, double b)
+    {
+        const uint64_t x = bitsOfD(a) & 0x7FFFFFFFFFFFFFFFull, y = bitsOfD(b) & 0x7FFFFFFFFFFFFFFFull;
+        return (bitsOfD(a) >> 63) != (bitsOfD(b) >> 63) ? (x + y) : (x > y ? x - y : y - x);
+    }
+    std::vector<double> sweepD(int n, double lo, double hi)
+    {
+        std::vector<double> v;
+        uint64_t s = 12345u;
+        for (int i = 0; i < n; ++i)
+        {
+            s = s * 6364136223846793005ull + 1442695040888963407ull;
+            v.push_back(lo + (hi - lo) * double(s >> 11) / double(1ull << 53));
+        }
+        return v;
+    }
+}
+
+TEST(detmath_double_sin_cos_within_one_ulp)
+{
+    uint64_t worst = 0;
+    for (double x : sweepD(20000, -100000.0, 100000.0))
+    {
+        worst = std::max(worst, ulpsD(dm::sin(x), std::sin(x)));
+        worst = std::max(worst, ulpsD(dm::cos(x), std::cos(x)));
+    }
+    for (double deg = -720.0; deg <= 720.0; deg += 0.25)   // the level patch's use: degrees * pi / 180
+    {
+        const double x = deg * 3.14159265358979323846 / 180.0;
+        worst = std::max(worst, ulpsD(dm::sin(x), std::sin(x)));
+        worst = std::max(worst, ulpsD(dm::cos(x), std::cos(x)));
+    }
+    CHECK(worst <= 1);
+    CHECK(dm::sin(0.0) == 0.0 && dm::cos(0.0) == 1.0 && bitsOfD(dm::sin(-0.0)) == 0x8000000000000000ull);
+    CHECK(std::isnan(dm::sin(std::numeric_limits<double>::infinity())) && std::isnan(dm::cos(std::nan(""))));
+    CHECK(std::fabs(dm::sin(1e9)) <= 1.0 && std::fabs(dm::cos(1e12)) <= 1.0);   // past the reduction's range: still a sine
+}
+
+TEST(detmath_double_atan2_within_one_ulp)
+{
+    const std::vector<double> ys = sweepD(20000, -500.0, 500.0), xs = sweepD(20001, -500.0, 500.0);
+    uint64_t worst = 0;
+    for (size_t i = 0; i < ys.size(); ++i)
+        worst = std::max(worst, ulpsD(dm::atan2(ys[i], xs[i + 1]), std::atan2(ys[i], xs[i + 1])));
+    CHECK(worst <= 1);
+    const double pi = 3.14159265358979323846, halfPi = pi / 2;
+    CHECK(bitsOfD(dm::atan2(0.0, 1.0)) == 0u && bitsOfD(dm::atan2(-0.0, 1.0)) == 0x8000000000000000ull);
+    CHECK(dm::atan2(0.0, -1.0) == pi && dm::atan2(-0.0, -1.0) == -pi);
+    CHECK(dm::atan2(1.0, 0.0) == halfPi && dm::atan2(-1.0, 0.0) == -halfPi && dm::atan2(5.0, -0.0) == halfPi);
+    CHECK(dm::atan2(1.0, 1.0) == pi / 4 && dm::atan2(0.0, 0.0) == 0.0);
+}
+
+TEST(detmath_double_same_bits_on_every_machine)
+{
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](double d) {
+        const uint64_t u = bitsOfD(d);
+        for (int k = 0; k < 8; ++k)
+            h = (h ^ ((u >> (8 * k)) & 0xFFu)) * 1099511628211ull;
+    };
+    const std::vector<double> a = sweepD(50000, -20000.0, 20000.0), b = sweepD(50001, -3.0, 3.0);
+    for (size_t i = 0; i < a.size(); ++i)
+    {
+        mix(dm::sin(a[i]));
+        mix(dm::cos(a[i]));
+        mix(dm::atan2(a[i], b[i + 1]));
+        mix(dm::atan2(b[i], b[i + 1]));
+    }
+    CHECK(digestIs("detmath double", h, 0x181e86dba2b7b628ull));
+}
+
 // The composite dust texture's CPU math (wotm_dust.hpp) on fixed inputs shaped like a stage's (three lights, a view facing +z, the
 // packet's table of 4 sub-images x 4 mirrorings): the sprite list stays within the microprogram's 199, the alpha comes only from
 // half of pass 1's G (at most 127), and the texture's bits are the same on every machine (the SSE4.1 raster and the scalar one agree).
@@ -6341,6 +6423,244 @@ TEST(stagemap_copy_same_bits_on_every_machine)
           s.im.rf(rc + 0x48) == 2.f && s.im.rf(rc + 0x10) != 0.6f && s.im.rf(rc + 0x18) == s.im.rf(rB + 0x18));
     // measured on Windows, MSVC x64; the Mac (clang, arm64) must print the same. 0x946f58d8ff7f329e before the ROTATE copy
     CHECK(digestIs("stagemap copy", h, 0xe6ad18f1f1b154feull));
+}
+
+// ---- level patches (wotm_levelpatch.hpp): the stagemap tests' synthetic stages, put in a 64 MB guest RAM at kBase
+namespace
+{
+    namespace lp = wotm::levelpatch;
+
+    struct PatchRam
+    {
+        std::vector<uint8_t> ram;
+        explicit PatchRam(const Img &im) : ram(64u << 20)
+        {
+            std::memcpy(ram.data() + lp::kBase, im.img.data(), im.img.size());
+        }
+        uint32_t r32(uint32_t a) const { uint32_t v; std::memcpy(&v, ram.data() + a, 4); return v; }
+        float rf(uint32_t a) const { float v; std::memcpy(&v, ram.data() + a, 4); return v; }
+        lp::Result run(const std::string &patchJson, const lp::Options &opt = {})
+        {
+            wotm::json::Value v;
+            std::string err;
+            CHECK(wotm::json::parse(patchJson, v, &err));
+            return lp::apply(ram.data(), v, opt);
+        }
+        // the image back into an Img, for its grid checks
+        void into(Img &im) const { std::memcpy(im.img.data(), ram.data() + lp::kBase, im.img.size()); }
+        uint64_t digest(uint32_t arenaTop) const
+        {
+            uint64_t h = sm::fnv1a(ram.data() + lp::kBase, 0x8000);
+            for (uint32_t a = lp::kArena; a < arenaTop; ++a)
+                h = (h ^ ram[a]) * 0x100000001B3ull;
+            return h;
+        }
+    };
+    bool lpLogHas(const lp::Result &r, const std::string &part)
+    {
+        return std::any_of(r.log.begin(), r.log.end(), [&](const std::string &l) { return l.find(part) != std::string::npos; });
+    }
+    std::string hex7(uint32_t a)
+    {
+        char b[16];
+        std::snprintf(b, sizeof b, "0x%07X", a);
+        return b;
+    }
+    // every list node a grid's cells hold: in the image or in the arena
+    bool listNodesIn(const PatchRam &p, uint32_t g, uint32_t lo, uint32_t hi, int cells)
+    {
+        for (int i = 0; i < cells; ++i)
+            for (uint32_t ln = p.r32(g + 0x20 + 4 * uint32_t(i)); ln; ln = p.r32(ln))
+                if (ln >= lo && ln < hi)
+                    return true;
+        return false;
+    }
+}
+
+// No patch, or a patch with nothing in it: not one byte of guest RAM changes (stock stages stay bit for bit what the game loaded)
+TEST(levelpatch_empty_patch_writes_nothing)
+{
+    for (const char *json : {"{}", "{\"objects\": []}", "{\"names\": {\"0xA00100\": \"Hotel\"}, \"objects\": []}"})
+    {
+        Stage s;
+        PatchRam p(s.im);
+        const std::vector<uint8_t> before = p.ram;
+        const lp::Result r = p.run(json);
+        CHECK(r.loaded && r.stats.empty() && r.arenaTop == lp::kArena);
+        CHECK(p.ram == before);
+    }
+    std::vector<uint8_t> blank(64u << 20);   // no stage image at kBase: nothing applies
+    wotm::json::Value v;
+    CHECK(wotm::json::parse("{\"objects\": []}", v));
+    CHECK(!lp::apply(blank.data(), v).loaded);
+}
+
+// Move and turn: the TRANSLATE handle goes where "pos" says, a turn makes it a ROTATE in the arena, the collision path's box is
+// carried and relisted in the cells it covers now
+TEST(levelpatch_move_and_turn)
+{
+    Stage s;
+    PatchRam p(s.im);
+    const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [300, 500, 0]},"
+                               "{\"handle\": \"" + hex7(s.tA) + "\", \"from\": [100, 100, 0], \"pos\": [150, 120, 0], \"heading\": 90}]}");
+    CHECK(r.stats.at("moved") == 2 && !r.stats.count("skipped") && r.stats.at("TRANSLATE to ROTATE") == 1);
+    CHECK(p.rf(s.tC + 0x10) == 300.f && p.rf(s.tC + 0x14) == 500.f);
+    CHECK(p.rf(s.pC) == 290.f && p.rf(s.pC + 4) == 490.f && p.rf(s.pC + 0xC) == 310.f && p.rf(s.pC + 0x10) == 510.f);
+    const uint32_t rot = p.r32(s.mid + 0x20) & 0x0FFFFFFFu;   // the GROUP above A now holds the new ROTATE
+    CHECK(rot >= lp::kArena && rot < r.arenaTop && (p.r32(rot) & 63) == 4);
+    CHECK(p.rf(rot + 0x40) == 150.f && p.rf(rot + 0x44) == 120.f && std::fabs(p.rf(rot + 0x14) - 1.f) < 1e-6f);
+    CHECK((p.r32(s.pA + 0x24 + 8) & 0x0FFFFFFFu) == rot);   // the path goes through the ROTATE
+    Img after = s.im;
+    p.into(after);
+    CHECK(after.gridProblems(s.g) == 0);
+}
+
+// An entry whose "from" is not where the handle is (a patch for another .NGP) is skipped whole, with a line
+TEST(levelpatch_wrong_from_is_skipped)
+{
+    Stage s;
+    PatchRam p(s.im);
+    const std::vector<uint8_t> before = p.ram;
+    const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [10, 700, 0], \"pos\": [300, 500, 0]},"
+                               "{\"handle\": \"0xA00004\", \"from\": [0, 0, 0], \"delete\": true}]}");
+    CHECK(r.stats.at("skipped") == 2 && p.ram == before);
+    char tc[16];
+    std::snprintf(tc, sizeof tc, "%07x", s.tC);
+    CHECK(lpLogHas(r, std::string("entry 0 skipped: handle ") + tc + " is at (700.0 700.0 0.0), not at \"from\""));
+    CHECK(lpLogHas(r, "entry 1 skipped: handle 0a00004 is not a TRANSLATE/ROTATE of the stage"));
+}
+
+// Delete: the handle becomes a NULL node and its collision paths leave every cell
+TEST(levelpatch_delete)
+{
+    Stage s;
+    PatchRam p(s.im);
+    const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"delete\": true}]}");
+    CHECK(r.stats.at("deleted") == 1 && r.stats.at("paths removed") == 1);
+    CHECK((p.r32(s.tC) & 63) == 9);
+    Img after = s.im;
+    p.into(after);
+    CHECK(after.cellsOf(s.g, s.pC).empty());
+}
+
+// A deep copy of a building with destructibles: a GROUP in the arena holds the original and its copies, each copy has its own
+// destructible and collision path, and the grid rule holds
+TEST(levelpatch_copy_and_hp)
+{
+    CopyStage s;
+    PatchRam p(s.im);
+    const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tD) + "\", \"from\": [300, 300, 0], \"hp\": 400,"
+                               "\"copies\": [{\"pos\": [100, 700, 0], \"heading\": 45}, {\"pos\": [600, 650, 0], \"hp\": 20}]}]}");
+    CHECK(r.stats.at("copies") == 2 && r.stats.at("paths added") == 2 && !r.stats.count("skipped"));
+    CHECK(r.wraps.size() == 1 && r.wraps[0] >= lp::kArena && p.r32(r.wraps[0] + 0x20) == s.tD);
+    CHECK((p.r32(r.wraps[0] + 8) & 0xFFFF) == 3);   // the original and two copies
+    CHECK(p.r32(s.mid + 0x20) == r.wraps[0]);
+    CHECK((p.r32(s.d1 + 4) & 0xFFFF) == 0 && (p.r32(s.d1 + 4) >> 16) == 400);   // class 0, 400 hit points
+    CHECK(r.hpNodes.size() >= 3);
+    CHECK(lpLogHas(r, "interactives: "));
+}
+
+// "grid" grows the collision grid into the arena and lists every path again; a grid that does not hold the disc's is refused
+TEST(levelpatch_grid)
+{
+    {
+        Stage s;
+        PatchRam p(s.im);
+        const lp::Result r = p.run("{\"grid\": {\"min\": [-400, -400], \"max\": [1200, 1200]}}");
+        CHECK(r.stats.at("grid cells") == 81 && lpLogHas(r, "grid: 9 x 9 cells (was 4 x 4)"));
+        const uint32_t g = p.r32(lp::kBase + 8) & 0x0FFFFFFFu;   // the second root
+        CHECK(g >= lp::kArena && (p.r32(g + 4) & 0xFFFF) == 9 && p.rf(g + 0xC) == -400.f);
+        CHECK(!listNodesIn(p, g, lp::kArena + 0x1000000u, 0xFFFFFFFFu, 81));
+    }
+    {
+        Stage s;
+        PatchRam p(s.im);
+        const std::vector<uint8_t> before = p.ram;
+        const lp::Result r = p.run("{\"grid\": {\"min\": [100, 0], \"max\": [800, 800]}}");
+        CHECK(lpLogHas(r, "grid skipped: \"grid\" (100 0)-(800 800) does not hold the stage's (0 0)-(800 800)") && p.ram == before);
+    }
+}
+
+// The net cuts: a vehicle link that runs through a moved building's box is removed both ways
+TEST(levelpatch_cuts_vehicle_links)
+{
+    Stage s;
+    PatchRam p(s.im);
+    const uint32_t net = 0x400000;   // a PathNet in the low RAM: u16 count, nodes of 0x30 from +0x10 (pos, type +0x10, links +0x11)
+    auto nodeAt = [&](uint32_t i, float x, float y, uint16_t other) {
+        const uint32_t n = net + 0x10 + 0x30 * i;
+        std::memcpy(&p.ram[n], &x, 4), std::memcpy(&p.ram[n + 4], &y, 4);
+        p.ram[n + 0x11] = 1;
+        std::memcpy(&p.ram[n + 0x12], &other, 2);
+        p.ram[n + 0x14] = 1;   // width 1: a lane of 10 to each side
+    };
+    p.ram[net] = 3;
+    nodeAt(0, 250, 400, 1), nodeAt(1, 350, 400, 0), nodeAt(2, 600, 100, 1);
+    lp::Options opt;
+    opt.nets.fodder = net;
+    const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [300, 400, 0]}]}", opt);
+    CHECK(lpLogHas(r, "vehicles: link 0-1 cut"));
+    CHECK(p.ram[net + 0x10 + 0x11] == 0 && p.ram[net + 0x40 + 0x11] == 0 && p.ram[net + 0x70 + 0x11] == 1);
+}
+
+// Values that would reach an undefined cast or a platform-sized integer are refused the same way on every machine: a handle string
+// past 32 bits, a position that is not finite, a far position that only moves the box off the grid, a net at the end of RAM
+TEST(levelpatch_refuses_out_of_range_input)
+{
+    Stage s;
+    PatchRam p(s.im);
+    const std::vector<uint8_t> before = p.ram;
+    char big[32];
+    std::snprintf(big, sizeof big, "0x1%08X", s.tC);   // its low 32 bits are tC
+    lp::Result r = p.run(std::string("{\"objects\": [{\"handle\": \"") + big + "\", \"from\": [700, 700, 0], \"pos\": [300, 500, 0]},"
+                         "{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [1e400, 500, 0]}]}");
+    CHECK(r.stats.at("skipped") == 2 && p.ram == before);
+    r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [1e39, 500, 0]},"
+              "{\"handle\": \"" + hex7(s.tA) + "\", \"from\": [100, 100, 0], \"hp\": 5, \"copies\": [{\"pos\": [300, 300, 0]}], \"pos\": [1e300, 0, 0]}]}");
+    CHECK(r.stats.at("skipped") == 2 && p.ram == before);   // past float range: refused, and the copy and hp of a bad entry write nothing
+    r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [1e8, -1e8, 0]}]}");
+    CHECK(r.stats.at("moved") == 1 && p.rf(s.tC + 0x10) == 1e8f);
+    Img after = s.im;
+    p.into(after);
+    CHECK(after.cellsOf(s.g, s.pC).empty());   // past the grid: in no cell, on every machine (and in lvl.py)
+    lp::Options opt;
+    opt.nets.fodder = (64u << 20) - 0x40;   // a net whose nodes would run past the end of RAM: not read
+    p.ram[opt.nets.fodder] = 255;
+    r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tA) + "\", \"from\": [100, 100, 0], \"pos\": [120, 100, 0]}]}", opt);
+    CHECK(r.stats.at("moved") == 1);
+}
+
+// Whatever an earlier load left in the arena, the pages the patch uses come out the same: a peer that played other stages first and
+// one that starts fresh hash the same (the rollback snapshot and the state hash take the arena by whole 4 KB pages)
+TEST(levelpatch_arena_pages_do_not_keep_old_bytes)
+{
+    CopyStage s;
+    PatchRam fresh(s.im), used(s.im);
+    std::memset(used.ram.data() + lp::kArena, 0xA5, lp::kArenaSize);
+    const std::string json = "{\"objects\": [{\"handle\": \"" + hex7(s.tD) + "\", \"from\": [300, 300, 0], \"copies\": [{\"pos\": [100, 700, 0], \"heading\": 45}]},"
+                             "{\"handle\": \"" + hex7(s.tE) + "\", \"from\": [700, 100, 0], \"pos\": [650, 150, 0], \"heading\": 30}]}";
+    const lp::Result a = fresh.run(json), b = used.run(json);
+    const uint32_t page = (a.arenaTop + 0xFFFu) & ~0xFFFu;
+    CHECK(a.arenaTop == b.arenaTop && a.arenaTop > lp::kArena);
+    CHECK(std::memcmp(fresh.ram.data() + lp::kArena, used.ram.data() + lp::kArena, page - lp::kArena) == 0);
+    CHECK(used.ram[page] == 0xA5);   // past the top's page: left alone
+}
+
+// What the patch writes reaches guest RAM in network matches: a fixed patch on a fixed stage, image and arena hashed, must give
+// the same bits on every compiler and CPU (moves, turns, deep copies, hp, grid)
+TEST(levelpatch_same_bits_on_every_machine)
+{
+    CopyStage s;
+    PatchRam p(s.im);
+    const lp::Result r = p.run("{\"grid\": {\"min\": [-200, -200], \"max\": [1000, 1000]},"
+                               "\"objects\": [{\"handle\": \"" + hex7(s.tE) + "\", \"from\": [700, 100, 0], \"pos\": [650.5, 150.25, 0], \"heading\": 30},"
+                               "{\"handle\": \"" + hex7(s.tD) + "\", \"from\": [300, 300, 0], \"hp\": 77, \"copies\": ["
+                               "{\"pos\": [590.5, 410.25, 3], \"heading\": 45}, {\"pos\": [395.5, 610.25, 0], \"heading\": 15.5},"
+                               "{\"pos\": [-100, 900, 0], \"heading\": -170}]},"
+                               "{\"handle\": \"" + hex7(s.tP) + "\", \"from\": [500, 500, 10], \"copies\": [{\"pos\": [650, 120, 10], \"heading\": 90}]}]}");
+    CHECK(!r.stats.count("skipped") && r.stats.at("copies") == 4);
+    // measured on the Mac (clang, arm64); x86-64 (Rosetta) and wasm (node) must print the same
+    CHECK(digestIs("levelpatch", p.digest(r.arenaTop), 0x9953aa21ed36e7e0ull));
 }
 
 TEST(stagemap_copy_set)
