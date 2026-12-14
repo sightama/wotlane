@@ -1401,6 +1401,44 @@ unsigned wotmThinEnd()
     return drawn;
 }
 
+bool wotmThinWaitFor(uint8_t *rdram, double maxMs)
+{
+    wotm_live::clearSpeedup();
+    if (!wotmNetRunning())
+        return false;
+    if (!wotm_thin::g_streamStarted.load(std::memory_order_acquire))
+        wotmThinBegin();
+    const uint32_t savedGFrame = rdram ? wotm::Ram{rdram, PS2_RAM_SIZE}.u32(wotm::sym::g_frame) : 0u;
+    const wotm::rollback::Piece sndPiece = wotmSoundRollbackPiece();
+    std::vector<uint8_t> sndBuf;
+    std::vector<wotm::rollback::Blob> sndBlobs;
+    wotm::rollback::Writer sndSaved{sndBuf, sndBlobs};
+    sndPiece.save(sndSaved);
+    wotmSoundStopAll();
+    wotm_thin::g_streamWatcher.soundAt = std::chrono::steady_clock::now();
+    wotm_thin::g_streamWatcher.fieldsDue = 0;
+    const auto waitStart = std::chrono::steady_clock::now();
+    const unsigned shownBefore = wotm_thin::g_streamWatcher.shown;
+    while (wotmNetRunning() && wotm_thin::msSince(waitStart) < maxMs)
+        if (!wotm_thin::g_streamWatcher.step(rdram, true))
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const unsigned drawnInWait = wotm_thin::g_streamWatcher.shown - shownBefore;
+    const double secs = wotm_thin::msSince(waitStart) / 1000.0;
+    std::fprintf(stderr, "[thin] stream-first: paused stream window finished (%u frame(s) drawn in %.1f s, %.1f frames/s, null_fx=%u)\n",
+                 drawnInWait, secs, secs > 0.0 ? drawnInWait / secs : 0.0, wotm_thin::g_streamWatcher.nullFx);
+    wotmSoundFollow(wotm::soundstream::State{});   // release follower handles before restoring deterministic game sound state
+    wotm::rollback::Reader sndReader{sndBuf.data(), sndBuf.data() + sndBuf.size(), sndBlobs};
+    sndPiece.load(sndReader);
+    if (rdram)
+        wotm::guestmem::put(rdram, wotm::sym::g_frame, savedGFrame);
+    if (!wotmNetRunning())
+    {
+        wotm_thin::g_streamStarted.store(false, std::memory_order_release);
+        return false;
+    }
+    return true;
+}
+
 void wotmThinStay(uint8_t *rdram)
 {
     wotm_live::clearSpeedup();

@@ -82,7 +82,7 @@ namespace wotm::speedup
         enum class Step { Inactive, Hold, Present };
 
         static constexpr uint32_t kSkipPeriod = 5u;
-        static constexpr size_t kMaxBuffered = 16u;       // covers stream lag (rtt/2 + 2 + window + 4) without holding excess scenes
+        static constexpr size_t kMaxBuffered = 16u;       // covers typical stream lag (up to 16 frames; larger lag starts with a forward cut of the excess)
         static constexpr uint32_t kMaxFrameGap = 192u;    // same round guard (covers g_frame steps up to 4)
         static constexpr uint32_t kMaxHoldFrames = 30u;   // safety cap when waiting for live g_frame to pass lastStreamG
 

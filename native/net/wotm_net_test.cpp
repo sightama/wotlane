@@ -12764,6 +12764,114 @@ namespace
         CHECK(!ana->failed && !copy->failed);
     }
 
+    TEST(demote_catchup_gate_gives_up_fast_when_gap_does_not_shrink)
+    {
+        wotm_net::DemoteCatchUpGate g;
+        g.reset(1000.0, 200u);
+        // Persistently slow device: gap never shrinks below initial 200 -> gives up right after kGiveUpMs (2.5 s, not 15 s)
+        CHECK(!g.stalled(2000.0, 215u));
+        CHECK(!g.stalled(1000.0 + wotm_net::DemoteCatchUpGate::kGiveUpMs, 240u));
+        CHECK(g.stalled(1000.0 + wotm_net::DemoteCatchUpGate::kGiveUpMs + 1.0, 241u));
+
+        // Transient hitch: gap grows for 1 s, then shrinks below initial 200 -> resets stall clock and keeps catching up
+        g.reset(0.0, 200u);
+        CHECK(!g.stalled(1000.0, 220u));
+        CHECK(!g.stalled(1500.0, 195u));   // improved below 200: stall clock resets to 1500 ms
+        CHECK(!g.stalled(3500.0, 195u));   // 2000 ms since last improvement (< 2500 ms)
+        CHECK(!g.stalled(3900.0, 150u));   // improved again
+        CHECK(!g.stalled(5000.0, 50u));
+    }
+
+    TEST(demote_retry_watch_retries_every_30s_and_respects_for_good_and_cap)
+    {
+        wotm_net::DemoteRetryWatch r;
+        CHECK(wotm_net::DemoteRetryWatch::kRetryWaitMs == 30000.0);
+        CHECK(r.retries() == 0u);
+        CHECK(!r.canRetry(true));    // stays=1 (demotedForGood): never retry
+        CHECK(r.canRetry(false));
+        for (unsigned i = 0; i < wotm_net::DemoteRetryWatch::kMaxRetries; ++i)
+        {
+            CHECK(r.canRetry(false));
+            r.recordRetry();
+        }
+        CHECK(r.retries() == wotm_net::DemoteRetryWatch::kMaxRetries);
+        CHECK(!r.canRetry(false));   // cap reached: stay thin permanently
+        r.reset();
+        CHECK(r.retries() == 0u && r.canRetry(false));
+    }
+
+    // With cfg.dropPromote (test-only), the server ignores Promote and keeps streaming scenes so PromoteRetry exhausts and falls back
+    TEST(stream_first_drop_promote_keeps_streaming_until_retry_exhausted)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.dropPromote = true;
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 100; }, 15000));
+        // Copy sends scene frames for followed seats
+        std::atomic<bool> stopScenes{false};
+        std::thread sceneSender([&] {
+            std::vector<uint8_t> payload(64, 0x33);
+            uint32_t last = 0;
+            while (!stopScenes)
+            {
+                const uint32_t f = static_cast<uint32_t>(copy->frame);
+                if (f > last)
+                {
+                    last = f;
+                    const uint32_t seats = copy->client.sceneSeats();
+                    for (uint8_t s = 0; s < 8; ++s)
+                        if (s == 0 || ((seats >> s) & 1u))
+                            copy->client.sendScene(f, payload, s);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+        });
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(joinerConfig(cfg, match), err) && tia.client.waitStarted(5000));
+        tia.play(tia.client.firstMissing());
+        CHECK(waitFor([&] { return tia.client.sceneStats().frames >= 2u; }, 5000));
+        const uint32_t at = static_cast<uint32_t>(copy->frame);
+        tia.client.promote(at);
+        wotm_net::PromoteRetry retry;
+        retry.arm(0.0);
+        double simMs = 0.0;
+        unsigned resends = 0;
+        bool exhausted = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        while (!exhausted && std::chrono::steady_clock::now() < deadline)
+        {
+            std::vector<uint8_t> bytes;
+            uint32_t sf = 0;
+            uint8_t ss = 0;
+            if (tia.client.takeScene(sf, bytes, &ss))
+            {
+                simMs += 1600.0;
+                const auto act = retry.poll(true, simMs);
+                if (act == wotm_net::PromoteRetry::Action::Resend)
+                {
+                    ++resends;
+                    tia.client.promote(static_cast<uint32_t>(copy->frame));
+                }
+                else if (act == wotm_net::PromoteRetry::Action::Exhausted)
+                    exhausted = true;
+            }
+            else
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        stopScenes = true;
+        sceneSender.join();
+        CHECK(resends == wotm_net::PromoteRetry::kMaxRetries && exhausted);
+        CHECK(tia.client.status() == MatchClient::Status::Running && !ana->failed && !copy->failed);
+    }
+
     TEST(promote_watch_turbo_uses_server_seal_period)
     {
         // A Turbo world with step=2 still seals at proto::frameMs(2) = 33.333 ms (30 Hz), not Turbo's 16.667 ms vsync period
