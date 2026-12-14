@@ -2161,26 +2161,29 @@ bool stageInfo(const json::Value &patch, StageInfo &out, std::vector<std::string
     double d = 0;
     if (const json::Value *v = view->get("farClip"))
     {
-        if (number(v, d) && d > 0 && d < 1e9)
-            out.farClip = float(d);
+        // checked as the float the gate gets (1e-50 is over 0 as a double, 0 as a float)
+        if (const float f = number(v, d) && d > -1e9 && d < 1e9 ? float(d) : 0.f; f > 0.f)
+            out.farClip = f;
         else
             why.push_back("\"farClip\" is a distance over 0");
     }
     if (const json::Value *v = view->get("fog"))
     {
         double lo = 0, hi = 0;
-        if (v->type == json::Value::Arr && v->arr.size() == 2 && number(&v->arr[0], lo) && number(&v->arr[1], hi) && lo >= 0 && lo < hi &&
-            hi < 1e9)
-            out.fogMin = float(lo), out.fogMax = float(hi);
+        const bool pair = v->type == json::Value::Arr && v->arr.size() == 2 && number(&v->arr[0], lo) && number(&v->arr[1], hi) &&
+                          lo > -1e9 && lo < 1e9 && hi > -1e9 && hi < 1e9;
+        const float flo = pair ? float(lo) + 0.f : 0.f, fhi = pair ? float(hi) : 0.f;   // + 0: -0 becomes 0
+        if (pair && flo >= 0.f && flo < fhi)
+            out.fogMin = flo, out.fogMax = fhi;
         else
             why.push_back("\"fog\" is [min, max], distances with min under max");
     }
     if (const json::Value *v = view->get("fogMaxVal"))
     {
-        if (number(v, d) && d >= 0 && d <= 255 && d == std::floor(d))
+        if (number(v, d) && d >= 1 && d <= 255 && d == std::floor(d))   // 0 is "the stage's own"
             out.fogMaxVal = float(d);
         else
-            why.push_back("\"fogMaxVal\" is a whole number from 0 to 255");
+            why.push_back("\"fogMaxVal\" is a whole number from 1 to 255");
     }
     return true;
 }

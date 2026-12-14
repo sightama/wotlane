@@ -50,12 +50,13 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt = {});
 
 // What the big map (native/wotm_bigmap.hpp, WOTM_BIGMAP) takes from a stage's patch, decided at match setup, before the stage loads:
 // the top-level "bigMap": true (the stage wants the moved tables) and "view": {"farClip": n, "fog": [min, max], "fogMaxVal": n}. The
-// distances are world units, the values fogSetFogParms takes (minRange, maxRange); fogMaxVal is the fog's top value, 0 to 255. A
-// field left at 0 keeps the stage's own value. lvl.py and the level editor ignore these keys.
+// distances are world units, the values fogSetFogParms takes (minRange, maxRange); fogMaxVal is the fog's top value, 1 to 255. A
+// field left at 0 keeps the stage's own value; the fog is a pair, set when fogMax is over 0 (fogMin may be 0: a fog from the camera
+// out). lvl.py and the level editor ignore these keys.
 struct StageInfo { bool bigMap = false; float farClip = 0, fogMin = 0, fogMax = 0, fogMaxVal = 0; };
-// Reads those keys from a parsed patch: false when it has neither. A value out of range (a farClip not over 0, a fog whose min is not
-// under its max, a fogMaxVal that is not a whole number from 0 to 255, a "bigMap" that is not true or false) stays 0 and adds a line
-// to `why`. Pure: no guest RAM, no file.
+// Reads those keys from a parsed patch: false when it has neither. A value out of range, checked as the float the gate gets (a farClip
+// not over 0, a fog whose min is not under its max, a fogMaxVal that is not a whole number from 1 to 255, a "bigMap" that is not true
+// or false) stays 0 and adds a line to `why`. Pure: no guest RAM, no file.
 bool stageInfo(const json::Value &patch, StageInfo &out, std::vector<std::string> &why);
 // The runtime's lookup (native/runtime/wotm_levelpatch.inc): the info of <mod>/levels/<stage>.json, read now from the mods scanned at
 // boot (every PC of a match reads the same bytes), or nullptr when no mod has a patch for the stage or the patch has neither key.

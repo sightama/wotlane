@@ -64,6 +64,20 @@ std::filesystem::path childNoCase(const std::filesystem::path &dir, const std::s
     return best;
 }
 
+// The big map's settings of a parsed patch (wotm::levelpatch::stageInfo), with a line per value left out and one with the result;
+// false when the patch has neither "bigMap" nor "view"
+bool readInfo(const std::string &stage, const std::string &mod, const wotm::json::Value &v, wotm::levelpatch::StageInfo &info)
+{
+    std::vector<std::string> why;
+    if (!wotm::levelpatch::stageInfo(v, info, why))
+        return false;
+    for (const std::string &w : why)
+        std::fprintf(stderr, "[levels] LEVELS/%s.JSON (%s): %s; the stage's own value stays\n", stage.c_str(), mod.c_str(), w.c_str());
+    std::fprintf(stderr, "[levels] %s stage info (%s): bigMap %d, farClip %g, fog %g..%g, fogMaxVal %g (0: the stage's)\n", stage.c_str(),
+                 mod.c_str(), info.bigMap ? 1 : 0, info.farClip, info.fogMin, info.fogMax, info.fogMaxVal);
+    return true;
+}
+
 // A stage load begins (LoadLevelDB) or the menus load: no arena until the next patch is applied
 void resetArena() { g_arenaTop = lp::kArena; }
 
@@ -159,7 +173,8 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
             std::fprintf(stderr, "[levels]   %s\n", l.c_str());
     std::fprintf(stderr, "[levels]   before: %s\n[levels]   after: %s\n", r.before.c_str(), r.after.c_str());
     dump(rdram, imageSize);
-    wotm::levelpatch::infoFor(stage.c_str());   // logs the big map's settings when the patch has "bigMap" or "view" (the gate reads them at match setup)
+    wotm::levelpatch::StageInfo info;   // the big map's settings, logged from the JSON read here (the gate's own read is infoFor's)
+    readInfo(stage, mod, v, info);
     return true;
 }
 } // namespace wotm_levelpatch
@@ -184,12 +199,5 @@ const wotm::levelpatch::StageInfo *wotm::levelpatch::infoFor(const char *stage)
         std::fprintf(stderr, "[levels] LEVELS/%s.JSON (%s): not valid JSON, no stage info: %s\n", name.c_str(), mod.c_str(), err.c_str());
         return nullptr;
     }
-    std::vector<std::string> why;
-    if (!stageInfo(v, info, why))
-        return nullptr;
-    for (const std::string &w : why)
-        std::fprintf(stderr, "[levels] LEVELS/%s.JSON (%s): %s; the stage's own value stays\n", name.c_str(), mod.c_str(), w.c_str());
-    std::fprintf(stderr, "[levels] %s stage info (%s): bigMap %d, farClip %g, fog %g..%g, fogMaxVal %g (0: the stage's)\n", name.c_str(),
-                 mod.c_str(), info.bigMap ? 1 : 0, info.farClip, info.fogMin, info.fogMax, info.fogMaxVal);
-    return &info;
+    return wotm_levelpatch::readInfo(name, mod, v, info) ? &info : nullptr;
 }

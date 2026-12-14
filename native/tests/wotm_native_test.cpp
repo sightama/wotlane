@@ -6463,6 +6463,12 @@ TEST(levelpatch_stage_info)
     CHECK(has && i.farClip == 0.f && i.fogMin == 0.f && i.fogMaxVal == 0.f && why.size() == 3);
     i = infoOf("{\"view\": \"far\"}", has, why);
     CHECK(has && why.size() == 1 && i.farClip == 0.f);
+    // checked as the floats the gate gets: a farClip that rounds to 0, a fog pair that rounds to one value, and fogMaxVal 0 (which
+    // would read as "keep the stage's") are refused; a fog that starts at 0 is a fog
+    i = infoOf("{\"view\": {\"farClip\": 1e-50, \"fog\": [1000000, 1000000.01], \"fogMaxVal\": 0}}", has, why);
+    CHECK(has && i.farClip == 0.f && i.fogMin == 0.f && i.fogMax == 0.f && i.fogMaxVal == 0.f && why.size() == 3);
+    i = infoOf("{\"view\": {\"fog\": [-0.0, 5000], \"fogMaxVal\": 1}}", has, why);
+    CHECK(has && why.empty() && i.fogMax == 5000.f && i.fogMaxVal == 1.f && !std::signbit(i.fogMin) && i.fogMin == 0.f);
 }
 
 TEST(levelpatch_same_bits_on_every_machine)

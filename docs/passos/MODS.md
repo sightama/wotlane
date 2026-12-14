@@ -307,7 +307,7 @@ handle, the `TRANSLATE`/`ROTATE` that `python tools/lvl.py objects <STAGE>` prin
   blocks), the base of a stage built from scratch. It runs first.
 - `bigMap` and `view` (beside `objects`; this fork's keys, which `lvl.py` and the level editor ignore): `"bigMap": true` asks for the big
   map's moved tables (`native/wotm_bigmap.hpp`, `WOTM_BIGMAP`), and `"view": {"farClip": 12000, "fog": [3000, 9000], "fogMaxVal": 96}`
-  sets the draw distance and the fog in world units (the fog's start and end, and its top value, 0 to 255); a field left out keeps the
+  sets the draw distance and the fog in world units (the fog's start and end, and its top value, 1 to 255); a field left out keeps the
   stage's own. They are read when the fight is set up, before the stage loads (`wotm::levelpatch::infoFor`), and a value out of
   range is left out with a `[levels]` line.
 - Not loaded yet in this fork: `props` (Blender models, terrain, sky), `peds`, upstream's custom stage registry and the F10 reload. A
