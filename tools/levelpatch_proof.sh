@@ -13,6 +13,7 @@ usage: sh tools/levelpatch_proof.sh --base <build dir> --mods <folder> [--out <f
   --out       where logs and hashes go (default: a temporary folder)
   --seconds   length of each headless fight (default 45)
   --no-world  skip the browser world runs (they need runtime/web_dist from sh tools/build_web.sh, and take a heavy-run slot)
+  --copy-exe  the server's copy in the world runs (default build_dev's wotm; runtime/build_server/ps2xRuntime/wotm: the 128 MB copy)
 Checks, in order:
   1. stock, native: an 8-monster, a CENTRAL 1 v 1 and a 16-monster CENTRAL fight (WOTM_SEED=7) hash the same on --base and build_dev
      on every frame both reach (tools/statediff.py);
@@ -23,9 +24,9 @@ Checks, in order:
 Run it under heavy-run. Every game runs headless and muted.
 EOF
 }
-base='' mods='' out='' seconds=45 world=1
+base='' mods='' out='' seconds=45 world=1 copy=''
 while [ $# -gt 0 ]; do
-    case $1 in --base|--mods|--out|--seconds) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
+    case $1 in --base|--mods|--out|--seconds|--copy-exe) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
         -h|--help) usage; exit 0 ;;
         --base) base=$2; shift 2 ;;
@@ -33,6 +34,7 @@ while [ $# -gt 0 ]; do
         --out) out=$2; shift 2 ;;
         --seconds) seconds=$2; shift 2 ;;
         --no-world) world=0; shift ;;
+        --copy-exe) copy=$2; shift 2 ;;
         *) usage >&2; exit 2 ;;
     esac
 done
@@ -92,7 +94,7 @@ if [ "$world" = 1 ]; then
     cp -R "$mods/$mod" "$rt/discroot/mods/"
     world_run() {   # world_run <name> <site>
         gtimeout 1800 node "$REPO/tools/browser_mp_test/server_copy.mjs" --site "$2" --data "$rt/web_data" --runtime "$rt" --members 2 \
-            --firefox 1 --native --join-after 20 --run 40 --server-arg=--world-stages --server-arg=1,4 --out "$out/$1" >"$out/$1.log" 2>&1
+            --firefox 1 --native --join-after 20 --run 40 --server-arg=--world-stages --server-arg=1,4 ${copy:+--copy-exe "$copy"} --out "$out/$1" >"$out/$1.log" 2>&1
     }
     if world_run world_patched "$site"; then check ok "world fight on the patched stage: $(tail -1 "$out/world_patched.log")"
     else check bad "world fight on the patched stage: $(grep -E '^FAILED' "$out/world_patched.log" | head -3 | tr '\n' ' ')"; fi
