@@ -160,6 +160,8 @@ namespace wotm_net
         // A member whose HELLO said repair=1: the frame its state last differed from the copy's on (proto::Repair), kNoFrame if never.
         // The copy's state then arrives as a joiner's (snapshot()), for its game to load and run on from
         uint32_t repairAt() const;
+        // its game loaded that state, of `frame` (snapshot()), and runs on from it: the server checks its hashes from there
+        void repaired(uint32_t frame);
 
     private:
         using Clock = std::chrono::steady_clock;

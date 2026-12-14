@@ -769,6 +769,12 @@ namespace wotm_net
         return repair_;
     }
 
+    void MatchClient::repaired(uint32_t frame)
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        controlQueue_.push_back(proto::encode(proto::Repaired{frame}));
+    }
+
     uint32_t MatchClient::takeoverFrame() const
     {
         std::lock_guard<std::mutex> lk(mu_);

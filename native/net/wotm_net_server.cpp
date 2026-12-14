@@ -956,10 +956,10 @@ namespace wotm_net
         const size_t k = static_cast<size_t>(&s - m.slots.data());
         s.joiner = false;
         s.joined = false;
-        s.thin = s.promote = s.streamable = s.repairable = false;
+        s.thin = s.promote = s.streamable = s.repairable = s.repairing = false;
         s.promotedFrom = 0;
-        s.demotedAt = s.repairedAt = {};
-        s.checkFrom = 0;
+        s.demotedAt = s.repairedAt = s.loadBy = {};
+        s.checkFrom = s.repairFrame = 0;
         s.scenePack.reset(), s.packSeat = 0xFF, s.sceneOut.clear(), s.scenePart = 0, s.sceneFrame = kNoFrame;   // its next holder's frames start alone
         s.ownFrom = s.stateSent = s.hashFrom = s.lastHash = 0;
         s.hasState = false;
@@ -1053,6 +1053,18 @@ namespace wotm_net
                          " ms=" + std::to_string(ms));
     }
 
+    void Server::onRepaired(Match &m, int si, uint32_t frame)
+    {
+        Slot &s = m.slots[static_cast<size_t>(si)];
+        // only the state it was sent counts: a later frame would leave its hashes unchecked until then
+        if (!s.repairing || !s.hasState || s.gone || frame != s.repairFrame)
+            return;
+        s.repairing = false;
+        s.loadBy = {};
+        s.checkFrom = frame;
+        log("lobby %s: %s's game loaded the copy's state of frame %u", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(), s.name.c_str(), frame);
+    }
+
     bool Server::demote(Match &m, size_t si, double behindS)
     {
         Slot &s = m.slots[si];
@@ -1140,6 +1152,13 @@ namespace wotm_net
         for (size_t i = 0; i < m.slots.size(); ++i)
         {
             Slot &s = m.slots[i];
+            if (s.repairing && !s.gone && s.loadBy != Clock::time_point{} && now > s.loadBy)
+            {
+                log("lobby %s: %s's game did not load the copy's state within %d ms", lobbies_[static_cast<size_t>(m.lobby)].code.c_str(),
+                    s.name.c_str(), cfg_.repairLoadMs);
+                takeOutOnDesync(m, static_cast<int>(i), s.repairFrame, "");   // not repaired twice: out
+                continue;
+            }
             if (!s.joiner || !s.bot)
                 continue;
             const bool late = now - s.reservedAt > std::chrono::milliseconds(cfg_.dropInLimitMs);
@@ -1485,7 +1504,7 @@ namespace wotm_net
         {
             // a stream-first joiner's inputs already run from before the frame asked (attachJoiner), and a member being repaired runs on
             // with the inputs it already gets, from the state's frame
-            if (!s->promote && s->checkFrom != kNoFrame)
+            if (!s->promote && !s->repairing)
             {
                 s->need.assign(m.slots.size(), t.asked);
                 s->sent = s->need;
@@ -1635,9 +1654,9 @@ namespace wotm_net
                 p.data.assign(t.bytes.begin() + s->stateSent, t.bytes.begin() + static_cast<std::ptrdiff_t>(end));
                 send(s->peer, proto::kControl, proto::encode(p), true);
                 s->stateSent = static_cast<uint32_t>(end);
-                if (s->checkFrom == kNoFrame)   // a repaired member: its hashes are checked from the state's frame on
-                    s->checkFrom = t.frame;
                 s->hasState = t.complete && s->stateSent == t.total;
+                if (s->hasState && s->repairing)   // its game loads it and says so (onRepaired), by repairLoadMs from now
+                    s->repairFrame = t.frame, s->loadBy = Clock::now() + std::chrono::milliseconds(cfg_.repairLoadMs);
             }
             left = left || !s->hasState;
         }
@@ -4257,6 +4276,13 @@ namespace wotm_net
                 onPromote(*m, si, r.frame);
             break;
         }
+        case proto::Type::Repaired:
+        {
+            proto::Repaired r;
+            if (m && m->started && proto::decode(data, r))
+                onRepaired(*m, si, r.frame);
+            break;
+        }
         case proto::Type::Window:
         {
             proto::Window w;
@@ -5227,11 +5253,12 @@ namespace wotm_net
     {
         Slot &s = m.slots[static_cast<size_t>(si)];
         const Clock::time_point now = Clock::now();
-        if (!s.repairable || !s.peer || s.thin || s.bot || !refereeOf(m) ||
+        if (!s.repairable || s.repairing || !s.peer || s.thin || s.bot || !refereeOf(m) ||
             (s.repairedAt != Clock::time_point{} && now - s.repairedAt < std::chrono::milliseconds(kRepairMs)))
             return false;
-        // a joiner again: it waits for the copy's state (stateWaiters), and its hashes go to the joiner's check until kJoinerChecks of
-        // them match the room's; its seat stays its own (its proposals go on), so nobody waits for it
+        // a joiner again: it waits for the copy's state (stateWaiters), and once its game says it loaded it (onRepaired) its hashes go to
+        // the joiner's check until kJoinerChecks of them match the room's; its seat stays its own (its proposals go on), so nobody waits
+        // for it
         s.joiner = true;
         s.hasState = false;
         s.stateSent = 0;
@@ -5240,6 +5267,8 @@ namespace wotm_net
         s.checked = false;
         s.matchedThrough = 0;
         s.joinerHashes.clear();
+        s.repairing = true;
+        s.loadBy = {};
         s.repairedAt = now;
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
         std::string detail = "your game's state differed from the fight's on frame " + std::to_string(frame) + ": the server's copy sends its own";
