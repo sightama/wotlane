@@ -8,7 +8,7 @@ usage() {
     cat <<EOF
 usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>]
                               [--no-copy-hash] [--clock] [--copy-host] [--thin] [--thin-exit <frame>] [--thin-sync] [--stream-first] [--stay-thin]
-                              [--world-mods <list>] [--member-env NAME=value]... [--joiner-env NAME=value]... [--out <dir>]
+                              [--drop-promote] [--world-mods <list>] [--member-env NAME=value]... [--joiner-env NAME=value]... [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
   --desync-at   the second member's state is made to differ at this fight frame (WOTM_DESYNC_AT; needs --members 2): the copy
                 must take that member out while the first member and the copy play on
@@ -33,6 +33,7 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
                 state restore, promotion, and frame-by-frame hash agreement with the copy
   --stay-thin   with --stream-first: expects Cy to fall back to staying on the stream (e.g. with --joiner-env WOTM_FRAMESPIN=50)
                 instead of promoting
+  --drop-promote  with --stream-first: runs wotm_server --test-drop-promote and checks PromoteRetry exhausts 3 retries and falls back to stayThin
   --world-mods  modifiers passed to wotm_server --world-mods (e.g. glass,grow,kills,turbo)
   --member-env  one more variable for every member's and the joiner's game (repeatable), e.g. WOTM_ROLLBACK=2; NAME=value with no
                 spaces or wildcards in it
@@ -48,7 +49,7 @@ Exit status 0 when every check passes.
 EOF
 }
 
-members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= stay_thin= world_mods= member_env= joiner_env= out=
+members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= stay_thin= drop_promote= world_mods= member_env= joiner_env= out=
 while [ $# -gt 0 ]; do
     case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--joiner-env|--world-mods|--thin-exit|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
@@ -67,6 +68,7 @@ while [ $# -gt 0 ]; do
         --thin-sync) thin=1 thin_sync=1; shift ;;
         --stream-first) clock=1 thin=1 stream_first=1; shift ;;
         --stay-thin) clock=1 thin=1 stream_first=1 stay_thin=1; shift ;;
+        --drop-promote) clock=1 thin=1 stream_first=1 stay_thin=1 drop_promote=1; shift ;;
         --world-mods) world_mods=$2; shift 2 ;;
         --member-env)
             case $2 in   # the last pattern: no "=" in it
@@ -118,6 +120,7 @@ echo "== server on port $port with its copy (logs in $out)"
 timing="--delay 3"   # lockstep with a fixed delay of 3 frames; on the clock each member's delay comes from its own path
 [ -z "$clock" ] || timing="--server-clock"
 [ -z "$thin" ] || timing="$timing --thin-stream"
+[ -z "$drop_promote" ] || timing="$timing --test-drop-promote"
 # the copy's files: given to the server, or with --copy-host to the copy host (the server then gets the secret and its copy port)
 set -- --sim-exe "${copy_exe:-$exe}" --sim-elf "$elf" --sim-iso "$PS2X_CD_IMAGE" --sim-log "$out"
 if [ -n "$copy_host" ]; then
@@ -229,7 +232,12 @@ if [ "$join_after" -gt 0 ]; then
     if [ -n "$stream_first" ]; then
         check "Cy drew the copy's stream first" "$(yes_if '^\[thin\] stream-first: first frame [0-9]+ drawn' "$out/Cy.err.log")"
         if [ -n "$stay_thin" ]; then
-            check "Cy fell back to staying on the stream" "$(yes_if '^\[dropin\] stream-first: .*; staying on the stream$' "$out/Cy.err.log")"
+            if [ -n "$drop_promote" ]; then
+                check "Cy retried Promote 3 times when dropped" "$(yes_if '^\[dropin\] stream-first: stream still arriving after promote; resending promote at frame [0-9]+ \(retry 3\)' "$out/Cy.err.log")"
+                check "Cy fell back to stream after PromoteRetry exhausted" "$(yes_if '^\[dropin\] stream-first: the server kept this seat on the stream after promote retries; staying on the stream$' "$out/Cy.err.log")"
+            else
+                check "Cy fell back to staying on the stream" "$(yes_if '^\[dropin\] stream-first: .*; staying on the stream$' "$out/Cy.err.log")"
+            fi
             check "Cy stayed seated without promoting" "$(no_if 'Cy in seat [0-9]+ runs the game from frame [0-9]+' "$out/server.log")"
             check "Cy's fight did not stop on fallback" "$(no_if '^\[net\] stopped' "$out/Cy.err.log")"
         else

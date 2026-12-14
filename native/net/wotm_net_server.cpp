@@ -1027,6 +1027,8 @@ namespace wotm_net
 
     void Server::onPromote(Match &m, int si, uint32_t frame)
     {
+        if (cfg_.dropPromote)
+            return;
         Slot &s = m.slots[static_cast<size_t>(si)];
         const uint32_t sealedEnd = m.inputs.firstMissing();
         // one promotion, of a seat that has the state, at a frame near the sealed ones

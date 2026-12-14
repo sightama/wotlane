@@ -219,6 +219,8 @@ int main(int argc, char **argv)
             cfg.rollbackDefer = std::clamp(std::atoi(argv[++i]), 1, 3);
         else if (a == "--thin-stream")
             cfg.thinStream = true;
+        else if (a == "--test-drop-promote")
+            cfg.dropPromote = true;
         else if (a == "--turn-secret-file" && hasValue)
         {
             if (!readSecret(argv[++i], cfg.turnSecret))
