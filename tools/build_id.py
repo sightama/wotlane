@@ -58,6 +58,8 @@ PRESENTATION = (
     'native/wotm_scenestream.hpp',
     # a thin frame's area of interest: what of the copy's drawing stays out of a seat's frame (wotm_thin.inc cuts with it)
     'native/wotm_aoi.hpp',
+    # the copy's thin-stream recording thread: the order and the lag of the jobs it runs, never the game's state
+    'native/wotm_ordered_worker.hpp',
     # drawn screens: the menu font, the legend and prompts (not the map editor's view, which hands the pad to the free camera, nor the
     # training view, which resets the training state it shares with the hooks)
     'native/runtime/wotm_menufont.inc', 'native/runtime/wotm_legend.inc', 'native/runtime/wotm_prompts.inc',

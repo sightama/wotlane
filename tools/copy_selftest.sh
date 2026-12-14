@@ -231,15 +231,13 @@ if [ "${decided:-0}" -gt 0 ]; then d=0; else d=1; fi
 for i in $(seq 1 10); do has "the server's copy of the fight ended \(exit status" "$out/server.log" && break; sleep 1; done
 check "its process ended with the fight" "$(yes_if "the server's copy of the fight ended \(exit status" "$out/server.log")"
 [ -z "$copy_host" ] || check "the copy host saw it end" "$(yes_if 'copy WRLD-[0-9]+ ended' "$out/copyhost.log")"
-if [ -n "$thin" ]; then   # its recording thread had frames in hand when the match stopped: all sent, the thread ended, a clean exit
+if [ -n "$thin" ]; then   # the copy recorded on its recording thread; with --thin-exit it stopped with frames in hand and sent them all
     check "the copy recorded its drawing on its recording thread" "$(yes_if '^\[thin\] recording thread: ' "$copy_log")"
     if [ -n "$thin_exit" ]; then
         check "the copy exited at its frame $thin_exit" "$(yes_if "^\[thin\] WOTM_THIN_EXITAT: the copy exits at its frame $thin_exit" "$copy_log")"
         check "its recording thread sent every frame it held and ended" "$(yes_if '^\[thin\] recording thread finished: [1-9][0-9]* frames recorded and sent, 0 left' "$copy_log")"
         check "the copy ended as a stopped match ends it (exit status 3)" "$(yes_if "the server's copy of the fight ended \(exit status 3\)" "$out/server.log")"
-    else
-        check "the server ended the copy with the fight" "$(yes_if "the server's copy of the fight ended \(exit status" "$out/server.log")"
-    fi
+    fi   # without it the server ends the copy with SIGTERM at the fight's end, which drops the frames in hand (nobody watches then)
     grep -h '^\[thin\] recording thread' "$copy_log" | tail -n 2
 fi
 grep -E "copy of the fight (starts|is out|ended)|sends the fight's state|state at frame .* arrived|DESYNC|takes seat" "$out/server.log" | head -12

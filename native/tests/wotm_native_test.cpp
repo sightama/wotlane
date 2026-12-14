@@ -48,6 +48,7 @@
 #include "wotm_mouse.hpp"
 #include "wotm_scenestream.hpp"
 #include "wotm_soundstream.hpp"
+#include "wotm_ordered_worker.hpp"
 #include "wotm_aoi.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
@@ -11564,6 +11565,148 @@ TEST(padports_seats_and_ports)
     CHECK(pp::kPort == 7u && pp::kPadPort == 1u && pp::kPadSlot == 3u);   // library port = pad port + 2 x slot
     CHECK(pp::kPadData == 0x779D00u && pp::kLatch == 0x779F00u && pp::kRepeatCount == 0x779EE0u && pp::kRepeatAfter == 0x779EC0u);
     CHECK(!pp::borrows(0) && !pp::borrows(3) && pp::borrows(4) && pp::borrows(11));   // pad AI k drives seat 5 + k
+}
+
+
+// ---- an ordered worker (wotm_ordered_worker.hpp: the server copy's thin-stream recording thread)
+namespace ordered_worker_test
+{
+    struct Job
+    {
+        int frame = 0;
+        std::vector<int> payload;   // stands for a frame's snapshot: released before the next job may come in
+    };
+}
+
+// Every job handed over runs once, in order, on the worker's thread; finish() waits for all of them and joins it
+TEST(ordered_worker_runs_every_job_in_order_and_finish_joins)
+{
+    using ordered_worker_test::Job;
+    std::vector<int> ran;
+    std::thread::id main = std::this_thread::get_id(), on{};
+    wotm::OrderedWorker<Job> w([&](Job &j) { ran.push_back(j.frame), on = std::this_thread::get_id(); }, 2);
+    for (int f = 1; f <= 100; ++f)
+        w.push(static_cast<uint32_t>(f), Job{f, {}});
+    w.finish();
+    CHECK(ran.size() == 100u && std::is_sorted(ran.begin(), ran.end()) && ran.front() == 1 && ran.back() == 100);
+    CHECK(on != main && on != std::thread::id{});
+    CHECK(w.done() == 100u && w.left() == 0u);
+}
+
+// The worker is never more than `behind` frames behind, the job it runs counted: when it starts a job of frame f, the producer has
+// handed over nothing past frame f + 1 (with behind 2)
+TEST(ordered_worker_stays_within_its_frames_behind)
+{
+    using ordered_worker_test::Job;
+    std::atomic<int> lastPushed{0}, worst{0};
+    wotm::OrderedWorker<Job> w(
+        [&](Job &j) {
+            worst = std::max(worst.load(), lastPushed.load() - j.frame);
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+        },
+        2);
+    for (int f = 1; f <= 60; ++f)
+        for (int seat = 0; seat < 3; ++seat)
+        {
+            w.push(static_cast<uint32_t>(f), Job{f, std::vector<int>(10, f)});
+            lastPushed = f;
+        }
+    w.finish();
+    CHECK(worst <= 1);
+}
+
+// finish() from the worker's own thread (a job that ends the match) cannot join itself: it marks the worker stopping and returns;
+// the jobs already handed over still run, and a later finish() from another thread joins
+TEST(ordered_worker_finish_from_its_own_thread_does_not_deadlock)
+{
+    using ordered_worker_test::Job;
+    std::vector<int> ran;
+    wotm::OrderedWorker<Job> *self = nullptr;
+    wotm::OrderedWorker<Job> w(
+        [&](Job &j) {
+            ran.push_back(j.frame);
+            if (j.frame == 2)
+                self->finish();
+        },
+        4);
+    self = &w;
+    for (int f = 1; f <= 4; ++f)
+        w.push(static_cast<uint32_t>(f), Job{f, {}});
+    w.finish();
+    CHECK((ran == std::vector<int>{1, 2, 3, 4}));
+}
+
+// Two threads that finish at once both return only once the worker has run everything and ended
+TEST(ordered_worker_two_finishes_both_wait_for_the_end)
+{
+    using ordered_worker_test::Job;
+    std::atomic<int> ran{0};
+    wotm::OrderedWorker<Job> w(
+        [&](Job &) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            ++ran;
+        },
+        8);
+    for (int f = 1; f <= 6; ++f)
+        w.push(static_cast<uint32_t>(f), Job{f, {}});
+    std::atomic<int> sawA{-1}, sawB{-1};
+    std::thread a([&] { w.finish(), sawA = ran.load(); }), b([&] { w.finish(), sawB = ran.load(); });
+    a.join(), b.join();
+    CHECK(sawA == 6 && sawB == 6);
+}
+
+// finish() while the producer waits for room: the producer wakes, its job runs after every job before it (on the producer once the
+// worker has ended), never lost and never ahead of an older one
+TEST(ordered_worker_finish_while_a_push_waits_keeps_the_job_and_the_order)
+{
+    using ordered_worker_test::Job;
+    std::mutex m;
+    std::condition_variable cv;
+    bool release = false;
+    std::vector<int> ran;
+    std::mutex ranM;
+    wotm::OrderedWorker<Job> w(
+        [&](Job &j) {
+            if (j.frame == 1)
+            {
+                std::unique_lock<std::mutex> lk(m);
+                cv.wait(lk, [&] { return release; });
+            }
+            std::lock_guard<std::mutex> lk(ranM);
+            ran.push_back(j.frame);
+        },
+        1);
+    w.push(1, Job{1, {}});
+    std::atomic<bool> pushed{false};
+    std::thread producer([&] { w.push(2, Job{2, {}}), pushed = true; });   // waits: frame 1 is still in hand
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(!pushed);
+    std::thread finisher([&] { w.finish(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    {
+        std::lock_guard<std::mutex> lk(m);
+        release = true;
+    }
+    cv.notify_all();
+    producer.join(), finisher.join();
+    CHECK(pushed);
+    CHECK((ran == std::vector<int>{1, 2}) && w.left() == 0u && w.done() == 2u);
+}
+
+// After finish() a job handed over runs on the caller at once, in order after everything before it
+TEST(ordered_worker_after_finish_runs_on_the_caller)
+{
+    using ordered_worker_test::Job;
+    std::vector<int> ran;
+    std::vector<std::thread::id> on;
+    wotm::OrderedWorker<Job> w([&](Job &j) { ran.push_back(j.frame), on.push_back(std::this_thread::get_id()); }, 2);
+    w.push(1, Job{1, {}});
+    w.finish();
+    w.push(2, Job{2, {}});
+    CHECK((ran == std::vector<int>{1, 2}) && on.size() == 2u && on[1] == std::this_thread::get_id() && on[0] != on[1]);
+    wotm::OrderedWorker<Job> never([&](Job &) {}, 2);
+    never.finish();   // no job ever: nothing to join
+    CHECK(never.done() == 0u);
 }
 
 int main()

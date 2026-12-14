@@ -10,6 +10,7 @@
 #include "wotm_soundstream.hpp"   // what the copy's game has playing (wotm_snd.inc: wotmSoundLive, wotmSoundFollow)
 #include "wotm_net_scenezip.hpp"   // the round trip measures the frames packed as the server packs them for a thin spectator
 #include "wotm_aoi.hpp"   // each seat's frame cut to its area of interest (WOTM_THIN_AOI)
+#include "wotm_ordered_worker.hpp"   // the copy's recording thread (Recorder)
 #include "wotm_orbitahead.hpp"   // a thin player's local camera: the copy's orbit report, and the turn of its samples
 #include "wotm_mouse.hpp"   // and the mouse that turns it (the window captures the cursor while asked)
 
@@ -362,7 +363,7 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     mark(Sections::kPolys, s.screenPolys.size());
     o(more.text);
     mark(Sections::kText, more.text.size());
-    static const std::vector<wotm::FxSystem> kNone;
+    const std::vector<wotm::FxSystem> kNone;   // (not a static: the recording thread must make none, wotm_thin.inc Recorder)
     // no shadow copy (WOTM_FXLIVE): no particles; and no systems in this view, no RAM (the copy's other views can have some)
     const std::vector<wotm::FxSystem> &fx = s.fxRam && !s.fx.empty() ? s.fx : kNone;
     const wotm::Ram fxRam{s.fxRam.get(), s.fxRamSize};
@@ -755,29 +756,11 @@ public:
         unsigned frames = 0, seatFrames = 0, checked = 0, differ = 0;
         double ms = 0, bytes = 0, bytesMax = 0, seatMs = 0, seatBytes = 0;
     };
-    ~Recorder() { finish(); }
-    // hands a frame's seat over; waits while the thread is kBehind frames behind, the frame it is recording counted (it never drops
-    // one: every frame goes out)
+    // hands a frame's seat over (wotm::OrderedWorker: in order, at most kBehind frames behind, the one it records included)
     void push(RecordJob &&j)
     {
-        std::unique_lock<std::mutex> lk(m_);
-        if (stopping_)   // the thread is gone or going: this frame is recorded and sent here
-        {
-            lk.unlock();
-            wotmNetSendScene(j.sent, record(j.snap, j.more, j.view), static_cast<uint8_t>(j.seat));
-            return;
-        }
-        if (!thread_.joinable())
-        {
-            thread_ = std::thread([this] { run(); });
-            std::atexit([] { recorderFinish(); });   // before the match connection's statics go (they were made before this)
-        }
-        room_.wait(lk, [&] {
-            const uint32_t oldest = !queue_.empty() ? (recording_ ? recording_ : queue_.front().sent) : recording_;
-            return oldest == 0 || oldest + kBehind > j.sent;
-        });
-        queue_.push_back(std::move(j));
-        work_.notify_one();
+        const uint32_t frame = j.sent;
+        worker_.push(frame, std::move(j));
     }
     Stats take()
     {
@@ -786,79 +769,50 @@ public:
         stats_ = {};
         return s;
     }
-    // the copy stops: the frames handed over are recorded and sent, then the thread ends; frames handed over later are recorded here
+    // the copy stops: the frames handed over are recorded and sent, then the thread ends (from any thread; every caller waits for it)
     void finish()
     {
-        std::unique_lock<std::mutex> lk(m_);
-        if (stopping_ || !thread_.joinable())
-            return void(stopping_ = true);
-        stopping_ = true;
-        work_.notify_one();
-        lk.unlock();
-        thread_.join();
+        worker_.finish();
         std::fprintf(stderr, "[thin] recording thread finished: %llu frames recorded and sent, %zu left\n",
-                     static_cast<unsigned long long>(sentAll_), queue_.size());
+                     static_cast<unsigned long long>(worker_.done()), worker_.left());
     }
-    bool stopping()
-    {
-        std::lock_guard<std::mutex> lk(m_);
-        return stopping_;
-    }
-    static void recorderFinish();
 
 private:
     static constexpr uint32_t kBehind = 2;   // frames the thread may be behind, the one it records included (the particle RAM pool holds 6)
-    void run()
+    void run(RecordJob &j)
     {
-        for (;;)
-        {
-            RecordJob j;
-            {
-                std::unique_lock<std::mutex> lk(m_);
-                work_.wait(lk, [&] { return !queue_.empty() || stopping_; });
-                if (queue_.empty())
-                    return;   // stopping, and every frame handed over is out
-                j = std::move(queue_.front());
-                queue_.pop_front();
-                recording_ = j.sent;
-            }
-            const auto t0 = std::chrono::steady_clock::now();
-            const std::vector<uint8_t> bytes = record(j.snap, j.more, j.view);
-            const double ms = msSince(t0);
-            wotmNetSendScene(j.sent, bytes, static_cast<uint8_t>(j.seat));
-            std::lock_guard<std::mutex> lk(m_);
-            recording_ = 0;
-            ++sentAll_;
-            room_.notify_all();
-            if (!j.expect.empty())
-                ++stats_.checked, stats_.differ += bytes != j.expect;
-            if (j.seat == 0)
-                ++stats_.frames, stats_.ms += ms, stats_.bytes += static_cast<double>(bytes.size()),
-                    stats_.bytesMax = std::max(stats_.bytesMax, static_cast<double>(bytes.size()));
-            else
-                ++stats_.seatFrames, stats_.seatMs += ms, stats_.seatBytes += static_cast<double>(bytes.size());
-        }
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::vector<uint8_t> bytes = record(j.snap, j.more, j.view);
+        const double ms = msSince(t0);
+        j.snap = {}, j.more = {};   // its particle RAM buffer goes back to the pool before the frame is sent
+        wotmNetSendScene(j.sent, bytes, static_cast<uint8_t>(j.seat));
+        std::lock_guard<std::mutex> lk(m_);
+        if (!j.expect.empty())
+            ++stats_.checked, stats_.differ += bytes != j.expect;
+        if (j.seat == 0)
+            ++stats_.frames, stats_.ms += ms, stats_.bytes += static_cast<double>(bytes.size()),
+                stats_.bytesMax = std::max(stats_.bytesMax, static_cast<double>(bytes.size()));
+        else
+            ++stats_.seatFrames, stats_.seatMs += ms, stats_.seatBytes += static_cast<double>(bytes.size());
     }
     std::mutex m_;
-    std::condition_variable work_, room_;
-    std::deque<RecordJob> queue_;
-    std::thread thread_;
     Stats stats_;
-    uint32_t recording_ = 0;   // the frame the thread records now (0: none)
-    uint64_t sentAll_ = 0;
-    bool stopping_ = false;
+    wotm::OrderedWorker<RecordJob> worker_{[this](RecordJob &j) { run(j); }, kBehind};   // last: joined first when this goes
 };
+// A function static made after the match connection (a namespace static of wotm_sync.inc), so it goes first at exit: its thread is
+// joined while the connection it sends through is still there. Nothing the thread runs makes a function static of its own (it would go
+// before this one). netFail finishes it before _Exit, which runs no destructor; SIGTERM (the server ending its copy) drops the frames
+// still in hand
 static Recorder &recorder()
 {
-    static Recorder r;   // its thread is joined before the statics it sends through go (finish: at exit, or when the match stops)
+    static Recorder r;
     return r;
 }
-void Recorder::recorderFinish() { recorder().finish(); }
 // a seat's frame for the copy's stream: to the recording thread, or recorded and sent here (WOTM_THIN_RECORDSYNC); the bytes recorded
 // here are returned (empty when the thread records them)
 static std::vector<uint8_t> streamSeat(uint32_t sent, int seat, int view, wotm::Snapshot &&snap, TextAndSound &&more)
 {
-    if (!recordThreaded() || recorder().stopping())
+    if (!recordThreaded())
     {
         std::vector<uint8_t> bytes = record(snap, more, view);
         wotmNetSendScene(sent, bytes, static_cast<uint8_t>(seat));

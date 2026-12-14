@@ -56,8 +56,9 @@ needed. None of these is needed for 8 seats today.
 
 The copy now records its thin streams on a second thread (`wotm_thin.inc`, `Recorder`): the game thread hands each seat's frame over
 once it holds nothing the game changes later, and the thread records and sends them in order, at most 2 frames behind (the one it
-records included). When the copy's match stops, the frames handed over are sent before the process ends (`Recorder::finish`, from
-`netFail` and at exit).
+records included). When the copy's match stops (`netFail`) or the copy exits, the frames handed over are sent and the thread is
+joined first (`Recorder::finish`, `wotm_ordered_worker.hpp`); the server ending its copy with SIGTERM at the fight's end drops the
+frames still in hand (at most 2).
 `tools/thin_record_check.sh` (16 seats, every seat followed, 60 s): 28757 seat frames recorded on the thread, none different from the
 game thread's recording of the same frame (`WOTM_THIN_CHECKTHREAD`), and the state hashes of a threaded run and one recorded on the game
 thread (`WOTM_THIN_RECORDSYNC=1`) identical over 1811 frames.
