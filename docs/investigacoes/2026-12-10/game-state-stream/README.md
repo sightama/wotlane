@@ -104,7 +104,7 @@ Rough line counts (estimates, for an agent writing them); each step ships behind
 | Step | What | Lines |
 |---|---|---|
 | 1 | Measure: the real animation state per monster (the manager's fields that change per frame), its size and change rate; a client-side profile of animation and particles for the monsters in an area; extend `tools/scene_cut.py` with the measured sizes | 200 to 300 |
-| 2 | Puppet animation: the client writes animation state into its RAM and runs the game's animation update for the monsters in its area; the copy sends animation state in place of palettes for clients at the new level; check palettes bit for bit against the copy's | 800 to 1,200 |
+| 2 | Palettes sent smaller (option C, section 8: bones as quaternions, presentation only); the puppet animation first planned here (the client running the game's animation for the monsters in its area) is option B, for later | 300 to 500 |
 | 3 | Particles and debris from events: the copy records effect starts and debris throws (hooks on the emitter and debris calls); the client starts them on its RAM and runs the particle update; checked against the copy's particle RAM within a step | 700 to 1,000 |
 | 4 | HUD from values: health, special, energy, kills per seat; the client draws every HUD with `emitBars` and the enemy bars from positions | 300 to 400 |
 | 5 | Scene from state: object transforms and interactive damage states as deltas; the client collects its own scene from its puppet RAM; draw items leave the frame | 600 to 900 |
@@ -112,7 +112,7 @@ Rough line counts (estimates, for an agent writing them); each step ships behind
 | 7 | Lazy assets by id (needs Jake's loader, 1.6): district meshes and textures loaded on demand outside guest RAM, so a phone holds only what is near; needs the loader to give every asset a stable id and a district | 800 to 1,500 |
 | 8 | 15 Hz state frames with interpolation of transforms and animation time | 200 to 300 |
 
-In all about 3,750 to 5,850 lines, in line with the super-map note's 3,000 to 5,000. Steps 1 to 4 already cut most of the bytes
+In all about 3,250 to 5,150 lines, in line with the super-map note's 3,000 to 5,000. Steps 1 to 4 already cut most of the bytes
 (palettes, particles, debris and bars: about 80% of a packed frame at 16 seats by section 1) while the scene still comes as draw items; steps 5 to 8 make the
 frame state only.
 
@@ -120,6 +120,7 @@ frame state only.
 
 - **Animation state that is not small:** if a monster's animation manager carries more per frame than the model's 4 bytes (blend
   trees, procedural look-at, ragdoll-like throws), the 30-player estimate moves to its top (0.5 Mbit/s); step 1 settles it before step 2.
+  Step 1 found it is a pointer-linked tree (section 8), so step 2 sends the palettes smaller instead.
 - **Guest code on the client touching more than it draws:** the animation and particle updates may read or write globals beyond the
   monster (sound triggers, camera shake). On a puppet that only draws this is harmless, but the calls must be bounded so they never
   start the game's own logic again; step 2 lists what each call touches.
@@ -127,3 +128,53 @@ frame state only.
   interest and a cap on animated monsters (far ones as a pose) bound it; step 1 measures.
 - **Two paths to keep:** the render snapshot stays (spectators of whole views, photo mode, corpus checks), so every visual change must
   work in both until the snapshot path is retired for thin players.
+
+## 8. What step 1 found, and step 2 as built (2026-12-13)
+
+**Animation state is a tree, not an id and a time.** A monster's animation in guest RAM is a pointer-linked tree
+(`src/common/animation.cpp`): control nodes with their time, speed and cached keys, blend nodes with from and to times and weights,
+and procedural nodes whose callbacks read game state (look-at targets and the like). Evaluating it (`animationProcessActiveTree`)
+advances time, frees transition nodes and writes per-channel floats (`animOutput.val`), not palettes; the palettes the stream carries
+are built afterwards by the draw traversal (`hier`). There is no small per-monster state to send, and a puppet would have to run the
+skeleton part of `hier` as well. Section 2's "animation id, time, blend partner and weight per channel" and section 5's 4 bytes a
+monster do not hold.
+
+Three ways were weighed for step 2:
+
+- **A:** stream each monster's animation tree from RAM and have the client run the advance, the evaluation and `hier`: the most
+  code, and procedural nodes need their inputs too.
+- **B:** stream the evaluated channel values (`animOutput.val`, a few hundred floats a monster) and have the client run only the
+  skeleton part of the traversal to build palettes: medium code, about 2 to 3 times smaller than palettes.
+- **C:** no puppet for animation: send the palettes smaller. Presentation only, so the simulation id is unchanged and nothing new
+  runs on the client.
+
+Step 2 is C, and B is the later option if bandwidth still matters once particles (step 3) and the draw items (step 5) are cut.
+
+**C as built** (`WOTM_THIN_QPALETTE=1` on the copy; `scenestream::bone` in `native/wotm_scenestream.hpp`): each bone of a palette
+that is a rotation times a uniform scale goes as a quaternion (the three smaller parts in 16 bits and the largest's index), its scale
+as a half and its translation in sixteenths, 22 bytes for the 31 of an affine matrix; any other bone goes as before. Each element is
+within s/128 of the bone's (s its scale), a rotation times a uniform scale within s/512. The bytes are a fixed point (a frame played
+back records the same bytes), so the round trip and the recording thread's check still compare bit for bit. The frame says its layout,
+and every thin client reads both, so only the copy needs the switch.
+
+Bytes per frame (`tools/thin_cut_measure.sh`, native round trip, 90 s AI fights on Central, packed with zstd against the seat's frame
+before):
+
+| Fight | Palettes packed, before / after | Seat 1 packed | Other seats packed |
+|---|---|---|---|
+| 8 seats | 4.13 / 2.48 KB | 16.7 / 15.1 KB | 19.2 / 17.9 KB |
+| 8 seats, area of interest 1500 | 2.60 / 1.62 KB | 13.6 / 12.7 KB | 10.8 / 10.0 KB |
+| 16 seats | 7.59 / 4.63 KB | 18.7 / 15.8 KB | 21.6 / 18.5 KB |
+| 16 seats, area of interest 1500 | 5.02 / 3.08 KB | 15.5 / 13.6 KB | 12.6 / 11.2 KB |
+
+The palettes shrink by about 40% packed, less than the 2 to 3 KB at 16 seats estimated before building it. Of a palette's 32 bones,
+about 28 go as turns and about 4 go whole (65 bytes each, matrices that are not affine or are out of reach): those are the next bytes
+to look at. Round trip mismatches: 0 in every run.
+
+**Client CPU** (step 1: `2d270382:docs/investigacoes/2026-12-13/puppet-cpu/README.md`, branch `sightama/puppet-cpu`, PR #449, kept
+as an investigation): the game's own animation, particle and debris code costs 1.5 to 2.2 ms a frame in Chrome, Firefox and WebKit on
+an M1 Max at 16 monsters. A puppet would also run the draw traversal that builds the palettes, at least 1 to 2 ms more (it cannot be
+timed whole: it leaves before returning on half its calls), so about 3 to 4 ms in all; that bounds option B, not step 2. A phone is
+estimated at 5 to 10 ms a frame at 16 monsters with every monster animated (3 to 5 times slower than an M1 Max core); Chrome's phone
+profile cannot throttle the game's thread, so this needs a real phone: the page on a phone with `WOTM_ANIMPROF=1` (Lane, on a
+device).
