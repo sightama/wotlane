@@ -180,7 +180,9 @@ static bool wotmDrawNative(const uint8_t *rdram)
         if (haveTakenFrame)
             wotm::latency::tracker().taken(takenFrame);
         fresh = true;
-        if (S.snap.hostT > 0.0)
+        if (wotm_live::g_speedupActive.load(std::memory_order_acquire))
+            S.interpHaveO = false;
+        else if (S.snap.hostT > 0.0)
         {
             // display clock: O = hostT - fields * period, filtered (the capture varies a few ms with the EE's work in the frame)
             const double target = S.snap.hostT - double(S.snap.fields) * wotm_live::kFieldSec;
@@ -332,7 +334,8 @@ static bool wotmDrawNative(const uint8_t *rdram)
             return x.valid && y.valid && x.hostT > 0.0 && y.hostT > 0.0 && gap > 0 && gap <= 4 && y.hostT - x.hostT < 0.1;
         };
         const wotm::Snapshot &A = S.prev, &B = S.snap;
-        if (want && !freeView.override && !wotmPaused() && !trainOverlay && S.interpHaveO && pairOk(A, B))
+        if (want && !freeView.override && !wotmPaused() && !trainOverlay && S.interpHaveO &&
+            !wotm_live::g_speedupActive.load(std::memory_order_acquire) && pairOk(A, B))
         {
             interpOn = true;
             // displayed instant, in fields: one frame (the gap from A to B) behind the game clock, minus the margin

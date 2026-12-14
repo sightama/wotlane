@@ -465,7 +465,8 @@ constexpr size_t kMaxRanges = 15 + 8 * wotm::fxaddr::count;
 
 // back into a snapshot; false (and `s` not to be drawn) for bytes that are not a whole recorded frame
 // false for another build's layout (`otherLayout` then true): its records are not this build's to read
-static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSound &more, bool *otherLayout = nullptr)
+// `nullFx`: set when the frame carried particles but Particles::shadowRam had no free pool slot
+static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSound &more, bool *otherLayout = nullptr, bool *nullFx = nullptr)
 {
     In in(bytes);
     uint32_t magic = 0, n = 0;
@@ -541,6 +542,8 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSo
     if (!s.fx.empty())
         s.fxRam = wotm::Particles::shadowRam(wotm::Ram{fxRam, wotm::Particles::kShadowBytes}, s.fx,
                                              reinterpret_cast<const float *>(fxRam + wotm::fxaddr::viewPrevMat));
+    if (!s.fx.empty() && !s.fxRam && nullFx)
+        *nullFx = true;
     if (!s.fxRam)
         s.fx.clear();
     s.fxRamSize = s.fxRam ? wotm::Particles::kShadowBytes : 0;
@@ -1164,7 +1167,7 @@ struct Watcher
         float az;
         uint32_t epoch;   // the copy's orbit set its angle afresh since (a restart, a cut): nothing to check against
     };
-    unsigned shown = 0, bad = 0;
+    unsigned shown = 0, bad = 0, nullFx = 0;
     unsigned byPhase[3] = {0, 0, 0};   // stream-first drawn frames by phase (0 waiting, 1 catchup, 2 holding)
     std::deque<TurnedTo> turnedTo;
     wotm::orbitturn::Report lastTurn{};   // the copy's last report of this seat with the orbit on (lastTurn.on 0: none)
@@ -1178,6 +1181,7 @@ struct Watcher
     double fieldsDue = 0;
     int seat = -1;
     uint8_t drawnSeat = 0;
+    uint32_t lastG = 0;   // guest g_frame of the last stream frame published (speed-up anchor at promotion)
 
     void start(bool stopSound)
     {
@@ -1222,8 +1226,8 @@ struct Watcher
         const auto t0 = std::chrono::steady_clock::now();
         wotm::Snapshot s;
         TextAndSound more;
-        bool otherLayout = false;
-        if (!play(b, s, more, &otherLayout))
+        bool otherLayout = false, fxMissing = false;
+        if (!play(b, s, more, &otherLayout, &fxMissing))
         {
             ++bad;
             if (otherLayout && !saidLayout)
@@ -1231,6 +1235,8 @@ struct Watcher
             saidLayout = saidLayout || otherLayout;
             return true;
         }
+        if (fxMissing)
+            ++nullFx;
         // a thin player's own seat: its camera turned by the stick and mouse the copy has not run yet, and the HUD with it
         wotm::orbitturn::Ahead ahead;
         uint32_t through = 0;
@@ -1286,6 +1292,7 @@ struct Watcher
         playMs += msSince(t0);
         bytes += static_cast<double>(b.size());
         s.hostT = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();   // as wotm_live::hostNow
+        lastG = s.g;
         {
             wotm_live::Capture &c = wotm_live::capture();
             std::lock_guard<std::mutex> lk(c.m);
@@ -1366,6 +1373,7 @@ bool wotmThinStep()
 unsigned wotmThinEnd()
 {
     wotm_thin::g_streamStarted.store(false, std::memory_order_release);
+    wotm_live::startSpeedup(wotm_thin::g_streamWatcher.shown > 0u, wotm_thin::g_streamWatcher.lastG);
     wotm_thin::g_promoted.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lk(wotm_thin::g_echoM);
@@ -1377,14 +1385,15 @@ unsigned wotmThinEnd()
     const uint64_t recvDelta = recv >= wotm_thin::g_streamWatcher.recvAt ? recv - wotm_thin::g_streamWatcher.recvAt : 0u;
     const uint64_t unopened = wotmNetSceneUnopened();
     const uint64_t unopenedDelta = unopened >= wotm_thin::g_streamWatcher.unopenedAt ? unopened - wotm_thin::g_streamWatcher.unopenedAt : 0u;
-    std::fprintf(stderr, "[thin] stream-first: switching to the game after %u stream frame(s) drawn (wait %u, catchup %u, hold %u; %llu received, %llu unopened)\n",
+    std::fprintf(stderr, "[thin] stream-first: switching to the game after %u stream frame(s) drawn (wait %u, catchup %u, hold %u; %llu received, %llu unopened, null_fx=%u)\n",
                  drawn, wotm_thin::g_streamWatcher.byPhase[0], wotm_thin::g_streamWatcher.byPhase[1], wotm_thin::g_streamWatcher.byPhase[2],
-                 static_cast<unsigned long long>(recvDelta), static_cast<unsigned long long>(unopenedDelta));
+                 static_cast<unsigned long long>(recvDelta), static_cast<unsigned long long>(unopenedDelta), wotm_thin::g_streamWatcher.nullFx);
     return drawn;
 }
 
 void wotmThinStay(uint8_t *rdram)
 {
+    wotm_live::clearSpeedup();
     if (!wotmNetRunning())
         return;
     if (!wotm_thin::g_streamStarted.load(std::memory_order_acquire))

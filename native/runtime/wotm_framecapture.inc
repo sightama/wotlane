@@ -90,6 +90,94 @@ static void setLiveText(std::vector<wotm::TextQuad> text)
     g_textSent = std::move(text);
     g_textHooked.store(true, std::memory_order_relaxed);
 }
+// Presentation-only 20% speed-up after stream-first promotion (wotm_present_speedup.hpp, EE thread only): buffers game frames + text
+// + compact particle ranges while Holding (never holding 32 MB shadowRam pool slots), then drains from the frame after the last stream
+// frame drawn by skipping 1 presented frame in 5 until caught up.
+struct SpeedupFrame
+{
+    wotm::Snapshot snap;
+    std::vector<wotm::TextQuad> text;
+    wotm::speedup::CompactFx fxCopy;
+    std::vector<wotm::FxSystem> fxAll;
+    bool multiFx = false;
+};
+static wotm::speedup::Queue<SpeedupFrame> g_speedup;
+static std::vector<wotm::TextQuad> g_heldText;
+static std::atomic<bool> g_speedupActive{false};
+static unsigned g_nullFxPresent = 0u;
+
+// Materializes a queued frame's compact particle ranges into a single EE-thread scratch buffer and claims one Particles::shadowRam
+// pool buffer right before publishing (never holding pool slots inside the 48-frame buffer).
+static void materializeSpeedupFx(SpeedupFrame &f)
+{
+    const std::vector<wotm::FxSystem> &systems = f.multiFx ? f.fxAll : f.snap.fx;
+    if (systems.empty())
+        return;
+    static std::vector<uint8_t> scratch;
+    if (scratch.size() != wotm::Particles::kShadowBytes)
+        scratch.assign(wotm::Particles::kShadowBytes, 0u);
+    f.fxCopy.unpack(scratch.data(), scratch.size());
+    f.snap.fxRam = wotm::Particles::shadowRam(wotm::Ram{scratch.data(), scratch.size()}, systems,
+                                              f.fxCopy.hasPrevMats ? f.fxCopy.prevMats : nullptr);
+    f.snap.fxRamSize = f.snap.fxRam ? scratch.size() : 0u;
+    if (!f.snap.fxRam)
+    {
+        ++g_nullFxPresent;
+        f.snap.fx.clear();
+        for (auto &vs : f.snap.views)
+            if (vs)
+                vs->fx.clear();
+        if (f.snap.chase)
+            f.snap.chase->fx.clear();
+    }
+    for (auto &vs : f.snap.views)
+        if (vs)
+        {
+            vs->fxRam = f.snap.fxRam;
+            vs->fxRamSize = f.snap.fxRamSize;
+        }
+    if (f.snap.chase)
+    {
+        f.snap.chase->fxRam = f.snap.fxRam;
+        f.snap.chase->fxRamSize = f.snap.fxRamSize;
+    }
+}
+
+static void startSpeedup(bool haveStreamG, uint32_t lastG)
+{
+    g_nullFxPresent = 0u;
+    const bool active = g_speedup.start(haveStreamG, lastG);
+    g_speedupActive.store(active, std::memory_order_release);
+    if (active)
+    {
+        const auto &st = g_speedup.stats();
+        if (g_speedup.waitingPast())
+            std::fprintf(stderr, "[thin] stream-first: presentation waiting for game g_frame > %u (live g_frame %u)\n", lastG, st.liveG);
+        else
+            std::fprintf(stderr, "[thin] stream-first: presentation speed-up starting from g_frame %u (%zu frame(s) behind live g_frame %u, after stream g_frame %u)\n",
+                         st.firstG, st.initialLag, st.liveG, lastG);
+    }
+    else if (haveStreamG)
+        std::fprintf(stderr, "[thin] stream-first: presentation already at live frame (stream g_frame %u), direct switch\n", lastG);
+}
+static void clearSpeedup()
+{
+    g_speedup.clear();
+    g_speedupActive.store(false, std::memory_order_release);
+    g_heldText.clear();
+    g_nullFxPresent = 0u;
+}
+static void publishFontText(std::vector<wotm::TextQuad> &q)
+{
+    if (wotmStreamFirstHidden() || g_speedup.active())
+    {
+        g_heldText = std::move(q);
+        return;
+    }
+    std::lock_guard<std::mutex> lk(g_textM);
+    g_textSent.swap(q);
+    g_textHooked.store(true, std::memory_order_relaxed);
+}
 // Stage load (Shell::LoadLevelFiles until rtMain is entered): on the PS2 the screen holds on the last frame of the LOAD card (the
 // load bar is drawn straight into the frame, without hier) and Shell::FadeScreen without a redraw only darkens it. Native can't redraw
 // the card in the meantime: RAM already has the new level, and loadResources swaps the textures for its own (the card came out with some
@@ -289,8 +377,6 @@ void wotmFontDma(const uint8_t *rdram)
     std::vector<wotm::TextQuad> q;
     if (!rdram || !wotm_live::g_font.sent(wotm::Ram{rdram, PS2_RAM_SIZE}, q))
         return;
-    if (wotmStreamFirstHidden())   // stream-first joiner: the copy's stream owns g_textSent until promotion
-        return;
     auto &text = wotm_live::g_viewText;   // latest text of each view (split screen)
     static unsigned sentSince0 = 0;               // bits: views that sent text since view 0's last
     const wotm::Ram ram{rdram, PS2_RAM_SIZE};
@@ -308,9 +394,7 @@ void wotmFontDma(const uint8_t *rdram)
         }
         text[view] = std::move(q);
         q = local < 4 ? text[local] : std::vector<wotm::TextQuad>{};
-        std::lock_guard<std::mutex> lk(wotm_live::g_textM);
-        wotm_live::g_textSent.swap(q);
-        wotm_live::g_textHooked.store(true, std::memory_order_relaxed);
+        wotm_live::publishFontText(q);
         return;
     }
     // Quadrants (3 and 4 players): the Hud lays out text as in a 224-line view, starting at the quadrant's top (the font adds the
@@ -365,9 +449,7 @@ void wotmFontDma(const uint8_t *rdram)
         for (auto &t : text)
             t.clear();
     }
-    std::lock_guard<std::mutex> lk(wotm_live::g_textM);
-    wotm_live::g_textSent.swap(q);
-    wotm_live::g_textHooked.store(true, std::memory_order_relaxed);
+    wotm_live::publishFontText(q);
 }
 void wotmScreenPoly(const uint8_t *rdram, int src, int x, int y, uint32_t pd)
 {
@@ -900,8 +982,25 @@ static void wotmCollectFrame(const uint8_t *rdram)
     }
     static float prevMats[wotm_live::kMaxViews][16];
     static bool havePrev = false;
-    sn.fxRam = wotm::Particles::shadowRam(ram, multi ? fxAll : sn.fx, multi && havePrev ? &prevMats[0][0] : nullptr);
-    sn.fxRamSize = sn.fxRam ? wotm::Particles::shadowBytes(ram) : 0;
+    const bool deferFx = wotmStreamFirstHidden() || wotm_live::g_speedup.active();
+    wotm::speedup::CompactFx fxCopy;
+    if (deferFx)
+    {
+        const std::vector<wotm::FxSystem> &fxList = multi ? fxAll : sn.fx;
+        if (!fxList.empty())
+        {
+            const size_t shadowSz = wotm::Particles::shadowBytes(ram);
+            wotm::Particles::forEachRange(wotm::Ram{ram.p, shadowSz}, fxList, false,
+                                          [&](uint32_t a, uint32_t n, wotm::FxBytes) { fxCopy.add(ram.p, shadowSz, a, n); });
+            if (multi && havePrev)
+                fxCopy.setPrevMats(&prevMats[0][0]);
+        }
+    }
+    else
+    {
+        sn.fxRam = wotm::Particles::shadowRam(ram, multi ? fxAll : sn.fx, multi && havePrev ? &prevMats[0][0] : nullptr);
+        sn.fxRamSize = sn.fxRam ? wotm::Particles::shadowBytes(ram) : 0;
+    }
     for (int k = 0; k < wotm_live::kMaxViews * 16; ++k)
         prevMats[k / 16][k % 16] = ram.f32(wotm::fxaddr::viewPrevMat + 4u * uint32_t(k));
     havePrev = true;
@@ -935,6 +1034,38 @@ static void wotmCollectFrame(const uint8_t *rdram)
         sn.chase->hostT = sn.hostT;
     }
     wotm_thin::captured(sn, ram);   // thin spectators: the copy sends it, the round-trip check draws what came back (wotm_thin.inc)
+    if (wotmStreamFirstHidden())
+    {
+        wotm_live::SpeedupFrame sf{std::move(sn), wotm_live::g_heldText, std::move(fxCopy), multi ? std::move(fxAll) : std::vector<wotm::FxSystem>{}, multi};
+        wotm_live::g_speedup.buffer(sf.snap.g, std::move(sf));
+        return;
+    }
+    if (wotm_live::g_speedup.active())
+    {
+        wotm_live::SpeedupFrame live{std::move(sn), wotm_live::g_heldText, std::move(fxCopy), multi ? std::move(fxAll) : std::vector<wotm::FxSystem>{}, multi};
+        wotm_live::SpeedupFrame out;
+        bool finished = false;
+        const auto step = wotm_live::g_speedup.pushAndTake(live.snap.g, std::move(live), out, &finished);
+        if (step == wotm::speedup::Queue<wotm_live::SpeedupFrame>::Step::Hold)
+            return;   // game is still behind last stream frame: keep last stream frame on screen
+        if (step == wotm::speedup::Queue<wotm_live::SpeedupFrame>::Step::Present)
+        {
+            wotm_live::materializeSpeedupFx(out);
+            wotm_live::setLiveText(std::move(out.text));
+            out.snap.hostT = wotm_live::hostNow();
+            if (finished)
+            {
+                wotm_live::g_speedupActive.store(false, std::memory_order_release);
+                const auto &st = wotm_live::g_speedup.stats();
+                std::fprintf(stderr, "[thin] stream-first: presentation speed-up done (%zu frame(s) gained in %u presented, %u skipped, %u held, null_fx=%u)\n",
+                             st.initialLag, st.presented, st.skipped, st.held, wotm_live::g_nullFxPresent);
+                wotm_live::g_heldText.clear();
+            }
+            std::lock_guard<std::mutex> lk(c.m);
+            c.publish(std::move(out.snap));
+            return;
+        }
+    }
     std::lock_guard<std::mutex> lk(c.m);
     c.publish(std::move(sn));
 }

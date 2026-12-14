@@ -32,6 +32,7 @@
 #include "wotm_keylatch.hpp"
 #include "wotm_latency.hpp"
 #include "wotm_framephase.hpp"
+#include "wotm_present_speedup.hpp"
 #include "wotm_trig_goldens.hpp"
 #include "net/wotm_modifiers.hpp"
 #include "wotm_bigfight.hpp"
@@ -12596,6 +12597,172 @@ TEST(fightbook_and_body_scope_widen_to_24_slots)
         std::memcpy(&restored, &bits, 4);
         CHECK(std::fabs(restored - float(10 + i)) < 1e-4f);
     }
+}
+
+TEST(present_speedup_starts_after_last_stream_frame_and_skips_one_in_five)
+{
+    using Step = wotm::speedup::Queue<uint32_t>::Step;
+    wotm::speedup::Queue<uint32_t> q;
+    for (uint32_t g = 593u; g <= 600u; ++g)
+        q.buffer(g, g);
+    CHECK(q.buffered() == 8u);
+    CHECK(q.start(true, 595u));
+    CHECK(q.active() && !q.waitingPast());
+    CHECK(q.stats().initialLag == 5u && q.stats().firstG == 596u && q.stats().liveG == 600u);
+
+    std::vector<uint32_t> shown;
+    bool done = false;
+    for (uint32_t g = 601u; g <= 625u; ++g)
+    {
+        uint32_t out = 0u;
+        CHECK(q.pushAndTake(g, g, out, &done) == Step::Present);
+        shown.push_back(out);
+        CHECK(done == (g == 625u));
+    }
+    const std::vector<uint32_t> expect = {
+        596u, 597u, 598u, 599u, 601u,   // skipped 600
+        602u, 603u, 604u, 605u, 607u,   // skipped 606
+        608u, 609u, 610u, 611u, 613u,   // skipped 612
+        614u, 615u, 616u, 617u, 619u,   // skipped 618
+        620u, 621u, 622u, 623u, 625u,   // skipped 624, landed on live 625
+    };
+    CHECK(shown == expect);
+    CHECK(!q.active() && q.buffered() == 0u);
+    CHECK(q.stats().presented == 25u && q.stats().skipped == 5u);
+    uint32_t extra = 0u;
+    CHECK(q.pushAndTake(626u, 626u, extra, &done) == Step::Inactive);
+}
+
+TEST(present_speedup_handles_step_two_g_frame)
+{
+    using Step = wotm::speedup::Queue<uint32_t>::Step;
+    wotm::speedup::Queue<uint32_t> q;
+    for (uint32_t g = 590u; g <= 600u; g += 2u)
+        q.buffer(g, g);
+    CHECK(q.start(true, 594u));
+    CHECK(q.stats().initialLag == 3u && q.stats().firstG == 596u && q.stats().liveG == 600u);
+    bool done = false;
+    uint32_t last = 0u;
+    for (uint32_t i = 0u; i < 15u; ++i)
+    {
+        const uint32_t g = 602u + 2u * i;
+        CHECK(q.pushAndTake(g, g, last, &done) == Step::Present);
+        CHECK(done == (i == 14u));
+    }
+    CHECK(!q.active() && last == 630u && q.stats().presented == 15u && q.stats().skipped == 3u);
+}
+
+TEST(present_speedup_no_op_when_stream_at_live_or_missing_or_gap_too_large)
+{
+    wotm::speedup::Queue<uint32_t> q;
+    q.buffer(100u, 100u);
+    q.buffer(101u, 101u);
+    CHECK(!q.start(false, 99u) && !q.active() && q.buffered() == 0u);
+
+    q.buffer(100u, 100u);
+    q.buffer(101u, 101u);
+    CHECK(!q.start(true, 101u) && !q.active() && q.buffered() == 0u);
+
+    q.buffer(500u, 500u);
+    CHECK(!q.start(true, 100u) && !q.active() && q.buffered() == 0u);   // gap 400 > kMaxFrameGap
+
+    q.buffer(100u, 100u);
+    CHECK(!q.start(true, 500u) && !q.active() && q.buffered() == 0u);   // behind by 400 > kMaxFrameGap (round wrap)
+}
+
+TEST(present_speedup_holds_last_stream_frame_when_game_is_behind_stream)
+{
+    using Step = wotm::speedup::Queue<uint32_t>::Step;
+    wotm::speedup::Queue<uint32_t> q;
+    q.buffer(100u, 100u);
+    q.buffer(101u, 101u);
+    // Game at 101 is behind stream's 104: must hold last stream frame until live g_frame > 104
+    CHECK(q.start(true, 104u) && q.active() && q.waitingPast() && q.buffered() == 0u);
+    uint32_t out = 0u;
+    bool done = false;
+    CHECK(q.pushAndTake(102u, 102u, out, &done) == Step::Hold && !done && q.active());
+    CHECK(q.pushAndTake(103u, 103u, out, &done) == Step::Hold && !done && q.active());
+    CHECK(q.pushAndTake(104u, 104u, out, &done) == Step::Hold && !done && q.active());
+    CHECK(q.pushAndTake(105u, 105u, out, &done) == Step::Present && out == 105u && done && !q.active());
+    CHECK(q.stats().held == 3u);
+
+    // Round wrap while waiting past stream: new round's frame 1 presents immediately
+    q.buffer(498u, 498u);
+    CHECK(q.start(true, 500u) && q.active() && q.waitingPast());
+    CHECK(q.pushAndTake(1u, 1u, out, &done) == Step::Present && out == 1u && done && !q.active());
+}
+
+TEST(present_speedup_bounds_buffer_deduplicates_and_handles_round_reset)
+{
+    using Step = wotm::speedup::Queue<uint32_t>::Step;
+    wotm::speedup::Queue<uint32_t> q;
+    for (uint32_t g = 1u; g <= 80u; ++g)
+        q.buffer(g, g);
+    CHECK(q.buffered() == wotm::speedup::Queue<uint32_t>::kMaxBuffered);
+    q.buffer(80u, 999u);   // duplicate g replaces instead of growing
+    CHECK(q.buffered() == wotm::speedup::Queue<uint32_t>::kMaxBuffered);
+    CHECK(q.start(true, 79u));
+    CHECK(q.stats().initialLag == 1u);
+    uint32_t out = 0u;
+    bool done = false;
+    CHECK(q.pushAndTake(81u, 81u, out, &done) == Step::Present && out == 999u && !done);
+    // round reset mid-speed-up (g drops to 1): flushes stale frames and presents new round's live frame immediately
+    CHECK(q.pushAndTake(1u, 1234u, out, &done) == Step::Present && out == 1234u && done && !q.active());
+
+    // round reset during Holding clears previous round frames
+    q.buffer(400u, 400u);
+    q.buffer(401u, 401u);
+    q.buffer(2u, 2u);
+    q.buffer(3u, 3u);
+    CHECK(q.buffered() == 2u);
+    CHECK(q.start(true, 1u) && q.stats().initialLag == 2u && q.stats().firstG == 2u);
+}
+
+TEST(present_speedup_compact_fx_round_trip_and_pool_safety)
+{
+    std::vector<uint8_t> src(4096, 0u);
+    for (size_t i = 0; i < src.size(); ++i)
+        src[i] = static_cast<uint8_t>((i * 37u + 13u) & 0xFFu);
+
+    wotm::speedup::CompactFx fx;
+    fx.add(src.data(), src.size(), 128u, 64u);
+    fx.add(src.data(), src.size(), 4080u, 64u);   // clamped to 16 bytes at end
+    fx.add(src.data(), src.size(), 8192u, 32u);   // out of range: ignored
+    float mats[64];
+    for (int i = 0; i < 64; ++i)
+        mats[i] = static_cast<float>(i) * 0.5f;
+    fx.setPrevMats(mats);
+    CHECK(fx.bytes() == 80u && fx.hasPrevMats);
+
+    std::vector<uint8_t> dst(4096, 0u);
+    fx.unpack(dst.data(), dst.size());
+    CHECK(std::memcmp(dst.data() + 128u, src.data() + 128u, 64u) == 0);
+    CHECK(std::memcmp(dst.data() + 4080u, src.data() + 4080u, 16u) == 0);
+    CHECK(dst[0] == 0u && dst[200] == 0u);
+    for (int i = 0; i < 64; ++i)
+        CHECK(fx.prevMats[i] == mats[i]);
+
+    // Buffering 48 frames in Holding with CompactFx keeps each frame compact and unpacks cleanly on presentation
+    wotm::speedup::Queue<wotm::speedup::CompactFx> q;
+    for (uint32_t g = 1u; g <= 48u; ++g)
+    {
+        wotm::speedup::CompactFx c;
+        src[128u] = static_cast<uint8_t>(g);
+        c.add(src.data(), src.size(), 128u, 64u);
+        c.setPrevMats(mats);
+        q.buffer(g, std::move(c));
+    }
+    CHECK(q.buffered() == 48u);
+    CHECK(q.start(true, 45u) && q.stats().initialLag == 3u);
+    wotm::speedup::CompactFx outFx;
+    bool done = false;
+    wotm::speedup::CompactFx liveFx;
+    src[128u] = 49u;
+    liveFx.add(src.data(), src.size(), 128u, 64u);
+    CHECK(q.pushAndTake(49u, std::move(liveFx), outFx, &done) == wotm::speedup::Queue<wotm::speedup::CompactFx>::Step::Present);
+    std::fill(dst.begin(), dst.end(), 0u);
+    outFx.unpack(dst.data(), dst.size());
+    CHECK(dst[128u] == 46u && outFx.hasPrevMats);
 }
 
 int main()

@@ -42,7 +42,7 @@ PRESENTATION = (
     # (not wotm_model.hpp or wotm_tint.hpp: the creator makes the skins' PNGs with them, and mods are in the config hash)
     # presenting and measuring: the present phase, the window, the pause view, the latency probes. The present phase slews when this
     # machine's vblanks fire (g_wotmVblankSlewUs): wall-clock pacing only, since lockstep keys every input by frame index
-    'native/wotm_framephase.hpp', 'native/wotm_windowfit.hpp', 'native/wotm_pauseview.hpp', 'native/wotm_latency.hpp',
+    'native/wotm_framephase.hpp', 'native/wotm_present_speedup.hpp', 'native/wotm_windowfit.hpp', 'native/wotm_pauseview.hpp', 'native/wotm_latency.hpp',
     # the browser's sound output: the AudioWorklet and the ring the engine's mixed frames go through (the engine's state is in wotm_snd.hpp)
     'native/wotm_snd_web.hpp',
     # raylib's audio device opened on first use: output only, no game state

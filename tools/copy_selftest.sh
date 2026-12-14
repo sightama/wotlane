@@ -236,6 +236,8 @@ if [ "$join_after" -gt 0 ]; then
             check "Cy promoted to the game" "$(yes_if '^\[dropin\] stream-first: promoted at frame [0-9]+' "$out/Cy.err.log")"
             check "the server promoted Cy" "$(yes_if 'Cy in seat [0-9]+ runs the game from frame [0-9]+' "$out/server.log")"
             check "diag recorded Cy's promotion" "$(yes_if 'event=promoted player=Cy ' "$out"/diag/*)"
+            check "Cy finished presentation switch" "$(yes_if '^\[thin\] stream-first: presentation (speed-up done \(.*, null_fx=0\)|already at live)' "$out/Cy.err.log")"
+            check "no null particle shadow frames during stream-first" "$(yes_if '^\[thin\] stream-first: switching to the game .*null_fx=0\)' "$out/Cy.err.log")"
         fi
         grep -E '^\[thin\] stream-first:|^\[dropin\] stream-first:' "$out/Cy.err.log" || true
     fi
