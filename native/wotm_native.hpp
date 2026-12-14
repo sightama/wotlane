@@ -957,9 +957,18 @@ public:
     // hiAlpha: the original texture goes above 0x80 (texmods::loadPng)
     bool modTexture(const Ram &ram, uint32_t texId, const gs::Tex0 &t0, bool tcc, bool rawAlpha, std::vector<uint32_t> &px, uint32_t &w, uint32_t &h,
                     bool hiAlpha) {
+        char what[64];
+        // own texture of a prop: draw the full PNG instead of the game's CT32 copy (up to 128 a side)
+        if (propTexture && texId && texId < 999 && t0.psm == gs::CT32) {
+            texmods::Png png;
+            if (propTexture(texId, png.host, png.mod, png.rel)) {
+                const UploadHdr hd = UploadHdr::read(ram, ram.u32(addr::texInfo + 16 * texId) & 0x0FFFFFFF);
+                std::snprintf(what, sizeof what, "prop tex%u", texId);
+                if (texmods::loadPng(png, what, hd.w, hd.h, rawAlpha, tcc, px, w, h, hiAlpha)) return true;
+            }
+        }
         texmods::Index &ix = texmods::Index::get();
         if (ix.empty()) return false;
-        char what[64];
         if (t0.psm == gs::T8H || t0.psm == gs::T4HL || t0.psm == gs::T4HH) {
             const auto it = rtxImgSrc_.find((t0.psm << 16) | t0.tbp0);
             if (it == rtxImgSrc_.end()) return false;
@@ -2012,6 +2021,7 @@ public:
     unsigned (*movieTexture)() = nullptr;   // movie texture (texId 999); 0 = no frame. Filled by whoever plays the movie (wotm_present.inc)
     // previous frame (texId 0), upside-down render texture with the whole 640x224 GS screen; 0 = none. Filled by: wotm_present.inc
     unsigned (*screenTexture)() = nullptr;
+    bool (*propTexture)(uint32_t texId, std::string &host, std::string &mod, std::string &rel) = nullptr;
     unsigned screenId_ = 0;   // last id returned for kScreenKey (drawing converts its UV)
 
     unsigned textureId(const Ram &ram, const DrawItem &it, uint32_t slot) {

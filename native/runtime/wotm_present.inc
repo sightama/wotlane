@@ -1,6 +1,7 @@
 // ABOUTME: The present (wotmDrawNative): draws the captured frame natively, the overlays and the debug menu, once per
 // ABOUTME: window frame; included by wotm_live.inc (presentation: changing it keeps the simulation id).
 double wotmThreadCpuMs();   // ps2_hostprof.cpp: CPU time of the current thread (user + kernel)
+bool wotmPropTexture(uint32_t texId, std::string &host, std::string &mod, std::string &rel);   // wotm_levelpatch.inc: prop own-texture PNG
 
 static bool wotmDrawNative(const uint8_t *rdram)
 {
@@ -29,6 +30,7 @@ static bool wotmDrawNative(const uint8_t *rdram)
         return wotm_live::g_localCollect && wotm_live::g_replayMovieTex ? wotm_live::g_replayMovieTex() : 0u;
     };
     S.scene.screenTexture = []() { return S.rts[S.cur ^ 1].texture.id; };   // texId 0: previous frame
+    S.scene.propTexture = wotmPropTexture;
     // native frame: renderHeight tall (WOTM_RES) at the screen aspect ratio (wotm_live::viewAspect); the GS screen is the central 4:3 strip
     const int RH = wotm_live::renderHeight(), RW = static_cast<int>(std::lround(RH * wotm_live::viewAspect()));
     S.scene.wide = static_cast<float>(RW) / (RH * 4.f / 3.f);

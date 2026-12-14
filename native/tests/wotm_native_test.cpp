@@ -4958,12 +4958,13 @@ TEST(mods_scan_leaves_level_patches_out)
     };
     fs::remove_all(root);
     put(root / "A" / "levels" / "CENTRAL.json", "{\"objects\": []}");
+    put(root / "A" / "props" / "BOX" / "prop.json", "{\"format\": 1}");
     put(root / "A" / "MON" / "LIZARD1.TEX", "tex");
     wotm::mods::Registry reg;
     StderrCapture err;
     reg.scan(root);
     err.take();
-    CHECK(reg.find("LEVELS/CENTRAL.JSON") == nullptr && reg.count() == 1);
+    CHECK(reg.find("LEVELS/CENTRAL.JSON") == nullptr && reg.find("PROPS/BOX/PROP.JSON") == nullptr && reg.count() == 1);
     const wotm::mods::File *tex = reg.find("MON/LIZARD1.TEX");
     CHECK(tex && tex->lsn == wotm::mods::Registry::kFirstLsn);
     fs::remove_all(root);
@@ -6645,6 +6646,501 @@ TEST(levelpatch_grid)
 }
 
 // The net cuts: a vehicle link that runs through a moved building's box is removed both ways
+// "peds": the stage's pedestrian net replaced by segments, the disc's groups (root TRANSLATEs of id 0xBB8, count in bits 7..14) moved,
+// recounted or deleted, new groups hung from the world GROUP; a group needs a node with a link near it
+namespace
+{
+    // a stage (the move tests' one) with one pedestrian group at (150, 150, 0) of 30, and a pedestrian net of one segment
+    struct PedStage
+    {
+        Stage s;
+        uint32_t grp = 0;
+        static constexpr uint32_t kNet = 0x400000;
+        explicit PedStage(bool net = true)
+        {
+            const uint32_t nul = s.im.node(9, 0x10);
+            grp = s.im.translate({nul}, 150, 150, 0, 0xBB8);
+            s.im.w32(grp, s.im.r32(grp) | 30u << 7);
+            s.im.roots({s.world, s.g, grp});
+            (void)net;
+        }
+        void putNet(PatchRam &p, const std::vector<std::array<float, 3>> &pts) const
+        {
+            const uint16_t n = uint16_t(pts.size());
+            std::memcpy(&p.ram[kNet], &n, 2);
+            for (uint16_t i = 0; i < n; ++i)
+            {
+                const uint32_t a = kNet + 0x10 + 0x30 * i;
+                std::memcpy(&p.ram[a], pts[i].data(), 12);
+                p.ram[a + 0x11] = 1;
+                const uint16_t other = uint16_t(i ^ 1);
+                std::memcpy(&p.ram[a + 0x12], &other, 2);
+                p.ram[a + 0x14] = 4;
+            }
+        }
+        lp::Options opt() const { lp::Options o; o.nets.ped = kNet; return o; }
+    };
+    uint16_t netCount(const PatchRam &p) { uint16_t n; std::memcpy(&n, &p.ram[PedStage::kNet], 2); return n; }
+}
+
+TEST(levelpatch_peds_groups)
+{
+    PedStage ps;
+    PatchRam p(ps.s.im);
+    ps.putNet(p, {{{100, 100, 0}}, {{300, 100, 0}}});
+    const lp::Result r = p.run("{\"objects\": [], \"peds\": {\"groups\": ["
+                               "{\"handle\": \"" + hex7(ps.grp) + "\", \"from\": [150, 150, 0], \"pos\": [200, 120, 0], \"count\": 40},"
+                               "{\"pos\": [250, 110, 0], \"count\": 12}, {\"pos\": [0, 0, 0], \"count\": 300}]}}", ps.opt());
+    CHECK(r.stats.at("ped groups changed") == 1 && r.stats.at("ped groups added") == 1 && r.stats.at("skipped") == 1);
+    CHECK(p.rf(ps.grp + 0x10) == 200.f && ((p.r32(ps.grp) >> 7) & 0xFF) == 40);
+    CHECK(lpLogHas(r, "pedestrian group 2 skipped: count 300 is not 1..255"));
+    // the new group hangs from a GROUP in the world GROUP's first slot, with the old child beside it
+    const uint32_t wrap = p.r32(ps.s.world + 0x20) & 0x0FFFFFFFu;
+    CHECK(wrap >= lp::kArena && (p.r32(wrap) & 63) == 1 && (p.r32(wrap + 8) & 0xFFFF) == 2 && p.r32(wrap + 0x20) == ps.s.mid);
+    const uint32_t t = p.r32(wrap + 0x24);
+    CHECK((p.r32(t) >> 18) == 0xBB8 && ((p.r32(t) >> 7) & 0xFF) == 12 && p.rf(t + 0x10) == 250.f);
+    CHECK(lpLogHas(r, "pedestrians: group ") && lpLogHas(r, " walks 0-1 (200 long)"));
+}
+
+TEST(levelpatch_peds_segments_off_and_no_net)
+{
+    {
+        PedStage ps;
+        PatchRam p(ps.s.im);
+        ps.putNet(p, {{{100, 100, 0}}, {{300, 100, 0}}});
+        const lp::Result r = p.run("{\"peds\": {\"segments\": [{\"a\": [0, 0, 0], \"b\": [0, 400, 0], \"width\": 6},"
+                                   "{\"a\": [500, 0, 0], \"b\": [500, 400, 0]}], \"off\": true}}", ps.opt());
+        CHECK(r.stats.at("ped segments") == 2 && r.stats.at("ped groups off") == 1 && netCount(p) == 4);
+        CHECK((p.r32(ps.grp) >> 18) == 0);   // a plain TRANSLATE now: no PedGroup
+        CHECK(p.ram[PedStage::kNet + 0x10 + 0x14] == 6 && p.ram[PedStage::kNet + 0x40 + 0x30 + 0x14] == 4);
+    }
+    {
+        PedStage ps;
+        PatchRam p(ps.s.im);
+        const lp::Result r = p.run("{\"peds\": {\"groups\": [{\"pos\": [10, 10, 0]}]}}", ps.opt());
+        CHECK(lpLogHas(r, "pedestrian group 0 skipped: the stage has no pedestrian net"));
+    }
+}
+
+TEST(levelpatch_peds_delete_limit_and_default_net)
+{
+    // default ped net (-100, 0, 250)-(100, 0, 250) counts as no pedestrian net
+    {
+        PedStage ps;
+        PatchRam p(ps.s.im);
+        ps.putNet(p, {{{-100, 0, 250}}, {{100, 0, 250}}});
+        const lp::Result r = p.run("{\"peds\": {\"groups\": [{\"pos\": [0, 0, 250]}]}}", ps.opt());
+        CHECK(lpLogHas(r, "pedestrian group 0 skipped: the stage has no pedestrian net"));
+    }
+    // delete a disk group, reject wrong from, enforce 20-group cap, report unused segments
+    {
+        PedStage ps;
+        PatchRam p(ps.s.im);
+        ps.putNet(p, {{{100, 100, 0}}, {{300, 100, 0}}, {{500, 100, 0}}, {{700, 100, 0}}});
+        std::string gs = "{\"handle\": \"" + hex7(ps.grp) + "\", \"from\": [999, 0, 0], \"delete\": true},"
+                         "{\"handle\": \"" + hex7(ps.grp) + "\", \"from\": [150, 150, 0], \"delete\": true}";
+        for (int i = 0; i < 21; ++i)
+            gs += ",{\"pos\": [150, 100, 0], \"count\": 10}";
+        const lp::Result r = p.run("{\"peds\": {\"groups\": [" + gs + "]}}", ps.opt());
+        CHECK(r.stats.at("ped groups deleted") == 1 && r.stats.at("ped groups added") == 20 && r.stats.at("skipped") == 2);
+        CHECK((p.r32(ps.grp) >> 18) == 0);
+        CHECK(lpLogHas(r, "not at \"from\""));
+        CHECK(lpLogHas(r, "20 groups at most"));
+        CHECK(lpLogHas(r, "pedestrians: nobody walks 2-3"));
+    }
+}
+
+// "props": prelinked mini .NGP + .PTR + prop.json placed in the arena, with collision leaves, destructible states/debris/smoke,
+// own textures (CT32 packet + VRAM bin + texInfo), and sky dome / clouds replacement
+namespace
+{
+    struct PropMem
+    {
+        std::map<std::string, std::map<std::string, std::vector<uint8_t>>> files;
+        static std::string up(std::string s)
+        {
+            for (char &c : s) c = char(std::toupper(static_cast<unsigned char>(c)));
+            return s;
+        }
+        void put(const std::string &model, const std::string &file, const std::vector<uint8_t> &data)
+        {
+            files[up(model)][up(file)] = data;
+        }
+        void putText(const std::string &model, const std::string &file, const std::string &text)
+        {
+            put(model, file, std::vector<uint8_t>(text.begin(), text.end()));
+        }
+        lp::PropReadFn reader() const
+        {
+            return [this](const std::string &model, const std::string &file, std::vector<uint8_t> &out) {
+                const auto mi = files.find(up(model));
+                if (mi == files.end()) return false;
+                const auto fi = mi->second.find(up(file));
+                if (fi == mi->second.end()) return false;
+                out = fi->second;
+                return true;
+            };
+        }
+    };
+
+    // Builds a minimal prelinked mini .NGP + .PTR at kBase with an OBJECT (0xA0 bytes), optional COLL_VOL hull, optional second state,
+    // optional ActDebris, and optional CT32 own-texture packet
+    struct MiniProp
+    {
+        std::vector<uint8_t> ngp;
+        std::array<std::vector<uint32_t>, 3> ptr;
+        uint32_t root = 0, obj = 0, state1 = 0, act0 = 0, ownPkt = 0;
+
+        uint32_t alloc(uint32_t sz, uint32_t align = 16)
+        {
+            const uint32_t off = uint32_t((ngp.size() + align - 1) & ~(align - 1));
+            ngp.resize(off + sz, 0);
+            return off;
+        }
+        void w16(uint32_t off, uint16_t v) { std::memcpy(&ngp[off], &v, 2); }
+        void w32(uint32_t off, uint32_t v) { std::memcpy(&ngp[off], &v, 4); }
+        void wf32(uint32_t off, float v) { std::memcpy(&ngp[off], &v, 4); }
+        void ptrAt(uint32_t off, uint32_t targetOff) { w32(off, lp::kBase + targetOff); ptr[0].push_back(off); }
+
+        uint32_t addBoxVol(float hx, float hy, float hz)
+        {
+            const uint32_t v = alloc(0x80, 16);
+            w32(v, 10);       // COLL_VOL
+            w16(v + 4, 6);    // 6 planes
+            const float pl[6][4] = {{1, 0, 0, hx}, {-1, 0, 0, hx}, {0, 1, 0, hy}, {0, -1, 0, hy}, {0, 0, 1, hz}, {0, 0, -1, hz}};
+            for (int i = 0; i < 6; ++i)
+                for (int j = 0; j < 4; ++j) wf32(v + 0x20 + 16 * i + 4 * j, pl[i][j]);
+            return v;
+        }
+        uint32_t addObject(uint16_t slot, bool stageCtx)
+        {
+            const uint32_t o = alloc(0xA0, 16);
+            w32(o, 0);                            // OBJECT
+            w32(o + 0xC, 0x00120000u);            // numVerts = 18 in bits 16..28
+            w16(o + 0x50, slot);                  // texId slot 0
+            w16(o + 0x5A, 1);                     // 1 texture
+            ptr[1].push_back(o + 0x50);
+            if (stageCtx)
+            {
+                w32(o + 0x70, slot);
+                ptr[2].push_back(o + 0x70);
+            }
+            return o;
+        }
+        uint32_t addGroup(const std::vector<uint32_t> &kids, uint16_t flags = 3)
+        {
+            const uint32_t g = alloc(0x20 + 4 * uint32_t(kids.size()), 16);
+            w32(g, 1);
+            w16(g + 8, uint16_t(kids.size()));
+            w16(g + 0xA, flags);
+            for (size_t i = 0; i < kids.size(); ++i) ptrAt(g + 0x20 + 4 * uint32_t(i), kids[i]);
+            return g;
+        }
+        uint32_t addOwnPacket(uint32_t w, uint32_t h)
+        {
+            const uint32_t pk = alloc(0x80 + 4 * w * h, 0x80);
+            uint32_t lw = 0, lh = 0;
+            while ((1u << lw) < w) ++lw;
+            while ((1u << lh) < h) ++lh;
+            w32(pk + 0xC, (lw << 8) | (lh << 12));   // PSM = 0 (CT32), TW, TH
+            return pk;
+        }
+        std::vector<uint8_t> ptrBytes() const
+        {
+            std::vector<uint8_t> out;
+            auto put32 = [&](uint32_t v) {
+                const size_t s = out.size();
+                out.resize(s + 4);
+                std::memcpy(&out[s], &v, 4);
+            };
+            for (int k = 0; k < 3; ++k)
+            {
+                put32(uint32_t(ptr[k].size()));
+                for (uint32_t o : ptr[k]) put32(o);
+            }
+            return out;
+        }
+        void finishHeader(uint32_t rootOff)
+        {
+            root = rootOff;
+            w32(0, 1);
+            w32(4, lp::kBase + rootOff);
+        }
+        static MiniProp makeBox(uint16_t slot, bool stageCtx, bool destructible = false, bool withOwn = false)
+        {
+            MiniProp m;
+            m.alloc(0x10, 16);   // header
+            if (withOwn) m.ownPkt = m.addOwnPacket(16, 16);
+            m.obj = m.addObject(slot, stageCtx);
+            const uint32_t vol = m.addBoxVol(20, 20, 40);
+            const uint32_t cg = m.addGroup({vol}, 0x0102);
+            const uint32_t r0 = m.addGroup({m.obj, cg}, 3);
+            if (destructible)
+            {
+                const uint32_t o1 = m.addObject(slot, stageCtx);
+                const uint32_t v1 = m.addBoxVol(10, 10, 10);
+                const uint32_t cg1 = m.addGroup({v1}, 0x0102);
+                m.state1 = m.addGroup({o1, cg1}, 3);
+                m.act0 = m.alloc(0x20, 16);
+                m.w32(m.act0, 0xDEAD0001u);
+            }
+            m.finishHeader(r0);
+            return m;
+        }
+    };
+
+    // A stage with one textured stage OBJECT (texId 7, recognizable 0x30 gsTexCtx) and a sky GROUP (id 2) with 2 domes and a cloud layer
+    struct PropStage
+    {
+        Stage s;
+        uint32_t texObj = 0, dome0 = 0, dome1 = 0, cloudObj = 0;
+        std::array<uint8_t, 0x30> stageCtx{};
+
+        PropStage()
+        {
+            texObj = s.im.node(0, 0xA0);   // OBJECT with 1 texture (texId 7)
+            s.im.w16(texObj + 0x50, 7);
+            s.im.w16(texObj + 0x5A, 1);
+            for (uint32_t i = 0; i < 0x30; ++i)
+            {
+                stageCtx[i] = uint8_t(0xA0 + i);
+                s.im.img[texObj - lp::kBase + 0x70 + i] = stageCtx[i];
+            }
+            dome0 = s.im.node(0, 0x60);
+            s.im.w32(dome0, (123u << 6) | 0u);
+            s.im.w32(dome0 + 0xC, 0x80050105u);   // flags outside bits 16..28 should copy; numVerts bits 16..28 should NOT copy
+            s.im.w32(dome0 + 0x2C, 0x455AC000u);  // fogBurnThru 3500.f
+            dome1 = s.im.node(0, 0x60);
+            cloudObj = s.im.node(0, 0x60);
+            s.im.w32(cloudObj, (456u << 6) | 0u);
+            s.im.w32(cloudObj + 0xC, 0x40070203u);
+            s.im.w32(cloudObj + 0x2C, 0x44FA0000u);
+            const uint32_t ax = s.im.node(17, 0xD0);   // ANIM_XFORM -> cloudObj
+            s.im.w32(ax + 4, 1);
+            s.im.w32(ax + 0xCC, cloudObj);
+            const uint32_t ci = s.im.node(25, 0x30);   // CHAR_INSTANCE -> ax
+            s.im.w32(ci + 0x28, 1);
+            s.im.w32(ci + 0x2C, ax);
+            const uint32_t sky = s.im.group({dome0, dome1, ci}, 0, 0, 0, 1000, 2);
+            const uint32_t extra = s.im.group({texObj}, 0, 0, 0, 1000);
+            s.im.roots({s.world, s.g, sky, extra});
+        }
+        lp::Options opt(const PropMem &pm, uint32_t texInfoAddr = 0) const
+        {
+            lp::Options o;
+            o.props.stage = "CENTRAL";
+            o.props.modName = "testmod";
+            o.props.readFile = pm.reader();
+            o.props.texIds = {7, 12};
+            o.props.bins[0] = {4, 1024};      // 16x16 CT32 needs 1024 bytes -> bin 0
+            o.props.bins[1] = {2, 65536};     // 128x128 CT32
+            o.props.nextOwnTex = 50;
+            o.props.texInfoAddr = texInfoAddr;
+            return o;
+        }
+    };
+}
+
+TEST(levelpatch_props_static)
+{
+    PropStage ps;
+    PatchRam p(ps.s.im);
+    // vehicle link crossing (300, 400): the placed prop's footprint must cut it
+    const uint32_t net = 0x400000;
+    auto nodeAt = [&](uint32_t i, float x, float y, uint16_t other) {
+        const uint32_t n = net + 0x10 + 0x30 * i;
+        std::memcpy(&p.ram[n], &x, 4), std::memcpy(&p.ram[n + 4], &y, 4);
+        p.ram[n + 0x11] = 1;
+        std::memcpy(&p.ram[n + 0x12], &other, 2);
+        p.ram[n + 0x14] = 1;
+    };
+    p.ram[net] = 2;
+    nodeAt(0, 250, 400, 1), nodeAt(1, 350, 400, 0);
+
+    const MiniProp mp = MiniProp::makeBox(0, true);
+    PropMem pm;
+    pm.put("CRATE", "CRATE.NGP", mp.ngp);
+    pm.put("CRATE", "CRATE.PTR", mp.ptrBytes());
+    pm.putText("CRATE", "prop.json",
+               "{\"format\": 1, \"model\": \"CRATE\", \"stage\": \"CENTRAL\", \"textures\": [{\"slot\": 0, \"texId\": 7}]}");
+    lp::Options opt = ps.opt(pm);
+    opt.nets.fodder = net;
+    const lp::Result r = p.run(
+        "{\"props\": [{\"model\": \"crate\", \"pos\": [300, 400, 0]},"
+        "{\"model\": \"CRATE\", \"pos\": [500, 400, 10], \"heading\": 90, \"pitch\": 10, \"roll\": -5}]}", opt);
+    CHECK(r.stats.at("prop models") == 1 && r.stats.at("props") == 2 && r.stats.at("prop paths") == 2);
+    CHECK(lpLogHas(r, "props: the stage's .TEX has 2 textures"));
+    CHECK(lpLogHas(r, "props: CRATE tex7 <- context of OBJECT "));
+    CHECK(lpLogHas(r, "vehicles: link 0-1 cut"));
+    CHECK(p.ram[net + 0x10 + 0x11] == 0);   // cut by prop 0's footprint
+    // world GROUP slot 0 -> wrap GROUP (flags 7, 3 children: old mid + 2 props)
+    const uint32_t wrap = p.r32(ps.s.world + 0x20) & 0x0FFFFFFFu;
+    CHECK(wrap >= lp::kArena && (p.r32(wrap) & 63) == 1 && (p.r32(wrap + 8) & 0xFFFF) == 3 && p.r32(wrap + 0x20) == ps.s.mid);
+    const uint32_t t0 = p.r32(wrap + 0x24), t1 = p.r32(wrap + 0x28);
+    CHECK((p.r32(t0) & 63) == 3 && p.rf(t0 + 0x10) == 300.f && p.rf(t0 + 0x14) == 400.f);
+    CHECK((p.r32(t1) & 63) == 4 && p.rf(t1 + 0x40) == 500.f && p.rf(t1 + 0x44) == 400.f && p.rf(t1 + 0x48) == 10.f);
+    // model relocated to 0x80-aligned arena address; OBJECT got texId 7 and stageCtx
+    const uint32_t root = p.r32(t0 + 0x1C);
+    const uint32_t at = root - mp.root;
+    CHECK(at >= lp::kArena && (at % 0x80) == 0);
+    const uint32_t obj = at + mp.obj;
+    uint16_t tid = 0;
+    std::memcpy(&tid, &p.ram[obj + 0x50], 2);
+    CHECK(tid == 7);
+    CHECK(std::memcmp(&p.ram[obj + 0x70], ps.stageCtx.data(), 0x30) == 0);
+    CHECK(r.after.find("0 off") != std::string::npos);
+}
+
+TEST(levelpatch_props_destructible_and_smoke)
+{
+    PropStage ps;
+    PatchRam p(ps.s.im);
+    const MiniProp mp = MiniProp::makeBox(0, true, true);
+    std::string emitHex(0x60 * 2, '0');
+    emitHex[0] = '1', emitHex[1] = '6';   // byte 0 = 0x16 = 22 (PART_EMITTER)
+    emitHex[8] = 'A', emitHex[9] = 'B';   // marker byte
+    PropMem pm;
+    pm.put("TOWER", "TOWER.NGP", mp.ngp);
+    pm.put("TOWER", "TOWER.PTR", mp.ptrBytes());
+    pm.putText("TOWER", "prop.json",
+               "{\"format\": 1, \"model\": \"TOWER\", \"stage\": \"CENTRAL\", \"textures\": [{\"slot\": 0, \"texId\": 7}],"
+               "\"destructible\": {\"class\": 3, \"states\": [\"" + hex7(lp::kBase + mp.root) + "\", \"" + hex7(lp::kBase + mp.state1) + "\"],"
+               "\"actions\": [\"" + hex7(lp::kBase + mp.act0) + "\", null],"
+               "\"smoke\": {\"1\": [{\"node\": \"" + emitHex + "\"}]}}}");
+    const lp::Result r = p.run(
+        "{\"props\": [{\"model\": \"TOWER\", \"pos\": [250, 250, 0]}, {\"model\": \"TOWER\", \"pos\": [450, 250, 0]}]}", ps.opt(pm));
+    CHECK(r.stats.at("props") == 2 && r.stats.at("prop paths") == 4 && r.stats.at("smoke emitters") == 2);
+    CHECK(lpLogHas(r, "props: TOWER is destructible: 2 states, hit point class 3 (100 hit points)"));
+    CHECK(lpLogHas(r, "props: TOWER has smoke: 1 emitters in state 1"));
+    const uint32_t wrap = p.r32(ps.s.world + 0x20) & 0x0FFFFFFFu;
+    const uint32_t t0 = p.r32(wrap + 0x24), t1 = p.r32(wrap + 0x28);
+    const uint32_t ist0 = p.r32(t0 + 0x1C), ist1 = p.r32(t1 + 0x1C);
+    const uint32_t d0 = p.r32(ist0 + 0xC), d1 = p.r32(ist1 + 0xC);
+    CHECK((p.r32(ist0) & 63) == 39 && (p.r32(d0) & 63) == 31);
+    CHECK((p.r32(d0 + 4) & 0xFFFF) == 3 && ((p.r32(d0 + 8) >> 16) & 0xFFFF) == 2);
+    CHECK((p.r32(d0 + 0xC + 8) & 0xFFFF) == 32768 && (p.r32(d0 + 0xC + 12 + 8) & 0xFFFF) == 0);
+    // relocated ActDebris on state 0, null on state 1
+    const uint32_t actPtr = p.r32(d0 + 0xC + 4);
+    CHECK(actPtr >= lp::kArena && p.r32(actPtr) == 0xDEAD0001u && p.r32(d0 + 0xC + 12 + 4) == 0);
+    // each instance has its own state 1 GROUP and its own smoke emitter copy
+    const uint32_t sr0 = p.r32(d0 + 0xC + 12), sr1 = p.r32(d1 + 0xC + 12);
+    CHECK(sr0 != sr1 && (p.r32(sr0 + 8) & 0xFFFF) == 3 && (p.r32(sr1 + 8) & 0xFFFF) == 3);
+    const uint32_t em0 = p.r32(sr0 + 0x28), em1 = p.r32(sr1 + 0x28);
+    CHECK(em0 != em1 && p.ram[em0] == 22 && p.ram[em0 + 4] == 0xAB && p.ram[em1] == 22);
+    CHECK(r.after.find("0 off") != std::string::npos);
+}
+
+TEST(levelpatch_props_own_texture)
+{
+    constexpr uint32_t kTexInfo = 0x50F100;
+    const MiniProp mp = MiniProp::makeBox(0, false, false, true);
+    PropMem pm;
+    pm.put("SIGN", "SIGN.NGP", mp.ngp);
+    pm.put("SIGN", "SIGN.PTR", mp.ptrBytes());
+    pm.putText("SIGN", "prop.json",
+               "{\"format\": 1, \"model\": \"SIGN\", \"stage\": \"CENTRAL\", \"textures\": ["
+               "{\"slot\": 0, \"packet\": \"" + hex7(mp.ownPkt) + "\", \"game\": [16, 16], \"png\": \"SIGN_T0.png\"}]}");
+    // valid placement: writes packet texId + bin bits, texInfo[50], and Result::ownTex
+    {
+        PropStage ps;
+        PatchRam p(ps.s.im);
+        const lp::Result r = p.run("{\"props\": [{\"model\": \"SIGN\", \"pos\": [300, 300, 0]}]}", ps.opt(pm, kTexInfo));
+        CHECK(r.stats.at("props") == 1 && r.ownTex.size() == 1);
+        CHECK(r.ownTex[0].texId == 50 && r.ownTex[0].model == "SIGN" && r.ownTex[0].png == "SIGN_T0.png" && r.ownTex[0].w == 16);
+        CHECK(lpLogHas(r, "props: SIGN SIGN_T0.png: own texture 16x16, bin of 1024 bytes"));
+        const uint32_t pk = p.r32(kTexInfo + 16 * 50);
+        CHECK(pk >= lp::kArena && (pk % 0x80) == 0);
+        CHECK((p.r32(pk + 8) & 0xFFFF) == 50 && (p.r32(pk + 0xC) >> 27) == 0);
+        CHECK(p.r32(kTexInfo + 16 * 50 + 4) == (1u << 14));   // tbw=1, bin=0
+    }
+    // rolled-back model (entry out of grid): texInfo must stay untouched and ownTex empty
+    {
+        PropStage ps;
+        PatchRam p(ps.s.im);
+        const lp::Result r = p.run("{\"props\": [{\"model\": \"SIGN\", \"pos\": [9999, 9999, 0]}]}", ps.opt(pm, kTexInfo));
+        CHECK(r.stats.at("skipped") == 1 && r.ownTex.empty() && p.r32(kTexInfo + 16 * 50) == 0);
+    }
+    // image bigger than every bin: refused
+    {
+        PropStage ps;
+        PatchRam p(ps.s.im);
+        lp::Options opt = ps.opt(pm, kTexInfo);
+        opt.props.bins[0] = {4, 512};
+        opt.props.bins[1] = {0, 0};
+        const lp::Result r = p.run("{\"props\": [{\"model\": \"SIGN\", \"pos\": [300, 300, 0]}]}", opt);
+        CHECK(lpLogHas(r, "is bigger than every texture bin of the stage") && r.ownTex.empty());
+    }
+}
+
+TEST(levelpatch_props_sky_dome_and_clouds)
+{
+    PropStage ps;
+    PatchRam p(ps.s.im);
+    const MiniProp dome = MiniProp::makeBox(0, true);
+    const MiniProp clouds = MiniProp::makeBox(0, true);
+    PropMem pm;
+    pm.put("DOME", "DOME.NGP", dome.ngp);
+    pm.put("DOME", "DOME.PTR", dome.ptrBytes());
+    pm.putText("DOME", "prop.json",
+               "{\"format\": 1, \"model\": \"DOME\", \"stage\": \"CENTRAL\", \"textures\": [{\"slot\": 0, \"texId\": 7}]}");
+    pm.put("CLOUDS", "CLOUDS.NGP", clouds.ngp);
+    pm.put("CLOUDS", "CLOUDS.PTR", clouds.ptrBytes());
+    pm.putText("CLOUDS", "prop.json",
+               "{\"format\": 1, \"model\": \"CLOUDS\", \"stage\": \"CENTRAL\", \"textures\": [{\"slot\": 0, \"texId\": 7}]}");
+    const lp::Result r = p.run(
+        "{\"props\": [{\"model\": \"DOME\", \"sky\": true}, {\"model\": \"CLOUDS\", \"sky\": \"clouds\"},"
+        "{\"model\": \"DOME\", \"sky\": \"clouds\"}]}", ps.opt(pm));
+    CHECK(r.stats.at("sky domes replaced") == 2 && r.stats.at("sky clouds replaced") == 1 && r.stats.at("skipped") == 1);
+    CHECK(lpLogHas(r, "sky: model DOME (1 objects) replaces 2 domes"));
+    CHECK(lpLogHas(r, "sky: model CLOUDS (1 objects) replaces 1 cloud layer"));
+    CHECK(lpLogHas(r, "sky skipped: model DOME: a model cannot be both the dome and the clouds"));
+    // dome prop's OBJECT copied word 0, flags (keeping its own numVerts 18 in bits 16..28), and fogBurnThru from dome0
+    const uint32_t skyRoot = p.r32(lp::kBase + 4 + 4 * 2);
+    const uint32_t newDome = p.r32(skyRoot + 0x20), emptyDome = p.r32(skyRoot + 0x24);
+    CHECK(newDome >= lp::kArena && emptyDome >= lp::kArena && (p.r32(emptyDome) & 63) == 1 && (p.r32(emptyDome + 8) & 0xFFFF) == 0);
+    const uint32_t domeObj = p.r32(newDome + 0x20);
+    CHECK(p.r32(domeObj) == ((123u << 6) | 0u));
+    CHECK(p.r32(domeObj + 0xC) == ((0x80050105u & ~(0x1FFFu << 16)) | 0x00120000u));
+    CHECK(p.r32(domeObj + 0x2C) == 0x455AC000u);
+}
+
+TEST(levelpatch_props_refusals)
+{
+    PropStage ps;
+    const MiniProp mp = MiniProp::makeBox(0, true);
+    PropMem pm;
+    pm.put("OTHER", "OTHER.NGP", mp.ngp);
+    pm.put("OTHER", "OTHER.PTR", mp.ptrBytes());
+    pm.putText("OTHER", "prop.json",
+               "{\"format\": 1, \"model\": \"OTHER\", \"stage\": \"BAYTOWN\", \"textures\": [{\"slot\": 0, \"texId\": 7}]}");
+    pm.put("BADTEX", "BADTEX.NGP", mp.ngp);
+    pm.put("BADTEX", "BADTEX.PTR", mp.ptrBytes());
+    pm.putText("BADTEX", "prop.json",
+               "{\"format\": 1, \"model\": \"BADTEX\", \"stage\": \"CENTRAL\", \"textures\": [{\"slot\": 0, \"texId\": 12}]}");
+    {
+        PatchRam p(ps.s.im);
+        const std::vector<uint8_t> before = p.ram;
+        const lp::Result r = p.run(
+            "{\"props\": [42, {\"model\": \"MISSING\", \"pos\": [100, 100, 0]}, {\"model\": \"OTHER\", \"pos\": [100, 100, 0]},"
+            "{\"model\": \"BADTEX\", \"pos\": [100, 100, 0]}, {\"model\": \"OTHER\"}]}", ps.opt(pm));
+        CHECK(r.stats.at("skipped") == 5 && r.arenaTop == lp::kArena && p.ram == before);
+        CHECK(lpLogHas(r, "prop 0 skipped: not an object"));
+        CHECK(lpLogHas(r, "prop 4 skipped: without \"pos\" [x, y, z]"));
+        CHECK(lpLogHas(r, "model MISSING not in testmod/props"));
+        CHECK(lpLogHas(r, "model OTHER is a prop of BAYTOWN, not of CENTRAL"));
+        CHECK(lpLogHas(r, "no OBJECT of the stage draws with tex12"));
+    }
+    // custom stage with baseStage == BAYTOWN accepts OTHER
+    {
+        PatchRam p(ps.s.im);
+        lp::Options opt = ps.opt(pm);
+        opt.props.stage = "MYBAY";
+        opt.props.baseStage = "BAYTOWN";
+        const lp::Result r = p.run("{\"props\": [{\"model\": \"OTHER\", \"pos\": [300, 300, 0]}]}", opt);
+        CHECK(r.stats.at("props") == 1);
+    }
+}
+
 TEST(levelpatch_cuts_vehicle_links)
 {
     Stage s;
@@ -6664,6 +7160,27 @@ TEST(levelpatch_cuts_vehicle_links)
     const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [300, 400, 0]}]}", opt);
     CHECK(lpLogHas(r, "vehicles: link 0-1 cut"));
     CHECK(p.ram[net + 0x10 + 0x11] == 0 && p.ram[net + 0x40 + 0x11] == 0 && p.ram[net + 0x70 + 0x11] == 1);
+    // an unlinked ped node compacted by cutNets must also be written back to RAM
+    {
+        Stage s2;
+        PatchRam p2(s2.im);
+        const uint32_t pedNet = 0x410000;
+        uint16_t cnt = 3;
+        std::memcpy(&p2.ram[pedNet], &cnt, 2);
+        auto pedAt = [&](uint32_t i, float x, float y, int links, uint16_t other) {
+            const uint32_t n = pedNet + 0x10 + 0x30 * i;
+            std::memcpy(&p2.ram[n], &x, 4), std::memcpy(&p2.ram[n + 4], &y, 4);
+            p2.ram[n + 0x11] = uint8_t(links);
+            if (links) std::memcpy(&p2.ram[n + 0x12], &other, 2), p2.ram[n + 0x14] = 4;
+        };
+        pedAt(0, 0, 0, 0, 0), pedAt(1, 10, 10, 1, 2), pedAt(2, 10, 200, 1, 1);
+        lp::Options o2;
+        o2.nets.ped = pedNet;
+        const lp::Result r2 = p2.run("{\"objects\": [{\"handle\": \"" + hex7(s2.tC) + "\", \"from\": [700, 700, 0], \"pos\": [300, 400, 0]}]}", o2);
+        CHECK(lpLogHas(r2, "pedestrians: 1 nodes removed, 2 left"));
+        std::memcpy(&cnt, &p2.ram[pedNet], 2);
+        CHECK(cnt == 2);
+    }
 }
 
 // Values that would reach an undefined cast or a platform-sized integer are refused the same way on every machine: a handle string
