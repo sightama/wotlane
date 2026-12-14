@@ -101,6 +101,8 @@ namespace wotm_net
                 return false;
             const bool alive = open && sock_.pump();
             const std::string in = open ? sock_.takeReceived() : std::string();
+            if (closing_)   // draining peer bytes until EOF after closeGracefully(): ignore further frames
+                return alive && sock_.open();
             if (!ready_)
             {
                 head_ += in;
@@ -192,7 +194,7 @@ namespace wotm_net
             return true;
         }
 
-        bool sendLine(const std::string &line) override { return ready_ && sendFrame(ws::kText, reinterpret_cast<const uint8_t *>(line.data()), line.size()); }
+        bool sendLine(const std::string &line) override { return ready_ && !closing_ && sendFrame(ws::kText, reinterpret_cast<const uint8_t *>(line.data()), line.size()); }
 
         void waitReadable(int ms) override { sock_.waitReadable(ms); }
         SocketHandle handle() const override { return sock_.handle(); }
@@ -206,7 +208,7 @@ namespace wotm_net
             return true;
         }
 
-        bool sendPacket(const std::vector<uint8_t> &packet) { return ready_ && sendFrame(ws::kBinary, packet.data(), packet.size()); }
+        bool sendPacket(const std::vector<uint8_t> &packet) { return ready_ && !closing_ && sendFrame(ws::kBinary, packet.data(), packet.size()); }
         // what still waits to go out (a link the server accepted queues its sends)
         size_t queued() const { return sock_.queued(); }
 
@@ -222,11 +224,27 @@ namespace wotm_net
         uint32_t rttMs() const { return rttMs_; }
         int pingMs() const override { return measured_ ? static_cast<int>(rttMs_) : -1; }
 
+        // Sends the WebSocket Close frame and shuts down writing (TCP FIN once flushed), keeping the socket open so pump() drains
+        // incoming bytes (such as an in-flight Pong) until peer EOF instead of closing with unread data (which sends TCP RST on Windows
+        // and discards an unread Reject frame on the client).
+        void closeGracefully()
+        {
+            if (closing_ || !sock_.open())
+                return;
+            noteClose("this side closed it");
+            if (ready_)
+                sendFrame(ws::kClose, nullptr, 0);
+            closing_ = true;
+            sock_.shutdownWrite();
+        }
+        bool closing() const { return closing_; }
+
         void close()
         {
             noteClose("this side closed it");
-            if (sock_.open() && ready_)
+            if (sock_.open() && ready_ && !closing_)
                 sendFrame(ws::kClose, nullptr, 0);
+            closing_ = false;
             sock_.close();
         }
         // why the link closed, once it has (empty while it is open): the server logs it with the player's name
@@ -267,7 +285,7 @@ namespace wotm_net
         }
 
         LineSocket sock_;
-        bool server_ = false, ready_ = false;
+        bool server_ = false, ready_ = false, closing_ = false;
         ws::FrameParser parser_{false};
         std::string head_, path_, userAgent_, forwardedAddress_, country_, host_, peerIp_;
         std::deque<std::string> lines_;

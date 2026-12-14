@@ -290,6 +290,8 @@ namespace wotm_net
             sockets.push_back(l->handle());
         for (const std::unique_ptr<WsPeer> &p : wsPeers_)
             sockets.push_back(p->link->handle());
+        for (const ClosingWs &c : wsClosing_)
+            sockets.push_back(c.link->handle());
         waitAnyReadable(sockets, ms);
         acceptAndReadLobby();
         serviceWebSockets();
@@ -1381,7 +1383,7 @@ namespace wotm_net
                 if (w.peer.enet)
                     enet_peer_disconnect_later(w.peer.enet, 0);
                 else
-                    w.peer.ws->link->close();
+                    w.peer.ws->link->closeGracefully();
             }
             else
                 refuse(w.peer, why);
@@ -4332,7 +4334,7 @@ namespace wotm_net
         if (peer.enet)
             enet_peer_disconnect_later(peer.enet, 0);
         else
-            peer.ws->link->close();   // serviceWebSockets drops it on the next pass
+            peer.ws->link->closeGracefully();   // serviceWebSockets detaches immediately and drains until peer EOF or grace deadline
         log("match: rejected (%s)", why.c_str());
     }
 
@@ -4474,6 +4476,18 @@ namespace wotm_net
         return slot >= 0 && static_cast<size_t>(slot) < m.slots.size() ? &m.slots[static_cast<size_t>(slot)] : nullptr;
     }
 
+    void Server::retireWs(std::unique_ptr<WsLink> link, Clock::time_point now)
+    {
+        if (!link || !link->open())
+            return;
+        while (wsClosing_.size() >= kMaxClosingWs)
+        {
+            wsClosing_.front().link->close();
+            wsClosing_.erase(wsClosing_.begin());
+        }
+        wsClosing_.push_back({std::move(link), now + std::chrono::milliseconds(cfg_.wsCloseGraceMs)});
+    }
+
     void Server::serviceWebSockets()
     {
         if (!cfg_.wsPort)
@@ -4506,8 +4520,13 @@ namespace wotm_net
             if (connectionsFrom(proto::clientAddress(link->peerIp(), link->forwardedAddress())) >= static_cast<size_t>(cfg_.maxConnectionsPerAddress))
             {
                 if (link->path() == "/lobby")
+                {
                     link->sendLine(kServerBusy);
-                link->close();
+                    link->closeGracefully();
+                    retireWs(std::move(link), Clock::now());
+                }
+                else
+                    link->close();
                 continue;
             }
             if (link->path() == "/lobby")
@@ -4533,16 +4552,18 @@ namespace wotm_net
             const PeerRef ref{nullptr, &p};
             const bool alive = p.link->pump();
             std::vector<uint8_t> packet;
-            while (p.link->nextPacket(packet))
+            while (p.link->open() && !p.link->closing() && p.link->nextPacket(packet))
                 if (!packet.empty())
                     onReceive(ref, std::vector<uint8_t>(packet.begin() + 1, packet.end()));   // the channel byte only matters to ENet
-            if (!alive || !p.link->open())
+            if (!alive || !p.link->open() || p.link->closing())
             {
                 int si = 0;
                 if (Match *m = matchOf(ref, si))
                     log("lobby %s: %s's match connection closed: %s", lobbies_[static_cast<size_t>(m->lobby)].code.c_str(),
                         receiverOf(*m, si)->name.c_str(), p.link->closeWhy().c_str());
                 onDisconnect(ref);
+                if (p.link->closing() && p.link->open())
+                    retireWs(std::move(p.link), now);
                 wsPeers_.erase(wsPeers_.begin() + static_cast<long>(i));
                 continue;
             }
@@ -4550,6 +4571,16 @@ namespace wotm_net
             {
                 p.link->ping();
                 p.lastPing = now;
+            }
+            ++i;
+        }
+        for (size_t i = 0; i < wsClosing_.size();)
+        {
+            if (!wsClosing_[i].link->pump() || !wsClosing_[i].link->open() || now >= wsClosing_[i].deadline)
+            {
+                wsClosing_[i].link->close();
+                wsClosing_.erase(wsClosing_.begin() + static_cast<long>(i));
+                continue;
             }
             ++i;
         }

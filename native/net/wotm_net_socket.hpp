@@ -150,14 +150,16 @@ namespace wotm_net
         explicit LineSocket(SocketHandle s) : s_(s) { setup(); }
         LineSocket(const LineSocket &) = delete;
         LineSocket &operator=(const LineSocket &) = delete;
-        LineSocket(LineSocket &&o) noexcept : s_(o.s_), in_(std::move(o.in_)), out_(std::move(o.out_)), queue_(o.queue_) { o.s_ = kNoSocket; }
+        LineSocket(LineSocket &&o) noexcept : s_(o.s_), in_(std::move(o.in_)), out_(std::move(o.out_)), queue_(o.queue_), shutWrite_(o.shutWrite_), shutWriteSent_(o.shutWriteSent_) { o.s_ = kNoSocket; o.shutWrite_ = o.shutWriteSent_ = false; }
         LineSocket &operator=(LineSocket &&o) noexcept
         {
             if (this != &o)
             {
                 close();
                 s_ = o.s_, in_ = std::move(o.in_), out_ = std::move(o.out_), queue_ = o.queue_;
+                shutWrite_ = o.shutWrite_, shutWriteSent_ = o.shutWriteSent_;
                 o.s_ = kNoSocket;
+                o.shutWrite_ = o.shutWriteSent_ = false;
             }
             return *this;
         }
@@ -281,6 +283,15 @@ namespace wotm_net
             return out;
         }
 
+        // flushes queued sends and shuts down writing (TCP FIN once empty), leaving the read half open to drain peer bytes without RST
+        void shutdownWrite()
+        {
+            if (s_ == kNoSocket || shutWrite_)
+                return;
+            shutWrite_ = true;
+            flushOnce();
+        }
+
         void close()
         {
             if (s_ == kNoSocket)
@@ -288,6 +299,7 @@ namespace wotm_net
             if (!out_.empty())   // what still waits (a refusal's reason) goes out if the system takes it now; nothing waits for it
                 flushOnce();
             out_.clear();
+            shutWrite_ = shutWriteSent_ = false;
             if (s_ != kNoSocket)
                 closeSocket(s_);
             s_ = kNoSocket;
@@ -343,6 +355,15 @@ namespace wotm_net
                 }
             }
             out_.erase(0, sent);
+            if (shutWrite_ && !shutWriteSent_ && out_.empty() && s_ != kNoSocket)
+            {
+                shutWriteSent_ = true;
+#ifdef _WIN32
+                ::shutdown(s_, SD_SEND);
+#else
+                ::shutdown(s_, SHUT_WR);
+#endif
+            }
             return true;
         }
 
@@ -351,6 +372,8 @@ namespace wotm_net
         std::string in_;
         std::string out_;     // queued sends (queueSends)
         bool queue_ = false;
+        bool shutWrite_ = false;
+        bool shutWriteSent_ = false;
     };
 
     class Listener
