@@ -129,6 +129,7 @@ async function round(o, vr, port, browser) {
       if (Date.now() - t0 > 180000) throw new Error(`no fight after 180 s${sleptNote(sleepW)}; the log ends:\n` + (await log()).slice(-10).join('\n'));
       await sleep(1000);
     }
+    sleepW.stop();
     const renderer = await page.evaluate(() => {
       const gl = document.createElement('canvas').getContext('webgl2');
       const ext = gl?.getExtension('WEBGL_debug_renderer_info');

@@ -158,7 +158,7 @@ async function boot(o, n, port, browser) {
     let slowest = { gap: 0, step: '' };
     for (let i = 1; i < steps.length; i++) if (steps[i].at - steps[i - 1].at > slowest.gap) slowest = { gap: steps[i].at - steps[i - 1].at, step: steps[i - 1].step };
     // a boot during which the machine slept says nothing about the page: not counted as a stall
-    const slept = sleepW.slept() > 5000 ? Math.round(sleepW.slept() / 1000) : 0;
+    const slept = Math.round(sleepW.slept() / 1000);
     // the machine's 1-minute load average at the end of the boot: the stalls reported came under heavy load
     const load = Number(loadavg()[0].toFixed(1));
     const r = { n, fight, slept, load, stalled: !Number.isFinite(fight) && !slept, slowest, requests: done.length, pendingAtEnd: pending.size };
@@ -181,6 +181,7 @@ async function boot(o, n, port, browser) {
     }
     return r;
   } finally {
+    sleepW.stop();
     await context.close().catch(() => {});
   }
 }
