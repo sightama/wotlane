@@ -56,6 +56,21 @@ class MatchEnvTest(unittest.TestCase):
         self.assertNotIn('WOTM_NETBOTS', env)
         self.assertNotIn('WOTM_NETJOIN', env)
         self.assertNotIn('WOTM_NETWATCH', env)
+        self.assertNotIn('WOTM_THIN', env)
+        self.assertNotIn('WOTM_STREAMFIRST', env)
+
+    def test_thin_and_stream_first_match_env_and_wire_level(self):
+        self.assertGreaterEqual(net_lobby.WIRE, 12)   # wire level 12 added stream-first joins (proto::kWireStreamFirst)
+        match = dict(kv.split('=', 1) for kv in (
+            'players=8 stage=9 wins=0 mods= monsters=3,1,2,4,5,7,8,9 names=Ana,CPU2,CPU3,CPU4,Bia,CPU6,CPU7,CPU8 seed=5 step=2 '
+            'bots=1,2,3,5,6,7 clock=1 you=4 token=t port=7777 join=1 thin=1 promote=1').split())
+        env = net_lobby.match_env(match, '127.0.0.1')
+        self.assertEqual(env['WOTM_THIN'], '1')
+        self.assertEqual(env['WOTM_STREAMFIRST'], '1')
+        del match['promote']
+        env_thin = net_lobby.match_env(match, '127.0.0.1')
+        self.assertEqual(env_thin['WOTM_THIN'], '1')
+        self.assertNotIn('WOTM_STREAMFIRST', env_thin)
 
 
 class LobbyTest(unittest.TestCase):

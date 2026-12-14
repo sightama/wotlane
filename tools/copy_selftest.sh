@@ -7,7 +7,7 @@ set -eu
 usage() {
     cat <<EOF
 usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>]
-                              [--no-copy-hash] [--clock] [--copy-host] [--thin] [--thin-exit <frame>] [--thin-sync] [--member-env NAME=value]...
+                              [--no-copy-hash] [--clock] [--copy-host] [--thin] [--thin-exit <frame>] [--thin-sync] [--stream-first] [--member-env NAME=value]...
                               [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
   --desync-at   the second member's state is made to differ at this fight frame (WOTM_DESYNC_AT; needs --members 2): the copy
@@ -29,6 +29,8 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
                 and end first; the copy leaves the fight early, so the checks of its staying in it are left out
   --thin-sync   with --thin: the copy records on its game thread (WOTM_THIN_RECORDSYNC=1): no recording thread is made, and none
                 reports anything, at its end either (with --thin-exit, its way out finishes none)
+  --stream-first  with --clock: enables --thin-stream and joins Cy with --stream-first (WOTM_STREAMFIRST=1); checks stream drawing,
+                state restore, promotion, and frame-by-frame hash agreement with the copy
   --member-env  one more variable for every member's and the joiner's game (repeatable), e.g. WOTM_ROLLBACK=2; NAME=value with no
                 spaces or wildcards in it
   --out         where the logs go (default <runtime>/copy_selftest_<pid>)
@@ -42,7 +44,7 @@ Exit status 0 when every check passes.
 EOF
 }
 
-members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= member_env= out=
+members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= member_env= out=
 while [ $# -gt 0 ]; do
     case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--thin-exit|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
@@ -59,6 +61,7 @@ while [ $# -gt 0 ]; do
         --thin) thin=1; shift ;;
         --thin-exit) thin=1 thin_exit=$2; shift 2 ;;
         --thin-sync) thin=1 thin_sync=1; shift ;;
+        --stream-first) clock=1 thin=1 stream_first=1; shift ;;
         --member-env)
             case $2 in   # the last pattern: no "=" in it
                 *[[:space:]*?[]*|=*|"${2%%=*}") echo "copy_selftest.sh: --member-env takes NAME=value with no spaces or wildcards: $2" >&2; exit 2 ;;
@@ -124,9 +127,10 @@ if [ -n "$copy_host" ]; then
     grep -q 'a copy host connected' "$out/server.log" || { cat "$out/copyhost.log" >&2; fail "the copy host never connected"; }
 fi
 
-lobby() {   # <name> <monster>: joins the world with its lobby connection kept open (--stay); the environment goes to <out>/<name>.env
-    python3 "$REPO/tools/net_lobby.py" --server "127.0.0.1:$port" --code WRLD --name "$1" --monster "$2" --build "$build_id" --stay \
-        >"$out/$1.env" 2>"$out/$1.lobby.log" &
+lobby() {   # <name> <monster> [extra net_lobby args...]: joins the world with its lobby connection kept open (--stay); env to <out>/<name>.env
+    _name=$1 _mon=$2; shift 2
+    python3 "$REPO/tools/net_lobby.py" --server "127.0.0.1:$port" --code WRLD --name "$_name" --monster "$_mon" --build "$build_id" --stay "$@" \
+        >"$out/$_name.env" 2>"$out/$_name.lobby.log" &
     pids="$pids $!"
 }
 lobby_wait() {   # <name>: until its environment is complete
@@ -174,9 +178,17 @@ cy_pid=
 if [ "$join_after" -gt 0 ]; then
     sleep "$join_after"
     echo "== Cy joins the fight in progress"
-    lobby Cy 4
+    if [ -n "$stream_first" ]; then
+        lobby Cy 4 --stream-first
+    else
+        lobby Cy 4
+    fi
     lobby_wait Cy
     has '^WOTM_NETJOIN=1' "$out/Cy.env" || fail "Cy's MATCH line has no join=1"
+    if [ -n "$stream_first" ]; then
+        has '^WOTM_THIN=1' "$out/Cy.env" || fail "Cy's MATCH line has no thin=1"
+        has '^WOTM_STREAMFIRST=1' "$out/Cy.env" || fail "Cy's MATCH line has no promote=1"
+    fi
     # shellcheck disable=SC2086
     cy_pid=$(run_game Cy "WOTM_STATEHASH=$out/cy.hash" $member_env)
     pids="$pids $cy_pid"
@@ -203,6 +215,13 @@ if [ "$join_after" -gt 0 ]; then
     check "no member uploaded a state" "$(no_if '^\[dropin\] sent the state' "$out/Ana.err.log" "$out/Bia.err.log")"
     check "Cy restored the copy's state" "$(yes_if '^\[dropin\] restored the state of frame' "$out/Cy.err.log")"
     check "Cy took the seat" "$(yes_if 'Cy takes seat .* over' "$out/server.log")"
+    if [ -n "$stream_first" ]; then
+        check "Cy drew the copy's stream first" "$(yes_if '^\[thin\] stream-first: first frame [0-9]+ drawn' "$out/Cy.err.log")"
+        check "Cy promoted to the game" "$(yes_if '^\[dropin\] stream-first: promoted at frame [0-9]+' "$out/Cy.err.log")"
+        check "the server promoted Cy" "$(yes_if 'Cy in seat [0-9]+ runs the game from frame [0-9]+' "$out/server.log")"
+        check "diag recorded Cy's promotion" "$(yes_if 'event=promoted player=Cy ' "$out"/diag/*)"
+        grep -E '^\[thin\] stream-first:|^\[dropin\] stream-first:' "$out/Cy.err.log" || true
+    fi
 fi
 if [ -n "$desync_at" ]; then
     check "Bia (made to desync at $desync_at) was taken out" "$(yes_if "DESYNC frame .*: Bia's state differs from the others': taken out" "$out/server.log")"

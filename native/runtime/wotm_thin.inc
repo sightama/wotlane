@@ -1141,45 +1141,56 @@ bool wotmThin()
     return on;
 }
 
-// `rdram`: the game's RAM, frozen from here but for the frame counter (g_frame), set to each drawn frame's: the runtime's watchdog reads
-// it to tell a stuck game from a running one
-void wotmThinWatch(uint8_t *rdram)
+bool wotmStreamFirst()
 {
-    if (!wotmNetRunning())   // the match is over (or never ran): the game goes on as a plain spectator's would
-        return;
-    std::fprintf(stderr, "[thin] the fight's level is loaded: drawing the server's frames from here, with no game\n");
-    wotmSoundStopAll();   // its own game's: from here it plays the copy's (wotmSoundFollow)
-    wotmThinForget();
-    unsigned shown = 0, bad = 0;
-    // A thin player's local camera checks itself two ways, and counts how far ahead it turned:
-    // - its turn math: the turn of the sealed inputs the copy ran between two of its frames (wotmThinBetween), against the copy's own
-    //   change of angle and elevation between them (exact, or the math is not the orbit's);
-    // - where it lands: the angle it drew for its samples through a frame, against the copy's once the copy's mouse ran exactly those (a
-    //   sample that reached the server late lands a frame later, merged: then it lacks that one for a frame)
+    static const bool on = wotmThin() && wotm_thin::envOn("WOTM_NETJOIN") && wotm_thin::envOn("WOTM_STREAMFIRST") &&
+                           !wotm_thin::envOn("WOTM_NETWATCH");
+    return on;
+}
+
+namespace wotm_thin
+{
+static std::atomic<bool> g_promoted{false};
+
+// State of drawing the server copy's stream frames: used by wotmThinWatch (a plain thin client, blocking) and by a stream-first
+// joiner (wotmThinBegin/Step/End, non-blocking while its game restores and catches up hidden)
+struct Watcher
+{
     struct TurnedTo
     {
         uint32_t through;
         float az;
         uint32_t epoch;   // the copy's orbit set its angle afresh since (a restart, a cut): nothing to check against
     };
+    unsigned shown = 0, bad = 0;
     std::deque<TurnedTo> turnedTo;
-    wotm::orbitturn::Report lastTurn;   // the copy's last report of this seat with the orbit on (lastTurn.on 0: none)
+    wotm::orbitturn::Report lastTurn{};   // the copy's last report of this seat with the orbit on (lastTurn.on 0: none)
     unsigned turnedFrames = 0, checked = 0, mathChecked = 0, echoed = 0;
     double aheadMax = 0, offSum = 0, offMax = 0, mathAzMax = 0, mathElevMax = 0;
-    size_t sounds = 0;   // the copy's sounds this engine plays
+    size_t sounds = 0;
     bool saidLayout = false;
-    uint64_t wireAt = wotmNetSceneWireBytes(), unopenedAt = wotmNetSceneUnopened();
+    uint64_t wireAt = 0, unopenedAt = 0;
     double bytes = 0, playMs = 0;
-    auto since = std::chrono::steady_clock::now();
-    uint32_t frame = 0;
-    std::vector<uint8_t> b;
-    // The sound engine runs on time, frames or not (a locked engine is stepped by the game's frames, and this game has none): 60 fields a
-    // second, at most 12 at a time after a stall
-    auto soundAt = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point startedAt{}, since{}, soundAt{};
     double fieldsDue = 0;
-    int seat = -1;   // the seat this spectator follows, as the server was last told
-    uint8_t drawnSeat = 0;   // and the seat of the newest frame drawn (seat 1's while the copy has not drawn that one)
-    while (wotmNetRunning())
+    int seat = -1;
+    uint8_t drawnSeat = 0;
+
+    void start(bool stopSound)
+    {
+        *this = Watcher{};
+        if (stopSound)
+            wotmSoundStopAll();   // its own game's: from here it plays the copy's (wotmSoundFollow)
+        wotmThinForget();
+        wireAt = wotmNetSceneWireBytes();
+        unopenedAt = wotmNetSceneUnopened();
+        startedAt = since = soundAt = std::chrono::steady_clock::now();
+    }
+
+    // One non-blocking iteration: samples due inputs, echoes presses, optionally steps sound, and draws one arrived scene frame.
+    // `rdram` is non-null only when the game is stopped (updates g_frame for the watchdog); a running stream-first game owns rdram
+    // and the sound engine (driveSound = false)
+    bool step(uint8_t *rdram, bool driveSound)
     {
         // a spectator's keys (wotm_live::watchKeys): 1-8 a seat, Shift + 1-8 seats 9 to 16, 0 all (a thin player's frames are its own seat's)
         if (const int follow = std::clamp(wotm_live::localView(), 0, 4 + wotm::chasecam::kSeats - 1); follow != seat && !wotmThinPlaying())
@@ -1188,31 +1199,33 @@ void wotmThinWatch(uint8_t *rdram)
         {
         }
         if (const uint16_t pressed = wotmThinPresses())
-            echoed += wotm_thin::echoPresses(pressed);
-        fieldsDue = std::min(fieldsDue + wotm_thin::msSince(soundAt) * 0.06, 12.0);
-        soundAt = std::chrono::steady_clock::now();
-        if (fieldsDue >= 1.0)
+            echoed += echoPresses(pressed);
+        if (driveSound)
         {
-            const unsigned fields = static_cast<unsigned>(fieldsDue);
-            wotmSoundFrame(fields, true);
-            fieldsDue -= fields;
+            fieldsDue = std::min(fieldsDue + msSince(soundAt) * 0.06, 12.0);
+            soundAt = std::chrono::steady_clock::now();
+            if (fieldsDue >= 1.0)
+            {
+                const unsigned fields = static_cast<unsigned>(fieldsDue);
+                wotmSoundFrame(fields, true);
+                fieldsDue -= fields;
+            }
         }
+        uint32_t frame = 0;
+        std::vector<uint8_t> b;
         if (!wotmNetTakeScene(frame, b, drawnSeat))
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            continue;
-        }
+            return false;
         const auto t0 = std::chrono::steady_clock::now();
         wotm::Snapshot s;
-        wotm_thin::TextAndSound more;
+        TextAndSound more;
         bool otherLayout = false;
-        if (!wotm_thin::play(b, s, more, &otherLayout))
+        if (!play(b, s, more, &otherLayout))
         {
             ++bad;
             if (otherLayout && !saidLayout)
                 std::fprintf(stderr, "[thin] the server's frames are in another build's layout: nothing to draw (reload the page)\n");
             saidLayout = saidLayout || otherLayout;
-            continue;
+            return true;
         }
         // a thin player's own seat: its camera turned by the stick and mouse the copy has not run yet, and the HUD with it
         wotm::orbitturn::Ahead ahead;
@@ -1261,10 +1274,12 @@ void wotmThinWatch(uint8_t *rdram)
                     turnedTo.push_back({through, more.turn.az + ahead.az, more.turn.epoch});
             }
         }
-        wotm::guestmem::put(rdram, wotm::sym::g_frame, s.g);
+        if (rdram)
+            wotm::guestmem::put(rdram, wotm::sym::g_frame, s.g);
         wotm_live::setLiveText(std::move(more.text));
-        sounds = wotmSoundFollow(more.sound);
-        playMs += wotm_thin::msSince(t0);
+        if (driveSound)
+            sounds = wotmSoundFollow(more.sound);
+        playMs += msSince(t0);
         bytes += static_cast<double>(b.size());
         s.hostT = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();   // as wotm_live::hostNow
         {
@@ -1272,9 +1287,13 @@ void wotmThinWatch(uint8_t *rdram)
             std::lock_guard<std::mutex> lk(c.m);
             c.publish(std::move(s));
         }
-        if (++shown % 300u == 0u)
+        ++shown;
+        if (!driveSound && shown == 1u)
+            std::fprintf(stderr, "[thin] stream-first: first frame %u drawn (%.0f ms after fight start, seat %d)\n", frame, msSince(startedAt),
+                         drawnSeat + 1);
+        if (shown % 300u == 0u)
         {
-            const double secs = wotm_thin::msSince(since) / 1000.0;
+            const double secs = msSince(since) / 1000.0;
             const uint64_t wire = wotmNetSceneWireBytes(), unopened = wotmNetSceneUnopened();
             const double wireKbit = wire >= wireAt ? static_cast<double>(wire - wireAt) * 8.0 / 1000.0 / secs : 0.0;
             std::fprintf(stderr, "[thin] frame %u: 300 frames drawn in %.1f s (%.1f a second), %.0f kbit/s on the wire (%.0f opened), play %.2f ms, "
@@ -1295,6 +1314,74 @@ void wotmThinWatch(uint8_t *rdram)
             turnedFrames = checked = mathChecked = echoed = 0;
             aheadMax = offSum = offMax = mathAzMax = mathElevMax = 0;
         }
+        return true;
     }
-    std::fprintf(stderr, "[thin] the match ended after %u frame(s) drawn\n", shown);
+};
+
+static Watcher g_streamWatcher;
+static bool g_streamStarted = false;
+} // namespace wotm_thin
+
+bool wotmThinActive()
+{
+    return wotmThin() && !wotm_thin::g_promoted.load(std::memory_order_acquire);
+}
+
+void wotmThinBegin()
+{
+    wotm_thin::g_promoted.store(false, std::memory_order_release);
+    std::fprintf(stderr, "[thin] stream-first: drawing the server's frames while the game catches up hidden\n");
+    wotm_thin::g_streamWatcher.start(false);
+    wotm_thin::g_streamStarted = true;
+}
+
+bool wotmThinStep()
+{
+    if (!wotm_thin::g_streamStarted || !wotmThinActive() || !wotmNetRunning())
+        return false;
+    return wotm_thin::g_streamWatcher.step(nullptr, false);
+}
+
+unsigned wotmThinEnd()
+{
+    wotm_thin::g_streamStarted = false;
+    wotm_thin::g_promoted.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(wotm_thin::g_echoM);
+        wotm_thin::g_echo.clear();
+    }
+    wotmThinForget();
+    const unsigned drawn = wotm_thin::g_streamWatcher.shown;
+    std::fprintf(stderr, "[thin] stream-first: switching to the game after %u stream frame(s) drawn\n", drawn);
+    return drawn;
+}
+
+void wotmThinStay(uint8_t *rdram)
+{
+    if (!wotmNetRunning())
+        return;
+    if (!wotm_thin::g_streamStarted)
+        wotmThinBegin();
+    wotmSoundStopAll();
+    wotm_thin::g_streamWatcher.soundAt = std::chrono::steady_clock::now();
+    wotm_thin::g_streamWatcher.fieldsDue = 0;
+    while (wotmNetRunning())
+        if (!wotm_thin::g_streamWatcher.step(rdram, true))
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    std::fprintf(stderr, "[thin] the match ended after %u frame(s) drawn\n", wotm_thin::g_streamWatcher.shown);
+}
+
+// `rdram`: the game's RAM, frozen from here but for the frame counter (g_frame), set to each drawn frame's: the runtime's watchdog reads
+// it to tell a stuck game from a running one
+void wotmThinWatch(uint8_t *rdram)
+{
+    if (!wotmNetRunning())   // the match is over (or never ran): the game goes on as a plain spectator's would
+        return;
+    std::fprintf(stderr, "[thin] the fight's level is loaded: drawing the server's frames from here, with no game\n");
+    wotm_thin::Watcher w;
+    w.start(true);
+    while (wotmNetRunning())
+        if (!w.step(rdram, true))
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    std::fprintf(stderr, "[thin] the match ended after %u frame(s) drawn\n", w.shown);
 }

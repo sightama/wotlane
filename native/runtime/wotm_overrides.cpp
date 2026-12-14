@@ -53,6 +53,7 @@
 #include "wotm_rollback.hpp"         // snapshots of the game state and the synctest schedule (wotm_rollback.inc)
 #include "wotm_memhash.hpp"          // the desync check's block hashes (wotm_sync.inc netHash)
 #include "wotm_dropin.hpp"           // the state a late joiner gets, as what changed since the fight's first frame (wotm_dropin.inc)
+#include "wotm_promote.hpp"          // stream-first join promotion gate (wotm_dropin.inc)
 #include "wotm_seats.hpp"            // a world fight's seats 5 to 16 between the AI and a player (wotm_multi.inc)
 #include "wotm_padports.hpp"         // seats 9 to 16 borrow the input library's port 7 (wotm_multi.inc)
 #include "wotm_chasecam.hpp"         // seats 5 to 16 in the chase view (emitChaseHud)
@@ -90,6 +91,12 @@ extern uint32_t g_wotmFreeSpinPc;
 extern void (*g_wotmCallTrace)(const R5900Context *ctx, uint32_t targetPc);   // ps2_runtime.cpp (dispatchGuestBranch), WOTM_CALLTRACE
 bool wotmHeadless();   // wotm_live.inc: WOTM_HEADLESS=1, no window or audio device: fight frames unpaced, sound with no output
 bool wotmThin();         // wotm_thin.inc: WOTM_THIN=1, a thin spectator: it draws the server copy's frames with no game of its own
+bool wotmStreamFirst();  // wotm_thin.inc: WOTM_THIN=1 WOTM_NETJOIN=1 WOTM_STREAMFIRST=1: draws stream while catching up, then promotes
+bool wotmThinActive();   // wotm_thin.inc: true while drawing the copy's stream (false after a stream-first joiner promotes)
+void wotmThinBegin();    // wotm_thin.inc: starts non-blocking stream playback for a stream-first joiner
+bool wotmThinStep();     // wotm_thin.inc: one non-blocking step of stream playback and thin input sampling
+unsigned wotmThinEnd();  // wotm_thin.inc: stops stream playback on promotion (never calls wotmThinFinish)
+void wotmThinStay(uint8_t *rdram);   // wotm_thin.inc: stream-first fallback when the device cannot catch up or hold pace
 void wotmThinFinish();   // wotm_thin.inc: the copy's recording thread sends what it holds and ends (the match stops)
 uint32_t wotmThinSeats();   // wotm_thin.inc: the seats thin spectators follow on the server's copy (bit n: seat n + 1)
 void wotmThinWatch(uint8_t *rdram);   // wotm_thin.inc: the thin spectator's drawing of the server's frames, until the match ends
@@ -1318,8 +1325,10 @@ namespace
             if (!redo)
                 emitChaseHud(rdram);
             wotm_split4::trainingHudLate(rdram, ctx, runtime);   // training mode: the dummy's HUD if HUD 0's update was paused
-            if (!redo && !wotm_dropin::catchingUp())
+            if (!redo && !wotm_dropin::catchingUp() && !wotmThinActive())
                 wotmCaptureFrame(rdram);
+            else if (!redo && wotmThinActive())
+                wotmCaptureDrop();
             // pause (F7/F6/F8, wotm_foto.inc): the finished frame stays on screen and the next one doesn't start. A frame with a stop counts as 1 field:
             // the stopped time doesn't become dt (without this updateRate dropped to the floor and the game took a 1/30 step on resume)
             if (!redo)
@@ -1355,12 +1364,16 @@ namespace
                 EeScheduler &ee = runtime->eeScheduler();
                 const uint64_t until = g_frameStartVsync + static_cast<uint64_t>(frameVsyncs);
                 while (ee.currentVSyncTick() < until && !runtime->isStopRequested())
+                {
+                    if (wotmThinActive())
+                        wotmThinStep();
                     ee.waitVSyncHere(ee.currentVSyncTick(), 0);
+                }
             }
             wotm_rollback::g_paceWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - paceFrom).count();
 #endif
-            // a thin spectator: from the fight's first frame (rtMain's) it only draws the server's
-            if (wotmThin() && wotm_sync::g_levelLoaded && !redo && GPR_U32(ctx, 31) - kFightLoop < kFightLoopSize)
+            // a thin spectator or plain thin player: from the fight's first frame (rtMain's) it only draws the server's
+            if (wotmThin() && !wotmStreamFirst() && wotm_sync::g_levelLoaded && !redo && GPR_U32(ctx, 31) - kFightLoop < kFightLoopSize)
                 wotmThinWatch(rdram);
             wotm_rollback::played();               // the hybrid netcode's frame cost (WOTM_ROLLBACK)
             wotm_rollback::boundary(rdram, ctx);   // snapshot, synctest (WOTM_SYNCTEST)
@@ -3504,6 +3517,7 @@ static std::deque<std::pair<uint32_t, wotm_net::PadState>> g_thinSent;
 static uint16_t g_thinPressed = 0;     // buttons pressed (bits set) since wotmThinPresses took them
 static uint16_t g_thinHeld = 0xFFFFu;  // the buttons of the sample before (active low)
 static uint32_t g_thinReadyAt = wotm_net::MatchClient::kNoFrame;   // a joiner's: the step of 15 sealed frames it last said it is ready at
+static uint32_t g_thinSampleIndex = 0;   // a stream-first joiner's own sample counter (never touches wotm_sync::g_index)
 // A thin player's game (wotm_thin.inc), stopped at the fight: a pad sample whenever one is due (MatchClient::sampleDue: its frame within
 // the delay of the frames sealed), as the game takes one at each frame boundary. A joiner says it is ready, every 15 frames sealed, until
 // the server seats it. False while no sample is due
@@ -3524,7 +3538,7 @@ bool wotmThinSample()
         return false;
     g_sentFrame = wotm_net::MatchClient::kNoFrame;
     g_sentFills.clear();
-    sampleInputs(++g_index);   // its frame count (the sample's own frame is the schedule's)
+    sampleInputs(wotmStreamFirst() ? ++g_thinSampleIndex : ++g_index);   // its frame count (the sample's own frame is the schedule's)
     if (g_sentFrame != wotm_net::MatchClient::kNoFrame)
     {
         g_thinPressed |= static_cast<uint16_t>(g_thinHeld & ~g_sentSample.buttons);
@@ -3569,6 +3583,7 @@ void wotmThinForget()
     g_thinPressed = 0;
     g_thinHeld = 0xFFFFu;
     g_thinReadyAt = wotm_net::MatchClient::kNoFrame;
+    g_thinSampleIndex = 0;
 }
 bool wotmThinPlaying() { return wotm_sync::g_net && !wotm_sync::g_net->watching() && wotm_sync::g_net->localPlayer() >= 0; }
 uint16_t wotmThinPresses()

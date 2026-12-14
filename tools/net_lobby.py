@@ -20,13 +20,14 @@ The build (--build) must match the wotm.exe's: the default is the wotm.buildid n
 """
 import argparse
 import concurrent.futures
+import os
 import socket
 import sys
 import time
 from pathlib import Path
 
 PROTOCOL = 5   # native/net/wotm_net_proto.hpp kProtocol
-WIRE = 10   # the additive wire level this tool knows (proto::kWire, docs/ONLINE.md "Wire versions"): drop-in (4), watching (5), server clock (6), thin spectators (7, packed at 8, following a seat at 9), thin players (10)
+WIRE = 12   # the additive wire level this tool knows (proto::kWire, docs/ONLINE.md "Wire versions"): drop-in (4), watching (5), server clock (6), thin spectators (7, packed at 8, following a seat at 9), thin players (10), seats past 8 (11), stream-first joins (12)
 MASTER_PORT = 7778   # wotm_server --master (proto::kDefaultMasterPort)
 DEFAULT_SERVER = '35.185.58.174:7777'   # the always-on game server everyone shares (tools/launcher LobbyClient.DefaultServer)
 REPO = Path(__file__).resolve().parent.parent
@@ -39,13 +40,14 @@ class LobbyError(Exception):
 class Lobby:
     """One connection to the lobby (line protocol from native/net/wotm_net_proto.hpp)."""
 
-    def __init__(self, host, port, build, timeout=10.0):
+    def __init__(self, host, port, build, timeout=10.0, thin=False, promote=False):
         self.host, self.port = host, port
         self.sock = socket.create_connection((host, port), timeout=timeout)
         self.sock.settimeout(timeout)
         self.buf = b''
         self.code = ''
-        self.send(f'HELLO {PROTOCOL} {build} wire={WIRE}')
+        extra = (' thin=1' if thin else '') + (' promote=1' if promote and not thin else '')
+        self.send(f'HELLO {PROTOCOL} {build} wire={WIRE}{extra}')
         self.lobbies = int(self.expect('WELCOME').split()[1])
 
     def close(self):
@@ -176,6 +178,10 @@ def match_env(match, host):
         env['WOTM_NETCLOCK'] = '1'
     if 'rbk' in match:   # how many frames rollback may wait to correct a wrong stick or mouse (docs/ONLINE.md "Rollback")
         env['WOTM_ROLLBACK_DEFER'] = match['rbk']
+    if match.get('thin') == '1':   # a thin spectator or thin player (docs/ONLINE.md "Thin spectators", "Thin players")
+        env['WOTM_THIN'] = '1'
+    if match.get('promote') == '1':   # a stream-first joiner: draws the copy's stream while catching up hidden, then switches
+        env['WOTM_STREAMFIRST'] = '1'
     return env
 
 
@@ -266,6 +272,8 @@ def main():
     ap.add_argument('--create', metavar='LOBBY')
     ap.add_argument('--code')
     ap.add_argument('--watch', action='store_true', help='with --code: watch the lobby (no seat) instead of joining it')
+    ap.add_argument('--thin', action='store_true', help='send thin=1 in HELLO (thin spectator or thin player)')
+    ap.add_argument('--stream-first', action='store_true', help='send promote=1 in HELLO (also enabled by WOTM_STREAMFIRST=1)')
     ap.add_argument('--stay', action='store_true', help='after printing the environment, keep the lobby connection open until stopped')
     ap.add_argument('--password')
     ap.add_argument('--name')
@@ -312,7 +320,8 @@ def main():
             return 0
         if not a.name or not (a.create or a.code):
             ap.error('--list, --group, or --name with --create or --code')
-        with Lobby(host, int(port), build) as m:
+        promote = (a.stream_first or os.environ.get('WOTM_STREAMFIRST') == '1') and not a.thin
+        with Lobby(host, int(port), build, thin=a.thin, promote=promote) as m:
             if a.create:
                 code = m.create(a.create, a.name, a.monster, a.password)
                 print(f'lobby created, code {code}', file=sys.stderr, flush=True)

@@ -153,6 +153,9 @@ namespace wotm_net
         // state and catches up hidden: its game holds the sealed frames, so from `frame` its seat is a member that runs the game (its
         // hashes are checked from there)
         void promote(uint32_t frame);
+        // Switches thin input discarding on/off after start (a stream-first joiner keeps inputs for catch-up, then turns discarding on
+        // if its device falls back to staying on the stream)
+        void setThin(bool thin);
         // the frame the server last moved this member's seat to the stream from (proto::Demote: its game fell behind the clock), kNoFrame
         // if never: it samples on a thin player's schedule (sampleDue) and draws the copy's stream of its seat until it promotes again
         uint32_t demotedAt() const;

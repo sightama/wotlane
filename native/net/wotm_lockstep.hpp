@@ -50,7 +50,9 @@ namespace wotm_net
         {
             for (size_t i = 0; i < players_.size(); ++i)
             {
-                const PadState neutral = i < bots.size() && bots[i] ? PadState::botInput() : PadState{};
+                const bool isBot = i < bots.size() && bots[i];
+                players_[i].bot = isBot;
+                const PadState neutral = isBot ? PadState::botInput() : PadState{};
                 for (uint32_t f = 0; f < delay; ++f)
                     players_[i].frames[f] = neutral;
                 advance(players_[i]);
@@ -92,7 +94,9 @@ namespace wotm_net
             if (!p || frame >= p->dropFrame)
                 return {};
             const auto it = p->frames.find(frame);
-            return it != p->frames.end() ? it->second : PadState{};
+            if (it != p->frames.end())
+                return it->second;
+            return frame < delay_ && p->bot ? PadState::botInput() : PadState{};
         }
 
         // first frame with no input from this player (everything before it has arrived)
@@ -167,6 +171,7 @@ namespace wotm_net
             uint32_t base = 0;                    // frames before this one were already discarded
             uint32_t contiguous = 0;              // first missing frame
             uint32_t dropFrame = 0xFFFFFFFFu;     // neutral from here on
+            bool bot = false;                     // bot seat from the start: initial delay frames stay botInput() even after startAt()
         };
 
         static void advance(Player &p)

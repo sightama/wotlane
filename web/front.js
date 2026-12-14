@@ -2,7 +2,7 @@
 // ABOUTME: Join takes one). When the owner starts, every member's game loads with the match environment (boot.js wotmStart).
 import { isSubmitEnter } from './enter_key.js';
 import { askForName, cleanName, watchName } from './name_field.js';
-import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator } from './lobby.js';
+import { LobbyClient, WIRE_WATCH, WORLD_CODE, halfRateDevice, deviceRollback, inviteLink, lastLobbyNotice, lobbyRow, matchEnv, thinSpectator, streamFirst } from './lobby.js';
 import { ServerPath, openLobby } from './server_path.js';
 import { bindWorldBots, cityName, fellBehind, retryWorldJoin, storeWorldRejoin, takeWorldRejoin, takenSpecies, boundKeys, voteKeyChoice, voteLine, voteView, withVote, withoutWorld, worldEnabled, worldStatusLine, worldSummary } from './world.js';
 import { initCreations, addLobbyChoices } from './creations_ui.js';
@@ -463,7 +463,7 @@ function openLobbyClient(build, options = {}, setup = () => {}) {
 
 async function connect(build) {
   const state = { welcomed: false };   // a connection lost before the welcome is the caller's to retry or report
-  const client = await openLobbyClient(build, { halfRate: halfRateDevice(window), thin: thinSpectator(location.search) }, (c) => wireLobby(c, build, state));
+  const client = await openLobbyClient(build, { halfRate: halfRateDevice(window), thin: thinSpectator(location.search), promote: streamFirst(location.search) }, (c) => wireLobby(c, build, state));
   state.welcomed = true;
   return client;
 }

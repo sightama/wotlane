@@ -31,12 +31,14 @@ namespace wotm_dropin
         FirstFrame,   // before the first frame's state is kept
         Waiting,      // a joiner at its first frame, waiting for the room's state
         CatchingUp,   // a joiner running the frames since the state, unpaced
+        Holding,      // a stream-first joiner holding at the sealed frames for 2 s before promoting
         Ready,        // a joiner that said ready, waiting for its takeover frame
         Playing,      // a member (a joiner from its takeover frame on)
         Watching,     // a spectator, paced to the newest frame its inputs allow
     };
     Phase g_phase = Phase::Off;
     bool g_joiner = false;
+    bool g_streamFirst = false;   // MATCH join=1 thin=1 promote=1 (WOTM_STREAMFIRST=1): draws copy stream while catching up, then promotes
     bool g_watcher = false;
     bool g_referee = false;   // the server's own copy of the fight (WOTM_NETSIM=1): a spectator that donates and reports the score
     constexpr uint32_t kWatchBehind = 90;   // a spectator this many frames behind the newest input catches up unpaced again
@@ -65,6 +67,9 @@ namespace wotm_dropin
     Saved g_pending;                         // a state to send, until every stream's samples are in and the encoder is free
     uint32_t g_lastAsk = wotm_net::MatchClient::kNoFrame;   // the ask g_kept is for
     clk::time_point g_restoredAt;
+    clk::time_point g_firstFrameAt;
+    clk::time_point g_holdingAt;
+    wotm_net::PromoteWatch g_promoteWatch;
     uint32_t g_restoredFrame = 0;
     constexpr uint32_t kReadyWithin = 6;     // a joiner this close to the newest frame its inputs allow says ready
     constexpr uint32_t kReadyAgain = 15;     // a joiner not seated yet says ready again every this many frames
@@ -86,10 +91,12 @@ namespace wotm_dropin
             std::fprintf(stderr, "[dropin] the server's copy of the fight: a spectator that donates the state and reports the score\n");
         if (!wotm_sync::g_net || !bots)   // empty in a world fight of 8 humans: drop-in all the same
             return;
-        g_joiner = join && std::strcmp(join, "1") == 0 && !wotmThin();   // a thin player joins with no state (wotmThinSample)
+        g_streamFirst = join && std::strcmp(join, "1") == 0 && wotmStreamFirst();
+        g_joiner = join && std::strcmp(join, "1") == 0 && (!wotmThin() || g_streamFirst);   // a plain thin player joins with no state
         g_phase = Phase::FirstFrame;
-        std::fprintf(stderr, "[dropin] on: %s%s (bots %s)\n", g_referee ? "the server's copy" : g_watcher ? "watching" : g_joiner ? "joining" : "a member",
-                     g_joiner ? " a fight in progress" : "", bots);
+        std::fprintf(stderr, "[dropin] on: %s%s (bots %s)\n",
+                     g_referee ? "the server's copy" : g_watcher ? "watching" : g_streamFirst ? "joining on the stream first" : g_joiner ? "joining" : "a member",
+                     g_joiner && !g_streamFirst ? " a fight in progress" : "", bots);
     }
 
     bool watching() { return g_watcher; }
@@ -246,12 +253,25 @@ namespace wotm_dropin
         wotm_sync::netFail(why);
     }
 
+    // a stream-first joiner whose game can't restore, catch up or hold pace keeps its seat and plays on from the copy's stream
+    void stayThin(uint8_t *rdram, const std::string &why)
+    {
+        std::fprintf(stderr, "[dropin] stream-first: %s; staying on the stream\n", why.c_str());
+        g_firstFrame = rb::Snapshot{};
+        g_phase = Phase::Off;
+        wotm_sync::g_net->setThin(true);
+        wotmThinStay(rdram);
+    }
+
     // a joiner at its first frame: waits for the room's state, rebuilds it on that frame and restores it
-    void restoreRoomState()
+    void restoreRoomState(uint8_t *rdram)
     {
         using Status = wotm_net::MatchClient::Status;
-        wotm_netstatus::g_waiting = true;
-        wotm_netstatus::setMessage(g_watcher ? "Getting the fight's state" : "Joining the fight: getting its state");
+        if (!g_streamFirst)
+        {
+            wotm_netstatus::g_waiting = true;
+            wotm_netstatus::setMessage(g_watcher ? "Getting the fight's state" : "Joining the fight: getting its state");
+        }
         std::vector<uint8_t> bytes;
         uint32_t frame = 0;
         const auto t0 = clk::now();
@@ -264,24 +284,38 @@ namespace wotm_dropin
                 return;
             if (wotm_sync::g_net->status() != Status::Running)
                 return wotm_sync::netFail(wotm_sync::g_net->message());
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            if (g_streamFirst)
+            {
+                if (!wotmThinStep())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            else
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         const auto t1 = clk::now();
         rb::Snapshot s;
         std::string why;
         if (!wotm::dropin::decode(wotm_rollback::g_state, g_firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, why))
+        {
+            if (g_streamFirst)
+                return stayThin(rdram, "the fight's state can't be read (" + why + ")");
             return giveUp("the fight's state can't be read (" + why + "); " + (g_watcher ? "watch again" : "join again"));
+        }
         const auto t2 = clk::now();
         g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, g_firstFrame);   // once seated, it can send the state too
         const uint32_t pc = wotm_rollback::g_ctx->pc;
         if (!wotm_rollback::g_state.load(s))
         {   // a piece refused midway leaves the ones before it written: this PC's own first frame comes back before it stops
             wotm_rollback::g_state.load(g_firstFrame);
+            if (g_streamFirst)
+                return stayThin(rdram, "the fight's state can't be restored on this PC");
             return giveUp("the fight's state can't be restored on this PC; join again");
         }
         if (const std::string bad = outOfRange(pc); !bad.empty())
         {   // nothing has used it yet: this PC's own first frame comes back before it stops
             wotm_rollback::g_state.load(g_firstFrame);
+            if (g_streamFirst)
+                return stayThin(rdram, "the fight's state has values this game can't use (" + bad + ")");
             return giveUp("the fight's state has values this game can't use (" + bad + "); join again");
         }
         g_firstFrame = rb::Snapshot{};   // 49 MB no longer needed
@@ -292,15 +326,41 @@ namespace wotm_dropin
         wotm_sync::g_netHashFrom = (s.frame / wotm_sync::kNetHashFrames + 1u) * wotm_sync::kNetHashFrames;
         g_gapMark = {g_restoredAt, 0xFFFFFFFFu};
         g_phase = Phase::CatchingUp;
-        wotm_netstatus::g_waiting = false;
+        if (!g_streamFirst)
+            wotm_netstatus::g_waiting = false;
         std::fprintf(stderr, "[dropin] restored the state of frame %u: %zu bytes, waited %.0f ms, decode %.1f ms, restore %.1f ms\n", s.frame,
                      bytes.size(), ms(t0, t1), ms(t1, t2), ms(t2, g_restoredAt));
+        if (g_streamFirst)
+            wotmThinStep();
     }
 
     // a joiner catching up, at each boundary: ready once close to the newest frame its inputs allow; gives up when the gap keeps growing
-    void catchUp(uint32_t frame)
+    void catchUp(uint8_t *rdram, uint32_t frame)
     {
         const uint32_t newest = wotm_sync::g_net->firstMissing(), gap = newest > frame ? newest - frame : 0u;
+        if (g_streamFirst)
+        {
+            wotmThinStep();
+            if (gap <= wotm_net::PromoteWatch::kMaxBehind)
+            {
+                const auto now = clk::now();
+                const double secs = ms(g_restoredAt, now) / 1000.0;
+                const double frameMs = 1000.0 / 60.0 * wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods);
+                g_phase = Phase::Holding;
+                g_holdingAt = now;
+                g_promoteWatch.reset();
+                g_promoteWatch.update(frame, newest, wotm_rollback::window(), ms(g_firstFrameAt, now), frameMs);
+                std::fprintf(stderr, "[dropin] stream-first: caught up at frame %u (%u frames in %.1f s, %.2f frames a second), holding before promotion\n",
+                             frame, frame - g_restoredFrame, secs, secs > 0 ? (frame - g_restoredFrame) / secs : 0.0);
+                return;
+            }
+            const auto now = clk::now();
+            if (gap < g_gapMark.gap)
+                g_gapMark = {now, gap};
+            else if (ms(g_gapMark.at, now) > kGiveUpSec * 1000.0)
+                stayThin(rdram, "this device can't catch up with the fight (it falls further behind)");
+            return;
+        }
         wotm_netstatus::setMessage((g_watcher ? "Catching up with the fight (" : "Joining the fight: catching up (") + std::to_string(gap) + " frames to go)");
         if (gap <= kReadyWithin + wotm_sync::g_net->delay())
         {
@@ -325,6 +385,27 @@ namespace wotm_dropin
             g_gapMark = {now, gap};
         else if (ms(g_gapMark.at, now) > kGiveUpSec * 1000.0)
             giveUp("this device can't catch up with the fight (it falls further behind); try again later");
+    }
+
+    // a stream-first joiner holding at the sealed frames: promotes once it has held pace (>= 95% of frame rate) for 2 s continuously
+    void holdForPromote(uint8_t *rdram, uint32_t frame)
+    {
+        const auto now = clk::now();
+        const double frameMs = 1000.0 / 60.0 * wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods);
+        const uint32_t sealed = wotm_sync::g_net->firstMissing();
+        if (g_promoteWatch.update(frame, sealed, wotm_rollback::window(), ms(g_firstFrameAt, now), frameMs) &&
+            wotm_sync::g_net->takeoverFrame() != wotm_net::MatchClient::kNoFrame)
+        {
+            wotm_sync::g_net->promote(frame);
+            const unsigned drawn = wotmThinEnd();
+            g_phase = Phase::Playing;
+            std::fprintf(stderr, "[dropin] stream-first: promoted at frame %u (%.0f ms after first frame, %.0f ms after restore, %u stream frame(s) drawn)\n",
+                         frame, ms(g_firstFrameAt, now), ms(g_restoredAt, now), drawn);
+            return;
+        }
+        wotmThinStep();
+        if (!g_promoteWatch.holding() && ms(g_holdingAt, now) > 2.0 * kGiveUpSec * 1000.0)
+            stayThin(rdram, "this device can't hold the fight's pace");
     }
 
     // the server's copy: every seat's kills and deaths from the fight book (wotm_world.inc), sent whenever they change; the server hears
@@ -383,7 +464,12 @@ namespace wotm_dropin
                 std::fprintf(stderr, "[dropin] the fight's first boundary came at frame %u, past its neutral frames (%u): drop-in off\n", frame,
                              g_firstFrameMax);
                 g_phase = Phase::Off;
-                if (g_joiner)
+                if (g_streamFirst)
+                {
+                    wotmThinBegin();
+                    stayThin(rdram, "its first frame came too late");
+                }
+                else if (g_joiner)
                     giveUp("this PC can't join the fight in progress (its first frame came too late); join again");
                 return;
             }
@@ -394,13 +480,18 @@ namespace wotm_dropin
                 g_firstFrame = std::move(s);
             else
                 g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, s);
-            std::fprintf(stderr, "[dropin] first frame %u kept (%.1f ms)\n", frame, ms(t0, clk::now()));
+            g_firstFrameAt = clk::now();
+            std::fprintf(stderr, "[dropin] first frame %u kept (%.1f ms)\n", frame, ms(t0, g_firstFrameAt));
+            if (g_streamFirst)
+                wotmThinBegin();
             g_phase = g_joiner ? Phase::Waiting : g_watcher && !g_referee ? Phase::Watching : Phase::Playing;
         }
         if (g_phase == Phase::Waiting)
-            return restoreRoomState();
+            return restoreRoomState(rdram);
         if (g_phase == Phase::CatchingUp)
-            return catchUp(frame);
+            return catchUp(rdram, frame);
+        if (g_phase == Phase::Holding)
+            return holdForPromote(rdram, frame);
         if (g_phase == Phase::Watching)
         {
             // a spectator that fell far behind (a slow stretch, a tab in the background) runs unpaced again until it is close; it is never

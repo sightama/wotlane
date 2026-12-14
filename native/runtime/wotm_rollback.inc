@@ -891,9 +891,9 @@ namespace wotm_rollback
 
         void init()
         {
-            // a member that runs the game: not a spectator (the server's copy is one, WOTM_NETWATCH) nor a thin player
+            // a member that runs the game: not a spectator (the server's copy is one, WOTM_NETWATCH) nor a plain thin player
             const char *watch = std::getenv("WOTM_NETWATCH");
-            const bool seated = !(watch && std::strcmp(watch, "1") == 0) && !wotmThin();
+            const bool seated = !(watch && std::strcmp(watch, "1") == 0) && (!wotmThin() || wotmStreamFirst());
             const uint32_t cap = wotm_net::rollbackCap(std::getenv("WOTM_ROLLBACK"), wotm_sync::g_netClock, seated);
             if (cap == 0)
                 return;

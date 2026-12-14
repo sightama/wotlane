@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROTOCOL, WIRE, WIRE_WATCH, WORLD_CODE, parseLine, parseLobby, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseVoice, parseWorld, worldRefusal, watchRefusal, LobbyClient, halfRateDevice, deviceRollback, phoneDevice, thinSpectator, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
+import { PROTOCOL, WIRE, WIRE_WATCH, WORLD_CODE, parseLine, parseLobby, parseMembers, matchEnv, lobbySocketUrl, lastLobbyNotice, inviteLink, lobbyRow, parsePings, parseHealth, parseChat, parseVoice, parseWorld, worldRefusal, watchRefusal, LobbyClient, halfRateDevice, deviceRollback, phoneDevice, thinSpectator, streamFirst, LOST_CONNECTION, CLOSED_BY_PAGE } from './lobby.js';
 
 const MATCH_LINE = 'MATCH lobby=QZXW players=2 stage=9 wins=2 mods=jump,turbo monsters=5,1 names=Ana,Bia ' +
   'seed=12345 step=1 you=1 token=00aa11bb22cc33dd port=7777';
@@ -85,6 +85,29 @@ test('a thin spectator (?thin=1) says so in its HELLO, and its MATCH thin=1 puts
   assert.equal(env.WOTM_NETWATCH, '1');
   assert.equal('WOTM_THIN' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match'), false);
   assert.ok(WIRE >= 7);   // thin spectators are wire level 7 (proto::kWireThin)
+});
+
+test('a stream-first joiner (?WOTM_STREAMFIRST=1) says promote=1 in its HELLO, and MATCH promote=1 sets WOTM_STREAMFIRST=1', () => {
+  assert.equal(streamFirst('?WOTM_STREAMFIRST=1'), true);
+  assert.equal(streamFirst('?WOTM_STREAMFIRST=0'), false);
+  assert.equal(streamFirst(''), false);
+  const ws = new FakeSocket();
+  new LobbyClient(ws, 'wl-1', { promote: true });
+  ws.open();
+  assert.equal(ws.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} promote=1`);
+  // a thin spectator does not also ask to promote
+  const thinWs = new FakeSocket();
+  new LobbyClient(thinWs, 'wl-1', { thin: true, promote: true });
+  thinWs.open();
+  assert.equal(thinWs.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} thin=1`);
+  const line = 'MATCH lobby=WRLD players=8 stage=9 wins=0 mods= monsters=3,1,2,4,5,7,8,9 names=Ana,CPU2,CPU3,CPU4,Bia,CPU6,CPU7,CPU8 '
+    + 'seed=5 step=2 bots=1,2,3,5,6,7 clock=1 you=4 token=t port=7777 join=1 thin=1 promote=1';
+  const env = matchEnv(parseLine(line).fields, 'wss://example.org/match');
+  assert.equal(env.WOTM_NETJOIN, '1');
+  assert.equal(env.WOTM_THIN, '1');
+  assert.equal(env.WOTM_STREAMFIRST, '1');
+  assert.equal('WOTM_STREAMFIRST' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match'), false);
+  assert.ok(WIRE >= 12);   // stream-first joins are wire level 12 (proto::kWireStreamFirst)
 });
 
 test('LobbyClient.watch sends WATCH and resolves with the code; the server\'s wire level is read from WELCOME', async () => {
@@ -330,6 +353,10 @@ test('deviceRollback: a phone or a computer measured slow turns rollback off; a 
   assert.deepEqual(deviceRollback(desktop(4), lockstep), {});
   assert.deepEqual(deviceRollback(desktop(undefined), spectator), {});
   assert.deepEqual(deviceRollback(desktop(4), thin), {});
+  // a stream-first joiner promotes into the game, so it keeps the clock member's rollback memory cap
+  const streamFirstMatch = { clock: '1', join: '1', thin: '1', promote: '1' };
+  assert.deepEqual(deviceRollback(desktop(4), streamFirstMatch), { WOTM_ROLLBACK: '3' });
+  assert.deepEqual(deviceRollback(desktop(8), streamFirstMatch), {});
   // the address's ?WOTM_ROLLBACK= (a test on a phone) is the page's own choice: it wins (web/pageenv.js)
   assert.deepEqual(deviceRollback({ matchMedia: none, navigator: { userAgent: pixelUa }, location: { search: '?WOTM_ROLLBACK=3' } }, member), {});
 });

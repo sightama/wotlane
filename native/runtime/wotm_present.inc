@@ -564,7 +564,7 @@ static bool wotmDrawNative(const uint8_t *rdram)
                 S.scene.screenPolys.clear();
         }
         // a thin spectator draws every bar its frames carry: the copy's view's, whatever seat it follows (wotm_thin.inc)
-        S.scene.localView = (S.snap.vctx.shared() || chaseOk) && !wotmThin() ? localView : -1;
+        S.scene.localView = (S.snap.vctx.shared() || chaseOk) && !wotmThinActive() ? localView : -1;
         wotm_levelsel::prepare(S.scene, ram);   // with this frame's objects
         viewCam[0] = gc;
         S.snap.cam = gameCam;
@@ -929,7 +929,7 @@ static bool wotmDrawNative(const uint8_t *rdram)
             DrawText(msg.c_str(), (sw - mw) / 2, sh / 2 - mfs / 2, mfs, YELLOW);
         }
     }
-    if (wotmThin())   // a thin player's presses, at once (wotm_thin.inc), over the bottom of the game's frame
+    if (wotmThinActive())   // a thin player's presses, at once (wotm_thin.inc), over the bottom of the game's frame
         wotm_thin::drawEcho(dst, overlayPx(12));
 
     if (++S.frame % 300 == 0 && std::getenv("PS2X_STATS"))

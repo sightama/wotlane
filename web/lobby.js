@@ -63,6 +63,8 @@ export function matchEnv(match, matchUrl) {
     ...(match.rbk !== undefined ? { WOTM_ROLLBACK_DEFER: match.rbk } : {}),
     // a thin spectator (docs/ONLINE.md "Thin spectators"): the game loads the fight's level, then only draws the server's frames
     ...(match.thin === '1' ? { WOTM_THIN: '1' } : {}),
+    // a stream-first joiner (MATCH join=1 thin=1 promote=1): draws the copy's stream while its game catches up hidden, then switches
+    ...(match.promote === '1' ? { WOTM_STREAMFIRST: '1' } : {}),
   };
 }
 
@@ -187,7 +189,7 @@ export function deviceRollback(win, match) {
     return {};
   if (halfRateDevice(win))
     return { WOTM_ROLLBACK: '0' };
-  if (match.clock !== '1' || match.watch === '1' || match.thin === '1')
+  if (match.clock !== '1' || match.watch === '1' || (match.thin === '1' && match.promote !== '1'))
     return {};
   const memory = win.navigator?.deviceMemory;
   return typeof memory === 'number' && memory >= 8 ? {} : { WOTM_ROLLBACK: '3' };
@@ -206,6 +208,12 @@ export function thinSpectator(search) {
   return new URLSearchParams(search).get('thin') === '1';
 }
 
+// The page was opened with stream-first joins enabled (?WOTM_STREAMFIRST=1): joining a clock fight in progress starts on the copy's stream
+// and switches to the game once it catches up and holds pace (tier 1 step 6)
+export function streamFirst(search) {
+  return new URLSearchParams(search).get('WOTM_STREAMFIRST') === '1';
+}
+
 // One lobby connection. Requests wait for their reply (or the ERROR that refuses them), in order; MEMBERS, SETTINGS and MATCH can
 // arrive at any time and go to onMembers, onSettings and onMatch. `socket` is a WebSocket (or anything with send, close and the
 // on* handlers). `halfRate`: this device's matches run at 30 Hz (halfRateDevice). `thin`: as a spectator it only draws the server's
@@ -216,7 +224,7 @@ export const LOST_CONNECTION = 'lost the connection to the game server';
 export const CLOSED_BY_PAGE = 'the page closed the connection';
 
 export class LobbyClient {
-  constructor(socket, build, { halfRate = false, path = '', country = '', thin = false } = {}) {
+  constructor(socket, build, { halfRate = false, path = '', country = '', thin = false, promote = false } = {}) {
     this.socket = socket;
     this.settings = {};
     this.code = '';
@@ -245,7 +253,7 @@ export class LobbyClient {
     this.ready = this.expect(['WELCOME']);
     this.ready.catch(() => this.close());   // a refused HELLO leaves nothing to keep open
     // rejoin=1: a token after the join, so the page that reloads after a match can come back to the same lobby (REJOIN, quick rematch)
-    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}${thin ? ' thin=1' : ''}`);
+    socket.onopen = () => socket.send(`HELLO ${PROTOCOL} ${build}${halfRate ? ' hz=30' : ''} rejoin=1 wire=${WIRE}${path ? ` path=${path}` : ''}${country ? ` country=${country}` : ''}${thin ? ' thin=1' : ''}${promote && !thin ? ' promote=1' : ''}`);
   }
 
   expect(replies) {

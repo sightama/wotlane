@@ -12,6 +12,7 @@
 #include "wotm_net_load.hpp"
 #include "wotm_net_pacewatch.hpp"
 #include "wotm_prediction.hpp"
+#include "wotm_promote.hpp"
 #include "wotm_monsters.hpp"
 #include "wotm_lobby_client.hpp"
 #include "wotm_net_client.hpp"
@@ -12506,6 +12507,157 @@ namespace
         j.tia.client.sendHash(at, j.copy->hashOf(at) + 1u);
         CHECK(waitFor([&] { return j.tia.client.status() == MatchClient::Status::Rejected; }, 10000));
         CHECK(!j.ana->failed && !j.copy->failed);
+    }
+
+    // Stream-first promotion gate (wotm_promote.hpp): must hold within the window of sealed frames at >= 95% pace for 2 s
+    TEST(promote_watch_holds_for_two_seconds_at_pace_30hz_and_60hz)
+    {
+        wotm_net::PromoteWatch w30;
+        const double ms30 = 1000.0 / 30.0;
+        bool promoted = false;
+        for (uint32_t i = 0; i < 60u; ++i)
+            promoted = promoted || w30.update(500u + i, 501u + i, 0u, i * ms30, ms30);
+        CHECK(!promoted);   // 59 intervals = 1966.7 ms < 2000 ms
+        CHECK(w30.update(560u, 561u, 0u, 60.0 * ms30, ms30));
+
+        wotm_net::PromoteWatch w60;
+        const double ms60 = 1000.0 / 60.0;
+        promoted = false;
+        for (uint32_t i = 0; i < 120u; ++i)
+            promoted = promoted || w60.update(200u + i, 201u + i, 0u, i * ms60, ms60);
+        CHECK(!promoted);
+        CHECK(w60.update(320u, 321u, 0u, 120.0 * ms60, ms60));
+    }
+
+    TEST(promote_watch_rejects_pace_below_95_percent)
+    {
+        wotm_net::PromoteWatch w;
+        const double frameMs = 1000.0 / 30.0;
+        // 56 frames in 2000 ms is 93.3% (< 95%), even though sealed stays within kMaxBehind
+        const double slowStep = 2000.0 / 56.0;
+        bool promoted = false;
+        for (uint32_t i = 0; i <= 112u; ++i)
+            promoted = promoted || w.update(500u + i, 501u + i, 0u, i * slowStep, frameMs);
+        CHECK(!promoted);
+
+        // 57 frames in 2000 ms is exactly 95.0%: accepted
+        wotm_net::PromoteWatch w95;
+        const double edgeStep = 2000.0 / 57.0;
+        for (uint32_t i = 0; i < 57u; ++i)
+            CHECK(!w95.update(500u + i, 501u + i, 0u, i * edgeStep, frameMs));
+        CHECK(w95.update(557u, 558u, 0u, 2000.0, frameMs));
+    }
+
+    TEST(promote_watch_resets_when_falling_behind_sealed_frames)
+    {
+        wotm_net::PromoteWatch w;
+        const double frameMs = 1000.0 / 30.0;
+        for (uint32_t i = 0; i < 45u; ++i)   // 1.5 s at pace
+            CHECK(!w.update(500u + i, 501u + i, 0u, i * frameMs, frameMs));
+        CHECK(w.holding());
+        // falls 5 frames behind sealed (> kMaxBehind = 4): resets
+        CHECK(!w.update(545u, 550u, 0u, 45.0 * frameMs, frameMs));
+        CHECK(!w.holding());
+        // back in window: must hold a full fresh 2 s (not just the remaining 0.5 s)
+        for (uint32_t i = 0; i < 60u; ++i)
+            CHECK(!w.update(550u + i, 551u + i, 0u, (46.0 + i) * frameMs, frameMs));
+        CHECK(w.update(610u, 611u, 0u, 106.0 * frameMs, frameMs));
+    }
+
+    TEST(promote_watch_allows_rollback_window_ahead_and_rejects_too_far_ahead)
+    {
+        wotm_net::PromoteWatch w;
+        const double frameMs = 1000.0 / 30.0;
+        CHECK(!wotm_net::PromoteWatch::inWindow(0u, 0u, 0u));
+        // rollback window 3: running 3 frames ahead of sealed is valid
+        for (uint32_t i = 0; i < 60u; ++i)
+            CHECK(!w.update(503u + i, 500u + i, 3u, i * frameMs, frameMs));
+        CHECK(w.update(563u, 560u, 3u, 60.0 * frameMs, frameMs));
+        // past sealed + window + kMaxAheadSlack: resets
+        CHECK(!w.update(566u, 560u, 3u, 61.0 * frameMs, frameMs));
+        CHECK(!w.holding());
+    }
+
+    TEST(promote_watch_recovers_after_early_slow_stretch_via_sliding_window)
+    {
+        wotm_net::PromoteWatch w;
+        const double frameMs = 1000.0 / 30.0;
+        double t = 0.0;
+        uint32_t f = 500u;
+        // first 500 ms runs slowly (10 frames = 66% pace), staying within kMaxBehind
+        for (uint32_t i = 0; i < 10u; ++i, t += 50.0, ++f)
+            CHECK(!w.update(f, f + 1u, 0u, t, frameMs));
+        // next 1500 ms at full pace (45 frames): at t = 2000 ms total is 55/60 = 91.7%, still false
+        for (uint32_t i = 0; i < 45u; ++i, t += frameMs, ++f)
+            CHECK(!w.update(f, f + 1u, 0u, t, frameMs));
+        // 15 more frames (500 ms more at full pace): trailing 2 s window [500, 2500] has 60 frames = 100%, promotes
+        bool promoted = false;
+        for (uint32_t i = 0; i < 16u && !promoted; ++i, t += frameMs, ++f)
+            promoted = w.update(f, f + 1u, 0u, t, frameMs);
+        CHECK(promoted);
+    }
+
+    TEST(promote_watch_resets_on_frame_rewind)
+    {
+        wotm_net::PromoteWatch w;
+        const double frameMs = 1000.0 / 30.0;
+        for (uint32_t i = 0; i < 55u; ++i)
+            CHECK(!w.update(500u + i, 501u + i, 0u, i * frameMs, frameMs));
+        // rewind (e.g. restore): resets hold from that boundary
+        CHECK(!w.update(550u, 551u, 0u, 55.0 * frameMs, frameMs));
+        for (uint32_t i = 1u; i < 60u; ++i)
+            CHECK(!w.update(550u + i, 551u + i, 0u, (55.0 + i) * frameMs, frameMs));
+        CHECK(w.update(610u, 611u, 0u, 115.0 * frameMs, frameMs));
+    }
+
+    // Stream-first joiner receives ThinStart (which calls inputs_.startAt(from)) before its game reaches FirstFrame: frames 0..delay-1
+    // must still return botInput() for bot seats so g_firstFrame matches the copy's baseline byte-for-byte
+    TEST(stream_first_input_timeline_keeps_initial_bot_inputs_after_start_at)
+    {
+        const std::vector<bool> bots = {false, false, false, false, true, true, true, true};
+        wotm_net::InputTimeline tl(8, 3u, bots);
+        CHECK(tl.get(4, 0u) == PadState::botInput());
+        CHECK(tl.get(0, 0u) == PadState{});
+        tl.startAt(500u);
+        CHECK(tl.has(4, 0u) && tl.get(4, 0u) == PadState::botInput());
+        CHECK(tl.has(7, 2u) && tl.get(7, 2u) == PadState::botInput());
+        CHECK(tl.has(0, 0u) && tl.get(0, 0u) == PadState{});
+        CHECK(tl.get(4, 10u) == PadState{});   // past initial neutral delay frames: discarded frames stay neutral
+    }
+
+    // Stream-first joiner starts with thin=false (so pushSample never discards inputs needed for catch-up even if the state takes > 256
+    // frames to arrive), and setThin(true) enables thin discarding if it falls back to staying on the stream
+    TEST(stream_first_client_keeps_inputs_until_set_thin)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        ClientConfig tc = joinerConfig(cfg, match);
+        tc.thin = false;   // stream-first game runs catch-up: keep inputs from ThinStart until restored()
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(tc, err) && tia.client.waitStarted(5000));
+        const uint32_t start = tia.client.firstMissing();
+        tia.play(start);
+        CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
+        // wait > 280 sealed frames past start while thin sampling runs every frame
+        CHECK(waitFor([&] { return tia.client.firstMissing() > start + 280u; }, 15000));
+        // inputs from `start` are still retained (not discarded at firstMissing - 256)
+        const std::vector<PadState> ran = copy->inputsOf(start);
+        CHECK(!ran.empty() && tia.client.input(0, start) == ran.at(0));
+        // falling back to thin via setThin(true) discards old inputs on the next sample
+        tia.client.setThin(true);
+        const uint32_t before = tia.client.firstMissing();
+        CHECK(waitFor([&] { return tia.client.firstMissing() > before + 5u; }, 5000));
+        CHECK(tia.client.input(0, start) == PadState{});   // discarded after setThin(true)
+        CHECK(!ana->failed && !copy->failed);
     }
 
     // a thin spectator in a browser (WebSocket) gets frames far bigger than what the server may queue for a WebSocket (256 KB) whole: the

@@ -40,6 +40,7 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
   --thin-firefox       the thin pages in Firefox instead of --browser (a phone-sized page with touch; Firefox has no mobile mode)
   --copy-exe <program>  what the server runs as its copy (default: the runtime's wotm; tools/linux_copy.sh: the x86-64 Linux build)
   --join-after S       seconds of fight before a joiner page comes (default 30; 0: none): its state must come from the copy alone
+  --stream-first       with --clock and --join-after: the joiner page uses ?WOTM_STREAMFIRST=1 (starts on the copy's stream, then promotes)
   --run S              seconds of fight after that (default 60)    --delay F  the server's fixed input delay (default 3)
   --server-arg A       one more wotm_server argument (repeatable: --server-arg=--world-monsters --server-arg=16 for a 16-monster world)
   --out <dir>          logs and results.json (default: a temporary folder)
@@ -55,6 +56,7 @@ const { values: v } = parseArgs({
     'thin-profile': { type: 'string', default: '0' }, 'thin-throttle': { type: 'string', default: '4' },
     'thin-env': { type: 'string', multiple: true, default: [] },
     'thin-firefox': { type: 'boolean', default: false },
+    'stream-first': { type: 'boolean', default: false },
     natives: { type: 'string', default: '0' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] },
     help: { type: 'boolean', default: false },
@@ -95,7 +97,7 @@ const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
 const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', '--diag-dir', join(work, 'diag'),
   ...(v.clock ? ['--server-clock'] : []),
-  ...(v.thin ? ['--thin-stream'] : []),
+  ...(v.thin || v['stream-first'] ? ['--thin-stream'] : []),
   // the copy checks the right-stick bytes the game makes against wotm_orbitturn's (a thin player from the start turns by those)
   ...(v['thin-player'] && v['thin-start'] ? ['--sim-env', 'WOTM_ORBITLOG=1'] : []),
   ...(Number(v.delay) > 0 && !v.clock ? ['--delay', v.delay] : []), '--sim-exe', v['copy-exe'] ?? exe, '--sim-elf', elf, '--sim-iso', iso, '--sim-log', work,
@@ -131,13 +133,13 @@ function keptLog(page) {
   return keep;
 }
 
-async function joinWorld(browser, name, monster, env = {}) {
+async function joinWorld(browser, name, monster, env = {}, queryExtra = '') {
   const context = await browser.newContext({ viewport: { width: 640, height: 400 } });
   if (Object.keys(env).length) await context.addInitScript(envInit, env);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.stack || e.message));
-  await page.goto(`http://127.0.0.1:${web}/?world=1&server=ws://127.0.0.1:${ws}`, { timeout: 120000 });
+  await page.goto(`http://127.0.0.1:${web}/?world=1&server=ws://127.0.0.1:${ws}${queryExtra}`, { timeout: 120000 });
   await page.fill('#name', name);
   await page.locator('#joinWorld:not([hidden])').waitFor({ timeout: 30000 });
   await page.selectOption('#monster', monster);
@@ -471,17 +473,38 @@ try {
   }
 
   let joiner = null;
+  let streamFirstTiming = null;
   if (joinAfter > 0) {
     await sleep(joinAfter * 1000);
-    joiner = await joinWorld(await browserFor(v.browser), 'J1', '5');
+    const joinAt = Date.now();
+    joiner = await joinWorld(await browserFor(v.browser), 'J1', '5', {}, v['stream-first'] ? '&WOTM_STREAMFIRST=1' : '');
     const until = Date.now() + 240000;
-    while (Date.now() < until && !/J1 takes seat \d+ over/.test(serverLog())) await sleep(1000);
+    let firstFrameMs = null;
+    const waitRe = v['stream-first'] ? /J1 in seat \d+ runs the game from frame \d+/ : /J1 takes seat \d+ over/;
+    while (Date.now() < until && !waitRe.test(serverLog())) {
+      if (v['stream-first'] && firstFrameMs === null && /\[thin\] stream-first: first frame \d+ drawn/.test(await joiner.gameLog()))
+        firstFrameMs = Date.now() - joinAt;
+      await sleep(500);
+    }
+    const promotedMs = Date.now() - joinAt;
     text = serverLog();
+    const joinerLog = await joiner.gameLog();
+    if (v['stream-first'] && firstFrameMs === null && /\[thin\] stream-first: first frame \d+ drawn/.test(joinerLog))
+      firstFrameMs = promotedMs;
     check('the joiner\'s state was asked of the copy alone', /\(server\) sends the fight's state at frame \d+ for/.test(text) &&
       !/(M\d|N\d+)[^\n]* send[s]? the fight's state/.test(text), /[^\n]*send[s]? the fight's state[^\n]*/.exec(text)?.[0] ?? '');
     check('the copy\'s state went to the joiner on its own', /state at frame \d+ arrived \([^)]*1 of 1 donor\(s\) alike\)/.test(text),
       /state at frame[^\n]*arrived[^\n]*/.exec(text)?.[0] ?? '');
     check('the joiner took its seat', /J1 takes seat \d+ over/.test(text), /J1 takes seat[^\n]*/.exec(text)?.[0] ?? '');
+    if (v['stream-first']) {
+      const firstLine = /\[thin\] stream-first: first frame \d+ drawn[^\n]*/.exec(joinerLog)?.[0] ?? '';
+      const promLine = /\[dropin\] stream-first: promoted at frame \d+[^\n]*/.exec(joinerLog)?.[0] ?? '';
+      const srvProm = /J1 in seat \d+ runs the game from frame \d+[^\n]*/.exec(text)?.[0] ?? '';
+      check('stream-first joiner drew the copy\'s stream before promotion', !!firstLine, firstLine || 'no first frame line');
+      check('stream-first joiner promoted to the game', !!promLine && !!srvProm && /event=promoted player=J1 /.test(diagText()),
+        `${promLine || 'no client promote'} | ${srvProm || 'no server promote'}`);
+      streamFirstTiming = { firstFrameMs, promotedMs, firstLine, promLine, srvProm };
+    }
     const memberLogs = await Promise.all(players.map((p) => p.gameLog()));
     check('no member uploaded a state', memberLogs.every((l) => !/\[dropin\] sent the state/.test(l)));
     players.push(joiner);
@@ -541,7 +564,8 @@ try {
   check('no page threw', errors.length === 0, errors.join('; '));
   const summary = { loadAtStart, loadAtEnd: os.loadavg().map((l) => l.toFixed(1)), members, firefoxMembers, browser: v.browser, native: v.native, natives,
     desyncAt: desyncAt ?? null, joinAfter, decided: decided ? Number(decided[1]) : 0, headless,
-    ...(thin ? { thin: thinStats, copyStream } : {}) };
+    ...(thin ? { thin: thinStats, copyStream } : {}),
+    ...(streamFirstTiming ? { streamFirst: streamFirstTiming } : {}) };
   console.log(JSON.stringify(summary));
   writeFileSync(join(work, 'results.json'), JSON.stringify({ summary, checks: results, thinProfile }, null, 2));
 } catch (e) {
