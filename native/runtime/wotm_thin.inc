@@ -769,7 +769,7 @@ public:
         stats_ = {};
         return s;
     }
-    // the copy stops: the frames handed over are recorded and sent, then the thread ends (from any thread; every caller waits for it)
+    // the copy stops (once, on the game thread: netFail or WOTM_THIN_EXITAT): the frames handed over are recorded and sent, the thread ends
     void finish()
     {
         worker_.finish();
