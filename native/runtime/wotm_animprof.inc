@@ -2,8 +2,10 @@
 // ABOUTME: run (docs/investigacoes/2026-12-10/game-state-stream, step 1). Included by wotm_overrides.cpp; the timers wrap the game's functions.
 // Each part is the wall time inside the game's function, its callees included, outermost calls only: the bone evaluation per
 // skinned object (animationProcessActiveTree), the animation players' advance (AnimPlayer::UpdateAnimations), the particles' update
-// (particleMove), the debris' (Debris::update, RigidDebris::update); for scale, the game's whole draw traversal (hier) and its logic
-// (TheGame::Update). Every 300 frames of TheGame::Update an [animprof] line gives each part's milliseconds and calls per frame.
+// (particleMove), the debris' (Debris::update, RigidDebris::update); for scale, natively, the game's whole draw traversal (hier) and its
+// logic (TheGame::Update). The browser build times only the parts: hier and TheGame::Update wait for the next frame inside them, which
+// a host function around them cannot do there (the page's own work per frame is the scale: drawbench.mjs). particleMove runs once a
+// frame; every 300 of them an [animprof] line gives each part's milliseconds and calls per frame.
 // tools/browser_mp_test/drawbench.mjs --show animprof prints it per round in a browser.
 
 namespace wotm_animprof
@@ -30,8 +32,10 @@ namespace wotm_animprof
         {wotm::fn::particleMove__Fv, kParticles, nullptr},
         {wotm::fn::update__6Debris, kDebris, nullptr},
         {wotm::fn::update__11RigidDebris, kDebris, nullptr},
+#ifndef __EMSCRIPTEN__
         {wotm::fn::hier__Fii, kHier, nullptr},
         {wotm::fn::Update__7TheGame, kUpdate, nullptr},
+#endif
     };
     constexpr int kProbes = sizeof g_probes / sizeof g_probes[0];
     double g_ms[kParts] = {};
@@ -66,7 +70,7 @@ namespace wotm_animprof
         --g_depth[pr.part];
         if (outer)
             g_ms[pr.part] += nowMs() - t0, ++g_calls[pr.part];
-        if (pr.part == kUpdate && outer && ++g_frames == 300u)
+        if (pr.part == kParticles && outer && ++g_frames == 300u)
             report();
     }
 
