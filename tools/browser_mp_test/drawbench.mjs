@@ -165,14 +165,14 @@ async function round(o, vr, port, browser) {
     await sleep(o.seconds * 1000);
     const b = await read();
     const glB = o.glCalls ? await glCallsRead(page) : null;
-    if (o.shot) {
+    const top = o.profile ? selfTop((await cdp.send('Profiler.stop')).profile) : null;
+    const lines = await log();
+    if (o.shot) {   // after the profile: the screenshot's own work stays out of it
       o.shots[vr.name] = (o.shots[vr.name] ?? 0) + 1;
       mkdirSync(o.shot, { recursive: true });
       await page.screenshot({ path: join(o.shot, `${vr.name}_${o.shots[vr.name]}.png`) });
-      writeFileSync(join(o.shot, `${vr.name}_${o.shots[vr.name]}.log`), (await log()).slice(a.nLines).join('\n') + '\n');
+      writeFileSync(join(o.shot, `${vr.name}_${o.shots[vr.name]}.log`), lines.slice(a.nLines).join('\n') + '\n');
     }
-    const top = o.profile ? selfTop((await cdp.send('Profiler.stop')).profile) : null;
-    const lines = await log();
     const secs = (b.t - a.t) / 1000, frames = b.frames - a.frames, work = b.workMs - a.workMs;
     const win = lines.slice(a.nLines, b.nLines);
     const rate = redrawRate(win);

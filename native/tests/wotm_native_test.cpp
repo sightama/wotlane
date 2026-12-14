@@ -11156,6 +11156,49 @@ TEST(scenestream_bone_that_is_no_turn_goes_as_a_matrix)
     CHECK(bytes.size() == 22u && readBack(bytes, back) && std::memcmp(back, hidden, sizeof back) == 0);
 }
 
+// Turns whose quaternion has equal parts (quarter and half turns about an axis, a third of a turn about (1, 1, 1): all four parts 0.5),
+// and scales at a half's ends (subnormal, the largest), each a fixed point; the turns within their bound
+TEST(scenestream_bone_ties_and_scale_ends_are_fixed_points)
+{
+    using namespace bone_test;
+    const float kQuarter = 1.5707964f, kHalf = 3.1415927f, kThird = 2.0943952f;
+    const float axes[4][3] = {{1.f, 0.f, 0.f}, {0.f, 1.f, 0.f}, {0.f, 0.f, 1.f}, {1.f, 1.f, 1.f}};
+    unsigned turns = 0, near = 0, fixed = 0, n = 0;
+    for (const auto &ax : axes)
+        for (const float angle : {kQuarter, -kQuarter, kHalf, kThird, -kThird})
+            for (const float s : {1.f, 0.25f, 3.f})
+            {
+                Bone m = {}, back = {};
+                turned(m, ax[0], ax[1], ax[2], angle, s, 12.5f, -3.f, 700.f);
+                const std::vector<uint8_t> bytes = bytesOf(m);
+                turns += bytes.size() == 22u;
+                bool ok = readBack(bytes, back);
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        ok = ok && std::fabs(back[i][j] - m[i][j]) <= s / 512.f;
+                near += ok;
+                fixed += fixedPoint(m);
+                ++n;
+            }
+    CHECK(turns == n && near == n && fixed == n);
+    // scales a half holds only as subnormals (below 2^-14), and the largest it holds, at turns that are and are not near a tie
+    unsigned ends = 0, endsFixed = 0;
+    for (int e = 24; e >= 14; --e)
+        for (const float deg : {0.f, 29.9993f, 45.f, 90.f, 137.f})
+        {
+            Bone m = {};
+            turned(m, 0.f, 0.f, 1.f, deg * 0.017453292f, std::ldexp(1.f, -e), 1.f, 2.f, 3.f);
+            endsFixed += fixedPoint(m), ++ends;
+        }
+    for (const float deg : {0.f, 30.f, 90.f})
+    {
+        Bone m = {};
+        turned(m, 0.f, 1.f, 0.f, deg * 0.017453292f, wotm::scenestream::kHalfMax, 0.f, 0.f, 0.f);
+        endsFixed += fixedPoint(m), ++ends;
+    }
+    CHECK(endsFixed == ends);
+}
+
 TEST(scenestream_bone_refuses_bytes_no_writer_makes)
 {
     using namespace bone_test;
@@ -11167,8 +11210,29 @@ TEST(scenestream_bone_refuses_bytes_no_writer_makes)
     mode[0] = 3;   // no such mode
     largest[7] = 4;   // the quaternion's largest part is one of four
     CHECK(!readBack(mode, back) && !readBack(largest, back));
-    bytes.pop_back();
-    CHECK(!readBack(bytes, back));
+    // a scale no writer makes: infinity, not a number, negative, minus zero (bytes 8 and 9, little-endian)
+    unsigned badScales = 0;
+    for (const uint16_t h : {uint16_t{0x7C00}, uint16_t{0x7E00}, uint16_t{0xBC00}, uint16_t{0x8000}, uint16_t{0xFC00}})
+    {
+        std::vector<uint8_t> b = bytes;
+        b[8] = static_cast<uint8_t>(h & 0xFF), b[9] = static_cast<uint8_t>(h >> 8);
+        badScales += !readBack(b, back);
+    }
+    CHECK(badScales == 5u);
+    // small parts no writer makes: their squares past 1, or -32768 (bytes 1 to 6)
+    auto withSmall = [&](int16_t x, int16_t y, int16_t z) {
+        std::vector<uint8_t> b = bytes;
+        const int16_t s[3] = {x, y, z};
+        std::memcpy(b.data() + 1, s, sizeof s);
+        return b;
+    };
+    CHECK(!readBack(withSmall(32767, 32767, 32767), back) && !readBack(withSmall(-32768, 0, 0), back));
+    CHECK(readBack(withSmall(0, 0, 0), back));   // (the identity turn is one a writer makes)
+    // cut short anywhere
+    unsigned cut = 0;
+    for (size_t n = 0; n < bytes.size(); ++n)
+        cut += !readBack(std::vector<uint8_t>(bytes.begin(), bytes.begin() + static_cast<ptrdiff_t>(n)), back);
+    CHECK(cut == bytes.size());
     // a layout that takes bones is not one that takes matrices
     ss::Shape a, b;
     ss::bone(a, m), ss::matrix(b, m);

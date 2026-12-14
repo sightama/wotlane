@@ -392,6 +392,22 @@ namespace wotm::scenestream
                 q[i] = static_cast<float>(t.small[k++]) * kTurnStep, sum += q[i] * q[i];
         q[t.largest] = std::sqrt(std::max(0.f, 1.f - sum));
     }
+    // a turn some writer makes: its largest part one of four, its scale a finite half not below zero, its small parts within 16 bits'
+    // symmetric range and their squares not past 1
+    inline bool turnReadable(const Turn &t)
+    {
+        if (t.largest > 3 || t.scale >= 0x7C00u)
+            return false;
+        float sum = 0.f;
+        for (const int16_t v : t.small)
+        {
+            if (v == std::numeric_limits<int16_t>::min())
+                return false;
+            const float f = static_cast<float>(v) * kTurnStep;
+            sum += f * f;
+        }
+        return sum <= 1.f;
+    }
     // the 3 x 3 part a turn stands for
     inline void turnMatrix(const Turn &t, float (&r)[3][3])
     {
@@ -495,17 +511,23 @@ namespace wotm::scenestream
         }
         h[3][3] = 1.f;
     }
+    // an affine matrix whose halves are within kTurnSlack * s of a turn per element (s its scale)
+    inline bool turnByHalves(const Matrix &m)
+    {
+        Matrix h;
+        affineQuantized(m, h);
+        Turn th;
+        return turnOf(h, th) && turnError(h, th) <= kTurnSlack * fromHalf(th.scale);
+    }
     // How a bone goes (bone): 0 whole, 1 affine (as matrix's flag byte says), 2 as a turn. Whether it is a turn is decided on its halves,
-    // which a bone that went affine reads back as, so it goes affine again; a turn read back is a turn again, and its turn is the same
-    // (turnOf keeps it so; checked here). A bone whose turn is not that sure goes whole: read back, it decides the same
+    // which a bone that went affine reads back as, so it goes affine again. A turn goes as one only if it reads back as a bone that
+    // decides the same (a turn by its halves too: at subnormal scales the halves can say otherwise) with the same turn (turnOf keeps it
+    // so); a bone whose turn is not that sure goes whole: read back, it decides the same
     inline uint8_t boneMode(const Matrix &m, Turn &t)
     {
         if (!affineFits(m))
             return 0;
-        Matrix h;
-        affineQuantized(m, h);
-        Turn th;
-        if (!turnOf(h, th) || !(turnError(h, th) <= kTurnSlack * fromHalf(th.scale)))
+        if (!turnByHalves(m))
             return 1;
         if (!turnOf(m, t) || !(turnError(m, t) <= 2.f * kTurnSlack * fromHalf(t.scale)))
             return 0;
@@ -513,9 +535,10 @@ namespace wotm::scenestream
         float r[3][3];
         turnMatrix(t, r);
         for (int i = 0; i < 3; ++i)
-            back[i][0] = r[i][0], back[i][1] = r[i][1], back[i][2] = r[i][2];
+            back[i][0] = r[i][0], back[i][1] = r[i][1], back[i][2] = r[i][2], back[3][i] = fromSixteenths(toSixteenths(m[3][i]));
+        back[3][3] = 1.f;
         Turn again;
-        return turnOf(back, again) && sameTurn(again, t) ? 2 : 0;
+        return affineFits(back) && turnByHalves(back) && turnOf(back, again) && sameTurn(again, t) ? 2 : 0;
     }
 
     // A bone of a skinned item's palette: a mode byte, then as matrix after its flag byte (0 whole, 1 affine), or (2) a turn and its
@@ -540,7 +563,7 @@ namespace wotm::scenestream
         sixteenths(a, m[3][0]), sixteenths(a, m[3][1]), sixteenths(a, m[3][2]);
         if constexpr (kReading<A>)
         {
-            if (t.largest > 3)
+            if (!turnReadable(t))
                 return a.fail();
             float r[3][3];
             turnMatrix(t, r);
