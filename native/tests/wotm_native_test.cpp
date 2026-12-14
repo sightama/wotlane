@@ -7141,6 +7141,136 @@ TEST(levelpatch_props_refusals)
     }
 }
 
+// Malformed prop hierarchies: a cycle must terminate in O(V) with each node visited once, an over-long chain (depth > 16) stops
+// cleanly, and a model with more than 1024 collision chains is refused with the arena rolled back
+TEST(levelpatch_props_malformed_chains)
+{
+    // 1. Cyclic prop: g0 -> [g1, vol], g1 -> [g0, g0, vol]; visited set keeps it to 1 path instead of exponential duplication
+    {
+        PropStage ps;
+        PatchRam p(ps.s.im);
+        MiniProp m;
+        m.alloc(0x10, 16);
+        m.obj = m.addObject(0, true);
+        const uint32_t vol = m.addBoxVol(20, 20, 40);
+        const uint32_t g1 = m.addGroup({vol, vol, vol}, 3);   // children patched into cycle below
+        const uint32_t g0 = m.addGroup({m.obj, g1, vol}, 3);
+        // g1[0] = g0, g1[1] = g0, g1[2] = vol (already relocated via ptr[0])
+        m.w32(g1 + 0x20, lp::kBase + g0);
+        m.w32(g1 + 0x24, lp::kBase + g0);
+        m.finishHeader(g0);
+        PropMem pm;
+        pm.put("CYCLIC", "CYCLIC.NGP", m.ngp);
+        pm.put("CYCLIC", "CYCLIC.PTR", m.ptrBytes());
+        pm.putText("CYCLIC", "prop.json",
+                   "{\"format\": 1, \"model\": \"CYCLIC\", \"stage\": \"CENTRAL\", \"textures\": [{\"slot\": 0, \"texId\": 7}]}");
+        const lp::Result r = p.run("{\"props\": [{\"model\": \"CYCLIC\", \"pos\": [300, 300, 0]}]}", ps.opt(pm));
+        CHECK(r.stats.at("props") == 1 && r.stats.at("prop paths") == 1);
+    }
+    // 2. Over-long chain (depth 20 > 16): stops cleanly at depth cap without hanging or adding a broken path
+    {
+        PropStage ps;
+        PatchRam p(ps.s.im);
+        MiniProp m;
+        m.alloc(0x10, 16);
+        m.obj = m.addObject(0, true);
+        uint32_t cur = m.addBoxVol(20, 20, 40);
+        for (int d = 0; d < 20; ++d) cur = m.addGroup({cur}, 3);
+        const uint32_t root = m.addGroup({m.obj, cur}, 3);
+        m.finishHeader(root);
+        PropMem pm;
+        pm.put("DEEP", "DEEP.NGP", m.ngp);
+        pm.put("DEEP", "DEEP.PTR", m.ptrBytes());
+        pm.putText("DEEP", "prop.json",
+                   "{\"format\": 1, \"model\": \"DEEP\", \"stage\": \"CENTRAL\", \"textures\": [{\"slot\": 0, \"texId\": 7}]}");
+        const lp::Result r = p.run("{\"props\": [{\"model\": \"DEEP\", \"pos\": [300, 300, 0]}]}", ps.opt(pm));
+        CHECK(r.stats.at("props") == 1 && !r.stats.count("prop paths"));
+    }
+    // 3. Over-cap prop (1025 distinct collision leaves > 1024 cap): model refused and arena rolled back
+    {
+        PropStage ps;
+        PatchRam p(ps.s.im);
+        const std::vector<uint8_t> before = p.ram;
+        MiniProp m;
+        m.alloc(0x10, 16);
+        m.obj = m.addObject(0, true);
+        std::vector<uint32_t> kids{m.obj};
+        for (int i = 0; i < 1025; ++i) kids.push_back(m.addBoxVol(5, 5, 5));
+        const uint32_t root = m.addGroup(kids, 3);
+        m.finishHeader(root);
+        PropMem pm;
+        pm.put("HUGE", "HUGE.NGP", m.ngp);
+        pm.put("HUGE", "HUGE.PTR", m.ptrBytes());
+        pm.putText("HUGE", "prop.json",
+                   "{\"format\": 1, \"model\": \"HUGE\", \"stage\": \"CENTRAL\", \"textures\": [{\"slot\": 0, \"texId\": 7}]}");
+        const lp::Result r = p.run("{\"props\": [{\"model\": \"HUGE\", \"pos\": [300, 300, 0]}]}", ps.opt(pm));
+        CHECK(r.stats.at("skipped") == 1 && !r.stats.count("props") && r.arenaTop == lp::kArena);
+        CHECK(lpLogHas(r, "more than 1024 collision leaves"));
+        (void)before;
+    }
+}
+
+// Runtime texId scans (loadedTexIds / maxLoadedTexId): retail 14-slot fileStatus and 32-slot bigfight FileTable, including size-0 stop
+TEST(levelpatch_texid_scans)
+{
+    auto writeTexFile = [](std::vector<uint8_t> &ram, uint32_t base, const std::vector<uint16_t> &ids, uint16_t garbageAfterZero) {
+        auto w16 = [&](uint32_t a, uint16_t v) { std::memcpy(&ram[a], &v, 2); };
+        auto w32 = [&](uint32_t a, uint32_t v) { std::memcpy(&ram[a], &v, 4); };
+        w32(base + 4, 1);   // packets start at base + 16
+        uint32_t off = base + 16;
+        for (uint16_t id : ids)
+        {
+            w32(off, 2u << 2);   // size: 2 qwords = 32 bytes
+            w16(off + 8, id);
+            off += 32;
+        }
+        // terminator packet (size == 0) followed by garbage with a high texId that must not be read
+        w32(off, 0);
+        w16(off + 8, 9);   // last valid header id before breaking on size == 0
+        w32(off + 32, 2u << 2);
+        w16(off + 32 + 8, garbageAfterZero);
+        return off + 64;
+    };
+    // 1. Retail 14-slot fileStatus
+    {
+        std::vector<uint8_t> ram(64u << 20);
+        auto w32 = [&](uint32_t a, uint32_t v) { std::memcpy(&ram[a], &v, 4); };
+        constexpr uint32_t fs = wotm::sym::fileStatus;
+        const uint32_t t0 = 0x100000, t1 = writeTexFile(ram, t0, {5, 12, 7}, 950);
+        const uint32_t t2 = writeTexFile(ram, t1, {80, 120}, 960);
+        const uint32_t r0 = 0x120000, r1 = writeTexFile(ram, r0, {210}, 970);
+        ram[fs + 0x38] = 2;   // 2 .TEX files
+        w32(fs + 0, t0), w32(fs + 4, t1), w32(fs + 8, t2);
+        ram[fs + 0xB0] = 1;   // 1 .RTX file
+        w32(fs + 0x78, r0), w32(fs + 0x7C, r1);
+        const std::vector<uint32_t> stageIds = lp::loadedTexIds(ram.data());
+        CHECK((stageIds == std::vector<uint32_t>{5, 7, 9, 12}));
+        CHECK(lp::maxLoadedTexId(ram.data()) == 210);
+    }
+    // 2. 32-slot bigfight FileTable (slot 15 past retail's 14-slot cap)
+    {
+        std::vector<uint8_t> ram(64u << 20);
+        auto w32 = [&](uint32_t a, uint32_t v) { std::memcpy(&ram[a], &v, 4); };
+        w32(wotm::bigfight::kBase, wotm::bigfight::kMarker);
+        const uint32_t texArr = wotm::bigfight::FileTable::arrayAt(wotm::bigfight::Kind::kTex);
+        const uint32_t resArr = wotm::bigfight::FileTable::arrayAt(wotm::bigfight::Kind::kRes);
+        uint32_t cur = 0x100000;
+        for (uint32_t i = 0; i < 16; ++i)
+        {
+            w32(texArr + 4 * i, cur);
+            cur = writeTexFile(ram, cur, {uint16_t(10 + i * 20)}, 990);
+        }
+        w32(texArr + 4 * 16, cur);
+        w32(wotm::bigfight::FileTable::countAt(wotm::bigfight::Kind::kTex), 16);
+        const uint32_t r0 = 0x180000, r1 = writeTexFile(ram, r0, {340}, 995);
+        w32(resArr, r0), w32(resArr + 4, r1);
+        w32(wotm::bigfight::FileTable::countAt(wotm::bigfight::Kind::kRes), 1);
+        const std::vector<uint32_t> stageIds = lp::loadedTexIds(ram.data());
+        CHECK((stageIds == std::vector<uint32_t>{9, 10}));
+        CHECK(lp::maxLoadedTexId(ram.data()) == 340);
+    }
+}
+
 TEST(levelpatch_cuts_vehicle_links)
 {
     Stage s;

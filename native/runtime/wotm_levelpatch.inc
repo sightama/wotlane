@@ -19,11 +19,9 @@
 // WOTM_LEVELPATCH=0 turns patches off; =2 also logs each collision path redone and "no patch" for every stage load.
 // WOTM_LEVELPATCH_SHALLOW=1: shallow copies (diagnostic). WOTM_LEVELPATCH_DUMP=<path>: after a patch, the image to <path> and the
 // arena to <path>.arena.
-#include "wotm_fileview.hpp"
 #include "wotm_levelpatch.hpp"
 #include <fstream>
 #include <mutex>
-#include <set>
 
 namespace wotm_levelpatch
 {
@@ -41,70 +39,6 @@ void clearPropTex()
 {
     const std::lock_guard<std::mutex> lk(g_propTexMu);
     g_propTex.clear();
-}
-
-struct RawRam
-{
-    const uint8_t *p;
-    uint8_t u8(uint32_t a) const { return p[a & wotm::guestmem::kRamMask]; }
-    uint16_t u16(uint32_t a) const { uint16_t v; std::memcpy(&v, p + (a & wotm::guestmem::kRamMask), 2); return v; }
-    uint32_t u32(uint32_t a) const { uint32_t v; std::memcpy(&v, p + (a & wotm::guestmem::kRamMask), 4); return v; }
-};
-
-// texIds of the loaded stage .TEX (file 0 in FileView): not relocated by texmRelocate, so the packet ids match the disc
-std::vector<uint32_t> loadedTexIds(const RawRam &ram)
-{
-    std::set<uint32_t> ids;
-    const wotm::FileView<RawRam> fv(ram);
-    if (fv.count(0) < 1)
-        return {};
-    const uint32_t a = fv.addr(0, 0) & 0x0FFFFFFFu, b = fv.addr(0, 1) & 0x0FFFFFFFu;
-    if (!a || b <= a || b - a > 0x1000000u || b > lp::kArenaEnd)
-        return {};
-    uint32_t off = a + 16 * ram.u32(a + 4);
-    for (int n = 0; off + 16 <= b && n < 4096; ++n)
-    {
-        ids.insert(ram.u16(off + 8));
-        const uint32_t size = ram.u32(off);
-        if (!size)
-            break;
-        const uint32_t next = off + (size >> 2) * 16;
-        if (next <= off)
-            break;
-        off = next;
-    }
-    return std::vector<uint32_t>(ids.begin(), ids.end());
-}
-
-// Largest texId across all loaded .TEX and .RTX files (FileView covers both retail 14-slot fileStatus and bigfight 32-slot tables)
-uint32_t maxLoadedTexId(const RawRam &ram)
-{
-    const wotm::FileView<RawRam> fv(ram);
-    uint32_t mx = 0;
-    for (const int kind : {0, 2})
-    {
-        const int n = std::min(fv.count(kind), fv.slots());
-        for (int i = 0; i < n; ++i)
-        {
-            const uint32_t a = fv.addr(kind, i) & 0x0FFFFFFFu, nx = fv.addr(kind, i + 1) & 0x0FFFFFFFu;
-            if (!a || a + 16 > lp::kArenaEnd)
-                continue;
-            const uint32_t b = std::min<uint32_t>(nx > a && nx - a <= 0x1000000u ? nx : a + 0x1000000u, lp::kArenaEnd);
-            uint32_t off = a + 16 * ram.u32(a + 4);
-            for (int k = 0; off + 16 <= b && k < 4096; ++k)
-            {
-                mx = std::max<uint32_t>(mx, ram.u16(off + 8));
-                const uint32_t size = ram.u32(off);
-                if (!size)
-                    break;
-                const uint32_t next = off + (size >> 2) * 16;
-                if (next <= off)
-                    break;
-                off = next;
-            }
-        }
-    }
-    return mx;
 }
 
 bool readHostFile(const std::filesystem::path &p, std::vector<uint8_t> &out)
@@ -255,11 +189,16 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
     };
     if (v.get("props"))
     {
-        const RawRam rram{rdram};
-        opt.props.texIds = loadedTexIds(rram);
-        opt.props.nextOwnTex = maxLoadedTexId(rram) + 1;
+        opt.props.texIds = lp::loadedTexIds(rdram);
+        // Own texIds start past the largest loaded .TEX/.RTX id at stage dbInitDb; assumes no .TEX/.RTX loads later in the same stage.
+        opt.props.nextOwnTex = lp::maxLoadedTexId(rdram) + 1;
         for (uint32_t b = 0; b < 15; ++b)
-            opt.props.bins[b] = {rram.u32(wotm::sym::texAllBins + 8 * b), rram.u32(wotm::sym::texAllBins + 8 * b + 4)};
+        {
+            uint32_t cnt = 0, sz = 0;
+            std::memcpy(&cnt, rdram + ((wotm::sym::texAllBins + 8 * b) & wotm::guestmem::kRamMask), 4);
+            std::memcpy(&sz, rdram + ((wotm::sym::texAllBins + 8 * b + 4) & wotm::guestmem::kRamMask), 4);
+            opt.props.bins[b] = {cnt, sz};
+        }
         opt.props.texInfoAddr = wotm::sym::texInfo;
     }
     const lp::Result r = lp::apply(rdram, v, opt);
@@ -289,6 +228,8 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
     std::fprintf(stderr, "[levels] %s <- %s (%s): %s\n", stage.c_str(), mod.c_str(), rel.c_str(), summary.empty() ? "nothing changed" : summary.c_str());
     for (const std::string &l : r.log)
         std::fprintf(stderr, "[levels]   %s\n", l.c_str());
+    if (v.get("props"))
+        std::fprintf(stderr, "[levels]   props: nextOwnTex %u (%zu stage .TEX ids)\n", opt.props.nextOwnTex, opt.props.texIds.size());
     if (r.stats.count("props"))
         std::fprintf(stderr, "[levels]   props: arena %u of %u bytes used; load ends at 0x%07X (%u KB below the arena)\n",
                      r.arenaTop - lp::kArena, lp::kArenaEnd - lp::kArena, loadEnd, loadEnd < lp::kArena ? (lp::kArena - loadEnd) / 1024 : 0);

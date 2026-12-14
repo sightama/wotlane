@@ -3,6 +3,7 @@
 #include "wotm_levelpatch.hpp"
 
 #include "wotm_detmath.hpp"
+#include "wotm_fileview.hpp"
 #include "wotm_guestmem.hpp"
 
 #include <algorithm>
@@ -2526,16 +2527,23 @@ std::string loadPropModel(const PropReadFn &readFile, const std::string &model, 
     return "";
 }
 
-// Node chains from a prop's root down to each collision leaf (op 10, 11, 42), pre-order in slot order (lvl.py _prop_chains)
-void propChains(const Stage &st, uint32_t n, std::vector<uint32_t> &chain, std::vector<std::vector<uint32_t>> &out, int depth)
+// Node chains from a prop's root down to each collision leaf (op 10, 11, 42), pre-order in slot order (lvl.py _prop_chains).
+// `seen` prevents cycles and exponential DAG fan-outs; `kMaxPropChains` caps total collision chains per model.
+constexpr size_t kMaxPropChains = 1024;
+void propChains(const Stage &st, uint32_t n, std::vector<uint32_t> &chain, std::vector<std::vector<uint32_t>> &out,
+                std::unordered_set<uint32_t> &seen, int depth)
 {
-    if (depth > 16) return;
+    if (depth > 16 || !seen.insert(n).second) return;
     const uint32_t o = st.op(n);
     chain.push_back(n);
     if (o == COLL_VOL || o == 11 || o == POLY_COLL)
+    {
+        if (out.size() >= kMaxPropChains)
+            throw PatchError(fmt("more than %zu collision leaves", kMaxPropChains));
         out.push_back(chain);
+    }
     else
-        for (uint32_t c : st.children(n)) propChains(st, c, chain, out, depth + 1);
+        for (uint32_t c : st.children(n)) propChains(st, c, chain, out, seen, depth + 1);
     chain.pop_back();
 }
 
@@ -2796,7 +2804,11 @@ void applyProps(Stage &st, const PropEnv &env, const json::Value &patch, std::ve
                 for (uint32_t o : pm.states) sroots.push_back(at + o);
             else
                 sroots.push_back(root);
-            for (uint32_t r : sroots) propChains(st, r, chain, chains, 0);
+            for (uint32_t r : sroots)
+            {
+                std::unordered_set<uint32_t> seen;
+                propChains(st, r, chain, chains, seen, 0);
+            }
             const uint32_t nSt = uint32_t(sroots.size());
             std::vector<PropMade> mine;
             std::vector<std::pair<std::vector<std::pair<uint32_t, uint32_t>>, bool>> skyJobs;
@@ -2851,7 +2863,11 @@ void applyProps(Stage &st, const PropEnv &env, const json::Value &patch, std::ve
                     }
                     instChains.clear();
                     std::vector<uint32_t> c0;
-                    for (uint32_t r : instRoots) propChains(st, r, c0, instChains, 0);
+                    for (uint32_t r : instRoots)
+                    {
+                        std::unordered_set<uint32_t> seen;
+                        propChains(st, r, c0, instChains, seen, 0);
+                    }
                 }
                 if (dstr)
                 {
@@ -3061,7 +3077,70 @@ void applyProps(Stage &st, const PropEnv &env, const json::Value &patch, std::ve
     for (const std::string &s : summary) sum += (sum.empty() ? "" : ", ") + s;
     st.log.push_back(fmt("props: %s; %u bytes of the arena", sum.c_str(), st.arenaTop - start));
 }
+struct RawRam
+{
+    const uint8_t *p;
+    uint8_t u8(uint32_t a) const { return p[a & kRamMask]; }
+    uint16_t u16(uint32_t a) const { uint16_t v; std::memcpy(&v, p + (a & kRamMask), 2); return v; }
+    uint32_t u32(uint32_t a) const { uint32_t v; std::memcpy(&v, p + (a & kRamMask), 4); return v; }
+};
 } // namespace
+
+std::vector<uint32_t> loadedTexIds(const uint8_t *ram)
+{
+    std::set<uint32_t> ids;
+    const RawRam r{ram};
+    const wotm::FileView<RawRam> fv(r);
+    if (fv.count(0) < 1)
+        return {};
+    const uint32_t a = fv.addr(0, 0) & kMask, b = fv.addr(0, 1) & kMask;
+    if (!a || b <= a || b - a > 0x1000000u || b > kArenaEnd)
+        return {};
+    uint32_t off = a + 16 * r.u32(a + 4);
+    for (int n = 0; off + 16 <= b && n < 4096; ++n)
+    {
+        ids.insert(r.u16(off + 8));
+        const uint32_t size = r.u32(off);
+        if (!size)
+            break;
+        const uint32_t next = off + (size >> 2) * 16;
+        if (next <= off)
+            break;
+        off = next;
+    }
+    return std::vector<uint32_t>(ids.begin(), ids.end());
+}
+
+uint32_t maxLoadedTexId(const uint8_t *ram)
+{
+    const RawRam r{ram};
+    const wotm::FileView<RawRam> fv(r);
+    uint32_t mx = 0;
+    for (const int kind : {0, 2})
+    {
+        const int n = std::min(fv.count(kind), fv.slots());
+        for (int i = 0; i < n; ++i)
+        {
+            const uint32_t a = fv.addr(kind, i) & kMask, nx = fv.addr(kind, i + 1) & kMask;
+            if (!a || a + 16 > kArenaEnd)
+                continue;
+            const uint32_t b = std::min<uint32_t>(nx > a && nx - a <= 0x1000000u ? nx : a + 0x1000000u, kArenaEnd);
+            uint32_t off = a + 16 * r.u32(a + 4);
+            for (int k = 0; off + 16 <= b && k < 4096; ++k)
+            {
+                mx = std::max<uint32_t>(mx, r.u16(off + 8));
+                const uint32_t size = r.u32(off);
+                if (!size)
+                    break;
+                const uint32_t next = off + (size >> 2) * 16;
+                if (next <= off)
+                    break;
+                off = next;
+            }
+        }
+    }
+    return mx;
+}
 
 Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
 {

@@ -300,6 +300,46 @@ handle, the `TRANSLATE`/`ROTATE` that `python tools/lvl.py objects <STAGE>` prin
 - Objects that sit on a building (roof tanks, items on its sidewalk) are pickups of their own: move or delete them in the same patch.
 - Traffic and pedestrians follow their own paths, never the collision, so the patch cuts those paths around each collision box in its
   new place: a vehicle link whose lane crosses a box is removed both ways, and a pedestrian segment keeps its free parts.
+- `peds` (beside `objects`): the stage's pedestrians.
+  ```json
+  "peds": {
+    "segments": [{"a": [-300, 0, 0], "b": [300, 0, 0], "width": 5}],
+    "groups": [{"handle": "0xA00640", "from": [487.0, -50.0, 0.0], "pos": [480, 100, 0], "count": 30},
+               {"handle": "0xA00670", "from": [-29.6, -350.0, 0.0], "delete": true},
+               {"pos": [470, -200, 0], "count": 40}]
+  }
+  ```
+  `segments` replaces the stage's pedestrian net (`.PED`) with these sidewalks, at most 127 (`a` and `b` are the ends, `width` 1..255,
+  the lane is `width * 10` to each side). A group with `handle` and `from` (`python tools/lvl.py peds <STAGE>`) edits one of the disc's
+  (`pos` moves it, `count` 1..255 changes its size, `delete` removes it); one with no `handle` adds a new group; `"off": true` removes
+  every group of the disc. A stage holds at most 20 groups, and a stage with no pedestrian net refuses groups. Each group walks the
+  segment of the nearest node, logged as `pedestrians: group ... walks a-b (N long)` plus any unused segments (also without `peds` at
+  `WOTM_LEVELPATCH=2`).
+- `props` (beside `objects`): new static, terrain, destructible or sky models built from Blender `.glb` files.
+  ```json
+  "props": [
+    {"id": "tower1", "model": "TOWER", "pos": [845.9, 1003.2, 0.5], "heading": 90},
+    {"model": "SKYDOME", "sky": true},
+    {"model": "CLOUDS", "sky": "clouds"}
+  ]
+  ```
+  Each `model` lives in `mods/<mod>/props/<MODEL>/` of the same mod as the JSON (any case), built by
+  `python tools/lvlprop.py build <in.glb> mods/<mod>/props/<MODEL> --stage <STAGE>`: `prop.json`, `<MODEL>.NGP` and `<MODEL>.PTR`
+  (plus `<MODEL>_T<slot>.png` for own textures). Entries take `pos` and optional `heading`, `pitch` and `roll` (degrees,
+  `Rx(pitch) * Ry(roll) * Rz(heading)`). Each model is placed once in the 4 MB arena (0x80-aligned), with `hull_*` convex hulls or
+  `coll_*` triangle meshes (up to 16384 triangles per mesh; at most 1024 collision leaves per model) filed in the collision grid and
+  cutting traffic and pedestrian paths around them.
+  - **Own textures:** non-`tex<N>` image materials ship as a CT32 packet (up to 128 a side) in the prop's `.NGP` plus the full PNG next
+    to `prop.json`. The loader assigns a free `texId` past the loaded stage/monster textures (below 999) and the smallest VRAM bin that
+    fits, and the native renderer draws the full PNG in place of the game's CT32 copy (`wotmPropTexture`).
+  - **Destructible props and smoke:** `state1_*`..`state3_*` meshes make a multi-state destructible prop (`--strength 1..5`: 10, 50,
+    100, 150 or 250 hit points; one Interactives slot per placed instance), `state<N>_debris_*` throws debris chunks (`ActDebris`), and
+    `state<N>_smoke*` empties add per-instance `PART_EMITTER` smoke nodes (up to 8 per state).
+  - **Sky:** `"sky": true` replaces the stage's sky dome `OBJECT`s (id 2, outside the cloud `CHAR_INSTANCE`), and `"sky": "clouds"`
+    replaces the cloud layer under the sky's `CHAR_INSTANCE` (no `pos`, non-destructible models only).
+  - Refused cleanly with a `[levels]` line and no arena bytes kept: a missing model or one built for another stage, a `texId` absent
+    from the stage's `.TEX` or unused by any stage `OBJECT`, an image larger than every texture bin, an entry whose box leaves the
+    collision grid, or a model that exceeds the arena, the Interactives cap or the 1024 collision-leaf cap.
 - `grid` (beside `objects`): a bigger collision grid, `{"min": [x, y], "max": [x, y]}`, holding the disc's one, at most 65536 cells of
   200 units. The game collides, shoots and sees only inside the grid. It runs before the entries.
 - `walls` (beside `objects`): `"walls": "off"` turns the stage's invisible boundary walls off (CENTRAL and VEGAS have four, CAPITOL two).
@@ -310,8 +350,8 @@ handle, the `TRANSLATE`/`ROTATE` that `python tools/lvl.py objects <STAGE>` prin
   sets the draw distance and the fog in world units (the fog's start and end, and its top value, 1 to 255); a field left out keeps the
   stage's own. They are read when the fight is set up, before the stage loads (`wotm::levelpatch::infoFor`), and a value out of
   range is left out with a `[levels]` line.
-- Not loaded yet in this fork: `props` (Blender models, terrain, sky), `peds`, upstream's custom stage registry and the F10 reload. A
-  patch that has them applies the rest; `tools/lvl.py patch` and the level editor already read and write them.
+- Not loaded yet in this fork: upstream's custom stage registry (`stages/<id>/stage.json` with `PTS/<ID>.*` spawns and nets) and the
+  offline F10 reload.
 
 Check before playing: `python tools/lvl.py patch CENTRAL mods/<mod>/levels/CENTRAL.json` applies the patch to the disc's image, prints
 what changed and checks the collision of the result. The game applies the same patch with the same bytes (`native/wotm_levelpatch.cpp`;
