@@ -4492,8 +4492,10 @@ TEST(shadow_key_ignores_last_bits_and_sees_real_moves)
 TEST(shadow_key_rounds_alike_in_every_rounding_mode)
 {
     namespace sk = wotm::shadowkey;
-    volatile float in[] = {2.3f, -2.3f, 2.7f, -2.7f, 0.2f, -0.2f};   // volatile: no rounding folded at compile time
-    const int64_t want[] = {2, -2, 3, -3, 0, 0};
+    // halves round up; the largest float under a half, and floats past 2^23 (all integers, odd ones included), stay exact
+    volatile float in[] = {2.3f, -2.3f, 2.7f, -2.7f, 0.2f, -0.2f, 0.5f, -0.5f, 1.5f, -1.5f, 0.49999997f, 8388608.0f, 8388609.0f,
+                           -8388609.0f, 16777215.0f};   // volatile: no rounding folded at compile time
+    const int64_t want[] = {2, -2, 3, -3, 0, 0, 1, 0, 2, -1, 0, 8388608, 8388609, -8388609, 16777215};
     const int saved = std::fegetround();
     for (const int mode : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO})
     {
@@ -4585,6 +4587,9 @@ TEST(gpumesh_both_vertex_shaders_skin_with_the_shared_snippet)
     {
         CHECK(src.find(WOTM_GPUMESH_SKIN) != std::string::npos);
         CHECK(src.find("vec3 bxf(") == src.rfind("vec3 bxf("));   // declared once
+        CHECK(src.find("skin() : mPos") != std::string::npos);   // and called
+        const std::string es = wotm_glsl::forTarget(src.c_str(), true);   // the page's WebGL2 form
+        CHECK(es.rfind("#version 300 es\n", 0) == 0 && es.find(WOTM_GPUMESH_SKIN) != std::string::npos);
     }
 }
 

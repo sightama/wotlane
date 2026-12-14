@@ -119,7 +119,7 @@ function silcheckSum(lines) {
     .filter(([, m]) => m).map(([l, m]) => ({ line: l, worst: Number(m[1]), over: Number(m[2]) }));
   if (!sils.length) return null;
   const worst = sils.reduce((a, s) => (s.over > a.over ? s : a));
-  return { sils: sils.length, mean: sils.reduce((a, s) => a + s.over, 0) / sils.length, median: median(sils.map((s) => s.over)), worst: worst.over, worstLevels: Math.max(...sils.map((s) => s.worst)),
+  return { sils: sils.length, mean: sils.reduce((a, s) => a + s.over, 0) / sils.length, median: median(sils.map((s) => s.over)), worst: worst.over, worstLevels: sils.reduce((a, s) => (s.worst > a ? s.worst : a), 0),
            worstLine: worst.line.replace(/^[\d.]+s /, '') };
 }
 
