@@ -114,6 +114,15 @@ inline bool canAddMonster(uint32_t numSlots, bool past16)
     return !past16 || numSlots < kMaxSlots24;
 }
 
+// Shell::LoadLevelFiles -> initProgressBar(n): the load bar's five phase arrays hold 20 floats each (0x7B2E98..0x7B3028, then their
+// counts), and initProgressBar writes 2n, n + 1 and n + 10 of them with no bound. The collision grid's node pool starts at 0x7B3050,
+// so with n = 21 the last phase overwrites the pool's first link and the grid loses its free list: no _cs goes into the grid again
+// and no attack finds a monster. In a past-16 fight the bar is built for 10 files, the most every phase holds.
+constexpr uint32_t kProgressBarPhase4 = 0x7B2FD8u;
+constexpr uint32_t kColGridNodePool = 0x7B3050u;
+constexpr int kMaxProgressBarFiles = 10;
+inline int progressBarFiles(int n, bool past16) { return past16 && n > kMaxProgressBarFiles ? kMaxProgressBarFiles : n; }
+
 // Gate for g_wotmSlotsPast16 (WOTM_PAST16=1): only valid in a 128 MB runtime with constructed extra slots, armed at match setup when
 // the fight writes past index 15 of m_slots (monsters > 16) or m_monsters (AIs > 12, via needsPast16) and every active per-monster
 // table can hold the count, turned on at InitBeforeDbLoad on the game thread before slot 0 forms, and cleared on fight teardown
@@ -131,10 +140,8 @@ struct Past16Gate
     // Maximum monsters every active table outside TheGame can hold for `players` human game slots (1..4).
     // Without widened tables (or without WOTM_PAST16=1 / 128 MB RAM), stays at maxMonsters(players) (<= 16).
     // With widened tables, AIs live at m_monsters[4 + ai] and the remapped entries end at m_monsters[23], so at most kMaxPast16Ais
-    // (20) AIs; Past16Costumes' 23 AI-path entries hold that count with split4's load-path extra players. Fights stop at
-    // kMaxPast16Monsters (20) for every player count: 21 to 24 slots form, but their monsters barely fight and rounds never end (TODO.md).
+    // (20) AIs: players + 20 (21 to 24). Past16Costumes' 23 AI-path entries hold that count with split4's load-path extra players.
     static constexpr int kMaxPast16Ais = int(kMaxSlots24) - 4;
-    static constexpr int kMaxPast16Monsters = 20;
     static int tableCap(int players, uint32_t bytes, bool flagRequested, bool widenedTables)
     {
         const int p = players < 1 ? 1 : players > 4 ? 4 : players;
@@ -142,7 +149,7 @@ struct Past16Gate
             return maxMonsters(p);
         const int loadExtra = p >= 3 ? p - 2 : 0;
         const int maxAis = std::min(kCostumeAiCap - loadExtra, kMaxPast16Ais);
-        return std::min<int>(p + maxAis, kMaxPast16Monsters);
+        return std::min<int>(p + maxAis, int(kMaxSlots24));
     }
 
     // True when the fight writes past index 15 of either m_slots[0..15] (monsters > 16) or m_monsters[0..15] (AIs live at
