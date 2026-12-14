@@ -21,6 +21,8 @@ environment variables override the file):
   COPY_VM_STATE_DIR       directory for the monthly usage ledger (default /var/lib/wotlane/copy-vm)
   COPY_VM_FALLBACK        optional spare VM (<instance> or <zone>/<instance>) tried after failures
   COPY_VM_FALLBACK_AFTER  consecutive primary start failures before trying fallback (default 2)
+  COPY_VM_SINCE           optional UTC time (YYYY-MM-DDTHH:MM:SSZ) the VM became the copy VM: running time before it never counts
+                          (a VM adopted while already running: GCE reports its last start, from before the adoption)
   COPY_VM_CURL_TIMEOUT    max seconds per HTTP request (default 8)
   COPY_VM_METADATA_URL    metadata token endpoint (default GCE metadata server)
   COPY_VM_COMPUTE_URL     Compute Engine API base URL (default https://compute.googleapis.com/compute/v1)
@@ -81,6 +83,7 @@ env_compute_url=${COPY_VM_COMPUTE_URL+set}
 env_fallback=${COPY_VM_FALLBACK+set}
 env_fallback_after=${COPY_VM_FALLBACK_AFTER+set}
 env_curl_timeout=${COPY_VM_CURL_TIMEOUT+set}
+env_since=${COPY_VM_SINCE+set}
 
 config_file=${cli_config:-${COPY_VM_CONFIG:-/etc/wotlane/copy-vm.conf}}
 if [ -n "$cli_config" ] && [ ! -r "$cli_config" ]; then
@@ -116,6 +119,7 @@ if [ -r "$config_file" ]; then
             COPY_VM_FALLBACK)       [ -n "$env_fallback" ]       || COPY_VM_FALLBACK=$val ;;
             COPY_VM_FALLBACK_AFTER) [ -n "$env_fallback_after" ] || COPY_VM_FALLBACK_AFTER=$val ;;
             COPY_VM_CURL_TIMEOUT)   [ -n "$env_curl_timeout" ]   || COPY_VM_CURL_TIMEOUT=$val ;;
+            COPY_VM_SINCE)          [ -n "$env_since" ]         || COPY_VM_SINCE=$val ;;
         esac
     done <"$config_file"
 fi
@@ -129,6 +133,7 @@ metadata_url=${COPY_VM_METADATA_URL:-http://metadata.google.internal/computeMeta
 compute_url=${COPY_VM_COMPUTE_URL:-https://compute.googleapis.com/compute/v1}
 fallback=${COPY_VM_FALLBACK:-}
 fallback_after=${COPY_VM_FALLBACK_AFTER:-2}
+since=${COPY_VM_SINCE:-}
 curl_timeout=${COPY_VM_CURL_TIMEOUT:-8}
 now=${COPY_VM_NOW:-$(date -u +%s)}
 
@@ -147,6 +152,19 @@ valid_gce_name "$project"  || die_usage "invalid COPY_VM_PROJECT: $project"
 valid_gce_name "$zone"     || die_usage "invalid COPY_VM_ZONE: $zone"
 valid_gce_name "$instance" || die_usage "invalid COPY_VM_INSTANCE: $instance"
 valid_uint "$budget_hours" || die_usage "invalid COPY_VM_BUDGET_HOURS: $budget_hours"
+# a plain UTC time on one line, every field in range and the day in its month (leap years too): checked here because
+# parse_rfc3339 checks only the shape and would roll 2026-04-31 over to May 1st
+valid_since() {
+    printf '%s\n' "$1" | awk -F'[-T:Z]' '
+        NR == 1 && /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/ {
+            y = $1 + 0; m = $2 + 0; d = $3 + 0
+            leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+            maxd = (m == 2) ? (leap ? 29 : 28) : (m == 4 || m == 6 || m == 9 || m == 11) ? 30 : 31
+            ok = m >= 1 && m <= 12 && d >= 1 && d <= maxd && $4 + 0 < 24 && $5 + 0 < 60 && $6 + 0 < 60
+        }
+        END { exit(NR == 1 && ok ? 0 : 1) }'
+}
+[ -z "$since" ] || valid_since "$since" || die_usage "invalid COPY_VM_SINCE (a UTC time like 2026-12-14T02:44:26Z): $since"
 valid_uint "$fallback_after" && [ "$fallback_after" -ge 1 ] || die_usage "invalid COPY_VM_FALLBACK_AFTER: $fallback_after"
 valid_uint "$curl_timeout" && [ "$curl_timeout" -ge 1 ] || die_usage "invalid COPY_VM_CURL_TIMEOUT: $curl_timeout"
 valid_uint "$now" || die_usage "invalid COPY_VM_NOW: $now"
@@ -306,7 +324,7 @@ acquire_lock() {
 
 # Pure POSIX awk calendar helpers + ledger usage computation for the UTC month of `now`
 month_stats() {
-    awk -v now="$now" -v ledger_path="$ledger" '
+    awk -v now="$now" -v ledger_path="$ledger" -v since="$since_epoch" '
     function floor_div(a, b) {
         return (a >= 0) ? int(a / b) : -int((-a + b - 1) / b)
     }
@@ -340,6 +358,8 @@ month_stats() {
         days = floor_div(now, 86400)
         civil_ym(days)
         month_start = days_from_civil(ym_y, ym_m, 1) * 86400
+        # COPY_VM_SINCE: nothing before the VM became the copy VM counts, however its sessions were recorded
+        if (since + 0 > month_start) month_start = since + 0
         ym_str = sprintf("%04d-%02d", ym_y, ym_m)
         total = 0
         while ((getline line < ledger_path) > 0) {
@@ -775,6 +795,8 @@ try_stop_vm() {
 
 acquire_lock
 
+since_epoch=0
+[ -z "$since" ] || since_epoch=$(parse_rfc3339 "$since")
 case $cmd in
     budget)
         stats=$(month_stats)

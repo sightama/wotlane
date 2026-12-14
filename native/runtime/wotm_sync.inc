@@ -620,6 +620,7 @@ namespace wotm_sync
             ringWrite();
         if (wotmHeadless())   // no window to close: the server's copy of the fight ends with its match (exit status 3), its files whole
         {
+            wotmThinFinish();   // its last frames of drawing out first: _Exit runs no destructor and no atexit
             std::fflush(nullptr);
             std::_Exit(3);
         }

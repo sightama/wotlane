@@ -21,7 +21,8 @@ const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
                   mobile mode); the page sees pointer: coarse
   With WOTM_DRAWSTATS=1 in a variant's environment, each round also prints the game's GPU time per redraw (its timer query, when the
   browser exposes EXT_disjoint_timer_query_webgl2) and the last per-view draw breakdown of the window. With WOTM_MESHCHECK (and
-  WOTM_MSAA=0), each round sums the [meshcheck] lines of its window (GPU meshes against the CPU path in the same redraw).
+  WOTM_MSAA=0), each round sums the [meshcheck] lines of its window (GPU meshes against the CPU path in the same redraw); with
+  WOTM_SILCHECK=1, the [silcheck] lines of the page (each GPU shadow silhouette against the CPU one).
   --variant NAME:SITE[:K=V,K=V...]   a build (SITE, a web_dist folder) with extra game environment; repeatable, the A/B alternates
                   them. Default: one variant "base" on <runtime>/web_dist
   --data DIR      the disc (default <runtime>/web_data)
@@ -33,11 +34,13 @@ const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
                   total time
                   (a page built with wasm names, --profiling-funcs, shows the game's functions)
   --json FILE     the results as JSON too
+  --shot DIR      a screenshot of the page at the end of each round's window and the game's log of that window: DIR/<variant>_<n>.png
+                  and .log (n counts that variant's rounds)
 Each round is a fresh page: page load, warm-up, then the measured window. Prints one line per round and a median per variant.
 Timing runs belong under heavy-run --exclusive, in pieces of 15 minutes or less.`;
 
 function args() {
-  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false, glCalls: false, glCallsAll: false };
+  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false, glCalls: false, glCallsAll: false, shot: '', shots: {} };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -51,6 +54,7 @@ function args() {
     else if (k === '--throttle') o.throttle = Number(v());
     else if (k === '--data') o.data = v();
     else if (k === '--json') o.json = resolve(v());
+    else if (k === '--shot') o.shot = resolve(v());
     else if (k === '--profile') o.profile = true;
     else if (k === '--gl-calls') o.glCalls = true;
     else if (k === '--gl-calls-all') o.glCalls = o.glCallsAll = true;
@@ -114,6 +118,17 @@ function meshcheckSum(lines) {
   return { views: views.length, median: median(extra), worst: worst.extra, worstLine: worst.line.replace(/^[\d.]+s /, '') };
 }
 
+// The [silcheck] lines of a page (WOTM_SILCHECK with WOTM_GPUSIL: each GPU shadow silhouette read back against the CPU one):
+// silhouettes, the texels over 2 levels per silhouette as mean, median and worst, and the worst difference; null without lines
+function silcheckSum(lines) {
+  const sils = lines.map((l) => [l, l.match(/\[silcheck\] blocker -?\d+: \d+ tris, coverage [\d.]+, worst (\d+) levels, (\d+) texels over 2/)])
+    .filter(([, m]) => m).map(([l, m]) => ({ line: l, worst: Number(m[1]), over: Number(m[2]) }));
+  if (!sils.length) return null;
+  const worst = sils.reduce((a, s) => (s.over > a.over ? s : a));
+  return { sils: sils.length, mean: sils.reduce((a, s) => a + s.over, 0) / sils.length, median: median(sils.map((s) => s.over)), worst: worst.over, worstLevels: sils.reduce((a, s) => (s.worst > a ? s.worst : a), 0),
+           worstLine: worst.line.replace(/^[\d.]+s /, '') };
+}
+
 async function round(o, vr, port, browser) {
   const phone = { viewport: { width: 844, height: 390 }, deviceScaleFactor: 3, hasTouch: true, ...(o.browser === 'firefox' ? {} : { isMobile: true }) };
   const context = await browser.newContext(o.mobile ? phone : { viewport: { width: 960, height: 540 } });
@@ -156,6 +171,12 @@ async function round(o, vr, port, browser) {
     const prof = o.profile ? (await cdp.send('Profiler.stop')).profile : null;
     const top = prof ? selfTop(prof) : null, totals = prof ? totalTop(prof, 40) : null;
     const lines = await log();
+    if (o.shot) {   // after the profile: the screenshot's own work stays out of it
+      o.shots[vr.name] = (o.shots[vr.name] ?? 0) + 1;
+      mkdirSync(o.shot, { recursive: true });
+      await page.screenshot({ path: join(o.shot, `${vr.name}_${o.shots[vr.name]}.png`) });
+      writeFileSync(join(o.shot, `${vr.name}_${o.shots[vr.name]}.log`), lines.slice(a.nLines).join('\n') + '\n');
+    }
     const secs = (b.t - a.t) / 1000, frames = b.frames - a.frames, work = b.workMs - a.workMs;
     const win = lines.slice(a.nLines, b.nLines);
     const rate = redrawRate(win);
@@ -170,6 +191,7 @@ async function round(o, vr, port, browser) {
       gpuPerRedraw: gpuPerRedraw(win),
       drawLine: win.filter((l) => l.includes('[native] draw per view')).at(-1) ?? '',
       meshcheck: meshcheckSum(lines),
+      silcheck: silcheckSum(lines),
       gl: o.glCalls ? { ...glCallsDiff(glA, glB, rate * secs), perRedraw: rate * secs > 1 } : null,
       glWarnings,
       top,
@@ -211,6 +233,7 @@ async function main() {
           for (const [k, n] of res.gl.callers) console.log(`        ${String(n).padStart(5)} sampled  ${k.slice(0, 200)}`);
         }
         if (res.meshcheck) console.log(`      meshcheck: ${res.meshcheck.views} views, GPU-only pixels over 8 levels per view: median ${res.meshcheck.median}, worst ${res.meshcheck.worst}\n        worst: ${res.meshcheck.worstLine.slice(0, 300)}`);
+        if (res.silcheck) console.log(`      silcheck: ${res.silcheck.sils} silhouettes, texels over 2 levels per silhouette: mean ${res.silcheck.mean.toFixed(1)}, median ${res.silcheck.median}, worst ${res.silcheck.worst} (worst difference ${res.silcheck.worstLevels} levels)\n        worst: ${res.silcheck.worstLine.slice(0, 300)}`);
         for (const t of res.top ?? []) console.log(`      ${(100 * t.share).toFixed(1).padStart(5)}% ${t.ms.toFixed(0).padStart(6)} ms  ${t.fn}`);
         if (res.totals) console.log('      by total time (the function anywhere on the stack):');
         for (const t of res.totals ?? []) console.log(`      ${(100 * t.share).toFixed(1).padStart(5)}% ${t.ms.toFixed(0).padStart(6)} ms  ${t.fn.slice(0, 160)}`);

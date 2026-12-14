@@ -267,6 +267,64 @@ base `final`), both with `"ai": true` and the `cerebulon` narrator. The first ph
 Example: the select screen of screen 6 (1 player against CPU), CUSTOM → GOLIATH PRIME, the CPU refused in the slot,
 a fight in Midtown Park with camera, sound and name. Photo: `docs/screenshots/2026-10-23/2026-10-23_selecao_casa_custom_goliath.png`.
 
+## Level patches (move, turn, delete and copy stage objects)
+
+`mods/<mod>/levels/<STAGE>.json` (the stage's file name: `CENTRAL`, `VEGAS`, `TOKYO`...) changes the stage when it loads. This is the
+stage format the fork uses (upstream's, #10); `stages/<id>/stage.json` below gets no new features. Each entry names an object by its
+handle, the `TRANSLATE`/`ROTATE` that `python tools/lvl.py objects <STAGE>` prints in the `handle` column, and repeats its position
+(`from`, the `pos` column), so a patch made for another `.NGP` does nothing:
+```json
+{
+  "objects": [
+    {"handle": "0xB18310", "from": [697.7, 972.2, 0.5], "pos": [1098.2, 664.1, 0.5],
+     "copies": [{"pos": [845.9, 1003.2, 0.5], "heading": 90.0}]},
+    {"handle": "0xB31DC0", "from": [663.0, 742.6, 0.5], "heading": 45.0},
+    {"handle": "0xB8A410", "from": [1044.6, 448.2, -0.8], "delete": true}
+  ]
+}
+```
+- `pos`: the new world position of the handle (not of the building's center: the handle is often off to a side). `heading`: the world
+  heading in degrees, about the handle. `delete`: the object leaves the stage (drawing, collision, registration). `copies`: new copies,
+  each with `pos` and an optional `heading`; each copy has its own copy of every part that changes when the object breaks
+  (destructibles, switches, smoke emitters, animated parts) and shares the meshes with the original, so it breaks and smokes on its own
+  and gets its own collision.
+- `hp` (a whole number, 1 to 32767; on an entry and on each copy): the hit points of a building. Every destructible of the object goes to
+  hit point class 0 with that many and keeps the minimum damage it had. The disc's classes are 10, 50, 100, 150, 250 and 3000.
+- `scale` (0.1 to 8; on an entry and on each copy): the object grows or shrinks about its handle; the drawing and the collision both
+  follow. Refused for a pickup, for an object with a part that moves on its own below the handle, and for one with a camera trigger.
+- `traffic` (`true` or `false`; on an entry and on each copy): for a car pickup (types 2, 3, 15 and 26), a car that drives the stage's
+  streets or one parked until a monster picks it up.
+- `names` (`{"<handle>": "Hotel"}`, beside `objects`) and `name` in a copy: labels for the level editor; the game ignores them.
+- A copy takes its entry's `hp`, `scale` and `traffic` unless it names its own. Copies cost arena bytes (4 MB for the whole patch) and
+  slots in the game's table of breakable objects (1024); an entry whose copies do not fit is skipped before anything is written.
+- Objects that sit on a building (roof tanks, items on its sidewalk) are pickups of their own: move or delete them in the same patch.
+- Traffic and pedestrians follow their own paths, never the collision, so the patch cuts those paths around each collision box in its
+  new place: a vehicle link whose lane crosses a box is removed both ways, and a pedestrian segment keeps its free parts.
+- `grid` (beside `objects`): a bigger collision grid, `{"min": [x, y], "max": [x, y]}`, holding the disc's one, at most 65536 cells of
+  200 units. The game collides, shoots and sees only inside the grid. It runs before the entries.
+- `walls` (beside `objects`): `"walls": "off"` turns the stage's invisible boundary walls off (CENTRAL and VEGAS have four, CAPITOL two).
+- `clear` (beside `objects`): `"clear": "scenery"` takes the stage's bare scenery out (what has no handle: the ground, streets, scenery
+  blocks), the base of a stage built from scratch. It runs first.
+- `bigMap` and `view` (beside `objects`; this fork's keys, which `lvl.py` and the level editor ignore): `"bigMap": true` asks for the big
+  map's moved tables (`native/wotm_bigmap.hpp`, `WOTM_BIGMAP`), and `"view": {"farClip": 12000, "fog": [3000, 9000], "fogMaxVal": 96}`
+  sets the draw distance and the fog in world units (the fog's start and end, and its top value, 1 to 255); a field left out keeps the
+  stage's own. They are read when the fight is set up, before the stage loads (`wotm::levelpatch::infoFor`), and a value out of
+  range is left out with a `[levels]` line.
+- Not loaded yet in this fork: `props` (Blender models, terrain, sky), `peds`, upstream's custom stage registry and the F10 reload. A
+  patch that has them applies the rest; `tools/lvl.py patch` and the level editor already read and write them.
+
+Check before playing: `python tools/lvl.py patch CENTRAL mods/<mod>/levels/CENTRAL.json` applies the patch to the disc's image, prints
+what changed and checks the collision of the result. The game applies the same patch with the same bytes (`native/wotm_levelpatch.cpp`;
+`tools/levelpatch_golden.py` compares the two on every stage).
+
+In the game (`native/runtime/wotm_levelpatch.inc`): the patch is read at every load of the stage, at its `dbInitDb`, and logged as
+`[levels] CENTRAL <- <mod> (LEVELS/CENTRAL.JSON): <counts>`, a line per skipped entry, and the collision check before and after.
+- New nodes go to a 4 MB arena at 0x37FE000, the same address in every build, so every PC of a network match and the server's copy
+  write the same bytes; the mods digest covers the file. A load whose files reach the arena (a fight with many monsters on a big stage)
+  gets no patch, with a line.
+- A stage with a level patch does not apply a `stage.json` map on the same load (a line says so).
+- `WOTM_LEVELPATCH=0` turns patches off, `=2` logs more; `WOTM_LEVELPATCH_DUMP` writes the image and the arena (`NATIVO.md`).
+
 ## Stages (maps)
 
 A map is a stock stage with some of its pieces moved, turned, removed or copied. It is a folder in `mods/<mod>/stages/<id>/`

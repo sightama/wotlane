@@ -509,6 +509,54 @@ class CopyVmTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("(7200s)", r.stdout)
 
+    def test_since_floor_keeps_an_adopted_vms_earlier_hours_out(self):
+        # A VM that ran as something else before it became the copy VM (GCE's lastStartTimestamp is days earlier): with
+        # COPY_VM_SINCE only the time from the adoption counts, in status, budget and enforce alike
+        t_now = 1796643000  # 2026-12-07 11:30:00Z
+        self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")] = {
+            "status": "RUNNING",
+            "lastStartTimestamp": "2026-12-01T00:00:00.000Z",  # 6.5 days earlier: far past the 2 h budget
+        }
+        since = {"COPY_VM_SINCE": "2026-12-07T11:00:00Z"}   # 1796641200: 1800 s before t_now
+        r = self.run_script("status", env_extra={"COPY_VM_NOW": str(t_now), **since})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("(1800s)", r.stdout)
+        r = self.run_script("enforce", env_extra={"COPY_VM_NOW": str(t_now + 60), **since})
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("(1860s)", r.stdout)
+        self.assertNotIn("budget-exhausted", r.stdout + r.stderr)
+        self.assertEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "RUNNING")
+        # without the floor the same ledger counts the whole run, and enforce stops the VM
+        r = self.run_script("budget", env_extra={"COPY_VM_NOW": str(t_now + 60)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("(559860s)", r.stdout)
+        r = self.run_script("enforce", env_extra={"COPY_VM_NOW": str(t_now + 120)})
+        self.assertIn("budget-exhausted", r.stdout + r.stderr)
+        self.assertNotEqual(self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")]["status"], "RUNNING")
+
+    def test_since_floor_from_the_config_file_and_bad_values(self):
+        conf = Path(self.tmp.name) / "copy-vm.conf"
+        conf.write_text("COPY_VM_SINCE=2026-12-07T11:00:00Z\n", encoding="utf-8")
+        t_now = 1796643000
+        self.gce.state.instances[("proj1", "us-east1-b", "copy-vm")] = {
+            "status": "RUNNING",
+            "lastStartTimestamp": "2026-12-01T00:00:00.000Z",
+        }
+        r = self.run_script("--config", str(conf), "status", env_extra={"COPY_VM_NOW": str(t_now)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("(1800s)", r.stdout)
+        # one wrong field per value, so each range check is exercised on its own; calendar days follow the month and leap years
+        for bad in ("yesterday", "2026-12-07", "1796641200", "2026-00-01T00:00:00Z", "2026-13-01T00:00:00Z",
+                    "2026-12-00T00:00:00Z", "2026-12-32T00:00:00Z", "2026-02-29T00:00:00Z", "2100-02-29T00:00:00Z",
+                    "2026-04-31T00:00:00Z", "2026-12-07T24:00:00Z", "2026-12-07T00:60:00Z", "2026-12-07T00:00:60Z",
+                    "2026-12-07T11:00:00Z\ngarbage", "2026-12-07T11:00:00+00:00"):
+            r = self.run_script("budget", env_extra={"COPY_VM_SINCE": bad})
+            self.assertEqual(r.returncode, 2, f"COPY_VM_SINCE={bad!r}: {r.stdout}{r.stderr}")
+            self.assertIn("COPY_VM_SINCE", r.stderr)
+        for good in ("2028-02-29T23:59:59Z", "2000-02-29T00:00:00Z", "2026-04-30T00:00:00Z", "2026-12-31T00:00:00Z"):
+            r = self.run_script("budget", env_extra={"COPY_VM_SINCE": good})
+            self.assertEqual(r.returncode, 0, f"COPY_VM_SINCE={good!r}: {r.stdout}{r.stderr}")
+
     def sigterm_start_when(self, ready, env_extra=None, after_term=None, to_group=False):
         """Run `start`, send SIGTERM (to its whole process group if to_group) once ready() is true, then call after_term(proc).
 

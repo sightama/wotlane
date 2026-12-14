@@ -355,7 +355,13 @@ from before it), so the wire changes only by adding, and every addition is negot
   whole 32-seat mask after its first byte whenever such a seat is followed. The copy has no lobby greeting, so a match connection at 11
   says its level in the `WireLevel` match message (only clients send it); a copy that says none is told the first byte alone, all it
   reads, and keeps drawing seats 2 to 8 while it cannot draw a seat past 8. Deploy the copy's build (`--sim-exe`, the copy host) with
-  or before the server and the page: until then a client at 11 that follows a seat past 8 gets seat 1's frames.
+  or before the server and the page: until then a client at 11 that follows a seat past 8 gets seat 1's frames. Level 12 adds joins on
+  the stream first (`docs/investigacoes/2026-12-07/tier1-rollback/README.md` section 8.3): a client that runs the game and says
+  `promote=1` in its `HELLO` joins a fight in progress on the server clock as `MATCH join=1 thin=1 promote=1`, seated at once as a thin
+  player and given the fight's state by the copy all the same; its `Promote` match message (sent before any hash of the same tick,
+  once, from 64 frames behind the frames sealed to `kHashAheadMax` past them) makes the seat one that runs the game, checked as any
+  joiner's (its hashes from its promotion on must match the room's, `kJoinerChecks` of them) before its hashes join the quorum. Its
+  inputs start at the state's frame when the state it shares with another joiner was saved before the frame being sealed.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
@@ -641,7 +647,8 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   `tools/copy_vm.sh start|stop|status|budget|enforce` calls the GCE Compute Engine REST API with a token from the VM metadata server,
   tracks monthly running hours in a pruned local ledger (`COPY_VM_BUDGET_HOURS`, default 75), reconciles out-of-band runs and watchdog
   poweroffs from `lastStartTimestamp`/`lastStopTimestamp`, and optionally falls back to a spare VM (`COPY_VM_FALLBACK`) after repeated
-  primary failures.
+  primary failures. A VM adopted while it was already running (its `lastStartTimestamp` predates the adoption) needs
+  `COPY_VM_SINCE=<UTC time>`: running time before it never counts.
 - **Budget alerts.** Each `enforce` that reports the month's use (`ok month=<YYYY-MM> used=<h>h (<s>s) budget=<h>h ...`, as
   `copy_vm.sh enforce` prints it) is checked against 50% and 80% of the budget: the first report in a month at or past each logs once
   `copy budget alert: <pct>% of the copy VM's monthly hours used (<used>h of <budget>h, month <YYYY-MM>)` to the server's journal
@@ -702,7 +709,13 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time. The page
   (`web/world.js` `fellBehind`) then rejoins the running fight by itself, a fresh state from the server's copy, at most once a minute per
   tab ("Your device fell behind the fight. Rejoining."), and the same after a drop-in that could not catch up; a second fall within the
-  minute says to close other apps and tabs (the first to join an empty world can turn Bots off).
+  minute says to close other apps and tabs (the first to join an empty world can turn Bots off). A member whose client can play on the
+  stream (`HELLO demote=1`, wire level 12; `promote=1` alone is joining on the stream, not this) in a fight whose copy runs with thin
+  streams is demoted instead (`Server::demote`, `event=demoted`): the server sends it `Demote{frame, stays}` and its seat becomes a
+  thin player's from there (no leave, no bot, no score change; it samples on a thin player's schedule; it leaves the hash quorum, so no
+  frame waits for its hashes), still promotable once its game is back at the sealed frames (`Promote`, checked as a joiner's). Demoted
+  again within 30 s of the last time, it stays on the stream for the rest of the fight (`stays`: a `Promote` is ignored). Like any thin
+  seat, it goes out with the copy. A demoted member that cannot keep even a thin player's schedule is taken out as above.
 - **The member's game** (`MatchClient` with `ClientConfig::clock`): its own samples are proposals sent to the server, its own seat's
   inputs in the timeline are the sealed ones, and `prediction(player, frame)` predicts its own seat by what it proposed for that frame.
   The sealed frames pace the game (`wotm_sync::clockBehind`): the vsync pacing wait is skipped while the next frame is already sealed,
@@ -749,7 +762,8 @@ the server's copy's drawing of each frame instead of the inputs. Design: `docs/i
   heard. A full game with several players in the game's player slots mixes every sound for all of their cameras at once (the louder
   in one ear), the same on every PC; a thin client hears its own seat's listener instead. With one player the copy checks itself: a
   `[thin] sounds placed` line every 300 frames counts how many of seat 1's came out as the game mixed them.
-- **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; a newer frame replaces one
+- **The copy** runs with `WOTM_THIN_STREAM=1` and sends the drawing of every frame (`MatchClient::sendScene`; recorded and sent on a thread of its own, at most 2 frames
+  behind its game, so the game thread only hands each seat's frame over; a newer frame replaces one
   not sent yet) as `ScenePart` messages: parts of at most 32 KB, a frame at most `kMaxScene` (2 MB). The server takes them from its copy
   only. A frame is recorded quantized (`native/runtime/wotm_thin.inc`, `wotm_scenestream.hpp`): a world item's affine matrix as its
   3 x 3 part in half floats and its translation in sixteenths of a unit (a matrix past what those hold goes whole), sprite and shadow

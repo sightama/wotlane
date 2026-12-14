@@ -58,6 +58,8 @@ PRESENTATION = (
     'native/wotm_scenestream.hpp',
     # a thin frame's area of interest: what of the copy's drawing stays out of a seat's frame (wotm_thin.inc cuts with it)
     'native/wotm_aoi.hpp',
+    # the copy's thin-stream recording thread: the order and the lag of the jobs it runs, never the game's state
+    'native/wotm_ordered_worker.hpp',
     # drawn screens: the menu font, the legend and prompts (not the map editor's view, which hands the pad to the free camera, nor the
     # training view, which resets the training state it shares with the hooks)
     'native/runtime/wotm_menufont.inc', 'native/runtime/wotm_legend.inc', 'native/runtime/wotm_prompts.inc',
@@ -108,7 +110,7 @@ SIMULATION = (
     'native/third_party/zstd',   # the compressor the thin spectators' frames come packed with, linked into wotm_net
     'native/runtime/wotm_ai.inc', 'native/runtime/wotm_arcade.inc', 'native/runtime/wotm_bigfight.inc', 'native/runtime/wotm_coop.inc',
     'native/runtime/wotm_creator.inc', 'native/runtime/wotm_custom.inc', 'native/runtime/wotm_dropin.inc', 'native/runtime/wotm_foto.inc', 'native/runtime/wotm_freecam.inc',
-    'native/runtime/wotm_gamescreens.inc', 'native/runtime/wotm_guestcall.h', 'native/runtime/wotm_levelsel.inc',
+    'native/runtime/wotm_gamescreens.inc', 'native/runtime/wotm_guestcall.h', 'native/runtime/wotm_levelpatch.inc', 'native/runtime/wotm_levelsel.inc',
     'native/runtime/wotm_live.inc', 'native/runtime/wotm_lms.inc', 'native/runtime/wotm_mainmenu.inc', 'native/runtime/wotm_mapedit.inc',
     'native/runtime/wotm_mapedit_view.inc', 'native/runtime/wotm_menu.inc', 'native/runtime/wotm_modes4.inc',
     'native/runtime/wotm_modifiers.inc', 'native/runtime/wotm_mods.inc', 'native/runtime/wotm_multi.inc',
@@ -123,7 +125,7 @@ SIMULATION = (
     'native/runtime/wotm_vu1check.inc', 'native/runtime/wotm_world.inc', 'native/wotm_arcade.h', 'native/wotm_cheats.h', 'native/wotm_creator.hpp',
     'native/wotm_bigfight.hpp', 'native/wotm_detmath.cpp', 'native/wotm_detmath.hpp', 'native/wotm_disc.hpp', 'native/wotm_discchunks.hpp', 'native/wotm_dropin.hpp', 'native/wotm_embedded.hpp',
     'native/wotm_fightbook.hpp', 'native/wotm_fmv.hpp', 'native/wotm_freecam.h', 'native/wotm_guestmem.hpp', 'native/wotm_hudedge.hpp',
-    'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_keylatch.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp',
+    'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_keylatch.hpp', 'native/wotm_levelpatch.cpp', 'native/wotm_levelpatch.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp',
     'native/wotm_mapedit.hpp', 'native/wotm_mapedit_live.h', 'native/wotm_memhash.hpp', 'native/wotm_orbitturn.hpp',
     'native/wotm_menucpus.h', 'native/wotm_model.hpp', 'native/wotm_mods.hpp', 'native/wotm_mouse.hpp',
     'native/wotm_netstatus.h', 'native/wotm_pace.hpp', 'native/wotm_pad_clock.hpp', 'native/wotm_padports.hpp', 'native/wotm_personalpause.hpp',

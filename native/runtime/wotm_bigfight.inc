@@ -572,6 +572,18 @@ namespace wotm_bigfight
         g_origSetAIMonster(rdram, ctx, runtime);
     }
 
+    // ---- initProgressBar(n, ...) in a past-16 fight: built for at most 10 files so its phase arrays never reach the collision grid's
+    // node pool (bf::progressBarFiles) ----
+    Fn g_origInitProgressBar = nullptr;
+    void initProgressBarClamped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const int32_t a0 = static_cast<int32_t>(GPR_U32(ctx, 4));
+        const int32_t n = bf::progressBarArg(ctx->pc, wotm::fn::initProgressBar__Fiii, g_past16.armed, a0);
+        if (n != a0)
+            SET_GPR_S32(ctx, 4, n);
+        g_origInitProgressBar(rdram, ctx, runtime);
+    }
+
     // ---- Hard 24-slot cap on TheGame::AddMonster: never form or write a slot past kMaxSlots24 (24) ----
     Fn g_origAddMonster = nullptr;
 
@@ -928,6 +940,8 @@ namespace wotm_bigfight
             runtime.registerFunction(wotm::fn::sprintf, &sprintfCostume);
         if ((g_origSetAIMonster = runtime.lookupFunction(wotm::fn::SetAIMonster__7TheGameiiii)))
             runtime.registerFunction(wotm::fn::SetAIMonster__7TheGameiiii, &setAIMonsterCostume);
+        if ((g_origInitProgressBar = runtime.lookupFunction(wotm::fn::initProgressBar__Fiii)))
+            runtime.registerFunction(wotm::fn::initProgressBar__Fiii, &initProgressBarClamped);
         if ((g_origAddMonster = runtime.lookupFunction(wotm::fn::AddMonster__7TheGameP3_csii)))
             runtime.registerFunction(wotm::fn::AddMonster__7TheGameP3_csii, &addMonsterGuarded);
         if ((g_origPickupsInit = runtime.lookupFunction(wotm::fn::init__12LevelPickups)))
