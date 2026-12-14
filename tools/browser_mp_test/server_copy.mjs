@@ -531,11 +531,15 @@ try {
     check('the server saw no desync', !/DESYNC/.test(text), text.split('\n').filter((l) => /DESYNC/.test(l)).slice(0, 2).join(' | '));
   if (v['stream-first'] && joiner) {
     const jLog = await joiner.gameLog();
-    const sStart = /\[thin\] stream-first: presentation (?:speed-up starting|already at live)[^\n]*/.exec(jLog)?.[0] ?? '';
+    const swLine = /\[thin\] stream-first: switching to the game[^\n]*/.exec(jLog)?.[0] ?? '';
+    const sStart = /\[thin\] stream-first: presentation (?:speed-up starting|waiting for game|already at live)[^\n]*/.exec(jLog)?.[0] ?? '';
     const sDone = /\[thin\] stream-first: presentation speed-up done[^\n]*/.exec(jLog)?.[0] ?? '';
     const direct = /\[thin\] stream-first: presentation already at live/.test(jLog);
     check('stream-first presentation speed-up finished cleanly', !!sStart && (direct || !!sDone),
       `${sStart || 'no start'} | ${sDone || (direct ? 'direct' : 'no done')}`);
+    check('stream-first had zero null particle shadow frames',
+      /null_fx=0\)/.test(swLine) && (direct || /null_fx=0\)/.test(sDone)),
+      `${swLine || 'no switch'} | ${sDone || (direct ? 'direct' : 'no done')}`);
     if (streamFirstTiming) Object.assign(streamFirstTiming, { speedupStart: sStart, speedupDone: sDone });
   }
   check('the copy reported kills and deaths', /event=score frame=\d+ kills=/.test(diag), /event=score[^\n]*/.exec(diag)?.[0] ?? '');

@@ -91,21 +91,71 @@ static void setLiveText(std::vector<wotm::TextQuad> text)
     g_textHooked.store(true, std::memory_order_relaxed);
 }
 // Presentation-only 20% speed-up after stream-first promotion (wotm_present_speedup.hpp, EE thread only): buffers game frames + text
-// while Holding, then drains from the frame after the last stream frame drawn by skipping 1 presented frame in 5 until caught up
+// + compact particle ranges while Holding (never holding 32 MB shadowRam pool slots), then drains from the frame after the last stream
+// frame drawn by skipping 1 presented frame in 5 until caught up.
 struct SpeedupFrame
 {
     wotm::Snapshot snap;
     std::vector<wotm::TextQuad> text;
+    wotm::speedup::CompactFx fxCopy;
+    std::vector<wotm::FxSystem> fxAll;
+    bool multiFx = false;
 };
 static wotm::speedup::Queue<SpeedupFrame> g_speedup;
 static std::vector<wotm::TextQuad> g_heldText;
+static std::atomic<bool> g_speedupActive{false};
+static unsigned g_nullFxPresent = 0u;
+
+// Materializes a queued frame's compact particle ranges into a single EE-thread scratch buffer and claims one Particles::shadowRam
+// pool buffer right before publishing (never holding pool slots inside the 48-frame buffer).
+static void materializeSpeedupFx(SpeedupFrame &f)
+{
+    const std::vector<wotm::FxSystem> &systems = f.multiFx ? f.fxAll : f.snap.fx;
+    if (systems.empty())
+        return;
+    static std::vector<uint8_t> scratch;
+    if (scratch.size() != wotm::Particles::kShadowBytes)
+        scratch.assign(wotm::Particles::kShadowBytes, 0u);
+    f.fxCopy.unpack(scratch.data(), scratch.size());
+    f.snap.fxRam = wotm::Particles::shadowRam(wotm::Ram{scratch.data(), scratch.size()}, systems,
+                                              f.fxCopy.hasPrevMats ? f.fxCopy.prevMats : nullptr);
+    f.snap.fxRamSize = f.snap.fxRam ? scratch.size() : 0u;
+    if (!f.snap.fxRam)
+    {
+        ++g_nullFxPresent;
+        f.snap.fx.clear();
+        for (auto &vs : f.snap.views)
+            if (vs)
+                vs->fx.clear();
+        if (f.snap.chase)
+            f.snap.chase->fx.clear();
+    }
+    for (auto &vs : f.snap.views)
+        if (vs)
+        {
+            vs->fxRam = f.snap.fxRam;
+            vs->fxRamSize = f.snap.fxRamSize;
+        }
+    if (f.snap.chase)
+    {
+        f.snap.chase->fxRam = f.snap.fxRam;
+        f.snap.chase->fxRamSize = f.snap.fxRamSize;
+    }
+}
+
 static void startSpeedup(bool haveStreamG, uint32_t lastG)
 {
-    if (g_speedup.start(haveStreamG, lastG))
+    g_nullFxPresent = 0u;
+    const bool active = g_speedup.start(haveStreamG, lastG);
+    g_speedupActive.store(active, std::memory_order_release);
+    if (active)
     {
         const auto &st = g_speedup.stats();
-        std::fprintf(stderr, "[thin] stream-first: presentation speed-up starting from g_frame %u (%zu frame(s) behind live g_frame %u, after stream g_frame %u)\n",
-                     st.firstG, st.initialLag, st.liveG, lastG);
+        if (g_speedup.waitingPast())
+            std::fprintf(stderr, "[thin] stream-first: presentation waiting for game g_frame > %u (live g_frame %u)\n", lastG, st.liveG);
+        else
+            std::fprintf(stderr, "[thin] stream-first: presentation speed-up starting from g_frame %u (%zu frame(s) behind live g_frame %u, after stream g_frame %u)\n",
+                         st.firstG, st.initialLag, st.liveG, lastG);
     }
     else if (haveStreamG)
         std::fprintf(stderr, "[thin] stream-first: presentation already at live frame (stream g_frame %u), direct switch\n", lastG);
@@ -113,11 +163,13 @@ static void startSpeedup(bool haveStreamG, uint32_t lastG)
 static void clearSpeedup()
 {
     g_speedup.clear();
+    g_speedupActive.store(false, std::memory_order_release);
     g_heldText.clear();
+    g_nullFxPresent = 0u;
 }
 static void publishFontText(std::vector<wotm::TextQuad> &q)
 {
-    if (wotmThinActive() || g_speedup.active())
+    if (wotmStreamFirstHidden() || g_speedup.active())
     {
         g_heldText = std::move(q);
         return;
@@ -930,8 +982,25 @@ static void wotmCollectFrame(const uint8_t *rdram)
     }
     static float prevMats[wotm_live::kMaxViews][16];
     static bool havePrev = false;
-    sn.fxRam = wotm::Particles::shadowRam(ram, multi ? fxAll : sn.fx, multi && havePrev ? &prevMats[0][0] : nullptr);
-    sn.fxRamSize = sn.fxRam ? wotm::Particles::shadowBytes(ram) : 0;
+    const bool deferFx = wotmStreamFirstHidden() || wotm_live::g_speedup.active();
+    wotm::speedup::CompactFx fxCopy;
+    if (deferFx)
+    {
+        const std::vector<wotm::FxSystem> &fxList = multi ? fxAll : sn.fx;
+        if (!fxList.empty())
+        {
+            const size_t shadowSz = wotm::Particles::shadowBytes(ram);
+            wotm::Particles::forEachRange(wotm::Ram{ram.p, shadowSz}, fxList, false,
+                                          [&](uint32_t a, uint32_t n, wotm::FxBytes) { fxCopy.add(ram.p, shadowSz, a, n); });
+            if (multi && havePrev)
+                fxCopy.setPrevMats(&prevMats[0][0]);
+        }
+    }
+    else
+    {
+        sn.fxRam = wotm::Particles::shadowRam(ram, multi ? fxAll : sn.fx, multi && havePrev ? &prevMats[0][0] : nullptr);
+        sn.fxRamSize = sn.fxRam ? wotm::Particles::shadowBytes(ram) : 0;
+    }
     for (int k = 0; k < wotm_live::kMaxViews * 16; ++k)
         prevMats[k / 16][k % 16] = ram.f32(wotm::fxaddr::viewPrevMat + 4u * uint32_t(k));
     havePrev = true;
@@ -965,24 +1034,31 @@ static void wotmCollectFrame(const uint8_t *rdram)
         sn.chase->hostT = sn.hostT;
     }
     wotm_thin::captured(sn, ram);   // thin spectators: the copy sends it, the round-trip check draws what came back (wotm_thin.inc)
-    if (wotmThinActive())
+    if (wotmStreamFirstHidden())
     {
-        wotm_live::g_speedup.buffer(sn.g, {std::move(sn), wotm_live::g_heldText});
+        wotm_live::SpeedupFrame sf{std::move(sn), wotm_live::g_heldText, std::move(fxCopy), multi ? std::move(fxAll) : std::vector<wotm::FxSystem>{}, multi};
+        wotm_live::g_speedup.buffer(sf.snap.g, std::move(sf));
         return;
     }
     if (wotm_live::g_speedup.active())
     {
+        wotm_live::SpeedupFrame live{std::move(sn), wotm_live::g_heldText, std::move(fxCopy), multi ? std::move(fxAll) : std::vector<wotm::FxSystem>{}, multi};
         wotm_live::SpeedupFrame out;
         bool finished = false;
-        if (wotm_live::g_speedup.pushAndTake(sn.g, {std::move(sn), wotm_live::g_heldText}, out, &finished))
+        const auto step = wotm_live::g_speedup.pushAndTake(live.snap.g, std::move(live), out, &finished);
+        if (step == wotm::speedup::Queue<wotm_live::SpeedupFrame>::Step::Hold)
+            return;   // game is still behind last stream frame: keep last stream frame on screen
+        if (step == wotm::speedup::Queue<wotm_live::SpeedupFrame>::Step::Present)
         {
+            wotm_live::materializeSpeedupFx(out);
             wotm_live::setLiveText(std::move(out.text));
             out.snap.hostT = wotm_live::hostNow();
             if (finished)
             {
+                wotm_live::g_speedupActive.store(false, std::memory_order_release);
                 const auto &st = wotm_live::g_speedup.stats();
-                std::fprintf(stderr, "[thin] stream-first: presentation speed-up done (%zu frame(s) gained in %u presented, %u skipped)\n",
-                             st.initialLag, st.presented, st.skipped);
+                std::fprintf(stderr, "[thin] stream-first: presentation speed-up done (%zu frame(s) gained in %u presented, %u skipped, %u held, null_fx=%u)\n",
+                             st.initialLag, st.presented, st.skipped, st.held, wotm_live::g_nullFxPresent);
                 wotm_live::g_heldText.clear();
             }
             std::lock_guard<std::mutex> lk(c.m);
