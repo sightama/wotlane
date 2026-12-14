@@ -4664,6 +4664,29 @@ TEST(mods_add_skin_after_scan)
 // logged with its reason; the same id in a later mod loses to the first one
 const char *const kStageJson =
     R"({"name": "DOWNTOWN MESS", "base": "CENTRAL", "baseHash": "0123456789abcdef", "edits": [{"node": "0x100", "remove": true}, {"node": "0x200", "turn": 90}]})";
+// levels/<STAGE>.json are level patches, read by path at the stage's load: never disc files, so they take no fake sector range (the
+// ranges are guest state, and the browser's scan finds no files: a native-only entry would shift every range after it)
+TEST(mods_scan_leaves_level_patches_out)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_levels";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    put(root / "A" / "levels" / "CENTRAL.json", "{\"objects\": []}");
+    put(root / "A" / "MON" / "LIZARD1.TEX", "tex");
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    err.take();
+    CHECK(reg.find("LEVELS/CENTRAL.JSON") == nullptr && reg.count() == 1);
+    const wotm::mods::File *tex = reg.find("MON/LIZARD1.TEX");
+    CHECK(tex && tex->lsn == wotm::mods::Registry::kFirstLsn);
+    fs::remove_all(root);
+}
+
 TEST(mods_scan_stages)
 {
     namespace fs = std::filesystem;

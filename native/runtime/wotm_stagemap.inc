@@ -180,6 +180,7 @@ void loadLevelDBTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     if (ctx->pc == kLoadLevelDB)
     {
         g_loadRa = GPR_U32(ctx, 31);
+        wotm_levelpatch::resetArena();
         g_zipRa = 0;
         g_zipSize = 0;
         g_pending = false;
@@ -519,7 +520,10 @@ void tick(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 void loadUserintDBTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     if (ctx->pc == wotm::fn::LoadUserintDB__5Shell)
+    {
         setActive("");
+        wotm_levelpatch::resetArena();
+    }
     g_origLoadUserintDB(rdram, ctx, runtime);
 }
 

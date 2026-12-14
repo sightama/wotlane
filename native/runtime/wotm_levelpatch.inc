@@ -45,15 +45,27 @@ void readEnv()
 
 uint32_t arenaTop() { return g_arenaTop; }
 
-// The child of `dir` named `name` without regard to case (empty when there is none)
-std::filesystem::path childNoCase(const std::filesystem::path &dir, const std::string &name)
+// The child of `dir` named `name` without regard to case, a folder or a regular file as `folder` says (empty when there is none).
+// Two that differ only in case (a case-sensitive file system: Linux, the browser's) give the greatest name, so every PC picks the same
+// one whatever order its file system lists them in.
+std::filesystem::path childNoCase(const std::filesystem::path &dir, const std::string &name, bool folder)
 {
     std::error_code ec;
+    std::filesystem::path best;
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
-        if (wotm::mods::Registry::key(it->path().filename().string()) == wotm::mods::Registry::key(name))
-            return it->path();
-    return {};
+    {
+        std::error_code tec;
+        if (wotm::mods::Registry::key(it->path().filename().string()) != wotm::mods::Registry::key(name) ||
+            !(folder ? it->is_directory(tec) : it->is_regular_file(tec)))
+            continue;
+        if (best.empty() || it->path().filename().string() > best.filename().string())
+            best = it->path();
+    }
+    return best;
 }
+
+// A stage load begins (LoadLevelDB) or the menus load: no arena until the next patch is applied
+void resetArena() { g_arenaTop = lp::kArena; }
 
 // <mod>/levels/<stage>.json of the last scanned mod that has one: its path and the mod's name. False when no mod has it.
 bool findPatch(const std::string &stage, std::filesystem::path &host, std::string &mod)
@@ -62,10 +74,9 @@ bool findPatch(const std::string &stage, std::filesystem::path &host, std::strin
     bool found = false;
     for (const std::string &m : reg.modNames())
     {
-        const std::filesystem::path levels = childNoCase(reg.dir() / m, "levels");
-        const std::filesystem::path f = levels.empty() ? levels : childNoCase(levels, stage + ".json");
-        std::error_code ec;
-        if (f.empty() || !std::filesystem::is_regular_file(f, ec))
+        const std::filesystem::path levels = childNoCase(reg.dir() / m, "levels", true);
+        const std::filesystem::path f = levels.empty() ? levels : childNoCase(levels, stage + ".json", false);
+        if (f.empty())
             continue;
         if (found)
             std::fprintf(stderr, "[levels] LEVELS/%s.JSON: %s beats %s\n", stage.c_str(), m.c_str(), mod.c_str());

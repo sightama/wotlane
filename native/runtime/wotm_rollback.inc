@@ -310,9 +310,12 @@ namespace wotm_rollback
         const uint32_t end = (g_lastLoadEnd + 0xFFFu) & ~0xFFFu, loadEnd = std::min<uint32_t>(end, wotm::stagemap::kReserve);
         if (loadEnd > kHighBase)
             r.emplace_back(kHighBase, loadEnd);
-        // a level patch's arena, as far as this load's patch wrote (wotm_levelpatch.inc refuses a patch when the load reaches kArena)
-        if (const uint32_t top = (wotm_levelpatch::arenaTop() + 0xFFFu) & ~0xFFFu; top > wotm::levelpatch::kArena)
-            r.emplace_back(wotm::levelpatch::kArena, top);
+        // a level patch's arena, as far as this load's patch wrote (wotm_levelpatch.inc refuses a patch when the load reaches kArena);
+        // from the load's end if files ever came into it after the patch (the load log says so), so the ranges never overlap
+        const uint32_t arenaFrom = std::max(wotm::levelpatch::kArena, loadEnd);
+        const uint32_t top = (wotm_levelpatch::arenaTop() + 0xFFFu) & ~0xFFFu;
+        if (wotm_levelpatch::arenaTop() > wotm::levelpatch::kArena && top > arenaFrom)
+            r.emplace_back(arenaFrom, top);
         if (wotm_bigfight::active() && loadEnd <= wotm::bigfight::kBase)   // a big fight's tables, one page under the reserve
             r.emplace_back(wotm::bigfight::kBase, wotm::bigfight::kTablesEnd);
         r.emplace_back(wotm::stagemap::kReserve, wotm::guestmem::kLayoutTop);   // the reserve (4 MB) and the slots above it
