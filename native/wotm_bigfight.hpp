@@ -131,8 +131,10 @@ struct Past16Gate
     // Maximum monsters every active table outside TheGame can hold for `players` human game slots (1..4).
     // Without widened tables (or without WOTM_PAST16=1 / 128 MB RAM), stays at maxMonsters(players) (<= 16).
     // With widened tables, AIs live at m_monsters[4 + ai] and the remapped entries end at m_monsters[23], so at most kMaxPast16Ais
-    // (20) AIs: players + 20 (21 to 24). Past16Costumes' 23 AI-path entries hold that count with split4's load-path extra players.
+    // (20) AIs; Past16Costumes' 23 AI-path entries hold that count with split4's load-path extra players. Fights stop at
+    // kMaxPast16Monsters (20) for every player count: 21 to 24 slots form, but their monsters barely fight and rounds never end (TODO.md).
     static constexpr int kMaxPast16Ais = int(kMaxSlots24) - 4;
+    static constexpr int kMaxPast16Monsters = 20;
     static int tableCap(int players, uint32_t bytes, bool flagRequested, bool widenedTables)
     {
         const int p = players < 1 ? 1 : players > 4 ? 4 : players;
@@ -140,7 +142,7 @@ struct Past16Gate
             return maxMonsters(p);
         const int loadExtra = p >= 3 ? p - 2 : 0;
         const int maxAis = std::min(kCostumeAiCap - loadExtra, kMaxPast16Ais);
-        return std::min<int>(p + maxAis, int(kMaxSlots24));
+        return std::min<int>(p + maxAis, kMaxPast16Monsters);
     }
 
     // True when the fight writes past index 15 of either m_slots[0..15] (monsters > 16) or m_monsters[0..15] (AIs live at
