@@ -6385,6 +6385,22 @@ TEST(levelpatch_refuses_out_of_range_input)
     CHECK(r.stats.at("moved") == 1);
 }
 
+// Whatever an earlier load left in the arena, the pages the patch uses come out the same: a peer that played other stages first and
+// one that starts fresh hash the same (the rollback snapshot and the state hash take the arena by whole 4 KB pages)
+TEST(levelpatch_arena_pages_do_not_keep_old_bytes)
+{
+    CopyStage s;
+    PatchRam fresh(s.im), used(s.im);
+    std::memset(used.ram.data() + lp::kArena, 0xA5, lp::kArenaSize);
+    const std::string json = "{\"objects\": [{\"handle\": \"" + hex7(s.tD) + "\", \"from\": [300, 300, 0], \"copies\": [{\"pos\": [100, 700, 0], \"heading\": 45}]},"
+                             "{\"handle\": \"" + hex7(s.tE) + "\", \"from\": [700, 100, 0], \"pos\": [650, 150, 0], \"heading\": 30}]}";
+    const lp::Result a = fresh.run(json), b = used.run(json);
+    const uint32_t page = (a.arenaTop + 0xFFFu) & ~0xFFFu;
+    CHECK(a.arenaTop == b.arenaTop && a.arenaTop > lp::kArena);
+    CHECK(std::memcmp(fresh.ram.data() + lp::kArena, used.ram.data() + lp::kArena, page - lp::kArena) == 0);
+    CHECK(used.ram[page] == 0xA5);   // past the top's page: left alone
+}
+
 // What the patch writes reaches guest RAM in network matches: a fixed patch on a fixed stage, image and arena hashed, must give
 // the same bits on every compiler and CPU (moves, turns, deep copies, hp, grid)
 TEST(levelpatch_same_bits_on_every_machine)

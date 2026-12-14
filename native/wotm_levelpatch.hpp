@@ -43,7 +43,8 @@ struct Result
 };
 
 // Applies `patch` (a parsed levels/<STAGE>.json) to the stage image at kBase in `ram` (the runtime's guest RAM, or a buffer of the
-// 64 MB layout in the tests). Allocations start at kArena and each is zeroed; the bytes past arenaTop are left as they were. Never
+// 64 MB layout in the tests). Allocations start at kArena; every byte from kArena to the end of arenaTop's 4 KB page is written
+// (zero where no node is), so what an earlier load left there never shows; the bytes past that page are left as they were. Never
 // throws: a refused part is a log line.
 Result apply(uint8_t *ram, const json::Value &patch, const Options &opt = {});
 }

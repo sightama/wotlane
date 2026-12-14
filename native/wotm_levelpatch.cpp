@@ -269,7 +269,7 @@ struct Stage
     {
         const uint32_t a = (arenaTop + align - 1) & ~(align - 1);
         if (a + size > kArenaEnd) throw PatchError("the 4 MB arena is full");
-        guestmem::fill(ram, a, 0, size);
+        guestmem::fill(ram, arenaTop, 0, a + size - arenaTop);   // the alignment gap too: every byte under the top is the same on every peer
         arenaTop = a + size;
         stats["arena bytes"] = int(arenaTop - kArena);
         return a;
@@ -2129,6 +2129,9 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
     r.wraps = st.wraps;
     r.hpNodes = st.hpNodes;
     r.arenaTop = st.arenaTop;
+    // the rest of the top's 4 KB page: the rollback snapshot and the state hash take the arena by whole pages
+    if (const uint32_t page = (r.arenaTop + 0xFFFu) & ~0xFFFu; r.arenaTop > kArena && page > r.arenaTop)
+        guestmem::fill(ram, r.arenaTop, 0, page - r.arenaTop);
     return r;
 }
 }
