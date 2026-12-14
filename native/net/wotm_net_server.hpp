@@ -213,6 +213,7 @@ namespace wotm_net
             bool promote = false;
             // HELLO demote=1 (proto::kWireStreamFirst): its game, behind the clock, switches to the copy's stream of its seat (Demote)
             bool demote = false;
+            bool repair = false;     // HELLO repair=1: its game can load the copy's state mid-fight (a repair after a desync, Server::repair)
             std::string token;       // its current REJOIN token (TOKEN line), "" without rejoin
             bool watcher = false;    // WATCH: a member of its lobby that only watches (no seat, no vote, no species)
             bool copyHost = false;   // proved ServerConfig::copySecret (Server::copyHost_): only copy lines, never a member
@@ -301,6 +302,12 @@ namespace wotm_net
             // stays on the stream for the rest of the fight (promote stays false)
             bool streamable = false;
             Clock::time_point demotedAt{};
+            // its client can take the copy's state mid-fight (Conn::repair): a desync against the copy repairs it (Server::repair),
+            // once per kRepairMs (repairedAt); while repaired, its hashes of frames before the state's (checkFrom; kNoFrame: every one,
+            // until the state goes to it) are not checked: its game sends its diverged state's until it loads the copy's
+            bool repairable = false;
+            Clock::time_point repairedAt{};
+            uint32_t checkFrom = 0;
             // its state hashes for frames before this go to the joiner's check (checkJoiner), not the room's (kNoFrame: all of them)
             uint32_t hashFrom = 0;
             std::map<uint32_t, uint64_t> joinerHashes;   // a joiner's hashes waiting for the room's
@@ -846,6 +853,10 @@ namespace wotm_net
         void checkHashes(Match &m);
         // a member whose state differs from the majority's on `frame` (quorum): told so, then out of the match as if they left
         void takeOutOnDesync(Match &m, int slot, uint32_t frame, const std::string &blocks);
+        // that member repaired instead, when it can be (Slot::repairable, the copy up, no repair within kRepairMs): told so (Repair),
+        // given the copy's state as a joiner, and checked as one (checkJoiner) until its hashes match the room's again; false: taken out
+        bool repair(Match &m, int slot, uint32_t frame, const std::string &blocks);
+        static constexpr int kRepairMs = 60000;
         void send(PeerRef peer, uint8_t channel, const std::vector<uint8_t> &data, bool reliable);
         // whether the peer's connection took everything sent to it so far: a WebSocket has nothing queued, an ENet peer no reliable data
         // waiting for its window (the state's parts go to a joiner only as fast as its connection takes them)

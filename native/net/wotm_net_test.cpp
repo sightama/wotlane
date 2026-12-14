@@ -12023,6 +12023,91 @@ namespace
         CHECK(copy->client.status() == MatchClient::Status::Running && !copy->failed && tia.client.status() == MatchClient::Status::Running);
     }
 
+    // Repair from the copy (docs/investigacoes/2026-12-07/tier1-rollback/README.md section 9): a fight with the copy as referee where
+    // Bia's client can load the copy's state mid-fight (HELLO repair=1)
+    struct RepairFight
+    {
+        CopyStarts starts;
+        ServerConfig cfg = repairConfig(starts);
+        RunningServer rs{cfg};
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        std::vector<std::unique_ptr<WorldMember>> members;
+        WorldMember *ana = nullptr, *bia = nullptr;
+        std::unique_ptr<WorldMember> copy;
+        static ServerConfig repairConfig(CopyStarts &s)
+        {
+            ServerConfig c = copyConfig(s);
+            c.worldStartWaitMs = 600;
+            return c;
+        }
+        RepairFight()
+        {
+            members = startWorldMembers(cfg, {"Ana", "Bia"}, lines, {}, true, {"", "repair=1"});
+            ana = members[0].get(), bia = members[1].get();
+            copy = playCopy(starts.wait());
+            CHECK(waitFor([&] { return copy->frame > 60; }, 15000));
+        }
+        // a hash frame a few past the copy's: the room has not judged it yet
+        uint32_t ahead() const { return (static_cast<uint32_t>(copy->frame) / WorldMember::kHashEvery + 4u) * WorldMember::kHashEvery; }
+    };
+
+    // a member whose state differs from the copy's, and whose client can take the copy's state mid-fight, is repaired instead of taken
+    // out: it hears Repair, the copy's state follows (as a joiner's), and once its hashes match the room's again it plays on
+    TEST(copy_repairs_a_member_whose_state_differs)
+    {
+        RepairFight f;
+        f.bia->wrongAt = f.ahead();
+        CHECK(waitFor([&] { return f.bia->client.repairAt() != MatchClient::kNoFrame; }, 10000));
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return f.bia->client.snapshot(state, from); }, 10000));
+        const uint32_t after = static_cast<uint32_t>(f.copy->frame);
+        CHECK(waitFor([&] { return f.copy->frame > after + 90; }, 10000));   // 3 s on, its hashes checked as a joiner's
+        CHECK(f.bia->client.status() == MatchClient::Status::Running && f.copy->answered >= 1 && !f.ana->failed && !f.copy->failed);
+    }
+
+    // a member that differs again within a minute of its repair is taken out as before: one that keeps diverging has a bug to fix
+    TEST(copy_takes_out_a_member_repaired_within_the_minute)
+    {
+        RepairFight f;
+        f.bia->wrongAt = f.ahead();
+        CHECK(waitFor([&] { return f.bia->client.repairAt() != MatchClient::kNoFrame; }, 10000));
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return f.bia->client.snapshot(state, from); }, 10000));
+        const uint32_t after = static_cast<uint32_t>(f.copy->frame);
+        CHECK(waitFor([&] { return f.copy->frame > after + 90; }, 10000));   // a member again
+        f.bia->wrongAt = f.ahead();
+        CHECK(waitFor([&] { return f.bia->client.status() == MatchClient::Status::Desynced; }, 10000));
+        CHECK(!f.ana->failed && !f.copy->failed);
+    }
+
+    // a repaired member's game sends hashes of its diverged state until it loads the copy's: those of frames before the state's are not
+    // checked (only one of a frame at or past it counts)
+    TEST(copy_repair_ignores_hashes_from_before_the_state)
+    {
+        RepairFight f;
+        f.bia->wrongAt = f.ahead();
+        CHECK(waitFor([&] { return f.bia->client.repairAt() != MatchClient::kNoFrame; }, 10000));
+        std::vector<uint8_t> state;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return f.bia->client.snapshot(state, from); }, 10000));
+        const uint32_t before = (from / WorldMember::kHashEvery - 1u) * WorldMember::kHashEvery;
+        f.bia->client.sendHash(before, f.copy->hashOf(before) + 1u);   // its diverged game's, late
+        const uint32_t after = static_cast<uint32_t>(f.copy->frame);
+        CHECK(waitFor([&] { return f.copy->frame > after + 90; }, 10000));
+        CHECK(f.bia->client.status() == MatchClient::Status::Running && !f.ana->failed && !f.copy->failed);
+    }
+
+    // a member whose client cannot take the copy's state mid-fight (no repair=1) is taken out as before
+    TEST(copy_takes_out_a_member_that_cannot_be_repaired)
+    {
+        RepairFight f;
+        f.ana->wrongAt = f.ahead();
+        CHECK(waitFor([&] { return f.ana->client.status() == MatchClient::Status::Desynced; }, 10000));
+        CHECK(f.ana->client.repairAt() == MatchClient::kNoFrame && f.bia->client.status() == MatchClient::Status::Running && !f.copy->failed);
+    }
+
     // a member's hash of a frame far past the frames sealed (Server::kHashAheadMax) is dropped: one of frame kNoFrame from the only
     // member would otherwise hold the judging until the copy is judged behind for it
     TEST(member_hash_far_past_the_sealed_frames_is_ignored)

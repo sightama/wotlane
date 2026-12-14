@@ -229,7 +229,7 @@ namespace wotm_net
         case proto::Type::SnapshotPart:
         {
             proto::SnapshotPart p;
-            if (!(cfg_.lateJoin || cfg_.watch) || snapshotDone_ || !proto::decode(data, p))
+            if (!(cfg_.lateJoin || cfg_.watch || repair_ != kNoFrame) || snapshotDone_ || !proto::decode(data, p))
                 break;
             if (p.offset == 0 || p.frame != snapshotFrame_)   // a new transfer (another donor): start over
             {
@@ -242,6 +242,19 @@ namespace wotm_net
             if (snapshot_.size() == snapshotTotal_)
             {
                 snapshotDone_ = true;
+                cv_.notify_all();
+            }
+            break;
+        }
+        case proto::Type::Repair:   // its state differed from the copy's: the copy's state follows, to load as a joiner's
+        {
+            proto::Repair r;
+            if (proto::decode(data, r))
+            {
+                repair_ = r.frame;
+                snapshot_.clear();
+                snapshotFrame_ = kNoFrame, snapshotTotal_ = 0;
+                snapshotDone_ = false;
                 cv_.notify_all();
             }
             break;
@@ -748,6 +761,12 @@ namespace wotm_net
     {
         std::lock_guard<std::mutex> lk(mu_);
         controlQueue_.push_back(proto::encode(proto::Promote{frame}));
+    }
+
+    uint32_t MatchClient::repairAt() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return repair_;
     }
 
     uint32_t MatchClient::takeoverFrame() const

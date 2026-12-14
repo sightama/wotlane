@@ -102,6 +102,9 @@ namespace wotm_net::proto
         Demote,       // server -> a member at kWireStreamFirst that said demote=1, whose game fell behind the clock: from this frame its seat
                       // is a thin player's (it samples on a thin player's schedule and draws the copy's stream of its seat) until a Promote,
                       // or for the rest of the fight (`stays`: no Promote is taken)
+        Repair,       // server -> a member that said repair=1 in its HELLO: its state differed from the copy's on `frame` (`detail`: the
+                      // blocks); the copy's state follows (SnapshotPart, as a joiner's) for it to load, and its hashes are checked as a
+                      // joiner's until they match again. Only such a client gets it, so it needs no wire level
     };
 
     struct Join
@@ -149,6 +152,11 @@ namespace wotm_net::proto
                                         // desync names the memory block, not just the PC (wotm_sync.inc netHash, server checkHashes)
     };
     struct Desync
+    {
+        uint32_t frame = 0;
+        std::string detail;
+    };
+    struct Repair
     {
         uint32_t frame = 0;
         std::string detail;
@@ -501,6 +509,18 @@ namespace wotm_net::proto
     inline bool decode(const std::vector<uint8_t> &b, Desync &m)
     {
         Reader r(b, Type::Desync);
+        m.frame = r.u32(), m.detail = r.str();
+        return r.done();
+    }
+    inline std::vector<uint8_t> encode(const Repair &m)
+    {
+        Writer w(Type::Repair);
+        w.u32(m.frame), w.str(m.detail);
+        return w.take();
+    }
+    inline bool decode(const std::vector<uint8_t> &b, Repair &m)
+    {
+        Reader r(b, Type::Repair);
         m.frame = r.u32(), m.detail = r.str();
         return r.done();
     }

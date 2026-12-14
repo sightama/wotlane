@@ -579,6 +579,12 @@ measurements: `docs/investigacoes/2026-12-05/server-sim/README.md`.
   (`quorum::judge` with a referee). While the copy is in the fight, judging a frame waits for its hash. When no member holds the copy's
   hash, the copy is the one out (`event=sim_desync` with the differing blocks: the alarm for a platform's different bits) and the
   members' quorum goes on as without it.
+- **Repair.** A member whose client says `repair=1` in its `HELLO` (its game can load the copy's state mid-fight) is repaired instead of
+  taken out (`Server::repair`, `event=repair` with the differing blocks): it hears `Repair{frame, detail}`, the copy's state follows as a
+  joiner's (`SnapshotPart`), its seat stays its own and its inputs go on, and it is checked as a joiner (`kJoinerChecks` of its hashes
+  must match the room's) before its hashes vote again. Its hashes of frames before the state's are not checked (its game sends its
+  diverged state's until it loads the copy's). A second desync within a minute of a repair takes it out as above: a member that keeps
+  diverging has a bug to fix. Only a client that says `repair=1` gets `Repair`, so it needs no wire level.
 - **Kills and deaths.** The copy sends every seat's kills and deaths from the fight book whenever they change (`Score`, a match message
   only clients send); the server hears it from the copy only. Each change is an `event=score frame= kills= deaths=` line, and each
   player's line of the match summary carries the `kills=` and `deaths=` of the frames that player held the seat: from the first frame
