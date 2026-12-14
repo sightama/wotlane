@@ -80,6 +80,8 @@ namespace wotm_bigfight
         if (g_past16.armed)
             g_past16Costumes.leaveLoadLayout();
     }
+    // AI `ai`'s play-layout costume (the match setup's), 0 outside a past-16 fight
+    uint32_t past16PlayCostume(int ai) { return g_past16.armed ? g_past16Costumes.playAt(ai) : 0u; }
 
     // the match setup writes m_costume[13..16] into the four borrowed Shell words: their own values are kept first
     // (past-16 fights use Past16Costumes instead so Shell +0x2C14..+0x2C20 and SoundManager at +0x2C30 are never touched)

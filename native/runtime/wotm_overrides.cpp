@@ -867,6 +867,9 @@ namespace
         *ctx = saved;
     }
 
+    // AIs (m_monsters[4 + i]) the cheats walk: 12, or 20 in a past-16 fight (m_monsters[16..23] on wotm::bigfight's table)
+    int32_t maxCheatAIs() { return wotm_bigfight::past16Active() ? wotm::bigfight::Past16Gate::kMaxPast16Ais : 12; }
+
     // Brings living player i (m_monsters[i], 0..3) down with a takeDamage the size of their health; the source is the first living AI (or
     // themselves). Returns 1 if it brought them down.
     int killPlayer(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int i)
@@ -880,8 +883,8 @@ namespace
             return 0;
         uint32_t src = p;
         const int32_t ais = static_cast<int32_t>(READ32(kGame + 0x1203E0));   // m_numAIs
-        for (int32_t k = 0; k < ais && k < 12 && src == p; ++k)
-            if (const uint32_t ai = READ32(kGame + 0x120390 + 4 * k) & 0x1FFFFFFFu; ai && !READ8(ai + 0xE8))
+        for (int32_t k = 0; k < ais && k < maxCheatAIs() && src == p; ++k)
+            if (const uint32_t ai = READ32(wotm::bigfight::monsterEntryAddr(kGame, 4u + uint32_t(k))) & 0x1FFFFFFFu; ai && !READ8(ai + 0xE8))
                 src = ai;
         if (g_origTakeDamage)
             callTakeDamage(rdram, ctx, runtime, p, hp + 1000.f, src);
@@ -1043,9 +1046,9 @@ namespace
                         by = pm;
                         break;
                     }
-                for (int32_t i = 0; i < ais && i < 12; ++i)   // m_monsters has 16 slots: up to 12 AIs (wotm::bigfight::maxMonsters)
+                for (int32_t i = 0; i < ais && i < maxCheatAIs(); ++i)   // m_monsters[4 + i]: 12 AIs, 20 in a past-16 fight
                 {
-                    const uint32_t ai = READ32(kGame + 0x120390 + 4 * i);   // m_monsters[4 + i]
+                    const uint32_t ai = READ32(wotm::bigfight::monsterEntryAddr(kGame, 4u + uint32_t(i)));   // m_monsters[4 + i]
                     if (ai && !READ8(ai + 0xE8))                           // m_dead
                     {
                         callTakeDamage(rdram, ctx, runtime, ai, 100000.0f, by);
@@ -2781,14 +2784,15 @@ namespace
         bool havePos = false;
         float pos[3] = {};
         uint32_t seen = 0;   // updates since the monster entered the stage
-    } g_damageTrack[16];
+    } g_damageTrack[wotm::bigfight::kMaxSlots24];
     std::atomic<int64_t> g_damageUpdateMs{0};   // clock (steady_clock) of the last Monster::update: stopped = game paused
 
-    // One of TheGame's m_monsters (room for 16)
+    // One of TheGame's m_monsters (16 entries, 24 in a past-16 fight)
     bool isMonsterSlot(uint8_t *rdram, uint32_t m)
     {
-        for (uint32_t i = 0; i < 16; ++i)
-            if (m && (FAST_READ32(kGame + 0x120380 + 4 * i) & 0x1FFFFFFFu) == m)
+        const uint32_t n = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+        for (uint32_t i = 0; i < n; ++i)
+            if (m && (FAST_READ32(wotm::bigfight::monsterEntryAddr(kGame, i)) & 0x1FFFFFFFu) == m)
                 return true;
         return false;
     }

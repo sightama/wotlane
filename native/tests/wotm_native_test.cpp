@@ -10432,11 +10432,11 @@ TEST(bigfight_past16_gate_refuses_64mb_and_tables_that_cannot_hold_slot_17)
     // without widened EnemyInfo/m_opponents, refuses slot 17 even with flag on in 128 MB
     CHECK(bf::Past16Gate::tableCap(4, k128, true, false) == 16);
     CHECK(bf::Past16Gate::tableCap(2, k128, true, false) == 14);
-    // with widened EnemyInfo/m_opponents and Past16Costumes, every player count 1..4 reaches the 24-slot table cap
-    CHECK(bf::Past16Gate::tableCap(1, k128, true, true) == 24);
-    CHECK(bf::Past16Gate::tableCap(2, k128, true, true) == 24);
-    CHECK(bf::Past16Gate::tableCap(3, k128, true, true) == 24);
-    CHECK(bf::Past16Gate::tableCap(4, k128, true, true) == 24);
+    // with widened tables every player count reaches 20 monsters (21 to 24 slots form but their monsters barely fight: TODO.md)
+    CHECK(bf::Past16Gate::tableCap(1, k128, true, true) == 20);
+    CHECK(bf::Past16Gate::tableCap(2, k128, true, true) == 20);
+    CHECK(bf::Past16Gate::tableCap(3, k128, true, true) == 20);
+    CHECK(bf::Past16Gate::tableCap(4, k128, true, true) == 20);
 }
 
 TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
@@ -10477,11 +10477,20 @@ TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
     CHECK(!g.arm(25, 2, true, true));
     CHECK(!g.arm(25, 1, true, true));
     CHECK(!g.arm(25, 4, true, true));
-    // valid 20- and 24-monster fights across 1..4 players arm at setup
+    // more than 20 AIs would store m_monsters[24..] onto m_numAIs, +0x1203E4 and m_viewSlot[0]: refused
+    CHECK(!g.arm(24, 1, true, true) && !g.armed);   // 1 player + 23 AIs
+    CHECK(!g.arm(22, 1, true, true) && !g.armed);   // 1 player + 21 AIs
+    CHECK(!g.arm(23, 2, true, true) && !g.armed);   // 2 players + 21 AIs
+    CHECK(!g.arm(24, 3, true, true) && !g.armed);   // 3 players + 21 AIs
+    // 21 to 24 monsters are refused for every player count
+    CHECK(!g.arm(21, 1, true, true) && !g.armed);
+    CHECK(!g.arm(22, 2, true, true) && !g.armed);
+    CHECK(!g.arm(21, 4, true, true) && !g.armed);
+    CHECK(!g.arm(24, 4, true, true) && !g.armed);
+    // valid 20-monster fights across 1..4 players arm at setup
     CHECK(g.arm(20, 1, true, true) && g.armed && !g.active);
+    CHECK(g.arm(20, 3, true, true) && g.armed && !g.active);
     CHECK(g.arm(20, 4, true, true) && g.armed && !g.active);
-    CHECK(g.arm(24, 1, true, true) && g.armed && !g.active);
-    CHECK(g.arm(24, 4, true, true) && g.armed && !g.active);
     // valid 20-monster fight with 2 players: arms at setup, activates at InitBeforeDbLoad, clears active on teardown
     CHECK(g.arm(20, 2, true, true));
     CHECK(g.armed && !g.active);
