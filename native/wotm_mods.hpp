@@ -875,7 +875,18 @@ private:
                     if (c >= 0x20 && c < 0x7F && cs.name.size() < 17) cs.name += char(c);
                 if (cs.name != raw)
                     stageNote("[stages] " + where + ": \"name\" truncated to \"" + cs.name + "\" (up to 17 ASCII chars)");
-                if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str) cs.narrator = lower(na->s);
+                if (const json::Value *na = v.get("narrator")) {
+                    if (na->type != json::Value::Str) {
+                        stageNote("[stages] " + where + " ignored: \"narrator\" must be a string");
+                        continue;
+                    }
+                    const std::string nl = lower(na->s);
+                    if (!nl.empty() && (nl.size() > 32 || nl.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)) {
+                        stageNote("[stages] " + where + " ignored: \"narrator\" \"" + na->s + "\" may only use letters, digits, _ and -");
+                        continue;
+                    }
+                    cs.narrator = nl;
+                }
                 if (const json::Value *rv = v.get("random")) cs.random = rv->asBool(true);
                 cs.mod = mod;
                 cs.dir = s;
@@ -897,27 +908,51 @@ private:
                 continue;
             }
             const std::string up = cs.upperId(), bn = cs.base->name;
-            std::map<std::string, fs::path> own;
-            std::vector<fs::path> pngs;
-            std::string refused;
+            std::vector<std::pair<std::string, fs::path>> entries;
             for (auto it = fs::recursive_directory_iterator(cs.dir, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
                 if (ec) break;
                 if (!it->is_regular_file(ec)) continue;
-                const std::string ext = key(it->path().extension().string());
-                const std::string fname = key(it->path().filename().string());
-                std::string rel;
-                if (ext == ".SPT" || ext == ".PUP" || ext == ".FOP" || ext == ".PED" || ext == ".AIP") rel = "PTS/" + up + ext;
-                else if (ext == ".MRS") rel = "RST/" + up + ext;
+                std::error_code rec;
+                std::string relPath = fs::relative(it->path(), cs.dir, rec).generic_string();
+                if (rec || relPath.empty()) relPath = it->path().filename().string();
+                entries.emplace_back(std::move(relPath), it->path());
+            }
+            std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
+                const std::string ka = lower(a.first), kb = lower(b.first);
+                return ka != kb ? ka < kb : a.first < b.first;
+            });
+            std::map<std::string, std::vector<std::pair<std::string, fs::path>>> ownCands;
+            std::vector<std::pair<std::string, fs::path>> photoCands, pngs;
+            std::string refused;
+            for (const auto &[relPath, p] : entries) {
+                const std::string ext = key(p.extension().string());
+                const std::string fname = key(p.filename().string());
+                if (ext == ".SPT" || ext == ".PUP" || ext == ".FOP" || ext == ".PED" || ext == ".AIP")
+                    ownCands["PTS/" + up + ext].emplace_back(relPath, p);
+                else if (ext == ".MRS")
+                    ownCands["RST/" + up + ext].emplace_back(relPath, p);
                 else if (ext == ".PNG") {
-                    if (fname == "PHOTO.PNG") cs.photo = it->path();
-                    else pngs.push_back(it->path());
+                    if (fname == "PHOTO.PNG") photoCands.emplace_back(relPath, p);
+                    else pngs.emplace_back(relPath, p);
                 } else if (ext == ".NGP" || ext == ".PTR" || ext == ".TEX" || ext == ".RTX")
                     refused += (refused.empty() ? "" : " ") + ext.substr(1);
-                if (rel.empty()) continue;
-                fs::path &o = own[rel];
-                if (!o.empty()) stageNote("[stages] custom stage " + cs.id + ": two " + ext + " files, using " + o.filename().string());
-                else o = it->path();
             }
+            bool duplicate = false;
+            for (const auto &[rel, cands] : ownCands) {
+                if (cands.size() > 1) {
+                    const std::string ext = rel.substr(rel.rfind('.'));
+                    stageNote("[stages] custom stage " + cs.id + " (" + cs.mod + ") ignored: multiple " + ext + " files (" +
+                              cands[0].first + ", " + cands[1].first + "); keep only one");
+                    duplicate = true;
+                }
+            }
+            if (photoCands.size() > 1) {
+                stageNote("[stages] custom stage " + cs.id + " (" + cs.mod + ") ignored: multiple photo.png files (" +
+                          photoCands[0].first + ", " + photoCands[1].first + "); keep only one");
+                duplicate = true;
+            }
+            if (duplicate) continue;
+            if (!photoCands.empty()) cs.photo = photoCands[0].second;
             if (!refused.empty())
                 stageNote("[stages] custom stage " + cs.id + ": own " + refused + " ignored (geometry and textures come from base " + bn + "; PNGs work)");
             cs.slot = slot++;
@@ -930,12 +965,14 @@ private:
             for (const char *ext : {"NGP", "PTR", "TEX", "RTX"}) alias("LVL/" + up + "." + ext, "LVL/" + bn + "." + ext);
             for (const char *ext : {"SPT", "PUP", "FOP", "PED", "AIP", "MRS"}) {
                 const std::string rel = (std::strcmp(ext, "MRS") == 0 ? "RST/" : "PTS/") + up + "." + ext;
-                if (const auto o = own.find(rel); o != own.end()) {
+                if (const auto o = ownCands.find(rel); o != ownCands.end()) {
+                    if (const auto prev = m_files.find(rel); prev != m_files.end())
+                        stageNote("[stages] custom stage " + cs.id + ": " + rel + " from stage folder replaces " + prev->second.mod + "/" + rel);
                     File &f = m_files[rel];
                     f.rel = rel;
-                    f.host = o->second;
+                    f.host = o->second[0].second;
                     f.mod = cs.mod;
-                    f.size = fs::file_size(o->second, ec);
+                    f.size = fs::file_size(o->second[0].second, ec);
                     brought += (brought.empty() ? "" : " ") + std::string(ext);
                     if (std::strcmp(ext, "AIP") == 0) cs.ownAip = true;
                 } else if (std::strcmp(ext, "MRS") == 0 || std::strstr(cs.base->pts, ext))
@@ -943,8 +980,8 @@ private:
                 else
                     none += (none.empty() ? "" : " ") + std::string(ext);
             }
-            for (const fs::path &p : pngs)
-                m_stagePngs.push_back(SkinPng{up, p, cs.mod, "stages/" + cs.dir.filename().string() + "/" + p.filename().string()});
+            for (const auto &[relPath, p] : pngs)
+                m_stagePngs.push_back(SkinPng{up, p, cs.mod, "stages/" + cs.dir.filename().string() + "/" + relPath});
             stageNote("[stages] custom stage " + cs.id + " (\"" + cs.name + "\", " + cs.mod + ") = slot " + std::to_string(cs.slot) +
                       ", base " + bn + " (" + std::to_string(cs.base->level) + "); own: " + (brought.empty() ? std::string("none") : brought) +
                       "; disc: " + disc + (none.empty() ? std::string() : "; base lacks: " + none) + "; " + std::to_string(pngs.size()) + " png");

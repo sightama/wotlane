@@ -21,6 +21,12 @@ inline bool reloadAllowed(bool netActive, bool thin, bool headless, bool mapEdit
     return !netActive && !thin && !headless && !mapEditEnabled;
 }
 
+// F10 reload also requires an active level patch or WOTM_LEVELRELOAD set so a stray F10 never restarts a stock offline fight.
+inline bool f10Allowed(bool netActive, bool thin, bool headless, bool mapEditEnabled, bool hasPatch, bool hasWatchFile)
+{
+    return reloadAllowed(netActive, thin, headless, mapEditEnabled) && (hasPatch || hasWatchFile);
+}
+
 // Parses WOTM_SPAWN="x,y,z,heading[,ring]". Returns false when missing or malformed.
 inline bool parseSpawnEnv(const char *s, Spawn &out)
 {

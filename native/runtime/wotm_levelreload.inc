@@ -34,7 +34,7 @@ std::string &g_fileStage = *new std::string;
 lr::Spawn &g_spawn = *new lr::Spawn;
 unsigned g_fileLoads = 0;
 int64_t g_fileMs = 0, g_keyMs = 0;
-bool g_pending = false;
+bool g_pending = false, g_watchEnabled = false;
 
 inline uint32_t rd32(const uint8_t *rdram, uint32_t a)
 {
@@ -85,7 +85,10 @@ void timeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         static unsigned s_keyLoads = 0, s_fileLoads = 0;
         static std::string s_wantStage;
         if (g_wotmLevelReloadKey.exchange(false))
-            g_keyMs = now, s_keyLoads = loads;
+        {
+            if (wotmLevelPatchActive() || g_watchEnabled)
+                g_keyMs = now, s_keyLoads = loads;
+        }
         {
             std::lock_guard<std::mutex> lk(g_mu);
             if (!g_fileStage.empty())
@@ -274,6 +277,7 @@ void wotmLevelReloadInstall(PS2Runtime &runtime)
     const char *f = std::getenv("WOTM_LEVELRELOAD");
     if (f && *f)
     {
+        g_watchEnabled = true;
         wantSpawnHook = true;
 #ifndef __EMSCRIPTEN__
         std::thread(watch, std::filesystem::path(f)).detach();

@@ -5147,6 +5147,62 @@ TEST(mods_custom_stages_rules_and_activate)
     fs::remove_all(root);
 }
 
+TEST(mods_custom_stages_deterministic_scan_and_guards)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_custom_det";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    // Duplicate .SPT candidates in one custom stage folder must refuse the stage (prevents online FS-order desync)
+    put(root / "A" / "stages" / "dupspt" / "stage.json", R"({"base": "CENTRAL"})");
+    put(root / "A" / "stages" / "dupspt" / "dupspt.spt", "SPT1");
+    put(root / "A" / "stages" / "dupspt" / "old" / "backup.spt", "SPT2");
+    // Duplicate photo.png candidates must also refuse the stage
+    put(root / "A" / "stages" / "dupphoto" / "stage.json", R"({"base": "CENTRAL"})");
+    put(root / "A" / "stages" / "dupphoto" / "photo.png", "PNG1");
+    put(root / "A" / "stages" / "dupphoto" / "sub" / "photo.png", "PNG2");
+    // Hostile narrator path traversal must be refused
+    put(root / "A" / "stages" / "badnarr" / "stage.json", R"({"base": "CENTRAL", "narrator": "../../evil"})");
+    // Valid custom stage: sorted PNGs, valid narrator, and stage folder .SPT replacing a root PTS/<ID>.SPT override
+    put(root / "A" / "PTS" / "GOOD1.SPT", "ROOT_SPT");
+    put(root / "A" / "stages" / "good1" / "stage.json", R"({"base": "CENTRAL", "narrator": "My_Voice-1", "random": false})");
+    put(root / "A" / "stages" / "good1" / "GOOD1.SPT", "STAGE_SPT");
+    put(root / "A" / "stages" / "good1" / "z.png", "Z");
+    put(root / "A" / "stages" / "good1" / "a.png", "A");
+    put(root / "A" / "stages" / "good1" / "sub" / "b.png", "B");
+
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    err.take();
+    auto logged = [&](const std::string &a, const std::string &b) {
+        for (const std::string &l : reg.stageLog())
+            if (l.find(a) != std::string::npos && l.find(b) != std::string::npos) return true;
+        return false;
+    };
+    CHECK(!reg.customStageById("dupspt"));
+    CHECK(logged("dupspt", "multiple .SPT"));
+    CHECK(!reg.customStageById("dupphoto"));
+    CHECK(logged("dupphoto", "multiple photo.png"));
+    CHECK(!reg.customStageById("badnarr"));
+    CHECK(logged("A/stages/badnarr ignored", "narrator"));
+    const wotm::mods::CustomStage *good = reg.customStageById("good1");
+    CHECK(good && good->narrator == "my_voice-1" && !good->random);
+    CHECK(logged("custom stage good1", "replaces"));
+    // PNGs collected in deterministic sorted relative-path order: a.png, sub/b.png, z.png
+    CHECK(reg.stagePngs().size() == 3);
+    if (reg.stagePngs().size() == 3)
+    {
+        CHECK(reg.stagePngs()[0].rel == "stages/good1/a.png");
+        CHECK(reg.stagePngs()[1].rel == "stages/good1/sub/b.png");
+        CHECK(reg.stagePngs()[2].rel == "stages/good1/z.png");
+    }
+    fs::remove_all(root);
+}
+
 // The network match's mod digest covers stage.json: a changed byte changes it
 TEST(mods_digest_includes_stages)
 {
@@ -13540,6 +13596,12 @@ TEST(levelreload_parse_and_offline_gate)
     CHECK(!lr::reloadAllowed(false, true, false, false));
     CHECK(!lr::reloadAllowed(false, false, true, false));
     CHECK(!lr::reloadAllowed(false, false, false, true));
+    // F10 gate: also requires an active level patch or WOTM_LEVELRELOAD set so stray F10 never restarts stock fights
+    CHECK(!lr::f10Allowed(false, false, false, false, false, false));
+    CHECK(lr::f10Allowed(false, false, false, false, true, false));
+    CHECK(lr::f10Allowed(false, false, false, false, false, true));
+    CHECK(!lr::f10Allowed(true, false, false, false, true, true));
+    CHECK(!lr::f10Allowed(false, false, false, true, true, true));
 
     // WOTM_SPAWN parsing: 4 or 5 comma-separated finite numbers
     lr::Spawn sp;

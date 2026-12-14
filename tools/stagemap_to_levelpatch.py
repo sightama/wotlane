@@ -33,7 +33,25 @@ import lvl  # noqa: E402
 
 PUP_FROM_TOL = 1.0
 MAX_PUP_POINTS = 255
-STAGE_ID_RE = re.compile(r"^[A-Z0-9_-]{1,8}$")
+# Must match native/wotm_mods.hpp (kStageBases, kLevelFiles, kLongNames, reservedCustomId, narrator check)
+STAGE_ID_RE = re.compile(r"^[A-Z][A-Z0-9]{0,7}$")
+NARRATOR_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+STAGE_BASES = (
+    "CENTRAL", "VEGAS", "CANYON2", "METRO", "UFO", "CAPITOL", "CANYON1", "MINISF", "TOKYODM",
+)
+LEVEL_FILES = {
+    "CENTRAL", "VEGAS", "CANYON2", "METRO", "UFO", "CAPITOL", "CANYON1", "MINISF", "TOKYODM",
+    "SANFRAN", "AIRPORT", "TOKYO", "BIGSHOT", "VOLCANO", "3-MILE", "ISLAND", "GAMBLOR",
+    "PLANT", "FINAL", "TRAINING", "SHELL",
+}
+MONSTER_LONG_NAMES = (
+    "MONKEY", "ROBOT", "LIZARD", "SHOGUN", "MANTIS", "SPIDER", "ENERGY", "LAVA",
+    "DRAGON", "ROCK", "ALIEN", "OGRE", "ASSBOSS", "JELLY", "FINAL",
+)
+MONSTER_FILE_NAMES = {
+    f"{m}{c}" for m in MONSTER_LONG_NAMES for c in ("", "0", "1", "2", "3", "4")
+}
+RESERVED_IDS = LEVEL_FILES | MONSTER_FILE_NAMES | {"NULL", "RANDOM"}
 
 
 def fnv1a_64(data: bytes) -> int:
@@ -63,11 +81,30 @@ def parse_offset(s: str) -> int:
     return off
 
 
-def sanitize_stage_id(raw: str) -> str:
-    s = re.sub(r"[^A-Z0-9_-]", "", raw.upper())[:8]
-    if not s or not STAGE_ID_RE.match(s):
-        raise ValueError(f"cannot derive valid 1..8 char custom stage id from {raw!r}; pass --id")
-    return s
+def validate_stage_id(cand: str) -> str:
+    up = cand.upper()
+    if not STAGE_ID_RE.match(up):
+        raise ValueError(f"invalid custom stage id {cand!r}: must be 1 to 8 letters and digits, starting with a letter")
+    if up in RESERVED_IDS:
+        raise ValueError(f"reserved custom stage id {up!r}: collides with a stock stage or monster file name; pass --id or --stock")
+    return up
+
+
+def sanitize_stage_id(raw: str, explicit: bool = False) -> str:
+    if explicit:
+        return validate_stage_id(raw)
+    cleaned = re.sub(r"[^A-Z0-9]", "", raw.upper())
+    cleaned = re.sub(r"^[0-9]+", "", cleaned)[:8]
+    if not cleaned:
+        raise ValueError(f"cannot derive valid custom stage id from {raw!r} (needs a letter); pass --id")
+    return validate_stage_id(cleaned)
+
+
+def validate_narrator(raw: str) -> str:
+    nl = raw.lower()
+    if nl and not NARRATOR_RE.match(nl):
+        raise ValueError(f"invalid narrator {raw!r}: may only use 1 to 32 letters, digits, _ and -")
+    return nl
 
 
 def load_legacy_stage(path: Path) -> tuple[dict, Path]:
@@ -265,17 +302,22 @@ def convert_stagemap(
         if pup_bytes is not None:
             pup_out = out_mod / "PTS" / f"{base}.PUP"
     else:
-        raw_id = stage_id if stage_id else (stage_dir.name if stage_dir.name else name)
-        target_id = sanitize_stage_id(raw_id)
+        if base not in STAGE_BASES:
+            raise ValueError(
+                f"stage base {base!r} is scripted and cannot be a custom stage base "
+                f"(supported: {', '.join(STAGE_BASES)}); pass --stock to emit levels/{base}.json instead"
+            )
+        raw_id = stage_id if stage_id is not None else (stage_dir.name if stage_dir.name else name)
+        target_id = sanitize_stage_id(raw_id, explicit=(stage_id is not None))
         patch_doc["stage"] = target_id
         patch_out = out_mod / "levels" / f"{target_id}.json"
         stage_folder = out_mod / "stages" / target_id.lower()
         stage_folder.mkdir(parents=True, exist_ok=True)
-        stage_desc = {"id": target_id, "name": name, "base": base}
-        if narrator:
-            stage_desc["narrator"] = narrator.upper()
-        if random_pool:
-            stage_desc["random"] = True
+        stage_desc = {"id": target_id, "name": name, "base": base, "random": bool(random_pool)}
+        if narrator is not None:
+            nl = validate_narrator(narrator)
+            if nl:
+                stage_desc["narrator"] = nl
         stage_json_out = stage_folder / "stage.json"
         stage_json_out.write_text(json.dumps(stage_desc, indent=2) + "\n", encoding="utf-8")
         if pup_bytes is not None:
@@ -310,10 +352,10 @@ def main(argv=None) -> int:
     ap.add_argument("source", help="Legacy stage.json file or its stage directory")
     ap.add_argument("--out-mod", required=True, help="Destination mod folder (e.g. mods/MyMod)")
     ap.add_argument("--disc", default=None, help="Path to extracted disc folder (default: <repo>/disc)")
-    ap.add_argument("--id", dest="stage_id", default=None, help="Custom stage ID (1..8 of A-Z, 0-9, _, -)")
+    ap.add_argument("--id", dest="stage_id", default=None, help="Custom stage ID (1..8 letters and digits, starting with a letter)")
     ap.add_argument("--stock", action="store_true", help="Emit a stock-stage patch (levels/<BASE>.json) instead of a custom stage")
-    ap.add_argument("--narrator", default=None, help="Optional narrator stage ID for custom stage.json")
-    ap.add_argument("--random", dest="random_pool", action="store_true", help="Include custom stage in Random pick")
+    ap.add_argument("--narrator", default=None, help="Optional narrator/<name>.mp3 stem for custom stage.json (letters, digits, _, -)")
+    ap.add_argument("--random", dest="random_pool", action="store_true", help="Set random: true in custom stage.json (default: false)")
     ap.add_argument("--ignore-hash", action="store_true", help="Warn instead of failing if baseHash differs from disc NGP")
     a = ap.parse_args(argv)
 

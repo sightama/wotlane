@@ -375,6 +375,7 @@ static wotm_legend::Icon wotmPublishConfirmLabel()
 #include "wotm_levelreload.hpp"
 
 extern std::atomic<bool> g_wotmLevelReloadKey;   // wotm_levelreload.inc: F10 reload request (offline only)
+bool wotmLevelPatchActive();                     // wotm_levelpatch.inc: true while the current stage has an applied patch
 
 static void wotmLevelReloadKeys()
 {
@@ -385,7 +386,9 @@ static void wotmLevelReloadKeys()
         std::lock_guard<std::mutex> lk(g_wotmMapEdit.m);
         mapEditEnabled = g_wotmMapEdit.enabled;
     }
-    if (wotm::levelreload::reloadAllowed(wotm_netstatus::g_active, wotmThin() || wotmThinActive(), wotmHeadless(), mapEditEnabled))
+    static const bool hasWatch = [] { const char *f = std::getenv("WOTM_LEVELRELOAD"); return f && *f; }();
+    if (wotm::levelreload::f10Allowed(wotm_netstatus::g_active, wotmThin() || wotmThinActive(), wotmHeadless(), mapEditEnabled,
+                                      wotmLevelPatchActive(), hasWatch))
         g_wotmLevelReloadKey.store(true);
 }
 

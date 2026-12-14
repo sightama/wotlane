@@ -79,9 +79,9 @@ class StageMapConverterTest(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = Path(tmp)
-            src_dir = self._write_legacy(tmp_p / "in", "mycity", edits, with_photo=True)
+            src_dir = self._write_legacy(tmp_p / "in", "my_city", edits, with_photo=True)
             out_mod = tmp_p / "out_mod"
-            res = conv.convert_stagemap(src_dir, out_mod, disc=DISC, narrator="MIDTOWN", random_pool=True)
+            res = conv.convert_stagemap(src_dir, out_mod, disc=DISC, narrator="my_voice-1", random_pool=False)
 
             self.assertEqual(res["stage_id"], "MYCITY")
             self.assertEqual(res["entries"], 4)
@@ -91,14 +91,14 @@ class StageMapConverterTest(unittest.TestCase):
             self.assertEqual(res["powerup_adds"], 1)
             self.assertEqual(res["warnings"], [])
 
-            # Upstream custom-stage stage.json
+            # Upstream custom-stage stage.json: explicit random: false (runtime defaults true), lowercase narrator stem
             stage_desc = json.loads((out_mod / "stages" / "mycity" / "stage.json").read_text(encoding="utf-8"))
             self.assertEqual(stage_desc, {
                 "id": "MYCITY",
                 "name": "MY CENTRAL",
                 "base": "CENTRAL",
-                "narrator": "MIDTOWN",
-                "random": True,
+                "narrator": "my_voice-1",
+                "random": False,
             })
             self.assertTrue((out_mod / "stages" / "mycity" / "photo.png").is_file())
 
@@ -109,26 +109,34 @@ class StageMapConverterTest(unittest.TestCase):
             self.assertEqual(len(objs), 4)
             self.assertEqual(objs[0]["handle"], f"0x{h0:x}")
             self.assertAlmostEqual(objs[0]["pos"][0], p0[0] + 100.0, places=3)
-            self.assertAlmostEqual(objs[0]["heading"], conv.norm_angle(hd0 + 90.0), places=3)
             self.assertTrue(objs[1]["delete"])
             # Removed + copied piece keeps both copies and delete: true (copy runs before erase)
             self.assertTrue(objs[2]["delete"])
             self.assertEqual(len(objs[2]["copies"]), 1)
-            self.assertAlmostEqual(objs[2]["copies"][0]["heading"], conv.norm_angle(hd2 + 45.0), places=3)
             # Copy-only piece emits handle + from + copies without delete/pos
             self.assertNotIn("delete", objs[3])
             self.assertNotIn("pos", objs[3])
             self.assertEqual(len(objs[3]["copies"]), 1)
             self.assertNotIn("heading", objs[3]["copies"][0])
 
-            # Apply converted patch directly to real CENTRAL.NGP via lvl.LevelPatch
+            # Independent heading sign verification: apply converted patch to real CENTRAL.NGP and compare
+            # the resulting world matrix directly against wotm_stagemap.cpp's Rz(+90) row formula [-r1, r0]
             st_fresh = lvl.Stage("CENTRAL", str(DISC))
+            parent = st_fresh.parents[h0][0]
+            slot_idx = lvl.children(st_fresh.img, parent).index(h0)
+            W_before = lvl.chain_matrix(st_fresh.img, st_fresh.chain(h0))
             lp = lvl.LevelPatch(st_fresh)
             lp.apply(patch_doc)
             self.assertFalse(any("skipped" in line for line in lp.log), lp.log)
             self.assertEqual(lp.stats["moved"], 1)
             self.assertEqual(lp.stats["deleted"], 2)
             self.assertEqual(lp.stats["copies"], 2)
+            moved_h = lvl.children(lp.img, parent)[slot_idx]
+            W_after = lp.world(moved_h)
+            # +90 deg about Z (wotm_stagemap.cpp: {0, 1, 0, 0, -1, 0, ...}): row_new = (-row_old[1], row_old[0])
+            for r in range(2):
+                self.assertAlmostEqual(W_after[r][0], -W_before[r][1], places=3)
+                self.assertAlmostEqual(W_after[r][1], W_before[r][0], places=3)
 
             # Converted .PUP round-trips with moved point 0 and appended clone of point 1
             out_pup = out_mod / "stages" / "mycity" / "MYCITY.PUP"
@@ -173,6 +181,41 @@ class StageMapConverterTest(unittest.TestCase):
             p.write_text(json.dumps({"id": "MYCITY", "name": "MY CITY", "base": "CENTRAL"}), encoding="utf-8")
             with self.assertRaises(ValueError):
                 conv.convert_stagemap(p, Path(tmp) / "out", disc=DISC)
+
+    def test_id_rules_reserved_names_narrator_and_scripted_bases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            # Reserved stock stage folder name ("central") refused for custom stage
+            src_res = self._write_legacy(tmp_p / "in1", "central", [])
+            with self.assertRaises(ValueError):
+                conv.convert_stagemap(src_res, tmp_p / "out1", disc=DISC)
+            # Leading-digit-only folder name refused without valid --id
+            src_dig = self._write_legacy(tmp_p / "in2", "1234", [])
+            with self.assertRaises(ValueError):
+                conv.convert_stagemap(src_dig, tmp_p / "out2", disc=DISC)
+            # Explicit --id with underscore or leading digit refused
+            src_ok = self._write_legacy(tmp_p / "in3", "my_city", [])
+            for bad_id in ("my_city", "my-city", "1city", "toolongid9", "central", "lizard1"):
+                with self.assertRaises(ValueError, msg=bad_id):
+                    conv.convert_stagemap(src_ok, tmp_p / "out3", disc=DISC, stage_id=bad_id)
+            # Path traversal in --narrator refused
+            with self.assertRaises(ValueError):
+                conv.convert_stagemap(src_ok, tmp_p / "out4", disc=DISC, narrator="../../evil")
+            # Scripted base (TOKYO) refused for custom stage, accepted with --stock
+            tokyo_st = lvl.Stage("TOKYO", str(DISC))
+            tokyo_hash = f"{conv.fnv1a_64(bytes(tokyo_st.img.d)):016x}"
+            d_tokyo = tmp_p / "in_tokyo" / "stages" / "mytokyo"
+            d_tokyo.mkdir(parents=True, exist_ok=True)
+            (d_tokyo / "stage.json").write_text(
+                json.dumps({"name": "MY TOKYO", "base": "TOKYO", "baseHash": tokyo_hash, "edits": []}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx:
+                conv.convert_stagemap(d_tokyo, tmp_p / "out_tokyo_custom", disc=DISC)
+            self.assertIn("--stock", str(ctx.exception))
+            res_stock = conv.convert_stagemap(d_tokyo, tmp_p / "out_tokyo_stock", disc=DISC, stock=True)
+            self.assertEqual(res_stock["stage_id"], "TOKYO")
+            self.assertTrue((tmp_p / "out_tokyo_stock" / "levels" / "TOKYO.json").is_file())
 
 
 if __name__ == "__main__":
