@@ -19,8 +19,11 @@
 // WOTM_LEVELPATCH=0 turns patches off; =2 also logs each collision path redone and "no patch" for every stage load.
 // WOTM_LEVELPATCH_SHALLOW=1: shallow copies (diagnostic). WOTM_LEVELPATCH_DUMP=<path>: after a patch, the image to <path> and the
 // arena to <path>.arena.
+#include "wotm_fileview.hpp"
 #include "wotm_levelpatch.hpp"
 #include <fstream>
+#include <mutex>
+#include <set>
 
 namespace wotm_levelpatch
 {
@@ -30,6 +33,88 @@ int g_verbose = -1;            // WOTM_LEVELPATCH, read once
 bool g_shallow = false;
 uint32_t g_arenaTop = lp::kArena;
 std::string g_lastPatched;     // the stage whose last load had a patch: "no patch" is logged for it (or for every stage with =2)
+struct PropPng { std::string host, mod, rel; };
+std::mutex g_propTexMu;
+std::map<uint32_t, PropPng> g_propTex;   // own textures of the current load's props (wotmPropTexture, read on the window thread)
+
+void clearPropTex()
+{
+    const std::lock_guard<std::mutex> lk(g_propTexMu);
+    g_propTex.clear();
+}
+
+struct RawRam
+{
+    const uint8_t *p;
+    uint8_t u8(uint32_t a) const { return p[a & wotm::guestmem::kRamMask]; }
+    uint16_t u16(uint32_t a) const { uint16_t v; std::memcpy(&v, p + (a & wotm::guestmem::kRamMask), 2); return v; }
+    uint32_t u32(uint32_t a) const { uint32_t v; std::memcpy(&v, p + (a & wotm::guestmem::kRamMask), 4); return v; }
+};
+
+// texIds of the loaded stage .TEX (file 0 in FileView): not relocated by texmRelocate, so the packet ids match the disc
+std::vector<uint32_t> loadedTexIds(const RawRam &ram)
+{
+    std::set<uint32_t> ids;
+    const wotm::FileView<RawRam> fv(ram);
+    if (fv.count(0) < 1)
+        return {};
+    const uint32_t a = fv.addr(0, 0) & 0x0FFFFFFFu, b = fv.addr(0, 1) & 0x0FFFFFFFu;
+    if (!a || b <= a || b - a > 0x1000000u || b > lp::kArenaEnd)
+        return {};
+    uint32_t off = a + 16 * ram.u32(a + 4);
+    for (int n = 0; off + 16 <= b && n < 4096; ++n)
+    {
+        ids.insert(ram.u16(off + 8));
+        const uint32_t size = ram.u32(off);
+        if (!size)
+            break;
+        const uint32_t next = off + (size >> 2) * 16;
+        if (next <= off)
+            break;
+        off = next;
+    }
+    return std::vector<uint32_t>(ids.begin(), ids.end());
+}
+
+// Largest texId across all loaded .TEX and .RTX files (FileView covers both retail 14-slot fileStatus and bigfight 32-slot tables)
+uint32_t maxLoadedTexId(const RawRam &ram)
+{
+    const wotm::FileView<RawRam> fv(ram);
+    uint32_t mx = 0;
+    for (const int kind : {0, 2})
+    {
+        const int n = std::min(fv.count(kind), fv.slots());
+        for (int i = 0; i < n; ++i)
+        {
+            const uint32_t a = fv.addr(kind, i) & 0x0FFFFFFFu, nx = fv.addr(kind, i + 1) & 0x0FFFFFFFu;
+            if (!a || a + 16 > lp::kArenaEnd)
+                continue;
+            const uint32_t b = std::min<uint32_t>(nx > a && nx - a <= 0x1000000u ? nx : a + 0x1000000u, lp::kArenaEnd);
+            uint32_t off = a + 16 * ram.u32(a + 4);
+            for (int k = 0; off + 16 <= b && k < 4096; ++k)
+            {
+                mx = std::max<uint32_t>(mx, ram.u16(off + 8));
+                const uint32_t size = ram.u32(off);
+                if (!size)
+                    break;
+                const uint32_t next = off + (size >> 2) * 16;
+                if (next <= off)
+                    break;
+                off = next;
+            }
+        }
+    }
+    return mx;
+}
+
+bool readHostFile(const std::filesystem::path &p, std::vector<uint8_t> &out)
+{
+    std::ifstream in(p, std::ios::binary);
+    if (!in)
+        return false;
+    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return in.good() || in.eof();
+}
 
 void readEnv()
 {
@@ -78,8 +163,8 @@ bool readInfo(const std::string &stage, const std::string &mod, const wotm::json
     return true;
 }
 
-// A stage load begins (LoadLevelDB) or the menus load: no arena until the next patch is applied
-void resetArena() { g_arenaTop = lp::kArena; }
+// A stage load begins (LoadLevelDB) or the menus load: no arena and no prop PNGs until the next patch is applied
+void resetArena() { g_arenaTop = lp::kArena; clearPropTex(); }
 
 // <mod>/levels/<stage>.json of the last scanned mod that has one: its path and the mod's name. False when no mod has it.
 bool findPatch(const std::string &stage, std::filesystem::path &host, std::string &mod)
@@ -116,6 +201,7 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
 {
     readEnv();
     g_arenaTop = lp::kArena;
+    clearPropTex();
     if (g_verbose <= 0 || stage.empty())
         return false;
     const std::string rel = "LEVELS/" + stage + ".JSON";
@@ -153,8 +239,29 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
     }
     lp::Options opt;
     opt.shallow = g_shallow;
+    opt.pedReport = g_verbose >= 2;
     opt.nets.fodder = wotm::sym::x_7PathNet_fodder;
     opt.nets.ped = wotm::sym::x_7PathNet_ped;
+    const std::filesystem::path modDir = host.parent_path().parent_path();
+    opt.props.stage = stage;
+    if (const std::string al = wotm::mods::Registry::get().aliasOf("LVL/" + stage + ".NGP"); al.size() > 8 && al.rfind("LVL/", 0) == 0)
+        opt.props.baseStage = al.substr(4, al.size() - 8);
+    opt.props.modName = modDir.filename().string();
+    opt.props.readFile = [modDir](const std::string &model, const std::string &file, std::vector<uint8_t> &out) {
+        const std::filesystem::path pdir = childNoCase(modDir, "props", true);
+        const std::filesystem::path dir = pdir.empty() ? pdir : childNoCase(pdir, model, true);
+        const std::filesystem::path fp = dir.empty() ? dir : childNoCase(dir, file, false);
+        return !fp.empty() && readHostFile(fp, out);
+    };
+    if (v.get("props"))
+    {
+        const RawRam rram{rdram};
+        opt.props.texIds = loadedTexIds(rram);
+        opt.props.nextOwnTex = maxLoadedTexId(rram) + 1;
+        for (uint32_t b = 0; b < 15; ++b)
+            opt.props.bins[b] = {rram.u32(wotm::sym::texAllBins + 8 * b), rram.u32(wotm::sym::texAllBins + 8 * b + 4)};
+        opt.props.texInfoAddr = wotm::sym::texInfo;
+    }
     const lp::Result r = lp::apply(rdram, v, opt);
     if (!r.loaded)
     {
@@ -162,12 +269,29 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
         return false;
     }
     g_arenaTop = r.arenaTop;
+    if (!r.ownTex.empty())
+    {
+        const std::filesystem::path pdir = childNoCase(modDir, "props", true);
+        const std::lock_guard<std::mutex> lk(g_propTexMu);
+        for (const lp::OwnTex &o : r.ownTex)
+        {
+            const std::filesystem::path dir = pdir.empty() ? pdir : childNoCase(pdir, o.model, true);
+            const std::filesystem::path png = dir.empty() ? dir : childNoCase(dir, o.png, false);
+            if (!png.empty())
+                g_propTex[o.texId] = {png.string(), opt.props.modName, "props/" + o.model + "/" + o.png};
+            else
+                std::fprintf(stderr, "[levels]   props: %s without %s: keeping the game's %ux%u copy\n", o.model.c_str(), o.png.c_str(), o.w, o.h);
+        }
+    }
     std::string summary;
     for (const auto &[k, n] : r.stats)
         summary += (summary.empty() ? "" : ", ") + k + " " + std::to_string(n);
     std::fprintf(stderr, "[levels] %s <- %s (%s): %s\n", stage.c_str(), mod.c_str(), rel.c_str(), summary.empty() ? "nothing changed" : summary.c_str());
     for (const std::string &l : r.log)
         std::fprintf(stderr, "[levels]   %s\n", l.c_str());
+    if (r.stats.count("props"))
+        std::fprintf(stderr, "[levels]   props: arena %u of %u bytes used; load ends at 0x%07X (%u KB below the arena)\n",
+                     r.arenaTop - lp::kArena, lp::kArenaEnd - lp::kArena, loadEnd, loadEnd < lp::kArena ? (lp::kArena - loadEnd) / 1024 : 0);
     if (g_verbose >= 2)
         for (const std::string &l : r.pathLines)
             std::fprintf(stderr, "[levels]   %s\n", l.c_str());
@@ -200,4 +324,15 @@ const wotm::levelpatch::StageInfo *wotm::levelpatch::infoFor(const char *stage)
         return nullptr;
     }
     return wotm_levelpatch::readInfo(name, mod, v, info) ? &info : nullptr;
+}
+
+// Own-texture PNG of a prop in the current load: the native scene draws it in place of the game's CT32 copy (Scene::propTexture)
+bool wotmPropTexture(uint32_t texId, std::string &host, std::string &mod, std::string &rel)
+{
+    const std::lock_guard<std::mutex> lk(wotm_levelpatch::g_propTexMu);
+    const auto it = wotm_levelpatch::g_propTex.find(texId);
+    if (it == wotm_levelpatch::g_propTex.end())
+        return false;
+    host = it->second.host, mod = it->second.mod, rel = it->second.rel;
+    return true;
 }

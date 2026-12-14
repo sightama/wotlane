@@ -211,6 +211,7 @@ public:
                 if (rel.rfind("MONSTERS/", 0) == 0) continue;   // monsters/<id>/: custom monsters (scanCustoms)
                 if (rel.rfind("STAGES/", 0) == 0) continue;   // stages/<id>/: saved maps (scanStages)
                 if (rel.rfind("LEVELS/", 0) == 0) continue;   // levels/<STAGE>.json: level patches, read by path (wotm_levelpatch.inc), never a disc file
+                if (rel.rfind("PROPS/", 0) == 0) continue;    // props/<MODEL>/: level patch props, read by path (wotm_levelpatch.inc), never a disc file
                 if (size > kMaxSize) { std::fprintf(stderr, "[mods] %s/%s ignored: larger than 256 MB\n", m_mods.back().c_str(), rel.c_str()); continue; }
                 File &f = m_files[rel];
                 if (!f.mod.empty()) std::fprintf(stderr, "[mods] %s: %s beats %s\n", rel.c_str(), m_mods.back().c_str(), f.mod.c_str());

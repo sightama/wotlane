@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -2083,6 +2084,7 @@ std::vector<std::string> cutNets(uint8_t *rdram, const Nets &nets, const std::ve
         if (!ped[i].links.empty()) keep.push_back(i);
     if (keep.size() < ped.size())
     {
+        pedChanged = true;
         log.push_back(fmt("pedestrians: %zu nodes removed, %zu left", ped.size() - keep.size(), keep.size()));
         std::unordered_map<size_t, uint16_t> remap;
         for (size_t j = 0; j < keep.size(); ++j) remap[keep[j]] = uint16_t(j);
@@ -2100,6 +2102,964 @@ std::vector<std::string> cutNets(uint8_t *rdram, const Nets &nets, const std::ve
     }
     if (pedChanged) writeNet(rdram, nets.ped, ped);
     return log;
+}
+
+// ------------------------------------------------------------------ pedestrians (lvl.py apply_peds, ped_report)
+// A pedestrian group is a root TRANSLATE with id 0xBB8 (head: 0xBB8<<18 | count<<7 | 3, one NULL child); PedGroup's constructor,
+// during dbInitDb's walk, walks link 0 of the PathNet::ped node nearest to it. Here the net is in RAM and no PedGroup exists yet.
+constexpr uint32_t kPedGroupId = 0xBB8;
+constexpr size_t kPedMaxGroups = 20, kPedMaxSegments = kNetNodes / 2;
+
+struct PedGroupInfo { uint32_t node; V3 pos; unsigned count; };
+
+std::vector<PedGroupInfo> pedGroups(const Stage &st, const std::vector<uint32_t> &extra = {})
+{
+    std::vector<PedGroupInfo> out;
+    auto add = [&](uint32_t r) {
+        const uint32_t w = st.u32(r);
+        if (w >> 18 == kPedGroupId && (w & 63) == TRANSLATE)
+            out.push_back({r, {{st.f32(r + 0x10), st.f32(r + 0x14), st.f32(r + 0x18)}}, (w >> 7) & 0xFF});
+    };
+    for (uint32_t r : st.roots) add(r);
+    for (uint32_t r : extra) add(r);
+    return out;
+}
+
+// Without a .PED file, exportPoints builds 2 nodes at (-100, 0, 250) and (100, 0, 250): for the patch, the stage has no pedestrian net
+bool isDefaultPedNet(const std::vector<NetNode> &net)
+{
+    auto at = [](const NetNode &n, double x) {
+        return std::fabs(n.pos.v[0] - x) < 0.01 && std::fabs(n.pos.v[1]) < 0.01 && std::fabs(n.pos.v[2] - 250.0) < 0.01;
+    };
+    return net.size() == 2 && at(net[0], -100.0) && at(net[1], 100.0);
+}
+
+// What PedGroup's constructor walks: the nearest node (3D distance, any type, first of equals) and its link 0
+bool pedBind(const std::vector<NetNode> &net, const V3 &pos, size_t &a, size_t &b)
+{
+    size_t best = net.size();
+    double bd = 0.0;
+    for (size_t i = 0; i < net.size(); ++i)
+        if (const double d = dist(net[i].pos, pos); best == net.size() || d < bd) best = i, bd = d;
+    if (best == net.size() || net[best].links.empty()) return false;
+    a = best, b = net[best].links[0].node;
+    return true;
+}
+
+// Applies the patch's "peds". Returns the new groups (for pedReport). Rewrites PathNet::ped in RAM when "segments" is present.
+std::vector<uint32_t> applyPeds(Stage &st, uint8_t *rdram, const Nets &nets, const json::Value &patch)
+{
+    std::vector<uint32_t> made;
+    const json::Value *peds = patch.get("peds");
+    if (!peds || peds->type != json::Value::Obj) return made;
+    std::vector<NetNode> net = netFits(nets.ped) ? readNet(rdram, nets.ped) : std::vector<NetNode>{};
+    bool hasNet = !net.empty() && !isDefaultPedNet(net);
+    if (const json::Value *segs = peds->get("segments"); segs && segs->type == json::Value::Arr)
+    {
+        NetNode tmpl{};
+        if (!net.empty()) tmpl = net[0];
+        else { const float one = 1.0f; std::memcpy(&tmpl.raw[0xC], &one, 4); }
+        tmpl.raw[0x10] = 0;   // type 0
+        size_t n = segs->arr.size();
+        if (n > kPedMaxSegments)
+        {
+            st.log.push_back(fmt("pedestrians: %zu segments, %zu kept (256 nodes)", n, kPedMaxSegments));
+            n = kPedMaxSegments;
+        }
+        std::vector<NetNode> out;
+        size_t used = 0;
+        for (size_t k = 0; k < n; ++k)
+        {
+            const json::Value &s = segs->arr[k];
+            V3 a, b;
+            if (!Stage::num3(s.get("a"), a) || !Stage::num3(s.get("b"), b))
+            {
+                st.log.push_back(fmt("pedestrian segment %zu skipped: no \"a\"/\"b\" [x, y, z]", k));
+                ++st.stats["skipped"];
+                continue;
+            }
+            const json::Value *wv = s.get("width");
+            const double wd = wv && wv->isNum() && std::isfinite(wv->asNum()) ? wv->asNum() : 4.0;
+            const uint8_t w = uint8_t(std::clamp<int64_t>(int64_t(std::clamp(wd, -1e9, 1e9)), 1, 255));
+            const uint16_t m = uint16_t(out.size());
+            NetNode na = tmpl, nb = tmpl;
+            na.pos = a, nb.pos = b, na.type = nb.type = 0;
+            na.links = {{uint16_t(m + 1), w, 0}}, nb.links = {{m, w, 0}};
+            out.push_back(na), out.push_back(nb);
+            ++used;
+        }
+        net = out;
+        hasNet = !net.empty();
+        if (netFits(nets.ped)) writeNet(rdram, nets.ped, net);
+        st.stats["ped segments"] = int(used);
+    }
+
+    std::vector<PedGroupInfo> disk = pedGroups(st);
+    std::set<uint32_t> alive;
+    for (const PedGroupInfo &g : disk) alive.insert(g.node);
+    const json::Value *offv = peds->get("off");
+    const bool off = offv && offv->asBool();
+    auto clear = [&](uint32_t n) { st.w32(n, st.u32(n) & 0x3FFFFu); alive.erase(n); };   // id 0: a plain TRANSLATE
+    auto check = [&](const V3 &pos, int64_t count) {
+        if (count < 1 || count > 255) throw PatchError(fmt("count %lld is not 1..255", (long long)count));
+        if (!hasNet) throw PatchError("the stage has no pedestrian net");
+        size_t a, b;
+        if (!pedBind(net, pos, a, b))
+            throw PatchError(fmt("no sidewalk near (%.0f %.0f %.0f): its nearest node has no link", pos.v[0], pos.v[1], pos.v[2]));
+    };
+    auto countOf = [](const json::Value &e, int64_t def) -> int64_t {
+        const json::Value *c = e.get("count");
+        if (!c || !c->isNum() || !std::isfinite(c->asNum())) return def;
+        return int64_t(std::clamp(c->asNum(), -1e9, 1e9));
+    };
+
+    if (off)
+    {
+        for (const PedGroupInfo &g : disk) clear(g.node);
+        st.stats["ped groups off"] = int(disk.size());
+    }
+    std::vector<std::pair<size_t, const json::Value *>> fresh;
+    const json::Value *groups = peds->get("groups");
+    for (size_t k = 0; groups && groups->type == json::Value::Arr && k < groups->arr.size(); ++k)
+    {
+        const json::Value &e = groups->arr[k];
+        try
+        {
+            const json::Value *hv = e.get("handle");
+            if (!hv || hv->type == json::Value::Null)
+            {
+                if (!off) fresh.push_back({k, &e});
+                continue;
+            }
+            uint32_t h = 0;
+            if (hv->type == json::Value::Str)
+            {
+                const unsigned long long v = std::strtoull(hv->s.c_str(), nullptr, 0);
+                h = v > 0xFFFFFFFFull ? 0 : uint32_t(v);
+            }
+            else if (hv->isNum()) h = uint32_t(hv->asInt());
+            auto it = std::find_if(disk.begin(), disk.end(), [&](const PedGroupInfo &g) { return g.node == h; });
+            if (it == disk.end()) throw PatchError(fmt("%07x is not a pedestrian group of the stage", h));
+            V3 from;
+            if (!Stage::num3(e.get("from"), from)) throw PatchError("no \"from\" [x, y, z]");
+            for (int i = 0; i < 3; ++i)
+                if (std::fabs(it->pos.v[i] - from.v[i]) > kFromTol)
+                    throw PatchError(fmt("group %07x is at (%.1f %.1f %.1f), not at \"from\" (%.1f %.1f %.1f): another .NGP?", h, it->pos.v[0],
+                                         it->pos.v[1], it->pos.v[2], from.v[0], from.v[1], from.v[2]));
+            const json::Value *del = e.get("delete");
+            if (off || (del && del->asBool()))
+            {
+                if (alive.count(h)) clear(h), ++st.stats["ped groups deleted"];
+                continue;
+            }
+            V3 pos = it->pos;
+            if (e.get("pos") && !Stage::num3(e.get("pos"), pos)) throw PatchError("\"pos\" is not [x, y, z]");
+            const int64_t count = countOf(e, it->count);
+            check(pos, count);
+            for (int i = 0; i < 3; ++i) st.wf32(h + 0x10 + 4 * i, pos.v[i]);
+            st.w32(h, (st.u32(h) & ~(0xFFu << 7)) | (uint32_t(count) << 7));
+            ++st.stats["ped groups changed"];
+        }
+        catch (const PatchError &err)
+        {
+            st.log.push_back(fmt("pedestrian group %zu skipped: %s", k, err.what()));
+            ++st.stats["skipped"];
+        }
+    }
+    for (const auto &[k, e] : fresh)
+    {
+        try
+        {
+            if (alive.size() + made.size() >= kPedMaxGroups) throw PatchError(fmt("%zu groups at most", kPedMaxGroups));
+            V3 pos;
+            if (!Stage::num3(e->get("pos"), pos)) throw PatchError("no \"pos\" [x, y, z]");
+            const int64_t count = countOf(*e, 50);
+            check(pos, count);
+            const uint32_t nul = st.alloc(0x10, 16);
+            st.w32(nul, NUL);
+            const uint32_t t = st.alloc(0x20, 16);
+            st.w32(t, (kPedGroupId << 18) | (uint32_t(count) << 7) | TRANSLATE);
+            st.w32(t + 8, 1);
+            for (int i = 0; i < 3; ++i) st.wf32(t + 0x10 + 4 * i, pos.v[i]);
+            st.w32(t + 0x1C, nul);
+            made.push_back(t);
+        }
+        catch (const PatchError &err)
+        {
+            st.log.push_back(fmt("pedestrian group %zu skipped: %s", k, err.what()));
+            ++st.stats["skipped"];
+        }
+    }
+    if (!made.empty())
+    {
+        // New groups hang from the world GROUP (id 1): a new GROUP in its first slot holds the old child and them
+        uint32_t world = 0;
+        for (uint32_t r : st.roots)
+            if (st.ident(r) == 1 && st.op(r) == GROUP) world = r;
+        const std::vector<uint32_t> slots = world ? st.childSlots(world) : std::vector<uint32_t>{};
+        if (slots.empty())
+        {
+            st.log.push_back(fmt("pedestrians: %zu new groups with nowhere to go (the stage has no world GROUP with a child)", made.size()));
+            st.stats["skipped"] += int(made.size());
+            made.clear();
+            return made;
+        }
+        const uint32_t slot = slots[0], old = st.u32(slot) & kMask;
+        const uint32_t wrap = st.alloc(0x20 + 4 * uint32_t(1 + made.size()), 16);
+        st.w32(wrap, GROUP);
+        st.w32(wrap + 4, st.u32(world + 4));
+        st.w16(wrap + 8, uint16_t(1 + made.size()));
+        st.w16(wrap + 0xA, 7);   // visual | collision | noFOV
+        st.w32(wrap + 0x20, old);
+        for (size_t i = 0; i < made.size(); ++i) st.w32(wrap + 0x24 + 4 * uint32_t(i), made[i]);
+        st.setPtr(slot, wrap);
+        st.parents[wrap] = {world};
+        st.parents[old] = {wrap};
+        st.stats["ped groups added"] = int(made.size());
+    }
+    return made;
+}
+
+// After cutNets: which segment each live group walks, and the segments nobody walks
+std::vector<std::string> pedReport(const Stage &st, const uint8_t *rdram, const Nets &nets, const std::vector<uint32_t> &made)
+{
+    std::vector<std::string> lines;
+    const std::vector<NetNode> net = netFits(nets.ped) ? readNet(rdram, nets.ped) : std::vector<NetNode>{};
+    const bool deflt = net.empty() || isDefaultPedNet(net);
+    const std::vector<PedGroupInfo> groups = pedGroups(st, made);
+    std::set<std::pair<size_t, size_t>> used;
+    for (const PedGroupInfo &g : groups)
+    {
+        size_t a, b;
+        if (!pedBind(net, g.pos, a, b) || b >= net.size())
+        {
+            lines.push_back(fmt("pedestrians: group %07x (%u) at (%.1f %.1f %.1f) has no sidewalk", g.node, g.count, g.pos.v[0], g.pos.v[1], g.pos.v[2]));
+            continue;
+        }
+        used.insert({std::min(a, b), std::max(a, b)});
+        lines.push_back(fmt("pedestrians: group %07x (%u) at (%.1f %.1f %.1f) walks %zu-%zu (%.0f long)%s", g.node, g.count, g.pos.v[0],
+                            g.pos.v[1], g.pos.v[2], a, b, dist(net[a].pos, net[b].pos), deflt ? " on the default net" : ""));
+    }
+    std::string empty;
+    std::set<std::pair<size_t, size_t>> seen;
+    for (size_t i = 0; i < net.size(); ++i)
+    {
+        if (net[i].links.empty()) continue;
+        const size_t k = net[i].links[0].node;
+        const std::pair<size_t, size_t> key{std::min(i, k), std::max(i, k)};
+        if (k >= net.size() || !seen.insert(key).second) continue;
+        if (!used.count(key)) empty += fmt("%s%zu-%zu", empty.empty() ? "" : ", ", i, k);
+    }
+    if (!groups.empty() && !empty.empty()) lines.push_back("pedestrians: nobody walks " + empty);
+    return lines;
+}
+
+// ------------------------------------------------------------------ props (lvl.py apply_props, sky_swap)
+// A prop is a prelinked mini image at 0xA00000 (tools/lvlprop.py build: <MODEL>.NGP, <MODEL>.PTR, prop.json). Each model goes once
+// to the arena (0x80-aligned), relocated by .PTR list 0; list 1 gets the stage texId (or a new own-texture texId) and list 2 copies
+// the 0x30-byte live gsTexCtx of the first stage OBJECT (by address) with that texId. Entries hang from a new GROUP (flags 7) in the
+// world GROUP's first slot; each collision leaf gets a path [world, wrap, T|R, ...leaf], cells, and a footprint for cutNets.
+struct PropModel
+{
+    std::string name, stage;
+    std::vector<uint8_t> ngp;
+    std::array<std::vector<uint32_t>, 3> ptr;
+    std::map<uint32_t, uint32_t> texOf;   // slot -> stage texId
+    std::vector<uint32_t> texOrder;       // stage texture slots in prop.json order
+    struct Own { uint32_t slot, packet, w, h; std::string png; };
+    std::vector<Own> own;                 // own textures: CT32 packet in the image, PNG beside prop.json
+    uint32_t root = 0;                    // root offset in the mini image
+    std::vector<uint32_t> states;         // destructible: each state's root offset (first is root); empty for static props
+    std::vector<uint32_t> actions;        // destructible: each state's ActDebris offset (0: none)
+    uint32_t strength = 0;                // destructible: hit point class (1 to 5)
+    std::map<uint32_t, std::vector<std::vector<uint8_t>>> smoke;   // destructible: state -> 0x60-byte smoke emitter nodes
+};
+constexpr uint32_t kMaxPropStates = 4;
+constexpr uint32_t kEmitterBytes = 0x60, kMaxEmitters = 8;
+constexpr uint32_t kStrengthHp[6] = {0, 10, 50, 100, 150, 250};
+
+std::string upperStr(std::string s)
+{
+    for (char &c : s) c = char(std::toupper(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool parseHex32(const std::string &s, uint32_t &out)
+{
+    if (s.empty()) return false;
+    char *end = nullptr;
+    const unsigned long long v = std::strtoull(s.c_str(), &end, 16);
+    if (!end || end == s.c_str() || *end != '\0' || v > 0xFFFFFFFFull) return false;
+    out = uint32_t(v);
+    return true;
+}
+
+// Parses prop.json, .NGP and .PTR for `model` via `readFile`; returns "" on success or the refusal reason.
+std::string loadPropModel(const PropReadFn &readFile, const std::string &model, const std::vector<uint8_t> &pjRaw, PropModel &m)
+{
+    json::Value meta;
+    std::string err;
+    if (!json::parse(std::string(pjRaw.begin(), pjRaw.end()), meta, &err) || meta.type != json::Value::Obj)
+        return "invalid prop.json: " + err;
+    if (const json::Value *f = meta.get("format"); !f || !f->isNum() || f->asInt() != 1)
+        return "prop.json without \"format\": 1";
+    const json::Value *modelV = meta.get("model"), *stageV = meta.get("stage"), *tex = meta.get("textures"), *files = meta.get("files");
+    if (!modelV || modelV->type != json::Value::Str || !stageV || stageV->type != json::Value::Str)
+        return "prop.json without \"model\" or \"stage\"";
+    m.name = modelV->s;
+    m.stage = upperStr(stageV->s);
+    if (tex && tex->type == json::Value::Arr)
+        for (const json::Value &t : tex->arr)
+        {
+            const json::Value *s = t.get("slot"), *id = t.get("texId"), *pk = t.get("packet"), *gm = t.get("game"), *png = t.get("png");
+            if (!s || !s->isNum() || s->asInt() < 0) return "texture without \"slot\"";
+            const uint32_t slot = uint32_t(s->asInt());
+            if (id && id->isNum())
+            {
+                if (id->asInt() < 0) return fmt("texture %u with negative texId", slot);
+                if (!m.texOf.count(slot)) m.texOrder.push_back(slot);
+                m.texOf[slot] = uint32_t(id->asInt());
+                continue;
+            }
+            uint32_t pkt = 0;
+            if (!pk || pk->type != json::Value::Str || !parseHex32(pk->s, pkt) || !gm || gm->type != json::Value::Arr || gm->arr.size() != 2 ||
+                !gm->arr[0].isNum() || !gm->arr[1].isNum() || !png || png->type != json::Value::Str)
+                return "texture without \"texId\" or \"packet\", \"game\" and \"png\"";
+            const int64_t gw = gm->arr[0].asInt(), gh = gm->arr[1].asInt();
+            if (gw < 8 || gw > 1024 || (gw & (gw - 1)) || gh < 8 || gh > 1024 || (gh & (gh - 1)))
+                return fmt("texture %u with size %lldx%lld", slot, (long long)gw, (long long)gh);
+            m.own.push_back({slot, pkt, uint32_t(gw), uint32_t(gh), png->s});
+        }
+    auto fileName = [&](const char *key, const char *ext) {
+        const json::Value *v = files ? files->get(key) : nullptr;
+        return v && v->type == json::Value::Str ? v->s : m.name + ext;
+    };
+    const std::string ngpFile = fileName("ngp", ".NGP"), ptrFile = fileName("ptr", ".PTR");
+    std::vector<uint8_t> raw;
+    if (!readFile(model, ngpFile, m.ngp)) return "missing " + ngpFile;
+    if (!readFile(model, ptrFile, raw)) return "missing " + ptrFile;
+    auto rd = [](const std::vector<uint8_t> &d, size_t o) {
+        uint32_t v = 0;
+        if (o + 4 <= d.size()) std::memcpy(&v, d.data() + o, 4);
+        return v;
+    };
+    if (m.ngp.size() < 16 || rd(m.ngp, 0) != 1) return "word 0 of the image is not 1";
+    const uint32_t rootAddr = rd(m.ngp, 4);
+    if (rootAddr < kBase || rootAddr - kBase >= m.ngp.size()) return "root outside the image";
+    m.root = rootAddr - kBase;
+    if (const json::Value *d = meta.get("destructible"); d && d->type == json::Value::Obj)
+    {
+        const json::Value *cls = d->get("class"), *sts = d->get("states");
+        if (!cls || !cls->isNum() || !sts || sts->type != json::Value::Arr) return "\"destructible\" without \"class\" and \"states\"";
+        for (const json::Value &x : sts->arr)
+        {
+            uint32_t a = 0;
+            if (x.type != json::Value::Str || !parseHex32(x.s, a)) return "\"destructible\": state is not an address";
+            if (a < kBase || a - kBase >= m.ngp.size()) return "\"destructible\": state root outside the image";
+            m.states.push_back(a - kBase);
+        }
+        m.actions.assign(m.states.size(), 0);
+        if (const json::Value *ac = d->get("actions"); ac && ac->type == json::Value::Arr)
+        {
+            if (ac->arr.size() != m.states.size()) return "\"destructible\": \"actions\" does not have one item per state";
+            for (size_t i = 0; i < ac->arr.size(); ++i)
+            {
+                if (ac->arr[i].type == json::Value::Null) continue;
+                uint32_t a = 0;
+                if (ac->arr[i].type != json::Value::Str || !parseHex32(ac->arr[i].s, a) || a < kBase || a - kBase + 0x10 > m.ngp.size())
+                    return "\"destructible\": action outside the image";
+                m.actions[i] = a - kBase;
+            }
+        }
+        if (const json::Value *sm = d->get("smoke"); sm && sm->type == json::Value::Obj)
+            for (const auto &kv : sm->obj)
+            {
+                char *end = nullptr;
+                const unsigned long long si = std::strtoull(kv.first.c_str(), &end, 10);
+                if (!end || end == kv.first.c_str() || *end != '\0' || kv.second.type != json::Value::Arr || si < 1 || si >= m.states.size() ||
+                    kv.second.arr.empty() || kv.second.arr.size() > kMaxEmitters)
+                    return "\"destructible\": \"smoke\" holds a state out of range, no emitter or too many";
+                for (const json::Value &e : kv.second.arr)
+                {
+                    const json::Value *hex = e.get("node");
+                    if (!hex || hex->type != json::Value::Str || hex->s.size() != 2 * kEmitterBytes)
+                        return "\"destructible\": smoke emitter without a 0x60-byte \"node\"";
+                    std::vector<uint8_t> b;
+                    b.reserve(kEmitterBytes);
+                    for (size_t i = 0; i < hex->s.size(); i += 2)
+                    {
+                        if (!std::isxdigit(static_cast<unsigned char>(hex->s[i])) || !std::isxdigit(static_cast<unsigned char>(hex->s[i + 1])))
+                            return "\"destructible\": smoke emitter \"node\" is not hex";
+                        b.push_back(uint8_t(std::strtoull(hex->s.substr(i, 2).c_str(), nullptr, 16)));
+                    }
+                    if (b[0] != PART_EMITTER) return "\"destructible\": smoke \"node\" is not an emitter (op 22)";
+                    m.smoke[uint32_t(si)].push_back(std::move(b));
+                }
+            }
+        const int64_t clsVal = cls->asInt();
+        m.strength = clsVal > 0 && clsVal <= 5 ? uint32_t(clsVal) : 0;
+        if (m.states.size() < 2 || m.states.size() > kMaxPropStates || m.states[0] != m.root || m.strength < 1 || m.strength > 5)
+            return fmt("\"destructible\": %zu states (2 to %u, the first the root), class %lld (1 to 5)", m.states.size(), kMaxPropStates,
+                       (long long)clsVal);
+    }
+    for (const PropModel::Own &o : m.own)
+    {
+        const uint32_t bits = rd(m.ngp, size_t(o.packet) + 0xC);
+        if (o.packet % 0x80 || size_t(o.packet) + 0x80 + 4 * size_t(o.w) * o.h > m.ngp.size() || (bits & 0x3F) != 0 ||
+            (1u << ((bits >> 8) & 0xF)) != o.w || (1u << ((bits >> 12) & 0xF)) != o.h)
+            return fmt("texture %u: packet at 0x%X is not CT32 %ux%u", o.slot, o.packet, o.w, o.h);
+    }
+    size_t o = 0;
+    for (int k = 0; k < 3; ++k)
+    {
+        if (o + 4 > raw.size()) return ".PTR ends before the three lists";
+        const uint32_t n = rd(raw, o);
+        if (n > 1000000 || o + 4 + 4 * size_t(n) > raw.size()) return ".PTR list larger than the file";
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            const uint32_t off = rd(raw, o + 4 + 4 * size_t(i));
+            if (size_t(off) + (k == 1 ? 2 : k == 2 ? 0x30 : 4) > m.ngp.size()) return fmt("fixup %d at 0x%X outside the image", k, off);
+            m.ptr[k].push_back(off);
+        }
+        o += 4 + 4 * size_t(n);
+    }
+    return "";
+}
+
+// Node chains from a prop's root down to each collision leaf (op 10, 11, 42), pre-order in slot order (lvl.py _prop_chains)
+void propChains(const Stage &st, uint32_t n, std::vector<uint32_t> &chain, std::vector<std::vector<uint32_t>> &out, int depth)
+{
+    if (depth > 16) return;
+    const uint32_t o = st.op(n);
+    chain.push_back(n);
+    if (o == COLL_VOL || o == 11 || o == POLY_COLL)
+        out.push_back(chain);
+    else
+        for (uint32_t c : st.children(n)) propChains(st, c, chain, out, depth + 1);
+    chain.pop_back();
+}
+
+struct PropMade
+{
+    uint32_t tr, root;
+    std::vector<std::vector<uint32_t>> chains;   // from root (or INTERACTIVE_STATE, for destructibles) to each leaf
+    uint32_t ist = 0, destr = 0;                 // destructible: this instance's nodes
+    std::vector<uint32_t> sroots;                // destructible: each state's root
+};
+
+// Slots of the sky's domes: every OBJECT under a sky node (id 2) outside the clouds (CHAR_INSTANCE, op 25), as {parent, slot}
+std::vector<std::pair<uint32_t, uint32_t>> skyPlan(const Stage &st)
+{
+    std::vector<std::pair<uint32_t, uint32_t>> slots;
+    std::set<uint32_t> seenSlots, seen;
+    std::function<void(uint32_t)> walk = [&](uint32_t n) {
+        if (!seen.insert(n).second) return;
+        for (uint32_t s : st.childSlots(n))
+        {
+            if (!st.ok(s)) continue;
+            const uint32_t c = st.u32(s) & kMask;
+            if (!c || !st.ok(c)) continue;
+            if (st.op(c) == OBJECT)
+            {
+                if (seenSlots.insert(s).second) slots.push_back({n, s});
+            }
+            else if (st.op(c) != CHAR_INSTANCE)
+                walk(c);
+        }
+    };
+    std::vector<uint32_t> all(st.inTree.begin(), st.inTree.end());
+    std::sort(all.begin(), all.end());
+    for (uint32_t n : all)
+        if (st.ident(n) == 2 && st.op(n) == GROUP) walk(n);
+    if (slots.empty()) throw PatchError("the stage's sky has no dome OBJECT to replace");
+    return slots;
+}
+
+// What a props entry replaces in the sky (lvl.py sky_kind): 1 = dome ("sky": true), 2 = clouds ("sky": "clouds"), 0 = regular prop
+int skyKind(const json::Value &e)
+{
+    const json::Value *s = e.get("sky");
+    if (!s) return 0;
+    if (s->type == json::Value::Bool && s->b) return 1;
+    return s->type == json::Value::Str && s->s == "clouds" ? 2 : 0;
+}
+
+// Slots of the sky's cloud layer: OBJECTs under the first CHAR_INSTANCE of a sky node (id 2), through its ANIM_XFORM
+std::vector<std::pair<uint32_t, uint32_t>> skyCloudsPlan(const Stage &st)
+{
+    std::vector<std::pair<uint32_t, uint32_t>> slots;
+    std::set<uint32_t> seen;
+    std::function<void(uint32_t)> walk = [&](uint32_t n) {
+        if (!seen.insert(n).second) return;
+        for (uint32_t s : st.childSlots(n))
+        {
+            if (!st.ok(s)) continue;
+            const uint32_t c = st.u32(s) & kMask;
+            if (!c || !st.ok(c)) continue;
+            if (st.op(c) == OBJECT) slots.push_back({n, s});
+            else walk(c);
+        }
+    };
+    std::function<void(uint32_t)> find = [&](uint32_t n) {
+        if (!slots.empty() || !seen.insert(n).second) return;
+        for (uint32_t s : st.childSlots(n))
+        {
+            if (!st.ok(s)) continue;
+            const uint32_t c = st.u32(s) & kMask;
+            if (!c || !st.ok(c)) continue;
+            if (st.op(c) == CHAR_INSTANCE) walk(c);
+            else find(c);
+            if (!slots.empty()) return;
+        }
+    };
+    std::vector<uint32_t> all(st.inTree.begin(), st.inTree.end());
+    std::sort(all.begin(), all.end());
+    for (uint32_t n : all)
+        if (slots.empty() && st.ident(n) == 2 && st.op(n) == GROUP) find(n);
+    if (slots.empty()) throw PatchError("the stage's sky has no cloud layer OBJECT to replace");
+    return slots;
+}
+
+// Replaces the sky dome (or cloud layer) with the model at `root` (lvl.py sky_swap)
+void skySwap(Stage &st, const std::vector<std::pair<uint32_t, uint32_t>> &slots, uint32_t root, const std::string &name, bool clouds = false)
+{
+    const uint32_t tpl = st.u32(slots[0].second) & kMask, vmask = 0x1FFFu << 16;
+    std::vector<uint32_t> objs, stack{root};
+    std::set<uint32_t> seen;
+    while (!stack.empty())
+    {
+        const uint32_t n = stack.back();
+        stack.pop_back();
+        if (!seen.insert(n).second) continue;
+        if (st.op(n) == OBJECT) objs.push_back(n);
+        for (uint32_t c : st.children(n)) stack.push_back(c);
+    }
+    for (uint32_t o : objs)
+    {
+        st.w32(o, st.u32(tpl));
+        st.w32(o + 0xC, (st.u32(tpl + 0xC) & ~vmask) | (st.u32(o + 0xC) & vmask));
+        for (uint32_t off = 0x20; off < 0x50; off += 4) st.w32(o + off, st.u32(tpl + off));
+    }
+    uint32_t empty = 0;
+    for (size_t i = 0; i < slots.size(); ++i)
+    {
+        const auto &[p, s] = slots[i];
+        if (i == 0)
+        {
+            st.setPtr(s, root);
+            st.parents[root].push_back(p);
+        }
+        else
+        {
+            if (!empty)
+            {
+                empty = st.alloc(0x20, 16);
+                st.w32(empty, GROUP);
+            }
+            st.setPtr(s, empty);
+            st.parents[empty].push_back(p);
+        }
+    }
+    st.stats[clouds ? "sky clouds replaced" : "sky domes replaced"] += int(slots.size());
+    st.log.push_back(fmt("sky: model %s (%zu objects) replaces %zu %s%s (style of OBJECT %07x)", name.c_str(), objs.size(), slots.size(),
+                         clouds ? "cloud layer" : "dome", slots.size() == 1 ? "" : "s", tpl));
+}
+
+void applyProps(Stage &st, const PropEnv &env, const json::Value &patch, std::vector<OwnTex> &ownTexOut)
+{
+    const json::Value *props = patch.get("props");
+    if (!props || props->type != json::Value::Arr || props->arr.empty()) return;
+    const std::string stageName = upperStr(env.stage);
+    const std::string base = env.baseStage.empty() ? stageName : upperStr(env.baseStage);
+    const uint32_t start = st.arenaTop;
+    struct Ent { size_t k; const json::Value *e; V3 pos; double hd, pitch, roll; };
+    std::map<std::string, std::vector<Ent>> models;
+    std::vector<std::string> order;
+    for (size_t k = 0; k < props->arr.size(); ++k)
+    {
+        const json::Value &e = props->arr[k];
+        try
+        {
+            if (e.type != json::Value::Obj) throw PatchError("not an object");
+            std::string name;
+            if (const json::Value *m = e.get("model"); m && m->type == json::Value::Str) name = upperStr(m->s);
+            Ent en{k, &e, {}, 0.0, 0.0, 0.0};
+            if (!skyKind(e) && !Stage::num3(e.get("pos"), en.pos))
+                throw PatchError("without \"pos\" [x, y, z]");
+            if (const json::Value *h = e.get("heading"); h && h->isNum() && std::isfinite(h->asNum())) en.hd = h->asNum();
+            if (const json::Value *h = e.get("pitch"); h && h->isNum() && std::isfinite(h->asNum())) en.pitch = h->asNum();
+            if (const json::Value *h = e.get("roll"); h && h->isNum() && std::isfinite(h->asNum())) en.roll = h->asNum();
+            if (!models.count(name)) order.push_back(name);
+            models[name].push_back(en);
+        }
+        catch (const PatchError &err)
+        {
+            st.log.push_back(fmt("prop %zu skipped: %s", k, err.what()));
+            ++st.stats["skipped"];
+        }
+    }
+    bool haveTex = false;
+    std::set<uint32_t> texIds;
+    uint32_t nextOwn = 0;
+    std::vector<uint32_t> objs;
+    std::vector<PropMade> made;
+    std::vector<std::string> summary;
+    constexpr uint32_t kReserveGroup = 0x20 + 4 + 15;
+    for (const std::string &name : order)
+    {
+        const std::vector<Ent> &ents = models[name];
+        const uint32_t top = st.arenaTop;
+        const int64_t iu0 = st.interUsed;
+        try
+        {
+            std::vector<uint8_t> pjRaw;
+            if (name.empty() || !env.readFile || !env.readFile(name, "prop.json", pjRaw))
+                throw PatchError(fmt("model %s not in %s/props", name.c_str(), env.modName.c_str()));
+            PropModel pm;
+            if (const std::string e = loadPropModel(env.readFile, name, pjRaw, pm); !e.empty())
+                throw PatchError(fmt("model %s: %s", name.c_str(), e.c_str()));
+            if (pm.stage != stageName && pm.stage != base)
+                throw PatchError(fmt("model %s is a prop of %s, not of %s", name.c_str(), pm.stage.c_str(), stageName.c_str()));
+            if (!haveTex)
+            {
+                haveTex = true;
+                texIds.insert(env.texIds.begin(), env.texIds.end());
+                for (uint32_t n : st.inTree)
+                    if (st.op(n) == OBJECT) objs.push_back(n);
+                std::sort(objs.begin(), objs.end());
+                st.log.push_back(fmt("props: the stage's .TEX has %zu textures", texIds.size()));
+                nextOwn = env.nextOwnTex ? env.nextOwnTex : (texIds.empty() ? 1u : *texIds.rbegin() + 1u);
+            }
+            std::map<uint32_t, uint32_t> ownId, ownBin;
+            std::vector<std::string> ownLines;
+            uint32_t ownNext = nextOwn;
+            for (const PropModel::Own &o : pm.own)
+            {
+                int bin = -1;
+                for (uint32_t b = 0; b < 15; ++b)
+                    if (env.bins[b].first && env.bins[b].second >= 4 * o.w * o.h && (bin < 0 || env.bins[b].second < env.bins[bin].second))
+                        bin = int(b);
+                if (bin < 0)
+                    throw PatchError(fmt("model %s: image %s (%ux%u) is bigger than every texture bin of the stage", name.c_str(), o.png.c_str(),
+                                         o.w, o.h));
+                if (ownNext >= 999) throw PatchError(fmt("model %s: no free texId for %s (999 is the movie's)", name.c_str(), o.png.c_str()));
+                ownId[o.slot] = ownNext++;
+                ownBin[o.slot] = uint32_t(bin);
+                ownLines.push_back(fmt("props: %s %s: own texture %ux%u, bin of %u bytes", name.c_str(), o.png.c_str(), o.w, o.h,
+                                       env.bins[bin].second));
+            }
+            std::map<uint32_t, std::pair<uint32_t, uint32_t>> ctxFrom;   // texId -> {OBJECT, its gsTexCtx}
+            for (uint32_t slot : pm.texOrder)
+            {
+                const uint32_t tid = pm.texOf[slot];
+                if (!texIds.count(tid)) throw PatchError(fmt("model %s: tex%u is not in %s.TEX", name.c_str(), tid, stageName.c_str()));
+                for (size_t i = 0; i < objs.size() && !ctxFrom.count(tid); ++i)
+                    for (uint32_t k = 0, o = objs[i]; k < std::min<uint32_t>(st.u16(o + 0x5A), 5); ++k)
+                        if (st.u16(o + 0x50 + 2 * k) == tid)
+                        {
+                            ctxFrom[tid] = {o, o + 0x70 + 0x30 * k};
+                            break;
+                        }
+                if (!ctxFrom.count(tid)) throw PatchError(fmt("model %s: no OBJECT of the stage draws with tex%u", name.c_str(), tid));
+            }
+            for (int k = 1; k < 3; ++k)
+                for (uint32_t off : pm.ptr[k])
+                {
+                    uint32_t slot = 0;
+                    std::memcpy(&slot, pm.ngp.data() + off, k == 1 ? 2 : 4);
+                    if (!pm.texOf.count(slot) && (k == 2 || !ownId.count(slot)))
+                        throw PatchError(fmt("model %s: slot %u without a texture in prop.json", name.c_str(), slot));
+                }
+            const uint32_t at = st.alloc(uint32_t(pm.ngp.size()), 0x80), delta = at - kBase;
+            guestmem::copy(st.ram, at & kRamMask, pm.ngp.data(), pm.ngp.size());
+            st.w32(at + 4, st.u32(at + 4) + delta);
+            for (uint32_t off : pm.ptr[0]) st.w32(at + off, st.u32(at + off) + delta);
+            for (uint32_t off : pm.ptr[1])
+            {
+                const uint32_t slot = st.u16(at + off);
+                st.w16(at + off, uint16_t(pm.texOf.count(slot) ? pm.texOf[slot] : ownId[slot]));
+            }
+            for (uint32_t off : pm.ptr[2]) st.copyBytes(at + off, ctxFrom[pm.texOf[st.u32(at + off)]].second, 0x30);
+            for (const PropModel::Own &o : pm.own)
+            {
+                const uint32_t pk = at + o.packet, id = ownId[o.slot], bin = ownBin[o.slot];
+                st.w16(pk + 8, uint16_t(id));
+                if (env.texInfoAddr)
+                    st.w32(pk + 0xC, (st.u32(pk + 0xC) & 0x07FFFFFFu) | (bin << 27));
+            }
+            const uint32_t root = at + pm.root;
+            const bool dstr = !pm.states.empty();
+            std::vector<uint32_t> sroots;
+            std::vector<std::vector<uint32_t>> chains;
+            std::vector<uint32_t> chain;
+            if (dstr)
+                for (uint32_t o : pm.states) sroots.push_back(at + o);
+            else
+                sroots.push_back(root);
+            for (uint32_t r : sroots) propChains(st, r, chain, chains, 0);
+            const uint32_t nSt = uint32_t(sroots.size());
+            std::vector<PropMade> mine;
+            std::vector<std::pair<std::vector<std::pair<uint32_t, uint32_t>>, bool>> skyJobs;
+            int64_t need = 0;
+            int modelSmoke = 0;
+            for (const Ent &en : ents)
+            {
+                if (const int sk = skyKind(*en.e))
+                {
+                    try
+                    {
+                        if (dstr) throw PatchError("a sky model has no destructible states");
+                        for (const auto &j : skyJobs)
+                            if (j.second != (sk == 2)) throw PatchError("a model cannot be both the dome and the clouds");
+                        skyJobs.push_back({sk == 2 ? skyCloudsPlan(st) : skyPlan(st), sk == 2});
+                    }
+                    catch (const PatchError &err)
+                    {
+                        st.log.push_back(fmt("sky skipped: model %s: %s", name.c_str(), err.what()));
+                        ++st.stats["skipped"];
+                    }
+                    continue;
+                }
+                const uint32_t tTop = st.arenaTop;
+                const bool turn = std::fabs(std::remainder(en.hd, 360.0)) > 1e-6 || std::fabs(std::remainder(en.pitch, 360.0)) > 1e-6 ||
+                                  std::fabs(std::remainder(en.roll, 360.0)) > 1e-6;
+                const uint32_t t = st.alloc(turn ? 0x54 : 0x20, 16);
+                uint32_t ist = 0, destr = 0;
+                std::vector<uint32_t> instRoots = sroots;
+                std::vector<std::vector<uint32_t>> instChains = chains;
+                int64_t smokeCost = 0;
+                int entrySmoke = 0;
+                if (dstr && !pm.smoke.empty())
+                {
+                    for (const auto &[si, blobs] : pm.smoke)
+                    {
+                        const std::vector<uint32_t> kids = st.children(sroots[si]);
+                        std::vector<uint32_t> all = kids;
+                        for (const std::vector<uint8_t> &b : blobs)
+                        {
+                            const uint32_t em = st.alloc(0xB0, 16);
+                            guestmem::copy(st.ram, em & kRamMask, b.data(), b.size());
+                            all.push_back(em);
+                        }
+                        const uint32_t gr = st.alloc(0x20 + 4 * uint32_t(all.size()), 16);
+                        for (uint32_t o = 0; o < 0x20; o += 4) st.w32(gr + o, st.u32(sroots[si] + o));
+                        st.w16(gr + 8, uint16_t(all.size()));
+                        for (size_t j = 0; j < all.size(); ++j) st.w32(gr + 0x20 + 4 * uint32_t(j), all[j]);
+                        instRoots[si] = gr;
+                        entrySmoke += int(blobs.size());
+                        smokeCost += 0x20 + 4 * int64_t(all.size()) + 15 + int64_t(blobs.size()) * (0xB0 + 15);
+                    }
+                    instChains.clear();
+                    std::vector<uint32_t> c0;
+                    for (uint32_t r : instRoots) propChains(st, r, c0, instChains, 0);
+                }
+                if (dstr)
+                {
+                    ist = st.alloc(0x10, 16);
+                    destr = st.alloc(0xC + 12 * nSt, 16);
+                    st.w32(ist, INTERACTIVE);
+                    st.w32(ist + 0xC, destr);
+                    st.w32(destr, DESTRUCTIBLE);
+                    st.w16(destr + 4, uint16_t(pm.strength));
+                    st.w16(destr + 0xA, uint16_t(nSt));
+                    for (uint32_t i = 0; i < nSt; ++i)
+                    {
+                        st.w32(destr + 0xC + 12 * i, instRoots[i]);
+                        st.w16(destr + 0xC + 12 * i + 8, i + 1 < nSt ? uint16_t(std::lround(65535.0 * (nSt - 1 - i) / nSt)) : 0);
+                        if (pm.actions[i]) st.w32(destr + 0xC + 12 * i + 4, at + pm.actions[i]);
+                    }
+                }
+                const uint32_t below = ist ? ist : root;
+                if (turn)
+                {
+                    // Rx(pitch) * Ry(roll) * Rz(heading), row vectors (lvl.py prop_matrix), deterministic trig
+                    const double cp = detmath::cos(en.pitch * kPi / 180.0), sp = detmath::sin(en.pitch * kPi / 180.0);
+                    const double cr = detmath::cos(en.roll * kPi / 180.0), sr = detmath::sin(en.roll * kPi / 180.0);
+                    const double cs = detmath::cos(en.hd * kPi / 180.0), sn = detmath::sin(en.hd * kPi / 180.0);
+                    const double tilt[3][3] = {{cr, 0, -sr}, {sp * sr, cp, sp * cr}, {cp * sr, -sp, cp * cr}};
+                    double rows[4][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {en.pos.v[0], en.pos.v[1], en.pos.v[2], 1}};
+                    for (int r = 0; r < 3; ++r)
+                    {
+                        rows[r][0] = tilt[r][0] * cs - tilt[r][1] * sn;
+                        rows[r][1] = tilt[r][0] * sn + tilt[r][1] * cs;
+                        rows[r][2] = tilt[r][2];
+                    }
+                    st.w32(t, ROTATE);
+                    st.w32(t + 8, 1);
+                    for (int r = 0; r < 4; ++r)
+                        for (int c = 0; c < 4; ++c) st.wf32(t + 0x10 + 16 * r + 4 * c, rows[r][c]);
+                    st.w32(t + 0x50, below);
+                }
+                else
+                {
+                    st.w32(t, TRANSLATE);
+                    st.w32(t + 8, 1);
+                    for (int i = 0; i < 3; ++i) st.wf32(t + 0x10 + 4 * i, en.pos.v[i]);
+                    st.w32(t + 0x1C, below);
+                }
+                int64_t cost = 4;
+                std::string bad;
+                if (dstr)
+                {
+                    cost += 0x10 + 15 + 0xC + 12 * nSt + 15 + smokeCost;
+                    if (st.interUsed + 1 > kInteractives)
+                        bad = fmt("the stage has no Interactives slot left (%lld of %lld taken)", (long long)st.interUsed, (long long)kInteractives);
+                }
+                std::vector<std::vector<uint32_t>> full;
+                for (const std::vector<uint32_t> &c0 : instChains)
+                {
+                    std::vector<uint32_t> c1;
+                    if (dstr) c1 = {ist, destr};
+                    c1.insert(c1.end(), c0.begin(), c0.end());
+                    full.push_back(std::move(c1));
+                }
+                for (const std::vector<uint32_t> &ch : full)
+                {
+                    if (!bad.empty()) break;
+                    Box lb, bb;
+                    if (!aabb(st.leafPoints(ch.back()), lb)) { bad = fmt("leaf %07x without points", ch.back()); break; }
+                    std::vector<uint32_t> nodes{t};
+                    nodes.insert(nodes.end(), ch.begin(), ch.end());
+                    const M4 m = st.chainMatrix(nodes, nodes.size() - 1, false);
+                    std::vector<V3> w;
+                    for (const V3 &c : corners(lb)) w.push_back(xform(m, c));
+                    aabb(w, bb);
+                    if (bb.mn.v[0] < st.minX || bb.mn.v[1] < st.minY || bb.mx.v[0] > st.maxX || bb.mx.v[1] > st.maxY)
+                    {
+                        bad = fmt("box (%.1f %.1f)-(%.1f %.1f) leaves the grid (%.1f %.1f)-(%.1f %.1f)", bb.mn.v[0], bb.mn.v[1], bb.mx.v[0],
+                                  bb.mx.v[1], st.minX, st.minY, st.maxX, st.maxY);
+                        break;
+                    }
+                    cost += 0x24 + 4 * int64_t(ch.size() + 3) + 3 + 8 * int64_t(st.cellsFor(bb).size());
+                }
+                if (!bad.empty())
+                {
+                    st.rollback(tTop);
+                    const json::Value *id = en.e->get("id");
+                    st.log.push_back(fmt("prop %zu (%s) skipped: %s", en.k, id && id->type == json::Value::Str && !id->s.empty() ? id->s.c_str() : name.c_str(),
+                                         bad.c_str()));
+                    ++st.stats["skipped"];
+                    continue;
+                }
+                mine.push_back({t, root, full, ist, destr, dstr ? instRoots : std::vector<uint32_t>{}});
+                need += cost;
+                modelSmoke += entrySmoke;
+                if (dstr) ++st.interUsed;
+            }
+            if (mine.empty() && skyJobs.empty())
+            {
+                st.rollback(top);
+                st.interUsed = iu0;
+                continue;
+            }
+            if (need + (made.empty() ? kReserveGroup : 0) + (skyJobs.empty() ? 0 : 0x20 + 15) > int64_t(st.arenaFree()))
+            {
+                st.rollback(top);
+                st.interUsed = iu0;
+                throw PatchError(fmt("model %s: %zu entries take up to %lld bytes more, the arena has %u left", name.c_str(), mine.size(),
+                                     (long long)need, st.arenaFree()));
+            }
+            // Commit point: nothing below can fail for this model, so sky slots and low-RAM texInfo are safe to write
+            for (const auto &[job, clouds] : skyJobs) skySwap(st, job, root, name, clouds);
+            if (env.texInfoAddr && (env.texInfoAddr & kRamMask) + 16u * 1000u <= kRamMask + 1)
+                for (const PropModel::Own &o : pm.own)
+                {
+                    const uint32_t pk = at + o.packet, id = ownId[o.slot], bin = ownBin[o.slot];
+                    const uint32_t ti = env.texInfoAddr + 16 * id;
+                    st.w32(ti, pk);
+                    st.w32(ti + 4, (o.w <= 64 ? 1u : o.w / 64) << 14 | bin << 20);
+                    st.w32(ti + 8, 0);
+                    st.w32(ti + 12, 0);
+                }
+            for (const PropModel::Own &o : pm.own) ownTexOut.push_back({ownId[o.slot], o.w, o.h, name, o.png});
+            nextOwn = ownNext;
+            if (modelSmoke) st.stats["smoke emitters"] += modelSmoke;
+            made.insert(made.end(), mine.begin(), mine.end());
+            summary.push_back(fmt("%s x%zu (%zu bytes)", name.c_str(), mine.size(), pm.ngp.size()));
+            if (dstr)
+            {
+                st.log.push_back(fmt("props: %s is destructible: %u states, hit point class %u (%u hit points)", name.c_str(), nSt, pm.strength,
+                                     kStrengthHp[pm.strength]));
+                if (!pm.smoke.empty())
+                {
+                    std::string sm;
+                    for (const auto &[si, blobs] : pm.smoke)
+                        sm += fmt("%s%zu emitters in state %u", sm.empty() ? "" : ", ", blobs.size(), si);
+                    st.log.push_back(fmt("props: %s has smoke: %s", name.c_str(), sm.c_str()));
+                }
+            }
+            ++st.stats["prop models"];
+            for (uint32_t slot : pm.texOrder)
+            {
+                const uint32_t tid = pm.texOf[slot];
+                st.log.push_back(fmt("props: %s tex%u <- context of OBJECT %07x", name.c_str(), tid, ctxFrom[tid].first));
+            }
+            st.log.insert(st.log.end(), ownLines.begin(), ownLines.end());
+        }
+        catch (const PatchError &err)
+        {
+            if (st.arenaTop != top) st.rollback(top);
+            st.interUsed = iu0;
+            st.log.push_back(fmt("props of model %s skipped (%zu): %s", name.empty() ? "?" : name.c_str(), ents.size(), err.what()));
+            st.stats["skipped"] += int(ents.size());
+        }
+    }
+    if (made.empty()) return;
+    uint32_t world = 0;
+    for (uint32_t r : st.roots)
+        if (st.ident(r) == 1 && st.op(r) == GROUP) world = r;
+    const std::vector<uint32_t> slots = world ? st.childSlots(world) : std::vector<uint32_t>{};
+    if (slots.empty())
+    {
+        st.log.push_back(fmt("props: %zu entries with nowhere to go (the stage has no world GROUP with a child)", made.size()));
+        return;
+    }
+    const uint32_t slot = slots[0], old = st.u32(slot) & kMask;
+    const uint32_t wrap = st.alloc(0x20 + 4 * uint32_t(1 + made.size()), 16);
+    st.w32(wrap, GROUP);
+    st.w32(wrap + 4, st.u32(world + 4));
+    st.w16(wrap + 8, uint16_t(1 + made.size()));
+    st.w16(wrap + 0xA, 7);   // visual | collision | noFOV
+    st.w32(wrap + 0x20, old);
+    for (size_t i = 0; i < made.size(); ++i) st.w32(wrap + 0x24 + 4 * uint32_t(i), made[i].tr);
+    st.setPtr(slot, wrap);
+    st.parents[wrap] = {world};
+    st.parents[old] = {wrap};
+    for (const PropMade &pm : made)
+    {
+        st.parents[pm.tr] = {wrap};
+        if (pm.ist)
+        {
+            st.parents[pm.ist] = {pm.tr};
+            st.parents[pm.destr] = {pm.ist};
+            for (uint32_t r : pm.sroots) st.parents[r].push_back(pm.destr);
+        }
+        else
+            st.parents[pm.root].push_back(pm.tr);
+        for (const std::vector<uint32_t> &ch : pm.chains)
+        {
+            std::vector<uint32_t> nodes{world, wrap, pm.tr};
+            nodes.insert(nodes.end(), ch.begin(), ch.end());
+            const uint32_t pa = st.alloc(0x24 + 4 * uint32_t(nodes.size()));
+            st.w32(pa + 0x1C, uint32_t(nodes.size()));
+            for (size_t i = 0; i < nodes.size(); ++i) st.w32(pa + 0x24 + 4 * uint32_t(i), nodes[i]);
+            std::vector<V3> w;
+            Box bb;
+            st.pathCorners(st.path(pa), w);
+            aabb(w, bb);
+            st.footprints.push_back({hull2d(w), bb.mn.v[2], bb.mx.v[2]});
+            for (int i = 0; i < 3; ++i) st.wf32(pa + 4 * i, bb.mn.v[i]), st.wf32(pa + 0xC + 4 * i, bb.mx.v[i]);
+            const std::set<int> cs = st.cellsFor(bb);
+            st.setCells(pa, cs);
+            ++st.stats["prop paths"];
+            st.pathLines.push_back(fmt("path %07x  box (%.1f %.1f %.1f)-(%.1f %.1f %.1f)  %zu cells  prop", pa, bb.mn.v[0], bb.mn.v[1],
+                                       bb.mn.v[2], bb.mx.v[0], bb.mx.v[1], bb.mx.v[2], cs.size()));
+        }
+        ++st.stats["props"];
+    }
+    std::string sum;
+    for (const std::string &s : summary) sum += (sum.empty() ? "" : ", ") + s;
+    st.log.push_back(fmt("props: %s; %u bytes of the arena", sum.c_str(), st.arenaTop - start));
 }
 } // namespace
 
@@ -2122,8 +3082,28 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
     {   // only a full arena gets here: what was written stays
         st.log.push_back(fmt("stopped halfway: %s", e.what()));
     }
+    try
+    {
+        applyProps(st, opt.props, patch, r.ownTex);
+    }
+    catch (const PatchError &e)
+    {   // only a full arena gets here
+        st.log.push_back(fmt("props: stopped halfway: %s", e.what()));
+    }
+    std::vector<uint32_t> pedsMade;
+    try
+    {
+        pedsMade = applyPeds(st, ram, opt.nets, patch);
+    }
+    catch (const PatchError &e)
+    {   // only a full arena gets here
+        st.log.push_back(fmt("pedestrians: stopped halfway: %s", e.what()));
+    }
     for (std::string &l : cutNets(ram, opt.nets, st.footprints))
         st.log.push_back(std::move(l));
+    if (patch.get("peds") || opt.pedReport)
+        for (std::string &l : pedReport(st, ram, opt.nets, pedsMade))
+            st.log.push_back(std::move(l));
     r.after = st.check();
     r.stats = st.stats;
     r.log = std::move(st.log);

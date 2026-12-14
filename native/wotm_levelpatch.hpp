@@ -1,11 +1,14 @@
 // ABOUTME: Level patches (mods/<mod>/levels/<STAGE>.json, MODS.md "Level patches"), pure part: applies a parsed patch to the stage
-// ABOUTME: image in guest RAM (move, turn, delete, copy, hp, scale, traffic, grid, walls, clear, net cuts), as tools/lvl.py patch does.
+// ABOUTME: image in guest RAM (objects, props, peds, grid, walls, clear, net cuts), as tools/lvl.py patch does.
 #pragma once
 #include "wotm_json.hpp"
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Defined in wotm_levelpatch.cpp, compiled on its own with strict float rules like wotm_stagemap.cpp: what it computes is written to
@@ -24,10 +27,37 @@ constexpr uint32_t kArenaSize = 0x400000u, kArena = 0x3BFE000u - kArenaSize, kAr
 // The traffic and pedestrian path nets (PathNet::fodder and ::ped) in guest RAM, which the patch cuts around each moved, turned or
 // copied collision box; 0 = no net
 struct Nets { uint32_t fodder = 0, ped = 0; };
+
+// Reads a file from a prop model folder (<mod>/props/<model>/<file>, case-insensitive) into `out`; false when missing.
+using PropReadFn = std::function<bool(const std::string &model, const std::string &file, std::vector<uint8_t> &out)>;
+
+// Stage texture and VRAM bin info for "props" (the runtime reads them from FileView / texAllBins; golden and tests fill them from
+// the stage's .TEX). When texInfoAddr is nonzero, own-texture packets get their bin bits and texInfo[id] is populated.
+struct PropEnv
+{
+    std::string stage;                                        // stage name (e.g. "CENTRAL")
+    std::string baseStage;                                    // optional base stage for a custom stage (empty = stage)
+    std::string modName;                                      // mod folder name (for skipped-model messages)
+    PropReadFn readFile;                                      // reads <mod>/props/<model>/<file>
+    std::vector<uint32_t> texIds;                             // texIds in the stage's .TEX
+    std::array<std::pair<uint32_t, uint32_t>, 15> bins{};     // VRAM bins: {count, bytes} (texAllBins)
+    uint32_t nextOwnTex = 0;                                  // first free texId for own textures (0: max(texIds) + 1)
+    uint32_t texInfoAddr = 0;                                 // guest address of texInfo[1000] (0: skip texInfo and packet bin bits)
+};
+
+// Own texture placed by "props", handed back to the runtime so wotmPropTexture can map texId to the PNG next to prop.json.
+struct OwnTex
+{
+    uint32_t texId = 0, w = 0, h = 0;
+    std::string model, png;
+};
+
 struct Options
 {
-    bool shallow = false;   // WOTM_LEVELPATCH_SHALLOW: a copy shares all but the handle and the top state pair (diagnostic)
+    bool shallow = false;     // WOTM_LEVELPATCH_SHALLOW: a copy shares all but the handle and the top state pair (diagnostic)
+    bool pedReport = false;   // emit pedReport even when the patch has no "peds" (WOTM_LEVELPATCH=2)
     Nets nets;
+    PropEnv props;
 };
 
 struct Result
@@ -39,6 +69,7 @@ struct Result
     std::string before, after;              // the collision check of the whole grid before and after the patch
     std::vector<uint32_t> wraps;            // the GROUPs the copies made: child 0 is the original, the others its copies
     std::vector<uint32_t> hpNodes;          // the DESTRUCTIBLEs "hp" set
+    std::vector<OwnTex> ownTex;             // own textures placed by "props" (for wotmPropTexture)
     uint32_t arenaTop = kArena;             // the arena's first free byte
 };
 
