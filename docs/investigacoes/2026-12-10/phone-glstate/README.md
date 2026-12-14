@@ -77,7 +77,7 @@ Other browsers (after, `WOTM_MESHCHECK=60`, `WOTM_MSAA=0`, phone context, 60 s; 
 | | views | GPU-only pixels over 8 levels per view: median | worst | WebGL warnings |
 |---|---|---|---|---|
 | WebKit | 72 | 5 | 329 | 1: `non-portable extension enabled: WEBGL_polygon_mode` (Emscripten turns on every extension WebGL offers) |
-FIREFOX_ROW
+| Firefox | 75 | 3 | 3420 (view 36, where the CPU pass against the CPU pass before it already differs by 2022) | 4, the first `WEBGL_debug_renderer_info is deprecated` from the page's `diag.js` |
 
 In line with the same check on #416, before this change (WebKit median 6, worst 519; Firefox median 5, worst 2573).
 
