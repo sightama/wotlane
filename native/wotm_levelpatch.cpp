@@ -2136,4 +2136,52 @@ Result apply(uint8_t *ram, const json::Value &patch, const Options &opt)
         guestmem::fill(ram, r.arenaTop, 0, page - r.arenaTop);
     return r;
 }
+
+bool stageInfo(const json::Value &patch, StageInfo &out, std::vector<std::string> &why)
+{
+    out = StageInfo{};
+    const json::Value *big = patch.get("bigMap"), *view = patch.get("view");
+    if (!big && !view)
+        return false;
+    if (big)
+    {
+        if (big->type == json::Value::Bool)
+            out.bigMap = big->b;
+        else
+            why.push_back("\"bigMap\" is true or false");
+    }
+    if (!view)
+        return true;
+    if (view->type != json::Value::Obj)
+    {
+        why.push_back("\"view\" is an object: {\"farClip\": n, \"fog\": [min, max], \"fogMaxVal\": n}");
+        return true;
+    }
+    const auto number = [](const json::Value *v, double &d) { return v && v->isNum() && std::isfinite(d = v->asNum()); };
+    double d = 0;
+    if (const json::Value *v = view->get("farClip"))
+    {
+        if (number(v, d) && d > 0 && d < 1e9)
+            out.farClip = float(d);
+        else
+            why.push_back("\"farClip\" is a distance over 0");
+    }
+    if (const json::Value *v = view->get("fog"))
+    {
+        double lo = 0, hi = 0;
+        if (v->type == json::Value::Arr && v->arr.size() == 2 && number(&v->arr[0], lo) && number(&v->arr[1], hi) && lo >= 0 && lo < hi &&
+            hi < 1e9)
+            out.fogMin = float(lo), out.fogMax = float(hi);
+        else
+            why.push_back("\"fog\" is [min, max], distances with min under max");
+    }
+    if (const json::Value *v = view->get("fogMaxVal"))
+    {
+        if (number(v, d) && d >= 0 && d <= 255 && d == std::floor(d))
+            out.fogMaxVal = float(d);
+        else
+            why.push_back("\"fogMaxVal\" is a whole number from 0 to 255");
+    }
+    return true;
+}
 }

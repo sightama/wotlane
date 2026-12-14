@@ -6429,6 +6429,42 @@ TEST(levelpatch_arena_pages_do_not_keep_old_bytes)
 
 // What the patch writes reaches guest RAM in network matches: a fixed patch on a fixed stage, image and arena hashed, must give
 // the same bits on every compiler and CPU (moves, turns, deep copies, hp, grid)
+// The big map's settings (stageInfo): "bigMap" and "view" at the top of a patch, read without touching guest RAM; a value out of range is
+// left at 0 (the stage's own) with a line saying why, and a patch with neither gives nothing
+namespace
+{
+    lp::StageInfo infoOf(const std::string &text, bool &has, std::vector<std::string> &why)
+    {
+        wotm::json::Value v;
+        CHECK(wotm::json::parse(text, v));
+        lp::StageInfo info;
+        why.clear();
+        has = lp::stageInfo(v, info, why);
+        return info;
+    }
+}
+
+TEST(levelpatch_stage_info)
+{
+    bool has = false;
+    std::vector<std::string> why;
+    lp::StageInfo i = infoOf("{\"objects\": []}", has, why);
+    CHECK(!has && why.empty());
+    i = infoOf("{\"bigMap\": true, \"view\": {\"farClip\": 12000, \"fog\": [3000.5, 9000], \"fogMaxVal\": 96}}", has, why);
+    CHECK(has && why.empty() && i.bigMap && i.farClip == 12000.f && i.fogMin == 3000.5f && i.fogMax == 9000.f && i.fogMaxVal == 96.f);
+    i = infoOf("{\"view\": {\"farClip\": 8000}}", has, why);
+    CHECK(has && !i.bigMap && i.farClip == 8000.f && i.fogMin == 0.f && i.fogMax == 0.f && i.fogMaxVal == 0.f);
+    i = infoOf("{\"bigMap\": true}", has, why);
+    CHECK(has && i.bigMap && i.farClip == 0.f);
+    // refused values: each field on its own, with a line
+    i = infoOf("{\"bigMap\": 1, \"view\": {\"farClip\": -5, \"fog\": [9000, 3000], \"fogMaxVal\": 300}}", has, why);
+    CHECK(has && !i.bigMap && i.farClip == 0.f && i.fogMin == 0.f && i.fogMax == 0.f && i.fogMaxVal == 0.f && why.size() == 4);
+    i = infoOf("{\"view\": {\"farClip\": 1e400, \"fog\": [100], \"fogMaxVal\": 12.5}}", has, why);
+    CHECK(has && i.farClip == 0.f && i.fogMin == 0.f && i.fogMaxVal == 0.f && why.size() == 3);
+    i = infoOf("{\"view\": \"far\"}", has, why);
+    CHECK(has && why.size() == 1 && i.farClip == 0.f);
+}
+
 TEST(levelpatch_same_bits_on_every_machine)
 {
     CopyStage s;

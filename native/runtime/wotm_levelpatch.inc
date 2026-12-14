@@ -162,3 +162,33 @@ bool applyFor(uint8_t *rdram, const std::string &stage, uint32_t loadEnd, uint32
     return true;
 }
 } // namespace wotm_levelpatch
+
+// wotm_levelpatch.hpp's infoFor: the big map's settings of a stage's patch, at match setup (before the stage loads)
+const wotm::levelpatch::StageInfo *wotm::levelpatch::infoFor(const char *stage)
+{
+    static StageInfo info;
+    std::string name = stage ? stage : "";
+    for (char &c : name)
+        c = char(std::toupper(static_cast<unsigned char>(c)));
+    std::filesystem::path host;
+    std::string mod;
+    if (name.empty() || !wotm_levelpatch::findPatch(name, host, mod))
+        return nullptr;
+    std::ifstream in(host, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    json::Value v;
+    std::string err;
+    if (!json::parse(text, v, &err) || v.type != json::Value::Obj)
+    {
+        std::fprintf(stderr, "[levels] LEVELS/%s.JSON (%s): not valid JSON, no stage info: %s\n", name.c_str(), mod.c_str(), err.c_str());
+        return nullptr;
+    }
+    std::vector<std::string> why;
+    if (!stageInfo(v, info, why))
+        return nullptr;
+    for (const std::string &w : why)
+        std::fprintf(stderr, "[levels] LEVELS/%s.JSON (%s): %s; the stage's own value stays\n", name.c_str(), mod.c_str(), w.c_str());
+    std::fprintf(stderr, "[levels] %s stage info (%s): bigMap %d, farClip %g, fog %g..%g, fogMaxVal %g (0: the stage's)\n", name.c_str(),
+                 mod.c_str(), info.bigMap ? 1 : 0, info.farClip, info.fogMin, info.fogMax, info.fogMaxVal);
+    return &info;
+}
