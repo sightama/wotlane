@@ -7,7 +7,7 @@ set -eu
 usage() {
     cat <<EOF
 usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>]
-                              [--no-copy-hash] [--clock] [--copy-host] [--thin] [--thin-exit <frame>] [--member-env NAME=value]...
+                              [--no-copy-hash] [--clock] [--copy-host] [--thin] [--thin-exit <frame>] [--thin-sync] [--member-env NAME=value]...
                               [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
   --desync-at   the second member's state is made to differ at this fight frame (WOTM_DESYNC_AT; needs --members 2): the copy
@@ -27,6 +27,8 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
   --thin-exit   with --thin: at this frame of its own the copy ends as it does when its match stops (WOTM_THIN_EXITAT: netFail's
                 way, exit status 3), its recording thread holding frames and its match connection up: the thread must send them all
                 and end first; the copy leaves the fight early, so the checks of its staying in it are left out
+  --thin-sync   with --thin: the copy records on its game thread (WOTM_THIN_RECORDSYNC=1): no recording thread is made, and none
+                reports anything, at its end either (with --thin-exit, its way out finishes none)
   --member-env  one more variable for every member's and the joiner's game (repeatable), e.g. WOTM_ROLLBACK=2; NAME=value with no
                 spaces or wildcards in it
   --out         where the logs go (default <runtime>/copy_selftest_<pid>)
@@ -40,7 +42,7 @@ Exit status 0 when every check passes.
 EOF
 }
 
-members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= member_env= out=
+members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= member_env= out=
 while [ $# -gt 0 ]; do
     case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--thin-exit|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
@@ -56,6 +58,7 @@ while [ $# -gt 0 ]; do
         --copy-host) copy_host=1; shift ;;
         --thin) thin=1; shift ;;
         --thin-exit) thin=1 thin_exit=$2; shift 2 ;;
+        --thin-sync) thin=1 thin_sync=1; shift ;;
         --member-env)
             case $2 in   # the last pattern: no "=" in it
                 *[[:space:]*?[]*|=*|"${2%%=*}") echo "copy_selftest.sh: --member-env takes NAME=value with no spaces or wildcards: $2" >&2; exit 2 ;;
@@ -112,7 +115,7 @@ if [ -n "$copy_host" ]; then
 fi
 # shellcheck disable=SC2086
 "$server" --port "$port" --world --world-wait 5 $timing --diag-dir "$out/diag" "$@" \
-    --sim-env WOTM_AIVSAI=1 ${copy_hash:+--sim-env "WOTM_STATEHASH=$out/copy.hash"} ${thin_exit:+--sim-env "WOTM_THIN_EXITAT=$thin_exit"} \
+    --sim-env WOTM_AIVSAI=1 ${copy_hash:+--sim-env "WOTM_STATEHASH=$out/copy.hash"} ${thin_exit:+--sim-env "WOTM_THIN_EXITAT=$thin_exit"} ${thin_sync:+--sim-env WOTM_THIN_RECORDSYNC=1} \
     >"$out/server.log" 2>&1 &
 pids="$pids $!"
 sleep 0.5
@@ -232,10 +235,14 @@ for i in $(seq 1 10); do has "the server's copy of the fight ended \(exit status
 check "its process ended with the fight" "$(yes_if "the server's copy of the fight ended \(exit status" "$out/server.log")"
 [ -z "$copy_host" ] || check "the copy host saw it end" "$(yes_if 'copy WRLD-[0-9]+ ended' "$out/copyhost.log")"
 if [ -n "$thin" ]; then   # the copy recorded on its recording thread; with --thin-exit it stopped with frames in hand and sent them all
-    check "the copy recorded its drawing on its recording thread" "$(yes_if '^\[thin\] recording thread: ' "$copy_log")"
+    if [ -n "$thin_sync" ]; then
+        check "the copy recorded its drawing on its game thread: no recording thread said anything" "$(no_if '^\[thin\] recording thread' "$copy_log")"
+    else
+        check "the copy recorded its drawing on its recording thread" "$(yes_if '^\[thin\] recording thread: ' "$copy_log")"
+    fi
     if [ -n "$thin_exit" ]; then
         check "the copy exited at its frame $thin_exit" "$(yes_if "^\[thin\] WOTM_THIN_EXITAT: the copy exits at its frame $thin_exit" "$copy_log")"
-        check "its recording thread sent every frame it held and ended" "$(yes_if '^\[thin\] recording thread finished: [1-9][0-9]* frames recorded and sent, 0 left' "$copy_log")"
+        [ -n "$thin_sync" ] || check "its recording thread sent every frame it held and ended" "$(yes_if '^\[thin\] recording thread finished: [1-9][0-9]* frames recorded and sent, 0 left' "$copy_log")"
         check "the copy ended as a stopped match ends it (exit status 3)" "$(yes_if "the server's copy of the fight ended \(exit status 3\)" "$out/server.log")"
     fi   # without it the server ends the copy with SIGTERM at the fight's end, which drops the frames in hand (nobody watches then)
     grep -h '^\[thin\] recording thread' "$copy_log" | tail -n 2

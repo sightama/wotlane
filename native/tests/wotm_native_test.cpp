@@ -11079,6 +11079,208 @@ TEST(scenestream_matrix_goes_quantized_only_when_it_fits)
     CHECK(!in.ok());
 }
 
+// A palette's bone (scenestream::bone): a rotation times a uniform scale goes as a quaternion, a half and sixteenths (22 bytes), within
+// s/512 of each element (s its scale) and 1/32 of a unit of the translation; any other as scenestream::matrix would (its flag byte is
+// the mode byte).
+// Either way the bytes are a fixed point: the bone read back records the same bytes again (the thin round trip compares them)
+namespace bone_test
+{
+namespace ss = wotm::scenestream;
+using Bone = float[4][4];
+inline std::vector<uint8_t> bytesOf(const Bone &m)
+{
+    ss::Out out;
+    ss::bone(out, m);
+    return out.take();
+}
+// the bone read back from its bytes; false if they did not read whole
+inline bool readBack(const std::vector<uint8_t> &bytes, Bone &back)
+{
+    ss::In in(bytes);
+    ss::bone(in, back);
+    return in.done();
+}
+// s * R(axis, angle) with translation t (row 3), R as the game's matrices hold it (rows)
+inline void turned(Bone &m, float ax, float ay, float az, float angle, float s, float tx, float ty, float tz)
+{
+    const float n = std::sqrt(ax * ax + ay * ay + az * az);
+    ax /= n, ay /= n, az /= n;
+    const float c = std::cos(angle), si = std::sin(angle), k = 1.f - c;
+    const float r[3][3] = {{c + ax * ax * k, ax * ay * k + az * si, ax * az * k - ay * si},
+                           {ay * ax * k - az * si, c + ay * ay * k, ay * az * k + ax * si},
+                           {az * ax * k + ay * si, az * ay * k - ax * si, c + az * az * k}};
+    for (int i = 0; i < 3; ++i)
+        m[i][0] = s * r[i][0], m[i][1] = s * r[i][1], m[i][2] = s * r[i][2], m[i][3] = 0.f;
+    m[3][0] = tx, m[3][1] = ty, m[3][2] = tz, m[3][3] = 1.f;
+}
+// the bytes of a bone read back are the bone's own
+inline bool fixedPoint(const Bone &m)
+{
+    const std::vector<uint8_t> bytes = bytesOf(m);
+    Bone back = {};
+    return readBack(bytes, back) && bytesOf(back) == bytes;
+}
+}
+
+TEST(scenestream_bone_goes_as_a_quaternion_within_its_bound)
+{
+    using namespace bone_test;
+    uint32_t seed = 12345u;
+    auto next = [&] { return (seed = seed * 1664525u + 1013904223u) >> 8 & 0xFFFFFFu; };
+    auto unit = [&] { return static_cast<float>(next()) / 16777216.f; };
+    unsigned quat = 0, near = 0, fixed = 0;
+    const int kBones = 20000;
+    for (int b = 0; b < kBones; ++b)
+    {
+        Bone m = {}, back = {};
+        // half of them a quarter or half turn about an axis (a quaternion with two equal parts), the rest any turn
+        const float angle = b % 2 ? (b % 4 == 1 ? 1.5707964f : 3.1415927f) * (b % 8 < 4 ? 1.f : -1.f) : unit() * 6.2831853f;
+        const float s = b % 3 == 0 ? 1.f : 0.05f + unit() * 4.f;
+        const int axis = b % 5;
+        turned(m, axis == 0 ? 1.f : unit() - 0.5f, axis == 1 ? 1.f : axis == 0 ? 0.f : unit() - 0.5f, axis == 2 ? 1.f : unit() - 0.5f, angle, s,
+               (unit() - 0.5f) * 5000.f, (unit() - 0.5f) * 800.f, (unit() - 0.5f) * 5000.f);
+        const std::vector<uint8_t> bytes = bytesOf(m);
+        quat += bytes.size() == 22u && bytes[0] == 2;
+        bool ok = readBack(bytes, back);
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 4; ++j)
+                ok = ok && std::fabs(back[i][j] - m[i][j]) <= (i == 3 ? 1.f / 32.f : s / 512.f);
+        near += ok;
+        fixed += ok && bytesOf(back) == bytes;
+    }
+    CHECK(quat == static_cast<unsigned>(kBones));
+    CHECK(near == static_cast<unsigned>(kBones));
+    CHECK(fixed == static_cast<unsigned>(kBones));
+}
+
+TEST(scenestream_bone_that_is_no_turn_goes_as_a_matrix)
+{
+    using namespace bone_test;
+    auto asMatrix = [](const Bone &m) {
+        ss::Out out;
+        ss::matrix(out, m);
+        return out.take();
+    };
+    // stretched along one axis, mirrored, and a projective or far one: each goes as scenestream::matrix's bytes after a mode byte
+    Bone stretched = {}, mirrored = {}, projective = {}, far = {};
+    turned(stretched, 0.f, 1.f, 0.f, 0.7f, 1.f, 10.f, 20.f, 30.f);
+    stretched[0][0] *= 1.25f, stretched[0][1] *= 1.25f, stretched[0][2] *= 1.25f;
+    turned(mirrored, 1.f, 1.f, 0.f, 0.3f, 2.f, 0.f, 0.f, 0.f);
+    mirrored[2][0] = -mirrored[2][0], mirrored[2][1] = -mirrored[2][1], mirrored[2][2] = -mirrored[2][2];
+    turned(projective, 0.f, 0.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f);
+    projective[3][3] = 0.5f;
+    turned(far, 0.f, 0.f, 1.f, 1.f, 1.f, 2e6f, 0.f, 0.f);
+    for (const Bone *m : {&stretched, &mirrored, &projective, &far})
+    {
+        CHECK(bytesOf(*m) == asMatrix(*m));
+        CHECK(fixedPoint(*m));
+    }
+    // stretches that grow by small steps across where a bone stops going as a turn (about 1.006): every one of them a fixed point,
+    // whichever way it goes
+    unsigned fixed = 0, turns = 0, bones = 0;
+    for (int c = 0; c < 16; ++c)
+        for (int k = 0; k <= 3500; ++k, ++bones)
+        {
+            Bone m = {};
+            turned(m, 0.3f + 0.1f * static_cast<float>(c), 1.f, -0.2f * static_cast<float>(c % 5), 0.9f + 0.37f * static_cast<float>(c),
+                   0.5f + 0.25f * static_cast<float>(c), -100.f, 5.f, 77.f);
+            const float stretch = 1.003f + static_cast<float>(k) * 2e-6f;
+            const int row = c % 3;
+            m[row][0] *= stretch, m[row][1] *= stretch, m[row][2] *= stretch;
+            fixed += fixedPoint(m);
+            turns += bytesOf(m)[0] == 2;
+        }
+    CHECK(fixed == bones && turns > 0u && turns < bones);
+    // a hidden bone (scale 0) goes as a turn and comes back all zero
+    Bone hidden = {}, back = {};
+    hidden[3][0] = 12.f, hidden[3][3] = 1.f;
+    const std::vector<uint8_t> bytes = bytesOf(hidden);
+    CHECK(bytes.size() == 22u && readBack(bytes, back) && std::memcmp(back, hidden, sizeof back) == 0);
+}
+
+// Turns whose quaternion has equal parts (quarter and half turns about an axis, a third of a turn about (1, 1, 1): all four parts 0.5),
+// and scales at a half's ends (subnormal, the largest), each a fixed point; the turns within their bound
+TEST(scenestream_bone_ties_and_scale_ends_are_fixed_points)
+{
+    using namespace bone_test;
+    const float kQuarter = 1.5707964f, kHalf = 3.1415927f, kThird = 2.0943952f;
+    const float axes[4][3] = {{1.f, 0.f, 0.f}, {0.f, 1.f, 0.f}, {0.f, 0.f, 1.f}, {1.f, 1.f, 1.f}};
+    unsigned turns = 0, near = 0, fixed = 0, n = 0;
+    for (const auto &ax : axes)
+        for (const float angle : {kQuarter, -kQuarter, kHalf, kThird, -kThird})
+            for (const float s : {1.f, 0.25f, 3.f})
+            {
+                Bone m = {}, back = {};
+                turned(m, ax[0], ax[1], ax[2], angle, s, 12.5f, -3.f, 700.f);
+                const std::vector<uint8_t> bytes = bytesOf(m);
+                turns += bytes.size() == 22u;
+                bool ok = readBack(bytes, back);
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        ok = ok && std::fabs(back[i][j] - m[i][j]) <= s / 512.f;
+                near += ok;
+                fixed += fixedPoint(m);
+                ++n;
+            }
+    CHECK(turns == n && near == n && fixed == n);
+    // scales a half holds only as subnormals (below 2^-14), and the largest it holds, at turns that are and are not near a tie
+    unsigned ends = 0, endsFixed = 0;
+    for (int e = 24; e >= 14; --e)
+        for (const float deg : {0.f, 29.9993f, 45.f, 90.f, 137.f})
+        {
+            Bone m = {};
+            turned(m, 0.f, 0.f, 1.f, deg * 0.017453292f, std::ldexp(1.f, -e), 1.f, 2.f, 3.f);
+            endsFixed += fixedPoint(m), ++ends;
+        }
+    for (const float deg : {0.f, 30.f, 90.f})
+    {
+        Bone m = {};
+        turned(m, 0.f, 1.f, 0.f, deg * 0.017453292f, wotm::scenestream::kHalfMax, 0.f, 0.f, 0.f);
+        endsFixed += fixedPoint(m), ++ends;
+    }
+    CHECK(endsFixed == ends);
+}
+
+TEST(scenestream_bone_refuses_bytes_no_writer_makes)
+{
+    using namespace bone_test;
+    Bone m = {}, back = {};
+    turned(m, 1.f, 2.f, 3.f, 0.4f, 1.f, 0.f, 0.f, 0.f);
+    std::vector<uint8_t> bytes = bytesOf(m);
+    CHECK(bytes.size() == 22u);
+    std::vector<uint8_t> mode = bytes, largest = bytes;
+    mode[0] = 3;   // no such mode
+    largest[7] = 4;   // the quaternion's largest part is one of four
+    CHECK(!readBack(mode, back) && !readBack(largest, back));
+    // a scale no writer makes: infinity, not a number, negative, minus zero (bytes 8 and 9, little-endian)
+    unsigned badScales = 0;
+    for (const uint16_t h : {uint16_t{0x7C00}, uint16_t{0x7E00}, uint16_t{0xBC00}, uint16_t{0x8000}, uint16_t{0xFC00}})
+    {
+        std::vector<uint8_t> b = bytes;
+        b[8] = static_cast<uint8_t>(h & 0xFF), b[9] = static_cast<uint8_t>(h >> 8);
+        badScales += !readBack(b, back);
+    }
+    CHECK(badScales == 5u);
+    // small parts no writer makes: their squares past 1, or -32768 (bytes 1 to 6)
+    auto withSmall = [&](int16_t x, int16_t y, int16_t z) {
+        std::vector<uint8_t> b = bytes;
+        const int16_t s[3] = {x, y, z};
+        std::memcpy(b.data() + 1, s, sizeof s);
+        return b;
+    };
+    CHECK(!readBack(withSmall(32767, 32767, 32767), back) && !readBack(withSmall(-32768, 0, 0), back));
+    CHECK(readBack(withSmall(0, 0, 0), back));   // (the identity turn is one a writer makes)
+    // cut short anywhere
+    unsigned cut = 0;
+    for (size_t n = 0; n < bytes.size(); ++n)
+        cut += !readBack(std::vector<uint8_t>(bytes.begin(), bytes.begin() + static_cast<ptrdiff_t>(n)), back);
+    CHECK(cut == bytes.size());
+    // a layout that takes bones is not one that takes matrices
+    ss::Shape a, b;
+    ss::bone(a, m), ss::matrix(b, m);
+    CHECK(a.id() != b.id());
+}
+
 // values that fit go as halves after a flag byte; past a half's range (a point light's falloff or far position) they all go whole, never
 // as infinity; a scalar the same way
 TEST(scenestream_half_or_whole_keeps_what_a_half_cannot_hold)

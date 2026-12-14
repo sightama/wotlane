@@ -32,11 +32,13 @@ const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
   --profile       Chrome only: a CPU profile of the page's main thread over each measured window, top functions by self time
                   (a page built with wasm names, --profiling-funcs, shows the game's functions)
   --json FILE     the results as JSON too
+  --shot DIR      a screenshot of the page at the end of each round's window and the game's log of that window: DIR/<variant>_<n>.png
+                  and .log (n counts that variant's rounds)
 Each round is a fresh page: page load, warm-up, then the measured window. Prints one line per round and a median per variant.
 Timing runs belong under heavy-run --exclusive, in pieces of 15 minutes or less.`;
 
 function args() {
-  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false, glCalls: false };
+  const o = { browser: 'chrome', match: '3,1,1', step: 1, warmup: 20, seconds: 20, rounds: 3, throttle: 1, variants: [], data: '', env: {}, json: '', profile: false, mobile: false, glCalls: false, shot: '', shots: {} };
   const a = process.argv.slice(2);
   for (let i = 0; i < a.length; i++) {
     const k = a[i], v = () => { if (i + 1 >= a.length) { console.error(USAGE); process.exit(2); } return a[++i]; };
@@ -50,6 +52,7 @@ function args() {
     else if (k === '--throttle') o.throttle = Number(v());
     else if (k === '--data') o.data = v();
     else if (k === '--json') o.json = resolve(v());
+    else if (k === '--shot') o.shot = resolve(v());
     else if (k === '--profile') o.profile = true;
     else if (k === '--gl-calls') o.glCalls = true;
     else if (k === '--mobile') o.mobile = true;
@@ -164,6 +167,12 @@ async function round(o, vr, port, browser) {
     const glB = o.glCalls ? await glCallsRead(page) : null;
     const top = o.profile ? selfTop((await cdp.send('Profiler.stop')).profile) : null;
     const lines = await log();
+    if (o.shot) {   // after the profile: the screenshot's own work stays out of it
+      o.shots[vr.name] = (o.shots[vr.name] ?? 0) + 1;
+      mkdirSync(o.shot, { recursive: true });
+      await page.screenshot({ path: join(o.shot, `${vr.name}_${o.shots[vr.name]}.png`) });
+      writeFileSync(join(o.shot, `${vr.name}_${o.shots[vr.name]}.log`), lines.slice(a.nLines).join('\n') + '\n');
+    }
     const secs = (b.t - a.t) / 1000, frames = b.frames - a.frames, work = b.workMs - a.workMs;
     const win = lines.slice(a.nLines, b.nLines);
     const rate = redrawRate(win);
