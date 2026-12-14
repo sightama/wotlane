@@ -53,6 +53,7 @@
 //   goes to its last state through Destructible::ChangeState (integer arguments), and 120 frames later the copy's and the
 //   source's INTERACTIVE_STATE whichChild are logged (tick(), called from the Monster::update hook's slot-0 path).
 // - WOTM_STAGE_DUMP=<path>: after apply, the image goes to <path> and the reserve to <path>.reserve (tools/stage_map.py check).
+// - A stage with a level patch (levels/<STAGE>.json, wotm_levelpatch.inc) gets the patch at the same dbInitDb entry, and no map.
 // wotm_overrides.cpp is built with strict float rules, but keep float math out of here anyway: it belongs in wotm_stagemap.cpp.
 #include <fstream>
 
@@ -179,6 +180,7 @@ void loadLevelDBTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     if (ctx->pc == kLoadLevelDB)
     {
         g_loadRa = GPR_U32(ctx, 31);
+        wotm_levelpatch::resetArena();
         g_zipRa = 0;
         g_zipSize = 0;
         g_pending = false;
@@ -432,8 +434,18 @@ void dbInitDbTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         if (!stage && !g_active.empty())
             std::fprintf(stderr, "[stages] %s: the dbInitDb after the stage load is not the stage's (db 0x%X, %u NGP files), nothing applied\n",
                          g_active.c_str(), GPR_U32(ctx, 4), ngpN);
-        else if (stage && !g_active.empty())
-            applyActive(rdram);
+        else if (stage)
+        {
+            // a level patch (levels/<STAGE>.json, wotm_levelpatch.inc) goes first; the stage.json map is not applied on top of one
+            if (wotm_levelpatch::applyFor(rdram, g_stage, loadEnd(rdram), g_size))
+            {
+                if (!g_active.empty())
+                    std::fprintf(stderr, "[stages] %s: %s has a level patch (levels/%s.json), the map is not applied\n", g_active.c_str(),
+                                 g_stage.c_str(), g_stage.c_str());
+            }
+            else if (!g_active.empty())
+                applyActive(rdram);
+        }
     }
     g_origDbInitDb(rdram, ctx, runtime);
 }
@@ -508,7 +520,10 @@ void tick(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 void loadUserintDBTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     if (ctx->pc == wotm::fn::LoadUserintDB__5Shell)
+    {
         setActive("");
+        wotm_levelpatch::resetArena();
+    }
     g_origLoadUserintDB(rdram, ctx, runtime);
 }
 

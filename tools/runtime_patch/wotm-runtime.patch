@@ -439,7 +439,7 @@ index 8c1c7c5..2f7dfc6 100644
          catch (const std::exception &e)
          {
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index 589d768..717638d 100644
+index 589d768..c2c1f7c 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
 @@ -393,6 +393,7 @@ add_library(ps2_runtime STATIC
@@ -571,7 +571,7 @@ index 589d768..717638d 100644
  
      if(WIN32 AND NOT PS2X_SHOW_WINDOWS_CONSOLE)
          if(MSVC)
-@@ -608,3 +650,114 @@ endif()
+@@ -608,3 +650,117 @@ endif()
  install(DIRECTORY include/
      DESTINATION include
  )
@@ -600,6 +600,7 @@ index 589d768..717638d 100644
 +    "${WOTM_NATIVE_DIR}/wotm_detmath.cpp"
 +    "${WOTM_NATIVE_DIR}/wotm_json.cpp"
 +    "${WOTM_NATIVE_DIR}/wotm_stagemap.cpp"
++    "${WOTM_NATIVE_DIR}/wotm_levelpatch.cpp"
 +)
 +# WotM, browser build (tools/build_web.sh): WebGL2 for the GL calls the native layer makes, the streamed disc and OPFS saves
 +# (wotm_webfs.cpp), pthreads on SharedArrayBuffer, wasm exceptions and JSPI (the frame loop waits on requestAnimationFrame);
@@ -625,12 +626,14 @@ index 589d768..717638d 100644
 +# (contraction into FMA; on the VU1 Ultra-V's rope picked up a noisy tangent where its points coincide). The runtime hooks
 +# (wotm_overrides.cpp and its .inc files) too: their float results reach guest RAM (the orbit camera's pose), so they must give
 +# the same bits on every compiler and CPU, or two PCs in a network match desync. wotm_detmath.cpp is the trig they use for it;
-+# wotm_json.cpp (decimal text to double) and wotm_stagemap.cpp (map creator edits) write guest RAM from parsed files the same way
++# wotm_json.cpp (decimal text to double), wotm_stagemap.cpp (map creator edits) and wotm_levelpatch.cpp (level patches) write guest
++# RAM from parsed files the same way
 +set(WOTM_VU_STRICT_SOURCES
 +    "${WOTM_NATIVE_DIR}/runtime/wotm_overrides.cpp"
 +    "${WOTM_NATIVE_DIR}/wotm_detmath.cpp"
 +    "${WOTM_NATIVE_DIR}/wotm_json.cpp"
 +    "${WOTM_NATIVE_DIR}/wotm_stagemap.cpp"
++    "${WOTM_NATIVE_DIR}/wotm_levelpatch.cpp"
 +    "${WOTM_NATIVE_DIR}/runtime/wotm_vu0_native.cpp"
 +    "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/vu/ps2_vu1_core.cpp"
 +    "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/vu/ps2_vu1_upper.cpp"
