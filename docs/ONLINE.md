@@ -641,7 +641,8 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   `tools/copy_vm.sh start|stop|status|budget|enforce` calls the GCE Compute Engine REST API with a token from the VM metadata server,
   tracks monthly running hours in a pruned local ledger (`COPY_VM_BUDGET_HOURS`, default 75), reconciles out-of-band runs and watchdog
   poweroffs from `lastStartTimestamp`/`lastStopTimestamp`, and optionally falls back to a spare VM (`COPY_VM_FALLBACK`) after repeated
-  primary failures.
+  primary failures. A VM adopted while it was already running (its `lastStartTimestamp` predates the adoption) needs
+  `COPY_VM_SINCE=<UTC time>`: running time before it never counts.
 - **Budget alerts.** Each `enforce` that reports the month's use (`ok month=<YYYY-MM> used=<h>h (<s>s) budget=<h>h ...`, as
   `copy_vm.sh enforce` prints it) is checked against 50% and 80% of the budget: the first report in a month at or past each logs once
   `copy budget alert: <pct>% of the copy VM's monthly hours used (<used>h of <budget>h, month <YYYY-MM>)` to the server's journal
