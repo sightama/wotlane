@@ -61,11 +61,15 @@ function envInit(env) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// `promise`, or what `late()` gives (or throws) if it hasn't settled within `ms`: a page whose main thread is blocked answers nothing,
+// and the harness must still reach its stall dump
+const within = (promise, ms, late) => Promise.race([promise, sleep(ms).then(late)]);
+
 // A DevTools channel to one thread: send(method, params), and paused() for the next Debugger.paused event's params (null after 3 s)
 function pageChannel(session) {
   return {
     name: 'main thread',
-    send: (method, params) => session.send(method, params),
+    send: (method, params) => within(session.send(method, params), 3000, () => { throw new Error(`${method}: no answer in 3 s`); }),
     paused: () => new Promise((res) => { session.once('Debugger.paused', res); setTimeout(() => res(null), 3000); }),
   };
 }
@@ -143,12 +147,17 @@ async function boot(o, n, port, browser) {
     page.on('requestfinished', (r) => finish(r, 'ok'));
     page.on('requestfailed', (r) => finish(r, `failed: ${r.failure()?.errorText ?? '?'}`));
     if (o.throttle !== 1 && o.browser === 'chrome') await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: o.throttle });
-    await page.goto(`http://127.0.0.1:${port}/?WOTM_MATCH=${o.match}&WOTM_AIVSAI=1`);
-    const log = () => page.evaluate(() => window.wotmLog || []).catch(() => []);
+    // the page server takes a moment to listen; past the document's first bytes, a load that stops is the stall check's to report
+    for (let t = 0; t < 60; t++) {
+      try { await page.goto(`http://127.0.0.1:${port}/?WOTM_MATCH=${o.match}&WOTM_AIVSAI=1`, { waitUntil: 'commit' }); break; }
+      catch (e) { if (!/ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|Could not connect/.test(String(e))) break; await sleep(500); }
+    }
+    // the page's log, or null when the page answered nothing within 3 s
+    const log = () => within(page.evaluate(() => window.wotmLog || []).catch(() => null), 3000, () => null);
     let lines = [];
     let fight = NaN;
     while ((Date.now() - t0) / 1000 < o.stall) {
-      lines = await log();
+      lines = (await log()) ?? lines;
       const f = lines.find((l) => /\[native\] frame \d+ redraws=/.test(l));
       if (f) { fight = Number(f.match(/^([\d.]+)s/)?.[1] ?? NaN); break; }
       await sleep(500);
@@ -164,7 +173,8 @@ async function boot(o, n, port, browser) {
     const r = { n, fight, slept, load, stalled: !Number.isFinite(fight) && !slept, slowest, requests: done.length, pendingAtEnd: pending.size };
     if (r.stalled) {
       // the page's state twice, 2 s apart (between them the stacks): whether the render loop still presents frames
-      const pageState = () => page.evaluate(() => ({ visibility: document.visibilityState, frames: window.wotmFrames ?? null, status: document.getElementById('status')?.textContent ?? '' })).catch((e) => ({ error: String(e) }));
+      const pageState = () => within(page.evaluate(() => ({ visibility: document.visibilityState, frames: window.wotmFrames ?? null, status: document.getElementById('status')?.textContent ?? '' })).catch((e) => ({ error: String(e) })),
+        3000, () => ({ error: 'no answer in 3 s: the main thread is blocked' }));
       const state = await pageState();
       const stacks = o.browser === 'chrome' ? await threadStacks(context, page) : [];
       await sleep(2000);

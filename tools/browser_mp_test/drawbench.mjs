@@ -166,7 +166,7 @@ async function round(o, vr, port, browser) {
       gpuPerRedraw: gpuPerRedraw(win),
       drawLine: win.filter((l) => l.includes('[native] draw per view')).at(-1) ?? '',
       meshcheck: meshcheckSum(lines),
-      gl: o.glCalls ? glCallsDiff(glA, glB, rate * secs) : null,
+      gl: o.glCalls ? { ...glCallsDiff(glA, glB, rate * secs), perRedraw: rate * secs > 1 } : null,
       glWarnings,
       top,
     };
@@ -201,7 +201,7 @@ async function main() {
         if (res.drawLine) console.log(`      ${res.drawLine.replace(/^[\d.]+s \[native\] /, '').slice(0, 400)}`);
         if (res.glWarnings.length) console.log(`      WebGL warnings: ${res.glWarnings.length}, the first: ${res.glWarnings[0].slice(0, 200)}`);
         if (res.gl) {
-          console.log(`      GL queries per redraw: ${res.gl.calls.map((c) => `${c.method} ${c.perRedraw.toFixed(1)} (${(1000 * c.msPerRedraw).toFixed(0)} us)`).join(', ') || 'none'}`);
+          console.log(`      GL queries ${res.gl.perRedraw ? 'per redraw' : 'in the window (no redraw count)'}: ${res.gl.calls.map((c) => `${c.method} ${c.perRedraw.toFixed(1)} (${(1000 * c.msPerRedraw).toFixed(0)} us)`).join(', ') || 'none'}`);
           if (res.gl.pnames.length) console.log(`        getParameter of: ${res.gl.pnames.slice(0, 8).map(([p, n]) => `${p} ${n.toFixed(1)}`).join(', ')}`);
           for (const [k, n] of res.gl.callers) console.log(`        ${String(n).padStart(5)} sampled  ${k.slice(0, 200)}`);
         }

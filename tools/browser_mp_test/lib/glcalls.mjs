@@ -39,9 +39,10 @@ export async function glCallsRead(page) {
   return page.evaluate(() => JSON.parse(JSON.stringify(window.wotmGlCalls ?? { calls: {}, pnames: {}, callers: {} })));
 }
 
-// What happened between two snapshots, per redraw: [{method, perRedraw, msPerRedraw}], the parameter names asked, the sampled callers
+// What happened between two snapshots, per redraw: [{method, perRedraw, msPerRedraw}], the parameter names asked, the sampled callers.
+// Without a redraw count (NaN or 0: a window too short to measure one) the figures are the window's totals
 export function glCallsDiff(a, b, redraws) {
-  const per = (x) => x / Math.max(1, redraws);
+  const per = (x) => x / (redraws > 1 ? redraws : 1);
   const calls = Object.entries(b.calls).map(([m, c]) => ({ method: m, perRedraw: per(c.n - (a.calls[m]?.n ?? 0)), msPerRedraw: per(c.ms - (a.calls[m]?.ms ?? 0)) }))
     .filter((c) => c.perRedraw > 0).sort((x, y) => y.perRedraw - x.perRedraw);
   const diff = (bb, aa) => Object.entries(bb).map(([k, n]) => [k, n - (aa[k] ?? 0)]).filter(([, n]) => n > 0).sort((x, y) => y[1] - x[1]);

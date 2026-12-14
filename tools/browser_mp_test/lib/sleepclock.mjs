@@ -22,12 +22,17 @@ export class SleepGaps {
   }
 }
 
-// A stopwatch of the time slept from now on: slept() in ms; stop() ends its timer (which never keeps the process alive)
+// A stopwatch of the time slept from now on: slept() in ms; stop() ends its timer (which never keeps the process alive) and freezes
+// the count where it stands
 export function sleepWatch() {
   const gaps = new SleepGaps(Date.now());
   const timer = setInterval(() => gaps.tick(Date.now()), 1000);
   timer.unref();
-  return { slept: () => gaps.slept(Date.now()), stop: () => clearInterval(timer) };
+  let end = null;
+  return {
+    slept: () => gaps.slept(end ?? Date.now()),
+    stop: () => { clearInterval(timer); end ??= Date.now(); },
+  };
 }
 
 // The note a harness adds to a timeout: why the page made no progress, when the machine slept meanwhile
