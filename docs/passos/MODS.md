@@ -350,8 +350,32 @@ handle, the `TRANSLATE`/`ROTATE` that `python tools/lvl.py objects <STAGE>` prin
   sets the draw distance and the fog in world units (the fog's start and end, and its top value, 1 to 255); a field left out keeps the
   stage's own. They are read when the fight is set up, before the stage loads (`wotm::levelpatch::infoFor`), and a value out of
   range is left out with a `[levels]` line.
-- Not loaded yet in this fork: upstream's custom stage registry (`stages/<id>/stage.json` with `PTS/<ID>.*` spawns and nets) and the
-  offline F10 reload.
+- **Custom stages (`mods/<mod>/stages/<id>/stage.json`):** adds a new stage on the select screen (up to 6 slots, 18..23) built on a
+  stock base stage (`native/wotm_mods.hpp`, `native/runtime/wotm_stages.h`, `native/runtime/wotm_levelsel.inc`):
+  ```json
+  { "id": "MYCITY", "name": "MY CITY", "base": "CENTRAL", "narrator": "mycity", "random": true }
+  ```
+  - `id`: 1 to 8 ASCII letters and digits starting with a letter (defaults to the folder name; must not collide with stock stage or
+    monster file names).
+  - `name`: select-screen name (up to 17 printable ASCII chars; defaults to `id` in uppercase).
+  - `base` (required): one of the 9 non-scripted stock bases: `CENTRAL`, `VEGAS`, `CANYON2`, `METRO`, `UFO`, `CAPITOL`, `CANYON1`,
+    `MINISF` or `TOKYODM` (scripted stages cannot be custom-stage bases; patch them directly with `levels/<STAGE>.json`).
+  - `narrator`: optional `narrator/<name>.mp3` stem (letters, digits, `_` and `-`, up to 32 chars; omitted or `""` means silence).
+  - `random`: optional boolean (`true` by default; set `false` to exclude the custom stage from Random stage picks).
+  - **Files and patching:** files under `LVL/<ID>.*`, `PTS/<ID>.*` and `RST/<ID>.MRS` alias to `base` on the disc unless the stage
+    folder supplies `.SPT`, `.PUP`, `.FOP`, `.PED`, `.AIP` or `.MRS` overrides (at most one file per extension; duplicate candidates
+    refuse the stage so online matches stay deterministic), plus `photo.png` (at most one) and any other `.png` textures in the
+    stage folder. `mods/<mod>/levels/<ID>.json` patches the custom stage (with props resolved against `base` as well). `WOTM_MATCH`
+    accepts `@<id>` or `<id>` (e.g. `WOTM_MATCH=3,1,@mycity`).
+  - **Strict schema dispatch:** `mods/<mod>/stages/<id>/stage.json` is shared with legacy map-creator maps below and dispatched
+    strictly by schema: legacy maps carry `baseHash` and `edits`, upstream custom stages carry `base` and only upstream keys (`id`,
+    `name`, `base`, `narrator`, `random`), and any mixed or unknown keys are refused with a `[stages]` log line naming the folder.
+- **Offline reload (F10 and `WOTM_LEVELRELOAD`):** while editing a patch offline (`native/runtime/wotm_levelreload.inc`), pressing
+  `F10` (when `WOTM_MAPEDIT` is off and either the current stage has an applied level patch or `WOTM_LEVELRELOAD` is set) or updating
+  the file named by `WOTM_LEVELRELOAD` (`"<STAGE> <counter> [x y z heading [ring]]"`) restarts the current fight, rereads
+  `levels/<STAGE>.json` and invalidates the cached GPU meshes. `WOTM_SPAWN=x,y,z,heading[,ring]` places player 1 (and optionally rings
+  the other monsters around) at those coordinates on each load. Reload and spawn overrides are strictly offline only: disabled in
+  online matches, thin spectators/players and headless runs.
 
 Check before playing: `python tools/lvl.py patch CENTRAL mods/<mod>/levels/CENTRAL.json` applies the patch to the disc's image, prints
 what changed and checks the collision of the result. The game applies the same patch with the same bytes (`native/wotm_levelpatch.cpp`;
@@ -366,6 +390,12 @@ In the game (`native/runtime/wotm_levelpatch.inc`): the patch is read at every l
 - `WOTM_LEVELPATCH=0` turns patches off, `=2` logs more; `WOTM_LEVELPATCH_DUMP` writes the image and the arena (`NATIVO.md`).
 
 ## Stages (maps)
+
+> **Deprecated:** legacy `baseHash`/`edits` `stage.json` maps remain supported for existing mods (dispatched strictly by schema in
+> `mods/<mod>/stages/<id>/stage.json`), but receive no new features. New stages should use `levels/<STAGE>.json` and upstream custom
+> stages above. Convert an existing legacy map with:
+> `python3 tools/stagemap_to_levelpatch.py <stage.json or stages/<id>> --out-mod <mod dir>` (pass `--stock` to patch the base stage
+> directly instead of emitting a custom stage).
 
 A map is a stock stage with some of its pieces moved, turned, removed or copied. It is a folder in `mods/<mod>/stages/<id>/`
 and holds no disc data: only the list of edits, applied to the disc's stage when it loads (`native/wotm_stagemap.hpp`,

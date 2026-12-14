@@ -226,6 +226,7 @@ static bool wotmDrawNative(const uint8_t *rdram)
     // paused free camera: the show already gets the pose (back-face eye, fog, sprites), and the scene drops what follows the game camera
     // photo mode (F9, L3 + R3) takes the place of the debug free camera while it's on
     wotm_mapedit_view::update(S.snap.cam);   // map editor: turns the free camera on while it's open
+    wotmLevelReloadKeys();                   // offline F10 level reload when the map editor is not enabled
     wotm_freecam::View freeView = wotm_photo::update(S.snap.cam);
     if (!freeView.on)
         freeView = wotm_freecam::update(S.snap.cam);

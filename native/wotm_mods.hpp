@@ -20,6 +20,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -129,6 +130,57 @@ struct Stage {
 
 // A skin's PNG: only applies to its own costume's file (stem "LIZARD4"), never to the base costume
 struct SkinPng { std::string stem; std::filesystem::path host; std::string mod, rel; };
+
+// Stages that an upstream custom stage can use as base (GameLevelNames index, file name, and which PTS/ files exist on the disc;
+// all have the four LVL/ files and RST/<NAME>.MRS). Excluded: the 6 scripted stages (AIRPORT, 3-MILE, SANFRAN, ISLAND, TOKYO,
+// VOLCANO) and TRAINING (no .FOP/.PED).
+struct StageBase { int level; const char *name; const char *pts; };
+inline constexpr StageBase kStageBases[] = {
+    {1, "CENTRAL", "SPT PUP FOP PED AIP"}, {2, "VEGAS", "SPT PUP FOP PED AIP"},  {3, "CANYON2", "SPT PUP FOP PED AIP"},
+    {4, "METRO", "SPT PUP FOP PED"},       {10, "UFO", "SPT PUP FOP PED AIP"},   {11, "CAPITOL", "SPT PUP FOP PED AIP"},
+    {13, "CANYON1", "SPT PUP AIP"},        {14, "MINISF", "SPT PUP FOP PED AIP"}, {16, "TOKYODM", "SPT PUP FOP PED AIP"},
+};
+inline const StageBase *stageBase(std::string s) {
+    for (char &c : s) c = char(std::toupper(static_cast<unsigned char>(c)));
+    for (const StageBase &b : kStageBases)
+        if (s == b.name || s == std::to_string(b.level)) return &b;
+    return nullptr;
+}
+// GameLevelNames[0..27] (file names of all stock and dev-team stages; custom stage ids may not collide with them)
+inline constexpr const char *kLevelFiles[28] = {
+    "NULL", "CENTRAL", "VEGAS", "CANYON2", "METRO", "AIRPORT", "3-MILE", "SANFRAN", "ISLAND", "TOKYO", "UFO", "CAPITOL", "TRAINING", "CANYON1",
+    "MINISF", "VOLCANO", "TOKYODM", "DYLAN", "DAVID", "LARS", "JENN", "YEON", "JACOB", "STEVE", "PIERRE", "DBALL", "BIGSHOT", "CRUSH"};
+inline constexpr int kFirstStageSlot = 18, kStageSlots = 6;   // slots 18..23 (dev-team test stages with no files)
+
+// Upstream custom stage (MODS.md, "Custom stages"): mods/<mod>/stages/<folder>/stage.json ({"id", "name", "base", "narrator", "random"}).
+// Loads its files by id (disc aliases to the base stage's files, plus any PTS/<ID>.* or RST/<ID>.MRS in the folder) and runs the base's
+// per-stage code (wotm_stages::activate swaps m_levelNum to base and GameLevelNames[base] to id).
+struct CustomStage {
+    std::string id;         // lowercase, 1..8 letters/digits starting with a letter (fileStatus stores up to 8)
+    std::string name;       // up to 17 printable ASCII chars (GameLevelLongNames, 18 bytes)
+    const StageBase *base = nullptr;
+    int slot = 0;           // slot 18..23
+    std::string narrator;   // narrator/<name>.mp3 on confirm (empty = silent)
+    bool random = true;     // included in RANDOM stage draw
+    bool ownAip = false;    // folder brings its own .AIP
+    std::string mod;
+    std::filesystem::path dir;
+    std::filesystem::path photo;   // optional photo.png for stage select preview
+    std::string upperId() const {
+        std::string r = id;
+        for (char &c : r) c = char(std::toupper(static_cast<unsigned char>(c)));
+        return r;
+    }
+};
+
+// Fixed-size game file buffers: RST/* and *.AIC load into resetcom::m_data[0xC000], PTS/* into a 0x4000 buffer copied to
+// PointToolKit::points[256] (8-byte header + 256 x 64 bytes). Files larger than this cap are served truncated to cap.
+inline uint32_t fixedCap(const std::string &rel) {
+    if (rel.rfind("PTS/", 0) == 0) return 0x4000u;
+    if (rel.rfind("RST/", 0) == 0) return 0xC000u;
+    if (rel.size() > 4 && rel.substr(rel.size() - 4) == ".AIC") return 0xC000u;
+    return 0;
+}
 
 struct File {
     std::string rel;              // "MON/CONGAR1.TEX" (uppercase, '/')
@@ -255,8 +307,15 @@ public:
         const auto it = m_alias.find(key(rel));
         return it == m_alias.end() ? key(rel) : it->second;
     }
+    // True when `rel` is a custom stage alias that must always come from the disc (never overridden by a base-stage mod file)
+    bool discAlias(const std::string &rel) const {
+        std::lock_guard<std::mutex> lk(m_lock);
+        return m_ready && !m_discAlias.empty() && m_discAlias.count(key(rel)) != 0;
+    }
+    // Mod file serving `rel`: nullptr for disc-only custom stage aliases, otherwise find(aliasOf(rel))
+    const File *served(const std::string &rel) const { return discAlias(rel) ? nullptr : find(aliasOf(rel)); }
     std::string hostPath(const std::string &rel) const {
-        const File *f = find(aliasOf(rel));
+        const File *f = served(rel);
         return f ? f->host.string() : std::string{};
     }
 
@@ -339,7 +398,25 @@ public:
         return old;
     }
 
-    // ---- saved maps (map creator) ----
+    // ---- custom stages (upstream schema, slots 18..23) ----
+    const std::vector<CustomStage> &customStages() const { return m_customStages; }
+    const CustomStage *customStageBySlot(int slot) const {
+        for (const CustomStage &s : m_customStages)
+            if (s.slot == slot) return &s;
+        return nullptr;
+    }
+    const CustomStage *customStageById(const std::string &id) const {
+        const std::string lo = lower(id);
+        for (const CustomStage &s : m_customStages)
+            if (s.id == lo) return &s;
+        return nullptr;
+    }
+    std::vector<SkinPng> stagePngs() const {
+        std::lock_guard<std::mutex> lk(m_lock);
+        return m_stagePngs;
+    }
+
+    // ---- saved maps (map creator, deprecated) ----
     // A copy, sorted by id (every PC lists them in the same order)
     std::vector<Stage> stages() const {
         std::lock_guard<std::mutex> lk(m_lock);
@@ -397,11 +474,14 @@ private:
     std::vector<std::string> m_mods;
     std::map<std::string, File> m_files;
     std::vector<const File *> m_byLsn;   // in LSN order (the map is already in name order, and the LSNs follow that order)
-    std::map<std::string, std::string> m_alias;   // "MON/LIZARD4.NGP" -> "MON/LIZARD1.NGP"
+    std::map<std::string, std::string> m_alias;   // "MON/LIZARD4.NGP" -> "MON/LIZARD1.NGP", or custom stage disc aliases
+    std::set<std::string> m_discAlias;            // custom stage aliases that always read from disc
     std::vector<Skin> m_skins;
     std::vector<SkinPng> m_skinPngs;
+    std::vector<SkinPng> m_stagePngs;             // custom stage folder PNGs (override stage .TEX/.RTX by custom stage stem)
     std::vector<Custom> m_customs;
-    std::vector<Stage> m_stages;   // sorted by id
+    std::vector<CustomStage> m_customStages;      // upstream custom stages, slots 18..23
+    std::vector<Stage> m_stages;                  // legacy map-creator maps, sorted by id
     std::vector<std::string> m_stageLog;
     std::atomic<bool> m_ready{false};
     mutable std::mutex m_lock;   // m_alias, m_skins, m_skinPngs, m_stages and m_stageLog after the scan; m_files and the rest are fixed by then
@@ -667,13 +747,31 @@ private:
         std::fprintf(stderr, "%s\n", line.c_str());
         m_stageLog.push_back(line);
     }
-    // mods/<mod>/stages/<id>/stage.json (+ photo.png): the map creator's saved maps. The id is the folder name (lowercase); the
-    // same id in two mods: the first one in mod order wins (unlike files and customs: a map's id is what WOTM_MATCH and the save
-    // carry, and the one already listed keeps it). The files never override the disc (scan skips STAGES/).
+    // mods/<mod>/stages/<id>/stage.json: dispatches strictly by schema between legacy map-creator maps (baseHash/edits, deprecated)
+    // and upstream custom stages (id/name/base/narrator/random, slots 18..23, PTS/<ID>.*, RST/<ID>.MRS). Mixed or unknown schemas are
+    // refused with a log line naming the folder and why.
     void scanStages(const std::vector<std::filesystem::path> &mods) {
         namespace fs = std::filesystem;
         std::error_code ec;
+        const auto reservedCustomId = [&](const std::string &up) -> const char * {
+            for (const char *n : kLevelFiles)
+                if (up == n) return "a stock stage file name";
+            for (const char *n : {"MONSTER", "SHELL", "SHELL2", "PRESHELL", "LOAD", "UI", "ARMY", "CRATER", "QUAKE", "MONSTERS", "OGRE", "SPIDER"})
+                if (up == n) return "a reserved game file name";
+            const auto prefixed = [&](const char *p) {
+                const size_t n = std::strlen(p);
+                return up.compare(0, n, p) == 0 && up.find_first_not_of("0123456789", n) == std::string::npos;
+            };
+            for (const MonsterInfo &m : kMonsters)
+                if (prefixed(m.prefix)) return "a monster file name";
+            for (const MonsterInfo &m : kCustomBases)
+                if (prefixed(m.prefix)) return "a monster file name";
+            for (const Custom &c : m_customs)
+                if (key(c.id) == up) return "a custom monster id";
+            return nullptr;
+        };
         std::map<std::string, Stage> byId;
+        std::vector<CustomStage> customFound;
         std::lock_guard<std::mutex> lk(m_lock);
         for (const fs::path &m : mods) {
             const fs::path dir = child(m, "stages");
@@ -689,30 +787,205 @@ private:
             const std::string mod = m.filename().string();
             for (const fs::path &s : subs) {
                 const std::string where = mod + "/stages/" + s.filename().string();
-                const std::string id = lower(s.filename().string());
-                if (!validStageId(id)) {
-                    stageNote("[stages] " + where + " ignored: the folder name must start with a letter, then a-z, 0-9 and _ (up to 16)");
+                const fs::path js = child(s, "stage.json");
+                if (js.empty()) {
+                    stageNote("[stages] " + where + " ignored: no stage.json");
                     continue;
                 }
-                const fs::path js = child(s, "stage.json");
                 std::string text;
-                if (!js.empty()) {
+                {
                     std::ifstream in(js, std::ios::binary);
                     text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
                 }
-                Stage st;
-                std::string why;
-                if (js.empty() || !stagemap::parse(text, st.map, why)) {
-                    stageNote("[stages] " + where + " ignored: " + (js.empty() ? std::string("no stage.json") : "stage.json: " + why));
+                json::Value v;
+                std::string jerr;
+                if (!json::parse(text, v, &jerr) || v.type != json::Value::Obj) {
+                    stageNote("[stages] " + where + " ignored: stage.json: " + (jerr.empty() ? std::string("not an object") : jerr));
                     continue;
                 }
-                st.map.id = id;
-                st.map.dir = s.string();
-                st.mod = mod;
-                if (const fs::path ph = child(s, "photo.png"); !ph.empty() && fs::is_regular_file(ph, ec)) st.photo = ph;
-                if (const auto [it, added] = byId.emplace(id, st); !added)
-                    stageNote("[stages] map " + id + ": " + it->second.mod + " beats " + mod);
+                bool hasLegacy = false, hasUpstreamOnly = false;
+                std::string unknownKey;
+                for (const auto &[k, val] : v.obj) {
+                    (void)val;
+                    if (k == "baseHash" || k == "edits" || k == "copies" || k == "powerups" || k == "addPowerUps")
+                        hasLegacy = true;
+                    else if (k == "id" || k == "narrator" || k == "random")
+                        hasUpstreamOnly = true;
+                    else if (k != "name" && k != "base" && unknownKey.empty())
+                        unknownKey = k;
+                }
+                if (hasLegacy && hasUpstreamOnly) {
+                    stageNote("[stages] " + where + " ignored: stage.json mixes legacy map keys (baseHash/edits) and custom stage keys (id/narrator/random)");
+                    continue;
+                }
+                if (hasLegacy) {
+                    const std::string id = lower(s.filename().string());
+                    if (!validStageId(id)) {
+                        stageNote("[stages] " + where + " ignored: the folder name must start with a letter, then a-z, 0-9 and _ (up to 16)");
+                        continue;
+                    }
+                    Stage st;
+                    std::string why;
+                    if (!stagemap::parse(text, st.map, why)) {
+                        stageNote("[stages] " + where + " ignored: stage.json: " + why);
+                        continue;
+                    }
+                    st.map.id = id;
+                    st.map.dir = s.string();
+                    st.mod = mod;
+                    if (const fs::path ph = child(s, "photo.png"); !ph.empty() && fs::is_regular_file(ph, ec)) st.photo = ph;
+                    if (const auto [it, added] = byId.emplace(id, st); !added)
+                        stageNote("[stages] map " + id + ": " + it->second.mod + " beats " + mod);
+                    continue;
+                }
+                if (!unknownKey.empty()) {
+                    stageNote("[stages] " + where + " ignored: stage.json has unknown key \"" + unknownKey +
+                              "\" (expected legacy baseHash/edits or custom stage id/name/base/narrator/random)");
+                    continue;
+                }
+                if (!v.get("base")) {
+                    stageNote("[stages] " + where + " ignored: stage.json has neither legacy map keys (baseHash/edits) nor custom stage \"base\"");
+                    continue;
+                }
+                CustomStage cs;
+                const json::Value *idv = v.get("id");
+                if (idv && idv->type != json::Value::Str) {
+                    stageNote("[stages] " + where + " ignored: \"id\" must be a string");
+                    continue;
+                }
+                cs.id = lower(idv ? idv->s : s.filename().string());
+                if (cs.id.empty() || cs.id.size() > 8 || !std::isalpha(static_cast<unsigned char>(cs.id[0])) ||
+                    cs.id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos) {
+                    stageNote("[stages] " + where + " ignored: \"id\" \"" + cs.id + "\" must be 1 to 8 letters and digits, starting with a letter");
+                    continue;
+                }
+                if (const char *why = reservedCustomId(cs.upperId())) {
+                    stageNote("[stages] " + where + " ignored: id \"" + cs.id + "\" is " + why);
+                    continue;
+                }
+                const json::Value *basev = v.get("base");
+                cs.base = basev ? stageBase(basev->type == json::Value::Str ? basev->s : basev->isNum() ? std::to_string(basev->asInt(0)) : std::string{}) : nullptr;
+                if (!cs.base) {
+                    stageNote("[stages] " + where + " ignored: \"base\" must be CENTRAL, VEGAS, CANYON2, METRO, UFO, CAPITOL, CANYON1, MINISF or TOKYODM");
+                    continue;
+                }
+                const json::Value *nm = v.get("name");
+                const std::string raw = nm && nm->type == json::Value::Str && !nm->s.empty() ? nm->s : cs.upperId();
+                for (unsigned char c : raw)
+                    if (c >= 0x20 && c < 0x7F && cs.name.size() < 17) cs.name += char(c);
+                if (cs.name != raw)
+                    stageNote("[stages] " + where + ": \"name\" truncated to \"" + cs.name + "\" (up to 17 ASCII chars)");
+                if (const json::Value *na = v.get("narrator")) {
+                    if (na->type != json::Value::Str) {
+                        stageNote("[stages] " + where + " ignored: \"narrator\" must be a string");
+                        continue;
+                    }
+                    const std::string nl = lower(na->s);
+                    if (!nl.empty() && (nl.size() > 32 || nl.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)) {
+                        stageNote("[stages] " + where + " ignored: \"narrator\" \"" + na->s + "\" may only use letters, digits, _ and -");
+                        continue;
+                    }
+                    cs.narrator = nl;
+                }
+                if (const json::Value *rv = v.get("random")) cs.random = rv->asBool(true);
+                cs.mod = mod;
+                cs.dir = s;
+                const auto dup = std::find_if(customFound.begin(), customFound.end(), [&](const CustomStage &o) { return o.id == cs.id; });
+                if (dup != customFound.end()) {
+                    stageNote("[stages] custom stage " + cs.id + ": " + cs.mod + " beats " + dup->mod);
+                    *dup = cs;
+                } else
+                    customFound.push_back(cs);
             }
+        }
+        std::stable_sort(customFound.begin(), customFound.end(), [](const CustomStage &a, const CustomStage &b) {
+            return key(a.mod) != key(b.mod) ? key(a.mod) < key(b.mod) : a.id < b.id;
+        });
+        int slot = kFirstStageSlot;
+        for (CustomStage &cs : customFound) {
+            if (slot >= kFirstStageSlot + kStageSlots) {
+                stageNote("[stages] custom stage " + cs.id + " (" + cs.mod + ") ignored: room for " + std::to_string(kStageSlots) + " custom stages at most");
+                continue;
+            }
+            const std::string up = cs.upperId(), bn = cs.base->name;
+            std::vector<std::pair<std::string, fs::path>> entries;
+            for (auto it = fs::recursive_directory_iterator(cs.dir, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                if (ec) break;
+                if (!it->is_regular_file(ec)) continue;
+                std::error_code rec;
+                std::string relPath = fs::relative(it->path(), cs.dir, rec).generic_string();
+                if (rec || relPath.empty()) relPath = it->path().filename().string();
+                entries.emplace_back(std::move(relPath), it->path());
+            }
+            std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
+                const std::string ka = lower(a.first), kb = lower(b.first);
+                return ka != kb ? ka < kb : a.first < b.first;
+            });
+            std::map<std::string, std::vector<std::pair<std::string, fs::path>>> ownCands;
+            std::vector<std::pair<std::string, fs::path>> photoCands, pngs;
+            std::string refused;
+            for (const auto &[relPath, p] : entries) {
+                const std::string ext = key(p.extension().string());
+                const std::string fname = key(p.filename().string());
+                if (ext == ".SPT" || ext == ".PUP" || ext == ".FOP" || ext == ".PED" || ext == ".AIP")
+                    ownCands["PTS/" + up + ext].emplace_back(relPath, p);
+                else if (ext == ".MRS")
+                    ownCands["RST/" + up + ext].emplace_back(relPath, p);
+                else if (ext == ".PNG") {
+                    if (fname == "PHOTO.PNG") photoCands.emplace_back(relPath, p);
+                    else pngs.emplace_back(relPath, p);
+                } else if (ext == ".NGP" || ext == ".PTR" || ext == ".TEX" || ext == ".RTX")
+                    refused += (refused.empty() ? "" : " ") + ext.substr(1);
+            }
+            bool duplicate = false;
+            for (const auto &[rel, cands] : ownCands) {
+                if (cands.size() > 1) {
+                    const std::string ext = rel.substr(rel.rfind('.'));
+                    stageNote("[stages] custom stage " + cs.id + " (" + cs.mod + ") ignored: multiple " + ext + " files (" +
+                              cands[0].first + ", " + cands[1].first + "); keep only one");
+                    duplicate = true;
+                }
+            }
+            if (photoCands.size() > 1) {
+                stageNote("[stages] custom stage " + cs.id + " (" + cs.mod + ") ignored: multiple photo.png files (" +
+                          photoCands[0].first + ", " + photoCands[1].first + "); keep only one");
+                duplicate = true;
+            }
+            if (duplicate) continue;
+            if (!photoCands.empty()) cs.photo = photoCands[0].second;
+            if (!refused.empty())
+                stageNote("[stages] custom stage " + cs.id + ": own " + refused + " ignored (geometry and textures come from base " + bn + "; PNGs work)");
+            cs.slot = slot++;
+            std::string brought, disc, none;
+            const auto alias = [&](const std::string &rel, const std::string &target) {
+                m_alias[rel] = target;
+                m_discAlias.insert(rel);
+                disc += (disc.empty() ? "" : " ") + rel.substr(rel.size() - 3);
+            };
+            for (const char *ext : {"NGP", "PTR", "TEX", "RTX"}) alias("LVL/" + up + "." + ext, "LVL/" + bn + "." + ext);
+            for (const char *ext : {"SPT", "PUP", "FOP", "PED", "AIP", "MRS"}) {
+                const std::string rel = (std::strcmp(ext, "MRS") == 0 ? "RST/" : "PTS/") + up + "." + ext;
+                if (const auto o = ownCands.find(rel); o != ownCands.end()) {
+                    if (const auto prev = m_files.find(rel); prev != m_files.end())
+                        stageNote("[stages] custom stage " + cs.id + ": " + rel + " from stage folder replaces " + prev->second.mod + "/" + rel);
+                    File &f = m_files[rel];
+                    f.rel = rel;
+                    f.host = o->second[0].second;
+                    f.mod = cs.mod;
+                    f.size = fs::file_size(o->second[0].second, ec);
+                    brought += (brought.empty() ? "" : " ") + std::string(ext);
+                    if (std::strcmp(ext, "AIP") == 0) cs.ownAip = true;
+                } else if (std::strcmp(ext, "MRS") == 0 || std::strstr(cs.base->pts, ext))
+                    alias(rel, (std::strcmp(ext, "MRS") == 0 ? "RST/" : "PTS/") + bn + "." + ext);
+                else
+                    none += (none.empty() ? "" : " ") + std::string(ext);
+            }
+            for (const auto &[relPath, p] : pngs)
+                m_stagePngs.push_back(SkinPng{up, p, cs.mod, "stages/" + cs.dir.filename().string() + "/" + relPath});
+            stageNote("[stages] custom stage " + cs.id + " (\"" + cs.name + "\", " + cs.mod + ") = slot " + std::to_string(cs.slot) +
+                      ", base " + bn + " (" + std::to_string(cs.base->level) + "); own: " + (brought.empty() ? std::string("none") : brought) +
+                      "; disc: " + disc + (none.empty() ? std::string() : "; base lacks: " + none) + "; " + std::to_string(pngs.size()) + " png");
+            m_customStages.push_back(cs);
         }
         for (auto &[id, st] : byId) {
             stageNote("[stages] map " + id + " (\"" + st.map.name + "\", " + st.mod + "): base " + st.map.base + ", " +

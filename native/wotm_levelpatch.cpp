@@ -2528,7 +2528,7 @@ std::string loadPropModel(const PropReadFn &readFile, const std::string &model, 
 }
 
 // Node chains from a prop's root down to each collision leaf (op 10, 11, 42), pre-order in slot order (lvl.py _prop_chains).
-// `seen` prevents cycles and exponential DAG fan-outs; `kMaxPropChains` caps total collision chains per model.
+// `seen` prevents cycles and exponential DAG fan-outs (and merges shared subtrees); `kMaxPropChains` caps collision chains per model.
 constexpr size_t kMaxPropChains = 1024;
 void propChains(const Stage &st, uint32_t n, std::vector<uint32_t> &chain, std::vector<std::vector<uint32_t>> &out,
                 std::unordered_set<uint32_t> &seen, int depth)

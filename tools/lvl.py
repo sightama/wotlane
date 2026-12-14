@@ -2138,14 +2138,20 @@ class LevelPatch:
             self.log.append("interactives: %d of %d before the patch, %d after (%d taken at load, %d debris pickups at most, "
                             "%d spare)" % (sum(a), INTERACTIVES, sum(b), b[0], b[1], b[2]))
 
+    MAX_PROP_CHAINS = 1024
+
     def _prop_chains(self, root):
-        """Node chains from a prop's root down to each collision leaf (op 10, 11, 42), pre-order in slot order."""
-        out = []
+        """Node chains from a prop's root down to each collision leaf (op 10, 11, 42), pre-order in slot order.
+        A visited set per walk stops cycles and exponential fan-out (and merges shared subtrees); models past MAX_PROP_CHAINS fail."""
+        out, seen = [], set()
 
         def walk(n, chain, depth):
-            if depth > 16:
+            if depth > 16 or n in seen:
                 return
+            seen.add(n)
             if self.op(n) in (10, 11, 42):
+                if len(out) >= self.MAX_PROP_CHAINS:
+                    raise PatchError("more than %d collision leaves" % self.MAX_PROP_CHAINS)
                 out.append(chain + [n])
                 return
             for c in children(self.img, n):

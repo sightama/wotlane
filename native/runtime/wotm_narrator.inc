@@ -182,4 +182,11 @@ static void announceLevel(int level)
     if (names[0])
         play(names);
 }
+static void announceCustomLevel(const std::string &narrator)
+{
+    if (narrator.empty())
+        return;
+    const char *const names[] = {narrator.c_str(), nullptr};
+    play(names);
+}
 } // namespace wotm_narrator

@@ -76,21 +76,22 @@ static bool unlocked(uint8_t *rdram, int level)
     return rd32(rdram, wotm::sym::monsterSelectMode + off) != 0;
 }
 
-// A saved map listed in slot kFirstMap + i
+// A custom stage or saved map listed in slot kFirstMap + i
 struct MapSlot
 {
+    bool used = false;
+    bool custom = false;   // true: upstream CustomStage (wotm_stages.h); false: legacy map-creator Stage
+    bool random = false;   // custom stage eligible for RANDOM draw
     std::string id;
-    char name[18] = {};   // as written to the name table: upper case, at most 17 characters and a NUL
-    int base = 0;         // its base stage's index (m_levelNum)
-    std::string photo;    // photo.png, empty if there's none
+    char name[18] = {};    // as written to the name table: upper case, at most 17 characters and a NUL
+    int base = 0;          // its base stage's index (m_levelNum)
+    std::string photo;     // photo.png, empty if there's none
 };
 static MapSlot g_maps[kMaxMaps];   // EE thread
-static int g_mapCount = 0;
 static uint32_t g_src = 0;         // the retail list kList was last built from (0: none yet)
 // Copy for the window thread (picture), published by extend()
 static std::mutex g_pubLock;
 static MapSlot g_pub[kMaxMaps];
-static int g_pubCount = 0;
 
 // The game's name font knows A-Z, 0-9, space and - (the map's name was checked against them at the scan)
 static void mapName(const std::string &s, char (&out)[18])
@@ -122,28 +123,54 @@ static void extend(uint8_t *rdram, uint32_t src)
     const uint32_t mode = rd32(rdram, kMode), ais = rd32(rdram, kNumAIs);
     const bool skip3 = (mode == 2 && ais >= 2) || (mode == 3 && ais > 0);
     const int skipped = skip3 && out.size() > 3 ? out[3] : -1;
-    g_mapCount = 0;
+    for (MapSlot &m : g_maps)
+        m = MapSlot{};
+    // Upstream custom stages first, at their assigned slots 18..23
+    for (const wotm::mods::CustomStage &cs : wotm::mods::Registry::get().customStages())
+    {
+        const int idx = cs.slot - kFirstMap;
+        if (idx < 0 || idx >= kMaxMaps || out.size() >= 24 || !cs.base)
+            continue;
+        const int base = cs.base->level;
+        if (base < 1 || std::find(out.begin(), out.end(), base) == out.end() || !unlocked(rdram, base) || base == skipped)
+            continue;
+        MapSlot &m = g_maps[idx];
+        m.used = true;
+        m.custom = true;
+        m.random = cs.random;
+        m.id = cs.id;
+        mapName(cs.name, m.name);
+        m.base = base;
+        m.photo = cs.photo.string();
+        out.push_back(cs.slot);
+        std::fprintf(stderr, "[stages] slot %d: custom %s\n", cs.slot, m.id.c_str());
+    }
+    // Legacy map-creator saved maps fill any remaining free slots among 18..23
     for (const wotm::mods::Stage &st : wotm::mods::Registry::get().stages())
     {
-        if (g_mapCount == kMaxMaps || out.size() >= 24)
+        if (out.size() >= 24)
+            break;
+        int idx = -1;
+        for (int i = 0; i < kMaxMaps; ++i)
+            if (!g_maps[i].used) { idx = i; break; }
+        if (idx < 0)
             break;
         const int base = wotm_stagemap::levelIndex(st.map.base);
         if (base < 1 || std::find(out.begin(), out.end(), base) == out.end() || !unlocked(rdram, base) || base == skipped)
             continue;
-        MapSlot &m = g_maps[g_mapCount];
+        MapSlot &m = g_maps[idx];
+        m.used = true;
         m.id = st.map.id;
         mapName(st.map.name, m.name);
         m.base = base;
         m.photo = st.photo.string();
-        out.push_back(kFirstMap + g_mapCount);
-        std::fprintf(stderr, "[stages] slot %d: %s\n", kFirstMap + g_mapCount, m.id.c_str());
-        ++g_mapCount;
+        out.push_back(kFirstMap + idx);
+        std::fprintf(stderr, "[stages] slot %d: %s\n", kFirstMap + idx, m.id.c_str());
     }
     {
         std::lock_guard<std::mutex> lk(g_pubLock);
-        for (int i = 0; i < g_mapCount; ++i)
+        for (int i = 0; i < kMaxMaps; ++i)
             g_pub[i] = g_maps[i];
-        g_pubCount = g_mapCount;
     }
     for (size_t i = 0; i < out.size(); ++i)
         wr32(rdram, kListLevels + 4 * uint32_t(i), uint32_t(out[i]));
@@ -168,8 +195,9 @@ static void levelSelectHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runti
             extend(rdram, g_src);   // entering the screen again: the mode and CPU count may have changed since
         static const char kName[] = "Random";
         wotm::guestmem::copy(rdram, ((kLongNames + 18u * kRandom) & 0x1FFFFFFFu), kName, sizeof kName);
-        for (int i = 0; i < g_mapCount; ++i)
-            wotm::guestmem::copy(rdram, ((kLongNames + 18u * uint32_t(kFirstMap + i)) & 0x1FFFFFFFu), g_maps[i].name, sizeof g_maps[i].name);
+        for (int i = 0; i < kMaxMaps; ++i)
+            if (g_maps[i].used)
+                wotm::guestmem::copy(rdram, ((kLongNames + 18u * uint32_t(kFirstMap + i)) & 0x1FFFFFFFu), g_maps[i].name, sizeof g_maps[i].name);
     }
     g_origLevelSelect(rdram, ctx, runtime);
 }
@@ -190,7 +218,8 @@ bool resolveRandom(uint8_t *rdram)
         for (uint32_t i = 0; i < n; ++i)
         {
             const int l = int(rd32(rdram, kListLevels + 4 * i));
-            if (l != kRandom && l < kFirstMap && l != 12 && l != 16 && !(skip3 && i == 3) && unlocked(rdram, l))   // 12 Training, 16 Tokyo Deathmatch: test stages; no maps
+            const bool customOk = l >= kFirstMap && l < kFirstMap + kMaxMaps && g_maps[l - kFirstMap].used && g_maps[l - kFirstMap].custom && g_maps[l - kFirstMap].random;
+            if ((customOk || (l != kRandom && l < kFirstMap && l != 12 && l != 16)) && !(skip3 && i == 3) && unlocked(rdram, l))
                 pool.push_back(l);
         }
     }
@@ -203,25 +232,31 @@ bool resolveRandom(uint8_t *rdram)
     return true;
 }
 
-// changeScreen(8, 99), after resolveRandom: a map slot becomes its base stage and the map becomes active (true: the narrator doesn't
-// announce it); any other stage clears the active map.
+// changeScreen(8, 99), after resolveRandom: a custom stage or saved map slot activates its base stage; any other stage clears both.
 bool resolveMap(uint8_t *rdram)
 {
+    wotm_stages::restore(rdram);
     const int i = int(rd32(rdram, kLevelNum)) - kFirstMap;
-    if (rd32(rdram, wotm::sym::g_levelList) != kList || i < 0 || i >= g_mapCount)
+    if (rd32(rdram, wotm::sym::g_levelList) != kList || i < 0 || i >= kMaxMaps || !g_maps[i].used)
     {
         wotm_stagemap::setActive("");
         return false;
     }
     const MapSlot &m = g_maps[i];
+    if (m.custom)
+    {
+        wotm_stagemap::setActive("");
+        wotm_stages::activate(rdram);
+        return true;
+    }
     wr32(rdram, kLevelNum, uint32_t(m.base));
     wotm_stagemap::setActive(m.id);
     std::fprintf(stderr, "[stages] map %s: stage %d\n", m.id.c_str(), m.base);
     return true;
 }
 
-// A fight whose stage the code picks (the arcade) does not come from the stage select: a map left active by an earlier match is dropped
-void dropMap() { wotm_stagemap::setActive(""); }
+// A fight whose stage the code picks (the arcade) does not come from the stage select: drop any active map or custom stage
+void dropMap(uint8_t *rdram) { wotm_stagemap::setActive(""); wotm_stages::restore(rdram); }
 
 // ------------------------------------------------------------------ window: own picture over the borrowed one
 
@@ -261,7 +296,6 @@ struct Pic
 };
 static Pic g_pics[24];
 static MapSlot g_win[kMaxMaps];   // window thread: g_pub's copy for this frame
-static int g_winCount = 0;
 
 // Top-down image -> texture like the game's in Scene::draw: raw alpha (0x80 = opaque) and rows bottom to top (the game draws
 // with V flipped; mod PNGs from tools/tex.py already come that way). Frees the image.
@@ -357,7 +391,7 @@ static const Pic &picOf(int level)
 {
     Pic &p = g_pics[level];
     const int slot = level - kFirstMap;
-    const MapSlot *m = slot >= 0 && slot < g_winCount ? &g_win[slot] : nullptr;
+    const MapSlot *m = slot >= 0 && slot < kMaxMaps && g_win[slot].used ? &g_win[slot] : nullptr;
     if (m && p.key != m->id + "|" + m->photo)
     {   // another map in this slot (a list with other stages): drop the old textures (none if the slot had no picture)
         if (p.full.id)
@@ -486,15 +520,15 @@ void prepare(wotm::Scene &scene, const wotm::Ram &ram)
         return;
     {
         std::lock_guard<std::mutex> lk(g_pubLock);
-        for (int i = 0; i < g_pubCount; ++i)
+        for (int i = 0; i < kMaxMaps; ++i)
             g_win[i] = g_pub[i];
-        g_winCount = g_pubCount;
     }
     int own[std::size(kOwn) + kMaxMaps], nOwn = 0;
     for (const int l : kOwn)
         own[nOwn++] = l;
-    for (int i = 0; i < g_winCount; ++i)
-        own[nOwn++] = kFirstMap + i;
+    for (int i = 0; i < kMaxMaps; ++i)
+        if (g_win[i].used)
+            own[nOwn++] = kFirstMap + i;
     for (int k = 0; k < nOwn; ++k)
     {
         const int l = own[k];

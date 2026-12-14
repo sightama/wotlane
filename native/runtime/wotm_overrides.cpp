@@ -201,10 +201,13 @@ WotmFreeCamPose g_wotmFreeCamPose;
 // The game's sine and cosine against retail, bit for bit (WOTM_TRIGCHECK): what a Windows vs Mac match needs
 #include "wotm_trigcheck.inc"
 #include "wotm_mapedit_live.h"   // map editor state shared with the window (wotm_mapedit_view.inc)
+#include "wotm_stages.h"          // custom stages: slot 18..23 -> base stage on confirm (WOTM_MATCH, userintMain)
 // Level patches: mods/<mod>/levels/<STAGE>.json applied to the stage image at its dbInitDb (called from wotm_stagemap.inc)
 #include "wotm_levelpatch.inc"
 // Map creator: stage image hash at LoadLevelDB, the active map's edits at dbInitDb (WOTM_MATCH's map id, WOTM_STAGE_DUMP)
 #include "wotm_stagemap.inc"
+// Offline level reload: F10 or WOTM_LEVELRELOAD file reloads the stage patch, WOTM_SPAWN places player 1 (offline only)
+#include "wotm_levelreload.inc"
 // Map editor: a session over the stock stage on screen, its live preview and its save (WOTM_MAPEDIT)
 #include "wotm_mapedit.inc"
 // Log of the AI's actions (WOTM_AILOG)
@@ -517,7 +520,9 @@ namespace
         wotm_bigfight::setPast16Costumes(aiCostumes, g_matchAIs);
         wotm_bigfight::keepCostumeWords(rdram);   // m_costume[13..16], lent again around a retry's InitPlayers (skipped in past-16 fights)
         WRITE32(kShell + 0x2A44, static_cast<uint32_t>(g_matchKillTarget));   // m_killTarget
+        wotm_stages::restore(rdram);
         WRITE32(kShell + 0x2BB0, static_cast<uint32_t>(g_matchLevel));   // m_levelNum
+        wotm_stages::activate(rdram);   // custom stage slot 18..23 -> base + GameLevelNames[base] = id
         wotm_stagemap::setActive(g_matchMap);                            // after Shell::LoadUserintDB cleared it (wotm_stagemap.inc)
         WRITE32(kShell + 0x2BB4, static_cast<uint32_t>(g_matchPlayers));  // m_numPlayers
         WRITE32(kShell + 0x2BB8, static_cast<uint32_t>(g_matchAIs));     // m_numAIs
@@ -598,7 +603,14 @@ namespace
 
     // uiMain(0) is the opening movie: a no-op in a direct match. uiMain(1) (the endings, with needOutro, and the credits) plays for the
     // adventure and the arcade, which are the only direct matches that reach it
-    PS2Runtime::RecompiledFunction g_origUiMain = nullptr;
+    PS2Runtime::RecompiledFunction g_origUiMain = nullptr, g_origUserintMain = nullptr;
+    // Menu return when custom stages are installed (no WOTM_MATCH): restores GameLevelNames before the menus run
+    void userintMainRestoreStages(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == kUserintMain)
+            wotm_stages::restore(rdram);
+        g_origUserintMain(rdram, ctx, runtime);
+    }
     void uiMainSkipped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         if (GPR_U32(ctx, 4) == 1u && g_origUiMain && (g_matchMode == 1 || wotm_arcade::on()))
@@ -3203,40 +3215,54 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         {
             c[n] = -1;
             v[n++] = static_cast<int>(std::strtol(p, &end, 10));
-            if (end == p && std::isalpha(static_cast<unsigned char>(*p)))   // "<custom monster id>" (mods/<mod>/monsters/, wotm_custom.inc)
+            if (end == p && (*p == '@' || std::isalpha(static_cast<unsigned char>(*p))))   // "@<custom stage>", "<map/stage id>", or "<custom monster id>"
             {
-                const char *t = p;
+                const bool atPrefix = *p == '@';
+                const char *t = p + (atPrefix ? 1 : 0);
                 while (*t && *t != ',' && *t != ':')
                     ++t;
-                const std::string id(p, t);
-                if (!*t && n >= 2)   // the last field is the stage: "<map id>" (mods/<mod>/stages/<id>/, wotm_stagemap.inc)
+                const std::string id(p + (atPrefix ? 1 : 0), t);
+                if (!*t && n >= 2)   // the last field is the stage: "@<custom stage>" or "<map/custom stage id>"
                 {
-                    const std::string mid = wotm_stagemap::lower(id);
-                    const wotm::mods::Stage *found = nullptr;
-                    const std::vector<wotm::mods::Stage> maps = wotm::mods::Registry::get().stages();
-                    for (const wotm::mods::Stage &st : maps)
-                        if (st.map.id == mid)
-                            found = &st;
-                    const int level = found ? wotm_stagemap::levelIndex(found->map.base) : -1;
-                    if (level >= 0)
+                    if (const wotm::mods::CustomStage *cs = wotm::mods::Registry::get().customStageById(id))
                     {
-                        v[n - 1] = level;
+                        v[n - 1] = cs->slot;
                         end = const_cast<char *>(t);
-                        matchMap = mid;   // made active once the match is accepted
                     }
-                    else if (found)
-                        std::fprintf(stderr, "[wotm] WOTM_MATCH: map \"%s\": base %s is not a stage\n", id.c_str(), found->map.base.c_str());
+                    else if (atPrefix)
+                        std::fprintf(stderr, "[wotm] WOTM_MATCH: custom stage \"@%s\" not found in mods/\n", id.c_str());
                     else
-                        std::fprintf(stderr, "[wotm] WOTM_MATCH: map \"%s\" not found in mods/\n", id.c_str());
+                    {
+                        const std::string mid = wotm_stagemap::lower(id);
+                        const wotm::mods::Stage *found = nullptr;
+                        const std::vector<wotm::mods::Stage> maps = wotm::mods::Registry::get().stages();
+                        for (const wotm::mods::Stage &st : maps)
+                            if (st.map.id == mid)
+                                found = &st;
+                        const int level = found ? wotm_stagemap::levelIndex(found->map.base) : -1;
+                        if (level >= 0)
+                        {
+                            v[n - 1] = level;
+                            end = const_cast<char *>(t);
+                            matchMap = mid;   // made active once the match is accepted
+                        }
+                        else if (found)
+                            std::fprintf(stderr, "[wotm] WOTM_MATCH: map \"%s\": base %s is not a stage\n", id.c_str(), found->map.base.c_str());
+                        else
+                            std::fprintf(stderr, "[wotm] WOTM_MATCH: stage \"%s\" not found in mods/\n", id.c_str());
+                    }
                 }
-                else if (const wotm::mods::Custom *cu = wotm::mods::Registry::get().custom(id))
+                else if (!atPrefix)
                 {
-                    v[n - 1] = cu->type;
-                    c[n - 1] = cu->costume;
-                    end = const_cast<char *>(t);
+                    if (const wotm::mods::Custom *cu = wotm::mods::Registry::get().custom(id))
+                    {
+                        v[n - 1] = cu->type;
+                        c[n - 1] = cu->costume;
+                        end = const_cast<char *>(t);
+                    }
+                    else
+                        std::fprintf(stderr, "[wotm] WOTM_MATCH: custom monster \"%s\" not found in mods/\n", id.c_str());
                 }
-                else
-                    std::fprintf(stderr, "[wotm] WOTM_MATCH: custom monster \"%s\" not found in mods/\n", id.c_str());
             }
             if (end != p && *end == ':')   // "<monster>:<costume>"
             {
@@ -3338,6 +3364,8 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
                          e, maxCap);
         static_assert(wotm_monsters::kFitsCap == wotm::bigfight::kMaxSlots24, "wotm_monsters::kFitsCap must match kMaxSlots24");
     }
+    if (g_matchLevel < 0 && !wotm::mods::Registry::get().customStages().empty() && (g_origUserintMain = runtime.lookupFunction(kUserintMain)))
+        runtime.registerFunction(kUserintMain, &userintMainRestoreStages);
     if (const char *e = std::getenv("WOTM_AIVSAI"); e && *e && std::strcmp(e, "0") != 0)
     {
         g_aiVsAiMask = 0xFu;   // "1" = every player
@@ -3499,6 +3527,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         runtime.registerFunction(wotm::fn::displayDialog__Fi, &dialogAdventure);   // after the pause's one (wotm_pausemenu.inc)
     wotmCustomInstall(runtime);  // after the skins: wraps their SetAIMonster
     wotmTrainingInstall(runtime);   // last: the outermost hook on update/takeHit/takeDamage (sees the damage the cheats let through)
+    wotmLevelReloadInstall(runtime);   // offline only: F10 / WOTM_LEVELRELOAD stage reload and WOTM_SPAWN
     wotm_bigfight::install(runtime);   // after the 64 MB loader and the other hooks on the loaders and the file accessors: it wraps theirs
     wotmArcadeInstall(runtime);   // after everything: its userintMain is outside the WOTM_MATCH's
     wotmLmsInstall(runtime);      // after the arcade: its end-of-fight hooks are outside the arcade's

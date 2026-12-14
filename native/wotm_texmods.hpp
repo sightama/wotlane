@@ -148,6 +148,7 @@ private:
             p.rel = rel;
         }
         for (const mods::SkinPng &sp : reg.skinPngs()) addSkinPngLocked(sp);
+        for (const mods::SkinPng &sp : reg.stagePngs()) addSkinPngLocked(sp);
         // Portrait of custom monsters ("portrait" in monster.json): the image in the .RTX of the costume they use
         for (const mods::Custom &cu : reg.customs()) {
             if (cu.portrait.empty() || cu.portraitTex < 0) continue;
