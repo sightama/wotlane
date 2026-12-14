@@ -2832,14 +2832,15 @@ namespace wotm_net
             if (m.clock.on && m.clock.moving && !s.bot)
             {
                 const uint32_t game = reach(m, i);
-                double least = 0, median = 0, low = 0;
+                double least = 0, median = 0, low = 0, p1 = 0;
                 int late = 0, n = 0;
                 char c[160];
                 std::snprintf(c, sizeof c, " clock_lag=%d", static_cast<int>(m.clock.sealed) - static_cast<int>(game));
                 clockStats = c;
-                if (m.clock.slack[i].summary(least, median, low, late, n))
+                if (m.clock.slack[i].summary(least, median, low, late, n, p1))
                 {
-                    std::snprintf(c, sizeof c, " slack_min_ms=%.0f slack_p10_ms=%.0f slack_med_ms=%.0f slack_late=%d slack_n=%d", least, low, median, late, n);
+                    std::snprintf(c, sizeof c, " slack_min_ms=%.0f slack_p1_ms=%.0f slack_p10_ms=%.0f slack_med_ms=%.0f slack_late=%d slack_n=%d", least, p1,
+                                  low, median, late, n);
                     clockStats += c;
                 }
             }
@@ -3909,6 +3910,7 @@ namespace wotm_net
                                  " rtt_level_ms=" + std::to_string(s.rtt.riseLevel()) + " window=" + std::to_string(s.budget) +
                                  " slack=" + std::to_string(advice.bias()) + " clock=1");
                 s.advised = d;
+                m.clock.pace[i].restart(now);   // its lag by the new delay reads off until the member gets there
                 s.stats.addDelay(d);
                 send(s.peer, proto::kControl, proto::encode(proto::Pace{d}), true);
             }
@@ -4632,6 +4634,7 @@ namespace wotm_net
                         for (clock::Proposals &pr : c.proposals)
                             pr.startAt(st.delay);
                         c.slack.assign(m->slots.size(), {});
+                        c.pace.assign(m->slots.size(), {});
                         c.advice.assign(m->slots.size(), {});
                         c.behindSince.assign(m->slots.size(), Clock::time_point{});
                         c.firstRan = st.delay + std::min<uint32_t>(2u, st.delay);
@@ -4771,9 +4774,13 @@ namespace wotm_net
         if (!m.clock.moving || !m.paceWarmedUp)   // the fight's first second (stage load, first frames) says nothing of the path
             return;
         const Clock::time_point now = Clock::now();
+        const Slot &s = m.slots[i];
+        clock::Pace &pace = m.clock.pace[i];
+        pace.add(now, static_cast<int>(m.clock.sealed) - static_cast<int>(reach(m, i)));
+        if (!pace.keeping(now, s.advised, s.budget))   // proposals of a game behind or slipping behind say nothing of its path
+            return;
         for (uint32_t f = before; f < pr.next(); ++f)
-            if (!clock::fromBehind(m.clock.sealed, f, m.slots[i].budget))   // one its game made behind the sealed frames says nothing of its path
-                m.clock.slack[i].add(now, std::chrono::duration<double, std::milli>(clockDeadline(m, f) - now).count());
+            m.clock.slack[i].add(now, std::chrono::duration<double, std::milli>(clockDeadline(m, f) - now).count());
     }
 
     void Server::sealFrame(Match &m)

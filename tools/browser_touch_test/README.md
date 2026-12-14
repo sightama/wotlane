@@ -20,7 +20,7 @@ node tools/browser_touch_test/run.mjs --only gamepads,fight_control
 
 | scenario | checks |
 |---|---|
-| `front_phone` | an Android phone is not refused, the Controls card lists the touch controls, no controls over the front panel; an iPhone gets a plain reason and disabled play buttons |
+| `front_phone` | an Android phone is not refused, the Controls card lists the touch controls, no controls over the front panel; an iPhone is not refused either (iOS 27 runs the game: `web/support.js` reads JSPI) |
 | `multitouch` | stick and Cross held together, a three-finger chord, release of everything, the game's pad log sees the stick, a 20 ms tap is still held as the finger lifts, the look zone is the right stick, the game's pointer request is refused |
 | `fight_control` | in a fight against the AI the player's monster stands still, moves and turns when the touch stick is held, and stops when it is released |
 | `overlay_behaviour` | a key press hides the controls and frees the pad slot, a touch brings them back, the gear panel resizes them and the choice is remembered |

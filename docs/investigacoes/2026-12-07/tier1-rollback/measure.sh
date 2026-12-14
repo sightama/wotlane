@@ -31,33 +31,42 @@ Thin runs: server_copy.mjs on the server clock, two Chrome members and a thin pl
 EOF
 }
 
+only='' runs=clock_a,clock_rb_a,clock_rbmp_b site='' secs=90 out='' dry=0 onejob=0
+# parse <arguments>: the options into the variables above, checked (a function, so the script keeps its own arguments for --one-job)
+parse() {
+    while [ $# -gt 0 ]; do
+        case $1 in --only|--runs|--site|--secs|--out) [ $# -ge 2 ] || { echo "$1 needs a value" >&2; usage >&2; exit 2; } ;; esac
+        case $1 in
+            -h|--help) usage; exit 0 ;;
+            --only) only=$2; shift 2 ;;
+            --runs) runs=$2; shift 2 ;;
+            --site) site=$2; shift 2 ;;
+            --secs) secs=$2; shift 2 ;;
+            --out) out=$2; shift 2 ;;
+            --one-job) onejob=1; shift ;;
+            --dry-run) dry=1; shift ;;
+            *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+        esac
+    done
+    case $only in
+        ''|latency|cost|thin) ;;
+        *) echo "--only: latency, cost or thin, not '$only'" >&2; exit 2 ;;
+    esac
+    for r in $(echo "$runs" | tr ',' ' '); do
+        case $r in
+            clock_a|clock_rb_a|clock_b|clock_rbmp_b) ;;
+            *) echo "--runs: clock_a, clock_rb_a, clock_b or clock_rbmp_b, not '$r'" >&2; exit 2 ;;
+        esac
+    done
+}
+parse "$@"
+
 # --one-job: this script again inside one heavy-run slot, where the runs' own heavy-run calls (here and in scale_measure.sh) become
 # `/usr/bin/env -- <command>`, which runs the command at once
-for a in "$@"; do
-    if [ "$a" = --one-job ] && [ "${HEAVY_RUN:-}" != /usr/bin/env ]; then
-        exec "${HEAVY_RUN:-$HOME/projects/agent-ops/bin/heavy-run}" -- /usr/bin/env HEAVY_RUN=/usr/bin/env sh "$0" "$@"
-    fi
-done
+if [ "$onejob" -eq 1 ] && [ "${HEAVY_RUN:-}" != /usr/bin/env ]; then
+    exec "${HEAVY_RUN:-$HOME/projects/agent-ops/bin/heavy-run}" -- /usr/bin/env HEAVY_RUN=/usr/bin/env sh "$0" "$@"
+fi
 
-only='' runs=clock_a,clock_rb_a,clock_rbmp_b site='' secs=90 out='' dry=0
-while [ $# -gt 0 ]; do
-    case $1 in --only|--runs|--site|--secs|--out) [ $# -ge 2 ] || { echo "$1 needs a value" >&2; usage >&2; exit 2; } ;; esac
-    case $1 in
-        -h|--help) usage; exit 0 ;;
-        --only) only=$2; shift 2 ;;
-        --runs) runs=$2; shift 2 ;;
-        --site) site=$2; shift 2 ;;
-        --secs) secs=$2; shift 2 ;;
-        --out) out=$2; shift 2 ;;
-        --one-job) shift ;;
-        --dry-run) dry=1; shift ;;
-        *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
-    esac
-done
-case $only in
-    ''|latency|cost|thin) ;;
-    *) echo "--only: latency, cost or thin, not '$only'" >&2; exit 2 ;;
-esac
 rt=$REPO/runtime
 [ -n "$site" ] || site=$rt/web_dist
 [ -n "$out" ] || out=$rt/tier1/$(date +%Y%m%d_%H%M%S)

@@ -34,7 +34,7 @@ PRESENTATION = (
     'native/wotm_native.hpp', 'native/wotm_fx.hpp', 'native/wotm_gs.hpp', 'native/wotm_glsl.hpp', 'native/wotm_interp.hpp',
     'native/wotm_msaa.hpp', 'native/wotm_preview.hpp', 'native/wotm_flame.hpp', 'native/wotm_texmods.hpp', 'native/wotm_glad_web.cpp',
     'native/wotm_silhouette.hpp', 'native/wotm_gpupass.hpp', 'native/wotm_dust.hpp', 'native/wotm_dust_gpu.hpp',
-    'native/wotm_flare_gpu.hpp', 'native/wotm_part_gpu.hpp', 'native/wotm_chasecam.hpp', 'native/wotm_bsp.hpp', 'native/wotm_gpumesh.hpp',
+    'native/wotm_flare_gpu.hpp', 'native/wotm_part_gpu.hpp', 'native/wotm_chasecam.hpp', 'native/wotm_bsp.hpp', 'native/wotm_gpumesh.hpp', 'native/wotm_shadowkey.hpp',
     'native/wotm_fileview.hpp',
     # a thin player's local camera: the copy's orbit report and the drawn camera turned ahead of it (the turn per input is the orbit's own,
     # wotm_orbitturn.hpp)
