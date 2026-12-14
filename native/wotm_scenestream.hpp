@@ -335,20 +335,17 @@ namespace wotm::scenestream
     // A 4 x 4 matrix (translation in row 3): an affine one (last column 0, 0, 0, 1) whose 3 x 3 part fits in halves and whose translation
     // is within reach goes as 9 halves and 3 sixteenths after a flag byte 1, 31 bytes for 64; any other as its 16 floats after a flag byte 0.
     // A layout (Shape) takes both ways
-    template <class A, class M> void matrix(A &a, M &m)
+    using Matrix = float[4][4];
+    inline bool affineFits(const Matrix &m)
     {
-        uint8_t affine = 1;
-        if constexpr (kWriting<A>)
-        {
-            bool fits = m[0][3] == 0.f && m[1][3] == 0.f && m[2][3] == 0.f && m[3][3] == 1.f;
-            for (int i = 0; i < 3; ++i)
-                fits = fits && halfFit(m[i][0]) && halfFit(m[i][1]) && halfFit(m[i][2]) && sixteenthsFit(m[3][i]);
-            affine = fits ? 1 : 0;
-        }
-        a(affine);
-        if constexpr (kReading<A>)
-            if (affine > 1)
-                a.fail();
+        bool fits = m[0][3] == 0.f && m[1][3] == 0.f && m[2][3] == 0.f && m[3][3] == 1.f;
+        for (int i = 0; i < 3; ++i)
+            fits = fits && halfFit(m[i][0]) && halfFit(m[i][1]) && halfFit(m[i][2]) && sixteenthsFit(m[3][i]);
+        return fits;
+    }
+    // what follows matrix's flag byte
+    template <class A, class M> void matrixAfter(A &a, M &m, uint8_t affine)
+    {
         if constexpr (!kReading<A> && !kWriting<A>)
             a(m);
         if (!affine)
@@ -358,5 +355,198 @@ namespace wotm::scenestream
         sixteenths(a, m[3][0]), sixteenths(a, m[3][1]), sixteenths(a, m[3][2]);
         if constexpr (kReading<A>)
             m[0][3] = m[1][3] = m[2][3] = 0.f, m[3][3] = 1.f;
+    }
+    template <class A, class M> void matrix(A &a, M &m)
+    {
+        uint8_t affine = 1;
+        if constexpr (kWriting<A>)
+            affine = affineFits(m) ? 1 : 0;
+        a(affine);
+        if constexpr (kReading<A>)
+            if (affine > 1)
+                a.fail();
+        matrixAfter(a, m, affine);
+    }
+
+    // A matrix's 3 x 3 part as a uniform scale (a half) times a turn: a unit quaternion (x, y, z, w) given by the index of its largest
+    // part, kept positive, and the other three in steps of kTurnStep (a part other than the largest is at most 1/sqrt(2))
+    struct Turn
+    {
+        int16_t small[3] = {};
+        uint8_t largest = 3;
+        uint16_t scale = 0;
+    };
+    constexpr float kTurnStep = 0.7072f / 32767.f;
+    // the largest part read back is kept this far above the others, so reading a turn back and taking its turn again finds the same one
+    // (a quarter or half turn has two equal parts)
+    constexpr float kTurnMargin = 1e-4f;
+    // a matrix goes as a turn when its halves are within kTurnSlack * s of one per element (s its scale)
+    constexpr float kTurnSlack = 1.f / 256.f;
+
+    // the quaternion a turn holds, its largest part from the other three
+    inline void turnParts(const Turn &t, float (&q)[4])
+    {
+        float sum = 0.f;
+        for (int i = 0, k = 0; i < 4; ++i)
+            if (i != t.largest)
+                q[i] = static_cast<float>(t.small[k++]) * kTurnStep, sum += q[i] * q[i];
+        q[t.largest] = std::sqrt(std::max(0.f, 1.f - sum));
+    }
+    // the 3 x 3 part a turn stands for
+    inline void turnMatrix(const Turn &t, float (&r)[3][3])
+    {
+        float q[4];
+        turnParts(t, q);
+        const float x = q[0], y = q[1], z = q[2], w = q[3], s = fromHalf(t.scale);
+        const float rot[3][3] = {{1.f - 2.f * (y * y + z * z), 2.f * (x * y - z * w), 2.f * (x * z + y * w)},
+                                 {2.f * (x * y + z * w), 1.f - 2.f * (x * x + z * z), 2.f * (y * z - x * w)},
+                                 {2.f * (x * z - y * w), 2.f * (y * z + x * w), 1.f - 2.f * (x * x + y * y)}};
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                r[i][j] = s * rot[i][j];
+    }
+    // the largest difference between a matrix's 3 x 3 part and a turn's
+    inline float turnError(const Matrix &m, const Turn &t)
+    {
+        float r[3][3], e = 0.f;
+        turnMatrix(t, r);
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                e = std::max(e, std::fabs(m[i][j] - r[i][j]));
+        return e;
+    }
+    // the turn nearest a matrix's 3 x 3 part; false when its scale is past a half (or not a number)
+    inline bool turnOf(const Matrix &m, Turn &t)
+    {
+        auto norm = [&](int i) { return std::sqrt(m[i][0] * m[i][0] + m[i][1] * m[i][1] + m[i][2] * m[i][2]); };
+        const float s = (norm(0) + norm(1) + norm(2)) / 3.f;
+        if (!(s <= kHalfMax))
+            return false;
+        t = Turn{};
+        t.scale = toHalf(s);
+        const float sf = fromHalf(t.scale);
+        if (sf == 0.f)   // no turn to find: the identity
+            return true;
+        float r[3][3];
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                r[i][j] = m[i][j] / sf;
+        // the quaternion from its largest part (the trace's or a diagonal element's), as turnMatrix builds the matrix back
+        float q[4];
+        const float tr = r[0][0] + r[1][1] + r[2][2];
+        if (tr >= r[0][0] && tr >= r[1][1] && tr >= r[2][2])
+        {
+            const float w4 = 2.f * std::sqrt(std::max(0.f, 1.f + tr));
+            q[3] = w4 / 4.f, q[0] = (r[2][1] - r[1][2]) / w4, q[1] = (r[0][2] - r[2][0]) / w4, q[2] = (r[1][0] - r[0][1]) / w4;
+        }
+        else if (r[0][0] >= r[1][1] && r[0][0] >= r[2][2])
+        {
+            const float x4 = 2.f * std::sqrt(std::max(0.f, 1.f + r[0][0] - r[1][1] - r[2][2]));
+            q[0] = x4 / 4.f, q[3] = (r[2][1] - r[1][2]) / x4, q[1] = (r[0][1] + r[1][0]) / x4, q[2] = (r[0][2] + r[2][0]) / x4;
+        }
+        else if (r[1][1] >= r[2][2])
+        {
+            const float y4 = 2.f * std::sqrt(std::max(0.f, 1.f - r[0][0] + r[1][1] - r[2][2]));
+            q[1] = y4 / 4.f, q[3] = (r[0][2] - r[2][0]) / y4, q[0] = (r[0][1] + r[1][0]) / y4, q[2] = (r[1][2] + r[2][1]) / y4;
+        }
+        else
+        {
+            const float z4 = 2.f * std::sqrt(std::max(0.f, 1.f - r[0][0] - r[1][1] + r[2][2]));
+            q[2] = z4 / 4.f, q[3] = (r[1][0] - r[0][1]) / z4, q[0] = (r[0][2] + r[2][0]) / z4, q[1] = (r[1][2] + r[2][1]) / z4;
+        }
+        const float n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+        if (!(n > 0.f))
+            return false;
+        int largest = 0;
+        for (int i = 1; i < 4; ++i)
+            if (std::fabs(q[i]) > std::fabs(q[largest]))
+                largest = i;
+        const float sign = q[largest] < 0.f ? -1.f : 1.f;
+        t.largest = static_cast<uint8_t>(largest);
+        for (int i = 0, k = 0; i < 4; ++i)
+            if (i != largest)
+                t.small[k++] = static_cast<int16_t>(std::lround(std::clamp(sign * q[i] / n / kTurnStep, -32767.f, 32767.f)));
+        // the largest part kept kTurnMargin above the others read back: the nearest of them steps toward zero until it is
+        for (;;)
+        {
+            float back[4];
+            turnParts(t, back);
+            int k = 0;
+            for (int j = 1; j < 3; ++j)
+                if (std::abs(t.small[j]) > std::abs(t.small[k]))
+                    k = j;
+            if (t.small[k] == 0 || back[largest] >= static_cast<float>(std::abs(t.small[k])) * kTurnStep + kTurnMargin)
+                return true;
+            t.small[k] = static_cast<int16_t>(t.small[k] - (t.small[k] > 0 ? 1 : -1));
+        }
+    }
+    inline bool sameTurn(const Turn &a, const Turn &b)
+    {
+        return a.largest == b.largest && a.scale == b.scale && a.small[0] == b.small[0] && a.small[1] == b.small[1] && a.small[2] == b.small[2];
+    }
+    // the matrix's 3 x 3 part and translation as matrix's halves and sixteenths give them back
+    inline void affineQuantized(const Matrix &m, Matrix &h)
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            for (int j = 0; j < 3; ++j)
+                h[i][j] = fromHalf(toHalf(m[i][j]));
+            h[i][3] = 0.f, h[3][i] = fromSixteenths(toSixteenths(m[3][i]));
+        }
+        h[3][3] = 1.f;
+    }
+    // How a bone goes (bone): 0 whole, 1 affine (as matrix's flag byte says), 2 as a turn. Whether it is a turn is decided on its halves,
+    // which a bone that went affine reads back as, so it goes affine again; a turn read back is a turn again, and its turn is the same
+    // (turnOf keeps it so; checked here). A bone whose turn is not that sure goes whole: read back, it decides the same
+    inline uint8_t boneMode(const Matrix &m, Turn &t)
+    {
+        if (!affineFits(m))
+            return 0;
+        Matrix h;
+        affineQuantized(m, h);
+        Turn th;
+        if (!turnOf(h, th) || !(turnError(h, th) <= kTurnSlack * fromHalf(th.scale)))
+            return 1;
+        if (!turnOf(m, t) || !(turnError(m, t) <= 2.f * kTurnSlack * fromHalf(t.scale)))
+            return 0;
+        Matrix back = {};
+        float r[3][3];
+        turnMatrix(t, r);
+        for (int i = 0; i < 3; ++i)
+            back[i][0] = r[i][0], back[i][1] = r[i][1], back[i][2] = r[i][2];
+        Turn again;
+        return turnOf(back, again) && sameTurn(again, t) ? 2 : 0;
+    }
+
+    // A bone of a skinned item's palette: a mode byte, then as matrix after its flag byte (0 whole, 1 affine), or (2) a turn and its
+    // translation in sixteenths, 22 bytes: each element of the 3 x 3 part within s/128 of the bone's (s its scale; a rotation times a
+    // uniform scale within s/512). The bytes are a fixed point: the bone read back goes as the same bytes. A layout (Shape) takes all
+    // three ways
+    template <class A, class M> void bone(A &a, M &m)
+    {
+        Turn t;
+        uint8_t mode = 2;
+        if constexpr (kWriting<A>)
+            mode = boneMode(m, t);
+        a(mode);
+        if constexpr (kReading<A>)
+            if (mode > 2)
+                return a.fail();
+        if constexpr (!kReading<A> && !kWriting<A>)
+            matrixAfter(a, m, 1);
+        else if (mode < 2)
+            return matrixAfter(a, m, mode);
+        a(t.small), a(t.largest), a(t.scale);
+        sixteenths(a, m[3][0]), sixteenths(a, m[3][1]), sixteenths(a, m[3][2]);
+        if constexpr (kReading<A>)
+        {
+            if (t.largest > 3)
+                return a.fail();
+            float r[3][3];
+            turnMatrix(t, r);
+            for (int i = 0; i < 3; ++i)
+                m[i][0] = r[i][0], m[i][1] = r[i][1], m[i][2] = r[i][2], m[i][3] = 0.f;
+            m[3][3] = 1.f;
+        }
     }
 }

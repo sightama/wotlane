@@ -151,6 +151,14 @@ using wotm::scenestream::In;
 using wotm::scenestream::Out;
 constexpr uint32_t kMagic = 0x31535457u;   // "WTS1": a recorded frame (its layout follows: layout())
 
+static bool envOn(const char *name);
+// the copy records its palettes' bones as turns where they are (scenestream::bone): a layout of its own, which every reader takes
+static bool bonePalettes()
+{
+    static const bool on = envOn("WOTM_THIN_QPALETTE");
+    return on;
+}
+
 using Palette = std::vector<wotm::M4>;
 // the palettes of a frame's items, each once, by the block it was copied from (DrawItem::pal shares one copy per block)
 struct Palettes
@@ -263,19 +271,23 @@ static void playItems(In &in, std::vector<wotm::DrawItem> &items, const std::vec
     }
 }
 
-// The layout this build's records have (wotm_scenestream.hpp Shape): every part in the order record writes it, each with its field list,
-// so a part added, moved or changed changes it; a reader of another build refuses the record instead of reading shifted fields. The
-// draw item is taken with its own lights and three point lights, so its whole list counts
-static uint64_t layout()
+// The layouts this build's records have (wotm_scenestream.hpp Shape), the palettes' matrices as matrices or as bones (bonePalettes):
+// every part in the order record writes it, each with its field list, so a part added, moved or changed changes it; a reader of another
+// build refuses the record instead of reading shifted fields. The draw item is taken with its own lights and three point lights, so its
+// whole list counts
+static uint64_t layout(bool bones)
 {
-    static const uint64_t id = [] {
+    auto of = [](bool bones) {
         wotm::scenestream::Shape sh;
         const wotm::Snapshot s{};
         const wotm::M4 m{};
         wotm::DrawItem d;
         d.ownLight = true, d.ptN = 3;
         float v[4] = {};
-        sh(Palette{m});   // the palettes
+        if (bones)   // the palettes
+            sh(uint32_t{}), wotm::scenestream::bone(sh, m.m);
+        else
+            sh(Palette{m});
         sh(uint32_t{}), sh(m), sh(m.m), sh(static_cast<const wotm::DrawItem &>(d)), sh(uint32_t{});   // a list of items (recordItems)
         sh(s.sprites), sh(uint32_t{}), sh(wotm::ShadowBlocker{});   // sprites, shadows
         sh(s.screenRects), sh(s.screenPolys), sh(std::vector<wotm::TextQuad>{});   // bars and fades, HUD polygons, text
@@ -284,8 +296,9 @@ static uint64_t layout()
         sh(wotm::orbitturn::Report{});    // the orbit's report
         sh(s.anchors), sh(s.lights), sh(s.fog), sh(s.cam), sh(s.vctx), sh(s.g), sh(s.fields), sh(s.culled), sh(s.valid), sh(s.paused);
         return sh.id();
-    }();
-    return id;
+    };
+    static const uint64_t matrices = of(false), asBones = of(true);
+    return bones ? asBones : matrices;
 }
 
 // Where a recorded frame's bytes go (the round trip's report): where each part ends in the bytes (the palettes with the header before
@@ -325,10 +338,20 @@ static std::vector<uint8_t> record(const wotm::Snapshot &s, const TextAndSound &
     size_t items = 0;
     for (const auto *v : {&s.items, &s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
         items += v->size();
-    o(kMagic), o(layout());
+    const bool bones = bonePalettes();
+    o(kMagic), o(layout(bones));
     o(static_cast<uint32_t>(pals.list.size()));
     for (const Palette *p : pals.list)
-        o(*p);
+    {
+        if (!bones)
+        {
+            o(*p);
+            continue;
+        }
+        o(static_cast<uint32_t>(p->size()));
+        for (const wotm::M4 &b : *p)
+            wotm::scenestream::bone(o, b.m);
+    }
     mark(Sections::kPalettes, pals.list.size());
     recordItems(o, s.items, pals, kWorld);
     for (const auto *v : {&s.sky, &s.overlay, &s.hud, &s.hp, &s.hpOverlay})
@@ -442,15 +465,23 @@ static bool play(const std::vector<uint8_t> &bytes, wotm::Snapshot &s, TextAndSo
     uint32_t magic = 0, n = 0;
     uint64_t shape = 0;
     in(magic), in(shape);
+    const bool bones = shape == layout(true);
     if (otherLayout)
-        *otherLayout = in.ok() && magic == kMagic && shape != layout();
-    if (magic != kMagic || shape != layout() || !count(in, n) || n > kMaxPalettes)
+        *otherLayout = in.ok() && magic == kMagic && shape != layout(false) && !bones;
+    if (magic != kMagic || (shape != layout(false) && !bones) || !count(in, n) || n > kMaxPalettes)
         return false;
     std::vector<std::shared_ptr<Palette>> pals;
     for (uint32_t i = 0; i < n && in.ok(); ++i)
     {
         auto p = std::make_shared<Palette>();
-        in(*p);
+        if (!bones)
+            in(*p);
+        else if (uint32_t k = 0; count(in, k) && k == kPaletteMatrices)
+        {
+            p->resize(k);
+            for (wotm::M4 &b : *p)
+                wotm::scenestream::bone(in, b.m);
+        }
         if (p->size() != kPaletteMatrices)   // every bone a skinned item's codes index
             in.fail();
         pals.push_back(std::move(p));
