@@ -6,7 +6,7 @@ project(wotm_native_tests CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_executable(wotm_native_test wotm_native_test.cpp ../wotm_detmath.cpp ../wotm_json.cpp ../wotm_stagemap.cpp)
+add_executable(wotm_native_test wotm_native_test.cpp ../wotm_detmath.cpp ../wotm_json.cpp ../wotm_stagemap.cpp ../wotm_levelpatch.cpp)
 target_include_directories(wotm_native_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}")
 # keyboard_layout4_cases.txt, which web/keybinds.test.mjs reads too, compiled in as a string: the wasm build under node has no repo files
 set(kb_cases "${CMAKE_CURRENT_SOURCE_DIR}/keyboard_layout4_cases.txt")
@@ -18,7 +18,10 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/keyboard_layout4_cases.h"
 add_executable(wotm_vu0_test wotm_vu0_test.cpp)
 target_include_directories(wotm_vu0_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_SOURCE_DIR}/../runtime"
                            "${CMAKE_CURRENT_SOURCE_DIR}/vu0_stub")
-set(test_targets wotm_native_test wotm_vu0_test)
+# tools/levelpatch_golden.py's native side: a level patch applied to a stage image file
+add_executable(levelpatch_apply levelpatch_apply.cpp ../wotm_detmath.cpp ../wotm_json.cpp ../wotm_levelpatch.cpp)
+target_include_directories(levelpatch_apply PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set(test_targets wotm_native_test wotm_vu0_test levelpatch_apply)
 
 # the SSE intrinsics the translated game's VU0 code uses, as the runtime gets them: sse2neon on ARM (the tag PS2Recomp's CMake
 # fetches, with its definitions: SSE2NEON_PRECISE_MINMAX makes min/max pick the x86 operand on +-0 and NaN), Emscripten's SSE
@@ -45,9 +48,10 @@ foreach(t IN LISTS test_targets)
         target_include_directories(${t} PRIVATE "${sse2neon_SOURCE_DIR}")
         target_compile_definitions(${t} PRIVATE USE_SSE2NEON SSE2NEON_PRECISE_MINMAX=1)
     elseif(EMSCRIPTEN)
-        # threads as the game build has them (the sound engine's output thread); the pool is made before main, so a thread starts at once
-        target_compile_options(${t} PRIVATE -msimd128 -msse4.1 -pthread)
-        target_link_options(${t} PRIVATE -pthread -sPTHREAD_POOL_SIZE=2 -sALLOW_MEMORY_GROWTH=1)   # the zip tests hold a 64 MB guest RAM, as the runtime does
+        # threads as the game build has them (the sound engine's output thread); the pool is made before main, so a thread starts at once.
+        # C++ exceptions as the game build has them (tools/build_web.sh): the level patch refuses an entry by throwing
+        target_compile_options(${t} PRIVATE -msimd128 -msse4.1 -pthread -fwasm-exceptions)
+        target_link_options(${t} PRIVATE -pthread -fwasm-exceptions -sPTHREAD_POOL_SIZE=2 -sALLOW_MEMORY_GROWTH=1)   # the zip tests hold a 64 MB guest RAM, as the runtime does
     endif()
 endforeach()
 if(NOT EMSCRIPTEN AND NOT target_arch MATCHES "arm64|aarch64|ARM64")

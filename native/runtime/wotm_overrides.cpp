@@ -90,6 +90,7 @@ extern uint32_t g_wotmFreeSpinPc;
 extern void (*g_wotmCallTrace)(const R5900Context *ctx, uint32_t targetPc);   // ps2_runtime.cpp (dispatchGuestBranch), WOTM_CALLTRACE
 bool wotmHeadless();   // wotm_live.inc: WOTM_HEADLESS=1, no window or audio device: fight frames unpaced, sound with no output
 bool wotmThin();         // wotm_thin.inc: WOTM_THIN=1, a thin spectator: it draws the server copy's frames with no game of its own
+void wotmThinFinish();   // wotm_thin.inc: the copy's recording thread sends what it holds and ends (the match stops)
 uint32_t wotmThinSeats();   // wotm_thin.inc: the seats thin spectators follow on the server's copy (bit n: seat n + 1)
 void wotmThinWatch(uint8_t *rdram);   // wotm_thin.inc: the thin spectator's drawing of the server's frames, until the match ends
 void wotmCaptureFrame(const uint8_t *rdram);   // wotm_live.inc: copies the finished frame for native drawing
@@ -188,6 +189,8 @@ WotmFreeCamPose g_wotmFreeCamPose;
 // The game's sine and cosine against retail, bit for bit (WOTM_TRIGCHECK): what a Windows vs Mac match needs
 #include "wotm_trigcheck.inc"
 #include "wotm_mapedit_live.h"   // map editor state shared with the window (wotm_mapedit_view.inc)
+// Level patches: mods/<mod>/levels/<STAGE>.json applied to the stage image at its dbInitDb (called from wotm_stagemap.inc)
+#include "wotm_levelpatch.inc"
 // Map creator: stage image hash at LoadLevelDB, the active map's edits at dbInitDb (WOTM_MATCH's map id, WOTM_STAGE_DUMP)
 #include "wotm_stagemap.inc"
 // Map editor: a session over the stock stage on screen, its live preview and its save (WOTM_MAPEDIT)
@@ -1600,6 +1603,9 @@ namespace
                          end > PS2_RAM_SIZE ? " -- PAST THE END OF RAM, expect corruption" : "");
             return;
         }
+        if (wotm_levelpatch::arenaTop() > wotm::levelpatch::kArena && end > wotm::levelpatch::kArena)   // checked at dbInitDb; files loaded after it
+            std::fprintf(stderr, "[levels] stage load: files end at 0x%07X, inside the level patch arena (0x%07X): expect corruption\n", end,
+                         wotm::levelpatch::kArena);
         if (end > kHighBase)
         {   // upper area: only the stage's NGP stays below (fileStatus.ngpAddr[0] to the end of the file, kept in the load log). The
             // ceiling is the map creator's reserve (wotm_stagemap.inc, 4 MB under the top-of-RAM slots), not the end of RAM; without a

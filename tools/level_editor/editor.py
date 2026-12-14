@@ -572,7 +572,7 @@ def check_patch(disc, name, patch, mod_dir=None, pts_root=None):
 
 
 def budget_patch(disc, name, patch, mod_dir=None, pts_root=None):
-    """What the patch takes of the stage's fixed room, for the status bar: the 8 MB arena (new nodes, props, the bigger grid) and the
+    """What the patch takes of the stage's fixed room, for the status bar: the 4 MB arena (new nodes, props, the bigger grid) and the
     1024 Interactives slots (as lvl.py counts them, which is what refuses a copy). The same apply order as check_patch, without the
     collision check, so it answers in about a second. `full` is set when a step ran out of arena."""
     root = stage_root(disc, name)

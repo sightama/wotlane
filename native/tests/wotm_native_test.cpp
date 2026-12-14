@@ -41,6 +41,7 @@
 #include "wotm_tint.hpp"
 #include "wotm_creator.hpp"
 #include "wotm_stagemap.hpp"
+#include "wotm_levelpatch.hpp"
 #include "wotm_zip.hpp"
 #include "wotm_memhash.hpp"
 #include "wotm_guestmem.hpp"
@@ -48,6 +49,7 @@
 #include "wotm_mouse.hpp"
 #include "wotm_scenestream.hpp"
 #include "wotm_soundstream.hpp"
+#include "wotm_ordered_worker.hpp"
 #include "wotm_aoi.hpp"
 #include "wotm_mapedit_live.h"
 #include "net/wotm_camsettings.hpp"
@@ -62,6 +64,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cfenv>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -92,6 +95,10 @@
 #include <io.h>
 #else
 #include <unistd.h>
+#endif
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <csignal>
+#include <sys/wait.h>
 #endif
 
 namespace
@@ -4342,6 +4349,87 @@ TEST(detmath_same_bits_on_every_machine)
     CHECK(digestIs("detmath", h, 0xa6c8104174bda8ccull));
 }
 
+// The double versions (the level patch turns stage objects with them, and the result reaches guest RAM): within 1 ulp of the
+// system libm, the special cases of fdlibm, and the same bits on every machine
+namespace
+{
+    uint64_t bitsOfD(double d)
+    {
+        uint64_t u;
+        std::memcpy(&u, &d, 8);
+        return u;
+    }
+    uint64_t ulpsD(double a, double b)
+    {
+        const uint64_t x = bitsOfD(a) & 0x7FFFFFFFFFFFFFFFull, y = bitsOfD(b) & 0x7FFFFFFFFFFFFFFFull;
+        return (bitsOfD(a) >> 63) != (bitsOfD(b) >> 63) ? (x + y) : (x > y ? x - y : y - x);
+    }
+    std::vector<double> sweepD(int n, double lo, double hi)
+    {
+        std::vector<double> v;
+        uint64_t s = 12345u;
+        for (int i = 0; i < n; ++i)
+        {
+            s = s * 6364136223846793005ull + 1442695040888963407ull;
+            v.push_back(lo + (hi - lo) * double(s >> 11) / double(1ull << 53));
+        }
+        return v;
+    }
+}
+
+TEST(detmath_double_sin_cos_within_one_ulp)
+{
+    uint64_t worst = 0;
+    for (double x : sweepD(20000, -100000.0, 100000.0))
+    {
+        worst = std::max(worst, ulpsD(dm::sin(x), std::sin(x)));
+        worst = std::max(worst, ulpsD(dm::cos(x), std::cos(x)));
+    }
+    for (double deg = -720.0; deg <= 720.0; deg += 0.25)   // the level patch's use: degrees * pi / 180
+    {
+        const double x = deg * 3.14159265358979323846 / 180.0;
+        worst = std::max(worst, ulpsD(dm::sin(x), std::sin(x)));
+        worst = std::max(worst, ulpsD(dm::cos(x), std::cos(x)));
+    }
+    CHECK(worst <= 1);
+    CHECK(dm::sin(0.0) == 0.0 && dm::cos(0.0) == 1.0 && bitsOfD(dm::sin(-0.0)) == 0x8000000000000000ull);
+    CHECK(std::isnan(dm::sin(std::numeric_limits<double>::infinity())) && std::isnan(dm::cos(std::nan(""))));
+    CHECK(std::fabs(dm::sin(1e9)) <= 1.0 && std::fabs(dm::cos(1e12)) <= 1.0);   // past the reduction's range: still a sine
+}
+
+TEST(detmath_double_atan2_within_one_ulp)
+{
+    const std::vector<double> ys = sweepD(20000, -500.0, 500.0), xs = sweepD(20001, -500.0, 500.0);
+    uint64_t worst = 0;
+    for (size_t i = 0; i < ys.size(); ++i)
+        worst = std::max(worst, ulpsD(dm::atan2(ys[i], xs[i + 1]), std::atan2(ys[i], xs[i + 1])));
+    CHECK(worst <= 1);
+    const double pi = 3.14159265358979323846, halfPi = pi / 2;
+    CHECK(bitsOfD(dm::atan2(0.0, 1.0)) == 0u && bitsOfD(dm::atan2(-0.0, 1.0)) == 0x8000000000000000ull);
+    CHECK(dm::atan2(0.0, -1.0) == pi && dm::atan2(-0.0, -1.0) == -pi);
+    CHECK(dm::atan2(1.0, 0.0) == halfPi && dm::atan2(-1.0, 0.0) == -halfPi && dm::atan2(5.0, -0.0) == halfPi);
+    CHECK(dm::atan2(1.0, 1.0) == pi / 4 && dm::atan2(0.0, 0.0) == 0.0);
+}
+
+TEST(detmath_double_same_bits_on_every_machine)
+{
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](double d) {
+        const uint64_t u = bitsOfD(d);
+        for (int k = 0; k < 8; ++k)
+            h = (h ^ ((u >> (8 * k)) & 0xFFu)) * 1099511628211ull;
+    };
+    const std::vector<double> a = sweepD(50000, -20000.0, 20000.0), b = sweepD(50001, -3.0, 3.0);
+    for (size_t i = 0; i < a.size(); ++i)
+    {
+        mix(dm::sin(a[i]));
+        mix(dm::cos(a[i]));
+        mix(dm::atan2(a[i], b[i + 1]));
+        mix(dm::atan2(b[i], b[i + 1]));
+    }
+    CHECK(digestIs("detmath double", h, 0x181e86dba2b7b628ull));
+}
+
 // The composite dust texture's CPU math (wotm_dust.hpp) on fixed inputs shaped like a stage's (three lights, a view facing +z, the
 // packet's table of 4 sub-images x 4 mirrorings): the sprite list stays within the microprogram's 199, the alpha comes only from
 // half of pass 1's G (at most 127), and the texture's bits are the same on every machine (the SSE4.1 raster and the scalar one agree).
@@ -4486,6 +4574,25 @@ TEST(shadow_key_ignores_last_bits_and_sees_real_moves)
     CHECK(a.value() != b.value());
 }
 
+// The key's rounding doesn't follow the floating-point rounding mode: a mode something else on the thread changed keys
+// the same values alike
+TEST(shadow_key_rounds_alike_in_every_rounding_mode)
+{
+    namespace sk = wotm::shadowkey;
+    // halves round up; the largest float under a half, and floats past 2^23 (all integers, odd ones included), stay exact
+    volatile float in[] = {2.3f, -2.3f, 2.7f, -2.7f, 0.2f, -0.2f, 0.5f, -0.5f, 1.5f, -1.5f, 0.49999997f, 8388608.0f, 8388609.0f,
+                           -8388609.0f, 16777215.0f};   // volatile: no rounding folded at compile time
+    const int64_t want[] = {2, -2, 3, -3, 0, 0, 1, 0, 2, -1, 0, 8388608, 8388609, -8388609, 16777215};
+    const int saved = std::fegetround();
+    for (const int mode : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO})
+    {
+        std::fesetround(mode);
+        for (size_t i = 0; i < std::size(want); ++i)
+            CHECK(sk::quant(in[i], 1.f) == want[i]);
+    }
+    std::fesetround(saved);
+}
+
 // The GPU mesh path keeps a slot's triangles in object space, in the order the CPU path emits them (Scene::emitVerts), with the
 // faces that cull and those that don't in separate runs, so the GPU culls exactly the sections the VU1 culls
 TEST(gpumesh_pack_keeps_the_slot_triangles_in_order_with_cull_runs)
@@ -4557,6 +4664,20 @@ TEST(gpumesh_vertex_shader_translates_to_es)
     CHECK(es.rfind("#version 300 es\nprecision highp float;\n", 0) == 0);
     CHECK(es.find("#version 330") == std::string::npos);
     CHECK(es.find("uniform vec4 U[29]; uniform vec4 Pal[128];") != std::string::npos);
+}
+
+// The mesh and the silhouette vertex shaders skin with the one palette-skinning snippet, so a vertex lands in the same place in both
+TEST(gpumesh_both_vertex_shaders_skin_with_the_shared_snippet)
+{
+    namespace gm = wotm::gpumesh;
+    for (const std::string src : {std::string(gm::vertexShader()), std::string(gm::silhouetteVertexShader())})
+    {
+        CHECK(src.find(WOTM_GPUMESH_SKIN) != std::string::npos);
+        CHECK(src.find("vec3 bxf(") == src.rfind("vec3 bxf("));   // declared once
+        CHECK(src.find("skin() : mPos") != std::string::npos);   // and called
+        const std::string es = wotm_glsl::forTarget(src.c_str(), true);   // the page's WebGL2 form
+        CHECK(es.rfind("#version 300 es\n", 0) == 0 && es.find(WOTM_GPUMESH_SKIN) != std::string::npos);
+    }
 }
 
 // The translated game's VU0 macro ops use raw SSE intrinsics (PS2Recomp's vu_translation_helpers.cpp): VMINI/VMAX as _mm_min_ps
@@ -4824,6 +4945,29 @@ TEST(mods_add_skin_after_scan)
 // logged with its reason; the same id in a later mod loses to the first one
 const char *const kStageJson =
     R"({"name": "DOWNTOWN MESS", "base": "CENTRAL", "baseHash": "0123456789abcdef", "edits": [{"node": "0x100", "remove": true}, {"node": "0x200", "turn": 90}]})";
+// levels/<STAGE>.json are level patches, read by path at the stage's load: never disc files, so they take no fake sector range (the
+// ranges are guest state, and the browser's scan finds no files: a native-only entry would shift every range after it)
+TEST(mods_scan_leaves_level_patches_out)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_levels";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    put(root / "A" / "levels" / "CENTRAL.json", "{\"objects\": []}");
+    put(root / "A" / "MON" / "LIZARD1.TEX", "tex");
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    err.take();
+    CHECK(reg.find("LEVELS/CENTRAL.JSON") == nullptr && reg.count() == 1);
+    const wotm::mods::File *tex = reg.find("MON/LIZARD1.TEX");
+    CHECK(tex && tex->lsn == wotm::mods::Registry::kFirstLsn);
+    fs::remove_all(root);
+}
+
 TEST(mods_scan_stages)
 {
     namespace fs = std::filesystem;
@@ -6341,6 +6485,244 @@ TEST(stagemap_copy_same_bits_on_every_machine)
           s.im.rf(rc + 0x48) == 2.f && s.im.rf(rc + 0x10) != 0.6f && s.im.rf(rc + 0x18) == s.im.rf(rB + 0x18));
     // measured on Windows, MSVC x64; the Mac (clang, arm64) must print the same. 0x946f58d8ff7f329e before the ROTATE copy
     CHECK(digestIs("stagemap copy", h, 0xe6ad18f1f1b154feull));
+}
+
+// ---- level patches (wotm_levelpatch.hpp): the stagemap tests' synthetic stages, put in a 64 MB guest RAM at kBase
+namespace
+{
+    namespace lp = wotm::levelpatch;
+
+    struct PatchRam
+    {
+        std::vector<uint8_t> ram;
+        explicit PatchRam(const Img &im) : ram(64u << 20)
+        {
+            std::memcpy(ram.data() + lp::kBase, im.img.data(), im.img.size());
+        }
+        uint32_t r32(uint32_t a) const { uint32_t v; std::memcpy(&v, ram.data() + a, 4); return v; }
+        float rf(uint32_t a) const { float v; std::memcpy(&v, ram.data() + a, 4); return v; }
+        lp::Result run(const std::string &patchJson, const lp::Options &opt = {})
+        {
+            wotm::json::Value v;
+            std::string err;
+            CHECK(wotm::json::parse(patchJson, v, &err));
+            return lp::apply(ram.data(), v, opt);
+        }
+        // the image back into an Img, for its grid checks
+        void into(Img &im) const { std::memcpy(im.img.data(), ram.data() + lp::kBase, im.img.size()); }
+        uint64_t digest(uint32_t arenaTop) const
+        {
+            uint64_t h = sm::fnv1a(ram.data() + lp::kBase, 0x8000);
+            for (uint32_t a = lp::kArena; a < arenaTop; ++a)
+                h = (h ^ ram[a]) * 0x100000001B3ull;
+            return h;
+        }
+    };
+    bool lpLogHas(const lp::Result &r, const std::string &part)
+    {
+        return std::any_of(r.log.begin(), r.log.end(), [&](const std::string &l) { return l.find(part) != std::string::npos; });
+    }
+    std::string hex7(uint32_t a)
+    {
+        char b[16];
+        std::snprintf(b, sizeof b, "0x%07X", a);
+        return b;
+    }
+    // every list node a grid's cells hold: in the image or in the arena
+    bool listNodesIn(const PatchRam &p, uint32_t g, uint32_t lo, uint32_t hi, int cells)
+    {
+        for (int i = 0; i < cells; ++i)
+            for (uint32_t ln = p.r32(g + 0x20 + 4 * uint32_t(i)); ln; ln = p.r32(ln))
+                if (ln >= lo && ln < hi)
+                    return true;
+        return false;
+    }
+}
+
+// No patch, or a patch with nothing in it: not one byte of guest RAM changes (stock stages stay bit for bit what the game loaded)
+TEST(levelpatch_empty_patch_writes_nothing)
+{
+    for (const char *json : {"{}", "{\"objects\": []}", "{\"names\": {\"0xA00100\": \"Hotel\"}, \"objects\": []}"})
+    {
+        Stage s;
+        PatchRam p(s.im);
+        const std::vector<uint8_t> before = p.ram;
+        const lp::Result r = p.run(json);
+        CHECK(r.loaded && r.stats.empty() && r.arenaTop == lp::kArena);
+        CHECK(p.ram == before);
+    }
+    std::vector<uint8_t> blank(64u << 20);   // no stage image at kBase: nothing applies
+    wotm::json::Value v;
+    CHECK(wotm::json::parse("{\"objects\": []}", v));
+    CHECK(!lp::apply(blank.data(), v).loaded);
+}
+
+// Move and turn: the TRANSLATE handle goes where "pos" says, a turn makes it a ROTATE in the arena, the collision path's box is
+// carried and relisted in the cells it covers now
+TEST(levelpatch_move_and_turn)
+{
+    Stage s;
+    PatchRam p(s.im);
+    const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [300, 500, 0]},"
+                               "{\"handle\": \"" + hex7(s.tA) + "\", \"from\": [100, 100, 0], \"pos\": [150, 120, 0], \"heading\": 90}]}");
+    CHECK(r.stats.at("moved") == 2 && !r.stats.count("skipped") && r.stats.at("TRANSLATE to ROTATE") == 1);
+    CHECK(p.rf(s.tC + 0x10) == 300.f && p.rf(s.tC + 0x14) == 500.f);
+    CHECK(p.rf(s.pC) == 290.f && p.rf(s.pC + 4) == 490.f && p.rf(s.pC + 0xC) == 310.f && p.rf(s.pC + 0x10) == 510.f);
+    const uint32_t rot = p.r32(s.mid + 0x20) & 0x0FFFFFFFu;   // the GROUP above A now holds the new ROTATE
+    CHECK(rot >= lp::kArena && rot < r.arenaTop && (p.r32(rot) & 63) == 4);
+    CHECK(p.rf(rot + 0x40) == 150.f && p.rf(rot + 0x44) == 120.f && std::fabs(p.rf(rot + 0x14) - 1.f) < 1e-6f);
+    CHECK((p.r32(s.pA + 0x24 + 8) & 0x0FFFFFFFu) == rot);   // the path goes through the ROTATE
+    Img after = s.im;
+    p.into(after);
+    CHECK(after.gridProblems(s.g) == 0);
+}
+
+// An entry whose "from" is not where the handle is (a patch for another .NGP) is skipped whole, with a line
+TEST(levelpatch_wrong_from_is_skipped)
+{
+    Stage s;
+    PatchRam p(s.im);
+    const std::vector<uint8_t> before = p.ram;
+    const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [10, 700, 0], \"pos\": [300, 500, 0]},"
+                               "{\"handle\": \"0xA00004\", \"from\": [0, 0, 0], \"delete\": true}]}");
+    CHECK(r.stats.at("skipped") == 2 && p.ram == before);
+    char tc[16];
+    std::snprintf(tc, sizeof tc, "%07x", s.tC);
+    CHECK(lpLogHas(r, std::string("entry 0 skipped: handle ") + tc + " is at (700.0 700.0 0.0), not at \"from\""));
+    CHECK(lpLogHas(r, "entry 1 skipped: handle 0a00004 is not a TRANSLATE/ROTATE of the stage"));
+}
+
+// Delete: the handle becomes a NULL node and its collision paths leave every cell
+TEST(levelpatch_delete)
+{
+    Stage s;
+    PatchRam p(s.im);
+    const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"delete\": true}]}");
+    CHECK(r.stats.at("deleted") == 1 && r.stats.at("paths removed") == 1);
+    CHECK((p.r32(s.tC) & 63) == 9);
+    Img after = s.im;
+    p.into(after);
+    CHECK(after.cellsOf(s.g, s.pC).empty());
+}
+
+// A deep copy of a building with destructibles: a GROUP in the arena holds the original and its copies, each copy has its own
+// destructible and collision path, and the grid rule holds
+TEST(levelpatch_copy_and_hp)
+{
+    CopyStage s;
+    PatchRam p(s.im);
+    const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tD) + "\", \"from\": [300, 300, 0], \"hp\": 400,"
+                               "\"copies\": [{\"pos\": [100, 700, 0], \"heading\": 45}, {\"pos\": [600, 650, 0], \"hp\": 20}]}]}");
+    CHECK(r.stats.at("copies") == 2 && r.stats.at("paths added") == 2 && !r.stats.count("skipped"));
+    CHECK(r.wraps.size() == 1 && r.wraps[0] >= lp::kArena && p.r32(r.wraps[0] + 0x20) == s.tD);
+    CHECK((p.r32(r.wraps[0] + 8) & 0xFFFF) == 3);   // the original and two copies
+    CHECK(p.r32(s.mid + 0x20) == r.wraps[0]);
+    CHECK((p.r32(s.d1 + 4) & 0xFFFF) == 0 && (p.r32(s.d1 + 4) >> 16) == 400);   // class 0, 400 hit points
+    CHECK(r.hpNodes.size() >= 3);
+    CHECK(lpLogHas(r, "interactives: "));
+}
+
+// "grid" grows the collision grid into the arena and lists every path again; a grid that does not hold the disc's is refused
+TEST(levelpatch_grid)
+{
+    {
+        Stage s;
+        PatchRam p(s.im);
+        const lp::Result r = p.run("{\"grid\": {\"min\": [-400, -400], \"max\": [1200, 1200]}}");
+        CHECK(r.stats.at("grid cells") == 81 && lpLogHas(r, "grid: 9 x 9 cells (was 4 x 4)"));
+        const uint32_t g = p.r32(lp::kBase + 8) & 0x0FFFFFFFu;   // the second root
+        CHECK(g >= lp::kArena && (p.r32(g + 4) & 0xFFFF) == 9 && p.rf(g + 0xC) == -400.f);
+        CHECK(!listNodesIn(p, g, lp::kArena + 0x1000000u, 0xFFFFFFFFu, 81));
+    }
+    {
+        Stage s;
+        PatchRam p(s.im);
+        const std::vector<uint8_t> before = p.ram;
+        const lp::Result r = p.run("{\"grid\": {\"min\": [100, 0], \"max\": [800, 800]}}");
+        CHECK(lpLogHas(r, "grid skipped: \"grid\" (100 0)-(800 800) does not hold the stage's (0 0)-(800 800)") && p.ram == before);
+    }
+}
+
+// The net cuts: a vehicle link that runs through a moved building's box is removed both ways
+TEST(levelpatch_cuts_vehicle_links)
+{
+    Stage s;
+    PatchRam p(s.im);
+    const uint32_t net = 0x400000;   // a PathNet in the low RAM: u16 count, nodes of 0x30 from +0x10 (pos, type +0x10, links +0x11)
+    auto nodeAt = [&](uint32_t i, float x, float y, uint16_t other) {
+        const uint32_t n = net + 0x10 + 0x30 * i;
+        std::memcpy(&p.ram[n], &x, 4), std::memcpy(&p.ram[n + 4], &y, 4);
+        p.ram[n + 0x11] = 1;
+        std::memcpy(&p.ram[n + 0x12], &other, 2);
+        p.ram[n + 0x14] = 1;   // width 1: a lane of 10 to each side
+    };
+    p.ram[net] = 3;
+    nodeAt(0, 250, 400, 1), nodeAt(1, 350, 400, 0), nodeAt(2, 600, 100, 1);
+    lp::Options opt;
+    opt.nets.fodder = net;
+    const lp::Result r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [300, 400, 0]}]}", opt);
+    CHECK(lpLogHas(r, "vehicles: link 0-1 cut"));
+    CHECK(p.ram[net + 0x10 + 0x11] == 0 && p.ram[net + 0x40 + 0x11] == 0 && p.ram[net + 0x70 + 0x11] == 1);
+}
+
+// Values that would reach an undefined cast or a platform-sized integer are refused the same way on every machine: a handle string
+// past 32 bits, a position that is not finite, a far position that only moves the box off the grid, a net at the end of RAM
+TEST(levelpatch_refuses_out_of_range_input)
+{
+    Stage s;
+    PatchRam p(s.im);
+    const std::vector<uint8_t> before = p.ram;
+    char big[32];
+    std::snprintf(big, sizeof big, "0x1%08X", s.tC);   // its low 32 bits are tC
+    lp::Result r = p.run(std::string("{\"objects\": [{\"handle\": \"") + big + "\", \"from\": [700, 700, 0], \"pos\": [300, 500, 0]},"
+                         "{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [1e400, 500, 0]}]}");
+    CHECK(r.stats.at("skipped") == 2 && p.ram == before);
+    r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [1e39, 500, 0]},"
+              "{\"handle\": \"" + hex7(s.tA) + "\", \"from\": [100, 100, 0], \"hp\": 5, \"copies\": [{\"pos\": [300, 300, 0]}], \"pos\": [1e300, 0, 0]}]}");
+    CHECK(r.stats.at("skipped") == 2 && p.ram == before);   // past float range: refused, and the copy and hp of a bad entry write nothing
+    r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [1e8, -1e8, 0]}]}");
+    CHECK(r.stats.at("moved") == 1 && p.rf(s.tC + 0x10) == 1e8f);
+    Img after = s.im;
+    p.into(after);
+    CHECK(after.cellsOf(s.g, s.pC).empty());   // past the grid: in no cell, on every machine (and in lvl.py)
+    lp::Options opt;
+    opt.nets.fodder = (64u << 20) - 0x40;   // a net whose nodes would run past the end of RAM: not read
+    p.ram[opt.nets.fodder] = 255;
+    r = p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tA) + "\", \"from\": [100, 100, 0], \"pos\": [120, 100, 0]}]}", opt);
+    CHECK(r.stats.at("moved") == 1);
+}
+
+// Whatever an earlier load left in the arena, the pages the patch uses come out the same: a peer that played other stages first and
+// one that starts fresh hash the same (the rollback snapshot and the state hash take the arena by whole 4 KB pages)
+TEST(levelpatch_arena_pages_do_not_keep_old_bytes)
+{
+    CopyStage s;
+    PatchRam fresh(s.im), used(s.im);
+    std::memset(used.ram.data() + lp::kArena, 0xA5, lp::kArenaSize);
+    const std::string json = "{\"objects\": [{\"handle\": \"" + hex7(s.tD) + "\", \"from\": [300, 300, 0], \"copies\": [{\"pos\": [100, 700, 0], \"heading\": 45}]},"
+                             "{\"handle\": \"" + hex7(s.tE) + "\", \"from\": [700, 100, 0], \"pos\": [650, 150, 0], \"heading\": 30}]}";
+    const lp::Result a = fresh.run(json), b = used.run(json);
+    const uint32_t page = (a.arenaTop + 0xFFFu) & ~0xFFFu;
+    CHECK(a.arenaTop == b.arenaTop && a.arenaTop > lp::kArena);
+    CHECK(std::memcmp(fresh.ram.data() + lp::kArena, used.ram.data() + lp::kArena, page - lp::kArena) == 0);
+    CHECK(used.ram[page] == 0xA5);   // past the top's page: left alone
+}
+
+// What the patch writes reaches guest RAM in network matches: a fixed patch on a fixed stage, image and arena hashed, must give
+// the same bits on every compiler and CPU (moves, turns, deep copies, hp, grid)
+TEST(levelpatch_same_bits_on_every_machine)
+{
+    CopyStage s;
+    PatchRam p(s.im);
+    const lp::Result r = p.run("{\"grid\": {\"min\": [-200, -200], \"max\": [1000, 1000]},"
+                               "\"objects\": [{\"handle\": \"" + hex7(s.tE) + "\", \"from\": [700, 100, 0], \"pos\": [650.5, 150.25, 0], \"heading\": 30},"
+                               "{\"handle\": \"" + hex7(s.tD) + "\", \"from\": [300, 300, 0], \"hp\": 77, \"copies\": ["
+                               "{\"pos\": [590.5, 410.25, 3], \"heading\": 45}, {\"pos\": [395.5, 610.25, 0], \"heading\": 15.5},"
+                               "{\"pos\": [-100, 900, 0], \"heading\": -170}]},"
+                               "{\"handle\": \"" + hex7(s.tP) + "\", \"from\": [500, 500, 10], \"copies\": [{\"pos\": [650, 120, 10], \"heading\": 90}]}]}");
+    CHECK(!r.stats.count("skipped") && r.stats.at("copies") == 4);
+    // measured on the Mac (clang, arm64); x86-64 (Rosetta) and wasm (node) must print the same
+    CHECK(digestIs("levelpatch", p.digest(r.arenaTop), 0x9953aa21ed36e7e0ull));
 }
 
 TEST(stagemap_copy_set)
@@ -11337,11 +11719,11 @@ TEST(bigfight_past16_gate_refuses_64mb_and_tables_that_cannot_hold_slot_17)
     // without widened EnemyInfo/m_opponents, refuses slot 17 even with flag on in 128 MB
     CHECK(bf::Past16Gate::tableCap(4, k128, true, false) == 16);
     CHECK(bf::Past16Gate::tableCap(2, k128, true, false) == 14);
-    // with widened tables every player count reaches 20 monsters (21 to 24 slots form but their monsters barely fight: TODO.md)
-    CHECK(bf::Past16Gate::tableCap(1, k128, true, true) == 20);
-    CHECK(bf::Past16Gate::tableCap(2, k128, true, true) == 20);
-    CHECK(bf::Past16Gate::tableCap(3, k128, true, true) == 20);
-    CHECK(bf::Past16Gate::tableCap(4, k128, true, true) == 20);
+    // with widened tables, AIs at m_monsters[4 + ai] stop at m_monsters[23] (20 AIs): players + 20, at most the 24-slot table
+    CHECK(bf::Past16Gate::tableCap(1, k128, true, true) == 21);
+    CHECK(bf::Past16Gate::tableCap(2, k128, true, true) == 22);
+    CHECK(bf::Past16Gate::tableCap(3, k128, true, true) == 23);
+    CHECK(bf::Past16Gate::tableCap(4, k128, true, true) == 24);
 }
 
 TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
@@ -11387,15 +11769,14 @@ TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
     CHECK(!g.arm(22, 1, true, true) && !g.armed);   // 1 player + 21 AIs
     CHECK(!g.arm(23, 2, true, true) && !g.armed);   // 2 players + 21 AIs
     CHECK(!g.arm(24, 3, true, true) && !g.armed);   // 3 players + 21 AIs
-    // 21 to 24 monsters are refused for every player count
-    CHECK(!g.arm(21, 1, true, true) && !g.armed);
-    CHECK(!g.arm(22, 2, true, true) && !g.armed);
-    CHECK(!g.arm(21, 4, true, true) && !g.armed);
-    CHECK(!g.arm(24, 4, true, true) && !g.armed);
-    // valid 20-monster fights across 1..4 players arm at setup
+    // valid fights up to 20 AIs across 1..4 players arm at setup
     CHECK(g.arm(20, 1, true, true) && g.armed && !g.active);
-    CHECK(g.arm(20, 3, true, true) && g.armed && !g.active);
     CHECK(g.arm(20, 4, true, true) && g.armed && !g.active);
+    CHECK(g.arm(21, 1, true, true) && g.armed && !g.active);
+    CHECK(g.arm(22, 2, true, true) && g.armed && !g.active);
+    CHECK(g.arm(23, 3, true, true) && g.armed && !g.active);
+    CHECK(g.arm(21, 4, true, true) && g.armed && !g.active);
+    CHECK(g.arm(24, 4, true, true) && g.armed && !g.active);
     // valid 20-monster fight with 2 players: arms at setup, activates at InitBeforeDbLoad, clears active on teardown
     CHECK(g.arm(20, 2, true, true));
     CHECK(g.armed && !g.active);
@@ -11723,6 +12104,171 @@ TEST(padports_seats_and_ports)
     CHECK(!pp::borrows(0) && !pp::borrows(3) && pp::borrows(4) && pp::borrows(11));   // pad AI k drives seat 5 + k
 }
 
+
+// ---- an ordered worker (wotm_ordered_worker.hpp: the server copy's thin-stream recording thread)
+namespace ordered_worker_test
+{
+    // a frame's snapshot stand-in that counts the ones alive; it takes a moment to go, so a job freed after the room was signaled
+    // would still be alive when the producer looks
+    struct Token
+    {
+        static std::atomic<int> &alive()
+        {
+            static std::atomic<int> n{0};
+            return n;
+        }
+        Token() { ++alive(); }
+        ~Token()
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            --alive();
+        }
+        Token(const Token &) = delete;
+        Token &operator=(const Token &) = delete;
+    };
+    struct Job
+    {
+        int frame = 0;
+        std::unique_ptr<Token> payload;   // stands for a frame's snapshot: released before the next job may come in
+    };
+}
+
+// Every job handed over runs once, in order, on the worker's thread; when finish() returns all of them have run and it is joined
+TEST(ordered_worker_runs_every_job_in_order_and_finish_joins)
+{
+    using ordered_worker_test::Job;
+    std::vector<int> ran;
+    std::mutex ranM;
+    std::thread::id main = std::this_thread::get_id(), on{};
+    wotm::OrderedWorker<Job> w(
+        [&](Job &j) {
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            std::lock_guard<std::mutex> lk(ranM);
+            ran.push_back(j.frame), on = std::this_thread::get_id();
+        },
+        2);
+    for (int f = 1; f <= 100; ++f)
+        w.push(static_cast<uint32_t>(f), Job{f, {}});
+    w.finish();
+    std::vector<int> atFinish;
+    std::thread::id onAtFinish;
+    {
+        std::lock_guard<std::mutex> lk(ranM);
+        atFinish = ran, onAtFinish = on;
+    }
+    CHECK(atFinish.size() == 100u && std::is_sorted(atFinish.begin(), atFinish.end()) && atFinish.front() == 1 && atFinish.back() == 100);
+    CHECK(onAtFinish != main && onAtFinish != std::thread::id{});
+    CHECK(w.done() == 100u && w.left() == 0u);
+}
+
+// The worker is never more than `behind` frames behind, the job it runs counted: while it runs frame f, the producer has handed over
+// nothing past frame f + 1 (with behind 2)
+TEST(ordered_worker_stays_within_its_frames_behind)
+{
+    using ordered_worker_test::Job;
+    std::atomic<int> lastPushed{0}, worst{0};
+    wotm::OrderedWorker<Job> w(
+        [&](Job &j) {
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+            worst = std::max(worst.load(), lastPushed.load() - j.frame);   // the producer had the whole job's time to run ahead
+        },
+        2);
+    for (int f = 1; f <= 60; ++f)
+    {
+        w.push(static_cast<uint32_t>(f), Job{f, {}});
+        lastPushed = f;
+    }
+    w.finish();
+    CHECK(worst == 1);
+}
+
+// Frame 0 is a frame like any other: with behind 1, nothing past the frame running is handed over, from frame 0 on
+TEST(ordered_worker_holds_frame_0_like_any_other)
+{
+    using ordered_worker_test::Job;
+    std::atomic<int> lastPushed{-1}, worst{0};
+    wotm::OrderedWorker<Job> w(
+        [&](Job &j) {
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+            worst = std::max(worst.load(), lastPushed.load() - j.frame);
+        },
+        1);
+    for (int f = 0; f <= 20; ++f)
+    {
+        w.push(static_cast<uint32_t>(f), Job{f, {}});
+        lastPushed = f;
+    }
+    w.finish();
+    CHECK(worst == 0 && w.done() == 21u);
+}
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+// A second thread that hands a job over ends the process with a message, in a release build too (in a child process, its message read
+// back through a pipe)
+TEST(ordered_worker_ends_the_process_when_a_second_thread_uses_it)
+{
+    using ordered_worker_test::Job;
+    int out[2];
+    CHECK(pipe(out) == 0);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        dup2(out[1], 2);
+        close(out[0]);
+        wotm::OrderedWorker<Job> w([](Job &) {}, 2);
+        w.push(1, Job{1, {}});
+        std::thread other([&] { w.push(2, Job{2, {}}); });
+        other.join();
+        _exit(0);   // not reached: the push from `other` aborts
+    }
+    close(out[1]);
+    std::string said;
+    char buf[256];
+    for (ssize_t n; (n = read(out[0], buf, sizeof buf)) > 0;)
+        said.append(buf, static_cast<size_t>(n));
+    close(out[0]);
+    int status = 0;
+    waitpid(child, &status, 0);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    CHECK(said.find("[OrderedWorker] push from a thread that is not its owner") != std::string::npos);
+}
+#endif
+
+// A job's payload is gone before the producer may hand over the next frame: with behind 1, when a push returns only the job just
+// handed over is alive
+TEST(ordered_worker_frees_a_job_before_the_next_frame_comes_in)
+{
+    using ordered_worker_test::Job;
+    using ordered_worker_test::Token;
+    int worst = 0;
+    {
+        wotm::OrderedWorker<Job> w([&](Job &) { std::this_thread::sleep_for(std::chrono::microseconds(200)); }, 1);
+        for (int f = 1; f <= 40; ++f)
+        {
+            w.push(static_cast<uint32_t>(f), Job{f, std::make_unique<Token>()});
+            worst = std::max(worst, Token::alive().load());
+        }
+        w.finish();
+    }
+    CHECK(worst == 1 && Token::alive() == 0);
+}
+
+// After finish() a job handed over runs on the caller at once, in order after everything before it
+TEST(ordered_worker_after_finish_runs_on_the_caller)
+{
+    using ordered_worker_test::Job;
+    std::vector<int> ran;
+    std::vector<std::thread::id> on;
+    wotm::OrderedWorker<Job> w([&](Job &j) { ran.push_back(j.frame), on.push_back(std::this_thread::get_id()); }, 2);
+    w.push(1, Job{1, {}});
+    w.finish();
+    w.push(2, Job{2, {}});
+    CHECK((ran == std::vector<int>{1, 2}) && on.size() == 2u && on[1] == std::this_thread::get_id() && on[0] != on[1]);
+    wotm::OrderedWorker<Job> never([&](Job &) {}, 2);
+    never.finish();   // no job ever: nothing to join
+    CHECK(never.done() == 0u);
+}
+
 TEST(bigfight_past16_costumes_play_and_load_layouts)
 {
     bf::Past16Costumes c;
@@ -11832,6 +12378,19 @@ TEST(bigfight_extra_highlights_and_borrow_scope)
     CHECK(rd32v(ram, m19 + 0x28u) == 19u);
     CHECK(rd32v(ram, kRetailHi + 15u * 4u) == 0x00405555u);
     CHECK(bf::ExtraHighlights::get(ram.data(), 19u) == 0x00410099u);
+}
+
+TEST(bigfight_progress_bar_never_writes_past_its_table_in_a_past16_fight)
+{
+    // initProgressBar(n) writes 2n, n + 1 and n + 10 floats into 20-entry phase arrays; the last phase ends 0x28 bytes before
+    // the collision grid's node pool, so n + 10 floats from its start reach the pool's first node at n = 21
+    CHECK(bf::kProgressBarPhase4 + 4u * uint32_t(bf::progressBarFiles(21, true) + 10) <= bf::kColGridNodePool);
+    CHECK(bf::kProgressBarPhase4 + 4u * uint32_t(bf::progressBarFiles(24, true) + 10) <= bf::kColGridNodePool);
+    CHECK(2 * bf::progressBarFiles(24, true) <= 20 && bf::progressBarFiles(24, true) + 1 <= 20);
+    CHECK(bf::progressBarFiles(8, true) == 8);
+    // flag off keeps the game's own count (fights up to 16 do not reach the pool)
+    CHECK(bf::progressBarFiles(16, false) == 16);
+    CHECK(bf::kProgressBarPhase4 + 4u * uint32_t(16 + 10) <= bf::kColGridNodePool);
 }
 
 TEST(bigfight_add_monster_cap_and_past_24_tail_bounds)
