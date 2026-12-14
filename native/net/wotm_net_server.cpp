@@ -1021,12 +1021,20 @@ namespace wotm_net
     void Server::onPromote(Match &m, int si, uint32_t frame)
     {
         Slot &s = m.slots[static_cast<size_t>(si)];
-        if (!s.promote || !s.thin || !s.hasState || s.bot || s.gone)
+        const uint32_t sealedEnd = m.inputs.firstMissing();
+        // one promotion, of a seat that has the state, at a frame near the sealed ones
+        if (!s.promote || !s.thin || !s.hasState || s.bot || s.gone || (frame >= sealedEnd && frame - sealedEnd > kHashAheadMax))
             return;
-        // the room's verdict on frames already sealed is made: its hashes count from the first frame not sealed at the earliest
-        const uint32_t from = std::max(frame, m.inputs.firstMissing());
+        // it runs the game from here, but its state is checked as any joiner's before its hashes count: until kJoinerChecks of them past
+        // its takeover match the room's (checkJoiner) it is a joiner, outside the quorum, and one that differs refuses it
+        const uint32_t from = std::max(frame, sealedEnd);
         s.thin = s.promote = false;
-        s.hashFrom = from;
+        s.joiner = true;
+        s.hashFrom = kNoFrame;
+        s.hashesMatched = 0;
+        s.checked = false;
+        s.matchedThrough = 0;
+        s.joinerHashes.clear();
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
         const long ms = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - s.reservedAt).count());
         log("lobby %s: %s in seat %d runs the game from frame %u (%ld ms after joining on the stream)", l.code.c_str(), s.name.c_str(), si + 1,

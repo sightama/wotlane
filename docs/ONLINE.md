@@ -358,8 +358,9 @@ from before it), so the wire changes only by adding, and every addition is negot
   or before the server and the page: until then a client at 11 that follows a seat past 8 gets seat 1's frames. Level 12 adds joins on
   the stream first (`docs/investigacoes/2026-12-07/tier1-rollback/README.md` section 8.3): a client that runs the game and says
   `promote=1` in its `HELLO` joins a fight in progress on the server clock as `MATCH join=1 thin=1 promote=1`, seated at once as a thin
-  player and given the fight's state by the copy all the same; its `Promote` match message (sent before any hash of the same tick)
-  makes the seat a member that runs the game from the frame it names, its hashes in the quorum from there.
+  player and given the fight's state by the copy all the same; its `Promote` match message (sent before any hash of the same tick,
+  once, within `kHashAheadMax` of the frames sealed) makes the seat one that runs the game, checked as any joiner's (its hashes past
+  its takeover must match the room's, `kJoinerChecks` of them) before its hashes join the quorum.
 - The page says its level in `web/lobby.js` (`WIRE`, kept equal to `kWire` by `web/lobby.test.mjs`). The native lobby clients
   (`wotm_lobby_client.cpp`, the launcher, `net_lobby.py`) say none yet, so they get only level 0 lines; one must send `wire=` before
   it can get anything newer, since the server cannot tell a client that does not know a level from one that did not say it.
