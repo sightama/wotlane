@@ -33,7 +33,8 @@ constexpr uint32_t kCs = 0xC, kPlayerNum = 0x18, kMonsterNum = 0x28, kState = 0x
 using wotm_coop::kNumSlots;
 using wotm_coop::kSlots;
 using wotm_coop::kSlotStride;
-constexpr int kMaxSlots = 16, kWinTimeout = 300;   // victory frames without kVictorious before forcing the exit
+constexpr int kMaxSlots = wotm::fightbook::kMaxSlots, kWinTimeout = 300;   // victory frames without kVictorious before forcing the exit
+static_assert(kMaxSlots == int(wotm::bigfight::kMaxSlots24), "LMS slot cap matches past-16 table");
 
 // fight state (zeroed in each fight's InitPlayerLives, including on PLAY AGAIN)
 int g_respawns = 0;
@@ -55,14 +56,16 @@ uint32_t g_dialogCs = 0;   // the _cs that the end-of-fight dialog gets in viewG
 int g_dialogCsCalls = 0;
 
 int players(uint8_t *rdram) { return std::clamp(static_cast<int32_t>(rd32(rdram, kNumPlayers)), 1, 4); }
-int slotCount(uint8_t *rdram) { return std::min(static_cast<int>(rd32(rdram, kNumSlots)), kMaxSlots); }
-uint32_t slot(int s) { return kSlots + kSlotStride * uint32_t(s); }
+int slotCount(uint8_t *rdram)
+{
+    const int cap = wotm_bigfight::past16Active() ? kMaxSlots : int(wotm::bigfight::kRetailSlots);
+    return std::min(static_cast<int>(rd32(rdram, kNumSlots)), cap);
+}
+uint32_t slot(int s) { return wotm::bigfight::slotAddr(kGame, uint32_t(s)); }
 // The slot index of monster `m` (a game address), -1 when it is not one of TheGame's monster slots
 int slotOfMonster(uint8_t *rdram, uint32_t m)
 {
-    m &= 0x1FFFFFFFu;
-    const int n = slotCount(rdram);
-    return m >= kSlots && m < kSlots + kSlotStride * uint32_t(n) && (m - kSlots) % kSlotStride == 0 ? static_cast<int>((m - kSlots) / kSlotStride) : -1;
+    return wotm::bigfight::slotOfAddr(kGame, m, uint32_t(slotCount(rdram)), wotm_bigfight::past16Active());
 }
 // A monster went down: the book counts the death and credits the kill to the monster that did it
 void recordDeath(uint8_t *rdram, int victimSlot, uint32_t m)
@@ -259,7 +262,7 @@ void lifeDeathHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             best = m;
         else
         {
-            const int sb = static_cast<int>((best - kSlots) / kSlotStride);
+            const int sb = slotOfMonster(rdram, best);
             const float hm = rdF(rdram, m + kHealth), hb = rdF(rdram, best + kHealth);
             if (g_book.respawnsLeft(s) > g_book.respawnsLeft(sb) || (g_book.respawnsLeft(s) == g_book.respawnsLeft(sb) && hm > hb))
                 best = m;

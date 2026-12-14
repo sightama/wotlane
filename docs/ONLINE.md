@@ -286,6 +286,12 @@ page then leaves alone) sets the cap for one PC, 0 turning it off (`wotm_predict
   back more than it can afford and the game falls behind the match's pace), the window comes down a frame at once (`OverrunWatch`),
   instead of the game running slow until the next measuring window. Frames between 90% of a frame and the whole frame keep the pace;
   the next measuring window lowers that window.
+- **A wrong stick may wait:** on the server clock the server tells its members (`MATCH rbk`, `wotm_server --rollback-defer <k>`, 1
+  to 3, default 1) how many frames a correction may wait when a prediction was wrong only in the sticks, the mouse or the camera
+  settings: the other monster drifts that much longer, then one rollback covers what several would have done (`wotm_prediction.hpp`
+  `correctNow`). A wrong button, and anything at a dialog, is corrected at once. Those frames stay unconfirmed (and out of the hash)
+  until corrected, the PC keeps k - 1 more states, and the window it affords counts both: the share of frames where another player's
+  buttons changed rolls back at once, the frames wrong only in the sticks once in k frames and k - 1 frames deeper.
 - **State:** the snapshot is the synctest's (`docs/investigacoes/2026-11-18/rollback-synctest/README.md`): guest RAM in use,
   scratchpad, CPU context, VU0, the host state the game reads back (fixed-step clock, orbit camera, modifiers, intro skip, test cheats,
   and with 3 or 4 players the split screen's: the HUDs' animation states, the strip HUD bar's position, the cinematic view) and the
@@ -293,8 +299,9 @@ page then leaves alone) sets the cap for one PC, 0 turning it off (`wotm_predict
   counters in host state no piece holds, so rollback stays off in them with 3 or 4 players (today's lockstep). The synctest redoes frames with the same inputs, so host state left out of the snapshot that the redo rewrites the same
   way goes unseen there; `WOTM_ROLLBACK_MISPREDICT` with 3 and 4 players (`rollback_3p_mispredict`, `rollback_4p_mispredict` in
   `tools/net_checks.py`) redoes them with other inputs and shows it. A state is kept only when a rollback could come back to it (the next frame runs on a prediction, or this one did
-  and its inputs are not all in). It keeps cap + 2 states plus one for timing, each about 40 MB (47 MB with 8 monsters): about
-  200 MB at cap 2, 240 MB at cap 3, 420 MB at cap 6 (about 57 MB a state and 510 MB at cap 6 with 16 monsters). At the start it asks
+  and its inputs are not all in). It keeps cap + 1 + k states (k: the frames a wrong stick may wait, 1 by default) plus one for
+  timing, each about 40 MB (47 MB with 8 monsters): about 200 MB at cap 2, 240 MB at cap 3, 420 MB at cap 6 (about 57 MB a state and
+  510 MB at cap 6 with 16 monsters), one or two states more at k 2 or 3. At the start it asks
   the allocator for those states at 64 MB each and keeps their room: a device short of memory runs with a smaller cap, or without
   rollback (`[rollback] room for N state(s)`), instead of failing mid-fight at a save (`wotm_prediction.hpp` `blocksThatFit`).
 - **Pages written:** the RAM in a kept state is copied in 4 KB pages, and a save or a restore copies only the pages written since

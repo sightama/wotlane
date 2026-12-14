@@ -30,10 +30,14 @@ Hook g_execute{fn::execute__13AiActionTupleR2Ai}, g_deactivate{fn::deactivate__1
 
 int field(uint8_t *rdram) { return static_cast<int32_t>(rd32(rdram, kFieldCount)); }
 
+int slotOfMonsterPtr(uint32_t m)
+{
+    return wotm::bigfight::slotOfAddr(wotm_split4::kGame, m, wotm::bigfight::kMaxSlots24, wotm_bigfight::past16Active());
+}
+
 int slotOf(uint8_t *rdram, uint32_t ai)
 {
-    const uint32_t m = rd32(rdram, ai) & 0x1FFFFFFFu;
-    return m >= kSlots ? int((m - kSlots) / kSlotStride) : -1;
+    return slotOfMonsterPtr(rd32(rdram, ai));
 }
 
 const char *nameOf(uint8_t *rdram, uint32_t tuple)
@@ -80,8 +84,8 @@ void brainHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t ai = GPR_U32(ctx, 5) & 0x1FFFFFFFu;
         const int s = slotOf(rdram, ai), now = field(rdram);
-        static int s_last[16] = {};
-        if (s >= 0 && s < 16 && now - s_last[s] >= 600)
+        static int s_last[wotm::bigfight::kMaxSlots24] = {};
+        if (s >= 0 && s < int(wotm::bigfight::kMaxSlots24) && now - s_last[s] >= 600)
         {
             s_last[s] = now;
             char buf[96];
@@ -91,7 +95,7 @@ void brainHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
                 const uint32_t o = rd32(rdram, ai + 4 + 4 * i) & 0x1FFFFFFFu;
                 if (!o)
                     break;
-                k += std::snprintf(buf + k, sizeof buf - k, " m%d", o >= kSlots ? int((o - kSlots) / kSlotStride) : -1);
+                k += std::snprintf(buf + k, sizeof buf - k, " m%d", slotOfMonsterPtr(o));
                 if (k >= int(sizeof buf) - 8)
                     break;
             }

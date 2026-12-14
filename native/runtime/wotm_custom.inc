@@ -55,12 +55,13 @@ namespace wotm_custom
         }
         // outside the adventure, every boss slot (a CPU boss stays visible too); in the adventure, only the players' slots
         const bool adventure = READ32(kGameObj + kGameMode) == 1u;
-        const uint32_t slots = std::min(16u, READ32(kGameObj + kNumSlots));
-        Saved saved[16];
+        const uint32_t cap = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+        const uint32_t slots = std::min(cap, READ32(kGameObj + kNumSlots));
+        Saved saved[wotm::bigfight::kMaxSlots24];
         int n = 0;
         for (uint32_t i = 0; i < slots; ++i)
         {
-            const uint32_t m = kGameObj + kSlots + i * kSlotStride;
+            const uint32_t m = wotm::bigfight::slotAddr(kGameObj, i);
             if (!bossType(READ32(m + kTypeBits)) || (adventure && !isPlayerSlot(rdram, ctx, runtime, m)))
                 continue;
             Saved &s = saved[n++];
@@ -81,8 +82,8 @@ namespace wotm_custom
             // Cerebulon: Goliath's AI (Ai::updateAssBoss) needs the points of its own stage
             bool cpu = false;
             const uint32_t bits = READ32(s.m + kTypeBits);
-            for (uint32_t i = 0; i < 12 && !cpu && (bits == kJelly || bits == kFinal); ++i)
-                cpu = READ32(kGameObj + kMonsters + 4 * (4 + i)) == s.m;
+            for (uint32_t i = 0; i < cap - 4u && !cpu && (bits == kJelly || bits == kFinal); ++i)
+                cpu = READ32(wotm::bigfight::monsterEntryAddr(kGameObj, 4u + i)) == s.m;
             const bool player = isPlayerSlot(rdram, ctx, runtime, s.m);
             if (!player && !cpu)
                 continue;   // loaded but with no AI yet: retail hides it until its own SetAIMonster
@@ -451,7 +452,8 @@ namespace wotm_custom
     // Nearest living, active monster (m_playerNum 1 or 2) in another slot to `m`, at most `maxDist` away; 0 if none
     uint32_t nearestEnemy(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t m, float maxDist, float *dist)
     {
-        const uint32_t cs = READ32(m + kCs), slots = std::min(16u, READ32(kGameObj + kNumSlots));
+        const uint32_t cap = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+        const uint32_t cs = READ32(m + kCs), slots = std::min(cap, READ32(kGameObj + kNumSlots));
         if (!cs)
             return 0;
         float p[3], q[3], best = maxDist * maxDist;
@@ -459,7 +461,7 @@ namespace wotm_custom
         std::memcpy(p, rdram + ((cs + kTrans) & 0x01FFFFFFu), 12);
         for (uint32_t i = 0; i < slots; ++i)
         {
-            const uint32_t o = kGameObj + kSlots + i * kSlotStride, ocs = READ32(o + kCs), pn = READ32(o + kPlayerNum);
+            const uint32_t o = wotm::bigfight::slotAddr(kGameObj, i), ocs = READ32(o + kCs), pn = READ32(o + kPlayerNum);
             if (o == m || !ocs || (pn != 1u && pn != 2u) || READ8(o + kDead))
                 continue;
             std::memcpy(q, rdram + ((ocs + kTrans) & 0x01FFFFFFu), 12);

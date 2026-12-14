@@ -930,9 +930,9 @@ void okToUnifyHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             applyLayout(rdram, ctx, runtime);
         return;
     }
-    const uint32_t slots = std::min<uint32_t>(rd32(rdram, kNumSlots), 16u);
+    const uint32_t slots = std::min<uint32_t>(rd32(rdram, kNumSlots), wotm_split4::slotCap());
     for (uint32_t i = 0; i < slots; ++i)
-        wr32(rdram, kSlots + kSlotStride * i + kCamUnify, 0u);
+        wr32(rdram, wotm_split4::slotAt(i) + kCamUnify, 0u);
     applyLayout(rdram, ctx, runtime);
     ctx->pc = GPR_U32(ctx, 31);
 }

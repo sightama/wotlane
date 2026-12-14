@@ -89,6 +89,12 @@ namespace wotm_split4
             FAST_WRITE32(costume(i), v);
     }
     uint32_t camera(int v) { return kCameras + kCamStride * uint32_t(v); }
+    // Slots and m_monsters entries: 24 in a past-16 fight (16..23 live on wotm::bigfight's table), 16 otherwise
+    uint32_t slotCap() { return wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots; }
+    uint32_t slotAt(uint32_t i) { return wotm::bigfight::slotAddr(kGame, i); }
+    uint32_t monsterAt(uint32_t i) { return wotm::bigfight::monsterEntryAddr(kGame, i); }
+    // m_monsters entries the start-point checks walk: all 24 in a past-16 fight, the first 12 otherwise
+    int startScan() { return wotm_bigfight::past16Active() ? int(wotm::bigfight::kMaxSlots24) : 12; }
 
     // Calls a game function with the context saved (like callTakeDamage): a0, a1 integers, f12 and f13 float
     void callGuest(PS2Runtime::RecompiledFunction fn, uint32_t addr, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t a0,
@@ -348,9 +354,9 @@ namespace wotm_split4
             for (unsigned &n : g_hudCalls)
                 n = 0;
         }
-        const uint32_t slots = std::min<uint32_t>(FAST_READ32(kNumSlots), 16u);
+        const uint32_t slots = std::min<uint32_t>(FAST_READ32(kNumSlots), slotCap());
         for (uint32_t i = 0; i < slots; ++i)
-            FAST_WRITE32(kSlots + kSlotStride * i + kCamUnify, 0);
+            FAST_WRITE32(slotAt(i) + kCamUnify, 0);
         if (FAST_READ32(kUnified))
             g_wasUnified = true;
         else if (g_wasUnified)
@@ -378,11 +384,12 @@ namespace wotm_split4
             // player = one of m_monsters[0..3] (SetPlayerMonster already stored it); m_playerNum is no use: with WOTM_AIVSAI the player
             // also has 2
             const uint32_t slot = GPR_U32(ctx, 6);
-            const uint32_t m = kSlots + kSlotStride * slot;
+            const uint32_t maxSlots = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : 16u;
+            const uint32_t m = slot < maxSlots ? wotm::bigfight::slotAddr(kGame, slot) : 0u;
             bool player = false;
             for (uint32_t i = 0; i < 4; ++i)
                 player = player || FAST_READ32(kMonsters + 4u * i) == m;
-            if (slot < 16u && !player)
+            if (slot < maxSlots && !player)
             {
                 FAST_WRITE32(m + kCameraView, 3u);
                 ctx->pc = GPR_U32(ctx, 31);
@@ -394,21 +401,29 @@ namespace wotm_split4
 
     // Players 3 and 4 onto the AI path (load) and back (InitPlayers). The AIs shift by extra positions; m_costume[2 + j] goes up to
     // index 11 (0x2C0C, before m_mode): at most 10 between extra players and AIs, 14 in a big fight (wotm_bigfight.inc: entry 12 is
-    // m_mode and never written, 13 to 16 are borrowed Shell words).
+    // m_mode and never written, 13 to 16 are borrowed Shell words), or 22 in a past-16 fight (wotm_bigfight::g_past16Costumes holds
+    // all AI-path costumes and guest m_costume is never written at or past index 12).
     void toLoadLayout(uint8_t *rdram)
     {
         const int n = static_cast<int32_t>(FAST_READ32(kNumPlayers)), extra = n - 2;
-        int ais = std::clamp(static_cast<int32_t>(FAST_READ32(kNumAIs)), 0, (wotm_bigfight::active() ? 14 : 10) - extra);
+        const bool past16 = wotm_bigfight::past16Armed();
+        const int aiPathCap = past16 ? int(wotm::bigfight::kMaxSlots24) - 2 : (wotm_bigfight::active() ? 14 : 10);
+        int ais = std::clamp(static_cast<int32_t>(FAST_READ32(kNumAIs)), 0, aiPathCap - extra);
         for (int j = ais - 1; j >= 0; --j)
         {
             FAST_WRITE32(sel(4 + j + extra), FAST_READ32(sel(4 + j)));
-            setCostume(rdram, 2 + j + extra, FAST_READ32(costume(2 + j)));
+            if (!past16)
+                setCostume(rdram, 2 + j + extra, FAST_READ32(costume(2 + j)));
+            else if (2 + j + extra < 12)
+                setCostume(rdram, 2 + j + extra, FAST_READ32(costume(2 + j)));
         }
         for (int k = 0; k < extra; ++k)
         {
             FAST_WRITE32(sel(4 + k), FAST_READ32(sel(2 + k)));
             setCostume(rdram, 2 + k, g_extraCostume[k]);
         }
+        if (past16)
+            wotm_bigfight::past16ToLoadLayout(extra, g_extraCostume);
         FAST_WRITE32(kNumPlayers, 2u);
         FAST_WRITE32(kNumAIs, uint32_t(ais + extra));
         g_loadExtra = extra;
@@ -417,18 +432,25 @@ namespace wotm_split4
     void toPlayLayout(uint8_t *rdram)
     {
         const int extra = g_loadExtra, ais = std::max(0, static_cast<int32_t>(FAST_READ32(kNumAIs)) - extra);
+        const bool past16 = wotm_bigfight::past16Armed();
         for (int k = 0; k < extra; ++k)
             FAST_WRITE32(sel(2 + k), FAST_READ32(sel(4 + k)));
         for (int j = 0; j < ais; ++j)
         {
             FAST_WRITE32(sel(4 + j), FAST_READ32(sel(4 + j + extra)));
-            setCostume(rdram, 2 + j, FAST_READ32(costume(2 + j + extra)));
+            if (!past16)
+                setCostume(rdram, 2 + j, FAST_READ32(costume(2 + j + extra)));
+            else if (2 + j < 12)   // the load layout left entries 12 and up unwritten: the play value comes from the side table
+                setCostume(rdram, 2 + j, wotm_bigfight::past16PlayCostume(j));
         }
         for (int k = 0; k < extra; ++k)
         {
             FAST_WRITE32(sel(4 + ais + k), 0u);
-            setCostume(rdram, 2 + ais + k, 0u);
+            if (!past16 || 2 + ais + k < 12)
+                setCostume(rdram, 2 + ais + k, 0u);
         }
+        if (past16)
+            wotm_bigfight::past16ToPlayLayout();
         FAST_WRITE32(kNumPlayers, uint32_t(2 + extra));
         FAST_WRITE32(kNumAIs, uint32_t(ais));
         g_loadExtra = 0;
@@ -934,17 +956,17 @@ namespace wotm_split4
             return;
         }
         int32_t killer = -1;
-        const uint32_t slots = std::min<uint32_t>(FAST_READ32(kNumSlots), 16u);
+        const uint32_t slots = std::min<uint32_t>(FAST_READ32(kNumSlots), slotCap());
         for (uint32_t i = 0; i < slots && killer < 0; ++i)
         {
-            const uint32_t s = kSlots + kSlotStride * i;
+            const uint32_t s = slotAt(i);
             const uint32_t by = FAST_READ32(s + kKiller) & 0x1FFFFFFFu;
             if (FAST_READ8(s + kDead) && by && !FAST_READ8(by + kDead))
                 killer = static_cast<int32_t>(FAST_READ32(by + kMonsterNum));
         }
         const int32_t target = static_cast<int32_t>(FAST_READ32(kShell + 0x2A44));   // m_killTarget
-        if (target > 0 && killer >= 0 && killer < 16 &&
-            static_cast<int32_t>(FAST_READ32(kSlots + kSlotStride * uint32_t(killer) + kWins)) >= target)
+        if (target > 0 && killer >= 0 && uint32_t(killer) < slotCap() &&
+            static_cast<int32_t>(FAST_READ32(slotAt(uint32_t(killer)) + kWins)) >= target)
         {
             // displayDialog is modal (runs frames and yields to the scheduler until the choice): called as a tail call, with the ra of whoever called
             // Evaluate. Through callGuest (ra 0) its resume went back to pc 0 at the end and the game thread died ("play again")
@@ -955,11 +977,11 @@ namespace wotm_split4
             return;
         }
         const int players = splitPlayers(rdram), ais = static_cast<int32_t>(FAST_READ32(kGame + 0x1203E0));
-        for (int i = 0; i < 4 + ais; ++i)
+        for (int i = 0; i < 4 + ais && uint32_t(i) < slotCap(); ++i)
         {
             if (i >= players && i < 4)
                 continue;
-            const uint32_t m = FAST_READ32(kMonsters + 4u * uint32_t(i)) & 0x1FFFFFFFu;
+            const uint32_t m = FAST_READ32(monsterAt(uint32_t(i))) & 0x1FFFFFFFu;
             if (!m || !(rdF(rdram, m + kHealth) <= 0.f))
                 continue;
             const uint32_t fn = i < 4 ? kPlayerInit : kAiInit;   // WOTM_AIVSAI's (playerInit -> aiInit) applies: looked up each time
@@ -990,10 +1012,10 @@ namespace wotm_split4
     // Some other m_monsters entry within 120 (on the ground plane) of m_monsters[who]
     bool nearOther(uint8_t *rdram, int who)
     {
-        const uint32_t m = FAST_READ32(kMonsters + 4u * uint32_t(who)) & 0x1FFFFFFFu, cs = m ? FAST_READ32(m + 0xC) & 0x1FFFFFFFu : 0u;
-        for (int j = 0; j < 12 && cs >= 0x1000u; ++j)
+        const uint32_t m = FAST_READ32(monsterAt(uint32_t(who))) & 0x1FFFFFFFu, cs = m ? FAST_READ32(m + 0xC) & 0x1FFFFFFFu : 0u;
+        for (int j = 0, n = startScan(); j < n && cs >= 0x1000u; ++j)
         {
-            const uint32_t o = FAST_READ32(kMonsters + 4u * uint32_t(j)) & 0x1FFFFFFFu, ocs = o ? FAST_READ32(o + 0xC) & 0x1FFFFFFFu : 0u;
+            const uint32_t o = FAST_READ32(monsterAt(uint32_t(j))) & 0x1FFFFFFFu, ocs = o ? FAST_READ32(o + 0xC) & 0x1FFFFFFFu : 0u;
             if (j == who || ocs < 0x1000u)
                 continue;
             const float dx = rdF(rdram, ocs + 0x10) - rdF(rdram, cs + 0x10), dy = rdF(rdram, ocs + 0x14) - rdF(rdram, cs + 0x14);
@@ -1050,8 +1072,8 @@ namespace wotm_split4
             logPointLists(rdram);
         }
         int who = -1;
-        for (int i = 0; i < 12 && who < 0; ++i)
-            if ((FAST_READ32(kMonsters + 4u * uint32_t(i)) & 0x1FFFFFFFu) == m)
+        for (int i = 0, n = startScan(); i < n && who < 0; ++i)
+            if ((FAST_READ32(monsterAt(uint32_t(i))) & 0x1FFFFFFFu) == m)
                 who = i;
         const int32_t humanPoints = static_cast<int32_t>(FAST_READ32(kPointTypes + 16u + 4u));   // list 1
         // co-op campaign (mode 1): list 2 is the AIs'; wotm_coop.inc puts the players beside player 1
@@ -1068,17 +1090,7 @@ namespace wotm_split4
         // corners, with the same free-point test).
         if (ra && ctx->pc == ra && who >= 0 && !coop && splitPlayers(rdram))
         {
-            const uint32_t cs = FAST_READ32(m + 0xC) & 0x1FFFFFFFu;
-            bool near = false;
-            for (int j = 0; j < 12 && cs >= 0x1000u && !near; ++j)
-            {
-                const uint32_t o = FAST_READ32(kMonsters + 4u * uint32_t(j)) & 0x1FFFFFFFu, ocs = o ? FAST_READ32(o + 0xC) & 0x1FFFFFFFu : 0u;
-                if (j == who || ocs < 0x1000u)
-                    continue;
-                const float dx = rdF(rdram, ocs + 0x10) - rdF(rdram, cs + 0x10), dy = rdF(rdram, ocs + 0x14) - rdF(rdram, cs + 0x14);
-                near = dx * dx + dy * dy < 120.f * 120.f;
-            }
-            if (near)
+            if (nearOther(rdram, who))
             {
                 const uint32_t inits = FAST_READ32(m + kNumInits), pn = FAST_READ32(m + kPlayerNum);
                 FAST_WRITE32(m + kNumInits, 0u);
