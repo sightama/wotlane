@@ -3,15 +3,18 @@
 
 // In the page, before anything: wraps the WebGL2 methods that answer synchronously and counts them in window.wotmGlCalls
 // ({calls: {method: {n, ms}}, pnames: {name: n}, callers: {frame: n}}). One call in `sampleEvery` records its caller: the first stack
-// frame outside this wrapper and the browser's GL bindings (with a page built with wasm names, a game function)
-export function glCallsInit(sampleEvery) {
-  const methods = ['getParameter', 'getError', 'readPixels', 'getShaderParameter', 'getProgramParameter', 'checkFramebufferStatus',
+// frame outside this wrapper and the browser's GL bindings (with a page built with wasm names, a game function). With `all`, every
+// WebGL2 method is counted, not only those that answer synchronously: how many calls of each kind a redraw makes
+export function glCallsInit({ sampleEvery, all = false }) {
+  const sync = ['getParameter', 'getError', 'readPixels', 'getShaderParameter', 'getProgramParameter', 'checkFramebufferStatus',
     'getUniformLocation', 'getAttribLocation', 'getBufferSubData', 'clientWaitSync', 'getQueryParameter', 'getExtension', 'isEnabled'];
   const s = window.wotmGlCalls = { calls: {}, pnames: {}, callers: {} };
   const proto = window.WebGL2RenderingContext && window.WebGL2RenderingContext.prototype;
   if (!proto) return;
   const names = {};   // GL enum value -> name, from the constants on the prototype
   for (const k of Object.keys(window.WebGL2RenderingContext)) if (typeof window.WebGL2RenderingContext[k] === 'number') names[window.WebGL2RenderingContext[k]] ??= k;
+  const methods = all ? Object.getOwnPropertyNames(proto).filter((m) => m !== 'constructor' && typeof Object.getOwnPropertyDescriptor(proto, m).value === 'function')
+    : sync;
   let seen = 0;
   for (const m of methods) {
     const orig = proto[m];
