@@ -2,9 +2,11 @@
 // ABOUTME: that hands the jobs over) finishes it once: every job runs, then it is joined. The server copy records its thin streams on one.
 #pragma once
 
-#include <cassert>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -23,13 +25,15 @@ template <class Job> class OrderedWorker
 {
 public:
     OrderedWorker(std::function<void(Job &)> work, uint32_t behind) : work_(std::move(work)), behind_(behind ? behind : 1) {}
-    ~OrderedWorker() { stop(); }   // at exit, from whatever thread exits: the owner hands nothing over by then
+    // Precondition: the owner is done with it, its thread ended or the one destroying it. The copy's worker is a function static, destroyed
+    // at exit by the thread that exits, the game thread (the owner) or the main thread once the game thread has ended
+    ~OrderedWorker() { stop(); }
     OrderedWorker(const OrderedWorker &) = delete;
     OrderedWorker &operator=(const OrderedWorker &) = delete;
 
     void push(uint32_t frame, Job &&j)
     {
-        assert(owned());
+        mustOwn("push");
         if (finished_)
         {
             work_(j);
@@ -47,7 +51,9 @@ public:
 
     void finish()
     {
-        assert(owned() && !finished_);
+        mustOwn("finish");
+        if (finished_)
+            fail("finish called twice");
         stop();
     }
 
@@ -63,12 +69,18 @@ public:
     }
 
 private:
-    // the calling thread owns the worker (the first one to call makes itself its owner)
-    bool owned()
+    // the calling thread owns the worker (the first one to call claims it); any other ends the process: two owners would race on it
+    void mustOwn(const char *what)
     {
-        if (owner_ == std::thread::id{})
-            owner_ = std::this_thread::get_id();
-        return owner_ == std::this_thread::get_id();
+        std::thread::id none{};
+        const std::thread::id me = std::this_thread::get_id();
+        if (!owner_.compare_exchange_strong(none, me) && none != me)
+            fail(what);
+    }
+    [[noreturn]] static void fail(const char *what)
+    {
+        std::fprintf(stderr, "[OrderedWorker] %s from a thread that is not its owner, or out of order\n", what);
+        std::abort();
     }
     void stop()
     {
@@ -114,7 +126,7 @@ private:
     std::condition_variable work_cv_, room_;
     std::deque<std::pair<uint32_t, Job>> queue_;
     std::thread thread_;
-    std::thread::id owner_;
+    std::atomic<std::thread::id> owner_{};
     uint32_t runningFrame_ = 0;
     uint64_t done_ = 0;
     bool running_ = false, stopping_ = false;

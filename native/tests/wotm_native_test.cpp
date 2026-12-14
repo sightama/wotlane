@@ -94,6 +94,10 @@
 #else
 #include <unistd.h>
 #endif
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <csignal>
+#include <sys/wait.h>
+#endif
 
 namespace
 {
@@ -11614,12 +11618,13 @@ TEST(ordered_worker_runs_every_job_in_order_and_finish_joins)
         w.push(static_cast<uint32_t>(f), Job{f, {}});
     w.finish();
     std::vector<int> atFinish;
+    std::thread::id onAtFinish;
     {
         std::lock_guard<std::mutex> lk(ranM);
-        atFinish = ran;
+        atFinish = ran, onAtFinish = on;
     }
     CHECK(atFinish.size() == 100u && std::is_sorted(atFinish.begin(), atFinish.end()) && atFinish.front() == 1 && atFinish.back() == 100);
-    CHECK(on != main && on != std::thread::id{});
+    CHECK(onAtFinish != main && onAtFinish != std::thread::id{});
     CHECK(w.done() == 100u && w.left() == 0u);
 }
 
@@ -11643,6 +11648,58 @@ TEST(ordered_worker_stays_within_its_frames_behind)
     w.finish();
     CHECK(worst == 1);
 }
+
+// Frame 0 is a frame like any other: with behind 1, nothing past the frame running is handed over, from frame 0 on
+TEST(ordered_worker_holds_frame_0_like_any_other)
+{
+    using ordered_worker_test::Job;
+    std::atomic<int> lastPushed{-1}, worst{0};
+    wotm::OrderedWorker<Job> w(
+        [&](Job &j) {
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+            worst = std::max(worst.load(), lastPushed.load() - j.frame);
+        },
+        1);
+    for (int f = 0; f <= 20; ++f)
+    {
+        w.push(static_cast<uint32_t>(f), Job{f, {}});
+        lastPushed = f;
+    }
+    w.finish();
+    CHECK(worst == 0 && w.done() == 21u);
+}
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+// A second thread that hands a job over ends the process with a message, in a release build too (in a child process, its message read
+// back through a pipe)
+TEST(ordered_worker_ends_the_process_when_a_second_thread_uses_it)
+{
+    using ordered_worker_test::Job;
+    int out[2];
+    CHECK(pipe(out) == 0);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        dup2(out[1], 2);
+        close(out[0]);
+        wotm::OrderedWorker<Job> w([](Job &) {}, 2);
+        w.push(1, Job{1, {}});
+        std::thread other([&] { w.push(2, Job{2, {}}); });
+        other.join();
+        _exit(0);   // not reached: the push from `other` aborts
+    }
+    close(out[1]);
+    std::string said;
+    char buf[256];
+    for (ssize_t n; (n = read(out[0], buf, sizeof buf)) > 0;)
+        said.append(buf, static_cast<size_t>(n));
+    close(out[0]);
+    int status = 0;
+    waitpid(child, &status, 0);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    CHECK(said.find("[OrderedWorker] push from a thread that is not its owner") != std::string::npos);
+}
+#endif
 
 // A job's payload is gone before the producer may hand over the next frame: with behind 1, when a push returns only the job just
 // handed over is alive
