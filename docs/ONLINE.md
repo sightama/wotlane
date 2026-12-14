@@ -708,7 +708,12 @@ lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Desig
   not keep up" (`event=dropped reason=behind_clock`): a stopped game, a long background tab, a device slower than real time. The page
   (`web/world.js` `fellBehind`) then rejoins the running fight by itself, a fresh state from the server's copy, at most once a minute per
   tab ("Your device fell behind the fight. Rejoining."), and the same after a drop-in that could not catch up; a second fall within the
-  minute says to close other apps and tabs (the first to join an empty world can turn Bots off).
+  minute says to close other apps and tabs (the first to join an empty world can turn Bots off). A member whose client can play on the
+  stream (`HELLO promote=1`, wire level 12) in a fight whose copy runs with thin streams is demoted instead (`Server::demote`,
+  `event=demoted`): the server sends it `Demote{frame}` and its seat becomes a thin player's from there (no leave, no bot, no score
+  change; it samples on a thin player's schedule, its hashes count for nothing), still promotable once its game is back at the sealed
+  frames (`Promote`, checked as a joiner's). Demoted again within 30 s of the last time, it stays on the stream for the rest of the fight
+  (a `Promote` is ignored). A demoted member that cannot keep even a thin player's schedule is taken out as above.
 - **The member's game** (`MatchClient` with `ClientConfig::clock`): its own samples are proposals sent to the server, its own seat's
   inputs in the timeline are the sealed ones, and `prediction(player, frame)` predicts its own seat by what it proposed for that frame.
   The sealed frames pace the game (`wotm_sync::clockBehind`): the vsync pacing wait is skipped while the next frame is already sealed,

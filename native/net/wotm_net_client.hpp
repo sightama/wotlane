@@ -152,6 +152,9 @@ namespace wotm_net
         // state and catches up hidden: its game holds the sealed frames, so from `frame` its seat is a member that runs the game (its
         // hashes are checked from there)
         void promote(uint32_t frame);
+        // the frame the server last moved this member's seat to the stream from (proto::Demote: its game fell behind the clock), kNoFrame
+        // if never: it samples on a thin player's schedule (sampleDue) and draws the copy's stream of its seat until it promotes again
+        uint32_t demotedAt() const;
 
     private:
         using Clock = std::chrono::steady_clock;
@@ -211,6 +214,7 @@ namespace wotm_net
         std::vector<uint8_t> snapshot_;
         bool snapshotDone_ = false;
         uint32_t takeover_ = kNoFrame;
+        uint32_t demoted_ = kNoFrame;   // the frame its seat last went to the stream from (proto::Demote)
         uint32_t budget_ = 0;
         std::vector<bool> away_;                        // per player, from the server's Away messages
         bool dirty_ = false;

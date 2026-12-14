@@ -934,6 +934,7 @@ namespace wotm_net
         s.halfRate = c.halfRate;
         s.thin = thinPlayerFor(m, c, static_cast<size_t>(seat), true), s.sceneSeat = static_cast<uint8_t>(seat);   // a thin player takes the seat with no state
         s.promote = s.thin && !c.thin;   // a stream-first joiner: thin until its game holds the sealed frames (onPromote)
+        s.streamable = c.promote && c.wire >= proto::kWireStreamFirst;
         s.rtt = {}, s.budget = 0;   // the new holder's figures are its own
         if (s.away)
             setAway(m, seat, false);
@@ -952,8 +953,9 @@ namespace wotm_net
         const size_t k = static_cast<size_t>(&s - m.slots.data());
         s.joiner = false;
         s.joined = false;
-        s.thin = s.promote = false;
+        s.thin = s.promote = s.streamable = false;
         s.promotedFrom = 0;
+        s.demotedAt = {};
         s.scenePack.reset(), s.packSeat = 0xFF, s.sceneOut.clear(), s.scenePart = 0, s.sceneFrame = kNoFrame;   // its next holder's frames start alone
         s.ownFrom = s.stateSent = s.hashFrom = s.lastHash = 0;
         s.hasState = false;
@@ -1045,6 +1047,34 @@ namespace wotm_net
             from, ms);
         diagEvent(l, "event=promoted player=" + s.name + " seat=" + std::to_string(si) + " frame=" + std::to_string(from) +
                          " ms=" + std::to_string(ms));
+    }
+
+    bool Server::demote(Match &m, size_t si, double behindS)
+    {
+        Slot &s = m.slots[si];
+        auto &c = m.clock;
+        if (!s.streamable || s.thin || !cfg_.thinStream || !m.clock.on || cfg_.spectateDelayMs > 0 || !refereeOf(m) || si >= proto::kSceneSeats)
+            return false;
+        const Clock::time_point now = Clock::now();
+        const bool again = s.demotedAt != Clock::time_point{} && now - s.demotedAt < std::chrono::milliseconds(kRedemoteMs);
+        // its game holds a state of its own (it can be promoted back once it is at the sealed frames), its hashes count for nothing
+        // while it is on the stream, and it is judged as a thin player from now (a grace before, as for one that just started)
+        s.thin = true;
+        s.promote = !again;
+        s.hasState = true;
+        s.joiner = false;
+        s.joinerHashes.clear();
+        s.sceneSeat = static_cast<uint8_t>(si);
+        s.demotedAt = now;
+        c.ranSince[si] = now;
+        send(s.peer, proto::kControl, proto::encode(proto::Demote{c.sealed}), true);
+        const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+        log("lobby %s: %s is %.1f s behind the server clock: on the stream of its seat from frame %u%s", l.code.c_str(), s.name.c_str(), behindS,
+            c.sealed, again ? " for the rest of the fight (again within 30 s)" : "");
+        char ev[96];
+        std::snprintf(ev, sizeof ev, " frame=%u behind_s=%.1f again=%d", c.sealed, behindS, again ? 1 : 0);
+        diagEvent(l, "event=demoted player=" + s.name + ev);
+        return true;
     }
 
     void Server::checkJoiner(Match &m, int si)
@@ -2978,6 +3008,7 @@ namespace wotm_net
             s.via = c.path;
             s.halfRate = c.halfRate;
             s.thin = thinPlayerFor(*m, c, static_cast<size_t>(i), false);
+            s.streamable = c.promote && c.wire >= proto::kWireStreamFirst;
             if (s.thin)   // no game, no hashes: never in the quorum
                 s.hashFrom = kNoFrame, s.sceneSeat = static_cast<uint8_t>(i);
             m->monsters[static_cast<size_t>(i)] = c.pick.text();
@@ -4934,6 +4965,11 @@ namespace wotm_net
             if (now - c.behindSince[i] < std::chrono::milliseconds(cfg_.clockBehindMs))
                 continue;
             const double behindS = (c.sealed - next) * proto::frameMs(m.step) / 1000.0;
+            if (demote(m, i, behindS))
+            {
+                c.behindSince[i] = {};
+                continue;
+            }
             char why[200];
             std::snprintf(why, sizeof why, "you were taken out of the match: your device or connection could not keep up (your game was %.1f s "
                           "behind the fight; the others play on)", behindS);
