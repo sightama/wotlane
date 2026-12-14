@@ -41,7 +41,8 @@ struct PropEnv
     PropReadFn readFile;                                      // reads <mod>/props/<model>/<file>
     std::vector<uint32_t> texIds;                             // texIds in the stage's .TEX
     std::array<std::pair<uint32_t, uint32_t>, 15> bins{};     // VRAM bins: {count, bytes} (texAllBins)
-    uint32_t nextOwnTex = 0;                                  // first free texId for own textures (0: max(texIds) + 1)
+    // First free texId for own textures (0: max(texIds) + 1). Assumes no .TEX/.RTX loads later during the same stage.
+    uint32_t nextOwnTex = 0;
     uint32_t texInfoAddr = 0;                                 // guest address of texInfo[1000] (0: skip texInfo and packet bin bits)
 };
 
@@ -72,6 +73,11 @@ struct Result
     std::vector<OwnTex> ownTex;             // own textures placed by "props" (for wotmPropTexture)
     uint32_t arenaTop = kArena;             // the arena's first free byte
 };
+
+// texIds of the loaded stage .TEX (file 0 in FileView) and the largest texId across all loaded .TEX and .RTX files in guest RAM
+// (both retail 14-slot fileStatus and bigfight 32-slot FileTable). Used by the runtime to populate PropEnv::texIds and nextOwnTex.
+std::vector<uint32_t> loadedTexIds(const uint8_t *ram);
+uint32_t maxLoadedTexId(const uint8_t *ram);
 
 // Applies `patch` (a parsed levels/<STAGE>.json) to the stage image at kBase in `ram` (the runtime's guest RAM, or a buffer of the
 // 64 MB layout in the tests). Allocations start at kArena; every byte from kArena to the end of arenaTop's 4 KB page is written
