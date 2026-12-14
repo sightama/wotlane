@@ -686,7 +686,7 @@ namespace wotm_sync
         if (g_net->waitFrame(frame, 0))
             return;
         const auto t0 = std::chrono::steady_clock::now();
-        const bool hiddenThin = wotmThinActive();
+        const bool hiddenThin = wotmStreamFirstHidden();
         if (!hiddenThin)
             wotm_netstatus::g_waiting = true;
         bool shown = false;
@@ -803,7 +803,7 @@ namespace wotm_sync
                 g_netBlocks[kBlocks + b] = wotm::memhash::upperBlock(ram, b);
         }
         g_netUpperWhole = g_netUpperWhole && ram.ranges;
-        if (k != kNetHashFrames - 1u || index + 1u - kNetHashFrames < g_netHashFrom || wotmThinActive())   // stale window, or stream-first before promotion
+        if (k != kNetHashFrames - 1u || index + 1u - kNetHashFrames < g_netHashFrom || wotmStreamFirstHidden())   // stale window, or stream-first before promotion
             return;
         g_netHash = wotm::memhash::foldRange(g_netHash, ram, wotm::bigfight::kExtraSlots, wotm::bigfight::kPast16TablePageEnd);
         NetWindow &w = g_netWindows[(index / kNetHashFrames) & 1u];
@@ -952,7 +952,6 @@ namespace wotm_sync
             if (const char *d = std::getenv("WOTM_INPUTDELAY"); d && *d)
                 g_inputDelay = static_cast<uint32_t>(std::clamp(std::atoi(d), 0, 30));
             g_inputs = wotm_net::InputTimeline(kControllers, g_inputDelay);
-            if (!wotmThinActive())
             sampleInputs(0);
             std::fprintf(stderr, "[sync] input delay: %u frame(s)\n", g_inputDelay);
         }
@@ -1005,8 +1004,7 @@ namespace wotm_sync
         g_inputs = wotm_net::InputTimeline(kControllers, g_inputDelay);
         for (const InputRecord &r : g_inputPlay)
             g_inputs.set(static_cast<int>(r.controller), r.index, r.state);
-        if (!wotmThinActive())
-            sampleInputs(0);
+        sampleInputs(0);
     }
 
     // WOTM_STATEHASH and WOTM_STATEDUMP: the state of frame `index` (the game's 32 MB at `ram.data`, plus any past-16 native table
@@ -1108,10 +1106,10 @@ namespace wotm_sync
             // in a turbo fight that is 1 vsync for 2 fields, so sound keeps its normal speed instead of overfilling the output
             wotmSoundBankChurn(g_index);
             wotmSoundFrame(static_cast<unsigned>(wotm::modifiers::vsyncsPerFrame(g_fixedStep, g_mods)),
-                           !redo && !wotm_dropin::catchingUp() && !wotmThinActive() && !wotmHeadless());
+                           !redo && !wotm_dropin::catchingUp() && !wotmStreamFirstHidden() && !wotmHeadless());
             if (!redo && !(g_net && wotm_rollback::on()))   // a rollback records final frames only (wotm_rollback.inc netFrame)
                 recordInputs(g_index);
-            if (!redo && !wotmThinActive())
+            if (!redo && !wotmStreamFirstHidden())
                 sampleInputs(g_index + 1u);
         }
         const uint32_t index = g_index++;

@@ -70,6 +70,7 @@ namespace wotm_dropin
     clk::time_point g_firstFrameAt;
     clk::time_point g_holdingAt;
     wotm_net::PromoteWatch g_promoteWatch;
+    wotm_net::PromoteRetry g_promoteRetry;
     uint32_t g_restoredFrame = 0;
     constexpr uint32_t kReadyWithin = 6;     // a joiner this close to the newest frame its inputs allow says ready
     constexpr uint32_t kReadyAgain = 15;     // a joiner not seated yet says ready again every this many frames
@@ -286,6 +287,8 @@ namespace wotm_dropin
                 return wotm_sync::netFail(wotm_sync::g_net->message());
             if (g_streamFirst)
             {
+                if (!got && wotm_net::PromoteWatch::waitTimedOut(ms(t0, clk::now())))
+                    return stayThin(rdram, "the fight's state did not arrive in time");
                 if (!wotmThinStep())
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
@@ -326,6 +329,8 @@ namespace wotm_dropin
         wotm_sync::g_netHashFrom = (s.frame / wotm_sync::kNetHashFrames + 1u) * wotm_sync::kNetHashFrames;
         g_gapMark = {g_restoredAt, 0xFFFFFFFFu};
         g_phase = Phase::CatchingUp;
+        if (g_streamFirst)
+            wotmThinPhase(1);
         if (!g_streamFirst)
             wotm_netstatus::g_waiting = false;
         std::fprintf(stderr, "[dropin] restored the state of frame %u: %zu bytes, waited %.0f ms, decode %.1f ms, restore %.1f ms\n", s.frame,
@@ -345,8 +350,9 @@ namespace wotm_dropin
             {
                 const auto now = clk::now();
                 const double secs = ms(g_restoredAt, now) / 1000.0;
-                const double frameMs = 1000.0 / 60.0 * wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods);
+                const double frameMs = wotm_net::PromoteWatch::clockFrameMs(wotm_sync::g_fixedStep);
                 g_phase = Phase::Holding;
+                wotmThinPhase(2);
                 g_holdingAt = now;
                 g_promoteWatch.reset();
                 g_promoteWatch.update(frame, newest, wotm_rollback::window(), ms(g_firstFrameAt, now), frameMs);
@@ -391,12 +397,13 @@ namespace wotm_dropin
     void holdForPromote(uint8_t *rdram, uint32_t frame)
     {
         const auto now = clk::now();
-        const double frameMs = 1000.0 / 60.0 * wotm::modifiers::vsyncsPerFrame(wotm_sync::g_fixedStep, wotm_sync::g_mods);
+        const double frameMs = wotm_net::PromoteWatch::clockFrameMs(wotm_sync::g_fixedStep);
         const uint32_t sealed = wotm_sync::g_net->firstMissing();
         if (g_promoteWatch.update(frame, sealed, wotm_rollback::window(), ms(g_firstFrameAt, now), frameMs) &&
             wotm_sync::g_net->takeoverFrame() != wotm_net::MatchClient::kNoFrame)
         {
             wotm_sync::g_net->promote(frame);
+            g_promoteRetry.arm(ms(g_firstFrameAt, now));
             const unsigned drawn = wotmThinEnd();
             g_phase = Phase::Playing;
             std::fprintf(stderr, "[dropin] stream-first: promoted at frame %u (%.0f ms after first frame, %.0f ms after restore, %u stream frame(s) drawn)\n",
@@ -404,8 +411,10 @@ namespace wotm_dropin
             return;
         }
         wotmThinStep();
-        if (!g_promoteWatch.holding() && ms(g_holdingAt, now) > 2.0 * kGiveUpSec * 1000.0)
-            stayThin(rdram, "this device can't hold the fight's pace");
+        if (wotm_net::PromoteWatch::holdTimedOut(ms(g_holdingAt, now)))
+            stayThin(rdram, wotm_sync::g_net->takeoverFrame() == wotm_net::MatchClient::kNoFrame
+                                ? "the seat takeover never arrived"
+                                : "this device can't hold the fight's pace");
     }
 
     // the server's copy: every seat's kills and deaths from the fight book (wotm_world.inc), sent whenever they change; the server hears
@@ -529,6 +538,23 @@ namespace wotm_dropin
             wotm_netstatus::setMessage("");
             std::fprintf(stderr, "[dropin] seat %d is this player's from frame %u (%.1f s after the restore)\n",
                          wotm_sync::g_net->localPlayer() + 1, t, ms(g_restoredAt, clk::now()) / 1000.0);
+        }
+        if (g_promoteRetry.active())
+        {
+            std::vector<uint8_t> scene;
+            uint32_t sf = 0;
+            uint8_t ss = 0;
+            const bool saw = wotm_sync::g_net->takeScene(sf, scene, &ss);
+            const auto act = g_promoteRetry.poll(saw, ms(g_firstFrameAt, clk::now()));
+            if (act == wotm_net::PromoteRetry::Action::Resend)
+            {
+                std::fprintf(stderr, "[dropin] stream-first: stream still arriving after promote; resending promote at frame %u (retry %u)\n",
+                             frame, g_promoteRetry.retries());
+                wotm_sync::g_net->promote(frame);
+            }
+            else if (act == wotm_net::PromoteRetry::Action::Exhausted)
+                std::fprintf(stderr, "[dropin] stream-first: server still sending stream after %u promote retries; stopping retries\n",
+                             g_promoteRetry.retries());
         }
         answerAsk(frame, false);
     }

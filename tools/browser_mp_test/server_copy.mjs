@@ -40,6 +40,7 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
   --thin-firefox       the thin pages in Firefox instead of --browser (a phone-sized page with touch; Firefox has no mobile mode)
   --copy-exe <program>  what the server runs as its copy (default: the runtime's wotm; tools/linux_copy.sh: the x86-64 Linux build)
   --join-after S       seconds of fight before a joiner page comes (default 30; 0: none): its state must come from the copy alone
+  --join-firefox       the joiner page in Firefox instead of --browser
   --stream-first       with --clock and --join-after: the joiner page uses ?WOTM_STREAMFIRST=1 (starts on the copy's stream, then promotes)
   --run S              seconds of fight after that (default 60)    --delay F  the server's fixed input delay (default 3)
   --server-arg A       one more wotm_server argument (repeatable: --server-arg=--world-monsters --server-arg=16 for a 16-monster world)
@@ -56,6 +57,7 @@ const { values: v } = parseArgs({
     'thin-profile': { type: 'string', default: '0' }, 'thin-throttle': { type: 'string', default: '4' },
     'thin-env': { type: 'string', multiple: true, default: [] },
     'thin-firefox': { type: 'boolean', default: false },
+    'join-firefox': { type: 'boolean', default: false },
     'stream-first': { type: 'boolean', default: false },
     natives: { type: 'string', default: '0' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] },
@@ -477,7 +479,8 @@ try {
   if (joinAfter > 0) {
     await sleep(joinAfter * 1000);
     const joinAt = Date.now();
-    joiner = await joinWorld(await browserFor(v.browser), 'J1', '5', {}, v['stream-first'] ? '&WOTM_STREAMFIRST=1' : '');
+    const joinEngine = v['join-firefox'] ? 'firefox' : v.browser;
+    joiner = await joinWorld(await browserFor(joinEngine), 'J1', '5', {}, v['stream-first'] ? '&WOTM_STREAMFIRST=1' : '');
     const until = Date.now() + 240000;
     let firstFrameMs = null;
     const waitRe = v['stream-first'] ? /J1 in seat \d+ runs the game from frame \d+/ : /J1 takes seat \d+ over/;
@@ -498,12 +501,13 @@ try {
     check('the joiner took its seat', /J1 takes seat \d+ over/.test(text), /J1 takes seat[^\n]*/.exec(text)?.[0] ?? '');
     if (v['stream-first']) {
       const firstLine = /\[thin\] stream-first: first frame \d+ drawn[^\n]*/.exec(joinerLog)?.[0] ?? '';
+      const switchLine = /\[thin\] stream-first: switching to the game[^\n]*/.exec(joinerLog)?.[0] ?? '';
       const promLine = /\[dropin\] stream-first: promoted at frame \d+[^\n]*/.exec(joinerLog)?.[0] ?? '';
       const srvProm = /J1 in seat \d+ runs the game from frame \d+[^\n]*/.exec(text)?.[0] ?? '';
       check('stream-first joiner drew the copy\'s stream before promotion', !!firstLine, firstLine || 'no first frame line');
       check('stream-first joiner promoted to the game', !!promLine && !!srvProm && /event=promoted player=J1 /.test(diagText()),
         `${promLine || 'no client promote'} | ${srvProm || 'no server promote'}`);
-      streamFirstTiming = { firstFrameMs, promotedMs, firstLine, promLine, srvProm };
+      streamFirstTiming = { firstFrameMs, promotedMs, firstLine, switchLine, promLine, srvProm };
     }
     const memberLogs = await Promise.all(players.map((p) => p.gameLog()));
     check('no member uploaded a state', memberLogs.every((l) => !/\[dropin\] sent the state/.test(l)));

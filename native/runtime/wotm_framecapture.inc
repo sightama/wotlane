@@ -289,7 +289,7 @@ void wotmFontDma(const uint8_t *rdram)
     std::vector<wotm::TextQuad> q;
     if (!rdram || !wotm_live::g_font.sent(wotm::Ram{rdram, PS2_RAM_SIZE}, q))
         return;
-    if (wotmThinActive())   // stream-first joiner: the copy's stream owns g_textSent until promotion
+    if (wotmStreamFirstHidden())   // stream-first joiner: the copy's stream owns g_textSent until promotion
         return;
     auto &text = wotm_live::g_viewText;   // latest text of each view (split screen)
     static unsigned sentSince0 = 0;               // bits: views that sent text since view 0's last

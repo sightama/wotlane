@@ -12660,6 +12660,120 @@ namespace
         CHECK(!ana->failed && !copy->failed);
     }
 
+    TEST(thin_mode_flag_off_keeps_plain_thin_unhidden)
+    {
+        using TM = wotm_net::ThinMode;
+        // WOTM_STREAMFIRST off: plain thin spectators and players are never hidden from boot, during watch, or after watch
+        CHECK(!TM::streamFirstHidden(false, false, false));
+        CHECK(!TM::streamFirstHidden(false, true, false));
+        CHECK(!TM::streamFirstHidden(false, true, true));
+        CHECK(TM::thinActive(true, false));
+        CHECK(!TM::thinActive(false, false));
+        // WOTM_STREAMFIRST on: not hidden during boot/load; hidden only between Begin and End/Stay exit
+        CHECK(!TM::streamFirstHidden(true, false, false));
+        CHECK(TM::streamFirstHidden(true, true, false));
+        CHECK(!TM::streamFirstHidden(true, false, true));
+        CHECK(!TM::streamFirstHidden(true, true, true));
+        CHECK(!TM::thinActive(true, true));
+    }
+
+    TEST(promote_watch_turbo_uses_server_seal_period)
+    {
+        // A Turbo world with step=2 still seals at proto::frameMs(2) = 33.333 ms (30 Hz), not Turbo's 16.667 ms vsync period
+        const double sealMs = wotm_net::PromoteWatch::clockFrameMs(2);
+        CHECK(std::abs(sealMs - wotm_net::proto::frameMs(2)) < 1e-9);
+        CHECK(std::abs(wotm_net::PromoteWatch::clockFrameMs(1) - wotm_net::proto::frameMs(1)) < 1e-9);
+        wotm_net::PromoteWatch w;
+        bool promoted = false;
+        for (uint32_t i = 0; i <= 60u && !promoted; ++i)
+            promoted = w.update(500u + i, 501u + i, 0u, i * sealMs, sealMs);
+        CHECK(promoted);
+    }
+
+    TEST(promote_watch_exact_95_percent_with_float_drift_and_deadlines)
+    {
+        // Accumulating 57 steps of 2000.0/57.0 drifts slightly above 2000.0 in IEEE-754; exact 95% must still pass
+        wotm_net::PromoteWatch w;
+        const double frameMs = wotm_net::PromoteWatch::clockFrameMs(2);
+        const double step = 2000.0 / 57.0;
+        double t = 0.0;
+        for (uint32_t i = 0; i < 57u; ++i, t += step)
+            CHECK(!w.update(500u + i, 501u + i, 0u, t, frameMs));
+        CHECK(t >= 2000.0);
+        CHECK(w.update(557u, 558u, 0u, t, frameMs));
+
+        // Deadlines are unconditional on holding() (cover Turbo, slow steady pace, missing Takeover, and failed state transfer)
+        CHECK(!wotm_net::PromoteWatch::waitTimedOut(wotm_net::PromoteWatch::kWaitStateMs));
+        CHECK(wotm_net::PromoteWatch::waitTimedOut(wotm_net::PromoteWatch::kWaitStateMs + 1.0));
+        CHECK(!wotm_net::PromoteWatch::holdTimedOut(wotm_net::PromoteWatch::kHoldTimeoutMs));
+        CHECK(wotm_net::PromoteWatch::holdTimedOut(wotm_net::PromoteWatch::kHoldTimeoutMs + 1.0));
+    }
+
+    TEST(promote_retry_resends_when_stream_persists_and_clears_on_silence)
+    {
+        using PR = wotm_net::PromoteRetry;
+        PR r;
+        CHECK(!r.active());
+        r.arm(1000.0);
+        CHECK(r.active() && r.retries() == 0u);
+        // Within grace window: stream frames already in flight do not trigger resend
+        CHECK(r.poll(true, 1500.0) == PR::Action::None);
+        CHECK(r.poll(true, 2400.0) == PR::Action::None);
+        // Past grace window: resend up to kMaxRetries times
+        CHECK(r.poll(true, 2500.0) == PR::Action::Resend && r.retries() == 1u);
+        CHECK(r.poll(true, 3500.0) == PR::Action::None);
+        CHECK(r.poll(true, 4000.0) == PR::Action::Resend && r.retries() == 2u);
+        CHECK(r.poll(true, 5500.0) == PR::Action::Resend && r.retries() == 3u);
+        // One more interval past max retries: reports Exhausted and disarms
+        CHECK(r.poll(true, 7000.0) == PR::Action::Exhausted && !r.active());
+
+        // Normal accepted Promote: no stream frames arrive; disarms cleanly after kQuietMs
+        PR ok;
+        ok.arm(0.0);
+        CHECK(ok.poll(false, 4900.0) == PR::Action::None && ok.active());
+        CHECK(ok.poll(false, 5000.0) == PR::Action::None && !ok.active());
+    }
+
+    // If every donor fails to send the state, the server keeps the stream-first joiner seated (refuseWaitingJoiners skips thin seats);
+    // once the client's wait deadline calls setThin(true), retained inputs are discarded so memory stays bounded
+    TEST(stream_first_donor_failure_keeps_seat_and_set_thin_discards_inputs)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.snapshotTimeoutMs = 500;
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        ana->answerAsks = false;
+        copy->answerAsks = false;
+        CHECK(waitFor([&] { return ana->frame > 100; }, 15000));
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        ClientConfig tc = joinerConfig(cfg, match);
+        tc.thin = false;
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(tc, err) && tia.client.waitStarted(5000));
+        const uint32_t start = tia.client.firstMissing();
+        tia.play(start);
+        CHECK(waitFor([&] { return tia.client.takeoverFrame() != MatchClient::kNoFrame; }, 5000));
+        // Wait well past 2 * snapshotTimeoutMs (both copy and ana fail to donate) and past 260 frames
+        CHECK(waitFor([&] { return tia.client.firstMissing() > start + 260u; }, 15000));
+        // Server kept Tia seated (Running) despite donor failure, and no snapshot arrived
+        CHECK(tia.client.status() == MatchClient::Status::Running);
+        std::vector<uint8_t> snap;
+        uint32_t snapFrame = 0;
+        CHECK(!tia.client.snapshot(snap, snapFrame));
+        // Wait timeout fallback calls setThin(true), discarding accumulated inputs
+        tia.client.setThin(true);
+        const uint32_t before = tia.client.firstMissing();
+        CHECK(waitFor([&] { return tia.client.firstMissing() > before + 5u; }, 5000));
+        CHECK(tia.client.input(0, start) == PadState{});
+        CHECK(!ana->failed && !copy->failed);
+    }
+
     // a thin spectator in a browser (WebSocket) gets frames far bigger than what the server may queue for a WebSocket (256 KB) whole: the
     // parts go one by one as its connection takes them (Server::sendScenes, as the state's parts do). On loopback the system's socket
     // buffers take even a whole burst, so this shows the big frames arrive, not the slow link a burst would close

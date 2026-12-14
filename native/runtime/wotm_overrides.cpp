@@ -92,10 +92,12 @@ extern void (*g_wotmCallTrace)(const R5900Context *ctx, uint32_t targetPc);   //
 bool wotmHeadless();   // wotm_live.inc: WOTM_HEADLESS=1, no window or audio device: fight frames unpaced, sound with no output
 bool wotmThin();         // wotm_thin.inc: WOTM_THIN=1, a thin spectator: it draws the server copy's frames with no game of its own
 bool wotmStreamFirst();  // wotm_thin.inc: WOTM_THIN=1 WOTM_NETJOIN=1 WOTM_STREAMFIRST=1: draws stream while catching up, then promotes
-bool wotmThinActive();   // wotm_thin.inc: true while drawing the copy's stream (false after a stream-first joiner promotes)
-void wotmThinBegin();    // wotm_thin.inc: starts non-blocking stream playback for a stream-first joiner
-bool wotmThinStep();     // wotm_thin.inc: one non-blocking step of stream playback and thin input sampling
-unsigned wotmThinEnd();  // wotm_thin.inc: stops stream playback on promotion (never calls wotmThinFinish)
+bool wotmThinActive();        // wotm_thin.inc: true while drawing the copy's stream (false after a stream-first joiner promotes)
+bool wotmStreamFirstHidden(); // wotm_thin.inc: true only for a stream-first joiner whose game is catching up hidden
+void wotmThinPhase(int phase); // wotm_thin.inc: stream-first phase tag for drawn frame breakdown (0 wait, 1 catchup, 2 hold)
+void wotmThinBegin();         // wotm_thin.inc: starts non-blocking stream playback for a stream-first joiner
+bool wotmThinStep();          // wotm_thin.inc: one non-blocking step of stream playback and thin input sampling
+unsigned wotmThinEnd();       // wotm_thin.inc: stops stream playback on promotion (never calls wotmThinFinish)
 void wotmThinStay(uint8_t *rdram);   // wotm_thin.inc: stream-first fallback when the device cannot catch up or hold pace
 void wotmThinFinish();   // wotm_thin.inc: the copy's recording thread sends what it holds and ends (the match stops)
 uint32_t wotmThinSeats();   // wotm_thin.inc: the seats thin spectators follow on the server's copy (bit n: seat n + 1)
@@ -1325,9 +1327,9 @@ namespace
             if (!redo)
                 emitChaseHud(rdram);
             wotm_split4::trainingHudLate(rdram, ctx, runtime);   // training mode: the dummy's HUD if HUD 0's update was paused
-            if (!redo && !wotm_dropin::catchingUp() && !wotmThinActive())
+            if (!redo && !wotm_dropin::catchingUp() && !wotmStreamFirstHidden())
                 wotmCaptureFrame(rdram);
-            else if (!redo && wotmThinActive())
+            else if (!redo && wotmStreamFirstHidden())
                 wotmCaptureDrop();
             // pause (F7/F6/F8, wotm_foto.inc): the finished frame stays on screen and the next one doesn't start. A frame with a stop counts as 1 field:
             // the stopped time doesn't become dt (without this updateRate dropped to the floor and the game took a 1/30 step on resume)
@@ -1365,7 +1367,7 @@ namespace
                 const uint64_t until = g_frameStartVsync + static_cast<uint64_t>(frameVsyncs);
                 while (ee.currentVSyncTick() < until && !runtime->isStopRequested())
                 {
-                    if (wotmThinActive())
+                    if (wotmStreamFirstHidden())
                         wotmThinStep();
                     ee.waitVSyncHere(ee.currentVSyncTick(), 0);
                 }
@@ -3609,6 +3611,7 @@ bool wotmNetTakeScene(uint32_t &frame, std::vector<uint8_t> &bytes, uint8_t &sea
 }
 uint64_t wotmNetSceneWireBytes() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().wireBytes : 0u; }
 uint64_t wotmNetSceneUnopened() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().refused : 0u; }
+uint64_t wotmNetSceneFrames() { return wotm_sync::g_net ? wotm_sync::g_net->sceneStats().frames : 0u; }
 bool wotmNetRunning()   // and the window not closing
 {
     return wotm_sync::g_net && wotm_sync::g_net->status() == wotm_net::MatchClient::Status::Running && !wotm_sync::stopRequested();

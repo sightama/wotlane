@@ -7,8 +7,8 @@ set -eu
 usage() {
     cat <<EOF
 usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-after <s>] [--run <s>] [--build <dir>] [--copy-exe <program>]
-                              [--no-copy-hash] [--clock] [--copy-host] [--thin] [--thin-exit <frame>] [--thin-sync] [--stream-first] [--member-env NAME=value]...
-                              [--out <dir>]
+                              [--no-copy-hash] [--clock] [--copy-host] [--thin] [--thin-exit <frame>] [--thin-sync] [--stream-first] [--stay-thin]
+                              [--world-mods <list>] [--member-env NAME=value]... [--joiner-env NAME=value]... [--out <dir>]
   --members     native members in the world fight (default 1); with 2 both join before the countdown ends
   --desync-at   the second member's state is made to differ at this fight frame (WOTM_DESYNC_AT; needs --members 2): the copy
                 must take that member out while the first member and the copy play on
@@ -31,8 +31,12 @@ usage: sh tools/copy_selftest.sh [--members 1|2] [--desync-at <frame>] [--join-a
                 reports anything, at its end either (with --thin-exit, its way out finishes none)
   --stream-first  with --clock: enables --thin-stream and joins Cy with --stream-first (WOTM_STREAMFIRST=1); checks stream drawing,
                 state restore, promotion, and frame-by-frame hash agreement with the copy
+  --stay-thin   with --stream-first: expects Cy to fall back to staying on the stream (e.g. with --joiner-env WOTM_FRAMESPIN=50)
+                instead of promoting
+  --world-mods  modifiers passed to wotm_server --world-mods (e.g. glass,grow,kills,turbo)
   --member-env  one more variable for every member's and the joiner's game (repeatable), e.g. WOTM_ROLLBACK=2; NAME=value with no
                 spaces or wildcards in it
+  --joiner-env  one more variable for Cy's game only (repeatable), e.g. WOTM_FRAMESPIN=50
   --out         where the logs go (default <runtime>/copy_selftest_<pid>)
 A local wotm_server --world (native/net/build, sh tools/test_net.sh notest) with a 5 s countdown and --sim-exe: the server starts the
 headless game as its copy of the fight. Every game (members, joiner, copy) writes its per-frame state hash (WOTM_STATEHASH) and runs
@@ -44,9 +48,9 @@ Exit status 0 when every check passes.
 EOF
 }
 
-members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= member_env= out=
+members=1 desync_at= join_after=30 run=90 build=build_dev copy_exe= copy_hash=1 clock= copy_host= thin= thin_exit= thin_sync= stream_first= stay_thin= world_mods= member_env= joiner_env= out=
 while [ $# -gt 0 ]; do
-    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--thin-exit|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
+    case $1 in --members|--desync-at|--join-after|--run|--build|--copy-exe|--member-env|--joiner-env|--world-mods|--thin-exit|--out) [ $# -ge 2 ] || { usage >&2; exit 2; } ;; esac
     case $1 in
         -h|--help) usage; exit 0 ;;
         --members) members=$2; shift 2 ;;
@@ -62,11 +66,18 @@ while [ $# -gt 0 ]; do
         --thin-exit) thin=1 thin_exit=$2; shift 2 ;;
         --thin-sync) thin=1 thin_sync=1; shift ;;
         --stream-first) clock=1 thin=1 stream_first=1; shift ;;
+        --stay-thin) clock=1 thin=1 stream_first=1 stay_thin=1; shift ;;
+        --world-mods) world_mods=$2; shift 2 ;;
         --member-env)
             case $2 in   # the last pattern: no "=" in it
                 *[[:space:]*?[]*|=*|"${2%%=*}") echo "copy_selftest.sh: --member-env takes NAME=value with no spaces or wildcards: $2" >&2; exit 2 ;;
             esac
             member_env="$member_env $2"; shift 2 ;;
+        --joiner-env)
+            case $2 in
+                *[[:space:]*?[]*|=*|"${2%%=*}") echo "copy_selftest.sh: --joiner-env takes NAME=value with no spaces or wildcards: $2" >&2; exit 2 ;;
+            esac
+            joiner_env="$joiner_env $2"; shift 2 ;;
         --out) out=$2; shift 2 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -117,7 +128,7 @@ if [ -n "$copy_host" ]; then
     set -- --copy-secret-file "$out/copy.secret" --copy-listen "127.0.0.1:$((port + 100))"   # the copy port, on loopback here
 fi
 # shellcheck disable=SC2086
-"$server" --port "$port" --world --world-wait 5 $timing --diag-dir "$out/diag" "$@" \
+"$server" --port "$port" --world --world-wait 5 ${world_mods:+--world-mods "$world_mods"} $timing --diag-dir "$out/diag" "$@" \
     --sim-env WOTM_AIVSAI=1 ${copy_hash:+--sim-env "WOTM_STATEHASH=$out/copy.hash"} ${thin_exit:+--sim-env "WOTM_THIN_EXITAT=$thin_exit"} ${thin_sync:+--sim-env WOTM_THIN_RECORDSYNC=1} \
     >"$out/server.log" 2>&1 &
 pids="$pids $!"
@@ -190,7 +201,7 @@ if [ "$join_after" -gt 0 ]; then
         has '^WOTM_STREAMFIRST=1' "$out/Cy.env" || fail "Cy's MATCH line has no promote=1"
     fi
     # shellcheck disable=SC2086
-    cy_pid=$(run_game Cy "WOTM_STATEHASH=$out/cy.hash" $member_env)
+    cy_pid=$(run_game Cy "WOTM_STATEHASH=$out/cy.hash" $member_env $joiner_env)
     pids="$pids $cy_pid"
 fi
 left=$((run - ($(date +%s) - t0)))
@@ -217,9 +228,15 @@ if [ "$join_after" -gt 0 ]; then
     check "Cy took the seat" "$(yes_if 'Cy takes seat .* over' "$out/server.log")"
     if [ -n "$stream_first" ]; then
         check "Cy drew the copy's stream first" "$(yes_if '^\[thin\] stream-first: first frame [0-9]+ drawn' "$out/Cy.err.log")"
-        check "Cy promoted to the game" "$(yes_if '^\[dropin\] stream-first: promoted at frame [0-9]+' "$out/Cy.err.log")"
-        check "the server promoted Cy" "$(yes_if 'Cy in seat [0-9]+ runs the game from frame [0-9]+' "$out/server.log")"
-        check "diag recorded Cy's promotion" "$(yes_if 'event=promoted player=Cy ' "$out"/diag/*)"
+        if [ -n "$stay_thin" ]; then
+            check "Cy fell back to staying on the stream" "$(yes_if '^\[dropin\] stream-first: .*; staying on the stream$' "$out/Cy.err.log")"
+            check "Cy stayed seated without promoting" "$(no_if 'Cy in seat [0-9]+ runs the game from frame [0-9]+' "$out/server.log")"
+            check "Cy's fight did not stop on fallback" "$(no_if '^\[net\] stopped' "$out/Cy.err.log")"
+        else
+            check "Cy promoted to the game" "$(yes_if '^\[dropin\] stream-first: promoted at frame [0-9]+' "$out/Cy.err.log")"
+            check "the server promoted Cy" "$(yes_if 'Cy in seat [0-9]+ runs the game from frame [0-9]+' "$out/server.log")"
+            check "diag recorded Cy's promotion" "$(yes_if 'event=promoted player=Cy ' "$out"/diag/*)"
+        fi
         grep -E '^\[thin\] stream-first:|^\[dropin\] stream-first:' "$out/Cy.err.log" || true
     fi
 fi
@@ -231,6 +248,7 @@ fi
 echo "== state hashes, frame by frame"
 [ -z "$copy_hash" ] || check "the copy wrote its state hashes" "$(if [ -s "$out/copy.hash" ]; then echo 0; else echo 1; fi)"
 for who in ana bia cy; do
+    [ "$who" = cy ] && [ -n "$stay_thin" ] && continue
     [ -f "$out/$who.hash" ] && [ -f "$out/copy.hash" ] || continue
     after=-1   # matched by frame: a joiner's own first frames are compared from the state it restored on
     [ "$who" = cy ] && after=$(sed -n 's/^\[dropin\] restored the state of frame \([0-9]*\).*/\1/p' "$out/Cy.err.log" | head -n 1)
