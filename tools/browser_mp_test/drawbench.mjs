@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { REPO, freePort, loadPlaywright, launchBrowsers, firefoxOptions } from './lib/infra.mjs';
-import { selfTop } from './lib/cpuprofile.mjs';
+import { selfTop, totalTop } from './lib/cpuprofile.mjs';
 import { glCallsInit, glCallsRead, glCallsDiff } from './lib/glcalls.mjs';
 import { sleepWatch, sleptNote } from './lib/sleepclock.mjs';
 
@@ -28,7 +28,8 @@ const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
   --env K=V       game environment for every variant (repeatable)
   --gl-calls      count the page's synchronous WebGL queries (getParameter, readPixels, getError...) per redraw, with the time in them,
                   the parameters asked and a sample of their callers (lib/glcalls.mjs; the wrapper adds a little time of its own)
-  --profile       Chrome only: a CPU profile of the page's main thread over each measured window, top functions by self time
+  --profile       Chrome only: a CPU profile of the page's main thread over each measured window, top functions by self time and by
+                  total time
                   (a page built with wasm names, --profiling-funcs, shows the game's functions)
   --json FILE     the results as JSON too
 Each round is a fresh page: page load, warm-up, then the measured window. Prints one line per round and a median per variant.
@@ -150,7 +151,8 @@ async function round(o, vr, port, browser) {
     await sleep(o.seconds * 1000);
     const b = await read();
     const glB = o.glCalls ? await glCallsRead(page) : null;
-    const top = o.profile ? selfTop((await cdp.send('Profiler.stop')).profile) : null;
+    const prof = o.profile ? (await cdp.send('Profiler.stop')).profile : null;
+    const top = prof ? selfTop(prof) : null, totals = prof ? totalTop(prof, 40) : null;
     const lines = await log();
     const secs = (b.t - a.t) / 1000, frames = b.frames - a.frames, work = b.workMs - a.workMs;
     const win = lines.slice(a.nLines, b.nLines);
@@ -169,6 +171,7 @@ async function round(o, vr, port, browser) {
       gl: o.glCalls ? { ...glCallsDiff(glA, glB, rate * secs), perRedraw: rate * secs > 1 } : null,
       glWarnings,
       top,
+      totals,
     };
   } finally {
     await context.close().catch(() => {});
@@ -207,6 +210,8 @@ async function main() {
         }
         if (res.meshcheck) console.log(`      meshcheck: ${res.meshcheck.views} views, GPU-only pixels over 8 levels per view: median ${res.meshcheck.median}, worst ${res.meshcheck.worst}\n        worst: ${res.meshcheck.worstLine.slice(0, 300)}`);
         for (const t of res.top ?? []) console.log(`      ${(100 * t.share).toFixed(1).padStart(5)}% ${t.ms.toFixed(0).padStart(6)} ms  ${t.fn}`);
+        if (res.totals) console.log('      by total time (the function anywhere on the stack):');
+        for (const t of res.totals ?? []) console.log(`      ${(100 * t.share).toFixed(1).padStart(5)}% ${t.ms.toFixed(0).padStart(6)} ms  ${t.fn.slice(0, 160)}`);
       }
   } finally {
     await browser.close().catch(() => {});
