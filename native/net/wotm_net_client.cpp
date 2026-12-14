@@ -259,6 +259,7 @@ namespace wotm_net
             if (proto::decode(data, r))
             {
                 repair_ = r.frame;
+                repairPending_ = true;
                 snapshot_.clear();
                 snapshotFrame_ = kNoFrame, snapshotTotal_ = 0;
                 snapshotDone_ = false;
@@ -534,7 +535,7 @@ namespace wotm_net
         std::unique_lock<std::mutex> lk(mu_);
         cv_.wait_for(lk, std::chrono::milliseconds(ms), [&] { return status_ != Status::Running || inputs_.ready(frame); });
         const bool ok = status_ == Status::Running && inputs_.ready(frame);
-        if (ok && frame > 256u)
+        if (ok && frame > 256u && !repairPending_)
             inputs_.discardBefore(frame - 256u);
         return ok;
     }
@@ -791,6 +792,7 @@ namespace wotm_net
     void MatchClient::repaired(uint32_t frame)
     {
         std::lock_guard<std::mutex> lk(mu_);
+        repairPending_ = false;
         controlQueue_.push_back(proto::encode(proto::Repaired{frame}));
     }
 

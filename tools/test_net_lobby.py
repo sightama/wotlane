@@ -281,6 +281,22 @@ class LobbyTest(unittest.TestCase):
         self.assertEqual(second.returncode, 0, err2)
         self.assertIn('WOTM_LOCALPLAYER=2', out2)
 
+    def test_repair_flag_sends_repair_in_hello_and_sets_env_except_thin_or_watch(self):
+        match = {
+            'lobby': 'WRLD', 'players': '8', 'stage': '9', 'wins': '0', 'mods': '',
+            'monsters': '3,1,2,4,5,7,8,9', 'names': 'Ana,CPU2,CPU3,CPU4,Bia,CPU6,CPU7,CPU8',
+            'seed': '5', 'step': '2', 'bots': '1,2,3,5,6,7', 'clock': '1',
+            'you': '0', 'token': 't', 'port': '7777',
+        }
+        self.assertNotIn('WOTM_REPAIR', net_lobby.match_env(match, '127.0.0.1'))
+        self.assertEqual(net_lobby.match_env(match, '127.0.0.1', repair=True).get('WOTM_REPAIR'), '1')
+        self.assertNotIn('WOTM_REPAIR', net_lobby.match_env({**match, 'thin': '1'}, '127.0.0.1', repair=True))
+        self.assertNotIn('WOTM_REPAIR', net_lobby.match_env({**match, 'watch': '1'}, '127.0.0.1', repair=True))
+        self.assertEqual(net_lobby.match_env({**match, 'thin': '1', 'promote': '1'}, '127.0.0.1', repair=True).get('WOTM_REPAIR'), '1')
+        with net_lobby.Lobby('127.0.0.1', self.port, 'b1', repair=True) as host:
+            code = host.create('RepairRoom', 'Ana', 3)
+            self.assertEqual(len(code), 4)
+
 
 class BrowseTest(unittest.TestCase):
     """The public list: a master (wotm_server --master) and servers started with --announce."""

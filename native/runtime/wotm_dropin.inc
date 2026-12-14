@@ -40,6 +40,9 @@ namespace wotm_dropin
     bool g_joiner = false;
     bool g_streamFirst = false;   // MATCH join=1 thin=1 promote=1 (WOTM_STREAMFIRST=1): draws copy stream while catching up, then promotes
     bool g_demoted = false;       // currently catching up hidden after a server Demote (re-promotes unless demotedForGood)
+    bool g_repairCapable = false; // WOTM_REPAIR=1 member: keeps compressed first frame and loads copy state on proto::Repair
+    bool g_repairing = false;     // currently catching up unpaced after restoring the copy's repair state
+    uint32_t g_repairStateFrame = 0;
     bool g_watcher = false;
     bool g_referee = false;   // the server's own copy of the fight (WOTM_NETSIM=1): a spectator that donates and reports the score
     constexpr uint32_t kWatchBehind = 90;   // a spectator this many frames behind the newest input catches up unpaced again
@@ -75,6 +78,8 @@ namespace wotm_dropin
     wotm_net::DemoteWatch g_demoteWatch;
     wotm_net::DemoteCatchUpGate g_demoteCatchUp;
     wotm_net::DemoteRetryWatch g_demoteRetry;
+    wotm_net::RepairWatch g_repairWatch;
+    wotm_net::CompressedSnapshot g_repairBase;   // zstd-packed first frame for mid-fight repair (WOTM_REPAIR=1)
     uint32_t g_restoredFrame = 0;
     constexpr uint32_t kReadyWithin = 6;     // a joiner this close to the newest frame its inputs allow says ready
     constexpr uint32_t kReadyAgain = 15;     // a joiner not seated yet says ready again every this many frames
@@ -84,6 +89,7 @@ namespace wotm_dropin
 
     bool catchingUp() { return g_phase == Phase::CatchingUp; }
     bool holding() { return g_phase == Phase::Holding; }
+    bool repairing() { return g_repairing; }
     bool streamingHidden() { return g_streamFirst || g_demoted; }
 
     void init()
@@ -100,6 +106,8 @@ namespace wotm_dropin
             return;
         g_streamFirst = join && std::strcmp(join, "1") == 0 && wotmStreamFirst();
         g_joiner = join && std::strcmp(join, "1") == 0 && (!wotmThin() || g_streamFirst);   // a plain thin player joins with no state
+        const char *rep = std::getenv("WOTM_REPAIR");
+        g_repairCapable = rep && std::strcmp(rep, "1") == 0 && !g_watcher && !g_referee && (!wotmThin() || g_streamFirst);
         g_phase = Phase::FirstFrame;
         std::fprintf(stderr, "[dropin] on: %s%s (bots %s)\n",
                      g_referee ? "the server's copy" : g_watcher ? "watching" : g_streamFirst ? "joining on the stream first" : g_joiner ? "joining" : "a member",
@@ -266,6 +274,9 @@ namespace wotm_dropin
         std::fprintf(stderr, "[dropin] stream-first: %s; staying on the stream\n", why.c_str());
         g_firstFrame = rb::Snapshot{};
         g_demoted = false;
+        g_repairing = false;
+        g_repairWatch.cancel();
+        g_repairBase.clear();
         g_promoteRetry.disarm();
         g_phase = Phase::Off;
         wotm_sync::g_net->setThin(true);
@@ -298,6 +309,63 @@ namespace wotm_dropin
         std::fprintf(stderr, "[dropin] demotion: retrying catch-up after %.0f s on stream (frame %u, gap %u)\n",
                      wotm_net::DemoteRetryWatch::kRetryWaitMs / 1000.0, frame, newGap);
         wotmThinStep();
+    }
+
+    // packs the fight's first frame with zstd so a repair-capable member can decode the copy's delta mid-fight without keeping 49 MB raw
+    void packRepairBase(const rb::Snapshot &s)
+    {
+        if (!g_repairCapable || !g_repairBase.empty())
+            return;
+        const auto t0 = clk::now();
+        if (g_repairBase.pack(s))
+            std::fprintf(stderr, "[dropin] repair base kept: %.1f KB from %.1f KB (%.1f ms)\n",
+                         g_repairBase.compressedBytes() / 1024.0, g_repairBase.rawBytes() / 1024.0, ms(t0, clk::now()));
+        else
+            std::fprintf(stderr, "[dropin] repair base failed to pack; repair disabled\n");
+    }
+
+    // a repaired member loads the copy's state at a frame boundary, drops kept rollback states and predictions, and runs unpaced to its present
+    void restoreRepairState(uint8_t *rdram, const std::vector<uint8_t> &bytes, uint32_t stateFrame)
+    {
+        (void)rdram;
+        if (g_repairBase.empty())
+            return giveUp("this PC has no first-frame base to apply the copy's repair state; join again");
+        const auto t0 = clk::now();
+        rb::Snapshot firstFrame;
+        if (!g_repairBase.unpack(firstFrame))
+            return giveUp("this PC's first-frame base for repair could not be unpacked; join again");
+        const auto t1 = clk::now();
+        rb::Snapshot s;
+        std::string why;
+        if (!wotm::dropin::decode(wotm_rollback::g_state, firstFrame, PS2_RAM_SIZE, bytes.data(), bytes.size(), s, why))
+            return giveUp("the copy's repair state can't be read (" + why + "); join again");
+        if (s.frame != stateFrame)
+            return giveUp("the copy's repair state frame did not match; join again");
+        const auto t2 = clk::now();
+        const uint32_t pc = wotm_rollback::g_ctx->pc;
+        rb::Snapshot before;
+        wotm_rollback::g_state.save(before, wotm_sync::g_index);
+        if (!wotm_rollback::g_state.load(s))
+        {
+            wotm_rollback::g_state.load(before);
+            return giveUp("the copy's repair state can't be restored on this PC; join again");
+        }
+        if (const std::string bad = outOfRange(pc); !bad.empty())
+        {
+            wotm_rollback::g_state.load(before);
+            return giveUp("the copy's repair state has values this game can't use (" + bad + "); join again");
+        }
+        g_restoredAt = clk::now();
+        g_restoredFrame = s.frame;
+        g_repairStateFrame = stateFrame;
+        g_repairing = true;
+        wotm_sync::g_net->restored(s.frame);
+        wotm_rollback::droppedIn(s.frame);
+        wotm_sync::g_netHashFrom = (s.frame / wotm_sync::kNetHashFrames + 1u) * wotm_sync::kNetHashFrames;
+        g_gapMark = {g_restoredAt, 0xFFFFFFFFu};
+        g_phase = Phase::CatchingUp;
+        std::fprintf(stderr, "[dropin] repair: restored the copy's state of frame %u: %zu bytes, unpack %.1f ms, decode %.1f ms, restore %.1f ms\n",
+                     s.frame, bytes.size(), ms(t0, t1), ms(t1, t2), ms(t2, g_restoredAt));
     }
 
     // a joiner at its first frame: waits for the room's state, rebuilds it on that frame and restores it
@@ -359,6 +427,7 @@ namespace wotm_dropin
                 return stayThin(rdram, "the fight's state has values this game can't use (" + bad + ")");
             return giveUp("the fight's state has values this game can't use (" + bad + "); join again");
         }
+        packRepairBase(g_firstFrame);
         g_firstFrame = rb::Snapshot{};   // 49 MB no longer needed
         g_restoredAt = clk::now();
         g_restoredFrame = s.frame;
@@ -381,6 +450,28 @@ namespace wotm_dropin
     void catchUp(uint8_t *rdram, uint32_t frame)
     {
         const uint32_t newest = wotm_sync::g_net->firstMissing(), gap = newest > frame ? newest - frame : 0u;
+        if (g_repairing)
+        {
+            wotm_netstatus::setMessage("Repairing the fight (" + std::to_string(gap) + " frames to go)");
+            if (gap <= wotm_rollback::window())
+            {
+                const double secs = ms(g_restoredAt, clk::now()) / 1000.0;
+                g_repairing = false;
+                g_phase = Phase::Playing;
+                wotm_netstatus::setMessage("");
+                wotm_sync::g_netHashFrom = (frame / wotm_sync::kNetHashFrames + 1u) * wotm_sync::kNetHashFrames;
+                wotm_sync::g_net->repaired(g_repairStateFrame);
+                std::fprintf(stderr, "[dropin] repair: caught up at frame %u (%u frames in %.1f s, %.2f frames a second), reported repaired(%u)\n",
+                             frame, frame - g_restoredFrame, secs, secs > 0 ? (frame - g_restoredFrame) / secs : 0.0, g_repairStateFrame);
+                return;
+            }
+            const auto now = clk::now();
+            if (gap < g_gapMark.gap)
+                g_gapMark = {now, gap};
+            else if (ms(g_gapMark.at, now) > kGiveUpSec * 1000.0)
+                giveUp("this device can't catch up after a repair; join again");
+            return;
+        }
         if (streamingHidden())
         {
             wotmThinStep();
@@ -539,7 +630,10 @@ namespace wotm_dropin
             if (g_joiner)
                 g_firstFrame = std::move(s);
             else
+            {
                 g_baseline = wotm::dropin::baselineOf(wotm_rollback::g_state, s);
+                packRepairBase(s);
+            }
             g_firstFrameAt = clk::now();
             std::fprintf(stderr, "[dropin] first frame %u kept (%.1f ms)\n", frame, ms(t0, g_firstFrameAt));
             if (g_streamFirst)
@@ -563,6 +657,8 @@ namespace wotm_dropin
                 const uint32_t newest = wotm_sync::g_net->firstMissing();
                 const uint32_t gap = newest > frame ? newest - frame : 0u;
                 g_promoteRetry.disarm();
+                g_repairing = false;
+                g_repairWatch.cancel();
                 g_demoted = true;
                 g_restoredAt = now;
                 g_restoredFrame = frame;
@@ -640,6 +736,28 @@ namespace wotm_dropin
                 return stayThin(rdram, "the server kept this seat on the stream after promote retries");
             }
         }
+        if (g_repairCapable && g_phase == Phase::Playing)
+        {
+            const uint32_t repAt = wotm_sync::g_net->repairAt();
+            if (repAt != wotm_net::MatchClient::kNoFrame && (repAt != g_repairWatch.lastRepairAt() || g_repairWatch.waiting()))
+            {
+                std::vector<uint8_t> snapBytes;
+                uint32_t snapFrame = 0;
+                const bool snapReady = wotmSoundStreamsLoaded() && wotm_sync::g_net->snapshot(snapBytes, snapFrame);
+                const auto rev = g_repairWatch.poll(repAt, snapReady, ms(g_firstFrameAt, clk::now()), wotm_sync::g_net->snapshotBytesReceived());
+                if (rev == wotm_net::RepairWatch::Event::Wait)
+                {
+                    wotm_netstatus::setMessage("Resyncing with the fight");
+                    std::fprintf(stderr, "[dropin] repair: server reported desync at frame %u (local frame %u); waiting for copy state\n", repAt, frame);
+                }
+                else if (rev == wotm_net::RepairWatch::Event::Ready)
+                    return restoreRepairState(rdram, snapBytes, snapFrame);
+                else if (rev == wotm_net::RepairWatch::Event::TimedOut)
+                    return giveUp("the copy's repair state did not arrive in time; join again");
+            }
+        }
+        if (g_repairWatch.waiting())
+            return;
         answerAsk(frame, false);
     }
 }

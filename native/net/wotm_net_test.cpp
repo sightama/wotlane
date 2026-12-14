@@ -13,6 +13,7 @@
 #include "wotm_net_pacewatch.hpp"
 #include "wotm_prediction.hpp"
 #include "wotm_promote.hpp"
+#include "wotm_repair.hpp"
 #include "wotm_monsters.hpp"
 #include "wotm_lobby_client.hpp"
 #include "wotm_net_client.hpp"
@@ -13722,6 +13723,103 @@ namespace
         CHECK(c.exitStatus() == 0 && c.output().size() == 4096u);
     }
 #endif
+
+    TEST(repair_watch_tracks_new_repair_snapshot_ready_timeout_and_second_repair)
+    {
+        using Ev = wotm_net::RepairWatch::Event;
+        wotm_net::RepairWatch w;
+        CHECK(!w.waiting());
+        // No repair reported yet
+        CHECK(w.poll(wotm_net::MatchClient::kNoFrame, false, 100.0, 0) == Ev::None);
+        CHECK(!w.waiting());
+        // First repair arrives at frame 191, snapshot not yet whole -> Wait
+        CHECK(w.poll(191u, false, 1000.0, 0) == Ev::Wait);
+        CHECK(w.waiting());
+        // Same repair frame while snapshot still arriving with progress -> None
+        CHECK(w.poll(191u, false, 16000.0, 1024) == Ev::None);
+        CHECK(w.poll(191u, false, 31000.0, 2048) == Ev::None);
+        CHECK(w.waiting());
+        // Snapshot becomes ready -> Ready once, then None for the same repairAt
+        CHECK(w.poll(191u, true, 32000.0, 4096) == Ev::Ready);
+        CHECK(!w.waiting());
+        CHECK(w.poll(191u, true, 33000.0, 4096) == Ev::None);
+        // Second repair arrives later (> 60 s) at frame 2100 and snapshot is already ready -> Ready directly
+        CHECK(w.poll(2100u, true, 95000.0, 8192) == Ev::Ready);
+        CHECK(!w.waiting());
+        // Third repair arrives at frame 4200 and stalls past StateWaitWatch stall limit -> TimedOut
+        CHECK(w.poll(4200u, false, 160000.0, 8192) == Ev::Wait);
+        CHECK(w.poll(4200u, false, 160000.0 + wotm_net::StateWaitWatch::kStallMs + 1.0, 8192) == Ev::TimedOut);
+        CHECK(!w.waiting());
+        // Cancel clears pending wait
+        CHECK(w.poll(6000u, false, 200000.0, 8192) == Ev::Wait);
+        w.cancel();
+        CHECK(!w.waiting());
+        CHECK(w.poll(6000u, true, 201000.0, 8192) == Ev::None);
+    }
+
+    TEST(compressed_snapshot_round_trips_exact_bytes_paged_and_blobs)
+    {
+        wotm::rollback::Snapshot src;
+        src.frame = 0;
+        src.bytes.resize(32768);
+        for (size_t i = 0; i < src.bytes.size(); ++i)
+            src.bytes[i] = static_cast<uint8_t>((i * 131u) ^ (i >> 5));
+        src.ends = {12000u, 32768u};
+        src.pagedRanges = {{0x0u, 0x40000u}, {0x100000u, 0x110000u}};
+        src.paged.assign(0x50000u, 0u);
+        for (size_t i = 0; i < 4096; ++i)
+            src.paged[i * 17u] = static_cast<uint8_t>(i & 0xFFu);
+        auto blob = std::make_shared<std::vector<uint8_t>>(std::vector<uint8_t>{1, 2, 3, 4, 5});
+        src.blobs.push_back(blob);
+
+        wotm_net::CompressedSnapshot packed;
+        CHECK(packed.empty());
+        CHECK(packed.pack(src));
+        CHECK(!packed.empty());
+        CHECK(packed.compressedBytes() < src.bytes.size() + src.paged.size());
+
+        wotm::rollback::Snapshot dst;
+        CHECK(packed.unpack(dst));
+        CHECK(dst.frame == src.frame);
+        CHECK(dst.ends == src.ends);
+        CHECK(dst.pagedRanges == src.pagedRanges);
+        CHECK(dst.bytes == src.bytes);
+        CHECK(dst.paged == src.paged);
+        CHECK(dst.blobs.size() == 1u && dst.blobs[0] == blob);
+    }
+
+    TEST(parse_desync_frames_handles_single_multiple_and_empty)
+    {
+        CHECK(wotm_net::parseDesyncFrames(nullptr).empty());
+        CHECK(wotm_net::parseDesyncFrames("").empty());
+        const auto one = wotm_net::parseDesyncFrames("180");
+        CHECK(one.size() == 1u && one[0] == 180u);
+        const auto two = wotm_net::parseDesyncFrames("450, 180, 180, foo, 600");
+        CHECK(two.size() == 3u && two[0] == 180u && two[1] == 450u && two[2] == 600u);
+    }
+
+    TEST(repair_client_keeps_inputs_past_256_frames_while_waiting_for_repair_snapshot)
+    {
+        // A member that received Repair must not let waitFrame discard sealed inputs >= stateFrame while the snapshot is in flight
+        // (even if the transfer takes > 256 frames), so once it restores stateFrame it can catch up from sealed inputs cleanly.
+        RepairFight f;
+        const uint32_t snapFrame = f.stateForBia();
+        // Advance > 270 frames while repair is pending (waitFrame would normally discardBefore(frame - 256))
+        const uint32_t target = snapFrame + 280u;
+        CHECK(waitFor([&] { return f.bia->frame >= target; }, 15000));
+        // Sealed non-idle input of Ana (seat 0) for snapFrame must still be intact in Bia's timeline (not discarded to neutral)
+        const auto copyInputs = f.copy->inputsOf(snapFrame);
+        CHECK(!copyInputs.empty());
+        PadState got;
+        CHECK(f.bia->client.arrived(0, snapFrame, got));
+        CHECK(got.buttons == copyInputs[0].buttons && got.lx == copyInputs[0].lx);
+        CHECK(got.buttons != PadState{}.buttons || got.lx != PadState{}.lx);
+        f.bia->wrongFrom = MatchClient::kNoFrame;
+        f.bia->client.restored(snapFrame);
+        f.bia->client.repaired(snapFrame);
+        CHECK(waitFor([&] { return f.copy->frame > target + 90u; }, 10000));
+        CHECK(f.bia->client.status() == MatchClient::Status::Running);
+    }
 }
 
 // wotm_net_test [part of a name]: runs every test, or only the ones whose name contains that text

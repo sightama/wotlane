@@ -803,7 +803,7 @@ namespace wotm_sync
                 g_netBlocks[kBlocks + b] = wotm::memhash::upperBlock(ram, b);
         }
         g_netUpperWhole = g_netUpperWhole && ram.ranges;
-        if (k != kNetHashFrames - 1u || index + 1u - kNetHashFrames < g_netHashFrom || wotmStreamFirstHidden())   // stale window, or stream-first before promotion
+        if (k != kNetHashFrames - 1u || index + 1u - kNetHashFrames < g_netHashFrom || wotmStreamFirstHidden() || wotm_dropin::repairing())   // stale window, stream-first before promotion, or repair catch-up
             return;
         g_netHash = wotm::memhash::foldRange(g_netHash, ram, wotm::bigfight::kExtraSlots, wotm::bigfight::kPast16TablePageEnd);
         NetWindow &w = g_netWindows[(index / kNetHashFrames) & 1u];
@@ -1109,7 +1109,7 @@ namespace wotm_sync
                            !redo && !wotm_dropin::catchingUp() && !wotmStreamFirstHidden() && !wotmHeadless());
             if (!redo && !(g_net && wotm_rollback::on()))   // a rollback records final frames only (wotm_rollback.inc netFrame)
                 recordInputs(g_index);
-            if (!redo && !wotmStreamFirstHidden())
+            if (!redo && !wotmStreamFirstHidden() && (!wotm_dropin::repairing() || !g_net || g_net->sampleDue()))
                 sampleInputs(g_index + 1u);
         }
         const uint32_t index = g_index++;
@@ -1119,14 +1119,15 @@ namespace wotm_sync
                 wotm_rollback::netFrame(rdram, index, true);
             return;
         }
-        // WOTM_DESYNC_AT=<frame> (tests of the desync check only, left out of the config hash): at that fight frame this PC's g_frame
-        // gains 1, so its state differs from every other PC's from then on (tools/copy_selftest.sh: the server's copy takes it out)
-        static const uint32_t desyncAt = [] {
-            const char *e = std::getenv("WOTM_DESYNC_AT");
-            return e && *e ? static_cast<uint32_t>(std::strtoul(e, nullptr, 10)) : 0xFFFFFFFFu;
-        }();
-        if (g_levelLoaded && index == desyncAt)
+        // WOTM_DESYNC_AT=<frame>[,<frame>...] (tests of the desync and repair checks only, left out of the config hash): at each listed
+        // fight frame (once per entry) this PC's g_frame gains 1, so its state differs from every other PC's from then on
+        static const std::vector<uint32_t> desyncFrames = wotm_net::parseDesyncFrames(std::getenv("WOTM_DESYNC_AT"));
+        static size_t desyncNext = 0;
+        while (g_levelLoaded && desyncNext < desyncFrames.size() && desyncFrames[desyncNext] < index)
+            ++desyncNext;
+        if (g_levelLoaded && desyncNext < desyncFrames.size() && index == desyncFrames[desyncNext])
         {
+            ++desyncNext;
             wotm::guestmem::put<uint32_t>(rdram, wotm::sym::g_frame, Ps2FastRead32(rdram, wotm::sym::g_frame) + 1u);
             std::fprintf(stderr, "[sync] WOTM_DESYNC_AT: this PC's state made to differ at frame %u\n", index);
         }
