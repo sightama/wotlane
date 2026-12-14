@@ -1116,7 +1116,7 @@ function showStatus(changedN) {
   showGame();
 }
 
-// The stage's fixed room the patch uses: the 8 MB arena (copies, props, a bigger grid) and the 1024 Interactives slots (every building,
+// The stage's fixed room the patch uses: the 4 MB arena (copies, props, a bigger grid) and the 1024 Interactives slots (every building,
 // pickup and breakable prop). Asked of the server (/api/budget, the patch applied without the collision check) a moment after each edit.
 let budgetTimer = 0, budgetKey = '', budgetSeq = 0;
 const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);

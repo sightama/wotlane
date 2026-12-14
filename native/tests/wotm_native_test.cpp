@@ -6399,7 +6399,7 @@ TEST(levelpatch_same_bits_on_every_machine)
                                "{\"handle\": \"" + hex7(s.tP) + "\", \"from\": [500, 500, 10], \"copies\": [{\"pos\": [650, 120, 10], \"heading\": 90}]}]}");
     CHECK(!r.stats.count("skipped") && r.stats.at("copies") == 4);
     // measured on the Mac (clang, arm64); x86-64 (Rosetta) and wasm (node) must print the same
-    CHECK(digestIs("levelpatch", p.digest(r.arenaTop), 0x657e1c9d8f5db820ull));
+    CHECK(digestIs("levelpatch", p.digest(r.arenaTop), 0x9953aa21ed36e7e0ull));
 }
 
 TEST(stagemap_copy_set)

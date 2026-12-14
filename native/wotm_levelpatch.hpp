@@ -14,10 +14,12 @@ namespace wotm::levelpatch
 {
 constexpr uint32_t kBase = 0xA00000u;          // the stage image (file zero), as linked and relocated at dbInitDb entry
 constexpr uint32_t kNgpCeiling = 0x1F10000u;   // end of the region of the stage's NGP and the menu
-// The arena for new nodes: 8 MB right under the big-fight tables' page (wotm_bigfight.hpp kBase = 0x3BFE000), at the same address in
-// every build (64 MB games and the 128 MB server copy), so every peer writes the same pointers. The runtime refuses a patch when the
+// The arena for new nodes: 4 MB right under the big-fight tables' page (wotm_bigfight.hpp kBase = 0x3BFE000), at the same address in
+// every build (64 MB games and the 128 MB server copy), so every peer writes the same pointers. 4 MB, not upstream's 8, so a 16-monster
+// fight's files (CENTRAL: up to 0x3460100) end under it; the 128 MB copy puts a file that would start past 0x37FE000 above the 64 MB
+// layout (wotm_bigfight.hpp kSpillMargin), so its load reaches the arena exactly when the games' does. The runtime refuses a patch when the
 // stage's loads reach it.
-constexpr uint32_t kArenaSize = 0x800000u, kArena = 0x3BFE000u - kArenaSize, kArenaEnd = kArena + kArenaSize;
+constexpr uint32_t kArenaSize = 0x400000u, kArena = 0x3BFE000u - kArenaSize, kArenaEnd = kArena + kArenaSize;
 
 // The traffic and pedestrian path nets (PathNet::fodder and ::ped) in guest RAM, which the patch cuts around each moved, turned or
 // copied collision box; 0 = no net

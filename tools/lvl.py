@@ -717,8 +717,8 @@ def ped_net_segments(net):
     return out
 
 
-ARENA_SIZE = 0x800000           # the hook's arena for new nodes (native/wotm_levelpatch.hpp kArenaSize)
-ARENA = 0x33FE000               # where the game puts it (wotm_levelpatch.hpp kArena: 8 MB under the big-fight page)
+ARENA_SIZE = 0x400000           # the hook's arena for new nodes (native/wotm_levelpatch.hpp kArenaSize)
+ARENA = 0x37FE000               # where the game puts it (wotm_levelpatch.hpp kArena: 4 MB under the big-fight page)
 ANIM_OPS = (25, 17, 35, 38)     # CHAR_INSTANCE, ANIM_XFORM, SKEL_BONE, ANIM_SCALE: the animated parts
 ANIM_STATE_OPS = (17, 38)       # ANIM_XFORM, ANIM_SCALE: keep per-instance state (visible, rotation, dirty bits) of their CHAR_INSTANCE
 ID2_MAX = 0x7FF                 # ActAnim::ids.anim and _hierhead::id2 have 11 bits
@@ -927,7 +927,7 @@ class LevelPatch:
         d = self.img.d
         pad = (-(self.img.base + len(d))) % align
         if pad + size > self.arena_free():
-            raise PatchError("the 8 MB arena is full")
+            raise PatchError("the 4 MB arena is full")
         d.extend(bytes(pad + size))
         self.stats["arena bytes"] = self.img.base + len(d) - self.arena
         return self.img.base + len(d) - size

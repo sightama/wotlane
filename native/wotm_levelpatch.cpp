@@ -268,7 +268,7 @@ struct Stage
     uint32_t alloc(uint32_t size, uint32_t align = 4)
     {
         const uint32_t a = (arenaTop + align - 1) & ~(align - 1);
-        if (a + size > kArenaEnd) throw PatchError("the 8 MB arena is full");
+        if (a + size > kArenaEnd) throw PatchError("the 4 MB arena is full");
         guestmem::fill(ram, a, 0, size);
         arenaTop = a + size;
         stats["arena bytes"] = int(arenaTop - kArena);

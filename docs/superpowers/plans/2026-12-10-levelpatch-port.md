@@ -22,9 +22,8 @@ key; "light" is a per-prop setting in `prop.json` (stage sun or baked vertex col
 
 1. **Guest memory layout.** Upstream's arena is 8 MB at `0x3700000..0x3F00000` (`PS2_RAM_SIZE - 1 MB - 8 MB`). Here that range
    holds the map creator's reserve (`0x3BFF000..0x3FFF000`), the big-fight tables (`0x3BFE000`) and sits under the top-of-RAM slots;
-   in the 128 MB server copy `PS2_RAM_SIZE` differs, so the address would differ from the browsers'. Proposal: a fixed 8 MB arena
-   at `0x33FE000..0x3BFE000` (right under the big-fight page, below `kLayoutTop` in every build). 16 monsters end near `0x3200000`,
-   leaving about 2 MB. The loader refuses the patch (stock stage, one log line) when the load end reaches the arena, as
+   in the 128 MB server copy `PS2_RAM_SIZE` differs, so the address would differ from the browsers'. The arena is a fixed 4 MB
+   at `0x37FE000..0x3BFE000` (right under the big-fight page, below `kLayoutTop` in every build); see "Arena and big fights". The loader refuses the patch (stock stage, one log line) when the load end reaches the arena, as
    `wotm_stagemap` does with its reserve. `tools/lvl.py` takes the arena base as a constant; it moves with it.
 2. **Rollback.** Every guest write goes through `wotm::guestmem` (written-page marks; `tools/guest_write_lint.py`). Upstream writes
    with `memcpy` into `rdram`. The arena is above the 32 MB the per-frame state hash covers, so a patched load is proven with
@@ -74,7 +73,9 @@ to Yan upstream so the format stays one.
 
 ## Arena and big fights
 
-At 16 monsters the loads end near `0x3200000`; 20 and 24 monsters (D8 step 4) load higher on 64 MB. PR 2 measures where loads end at
-20 and 24 monsters. If they reach the arena, the patch is refused past that monster count in v1, and the refusal log says so. The
-128 MB server copy spills its files to `0x4000000` and up, so its loads never reach the arena. The arena joins the rollback snapshot's
+A 16-monster CENTRAL fight's files end at `0x3460100` (measured), past an 8 MB arena's start (`0x33FE000`), so the arena is 4 MB
+(`0x37FE000`): 16 monsters keep 3.5 MB of room. A load whose files reach the arena gets no patch, with a line that says so. The
+128 MB server copy puts a file that would start past `0x37FE000` above the 64 MB layout (`wotm_bigfight.hpp` `kSpillMargin`), so its
+load end passes the arena exactly when a game's does, and every peer applies or refuses alike. Fights past 16 monsters run only on
+the server copy and spill there, so a patched stage is refused for them in v1. The arena joins the rollback snapshot's
 ranges (`upperRamRanges` in `wotm_rollback.inc`) and the upper-RAM hash.
