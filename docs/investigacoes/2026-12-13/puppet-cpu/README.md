@@ -7,45 +7,57 @@ palettes and particle RAM.
 ## How
 
 `WOTM_ANIMPROF=1` (`native/runtime/wotm_animprof.inc`) wraps the game's functions with timers (wall time, callees included, outermost
-calls only): `AnimPlayer::UpdateAnimations` (the animation players' advance, which calls the bone evaluation
-`animationProcessActiveTree`, timed on its own too), `particleMove`, `Debris::update` and `RigidDebris::update`; natively also `hier`
-(the draw traversal) and `TheGame::Update` for scale. The whole game runs (an AI-only fight); the timed parts are what a puppet would
-run, for every monster (a puppet with an area of interest runs fewer). `tools/puppet_cost.sh`: Central, 30 Hz, `WOTM_SEED=7`, 8 and
-16 monsters (16: `WOTM_PLAYERS=16`), natively (`tools/headless_cost.sh`, unpaced) and in Chrome, Firefox, WebKit and Chrome's phone
-profile (`drawbench.mjs --show animprof`: headless, muted, two rounds of 30 s), on the M1 Max in an exclusive heavy-run slot.
+calls only): `AnimPlayer::UpdateAnimations` (the animation players' advance, the curve and blend evaluation `animationProcessActiveTree`
+included; `WOTM_ANIMPROF=2` times that evaluation on its own too, a few hundred calls a frame whose timers then add to the advance),
+`particleMove`, `Debris::update` and `RigidDebris::update`; natively also `hier` (the draw traversal, where the bone palettes are
+built) and `TheGame::Update`. The whole game runs (an AI-only fight); the timed parts are what a puppet would run, for every monster
+(a puppet with an area of interest runs fewer). The counts start over after a second without a fight frame, so a report holds fight
+frames only. A call that leaves its function before returning (`ctx->pc` not the caller's `ra`: a guest thread switch) is counted with
+the time it had and named in the report, which then reads as a lower bound for that part.
+
+`tools/puppet_cost.sh`: Central, 30 Hz, `WOTM_SEED=7`, 8 and 16 monsters (16: `WOTM_PLAYERS=16`), natively (`tools/headless_cost.sh`,
+unpaced, 90 s) and in Chrome, Firefox, WebKit and Chrome's phone profile (`drawbench.mjs --show animprof`: headless, muted, two rounds
+of 30 s), on the M1 Max in an exclusive heavy-run slot. Every [animprof] line of every round goes into the summary; the numbers below
+are their medians.
 
 In the browser build only the parts are timed: `hier` and `TheGame::Update` wait for the next frame inside them, which a host
 function around them cannot do there (the first browser run with them wrapped never reached the fight).
 
 ## Per game frame (30 Hz)
 
-Animation is the advance, the bone evaluation included in it. Medians of the 300-frame windows natively (windows that held a stage
-load, about 3 s each, left out by the median); the two browser rounds agreed within 2%.
-
 | | 8 monsters: animation | particles | debris | in all | 16 monsters: animation | particles | debris | in all |
 |---|---|---|---|---|---|---|---|---|
-| native | 0.58 ms | 0.09 | 0.00 | 0.7 ms | 0.86 ms | 0.11 | 0.01 | 1.0 ms |
-| Chrome | 1.33 | 0.29 | 0.02 | 1.6 | 1.36 | 0.10 | 0.00 | 1.5 |
-| Firefox | 1.59 | 0.43 | 0.03 | 2.1 | 1.94 | 0.16 | 0.00 | 2.1 |
-| WebKit | 1.19 | 0.67 | 0.02 | 1.9 | 1.33 | 0.17 | 0.00 | 1.5 |
+| native | 0.58 ms | 0.08 | 0.00 | 0.66 ms | 0.83 ms | 0.09 | 0.01 | 0.93 ms |
+| Chrome | 1.12 | 0.29 | 0.03 | 1.45 | 1.27 | 0.18 | 0.02 | 1.46 |
+| Firefox | 1.39 | 0.43 | 0.06 | 1.88 | 1.78 | 0.39 | 0.03 | 2.20 |
+| WebKit | 1.04 | 0.67 | 0.03 | 1.74 | 1.27 | 0.38 | 0.02 | 1.67 |
 
-Natively these parts are about 9% of the whole game's frame (7.9 ms of CPU a frame at 8 monsters, 10.7 at 16, by
-`headless_cost.sh`). The game evaluates 126 skinned objects a frame at 8 monsters and 169 at 16 (the stage's animated objects
-included), so animation grows slower than the monster count.
+The advance left before returning on 0.01% to 0.02% of its calls, so its numbers are whole. With the evaluation's own timers inside
+it (the first measurement) the browsers' advance read about 15% higher (Chrome 1.33 ms at 8 monsters, now 1.12); natively the
+difference is within the noise. The game evaluates 134 skinned objects a frame at 8 monsters and 181 at 16 (the stage's animated
+objects included), so animation grows slower than the monster count. Natively these parts are about 9% of the whole game's frame
+(7.9 ms of CPU a frame at 8 monsters, 10.7 at 16, by `headless_cost.sh`).
+
+**The bone palettes are not in these numbers.** The game builds them in the draw traversal (`hier`'s skeleton nodes), which a puppet
+would also run. `hier` cannot be timed whole: it leaves before returning on about half its calls (49% at 8 monsters, 50% at 16),
+natively as in the browser, so the native 0.87 ms at 8 monsters and 0.75 ms at 16 is a lower bound for the whole traversal (palettes,
+culling and the draw lists), and the browser build cannot time it at all. With the browsers' advance 1.5 to 2.1 times the native one,
+a puppet that also ran the traversal would spend at least about 1.1 to 1.8 ms more a frame in the browsers, so about 3 to 4 ms at 16
+monsters. Step 2 does not build that puppet (it sends the palettes smaller, `docs/investigacoes/2026-12-10/game-state-stream/README.md`
+section 8), so this bounds the later option, not step 2.
 
 **The phone profile does not measure a phone here:** Chrome's CPU throttle slows the page's main thread, not the game's thread
-(a known limit of the CDP emulation), so its numbers equal Chrome's (1.26 and 1.37 ms of animation). The
-page's own main-thread work under the throttle was 7.5 ms a frame at 8 monsters and 13.4 at 16 (4 views). A phone core runs this wasm
-some times slower than an M1 Max core; at 3 to 5 times slower the puppet's parts would take about 5 to 10 ms of a 33 ms frame at 16
-monsters with every monster animated, and less with the area of interest. A real phone measurement (the page on a phone with
+(a known limit of the CDP emulation), so its numbers equal Chrome's (1.40 and 1.46 ms in all). The page's own main-thread work under
+the throttle was 7.9 ms a frame at 8 monsters and 15.7 at 16 (4 views). A phone core runs this wasm some times slower than an M1 Max
+core; at 3 to 5 times slower the puppet's parts would take about 5 to 10 ms of a 33 ms frame at 16 monsters with every monster
+animated (more with the traversal), and less with the area of interest. A real phone measurement (the page on a phone with
 `WOTM_ANIMPROF=1`) is still to do.
 
 ## Does the plan hold
 
-Yes, for steps 2 and 3. Running the game's own animation and particle code for every monster costs 1.5 to 2.1 ms a frame in the three
-browsers on this Mac at 16 monsters, about 5% of a 30 Hz frame, and grows slowly with the monster count. That is small next to what the
-page already spends on its main thread (drawbench's work per frame: Chrome 1.8 ms at 8 monsters and 5.4 at 16 with 4 views, Firefox
-2.8 and 8.6, WebKit 3.6 and 9.9), so a puppet that animates and runs particles itself is affordable, and
-the plan's order stands: animation state in place of palettes first (step 2), then particle events (step 3). Two things to settle in
-those steps: the cost on a real phone, and whether the puppet must also run parts of the traversal (`hier`, 0.75 ms native at 8
-monsters, 1.3 at 16) or `Scene::collect` covers them from the transforms it gets.
+For the animation and particle code itself, yes: 1.5 to 2.2 ms a frame in the three browsers on this Mac at 16 monsters, about 5% of a
+30 Hz frame, growing slowly with the monster count, small next to what the page already spends on its main thread (drawbench's work
+per frame: Chrome 1.8 ms at 8 monsters and 5.5 at 16 with 4 views, Firefox 2.8 and 8.5 per redraw, WebKit 3.7 and 12 per redraw). Two
+things move the step 2 decision: a puppet would also run the traversal that builds the palettes (at least 1 to 2 ms more), and the
+animation state is a pointer-linked tree, not a small state to stream (the design note's section 8). Step 2 is therefore the palettes
+sent smaller, with no puppet; the costs above bound the puppet as the later option. The cost on a real phone is still to measure.
