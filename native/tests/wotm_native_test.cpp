@@ -4577,6 +4577,17 @@ TEST(gpumesh_vertex_shader_translates_to_es)
     CHECK(es.find("uniform vec4 U[29]; uniform vec4 Pal[128];") != std::string::npos);
 }
 
+// The mesh and the silhouette vertex shaders skin with the one palette-skinning snippet, so a vertex lands in the same place in both
+TEST(gpumesh_both_vertex_shaders_skin_with_the_shared_snippet)
+{
+    namespace gm = wotm::gpumesh;
+    for (const std::string src : {std::string(gm::vertexShader()), std::string(gm::silhouetteVertexShader())})
+    {
+        CHECK(src.find(WOTM_GPUMESH_SKIN) != std::string::npos);
+        CHECK(src.find("vec3 bxf(") == src.rfind("vec3 bxf("));   // declared once
+    }
+}
+
 // The translated game's VU0 macro ops use raw SSE intrinsics (PS2Recomp's vu_translation_helpers.cpp): VMINI/VMAX as _mm_min_ps
 // and _mm_max_ps, VFTOI as _mm_cvttps_epi32 after scaling, VITOF as _mm_cvtepi32_ps. x86 runs them natively, the browser through
 // Emscripten's SSE emulation and ARM through sse2neon, included the way ps2_runtime_macros.h includes them. Their edges (+-0, NaN,

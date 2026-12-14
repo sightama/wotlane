@@ -123,6 +123,21 @@ private:
     std::vector<float> pal_;   // the palette last loaded into uniProg_
 };
 
+// The palette skinning both vertex shaders run (Scene::skinVertexPM): bxf, one bone's four rows of Pal; bone, the bone code to its
+// row; skin(), mPos weighted over three bones, w1 = w, w2 = frac(w * 2048), w3 = 1 - w1 - w2. The shader declares mPos, mW, mBones and
+// Pal before it
+#define WOTM_GPUMESH_SKIN                                                                                                         \
+    "vec3 bxf(int b, vec3 p) { return p.x * Pal[b].xyz + p.y * Pal[b + 1].xyz + p.z * Pal[b + 2].xyz + Pal[b + 3].xyz; }\n"  \
+    "int bone(float code) { return (int(code) & 127) / 4 * 4; }\n"                                                            \
+    "vec3 skin() {\n"                                                                                                         \
+    "  float s = mW * 2048.0; float w2 = s - trunc(s); float w3 = 1.0 - mW - w2;\n"                                           \
+    "  vec3 q = vec3(0.0);\n"                                                                                                 \
+    "  if (mW != 0.0) q += bxf(bone(mBones.x), mPos) * mW;\n"                                                                 \
+    "  if (w2 != 0.0) q += bxf(bone(mBones.y), mPos) * w2;\n"                                                                 \
+    "  if (w3 != 0.0) q += bxf(bone(mBones.z), mPos) * w3;\n"                                                                 \
+    "  return q;\n"                                                                                                           \
+    "}\n"
+
 // The vertex shader (GLSL 330; wotm_glsl::forTarget makes it ES 3.00). Its outputs and fog are those of Scene's draw shader, so it pairs
 // with that fragment shader. Every step follows Scene::emitVerts: skinVertexPM, xform, the fudge, vertexRgb (pointRgb, unlit, parallel
 // lights with the bone-rotated normal truncated to integers), the GS color and alpha, then the shaderNormal flags.
@@ -135,19 +150,10 @@ inline const char *vertexShader() {
            "uniform vec4 U[29]; uniform vec4 Pal[128];\n"
            "out vec2 fragTexCoord; out vec4 fragColor; out float fragFog; out float fragGsA; out float fragPm; out float fragMode; out float fragFge;\n"
            "vec3 xf(int r, vec3 p) { return p.x * U[r].xyz + p.y * U[r + 1].xyz + p.z * U[r + 2].xyz + U[r + 3].xyz; }\n"
-           "vec3 bxf(int b, vec3 p) { return p.x * Pal[b].xyz + p.y * Pal[b + 1].xyz + p.z * Pal[b + 2].xyz + Pal[b + 3].xyz; }\n"
-           "int bone(float code) { return (int(code) & 127) / 4 * 4; }\n"
+           WOTM_GPUMESH_SKIN
            "void main() {\n"
            "  bool skinned = U[8].z > 0.5;\n"
-           "  vec3 p;\n"
-           "  if (skinned) {\n"   // three bones: w1 = w, w2 = frac(w * 2048), w3 = 1 - w1 - w2
-           "    float s = mW * 2048.0; float w2 = s - trunc(s); float w3 = 1.0 - mW - w2;\n"
-           "    vec3 q = vec3(0.0);\n"
-           "    if (mW != 0.0) q += bxf(bone(mBones.x), mPos) * mW;\n"
-           "    if (w2 != 0.0) q += bxf(bone(mBones.y), mPos) * w2;\n"
-           "    if (w3 != 0.0) q += bxf(bone(mBones.z), mPos) * w3;\n"
-           "    p = xf(0, q);\n"
-           "  } else p = xf(0, mPos);\n"
+           "  vec3 p = xf(0, skinned ? skin() : mPos);\n"
            "  if (U[6].w != 1.0) p = fogEye + (p - fogEye) * U[6].w;\n"
            // vertex color in GS units (Scene::vertexRgb)
            "  vec3 vc = mCol.rgb * U[4].rgb; vec3 c;\n"
@@ -219,18 +225,9 @@ inline const char *silhouetteVertexShader() {
            "layout(location = 0) in vec3 mPos; layout(location = 2) in float mW; layout(location = 5) in vec4 mBones;\n"
            "uniform vec4 M[4]; uniform vec4 Pal[128]; uniform vec4 Light[3];\n"
            "vec3 xf(vec3 p) { return p.x * M[0].xyz + p.y * M[1].xyz + p.z * M[2].xyz + M[3].xyz; }\n"
-           "vec3 bxf(int b, vec3 p) { return p.x * Pal[b].xyz + p.y * Pal[b + 1].xyz + p.z * Pal[b + 2].xyz + Pal[b + 3].xyz; }\n"
-           "int bone(float code) { return (int(code) & 127) / 4 * 4; }\n"
+           WOTM_GPUMESH_SKIN
            "void main() {\n"
-           "  vec3 p;\n"
-           "  if (M[0].w > 0.5) {\n"
-           "    float s = mW * 2048.0; float w2 = s - trunc(s); float w3 = 1.0 - mW - w2;\n"
-           "    vec3 q = vec3(0.0);\n"
-           "    if (mW != 0.0) q += bxf(bone(mBones.x), mPos) * mW;\n"
-           "    if (w2 != 0.0) q += bxf(bone(mBones.y), mPos) * w2;\n"
-           "    if (w3 != 0.0) q += bxf(bone(mBones.z), mPos) * w3;\n"
-           "    p = xf(q);\n"
-           "  } else p = xf(mPos);\n"
+           "  vec3 p = xf(M[0].w > 0.5 ? skin() : mPos);\n"
            "  vec3 d = p - Light[0].xyz;\n"
            "  gl_Position = vec4((d.x * Light[1].x + d.y * Light[1].y + d.z * Light[1].z) / Light[0].w,\n"
            "                     (d.x * Light[2].x + d.y * Light[2].y + d.z * Light[2].z) / Light[0].w, 0.0, 1.0);\n"
