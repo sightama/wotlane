@@ -63,7 +63,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // `promise`, or what `late()` gives (or throws) if it hasn't settled within `ms`: a page whose main thread is blocked answers nothing,
 // and the harness must still reach its stall dump
-const within = (promise, ms, late) => Promise.race([promise, sleep(ms).then(late)]);
+function within(promise, ms, late) {
+  let timer;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => { try { resolve(late()); } catch (e) { reject(e); } }, ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 // A DevTools channel to one thread: send(method, params), and paused() for the next Debugger.paused event's params (null after 3 s)
 function pageChannel(session) {
@@ -148,9 +154,14 @@ async function boot(o, n, port, browser) {
     page.on('requestfailed', (r) => finish(r, `failed: ${r.failure()?.errorText ?? '?'}`));
     if (o.throttle !== 1 && o.browser === 'chrome') await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: o.throttle });
     // the page server takes a moment to listen; past the document's first bytes, a load that stops is the stall check's to report
-    for (let t = 0; t < 60; t++) {
+    // (a server that never listens, or any other navigation error, ends the run: that's not the page's stall)
+    for (let t = 0; ; t++) {
       try { await page.goto(`http://127.0.0.1:${port}/?WOTM_MATCH=${o.match}&WOTM_AIVSAI=1`, { waitUntil: 'commit' }); break; }
-      catch (e) { if (!/ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|Could not connect/.test(String(e))) break; await sleep(500); }
+      catch (e) {
+        if (/Timeout/.test(String(e))) break;
+        if (t >= 59 || !/ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|Could not connect/.test(String(e))) throw e;
+        await sleep(500);
+      }
     }
     // the page's log, or null when the page answered nothing within 3 s
     const log = () => within(page.evaluate(() => window.wotmLog || []).catch(() => null), 3000, () => null);
