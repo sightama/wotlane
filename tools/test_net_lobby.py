@@ -68,9 +68,13 @@ class MatchEnvTest(unittest.TestCase):
         self.assertEqual(env['WOTM_THIN'], '1')
         self.assertEqual(env['WOTM_STREAMFIRST'], '1')
         del match['promote']
-        env_thin = net_lobby.match_env(match, '127.0.0.1')
+        env_thin = net_lobby.match_env(match, '127.0.0.1', demote=True)
         self.assertEqual(env_thin['WOTM_THIN'], '1')
         self.assertNotIn('WOTM_STREAMFIRST', env_thin)
+        del match['thin'], match['join']
+        env_member = net_lobby.match_env(match, '127.0.0.1', demote=True)
+        self.assertEqual(env_member['WOTM_STREAMFIRST'], '1')
+        self.assertNotIn('WOTM_STREAMFIRST', net_lobby.match_env(match, '127.0.0.1'))
 
 
 class LobbyTest(unittest.TestCase):

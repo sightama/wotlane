@@ -12667,14 +12667,101 @@ namespace
         CHECK(!TM::streamFirstHidden(false, false, false));
         CHECK(!TM::streamFirstHidden(false, true, false));
         CHECK(!TM::streamFirstHidden(false, true, true));
-        CHECK(TM::thinActive(true, false));
-        CHECK(!TM::thinActive(false, false));
-        // WOTM_STREAMFIRST on: not hidden during boot/load; hidden only between Begin and End/Stay exit
+        CHECK(TM::thinActive(true, false, false));
+        CHECK(!TM::thinActive(false, false, false));
+        // WOTM_STREAMFIRST on (joiner): not hidden during boot/load; hidden only between Begin and End/Stay exit
         CHECK(!TM::streamFirstHidden(true, false, false));
         CHECK(TM::streamFirstHidden(true, true, false));
         CHECK(!TM::streamFirstHidden(true, false, true));
         CHECK(!TM::streamFirstHidden(true, true, true));
-        CHECK(!TM::thinActive(true, true));
+        CHECK(!TM::thinActive(true, false, true));
+        // Demoted member (thin=false, enabled=true): thinActive + streamFirstHidden both true while demoted, false after re-promote
+        CHECK(!TM::thinActive(false, false, false) && !TM::streamFirstHidden(true, false, false));
+        CHECK(TM::thinActive(false, true, false) && TM::streamFirstHidden(true, true, false));
+        CHECK(!TM::thinActive(false, false, true) && !TM::streamFirstHidden(true, false, true));
+        // Second demotion (streamStarted=true, promoted=false again)
+        CHECK(TM::thinActive(false, true, false) && TM::streamFirstHidden(true, true, false));
+    }
+
+    TEST(state_wait_watch_resets_on_progress_and_times_out_on_stall)
+    {
+        wotm_net::StateWaitWatch w;
+        w.reset(0.0, 0u);
+        // Slow link making steady progress past 25 s never times out
+        CHECK(!w.timedOut(10000.0, 100000u));
+        CHECK(!w.timedOut(20000.0, 200000u));
+        CHECK(!w.timedOut(30000.0, 300000u));
+        CHECK(!w.timedOut(40000.0, 400000u));
+        // Stall with no further bytes: holds through kStallMs, times out right after
+        CHECK(!w.timedOut(40000.0 + wotm_net::StateWaitWatch::kStallMs, 400000u));
+        CHECK(w.timedOut(40000.0 + wotm_net::StateWaitWatch::kStallMs + 1.0, 400000u));
+
+        // Hard cap bounds an infinitely trickling transfer
+        w.reset(0.0, 0u);
+        CHECK(!w.timedOut(wotm_net::StateWaitWatch::kHardMaxMs, 1000u));
+        CHECK(w.timedOut(wotm_net::StateWaitWatch::kHardMaxMs + 1.0, 2000u));
+    }
+
+    TEST(demote_watch_tracks_new_demotions_and_for_good)
+    {
+        using DW = wotm_net::DemoteWatch;
+        DW d;
+        CHECK(d.poll(MatchClient::kNoFrame, false) == DW::Event::None);
+        // First demotion: catch up hidden and re-promote when able
+        CHECK(d.poll(500u, false) == DW::Event::CatchUp);
+        CHECK(d.poll(500u, false) == DW::Event::None);   // same demote frame is not re-triggered
+        // Second demotion within 30 s (stays=1): stay on stream for rest of fight
+        CHECK(d.poll(800u, true) == DW::Event::StayThin);
+        CHECK(d.poll(800u, true) == DW::Event::None);
+        // Reset restores clean initial state
+        d.reset();
+        CHECK(d.poll(800u, false) == DW::Event::CatchUp);
+    }
+
+    TEST(frame_spin_schedule_parses_constant_and_frame_windows)
+    {
+        using FS = wotm_net::FrameSpinSchedule;
+        CHECK(FS::parse(nullptr).msFor(100u) == 0.0);
+        CHECK(FS::parse("").msFor(100u) == 0.0);
+        // Constant ms (backwards-compatible WOTM_FRAMESPIN=50)
+        const FS c = FS::parse("50");
+        CHECK(std::abs(c.msFor(0u) - 50.0) < 1e-9 && std::abs(c.msFor(9999u) - 50.0) < 1e-9);
+        // Windowed ms (WOTM_FRAMESPIN=50@350-470,60@750-870)
+        const FS w = FS::parse("50@350-470,60@750-870");
+        CHECK(w.msFor(349u) == 0.0);
+        CHECK(std::abs(w.msFor(350u) - 50.0) < 1e-9);
+        CHECK(std::abs(w.msFor(470u) - 50.0) < 1e-9);
+        CHECK(w.msFor(471u) == 0.0);
+        CHECK(w.msFor(749u) == 0.0);
+        CHECK(std::abs(w.msFor(750u) - 60.0) < 1e-9);
+        CHECK(std::abs(w.msFor(870u) - 60.0) < 1e-9);
+        CHECK(w.msFor(871u) == 0.0);
+    }
+
+    TEST(match_client_snapshot_bytes_received_tracks_progress)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        copy->state.assign(60000u, 0x5Au);
+        CHECK(waitFor([&] { return ana->frame > 100; }, 15000));
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        ClientConfig tc = joinerConfig(cfg, match);
+        tc.thin = false;
+        ThinPlayer tia;
+        std::string err;
+        CHECK(tia.client.start(tc, err) && tia.client.waitStarted(5000));
+        CHECK(tia.client.snapshotBytesReceived() == 0u);
+        std::vector<uint8_t> got;
+        uint32_t from = 0;
+        CHECK(waitFor([&] { return tia.client.snapshot(got, from); }, 10000));
+        CHECK(tia.client.snapshotBytesReceived() >= 60000u);
+        CHECK(!ana->failed && !copy->failed);
     }
 
     TEST(promote_watch_turbo_uses_server_seal_period)

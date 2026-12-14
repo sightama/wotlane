@@ -518,7 +518,7 @@ function wireLobby(client, build, state) {
     client.onHold = (h) => hold.show(h);
     const closedBefore = client.onClose;
     client.onClose = (closed) => { hold.show(null); closedBefore?.(closed); };
-    window.wotmStart({ ...matchEnv(match, serverUrl('/match')), ...(await lightDrawing()), ...deviceRollback(window, match) }, build,
+    window.wotmStart({ ...matchEnv(match, serverUrl('/match'), { demote: streamFirst(location.search) }), ...(await lightDrawing()), ...deviceRollback(window, match) }, build,
       { otherNames, world: match.lobby === WORLD_CODE, names, you, watch });
   };
 }

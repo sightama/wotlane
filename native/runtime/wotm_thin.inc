@@ -1152,6 +1152,13 @@ bool wotmStreamFirst()
                            !wotm_thin::envOn("WOTM_NETWATCH");
     return on;
 }
+// A clock member (or promoted stream-first joiner) behind WOTM_STREAMFIRST=1 that can be demoted to the copy's stream on proto::Demote
+bool wotmDemoteCapable()
+{
+    static const bool on = wotm_thin::envOn("WOTM_STREAMFIRST") && wotm_thin::envOn("WOTM_NETCLOCK") &&
+                           !wotm_thin::envOn("WOTM_NETWATCH") && (!wotmThin() || wotmStreamFirst());
+    return on;
+}
 
 namespace wotm_thin
 {
@@ -1336,12 +1343,14 @@ static int g_streamPhase = 0;   // 0 waiting, 1 catchup, 2 holding
 
 bool wotmThinActive()
 {
-    return wotm_net::ThinMode::thinActive(wotmThin(), wotm_thin::g_promoted.load(std::memory_order_acquire));
+    return wotm_net::ThinMode::thinActive(wotmThin(), wotm_thin::g_streamStarted.load(std::memory_order_acquire),
+                                          wotm_thin::g_promoted.load(std::memory_order_acquire));
 }
 
 bool wotmStreamFirstHidden()
 {
-    return wotm_net::ThinMode::streamFirstHidden(wotmStreamFirst(), wotm_thin::g_streamStarted.load(std::memory_order_acquire),
+    return wotm_net::ThinMode::streamFirstHidden(wotmStreamFirst() || wotmDemoteCapable(),
+                                                 wotm_thin::g_streamStarted.load(std::memory_order_acquire),
                                                  wotm_thin::g_promoted.load(std::memory_order_acquire));
 }
 
@@ -1352,6 +1361,7 @@ void wotmThinPhase(int phase)
 
 void wotmThinBegin()
 {
+    wotm_live::clearSpeedup();
     wotm_thin::g_promoted.store(false, std::memory_order_release);
     wotm_thin::g_streamPhase = 0;
     std::fprintf(stderr, "[thin] stream-first: drawing the server's frames while the game catches up hidden\n");

@@ -87,15 +87,15 @@ test('a thin spectator (?thin=1) says so in its HELLO, and its MATCH thin=1 puts
   assert.ok(WIRE >= 7);   // thin spectators are wire level 7 (proto::kWireThin)
 });
 
-test('a stream-first joiner (?WOTM_STREAMFIRST=1) says promote=1 in its HELLO, and MATCH promote=1 sets WOTM_STREAMFIRST=1', () => {
+test('a stream-first joiner (?WOTM_STREAMFIRST=1) says promote=1 demote=1 in its HELLO, and matchEnv sets WOTM_STREAMFIRST=1 for joins and clock members', () => {
   assert.equal(streamFirst('?WOTM_STREAMFIRST=1'), true);
   assert.equal(streamFirst('?WOTM_STREAMFIRST=0'), false);
   assert.equal(streamFirst(''), false);
   const ws = new FakeSocket();
   new LobbyClient(ws, 'wl-1', { promote: true });
   ws.open();
-  assert.equal(ws.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} promote=1`);
-  // a thin spectator does not also ask to promote
+  assert.equal(ws.sent[0], `HELLO ${PROTOCOL} wl-1 rejoin=1 wire=${WIRE} promote=1 demote=1`);
+  // a thin spectator does not also ask to promote or demote
   const thinWs = new FakeSocket();
   new LobbyClient(thinWs, 'wl-1', { thin: true, promote: true });
   thinWs.open();
@@ -107,7 +107,15 @@ test('a stream-first joiner (?WOTM_STREAMFIRST=1) says promote=1 in its HELLO, a
   assert.equal(env.WOTM_THIN, '1');
   assert.equal(env.WOTM_STREAMFIRST, '1');
   assert.equal('WOTM_STREAMFIRST' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match'), false);
-  assert.ok(WIRE >= 12);   // stream-first joins are wire level 12 (proto::kWireStreamFirst)
+  // a clock member from fight start gets WOTM_STREAMFIRST=1 when demote is requested, never for thin/watch/lockstep
+  const clockMember = 'MATCH lobby=WRLD players=8 stage=9 wins=0 mods= monsters=3,1,2,4,5,7,8,9 names=Ana,CPU2,CPU3,CPU4,Bia,CPU6,CPU7,CPU8 '
+    + 'seed=5 step=2 bots=1,2,3,5,6,7 clock=1 you=0 token=t port=7777';
+  assert.equal(matchEnv(parseLine(clockMember).fields, 'wss://example.org/match', { demote: true }).WOTM_STREAMFIRST, '1');
+  assert.equal('WOTM_STREAMFIRST' in matchEnv(parseLine(clockMember).fields, 'wss://example.org/match'), false);
+  assert.equal('WOTM_STREAMFIRST' in matchEnv(parseLine(MATCH_LINE).fields, 'wss://example.org/match', { demote: true }), false);
+  const plainThin = clockMember + ' join=1 thin=1';
+  assert.equal('WOTM_STREAMFIRST' in matchEnv(parseLine(plainThin).fields, 'wss://example.org/match', { demote: true }), false);
+  assert.ok(WIRE >= 12);   // stream-first joins and demotion are wire level 12 (proto::kWireStreamFirst)
 });
 
 test('LobbyClient.watch sends WATCH and resolves with the code; the server\'s wire level is read from WELCOME', async () => {

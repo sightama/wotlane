@@ -36,6 +36,7 @@ namespace wotm_net
             scene_.clear(), sceneFresh_ = false, sceneStats_ = {};
             snapshotAsked_ = snapshotFrame_ = takeover_ = kNoFrame;
             snapshotTotal_ = 0;
+            snapshotRecvBytes_ = 0;
             snapshot_.clear();
             snapshotDone_ = false;
         }
@@ -244,6 +245,7 @@ namespace wotm_net
             if (p.offset != snapshot_.size() || p.total != snapshotTotal_)
                 break;
             snapshot_.insert(snapshot_.end(), p.data.begin(), p.data.end());
+            snapshotRecvBytes_ += p.data.size();
             if (snapshot_.size() == snapshotTotal_)
             {
                 snapshotDone_ = true;
@@ -733,6 +735,12 @@ namespace wotm_net
         state = snapshot_;
         frame = snapshotFrame_;
         return true;
+    }
+
+    uint64_t MatchClient::snapshotBytesReceived() const
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return snapshotRecvBytes_;
     }
 
     void MatchClient::restored(uint32_t frame)

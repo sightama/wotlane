@@ -1377,25 +1377,34 @@ public:
     // ranges copied (the rest holds garbage from earlier uses, which draw never reads); nullptr = off (WOTM_FXLIVE=1).
     // prevMats (split screen): float[4][16], each view's matrix (0 to 3) on the previous frame, written to fxaddr::viewPrevMat
     // (prevViewMat); without it the range stays zeroed and the packet's is used
-    static std::shared_ptr<const uint8_t> shadowRam(const Ram &full, const std::vector<FxSystem> &systems, const float *prevMats = nullptr) {
-        static const bool live = std::getenv("WOTM_FXLIVE") != nullptr;   // diagnostic: reads live RAM, the old way
-        if (live || !full.p || systems.empty()) return nullptr;
-        const Ram ram{full.p, shadowBytes(full)};
+    static std::shared_ptr<uint8_t> claimShadowBuf(size_t size) {
         // pool: a free buffer = only the pool holds it (the published snapshot, the presentation's and Scene's hold the others)
         static std::vector<std::shared_ptr<uint8_t>> pool;
-        std::shared_ptr<uint8_t> buf;
         for (auto &p : pool)
-            if (p.use_count() == 1) { buf = p; break; }
-        if (!buf) {
-            if (pool.size() >= 6) return nullptr;
-            pool.emplace_back(new uint8_t[ram.size], std::default_delete<uint8_t[]>());
-            buf = pool.back();
-        }
+            if (p.use_count() == 1) return p;
+        if (pool.size() >= 6) return nullptr;
+        pool.emplace_back(new uint8_t[size], std::default_delete<uint8_t[]>());
+        return pool.back();
+    }
+
+    // Claims one pool buffer and fills it via `fill(dst, size)` directly (no extra 32 MB scratch buffer).
+    template <class Fill>
+    static std::shared_ptr<const uint8_t> shadowRamFill(size_t size, Fill fill, const float *prevMats = nullptr) {
+        static const bool live = std::getenv("WOTM_FXLIVE") != nullptr;   // diagnostic: reads live RAM, the old way
+        if (live || size == 0) return nullptr;
+        std::shared_ptr<uint8_t> buf = claimShadowBuf(size);
+        if (!buf) return nullptr;
         uint8_t *dst = buf.get();
-        copyRanges(dst, ram, systems);
+        fill(dst, size);
         if (prevMats) std::memcpy(dst + fxaddr::viewPrevMat, prevMats, 4 * 64);
         else std::memset(dst + fxaddr::viewPrevMat, 0, 4 * 64);
         return std::shared_ptr<const uint8_t>(buf, buf.get());
+    }
+
+    static std::shared_ptr<const uint8_t> shadowRam(const Ram &full, const std::vector<FxSystem> &systems, const float *prevMats = nullptr) {
+        if (!full.p || systems.empty()) return nullptr;
+        const Ram ram{full.p, shadowBytes(full)};
+        return shadowRamFill(ram.size, [&](uint8_t *dst, size_t) { copyRanges(dst, ram, systems); }, prevMats);
     }
 
     // The ranges draw reads (shadowRam), copied from src (live RAM or another shadow copy) into dst, of the same size

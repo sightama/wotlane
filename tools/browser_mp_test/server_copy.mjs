@@ -17,6 +17,10 @@ const USAGE = `Usage: node tools/browser_mp_test/server_copy.mjs --site <built w
   --browser chromium|chrome   the other members' browser (default chromium: Playwright's bundled one; chrome: the installed Chrome)
   --native             one more member: the native game of the runtime (hidden, silent)
   --natives N          N such native members (N1..NN; with --native, at least 1): real games for the seats past the browsers' (16 humans)
+  --native-stream-first  native member N1 sends promote=1 demote=1 (--stream-first) and runs with WOTM_STREAMFIRST=1
+  --native-env K=V     more game environment for native member N1 (repeatable; e.g. WOTM_FRAMESPIN=50@350-470)
+  --expect-demote      with --clock --native-stream-first: checks that N1 was demoted instead of taken out, promoted back, and did not flap
+  --expect-demote-stay with --clock --native-stream-first: checks that N1 was demoted twice within 30 s and stayed on the stream without flapping
   --desync-at F        the last browser member's state is made to differ at fight frame F (WOTM_DESYNC_AT): the copy must take it out
   --clock              the server clock (wotm_server --server-clock): the fight runs on the server's frames
   --load-bots N        N network players from wotm_net_load (varied buttons every frame, no game) join after the members, with this
@@ -59,6 +63,10 @@ const { values: v } = parseArgs({
     'thin-firefox': { type: 'boolean', default: false },
     'join-firefox': { type: 'boolean', default: false },
     'stream-first': { type: 'boolean', default: false },
+    'native-stream-first': { type: 'boolean', default: false },
+    'native-env': { type: 'string', multiple: true, default: [] },
+    'expect-demote': { type: 'boolean', default: false },
+    'expect-demote-stay': { type: 'boolean', default: false },
     natives: { type: 'string', default: '0' },
     delay: { type: 'string', default: '3' }, out: { type: 'string' }, 'server-arg': { type: 'string', multiple: true, default: [] },
     help: { type: 'boolean', default: false },
@@ -99,7 +107,7 @@ const serverLogPath = join(work, 'servers.log');
 const log = openSync(serverLogPath, 'w');
 const serverArgs = ['--port', String(tcp), '--ws-port', String(ws), '--world', '--world-wait', '20', '--diag-dir', join(work, 'diag'),
   ...(v.clock ? ['--server-clock'] : []),
-  ...(v.thin || v['stream-first'] ? ['--thin-stream'] : []),
+  ...(v.thin || v['stream-first'] || v['native-stream-first'] ? ['--thin-stream'] : []),
   // the copy checks the right-stick bytes the game makes against wotm_orbitturn's (a thin player from the start turns by those)
   ...(v['thin-player'] && v['thin-start'] ? ['--sim-env', 'WOTM_ORBITLOG=1'] : []),
   ...(Number(v.delay) > 0 && !v.clock ? ['--delay', v.delay] : []), '--sim-exe', v['copy-exe'] ?? exe, '--sim-elf', elf, '--sim-iso', iso, '--sim-log', work,
@@ -220,14 +228,15 @@ async function watchThin(browser, name) {
 
 // the native member: tools/net_lobby.py joins the world and prints the game's environment, then the game runs hidden and silent
 // `headless`: no window or drawing (WOTM_HEADLESS, as the copy runs), for the members past the first that only add a seat's state
-async function nativeMember(name, monster, headless = false) {
+async function nativeMember(name, monster, headless = false, { streamFirst = false, extraEnv = {} } = {}) {
   const lobby = spawn('python3', [join(REPO, 'tools/net_lobby.py'), '--server', `127.0.0.1:${tcp}`, '--code', 'WRLD', '--name', name,
-    '--monster', monster, '--build', readFileSync(join(v.runtime, 'build_dev/ps2xRuntime/wotm.buildid'), 'utf8').trim()], { stdio: ['ignore', 'pipe', 'pipe'] });
+    '--monster', monster, '--build', readFileSync(join(v.runtime, 'build_dev/ps2xRuntime/wotm.buildid'), 'utf8').trim(),
+    ...(streamFirst ? ['--stream-first'] : [])], { stdio: ['ignore', 'pipe', 'pipe'] });
   let envText = '';
   lobby.stdout.on('data', (d) => { envText += d; });
   await new Promise((r) => lobby.on('exit', r));
   const env = { ...process.env, PS2X_CD_IMAGE: iso, PS2X_NO_VU1: '1', PS2X_NO_VIF1: '1', PS2X_NO_GS: '1', PS2X_SCENE: '1', PS2X_FMV: '1',
-    WOTM_MUTE: '1', WOTM_BACKGROUND: '2', WOTM_SETTINGS: '0', ...(headless ? { WOTM_HEADLESS: '1' } : {}) };
+    WOTM_MUTE: '1', WOTM_BACKGROUND: '2', WOTM_SETTINGS: '0', ...(headless ? { WOTM_HEADLESS: '1' } : {}), ...extraEnv };
   for (const line of envText.split('\n')) if (line.includes('=')) env[line.slice(0, line.indexOf('='))] = line.slice(line.indexOf('=') + 1);
   const errLog = openSync(join(work, `${name}.err.log`), 'w');
   const game = spawn(exe, [elf], { cwd: join(v.runtime, 'discroot'), env, stdio: ['ignore', 'ignore', errLog] });
@@ -278,7 +287,9 @@ try {
   }
   // native members join together: each one's net_lobby.py returns only once the fight formed
   const nativePicks = ['4', '5', '7', '8', '9', '10', '11', '1', '2', '3', '4', '5', '7', '8'];
-  players.push(...await Promise.all(Array.from({ length: natives }, (_, i) => nativeMember(`N${i + 1}`, nativePicks[i % nativePicks.length], i > 0))));
+  const nativeExtraEnv = Object.fromEntries(v['native-env'].map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
+  players.push(...await Promise.all(Array.from({ length: natives }, (_, i) => nativeMember(`N${i + 1}`, nativePicks[i % nativePicks.length], i > 0,
+    i === 0 ? { streamFirst: v['native-stream-first'], extraEnv: nativeExtraEnv } : {}))));
   const fight = Date.now() + 600000;
   const fightLine = new RegExp(`lobby WRLD: match with ${seats} player\\(s\\)`);
   while (Date.now() < fight && !fightLine.test(serverLog())) await sleep(1000);
@@ -541,6 +552,28 @@ try {
       /null_fx=0\)/.test(swLine) && (direct || /null_fx=0\)/.test(sDone)),
       `${swLine || 'no switch'} | ${sDone || (direct ? 'direct' : 'no done')}`);
     if (streamFirstTiming) Object.assign(streamFirstTiming, { speedupStart: sStart, speedupDone: sDone });
+  }
+  if (v['expect-demote'] || v['expect-demote-stay']) {
+    const n1 = players.find((p) => p.name === 'N1');
+    const n1Log = n1 ? await n1.gameLog() : '';
+    const demEvents = [...diag.matchAll(/event=demoted player=N1[^\n]*/g)].map((m) => m[0]);
+    const promEvents = [...diag.matchAll(/event=promoted player=N1[^\n]*/g)].map((m) => m[0]);
+    const droppedBehind = /event=dropped player=N1[^\n]*reason=behind_clock/.test(diag);
+    check('N1 was demoted instead of taken out', demEvents.length >= 1 && !droppedBehind && !/\[net\] stopped/.test(n1Log),
+      `${demEvents.length} demote(s): ${demEvents.join(' | ')}`);
+    if (v['expect-demote']) {
+      check('N1 promoted back after recovering with no flapping',
+        demEvents.length === 1 && promEvents.length === 1 && /\[dropin\] demotion: promoted back at frame \d+/.test(n1Log) &&
+        /\[thin\] stream-first: switching to the game[^\n]*null_fx=0\)/.test(n1Log),
+        `${demEvents.length} demote, ${promEvents.length} promote | ${/\[dropin\] demotion: promoted back[^\n]*/.exec(n1Log)?.[0] ?? 'none'}`);
+    }
+    if (v['expect-demote-stay']) {
+      check('N1 was demoted twice within 30 s and stayed on stream without flapping',
+        demEvents.length === 2 && /again=1/.test(demEvents[1]) && promEvents.length === 1 &&
+        /\[dropin\] demotion: server demoted seat at frame \d+ for good/.test(n1Log) &&
+        /\[dropin\] stream-first: demoted again within 30 s; staying on the stream/.test(n1Log),
+        `${demEvents.join(' | ')} | ${promEvents.length} promote`);
+    }
   }
   check('the copy reported kills and deaths', /event=score frame=\d+ kills=/.test(diag), /event=score[^\n]*/.exec(diag)?.[0] ?? '');
   const headless = [...copyLog().matchAll(/\[headless\] fight frame (\d+): ([\d.]+) frames\/s, ([\d.]+) ms of process CPU per frame/g)]
