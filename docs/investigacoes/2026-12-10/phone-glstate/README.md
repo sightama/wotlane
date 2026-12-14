@@ -66,11 +66,20 @@ Timing, 3 rounds each, medians (main-thread work per redraw; GPU time from the g
 | phone profile, 8 monsters: work per redraw | 10.01 ms | 9.35 ms (-6.6%) |
 | phone profile, 8 monsters: one drawn view | 7.91 ms | 7.46 ms |
 | phone profile, 8 monsters: GPU per redraw | 2.82 ms | 2.80 ms |
-| desktop, 8 monsters: work per redraw | DESKTOP_BEFORE | DESKTOP_AFTER |
+| desktop, 8 monsters: work per redraw | 2.10 ms | 2.09 ms |
 
-The phone rounds are noisy (before 9.95 to 10.42 ms, after 8.93 to 10.86 ms); the drop is the size of the time the queries took.
+The phone rounds are noisy (before 9.95 to 10.42 ms, after 8.93 to 10.86 ms); the drop (0.66 ms) is twice
+the time the wrapper measured inside the queries removed (0.31 ms), well within that noise.
+At desktop speed the queries cost nothing measurable.
 
-Other browsers (after, `WOTM_MESHCHECK=60`, `WOTM_MSAA=0`, phone context, 60 s): FIREFOX_WEBKIT
+Other browsers (after, `WOTM_MESHCHECK=60`, `WOTM_MSAA=0`, phone context, 60 s; the page's WebGL warnings collected from its console):
+
+| | views | GPU-only pixels over 8 levels per view: median | worst | WebGL warnings |
+|---|---|---|---|---|
+| WebKit | 72 | 5 | 329 | 1: `non-portable extension enabled: WEBGL_polygon_mode` (Emscripten turns on every extension WebGL offers) |
+FIREFOX_ROW
+
+In line with the same check on #416, before this change (WebKit median 6, worst 519; Firefox median 5, worst 2573).
 
 ## What's left
 

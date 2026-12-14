@@ -6,46 +6,59 @@ on builds before #416 too. Phones are often slow devices, so a boot that stops u
 ## Method
 
 - `tools/browser_mp_test/bootstall.mjs` (new): boots the built page into an offline AI vs AI fight again and again in one headless,
-  muted Chrome, each boot a fresh context, and times it to the first fight frame. It records every request (sent, answered, failed)
-  and, for a boot past `--stall` seconds, writes `stall_<n>.txt`: the page's state, each thread's call stack (a DevTools pause on the
-  main thread and on every worker), the requests still unanswered, the last 20 answered and the page's log. Each line carries the
-  machine's 1-minute load average.
+  muted browser (Chrome, Firefox or WebKit), each boot a fresh context, and times it to the first fight frame, with the machine's
+  1-minute load average. It records every request (sent, answered, failed) and, for a boot past `--stall` seconds, writes
+  `stall_<n>.txt`: the page's state twice, 2 s apart (`wotmFrames`: whether the render loop still presents), each thread's call stack
+  (Chrome: a DevTools pause of the main thread and of every worker, reached through the page's session), the requests still
+  unanswered, the last 20 answered and the page's log.
 - Runs in a shared `heavy-run` slot, so beside other agents' builds and browser runs: the load the report describes. Desktop context
   and the phone profile (844 x 390, DPR 3, `isMobile`, main thread slowed 4x).
-- Every "no fight" was checked against the Mac's power log (`pmset -g log`: `Sleep`, `DarkWake`, `Wake`).
+- Every "no fight" was checked against the Mac's power log (`pmset -g log`: `Sleep`, `DarkWake`, `Wake`). While the Mac sleeps it
+  wakes "in the dark" every 5 to 17 minutes for a few seconds: the harness's timeout fires at one of those, long after the page got
+  its last moment of CPU.
+- `tools/browser_mp_test/lib/sleepclock.mjs` (new) tells the two apart in the harnesses: a sleeping Mac freezes every process, so a
+  1 s timer in the harness misses its ticks, and a gap of more than 10 s between two ticks is time slept. Node's `process.hrtime`
+  can't do it: it kept counting through a sleep (Node 26, libuv 1.53), like `Date.now()`. `bootstall.mjs` reports a boot during
+  which the machine slept apart, not as a stall; drawbench's "no fight after 180 s" says how long the machine slept.
 
-## What the stalls were
+## The stalls seen
 
-Seven boots without a fight were seen while working on #416, #440 and the VAO-bind change. Six of them ran while the Mac was asleep:
+| when | what | the Mac |
+|---|---|---|
+| 2026-12-03 12:34 | a smoke run's page: its log stops at 3.81 s, after `[snd] bank GAMB loaded` | awake (during a network outage) |
+| 2026-12-08 13:10 | the 8-monster desktop timing | asleep: failed at a `DarkWake` |
+| 2026-12-08 15:30 to 17:08 | another timing run | asleep |
+| 2026-12-10 18:13, 19:11, 21:06 | the desktop timing, the Firefox check, the WebKit check | asleep: each failed at a `DarkWake` |
+| 2026-12-10 21:23 to 2026-12-11 01:58 | an overnight `bootstall.mjs` run, phone profile: 18 boots in 20 | asleep: the dumps are 15 to 17 minutes apart, each at a `DarkWake` (21:23, 21:39, 21:56, ...) |
+| 2026-12-13 15:49 | `bootstall.mjs`, desktop context, boot 1 | awake |
+| 2026-12-13 15:58 | `bootstall.mjs`, phone profile, boot 1 | awake |
+| 2026-12-13 18:06 | the Firefox check | asleep: failed at a `DarkWake` |
 
-- The 8-monster desktop timing on 2026-12-08 failed at 13:10, at a `DarkWake` in the power log; another run failed across the sleep
-  from 15:30 to 17:08.
-- The chain of 2026-12-10 (from 17:48 the Mac slept, woken in the dark every 5 to 17 minutes): the desktop timing, the Firefox and the
-  WebKit checks each failed, and an overnight `bootstall.mjs` run on the phone profile "stalled" 18 boots in 20. Its stall dumps are 15
-  to 17 minutes apart and their times match `DarkWake` entries to the minute (21:23, 21:39, 21:56, ...). One request in them took
-  "991 s" to answer: the page did not stop, the machine did, and only a dark wake let the timers run for a few seconds.
+The sleeping ones say nothing about the page. One request in the overnight dumps took "991 s" to answer: the machine stopped, not
+the page. The WebKit log of 2026-12-10 shows what a sleep does to a boot: the game's own clock went on (`... still in "disc: LSN
+294147, 26 sectors" for 1004.2 s`) while the vblank count stood at 72 and the page's clock at 2.76 s.
 
-Asleep, `Date.now()` keeps counting and the harness's timeout fires on the next wake, while the page itself got no time at all. The
-monotonic clock (`process.hrtime`, `mach_absolute_time`) stops during sleep, so the difference between the two is the time slept:
-`tools/browser_mp_test/lib/sleepclock.mjs`. `bootstall.mjs` reports a boot that saw more than 5 s of sleep apart and doesn't count it as
-a stall; drawbench's "no fight after 180 s" says how long the machine slept.
-
-The seventh, on 2026-12-03 at 12:34, has no sleep in the power log. It ran during a network outage; the page's log stops at 3.81 s
-after `[snd] bank GAMB loaded`. Its dump wasn't kept and it isn't explained. (The watchdog's "SLOW: 0.5 game frames/s (g_frame=1)" just
-before it is printed by every boot, fights that start included.)
+Three ran awake. The 2026-12-03 one kept no dump. The two of 2026-12-13 hit a bug in the dump itself (Playwright opens DevTools sessions
+on pages and frames only, not on workers), which ended both runs before they wrote anything; `bootstall.mjs` now reaches the workers
+through the page's session. All three are unexplained.
 
 ## Awake boots
 
-| | boots | stalls | to the fight |
-|---|---|---|---|
-| desktop context, shared slot | 20 | 0 | 9.3 to 10.0 s |
-| phone profile, 4x throttle, shared slot | 5 | 0 | 10.9 to 13.8 s |
-| BOOTS_UNDER_LOAD | | | |
+| | boots | stalls | to the fight | load average |
+|---|---|---|---|---|
+| Chrome, desktop context | 20 | 0 | 9.3 to 10.0 s | |
+| Chrome, phone profile, 4x throttle | 5 | 0 | 10.9 to 13.8 s | |
+| Chrome, phone profile, 4x throttle | 10 | 0 | 10.3 to 12.6 s | 53 to 91 |
+| Chrome, desktop context | 10 | 0 | 9.2 to 10.1 s | 29 to 50 |
+| Firefox, desktop context | 20 | 0 | 9.0 to 10.6 s | 10 to 15 |
+| Chrome, desktop context | 20 | 0 | 9.1 to 10.8 s | 9 to 22 |
+| WebKit, desktop context | 10 | 0 | 8.9 to 10.2 s | 14 to 18 |
 
-The slowest step of a boot is the same everywhere: 1.1 s after the first disc read of the stage (`disc: LSN 294147, 26 sectors`), and
-up to 1.9 s after "ready: stage on screen" on the phone profile.
+The slowest step of every boot is the same: 1.1 s after the stage's disc read `disc: LSN 294147, 26 sectors`, where the game runs a
+fade (`Shell::FadeScreen`, waiting on vblanks) before it loads the monsters.
 
 ## Open
 
-No awake boot has stalled, under the load of the shared machine. If a stall comes back, `bootstall.mjs` keeps its dump with each
-thread's stack and the requests left unanswered: what the 2026-12-03 stall lacked.
+The two awake stalls of 2026-12-13 were each the first boot of a run, and none of the 70 boots after them stalled, in three browsers,
+under loads up to 91. If one comes back, `bootstall.mjs` keeps its dump: in a test dump of a page mid-boot, the main thread is in `PS2Runtime::run` (the
+render loop), one worker in the vblank clock's timed wait (`EeScheduler::run`'s timer thread), one in the game (`rtMain`).
