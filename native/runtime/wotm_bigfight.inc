@@ -577,8 +577,10 @@ namespace wotm_bigfight
     Fn g_origInitProgressBar = nullptr;
     void initProgressBarClamped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        if (g_past16.armed && ctx->pc == wotm::fn::initProgressBar__Fiii)
-            SET_GPR_S32(ctx, 4, bf::progressBarFiles(static_cast<int32_t>(GPR_U32(ctx, 4)), true));   // $a0
+        const int32_t a0 = static_cast<int32_t>(GPR_U32(ctx, 4));
+        const int32_t n = bf::progressBarArg(ctx->pc, wotm::fn::initProgressBar__Fiii, g_past16.armed, a0);
+        if (n != a0)
+            SET_GPR_S32(ctx, 4, n);
         g_origInitProgressBar(rdram, ctx, runtime);
     }
 

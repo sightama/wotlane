@@ -12083,6 +12083,23 @@ TEST(bigfight_progress_bar_never_writes_past_its_table_in_a_past16_fight)
     // flag off keeps the game's own count (fights up to 16 do not reach the pool)
     CHECK(bf::progressBarFiles(16, false) == 16);
     CHECK(bf::kProgressBarPhase4 + 4u * uint32_t(16 + 10) <= bf::kColGridNodePool);
+    // in a past-16 fight the last phase stays inside its own 20 entries (it ends where the counts start, 0x7B3028)
+    CHECK(bf::kProgressBarCounts == bf::kProgressBarPhase4 + 4u * 20u);
+    CHECK(bf::kProgressBarPhase4 + 4u * uint32_t(bf::progressBarFiles(21, true) + 10) <= bf::kProgressBarCounts);
+    CHECK(bf::kProgressBarPhase4 + 4u * uint32_t(bf::progressBarFiles(24, true) + 10) <= bf::kProgressBarCounts);
+    CHECK(bf::progressBarFiles(10, true) == 10);
+    CHECK(bf::progressBarFiles(11, true) == 10);
+    CHECK(bf::progressBarFiles(21, false) == 21);
+}
+
+TEST(bigfight_progress_bar_hook_changes_a0_only_at_its_entry_in_an_armed_fight)
+{
+    constexpr uint32_t entry = 0x225EE8u, other = 0x225EECu;   // initProgressBar__Fiii and an address inside it
+    CHECK(bf::progressBarArg(entry, entry, true, 21) == 10);
+    CHECK(bf::progressBarArg(entry, entry, true, 8) == 8);
+    CHECK(bf::progressBarArg(entry, entry, false, 21) == 21);   // past-16 not armed
+    CHECK(bf::progressBarArg(other, entry, true, 21) == 21);    // resumed inside the function, not called
+    CHECK(bf::progressBarArg(other, entry, false, 21) == 21);
 }
 
 TEST(bigfight_add_monster_cap_and_past_24_tail_bounds)

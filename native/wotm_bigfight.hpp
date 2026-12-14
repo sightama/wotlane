@@ -119,9 +119,15 @@ inline bool canAddMonster(uint32_t numSlots, bool past16)
 // so with n = 21 the last phase overwrites the pool's first link and the grid loses its free list: no _cs goes into the grid again
 // and no attack finds a monster. In a past-16 fight the bar is built for 10 files, the most every phase holds.
 constexpr uint32_t kProgressBarPhase4 = 0x7B2FD8u;
+constexpr uint32_t kProgressBarCounts = 0x7B3028u;   // the five phase counts, right after phase 4's 20 floats
 constexpr uint32_t kColGridNodePool = 0x7B3050u;
 constexpr int kMaxProgressBarFiles = 10;
 inline int progressBarFiles(int n, bool past16) { return past16 && n > kMaxProgressBarFiles ? kMaxProgressBarFiles : n; }
+// initProgressBar's $a0 as the hook passes it on: clamped only at the function's entry (pc == entry) while past-16 is armed
+inline int32_t progressBarArg(uint32_t pc, uint32_t entry, bool armed, int32_t a0)
+{
+    return armed && pc == entry ? progressBarFiles(a0, true) : a0;
+}
 
 // Gate for g_wotmSlotsPast16 (WOTM_PAST16=1): only valid in a 128 MB runtime with constructed extra slots, armed at match setup when
 // the fight writes past index 15 of m_slots (monsters > 16) or m_monsters (AIs > 12, via needsPast16) and every active per-monster
