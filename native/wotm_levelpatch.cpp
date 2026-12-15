@@ -15,6 +15,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
@@ -170,7 +172,69 @@ std::string fmt(const char *f, ...)
 
 // ------------------------------------------------------------------ object footprints (lvl.py hull2d, seg_in_poly)
 struct P2 { double x, y; };
-struct Footprint { std::vector<P2> poly; double zmin, zmax; };
+// World triangles of a coll_ mesh (a terrain, a deck), bucketed in XY (lvl.py Surface, same arithmetic): where a vertical line meets it
+struct Surface
+{
+    static constexpr double kCell = 128.0;
+    using Tri = std::array<V3, 3>;
+    std::vector<Tri> tris;
+    std::map<std::pair<int, int>, std::vector<uint32_t>> buckets;
+    explicit Surface(std::vector<Tri> t) : tris(std::move(t))
+    {
+        for (uint32_t i = 0; i < tris.size(); ++i)
+        {
+            const Tri &q = tris[i];
+            const double x0 = std::min({q[0].v[0], q[1].v[0], q[2].v[0]}), x1 = std::max({q[0].v[0], q[1].v[0], q[2].v[0]});
+            const double y0 = std::min({q[0].v[1], q[1].v[1], q[2].v[1]}), y1 = std::max({q[0].v[1], q[1].v[1], q[2].v[1]});
+            for (int bx = floorInt(x0 / kCell); bx <= floorInt(x1 / kCell); ++bx)
+                for (int by = floorInt(y0 / kCell); by <= floorInt(y1 / kCell); ++by) buckets[{bx, by}].push_back(i);
+        }
+    }
+    // A height of the mesh in (z + low, z + high] at (x, y) or `margin` from it (4 points in a cross)
+    bool blocks(double x, double y, double z, double low, double high, double margin) const
+    {
+        const double pts[5][2] = {{x, y}, {x + margin, y}, {x - margin, y}, {x, y + margin}, {x, y - margin}};
+        for (int k = 0; k < (margin > 0.0 ? 5 : 1); ++k)
+        {
+            const double px = pts[k][0], py = pts[k][1];
+            const auto it = buckets.find({floorInt(px / kCell), floorInt(py / kCell)});
+            if (it == buckets.end()) continue;
+            for (uint32_t i : it->second)
+            {
+                const V3 &a = tris[i][0], &b = tris[i][1], &c = tris[i][2];
+                const double d = (b.v[1] - c.v[1]) * (a.v[0] - c.v[0]) + (c.v[0] - b.v[0]) * (a.v[1] - c.v[1]);
+                if (std::fabs(d) < 1e-9) continue;   // a vertical triangle: a wall face, no floor height
+                const double l1 = ((b.v[1] - c.v[1]) * (px - c.v[0]) + (c.v[0] - b.v[0]) * (py - c.v[1])) / d;
+                const double l2 = ((c.v[1] - a.v[1]) * (px - c.v[0]) + (a.v[0] - c.v[0]) * (py - c.v[1])) / d;
+                const double l3 = 1.0 - l1 - l2;
+                if (std::min({l1, l2, l3}) < -1e-6) continue;
+                const double h = l1 * a.v[2] + l2 * b.v[2] + l3 * c.v[2];
+                if (z + low < h && h <= z + high) return true;
+            }
+        }
+        return false;
+    }
+    // The parts [t0, t1] of the segment a->b (z along it) the mesh blocks, sampled every `step` units
+    std::vector<std::pair<double, double>> segment(const V3 &a, const V3 &b, double low, double high, double margin, double step = 16.0) const
+    {
+        const double dx = b.v[0] - a.v[0], dy = b.v[1] - a.v[1];
+        const int n = std::max(1, int(std::ceil(std::sqrt(dx * dx + dy * dy) / step)));
+        std::vector<std::pair<double, double>> out;
+        int start = -1;
+        for (int i = 0; i <= n + 1; ++i)
+        {
+            const bool hit = i <= n && blocks(a.v[0] + (b.v[0] - a.v[0]) * i / n, a.v[1] + (b.v[1] - a.v[1]) * i / n,
+                                              a.v[2] + (b.v[2] - a.v[2]) * i / n, low, high, margin);
+            if (hit && start < 0)
+                start = i;
+            else if (!hit && start >= 0)
+                out.push_back({std::max(0.0, (start - 0.5) / n), std::min(1.0, (i - 0.5) / n)}), start = -1;
+        }
+        return out;
+    }
+};
+// surf: a coll_ path's mesh (it cuts only where its triangles rise into a lane); null for the boxes
+struct Footprint { std::vector<P2> poly; double zmin, zmax; std::shared_ptr<const Surface> surf; };
 // Convex hull of the XY, counter-clockwise (monotone chain)
 std::vector<P2> hull2d(const std::vector<V3> &pts)
 {
@@ -529,6 +593,35 @@ struct Stage
         for (const V3 &c : corners(lb)) w.push_back(xform(m, c));
         return true;
     }
+    // The world mesh of a path whose leaf is triangles (POLY_COLL), by the chain without SCALE; null otherwise (lvl.py path_surface)
+    std::shared_ptr<const Surface> pathSurface(const Path &p) const
+    {
+        if (p.nodes.empty() || op(p.nodes.back()) != POLY_COLL) return nullptr;
+        for (uint32_t n : p.nodes)
+            if (op(n) == ANIM_XFORM || op(n) == CHAR_INSTANCE) return nullptr;
+        const uint32_t leaf = p.nodes.back();
+        const M4 m = chainMatrix(p.nodes, p.nodes.size() - 1, false);
+        std::vector<Surface::Tri> tris;
+        for (uint32_t k = 0; k < std::min<uint32_t>(u32(leaf + 4), 256); ++k)
+        {
+            const uint32_t o = u32(leaf + 8 + 4 * k) & kMask;
+            if (!ok(o, 0x18)) return nullptr;
+            const uint32_t vp = u32(o) & kMask, npol = u16(o + 4), nbox = u16(o + 6), polys = o + 0x18 + 14 * nbox;
+            if (!ok(polys, 8 * npol)) return nullptr;
+            for (uint32_t i = 0; i < npol; ++i)
+            {
+                Surface::Tri t;
+                for (uint32_t j = 0; j < 3; ++j)
+                {
+                    const uint32_t v = vp + 12 * u8(polys + 8 * i + j);
+                    if (!ok(v, 12)) return nullptr;
+                    t[j] = xform(m, V3{{f32(v), f32(v + 4), f32(v + 8)}});
+                }
+                tris.push_back(t);
+            }
+        }
+        return tris.empty() ? nullptr : std::make_shared<const Surface>(std::move(tris));
+    }
     bool pathBox(const Path &p, Box &out) const
     {
         std::vector<V3> w;
@@ -598,7 +691,7 @@ struct Stage
         aabb(w, bb);
         if (!(u32(pa + 0x20) & 1))
         {
-            const Footprint fp{hull2d(w), bb.mn.v[2], bb.mx.v[2]};
+            const Footprint fp{hull2d(w), bb.mn.v[2], bb.mx.v[2], std::strcmp(how, "rule") == 0 ? pathSurface(p) : nullptr};
             if (const auto it = fpIndex.find(pa); it != fpIndex.end())
                 footprints[it->second] = fp;
             else
@@ -767,6 +860,9 @@ struct Stage
     }
     void erase(uint32_t h)
     {
+        std::unordered_map<uint32_t, Weight> wm;   // its slots go back: copies made after it can take them
+        weigh(h, wm);
+        interUsed -= wm[h].load + wm[h].deb;
         for (uint32_t pa : pathsThrough(h)) setCells(pa, {}), ++stats["paths removed"];
         w32(h, (u32(h) & ~63u) | NUL);
         ++stats["deleted"];
@@ -1724,14 +1820,23 @@ struct Stage
     }
     // "clear": "scenery" (lvl.py LevelPatch.apply_clear, same rule): the stage's bare scenery stops being drawn and colliding. Bare = no
     // TRANSLATE, ROTATE, SCALE, SWITCH, DESTRUCTIBLE, INTERACTIVE, CHAR_INSTANCE, ANIM_XFORM, SKEL_BONE or ANIM_SCALE above (what has a
-    // handle and what is animated stays with "objects") and, in the drawing, outside the sky (GROUP of id 2); a node with an id stays (the game
-    // finds it by its id). Each OBJECT and PART_EMITTER leaves its parent (the slot points to a NULL node; the node itself is not written: a copy
+    // handle and what is animated stays with "objects"), no node the game finds by its id above (foundById) and, in the drawing, outside the
+    // sky (GROUP of id 2); a node with an id stays (the game finds it by its id). Each OBJECT and PART_EMITTER leaves its parent (the slot points to a NULL node; the node itself is not written: a copy
     // that shares it keeps it); each POLY_COLL/COLL_VOL path leaves every cell. Cameras (COLL_TRIG) stay. Runs before "objects".
     static bool coverOp(uint32_t o)
     {
         return o == TRANSLATE || o == ROTATE || o == SCALE || o == SWITCH || o == DESTRUCTIBLE || o == INTERACTIVE || o == CHAR_INSTANCE ||
                o == ANIM_XFORM || o == SKEL_BONE || o == ANIM_SCALE;
     }
+    // A node the game finds by its id (dbProcInteractive) and reads below: a particle texture (0x1B58..0x1C1F, its OBJECT gives the
+    // pedestrians' and the dust's texture), a HUD element, a weapon, a power-up, an end point. Its whole tree stays. Not the world root
+    // (1), the sky (2, kept apart) or the ids the game skips (0x7D0..0x897). Same rule as lvl.py LevelPatch.found_by_id.
+    bool foundById(uint32_t n) const
+    {
+        const uint32_t i = ident(n);
+        return i > 2 && !(i >= kExclLo && i < kExclHi);
+    }
+    bool clearKeeps(uint32_t n) const { return coverOp(op(n)) || foundById(n); }
     void applyClear(const json::Value &spec)
     {
         if (spec.type != json::Value::Str || spec.s != "scenery") throw PatchError("\"clear\" is \"scenery\"");
@@ -1747,20 +1852,20 @@ struct Stage
                 const uint32_t c = u32(s) & kMask;
                 if (!c || !ok(c)) continue;
                 const uint32_t o = op(c);
-                if (coverOp(o)) continue;
+                if (clearKeeps(c)) continue;
                 if ((o == OBJECT || o == PART_EMITTER) && !sky && !(u32(c) >> 6) && seenSlots.insert(s).second) slots.push_back(s);
                 else if (o != OBJECT && o != PART_EMITTER) walk(c, sky || (o == GROUP && ident(c) == 2));
             }
         };
         for (uint32_t r : roots)
-            if (op(r) != ANIM_MGR && !coverOp(op(r))) walk(r, op(r) == GROUP && ident(r) == 2);
+            if (op(r) != ANIM_MGR && !clearKeeps(r)) walk(r, op(r) == GROUP && ident(r) == 2);
         std::vector<uint32_t> paths;
         for (const auto &kv : cells)
         {
             const Path p = path(kv.first);
             if (p.nodes.empty() || (op(p.nodes.back()) != POLY_COLL && op(p.nodes.back()) != COLL_VOL)) continue;
             bool covered = false;
-            for (uint32_t n : p.nodes) covered = covered || coverOp(op(n));
+            for (uint32_t n : p.nodes) covered = covered || clearKeeps(n);
             if (!covered) paths.push_back(kv.first);
         }
         if (slots.empty() && paths.empty()) throw PatchError("the stage has no bare scenery");
@@ -1908,6 +2013,7 @@ struct Stage
             log.push_back(fmt("interactives: %lld of %lld before the patch, %lld after (%lld taken at load, %lld debris pickups at most, "
                               "%lld spare)", (long long)(interBefore[0] + interBefore[1] + interBefore[2]), (long long)kInteractives,
                               (long long)(b[0] + b[1] + b[2]), (long long)b[0], (long long)b[1], (long long)b[2]));
+            interUsed = b[0] + b[1] + b[2];   // the count by entry is an upper bound (a copy reached twice); the props start here
         }
     }
 
@@ -1941,6 +2047,7 @@ struct Stage
 // Pedestrians: only a wall cuts (a box rising kPedWall above the segment; curbs and low bases are walked over), at kPedMargin from it
 // (the disc's segments already run along the walls); each free piece of kPedMinLen or more stays, the first in the segment's nodes.
 constexpr double kPedMinLen = 30.0, kPedMargin = 15.0, kPedWall = 40.0;
+constexpr double kNetHead = 100.0;   // a coll_ mesh this far over a lane passes over it (a bridge deck)
 constexpr size_t kNetNodes = 255;
 struct NetLink { uint16_t node; uint8_t width, drop; };
 struct NetNode { std::array<uint8_t, 0x30> raw; V3 pos; uint8_t type; std::vector<NetLink> links; };
@@ -2002,7 +2109,13 @@ std::vector<std::string> cutNets(uint8_t *rdram, const Nets &nets, const std::ve
             if (std::max(a.v[2], b.v[2]) < fp.zmin - 50.0 || std::min(a.v[2], b.v[2]) > fp.zmax) continue;
             if (wall >= 0.0 && fp.zmax - std::max(a.v[2], b.v[2]) < wall) continue;
             double t0, t1;
-            if (segInPoly(a, b, fp.poly, margin, t0, t1)) out.push_back({t0, t1});
+            if (!segInPoly(a, b, fp.poly, margin, t0, t1)) continue;
+            if (fp.surf)   // a coll_ mesh: only where its triangles rise into the lane (a hill, a deck low overhead)
+            {
+                for (const auto &iv : fp.surf->segment(a, b, kPedWall, kNetHead, std::min(margin, kPedMargin))) out.push_back(iv);
+                continue;
+            }
+            out.push_back({t0, t1});
         }
         return out;
     };
@@ -2713,6 +2826,7 @@ void applyProps(Stage &st, const PropEnv &env, const json::Value &patch, std::ve
     std::vector<PropMade> made;
     std::vector<std::string> summary;
     constexpr uint32_t kReserveGroup = 0x20 + 4 + 15;
+    const int64_t iuStart = st.interUsed;
     for (const std::string &name : order)
     {
         const std::vector<Ent> &ents = models[name];
@@ -3063,7 +3177,7 @@ void applyProps(Stage &st, const PropEnv &env, const json::Value &patch, std::ve
             Box bb;
             st.pathCorners(st.path(pa), w);
             aabb(w, bb);
-            st.footprints.push_back({hull2d(w), bb.mn.v[2], bb.mx.v[2]});
+            st.footprints.push_back({hull2d(w), bb.mn.v[2], bb.mx.v[2], st.pathSurface(st.path(pa))});
             for (int i = 0; i < 3; ++i) st.wf32(pa + 4 * i, bb.mn.v[i]), st.wf32(pa + 0xC + 4 * i, bb.mx.v[i]);
             const std::set<int> cs = st.cellsFor(bb);
             st.setCells(pa, cs);
@@ -3076,6 +3190,8 @@ void applyProps(Stage &st, const PropEnv &env, const json::Value &patch, std::ve
     std::string sum;
     for (const std::string &s : summary) sum += (sum.empty() ? "" : ", ") + s;
     st.log.push_back(fmt("props: %s; %u bytes of the arena", sum.c_str(), st.arenaTop - start));
+    st.log.push_back(fmt("interactives: %lld of %lld with the props (%lld destructible props, one slot each)", (long long)st.interUsed,
+                         (long long)kInteractives, (long long)(st.interUsed - iuStart)));
 }
 struct RawRam
 {

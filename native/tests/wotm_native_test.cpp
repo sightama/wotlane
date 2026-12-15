@@ -7188,6 +7188,7 @@ TEST(levelpatch_props_destructible_and_smoke)
     CHECK(r.stats.at("props") == 2 && r.stats.at("prop paths") == 4 && r.stats.at("smoke emitters") == 2);
     CHECK(lpLogHas(r, "props: TOWER is destructible: 2 states, hit point class 3 (100 hit points)"));
     CHECK(lpLogHas(r, "props: TOWER has smoke: 1 emitters in state 1"));
+    CHECK(lpLogHas(r, " of 1024 with the props (2 destructible props, one slot each)"));
     const uint32_t wrap = p.r32(ps.s.world + 0x20) & 0x0FFFFFFFu;
     const uint32_t t0 = p.r32(wrap + 0x24), t1 = p.r32(wrap + 0x28);
     const uint32_t ist0 = p.r32(t0 + 0x1C), ist1 = p.r32(t1 + 0x1C);
@@ -7485,6 +7486,126 @@ TEST(levelpatch_cuts_vehicle_links)
         std::memcpy(&cnt, &p2.ram[pedNet], 2);
         CHECK(cnt == 2);
     }
+}
+
+namespace
+{
+    // A POLY_COLL leaf with one block of triangles (a coll_ mesh): a square of half side `half` at local height z, two triangles.
+    // Block: vertices +0, numPolys u16 +4, numBoxes u16 +6, polys of 8 bytes (three vertex indices first) from +0x18 + 14 * numBoxes.
+    uint32_t meshColl(Img &im, float half, float z)
+    {
+        const uint32_t vs = im.alloc(4 * 12);
+        const float pts[4][2] = {{-half, -half}, {half, -half}, {half, half}, {-half, half}};
+        for (uint32_t i = 0; i < 4; ++i)
+            im.wf(vs + 12 * i, pts[i][0]), im.wf(vs + 12 * i + 4, pts[i][1]), im.wf(vs + 12 * i + 8, z);
+        const uint32_t blk = im.alloc(0x18 + 2 * 8);
+        im.w32(blk, vs), im.w16(blk + 4, 2), im.w16(blk + 6, 0);
+        const uint8_t tris[2][3] = {{0, 1, 2}, {0, 2, 3}};
+        for (uint32_t i = 0; i < 2; ++i)
+            for (uint32_t j = 0; j < 3; ++j) *im.at(blk + 0x18 + 8 * i + j) = tris[i][j];
+        const uint32_t leaf = im.node(42, 0x10);
+        im.w32(leaf + 4, 1), im.w32(leaf + 8, blk);
+        return leaf;
+    }
+    // The move tests' stage with piece C's collision leaf a coll_ mesh at local height z, and a vehicle link and a pedestrian
+    // pair that run across (300, 400) at ground height, where the patch puts C
+    struct MeshNetStage
+    {
+        Stage s;
+        static constexpr uint32_t kCar = 0x400000, kPed = 0x410000;
+        explicit MeshNetStage(float z)
+        {
+            const uint32_t mesh = meshColl(s.im, 60, z);
+            s.im.w32(s.tC + 0x1C + 4, mesh);         // tC = {OBJECT, leaf}
+            s.im.w32(s.pC + 0x24 + 8, mesh);         // pC = {world, tC, leaf}
+        }
+        static void put(PatchRam &p, uint32_t net, uint8_t width)
+        {
+            uint16_t n = 2;
+            std::memcpy(&p.ram[net], &n, 2);
+            const float xs[2] = {240, 360}, y = 400;
+            for (uint16_t i = 0; i < 2; ++i)
+            {
+                const uint32_t a = net + 0x10 + 0x30 * i;
+                std::memcpy(&p.ram[a], &xs[i], 4), std::memcpy(&p.ram[a + 4], &y, 4);
+                const uint16_t other = uint16_t(i ^ 1);
+                p.ram[a + 0x11] = 1, std::memcpy(&p.ram[a + 0x12], &other, 2), p.ram[a + 0x14] = width;
+            }
+        }
+        lp::Result run(PatchRam &p) const
+        {
+            put(p, kCar, 1), put(p, kPed, 4);
+            lp::Options o;
+            o.nets.fodder = kCar, o.nets.ped = kPed;
+            return p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [300, 400, 0]}]}", o);
+        }
+    };
+}
+
+// A moved coll_ mesh (a terrain, a deck) cuts a vehicle link or a pedestrian segment only where its triangles pass 40 to 100 units
+// above the lane (lvl.py Surface): flat ground under the lane cuts nothing, a deck 45 units up cuts both
+TEST(levelpatch_mesh_cuts_nets_by_its_triangles)
+{
+    {
+        MeshNetStage ms(0);
+        PatchRam p(ms.s.im);
+        const lp::Result r = ms.run(p);
+        CHECK(r.stats.at("moved") == 1 && !lpLogHas(r, "vehicles: link") && !lpLogHas(r, "pedestrians:"));
+        CHECK(p.ram[MeshNetStage::kCar + 0x10 + 0x11] == 1 && p.ram[MeshNetStage::kPed + 0x10 + 0x11] == 1);
+    }
+    {
+        MeshNetStage ms(45);
+        PatchRam p(ms.s.im);
+        const lp::Result r = ms.run(p);
+        CHECK(lpLogHas(r, "vehicles: link 0-1 cut") && lpLogHas(r, "pedestrians: "));
+        CHECK(p.ram[MeshNetStage::kCar + 0x10 + 0x11] == 0);
+    }
+}
+
+// "clear": "scenery" keeps the whole tree under a node the game finds by its id (dbProcInteractive): the particle textures' GROUPs
+// (0x1B58..0x1C1F) give the pedestrians' and the dust's texture through their child OBJECT 0. The bare scenery around them goes.
+TEST(levelpatch_clear_keeps_what_the_game_finds_by_id)
+{
+    Stage s;
+    const uint32_t texObj = s.im.object(), texColl = s.im.polycoll();
+    const uint32_t texGrp = s.im.group({texObj, texColl}, 0, 0, 0, 20, 0x1B58);
+    const uint32_t bare = s.im.object();
+    const uint32_t extra = s.im.group({texGrp, bare}, 400, 400, 0, 600);
+    const uint32_t texPath = s.im.path(0, 0, 0, 10, 10, 10, {extra, texGrp, texColl});
+    s.im.link(s.g, {texPath});
+    s.im.roots({s.world, s.g, extra});
+    PatchRam p(s.im);
+    const lp::Result r = p.run("{\"clear\": \"scenery\"}");
+    CHECK(r.stats.at("scenery cleared") >= 1);
+    CHECK(p.r32(texGrp + 0x20) == texObj);                    // the texture's OBJECT stays its child 0
+    CHECK((p.r32(p.r32(extra + 0x24) & 0x0FFFFFFFu) & 63) == 9);   // the bare OBJECT beside it is out (a NULL node)
+    Img after = s.im;
+    p.into(after);
+    CHECK(!after.cellsOf(s.g, texPath).empty());               // its collision path stays listed
+    CHECK(after.cellsOf(s.g, s.pG).empty());                   // the world's bare ground is out
+}
+
+// Deleting an object gives its Interactives slots back (copies made after it can take them), and with props the log counts the
+// destructible props too
+TEST(levelpatch_delete_returns_interactives)
+{
+    auto taken = [](const lp::Result &r) {
+        for (const std::string &l : r.log)
+            if (const size_t at = l.find(" interactives, "); at != std::string::npos) return std::atoll(l.c_str() + at + 15);
+        return -1ll;
+    };
+    const std::string tooMany = "\"copies\": [" + [] {
+        std::string c;
+        for (int i = 0; i < 1000; ++i) c += std::string(i ? "," : "") + "{\"pos\": [100, 700, 0]}";
+        return c;
+    }() + "]";
+    CopyStage a, b;
+    PatchRam pa(a.im), pb(b.im);
+    const lp::Result ra = pa.run("{\"objects\": [{\"handle\": \"" + hex7(a.tD) + "\", \"from\": [300, 300, 0], " + tooMany + "}]}");
+    const lp::Result rb = pb.run("{\"objects\": [{\"handle\": \"" + hex7(b.tE) + "\", \"from\": [700, 100, 0], \"delete\": true},"
+                                 "{\"handle\": \"" + hex7(b.tD) + "\", \"from\": [300, 300, 0], " + tooMany + "}]}");
+    CHECK(lpLogHas(ra, "copy of ") && lpLogHas(rb, "copy of "));
+    CHECK(taken(ra) > 0 && taken(rb) == taken(ra) - 1);       // tE's one INTERACTIVE_STATE went back
 }
 
 // Values that would reach an undefined cast or a platform-sized integer are refused the same way on every machine: a handle string
