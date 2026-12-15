@@ -395,11 +395,11 @@ namespace
     // Up to 12 AIs, 16 monsters with 4 players (AIs live in m_monsters[4..15]: wotm::bigfight::maxMonsters): m_monsterSel[4 + i] runs past
     // the header's [8] into pad2958 (unused; retail Endurance already writes m_monsterSel[8] with 5 AIs), m_costume[2 + i] past index 11
     // goes through the borrowed Shell words, and a fight of more than 8 monsters runs on wotm_bigfight.inc's tables.
-    constexpr int kMatchMaxMonsters = 24;   // buffer cap for past-16 fights (active cap is wotm_bigfight::maxMonsters)
+    constexpr int kMatchMaxMonsters = 30;   // buffer cap for past-16 fights (active cap is wotm_bigfight::maxMonsters)
     int g_matchMonsters[kMatchMaxMonsters] = {
-        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // player, then the AIs
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // player, then the AIs
     int g_matchCostumes[kMatchMaxMonsters] = {
-        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // -1: the lowest free costume
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // -1: the lowest free costume
     int g_matchAIs = 0, g_matchLevel = -1;
     std::string g_matchMap;   // the stage field's map id, if any: made active on each direct match (the menus' load clears it)
     // WOTM_PLAYERS=2: the first two WOTM_MATCH monsters are players 1 and 2 (m_monsterSel[1], m_costume[1], m_numPlayers 2:
@@ -898,7 +898,7 @@ namespace
         *ctx = saved;
     }
 
-    // AIs (m_monsters[4 + i]) the cheats walk: 12, or 20 in a past-16 fight (m_monsters[16..23] on wotm::bigfight's table)
+    // AIs (m_monsters[4 + i]) the cheats walk: 12, or 26 in a past-16 fight (m_monsters[16..29] on wotm::bigfight's table)
     int32_t maxCheatAIs() { return wotm_bigfight::past16Active() ? wotm::bigfight::Past16Gate::kMaxPast16Ais : 12; }
 
     // Brings living player i (m_monsters[i], 0..3) down with a takeDamage the size of their health; the source is the first living AI (or
@@ -1077,7 +1077,7 @@ namespace
                         by = pm;
                         break;
                     }
-                for (int32_t i = 0; i < ais && i < maxCheatAIs(); ++i)   // m_monsters[4 + i]: 12 AIs, 20 in a past-16 fight
+                for (int32_t i = 0; i < ais && i < maxCheatAIs(); ++i)   // m_monsters[4 + i]: 12 AIs, 26 in a past-16 fight
                 {
                     const uint32_t ai = READ32(wotm::bigfight::monsterEntryAddr(kGame, 4u + uint32_t(i)));   // m_monsters[4 + i]
                     if (ai && !READ8(ai + 0xE8))                           // m_dead
@@ -2827,7 +2827,7 @@ namespace
     } g_damageTrack[wotm::bigfight::kMaxSlots];
     std::atomic<int64_t> g_damageUpdateMs{0};   // clock (steady_clock) of the last Monster::update: stopped = game paused
 
-    // One of TheGame's m_monsters (16 entries, 24 in a past-16 fight)
+    // One of TheGame's m_monsters (16 entries, 30 in a past-16 fight)
     bool isMonsterSlot(uint8_t *rdram, uint32_t m)
     {
         const uint32_t n = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots : wotm::bigfight::kRetailSlots;
@@ -3363,6 +3363,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
             std::fprintf(stderr, "[wotm] invalid WOTM_MATCH (\"%s\"; use <monster>[:<costume 0-3>][,<AI>[:<costume>]...up to %d monsters total],<stage>)\n",
                          e, maxCap);
         static_assert(wotm_monsters::kFitsCap == wotm::bigfight::kMaxSlots, "wotm_monsters::kFitsCap must match kMaxSlots");
+        static_assert(kMatchMaxMonsters == int(wotm::bigfight::kMaxSlots), "WOTM_MATCH buffers hold every past-16 slot");
     }
     if (g_matchLevel < 0 && !wotm::mods::Registry::get().customStages().empty() && (g_origUserintMain = runtime.lookupFunction(kUserintMain)))
         runtime.registerFunction(kUserintMain, &userintMainRestoreStages);

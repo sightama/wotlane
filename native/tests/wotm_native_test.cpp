@@ -12603,29 +12603,32 @@ TEST(bigfight_past16_table_layout_and_address_helpers)
 {
     constexpr uint32_t kGame = 0x2B35A0u;
     CHECK(bf::kRetailSlots == 16u);
-    CHECK(bf::kExtraSlotCount == 8u);
-    CHECK(bf::kMaxSlots == 24u);
-    CHECK(bf::kExtraTableEnd == bf::kExtraInteractives + 0x20u);
-    CHECK(bf::kExtraTablePageEnd == 0x7F89000u);
+    CHECK(bf::kExtraSlotCount == 14u);
+    CHECK(bf::kMaxSlots == 30u);
+    CHECK(bf::kExtraTableEnd == bf::kExtraInteractives + 0x38u);
+    CHECK(bf::kExtraTablePageEnd == 0x7FE0000u);
     CHECK(bf::kExtraWindowLo == bf::kExtraSlots - bf::kSlotStride - 0xB80u);
     CHECK(bf::kSpillLimit == (bf::kExtraWindowLo & ~0xFFFu));
     CHECK(bf::slotAddr(kGame, 0) == kGame + 0xB80u);
     CHECK(bf::slotAddr(kGame, 15) == kGame + 0xB80u + 15u * bf::kSlotStride);
     CHECK(bf::slotAddr(kGame, 16) == bf::kExtraSlots);
     CHECK(bf::slotAddr(kGame, 23) == bf::kExtraSlots + 7u * bf::kSlotStride);
+    CHECK(bf::slotAddr(kGame, 29) == bf::kExtraSlots + 13u * bf::kSlotStride);
     CHECK(bf::monsterEntryAddr(kGame, 0) == kGame + 0x120380u);
     CHECK(bf::monsterEntryAddr(kGame, 15) == kGame + 0x1203BCu);
     CHECK(bf::monsterEntryAddr(kGame, 16) == bf::kExtraMonsters);
     CHECK(bf::monsterEntryAddr(kGame, 23) == bf::kExtraMonsters + 28u);
+    CHECK(bf::monsterEntryAddr(kGame, 29) == bf::kExtraMonsters + 52u);
     CHECK(bf::interactiveEntryAddr(kGame, 0) == kGame + 0x1203FCu);
     CHECK(bf::interactiveEntryAddr(kGame, 15) == kGame + 0x120438u);
     CHECK(bf::interactiveEntryAddr(kGame, 16) == bf::kExtraInteractives);
     CHECK(bf::interactiveEntryAddr(kGame, 23) == bf::kExtraInteractives + 28u);
+    CHECK(bf::interactiveEntryAddr(kGame, 29) == bf::kExtraInteractives + 52u);
 
     std::vector<uint8_t> ram(bf::kExtraTablePageEnd, 0xA5u);
     bf::clearExtraArrays(ram.data());
     CHECK(ram[bf::kExtraMonsters - 1u] == 0xA5u);
-    for (uint32_t i = 0; i < 0x20u; ++i)
+    for (uint32_t i = 0; i < 0x38u; ++i)
     {
         CHECK(ram[bf::kExtraMonsters + i] == 0u);
         CHECK(ram[bf::kExtraInteractives + i] == 0u);
@@ -12647,11 +12650,11 @@ TEST(bigfight_past16_gate_refuses_64mb_and_tables_that_cannot_hold_slot_17)
     // without widened EnemyInfo/m_opponents, refuses slot 17 even with flag on in 128 MB
     CHECK(bf::Past16Gate::tableCap(4, k128, true, false) == 16);
     CHECK(bf::Past16Gate::tableCap(2, k128, true, false) == 14);
-    // with widened tables, AIs at m_monsters[4 + ai] stop at m_monsters[23] (20 AIs): players + 20, at most the 24-slot table
-    CHECK(bf::Past16Gate::tableCap(1, k128, true, true) == 21);
-    CHECK(bf::Past16Gate::tableCap(2, k128, true, true) == 22);
-    CHECK(bf::Past16Gate::tableCap(3, k128, true, true) == 23);
-    CHECK(bf::Past16Gate::tableCap(4, k128, true, true) == 24);
+    // with widened tables, AIs at m_monsters[4 + ai] stop at m_monsters[29] (26 AIs): players + 26, at most the 30-slot table
+    CHECK(bf::Past16Gate::tableCap(1, k128, true, true) == 27);
+    CHECK(bf::Past16Gate::tableCap(2, k128, true, true) == 28);
+    CHECK(bf::Past16Gate::tableCap(3, k128, true, true) == 29);
+    CHECK(bf::Past16Gate::tableCap(4, k128, true, true) == 30);
 }
 
 TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
@@ -12686,25 +12689,26 @@ TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
     CHECK(g.armed && !g.active);
     CHECK(g.arm(15, 2, true, true));     // 2 players + 13 AIs -> m_monsters[16]: must arm
     CHECK(g.armed && !g.active);
-    // refuses >16 when flag is off, or tables are not widened, or count exceeds the 24-slot table cap
+    // refuses >16 when flag is off, or tables are not widened, or count exceeds the 30-slot table cap
     CHECK(!g.arm(17, 2, false, true));
     CHECK(!g.arm(17, 2, true, false));
-    CHECK(!g.arm(25, 2, true, true));
-    CHECK(!g.arm(25, 1, true, true));
-    CHECK(!g.arm(25, 4, true, true));
-    // more than 20 AIs would store m_monsters[24..] onto m_numAIs, +0x1203E4 and m_viewSlot[0]: refused
-    CHECK(!g.arm(24, 1, true, true) && !g.armed);   // 1 player + 23 AIs
-    CHECK(!g.arm(22, 1, true, true) && !g.armed);   // 1 player + 21 AIs
-    CHECK(!g.arm(23, 2, true, true) && !g.armed);   // 2 players + 21 AIs
-    CHECK(!g.arm(24, 3, true, true) && !g.armed);   // 3 players + 21 AIs
-    // valid fights up to 20 AIs across 1..4 players arm at setup
+    CHECK(!g.arm(31, 2, true, true));
+    CHECK(!g.arm(31, 1, true, true));
+    CHECK(!g.arm(31, 4, true, true));
+    // more than 26 AIs would store m_monsters[30..] past the table's 14 entries: refused
+    CHECK(!g.arm(30, 1, true, true) && !g.armed);   // 1 player + 29 AIs
+    CHECK(!g.arm(28, 1, true, true) && !g.armed);   // 1 player + 27 AIs
+    CHECK(!g.arm(29, 2, true, true) && !g.armed);   // 2 players + 27 AIs
+    CHECK(!g.arm(30, 3, true, true) && !g.armed);   // 3 players + 27 AIs
+    // valid fights up to 26 AIs across 1..4 players arm at setup
     CHECK(g.arm(20, 1, true, true) && g.armed && !g.active);
     CHECK(g.arm(20, 4, true, true) && g.armed && !g.active);
-    CHECK(g.arm(21, 1, true, true) && g.armed && !g.active);
-    CHECK(g.arm(22, 2, true, true) && g.armed && !g.active);
-    CHECK(g.arm(23, 3, true, true) && g.armed && !g.active);
-    CHECK(g.arm(21, 4, true, true) && g.armed && !g.active);
     CHECK(g.arm(24, 4, true, true) && g.armed && !g.active);
+    CHECK(g.arm(25, 4, true, true) && g.armed && !g.active);
+    CHECK(g.arm(27, 1, true, true) && g.armed && !g.active);
+    CHECK(g.arm(28, 2, true, true) && g.armed && !g.active);
+    CHECK(g.arm(29, 3, true, true) && g.armed && !g.active);
+    CHECK(g.arm(30, 4, true, true) && g.armed && !g.active);
     // valid 20-monster fight with 2 players: arms at setup, activates at InitBeforeDbLoad, clears active on teardown
     CHECK(g.arm(20, 2, true, true));
     CHECK(g.armed && !g.active);
@@ -12724,29 +12728,29 @@ TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
     CHECK(!g.armed && !g.onInitBeforeDbLoad());
 }
 
-TEST(bigfight_enemyinfo24_layout_init_and_indexing)
+TEST(bigfight_enemyinfo_wide_layout_init_and_indexing)
 {
-    CHECK(bf::kEnemyInfoWide == 0x7F89000u);
-    CHECK(bf::kEnemyInfoRowLen == 23u * 0x30u);
-    CHECK(bf::kEnemyInfoWideBytes == 24u * 23u * 0x30u);
+    CHECK(bf::kEnemyInfoWide == 0x7FE0000u);
+    CHECK(bf::kEnemyInfoRowLen == 29u * 0x30u);
+    CHECK(bf::kEnemyInfoWideBytes == 30u * 29u * 0x30u);
     CHECK(bf::kEnemyInfoWideEnd == bf::kEnemyInfoWide + bf::kEnemyInfoWideBytes);
-    CHECK(bf::kPast16TablePageEnd == 0x7F90000u);
+    CHECK(bf::kPast16TablePageEnd == 0x7FEB000u);
     CHECK(bf::EnemyInfoWide::infoAddr(0, 0) == 0u);
-    CHECK(bf::EnemyInfoWide::infoAddr(24, 0) == 0u);
-    CHECK(bf::EnemyInfoWide::infoAddr(0, 24) == 0u);
+    CHECK(bf::EnemyInfoWide::infoAddr(30, 0) == 0u);
+    CHECK(bf::EnemyInfoWide::infoAddr(0, 30) == 0u);
     CHECK(bf::EnemyInfoWide::infoAddr(0, 1) == bf::kEnemyInfoWide);
     CHECK(bf::EnemyInfoWide::infoAddr(1, 0) == bf::kEnemyInfoWide + bf::kEnemyInfoRowLen);
-    CHECK(bf::EnemyInfoWide::infoAddr(23, 22) == bf::kEnemyInfoWideEnd - 0x30u);
+    CHECK(bf::EnemyInfoWide::infoAddr(29, 28) == bf::kEnemyInfoWideEnd - 0x30u);
     CHECK(bf::kExtraHighlights == bf::kEnemyInfoWideEnd);
     CHECK(bf::kExtraHighlightsEnd == bf::kExtraHighlights + 4u * bf::kExtraSlotCount);
     CHECK(bf::kPast16ActiveEnd == bf::kExtraHighlightsEnd);
-    CHECK(bf::kPast16TablePageEnd == 0x7F90000u);
+    CHECK(bf::kPast16TablePageEnd == 0x7FEB000u);
 
     std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0xCCu);
     constexpr uint32_t kInitDist = 0x501502F9u;   // 1e10f
     bf::EnemyInfoWide::initTable(ram.data(), kInitDist);
-    for (uint32_t i = 0; i < 24u; ++i)
-        for (uint32_t j = 0; j < 24u; ++j)
+    for (uint32_t i = 0; i < 30u; ++i)
+        for (uint32_t j = 0; j < 30u; ++j)
             if (i != j)
             {
                 const uint32_t p = bf::EnemyInfoWide::infoAddr(i, j);
@@ -12850,6 +12854,17 @@ TEST(bigfight_opponents_cap_keeps_15_nearest_and_never_overflows_pad)
     // the 15 closest are indices 8..22 (distSq 150 down to 10), kept in original slot order like retail
     for (size_t i = 0; i < 15u; ++i)
         CHECK(out[i] == 0x1008u + static_cast<uint32_t>(i));
+
+    // 30 monsters: 29 opponents, the 15 nearest are indices 14..28
+    uint32_t cand29[29];
+    float dist29[29];
+    for (uint32_t i = 0; i < 29u; ++i)
+    {
+        cand29[i] = 0x2000u + i;
+        dist29[i] = float(29u - i) * 10.f;
+    }
+    CHECK(bf::selectNearestOpponents(cand29, dist29, 29u, out) == bf::kMaxOpponents);
+    CHECK(out[0] == 0x200Eu && out[14] == 0x201Cu && out[15] == 0u);
 }
 
 TEST(bigfight_spill_cap_protects_extra_table_and_downward_step_window)
@@ -12877,7 +12892,7 @@ TEST(bigfight_spill_cap_protects_extra_table_and_downward_step_window)
     CHECK(!bf::FileTable::add(ram.data(), bf::kNgp, bf::kExtraSlots, 0x100u, k128M));
 }
 
-TEST(bigfight_past16_rollback_saves_and_restores_extra_slots_and_enemyinfo24)
+TEST(bigfight_past16_rollback_saves_and_restores_extra_slots_and_enemyinfo_wide)
 {
     namespace rb = wotm::rollback;
     std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0u);
@@ -13201,7 +13216,7 @@ TEST(bigfight_past16_costumes_play_and_load_layouts)
 {
     bf::Past16Costumes c;
     CHECK(!c.active && !c.inLoadLayout && c.playCount == 0 && c.loadCount == 0);
-    CHECK(bf::Past16Costumes::kMaxAiCostumes == 23);
+    CHECK(bf::Past16Costumes::kMaxAiCostumes == 29);
 
     // 2 players + 18 AIs = 20 monsters (no split4 load shift)
     uint32_t ais18[18];
@@ -13230,7 +13245,7 @@ TEST(bigfight_past16_costumes_play_and_load_layouts)
     for (int i = 0; i < 16; ++i)
         CHECK(c.playAt(i) == ais16[i] && c.loadAt(i) == ais16[i]);
 
-    // 1 player + 23 AIs = 24 monsters (full table capacity)
+    // 1 player + 23 AIs = 24 monsters
     uint32_t ais23[23];
     for (uint32_t i = 0; i < 23u; ++i)
         ais23[i] = (i * 3u) % 4u;
@@ -13246,6 +13261,16 @@ TEST(bigfight_past16_costumes_play_and_load_layouts)
     c.enterLoadLayout(2, extra2);
     CHECK(c.loadCount == 22 && c.loadAt(21) == ais23[19]);
     c.leaveLoadLayout();
+
+    // 4 players + 26 AIs = 30 monsters (28 load entries): the 29 AI-path entries hold it
+    uint32_t ais26[26];
+    for (uint32_t i = 0; i < 26u; ++i)
+        ais26[i] = (i * 5u) % 7u;
+    c.setPlay(ais26, 26);
+    c.enterLoadLayout(2, extra2);
+    CHECK(c.loadCount == 28 && c.loadAt(0) == 3u && c.loadAt(1) == 2u && c.loadAt(27) == ais26[25]);
+    c.leaveLoadLayout();
+    CHECK(c.playCount == 26 && c.loadAt(25) == ais26[25] && c.loadAt(26) == 0u);
     c.reset();
     CHECK(!c.active && !c.inLoadLayout && c.playCount == 0);
 }
@@ -13255,7 +13280,7 @@ TEST(bigfight_extra_highlights_and_borrow_scope)
     std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0xA5u);
     bf::ExtraHighlights::clear(ram.data());
     CHECK(ram[bf::kExtraHighlights - 1u] == 0xA5u);
-    for (uint32_t s = 16u; s < 24u; ++s)
+    for (uint32_t s = 16u; s < 30u; ++s)
         CHECK(bf::ExtraHighlights::get(ram.data(), s) == 0u);
     CHECK(ram[bf::kExtraHighlightsEnd] == 0xA5u);
 
@@ -13266,7 +13291,7 @@ TEST(bigfight_extra_highlights_and_borrow_scope)
     CHECK(bf::ExtraHighlights::get(ram.data(), 19u) == 0x00410020u);
     CHECK(bf::ExtraHighlights::get(ram.data(), 23u) == 0x00410010u);
     CHECK(bf::ExtraHighlights::get(ram.data(), 15u) == 0u);
-    CHECK(bf::ExtraHighlights::get(ram.data(), 24u) == 0u);
+    CHECK(bf::ExtraHighlights::get(ram.data(), 30u) == 0u);
 
     bf::ExtraHighlights::clearMatching(ram.data(), 0x00410010u);
     CHECK(bf::ExtraHighlights::get(ram.data(), 16u) == 0u);
@@ -13338,17 +13363,18 @@ TEST(bigfight_progress_bar_hook_changes_a0_only_at_its_entry_in_an_armed_fight)
     CHECK(bf::progressBarArg(other, entry, false, 21) == 21);
 }
 
-TEST(bigfight_add_monster_cap_and_past_24_tail_bounds)
+TEST(bigfight_add_monster_cap_and_table_tail_bounds)
 {
     CHECK(bf::canAddMonster(0u, true));
     CHECK(bf::canAddMonster(15u, true));
     CHECK(bf::canAddMonster(16u, true));
     CHECK(bf::canAddMonster(23u, true));
-    CHECK(!bf::canAddMonster(24u, true));
-    CHECK(!bf::canAddMonster(25u, true));
+    CHECK(bf::canAddMonster(29u, true));
+    CHECK(!bf::canAddMonster(30u, true));
+    CHECK(!bf::canAddMonster(31u, true));
     // Flag off leaves retail behavior untouched
     CHECK(bf::canAddMonster(15u, false));
-    CHECK(bf::canAddMonster(24u, false));
+    CHECK(bf::canAddMonster(30u, false));
     CHECK(bf::kPast16ActiveEnd == bf::kExtraHighlightsEnd);
     CHECK(bf::kPast16ActiveEnd < bf::kPast16TablePageEnd);
 }
@@ -13362,34 +13388,36 @@ TEST(bigfight_slot_of_addr_covers_retail_and_extra_slots)
     CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 19u), 20u, true) == 19);
     CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 20u), 20u, true) == -1);
     CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 23u), 24u, true) == 23);
+    CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 29u), 30u, true) == 29);
+    CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 29u), 29u, true) == -1);
     CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 16u) + 4u, 24u, true) == -1);
     CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 16u), 24u, false) == -1);
     CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 15u), 16u, false) == 15);
     CHECK(bf::slotOfAddr(kGame, 0u, 24u, true) == -1);
 }
 
-TEST(fightbook_and_body_scope_widen_to_24_slots)
+TEST(fightbook_and_body_scope_widen_to_the_past16_slots)
 {
     CHECK(wotm::fightbook::kMaxSlots == int(bf::kMaxSlots));
     CHECK(wotm::modifiers::BodyScope::kMaxMonsters == int(bf::kMaxSlots));
 
     wotm::fightbook::Book b;
-    b.reset(2, 24);
-    CHECK(b.slots() == 24);
+    b.reset(2, 30);
+    CHECK(b.slots() == 30);
     b.recordDeath(19, 16);
     CHECK(b.deaths(19) == 1 && b.kills(16) == 1);
-    CHECK(b.spendRespawn(23) && b.respawnsLeft(23) == 1);
-    b.recordDeath(24, 16);   // out of range: ignored
-    CHECK(b.kills(16) == 1 && b.deaths(24) == 0);
+    CHECK(b.spendRespawn(29) && b.respawnsLeft(29) == 1);
+    b.recordDeath(30, 16);   // out of range: ignored
+    CHECK(b.kills(16) == 1 && b.deaths(30) == 0);
     b.reset(1, 99);
-    CHECK(b.slots() == 24);
+    CHECK(b.slots() == 30);
 
-    // BodyScope scales all 24 monsters including kExtraSlots[0..7] on 128 MB RAM and puts exact bits back
+    // BodyScope scales all 30 monsters including kExtraSlots[0..13] on 128 MB RAM and puts exact bits back
     constexpr uint32_t kGame = 0x2B35A0u;
     std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0u);
-    uint32_t addrs[24];
-    int milli[24];
-    for (int i = 0; i < 24; ++i)
+    uint32_t addrs[30];
+    int milli[30];
+    for (int i = 0; i < 30; ++i)
     {
         addrs[i] = bf::slotAddr(kGame, uint32_t(i));
         milli[i] = 1500;
@@ -13403,15 +13431,15 @@ TEST(fightbook_and_body_scope_widen_to_24_slots)
     }
     int depth = 0;
     {
-        wotm::modifiers::BodyScope scope(ram.data(), uint32_t(ram.size()), depth, addrs, milli, 24);
+        wotm::modifiers::BodyScope scope(ram.data(), uint32_t(ram.size()), depth, addrs, milli, 30);
         CHECK(scope.active());
-        float scaled23 = 0.f;
-        const uint32_t bits = rd32v(ram, addrs[23] + wotm::modifiers::kBodyDimOffsets[0]);
-        std::memcpy(&scaled23, &bits, 4);
-        CHECK(std::fabs(scaled23 - 49.5f) < 1e-4f);
+        float scaled29 = 0.f;
+        const uint32_t bits = rd32v(ram, addrs[29] + wotm::modifiers::kBodyDimOffsets[0]);
+        std::memcpy(&scaled29, &bits, 4);
+        CHECK(std::fabs(scaled29 - 58.5f) < 1e-4f);
     }
     CHECK(depth == 0);
-    for (int i = 0; i < 24; ++i)
+    for (int i = 0; i < 30; ++i)
     {
         float restored = 0.f;
         const uint32_t bits = rd32v(ram, addrs[i] + wotm::modifiers::kBodyDimOffsets[0]);

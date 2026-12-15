@@ -33,35 +33,35 @@ constexpr uint32_t kMarker = 0x46474942u;   // "BIGF": the file table is the one
 // above the layout instead: more than the largest file a fight loads above 32 MB (FINAL0.NGP, 2.54 MB)
 constexpr uint32_t kSpillMargin = 0x400000u;
 
-// ---- Slots 16 to 23 (past-16, docs/investigacoes/2026-12-06/past-16/README.md section 8): TheGame holds 16 Monsters inline and 16
-// words in each of m_monsters and m_slotInteractive. The translated game moves slot 16 to 23 onto this table at its remap sites
-// (config/d8_sites.csv), whose windows tools/d8_sites.py computes from the three addresses below (it reads them from this file, so
+// ---- Slots 16 to 29 (past-16, docs/investigacoes/2026-12-06/past-16/README.md section 8): TheGame holds 16 Monsters inline and 16
+// words in each of m_monsters and m_slotInteractive. The translated game moves slot 16 to 29 onto this table at its remap sites
+// (config/d8_sites.csv), whose windows tools/d8_sites.py computes from the three addresses and the count below (it reads them from this file, so
 // keep them literal). Only the 128 MB server copy has RAM here; a 64 MB build never forms a slot past 15.
 constexpr uint32_t kSlotStride = 0x11190u;   // sizeof(Monster)
-constexpr uint32_t kExtraSlots = 0x7F00000u;          // 8 Monsters
-constexpr uint32_t kExtraMonsters = 0x7F88C80u;       // m_monsters[16..23]
-constexpr uint32_t kExtraInteractives = 0x7F88CA0u;   // m_slotInteractive[16..23]
+constexpr uint32_t kExtraSlots = 0x7EF0000u;          // 14 Monsters
+constexpr uint32_t kExtraMonsters = 0x7FDF5E0u;       // m_monsters[16..29]
+constexpr uint32_t kExtraInteractives = 0x7FDF618u;   // m_slotInteractive[16..29]
 constexpr uint32_t kRetailSlots = 16u;
-constexpr uint32_t kExtraSlotCount = 8u;
+constexpr uint32_t kExtraSlotCount = 14u;
 constexpr uint32_t kMaxSlots = kRetailSlots + kExtraSlotCount;
-constexpr uint32_t kExtraTableEnd = kExtraInteractives + 4u * kExtraSlotCount;   // 0x7F88CC0
-constexpr uint32_t kExtraTablePageEnd = (kExtraTableEnd + 0xFFFu) & ~0xFFFu;     // 0x7F89000
-// Widened EnemyInfo::s_info[24][23] (0x30 bytes each) right after kExtraTablePageEnd in 128 MB RAM (past-16 fights only)
-constexpr uint32_t kEnemyInfoWide = kExtraTablePageEnd;                            // 0x7F89000
+constexpr uint32_t kExtraTableEnd = kExtraInteractives + 4u * kExtraSlotCount;   // 0x7FDF650
+constexpr uint32_t kExtraTablePageEnd = (kExtraTableEnd + 0xFFFu) & ~0xFFFu;     // 0x7FE0000
+// Widened EnemyInfo::s_info[30][29] (0x30 bytes each) right after kExtraTablePageEnd in 128 MB RAM (past-16 fights only)
+constexpr uint32_t kEnemyInfoWide = kExtraTablePageEnd;                           // 0x7FE0000
 constexpr uint32_t kEnemyInfoStride = 0x30u;
-constexpr uint32_t kEnemyInfoCols = kMaxSlots - 1u;                          // 23
-constexpr uint32_t kEnemyInfoRowLen = kEnemyInfoCols * kEnemyInfoStride;     // 0x450
-constexpr uint32_t kEnemyInfoWideBytes = kMaxSlots * kEnemyInfoRowLen;         // 0x6780
-constexpr uint32_t kEnemyInfoWideEnd = kEnemyInfoWide + kEnemyInfoWideBytes;           // 0x7F8F780
-// Widened LevelPickups::s_highlightPickup[16..23] right after EnemyInfoWide (past-16 fights only; avoids retail s_activeList at 0x2AECA0)
+constexpr uint32_t kEnemyInfoCols = kMaxSlots - 1u;                               // 29
+constexpr uint32_t kEnemyInfoRowLen = kEnemyInfoCols * kEnemyInfoStride;          // 0x570
+constexpr uint32_t kEnemyInfoWideBytes = kMaxSlots * kEnemyInfoRowLen;            // 0xA320
+constexpr uint32_t kEnemyInfoWideEnd = kEnemyInfoWide + kEnemyInfoWideBytes;      // 0x7FEA320
+// Widened LevelPickups::s_highlightPickup[16..29] right after EnemyInfoWide (past-16 fights only; avoids retail s_activeList at 0x2AECA0)
 constexpr uint32_t kRetailHighlights = 0x2AEC60u;
-constexpr uint32_t kExtraHighlights = kEnemyInfoWideEnd;                           // 0x7F8F780
-constexpr uint32_t kExtraHighlightsEnd = kExtraHighlights + 4u * kExtraSlotCount; // 0x7F8F7A0
-constexpr uint32_t kPast16ActiveEnd = kExtraHighlightsEnd;                       // 0x7F8F7A0: nothing past here is written
-constexpr uint32_t kPast16TablePageEnd = (kPast16ActiveEnd + 0xFFFu) & ~0xFFFu;  // 0x7F90000
+constexpr uint32_t kExtraHighlights = kEnemyInfoWideEnd;                          // 0x7FEA320
+constexpr uint32_t kExtraHighlightsEnd = kExtraHighlights + 4u * kExtraSlotCount; // 0x7FEA358
+constexpr uint32_t kPast16ActiveEnd = kExtraHighlightsEnd;                        // 0x7FEA358: nothing past here is written
+constexpr uint32_t kPast16TablePageEnd = (kPast16ActiveEnd + 0xFFFu) & ~0xFFFu;   // 0x7FEB000
 // Lowest byte of d8_sites.py's downward-step window below the table (k = 0: kExtraSlots - kSlotStride - 0xB80)
-constexpr uint32_t kExtraWindowLo = kExtraSlots - kSlotStride - 0xB80u;          // 0x7EEE2F0
-constexpr uint32_t kSpillLimit = kExtraWindowLo & ~0xFFFu;                       // 0x7EEE000: spilled files stay under this
+constexpr uint32_t kExtraWindowLo = kExtraSlots - kSlotStride - 0xB80u;           // 0x7EDE2F0
+constexpr uint32_t kSpillLimit = kExtraWindowLo & ~0xFFFu;                        // 0x7EDE000: spilled files stay under this
 static_assert(kExtraMonsters == kExtraSlots + kExtraSlotCount * kSlotStride &&
               kExtraInteractives == kExtraMonsters + 4u * kExtraSlotCount, "the table is packed");
 static_assert(kPast16TablePageEnd <= 0x8000000u && kExtraSlots >= guestmem::kLayoutTop, "inside the 128 MB above the layout");
@@ -108,7 +108,7 @@ inline void clearExtraArrays(uint8_t *ram)
     guestmem::fill(ram, kExtraMonsters, 0, 4u * kExtraSlotCount);
     guestmem::fill(ram, kExtraInteractives, 0, 4u * kExtraSlotCount);
 }
-// Hard cap on TheGame::AddMonster when g_wotmSlotsPast16 is active: never form a slot past kMaxSlots (24)
+// Hard cap on TheGame::AddMonster when g_wotmSlotsPast16 is active: never form a slot past kMaxSlots (30)
 inline bool canAddMonster(uint32_t numSlots, bool past16)
 {
     return !past16 || numSlots < kMaxSlots;
@@ -135,7 +135,7 @@ inline int32_t progressBarArg(uint32_t pc, uint32_t entry, bool armed, int32_t a
 // (resetShellSoundFlags) while keeping armed so retail retries/rematches re-activate it until the next setFight.
 struct Past16Gate
 {
-    static constexpr int kCostumeAiCap = int(kMaxSlots) - 1;   // 23 AI-path entries (Past16Costumes)
+    static constexpr int kCostumeAiCap = int(kMaxSlots) - 1;   // 29 AI-path entries (Past16Costumes)
     uint32_t ramSize = 0x4000000u;
     bool constructed = false;
     bool armed = false;
@@ -145,8 +145,8 @@ struct Past16Gate
 
     // Maximum monsters every active table outside TheGame can hold for `players` human game slots (1..4).
     // Without widened tables (or without WOTM_PAST16=1 / 128 MB RAM), stays at maxMonsters(players) (<= 16).
-    // With widened tables, AIs live at m_monsters[4 + ai] and the remapped entries end at m_monsters[23], so at most kMaxPast16Ais
-    // (20) AIs: players + 20 (21 to 24). Past16Costumes' 23 AI-path entries hold that count with split4's load-path extra players.
+    // With widened tables, AIs live at m_monsters[4 + ai] and the remapped entries end at m_monsters[29], so at most kMaxPast16Ais
+    // (26) AIs: players + 26 (27 to 30). Past16Costumes' 29 AI-path entries hold that count with split4's load-path extra players.
     static constexpr int kMaxPast16Ais = int(kMaxSlots) - 4;
     static int tableCap(int players, uint32_t bytes, bool flagRequested, bool widenedTables)
     {
@@ -203,7 +203,7 @@ struct Past16Gate
     }
 };
 
-// Widened EnemyInfo::s_info[24][23] in guest RAM (0x7F89000..0x7F8F780) for past-16 fights. Every guest caller of
+// Widened EnemyInfo::s_info[30][29] in guest RAM (0x7FE0000..0x7FEA320) for past-16 fights. Every guest caller of
 // EnemyInfo::getInfo receives a real guest RAM pointer inside this table for every distinct pair i != j (infoAddr returns 0 on
 // row == col or out-of-range); all 9 functions that compute the table's base run on it while g_wotmSlotsPast16 is set.
 struct EnemyInfoWide
@@ -465,12 +465,12 @@ inline size_t selectNearestOpponents(const uint32_t *candidates, const float *di
     return kMaxOpponents;
 }
 
-// ---- Past-16 AI costumes: side table holding up to 23 AI-path entries (the gate's 20 AIs, plus split4's 2 extra players shifted
-// onto the load path with 4 players = 22 entries). Replaces CostumeLend in past-16 fights so guest writes never reach
+// ---- Past-16 AI costumes: side table holding up to 29 AI-path entries (the gate's 26 AIs, plus split4's 2 extra players shifted
+// onto the load path with 4 players = 28 entries). Replaces CostumeLend in past-16 fights so guest writes never reach
 // m_mode (Shell +0x2C10), +0x2C14..+0x2C20, or SoundManager (+0x2C30).
 struct Past16Costumes
 {
-    static constexpr int kMaxAiCostumes = int(kMaxSlots) - 1;   // 23
+    static constexpr int kMaxAiCostumes = int(kMaxSlots) - 1;   // 29
     uint32_t play[kMaxAiCostumes] = {};
     uint32_t load[kMaxAiCostumes] = {};
     int playCount = 0;
@@ -532,8 +532,8 @@ struct Past16Costumes
     }
 };
 
-// ---- Widened LevelPickups::s_highlightPickup[16..23] (0x7F8F780..0x7F8F7A0): retail s_highlightPickup (0x2AEC60) has 16 pointers
-// immediately followed by s_activeList (0x2AECA0) and s_inUseList (0x2AECB0). Slots 16..23 live in kExtraHighlights instead.
+// ---- Widened LevelPickups::s_highlightPickup[16..29] (0x7FEA320..0x7FEA358): retail s_highlightPickup (0x2AEC60) has 16 pointers
+// immediately followed by s_activeList (0x2AECA0) and s_inUseList (0x2AECB0). Slots 16..29 live in kExtraHighlights instead.
 struct ExtraHighlights
 {
     static void clear(uint8_t *ram) { guestmem::fill(ram, kExtraHighlights, 0, 4u * kExtraSlotCount); }
@@ -562,7 +562,7 @@ struct ExtraHighlights
     }
 };
 
-// Temporarily routes a single monster (slot 16..23) through retail s_highlightPickup[15] for checkpoint-free leaf/state hooks whose
+// Temporarily routes a single monster (slot 16..29) through retail s_highlightPickup[15] for checkpoint-free leaf/state hooks whose
 // callees never read Monster::m_monsterNum or s_highlightPickup. Restores both retail slot 15 and m_monsterNum on scope exit.
 struct HighlightBorrow
 {

@@ -80,7 +80,7 @@ step 'translated game'
 retail=$REPO/recomp/retail
 work=$REPO/recomp/work
 mkdir -p "$work"
-# the remap sites of slots 16 to 23 (config/d8_sites.csv): the translation is redone when they, the table's addresses or the recompiler
+# the remap sites of slots 16 and up (config/d8_sites.csv): the translation is redone when they, the table's addresses and count or the recompiler
 # that writes them (PS2Recomp's commit and both patches) change
 python3 "$REPO/tools/d8_sites.py" --toml "$work/remap.toml"
 {

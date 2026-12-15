@@ -20,7 +20,7 @@ namespace wotm_monsters
     inline int firstCostume(int monster) { return monster == 13 ? 1 : 0; }
 
     constexpr int kMaxList = 16;
-    constexpr int kFitsCap = 24;   // matches wotm::bigfight::kMaxSlots (checked by static_assert in wotm_overrides.cpp)
+    constexpr int kFitsCap = 30;   // matches wotm::bigfight::kMaxSlots (checked by static_assert in wotm_overrides.cpp)
 
     // A fight holds the game's players (TheGame::m_monsters[0..3]) and up to 12 AIs ([4..15]): with p players, p + 12 monsters. A
     // lobby's seats past the fourth are AIs on the players' pads, so seats count as min(seats, 4) players here.

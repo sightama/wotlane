@@ -373,8 +373,9 @@ class Windows(unittest.TestCase):
         self.assertEqual(listed - set(FIELDS), set())
 
     def test_the_table_comes_from_the_native_header(self):
-        self.assertEqual(self.table.monsters, self.table.slots + 8 * STRIDE_BYTES)
-        self.assertEqual(self.table.interactives, self.table.monsters + 0x20)
+        self.assertEqual(self.table.count, 14)
+        self.assertEqual(self.table.monsters, self.table.slots + self.table.count * STRIDE_BYTES)
+        self.assertEqual(self.table.interactives, self.table.monsters + 4 * self.table.count)
         self.assertGreaterEqual(self.table.slots, 0x4000000, "above the 64 MB layout")
 
     def test_a_slot_past_15_moves_onto_the_table_with_its_field(self):
@@ -384,10 +385,11 @@ class Windows(unittest.TestCase):
             with self.subTest(k=k):
                 self.assertEqual(moved(GAME + k + 16 * STRIDE_BYTES, w), t.slots + k - 0xB80)
                 self.assertEqual(moved(GAME + k + 23 * STRIDE_BYTES, w), t.slots + k - 0xB80 + 7 * STRIDE_BYTES)
+                self.assertEqual(moved(GAME + k + 29 * STRIDE_BYTES, w), t.slots + k - 0xB80 + 13 * STRIDE_BYTES)
                 self.assertEqual(moved(GAME + k + 15 * STRIDE_BYTES, w), GAME + k + 15 * STRIDE_BYTES, "slot 15 stays")
-                self.assertEqual(moved(GAME + k + 24 * STRIDE_BYTES, w), t.slots + k - 0xB80 + 8 * STRIDE_BYTES,
-                                 "a loop's end past slot 23 moves with it")
-                self.assertEqual(moved(GAME + k + 25 * STRIDE_BYTES, w), GAME + k + 25 * STRIDE_BYTES, "past 24 stays")
+                self.assertEqual(moved(GAME + k + 30 * STRIDE_BYTES, w), t.slots + k - 0xB80 + 14 * STRIDE_BYTES,
+                                 "a loop's end past slot 29 moves with it")
+                self.assertEqual(moved(GAME + k + 31 * STRIDE_BYTES, w), GAME + k + 31 * STRIDE_BYTES, "past 30 stays")
 
     def test_a_step_down_from_the_tables_first_slot_lands_on_slot_15(self):
         t = self.table
@@ -400,14 +402,17 @@ class Windows(unittest.TestCase):
                 self.assertEqual(moved(first - 2 * STRIDE_BYTES, w), first - 2 * STRIDE_BYTES,
                                  "only one step below the table comes back: the RAM under it is the spilled files'")
 
-    def test_entries_16_to_23_of_the_arrays_move_onto_the_table(self):
+    def test_entries_16_to_29_of_the_arrays_move_onto_the_table(self):
         t = self.table
         m, i = d8_sites.windows("M", 0, t), d8_sites.windows("I", 0, t)
         self.assertEqual(moved(GAME + 0x120380 + 4 * 16, m), t.monsters)
         self.assertEqual(moved(GAME + 0x120380 + 4 * 23, m), t.monsters + 4 * 7)
+        self.assertEqual(moved(GAME + 0x120380 + 4 * 29, m), t.monsters + 4 * 13)
+        self.assertEqual(moved(GAME + 0x120380 + 4 * 30, m), GAME + 0x120380 + 4 * 30)
         self.assertEqual(moved(GAME + 0x120380 + 4 * 15, m), GAME + 0x120380 + 4 * 15)
         self.assertEqual(moved(GAME + 0x1203FC + 4 * 16, i), t.interactives)
-        self.assertEqual(moved(GAME + 0x1203FC + 4 * 24, i), GAME + 0x1203FC + 4 * 24)
+        self.assertEqual(moved(GAME + 0x1203FC + 4 * 29, i), t.interactives + 4 * 13)
+        self.assertEqual(moved(GAME + 0x1203FC + 4 * 30, i), GAME + 0x1203FC + 4 * 30)
 
     def test_the_toml_lists_each_site_with_its_windows(self):
         text = d8_sites.remap_toml([("AddMonster", 0x13784C, "S", 0xB80), ("AddMonster", 0x137888, "I", 0)], self.table)

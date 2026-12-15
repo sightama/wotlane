@@ -89,11 +89,11 @@ namespace wotm_split4
             FAST_WRITE32(costume(i), v);
     }
     uint32_t camera(int v) { return kCameras + kCamStride * uint32_t(v); }
-    // Slots and m_monsters entries: 24 in a past-16 fight (16..23 live on wotm::bigfight's table), 16 otherwise
+    // Slots and m_monsters entries: 30 in a past-16 fight (16..29 live on wotm::bigfight's table), 16 otherwise
     uint32_t slotCap() { return wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots : wotm::bigfight::kRetailSlots; }
     uint32_t slotAt(uint32_t i) { return wotm::bigfight::slotAddr(kGame, i); }
     uint32_t monsterAt(uint32_t i) { return wotm::bigfight::monsterEntryAddr(kGame, i); }
-    // m_monsters entries the start-point checks walk: all 24 in a past-16 fight, the first 12 otherwise
+    // m_monsters entries the start-point checks walk: all 30 in a past-16 fight, the first 12 otherwise
     int startScan() { return wotm_bigfight::past16Active() ? int(wotm::bigfight::kMaxSlots) : 12; }
 
     // Calls a game function with the context saved (like callTakeDamage): a0, a1 integers, f12 and f13 float
@@ -401,7 +401,7 @@ namespace wotm_split4
 
     // Players 3 and 4 onto the AI path (load) and back (InitPlayers). The AIs shift by extra positions; m_costume[2 + j] goes up to
     // index 11 (0x2C0C, before m_mode): at most 10 between extra players and AIs, 14 in a big fight (wotm_bigfight.inc: entry 12 is
-    // m_mode and never written, 13 to 16 are borrowed Shell words), or 22 in a past-16 fight (wotm_bigfight::g_past16Costumes holds
+    // m_mode and never written, 13 to 16 are borrowed Shell words), or 28 in a past-16 fight (wotm_bigfight::g_past16Costumes holds
     // all AI-path costumes and guest m_costume is never written at or past index 12).
     void toLoadLayout(uint8_t *rdram)
     {
