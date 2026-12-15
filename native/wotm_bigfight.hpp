@@ -6,6 +6,7 @@
 #include "net/wotm_monsters.hpp"   // costumes on the disc per monster (modeCostumeProblem)
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -44,6 +45,15 @@ constexpr uint32_t kExtraInteractives = 0x7FDF618u;   // m_slotInteractive[16..2
 constexpr uint32_t kRetailSlots = 16u;
 constexpr uint32_t kExtraSlotCount = 14u;
 constexpr uint32_t kMaxSlots = kRetailSlots + kExtraSlotCount;
+// One entry per slot, each set to v (a per-slot table whose unset value is not 0)
+template <typename T>
+constexpr std::array<T, kMaxSlots> perSlot(T v)
+{
+    std::array<T, kMaxSlots> a{};
+    for (T &e : a)
+        e = v;
+    return a;
+}
 constexpr uint32_t kExtraTableEnd = kExtraInteractives + 4u * kExtraSlotCount;   // 0x7FDF650
 constexpr uint32_t kExtraTablePageEnd = (kExtraTableEnd + 0xFFFu) & ~0xFFFu;     // 0x7FE0000
 // Widened EnemyInfo::s_info[30][29] (0x30 bytes each) right after kExtraTablePageEnd in 128 MB RAM (past-16 fights only)

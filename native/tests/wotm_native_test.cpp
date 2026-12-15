@@ -13396,6 +13396,15 @@ TEST(bigfight_slot_of_addr_covers_retail_and_extra_slots)
     CHECK(bf::slotOfAddr(kGame, 0u, 24u, true) == -1);
 }
 
+TEST(bigfight_per_slot_array_fills_every_slot)
+{
+    constexpr auto unset = bf::perSlot(-1);
+    static_assert(unset.size() == bf::kMaxSlots, "one entry per past-16 slot");
+    for (int v : unset)
+        CHECK(v == -1);
+    CHECK(unset[bf::kMaxSlots - 1u] == -1);   // the tail too: an unset WOTM_MATCH entry is never monster 0
+}
+
 TEST(fightbook_and_body_scope_widen_to_the_past16_slots)
 {
     CHECK(wotm::fightbook::kMaxSlots == int(bf::kMaxSlots));

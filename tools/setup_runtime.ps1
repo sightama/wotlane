@@ -101,7 +101,7 @@ Step 'translated game'
 $retail = Join-Path $repo 'recomp\retail'
 $work = Join-Path $repo 'recomp\work'
 New-Item -ItemType Directory -Force $work | Out-Null
-# the remap sites of slots 16 to 23 (config\d8_sites.csv): the translation is redone when they, the table's addresses or the recompiler
+# the remap sites of slots 16 and up (config\d8_sites.csv): the translation is redone when they, the table's addresses and count or the recompiler
 # that writes them (PS2Recomp's commit and both patches) change
 $remap = Join-Path $work 'remap.toml'
 & python (Join-Path $repo 'tools\d8_sites.py') --toml $remap

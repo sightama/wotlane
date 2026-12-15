@@ -19,6 +19,8 @@ namespace wotm_world
     constexpr uint32_t kStateOwner = 0xCu, kDeathKiller = 0x1Cu;     // MonsterState: owner; StateDeath: killer
     constexpr uint32_t kMonCs = 0xCu, kMonDead = 0xE8u, kMonOut = 0xF6u, kMonHealth = 0x44Cu;   // Monster: m_dead (byte), m_out (byte), m_health
     constexpr int kSlots = wotm::fightbook::kMaxSlots;
+    static_assert(kSlots == int(wotm::bigfight::kMaxSlots) && md::BodyScope::kMaxMonsters == int(wotm::bigfight::kMaxSlots),
+                  "the fight book and BodyScope hold every past-16 slot");
 
     struct State
     {
