@@ -13258,15 +13258,63 @@ TEST(bigmap_gate_arms_only_with_room_and_changes_at_a_stage_load)
     CHECK(!g.active);
 }
 
-TEST(bigmap_a_stage_wants_the_tables_from_its_level_patch_or_the_test_variable)
+TEST(bigmap_skips_only_the_rtx_vram_abort_and_only_with_the_gate_on)
 {
-    CHECK(!bm::wanted(nullptr, false));
-    CHECK(bm::wanted(nullptr, true));
+    CHECK(bm::skipsExit(bm::kResAbortReturn, true));
+    CHECK(!bm::skipsExit(bm::kResAbortReturn, false));   // a stock stage still stops on too much texture
+    CHECK(!bm::skipsExit(bm::kResAbortReturn + 8u, true));   // any other exit of the game still exits
+    CHECK(bm::kResAbortReturn == 0x206B28u);
+}
+
+TEST(bigmap_view_parses_far_clip_and_fog_and_keeps_the_stage_values_it_does_not_set)
+{
+    bm::View none = bm::View::parse(nullptr, nullptr);
+    float minR = 300.f, maxR = 2000.f, maxV = 220.f, far = 2000.f;
+    none.apply(minR, maxR, maxV, far);
+    CHECK(minR == 300.f && maxR == 2000.f && maxV == 220.f && far == 2000.f);
+
+    bm::View v = bm::View::parse("9000", "1500,8000");
+    CHECK(v.farClip == 9000.f && v.fogMin == 1500.f && v.fogMax == 8000.f && v.fogMaxVal == 0.f);
+    v.apply(minR, maxR, maxV, far);
+    CHECK(minR == 1500.f && maxR == 8000.f && maxV == 220.f && far == 9000.f);
+
+    bm::View w = bm::View::parse(nullptr, "100,6000,255");
+    float m2 = 1.f, x2 = 2.f, v2 = 3.f, f2 = 4.f;
+    w.apply(m2, x2, v2, f2);
+    CHECK(m2 == 100.f && x2 == 6000.f && v2 == 255.f && f2 == 4.f);
+
+    // refused: a fog whose near range is not under its far one (fogUpdate would skip it), junk, negative clip
+    CHECK(bm::View::parse(nullptr, "8000,1500").fogMax == 0.f);
+    CHECK(bm::View::parse("abc", "x,y").farClip == 0.f);
+    CHECK(bm::View::parse("-5", nullptr).farClip == 0.f);
+    CHECK(bm::View::parse(nullptr, "100").fogMax == 0.f);
+}
+
+TEST(bigmap_stage_choice_takes_the_level_patch_then_the_test_variables)
+{
+    const bm::View env = bm::View::parse("9000", "1500,8000");
+    // no patch: WOTM_BIGMAP and its variables decide
+    bm::StageChoice c = bm::choose(nullptr, false, env);
+    CHECK(!c.wanted);
+    c = bm::choose(nullptr, true, env);
+    CHECK(c.wanted && c.view.farClip == 9000.f && c.view.fogMax == 8000.f);
+    // a patch that asks for the big map with its own view: the patch's view, whatever the variables say
     wotm::levelpatch::StageInfo info;
-    info.farClip = 9000.f;   // a view alone does not ask for the tables
-    CHECK(!bm::wanted(&info, false));
     info.bigMap = true;
-    CHECK(bm::wanted(&info, false));
+    info.farClip = 12000.f;
+    info.fogMin = 0.f;
+    info.fogMax = 10000.f;
+    info.fogMaxVal = 255.f;
+    c = bm::choose(&info, false, env);
+    CHECK(c.wanted && c.view.farClip == 12000.f && c.view.fogMin == 0.f && c.view.fogMax == 10000.f && c.view.fogMaxVal == 255.f);
+    // a patch with a view but no bigMap: no gate (the view applies only under it)
+    info.bigMap = false;
+    CHECK(!bm::choose(&info, false, env).wanted);
+    // a patch that asks for the big map with no view: the variables' view (a test run's far clip and fog)
+    wotm::levelpatch::StageInfo bare;
+    bare.bigMap = true;
+    c = bm::choose(&bare, false, env);
+    CHECK(c.wanted && c.view.farClip == 9000.f && c.view.fogMin == 1500.f);
 }
 
 TEST(bigmap_rollback_range_holds_every_moved_table_and_the_marker_only_while_on)

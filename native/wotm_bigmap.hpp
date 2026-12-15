@@ -3,9 +3,11 @@
 #pragma once
 
 #include "wotm_guestmem.hpp"
-#include "wotm_levelpatch.hpp"   // a stage's big map setting (StageInfo, wanted)
+#include "wotm_levelpatch.hpp"   // a stage's big map settings (StageInfo, choose)
 
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 namespace wotm::bigmap
@@ -154,7 +156,7 @@ inline bool rollbackRange(bool on, uint32_t &lo, uint32_t &hi)
 }
 
 // The big-map gate (g_wotmBigMap). Only a runtime with RAM for the tables can arm it; it is armed for the stages that ask for it
-// (their level patch's "bigMap", or WOTM_BIGMAP=1: wanted) and takes effect at the next stage load, so a fight never changes tables
+// (their level patch's "bigMap", or WOTM_BIGMAP=1: choose) and takes effect at the next stage load, so a fight never changes tables
 // midway.
 struct Gate
 {
@@ -180,7 +182,89 @@ struct Gate
     }
 };
 
-// Whether a stage asks for the moved tables at the match setup: its level patch's "bigMap" (wotm::levelpatch::infoFor; nullptr when
-// the stage has no patch with it), or WOTM_BIGMAP=1 (`envWanted`) for a test run.
-inline bool wanted(const levelpatch::StageInfo *info, bool envWanted) { return envWanted || (info && info->bigMap); }
+// texmResRelocate places each .RTX's resident textures in the PS2's 4 MB of VRAM and calls exit(0) ("TRYING TO LOAD TOO MUCH TEXTURE
+// INTO SPACKLE TEXTURE LOCATION") when they would pass the spackle texture's place. The call returns to 0x206B28, the loop's next
+// step, so with a super map's tables the exit from there returns instead: the native drawing takes textures from texInfo's upload
+// packets and the .RTX on the disc, not from a GS's 4 MB. Resident blocks past 4 MB still wrap in the packets' 14-bit TBP, so two
+// textures there can share a VRAM key.
+constexpr uint32_t kResAbortReturn = 0x206B28u;
+inline bool skipsExit(uint32_t ra, bool on) { return on && ra == kResAbortReturn; }
+
+// Draw distance and fog for a super map's stage (Phase 1 item 4). The game takes both from fogSetFogParms (the stage's reset file:
+// near and far fog range, the fog's top value, the far clip that fogGetFarClipRange gives the view's far plane and hierCacheForAsm)
+// and, on a stage with a time of day, from fogSetTODFogParms every frame. While the gate is on, the values set here replace the
+// ones those calls pass; Phase 2's stage file fills them, until then WOTM_BIGMAP_FARCLIP=<units> and
+// WOTM_BIGMAP_FOG=<near>,<far>[,<top>]. 0 keeps the stage's own value.
+struct View
+{
+    float farClip = 0.f;                          // world units
+    float fogMin = 0.f, fogMax = 0.f;             // the fog's near and far range (both set, near under far, or neither)
+    float fogMaxVal = 0.f;                        // the fog's top value (255: none at the far range)
+
+    static bool number(const char *&s, float &out)
+    {
+        char *end = nullptr;
+        const float v = std::strtof(s, &end);
+        if (end == s || !(v > 0.f) || !std::isfinite(v))
+            return false;
+        out = v;
+        s = end;
+        return true;
+    }
+
+    static View parse(const char *farClip, const char *fog)
+    {
+        View v;
+        const char *s = farClip;
+        float f = 0.f;
+        if (s && number(s, f) && !*s)
+            v.farClip = f;
+        float lo = 0.f, hi = 0.f, top = 0.f;
+        s = fog;
+        if (s && number(s, lo) && *s == ',' && number(++s, hi) && lo < hi)
+        {
+            if (!*s)
+                v.fogMin = lo, v.fogMax = hi;
+            else if (*s == ',' && number(++s, top) && !*s)
+                v.fogMin = lo, v.fogMax = hi, v.fogMaxVal = top;
+        }
+        return v;
+    }
+
+    // Over the stage's own values (fogSetFogParms' arguments)
+    void apply(float &minRange, float &maxRange, float &maxVal, float &far) const
+    {
+        if (farClip > 0.f)
+            far = farClip;
+        if (fogMax > 0.f)
+            minRange = fogMin, maxRange = fogMax;
+        if (fogMaxVal > 0.f)
+            maxVal = fogMaxVal;
+    }
+};
+
+// What a stage asks for at the match setup: its level patch's "bigMap" and "view" (wotm::levelpatch::infoFor; nullptr when the
+// stage has no patch with either), or WOTM_BIGMAP=1 (`envWanted`) with WOTM_BIGMAP_FARCLIP and WOTM_BIGMAP_FOG (`envView`) for a test
+// run. A patch's view wins when it has one; a patch that only asks for the big map takes the variables' view.
+struct StageChoice
+{
+    bool wanted = false;
+    View view;
+};
+inline StageChoice choose(const levelpatch::StageInfo *info, bool envWanted, const View &envView)
+{
+    StageChoice c;
+    c.wanted = envWanted || (info && info->bigMap);
+    const bool patchView = info && (info->farClip > 0.f || info->fogMax > 0.f || info->fogMaxVal > 0.f);
+    if (patchView)
+    {
+        c.view.farClip = info->farClip;
+        c.view.fogMin = info->fogMin;
+        c.view.fogMax = info->fogMax;
+        c.view.fogMaxVal = info->fogMaxVal;
+    }
+    else
+        c.view = envView;
+    return c;
+}
 }
