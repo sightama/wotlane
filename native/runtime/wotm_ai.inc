@@ -32,7 +32,7 @@ int field(uint8_t *rdram) { return static_cast<int32_t>(rd32(rdram, kFieldCount)
 
 int slotOfMonsterPtr(uint32_t m)
 {
-    return wotm::bigfight::slotOfAddr(wotm_split4::kGame, m, wotm::bigfight::kMaxSlots24, wotm_bigfight::past16Active());
+    return wotm::bigfight::slotOfAddr(wotm_split4::kGame, m, wotm::bigfight::kMaxSlots, wotm_bigfight::past16Active());
 }
 
 int slotOf(uint8_t *rdram, uint32_t ai)
@@ -84,8 +84,8 @@ void brainHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t ai = GPR_U32(ctx, 5) & 0x1FFFFFFFu;
         const int s = slotOf(rdram, ai), now = field(rdram);
-        static int s_last[wotm::bigfight::kMaxSlots24] = {};
-        if (s >= 0 && s < int(wotm::bigfight::kMaxSlots24) && now - s_last[s] >= 600)
+        static int s_last[wotm::bigfight::kMaxSlots] = {};
+        if (s >= 0 && s < int(wotm::bigfight::kMaxSlots) && now - s_last[s] >= 600)
         {
             s_last[s] = now;
             char buf[96];

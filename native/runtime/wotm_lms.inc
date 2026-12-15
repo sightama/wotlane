@@ -34,7 +34,7 @@ using wotm_coop::kNumSlots;
 using wotm_coop::kSlots;
 using wotm_coop::kSlotStride;
 constexpr int kMaxSlots = wotm::fightbook::kMaxSlots, kWinTimeout = 300;   // victory frames without kVictorious before forcing the exit
-static_assert(kMaxSlots == int(wotm::bigfight::kMaxSlots24), "LMS slot cap matches past-16 table");
+static_assert(kMaxSlots == int(wotm::bigfight::kMaxSlots), "LMS slot cap matches past-16 table");
 
 // fight state (zeroed in each fight's InitPlayerLives, including on PLAY AGAIN)
 int g_respawns = 0;

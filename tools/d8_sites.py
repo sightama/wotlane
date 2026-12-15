@@ -8,7 +8,7 @@ m_slotInteractive[16] (+0x1203FC), each followed at once by live fields. A slot 
 table; these are the instructions where that index becomes an address:
 
   S  value site: the instruction whose result first combines a pointer with the slot stride (this + i * 0x11190 + k). The remap goes on
-     that register right after it; k is recorded (its range is this + k + 16 * stride up to + 24 * stride).
+     that register right after it; k is recorded (its range is this + k + 16 * stride up to + (16 + kExtraSlotCount) * stride).
   M  address site: a load or store into m_monsters through an index or a stepped pointer (a fixed entry such as m_monsters[3] is none).
   I  address site: the same into m_slotInteractive.
 
@@ -24,7 +24,7 @@ Usage:
   python3 tools/d8_sites.py --check          scan and compare with config/d8_sites.csv (exit 1 on any difference)
   python3 tools/d8_sites.py --summary        counts per kind and the functions of the reach list with no site
   python3 tools/d8_sites.py --toml <out>     the list's [[remap]] entries for PS2Recomp's config (tools/setup_runtime.sh runs it; the
-                                             windows come from kExtraSlots, kExtraMonsters, kExtraInteractives in native/wotm_bigfight.hpp)
+                                             windows come from kExtraSlots, kExtraMonsters, kExtraInteractives, kExtraSlotCount in native/wotm_bigfight.hpp)
 Options: --recomp <dir> (default recomp/retail), --list <csv> (default config/d8_sites.csv).
 The translated game is not in the repo (game code): without it --check says so and exits 0.
 """
@@ -447,34 +447,34 @@ HEADER = os.path.join(REPO, 'native', 'wotm_bigfight.hpp')
 
 
 class Table:
-    """Where slots 16 to 23 live: kExtraSlots, kExtraMonsters and kExtraInteractives in native/wotm_bigfight.hpp"""
+    """Where slots 16 and up live: kExtraSlots, kExtraMonsters, kExtraInteractives and kExtraSlotCount in native/wotm_bigfight.hpp"""
 
-    def __init__(self, slots, monsters, interactives):
-        self.slots, self.monsters, self.interactives = slots, monsters, interactives
+    def __init__(self, slots, monsters, interactives, count):
+        self.slots, self.monsters, self.interactives, self.count = slots, monsters, interactives, count
 
 
 def read_table(header=HEADER):
     text = open(header).read()
 
     def const(name):
-        m = re.search(rf'constexpr uint32_t {name} = (0x[0-9A-Fa-f]+)u;', text)
+        m = re.search(rf'constexpr uint32_t {name} = (0x[0-9A-Fa-f]+|\d+)u;', text)
         if not m:
             raise ValueError(f'd8_sites: no literal {name} in {header}')
-        return int(m.group(1), 16)
+        return int(m.group(1), 0)
 
-    return Table(const('kExtraSlots'), const('kExtraMonsters'), const('kExtraInteractives'))
+    return Table(const('kExtraSlots'), const('kExtraMonsters'), const('kExtraInteractives'), const('kExtraSlotCount'))
 
 
 def windows(kind, k, table):
-    """The remap windows [(lo, span, delta)] of a site (32-bit words). S: a slot 16 to 24 pointer with field k onto the table (slot 24
-    is the end pointer of a loop over 24 slots: it lands just past the table, so the loop's compare still meets it), and a step down
-    from the table's first slot back onto slot 15. M and I: entries 16 to 23 of m_monsters or m_slotInteractive"""
+    """The remap windows [(lo, span, delta)] of a site (32-bit words). S: a slot 16 to 16 + count pointer with field k onto the table
+    (slot 16 + count is the end pointer of a loop over every slot: it lands just past the table, so the loop's compare still meets it),
+    and a step down from the table's first slot back onto slot 15. M and I: entries 16 to 15 + count of m_monsters or m_slotInteractive"""
     if kind == 'S':
         delta = (table.slots - (SLOT0 + 16 * STRIDE)) & 0xFFFFFFFF
         back = (table.slots + k - 0xB80 - STRIDE) & 0xFFFFFFFF
-        return [((GAME + k + 16 * STRIDE) & 0xFFFFFFFF, 9 * STRIDE, delta), (back, STRIDE, (-delta) & 0xFFFFFFFF)]
+        return [((GAME + k + 16 * STRIDE) & 0xFFFFFFFF, (table.count + 1) * STRIDE, delta), (back, STRIDE, (-delta) & 0xFFFFFFFF)]
     lo, to = (GAME + MONSTERS[1], table.monsters) if kind == 'M' else (GAME + INTERACTIVES[1], table.interactives)
-    return [(lo, 0x20, (to - lo) & 0xFFFFFFFF)]
+    return [(lo, 4 * table.count, (to - lo) & 0xFFFFFFFF)]
 
 
 def remap_toml(sites, table):

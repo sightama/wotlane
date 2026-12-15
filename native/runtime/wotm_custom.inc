@@ -55,9 +55,9 @@ namespace wotm_custom
         }
         // outside the adventure, every boss slot (a CPU boss stays visible too); in the adventure, only the players' slots
         const bool adventure = READ32(kGameObj + kGameMode) == 1u;
-        const uint32_t cap = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+        const uint32_t cap = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots : wotm::bigfight::kRetailSlots;
         const uint32_t slots = std::min(cap, READ32(kGameObj + kNumSlots));
-        Saved saved[wotm::bigfight::kMaxSlots24];
+        Saved saved[wotm::bigfight::kMaxSlots];
         int n = 0;
         for (uint32_t i = 0; i < slots; ++i)
         {
@@ -452,7 +452,7 @@ namespace wotm_custom
     // Nearest living, active monster (m_playerNum 1 or 2) in another slot to `m`, at most `maxDist` away; 0 if none
     uint32_t nearestEnemy(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t m, float maxDist, float *dist)
     {
-        const uint32_t cap = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+        const uint32_t cap = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots : wotm::bigfight::kRetailSlots;
         const uint32_t cs = READ32(m + kCs), slots = std::min(cap, READ32(kGameObj + kNumSlots));
         if (!cs)
             return 0;

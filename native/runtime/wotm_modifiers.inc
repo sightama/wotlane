@@ -118,7 +118,7 @@ namespace wotm_modifiers
     bool monsterInstance(uint8_t *rdram, uint32_t ci)
     {
         const uint32_t game = FAST_READ32(wotm::sym::game) & 0x1FFFFFFFu;
-        const uint32_t n = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+        const uint32_t n = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots : wotm::bigfight::kRetailSlots;
         if (!ci || !ramOk(game + kGameMonsters, 4u * wotm::bigfight::kRetailSlots))
             return false;
         for (uint32_t i = 0; i < n; ++i)
