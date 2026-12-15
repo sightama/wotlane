@@ -2956,7 +2956,7 @@ namespace wotm_net
             s.window = {};
             if (s.gone || !s.peer)
                 continue;
-            const uint32_t rtt = (s.peer.enet ? s.peer.enet->roundTripTime : s.peer.ws->link->rttMs()) + testRttMs_.load();
+            const uint32_t rtt = rttOf(s.peer);
             char stats[240];
             std::snprintf(stats, sizeof stats, " rtt_ms=%u rtt_high_ms=%u rtt_level_ms=%u in_pkts=%u in_gap_avg_ms=%.0f in_gap_max_ms=%.0f behind_max=%u behind_avg=%.1f away=%d rb_budget=%u", rtt,
                           rttHighOf(s.peer), s.rtt.riseLevel(), w.packets, w.packets ? w.gapSumMs / w.packets : 0.0, w.gapMaxMs, w.behindMax,
@@ -3039,8 +3039,9 @@ namespace wotm_net
         m->dropIn = l.world && !m->botsOff && std::all_of(seated.begin(), seated.end(),
                                                           [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireDropIn; });
         const int players = m->dropIn ? cfg_.maxPlayers : humans;
-        // the server clock (docs/investigacoes/2026-12-06/server-clock): a world fight with the server's copy whose members all know it
-        const bool clockWanted = cfg_.serverClock && l.world && copyAvailable();
+        // the server clock (docs/investigacoes/2026-12-06/server-clock): a world fight whose members all know it, with or without the
+        // server's copy (its host may be asleep or still booting: docs/investigacoes/2026-12-15/global-lag); sealing needs no copy
+        const bool clockWanted = cfg_.serverClock && l.world;
         m->clock.on = clockWanted && std::all_of(seated.begin(), seated.end(),
                                                  [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWireClock; });
         if (clockWanted && !m->clock.on)
@@ -3209,8 +3210,6 @@ namespace wotm_net
             !m.copy ? "" : m.copy->pid() > 0 ? (" (pid " + std::to_string(m.copy->pid()) + ")").c_str() : " on the copy host");
         diagEvent(l, "event=sim_start");
     }
-
-    bool Server::copyAvailable() const { return cfg_.simStart || !cfg_.simExe.empty() || copyHost_ >= 0; }
 
     bool Server::startRemoteCopy(const Lobby &l, Match &m, const std::vector<std::string> &env, std::string &err)
     {
@@ -3970,12 +3969,21 @@ namespace wotm_net
     uint32_t Server::rttHighOf(PeerRef peer) const
     {
         const uint32_t rtt = peer.enet ? peer.enet->roundTripTime + 2u * peer.enet->roundTripTimeVariance : peer.ws->link->rttMs();
-        return rtt + testRttMs_.load();
+        return rtt + testRttOf(peer);
     }
 
     uint32_t Server::rttOf(PeerRef peer) const
     {
-        return (peer.enet ? peer.enet->roundTripTime : peer.ws->link->rttMs()) + testRttMs_.load();
+        return (peer.enet ? peer.enet->roundTripTime : peer.ws->link->rttMs()) + testRttOf(peer);
+    }
+
+    uint32_t Server::testRttOf(PeerRef peer) const
+    {
+        const int seat = testRttSeat_.load();
+        if (seat < 0)
+            return testRttMs_.load();
+        const uintptr_t tag = reinterpret_cast<uintptr_t>(peer.enet ? peer.enet->data : peer.ws->data);
+        return tag != 0 && static_cast<int>((tag - 1) % kTagStride) == seat ? testRttMs_.load() : 0u;
     }
 
     // each player's round trip as the delay sees it for a rise, or with `fall` for a fall (RttWindow; 0 for a player who left: nobody

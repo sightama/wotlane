@@ -203,8 +203,8 @@ namespace wotm_net
         // how long wotm_server lets each poll wait: kIdleWaitMs while idle (incoming traffic still wakes it at once), else kBusyWaitMs
         static constexpr int kIdleWaitMs = 100, kBusyWaitMs = 5;
         static constexpr uint32_t kStateReports = 5;   // per match: a difference that stays is logged a few times, not every 32 frames
-        // tests: added to every round trip measured (to move the delay during a match)
-        void setTestRtt(uint32_t ms) { testRttMs_ = ms; }
+        // tests: added to every round trip measured (to move the delay during a match); with a seat, only to that seat's member's
+        void setTestRtt(uint32_t ms, int seat = -1) { testRttSeat_ = seat, testRttMs_ = ms; }
 
     private:
         using Clock = std::chrono::steady_clock;
@@ -769,8 +769,6 @@ namespace wotm_net
         std::vector<RetiringCopy> retiring_;
         void retireCopy(Match &m, int askAfterMs = 0);
         void tickCopies();
-        // a world fight can have a copy now: the server's own child (simExe, or the tests' simStart), or a copy host connected
-        bool copyAvailable() const;
         // the copy host (ServerConfig::copySecret, wotm_copy_host.hpp): its connection (-1: none), the copies it runs by id (their state
         // follows its COPY lines; all end with copyhost::kHostGone when it goes) and the next id
         int copyHost_ = -1;
@@ -894,6 +892,7 @@ namespace wotm_net
         // a round trip at its high end: ENet's smoothed one plus twice its variation (a WebSocket's is a single ping)
         uint32_t rttHighOf(PeerRef peer) const;
         uint32_t rttOf(PeerRef peer) const;   // the plain round trip (what a player is told: proto::Rtt)
+        uint32_t testRttOf(PeerRef peer) const;   // what setTestRtt adds to this peer's round trip
         // each player's round trip as the delay sees it for a rise, or with `fall` for a fall (0 for one that left or is not seated yet)
         std::vector<uint32_t> rttLevels(Match &m, bool fall = false);
         void pace(Match &m, const Lobby &l);
@@ -919,6 +918,7 @@ namespace wotm_net
         // what the announcer sends the master (updated by poll): open lobbies, lobbies waiting for players, players in all lobbies
         std::atomic<int> open_{0}, waiting_{0}, players_{0};
         std::atomic<uint32_t> testRttMs_{0};
+        std::atomic<int> testRttSeat_{-1};
         std::thread announcer_;
         std::mutex announceMu_;
         std::condition_variable announceCv_;

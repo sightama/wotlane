@@ -642,8 +642,9 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   host) and one `COPY KILL <id>` 2 s after that if the host has not said it ended; 10 s after the kill the server gives it up
   (`event=sim_abandoned`). The host reports `COPY EXIT <id> <status>`. Everything else (donor, referee, score, falling behind) is as
   for the local copy.
-- **No host.** With no host connected a world fight runs without a copy (`event=sim_failed why=no-host`): lockstep even with
-  `--server-clock`, members as donors, the members' quorum. A host that connects mid-fight takes the next fight. A host that goes
+- **No host.** With no host connected a world fight runs without a copy (`event=sim_failed why=no-host`): still on the server clock
+  with `--server-clock`, members as donors, the members' quorum, no thin stream and so no demotion (a member that falls behind is
+  taken out). A host that connects mid-fight takes the next fight. A host that goes
   away takes its copies out at once (`event=sim_exit status=host-gone`, then `sim_gone`), and stops what it ran; it dials again
   every 2 s.
 - **The copy VM's watchdog.** With `--copy-host-idle <minutes>` the host runs `--copy-host-idle-command` once (a poweroff) when it has
@@ -683,8 +684,8 @@ Design and measurements: `docs/investigacoes/2026-12-07/on-demand-copy/README.md
   `sh tools/copy_selftest.sh --copy-host` (native, the copy host on loopback).
 ## The server clock
 
-With `--server-clock` (and `--sim-exe`), a world fight whose members are all at wire level 6 runs on the server's frames instead of
-lockstep (`MATCH clock=1`); otherwise that fight plays lockstep as before. Design: `docs/investigacoes/2026-12-06/server-clock/README.md`.
+With `--server-clock`, a world fight whose members are all at wire level 6 runs on the server's frames instead of lockstep
+(`MATCH clock=1`), whether or not its copy started; otherwise that fight plays lockstep as before. Design: `docs/investigacoes/2026-12-06/server-clock/README.md`.
 
 - **The server's frames.** Frame F is sealed at `t0 + (F + 1)` frame periods (33.3 ms at 30 Hz). The frames start moving once every
   member's game ran its first fight frame, that is once its first two proposals came (one with a start delay of 1), or

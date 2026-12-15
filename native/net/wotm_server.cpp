@@ -108,7 +108,7 @@ namespace
                     "              copy's drawing of a world fight instead of its inputs, and runs no game during the fight\n"
                     "  --copy-secret-file  with no --sim-exe: every world fight's copy runs on another machine, on the copy host that\n"
                     "              proves this file's secret (wotm_server --copy-host); with none connected a fight goes on without a copy.\n"
-                    "              --server-clock and --thin-stream apply to the fights that have one\n"
+                    "              --thin-stream applies to the fights that have one; --server-clock to every world fight\n"
                     "  --copy-listen  with --copy-secret-file: the copy hosts' own TCP port, on this internal address only (never the public\n"
                     "              lobby port; let the firewall take it from the copy VM alone)\n"
                     "  --copy-wake    with --world and --copy-secret-file: script run detached as `<script> start` when a world player\n"
