@@ -439,7 +439,7 @@ index 8c1c7c5..2f7dfc6 100644
          catch (const std::exception &e)
          {
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
-index 589d768..c2c1f7c 100644
+index 589d768..9b2b083 100644
 --- a/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
 @@ -393,6 +393,7 @@ add_library(ps2_runtime STATIC
@@ -566,7 +566,7 @@ index 589d768..c2c1f7c 100644
      EnableFastReleaseMode(ps2_runtime)
      EnableFastReleaseMode(ps2EntryRunner)
 +    if(TARGET ps2_game_code)
-+        EnableFastReleaseMode(ps2_game_code STRICT_FP)
++        EnableFastReleaseMode(ps2_game_code)
 +    endif()
  
      if(WIN32 AND NOT PS2X_SHOW_WINDOWS_CONSOLE)
@@ -690,21 +690,19 @@ index 589d768..c2c1f7c 100644
 +    ps2x_stage_ffmpeg_runtime_dlls(wotm)
 +endif()
 diff --git a/ps2xRuntime/cmake/ReleaseMode.cmake b/ps2xRuntime/cmake/ReleaseMode.cmake
-index 92ef0d5..ab49082 100644
+index 92ef0d5..b8b9217 100644
 --- a/ps2xRuntime/cmake/ReleaseMode.cmake
 +++ b/ps2xRuntime/cmake/ReleaseMode.cmake
-@@ -4,6 +4,36 @@ check_ipo_supported(RESULT IPO_SUPPORTED OUTPUT IPO_ERROR)
+@@ -4,6 +4,34 @@ check_ipo_supported(RESULT IPO_SUPPORTED OUTPUT IPO_ERROR)
  
  function(EnableFastReleaseMode TargetName)
      message("> Enabling optimization for: ${TargetName}")
-+    # WotM: STRICT_FP (the translated game code) keeps every float operation rounded on its own, as on the PS2: no /fp:fast and no
-+    # FMA contraction, so MSVC/x86 and clang/arm64 compute the same game state (online play across Windows and Mac)
-+    set(_wotmFp /fp:fast)
-+    if("STRICT_FP" IN_LIST ARGN)
-+        set(_wotmFp /fp:precise)
-+        if(NOT MSVC)
-+            target_compile_options(${TargetName} PRIVATE -ffp-contract=off)
-+        endif()
++    # WotM: every target (translated game code, runtime and native layer) keeps every float operation rounded on its own, as on the
++    # PS2: no /fp:fast, no FMA contraction and no folded NaN tests, so MSVC/x86, clang/arm64 and wasm compute the same game state
++    # (online play across Windows, Mac and the browser). tools/fplint.py refuses fast-math flags here
++    set(_wotmFp /fp:precise)
++    if(NOT MSVC)
++        target_compile_options(${TargetName} PRIVATE -ffp-contract=off -fno-fast-math)
 +    endif()
 +    # WotM: gcc/clang on x86 get the same instruction set as MSVC's /arch:AVX2 below (ps2_runtime_macros.h and native/ use SSE4.1
 +    # intrinsics); ARM builds go through sse2neon and need nothing here
@@ -730,12 +728,12 @@ index 92ef0d5..ab49082 100644
      if(MSVC)
          target_compile_options(${TargetName} PRIVATE
              $<$<CONFIG:Release>:
-@@ -15,7 +45,7 @@ function(EnableFastReleaseMode TargetName)
+@@ -15,7 +43,7 @@ function(EnableFastReleaseMode TargetName)
                  /Gw # global data in COMDAT
                  /GF # string pooling
                  /Zc:inline # remove unreferenced inline
 -                /fp:fast # fast math (graphics friendly)
-+                ${_wotmFp} # fast math (graphics friendly); /fp:precise with STRICT_FP
++                ${_wotmFp} # strict float rules (WotM, see above)
                  /DNDEBUG
                  /arch:AVX2 # Advanced Vector Extensions 2
                  /GS- # Disable Buffer Security Check (faster)

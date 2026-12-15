@@ -12,7 +12,7 @@ server-only change keeps it, so players on either build share a lobby and a serv
 counts, and a file that mixes drawing with game hooks stays in. If a file is ever misfiled, the server's per-frame state hash still
 stops the match (desync).
 
-The compiler is left out: game code builds with strict FP, so MSVC on Windows and clang on the Mac produce the same states, and
+The compiler is left out: every target builds with strict FP (tools/fplint.py), so MSVC on Windows and clang on the Mac produce the same states, and
 the server's per-frame state hash stops any match where they don't. Paths, dates and file line endings (CRLF or LF) are left out,
 so two clones in different folders with the same code give the same id.
 Called by tools/build_runtime.ps1 after every build; wotm.exe reads wotm.buildid and sends it to the server (wotm_sync.inc).

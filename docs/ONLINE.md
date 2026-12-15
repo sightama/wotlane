@@ -23,8 +23,9 @@ and can be shared freely.
    in `native/` is listed in exactly one of `SIMULATION`, `PRESENTATION`, `NOT_IN_GAME` and `SERVER_ONLY`; `python tools/test_build_id.py`
    fails for a file that is in none, and for a client-compiled file that includes a `SERVER_ONLY` header, so a new file is filed on purpose.
 
-What makes the PCs agree: the game's floating point is meant to give the same bits on Windows, the Mac and the browser, and the
-server compares the PCs' state hashes every 32 frames and stops the match when two differ. Its VU0 microprograms round to nearest on every build (the PS2
+What makes the PCs agree: the game's floating point is meant to give the same bits on Windows, the Mac and the browser (every target
+builds with strict float rules, `/fp:precise` on MSVC and `-ffp-contract=off -fno-fast-math` on clang; `tools/fplint.py`, run by the
+pre-commit hook and CI, refuses fast-math flags in the port's build files and NaN tests written as `x != x`), and the server compares the PCs' state hashes every 32 frames and stops the match when two differ. Its VU0 microprograms round to nearest on every build (the PS2
 rounds toward zero; `docs/passos/NATIVO.md`, "Native VU0", says which builds are checked against each other), so a fight can differ
 from the PS2's in the last bit of a transform while every PC in a match computes the same thing. For the same reason an input
 recording (`WOTM_INPUTREC`) replays the same fight only on a build with the same VU0 code.
