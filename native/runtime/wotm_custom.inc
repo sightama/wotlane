@@ -201,11 +201,11 @@ namespace wotm_custom
         const wotm::mods::Registry &r = wotm::mods::Registry::get();
         if (!m || std::none_of(r.customs().begin(), r.customs().end(), [](const wotm::mods::Custom &c) { return c.ownChr || c.ownAic; }))
             return nullptr;
-        const uint32_t cs = READ32(m + kCs) & 0x1FFFFFFFu;
-        const int costume = cs ? wotm::mods::costumeOfFile(wotm::bigfight::ngpHolding(rdram, READ32(cs))) : -1;
+        const uint32_t cs = FAST_READ32(m + kCs) & 0x1FFFFFFFu;
+        const int costume = cs ? wotm::mods::costumeOfFile(wotm::bigfight::ngpHolding(rdram, FAST_READ32(cs))) : -1;
         if (costume < 4)
             return nullptr;
-        const wotm::mods::Skin *k = r.skinByIndex(int(READ32(m + kTypeBits) >> 5), costume);
+        const wotm::mods::Skin *k = r.skinByIndex(int(FAST_READ32(m + kTypeBits) >> 5), costume);
         return k && !k->custom.empty() ? r.custom(k->custom) : nullptr;
     }
     std::string resetName(uint8_t *rdram, uint32_t self)
