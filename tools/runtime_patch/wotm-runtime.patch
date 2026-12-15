@@ -1702,7 +1702,7 @@ index ea86a9c..203e80e 100644
 +constexpr uint32_t PS2_PAGE_SHIFT = 12u;
 +constexpr uint32_t PS2_PAGE_COUNT = PS2_RAM_SIZE >> PS2_PAGE_SHIFT;
 +extern uint8_t g_ps2WrittenPages[PS2_PAGE_COUNT];   // defined in ps2_memory.cpp
-+// WotM: the translated game's remap sites (the recompiler's [[remap]]) move slots 16 to 23 onto their table only while this is set:
++// WotM: the translated game's remap sites (the recompiler's [[remap]]) move slots 16 and up onto their table only while this is set:
 +// the game sets it for a fight past 16 monsters, so every other fight runs the original code. Defined in ps2_memory.cpp
 +extern bool g_wotmSlotsPast16;
 +// `bytes` from RDRAM offset `offset` (wrapping at the end of RAM, like the stores)

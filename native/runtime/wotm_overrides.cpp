@@ -395,11 +395,9 @@ namespace
     // Up to 12 AIs, 16 monsters with 4 players (AIs live in m_monsters[4..15]: wotm::bigfight::maxMonsters): m_monsterSel[4 + i] runs past
     // the header's [8] into pad2958 (unused; retail Endurance already writes m_monsterSel[8] with 5 AIs), m_costume[2 + i] past index 11
     // goes through the borrowed Shell words, and a fight of more than 8 monsters runs on wotm_bigfight.inc's tables.
-    constexpr int kMatchMaxMonsters = 30;   // buffer cap for past-16 fights (active cap is wotm_bigfight::maxMonsters)
-    int g_matchMonsters[kMatchMaxMonsters] = {
-        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // player, then the AIs
-    int g_matchCostumes[kMatchMaxMonsters] = {
-        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // -1: the lowest free costume
+    constexpr int kMatchMaxMonsters = int(wotm::bigfight::kMaxSlots);   // buffer cap for past-16 fights (active cap is wotm_bigfight::maxMonsters)
+    std::array<int, kMatchMaxMonsters> g_matchMonsters = wotm::bigfight::perSlot(-1);   // player, then the AIs
+    std::array<int, kMatchMaxMonsters> g_matchCostumes = wotm::bigfight::perSlot(-1);   // -1: the lowest free costume
     int g_matchAIs = 0, g_matchLevel = -1;
     std::string g_matchMap;   // the stage field's map id, if any: made active on each direct match (the menus' load clears it)
     // WOTM_PLAYERS=2: the first two WOTM_MATCH monsters are players 1 and 2 (m_monsterSel[1], m_costume[1], m_numPlayers 2:
@@ -3363,7 +3361,6 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
             std::fprintf(stderr, "[wotm] invalid WOTM_MATCH (\"%s\"; use <monster>[:<costume 0-3>][,<AI>[:<costume>]...up to %d monsters total],<stage>)\n",
                          e, maxCap);
         static_assert(wotm_monsters::kFitsCap == wotm::bigfight::kMaxSlots, "wotm_monsters::kFitsCap must match kMaxSlots");
-        static_assert(kMatchMaxMonsters == int(wotm::bigfight::kMaxSlots), "WOTM_MATCH buffers hold every past-16 slot");
     }
     if (g_matchLevel < 0 && !wotm::mods::Registry::get().customStages().empty() && (g_origUserintMain = runtime.lookupFunction(kUserintMain)))
         runtime.registerFunction(kUserintMain, &userintMainRestoreStages);
