@@ -1,7 +1,8 @@
 #!/bin/sh
 # Blocks a commit that mixes history into reference docs or leaves a finished item in TODO.md (tools/doclint.py; rule in CLAUDE.md,
 # "Documentation"), or that writes guest RAM from native/ without marking the pages for the rollback snapshot
-# (tools/guest_write_lint.py). Enable once per clone: git config core.hooksPath tools/githooks
+# (tools/guest_write_lint.py), or that builds the port with fast math or tests NaN as x != x (tools/fplint.py).
+# Enable once per clone: git config core.hooksPath tools/githooks
 # Only runs a check when the commit changes the files it looks at; without Python, lets the commit through.
 root=$(git rev-parse --show-toplevel)
 py=
@@ -18,4 +19,5 @@ fi
 if git diff --cached --name-only -- 'native/*.hpp' 'native/*.h' 'native/*.cpp' 'native/*.inc' | grep -q .; then
     "$py" "$root/tools/guest_write_lint.py" || exit 1
 fi
+"$py" "$root/tools/fplint.py" --staged || exit 1
 exit 0
