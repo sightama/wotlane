@@ -172,31 +172,93 @@ std::string fmt(const char *f, ...)
 
 // ------------------------------------------------------------------ object footprints (lvl.py hull2d, seg_in_poly)
 struct P2 { double x, y; };
-// World triangles of a coll_ mesh (a terrain, a deck), bucketed in XY (lvl.py Surface, same arithmetic): where a vertical line meets it
+// World triangles of a coll_ mesh (a terrain, a deck, a building's collision), bucketed in XY (lvl.py Surface, same arithmetic). A
+// point of a lane is blocked where the mesh's floor passes in a band above it or where its walls close around it.
 struct Surface
 {
     static constexpr double kCell = 128.0;
+    // A mesh past these is no Surface (its path keeps the box rule): a mod's broken or huge mesh must not take minutes
+    static constexpr double kCoordMax = 1e6;
+    static constexpr int kSpanMax = 256;                    // buckets a triangle may cover on each axis (32768 units)
+    static constexpr size_t kTrisMax = 65536, kEntriesMax = size_t(1) << 20;
     using Tri = std::array<V3, 3>;
+    // A wall's XY trace (its two farthest corners) and the heights it spans; the triangles of one wall face share it
+    struct Wall { double x1, y1, x2, y2, zmin, zmax; };
     std::vector<Tri> tris;
     std::map<std::pair<int, int>, std::vector<uint32_t>> buckets;
-    explicit Surface(std::vector<Tri> t) : tris(std::move(t))
+    std::map<std::array<double, 4>, Wall> walls;
+    // The Surface of world triangles, or null past the limits above
+    static std::shared_ptr<const Surface> make(std::vector<Tri> t)
     {
-        for (uint32_t i = 0; i < tris.size(); ++i)
+        if (t.empty() || t.size() > kTrisMax) return nullptr;
+        auto sf = std::make_shared<Surface>();
+        sf->tris = std::move(t);
+        size_t entries = 0;
+        for (uint32_t i = 0; i < sf->tris.size(); ++i)
         {
-            const Tri &q = tris[i];
+            const Tri &q = sf->tris[i];
+            for (const V3 &v : q)
+                for (double c : v.v)
+                    if (!std::isfinite(c) || std::fabs(c) > kCoordMax) return nullptr;
             const double x0 = std::min({q[0].v[0], q[1].v[0], q[2].v[0]}), x1 = std::max({q[0].v[0], q[1].v[0], q[2].v[0]});
             const double y0 = std::min({q[0].v[1], q[1].v[1], q[2].v[1]}), y1 = std::max({q[0].v[1], q[1].v[1], q[2].v[1]});
-            for (int bx = floorInt(x0 / kCell); bx <= floorInt(x1 / kCell); ++bx)
-                for (int by = floorInt(y0 / kCell); by <= floorInt(y1 / kCell); ++by) buckets[{bx, by}].push_back(i);
+            const int bx0 = floorInt(x0 / kCell), bx1 = floorInt(x1 / kCell), by0 = floorInt(y0 / kCell), by1 = floorInt(y1 / kCell);
+            if (bx1 - bx0 >= kSpanMax || by1 - by0 >= kSpanMax) return nullptr;
+            entries += size_t(bx1 - bx0 + 1) * size_t(by1 - by0 + 1);
+            if (entries > kEntriesMax) return nullptr;
+            for (int bx = bx0; bx <= bx1; ++bx)
+                for (int by = by0; by <= by1; ++by) sf->buckets[{bx, by}].push_back(i);
+            sf->addWall(q);
         }
+        return sf;
     }
-    // A height of the mesh in (z + low, z + high] at (x, y) or `margin` from it (4 points in a cross)
+    // A triangle steeper than about 76 degrees (normal's z at most a quarter of its length) is a wall: its trace is the pair of corners
+    // farthest apart in XY, in a fixed order so the two triangles of a quad give one key
+    void addWall(const Tri &q)
+    {
+        const double ux = q[1].v[0] - q[0].v[0], uy = q[1].v[1] - q[0].v[1], uz = q[1].v[2] - q[0].v[2];
+        const double vx = q[2].v[0] - q[0].v[0], vy = q[2].v[1] - q[0].v[1], vz = q[2].v[2] - q[0].v[2];
+        const double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        const double nn = nx * nx + ny * ny + nz * nz;
+        if (!(nn > 0.0) || nz * nz > 0.0625 * nn) return;
+        int a = 0, b = 1;
+        double best = -1.0;
+        for (int k = 0; k < 3; ++k)
+        {
+            const V3 &p = q[k], &r = q[(k + 1) % 3];
+            const double d = (r.v[0] - p.v[0]) * (r.v[0] - p.v[0]) + (r.v[1] - p.v[1]) * (r.v[1] - p.v[1]);
+            if (d > best) best = d, a = k, b = (k + 1) % 3;
+        }
+        if (!(best > 0.0)) return;
+        std::array<double, 4> key{q[a].v[0], q[a].v[1], q[b].v[0], q[b].v[1]};
+        if (std::make_pair(key[2], key[3]) < std::make_pair(key[0], key[1])) key = {key[2], key[3], key[0], key[1]};
+        const double zmin = std::min({q[0].v[2], q[1].v[2], q[2].v[2]}), zmax = std::max({q[0].v[2], q[1].v[2], q[2].v[2]});
+        const auto it = walls.find(key);
+        if (it == walls.end())
+            walls[key] = Wall{key[0], key[1], key[2], key[3], zmin, zmax};
+        else
+            it->second.zmin = std::min(it->second.zmin, zmin), it->second.zmax = std::max(it->second.zmax, zmax);
+    }
+    // Inside the walls that reach into (z + low, z + high]: a ray to +X crosses an odd number of their traces
+    bool inside(double x, double y, double z, double low, double high) const
+    {
+        bool in = false;
+        for (const auto &kv : walls)
+        {
+            const Wall &w = kv.second;
+            if (!(w.zmin < z + high && w.zmax > z + low) || (w.y1 > y) == (w.y2 > y)) continue;
+            if (w.x1 + (y - w.y1) * (w.x2 - w.x1) / (w.y2 - w.y1) > x) in = !in;
+        }
+        return in;
+    }
+    // A height of the floor in (z + low, z + high] at (x, y), or inside the walls there, or either at `margin` from it (4 points in a cross)
     bool blocks(double x, double y, double z, double low, double high, double margin) const
     {
         const double pts[5][2] = {{x, y}, {x + margin, y}, {x - margin, y}, {x, y + margin}, {x, y - margin}};
         for (int k = 0; k < (margin > 0.0 ? 5 : 1); ++k)
         {
             const double px = pts[k][0], py = pts[k][1];
+            if (inside(px, py, z, low, high)) return true;
             const auto it = buckets.find({floorInt(px / kCell), floorInt(py / kCell)});
             if (it == buckets.end()) continue;
             for (uint32_t i : it->second)
@@ -214,12 +276,15 @@ struct Surface
         }
         return false;
     }
-    // The parts [t0, t1] of the segment a->b (z along it) the mesh blocks, sampled every `step` units
-    std::vector<std::pair<double, double>> segment(const V3 &a, const V3 &b, double low, double high, double margin, double step = 16.0) const
+    static constexpr int kSamplesMax = 4096;   // a segment longer than this many steps is not sampled: segment() says so with false
+    // The parts [t0, t1] of the segment a->b (z along it) the mesh blocks, sampled every `step` units; false for a segment too long
+    bool segment(const V3 &a, const V3 &b, double low, double high, double margin, std::vector<std::pair<double, double>> &out,
+                 double step = 16.0) const
     {
         const double dx = b.v[0] - a.v[0], dy = b.v[1] - a.v[1];
-        const int n = std::max(1, int(std::ceil(std::sqrt(dx * dx + dy * dy) / step)));
-        std::vector<std::pair<double, double>> out;
+        const double len = std::sqrt(dx * dx + dy * dy);
+        if (!(len <= step * kSamplesMax)) return false;
+        const int n = std::max(1, int(std::ceil(len / step)));
         int start = -1;
         for (int i = 0; i <= n + 1; ++i)
         {
@@ -230,7 +295,7 @@ struct Surface
             else if (!hit && start >= 0)
                 out.push_back({std::max(0.0, (start - 0.5) / n), std::min(1.0, (i - 0.5) / n)}), start = -1;
         }
-        return out;
+        return true;
     }
 };
 // surf: a coll_ path's mesh (it cuts only where its triangles rise into a lane); null for the boxes
@@ -607,7 +672,7 @@ struct Stage
             const uint32_t o = u32(leaf + 8 + 4 * k) & kMask;
             if (!ok(o, 0x18)) return nullptr;
             const uint32_t vp = u32(o) & kMask, npol = u16(o + 4), nbox = u16(o + 6), polys = o + 0x18 + 14 * nbox;
-            if (!ok(polys, 8 * npol)) return nullptr;
+            if (!ok(polys, 8 * npol) || tris.size() + npol > Surface::kTrisMax) return nullptr;
             for (uint32_t i = 0; i < npol; ++i)
             {
                 Surface::Tri t;
@@ -620,7 +685,7 @@ struct Stage
                 tris.push_back(t);
             }
         }
-        return tris.empty() ? nullptr : std::make_shared<const Surface>(std::move(tris));
+        return Surface::make(std::move(tris));
     }
     bool pathBox(const Path &p, Box &out) const
     {
@@ -2110,11 +2175,9 @@ std::vector<std::string> cutNets(uint8_t *rdram, const Nets &nets, const std::ve
             if (wall >= 0.0 && fp.zmax - std::max(a.v[2], b.v[2]) < wall) continue;
             double t0, t1;
             if (!segInPoly(a, b, fp.poly, margin, t0, t1)) continue;
-            if (fp.surf)   // a coll_ mesh: only where its triangles rise into the lane (a hill, a deck low overhead)
-            {
-                for (const auto &iv : fp.surf->segment(a, b, kPedWall, kNetHead, std::min(margin, kPedMargin))) out.push_back(iv);
-                continue;
-            }
+            // a coll_ mesh: only where its floor rises into the lane (a hill, a deck low overhead) or its walls close around it; a
+            // segment too long to sample keeps the box's part
+            if (fp.surf && fp.surf->segment(a, b, kPedWall, kNetHead, std::min(margin, kPedMargin), out)) continue;
             out.push_back({t0, t1});
         }
         return out;

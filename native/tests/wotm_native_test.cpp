@@ -7490,32 +7490,55 @@ TEST(levelpatch_cuts_vehicle_links)
 
 namespace
 {
-    // A POLY_COLL leaf with one block of triangles (a coll_ mesh): a square of half side `half` at local height z, two triangles.
-    // Block: vertices +0, numPolys u16 +4, numBoxes u16 +6, polys of 8 bytes (three vertex indices first) from +0x18 + 14 * numBoxes.
-    uint32_t meshColl(Img &im, float half, float z)
+    // A POLY_COLL leaf with one block of triangles (a coll_ mesh, local coordinates). Block: vertices +0, numPolys u16 +4, numBoxes
+    // u16 +6, polys of 8 bytes (three vertex indices first) from +0x18 + 14 * numBoxes.
+    struct Mesh
     {
-        const uint32_t vs = im.alloc(4 * 12);
-        const float pts[4][2] = {{-half, -half}, {half, -half}, {half, half}, {-half, half}};
-        for (uint32_t i = 0; i < 4; ++i)
-            im.wf(vs + 12 * i, pts[i][0]), im.wf(vs + 12 * i + 4, pts[i][1]), im.wf(vs + 12 * i + 8, z);
-        const uint32_t blk = im.alloc(0x18 + 2 * 8);
-        im.w32(blk, vs), im.w16(blk + 4, 2), im.w16(blk + 6, 0);
-        const uint8_t tris[2][3] = {{0, 1, 2}, {0, 2, 3}};
-        for (uint32_t i = 0; i < 2; ++i)
-            for (uint32_t j = 0; j < 3; ++j) *im.at(blk + 0x18 + 8 * i + j) = tris[i][j];
-        const uint32_t leaf = im.node(42, 0x10);
-        im.w32(leaf + 4, 1), im.w32(leaf + 8, blk);
-        return leaf;
-    }
-    // The move tests' stage with piece C's collision leaf a coll_ mesh at local height z, and a vehicle link and a pedestrian
-    // pair that run across (300, 400) at ground height, where the patch puts C
+        std::vector<std::array<float, 3>> vs;
+        std::vector<std::array<uint8_t, 3>> tris;
+        void quad(uint8_t a, uint8_t b, uint8_t c, uint8_t d) { tris.push_back({a, b, c}), tris.push_back({a, c, d}); }
+        // a square of half side h at height z, its z per corner (-x-y, +x-y, +x+y, -x+y) when given
+        void floor(float cx, float cy, float h, std::array<float, 4> z)
+        {
+            const uint8_t k = uint8_t(vs.size());
+            vs.push_back({cx - h, cy - h, z[0]}), vs.push_back({cx + h, cy - h, z[1]}), vs.push_back({cx + h, cy + h, z[2]}),
+                vs.push_back({cx - h, cy + h, z[3]});
+            quad(k, uint8_t(k + 1), uint8_t(k + 2), uint8_t(k + 3));
+        }
+        // four vertical walls of a square of half side h from z0 to z1, and its roof when asked
+        void box(float cx, float cy, float h, float z0, float z1, bool roof)
+        {
+            const uint8_t k = uint8_t(vs.size());
+            const float xy[4][2] = {{cx - h, cy - h}, {cx + h, cy - h}, {cx + h, cy + h}, {cx - h, cy + h}};
+            for (const auto &q : xy) vs.push_back({q[0], q[1], z0});
+            for (const auto &q : xy) vs.push_back({q[0], q[1], z1});
+            for (uint8_t i = 0; i < 4; ++i)
+                quad(uint8_t(k + i), uint8_t(k + (i + 1) % 4), uint8_t(k + 4 + (i + 1) % 4), uint8_t(k + 4 + i));
+            if (roof) quad(uint8_t(k + 4), uint8_t(k + 5), uint8_t(k + 6), uint8_t(k + 7));
+        }
+        uint32_t put(Img &im) const
+        {
+            const uint32_t v = im.alloc(12 * uint32_t(vs.size()));
+            for (uint32_t i = 0; i < vs.size(); ++i)
+                for (uint32_t c = 0; c < 3; ++c) im.wf(v + 12 * i + 4 * c, vs[i][c]);
+            const uint32_t blk = im.alloc(0x18 + 8 * uint32_t(tris.size()));
+            im.w32(blk, v), im.w16(blk + 4, uint16_t(tris.size())), im.w16(blk + 6, 0);
+            for (uint32_t i = 0; i < tris.size(); ++i)
+                for (uint32_t j = 0; j < 3; ++j) *im.at(blk + 0x18 + 8 * i + j) = tris[i][j];
+            const uint32_t leaf = im.node(42, 0x10);
+            im.w32(leaf + 4, 1), im.w32(leaf + 8, blk);
+            return leaf;
+        }
+    };
+    // The move tests' stage with piece C's collision leaf a coll_ mesh, and a vehicle link and a pedestrian pair that run along
+    // y = 400 at ground height from x 240 to 360, across (300, 400) where the patch puts C
     struct MeshNetStage
     {
         Stage s;
         static constexpr uint32_t kCar = 0x400000, kPed = 0x410000;
-        explicit MeshNetStage(float z)
+        explicit MeshNetStage(const Mesh &m)
         {
-            const uint32_t mesh = meshColl(s.im, 60, z);
+            const uint32_t mesh = m.put(s.im);
             s.im.w32(s.tC + 0x1C + 4, mesh);         // tC = {OBJECT, leaf}
             s.im.w32(s.pC + 0x24 + 8, mesh);         // pC = {world, tC, leaf}
         }
@@ -7539,27 +7562,44 @@ namespace
             o.nets.fodder = kCar, o.nets.ped = kPed;
             return p.run("{\"objects\": [{\"handle\": \"" + hex7(s.tC) + "\", \"from\": [700, 700, 0], \"pos\": [300, 400, 0]}]}", o);
         }
+        // run, and whether the vehicle link and the pedestrian segment were cut
+        std::pair<bool, bool> cuts()
+        {
+            PatchRam p(s.im);
+            const lp::Result r = run(p);
+            CHECK(r.stats.at("moved") == 1);
+            const bool car = lpLogHas(r, "vehicles: link 0-1 cut");
+            CHECK(car == (p.ram[kCar + 0x10 + 0x11] == 0));
+            return {car, lpLogHas(r, "pedestrians: ")};
+        }
     };
 }
 
-// A moved coll_ mesh (a terrain, a deck) cuts a vehicle link or a pedestrian segment only where its triangles pass 40 to 100 units
-// above the lane (lvl.py Surface): flat ground under the lane cuts nothing, a deck 45 units up cuts both
+// A moved coll_ mesh cuts a vehicle link or a pedestrian segment where its floor passes 40 to 100 units above the lane (lvl.py
+// Surface) or where the lane is inside its walls (vertical triangles reaching into that band, closed around the point): flat ground
+// and a gentle slope under the lane cut nothing, a deck 45 units up cuts, a building (walls and a roof 300 up) cuts, a bridge deck
+// 150 up on two pylons beside the lane does not. The numbers behind the wall test (a ground lane through the middle of each tall
+// stock building moved by a patch, cut by the floor test alone): CENTRAL 15 of 85, VEGAS 76 of 146, METRO 66 of 238.
 TEST(levelpatch_mesh_cuts_nets_by_its_triangles)
 {
-    {
-        MeshNetStage ms(0);
-        PatchRam p(ms.s.im);
-        const lp::Result r = ms.run(p);
-        CHECK(r.stats.at("moved") == 1 && !lpLogHas(r, "vehicles: link") && !lpLogHas(r, "pedestrians:"));
-        CHECK(p.ram[MeshNetStage::kCar + 0x10 + 0x11] == 1 && p.ram[MeshNetStage::kPed + 0x10 + 0x11] == 1);
-    }
-    {
-        MeshNetStage ms(45);
-        PatchRam p(ms.s.im);
-        const lp::Result r = ms.run(p);
-        CHECK(lpLogHas(r, "vehicles: link 0-1 cut") && lpLogHas(r, "pedestrians: "));
-        CHECK(p.ram[MeshNetStage::kCar + 0x10 + 0x11] == 0);
-    }
+    auto cuts = [](const Mesh &m) { MeshNetStage ms(m); return ms.cuts(); };
+    Mesh flat, slope, deck, building, bridge;
+    flat.floor(0, 0, 60, {0, 0, 0, 0});
+    slope.floor(0, 0, 60, {0, 30, 30, 0});
+    deck.floor(0, 0, 60, {45, 45, 45, 45});
+    building.box(0, 0, 30, 0, 300, true);
+    bridge.floor(0, 0, 60, {150, 150, 150, 150});
+    bridge.box(0, -45, 8, 0, 150, false), bridge.box(0, 45, 8, 0, 150, false);
+    CHECK(cuts(flat) == std::make_pair(false, false));
+    CHECK(cuts(slope) == std::make_pair(false, false));
+    CHECK(cuts(deck) == std::make_pair(true, true));
+    CHECK(cuts(building) == std::make_pair(true, true));
+    CHECK(cuts(bridge) == std::make_pair(false, false));
+    // a mesh past the Surface's limits (a corner 2e6 out) keeps the box rule: the vehicle link through its box is cut, the
+    // pedestrians walk over a box that low
+    Mesh huge = flat;
+    huge.vs[0][0] = -2e6f;
+    CHECK(cuts(huge) == std::make_pair(true, false));
 }
 
 // "clear": "scenery" keeps the whole tree under a node the game finds by its id (dbProcInteractive): the particle textures' GROUPs

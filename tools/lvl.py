@@ -162,7 +162,7 @@ def leaf_points(img, leaf):
 
 
 def leaf_triangles(img, leaf):
-    """Local triangles [(a, b, c)] of a triangle collision leaf (op 42, a coll_ mesh), else None."""
+    """Local triangles [(a, b, c)] of a triangle collision leaf (op 42, a coll_ mesh), else None (also past Surface.TRIS_MAX)."""
     if img.u32(leaf) & 63 != 42:
         return None
     out = []
@@ -170,23 +170,85 @@ def leaf_triangles(img, leaf):
         o = img.u32(leaf + 8 + 4 * k)
         vp, npol, nbox = img.u32(o), img.u16(o + 4), img.u16(o + 6)
         polys = o + 0x18 + 14 * nbox
+        if len(out) + npol > Surface.TRIS_MAX:
+            return None
         for i in range(npol):
             out.append(tuple(tuple(img.f32(vp + 12 * img.u8(polys + 8 * i + j) + 4 * c) for c in range(3)) for j in range(3)))
     return out
 
 
 class Surface:
-    """World triangles of a coll_ mesh (a terrain, a deck), bucketed in XY: heights(x, y) are the Z where a vertical line meets it."""
+    """World triangles of a coll_ mesh (a terrain, a deck, a building's collision), bucketed in XY. A point of a lane is blocked where
+    the mesh's floor passes in a band above it or where its walls close around it (native/wotm_levelpatch.cpp Surface, same
+    arithmetic). Make one with Surface.make, which gives None past the limits below (the path keeps the box rule)."""
     CELL = 128.0
+    COORD_MAX = 1e6
+    SPAN_MAX = 256                  # buckets a triangle may cover on each axis (32768 units)
+    TRIS_MAX = 65536
+    ENTRIES_MAX = 1 << 20
+    SAMPLES_MAX = 4096              # a segment longer than this many steps is not sampled (segment gives None)
 
-    def __init__(self, tris):
-        self.tris = tris
-        self.buckets = collections.defaultdict(list)
+    @classmethod
+    def make(cls, tris):
+        if not tris or len(tris) > cls.TRIS_MAX:
+            return None
+        sf = cls()
+        sf.tris, sf.buckets, sf.walls = tris, collections.defaultdict(list), {}
+        entries = 0
         for t in tris:
+            if any(not math.isfinite(c) or abs(c) > cls.COORD_MAX for p in t for c in p):
+                return None
             xs, ys = [p[0] for p in t], [p[1] for p in t]
-            for bx in range(int(math.floor(min(xs) / self.CELL)), int(math.floor(max(xs) / self.CELL)) + 1):
-                for by in range(int(math.floor(min(ys) / self.CELL)), int(math.floor(max(ys) / self.CELL)) + 1):
-                    self.buckets[(bx, by)].append(t)
+            bx0, bx1 = int(math.floor(min(xs) / cls.CELL)), int(math.floor(max(xs) / cls.CELL))
+            by0, by1 = int(math.floor(min(ys) / cls.CELL)), int(math.floor(max(ys) / cls.CELL))
+            if bx1 - bx0 >= cls.SPAN_MAX or by1 - by0 >= cls.SPAN_MAX:
+                return None
+            entries += (bx1 - bx0 + 1) * (by1 - by0 + 1)
+            if entries > cls.ENTRIES_MAX:
+                return None
+            for bx in range(bx0, bx1 + 1):
+                for by in range(by0, by1 + 1):
+                    sf.buckets[(bx, by)].append(t)
+            sf._add_wall(t)
+        return sf
+
+    def _add_wall(self, q):
+        """A triangle steeper than about 76 degrees (normal's z at most a quarter of its length) is a wall: its trace is the pair of
+        corners farthest apart in XY, in a fixed order so the two triangles of a quad give one key; walls[key] = [x1, y1, x2, y2,
+        zmin, zmax]."""
+        ux, uy, uz = q[1][0] - q[0][0], q[1][1] - q[0][1], q[1][2] - q[0][2]
+        vx, vy, vz = q[2][0] - q[0][0], q[2][1] - q[0][1], q[2][2] - q[0][2]
+        nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        nn = nx * nx + ny * ny + nz * nz
+        if not nn > 0.0 or nz * nz > 0.0625 * nn:
+            return
+        a, b, best = 0, 1, -1.0
+        for k in range(3):
+            p, r = q[k], q[(k + 1) % 3]
+            d = (r[0] - p[0]) * (r[0] - p[0]) + (r[1] - p[1]) * (r[1] - p[1])
+            if d > best:
+                best, a, b = d, k, (k + 1) % 3
+        if not best > 0.0:
+            return
+        key = (q[a][0], q[a][1], q[b][0], q[b][1])
+        if (key[2], key[3]) < (key[0], key[1]):
+            key = (key[2], key[3], key[0], key[1])
+        zmin, zmax = min(p[2] for p in q), max(p[2] for p in q)
+        w = self.walls.get(key)
+        if w is None:
+            self.walls[key] = [key[0], key[1], key[2], key[3], zmin, zmax]
+        else:
+            w[4], w[5] = min(w[4], zmin), max(w[5], zmax)
+
+    def inside(self, x, y, z, low, high):
+        """Inside the walls that reach into (z + low, z + high]: a ray to +X crosses an odd number of their traces."""
+        n = 0
+        for x1, y1, x2, y2, zmin, zmax in self.walls.values():
+            if not (zmin < z + high and zmax > z + low) or (y1 > y) == (y2 > y):
+                continue
+            if x1 + (y - y1) * (x2 - x1) / (y2 - y1) > x:
+                n += 1
+        return n % 2 == 1
 
     def heights(self, x, y):
         out = []
@@ -202,15 +264,19 @@ class Surface:
         return out
 
     def blocks(self, x, y, z, low, high, margin=0.0):
-        """True when the surface passes between z + low and z + high at (x, y) or within `margin` of it."""
+        """True when the floor passes between z + low and z + high at (x, y), or the point is inside the walls there, or either within
+        `margin` of it."""
         pts = [(x, y)] if margin <= 0 else [(x, y)] + [(x + dx, y + dy) for dx, dy in
                                                       ((margin, 0), (-margin, 0), (0, margin), (0, -margin))]
-        return any(z + low < h <= z + high for px, py in pts for h in self.heights(px, py))
+        return any(self.inside(px, py, z, low, high) or any(z + low < h <= z + high for h in self.heights(px, py)) for px, py in pts)
 
     def segment(self, a, b, low, high, margin=0.0, step=16.0):
-        """Parts [(t0, t1)] of segment a->b (z along it) the surface blocks, sampled every `step` units."""
+        """Parts [(t0, t1)] of segment a->b (z along it) the surface blocks, sampled every `step` units; None for a segment too long."""
         dx, dy = b[0] - a[0], b[1] - a[1]       # sqrt of the sum, as the native side: correctly rounded on every machine
-        n = max(1, int(math.ceil(math.sqrt(dx * dx + dy * dy) / step)))
+        ln = math.sqrt(dx * dx + dy * dy)
+        if not ln <= step * self.SAMPLES_MAX:
+            return None
+        n = max(1, int(math.ceil(ln / step)))
         hit = [self.blocks(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n, a[2] + (b[2] - a[2]) * i / n, low, high, margin)
                for i in range(n + 1)]
         out, start = [], None
@@ -413,7 +479,7 @@ class Stage:
         if not tris:
             return None
         m = chain_matrix(self.img, p.nodes[:-1], with_scale=False)
-        return Surface([tuple(ngp.xform(m, v) for v in t) for t in tris])
+        return Surface.make([tuple(ngp.xform(m, v) for v in t) for t in tris])
 
     # --- placeable objects
     def objects(self):
@@ -667,13 +733,13 @@ def cut_nets(fps, nets):
                 continue
             if wall is not None and zmax - max(a[2], b[2]) < wall:
                 continue
-            if surf is not None:            # a coll_ mesh: only where its triangles rise into the lane (a hill, a deck low overhead)
-                if seg_in_poly(a, b, poly, margin):
-                    out += surf.segment(a, b, PED_WALL, NET_HEAD, min(margin, PED_MARGIN))
-                continue
             iv = seg_in_poly(a, b, poly, margin)
-            if iv:
-                out.append(iv)
+            if not iv:
+                continue
+            # a coll_ mesh: only where its floor rises into the lane (a hill, a deck low overhead) or its walls close around it; a
+            # segment too long to sample keeps the box's part
+            parts = surf.segment(a, b, PED_WALL, NET_HEAD, min(margin, PED_MARGIN)) if surf is not None else None
+            out += parts if parts is not None else [iv]
         return out
 
     def unlink(nodes, i, k):
