@@ -191,9 +191,8 @@ a skin with only a `skin.json` (`togera/demonio`, base 3) loads costume 3's mode
 ## Custom monsters (one more monster on the select screen)
 
 Custom monsters are experimental: the owner's mods for their own game, with no guarantee that everything works (Goliath has no
-climbing animations nor AI outside its own stage). A custom monster is a folder in `mods/<mod>/monsters/<folder>/` with a `monster.json`. Today it uses the code, the model and the files
-of a game type (`base`); its own files (another prefix in `MON/`, a free game type) are left for later, and the format reserves
-`files` for that. The first one is Goliath Prime (`mods/Goliath Prime/monsters/goliath/monster.json`, in the repo):
+climbing animations nor AI outside its own stage). A custom monster is a folder in `mods/<mod>/monsters/<folder>/` with a `monster.json`. It uses the code of a game type (`base`) and
+that type's model and files, or its own (`files`, below). The first one is Goliath Prime (`mods/Goliath Prime/monsters/goliath/monster.json`, in the repo):
 
 ```json
 { "id": "goliath", "name": "GOLIATH PRIME", "base": "assboss", "costume": 1,
@@ -209,6 +208,19 @@ of a game type (`base`); its own files (another prefix in `MON/`, a free game ty
   a skin).
 - `costume`: the disc costume (`ASSBOSS1`; `ASSBOSS0` is a prototype with half the animations and the small portrait; `JELLY0` and
   `FINAL0` only have costume 0).
+- `files`: `true` (the `files` subfolder) or a subfolder's name with the custom's own files. It becomes a mod costume of the custom's own
+  (4 and up, like an implicit skin: `[mods] skin <id>/<id> ... = costume 4`), the default one; `costume` stays the disc costume that
+  supplies what the folder lacks and the base of the custom's skins. What the folder can bring:
+  - `.NGP`+`.PTR` (together), `.TEX`, `.RTX`, PNGs: the model and textures, as in a skin.
+  - a `.CHR` (the fight numbers: speed, damage, camera...): served as `RST/C_<ID>.CHR` and read instead of the type's when a monster
+    in one of the custom's costumes is set up (`charreset::setCharacter`).
+  - `.AIC` files (the AI's numbers): one whose name ends in `0`, `1` or `2` is that difficulty's, one without a digit serves the
+    others; a difficulty with neither takes another's. Served as `RST/C_<ID><difficulty>.AIC`, also in the adventure (the custom has
+    no per-stage `.AIC`).
+  Logs: `[mods] monster <id>: .CHR <file>, .AIC 0 <file>, ... (RST/C_<ID>)` at boot, then in the fight
+  `[custom] <id>: own .CHR (C_<ID> instead of <type>)` and `[custom] <id>: own .AIC (rst/C_<ID>1.aic instead of rst/<type>1.aic)`.
+  The costume is read from the name of the model file the monster loaded, so it works with any number of monsters (in a fight of more
+  than 8, from `wotm_bigfight.hpp`'s 32-file table). A missing folder is logged and the disc costume is used.
 - `camera`: another monster's camera (`from`, by the game's name) with the distances scaled (`scale` in %, 10 to 1000; the port's JSON
   only reads integers). The game never used `ASSBOSS.CHR` (in the adventure the camera is the stage's), and it leaves the camera on top of the
   monster, and the one from `JELLY.CHR` ends up between Jelly's legs; Togera's at 2x (Goliath) and 3x (Jelly) behaves like a regular

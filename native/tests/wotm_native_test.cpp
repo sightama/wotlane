@@ -4944,6 +4944,67 @@ TEST(mods_add_skin_after_scan)
     fs::remove_all(root);
 }
 
+// A custom's "files" folder (monster.json "files": true or a folder name) becomes its default costume, an implicit skin of its own
+// (4 and up); a .CHR in it is served as RST/C_<ID>.CHR and its .AICs as RST/C_<ID><difficulty>.AIC
+TEST(mods_custom_own_files)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_ownfiles";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    put(root / "M" / "monsters" / "tchr" / "monster.json", R"({"id": "tchr", "base": "togera", "costume": 1, "files": true})");
+    put(root / "M" / "monsters" / "tchr" / "files" / "ASSBOSS.CHR", "chr");
+    put(root / "M" / "monsters" / "tchr" / "files" / "brain.aic", "aic any");
+    put(root / "M" / "monsters" / "tchr" / "files" / "brain2.aic", "aic hard");
+    put(root / "M" / "monsters" / "plain" / "monster.json", R"({"id": "plain", "base": "congar", "costume": 2})");
+    put(root / "M" / "monsters" / "lost" / "monster.json", R"({"id": "lost", "base": "togera", "costume": 3, "files": "nowhere"})");
+    put(root / "M" / "skins" / "green" / "skin.json", R"({"monster": "tchr", "id": "green"})");
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    const std::string log = err.take();
+
+    const wotm::mods::Custom *cu = reg.custom("tchr");
+    CHECK(cu && cu->diskCostume == 1 && cu->costume >= 4 && !cu->files.empty());
+    const wotm::mods::Skin *own = cu ? reg.skinByIndex(cu->type, cu->costume) : nullptr;
+    CHECK(own && own->own && own->custom == "tchr" && own->base == 1);
+    CHECK(reg.aliasOf("MON/LIZARD" + std::to_string(cu ? cu->costume : 0) + ".NGP") == "MON/LIZARD1.NGP");
+    // its skins take the disc costume as base, and its costume list is the default then the skins (the own one is not listed twice)
+    const wotm::mods::Skin *green = reg.skin(3, "tchr/green");
+    CHECK(green && green->base == 1 && !green->own);
+    CHECK(cu && green && reg.customCostumes(*cu) == std::vector<int>({cu->costume, green->index}));
+    // own reset files: .AIC with a digit for its difficulty, without one for the others
+    CHECK(cu && cu->ownChr && cu->ownAic && cu->resetStem == "C_TCHR");
+    const wotm::mods::File *chr = reg.find("RST/C_TCHR.CHR");
+    CHECK(chr && chr->host.filename() == "ASSBOSS.CHR" && chr->mod == "M");
+    const wotm::mods::File *a0 = reg.find("RST/C_TCHR0.AIC"), *a1 = reg.find("RST/C_TCHR1.AIC"), *a2 = reg.find("RST/C_TCHR2.AIC");
+    CHECK(a0 && a1 && a2 && a0->host.filename() == "brain.aic" && a1->host.filename() == "brain.aic" && a2->host.filename() == "brain2.aic");
+    CHECK(log.find("[mods] monster tchr: .CHR ASSBOSS.CHR, .AIC 0 brain.aic, .AIC 1 brain.aic, .AIC 2 brain2.aic (RST/C_TCHR)") != std::string::npos);
+    // no "files": the disc costume, no reset files
+    const wotm::mods::Custom *plain = reg.custom("plain");
+    CHECK(plain && plain->costume == 2 && plain->files.empty() && !plain->ownChr && !plain->ownAic && !reg.find("RST/C_PLAIN.CHR"));
+    // "files" naming a missing folder: logged, the disc costume
+    const wotm::mods::Custom *lost = reg.custom("lost");
+    CHECK(lost && lost->costume == 3 && lost->files.empty());
+    CHECK(log.find("[mods] monster M/monsters/lost: \"files\" folder not found; using disc costume 3") != std::string::npos);
+    fs::remove_all(root);
+}
+
+// The game's reset file names a custom's own .CHR and .AIC replace (charreset/AiReset build them from MonsterLongNames)
+TEST(mods_custom_reset_names)
+{
+    CHECK(wotm::mods::ownAicName("rst/lizard1.aic", "C_TCHR") == "rst/C_TCHR1.aic");
+    CHECK(wotm::mods::ownAicName("cen/lizard2.aic", "C_TCHR") == "rst/C_TCHR2.aic");   // adventure: the custom has no per-stage .AIC
+    CHECK(wotm::mods::ownAicName("rst/lizard.aic", "C_TCHR").empty());
+    CHECK(wotm::mods::ownAicName("rst/lizard7.aic", "C_TCHR").empty());
+    CHECK(wotm::mods::ownAicName("x", "C_TCHR").empty());
+    CHECK(wotm::mods::costumeOfFile("LIZARD12") == 12 && wotm::mods::costumeOfFile("LIZARD1") == 1);
+    CHECK(wotm::mods::costumeOfFile("LIZARD") == -1 && wotm::mods::costumeOfFile("") == -1);
+}
+
 // Saved maps (mods/<mod>/stages/<id>/stage.json): listed by Registry::stages(), never in the disc override list; a bad one is
 // logged with its reason; the same id in a later mod loses to the first one
 const char *const kStageJson =
@@ -13394,6 +13455,31 @@ TEST(bigfight_slot_of_addr_covers_retail_and_extra_slots)
     CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 16u), 24u, false) == -1);
     CHECK(bf::slotOfAddr(kGame, bf::slotAddr(kGame, 15u), 16u, false) == 15);
     CHECK(bf::slotOfAddr(kGame, 0u, 24u, true) == -1);
+}
+
+// The loaded NGP holding an address (a monster's model): retail fileStatus in a fight of 8 or fewer, the 32-file table past that
+TEST(bigfight_ngp_holding_reads_the_table_in_use)
+{
+    std::vector<uint8_t> ram(0x4000000u, 0u);
+    auto name = [&](uint32_t at, const char *s) { std::memcpy(ram.data() + at, s, std::strlen(s) + 1); };
+    // retail: NGP 0 the stage, 1 LIZARD1 [0x2000000, 0x2100000), 2 AGAMO3 [0x2100000, 0x2200000), next at 0x2200000
+    const uint32_t f = bf::kRetailFiles;
+    wr32v(ram, f + 0x3C, 0x1000000u); wr32v(ram, f + 0x40, 0x2000000u); wr32v(ram, f + 0x44, 0x2100000u); wr32v(ram, f + 0x48, 0x2200000u);
+    ram[f + 0x74] = 3;
+    name(f + 0xB1 + 9, "LIZARD1"); name(f + 0xB1 + 18, "AGAMO3");
+    CHECK(bf::ngpHolding(ram.data(), 0x2000040u) == "LIZARD1");
+    CHECK(bf::ngpHolding(ram.data(), 0x2180000u) == "AGAMO3");
+    CHECK(bf::ngpHolding(ram.data(), 0x2200000u).empty());   // past the last file
+    CHECK(bf::ngpHolding(ram.data(), 0x1000000u).empty());   // the stage is never a monster
+    // big fight: file 20 lives only in the 32-file table
+    bf::FileTable::activate(ram.data());
+    for (uint32_t i = 3; i <= 21; ++i)
+        wr32v(ram, bf::FileTable::arrayAt(bf::kNgp) + 4 * i, 0x2200000u + 0x100000u * (i - 2));
+    wr32v(ram, bf::FileTable::countAt(bf::kNgp), 21u);
+    name(bf::FileTable::nameAddr(20), "LIZARD7");
+    CHECK(bf::ngpHolding(ram.data(), 0x2200000u + 0x100000u * 18 + 0x10u) == "LIZARD7");
+    CHECK(bf::ngpHolding(ram.data(), 0x2000040u) == "LIZARD1");   // the table took the retail entries over
+    bf::FileTable::deactivate(ram.data());
 }
 
 TEST(bigfight_per_slot_array_fills_every_slot)

@@ -17,6 +17,8 @@
 
 #include "wotm_disc.hpp"   // .CHR of the base monster for the camera (camTable)
 
+#include <set>
+
 namespace wotm_custom
 {
     constexpr uint32_t kSetAI = wotm::fn::SetAIMonster__7TheGameiiii, kTakeHit = wotm::fn::takeHit__7MonsterP8_fvectorfi;
@@ -182,6 +184,77 @@ namespace wotm_custom
     }
     void loadBank(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { loadBankCommon(rdram, ctx, runtime, kLoadBank, g_origLoadBank); }
     void loadLoBank(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { loadBankCommon(rdram, ctx, runtime, kLoadLoBank, g_origLoadLoBank); }
+
+    // Own .CHR and .AIC ("files", Registry::scanResetFiles). charreset::setCharacter (MonsterTweaks::setActiveMonster, in
+    // initAfterDbLoad) and AiReset::setAi (AiTweaks::setActiveAi, in Ai::init) build the file name from the type's MonsterLongNames in
+    // resetcom::m_fileName ("lizard"; "rst/lizard1.aic", or "<stage>/lizard1.aic" in the adventure), and the forceRead that follows
+    // reads the file into the Monster/Ai the call stored. For a Monster in a custom's costume (its own files' costume or one of its
+    // skins) the name becomes the custom's: by costume only, since a custom without "files" can't be told from the game's monster of
+    // the same type. Each instance reads its own, so two customs of one type in a fight keep their own numbers.
+    constexpr uint32_t kSetCharacter = wotm::fn::setCharacter__9charresetP7Monster, kSetAiReset = wotm::fn::setAi__7AiResetP2Ai;
+    constexpr uint32_t kResetFileName = 0xC040, kResetFileNameSize = 0x40;   // resetcom::m_fileName[0x40]
+    PS2Runtime::RecompiledFunction g_origSetCharacter = nullptr, g_origSetAiReset = nullptr;
+    // The custom whose costume Monster m wears (its model's NGP name gives the costume; bigfight::ngpHolding reads the 32-file table
+    // in a fight past 8 monsters), when that custom has its own reset files
+    const wotm::mods::Custom *ownFilesCustom(uint8_t *rdram, uint32_t m)
+    {
+        const wotm::mods::Registry &r = wotm::mods::Registry::get();
+        if (!m || std::none_of(r.customs().begin(), r.customs().end(), [](const wotm::mods::Custom &c) { return c.ownChr || c.ownAic; }))
+            return nullptr;
+        const uint32_t cs = READ32(m + kCs) & 0x1FFFFFFFu;
+        const int costume = cs ? wotm::mods::costumeOfFile(wotm::bigfight::ngpHolding(rdram, READ32(cs))) : -1;
+        if (costume < 4)
+            return nullptr;
+        const wotm::mods::Skin *k = r.skinByIndex(int(READ32(m + kTypeBits) >> 5), costume);
+        return k && !k->custom.empty() ? r.custom(k->custom) : nullptr;
+    }
+    std::string resetName(uint8_t *rdram, uint32_t self)
+    {
+        const char *s = reinterpret_cast<const char *>(rdram + ((self + kResetFileName) & 0x01FFFFFFu));
+        return std::string(s, strnlen(s, kResetFileNameSize));
+    }
+    void setResetName(uint8_t *rdram, uint32_t self, const std::string &name, const wotm::mods::Custom &cu, const char *what)
+    {
+        const std::string old = resetName(rdram, self);
+        const uint32_t dst = (self + kResetFileName) & 0x01FFFFFFu;
+        wotm::guestmem::fill(rdram, dst, 0, kResetFileNameSize);
+        wotm::guestmem::copy(rdram, dst, name.data(), std::min<size_t>(name.size(), kResetFileNameSize - 1));
+        static std::set<std::string> logged;   // one line per custom and file (the game reads them again every fight)
+        if (logged.insert(cu.id + "/" + name).second)
+            std::fprintf(stderr, "[custom] %s: own %s (%s instead of %s)\n", cu.id.c_str(), what, name.c_str(), old.c_str());
+    }
+    void setCharacter(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc != kSetCharacter)
+        {
+            g_origSetCharacter(rdram, ctx, runtime);
+            return;
+        }
+        const uint32_t self = GPR_U32(ctx, 4), m = GPR_U32(ctx, 5);
+        g_origSetCharacter(rdram, ctx, runtime);
+        if (const wotm::mods::Custom *cu = ownFilesCustom(rdram, m); cu && cu->ownChr)
+            setResetName(rdram, self, cu->resetStem, *cu, ".CHR");
+    }
+    void setAiReset(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc != kSetAiReset)
+        {
+            g_origSetAiReset(rdram, ctx, runtime);
+            return;
+        }
+        const uint32_t self = GPR_U32(ctx, 4), ai = GPR_U32(ctx, 5);
+        g_origSetAiReset(rdram, ctx, runtime);
+        const wotm::mods::Custom *cu = ai ? ownFilesCustom(rdram, READ32(ai)) : nullptr;   // Ai +0: the Monster
+        if (!cu || !cu->ownAic)
+            return;
+        const std::string old = resetName(rdram, self), name = wotm::mods::ownAicName(old, cu->resetStem);
+        if (name.empty())
+        {
+            std::fprintf(stderr, "[custom] %s: unexpected .AIC name (%s); the type's stays\n", cu->id.c_str(), old.c_str());
+            return;
+        }
+        setResetName(rdram, self, name, *cu, ".AIC");
+    }
 
     // Camera: RST/ASSBOSS.CHR carries camera parameters retail never used (at POV 0 the camera sits in front and low:
     // m_00 = (-70, 336, 90) versus Togera's (0, -255, 150)), and RST/JELLY.CHR's sits at Jelly's legs. The monster's camera table
@@ -580,6 +653,10 @@ void wotmCustomInstall(PS2Runtime &runtime)
         runtime.registerFunction(kSetBossState, &setBossState);
     if ((g_origLoadBank = runtime.lookupFunction(kLoadBank)))
         runtime.registerFunction(kLoadBank, &loadBank);
+    if ((g_origSetCharacter = runtime.lookupFunction(kSetCharacter)))
+        runtime.registerFunction(kSetCharacter, &setCharacter);
+    if ((g_origSetAiReset = runtime.lookupFunction(kSetAiReset)))
+        runtime.registerFunction(kSetAiReset, &setAiReset);
     if ((g_origLoadLoBank = runtime.lookupFunction(kLoadLoBank)))
         runtime.registerFunction(kLoadLoBank, &loadLoBank);
     std::fprintf(stderr, "[custom] playable bosses (Goliath, Jelly, Cerebulon): %s, %s\n", g_origSetAI ? "visible with AIs" : "NO SetAIMonster hook",

@@ -62,16 +62,38 @@ inline const MonsterInfo *customBase(const std::string &s) {
     return nullptr;
 }
 
+// AiReset::setAi's file name ("rst/lizard1.aic", or "<stage>/lizard1.aic" in the adventure) for a custom with its own .AIC:
+// "rst/<stem><difficulty>.aic" (the custom has no per-stage .AIC). Empty when the name has no difficulty digit 0..2 before ".aic".
+inline std::string ownAicName(const std::string &game, const std::string &stem) {
+    if (game.size() < 6) return {};
+    const char d = game[game.size() - 5];
+    if (d < '0' || d > '2') return {};
+    return "rst/" + stem + d + ".aic";
+}
+// The costume in a loaded monster file's name ("LIZARD12" -> 12); -1 without trailing digits
+inline int costumeOfFile(const std::string &name) {
+    size_t b = name.size();
+    while (b > 0 && std::isdigit(static_cast<unsigned char>(name[b - 1]))) --b;
+    return b < name.size() ? std::atoi(name.c_str() + b) : -1;
+}
+
 // Custom monster (mods/<mod>/monsters/<folder>/monster.json; MODS.md, "Custom monsters"): a new monster on the select screen (CUSTOM
-// slot), which for now uses the code, model and files of one of the game's types (`base`). Its own files (another prefix, a free
-// type) come later; the format already reserves "files".
+// slot), which uses the code of one of the game's types (`base`) and that type's model and files, or its own ("files": a subfolder
+// with .NGP+.PTR(+.TEX/.RTX), .CHR and .AIC, which becomes a mod costume of its own, like an implicit skin).
 struct Custom {
     std::string id;             // "goliath" (WOTM_MATCH=goliath, the save)
     std::string name;           // what the select screen and the HUD show ("GOLIATH")
     int type = 0;               // game type (13 = assboss)
     std::string typeName;       // "assboss"
     std::string prefix;         // "ASSBOSS"
-    int costume = 0;            // disc costume
+    int costume = 0;            // default costume: the disc one (0..3) or, with "files", the mod costume of its own files (4..99)
+    int diskCostume = 0;        // disc costume of the JSON's "costume": base of its skins and whatever its own files lack
+    std::filesystem::path files;   // its own files' folder ("files"); empty = the type's
+    // .CHR and .AIC in "files": served as RST/<resetStem>.CHR and RST/<resetStem><difficulty>.AIC (wotm_custom.inc swaps the name
+    // in charreset/AiReset); otherwise the type's
+    std::string resetStem;
+    bool ownChr = false;
+    bool ownAic = false;
     std::string cameraFrom;     // MonsterLongNames of the .CHR to take the camera from ("lizard"); empty = its own type's
     float cameraScale = 1.f;    // distances for the borrowed camera
     std::string narrator;       // narrator/<name>.mp3 (empty = the type's)
@@ -117,6 +139,7 @@ struct Skin {
     int base = 0;               // disc costume that supplies whatever is missing (and the costume's sounds)
     bool ai = false;            // randomly picked AIs can use it
     int index = 0;              // in-game costume (4..99), for this run only
+    bool own = false;           // a custom's own files ("files"): its default costume, not a skin in its list
     std::string mod;
     std::filesystem::path dir;
 };
@@ -275,6 +298,17 @@ public:
         }
         scanCustoms(mods);   // before the skins: a skin can belong to a custom
         scanSkins(mods);
+        for (Custom &c : m_customs) {   // "files": the default costume becomes its own files'
+            if (c.files.empty()) continue;
+            const auto k = std::find_if(m_skins.begin(), m_skins.end(), [&](const Skin &s) { return s.own && s.custom == c.id; });
+            if (k == m_skins.end()) {
+                std::fprintf(stderr, "[mods] monster %s: \"files\" not used (see above); using disc costume %d\n", c.id.c_str(), c.diskCostume);
+                c.files.clear();
+                continue;
+            }
+            c.costume = k->index;
+            scanResetFiles(c);
+        }
         scanStages(mods);
         // Sector ranges in name order (stable across runs), with one spare sector between files
         uint32_t next = kFirstLsn;
@@ -345,7 +379,7 @@ public:
         std::vector<int> v{c.costume};
         std::lock_guard<std::mutex> lk(m_lock);   // the selection screen's custom list draws on the window thread
         for (const Skin &k : m_skins)
-            if (k.custom == c.id) v.push_back(k.index);
+            if (k.custom == c.id && !k.own) v.push_back(k.index);
         return v;
     }
     const Skin *skinByIndex(int monster, int index) const {
@@ -525,6 +559,23 @@ private:
                 slot = k;
             }
         }
+        for (const Custom &cu : m_customs) {   // a custom's "files": an implicit skin with its id
+            if (cu.files.empty()) continue;
+            Skin k;
+            k.monster = cu.type;
+            k.monsterName = k.custom = k.id = cu.id;
+            k.prefix = cu.prefix;
+            k.name = cu.name;
+            k.base = cu.diskCostume;
+            k.ai = cu.ai;
+            k.own = true;
+            k.mod = cu.mod;
+            k.dir = cu.files;
+            Skin &slot = byKey[k.monsterName + "/" + k.id];
+            if (!slot.id.empty())
+                std::fprintf(stderr, "[mods] monster %s: the \"files\" folder beats skin %s/%s from %s\n", cu.id.c_str(), k.monsterName.c_str(), k.id.c_str(), slot.mod.c_str());
+            slot = k;
+        }
         for (auto &[name, k] : byKey) m_skins.push_back(k);
         std::stable_sort(m_skins.begin(), m_skins.end(), [](const Skin &a, const Skin &b) {
             return a.monster != b.monster ? a.monster < b.monster : key(a.mod) != key(b.mod) ? key(a.mod) < key(b.mod) : a.id < b.id;
@@ -587,7 +638,7 @@ private:
         const json::Value *nm = v.get("name");
         k.name = nm && nm->type == json::Value::Str && !nm->s.empty() ? nm->s : k.id;
         const json::Value *base = v.get("base");
-        k.base = base ? int(base->asInt(0)) : cu ? cu->costume : 0;
+        k.base = base ? int(base->asInt(0)) : cu ? cu->diskCostume : 0;
         if (k.base < 0 || k.base > 3) {
             std::fprintf(stderr, "[mods] skin %s: \"base\" %d outside 0..3, using 0\n", where.c_str(), k.base);
             k.base = 0;
@@ -657,6 +708,51 @@ private:
         return ec ? p.lexically_normal() : c;
     }
 
+    // A custom's .CHR and .AIC in "files" (its own fight numbers and AI): served as RST/C_<ID>.CHR and RST/C_<ID><d>.AIC (d = difficulty
+    // 0..2). An .AIC whose name ends in 0, 1 or 2 is that difficulty's; one without a digit serves the difficulties without their own;
+    // a difficulty with neither takes another's.
+    void scanResetFiles(Custom &c) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::path chr, aicAny, aic[3];
+        for (auto it = fs::recursive_directory_iterator(c.files, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (ec) break;
+            if (!it->is_regular_file(ec)) continue;
+            const std::string ext = key(it->path().extension().string()), stem = key(it->path().stem().string());
+            fs::path *slot = nullptr;
+            if (ext == ".CHR") slot = &chr;
+            else if (ext == ".AIC") slot = !stem.empty() && stem.back() >= '0' && stem.back() <= '2' ? &aic[stem.back() - '0'] : &aicAny;
+            if (!slot) continue;
+            if (!slot->empty())
+                std::fprintf(stderr, "[mods] monster %s: two %s, using %s\n", c.id.c_str(), ext.c_str(), slot->filename().string().c_str());
+            else
+                *slot = it->path();
+        }
+        c.resetStem = "C_" + key(c.id);
+        const auto add = [&](const std::string &rel, const fs::path &host) {
+            File &f = m_files[rel];
+            f.rel = rel;
+            f.host = host;
+            f.mod = c.mod;
+            f.size = fs::file_size(host, ec);
+        };
+        std::string what;
+        if (!chr.empty()) {
+            add("RST/" + c.resetStem + ".CHR", chr);
+            c.ownChr = true;
+            what = ".CHR " + chr.filename().string();
+        }
+        for (int d = 0; d < 3; ++d) {
+            const fs::path &p = !aic[d].empty() ? aic[d] : !aicAny.empty() ? aicAny : !aic[1].empty() ? aic[1] : !aic[0].empty() ? aic[0] : aic[2];
+            if (p.empty()) continue;
+            add("RST/" + c.resetStem + std::to_string(d) + ".AIC", p);
+            c.ownAic = true;
+            what += std::string(what.empty() ? "" : ", ") + ".AIC " + std::to_string(d) + " " + p.filename().string();
+        }
+        if (!what.empty())
+            std::fprintf(stderr, "[mods] monster %s: %s (RST/%s)\n", c.id.c_str(), what.c_str(), c.resetStem.c_str());
+    }
+
     // mods/<mod>/monsters/<folder>/monster.json: {"id", "name", "base", "costume", "camera": {"from", "scale" (%)}, "narrator", "ai"}.
     // Same id in two mods: the last one in alphabetical order wins, like the files.
     void scanCustoms(const std::vector<std::filesystem::path> &mods) {
@@ -706,6 +802,16 @@ private:
                 const json::Value *co = v.get("costume");
                 c.costume = co ? int(co->asInt(0)) : 0;
                 if (c.costume < 0 || c.costume > 3) c.costume = 0;
+                c.diskCostume = c.costume;
+                // "files": a subfolder with its own .NGP+.PTR(+.TEX/.RTX), .CHR and .AIC (true = "files"); scanSkins registers it as a
+                // mod costume
+                if (const json::Value *fi = v.get("files"); fi && (fi->type == json::Value::Str ? !fi->s.empty() : fi->asBool(false))) {
+                    const fs::path p = child(s, fi->type == json::Value::Str ? fi->s : std::string("files"));
+                    if (p.empty() || !fs::is_directory(p, ec))
+                        std::fprintf(stderr, "[mods] monster %s: \"files\" folder not found; using disc costume %d\n", where.c_str(), c.costume);
+                    else
+                        c.files = p;
+                }
                 if (const json::Value *cam = v.get("camera"); cam && cam->type == json::Value::Obj) {
                     if (const json::Value *f = cam->get("from"); f && f->type == json::Value::Str)
                         if (const MonsterInfo *b = customBase(lower(f->s))) c.cameraFrom = kLongNames[b->type];

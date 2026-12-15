@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace wotm::bigfight
@@ -773,6 +774,26 @@ struct FileTable
         return -1;
     }
 };
+
+// The name of the loaded NGP (never the stage, file 0) holding guest address `a`, such as a monster's model: from the 32-file table
+// in a big fight, else from the retail fileStatus (13 NGPs). Empty when no file holds it.
+inline std::string ngpHolding(const uint8_t *ram, uint32_t a)
+{
+    a &= 0x1FFFFFFFu;
+    const bool big = FileTable::active(ram);
+    const int32_t n = big ? FileTable::count(ram, kNgp) : std::min<int32_t>(ram[kRetailFiles + FileTable::kRetailCount[kNgp]], 13);
+    const uint32_t array = big ? FileTable::arrayAt(kNgp) : kRetailFiles + FileTable::kRetailAddr[kNgp];
+    for (int32_t i = 1; i < n; ++i)
+    {
+        const uint32_t lo = rd32(ram, array + 4u * uint32_t(i)) & 0x1FFFFFFFu, hi = rd32(ram, array + 4u * uint32_t(i + 1)) & 0x1FFFFFFFu;
+        if (a < lo || a >= hi)
+            continue;
+        const uint32_t at = big ? FileTable::nameAddr(uint32_t(i)) : kRetailFiles + FileTable::kRetailNames + 9u * uint32_t(i);
+        const char *s = reinterpret_cast<const char *>(ram + at);
+        return std::string(s, strnlen(s, 9));
+    }
+    return {};
+}
 
 // A CD read of `sectors` 2048-byte sectors into buf would run past the runtime's RAM (`ramSize`), where the runtime's mask would wrap it
 // to the bottom of RAM: the address is taken without the KSEG bits only, never folded into the RAM
