@@ -132,7 +132,7 @@ struct Box { V3 mn, mx; };
 int floorInt(double x)
 {
     const double f = std::floor(x);
-    return f != f ? 0 : int(std::clamp(f, -1e9, 1e9));
+    return std::isnan(f) ? 0 : int(std::clamp(f, -1e9, 1e9));
 }
 // The box's XY diagonal
 double diag(const Box &b)
