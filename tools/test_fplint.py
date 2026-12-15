@@ -35,7 +35,8 @@ class FastMathFlags(unittest.TestCase):
     def test_finds_each_flag(self):
         for flag in ("/fp:fast", "-ffast-math", "-Ofast", "-funsafe-math-optimizations", "-ffinite-math-only",
                      "-fno-honor-nans", "-ffp-model=fast", "-ffp-model=aggressive", "-ffp-contract=fast",
-                     "-ffp-contract=on", "/fp:contract", "-fassociative-math", "-freciprocal-math"):
+                     "-ffp-contract=on", "/fp:contract", "-fassociative-math", "-freciprocal-math", "-fp:fast",
+                     "-fp:contract", "-ffp-contract=fast-honor-pragmas"):
             with self.subTest(flag=flag):
                 self.assertEqual(fplint.fast_math_flags("target_compile_options(t PRIVATE /O2 %s)\n" % flag), [(1, flag)])
 
@@ -50,6 +51,30 @@ class FastMathFlags(unittest.TestCase):
     def test_batch_comments(self):
         text = "REM /fp:fast here\n:: -ffast-math there\ncl /O2 /fp:fast x.cpp\n"
         self.assertEqual(fplint.fast_math_flags(text, batch=True), [(3, "/fp:fast")])
+
+
+class LooseningPragmas(unittest.TestCase):
+    def test_finds_each_loosening_form(self):
+        for line in ("#pragma float_control(precise, off)", "#pragma float_control(precise, off, push)",
+                     "#pragma fp_contract(on)", "# pragma fp_contract (on)", "#pragma STDC FP_CONTRACT ON",
+                     "#pragma STDC FP_CONTRACT DEFAULT", "#pragma clang fp contract(fast)", "#pragma clang fp contract(on)",
+                     "#pragma clang fp contract(fast-honor-pragmas)", "#pragma clang fp reassociate(on)",
+                     "#pragma clang fp reciprocal(on)", "#pragma clang fp exceptions(ignore) contract(fast)",
+                     '#pragma GCC optimize("fast-math")', '#pragma GCC optimize ("-ffast-math")', '#pragma GCC optimize("Ofast")',
+                     '#pragma GCC optimize("O3", "unsafe-math-optimizations")', '__attribute__((optimize("fast-math"))) void f();',
+                     '[[gnu::optimize("-ffp-contract=fast")]] void f();', '_Pragma("clang fp contract(fast)")',
+                     '_Pragma("STDC FP_CONTRACT ON")'):
+            with self.subTest(line=line):
+                self.assertEqual(fplint.loosening_pragmas("int a;\n" + line + "\n"), [(2, line)])
+
+    def test_strict_forms_pass(self):
+        text = "\n".join((
+            "#pragma float_control(precise, on)", "#pragma float_control(precise, on, push)", "#pragma float_control(pop)",
+            "#pragma fp_contract(off)", "#pragma STDC FP_CONTRACT OFF", "#pragma clang fp contract(off)",
+            "#pragma clang fp reassociate(off)", '#pragma GCC optimize("O3")', '__attribute__((optimize("O0"))) void f();',
+            "// #pragma fp_contract(on) would contract", "#pragma once", "#pragma pack(push, 1)",
+            "#pragma fp_contract(on)   // fplint: ok")) + "\n"
+        self.assertEqual(fplint.loosening_pragmas(text), [])
 
 
 PATCH = """diff --git a/ps2xRuntime/cmake/ReleaseMode.cmake b/ps2xRuntime/cmake/ReleaseMode.cmake
@@ -71,6 +96,13 @@ diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
 +++ b/ps2xRuntime/CMakeLists.txt
 @@ -1,1 +1,2 @@
 +target_compile_options(x PRIVATE -ffast-math)
+diff --git a/ps2xRuntime/src/lib/ps2_stubs.cpp b/ps2xRuntime/src/lib/ps2_stubs.cpp
+--- a/ps2xRuntime/src/lib/ps2_stubs.cpp
++++ b/ps2xRuntime/src/lib/ps2_stubs.cpp
+@@ -1,1 +1,3 @@
++#pragma STDC FP_CONTRACT ON
+-#pragma clang fp contract(fast)
+ #pragma fp_contract(off)
 """
 
 
@@ -80,6 +112,12 @@ class PatchHunks(unittest.TestCase):
         self.assertEqual(fplint.patch_fast_math_flags(PATCH), [
             ("ps2xRuntime/cmake/ReleaseMode.cmake", 8, "/fp:fast"),
             ("ps2xRuntime/CMakeLists.txt", 19, "-ffast-math"),
+        ])
+
+    def test_reads_kept_lines_of_cpp_files_for_pragmas(self):
+        # the added pragma is flagged, the removed one is not, the kept strict one passes
+        self.assertEqual(fplint.patch_loosening_pragmas(PATCH), [
+            ("ps2xRuntime/src/lib/ps2_stubs.cpp", 24, "#pragma STDC FP_CONTRACT ON"),
         ])
 
 
@@ -106,6 +144,7 @@ class Findings(unittest.TestCase):
     def test_reports_every_kind(self):
         root = self.make({
             "native/runtime/b.inc": "if (x != x) return;\n",
+            "native/c.cpp": "int a;\n#pragma clang fp contract(fast)\n",
             "native/net/CMakeLists.txt": "add_compile_options(-ffast-math)\n",
             "tools/runtime_patch/wotm-runtime.patch": PATCH,
             "tools/build_y.bat": "cl /fp:fast y.cpp\n",
@@ -114,11 +153,13 @@ class Findings(unittest.TestCase):
         got = sorted((f["file"], f["line"]) for f in fplint.findings(root))
         self.assertEqual(got, [
             ("build_z.sh", 1),
+            ("native/c.cpp", 2),
             ("native/net/CMakeLists.txt", 1),
             ("native/runtime/b.inc", 1),
             ("tools/build_y.bat", 1),
             ("tools/runtime_patch/wotm-runtime.patch", 8),
             ("tools/runtime_patch/wotm-runtime.patch", 19),
+            ("tools/runtime_patch/wotm-runtime.patch", 24),
         ])
 
     def test_skips_third_party_and_decomp_build(self):
