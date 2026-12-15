@@ -13290,6 +13290,75 @@ TEST(bigmap_view_parses_far_clip_and_fog_and_keeps_the_stage_values_it_does_not_
     CHECK(bm::View::parse(nullptr, "100").fogMax == 0.f);
 }
 
+TEST(bigmap_relocate_stage_moves_the_header_roots_and_the_ptr_list_words)
+{
+    std::vector<uint8_t> ram(0x4100000u, 0);
+    uint8_t *r = ram.data();
+    const uint32_t img = bm::kStage, size = 0x100, list = 0x3000000u;
+    auto put = [&](uint32_t a, uint32_t v) { wotm::guestmem::put<uint32_t>(r, a, v); };
+    // header: 2 roots, linked for 0xA00000; a pointer word at +0x40 and one at +0x80; a plain word at +0x60
+    put(img, 2);
+    put(img + 4, bm::kStockStage + 0x20);
+    put(img + 8, bm::kStockStage + 0x30);
+    put(img + 0x40, bm::kStockStage + 0x80);
+    put(img + 0x80, bm::kStockStage + 0x10);
+    put(img + 0x60, 0x12345678u);
+    // the .PTR as dbsRelocateFileZero reads it: pointer offsets, texIds (1 entry), GS words (1 entry)
+    put(list, 2);
+    put(list + 4, 0x40);
+    put(list + 8, 0x80);
+    put(list + 12, 1);
+    put(list + 16, 0x60);
+    put(list + 20, 1);
+    put(list + 24, 0x60);
+
+    CHECK(bm::relocateStage(r, img, size, list, uint32_t(ram.size())) == 4u);
+    const uint32_t d = img - bm::kStockStage;
+    CHECK(bf::rd32(r, img) == 2u);
+    CHECK(bf::rd32(r, img + 4) == bm::kStockStage + 0x20 + d);
+    CHECK(bf::rd32(r, img + 8) == bm::kStockStage + 0x30 + d);
+    CHECK(bf::rd32(r, img + 0x40) == bm::kStockStage + 0x80 + d);
+    CHECK(bf::rd32(r, img + 0x80) == bm::kStockStage + 0x10 + d);
+    CHECK(bf::rd32(r, img + 0x60) == 0x12345678u);   // the texId and GS lists are not pointers
+
+    // an image at the retail address moves nothing; a list naming a word past the image is refused before any write
+    CHECK(bm::relocateStage(r, bm::kStockStage, size, list, uint32_t(ram.size())) == 0u);
+    put(list + 8, size);
+    const uint32_t before = bf::rd32(r, img + 4);
+    CHECK(bm::relocateStage(r, img, size, list, uint32_t(ram.size())) == 0u);
+    CHECK(bf::rd32(r, img + 4) == before);
+    put(img, 100);   // more roots than the image holds
+    put(list + 8, 0x80);
+    CHECK(bm::relocateStage(r, img, size, list, uint32_t(ram.size())) == 0u);
+}
+
+TEST(bigmap_relocate_tree_moves_the_child_slots_the_ptr_list_leaves_out)
+{
+    // a moved image whose root GROUP (moved by the list) holds an INTERACTIVE_STATE whose +0xC child still points into 0xA00000's
+    // range (the .PTR lists leave kOpInteractive's child out), and a GROUP leaf below it that loops back to the root (already moved)
+    std::vector<uint8_t> ram(0x4100000u, 0);
+    uint8_t *r = ram.data();
+    const uint32_t img = bm::kStage, size = 0x200, d = img - bm::kStockStage;
+    auto put = [&](uint32_t a, uint32_t v) { wotm::guestmem::put<uint32_t>(r, a, v); };
+    const uint32_t root = img + 0x10, inter = img + 0x80, leaf = img + 0x100;
+    put(img, 1);
+    put(img + 4, root);                                   // header root, already moved
+    put(root, wotm::stagemap::kOpGroup);
+    wotm::guestmem::put<uint16_t>(r, root + 8, 1);
+    put(root + 0x20, inter);                              // listed child, already moved
+    put(inter, wotm::stagemap::kOpInteractive);
+    put(inter + 0xC, leaf - d);                           // not in the list: still linked for 0xA00000
+    put(leaf, wotm::stagemap::kOpGroup);
+    wotm::guestmem::put<uint16_t>(r, leaf + 8, 1);
+    put(leaf + 0x20, root);                               // a cycle back up: visited once
+
+    CHECK(bm::relocateTree(r, img, size, uint32_t(ram.size())) == 1u);
+    CHECK(bf::rd32(r, inter + 0xC) == leaf);
+    CHECK(bf::rd32(r, root + 0x20) == inter);
+    CHECK(bf::rd32(r, leaf + 0x20) == root);
+    CHECK(bm::relocateTree(r, img, size, uint32_t(ram.size())) == 0u);   // nothing left in the old range
+}
+
 TEST(bigmap_stage_choice_takes_the_level_patch_then_the_test_variables)
 {
     const bm::View env = bm::View::parse("9000", "1500,8000");

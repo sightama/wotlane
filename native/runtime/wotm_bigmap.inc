@@ -7,10 +7,11 @@
 // net pointers (bm::kPointers) at the moved nets; turning off brings it back. While it is on, the translated game's remap sites
 // (config/bigmap_sites.csv) form the moved tables' addresses.
 //
-// The stage image stays at 0xA00000: g_wotmBigStage (the three stage sites of config/bigmap_sites.csv) is never set. A stage image
+// The stage image stays at 0xA00000: g_wotmBigStage (its three sites, and dbInitDbTapped's relocation) is never set. A stage image
 // cannot be moved from its .PTR alone: the disc's lists leave out INTERACTIVE_STATE children, every collision path's node array and
-// more (docs/investigacoes/2026-12-10/super-map-phase1/README.md, finding 3).
+// more (docs/investigacoes/2026-12-10/super-map-phase1/README.md, finding 3); relocateStage and relocateTree cover the first two.
 #include "../wotm_bigmap.hpp"
+#include "../wotm_fileview.hpp"
 #include "../wotm_levelpatch.hpp"   // infoFor: a stage's big map settings
 #include "../wotm_mods.hpp"         // kLevelFiles: the stage's file name
 
@@ -22,7 +23,23 @@ namespace wotm_bigmap
 
     bm::Gate g_gate{PS2_RAM_SIZE};
 
+    // Guest RAM as wotm::FileView reads it (0 past the runtime's RAM)
+    struct GuestRam
+    {
+        const uint8_t *p;
+        template <typename T> T rd(uint32_t a) const
+        {
+            T v{};
+            if (uint64_t(a) + sizeof(T) <= PS2_RAM_SIZE)
+                std::memcpy(&v, p + a, sizeof(T));
+            return v;
+        }
+        uint8_t u8(uint32_t a) const { return rd<uint8_t>(a); }
+        uint16_t u16(uint32_t a) const { return rd<uint16_t>(a); }
+        uint32_t u32(uint32_t a) const { return rd<uint32_t>(a); }
+    };
     bm::View g_view;   // the stage's draw distance and fog, set with the gate at the match setup
+    bool g_stageMoved = false;   // this stage load's image was moved (dbInitDbTapped)
 
     bool requested()
     {
@@ -70,6 +87,7 @@ namespace wotm_bigmap
             break;
         }
         g_wotmBigMap = g_gate.active;
+        g_stageMoved = false;
     }
 
     // exit(0) of texmResRelocate's VRAM check (bm::skipsExit): returns to the loop while the gate is on; any other exit runs
@@ -101,8 +119,41 @@ namespace wotm_bigmap
         (ctx->pc == wotm::fn::fogSetTODFogParms__Fffffiii ? g_origFogSetTod : g_origFogSet)(rdram, ctx, runtime);
     }
 
+    // dbInitDb(db, vram) of the stage under g_wotmBigStage: LoadLevelDB inflated the image at bm::kStage and the game never moves a
+    // stage's pointers, so its header roots and its .PTR's pointer list move here first (bm::relocateStage), then the child slots
+    // that list leaves out (bm::relocateTree). dbsRelocateFileZero, the call right before, read the .PTR at the next texture load
+    // address. Acted on at the entry, once per stage load (the menus' and the load screen's dbInitDb get 0xA00000 and pass through)
+    PS2Runtime::RecompiledFunction g_origDbInitDb = nullptr;
+
+    void dbInitDbTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == wotm::fn::dbInitDb__FP9_dbheader10_vramAddrs && g_wotmBigStage && !g_stageMoved && GPR_U32(ctx, 4) == bm::kStage)
+        {
+            g_stageMoved = true;
+            const GuestRam ram{rdram};
+            const wotm::FileView<GuestRam> files(ram);
+            const uint32_t img = files.addr(1, 0), end = files.addr(1, 1), list = files.addr(0, files.count(0));
+            const uint32_t moved = img == bm::kStage && end > img ? bm::relocateStage(rdram, img, end - img, list, PS2_RAM_SIZE) : 0;
+            if (moved)
+            {
+                const uint32_t slots = bm::relocateTree(rdram, img, end - img, PS2_RAM_SIZE);   // what the .PTR leaves out
+                std::fprintf(stderr, "[bigmap] the stage image at 0x%07X..0x%07X: %u pointers moved from 0xA00000, and %u child slots "
+                                     "the .PTR leaves out\n", img, end, moved, slots);
+            }
+            else
+            {
+                std::fprintf(stderr, "[bigmap] ERROR: the stage image at 0x%07X..0x%07X could not be moved (pointer list at 0x%07X); "
+                                     "stopping\n", img, end, list);
+                runtime->requestStop();
+            }
+        }
+        g_origDbInitDb(rdram, ctx, runtime);
+    }
+
     void install(PS2Runtime &runtime)
     {
+        if ((g_origDbInitDb = runtime.lookupFunction(wotm::fn::dbInitDb__FP9_dbheader10_vramAddrs)))
+            runtime.registerFunction(wotm::fn::dbInitDb__FP9_dbheader10_vramAddrs, &dbInitDbTapped);
         if ((g_origExit = runtime.lookupFunction(wotm::fn::exit)))
             runtime.registerFunction(wotm::fn::exit, &exitTapped);
         if ((g_origFogSet = runtime.lookupFunction(wotm::fn::fogSetFogParms__Fffffiii)))
