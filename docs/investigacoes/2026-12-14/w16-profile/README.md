@@ -25,13 +25,18 @@ simulation?
   presentation's share is small: the draw snapshot's walk (`Scene::walk`) 1.7% and the sound mix (`snd::Engine::renderFrames`) 3.1%; the
   rest is game code (`hierTraverseAsm` 12%, the VU0 microprograms, collision, VU1 packet building).
 - **The page thread is about 34% busy** (about 4 ms per redraw at 84 redraws a second), three quarters of it in `Scene::drawPass`.
-  By total time, of all its samples: the GPU mesh draws (`meshDraw`) 16.6%, raylib's batch flushes (`rlDrawRenderBatch`) 11.7%, 8% of
-  them forced by a blend change (`rlSetBlendMode`), `glUniform4fv` 7.6%, the interpolation (`showBlend`) 4.6%, particles 3.3%, the HUD
-  about 3%.
+  That is all of the thread's time with the profiler on, not only the game loop's own work per redraw that drawbench times
+  (`wotmFrames.workMs`, 2.02 ms in the A/B below, without a profiler).
+  By total time, of all its samples: the GPU mesh draws (`meshDraw`) 16.6%, raylib's batch flushes (`rlDrawRenderBatch`) 11.7% (8% of
+  all samples are flushes forced by a blend change, `rlSetBlendMode`), `glUniform4fv` 7.6%, the interpolation (`showBlend`) 4.6%,
+  particles 3.3%, the HUD about 3%.
 
 ## Phone profile (Chrome, 4x)
 
-- **The page thread is 49% busy:** 7.55 ms per redraw at 60 redraws a second (each 30 Hz frame drawn twice, interpolated).
+- **The page thread is 49% busy** (the profile's samples outside `(idle)`). The game loop's own work, as drawbench times it, is
+  7.55 ms per redraw at 60 redraws a second (each 30 Hz frame drawn twice, interpolated), 45% of the time: the rest is the thread's
+  work outside the loop. The A/B below runs without the profiler and measures 6.07 ms; the profiler's own sampling on a 4x slowed
+  thread is the likely difference (not measured apart).
 - By total time, of all its time: `drawPass` 33%; `wasm-to-js`, the JS glue of the GL calls, 16%; raylib's batch flushes 7.9% (4.5%
   through `rlSetBlendMode`); `meshDraw` 5.2%; `showBlend` 3.9%; particles about 4%; the HUD (`drawBar`, `drawHudAtEdges`,
   `DrawRectanglePro`) about 2%; `glUniform4fv` 1.6%; `getParameter` 1.1%.
@@ -50,9 +55,12 @@ simulation?
 | `disable` | 316.1 | 268.8 |
 | blend calls (`blendFunc*`, `blendEquation*`) | 583 | 493 |
 
-About 500 draws a redraw, but 1.6 programs and 1.6 vertex arrays bound per draw. A raylib flush unbinds both, and the next GPU mesh
-draw binds them again (`gpumesh::Binder`, `fresh`). Each `bindVertexArray` of raylib's own also asks `getParameter` (Emscripten's
-`-sFULL_ES3` glue, #448). Most of the JS glue goes into these rebinds.
+All WebGL calls together come to about 5550 a redraw on the phone profile and 4850 in Firefox. About 500 of them are draws, but
+1.6 programs and 1.6 vertex arrays are bound per draw. A raylib flush unbinds both, and the next GPU mesh draw binds them again
+(`gpumesh::Binder`, `fresh`). Each `bindVertexArray` of raylib's own also asks `getParameter` (Emscripten's `-sFULL_ES3` glue, #448).
+`useProgram` and `bindVertexArray` are 1641 calls a redraw on the phone profile (30% of all calls); binding each once per draw would
+still take about 1010, so the rebinds above that are about 630 calls (11%). How much of the JS glue's time each kind of call takes
+wasn't measured: `--gl-calls-all` counts only (its wrapper on every call slows the page more than the calls cost).
 
 ## Tried: skip a mesh draw's uniform upload when it equals the last one
 
@@ -64,12 +72,13 @@ the MVP and the palette (test-first). The 16-seat A/B, 3 rounds each, `heavy-run
 | phone profile | 6.07 ms | 6.10 ms |
 | Firefox | 2.02 ms | 2.01 ms |
 
-No gain: `uniform4fv` (510) matches `drawArrays` (507), so nearly every draw has its own uniforms. Not shipped.
+No gain, so not shipped. How often the skip hit wasn't measured: the call counts above are from the base build, which uploads on every
+draw.
 
 ## What's left
 
-- **Fewer rebinds around raylib's flushes** (the biggest presentation lever measured here): about 840 `useProgram` and 800
-  `bindVertexArray` per redraw for 500 draws. Group the GPU mesh draws between raylib flushes, or keep raylib's batch out of a run of
+- **Fewer rebinds around raylib's flushes:** about 840 `useProgram` and 800 `bindVertexArray` per redraw for 500 draws, about 630
+  calls a redraw above one of each per draw. Group the GPU mesh draws between raylib flushes, or keep raylib's batch out of a run of
   mesh draws, and each rebind's JS glue goes with it.
 - **Dropping `-sFULL_ES3`** (on hold for a sim-id-changing release): the 480 `getParameter` per redraw.
 - **Firefox's game thread** (92% busy): game code, outside the presentation.
