@@ -185,6 +185,7 @@ WotmFreeCamPose g_wotmFreeCamPose;
 #include "wotm_menu.inc"
 // 3- and 4-player split screen (NATIVO.md, "3 and 4 player split screen"; WOTM_PLAYERS=3 or 4): views, cameras, load and pads 3 and 4.
 #include "wotm_bigfight.inc"   // fights with more than 8 monsters: the tables past fileStatus, animMgrs, EnemyInfo and m_costume
+#include "wotm_bigmap.inc"     // super maps: Interactives, PedGroups, texInfo and the path nets moved above the 64 MB layout (WOTM_BIGMAP)
 #include "wotm_split4.inc"
 // Elimination and minigames with 3 and 4 players (on top of the wotm_split4.inc hooks)
 #include "wotm_modes4.inc"
@@ -467,7 +468,8 @@ namespace
         // WOTM_MODE (with 2 or more players): elimination (6, continues in m_elimination and both m_continues, starting monsters
         // marked used the way retail's select screen leaves them) or a minigame (7 dodgeball, 8 big shot, 9 crush; the stage is 25, 26 or 27)
         const uint32_t mode = g_matchMode == 1 || (g_matchPlayers > 1 && g_matchMode) ? uint32_t(g_matchMode) : g_matchPlayers > 1 ? 3u : 2u;
-        if (!wotm_bigfight::setFight(rdram, total, g_matchPlayers))   // more than 8 monsters: the big-fight tables (refuses past-16 when unsupported)
+        if (!wotm_bigfight::setFight(rdram, total, g_matchPlayers) ||   // more than 8 monsters: the big-fight tables (refuses past-16 when unsupported)
+            !wotm_bigmap::setStage(g_matchLevel))                       // a super map: its tables above the layout (refused without the RAM)
         {
             runtime->requestStop();
             SET_GPR_S32(ctx, 2, 0);
@@ -1561,6 +1563,7 @@ namespace
         if (ctx->pc == kLoadLevelFiles)
         {
             wotmLoadFreeze(true);
+            wotm_bigmap::stageLoad(rdram);   // before the stage's textures and tables are written
             ++g_loadGen;
             wotm_sync::levelLoad();
             wotm_modifiers::fightStart(rdram);
@@ -1623,8 +1626,9 @@ namespace
             uint32_t maxTex = 0;
             for (uint32_t i = 0; i < std::max(texN, resN); ++i)
                 maxTex = std::max<uint32_t>(maxTex, big ? bf::FileTable::max(rdram, bf::kMaxTexId, i) : FAST_READ16(kFileStatus + 0x130 + 2 * i));
-            std::fprintf(stderr, "[wotm] stage load: %u of 1000 texIds%s\n", maxTex,
-                         maxTex >= 1000 ? " -- PAST texInfo, expect corruption" : maxTex >= 900 ? " -- near the texInfo ceiling" : "");
+            const uint32_t texIds = wotm::bigmap::texIdCount(g_wotmBigMap);   // 4096 with a super map's tables (wotm_bigmap.inc)
+            std::fprintf(stderr, "[wotm] stage load: %u of %u texIds%s\n", maxTex, texIds,
+                         maxTex >= texIds ? " -- PAST texInfo, expect corruption" : maxTex >= texIds * 9 / 10 ? " -- near the texInfo ceiling" : "");
         }
         if (end > wotm::guestmem::kLayoutTop && PS2_RAM_SIZE > wotm::guestmem::kLayoutTop)
         {   // a runtime with more RAM (the server's copy): the files past what fits under the big-fight tables went above the 64 MB layout

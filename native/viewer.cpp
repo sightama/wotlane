@@ -167,7 +167,7 @@ int main(int argc, char **argv) {
         std::vector<uint32_t> swz;
         uint32_t nlin = 0;
         for (uint32_t id = 0; id < 400; ++id) {
-            const uint32_t ptr = ram.u32(wotm::addr::texInfo + 16 * id) & 0x0FFFFFFF;
+            const uint32_t ptr = ram.u32(ram.texInfo(id)) & 0x0FFFFFFF;
             const wotm::UploadHdr hd = wotm::UploadHdr::read(ram, ptr);
             if (!ram.ok(ptr + 0x80) || hd.psm != wotm::gs::T4) continue;
             const uint32_t w = hd.w, h = hd.h, bw = std::max<uint32_t>(1, hd.bw);

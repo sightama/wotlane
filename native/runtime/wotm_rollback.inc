@@ -303,7 +303,8 @@ namespace wotm_rollback
 
     // The RAM above 32 MB in use: the stage's and monsters' files from 0x2000000 to the end of the load (wotmCheckLoadEnd), the map
     // creator's reserve, a level patch's arena and the top-of-RAM slots the port's hooks write (texts, view definitions: the last 4 KB of the 64 MB layout),
-    // and in a runtime with more RAM (the server's copy) the files that went above that layout
+    // and in a runtime with more RAM (the server's copy) the files that went above that layout, a super map's moved tables and the
+    // past-16 tables
     rb::Ranges upperRamRanges()
     {
         rb::Ranges r;
@@ -322,6 +323,8 @@ namespace wotm_rollback
         const uint32_t spillEnd = std::min<uint32_t>(end, wotm::bigfight::spillCap(PS2_RAM_SIZE));
         if (spillEnd > wotm::guestmem::kLayoutTop)   // files above the 64 MB layout (wotm_bigfight.hpp loadAddr)
             r.emplace_back(wotm::guestmem::kLayoutTop, spillEnd);
+        if (uint32_t lo, hi; wotm::bigmap::rollbackRange(g_wotmBigMap, lo, hi))   // a super map's moved tables (wotm_bigmap.hpp)
+            r.emplace_back(lo, hi);
         if (wotm_bigfight::past16Active())   // past-16 extra slots, pointer arrays and widened EnemyInfo (kExtraSlots..kPast16TablePageEnd)
             r.emplace_back(wotm::bigfight::kExtraSlots, wotm::bigfight::kPast16TablePageEnd);
         return r;

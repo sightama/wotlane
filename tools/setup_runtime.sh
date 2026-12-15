@@ -80,9 +80,11 @@ step 'translated game'
 retail=$REPO/recomp/retail
 work=$REPO/recomp/work
 mkdir -p "$work"
-# the remap sites of slots 16 and up (config/d8_sites.csv): the translation is redone when they, the table's addresses and count or the recompiler
-# that writes them (PS2Recomp's commit and both patches) change
+# the remap sites of slots 16 and up (config/d8_sites.csv) and of a super map's tables (config/bigmap_sites.csv): the translation is
+# redone when they, the tables' addresses and count or the recompiler that writes them (PS2Recomp's commit and both patches) change
 python3 "$REPO/tools/d8_sites.py" --toml "$work/remap.toml"
+python3 "$REPO/tools/bigmap_sites.py" --toml "$work/remap_bigmap.toml"
+cat "$work/remap_bigmap.toml" >>"$work/remap.toml"
 {
     echo "# PS2Recomp $PS2RECOMP_COMMIT"
     for p in wotm-runtime.patch ps2recomp-fpu-sqrt.patch; do echo "# $p $(sha1 "$REPO/tools/runtime_patch/$p")"; done

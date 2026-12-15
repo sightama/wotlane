@@ -38,6 +38,7 @@
 #include "wotm_texmods.hpp"   // mod textures as PNG (textureId, residentTexture)
 #include "wotm_matchresult.hpp"   // the score for the page's result card (takeSnapshot publishes it)
 #include "wotm_voicepos.hpp"      // the monsters' and the camera's positions for the page's voice chat (takeSnapshot publishes them)
+#include "wotm_bigmap.hpp"        // a super map's texInfo above the 64 MB layout (Ram::texInfo)
 
 namespace wotm {
 
@@ -54,6 +55,8 @@ struct Ram {
     uint8_t u8(uint32_t a) const { return ok(a, 1) ? p[a] : 0; }
     int8_t s8(uint32_t a) const { return int8_t(u8(a)); }
     float f32(uint32_t a) const { float v = 0; if (ok(a)) std::memcpy(&v, p + a, 4); return v; }
+    // texInfo[id]: the game's table, or a super map's moved one while it is in use (wotm_bigmap.hpp)
+    uint32_t texInfo(uint32_t id) const { return (ok(0x1000) ? bigmap::texInfoBase(p, uint32_t(size)) : wotm::sym::texInfo) + 16u * id; }
 };
 
 // Fixed addresses of the NTSC-U retail (SCUS_971.97): symbol_addrs.txt
@@ -72,7 +75,7 @@ constexpr uint32_t csActiveList = wotm::sym::x_6CsPool_m_activeList;     // CsPo
 constexpr uint32_t csHPActiveList = wotm::sym::x_6CsPool_m_HPActiveList;   // CsPool::m_HPActiveList
 constexpr uint32_t tempVramTexAddr = wotm::sym::tempVramTexAddr;  // end of the resources (.RTX) in VRAM, in words; >> 6 = palette base block
 constexpr uint32_t fileStatus = wotm::sym::fileStatus;      // FileStatus: resAddr@0x78, resLoaded@0xB0, names[14][9]@0xB1, maxTexAddr[14]@0x14C, maxResAddr[14]@0x168
-constexpr uint32_t texInfo = wotm::sym::texInfo;         // texInfo[1000] x 16: [0] = the texture's upload packet (RAM), [4] = residency/VRAM
+constexpr uint32_t texInfo = wotm::sym::texInfo;         // texInfo[1000] x 16: [0] = the texture's upload packet (RAM), [4] = residency/VRAM (a super map moves it: Ram::texInfo)
 constexpr uint32_t fontPacket = 0x00735900;      // GIF packet with the frame's text (fontBuildPrim/fontDmaFontData): A+D header, then sprite runs
 constexpr uint32_t psBlkLst = wotm::sym::psBlkLst;        // _pshadowblocker[10] x 0x30: cs@0x10, cs2@0x18, &origin@0x1C, &radius@0x20, factor@0x24, inUse u16@0x2E
 constexpr uint32_t psLitDirWs = wotm::sym::psLitDirWs;      // shadow light direction (from the scene toward the light), world space
@@ -978,7 +981,7 @@ public:
         }
         if (!texId || texId >= 1000) return false;
         const FileView fv(ram);
-        const uint32_t ptr = ram.u32(addr::texInfo + 16 * texId) & 0x0FFFFFFF;
+        const uint32_t ptr = ram.u32(ram.texInfo(texId)) & 0x0FFFFFFF;
         const int nNames = fv.count(1);
         // .TEX (texAddr, texLoaded) and, for the regular textures that live in the .RTX, resAddr / resLoaded
         for (const bool rtx : {false, true}) {
@@ -1216,7 +1219,7 @@ public:
     }
     bool decodeTexRgba(const Ram &ram, uint32_t node, uint64_t t0v, std::vector<uint32_t> &px, uint32_t &w, uint32_t &h, uint32_t slot, bool rawAlpha) const {
         const gs::Tex0 t0 = gs::Tex0::decode(t0v);
-        const uint32_t ptr = ram.u32(addr::texInfo + 16 * objectTexId(ram, node, slot)) & 0x0FFFFFFF;
+        const uint32_t ptr = ram.u32(ram.texInfo(objectTexId(ram, node, slot))) & 0x0FFFFFFF;
         if (t0.psm == gs::T8H || t0.psm == gs::T4HL || t0.psm == gs::T4HH) {
             uint32_t pal[256] = {};
             if (decodeResident(t0, px, w, h, rawAlpha, pal)) return true;
@@ -1288,7 +1291,7 @@ public:
         const auto it = tex_.find(key);
         if (it != tex_.end()) return it->second.id;
         static const bool gray = std::getenv("WOTM_FXNOGRAY") == nullptr;
-        const uint32_t ptr = ram.u32(addr::texInfo + 16 * texId) & 0x0FFFFFFF;
+        const uint32_t ptr = ram.u32(ram.texInfo(texId)) & 0x0FFFFFFF;
         std::vector<uint32_t> px;
         uint32_t w = 0, h = 0;
         Texture2D t{};
@@ -1334,7 +1337,7 @@ public:
             const uint64_t t0 = uint64_t(ram.u32(fxaddr::tex0 + 8 * k)) | (uint64_t(ram.u32(fxaddr::tex0 + 8 * k + 4)) << 32);
             if (!id || id >= 1000) return false;
             if (s.ok && s.id == id && s.tex0 == t0) return true;
-            const uint32_t ptr = ram.u32(addr::texInfo + 16 * id) & 0x0FFFFFFF;
+            const uint32_t ptr = ram.u32(ram.texInfo(id)) & 0x0FFFFFFF;
             s.id = id; s.tex0 = t0;
             s.ok = decodeUploadTex(ram, ptr, gs::Tex0::decode(t0), s.px, s.w, s.h, false, true) && s.w && s.h && s.px.size() >= size_t(s.w) * s.h;
             s.texOk = false;
@@ -1997,7 +2000,7 @@ public:
     // Effect texture (particles): `texInfo[id]` holds the packet (as for objects) and the effect's TEX0 (fx[i].TEX0ptr) carries psm and the palette CBP.
     bool decodeFxTex(const Ram &ram, uint32_t id, uint64_t tex0, std::vector<uint32_t> &px, uint32_t &w, uint32_t &h) const {
         const gs::Tex0 t0 = gs::Tex0::decode(tex0);
-        const uint32_t ptr = ram.u32(addr::texInfo + 16 * id) & 0x0FFFFFFF;
+        const uint32_t ptr = ram.u32(ram.texInfo(id)) & 0x0FFFFFFF;
         if (!ram.ok(ptr + 0x80)) return false;
         uint32_t pal[256] = {};
         const UploadHdr hd = UploadHdr::read(ram, ptr);
@@ -2982,7 +2985,7 @@ public:
         for (const DrawItem &it : items) {
             const MeshData *md = mesh(ram, it.node);
             if (!md || md->skinned || md->tris.empty() || !texKey(ram, it.node)) continue;
-            const uint32_t ptr = ram.u32(addr::texInfo + 16 * ram.u16(it.node + 0x50)) & 0x0FFFFFFF;
+            const uint32_t ptr = ram.u32(ram.texInfo(ram.u16(it.node + 0x50))) & 0x0FFFFFFF;
             const UploadHdr hd = UploadHdr::read(ram, ptr);
             const uint32_t w = hd.w, h = hd.h;
             if (!w || !h) continue;
@@ -3237,7 +3240,7 @@ public:
             }
             const uint64_t t0v = objectTex0(ram, it.node);
             const gs::Tex0 t0 = gs::Tex0::decode(t0v);
-            const uint32_t ptr = ram.u32(addr::texInfo + 16 * ram.u16(it.node + 0x50)) & 0x0FFFFFFF;
+            const uint32_t ptr = ram.u32(ram.texInfo(ram.u16(it.node + 0x50))) & 0x0FFFFFFF;
             std::fprintf(stderr, "   texId=%u tex0=%016llx cbp=%u csa=%u base=%u psm=%u ptr=%06x hasPal=%d\n", ram.u16(it.node + 0x50),
                          (unsigned long long)t0v, t0.cbp, t0.csa, ram.u32(addr::tempVramTexAddr) >> 6, UploadHdr::read(ram, ptr).psm, ptr,
                          int(rtxPal.count(t0.cbp)));

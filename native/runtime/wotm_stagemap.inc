@@ -30,8 +30,8 @@
 //   the load only (it sets g_pupStock, the stock count; LoadLevelDB resets it). sanFranUpdate and threeMileUpdateCountDown call
 //   exportPoints again mid-fight without loadPoints (spec 2h): those calls get no additions (the points already hold them) and
 //   rerun the moves against the stock count, which writes the same values.
-// - Interactives::addInteractive (0x147198) is guarded for every load, map or not (amendment A4): the table has 1024 slots and
-//   the game never checks. Past the last slot the call writes nothing, leaves s_numInteractives as it is and returns 0, the
+// - Interactives::addInteractive (0x147198) is guarded for every load, map or not (amendment A4): the table has 1024 slots (2048
+//   with a super map's tables, wotm_bigmap.hpp) and the game never checks. Past the last slot the call writes nothing, leaves s_numInteractives as it is and returns 0, the
 //   game's own "no interactive" id (dispatchHit and HitHistory::newHit ignore id 0, Debris skips a node with id2 0, a hit on a
 //   node with id 0 reaches nobody); the first refusal of a load is logged. The maps' estimate keeps them under 1000 (decision 7):
 //   the guard is for what the estimate cannot see (HomingBugs, the Airplane, the UFO, bosses). Not every user of the id ignores
@@ -75,7 +75,7 @@ constexpr uint32_t kGlobalStack = wotm::sym::x_11MemoryStack_global;
 // Interactives: DbInteractive *s_dbInteractive[1024], int s_numInteractives (src/game/Interactives.cpp)
 constexpr uint32_t kAddInteractive = wotm::fn::addInteractive__12InteractivesP13DbInteractive,
                    kNumInteractives = wotm::sym::x_12Interactives_s_numInteractives,
-                   kDbInteractive = wotm::sym::x_12Interactives_s_dbInteractive, kInteractiveSlots = 1024;
+                   kDbInteractive = wotm::sym::x_12Interactives_s_dbInteractive;
 constexpr uint32_t kChangeState = wotm::fn::ChangeState__12DestructibleibT2;   // Destructible::ChangeState(int, bool, bool)
 constexpr uint32_t kNoStock = 0xFFFFFFFFu;   // g_pupStock before the load's first exportPoints
 // LevelPickups::createPickup(_hierhead *ep, _fvector &pos, float (*m)[4], bool regen, ePickupType type): a0 ep, t0 type
@@ -405,7 +405,8 @@ void createPickupTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 void addInteractiveTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t n = rd32(rdram, kNumInteractives);
-    if (ctx->pc != kAddInteractive || n < kInteractiveSlots)
+    const uint32_t slots = wotm::bigmap::interactiveSlots(g_wotmBigMap);   // 4096 with a super map's tables (wotm_bigmap.inc)
+    if (ctx->pc != kAddInteractive || n < slots)
     {
         g_origAddInteractive(rdram, ctx, runtime);
         return;
@@ -413,7 +414,7 @@ void addInteractiveTapped(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime
     if (!g_addFullLogged)
         std::fprintf(stderr, "[stages] Interactives table full (%u of %u slots): interactive 0x%X (called from 0x%X) gets id 0 and is "
                      "not registered; the rest of this load's are refused silently\n",
-                     n, kInteractiveSlots, GPR_U32(ctx, 4), GPR_U32(ctx, 31));
+                     n, slots, GPR_U32(ctx, 4), GPR_U32(ctx, 31));
     g_addFullLogged = true;
     SET_GPR_U32(ctx, 2, 0);
     ctx->pc = GPR_U32(ctx, 31);
@@ -495,7 +496,8 @@ void tick(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         if (f - g_breakStart < static_cast<uint32_t>(secs) * 60u)
             return;
         const uint32_t id = (rd32(rdram, g_copy.istate) >> 7) & 0x7FF;   // the head word's id2: the copy's interactive id
-        const uint32_t d = id && id < rd32(rdram, kNumInteractives) ? rd32(rdram, kDbInteractive + 4 * id) : 0;
+        const uint32_t table = g_wotmBigMap ? wotm::bigmap::kInteractives : kDbInteractive;   // a super map's (wotm_bigmap.inc)
+        const uint32_t d = id && id < rd32(rdram, kNumInteractives) ? rd32(rdram, table + 4 * id) : 0;
         const uint32_t kids = rd32(rdram, g_copy.destructible + 8) >> 16;   // DESTRUCTIBLE numKids (u16 +0xA)
         if (!d || !kids)
         {

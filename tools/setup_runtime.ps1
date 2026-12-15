@@ -101,11 +101,15 @@ Step 'translated game'
 $retail = Join-Path $repo 'recomp\retail'
 $work = Join-Path $repo 'recomp\work'
 New-Item -ItemType Directory -Force $work | Out-Null
-# the remap sites of slots 16 and up (config\d8_sites.csv): the translation is redone when they, the table's addresses and count or the recompiler
-# that writes them (PS2Recomp's commit and both patches) change
+# the remap sites of slots 16 and up (config\d8_sites.csv) and of a super map's tables (config\bigmap_sites.csv): the translation is
+# redone when they, the tables' addresses and count or the recompiler that writes them (PS2Recomp's commit and both patches) change
 $remap = Join-Path $work 'remap.toml'
 & python (Join-Path $repo 'tools\d8_sites.py') --toml $remap
 if ($LASTEXITCODE -ne 0) { Fail 'tools\d8_sites.py --toml failed' }
+$remapBigmap = Join-Path $work 'remap_bigmap.toml'
+& python (Join-Path $repo 'tools\bigmap_sites.py') --toml $remapBigmap
+if ($LASTEXITCODE -ne 0) { Fail 'tools\bigmap_sites.py --toml failed' }
+Get-Content $remapBigmap | Add-Content $remap -Encoding ascii
 Add-Content $remap "# PS2Recomp $ps2recompCommit" -Encoding ascii
 foreach ($p in 'wotm-runtime.patch', 'ps2recomp-fpu-sqrt.patch') {
     $patchHash = (Get-FileHash -Algorithm SHA1 (Join-Path $repo "tools\runtime_patch\$p")).Hash.ToLower()
