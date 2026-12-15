@@ -7595,6 +7595,20 @@ TEST(levelpatch_mesh_cuts_nets_by_its_triangles)
     CHECK(cuts(deck) == std::make_pair(true, true));
     CHECK(cuts(building) == std::make_pair(true, true));
     CHECK(cuts(bridge) == std::make_pair(false, false));
+    // an open building (no east wall) whose west wall stands 40 units into the lane's east end: from the lane's west part a ray to +X
+    // crosses that one wall, but those points are outside the mesh's footprint and stay free. The pedestrian pair keeps its west piece.
+    {
+        Mesh open;
+        const uint8_t k = 0;
+        open.vs = {{40, -20, 0}, {80, -20, 0}, {80, 20, 0}, {40, 20, 0}, {40, -20, 300}, {80, -20, 300}, {80, 20, 300}, {40, 20, 300}};
+        open.quad(k, 1, 5, 4), open.quad(3, 0, 4, 7), open.quad(2, 3, 7, 6);   // south, west, north
+        MeshNetStage ms(open);
+        PatchRam p(ms.s.im);
+        const lp::Result r = ms.run(p);
+        uint16_t n = 0;
+        std::memcpy(&n, &p.ram[MeshNetStage::kPed], 2);
+        CHECK(lpLogHas(r, "vehicles: link 0-1 cut") && n >= 2 && p.ram[MeshNetStage::kPed + 0x10 + 0x11] == 1);
+    }
     // a mesh past the Surface's limits (a corner 2e6 out) keeps the box rule: the vehicle link through its box is cut, the
     // pedestrians walk over a box that low
     Mesh huge = flat;

@@ -2175,9 +2175,16 @@ std::vector<std::string> cutNets(uint8_t *rdram, const Nets &nets, const std::ve
             if (wall >= 0.0 && fp.zmax - std::max(a.v[2], b.v[2]) < wall) continue;
             double t0, t1;
             if (!segInPoly(a, b, fp.poly, margin, t0, t1)) continue;
-            // a coll_ mesh: only where its floor rises into the lane (a hill, a deck low overhead) or its walls close around it; a
-            // segment too long to sample keeps the box's part
-            if (fp.surf && fp.surf->segment(a, b, kPedWall, kNetHead, std::min(margin, kPedMargin), out)) continue;
+            // a coll_ mesh: only where its floor rises into the lane (a hill, a deck low overhead) or its walls close around it, inside
+            // the part the footprint covers (an open mesh's walls seen from outside it close nothing); a segment too long to sample
+            // keeps the box's part
+            std::vector<std::pair<double, double>> parts;
+            if (fp.surf && fp.surf->segment(a, b, kPedWall, kNetHead, std::min(margin, kPedMargin), parts))
+            {
+                for (const auto &[s0, s1] : parts)
+                    if (std::max(s0, t0) < std::min(s1, t1)) out.push_back({std::max(s0, t0), std::min(s1, t1)});
+                continue;
+            }
             out.push_back({t0, t1});
         }
         return out;

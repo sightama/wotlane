@@ -736,10 +736,14 @@ def cut_nets(fps, nets):
             iv = seg_in_poly(a, b, poly, margin)
             if not iv:
                 continue
-            # a coll_ mesh: only where its floor rises into the lane (a hill, a deck low overhead) or its walls close around it; a
-            # segment too long to sample keeps the box's part
+            # a coll_ mesh: only where its floor rises into the lane (a hill, a deck low overhead) or its walls close around it, inside
+            # the part the footprint covers (an open mesh's walls seen from outside it close nothing); a segment too long to sample
+            # keeps the box's part
             parts = surf.segment(a, b, PED_WALL, NET_HEAD, min(margin, PED_MARGIN)) if surf is not None else None
-            out += parts if parts is not None else [iv]
+            if parts is None:
+                out.append(iv)
+                continue
+            out += [(max(s0, iv[0]), min(s1, iv[1])) for s0, s1 in parts if max(s0, iv[0]) < min(s1, iv[1])]
         return out
 
     def unlink(nodes, i, k):
