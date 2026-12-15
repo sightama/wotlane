@@ -29,7 +29,8 @@ const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
   --env K=V       game environment for every variant (repeatable)
   --gl-calls      count the page's synchronous WebGL queries (getParameter, readPixels, getError...) per redraw, with the time in them,
                   the parameters asked and a sample of their callers (lib/glcalls.mjs; the wrapper adds a little time of its own)
-  --gl-calls-all  the same for every WebGL call (bindings, uniforms, draws...): how many of each kind a redraw makes
+  --gl-calls-all  every WebGL call (bindings, uniforms, draws...) counted: how many of each kind a redraw makes. Counts only: no
+                  times and no callers (the wrapper on every call slows the page)
   --profile       Chrome only: a CPU profile of the page's main thread over each measured window, top functions by self time and by
                   total time
                   (a page built with wasm names, --profiling-funcs, shows the game's functions)
@@ -134,7 +135,7 @@ async function round(o, vr, port, browser) {
   const context = await browser.newContext(o.mobile ? phone : { viewport: { width: 960, height: 540 } });
   try {
     await context.addInitScript(envInit, { WOTM_FIXEDSTEP: String(o.step), WOTM_SEED: '7', WOTM_MUTE: '1', PS2X_STATS: '1', ...o.env, ...vr.env });
-    if (o.glCalls) await context.addInitScript(glCallsInit, { sampleEvery: 50, all: o.glCallsAll });
+    if (o.glCalls) await context.addInitScript(glCallsInit, { sampleEvery: o.glCallsAll ? 0 : 50, all: o.glCallsAll });
     const page = await context.newPage();
     const glWarnings = [];   // the browser's WebGL warnings (an invalid operation, a bad binding): console lines naming WebGL or GL_
     page.on('console', (m) => { if (/WebGL|GL_INVALID|GL ERROR/i.test(m.text())) glWarnings.push(m.text()); });
@@ -228,7 +229,7 @@ async function main() {
         if (res.drawLine) console.log(`      ${res.drawLine.replace(/^[\d.]+s \[native\] /, '').slice(0, 400)}`);
         if (res.glWarnings.length) console.log(`      WebGL warnings: ${res.glWarnings.length}, the first: ${res.glWarnings[0].slice(0, 200)}`);
         if (res.gl) {
-          console.log(`      GL ${o.glCallsAll ? 'calls' : 'queries'} ${res.gl.perRedraw ? 'per redraw' : 'in the window (no redraw count)'}: ${res.gl.calls.map((c) => `${c.method} ${c.perRedraw.toFixed(1)} (${(1000 * c.msPerRedraw).toFixed(0)} us)`).join(', ') || 'none'}`);
+          console.log(`      GL ${o.glCallsAll ? 'calls' : 'queries'} ${res.gl.perRedraw ? 'per redraw' : 'in the window (no redraw count)'}: ${res.gl.calls.map((c) => `${c.method} ${c.perRedraw.toFixed(1)}${o.glCallsAll ? '' : ` (${(1000 * c.msPerRedraw).toFixed(0)} us)`}`).join(', ') || 'none'}`);
           if (res.gl.pnames.length) console.log(`        getParameter of: ${res.gl.pnames.slice(0, 8).map(([p, n]) => `${p} ${n.toFixed(1)}`).join(', ')}`);
           for (const [k, n] of res.gl.callers) console.log(`        ${String(n).padStart(5)} sampled  ${k.slice(0, 200)}`);
         }

@@ -4,8 +4,10 @@
 // In the page, before anything: wraps the WebGL2 methods that answer synchronously and counts them in window.wotmGlCalls
 // ({calls: {method: {n, ms}}, pnames: {name: n}, callers: {frame: n}}). One call in `sampleEvery` records its caller: the first stack
 // frame outside this wrapper and the browser's GL bindings (with a page built with wasm names, a game function). With `all`, every
-// WebGL2 method is counted, not only those that answer synchronously: how many calls of each kind a redraw makes
-export function glCallsInit({ sampleEvery, all = false }) {
+// WebGL2 method is counted, not only those that answer synchronously: how many calls of each kind a redraw makes. Takes `sampleEvery`
+// alone as a number, or {sampleEvery, all}; a `sampleEvery` of 0 records no callers
+export function glCallsInit(opts = {}) {
+  const { sampleEvery = 50, all = false } = typeof opts === 'number' ? { sampleEvery: opts } : opts;
   const sync = ['getParameter', 'getError', 'readPixels', 'getShaderParameter', 'getProgramParameter', 'checkFramebufferStatus',
     'getUniformLocation', 'getAttribLocation', 'getBufferSubData', 'clientWaitSync', 'getQueryParameter', 'getExtension', 'isEnabled'];
   const s = window.wotmGlCalls = { calls: {}, pnames: {}, callers: {} };
@@ -26,7 +28,7 @@ export function glCallsInit({ sampleEvery, all = false }) {
       c.n++;
       c.ms += performance.now() - t0;
       if (m === 'getParameter') { const p = names[args[0]] ?? String(args[0]); s.pnames[p] = (s.pnames[p] ?? 0) + 1; }
-      if (++seen % sampleEvery === 0) {
+      if (sampleEvery > 0 && ++seen % sampleEvery === 0) {
         const frames = (new Error().stack || '').split('\n').slice(2).map((l) => l.trim().replace(/^at /, '').replace(/ \(.*$/, ''));
         const caller = frames.find((f) => !/^(Object\.|_?gl[A-Z]|_emscripten_gl|emscriptenWebGL|proto\.|WebGL2RenderingContext)/.test(f) && !f.startsWith('http')) ?? frames[0] ?? '?';
         const key = `${m} <- ${caller}`;
