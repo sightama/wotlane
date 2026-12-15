@@ -300,7 +300,7 @@ namespace wotm_bigfight
     void computeMonsterFovBox(const uint8_t *rdram, uint32_t monster, float center[4], float half[4])
     {
         const uint32_t cs = FAST_READ32(monster + 0xCu) & bf::kRamMask;
-        auto rdf = [&](uint32_t a) { return bf::EnemyInfo24::rdf(rdram, a); };
+        auto rdf = [&](uint32_t a) { return bf::EnemyInfoWide::rdf(rdram, a); };
         for (int k = 0; k < 3; ++k)
             center[k] = rdf(cs + 0x10u + 4u * k) + rdf(cs + 0x40u + 4u * k) * 50.f;
         center[3] = 0.f;
@@ -312,14 +312,14 @@ namespace wotm_bigfight
     void enemyInfoUpdate24(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t game = wotm::sym::shellGame;
-        const uint32_t n = std::min<uint32_t>(FAST_READ32(game + 0x1203D4u), bf::kMaxSlots24);
+        const uint32_t n = std::min<uint32_t>(FAST_READ32(game + 0x1203D4u), bf::kMaxSlots);
         const uint32_t unified = FAST_READ32(wotm::sym::gUseUnifiedView);
         const uint32_t sp = (GPR_U32(ctx, 29) & bf::kRamMask) - 0x180u;   // scratch inside current guest stack frame (0x00..0x1F ABI arg area)
         const uint32_t pBoxC = sp + 0x20u, pBoxH = sp + 0x30u, pLosA = sp + 0x40u, pLosB = sp + 0x50u, pHdRes = sp + 0x60u;
         const uint32_t callSp = sp;
 
-        float boxC[bf::kMaxSlots24][4] = {}, boxH[bf::kMaxSlots24][4] = {};
-        uint32_t pnum[bf::kMaxSlots24] = {};
+        float boxC[bf::kMaxSlots][4] = {}, boxH[bf::kMaxSlots][4] = {};
+        uint32_t pnum[bf::kMaxSlots] = {};
         for (uint32_t i = 0; i < n; ++i)
         {
             const uint32_t m = bf::slotAddr(game, i);
@@ -337,8 +337,8 @@ namespace wotm_bigfight
                 if (pnum[j] == 0u)
                     continue;
                 const uint32_t mJ = bf::slotAddr(game, j);
-                bf::EnemyInfo24::updatePairMath(rdram, i, j, mI, mJ);
-                const uint32_t infoIJ = bf::EnemyInfo24::infoAddr(i, j), infoJI = bf::EnemyInfo24::infoAddr(j, i);
+                bf::EnemyInfoWide::updatePairMath(rdram, i, j, mI, mJ);
+                const uint32_t infoIJ = bf::EnemyInfoWide::infoAddr(i, j), infoJI = bf::EnemyInfoWide::infoAddr(j, i);
                 if (pnum[i] != 1u)
                     wotm::guestmem::put<uint32_t>(rdram, infoIJ + 0x24u, 1u);
                 else
@@ -366,11 +366,11 @@ namespace wotm_bigfight
         if (losI < n && losJ < n && losI != losJ && pnum[losI] != 0u && pnum[losJ] != 0u)
         {
             const uint32_t mA = bf::slotAddr(game, losI), mB = bf::slotAddr(game, losJ);
-            const uint32_t infoAB = bf::EnemyInfo24::infoAddr(losI, losJ), infoBA = bf::EnemyInfo24::infoAddr(losJ, losI);
+            const uint32_t infoAB = bf::EnemyInfoWide::infoAddr(losI, losJ), infoBA = bf::EnemyInfoWide::infoAddr(losJ, losI);
             wotm::guestmem::copy(rdram, pLosA, rdram + mA + 0x3E30u, 16u);
             wotm::guestmem::copy(rdram, pLosB, rdram + mB + 0x3E30u, 16u);
-            bf::EnemyInfo24::wrf(rdram, pLosA + 8u, bf::EnemyInfo24::rdf(rdram, pLosA + 8u) + 45.f);
-            bf::EnemyInfo24::wrf(rdram, pLosB + 8u, bf::EnemyInfo24::rdf(rdram, pLosB + 8u) + 45.f);
+            bf::EnemyInfoWide::wrf(rdram, pLosA + 8u, bf::EnemyInfoWide::rdf(rdram, pLosA + 8u) + 45.f);
+            bf::EnemyInfoWide::wrf(rdram, pLosB + 8u, bf::EnemyInfoWide::rdf(rdram, pLosB + 8u) + 45.f);
             wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::hdIgnore__FP3_cs, {FAST_READ32(mA + 0xCu)}, callSp);
             wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::hdIgnore__FP3_cs, {FAST_READ32(mB + 0xCu)}, callSp);
             const uint32_t los = wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::hdLosCSTest__FP8_fvectorT0P9_hdResulti,
@@ -383,7 +383,7 @@ namespace wotm_bigfight
         }
         if (n > 1u)
         {
-            bf::EnemyInfo24::advanceLosPair(n, losI, losJ);
+            bf::EnemyInfoWide::advanceLosPair(n, losI, losJ);
             wotm::guestmem::put<uint32_t>(rdram, wotm::sym::losTestA_2427, losI);
             wotm::guestmem::put<uint32_t>(rdram, wotm::sym::losTestB_2428, losJ);
         }
@@ -402,7 +402,7 @@ namespace wotm_bigfight
             {
                 const uint32_t csSelf = FAST_READ32(self + 0xCu) & bf::kRamMask;
                 const uint32_t csBoss = FAST_READ32(boss + 0xCu) & bf::kRamMask;
-                if (bf::EnemyInfo24::rdf(rdram, csSelf + 0x18u) - bf::EnemyInfo24::rdf(rdram, csBoss + 0x18u) > 100.f)
+                if (bf::EnemyInfoWide::rdf(rdram, csSelf + 0x18u) - bf::EnemyInfoWide::rdf(rdram, csBoss + 0x18u) > 100.f)
                     return 0u;
             }
         }
@@ -415,9 +415,9 @@ namespace wotm_bigfight
                 if (inter && FAST_READ32(inter & bf::kRamMask) == 1u && FAST_READ8((inter & bf::kRamMask) + 0xE8u) == 0u)
                 {
                     const uint32_t cs = FAST_READ32(self + 0xCu) & bf::kRamMask;
-                    const float dx = bf::EnemyInfo24::rdf(rdram, cs + 0x10u) - bf::EnemyInfo24::rdf(rdram, self + 0x6C60u);
-                    const float dy = bf::EnemyInfo24::rdf(rdram, cs + 0x14u) - bf::EnemyInfo24::rdf(rdram, self + 0x6C64u);
-                    const float dz = bf::EnemyInfo24::rdf(rdram, cs + 0x18u) - bf::EnemyInfo24::rdf(rdram, self + 0x6C68u);
+                    const float dx = bf::EnemyInfoWide::rdf(rdram, cs + 0x10u) - bf::EnemyInfoWide::rdf(rdram, self + 0x6C60u);
+                    const float dy = bf::EnemyInfoWide::rdf(rdram, cs + 0x14u) - bf::EnemyInfoWide::rdf(rdram, self + 0x6C64u);
+                    const float dz = bf::EnemyInfoWide::rdf(rdram, cs + 0x18u) - bf::EnemyInfoWide::rdf(rdram, self + 0x6C68u);
                     if (dx * dx + dy * dy + dz * dz < reach * reach)
                         return inter;
                 }
@@ -426,7 +426,7 @@ namespace wotm_bigfight
         const float c = guestCosf(rdram, ctx, runtime, angle * 0.5f);
         const bool skipAi = FAST_READ32(self + 0x18u) == 2u && FAST_READ32(wotm::sym::x_2Ai_s_attackOtherAi) == 0u;
         const bool unified = FAST_READ32(wotm::sym::gUseUnifiedView) != 0u;
-        return bf::EnemyInfo24::closestToPunchSearch(rdram, game, self, c, maxDist, reach, skipAi, unified);
+        return bf::EnemyInfoWide::closestToPunchSearch(rdram, game, self, c, maxDist, reach, skipAi, unified);
     }
 
     template <int K>
@@ -440,7 +440,7 @@ namespace wotm_bigfight
                 return enemyInfoUpdate24(rdram, ctx, runtime);
             else if constexpr (K == 1)   // EnemyInfo::init
             {
-                bf::EnemyInfo24::initTable(rdram, FAST_READ32(kEnemyInfoInitDistLit));
+                bf::EnemyInfoWide::initTable(rdram, FAST_READ32(kEnemyInfoInitDistLit));
                 wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::add__11TaskManagerPFv_Uii,
                                      {wotm::sym::x_11TaskManager_global, wotm::fn::update__9EnemyInfo, 1u});
                 ctx->pc = GPR_U32(ctx, 31);
@@ -450,32 +450,32 @@ namespace wotm_bigfight
             {
                 const uint32_t i = FAST_READ32(self + 0x28u);
                 const uint32_t j = FAST_READ32((GPR_U32(ctx, 5) & bf::kRamMask) + 0x28u);
-                SET_GPR_U32(ctx, 2, bf::EnemyInfo24::infoAddr(i, j));
+                SET_GPR_U32(ctx, 2, bf::EnemyInfoWide::infoAddr(i, j));
                 ctx->pc = GPR_U32(ctx, 31);
                 return;
             }
             else if constexpr (K == 3)   // Monster::getClosestMonster(float)
             {
-                SET_GPR_U32(ctx, 2, bf::EnemyInfo24::closestMonster(rdram, game, self, ctx->f[12], bf::EnemyInfo24::kDist3D));
+                SET_GPR_U32(ctx, 2, bf::EnemyInfoWide::closestMonster(rdram, game, self, ctx->f[12], bf::EnemyInfoWide::kDist3D));
                 ctx->pc = GPR_U32(ctx, 31);
                 return;
             }
             else if constexpr (K == 4)   // Monster::getClosestMonster2D(float)
             {
-                SET_GPR_U32(ctx, 2, bf::EnemyInfo24::closestMonster(rdram, game, self, ctx->f[12], bf::EnemyInfo24::kDist2D));
+                SET_GPR_U32(ctx, 2, bf::EnemyInfoWide::closestMonster(rdram, game, self, ctx->f[12], bf::EnemyInfoWide::kDist2D));
                 ctx->pc = GPR_U32(ctx, 31);
                 return;
             }
             else if constexpr (K == 5)   // Monster::getClosestMonsterWithLos(float)
             {
-                SET_GPR_U32(ctx, 2, bf::EnemyInfo24::closestMonster(rdram, game, self, ctx->f[12], bf::EnemyInfo24::kWithLos));
+                SET_GPR_U32(ctx, 2, bf::EnemyInfoWide::closestMonster(rdram, game, self, ctx->f[12], bf::EnemyInfoWide::kWithLos));
                 ctx->pc = GPR_U32(ctx, 31);
                 return;
             }
             else if constexpr (K == 6)   // Monster::getClosestMonsterToOrientation(float, float)
             {
                 const float c = guestCosf(rdram, ctx, runtime, ctx->f[12]);
-                SET_GPR_U32(ctx, 2, bf::EnemyInfo24::closestToOrientation(rdram, game, self, c, ctx->f[13]));
+                SET_GPR_U32(ctx, 2, bf::EnemyInfoWide::closestToOrientation(rdram, game, self, c, ctx->f[13]));
                 ctx->pc = GPR_U32(ctx, 31);
                 return;
             }
@@ -494,8 +494,8 @@ namespace wotm_bigfight
                     return;
                 }
                 const float c = guestCosf(rdram, ctx, runtime, 1.3089969f);
-                const float bestDist = bf::EnemyInfo24::rdf(rdram, kLookAtMaxDistLit);
-                SET_GPR_U32(ctx, 2, bf::EnemyInfo24::lookAtTargetSearch(rdram, game, self, c, bestDist));
+                const float bestDist = bf::EnemyInfoWide::rdf(rdram, kLookAtMaxDistLit);
+                SET_GPR_U32(ctx, 2, bf::EnemyInfoWide::lookAtTargetSearch(rdram, game, self, c, bestDist));
                 ctx->pc = GPR_U32(ctx, 31);
                 return;
             }
@@ -584,7 +584,7 @@ namespace wotm_bigfight
         g_origInitProgressBar(rdram, ctx, runtime);
     }
 
-    // ---- Hard 24-slot cap on TheGame::AddMonster: never form or write a slot past kMaxSlots24 (24) ----
+    // ---- Hard 24-slot cap on TheGame::AddMonster: never form or write a slot past kMaxSlots (24) ----
     Fn g_origAddMonster = nullptr;
 
     void addMonsterGuarded(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -595,7 +595,7 @@ namespace wotm_bigfight
             const uint32_t n = FAST_READ32(game + 0x1203D4u);
             if (!bf::canAddMonster(n, true))
             {
-                std::fprintf(stderr, "[bigfight] ERROR: AddMonster called at slot %u (table cap %u); stopping\n", n, bf::kMaxSlots24);
+                std::fprintf(stderr, "[bigfight] ERROR: AddMonster called at slot %u (table cap %u); stopping\n", n, bf::kMaxSlots);
                 runtime->requestStop();
                 ret(ctx, -1);
                 return;
@@ -705,7 +705,7 @@ namespace wotm_bigfight
             if (idx >= bf::kRetailSlots)
             {
                 const uint32_t self = GPR_U32(ctx, 4) & bf::kRamMask;
-                const float entryRel = bf::EnemyInfo24::rdf(rdram, self + 0x34u);
+                const float entryRel = bf::EnemyInfoWide::rdf(rdram, self + 0x34u);
                 const float keep = entryRel > 1.0f ? entryRel : 1.0f;
                 float out = keep;
                 if (static_cast<int32_t>(FAST_READ32(self + 0x68u)) <= 0)
@@ -727,8 +727,8 @@ namespace wotm_bigfight
                             const uint32_t game = FAST_READ32(wotm::sym::game) & bf::kRamMask;
                             if (game && FAST_READ32(game + 0x1203D0u) == 7u)
                             {
-                                const float losDist = bf::EnemyInfo24::rdf(rdram, 0x6F79F8u);
-                                if (bf::EnemyInfo24::closestMonster(rdram, game, m, losDist, bf::EnemyInfo24::kWithLos) == 0u)
+                                const float losDist = bf::EnemyInfoWide::rdf(rdram, 0x6F79F8u);
+                                if (bf::EnemyInfoWide::closestMonster(rdram, game, m, losDist, bf::EnemyInfoWide::kWithLos) == 0u)
                                     out = 0.0f;
                             }
                         }
@@ -783,18 +783,18 @@ namespace wotm_bigfight
         const uint32_t game = wotm::sym::shellGame;
         const bool tub = FAST_READ32(game + 0x1203D0u) == 6u &&
                          wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::threeMileIsTubActive__Fv, {}) != 0u;
-        const uint32_t n = std::min<uint32_t>(FAST_READ32(game + 0x1203D4u), bf::kMaxSlots24);
+        const uint32_t n = std::min<uint32_t>(FAST_READ32(game + 0x1203D4u), bf::kMaxSlots);
         const uint32_t self = FAST_READ32(ai);
         const uint32_t selfTarget = self ? FAST_READ32((self & bf::kRamMask) + 0x68B4u) : 0u;
         const uint32_t selfCs = self ? (FAST_READ32((self & bf::kRamMask) + 0xCu) & bf::kRamMask) : 0u;
-        const float sx = selfCs ? bf::EnemyInfo24::rdf(rdram, selfCs + 0x10u) : 0.f;
-        const float sy = selfCs ? bf::EnemyInfo24::rdf(rdram, selfCs + 0x14u) : 0.f;
-        const float sz = selfCs ? bf::EnemyInfo24::rdf(rdram, selfCs + 0x18u) : 0.f;
+        const float sx = selfCs ? bf::EnemyInfoWide::rdf(rdram, selfCs + 0x10u) : 0.f;
+        const float sy = selfCs ? bf::EnemyInfoWide::rdf(rdram, selfCs + 0x14u) : 0.f;
+        const float sz = selfCs ? bf::EnemyInfoWide::rdf(rdram, selfCs + 0x18u) : 0.f;
         const uint32_t attackOtherAi = FAST_READ32(wotm::sym::x_2Ai_s_attackOtherAi);
-        const float minZ = bf::EnemyInfo24::rdf(rdram, wotm::sym::x_2Ai_s_ignoreZ);
+        const float minZ = bf::EnemyInfoWide::rdf(rdram, wotm::sym::x_2Ai_s_ignoreZ);
 
-        uint32_t cands[bf::kMaxSlots24] = {};
-        float distSq[bf::kMaxSlots24] = {};
+        uint32_t cands[bf::kMaxSlots] = {};
+        float distSq[bf::kMaxSlots] = {};
         size_t count = 0;
         for (uint32_t i = 0; i < n; ++i)
         {
@@ -803,15 +803,15 @@ namespace wotm_bigfight
             if (pnum == 0u || (pnum == 2u && attackOtherAi == 0u))
                 continue;
             const uint32_t cs = FAST_READ32(m + 0xCu) & bf::kRamMask;
-            if (!cs || bf::EnemyInfo24::rdf(rdram, cs + 0x18u) < minZ)
+            if (!cs || bf::EnemyInfoWide::rdf(rdram, cs + 0x18u) < minZ)
                 continue;
             if (FAST_READ8(m + 0xE8u) != 0u || m == self || m == selfTarget)
                 continue;
             if (tub && wotm_save::guestCall(rdram, ctx, runtime, wotm::fn::inTub__2AiR8_fvector, {ai, cs + 0x10u}) != 0u)
                 continue;
-            const float dx = bf::EnemyInfo24::rdf(rdram, cs + 0x10u) - sx;
-            const float dy = bf::EnemyInfo24::rdf(rdram, cs + 0x14u) - sy;
-            const float dz = bf::EnemyInfo24::rdf(rdram, cs + 0x18u) - sz;
+            const float dx = bf::EnemyInfoWide::rdf(rdram, cs + 0x10u) - sx;
+            const float dy = bf::EnemyInfoWide::rdf(rdram, cs + 0x14u) - sy;
+            const float dz = bf::EnemyInfoWide::rdf(rdram, cs + 0x18u) - sz;
             cands[count] = m;
             distSq[count] = dx * dx + dy * dy + dz * dz;
             ++count;

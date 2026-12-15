@@ -646,7 +646,7 @@ namespace
         if (ctx->pc == kEvaluateGameStatus)
         {
             std::fprintf(stderr, "[match] round %u ended (rtMain returned %d):", ++g_rounds, static_cast<int32_t>(GPR_U32(ctx, 5)));
-            const uint32_t maxSlots = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+            const uint32_t maxSlots = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots : wotm::bigfight::kRetailSlots;
             for (uint32_t slot = 0; slot < maxSlots; ++slot)   // m_monsters[0..] (players) and [4..] (AIs)
             {
                 if (slot < 4u && slot >= static_cast<uint32_t>(std::max(g_matchPlayers, 1)))
@@ -2031,7 +2031,7 @@ namespace
     constexpr uint32_t kPadFlagsLockA = 0x1658u, kPadFlagsLockB = 0x165Eu, kPadFlagsHoldTweak = 0x16C4u, kPadFlagsConfig = 0x16ECu,
                        kPadFlagsOwner = 0x1810u, kPadFlagsScreenRel = 0x16E4u;
     // m_monsters (TheGame +0x120380, plus kExtraMonsters in past-16 fights): 4 player slots and the AIs from [4] on.
-    constexpr uint32_t kMonsterSlots = wotm::bigfight::kMaxSlots24;
+    constexpr uint32_t kMonsterSlots = wotm::bigfight::kMaxSlots;
     // m_playerNum (+0x18) 0 = slot allocated but out of the fight: in Endurance the queued AIs sit in m_monsters from the start,
     // idle and "alive", and only the one that came in has m_playerNum; the game's getClosestMonster skips the 0 ones (lock-on used to lock onto them).
     constexpr uint32_t kMonsterCs = 0xCu, kMonsterPlayerNum = 0x18u, kMonsterPinTarget = 0x6C04u, kMonsterDead = 0xE8u,
@@ -2824,13 +2824,13 @@ namespace
         bool havePos = false;
         float pos[3] = {};
         uint32_t seen = 0;   // updates since the monster entered the stage
-    } g_damageTrack[wotm::bigfight::kMaxSlots24];
+    } g_damageTrack[wotm::bigfight::kMaxSlots];
     std::atomic<int64_t> g_damageUpdateMs{0};   // clock (steady_clock) of the last Monster::update: stopped = game paused
 
     // One of TheGame's m_monsters (16 entries, 24 in a past-16 fight)
     bool isMonsterSlot(uint8_t *rdram, uint32_t m)
     {
-        const uint32_t n = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots;
+        const uint32_t n = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots : wotm::bigfight::kRetailSlots;
         for (uint32_t i = 0; i < n; ++i)
             if (m && (FAST_READ32(wotm::bigfight::monsterEntryAddr(kGame, i)) & 0x1FFFFFFFu) == m)
                 return true;
@@ -3362,7 +3362,7 @@ void wotmInstallOverrides(PS2Runtime &runtime, const std::string &elfPath)
         else
             std::fprintf(stderr, "[wotm] invalid WOTM_MATCH (\"%s\"; use <monster>[:<costume 0-3>][,<AI>[:<costume>]...up to %d monsters total],<stage>)\n",
                          e, maxCap);
-        static_assert(wotm_monsters::kFitsCap == wotm::bigfight::kMaxSlots24, "wotm_monsters::kFitsCap must match kMaxSlots24");
+        static_assert(wotm_monsters::kFitsCap == wotm::bigfight::kMaxSlots, "wotm_monsters::kFitsCap must match kMaxSlots");
     }
     if (g_matchLevel < 0 && !wotm::mods::Registry::get().customStages().empty() && (g_origUserintMain = runtime.lookupFunction(kUserintMain)))
         runtime.registerFunction(kUserintMain, &userintMainRestoreStages);

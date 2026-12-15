@@ -12604,7 +12604,7 @@ TEST(bigfight_past16_table_layout_and_address_helpers)
     constexpr uint32_t kGame = 0x2B35A0u;
     CHECK(bf::kRetailSlots == 16u);
     CHECK(bf::kExtraSlotCount == 8u);
-    CHECK(bf::kMaxSlots24 == 24u);
+    CHECK(bf::kMaxSlots == 24u);
     CHECK(bf::kExtraTableEnd == bf::kExtraInteractives + 0x20u);
     CHECK(bf::kExtraTablePageEnd == 0x7F89000u);
     CHECK(bf::kExtraWindowLo == bf::kExtraSlots - bf::kSlotStride - 0xB80u);
@@ -12668,7 +12668,7 @@ TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
     CHECK(!g.onInitBeforeDbLoad());
 
     g.constructed = true;
-    static_assert(wotm_monsters::kFitsCap == bf::kMaxSlots24, "WOTM_MATCH parser cap matches past-16 native slot table");
+    static_assert(wotm_monsters::kFitsCap == bf::kMaxSlots, "WOTM_MATCH parser cap matches past-16 native slot table");
     // fights whose slots and m_monsters[4 + ai] indices stay within 0..15 never arm g_wotmSlotsPast16
     CHECK(g.arm(8, 2, true, true));
     CHECK(!g.armed && !g.onInitBeforeDbLoad());
@@ -12726,30 +12726,30 @@ TEST(bigfight_past16_gate_lifecycle_arms_in_init_and_clears_only_on_teardown)
 
 TEST(bigfight_enemyinfo24_layout_init_and_indexing)
 {
-    CHECK(bf::kEnemyInfo24 == 0x7F89000u);
-    CHECK(bf::kEnemyInfoRowLen24 == 23u * 0x30u);
-    CHECK(bf::kEnemyInfo24Bytes == 24u * 23u * 0x30u);
-    CHECK(bf::kEnemyInfo24End == bf::kEnemyInfo24 + bf::kEnemyInfo24Bytes);
+    CHECK(bf::kEnemyInfoWide == 0x7F89000u);
+    CHECK(bf::kEnemyInfoRowLen == 23u * 0x30u);
+    CHECK(bf::kEnemyInfoWideBytes == 24u * 23u * 0x30u);
+    CHECK(bf::kEnemyInfoWideEnd == bf::kEnemyInfoWide + bf::kEnemyInfoWideBytes);
     CHECK(bf::kPast16TablePageEnd == 0x7F90000u);
-    CHECK(bf::EnemyInfo24::infoAddr(0, 0) == 0u);
-    CHECK(bf::EnemyInfo24::infoAddr(24, 0) == 0u);
-    CHECK(bf::EnemyInfo24::infoAddr(0, 24) == 0u);
-    CHECK(bf::EnemyInfo24::infoAddr(0, 1) == bf::kEnemyInfo24);
-    CHECK(bf::EnemyInfo24::infoAddr(1, 0) == bf::kEnemyInfo24 + bf::kEnemyInfoRowLen24);
-    CHECK(bf::EnemyInfo24::infoAddr(23, 22) == bf::kEnemyInfo24End - 0x30u);
-    CHECK(bf::kExtraHighlights == bf::kEnemyInfo24End);
+    CHECK(bf::EnemyInfoWide::infoAddr(0, 0) == 0u);
+    CHECK(bf::EnemyInfoWide::infoAddr(24, 0) == 0u);
+    CHECK(bf::EnemyInfoWide::infoAddr(0, 24) == 0u);
+    CHECK(bf::EnemyInfoWide::infoAddr(0, 1) == bf::kEnemyInfoWide);
+    CHECK(bf::EnemyInfoWide::infoAddr(1, 0) == bf::kEnemyInfoWide + bf::kEnemyInfoRowLen);
+    CHECK(bf::EnemyInfoWide::infoAddr(23, 22) == bf::kEnemyInfoWideEnd - 0x30u);
+    CHECK(bf::kExtraHighlights == bf::kEnemyInfoWideEnd);
     CHECK(bf::kExtraHighlightsEnd == bf::kExtraHighlights + 4u * bf::kExtraSlotCount);
     CHECK(bf::kPast16ActiveEnd == bf::kExtraHighlightsEnd);
     CHECK(bf::kPast16TablePageEnd == 0x7F90000u);
 
     std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0xCCu);
     constexpr uint32_t kInitDist = 0x501502F9u;   // 1e10f
-    bf::EnemyInfo24::initTable(ram.data(), kInitDist);
+    bf::EnemyInfoWide::initTable(ram.data(), kInitDist);
     for (uint32_t i = 0; i < 24u; ++i)
         for (uint32_t j = 0; j < 24u; ++j)
             if (i != j)
             {
-                const uint32_t p = bf::EnemyInfo24::infoAddr(i, j);
+                const uint32_t p = bf::EnemyInfoWide::infoAddr(i, j);
                 CHECK(rd32v(ram, p + 0x00u) == kInitDist);
                 CHECK(rd32v(ram, p + 0x0Cu) == kInitDist);
                 CHECK(rd32v(ram, p + 0x14u) == 0x3F800000u);
@@ -12777,8 +12777,8 @@ TEST(bigfight_enemyinfo24_pair_math_and_los_round_robin)
     wrf(cs0 + 0x30u, 1.f); wrf(cs0 + 0x34u, 0.f); wrf(cs0 + 0x38u, 0.f);
     wrf(cs19 + 0x30u, 0.f); wrf(cs19 + 0x34u, 1.f); wrf(cs19 + 0x38u, 0.f);
 
-    bf::EnemyInfo24::updatePairMath(ram.data(), 0, 19, m0, m19);
-    const uint32_t p019 = bf::EnemyInfo24::infoAddr(0, 19), p190 = bf::EnemyInfo24::infoAddr(19, 0);
+    bf::EnemyInfoWide::updatePairMath(ram.data(), 0, 19, m0, m19);
+    const uint32_t p019 = bf::EnemyInfoWide::infoAddr(0, 19), p190 = bf::EnemyInfoWide::infoAddr(19, 0);
     CHECK(std::fabs(rdf(p019 + 0x00u) - 3.f) < 1e-5f);
     CHECK(std::fabs(rdf(p190 + 0x00u) + 3.f) < 1e-5f);
     CHECK(std::fabs(rdf(p019 + 0x0Cu) - 13.f) < 1e-5f);
@@ -12796,7 +12796,7 @@ TEST(bigfight_enemyinfo24_pair_math_and_los_round_robin)
     {
         CHECK(li < lj && lj < 20u);
         ++count;
-        bf::EnemyInfo24::advanceLosPair(20u, li, lj);
+        bf::EnemyInfoWide::advanceLosPair(20u, li, lj);
     } while (!(li == 0u && lj == 1u) && count < 500u);
     CHECK(count == 190u);
 }
@@ -12807,7 +12807,7 @@ TEST(bigfight_enemyinfo24_closest_monster_queries_reach_slots_past_16)
     constexpr uint32_t kGame = 0x2B35A0u;
     auto wrf = [&](uint32_t a, float v) { uint32_t b; std::memcpy(&b, &v, 4); wr32v(ram, a, b); };
     wr32v(ram, kGame + 0x1203D4u, 20u);   // m_numSlots = 20
-    bf::EnemyInfo24::initTable(ram.data(), 0x501502F9u);
+    bf::EnemyInfoWide::initTable(ram.data(), 0x501502F9u);
     for (uint32_t s = 0; s < 20u; ++s)
     {
         const uint32_t m = bf::slotAddr(kGame, s);
@@ -12817,18 +12817,18 @@ TEST(bigfight_enemyinfo24_closest_monster_queries_reach_slots_past_16)
     }
     const uint32_t self = bf::slotAddr(kGame, 0);
     // slot 18: dist 20, dist2D 18, dot 0.9, los 1
-    const uint32_t p18 = bf::EnemyInfo24::infoAddr(0, 18);
+    const uint32_t p18 = bf::EnemyInfoWide::infoAddr(0, 18);
     wrf(p18 + 0x0Cu, 20.f); wrf(p18 + 0x10u, 18.f); wrf(p18 + 0x14u, 0.9f); wr32v(ram, p18 + 0x20u, 1u);
     // slot 19: dist 10, dist2D 9, dot 0.8, los 0 (closer, no LOS)
-    const uint32_t p19 = bf::EnemyInfo24::infoAddr(0, 19);
+    const uint32_t p19 = bf::EnemyInfoWide::infoAddr(0, 19);
     wrf(p19 + 0x0Cu, 10.f); wrf(p19 + 0x10u, 9.f); wrf(p19 + 0x14u, 0.8f); wr32v(ram, p19 + 0x20u, 0u);
 
-    CHECK(bf::EnemyInfo24::closestMonster(ram.data(), kGame, self, 100.f, bf::EnemyInfo24::kDist3D) == bf::slotAddr(kGame, 19));
-    CHECK(bf::EnemyInfo24::closestMonster(ram.data(), kGame, self, 100.f, bf::EnemyInfo24::kDist2D) == bf::slotAddr(kGame, 19));
-    CHECK(bf::EnemyInfo24::closestMonster(ram.data(), kGame, self, 100.f, bf::EnemyInfo24::kWithLos) == bf::slotAddr(kGame, 18));
-    CHECK(bf::EnemyInfo24::closestToOrientation(ram.data(), kGame, self, 0.5f, 100.f) == bf::slotAddr(kGame, 18));
-    CHECK(bf::EnemyInfo24::closestToPunchSearch(ram.data(), kGame, self, 0.5f, 100.f, 50.f, false, false) == bf::slotAddr(kGame, 18));
-    CHECK(bf::EnemyInfo24::lookAtTargetSearch(ram.data(), kGame, self, 0.2588f, 1000.f) == bf::slotAddr(kGame, 18));
+    CHECK(bf::EnemyInfoWide::closestMonster(ram.data(), kGame, self, 100.f, bf::EnemyInfoWide::kDist3D) == bf::slotAddr(kGame, 19));
+    CHECK(bf::EnemyInfoWide::closestMonster(ram.data(), kGame, self, 100.f, bf::EnemyInfoWide::kDist2D) == bf::slotAddr(kGame, 19));
+    CHECK(bf::EnemyInfoWide::closestMonster(ram.data(), kGame, self, 100.f, bf::EnemyInfoWide::kWithLos) == bf::slotAddr(kGame, 18));
+    CHECK(bf::EnemyInfoWide::closestToOrientation(ram.data(), kGame, self, 0.5f, 100.f) == bf::slotAddr(kGame, 18));
+    CHECK(bf::EnemyInfoWide::closestToPunchSearch(ram.data(), kGame, self, 0.5f, 100.f, 50.f, false, false) == bf::slotAddr(kGame, 18));
+    CHECK(bf::EnemyInfoWide::lookAtTargetSearch(ram.data(), kGame, self, 0.2588f, 1000.f) == bf::slotAddr(kGame, 18));
 }
 
 TEST(bigfight_opponents_cap_keeps_15_nearest_and_never_overflows_pad)
@@ -12889,7 +12889,7 @@ TEST(bigfight_past16_rollback_saves_and_restores_extra_slots_and_enemyinfo24)
     const uint32_t aSlot23 = bf::kExtraSlots + 7u * bf::kSlotStride + 0x28u;
     const uint32_t aMon23 = bf::kExtraMonsters + 7u * 4u;
     const uint32_t aInt23 = bf::kExtraInteractives + 7u * 4u;
-    const uint32_t aInfo = bf::EnemyInfo24::infoAddr(23u, 22u) + 0x0Cu;
+    const uint32_t aInfo = bf::EnemyInfoWide::infoAddr(23u, 22u) + 0x0Cu;
 
     wr32v(ram, aSlot23, 23u); mark(aSlot23, 4u);
     wr32v(ram, aMon23, 0x7F77AF0u); mark(aMon23, 4u);
@@ -12926,7 +12926,7 @@ TEST(memhash_fold_range_covers_past16_table_only_when_present_in_ranges)
     namespace mh = wotm::memhash;
     std::vector<uint8_t> ram(bf::kPast16TablePageEnd, 0u);
     const uint32_t aSlot16 = bf::kExtraSlots + 0x10u;
-    const uint32_t aInfo23 = bf::EnemyInfo24::infoAddr(23u, 0u) + 0x0Cu;
+    const uint32_t aInfo23 = bf::EnemyInfoWide::infoAddr(23u, 0u) + 0x0Cu;
     wr32v(ram, aSlot16, 0x11223344u);
     wr32v(ram, aInfo23, 0x55667788u);
 
@@ -12950,7 +12950,7 @@ TEST(memhash_fold_range_covers_past16_table_only_when_present_in_ranges)
     CHECK(hLive != baseTotal);
     CHECK(hLive == hCompact);
 
-    // Flipping a byte in EnemyInfo24 or kExtraSlots changes the folded hash
+    // Flipping a byte in EnemyInfoWide or kExtraSlots changes the folded hash
     ram[aInfo23] ^= 1u;
     CHECK(mh::foldRange(baseTotal, liveOn, bf::kExtraSlots, bf::kPast16TablePageEnd) != hLive);
     ram[aInfo23] ^= 1u;
@@ -13370,8 +13370,8 @@ TEST(bigfight_slot_of_addr_covers_retail_and_extra_slots)
 
 TEST(fightbook_and_body_scope_widen_to_24_slots)
 {
-    CHECK(wotm::fightbook::kMaxSlots == int(bf::kMaxSlots24));
-    CHECK(wotm::modifiers::BodyScope::kMaxMonsters == int(bf::kMaxSlots24));
+    CHECK(wotm::fightbook::kMaxSlots == int(bf::kMaxSlots));
+    CHECK(wotm::modifiers::BodyScope::kMaxMonsters == int(bf::kMaxSlots));
 
     wotm::fightbook::Book b;
     b.reset(2, 24);

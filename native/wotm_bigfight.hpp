@@ -43,19 +43,19 @@ constexpr uint32_t kExtraMonsters = 0x7F88C80u;       // m_monsters[16..23]
 constexpr uint32_t kExtraInteractives = 0x7F88CA0u;   // m_slotInteractive[16..23]
 constexpr uint32_t kRetailSlots = 16u;
 constexpr uint32_t kExtraSlotCount = 8u;
-constexpr uint32_t kMaxSlots24 = kRetailSlots + kExtraSlotCount;
+constexpr uint32_t kMaxSlots = kRetailSlots + kExtraSlotCount;
 constexpr uint32_t kExtraTableEnd = kExtraInteractives + 4u * kExtraSlotCount;   // 0x7F88CC0
 constexpr uint32_t kExtraTablePageEnd = (kExtraTableEnd + 0xFFFu) & ~0xFFFu;     // 0x7F89000
 // Widened EnemyInfo::s_info[24][23] (0x30 bytes each) right after kExtraTablePageEnd in 128 MB RAM (past-16 fights only)
-constexpr uint32_t kEnemyInfo24 = kExtraTablePageEnd;                            // 0x7F89000
+constexpr uint32_t kEnemyInfoWide = kExtraTablePageEnd;                            // 0x7F89000
 constexpr uint32_t kEnemyInfoStride = 0x30u;
-constexpr uint32_t kEnemyInfoCols24 = kMaxSlots24 - 1u;                          // 23
-constexpr uint32_t kEnemyInfoRowLen24 = kEnemyInfoCols24 * kEnemyInfoStride;     // 0x450
-constexpr uint32_t kEnemyInfo24Bytes = kMaxSlots24 * kEnemyInfoRowLen24;         // 0x6780
-constexpr uint32_t kEnemyInfo24End = kEnemyInfo24 + kEnemyInfo24Bytes;           // 0x7F8F780
-// Widened LevelPickups::s_highlightPickup[16..23] right after EnemyInfo24 (past-16 fights only; avoids retail s_activeList at 0x2AECA0)
+constexpr uint32_t kEnemyInfoCols = kMaxSlots - 1u;                          // 23
+constexpr uint32_t kEnemyInfoRowLen = kEnemyInfoCols * kEnemyInfoStride;     // 0x450
+constexpr uint32_t kEnemyInfoWideBytes = kMaxSlots * kEnemyInfoRowLen;         // 0x6780
+constexpr uint32_t kEnemyInfoWideEnd = kEnemyInfoWide + kEnemyInfoWideBytes;           // 0x7F8F780
+// Widened LevelPickups::s_highlightPickup[16..23] right after EnemyInfoWide (past-16 fights only; avoids retail s_activeList at 0x2AECA0)
 constexpr uint32_t kRetailHighlights = 0x2AEC60u;
-constexpr uint32_t kExtraHighlights = kEnemyInfo24End;                           // 0x7F8F780
+constexpr uint32_t kExtraHighlights = kEnemyInfoWideEnd;                           // 0x7F8F780
 constexpr uint32_t kExtraHighlightsEnd = kExtraHighlights + 4u * kExtraSlotCount; // 0x7F8F7A0
 constexpr uint32_t kPast16ActiveEnd = kExtraHighlightsEnd;                       // 0x7F8F7A0: nothing past here is written
 constexpr uint32_t kPast16TablePageEnd = (kPast16ActiveEnd + 0xFFFu) & ~0xFFFu;  // 0x7F90000
@@ -82,7 +82,7 @@ inline uint32_t slotAddr(uint32_t game, uint32_t i)
 inline int slotOfAddr(uint32_t game, uint32_t m, uint32_t numSlots, bool past16)
 {
     m &= 0x1FFFFFFFu;
-    const uint32_t cap = std::min<uint32_t>(numSlots, past16 ? kMaxSlots24 : kRetailSlots);
+    const uint32_t cap = std::min<uint32_t>(numSlots, past16 ? kMaxSlots : kRetailSlots);
     const uint32_t retailN = std::min<uint32_t>(cap, kRetailSlots);
     const uint32_t retailBase = game + 0xB80u;
     if (m >= retailBase && m < retailBase + retailN * kSlotStride && (m - retailBase) % kSlotStride == 0u)
@@ -108,10 +108,10 @@ inline void clearExtraArrays(uint8_t *ram)
     guestmem::fill(ram, kExtraMonsters, 0, 4u * kExtraSlotCount);
     guestmem::fill(ram, kExtraInteractives, 0, 4u * kExtraSlotCount);
 }
-// Hard cap on TheGame::AddMonster when g_wotmSlotsPast16 is active: never form a slot past kMaxSlots24 (24)
+// Hard cap on TheGame::AddMonster when g_wotmSlotsPast16 is active: never form a slot past kMaxSlots (24)
 inline bool canAddMonster(uint32_t numSlots, bool past16)
 {
-    return !past16 || numSlots < kMaxSlots24;
+    return !past16 || numSlots < kMaxSlots;
 }
 
 // Shell::LoadLevelFiles -> initProgressBar(n): the load bar's five phase arrays hold 20 floats each (0x7B2E98..0x7B3028, then their
@@ -135,7 +135,7 @@ inline int32_t progressBarArg(uint32_t pc, uint32_t entry, bool armed, int32_t a
 // (resetShellSoundFlags) while keeping armed so retail retries/rematches re-activate it until the next setFight.
 struct Past16Gate
 {
-    static constexpr int kCostumeAiCap = int(kMaxSlots24) - 1;   // 23 AI-path entries (Past16Costumes)
+    static constexpr int kCostumeAiCap = int(kMaxSlots) - 1;   // 23 AI-path entries (Past16Costumes)
     uint32_t ramSize = 0x4000000u;
     bool constructed = false;
     bool armed = false;
@@ -147,7 +147,7 @@ struct Past16Gate
     // Without widened tables (or without WOTM_PAST16=1 / 128 MB RAM), stays at maxMonsters(players) (<= 16).
     // With widened tables, AIs live at m_monsters[4 + ai] and the remapped entries end at m_monsters[23], so at most kMaxPast16Ais
     // (20) AIs: players + 20 (21 to 24). Past16Costumes' 23 AI-path entries hold that count with split4's load-path extra players.
-    static constexpr int kMaxPast16Ais = int(kMaxSlots24) - 4;
+    static constexpr int kMaxPast16Ais = int(kMaxSlots) - 4;
     static int tableCap(int players, uint32_t bytes, bool flagRequested, bool widenedTables)
     {
         const int p = players < 1 ? 1 : players > 4 ? 4 : players;
@@ -155,7 +155,7 @@ struct Past16Gate
             return maxMonsters(p);
         const int loadExtra = p >= 3 ? p - 2 : 0;
         const int maxAis = std::min(kCostumeAiCap - loadExtra, kMaxPast16Ais);
-        return std::min<int>(p + maxAis, int(kMaxSlots24));
+        return std::min<int>(p + maxAis, int(kMaxSlots));
     }
 
     // True when the fight writes past index 15 of either m_slots[0..15] (monsters > 16) or m_monsters[0..15] (AIs live at
@@ -206,7 +206,7 @@ struct Past16Gate
 // Widened EnemyInfo::s_info[24][23] in guest RAM (0x7F89000..0x7F8F780) for past-16 fights. Every guest caller of
 // EnemyInfo::getInfo receives a real guest RAM pointer inside this table for every distinct pair i != j (infoAddr returns 0 on
 // row == col or out-of-range); all 9 functions that compute the table's base run on it while g_wotmSlotsPast16 is set.
-struct EnemyInfo24
+struct EnemyInfoWide
 {
     enum ClosestMode { kDist3D, kDist2D, kWithLos };
 
@@ -221,20 +221,20 @@ struct EnemyInfo24
     // Returns 0 on out-of-range or self-index (row == col); every EnemyInfo user guards m != self before lookup.
     static uint32_t infoAddr(uint32_t row, uint32_t col)
     {
-        if (row >= kMaxSlots24 || col >= kMaxSlots24 || row == col)
+        if (row >= kMaxSlots || col >= kMaxSlots || row == col)
             return 0u;
-        return kEnemyInfo24 + row * kEnemyInfoRowLen24 + kEnemyInfoStride * (col > row ? col - 1u : col);
+        return kEnemyInfoWide + row * kEnemyInfoRowLen + kEnemyInfoStride * (col > row ? col - 1u : col);
     }
 
     // Mirrors retail EnemyInfo::init (0x1311B0) and also sets +0x10 (dist2D) to initDistBits so 2D queries before the first
     // update never treat unpopulated entries as distance 0.
     static void initTable(uint8_t *ram, uint32_t initDistBits)
     {
-        guestmem::fill(ram, kEnemyInfo24, 0, kEnemyInfo24Bytes);
-        for (uint32_t row = 0; row < kMaxSlots24; ++row)
-            for (uint32_t col = 0; col < kEnemyInfoCols24; ++col)
+        guestmem::fill(ram, kEnemyInfoWide, 0, kEnemyInfoWideBytes);
+        for (uint32_t row = 0; row < kMaxSlots; ++row)
+            for (uint32_t col = 0; col < kEnemyInfoCols; ++col)
             {
-                const uint32_t p = kEnemyInfo24 + row * kEnemyInfoRowLen24 + col * kEnemyInfoStride;
+                const uint32_t p = kEnemyInfoWide + row * kEnemyInfoRowLen + col * kEnemyInfoStride;
                 guestmem::put<uint32_t>(ram, p + 0x00u, initDistBits);
                 guestmem::put<uint32_t>(ram, p + 0x04u, initDistBits);
                 guestmem::put<uint32_t>(ram, p + 0x08u, initDistBits);
@@ -307,7 +307,7 @@ struct EnemyInfo24
 
     static uint32_t closestMonster(const uint8_t *ram, uint32_t game, uint32_t self, float maxDist, ClosestMode mode)
     {
-        const uint32_t n = std::min<uint32_t>(rd32(ram, game + 0x1203D4u), kMaxSlots24);
+        const uint32_t n = std::min<uint32_t>(rd32(ram, game + 0x1203D4u), kMaxSlots);
         const uint32_t selfNum = rd32(ram, self + 0x28u);
         const uint32_t target = rd32(ram, self + 0x68B4u);
         uint32_t best = 0u;
@@ -333,7 +333,7 @@ struct EnemyInfo24
 
     static uint32_t closestToOrientation(const uint8_t *ram, uint32_t game, uint32_t self, float cosAngle, float maxDist)
     {
-        const uint32_t n = std::min<uint32_t>(rd32(ram, game + 0x1203D4u), kMaxSlots24);
+        const uint32_t n = std::min<uint32_t>(rd32(ram, game + 0x1203D4u), kMaxSlots);
         const uint32_t selfNum = rd32(ram, self + 0x28u);
         const uint32_t target = rd32(ram, self + 0x68B4u);
         uint32_t best = 0u;
@@ -363,7 +363,7 @@ struct EnemyInfo24
     static uint32_t closestToPunchSearch(const uint8_t *ram, uint32_t game, uint32_t self, float cosHalfAngle, float maxDist, float reach,
                                          bool skipAi, bool unifiedView)
     {
-        const uint32_t n = std::min<uint32_t>(rd32(ram, game + 0x1203D4u), kMaxSlots24);
+        const uint32_t n = std::min<uint32_t>(rd32(ram, game + 0x1203D4u), kMaxSlots);
         const uint32_t selfNum = rd32(ram, self + 0x28u);
         const uint32_t target = rd32(ram, self + 0x68B4u);
         const uint32_t pin = rd32(ram, self + 0x6C04u);
@@ -413,7 +413,7 @@ struct EnemyInfo24
 
     static uint32_t lookAtTargetSearch(const uint8_t *ram, uint32_t game, uint32_t self, float cosAngle, float bestDist)
     {
-        const uint32_t n = std::min<uint32_t>(rd32(ram, game + 0x1203D4u), kMaxSlots24);
+        const uint32_t n = std::min<uint32_t>(rd32(ram, game + 0x1203D4u), kMaxSlots);
         const uint32_t selfNum = rd32(ram, self + 0x28u);
         const uint32_t target = rd32(ram, self + 0x68B4u);
         uint32_t best = 0u;
@@ -453,8 +453,8 @@ inline size_t selectNearestOpponents(const uint32_t *candidates, const float *di
         out[count] = 0u;
         return count;
     }
-    size_t idx[kMaxSlots24];
-    const size_t n = std::min<size_t>(count, kMaxSlots24);
+    size_t idx[kMaxSlots];
+    const size_t n = std::min<size_t>(count, kMaxSlots);
     for (size_t i = 0; i < n; ++i)
         idx[i] = i;
     std::stable_sort(idx, idx + n, [&](size_t a, size_t b) { return distSq[a] < distSq[b]; });
@@ -470,7 +470,7 @@ inline size_t selectNearestOpponents(const uint32_t *candidates, const float *di
 // m_mode (Shell +0x2C10), +0x2C14..+0x2C20, or SoundManager (+0x2C30).
 struct Past16Costumes
 {
-    static constexpr int kMaxAiCostumes = int(kMaxSlots24) - 1;   // 23
+    static constexpr int kMaxAiCostumes = int(kMaxSlots) - 1;   // 23
     uint32_t play[kMaxAiCostumes] = {};
     uint32_t load[kMaxAiCostumes] = {};
     int playCount = 0;
@@ -540,12 +540,12 @@ struct ExtraHighlights
 
     static uint32_t get(const uint8_t *ram, uint32_t slot)
     {
-        return slot >= kRetailSlots && slot < kMaxSlots24 ? rd32(ram, kExtraHighlights + 4u * (slot - kRetailSlots)) : 0u;
+        return slot >= kRetailSlots && slot < kMaxSlots ? rd32(ram, kExtraHighlights + 4u * (slot - kRetailSlots)) : 0u;
     }
 
     static void set(uint8_t *ram, uint32_t slot, uint32_t node)
     {
-        if (slot >= kRetailSlots && slot < kMaxSlots24)
+        if (slot >= kRetailSlots && slot < kMaxSlots)
             guestmem::put<uint32_t>(ram, kExtraHighlights + 4u * (slot - kRetailSlots), node);
     }
 
@@ -578,7 +578,7 @@ struct HighlightBorrow
         if (!ram || !monster)
             return;
         const uint32_t s = rd32(ram, monster + 0x28u);
-        if (s < kRetailSlots || s >= kMaxSlots24)
+        if (s < kRetailSlots || s >= kMaxSlots)
             return;
         origSlot = s;
         origRetail15 = rd32(ram, kRetailHighlights + 15u * 4u);

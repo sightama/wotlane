@@ -90,11 +90,11 @@ namespace wotm_split4
     }
     uint32_t camera(int v) { return kCameras + kCamStride * uint32_t(v); }
     // Slots and m_monsters entries: 24 in a past-16 fight (16..23 live on wotm::bigfight's table), 16 otherwise
-    uint32_t slotCap() { return wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : wotm::bigfight::kRetailSlots; }
+    uint32_t slotCap() { return wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots : wotm::bigfight::kRetailSlots; }
     uint32_t slotAt(uint32_t i) { return wotm::bigfight::slotAddr(kGame, i); }
     uint32_t monsterAt(uint32_t i) { return wotm::bigfight::monsterEntryAddr(kGame, i); }
     // m_monsters entries the start-point checks walk: all 24 in a past-16 fight, the first 12 otherwise
-    int startScan() { return wotm_bigfight::past16Active() ? int(wotm::bigfight::kMaxSlots24) : 12; }
+    int startScan() { return wotm_bigfight::past16Active() ? int(wotm::bigfight::kMaxSlots) : 12; }
 
     // Calls a game function with the context saved (like callTakeDamage): a0, a1 integers, f12 and f13 float
     void callGuest(PS2Runtime::RecompiledFunction fn, uint32_t addr, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t a0,
@@ -384,7 +384,7 @@ namespace wotm_split4
             // player = one of m_monsters[0..3] (SetPlayerMonster already stored it); m_playerNum is no use: with WOTM_AIVSAI the player
             // also has 2
             const uint32_t slot = GPR_U32(ctx, 6);
-            const uint32_t maxSlots = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots24 : 16u;
+            const uint32_t maxSlots = wotm_bigfight::past16Active() ? wotm::bigfight::kMaxSlots : 16u;
             const uint32_t m = slot < maxSlots ? wotm::bigfight::slotAddr(kGame, slot) : 0u;
             bool player = false;
             for (uint32_t i = 0; i < 4; ++i)
@@ -407,7 +407,7 @@ namespace wotm_split4
     {
         const int n = static_cast<int32_t>(FAST_READ32(kNumPlayers)), extra = n - 2;
         const bool past16 = wotm_bigfight::past16Armed();
-        const int aiPathCap = past16 ? int(wotm::bigfight::kMaxSlots24) - 2 : (wotm_bigfight::active() ? 14 : 10);
+        const int aiPathCap = past16 ? int(wotm::bigfight::kMaxSlots) - 2 : (wotm_bigfight::active() ? 14 : 10);
         int ais = std::clamp(static_cast<int32_t>(FAST_READ32(kNumAIs)), 0, aiPathCap - extra);
         for (int j = ais - 1; j >= 0; --j)
         {
