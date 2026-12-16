@@ -39,6 +39,23 @@ def main():
         assert got == [1], got
         assert bigmap_stages.format_list(got) == "1"
         assert bigmap_stages.format_list([1, 4]) == "1,4" and bigmap_stages.format_list([]) == ""
+    with tempfile.TemporaryDirectory() as root:
+        # a folder starting with "_" or "." is a disabled mod (native/wotm_mods.hpp): the game never applies its patches
+        put(root, "_off", "CENTRAL", {"bigMap": True})
+        put(root, ".hidden", "METRO", {"bigMap": True})
+        got = bigmap_stages.big_map_stages(root)
+        assert got == [], got
+    # the repo's own mods: no stage is a big map by default (a 64 MB game refuses a big-map match), and the trial's stage ships
+    # disabled in mods/_bigmap_trial, which makes CENTRAL one once a trial build enables it (renamed without the "_")
+    mods = os.path.join(os.path.dirname(HERE), "mods")
+    assert bigmap_stages.big_map_stages(mods) == [], bigmap_stages.big_map_stages(mods)
+    trial = os.path.join(mods, "_bigmap_trial")
+    assert os.path.isdir(trial), "no mods/_bigmap_trial"
+    with tempfile.TemporaryDirectory() as root:
+        import shutil
+        shutil.copytree(trial, os.path.join(root, "bigmap_trial"))
+        got = bigmap_stages.big_map_stages(root)
+        assert got == [1], got
     print("test_bigmap_stages: ok")
 
 

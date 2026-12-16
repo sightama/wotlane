@@ -6,7 +6,8 @@
   python tools/bigmap_stages.py <mods folder>      # prints "1,4" (empty when none), for wotm_server --bigmap-stages
 
 A stage is a big map when the level patch the game would apply to it says "bigMap": true at its top level. As in the game's mod
-registry, the mods are taken in name order (case aside) and the last one with the stage's patch decides; file names are compared
+registry, the mods are taken in name order (case aside), a folder starting with "_" or "." is a disabled mod, and the last one
+with the stage's patch decides; file names are compared
 without case. A patch that is not valid JSON, or a custom stage's patch (not a stock file name), counts as none. The stock file
 names come from native/wotm_mods.hpp (kLevelFiles), so this stays in step with the game.
 """
@@ -36,6 +37,8 @@ def big_map_stages(mods):
     if not os.path.isdir(mods):
         return []
     for mod in sorted(os.listdir(mods), key=str.lower):
+        if mod.startswith(("_", ".")):   # a disabled mod (native/wotm_mods.hpp): the game never applies its patches
+            continue
         levels = next((os.path.join(mods, mod, d) for d in os.listdir(os.path.join(mods, mod))
                        if d.lower() == "levels" and os.path.isdir(os.path.join(mods, mod, d))), None) \
             if os.path.isdir(os.path.join(mods, mod)) else None
