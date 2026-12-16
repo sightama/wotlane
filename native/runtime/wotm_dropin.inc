@@ -559,12 +559,15 @@ namespace wotm_dropin
         if (gap <= kReadyWithin + wotm_sync::g_net->delay())
         {
             const double secs = ms(g_restoredAt, clk::now()) / 1000.0;
-            if (g_watcher)   // a spectator takes no seat: from here it is paced, drawn and heard
+            // a spectator takes no seat: from here it is paced, drawn and heard. The server's copy started mid-fight plays on as the
+            // copy started with the fight does (it answers the state asks: the restore gave it the baseline to encode one)
+            if (g_watcher)
             {
-                g_phase = Phase::Watching;
+                g_phase = g_referee ? Phase::Playing : Phase::Watching;
                 wotm_netstatus::setMessage("");
-                std::fprintf(stderr, "[dropin] caught up at frame %u: %u frames in %.1f s (%.2f frames a second), watching\n", frame,
-                             frame - g_restoredFrame, secs, secs > 0 ? (frame - g_restoredFrame) / secs : 0.0);
+                std::fprintf(stderr, "[dropin] caught up at frame %u: %u frames in %.1f s (%.2f frames a second), %s\n", frame,
+                             frame - g_restoredFrame, secs, secs > 0 ? (frame - g_restoredFrame) / secs : 0.0,
+                             g_referee ? "the server's copy" : "watching");
                 return;
             }
             wotm_sync::g_net->ready(frame);
