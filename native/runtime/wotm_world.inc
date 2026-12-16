@@ -262,8 +262,9 @@ namespace wotm_world
             }
             *ctx = saved;
             g_parked[s] = want ? 1u : 0u;
-            // said once per seat, frame and way, in a redo too: a member with rollback runs a takeover first on the predicted input (the bot
-            // mark again) and parks or unparks only when the redo runs the input that came; a prediction never changes the mark on its own
+            // said once per seat, frame and way, in a redo too: a member with rollback may run a takeover on predicted inputs first (unparking on
+            // a later frame whose input it already had, or not at all) and parks or unparks on the right frame when the redo runs the inputs
+            // that came, so its log can show a line for a later frame before the right one; the state is the redo's
             if (const uint32_t said = wotm_sync::g_index << 1 | (want ? 1u : 0u); g_parkSaid[s] != said + 1u)
             {
                 g_parkSaid[s] = said + 1u;
