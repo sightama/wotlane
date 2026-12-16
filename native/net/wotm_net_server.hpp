@@ -411,6 +411,7 @@ namespace wotm_net
             bool botsOff = false;          // world fight started with bots off (SET bots=0): humans only, mid-fight JOIN restarts on the same city
             // a bots-off fight with parked seats (ServerConfig::worldParkSeats): every place seated, the free ones parked, joiners drop in
             bool parked = false;
+            int gamePlayers = 4;           // the game's players, seats 1 to n (4; a parked fight's: proto::parkedGamePlayers)
             bool restartsOnJoin() const { return botsOff && !parked; }
             bool halfRate = false;
             InputTimeline inputs{0, 0};
@@ -650,8 +651,9 @@ namespace wotm_net
         // after its match, a world member whose fight is over gives its seat up (LEFT <code>)
         void leaveWorldMember(int lobby, const std::string &name, bool watcher = false);   // only a member of that role
         // mid-fight drop-in: seats 1 to 4 are the game's player seats, which stay with whoever has them for the whole fight; a bot of
-        // seats 5 to 16 is taken by a late joiner
+        // seats 5 to 16 is taken by a late joiner. A parked fight's game has its own count of players (Match::gamePlayers)
         static constexpr size_t kFirstTakeableSeat = 4;
+        static size_t firstTakeableSeat(const Match &m) { return m.parked ? static_cast<size_t>(m.gamePlayers) : kFirstTakeableSeat; }
         // a bot's seat a joiner who picked `monster` can take: the one with that species, else the lowest free one; -1 when none is free
         static int takeableSeat(const Match &m, int monster);
     public:

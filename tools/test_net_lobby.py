@@ -62,6 +62,17 @@ class MatchEnvTest(unittest.TestCase):
         match['bigmap'] = '1'   # a big-map stage: the game arms the big-map gate (only a 128 MB game is let in)
         self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_BIGMAP'], '1')
 
+    def test_parked_fight_passes_the_games_players(self):
+        # park=<n>: a bots-off world fight that parks its free seats, whose game has n players (the starters, from seat 1)
+        match = dict(kv.split('=', 1) for kv in (
+            'players=8 stage=9 wins=0 mods= monsters=3,1,2,4,5,7,8,9 names=Ana,CPU2,CPU3,CPU4,CPU5,CPU6,CPU7,CPU8 seed=5 step=2 '
+            'bots=1,2,3,4,5,6,7 park=1 you=0 token=t port=7777').split())
+        self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_NETPARK'], '1')
+        match['park'] = '2'
+        self.assertEqual(net_lobby.match_env(match, '127.0.0.1')['WOTM_NETPARK'], '2')
+        del match['park']
+        self.assertNotIn('WOTM_NETPARK', net_lobby.match_env(match, '127.0.0.1'))
+
     def test_thin_and_stream_first_match_env_and_wire_level(self):
         self.assertGreaterEqual(net_lobby.WIRE, 12)   # wire level 12 added stream-first joins (proto::kWireStreamFirst)
         match = dict(kv.split('=', 1) for kv in (

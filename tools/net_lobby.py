@@ -175,8 +175,8 @@ def match_env(match, host, demote=False, repair=False):
         env['WOTM_NETBOTS'] = match['bots']
     if match.get('join') == '1':
         env['WOTM_NETJOIN'] = '1'
-    if match.get('park') == '1':   # a bots-off world fight that parks its free seats (docs/ONLINE.md "The global world")
-        env['WOTM_NETPARK'] = '1'
+    if match.get('park') in ('1', '2', '3', '4'):   # a bots-off world fight that parks its free seats, and its game's players (docs/ONLINE.md "The global world")
+        env['WOTM_NETPARK'] = match['park']
     if match.get('watch') == '1':   # a spectator (docs/ONLINE.md "Watching a fight"): no seat, every input the room's
         env['WOTM_NETWATCH'] = '1'
     if match.get('clock') == '1':   # a fight on the server clock (docs/ONLINE.md "The server clock")

@@ -14762,6 +14762,84 @@ namespace
         CHECK(!m.count("park") && m.at("players") == "1" && !m.count("bots"));
     }
 
+    // the game's players in a parked fight are its starters, at least the seats past the twelve AIs the game holds (TheGame::m_monsters
+    // has the players in [0..3] and the AIs in [4..15]): 8 of 8 humans on 8 seats after a solo start, 13 of 16 on 16
+    TEST(world_parked_game_players_are_the_starters_and_the_seats_past_twelve)
+    {
+        CHECK(p::parkedGamePlayers(1, 8) == 1 && p::parkedGamePlayers(2, 8) == 2 && p::parkedGamePlayers(4, 8) == 4);
+        CHECK(p::parkedGamePlayers(6, 8) == 4);   // starters past 4 hold pad seats
+        CHECK(p::parkedGamePlayers(1, 16) == 4 && p::parkedGamePlayers(3, 16) == 4 && p::parkedGamePlayers(9, 16) == 4);
+        CHECK(p::parkedGamePlayers(1, 13) == 1 && p::parkedGamePlayers(1, 14) == 2);
+        CHECK(p::parkedGamePlayers(0, 8) == 1);
+    }
+
+    // a solo start of a parked fight is the game's one player (park=1) and seven pad seats, so a joiner takes seat 2
+    TEST(world_parked_solo_start_lets_a_joiner_take_seat_2)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(fight.count("park") && fight.at("park") == "1");
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(bia->client.localPlayer() == 1);
+        CHECK(ana->client.status() == MatchClient::Status::Running && !ana->failed && !bia->failed);
+    }
+
+    // two starters are the game's two players (park=2): a joiner takes seat 3
+    TEST(world_parked_two_starters_are_the_games_two_players)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        cfg.worldStartWaitMs = 600;
+        RunningServer rs(cfg);
+        std::vector<std::unique_ptr<LineSocket>> lines;
+        auto ms = startWorldMembers(cfg, {"Ana", "Bia"}, lines);
+        CHECK(waitFor([&] { return ms[0]->frame > 30 && ms[1]->frame > 30; }, 10000));
+        LineSocket c;
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(cy->client.localPlayer() == 2);
+    }
+
+    // on 16 seats the game needs 4 players for its 12 AIs, so a solo start parks seats 2 to 4 for good and a joiner takes a seat from 5 up
+    TEST(world_parked_solo_start_on_sixteen_seats_keeps_four_game_players)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        cfg.maxPlayers = 16, cfg.worldBuild = "b1";
+        RunningServer rs(cfg);
+        LineSocket a, b;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(fight.count("park") && fight.at("park") == "4" && fight.at("players") == "16");
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(bia->client.localPlayer() >= 4);
+    }
+
+    // a joiner who leaves a pad seat of a solo start gives it back: it parks and the next joiner takes it again
+    TEST(world_parked_pad_seat_left_by_a_joiner_is_taken_again)
+    {
+        ServerConfig cfg = parkedWorldConfig();
+        RunningServer rs(cfg);
+        LineSocket a, b, c;
+        std::map<std::string, std::string> fight;
+        auto ana = startWorldFight(cfg, a, fight);
+        CHECK(waitFor([&] { return ana->frame > 30; }, 10000));
+        auto bia = startJoiner(cfg, b, "Bia");
+        CHECK(waitFor([&] { return bia->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(bia->client.localPlayer() == 1);
+        bia->halt();
+        bia->client.stop();
+        CHECK(waitFor([&] { const auto in = ana->inputsOf(ana->frame - 5u); return in.size() > 1u && in[1].bot(); }, 10000));
+        auto cy = startJoiner(cfg, c, "Cy");
+        CHECK(waitFor([&] { return cy->client.takeoverFrame() != MatchClient::kNoFrame; }, 15000));
+        CHECK(cy->client.localPlayer() == 1);
+    }
+
 #ifndef _WIN32   // (the copy host's stand-in runs /bin/sh)
     // a parked bots-off fight is a drop-in fight, so a copy host that connects mid-fight starts its copy (#485), with WOTM_NETPARK
     TEST(world_parked_bots_off_fight_gets_a_late_copy)

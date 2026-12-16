@@ -929,7 +929,7 @@ namespace wotm_net
     int Server::takeableSeat(const Match &m, int monster)
     {
         int lowest = -1;
-        for (size_t k = kFirstTakeableSeat; k < m.slots.size(); ++k)
+        for (size_t k = firstTakeableSeat(m); k < m.slots.size(); ++k)
         {
             if (!m.slots[k].bot || m.slots[k].joiner)
                 continue;
@@ -3180,6 +3180,8 @@ namespace wotm_net
         const bool parkWanted = m->botsOff && cfg_.worldParkSeats;
         m->parked = parkWanted && std::all_of(seated.begin(), seated.end(),
                                               [&](int ci) { return conns_[static_cast<size_t>(ci)]->wire >= proto::kWirePark; });
+        if (m->parked)
+            m->gamePlayers = proto::parkedGamePlayers(humans, cfg_.maxPlayers);
         if (parkWanted && !m->parked)
             log("lobby %s: a member's build does not know parked seats: this bots-off fight seats only the humans", l.code.c_str());
         // a world fight whose members all know drop-in (proto::kWireDropIn) seats every place so that a late joiner has a bot's seat
@@ -3303,7 +3305,7 @@ namespace wotm_net
         if (m.dropIn)
             env.push_back("WOTM_NETBOTS=" + m.bots);
         if (m.parked)
-            env.push_back("WOTM_NETPARK=1");
+            env.push_back("WOTM_NETPARK=" + std::to_string(m.gamePlayers));
         if (copy.lateCopy)   // the fight runs already: it takes a member's state first, as a watcher joining mid-fight does
             env.push_back("WOTM_NETJOIN=1");
         if (cfg_.thinStream && cfg_.spectateDelayMs == 0)   // it records its drawing for the thin spectators (none with a spectate delay)
@@ -4088,7 +4090,7 @@ namespace wotm_net
             names.push_back(s.name);
         return "MATCH lobby=" + l.code + " players=" + std::to_string(m.slots.size()) + " stage=" + l.stage + " wins=" + std::to_string(l.wins) +
                " mods=" + l.mods + " monsters=" + join(m.monsters, ",") + " names=" + join(names, ",") + " seed=" + std::to_string(m.seed) +
-               " step=" + std::to_string(m.step) + (m.dropIn ? " bots=" + m.bots : "") + (m.parked ? " park=1" : "") +
+               " step=" + std::to_string(m.step) + (m.dropIn ? " bots=" + m.bots : "") + (m.parked ? " park=" + std::to_string(m.gamePlayers) : "") +
                (m.clock.on ? " clock=1 rbk=" + std::to_string(cfg_.rollbackDefer) : "") +
                // a big-map stage: the page loads its 128 MB build and the game arms the big-map gate (WOTM_BIGMAP)
                (wotm::worldstages::isBigMap(bigMapList_, l.stage) ? " bigmap=1" : "") +
@@ -4806,7 +4808,8 @@ namespace wotm_net
         const uint32_t frame = m.started ? m.inputs.nextMissing(si) : 0u;
         // in a world fight with drop-in a seat of 5 to 8 goes back to its bot: the server's bot inputs carry on from the first frame the server
         // lacks, so every member sees the same hand-back frame; a seat of 1 to 4 stays the player's and is neutral from there, except in a
-        // parked fight, where it goes back to the bot mark too so that it parks (it never becomes takeable: takeableSeat starts at seat 5)
+        // parked fight, where it goes back to the bot mark too so that it parks (a seat of the game's players never becomes takeable:
+        // takeableSeat starts after them)
         const bool handBack = world && m.dropIn && m.started && (static_cast<size_t>(si) >= kFirstTakeableSeat || m.parked);
         if (handBack)
         {
