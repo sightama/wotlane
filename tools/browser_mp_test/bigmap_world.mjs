@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { REPO, freePort, loadPlaywright, launchBrowsers, launchFirefox, startLocal } from './lib/infra.mjs';
 import { envInit, sleep } from './lib/player.mjs';
+import { movedOffBigMap } from './lib/bigmap.mjs';
 
 const USAGE = `usage: node tools/browser_mp_test/bigmap_world.mjs --mods <folder> [--site <dist>] [--seconds S] [--c1 chromium|chrome] [--out <folder>] [--json <file>]
   --mods     a mods folder with one mod whose levels/CENTRAL.json says "bigMap": true (CENTRAL, stage 1, is the world's big-map city;
@@ -200,7 +201,7 @@ try {
   await c1.context.close();
   await f1.context.close();
   const moved = await until('the world off the big map', async () =>
-    /(stage 1 is a big map nobody here can play|the fight on stage 1 is over); the world moves to stage 4/.test(local.serverLog()), 180000);
+    movedOffBigMap(local.serverLog(), '1', '4'), 180000);
   check(moved, 'with no 128 MB fighter left, the world moves off the big map to stage 4');
   await s1.context.close();
   const s1b = await openPage(chromium, base64, 'S1', 5);
