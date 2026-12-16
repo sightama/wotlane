@@ -58,6 +58,8 @@
 #include "rlgl.h"
 #include "wotm_flare_gpu.hpp"
 #include "wotm_part_gpu.hpp"
+#include "wotm_firecolor.hpp"   // "fireColor"/"shotColor" tint
+#include <atomic>
 
 // GL 1.1 (opengl32), only to read depth for the lens flare occlusion test; raylib doesn't expose depth reads
 #ifdef _WIN32
@@ -1006,6 +1008,7 @@ struct FxSystem {
     uint32_t type = 0;
     int n = 0;             // numParticles
     float key = 0;         // draw order (larger = farther = earlier)
+    uint32_t tint = 0;     // "fireColor"/"shotColor" of the monster that made it (0x01RRGGBB; 0 = the game's colors; Particles::tintTags)
 };
 
 // Camera axes for building the quads: right/up in the screen plane, back = -forward, depth(p) = depth . (p, 1)
@@ -1019,6 +1022,9 @@ public:
     using TexFn = std::function<unsigned(uint32_t texId, uint64_t tex0)>;
 
     std::vector<FxSystem> systems;
+    // Each fx[i]'s color tag ("fireColor"/"shotColor" of a skin or custom; MODS.md): the runtime (wotm_custom.inc) writes it when it creates
+    // fx[i] (wotm::firecolor::tag); it holds while fx[i] keeps that preset. nullptr outside the runtime (viewer, monview).
+    static inline const std::atomic<uint32_t> *tintTags = nullptr;
     float wide = 1.f;   // screen width / 4:3 width (Scene::wide): view test with the widescreen side planes
     bool fovCull = true;     // collect culls by the game's view (inViewFov); false = paused free camera
     bool frameGate = true;   // collect yields no particles on a frame without particleDraw (flareSlot); false = re-collect for the paused free camera
@@ -1280,6 +1286,8 @@ public:
             s.index = i;
             s.type = ram.u32(b + fxoff::type);
             s.n = int32_t(ram.u32(b + fxoff::numParticles));
+            if (tintTags && i < 100)
+                s.tint = wotm::firecolor::tintOf(tintTags[i].load(std::memory_order_relaxed), ram.u32(b + fxoff::fxId));
             const int maxN = int32_t(ram.u32(b + fxoff::maxParticles));
             const bool built = (ram.u32(b + fxoff::infoAttribs) & 0x400) != 0;
             const int minN = s.type == FX_SPRINE ? 2 : 1;
@@ -1951,7 +1959,8 @@ public:
                 // Freeze texture lookups across Pass A and Pass B so live-RAM dustTexture() cannot change between them
                 std::unordered_map<uint64_t, unsigned> texCache;
                 auto cachedTex = [&](uint32_t id, uint64_t t0) -> unsigned {
-                    const uint64_t key = (uint64_t(id) << 32) ^ t0 ^ (t0 >> 32);
+                    // the system's tint is part of the key: a "fireColor" system gets its recolored copy (Scene::particleTexture)
+                    const uint64_t key = ((uint64_t(id) << 32) ^ t0 ^ (t0 >> 32)) ^ (uint64_t(s_tint) * 0x9E3779B97F4A7C15ull);
                     auto it = texCache.find(key);
                     if (it != texCache.end()) return it->second;
                     const unsigned gl = texture(id, t0);
@@ -2708,8 +2717,19 @@ private:
     // The system's GS ALPHA register (vis.alphaContext; gsBlend). 0 = opaque system (drawn first, see draw): keeps the common blend.
     static uint8_t blendFor(uint32_t alpha) { return alpha ? uint8_t(alpha & 0xFF) : kGsAlphaNormal; }
 
+public:
+    // The tint of the system being drawn or queued (FxSystem::tint; only the presentation thread draws): vcolor and unpackRgba recolor
+    // with it, and the texture callback gives a recolored copy (Scene::particleTexture: Togera's breath texture is green itself).
+    static inline uint32_t s_tint = 0;
+    struct TintScope {
+        explicit TintScope(uint32_t t) { s_tint = t; }
+        ~TintScope() { s_tint = 0; }
+    };
+private:
     // Raw GS RGBAQ (0x80 = 1.0): the shader's GS mode (shaderNormal) does texel * Cv / 128 and At * Av / 16384
-    static void vcolor(uint32_t c) { rlColor4ub(uint8_t(c & 255), uint8_t((c >> 8) & 255), uint8_t((c >> 16) & 255), uint8_t(c >> 24)); }
+    static void vcolor(uint32_t c) {
+        if (s_tint) c = wotm::firecolor::recolor(c, s_tint);
+        rlColor4ub(uint8_t(c & 255), uint8_t((c >> 8) & 255), uint8_t((c >> 16) & 255), uint8_t(c >> 24)); }
 
     // texSprite texture frame (texSpritePacketBuild)
     static uint32_t texFrame(const Ram &ram, uint32_t b, int i, int age) {
@@ -2798,6 +2818,7 @@ public:
 private:
     // Instanced/batched path for synth and all particle system types (replaces rlgl immediate mode).
     static void unpackRgba(uint32_t c, uint8_t out[4]) {
+        if (s_tint) c = wotm::firecolor::recolor(c, s_tint);
         out[0] = uint8_t(c & 255); out[1] = uint8_t((c >> 8) & 255); out[2] = uint8_t((c >> 16) & 255); out[3] = uint8_t(c >> 24);
     }
 
@@ -2824,6 +2845,7 @@ private:
     }
 
     void queueSystem(const Ram &ram, const FxSystem &s, const TexFn &texture, const FxView &view, float alphaRef, partgpu::Batch &batch) {
+        const TintScope tintScope(s.tint);
         const uint32_t b = s.base;
         const uint32_t pos = ram.u32(b + fxoff::pos), vel = ram.u32(b + fxoff::vel), age = ram.u32(b + fxoff::age);
         const bool haveVel = ram.ok(vel, 16 * uint32_t(s.n));
@@ -3125,6 +3147,7 @@ private:
     }
 
     void drawSystem(const Ram &ram, const FxSystem &s, const TexFn &texture, const FxView &view) {
+        const TintScope tintScope(s.tint);
         const uint32_t b = s.base;
         const uint32_t pos = ram.u32(b + fxoff::pos), vel = ram.u32(b + fxoff::vel), age = ram.u32(b + fxoff::age);
         const bool haveVel = ram.ok(vel, 16 * uint32_t(s.n));

@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "wotm_firecolor.hpp"   // "fireColor" and "shotColor"
 #include "wotm_json.hpp"
 #include "wotm_stagemap.hpp"
 
@@ -209,6 +210,8 @@ struct Custom {
     std::string cameraFrom;     // MonsterLongNames of the .CHR to take the camera from ("lizard"); empty = its own type's
     float cameraScale = 1.f;    // distances for the borrowed camera
     std::string narrator;       // narrator/<name>.mp3 (empty = the type's)
+    uint32_t fireColor = 0;     // "fireColor" (0x01RRGGBB; wotm_firecolor.hpp): Togera's fire effects it makes, in that color; 0 = the game's
+    uint32_t shotColor = 0;     // "shotColor": its type's standard shot (light, body, explosion) in that color; 0 = the game's
     std::string costumeName;    // its own costume's name in the select screen's costume list ("costumeName"; empty = "FROM MOD <mod>")
     std::filesystem::path logo;   // a 2:1 PNG with its name ("logo"): the select screen and the save list; empty = the name in text
     bool ai = false;            // a CPU can use it (CPU slot on the select screen)
@@ -276,6 +279,8 @@ struct Skin {
     bool ai = false;            // randomly picked AIs can use it
     int index = 0;              // in-game costume (4..99), for this run only
     bool own = false;           // a custom's own files ("files"): its default costume, not a skin in its list
+    uint32_t fireColor = 0;     // "fireColor"/"shotColor" of the skin; 0 = its custom's, or the game's
+    uint32_t shotColor = 0;
     std::string narrator;       // narrator/<name>.mp3 when the skin is confirmed ("narrator"; empty = the custom's or the type's)
     std::string mod;
     std::filesystem::path dir;
@@ -533,6 +538,14 @@ public:
             if (k.monster == monster && k.index == index) return &k;
         return nullptr;
     }
+    // A color of a monster in a costume ("fireColor", "shotColor"): the skin's, or its custom's; 0 = the game's
+    uint32_t colorOf(int monster, int costume, uint32_t Skin::*skinKey, uint32_t Custom::*customKey) const {
+        const Skin *k = costume >= 4 ? skinByIndex(monster, costume) : nullptr;
+        if (!k) return 0;
+        if (k->*skinKey) return k->*skinKey;
+        const Custom *cu = k->custom.empty() ? nullptr : custom(k->custom);
+        return cu ? cu->*customKey : 0;
+    }
     // The custom a costume belongs to (its own files' costume or one of its skins); nullptr for a game monster's costume
     const Custom *customOfCostume(int monster, int costume) const {
         const Skin *k = costume >= 4 ? skinByIndex(monster, costume) : nullptr;
@@ -686,6 +699,15 @@ private:
         return s;
     }
     // Child of `dir` with this name, case-insensitive
+    // "fireColor" or "shotColor" of a JSON (`what`: where, for the log): 0x01RRGGBB, or 0 when absent or not #RRGGBB (logged)
+    static uint32_t colorKey(const json::Value &v, const char *key, const std::string &what) {
+        const json::Value *c = v.get(key);
+        if (!c) return 0;
+        const uint32_t rgb = c->type == json::Value::Str ? firecolor::parse(c->s) : 0;
+        if (!rgb)
+            std::fprintf(stderr, "[mods] %s: \"%s\" %s is not #RRGGBB\n", what.c_str(), key, c->type == json::Value::Str ? c->s.c_str() : "(not a string)");
+        return rgb;
+    }
     static std::filesystem::path child(const std::filesystem::path &dir, const std::string &name) {
         std::error_code ec;
         for (const auto &e : std::filesystem::directory_iterator(dir, ec))
@@ -806,6 +828,8 @@ private:
         }
         const json::Value *ai = v.get("ai");
         k.ai = ai && ai->asBool(false);
+        k.fireColor = colorKey(v, "fireColor", "skin " + where);
+        k.shotColor = colorKey(v, "shotColor", "skin " + where);
         if (const json::Value *na = v.get("narrator"); na && na->type == json::Value::Str && !na->s.empty()) {
             if (plainName(lower(na->s)))
                 k.narrator = lower(na->s);
@@ -1022,6 +1046,8 @@ private:
                         std::fprintf(stderr, "[mods] monster %s: \"narrator\" %s may only use letters, digits, _ and -\n", where.c_str(), na->s.c_str());
                 }
                 if (const json::Value *cn = v.get("costumeName"); cn && cn->type == json::Value::Str) c.costumeName = cn->s;
+                c.fireColor = colorKey(v, "fireColor", "monster " + where);
+                c.shotColor = colorKey(v, "shotColor", "monster " + where);
                 // "logo": a 2:1 PNG with the name drawn in (like SHELL.TEX's 256x128 logos), in the monster's folder or the mod root
                 if (const json::Value *lo = v.get("logo"); lo && lo->type == json::Value::Str && !lo->s.empty()) {
                     if (const fs::path p = insideMod(m, s, lo->s); !p.empty())

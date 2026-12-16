@@ -16,6 +16,7 @@
 #include "wotm_pauseview.hpp"
 #include "wotm_mods.hpp"
 #include "wotm_custommoves.hpp"
+#include "wotm_firecolor.hpp"
 #include "wotm_detmath.hpp"
 #include "wotm_freecam.h"
 #include "wotm_glsl.hpp"
@@ -5343,6 +5344,61 @@ TEST(mods_custom_special_with_grafted_parts)
 // alone must open that gate, or a mod with only it does nothing in the fight
 // monster.json's "costumeName" and "logo", skin.json's "narrator": the custom a costume belongs to (its own files' or a skin of it),
 // the narration chain (skin, then custom, before the type's) and a save row's title cased like the game's names
+// "fireColor"/"shotColor": a particle system created by a monster with a color is tagged with its preset and the color; the drawing
+// recolors it while fx[i] still holds that preset. The recolor keeps brightness and alpha, and white stays white.
+TEST(firecolor_tags_and_recolor)
+{
+    namespace fc = wotm::firecolor;
+    CHECK(fc::togeraFire(8) && fc::togeraFire(51) && fc::togeraFire(148) && !fc::togeraFire(9) && !fc::togeraFire(0));
+    const uint32_t t = fc::tag(51, 0x3A8BFFu);
+    CHECK(fc::tintOf(t, 51) == (0x01000000u | 0x3A8BFFu));
+    CHECK(fc::tintOf(t, 52) == 0u && fc::tintOf(0u, 51) == 0u);   // another preset in that slot now: no color
+    CHECK(fc::tag(51, 0u) == 0u);
+    // colors as the drawing holds them: 0xAABBGGRR
+    const uint32_t green = 0x8000C800u;   // r 0, g 200, b 0, alpha 0x80
+    const uint32_t blue = fc::recolor(green, 0x010000FFu);
+    CHECK((blue >> 24) == 0x80u && (blue & 255) == 0u && ((blue >> 8) & 255) == 0u && ((blue >> 16) & 255) == 200u);
+    CHECK(fc::recolor(0xFFFFFFFFu, 0x010000FFu) == 0xFFFFFFFFu);   // the white core stays white
+    CHECK(fc::recolor(green, 0u) == green);                         // no tint
+    CHECK(fc::recolor(0x40000000u, 0x01FF0000u) == 0x40000000u);   // black stays black
+    // "#RRGGBB" in monster.json/skin.json
+    CHECK(fc::parse("#3A8BFF") == (0x01000000u | 0x3A8BFFu) && fc::parse("3a8bff") == (0x01000000u | 0x3A8BFFu));
+    CHECK(fc::parse("#12345") == 0u && fc::parse("#GG0000") == 0u && fc::parse("") == 0u);
+}
+
+// "fireColor"/"shotColor" in monster.json and skin.json: a skin's own wins, else its custom's (colorOf); an invalid one is logged
+TEST(mods_fire_and_shot_colors)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "wotm_test_colors";
+    auto put = [](const fs::path &p, const std::string &s) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << s;
+    };
+    fs::remove_all(root);
+    put(root / "M" / "monsters" / "god" / "monster.json",
+        R"({"id": "god", "base": "togera", "files": true, "fireColor": "#3A8BFF", "shotColor": "#FFD23A"})");
+    put(root / "M" / "monsters" / "god" / "files" / "keep.txt", "");
+    put(root / "M" / "monsters" / "bad" / "monster.json", R"({"id": "bad", "base": "congar", "fireColor": "blue"})");
+    put(root / "M" / "skins" / "g2000" / "skin.json", R"({"monster": "god", "id": "g2000", "fireColor": "#FF7A1E"})");
+    put(root / "M" / "skins" / "g1954" / "skin.json", R"({"monster": "god", "id": "g1954"})");
+    wotm::mods::Registry reg;
+    StderrCapture err;
+    reg.scan(root);
+    const std::string log = err.take();
+    const wotm::mods::Custom *god = reg.custom("god"), *bad = reg.custom("bad");
+    CHECK(god && god->fireColor == (0x01000000u | 0x3A8BFFu) && god->shotColor == (0x01000000u | 0xFFD23Au));
+    CHECK(bad && bad->fireColor == 0u && log.find("[mods] monster M/monsters/bad: \"fireColor\" blue is not #RRGGBB") != std::string::npos);
+    const wotm::mods::Skin *g2000 = reg.skin(3, "god/g2000"), *g1954 = reg.skin(3, "god/g1954");
+    CHECK(g2000 && g1954 && god);
+    CHECK(reg.colorOf(3, g2000->index, &wotm::mods::Skin::fireColor, &wotm::mods::Custom::fireColor) == (0x01000000u | 0xFF7A1Eu));
+    CHECK(reg.colorOf(3, g1954->index, &wotm::mods::Skin::fireColor, &wotm::mods::Custom::fireColor) == (0x01000000u | 0x3A8BFFu));
+    CHECK(reg.colorOf(3, g2000->index, &wotm::mods::Skin::shotColor, &wotm::mods::Custom::shotColor) == (0x01000000u | 0xFFD23Au));
+    CHECK(reg.colorOf(3, god->costume, &wotm::mods::Skin::fireColor, &wotm::mods::Custom::fireColor) == (0x01000000u | 0x3A8BFFu));
+    CHECK(reg.colorOf(3, 1, &wotm::mods::Skin::fireColor, &wotm::mods::Custom::fireColor) == 0u);   // a disc costume
+    fs::remove_all(root);
+}
+
 // A path a mod names in its JSON ("logo", "portrait") stays inside that mod's folder: looked up in the monster's folder, then the mod
 // root; '../', an absolute path or a link out of the mod finds nothing, with a log line from the scan
 TEST(mods_paths_stay_inside_the_mod)

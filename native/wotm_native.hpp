@@ -1283,11 +1283,13 @@ public:
     // Particle texture: texId (index into the global texInfo) + TEX0 from the particle table (psm/CBP). 0 = didn't decode.
     // Particles::kDustTexId = the composite dust/smoke texture (dustTexture; the one prepareDust made for this view, if it did).
     // WOTM_FXNOGRAY=1: no gray ramp when the palette isn't in the loaded .RTX files (diagnostics).
-    unsigned particleTexture(const Ram &ram, uint32_t texId, uint64_t tex0) {
+    // tint (Particles::s_tint, the "fireColor"/"shotColor" of the system being drawn): a copy with the RGB recolored, one per color.
+    unsigned particleTexture(const Ram &ram, uint32_t texId, uint64_t tex0, uint32_t tint = Particles::s_tint) {
         if (texId == Particles::kDustTexId) return dustView_ ? dustView_ : dustTexture(ram);
         if (!texId || texId >= 1000) return 0;
         const gs::Tex0 t0 = gs::Tex0::decode(tex0);
-        const uint64_t key = (uint64_t(texId) << 40) | (uint64_t(t0.cbp) << 12) | (uint64_t(t0.csa) << 4) | t0.cpsm | (1ull << 61);
+        uint64_t key = (uint64_t(texId) << 40) | (uint64_t(t0.cbp) << 12) | (uint64_t(t0.csa) << 4) | t0.cpsm | (1ull << 61);
+        if (tint) key ^= (1ull << 62) | (uint64_t(tint & 0xFFFFFFu) * 0x9E3779B97F4A7C15ull & 0x3FFFFFFFFFFFFFFFull);
         const auto it = tex_.find(key);
         if (it != tex_.end()) return it->second.id;
         static const bool gray = std::getenv("WOTM_FXNOGRAY") == nullptr;
@@ -1297,6 +1299,8 @@ public:
         Texture2D t{};
         bool ok = decodeUploadTex(ram, ptr, t0, px, w, h, gray, true) && w && h && px.size() >= size_t(w) * h;
         modParticle(ram, texId, tex0, ok, px, w, h);
+        if (ok && tint)
+            for (uint32_t &c : px) c = wotm::firecolor::recolor(c, tint);
         if (ok) {
             Image img{px.data(), int(w), int(h), 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
             t = LoadTextureFromImage(img);
