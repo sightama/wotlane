@@ -198,3 +198,69 @@ seat 1 and leaves seats 2 to 4 under the AI for the whole fight (parked here), s
 `kWire` is 12 today (11 is the wide seats, 12 stream-first joins), so parked seats are wire 13 (`proto::kWirePark`). Raising `kWire`
 and adding `WOTM_NETPARK` to the config hash fork the simulation id: native, wasm and the copy are rebuilt and deployed together, and
 the server flag stays off in prod until Lane says yes.
+
+## 5. Lifting the solo-start cap (2026-12-16, design only)
+
+A parked fight started by one human takes at most 5 humans on 8 seats (13 on 16). This section weighs two ways to lift it, for Lane to
+decide together with section 4.
+
+### 5.1 Why the cap
+
+- The game has at most 4 players: `userintMainDirect` (`wotm_overrides.cpp`) sets `m_numPlayers = min(WOTM_PLAYERS, 4)`, and every seat
+  past 4 is an AI (`m_numAIs`). The game's per-player tables are sized for 4: cameras, HUD, `PlayerDat`, tokens, sound events.
+- Seats 5 to 16 change hands at a frame: they are AIs that a pad drives (`wotm_multi`: `padAI`, `initSeats`, `aiUpdateInputsFromPad`,
+  `wotm::seats`), and the code fixes that base at 4 (`m_monsters[4 + k]`, controller `4 + k`, `seats[4 + k]`, the chase HUD for
+  "players 5..16").
+- A player seat with no human at the start runs under the AI for the whole fight (`g_aiVsAiMask`, decided at load, which hooks
+  `setAIMonster` and `aiInit`). It never changes hands, so in a parked fight it is parked for good (`Server::kFirstTakeableSeat` = 4).
+
+### 5.2 Option A: player seats change hands mid-fight
+
+A joiner takes seat 2, 3 or 4 as a game player.
+
+- **What it needs:**
+  - the AI-vs-AI mask per frame, from the seat's bot mark (as `wotm::seats` does for pad seats);
+  - the player's Ai object, made at load by `setAIMonster`, handed back and forth, with its damage factor;
+  - on the taking PC, the game's view of that player (its camera, HUD and the modern orbit camera, which is for seats 1 to 4 only:
+    `wotm_orbit enabled()`);
+  - the per-player tables (scores, tokens, `PlayerDat`) following the new holder;
+  - on the server, `kFirstTakeableSeat` from 4 to 1 in parked fights.
+- **Cost:** 300 to 500 lines in the runtime, about 30 in the server, plus tests (estimate).
+- **Risk:** high. Attaching and detaching the AI on a game player mid-fight is new; every per-player table and the camera and HUD swap
+  must stay identical on every PC and through rollback.
+- **Simulation id and wire:** a simulation id fork, the same one #507 needs if done together; no new wire level inside `park=1`.
+- **Gain:** the full cap (8 of 8, 16 of 16), and joiners in seats 2 to 4 get the orbit camera.
+
+### 5.3 Option B (simpler): the starters are the game's only players
+
+In a parked fight the game's player count is the number of humans at the start (1 to 4) instead of always 4. Every other seat is a pad
+seat, takeable mid-fight. A solo start is 1 player and 7 pad seats on 8 seats (1 and 15 on 16).
+
+- **What it needs:**
+  - `wotm_multi`'s base from 4 to `m_numPlayers`: `padAI`, `initSeats`, AI k's controller `m_numPlayers + k`, the chase HUD;
+  - `wotm_padports` keeps borrowing port 7 for controllers past 8 (unchanged);
+  - the player count in the game's environment: the server sends the humans at the start, which `park=1` can carry without a new wire
+    level;
+  - on the server, the takeable seats start at the humans at the start in a parked fight.
+- **Game modes:** a solo start is the game's "1 player against CPUs" (`m_mode` 2, which also picks the AIs' costume) instead of mode 3.
+  The game's 30 Hz mode (`Shell::Use30HzMode`, 3 or more players) only sets the timer ceiling, which the runtime already raises
+  (`timerInit60`), and the VRAM layout. Under the fixed step, fewer players changes no timing.
+- **Trade-offs:**
+  - A joiner always plays a pad seat, with the classic chase camera and the runtime's chase HUD, as joiners do today. Seats 1 to 4
+    keep the orbit camera, and only starters have them.
+  - A starter who leaves still parks its seat for good, so after that the fight takes N - 1.
+  - Friends who start together still get player seats 1 to 4.
+- **Cost:** 100 to 200 lines in the runtime, about 30 in the server, plus tests (estimate): synctest plans with joins in seats 2 to 8,
+  `park_selftest.sh`, native and browser joiners.
+- **Risk:** lower than A. It reuses the pad-seat path that seats 5 to 16 run today. The care is in changing every "4" together; the
+  audit greps are `4 + k`, `kPadSeats`, "seats 5", `kFirstTakeableSeat`, and `wotm_bigfight`'s use of the player count.
+- **Simulation id and wire:** a fork (fold it into #507's release); no wire bump inside `park=1`.
+- **Gain:** most of it. A solo start takes 8 of 8 humans (1 + 7) instead of 5, and 16 of 16 instead of 13.
+
+### 5.4 Recommendation
+
+Option B, folded into #507 before its release: it lifts the cap fully for the common case (one starter, friends arriving), reuses the
+pad-seat machinery that the synctests and the native and browser runs already prove, and costs no extra simulation id release.
+
+Option A is worth it only if joiners must get the modern orbit camera. Letting pad seats use the orbit camera may be smaller than
+switching player seats (`wotm_orbit enabled()` limits it to slots 0 to 3; not verified).
