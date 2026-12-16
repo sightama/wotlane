@@ -125,7 +125,7 @@ SIMULATION = (
     'native/runtime/wotm_vu1check.inc', 'native/runtime/wotm_world.inc', 'native/wotm_arcade.h', 'native/wotm_cheats.h', 'native/wotm_creator.hpp',
     'native/wotm_bigfight.hpp', 'native/wotm_bigmap.hpp', 'native/wotm_custommoves.hpp', 'native/wotm_firecolor.hpp', 'native/wotm_detmath.cpp', 'native/wotm_detmath.hpp', 'native/wotm_disc.hpp', 'native/wotm_discchunks.hpp', 'native/wotm_dropin.hpp', 'native/wotm_embedded.hpp',
     'native/wotm_fightbook.hpp', 'native/wotm_fmv.hpp', 'native/wotm_freecam.h', 'native/wotm_guestmem.hpp', 'native/wotm_hudedge.hpp',
-    'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_keylatch.hpp', 'native/wotm_levelpatch.cpp', 'native/wotm_levelpatch.hpp', 'native/wotm_levelreload.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp',
+    'native/wotm_json.cpp', 'native/wotm_json.hpp', 'native/wotm_keylatch.hpp', 'native/wotm_levelpatch.cpp', 'native/wotm_levelpatch.hpp', 'native/wotm_levelreload.hpp', 'native/wotm_levelsig.hpp', 'native/wotm_lms.h', 'native/wotm_lockon.hpp',
     'native/wotm_mapedit.hpp', 'native/wotm_mapedit_live.h', 'native/wotm_memhash.hpp', 'native/wotm_orbitturn.hpp',
     'native/wotm_menucpus.h', 'native/wotm_model.hpp', 'native/wotm_mods.hpp', 'native/wotm_mouse.hpp',
     'native/wotm_netstatus.h', 'native/wotm_pace.hpp', 'native/wotm_pad_clock.hpp', 'native/wotm_padports.hpp', 'native/wotm_personalpause.hpp',
@@ -200,8 +200,10 @@ def compute(repo, runtime, build, ps2recomp_commit=None, simulation=False):
         'recomp': recomp_digest(repo / 'recomp' / 'retail', runtime),
         # build_dev (no LTCG) and build (LTCG) generate different code; build_web is build_dev's code for the browser (VU0 rounds to
         # nearest in both) and build_linux build_dev's for x86-64 Linux (the server's copy of a world fight, tools/build_runtime_linux.sh),
-        # so the states are the same, and their games share lobbies with build_dev's
-        'build': 'build_dev' if build in ('build_web', 'build_linux') else build,
+        # so the states are the same, and their games share lobbies with build_dev's. build_server and build_web128 are build_dev's and
+        # build_web's code with 128 MB of guest RAM (WOTM_GUEST_RAM_MB): the same states, and a page that loads its 128 MB build for a
+        # big-map stage (tools/build_web.sh --big) must keep the id its lobby connection said
+        'build': 'build_dev' if build in ('build_web', 'build_web128', 'build_linux', 'build_server') else build,
     }
     return 'wl-' + hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 

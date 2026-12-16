@@ -34,6 +34,8 @@ const USAGE = `usage: node tools/browser_mp_test/drawbench.mjs [options]
   --profile       Chrome only: a CPU profile of the page's main thread over each measured window, top functions by self time and by
                   total time
                   (a page built with wasm names, --profiling-funcs, shows the game's functions)
+  --memory        each round also reads the page's memory at the end of its window: the game's wasm heap (its guest RAM is in it) and,
+                  where the browser has it (Chromium, cross-origin isolated), performance.measureUserAgentSpecificMemory's total
   --json FILE     the results as JSON too
   --shot DIR      a screenshot of the page at the end of each round's window and the game's log of that window: DIR/<variant>_<n>.png
                   and .log (n counts that variant's rounds)
@@ -69,6 +71,7 @@ function args() {
     else if (k === '--gl-calls') o.glCalls = true;
     else if (k === '--gl-calls-all') o.glCalls = o.glCallsAll = true;
     else if (k === '--mobile') o.mobile = true;
+    else if (k === '--memory') o.memory = true;
     else if (k === '--env') { const [n, ...rest] = v().split('='); o.env[n] = rest.join('='); }
     else if (k === '--variant') {
       const [name, site, envs = ''] = v().split(':');
@@ -180,6 +183,13 @@ async function round(o, vr, port, browser) {
     const b = await read();
     const glB = o.glCalls ? await glCallsRead(page) : null;
     const prof = o.profile ? (await cdp.send('Profiler.stop')).profile : null;
+    const memory = o.memory ? await page.evaluate(async () => {
+      const m = window.Module ?? {};
+      const heap = m.HEAPU8?.length ?? m.wasmMemory?.buffer?.byteLength ?? globalThis.wasmMemory?.buffer?.byteLength ?? 0;
+      let total = 0;
+      try { if (performance.measureUserAgentSpecificMemory) total = (await performance.measureUserAgentSpecificMemory()).bytes; } catch { /* not isolated */ }
+      return { heap, total };
+    }) : null;
     const top = prof ? selfTop(prof) : null, totals = prof ? totalTop(prof, 40) : null;
     const lines = await log();
     if (o.shot) {   // after the profile: the screenshot's own work stays out of it
@@ -207,6 +217,7 @@ async function round(o, vr, port, browser) {
     if (!(rate > 0)) console.error(`${vr.name}: no redraw rate (fewer than two of the game's 300-frame lines in ${o.seconds} s; lengthen --seconds)`);
     return {
       variant: vr.name, renderer,
+      memory,
       fps: frames / secs,
       workPerFrame: work / Math.max(1, frames),
       redrawsPerSec: rate,
@@ -249,6 +260,8 @@ async function main() {
         console.log(`  ${res.variant.padEnd(12)} ${res.fps.toFixed(1)} fps, work ${res.workPerFrame.toFixed(2)} ms/frame, ${res.redrawsPerSec.toFixed(1)} redraws/s, ` +
           `${res.workPerRedraw.toFixed(2)} ms/redraw${res.gpuPerRedraw > 0 ? `, GPU ${res.gpuPerRedraw.toFixed(2)} ms/redraw` : ''} | ` +
           `${res.redrawLine.replace('[native] redraw:', '').trim()}`);
+        if (res.memory) console.log(`      memory: wasm heap ${(res.memory.heap / 1048576).toFixed(0)} MB` +
+          (res.memory.total ? `, the page ${(res.memory.total / 1048576).toFixed(0)} MB (measureUserAgentSpecificMemory)` : ''));
         if (res.drawLine) console.log(`      ${res.drawLine.replace(/^[\d.]+s \[native\] /, '').slice(0, 400)}`);
         if (res.glWarnings.length) console.log(`      WebGL warnings: ${res.glWarnings.length}, the first: ${res.glWarnings[0].slice(0, 200)}`);
         if (res.gl) {
