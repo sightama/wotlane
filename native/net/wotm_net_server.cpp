@@ -1299,6 +1299,7 @@ namespace wotm_net
             s.need.assign(m.slots.size(), t.frame);
             s.sent = s.need;
             s.stateSent = 0;
+            s.stateTrusted = t.trusted;
             log("lobby %s: %s gets the kept state of frame %u", l.code.c_str(), s.name.c_str(), t.frame);
             diagEvent(l, "event=watch_attached player=" + s.name + " from=" + std::to_string(t.frame) + " cached=1");
             return;
@@ -1360,8 +1361,29 @@ namespace wotm_net
             const bool caughtUp = it->first + kCopyCaughtUpFrames >= m.agreed.rbegin()->first;
             it = w.joinerHashes.erase(it);
             if (w.lateCopy && caughtUp && ++w.hashesMatched >= kJoinerChecks)
-                return makeReferee(m, wi);
+            {
+                if (w.stateTrusted)
+                    return makeReferee(m, wi);
+                if (w.hashesMatched == kJoinerChecks)   // said once: it holds the room's state, but one member's while others vote
+                {
+                    const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
+                    log("lobby %s: the server's copy holds the fight's state, which one member sent while others vote: it only reports",
+                        l.code.c_str());
+                    diagEvent(l, "event=sim_untrusted frame=" + std::to_string(w.lastHash));
+                }
+            }
         }
+    }
+
+    bool Server::onlyVoter(const Match &m, int si) const
+    {
+        for (size_t i = 0; i < m.slots.size(); ++i)
+        {
+            const Slot &s = m.slots[i];
+            if (static_cast<int>(i) != si && !s.gone && !s.bot && s.hashFrom != kNoFrame)
+                return false;
+        }
+        return si >= 0 && static_cast<size_t>(si) < m.slots.size();
     }
 
     void Server::makeReferee(Match &m, size_t wi)
@@ -1511,7 +1533,7 @@ namespace wotm_net
         Match::Transfer &t = m.transfer;
         const Lobby &l = lobbies_[static_cast<size_t>(m.lobby)];
         const std::vector<Slot *> waiting = stateWaiters(m);
-        t.active = t.complete = t.cached = t.unwanted = false;
+        t.active = t.complete = t.cached = t.unwanted = t.trusted = false;
         t.bytes.clear();
         t.copies.clear();
         if (waiting.empty())
@@ -1618,6 +1640,10 @@ namespace wotm_net
             return refuseWaitingJoiners(m, "the players in the fight disagree on its state; try again later");
         }
         const size_t donors = t.copies.size();
+        t.trusted = alike >= 2 || agreed->donor == kRefereeDonor || onlyVoter(m, agreed->donor);
+        for (Slot &w : m.watchers)   // a copy started mid-fight that takes this state: whether it may referee from it
+            if (w.lateCopy && !w.gone)
+                w.stateTrusted = t.trusted;
         t.bytes = std::move(agreed->bytes);   // one copy of the state is all the server keeps from here on
         t.frame = t.asked;
         t.total = agreed->total;

@@ -296,6 +296,9 @@ namespace wotm_net
             // the copy's state came from a member (lateCopy, kept once it referees): its Score is never heard, since its kills and
             // deaths grew from what a lone member could have made up
             bool memberState = false;
+            // a copy started mid-fight took a trusted state (Match::Transfer::trusted): only then may it referee. One member's state
+            // while others vote would let that member's hidden difference outrank their majority
+            bool stateTrusted = false;
             // a thin spectator (ServerConfig::thinStream): it gets the copy's drawing of the seat it follows (sceneSeat; seat 0's until
             // the copy draws that one), never inputs (its `need` stays kNoFrame, so it holds no input back and is never behind), and no
             // state. sceneOut: the frame of drawing going to it, packed against the one it got before of the same seat (scenePack, of
@@ -424,6 +427,9 @@ namespace wotm_net
                 // once everyone waiting has the state it stays here (with the inputs from its frame) for ServerConfig::stateCacheMs, so
                 // the next watcher costs the donors nothing; a joiner always gets a fresh one (its seat must be checked against the live room)
                 bool cached = false;
+                // a state the server's copy may referee from: two donors sent it alike, the copy sent it, or its one donor was the only
+                // member voting (settleTransfer)
+                bool trusted = false;
                 bool unwanted = false;   // still on its way with nobody waiting (they left): it runs on for a watcher, never a joiner
                 Clock::time_point cachedAt{};
             } transfer;
@@ -734,6 +740,8 @@ namespace wotm_net
         void startCopy(Lobby &l, Match &m, bool midFight = false);
         // the copy started mid-fight holds the room's state: it referees from now on, with the hashes it sent for frames not judged yet
         void makeReferee(Match &m, size_t wi);
+        // whether seat `si` is the only member whose hashes are judged (checkHashes) right now
+        bool onlyVoter(const Match &m, int si) const;
         // the environment of the copy's game (the MATCH line's fields as tools/net_lobby.py match_env sets them, and its role)
         std::vector<std::string> copyEnvironment(const Lobby &l, const Match &m, const Slot &copy) const;
         // the copy while it referees: started and not out of the fight (until its game reaches the match the judging waits for it, which
