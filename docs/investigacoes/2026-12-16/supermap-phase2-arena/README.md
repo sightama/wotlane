@@ -175,14 +175,21 @@ Not run yet. It waits until #507's release is live and clean.
 Prerequisites:
 - merged: #512 (the shadow packet guard), #517 (the big-map rotation log line), #524 (the 128 MB Linux build), and wotlane-coord #34
   (the big/ stale-wasm guard) and #35 (the switches below);
-- the trial city's mod in this repo's `mods/`: a stock city whose `levels/<CITY>.json` says `"bigMap": true`, deployed to the copy and
-  the pages alike (the mods digest must match). Which patch is a decision: the full Maua patch is upstream's mod, not in this repo;
-- one commit C of this repo with all of that, the commit every build below comes from.
+- the trial city's mod: a stock city whose `levels/<CITY>.json` says `"bigMap": true`. #530 ships stock CENTRAL as one, disabled
+  (`mods/_bigmap_trial`, `docs/investigacoes/2026-12-16/bigmap-trial-stage/README.md`). The full Maua patch is upstream's mod, not
+  in this repo;
+- the trial commit C: this repo with all of that and the mod enabled (`mods/_bigmap_trial` renamed to `mods/bigmap_trial`). The
+  trial's builds come from C;
+- the rollback commit R: C with the folder disabled again (renamed back to `mods/_bigmap_trial`), in a checkout of its own. R has
+  C's simulation id, since mods are not in it, but another mods digest, so its pages and its copy go together.
+  - Why R is needed: a game built from C asks for the big map on that city whatever the server's flag says, and a 64 MB game refuses
+    a match there. So C's own 64 MB games cannot bring the city back; R's can.
 
 Steps (coord commands, from a wotlane-coord checkout; the site VM is `wotlane-small`, the copy VM `wotlane-server`):
-1. Build from C: `sh tools/build_web.sh --big`, `sh tools/build_runtime_linux.sh --ram 128` and `sh tools/build_runtime_linux.sh` (the
-   64 MB copy the rollback needs, ready before it is needed). Both `runtime/build_linux128/ps2xRuntime/wotm.buildid` and
-   `runtime/build_linux/ps2xRuntime/wotm.buildid` must equal the dist's `version.json` "sim".
+1. Build from C: `sh tools/build_web.sh --big` and `sh tools/build_runtime_linux.sh --ram 128`. Build the rollback from R, ready before
+   it is needed: `sh tools/build_web.sh` (no `--big`: today's pages) and `sh tools/build_runtime_linux.sh` (the 64 MB copy). C's
+   `runtime/build_linux128/ps2xRuntime/wotm.buildid`, R's `runtime/build_linux/ps2xRuntime/wotm.buildid` and both dists' `version.json`
+   "sim" must be one id.
    Run steps 2 and 3 back to back: when C's sim differs from the live pin, the server refuses the new copy until the pages move the pin.
 2. The copy VM: `WOTLANE_COPY_RAM=128 WOTLANE_SIM=<checkout of C> WOTLANE_WORLD_BUILD=<sim> WOTLANE_COPY_SERVER=10.142.0.11 sh
    scripts/deploy_copy_vm.sh C`. It ends with "the copy host runs on wotlane-server with the 128 MB game".
@@ -216,11 +223,18 @@ Checks, while the world is on the big-map city:
 - **The move off the big map.** When the last 128 MB fighter leaves, the server logs `no fighter left can play the big map on stage
   <n>: the world rotates now`, and the world moves to the next city (journalctl -u wotlane-server on `wotlane-small`).
 
-Rollback to today's 64 MB world, in this order:
-1. `WOTLANE_VM=wotlane-small WOTLANE_BIGMAP_STAGES=off sh scripts/deploy_server.sh C`. This takes `--bigmap-stages` off the world line,
-   so no city is a big map, and changes nothing else: the server stays C's, as the pages and the pin do. Rolling the server binary
-   back is a separate decision; whoever takes it rolls back the pages and the pin too.
-2. `WOTLANE_SIM=<checkout of C> WOTLANE_WORLD_BUILD=<sim> WOTLANE_COPY_SERVER=10.142.0.11 sh scripts/deploy_copy_vm.sh C`, with
-   WOTLANE_COPY_RAM unset (64). This brings back the 64 MB copy, from the `build_linux` of step 1.
-3. The pages may stay. With no big-map city they never load `big/`. To return to the previous dist, deploy it with `deploy_web.sh`, as
-   any web rollback.
+Rollback to today's 64 MB world, from R's builds of step 1, in this order:
+1. R's pages: `WOTLANE_VM=wotlane-small sh scripts/deploy_web.sh <R's dist>`. The pin stays (one simulation id). The pages no longer
+   enable the mod and have no 128 MB build, so they say no `ram=` and the server keeps them off the big map.
+2. Right after step 1, R's copy: `WOTLANE_SIM=<checkout of R> WOTLANE_WORLD_BUILD=<sim> WOTLANE_COPY_SERVER=10.142.0.11 sh
+   scripts/deploy_copy_vm.sh R`, with WOTLANE_COPY_RAM unset (64). Between steps 1 and 2 the pages' mods digest differs from the
+   copy's, so world joins fail; run the two back to back.
+   - After it, nothing playing has the mod. The flag still lists the city, so the server refuses it to every game and the world moves
+     off it ("is a big map nobody here can play"). No world fight runs there.
+3. The flag: `WOTLANE_VM=wotlane-small WOTLANE_BIGMAP_STAGES=off sh scripts/deploy_server.sh C`. The city is an ordinary one again, and
+   today's world is back. It needs no server binary change (R's code is C's). Rolling the server binary back is a separate decision;
+   whoever takes it rolls back the pages and the pin too.
+
+A one-step rollback (the flag alone) would need the game to arm the gate from the server's MATCH (`bigmap=1`, which follows the flag)
+instead of from the patch, so a game built from C plays the city as an ordinary one once the flag is off. That is a game change,
+not in this trial.
