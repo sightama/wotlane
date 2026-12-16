@@ -13353,6 +13353,40 @@ namespace
         }
     }
 
+    // On a big-map stage a page that would join on the stream first stays a thin player: its own game cannot keep a big map's pace
+    // (docs/investigacoes/2026-12-16/bigmap-join/README.md), so the MATCH line says thin=1 and no promote=1, mid-fight and at the start
+    TEST(stream_first_joiner_stays_thin_on_a_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";   // starts on 1, the big map
+        cfg.bigMapStages = "1";
+        RunningServer rs(cfg);
+        LineSocket a, t;
+        std::map<std::string, std::string> fight;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "ram=128") == "JOINED WRLD");
+        auto ana = playWorldMember(cfg, a, fight);
+        auto copy = playCopy(starts.wait());
+        CHECK(fight.at("bigmap") == "1" && !fight.count("thin"));   // Ana asked for no stream: a member, as before
+        CHECK(waitFor([&] { return ana->frame > 300; }, 15000));
+        CHECK(joinWorld(t, cfg.port, "Tia", 2, "b1", "promote=1 demote=1 ram=128") == "JOINED WRLD");
+        const auto match = p::keyValues(p::words(readUntil(t, "MATCH")));
+        CHECK(match.count("thin") && match.at("thin") == "1" && match.count("join") && !match.count("promote"));
+        CHECK(!ana->failed && !copy->failed);
+    }
+    TEST(stream_first_member_starts_thin_on_a_big_map)
+    {
+        CopyStarts starts;
+        ServerConfig cfg = thinPlayerConfig(starts);
+        cfg.worldStages = "1,4";   // starts on 1, the big map
+        cfg.bigMapStages = "1";
+        RunningServer rs(cfg);
+        LineSocket a;
+        CHECK(joinWorld(a, cfg.port, "Ana", 3, "b1", "promote=1 demote=1 ram=128") == "JOINED WRLD");
+        const auto match = worldMatch(a);
+        CHECK(match.at("bigmap") == "1" && match.count("thin") && match.at("thin") == "1" && !match.count("promote"));
+    }
+
     // a stream-first joiner that joins while the copy's state is on its way to another joiner gets that state, saved before the frame
     // being sealed when it came: its inputs then start at the state's frame, so its game can run from there
     TEST(stream_first_joiner_sharing_a_transfer_gets_inputs_from_the_states_frame)
