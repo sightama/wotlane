@@ -453,6 +453,11 @@ It is one fight at a time, free for all with the stock roster, that moves to the
   --name <name> --monster <n> --thin --ram 128 --build <runtime/build_server/ps2xRuntime/wotm.buildid>`, then the game from
   `runtime/build_server` with the printed environment and the world's mods. It loads the stage with the big-map gate and the big arena,
   as the copy does, and draws the copy's stream of its seat. `sh tools/bigmap_thin_check.sh --mods <folder>` checks this end to end.
+- **The copy of a big-map world on Linux.** `sh tools/build_runtime_linux.sh --ram 128` builds the x86-64 Linux game with 128 MB of
+  guest RAM into `runtime/build_linux128`. The default `build_linux` stays at 64 MB, and only the 128 MB build can arm the big-map gate.
+  All of them share `build_dev`'s simulation id. On a Mac the server runs it in its container with `--sim-exe tools/linux_copy.sh
+  --sim-env LINUX_COPY_BUILD=build_linux128`. `sh tools/linux_bigmap_check.sh` checks that `build_linux128` arms the gate and that
+  `build_linux` refuses the big map.
 - **Playing a big map (browser, 128 MB).** A site built with `sh tools/build_web.sh --big` carries the game's 128 MB build in `big/`.
   Its page says `ram=128` in the HELLO (its `version.json` names the build), and a big-map stage's MATCH carries `bigmap=1`, for which
   the page loads `big/wotm.js` instead of `wotm.js`. Both builds share one simulation id. With `?thin=1` the page plays the world as a
