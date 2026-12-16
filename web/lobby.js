@@ -66,7 +66,7 @@ export function matchEnv(match, matchUrl, { demote = false, repair = false } = {
     // a stream-first joiner (MATCH join=1 thin=1 promote=1) or a clock member that asked for demote=1: draws the copy's stream
     // while catching up hidden, then promotes (and demotes back if it falls behind the server clock)
     ...(match.promote === '1' || (demote && match.clock === '1' && match.thin !== '1' && match.watch !== '1') ? { WOTM_STREAMFIRST: '1' } : {}),
-    // mid-fight repair from the server copy's state on a desync (tier 1 step 7, ?WOTM_REPAIR=1): never for plain thin or spectators
+    // mid-fight repair from the server copy's state on a desync (tier 1 step 7; on unless ?WOTM_REPAIR=0): never for plain thin or spectators
     ...(repair && match.watch !== '1' && (match.thin !== '1' || match.promote === '1') ? { WOTM_REPAIR: '1' } : {}),
   };
 }
@@ -211,16 +211,16 @@ export function thinSpectator(search) {
   return new URLSearchParams(search).get('thin') === '1';
 }
 
-// The page was opened with stream-first joins enabled (?WOTM_STREAMFIRST=1): joining a clock fight in progress starts on the copy's stream
-// and switches to the game once it catches up and holds pace (tier 1 step 6)
+// Stream-first joins, on unless the page was opened with ?WOTM_STREAMFIRST=0: joining a clock fight in progress starts on the copy's
+// stream and switches to the game once it catches up and holds pace (tier 1 step 6)
 export function streamFirst(search) {
-  return new URLSearchParams(search).get('WOTM_STREAMFIRST') === '1';
+  return new URLSearchParams(search).get('WOTM_STREAMFIRST') !== '0';
 }
 
-// The page was opened with mid-fight desync repair enabled (?WOTM_REPAIR=1): on a desync against the server's copy, the member loads
+// Mid-fight desync repair, on unless the page was opened with ?WOTM_REPAIR=0: on a desync against the server's copy, the member loads
 // the copy's state at a frame boundary and plays on instead of being taken out (tier 1 step 7)
 export function repairCapable(search) {
-  return new URLSearchParams(search).get('WOTM_REPAIR') === '1';
+  return new URLSearchParams(search).get('WOTM_REPAIR') !== '0';
 }
 
 // One lobby connection. Requests wait for their reply (or the ERROR that refuses them), in order; MEMBERS, SETTINGS and MATCH can

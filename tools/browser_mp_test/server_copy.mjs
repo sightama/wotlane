@@ -280,7 +280,7 @@ try {
     thinAtStart ? joinThinPlayer(thinBrowser, 'P1', '9', { WOTM_ORBITMOUSE: mouseTurns, WOTM_RIGHTSTICK: stickTurns }) : null,
     ...memberBrowsers.map((b, i) => joinWorld(b, `M${i + 1}`, picks[i],
       { ...(i === 0 ? memberExtraEnv : {}), ...(desyncAt && i === members - 1 ? { WOTM_DESYNC_AT: desyncAt } : {}) },
-      (i === 0 && v['member-stream-first'] ? '&WOTM_STREAMFIRST=1' : '') + (v.repair ? '&WOTM_REPAIR=1' : '')))]);
+      (i === 0 && v['member-stream-first'] ? '&WOTM_STREAMFIRST=1' : '&WOTM_STREAMFIRST=0') + (v.repair ? '&WOTM_REPAIR=1' : '&WOTM_REPAIR=0')))]);
   players.push(...memberPages);
   // network players beside the real games: they hold the seats after the members' until the fight's end. They join before the native
   // member (net_lobby.py returns only once the fight formed) and send the fight's game configuration, which the first member's game
@@ -504,7 +504,7 @@ try {
     await sleep(joinAfter * 1000);
     const joinAt = Date.now();
     const joinEngine = v['join-firefox'] ? 'firefox' : v.browser;
-    joiner = await joinWorld(await browserFor(joinEngine), 'J1', '5', {}, v['stream-first'] ? '&WOTM_STREAMFIRST=1' : '');
+    joiner = await joinWorld(await browserFor(joinEngine), 'J1', '5', {}, v['stream-first'] ? '&WOTM_STREAMFIRST=1' : '&WOTM_STREAMFIRST=0');
     const until = Date.now() + 240000;
     let firstFrameMs = null;
     const waitRe = v['stream-first'] ? /J1 in seat \d+ runs the game from frame \d+/ : /J1 takes seat \d+ over/;
